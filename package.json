@@ -60,7 +60,7 @@
     "@radix-ui/react-toggle-group": "1.2.1",
     "@resvg/resvg-js": "2.6.2",
     "@tailwindcss/postcss": "4.3.3",
-    "@tanstack/react-virtual": "3.14.26",
+    "@tanstack/react-virtual": "3.14.28",
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "16.3.2",
     "@thatopen/fragments": "3.6.1",
