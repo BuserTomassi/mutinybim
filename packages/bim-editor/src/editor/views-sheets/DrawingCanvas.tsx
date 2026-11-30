@@ -3185,12 +3185,17 @@ export function DrawingCanvas({ target, model, sheetTitle, canEdit, blockedReaso
             scale={selectedViewport.viewport.scale}
             size={selectedViewport.frame.size}
             isometric={selectedViewport.view.viewType === 'three_d'}
+            titled={selectedViewport.view.viewType !== 'schedule'}
+            showTitle={selectedViewport.viewport.showTitle !== false}
+            showScale={selectedViewport.viewport.showScale !== false}
             canEdit={canEdit}
             blockedReason={blockedReason}
             editing={active?.viewport.id === selectedViewport.viewport.id}
             onEditHere={() => activate(selectedViewport.viewport.id)}
             onOpen={() => onOpenView(selectedViewport.view.id)}
             onScale={(scale) => send({ type: 'set_viewport_scale', viewportId: selectedViewport.viewport.id, scale }, 'change the viewport scale')}
+            onShowTitle={(showTitle) => send({ type: 'set_viewport_title', viewportId: selectedViewport.viewport.id, showTitle }, showTitle ? 'show the view name' : 'hide the view name')}
+            onShowScale={(showScale) => send({ type: 'set_viewport_title', viewportId: selectedViewport.viewport.id, showScale }, showScale ? 'show the scale' : 'hide the scale')}
             onRemove={() => {
               if (send({ type: 'remove_viewport', viewportId: selectedViewport.viewport.id }, 'take the view off the sheet')) setSelection(null)
             }}
@@ -3575,24 +3580,34 @@ function ViewportProperties({
   scale,
   size,
   isometric,
+  titled,
+  showTitle,
+  showScale,
   canEdit,
   blockedReason,
   editing,
   onEditHere,
   onOpen,
   onScale,
+  onShowTitle,
+  onShowScale,
   onRemove,
 }: {
   name: string
   scale: number
   size: Vec2
   isometric: boolean
+  titled: boolean
+  showTitle: boolean
+  showScale: boolean
   canEdit: boolean
   blockedReason: string
   editing: boolean
   onEditHere: () => void
   onOpen: () => void
   onScale: (scale: number) => void
+  onShowTitle: (show: boolean) => void
+  onShowScale: (show: boolean) => void
   onRemove: () => void
 }) {
   return (
@@ -3628,6 +3643,18 @@ function ViewportProperties({
         </Select>
         <FieldDescription>{isometric ? '3D views print from their own camera, cropped to their 3D box; scale sets their size.' : canEdit ? 'The crop box stays; the frame grows or shrinks on paper.' : blockedReason}</FieldDescription>
       </Field>
+      {titled && (
+        <>
+          <Field orientation="horizontal">
+            <FieldLabel htmlFor="vp-show-title">Show view name</FieldLabel>
+            <Switch id="vp-show-title" checked={showTitle} disabled={!canEdit} onCheckedChange={onShowTitle} data-testid="viewport-show-title" />
+          </Field>
+          <Field orientation="horizontal">
+            <FieldLabel htmlFor="vp-show-scale">Show scale</FieldLabel>
+            <Switch id="vp-show-scale" checked={showScale} disabled={!canEdit} onCheckedChange={onShowScale} data-testid="viewport-show-scale" />
+          </Field>
+        </>
+      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <span>

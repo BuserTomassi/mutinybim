@@ -404,6 +404,8 @@ export const VIEW_TYP_LABELS_FEATURE = "views:typ_labels";
 export const VIEW_ANALYSIS_OVERLAY_FEATURE = "views:analysis_overlay";
 /** Peers that store per-viewport north-arrow sheet offsets and accept offset-only `set_viewport_north_arrow` commands. */
 export const VIEWPORT_NORTH_ARROW_OFFSET_FEATURE = "documents:viewport_north_arrow_offset";
+/** Peers that store whether a viewport prints its view name and scale (`showTitle` / `showScale`). Absent fields stay shown. */
+export const VIEWPORT_TITLE_VISIBILITY_FEATURE = "documents:viewport_title_visibility";
 /** Peers that store per-view hidden element lists (`ViewProps.hiddenElementIds`). */
 export const VIEW_HIDDEN_ELEMENTS_FEATURE = "views:hidden_elements";
 
@@ -490,6 +492,10 @@ export interface Viewport {
   readonly titleOffsetMm?: Vec2;
   /** Optional explicit paper-mm length of the viewport title horizontal rule line (Revit draggable title bar end). */
   readonly titleRuleMm?: number;
+  /** Print the view name under the frame. Absent: shown. */
+  readonly showTitle?: boolean;
+  /** Print the scale under the view name. Absent: shown. */
+  readonly showScale?: boolean;
   /** Removed (kept so undo can bring it back). */
   readonly deleted?: boolean;
 }
