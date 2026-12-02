@@ -18,8 +18,11 @@ interface Props {
 
 const PLAN_VIEW_TYPES: ReadonlySet<string> = new Set(['floor_plan', 'ceiling_plan'])
 
-/** Resolve the nominal elevation range [minZ, maxZ) in kernel mm for a 2D plan view so L2 cells don't bleed onto L1 plans. */
-function levelBandMm(model: ModelState, view: ViewElement): readonly [number, number] | null {
+/** Resolve the level ID and nominal elevation range [minZ, maxZ) in kernel mm for a 2D plan view so L1 plenum ducts never bleed onto L2/Roof plans. */
+function resolveViewLevel(
+  model: ModelState,
+  view: ViewElement,
+): { readonly levelId: string; readonly band: readonly [number, number] } | null {
   const levels = [...elementsOfKind(model.elements, 'level')].sort((a, b) => a.elevationMm - b.elevationMm)
   if (levels.length === 0) return null
 
@@ -35,7 +38,6 @@ function levelBandMm(model: ModelState, view: ViewElement): readonly [number, nu
   if (idx < 0) return null
 
   const base = levels[idx]!.elevationMm
-  // Find next full-story level (> 1800 mm above base, skipping ceiling datum levels like L1_CLG if they're intermediate)
   let nextTop = Number.POSITIVE_INFINITY
   for (let i = idx + 1; i < levels.length; i++) {
     const candidate = levels[i]!.elevationMm
@@ -44,7 +46,7 @@ function levelBandMm(model: ModelState, view: ViewElement): readonly [number, nu
       break
     }
   }
-  return [base - 150, nextTop]
+  return { levelId: levels[idx]!.id, band: [base - 10, nextTop] }
 }
 
 function cellCornersModel(cell: ScalarHeatmapCell): readonly [Vec2, Vec2, Vec2, Vec2] {
@@ -76,9 +78,11 @@ export function PlanScalarHeatmapLayer({ model, overlay, viewports }: Props) {
     return viewports
       .filter((vp) => PLAN_VIEW_TYPES.has(vp.view.viewType))
       .map((vp) => {
-        const band = levelBandMm(model, vp.view)
-        const cells = band
-          ? overlay.cells.filter((c) => c.zMm >= band[0] && c.zMm < band[1])
+        const viewLevel = resolveViewLevel(model, vp.view)
+        const cells = viewLevel
+          ? overlay.cells.filter((c) =>
+              c.levelId ? c.levelId === viewLevel.levelId : c.zMm >= viewLevel.band[0] && c.zMm < viewLevel.band[1],
+            )
           : overlay.cells
         const polys = cells.map((cell, idx) => {
           const corners = cellCornersModel(cell).map((p) => modelToPaper(vp.frame, p))
@@ -108,6 +112,7 @@ export function PlanScalarHeatmapLayer({ model, overlay, viewports }: Props) {
           },
           polys,
           baseOpacity,
+          palette,
         }
       })
       .filter((entry) => entry.polys.length > 0)
@@ -115,18 +120,45 @@ export function PlanScalarHeatmapLayer({ model, overlay, viewports }: Props) {
 
   if (rendered.length === 0) return null
 
+  const legend = overlay.legend
+
   return (
     <g data-testid="plan-scalar-heatmap-layer" pointerEvents="none">
       {rendered.map((entry) => {
         const clipId = `plan-heatmap-clip-${entry.viewId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+        const gradId = `plan-heatmap-grad-${entry.viewId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
         const w = Math.max(0, entry.clipRect.max.x - entry.clipRect.min.x)
         const h = Math.max(0, entry.clipRect.max.y - entry.clipRect.min.y)
+        const hasSwatches = Boolean(legend?.swatches && legend.swatches.length > 0)
+        const cardW = Math.min(72, Math.max(44, w * 0.32))
+        const cardH = legend
+          ? hasSwatches
+            ? 10 + (legend.swatches?.length ?? 0) * 4.5 + (legend.note ? 4.5 : 0)
+            : 18 + (legend.note ? 4.5 : 0)
+          : 0
+        const showLegend = Boolean(legend && w >= cardW + 8 && h >= cardH + 8)
+        const lx = entry.clipRect.max.x - cardW - 3
+        const ly = entry.clipRect.max.y - cardH - 3
+        const gradientStops = showLegend && !hasSwatches
+          ? [0, 0.25, 0.5, 0.75, 1].map((t) => {
+              const v = overlay.minValue + (overlay.maxValue - overlay.minValue) * t
+              const [r, g, b] = sampleHeatmapColor(v, overlay.minValue, overlay.maxValue, entry.palette, overlay.threshold, false)
+              return { offset: `${Math.round(t * 100)}%`, color: rgbCss(r, g, b) }
+            })
+          : []
         return (
           <g key={entry.viewId}>
             <defs>
               <clipPath id={clipId}>
                 <rect x={entry.clipRect.min.x} y={entry.clipRect.min.y} width={w} height={h} />
               </clipPath>
+              {gradientStops.length > 0 && (
+                <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
+                  {gradientStops.map((s) => (
+                    <stop key={s.offset} offset={s.offset} stopColor={s.color} />
+                  ))}
+                </linearGradient>
+              )}
             </defs>
             <g clipPath={`url(#${clipId})`}>
               {entry.polys.map((poly) => (
@@ -139,6 +171,68 @@ export function PlanScalarHeatmapLayer({ model, overlay, viewports }: Props) {
                   strokeWidth={poly.fail ? 0.45 : 0}
                 />
               ))}
+              {showLegend && legend && (
+                <g data-testid="plan-heatmap-legend" transform={`translate(${lx.toFixed(2)}, ${ly.toFixed(2)})`}>
+                  <rect
+                    x={0}
+                    y={0}
+                    width={cardW}
+                    height={cardH}
+                    rx={1.2}
+                    fill="#ffffff"
+                    fillOpacity={0.93}
+                    stroke="#334155"
+                    strokeWidth={0.3}
+                  />
+                  <text
+                    x={2.5}
+                    y={4.4}
+                    fontSize={2.6}
+                    fontWeight={700}
+                    fill="#0f172a"
+                    fontFamily="ui-sans-serif, system-ui, sans-serif"
+                  >
+                    {legend.title}
+                    {legend.unit ? ` (${legend.unit})` : ''}
+                  </text>
+                  {hasSwatches && legend.swatches ? (
+                    legend.swatches.map((sw, si) => (
+                      <g key={sw.label} transform={`translate(2.5, ${(6.6 + si * 4.4).toFixed(2)})`}>
+                        <rect x={0} y={0} width={3.6} height={2.4} rx={0.4} fill={sw.color} stroke="#0f172a" strokeWidth={0.15} />
+                        <text x={5.0} y={2.1} fontSize={2.2} fill="#1e293b" fontFamily="ui-sans-serif, system-ui, sans-serif">
+                          {sw.label}
+                        </text>
+                      </g>
+                    ))
+                  ) : (
+                    <g transform="translate(2.5, 6.4)">
+                      <rect x={0} y={0} width={cardW - 5} height={3.2} rx={0.5} fill={`url(#${gradId})`} stroke="#64748b" strokeWidth={0.18} />
+                      <text x={0} y={6.2} fontSize={2.1} fill="#334155" fontFamily="ui-sans-serif, system-ui, sans-serif">
+                        {legend.minLabel ?? String(overlay.minValue)}
+                      </text>
+                      {legend.thresholdLabel && (
+                        <text x={(cardW - 5) * 0.5} y={6.2} textAnchor="middle" fontSize={2.1} fill="#334155" fontFamily="ui-sans-serif, system-ui, sans-serif">
+                          {legend.thresholdLabel}
+                        </text>
+                      )}
+                      <text x={cardW - 5} y={6.2} textAnchor="end" fontSize={2.1} fill="#334155" fontFamily="ui-sans-serif, system-ui, sans-serif">
+                        {legend.maxLabel ?? String(overlay.maxValue)}
+                      </text>
+                    </g>
+                  )}
+                  {legend.note && (
+                    <text
+                      x={2.5}
+                      y={cardH - 2.1}
+                      fontSize={1.9}
+                      fill="#475569"
+                      fontFamily="ui-sans-serif, system-ui, sans-serif"
+                    >
+                      {legend.note.length > 52 ? `${legend.note.slice(0, 51)}…` : legend.note}
+                    </text>
+                  )}
+                </g>
+              )}
             </g>
           </g>
         )

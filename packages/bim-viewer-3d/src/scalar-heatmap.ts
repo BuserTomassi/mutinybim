@@ -18,6 +18,8 @@ export interface ScalarHeatmapCell {
   readonly yMm: number;
   /** Evaluation plane elevation in kernel mm (absolute Z). */
   readonly zMm: number;
+  /** Optional owning level ID so 2D floor/ceiling plans match by level before Z-band fallback. */
+  readonly levelId?: string;
   /** Cell footprint in kernel mm. */
   readonly widthMm: number;
   readonly depthMm: number;
@@ -29,6 +31,22 @@ export interface ScalarHeatmapCell {
   readonly fail?: boolean;
 }
 
+export interface ScalarHeatmapLegendSwatch {
+  readonly color: string;
+  readonly label: string;
+}
+
+export interface ScalarHeatmapLegend {
+  readonly title: string;
+  readonly unit?: string;
+  readonly minLabel?: string;
+  readonly maxLabel?: string;
+  readonly thresholdLabel?: string;
+  readonly note?: string;
+  /** Optional categorical swatches (e.g. Critical Path vs Other Runs) instead of a continuous bar. */
+  readonly swatches?: readonly ScalarHeatmapLegendSwatch[];
+}
+
 export interface ScalarHeatmapOverlay {
   readonly cells: readonly ScalarHeatmapCell[];
   readonly minValue: number;
@@ -38,6 +56,8 @@ export interface ScalarHeatmapOverlay {
   readonly palette?: ScalarHeatmapPalette;
   /** Mesh opacity in (0, 1]; default 0.72. */
   readonly opacity?: number;
+  /** Optional legend metadata rendered on 2D plans, sheets, and 3D HUDs. */
+  readonly legend?: ScalarHeatmapLegend;
 }
 
 const HEATMAP_Z_LIFT_MM = 12;

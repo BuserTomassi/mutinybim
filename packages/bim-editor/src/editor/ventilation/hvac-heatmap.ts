@@ -146,6 +146,7 @@ function rasterizeSpaceCells(
           xMm: round1(x),
           yMm: round1(y),
           zMm,
+          ...(el.levelId ? { levelId: el.levelId } : {}),
           widthMm: SPACE_CELL_MM,
           depthMm: SPACE_CELL_MM,
           value,
@@ -171,6 +172,7 @@ function rasterizeSpaceCells(
           xMm: round1(inside.x),
           yMm: round1(inside.y),
           zMm,
+          ...(el.levelId ? { levelId: el.levelId } : {}),
           widthMm: w,
           depthMm: d,
           value,
@@ -291,14 +293,6 @@ function buildLoadDensityHeatmap(
       ? ` (${nonConvexSpaces} non-convex space${nonConvexSpaces === 1 ? '' : 's'})`
       : ''
 
-  const overlay: ScalarHeatmapOverlay = {
-    cells,
-    minValue: minVal,
-    maxValue: maxVal,
-    palette: 'thermal',
-    opacity: 0.72,
-  }
-
   const legend: HvacHeatmapLegend = {
     title: kind === 'cooling' ? 'Cooling Load Density' : 'Heating Load Density',
     unit: 'Btu/h·ft²',
@@ -309,6 +303,21 @@ function buildLoadDensityHeatmap(
           note: `${nonConvexSpaces} non-convex space${nonConvexSpaces === 1 ? '' : 's'} detected in scope`,
         }
       : {}),
+  }
+
+  const overlay: ScalarHeatmapOverlay = {
+    cells,
+    minValue: minVal,
+    maxValue: maxVal,
+    palette: 'thermal',
+    opacity: 0.72,
+    legend: {
+      title: legend.title,
+      unit: legend.unit,
+      minLabel: `${minVal.toFixed(0)}`,
+      maxLabel: `${maxVal.toFixed(0)}`,
+      ...(legend.note ? { note: legend.note } : {}),
+    },
   }
 
   const totalText =
@@ -510,20 +519,28 @@ function buildPressurizationHeatmap(model: ModelState, levelId: ElementId | null
   }
 
   const maxAbs = Math.max(0.25, Math.ceil(peakAbsCfmPerFt2 * 4) / 4)
-  const overlay: ScalarHeatmapOverlay = {
-    cells,
-    minValue: -maxAbs,
-    maxValue: maxAbs,
-    palette: 'thermal',
-    opacity: 0.72,
-  }
-
   const legend: HvacHeatmapLegend = {
     title: 'Space Pressurization',
     unit: 'CFM/ft²',
     min: -maxAbs,
     max: maxAbs,
     note: 'Blue = negative (−), yellow = neutral (0), warm orange/red = positive (+); red outline = target mismatch',
+  }
+
+  const overlay: ScalarHeatmapOverlay = {
+    cells,
+    minValue: -maxAbs,
+    maxValue: maxAbs,
+    palette: 'thermal',
+    opacity: 0.72,
+    legend: {
+      title: legend.title,
+      unit: legend.unit,
+      minLabel: `-${maxAbs.toFixed(2)}`,
+      thresholdLabel: '0.00',
+      maxLabel: `+${maxAbs.toFixed(2)}`,
+      note: 'Blue = neg (−), Red = pos (+)',
+    },
   }
 
   const buildingNet = netCfm(report.building)
@@ -682,6 +699,7 @@ function buildDuctVelocityHeatmap(model: ModelState, levelId: ElementId | null):
       xMm: strip.xMm,
       yMm: strip.yMm,
       zMm: strip.zMm,
+      ...(seg.levelId ? { levelId: seg.levelId } : {}),
       widthMm: strip.widthMm,
       depthMm: strip.depthMm,
       rotationDeg: strip.rotationDeg,
@@ -703,20 +721,28 @@ function buildDuctVelocityHeatmap(model: ModelState, levelId: ElementId | null):
   const avgVelocityFpm = flowingSegmentCount > 0 ? sumFlowingVelocityFpm / flowingSegmentCount : 0
   const maxVal = Math.max(DUCT_HIGH_VELOCITY_FPM, Math.ceil(maxVelocityFpm / 100) * 100)
 
-  const overlay: ScalarHeatmapOverlay = {
-    cells,
-    minValue: 0,
-    maxValue: maxVal,
-    palette: 'thermal',
-    opacity: 0.82,
-  }
-
   const legend: HvacHeatmapLegend = {
     title: 'Duct Air Velocity',
     unit: 'FPM',
     min: 0,
     max: maxVal,
     note: `Red outline flags high-velocity noisy runs (> ${fmtInt(DUCT_HIGH_VELOCITY_FPM)} FPM)`,
+  }
+
+  const overlay: ScalarHeatmapOverlay = {
+    cells,
+    minValue: 0,
+    maxValue: maxVal,
+    palette: 'thermal',
+    opacity: 0.82,
+    legend: {
+      title: legend.title,
+      unit: legend.unit,
+      minLabel: '0',
+      thresholdLabel: `${fmtInt(DUCT_HIGH_VELOCITY_FPM)}`,
+      maxLabel: `${fmtInt(maxVal)}`,
+      note: `Red outline > ${fmtInt(DUCT_HIGH_VELOCITY_FPM)} FPM`,
+    },
   }
 
   const summary =
@@ -756,9 +782,45 @@ function buildDuctCriticalPathHeatmap(model: ModelState, levelId: ElementId | nu
   }
 
   const criticalIdsBySystem = new Map<ElementId, ReadonlySet<ElementId>>()
+  // When a critical path leaves a long trunk segment via a mid-span branch takeoff fitting
+  // (e.g. conical tap along an unsplit trunk), trim the highlighted portion to the takeoff
+  // junction so the critical path stops cleanly at the branch instead of overshooting.
+  const criticalSplitBySegId = new Map<
+    ElementId,
+    { readonly upstreamAtStart: boolean; readonly tapFraction: number }
+  >()
+
   for (const [sysId, report] of reportBySystemId) {
     if (!report.calculable || report.criticalPath.length === 0) continue
     criticalIdsBySystem.set(sysId, new Set(report.criticalPath.map((step) => step.elementId)))
+    for (let i = 0; i < report.criticalPath.length - 1; i++) {
+      const curr = model.elements[report.criticalPath[i]!.elementId]
+      const next = model.elements[report.criticalPath[i + 1]!.elementId]
+      if (curr?.kind !== 'run_segment' || next?.kind !== 'run_fitting') continue
+      const dx = curr.end.x - curr.start.x
+      const dy = curr.end.y - curr.start.y
+      const lenSq = dx * dx + dy * dy
+      if (lenSq < 1) continue
+      const tapT = ((next.position.x - curr.start.x) * dx + (next.position.y - curr.start.y) * dy) / lenSq
+      if (tapT <= 0.03 || tapT >= 0.97) continue
+      // Determine whether the upstream entry into `curr` is closer to `start` or `end`.
+      let upstreamAtStart = true
+      if (i > 0) {
+        const prev = model.elements[report.criticalPath[i - 1]!.elementId]
+        const prevPt =
+          prev?.kind === 'run_fitting'
+            ? prev.position
+            : prev?.kind === 'run_segment'
+              ? { x: (prev.start.x + prev.end.x) * 0.5, y: (prev.start.y + prev.end.y) * 0.5 }
+              : null
+        if (prevPt) {
+          const dStart = Math.hypot(prevPt.x - curr.start.x, prevPt.y - curr.start.y)
+          const dEnd = Math.hypot(prevPt.x - curr.end.x, prevPt.y - curr.end.y)
+          upstreamAtStart = dStart <= dEnd
+        }
+      }
+      criticalSplitBySegId.set(curr.id, { upstreamAtStart, tapFraction: tapT })
+    }
   }
 
   const cells: ScalarHeatmapCell[] = []
@@ -770,17 +832,46 @@ function buildDuctCriticalPathHeatmap(model: ModelState, levelId: ElementId | nu
     const isCritical = criticalIdsBySystem.get(seg.systemId)?.has(seg.id) ?? false
     if (isCritical) criticalSegmentCount += 1
 
-    const strip = segmentToStrip(seg, levelElevById.get(seg.levelId) ?? 0)
-    cells.push({
-      xMm: strip.xMm,
-      yMm: strip.yMm,
-      zMm: strip.zMm,
-      widthMm: strip.widthMm,
-      depthMm: strip.depthMm,
-      rotationDeg: strip.rotationDeg,
-      value: isCritical ? NON_CRITICAL_VALUE : CRITICAL_PATH_VALUE,
-      fail: isCritical,
-    })
+    const levelElev = levelElevById.get(seg.levelId) ?? 0
+    const strip = segmentToStrip(seg, levelElev)
+    const split = isCritical ? criticalSplitBySegId.get(seg.id) : undefined
+    if (split && strip.widthMm > 10) {
+      const dx = seg.end.x - seg.start.x
+      const dy = seg.end.y - seg.start.y
+      const tapX = seg.start.x + dx * split.tapFraction
+      const tapY = seg.start.y + dy * split.tapFraction
+      const parts: readonly { ax: number; ay: number; bx: number; by: number; crit: boolean }[] = [
+        { ax: seg.start.x, ay: seg.start.y, bx: tapX, by: tapY, crit: split.upstreamAtStart },
+        { ax: tapX, ay: tapY, bx: seg.end.x, by: seg.end.y, crit: !split.upstreamAtStart },
+      ]
+      for (const p of parts) {
+        const subLen = Math.hypot(p.bx - p.ax, p.by - p.ay)
+        if (subLen < 1) continue
+        cells.push({
+          xMm: round1((p.ax + p.bx) * 0.5),
+          yMm: round1((p.ay + p.by) * 0.5),
+          zMm: strip.zMm,
+          ...(seg.levelId ? { levelId: seg.levelId } : {}),
+          widthMm: round1(subLen),
+          depthMm: strip.depthMm,
+          rotationDeg: strip.rotationDeg,
+          value: p.crit ? NON_CRITICAL_VALUE : CRITICAL_PATH_VALUE,
+          fail: p.crit,
+        })
+      }
+    } else {
+      cells.push({
+        xMm: strip.xMm,
+        yMm: strip.yMm,
+        zMm: strip.zMm,
+        ...(seg.levelId ? { levelId: seg.levelId } : {}),
+        widthMm: strip.widthMm,
+        depthMm: strip.depthMm,
+        rotationDeg: strip.rotationDeg,
+        value: isCritical ? NON_CRITICAL_VALUE : CRITICAL_PATH_VALUE,
+        fail: isCritical,
+      })
+    }
   }
 
   const calculableReports: SystemPressureReport[] = []
@@ -799,6 +890,14 @@ function buildDuctCriticalPathHeatmap(model: ModelState, levelId: ElementId | nu
     governing?.criticalPath[governing.criticalPath.length - 1]?.label ??
     '—'
 
+  const legend: HvacHeatmapLegend = {
+    title: 'Duct Critical Path',
+    unit: 'in. w.g.',
+    min: 0,
+    max: governingEspInWc,
+    note: 'Highlighted runs lie on each duct system’s governing static-pressure critical path',
+  }
+
   const overlay: ScalarHeatmapOverlay = {
     cells,
     minValue: 0,
@@ -806,14 +905,17 @@ function buildDuctCriticalPathHeatmap(model: ModelState, levelId: ElementId | nu
     threshold: CRITICAL_PATH_THRESHOLD,
     palette: 'pass_fail',
     opacity: 0.92,
-  }
-
-  const legend: HvacHeatmapLegend = {
-    title: 'Duct Critical Path',
-    unit: 'in. w.g.',
-    min: 0,
-    max: governingEspInWc,
-    note: 'Highlighted runs lie on each duct system’s governing static-pressure critical path',
+    legend: {
+      title: 'Duct Critical Path',
+      unit: 'in. w.g.',
+      note: governing
+        ? `Governing: ${governing.rootLabel || governing.systemName} ${governing.systemName} (${governingEspInWc.toFixed(2)} in. w.g.)`
+        : 'Static-pressure critical path',
+      swatches: [
+        { color: '#dc2626', label: 'Critical Path (Governing ESP)' },
+        { color: '#16a34a', label: 'Non-Critical Branch / Trunk' },
+      ],
+    },
   }
 
   const perSystemText = calculableReports
