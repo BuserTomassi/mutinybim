@@ -430,7 +430,7 @@ function recordLegacyThermalWarning(reg: MaterialRegistry, elementId: string | u
 function ensureMaterialLayer(reg: MaterialRegistry, materialId: string, thicknessMm: number): string {
   const mat: MaterialDef | null = materialOf(materialId);
   const thicknessM = roundN(Math.max(0.001, thicknessMm / 1000), 4);
-  const safeMatId = sanitizeEpName(`${materialId}_${Math.round(thicknessMm)}mm`);
+  const safeMatId = sanitizeEpName(`${materialId}_t${Math.round(thicknessMm)}`);
   if (mat && typeof mat.thermalConductivityWPerMK === "number" && mat.thermalConductivityWPerMK > 0) {
     if (!reg.materials[safeMatId]) {
       const solarAbs = mat.reflectance !== undefined ? roundN(Math.max(0.05, Math.min(0.98, 1 - mat.reflectance)), 3) : 0.7;
