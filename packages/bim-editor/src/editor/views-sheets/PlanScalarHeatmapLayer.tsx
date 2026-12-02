@@ -2,7 +2,7 @@
 'use client'
 
 import { useMemo } from 'react'
-import { modelToPaper, type ModelState, type ViewElement, type ViewFrame, type Vec2 } from '@permitzip/bim-kernel'
+import { elementsOfKind, modelToPaper, type ModelState, type ViewElement, type ViewFrame, type Vec2 } from '@permitzip/bim-kernel'
 import { sampleHeatmapColor, type ScalarHeatmapCell, type ScalarHeatmapOverlay } from '@permitzip/bim-viewer-3d'
 
 export interface PlanOverlayViewport {
@@ -20,9 +20,7 @@ const PLAN_VIEW_TYPES: ReadonlySet<string> = new Set(['floor_plan', 'ceiling_pla
 
 /** Resolve the nominal elevation range [minZ, maxZ) in kernel mm for a 2D plan view so L2 cells don't bleed onto L1 plans. */
 function levelBandMm(model: ModelState, view: ViewElement): readonly [number, number] | null {
-  const levels = Object.values(model.elements)
-    .filter((el): el is Extract<typeof el, { kind: 'level' }> => el.kind === 'level')
-    .sort((a, b) => a.elevationMm - b.elevationMm)
+  const levels = [...elementsOfKind(model.elements, 'level')].sort((a, b) => a.elevationMm - b.elevationMm)
   if (levels.length === 0) return null
 
   const refLevel = view.props?.level
