@@ -2960,6 +2960,68 @@ function buildShowcase(modelId: string): ModelState {
       },
     },
 
+    // ---- Sheet M-302: Live Color-Coded HVAC Thermal & Duct Analysis Plans (#354) ----
+    {
+      type: "create_view",
+      viewId: "view-mech-l1-cooling",
+      name: "Level 1 — Cooling Load Density",
+      viewType: "floor_plan",
+      crop: { min: pt(-2 * FT, -7 * FT), max: pt(W_ALL + 2 * FT, D_ALL + 2 * FT) },
+      props: {
+        level: "Level 1",
+        scale: 80,
+        viewTemplateId: "vt-mech-hvac",
+        hiddenElementIds: ["cafe-island-l1"],
+        hvacOverlay: { mode: "cooling_density", showLegend: true, showLabels: true },
+      },
+    },
+    {
+      type: "create_view",
+      viewId: "view-mech-l1-critical",
+      name: "Level 1 — Duct Critical Path",
+      viewType: "floor_plan",
+      crop: { min: pt(-2 * FT, -7 * FT), max: pt(W_ALL + 2 * FT, D_ALL + 2 * FT) },
+      props: {
+        level: "Level 1",
+        scale: 80,
+        viewTemplateId: "vt-mech-hvac",
+        hiddenElementIds: ["cafe-island-l1"],
+        hvacOverlay: { mode: "duct_critical_path", showLegend: true, showLabels: true },
+      },
+    },
+    {
+      type: "create_view",
+      viewId: "view-mech-l1-velocity",
+      name: "Level 1 — Duct Air Velocity",
+      viewType: "floor_plan",
+      crop: { min: pt(-2 * FT, -7 * FT), max: pt(W_ALL + 2 * FT, D_ALL + 2 * FT) },
+      props: {
+        level: "Level 1",
+        scale: 80,
+        viewTemplateId: "vt-mech-hvac",
+        hiddenElementIds: ["cafe-island-l1"],
+        hvacOverlay: { mode: "duct_velocity", showLegend: true, showLabels: true },
+      },
+    },
+    {
+      type: "create_view",
+      viewId: "view-mech-l2-cooling",
+      name: "Level 2 — Cooling Load Density",
+      viewType: "floor_plan",
+      crop: { min: pt(-2 * FT, -7 * FT), max: pt(W_ALL + 2 * FT, D_ALL + 2 * FT) },
+      props: {
+        level: "Level 2",
+        scale: 80,
+        viewTemplateId: "vt-mech-hvac",
+        hvacOverlay: { mode: "cooling_density", showLegend: true, showLabels: true },
+      },
+    },
+    { type: "create_sheet", sheetId: "sheet-m302", number: "M-302", name: "HVAC THERMAL & DUCT ANALYSIS", discipline: "mechanical", group: "Mechanical", sortOrder: 404 },
+    { type: "place_viewport", viewportId: "vp-m302-l1-cool", sheetId: "sheet-m302", viewId: "view-mech-l1-cooling", center: { x: 225, y: 170 } },
+    { type: "place_viewport", viewportId: "vp-m302-l1-crit", sheetId: "sheet-m302", viewId: "view-mech-l1-critical", center: { x: 595, y: 170 } },
+    { type: "place_viewport", viewportId: "vp-m302-l1-vel", sheetId: "sheet-m302", viewId: "view-mech-l1-velocity", center: { x: 225, y: 425 } },
+    { type: "place_viewport", viewportId: "vp-m302-l2-cool", sheetId: "sheet-m302", viewId: "view-mech-l2-cooling", center: { x: 595, y: 425 } },
+
     // ---- Electrical Views & Sheets (E-101 L1 & L2/Roof Power + Panels; E-102 Separate Lighting & Controls Plans; E-201 One-Line + Controls Diagram + Schedules) ----
     {
       type: "create_view",

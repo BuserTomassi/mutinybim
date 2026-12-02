@@ -137,6 +137,7 @@ Air and hydronic networks served by equipment; ventilation and pressurization.
 | Symbols | 12 |
 | Tag field aliases | 1 |
 | Tag style presets | 4 |
+| View graphics | 1 |
 
 ### Fire protection
 

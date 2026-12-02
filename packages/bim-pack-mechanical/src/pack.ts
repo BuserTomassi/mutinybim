@@ -39,8 +39,9 @@ import { MECHANICAL_END_TYPES } from "./connections/end-types";
 import { MECHANICAL_KINDS, TERMINAL_AIRFLOW_COMMAND } from "./kinds";
 import { MECHANICAL_LEGACY_COMMANDS } from "./legacy-commands";
 import { MECHANICAL_DISCIPLINES } from "./disciplines";
-import { DIAGRAM_GRAPH_POINT, DIAGRAM_LAYOUT_POINT, MEASURE_RULE_POINT } from "@permitzip/bim-kernel";
+import { DIAGRAM_GRAPH_POINT, DIAGRAM_LAYOUT_POINT, MEASURE_RULE_POINT, VIEW_GRAPHICS_POINT } from "@permitzip/bim-kernel";
 import { AIR_SCHEMATIC_GRAPH_ROW, AIR_SCHEMATIC_LAYOUT_ROW } from "./diagrams/air-schematic";
+import { HVAC_PLAN_OVERLAY_ROW } from "./diagrams/hvac-plan-overlay";
 import { MECHANICAL_CONNECTOR_FACE_ROWS } from "./connections/taps-faces";
 import { MECHANICAL_ROUTE_RULES } from "./constraints/rated-crossings";
 import { MECHANICAL_DESIGN_LIMIT_DEFAULTS } from "./design-limits";
@@ -160,6 +161,7 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(MEASURE_RULE_POINT, [MECHANICAL_MEASURE_RULE]),
   contribute(DIAGRAM_GRAPH_POINT, [AIR_SCHEMATIC_GRAPH_ROW]),
   contribute(DIAGRAM_LAYOUT_POINT, [AIR_SCHEMATIC_LAYOUT_ROW]),
+  contribute(VIEW_GRAPHICS_POINT, [HVAC_PLAN_OVERLAY_ROW]),
   contribute(SYMBOL_POINT, MECHANICAL_DETAIL_SYMBOLS),
   contribute(LIBRARY_ROWS_POINT, [...MECHANICAL_SCHEDULE_TEMPLATES, ...MECHANICAL_KEYNOTE_TABLES]),
 ];
