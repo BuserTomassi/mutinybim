@@ -63,9 +63,12 @@ const MIN_SHADING_AREA_M2 = 0.01;
 /** Probe distances (mm) past an edge to detect adjacent spaces, matching `boundary-facts.ts`. */
 const PROBES_MM = [60, 160, 320, 640] as const;
 
-const U_VALUE_KEYS = ["architecture.thermal_transmittance", "thermal.u_value", "arch.u_value", "glazing.u_value", "u_value", "u_factor"] as const;
-const R_VALUE_KEYS = ["architecture.r_value", "thermal.r_value", "arch.r_value", "r_value"] as const;
-const SHGC_KEYS = ["architecture.shgc", "thermal.shgc", "arch.shgc", "glazing.shgc", "shgc"] as const;
+const U_VALUE_KEYS = ["thermal.u_value", "glazing.u_value", "u_value", "u_factor"] as const;
+const U_VALUE_SUFFIXES = [".thermal_transmittance", ".u_value", ".u_factor"] as const;
+const R_VALUE_KEYS = ["thermal.r_value", "r_value"] as const;
+const R_VALUE_SUFFIXES = [".r_value"] as const;
+const SHGC_KEYS = ["thermal.shgc", "glazing.shgc", "shgc"] as const;
+const SHGC_SUFFIXES = [".shgc"] as const;
 
 // ---------------------------------------------------------------- public types
 
@@ -791,11 +794,35 @@ function originElementId(o: SurfaceOrigin): ElementId | undefined {
   return undefined;
 }
 
-function readFirstValue(elements: Elements, el: BimElement, keys: readonly string[]): unknown {
+function findNamespacedSuffixValue(elements: Elements, el: BimElement, suffixes: readonly string[]): unknown {
+  if (!isCoreElement(el)) return undefined;
+  const checkMap = (vals: Readonly<Record<string, unknown>> | undefined): unknown => {
+    if (!vals) return undefined;
+    for (const suf of suffixes) {
+      for (const [k, v] of Object.entries(vals)) {
+        if (k.endsWith(suf) && v !== undefined) return v;
+      }
+    }
+    return undefined;
+  };
+  const direct = checkMap(el.values);
+  if (direct !== undefined) return direct;
+  if (el.typeId !== undefined) {
+    const typeEl = elements[el.typeId];
+    if (typeEl && isCoreElement(typeEl)) {
+      const fromType = checkMap(typeEl.values);
+      if (fromType !== undefined) return fromType;
+    }
+  }
+  return undefined;
+}
+
+function readFirstValue(elements: Elements, el: BimElement, keys: readonly string[], suffixes?: readonly string[]): unknown {
   for (const key of keys) {
     const v = elementTypeValue(elements, el, key);
     if (v !== undefined) return v;
   }
+  if (suffixes && suffixes.length > 0) return findNamespacedSuffixValue(elements, el, suffixes);
   return undefined;
 }
 
@@ -863,7 +890,7 @@ export function resolveSpaceVerticalBounds(
     if (!hasRoofAbove && at.structureAbove && at.structureAbove.elevationMm > baseElevationMm + LEN_EPS_MM && at.structureAbove.source.kind === "slab") {
       const slabEl = elements[at.structureAbove.source.id];
       if (slabEl?.kind === "slab") {
-        const slabFn = elementTypeValue(elements, slabEl, "architecture.slab_function");
+        const slabFn = readFirstValue(elements, slabEl, ["slab_function"], [".slab_function"]);
         const slabLvl = elementLevel(elements, slabEl);
         if (slabFn === "ROOF" || (slabLvl !== null && isRoofDatumLevel(slabLvl))) {
           hasRoofAbove = true;
@@ -1129,8 +1156,8 @@ function extractSubSurfacesForWallEdge(
       }
     }
 
-    const uValue = parseThermalTextValue(readFirstValue(elements, el, U_VALUE_KEYS), "u_value");
-    const shgc = parseThermalTextValue(readFirstValue(elements, el, SHGC_KEYS), "shgc");
+    const uValue = parseThermalTextValue(readFirstValue(elements, el, U_VALUE_KEYS, U_VALUE_SUFFIXES), "u_value");
+    const shgc = parseThermalTextValue(readFirstValue(elements, el, SHGC_KEYS, SHGC_SUFFIXES), "shgc");
 
     candidates.push({
       elementId: el.id,
@@ -1554,8 +1581,8 @@ function extractOutlineSurfaces(
     const layerSetId = materialLayerSetIdOf(elements, host);
     const layerSet = layerSetId && opts?.materialLayerSets ? opts.materialLayerSets.get(layerSetId) : undefined;
     const assemblyThermal = layerSet ? assemblyThermalSummary(layerSet) : undefined;
-    const rawU = host ? readFirstValue(elements, host, U_VALUE_KEYS) : undefined;
-    const rawR = host ? readFirstValue(elements, host, R_VALUE_KEYS) : undefined;
+    const rawU = host ? readFirstValue(elements, host, U_VALUE_KEYS, U_VALUE_SUFFIXES) : undefined;
+    const rawR = host ? readFirstValue(elements, host, R_VALUE_KEYS, R_VALUE_SUFFIXES) : undefined;
 
     surfaces.push({
       id: wallId,
