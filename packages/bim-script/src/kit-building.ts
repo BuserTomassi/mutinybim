@@ -11,6 +11,9 @@ import {
   builtinPartType,
   ceilingGrid,
   ceilingGridCellCenter,
+  elementsOfKind,
+  extractModelAnalyticalBoundaries,
+  extractSpaceAnalyticalBoundaries,
   isCoreElement,
   lengthText,
   nearestWallFace,
@@ -24,6 +27,7 @@ import {
   wallFaceFrame,
   wallFaceSideToward,
   wallStationOf,
+  type AnalyticalSurface,
   type AssemblyThermalSummary,
   type Ceiling,
   type CeilingGrid,
@@ -35,9 +39,11 @@ import {
   type SiteCrs,
   type SiteLinearUnit,
   type SurfaceSample,
+  type ReflexVertex,
   type SiteClimateRef,
   type SiteDesignCondition,
   type SiteLocation,
+  type SpaceAnalyticalBoundaries,
   type SurfacesAtResult,
   type SyncStorey,
   type Wall,
@@ -1489,7 +1495,194 @@ export const building = {
       ...(designConditions !== undefined ? { designConditions } : {}),
     });
   },
+
+  /**
+   * Extracts deterministic 3D analytical space boundaries (walls, floors,
+   * roofs/ceilings, hosted sub-surfaces, outward normals, net/gross areas,
+   * WWR, watertight closure, and reflex corners) for one space or every
+   * footprinted space in the model.
+   */
+  spaceBoundaries(ctx: ScriptContext, spaceId?: string): SpaceAnalyticalBoundaries | BuildingSpaceBoundariesReport {
+    return onWorking(ctx, "building.spaceBoundaries", (model) => {
+      if (spaceId !== undefined) {
+        const one = extractSpaceAnalyticalBoundaries(model, asElementId(spaceId));
+        if (!one) {
+          throw new ScriptRunError(
+            `Space "${spaceId}" has no analytical boundary geometry (missing space or empty footprint). Include "space", "wall", "slab", and "opening" in reads.kinds.`,
+          );
+        }
+        return one;
+      }
+      const all = extractModelAnalyticalBoundaries(model);
+      return {
+        spaces: all.spaces,
+        shadingSurfaces: all.shadingSurfaces,
+        totals: all.totals,
+      };
+    });
+  },
+
+  /**
+   * Runs a model-wide building-envelope and thermal-readiness audit over all
+   * extracted 3D space boundaries: flags non-convex spaces (reflex corners),
+   * unclosed spaces, ambiguous default heights, legacy text thermal values
+   * (e.g. text glazing U-values needing upgrade), out-of-bounds or overlapping
+   * hosted openings, and per-space / overall WWR.
+   */
+  envelopeAudit(ctx: ScriptContext): EnvelopeAuditReport {
+    return onWorking(ctx, "building.envelopeAudit", (model) => {
+      const extracted = extractModelAnalyticalBoundaries(model);
+      const nonConvexSpaces: EnvelopeAuditReport["nonConvexSpaces"][number][] = [];
+      const ambiguousHeightSpaces: EnvelopeAuditReport["ambiguousHeightSpaces"][number][] = [];
+      const legacyThermalValues: EnvelopeAuditReport["legacyThermalValues"][number][] = [];
+      const openingGeometryIssues: EnvelopeAuditReport["openingGeometryIssues"][number][] = [];
+      const seenLegacy = new Set<string>();
+      const seenOpening = new Set<string>();
+
+      for (const sp of extracted.spaces) {
+        if (!sp.isConvex && sp.reflexVertices.length > 0) {
+          nonConvexSpaces.push({
+            spaceId: sp.spaceId,
+            spaceNumber: sp.spaceNumber,
+            spaceName: sp.spaceName,
+            reflexVertices: sp.reflexVertices,
+          });
+        }
+        if (sp.verticalBounds.isAmbiguousDefault) {
+          ambiguousHeightSpaces.push({
+            spaceId: sp.spaceId,
+            spaceNumber: sp.spaceNumber,
+            spaceName: sp.spaceName,
+            fallbackHeightMm: sp.verticalBounds.heightMm,
+          });
+        }
+        for (const surf of sp.surfaces) {
+          if (surf.sourceElementId) {
+            for (const [field, tv] of [
+              ["uValue", surf.uValue],
+              ["rValue", surf.rValue],
+            ] as const) {
+              if (tv?.needsUpgrade) {
+                const key = `${surf.sourceElementId}:${field}`;
+                if (!seenLegacy.has(key)) {
+                  seenLegacy.add(key);
+                  legacyThermalValues.push({
+                    elementId: surf.sourceElementId,
+                    surfaceCategory: surf.category,
+                    field,
+                    originalText: tv.originalText ?? "",
+                    ...(tv.parsedNumericSi !== undefined ? { parsedNumericSi: tv.parsedNumericSi } : {}),
+                  });
+                }
+              }
+            }
+          }
+          for (const sub of surf.subSurfaces) {
+            for (const [field, tv] of [
+              ["uValue", sub.uValue],
+              ["shgc", sub.shgc],
+            ] as const) {
+              if (tv.needsUpgrade) {
+                const key = `${sub.elementId}:${field}`;
+                if (!seenLegacy.has(key)) {
+                  seenLegacy.add(key);
+                  legacyThermalValues.push({
+                    elementId: sub.elementId,
+                    surfaceCategory: sub.openingType,
+                    field,
+                    originalText: tv.originalText ?? "",
+                    ...(tv.parsedNumericSi !== undefined ? { parsedNumericSi: tv.parsedNumericSi } : {}),
+                  });
+                }
+              }
+            }
+            if ((!sub.withinHostBounds || sub.overlapsSiblingIds.length > 0) && !seenOpening.has(sub.elementId)) {
+              seenOpening.add(sub.elementId);
+              openingGeometryIssues.push({
+                elementId: sub.elementId,
+                hostSurfaceId: sub.hostSurfaceId,
+                withinHostBounds: sub.withinHostBounds,
+                overlapsSiblingIds: sub.overlapsSiblingIds,
+              });
+            }
+          }
+        }
+      }
+
+      const unclosedSpaces: EnvelopeAuditReport["unclosedSpaces"][number][] = [];
+      for (const sp of elementsOfKind(model.elements, "space")) {
+        if (sp.bounds.kind === "none") {
+          unclosedSpaces.push({ spaceId: sp.id, spaceNumber: sp.number, spaceName: sp.name, reason: "no_outline" });
+        } else if (sp.bounds.kind === "bounded" && sp.bounds.open) {
+          unclosedSpaces.push({ spaceId: sp.id, spaceNumber: sp.number, spaceName: sp.name, reason: "open_boundary" });
+        }
+      }
+
+      return {
+        totals: {
+          ...extracted.totals,
+          shadingSurfaceCount: extracted.shadingSurfaces.length,
+        },
+        nonConvexSpaces,
+        unclosedSpaces,
+        ambiguousHeightSpaces,
+        legacyThermalValues,
+        openingGeometryIssues,
+      };
+    });
+  },
 };
+
+export interface BuildingSpaceBoundariesReport {
+  readonly spaces: readonly SpaceAnalyticalBoundaries[];
+  readonly shadingSurfaces: readonly AnalyticalSurface[];
+  readonly totals: {
+    readonly spaceCount: number;
+    readonly floorAreaM2: number;
+    readonly volumeM3: number;
+    readonly exteriorWallGrossAreaM2: number;
+    readonly exteriorWallNetAreaM2: number;
+    readonly windowAreaM2: number;
+    readonly wwr: number;
+    readonly watertightCount: number;
+    readonly nonConvexCount: number;
+  };
+}
+
+export interface EnvelopeAuditReport {
+  readonly totals: BuildingSpaceBoundariesReport["totals"] & { readonly shadingSurfaceCount: number };
+  readonly nonConvexSpaces: readonly {
+    readonly spaceId: string;
+    readonly spaceNumber: string;
+    readonly spaceName: string;
+    readonly reflexVertices: readonly ReflexVertex[];
+  }[];
+  readonly unclosedSpaces: readonly {
+    readonly spaceId: string;
+    readonly spaceNumber: string;
+    readonly spaceName: string;
+    readonly reason: "no_outline" | "open_boundary";
+  }[];
+  readonly ambiguousHeightSpaces: readonly {
+    readonly spaceId: string;
+    readonly spaceNumber: string;
+    readonly spaceName: string;
+    readonly fallbackHeightMm: number;
+  }[];
+  readonly legacyThermalValues: readonly {
+    readonly elementId: string;
+    readonly surfaceCategory: string;
+    readonly field: "uValue" | "rValue" | "shgc";
+    readonly originalText: string;
+    readonly parsedNumericSi?: number;
+  }[];
+  readonly openingGeometryIssues: readonly {
+    readonly elementId: string;
+    readonly hostSurfaceId: string;
+    readonly withinHostBounds: boolean;
+    readonly overlapsSiblingIds: readonly string[];
+  }[];
+}
 
 export interface SiteLocationSpec {
   readonly latitudeDeg: number;

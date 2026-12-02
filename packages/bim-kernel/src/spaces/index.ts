@@ -1,5 +1,6 @@
 export * from "./types";
 export * from "./space-geometry";
+export * from "./analytical-boundaries";
 export * from "./space-use";
 export * from "./space-index";
 export * from "./space-density";

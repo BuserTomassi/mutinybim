@@ -328,7 +328,15 @@ describe("availability", () => {
   it("names the rules that can't run on this model yet, and why", () => {
     const e = engineFor(new Model().head);
     const off = e.availability(config({ ruleset: "issue" })).filter((r) => !r.available);
-    expect(off.map((r) => r.rule).sort()).toEqual(["clearance-intrusion", "level-name-mismatch", "no-host", "stack-base-branch-too-close", "stale-print-before-issue"]);
+    expect(off.map((r) => r.rule).sort()).toEqual([
+      "clearance-intrusion",
+      "envelope-missing-thermal-data",
+      "envelope-missing-thermal-zone",
+      "level-name-mismatch",
+      "no-host",
+      "stack-base-branch-too-close",
+      "stale-print-before-issue",
+    ]);
     for (const r of off) expect(r.reason).toBeTruthy();
   });
 });

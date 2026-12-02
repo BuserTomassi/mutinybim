@@ -1,6 +1,7 @@
 import { connectorRules } from "./connector-integrity";
 import { coordinationRules } from "./packs/coordination";
 import { documentRules } from "./packs/documents";
+import { envelopeRules } from "./packs/envelope";
 import { placementRules } from "./packs/placement";
 import { requirementRules } from "./packs/requirements";
 import { questionRules } from "./packs/questions";
@@ -25,6 +26,7 @@ const BUILTIN_GROUPS: readonly (readonly [readonly RuleDef[], number])[] = [
   [questionRules, 1100],
   [typicalRules, 1200],
   [connectorRules, 1250],
+  [envelopeRules, 1260],
 ];
 
 /** Every built-in rule, v1, in the order they run. */
