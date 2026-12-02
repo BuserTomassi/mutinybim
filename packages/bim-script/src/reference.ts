@@ -1577,6 +1577,107 @@ export interface SiteCrsSpec {
   readonly linearUnit?: "m" | "ft" | "ftUS"; readonly gridScaleFactor?: number;
   readonly benchmarks?: readonly SiteCrsBenchmarkSpec[];
 }
+export interface ReflexVertex {
+  readonly index: number;
+  readonly point: { readonly x: number; readonly y: number };
+  readonly interiorAngleDeg: number;
+}
+export interface ParsedThermalValue {
+  readonly kind: "u_value" | "r_value" | "shgc";
+  readonly source: "numeric" | "legacy_text" | "unparseable_text" | "missing";
+  readonly parsedNumericSi?: number;
+  readonly originalText?: string;
+  readonly needsUpgrade: boolean;
+  readonly detectedUnit?: string;
+}
+export interface SpaceVerticalBounds {
+  readonly baseElevationMm: number;
+  readonly topElevationMm: number;
+  readonly heightMm: number;
+  readonly source: "ceiling_height" | "slab_to_slab" | "roof_surface" | "ceiling_surface" | "level_to_level" | "wall_height" | "default";
+  readonly hasRoofAbove: boolean;
+  readonly roofElementId?: string;
+  readonly ceilingElementId?: string;
+  readonly isAmbiguousDefault: boolean;
+}
+export interface AnalyticalSubSurface {
+  readonly id: string;
+  readonly elementId: string;
+  readonly hostSurfaceId: string;
+  readonly openingType: string;
+  readonly role: "fill" | "open";
+  readonly verticesMm: readonly (readonly [number, number, number])[];
+  readonly normal: readonly [number, number, number];
+  readonly grossAreaM2: number;
+  readonly widthMm: number;
+  readonly heightMm: number;
+  readonly sillMm: number;
+  readonly alongStartMm: number;
+  readonly alongEndMm: number;
+  readonly withinHostBounds: boolean;
+  readonly overlapsSiblingIds: readonly string[];
+  readonly uValue: ParsedThermalValue;
+  readonly shgc: ParsedThermalValue;
+}
+export interface AnalyticalSurface {
+  readonly id: string;
+  readonly spaceId?: string;
+  readonly category: "exterior_wall" | "interior_wall" | "air_wall" | "floor_ground" | "floor_interior" | "floor_exterior" | "roof" | "ceiling" | "shading";
+  readonly adjacency: { readonly kind: "outside" } | { readonly kind: "ground" } | { readonly kind: "adiabatic" } | { readonly kind: "surface"; readonly adjacentSpaceId: string };
+  readonly verticesMm: readonly (readonly [number, number, number])[];
+  readonly normal: readonly [number, number, number];
+  readonly grossAreaM2: number;
+  readonly netAreaM2: number;
+  readonly tiltDeg: number;
+  readonly azimuthDeg: number;
+  readonly sourceElementId?: string;
+  readonly materialLayerSetId?: string;
+  readonly assemblyThermal?: AssemblyThermalSummary;
+  readonly uValue?: ParsedThermalValue;
+  readonly rValue?: ParsedThermalValue;
+  readonly subSurfaces: readonly AnalyticalSubSurface[];
+}
+export interface SpaceAnalyticalBoundaries {
+  readonly spaceId: string;
+  readonly spaceNumber: string;
+  readonly spaceName: string;
+  readonly levelId?: string;
+  readonly verticalBounds: SpaceVerticalBounds;
+  readonly surfaces: readonly AnalyticalSurface[];
+  readonly closureFluxM2: number;
+  readonly watertight: boolean;
+  readonly volumeM3: number;
+  readonly floorAreaM2: number;
+  readonly exteriorWallGrossAreaM2: number;
+  readonly exteriorWallNetAreaM2: number;
+  readonly windowAreaM2: number;
+  readonly wwr: number;
+  readonly isConvex: boolean;
+  readonly reflexVertices: readonly ReflexVertex[];
+}
+export interface BuildingSpaceBoundariesReport {
+  readonly spaces: readonly SpaceAnalyticalBoundaries[];
+  readonly shadingSurfaces: readonly AnalyticalSurface[];
+  readonly totals: {
+    readonly spaceCount: number;
+    readonly floorAreaM2: number;
+    readonly volumeM3: number;
+    readonly exteriorWallGrossAreaM2: number;
+    readonly exteriorWallNetAreaM2: number;
+    readonly windowAreaM2: number;
+    readonly wwr: number;
+    readonly watertightCount: number;
+    readonly nonConvexCount: number;
+  };
+}
+export interface EnvelopeAuditReport {
+  readonly totals: BuildingSpaceBoundariesReport["totals"] & { readonly shadingSurfaceCount: number };
+  readonly nonConvexSpaces: readonly { readonly spaceId: string; readonly spaceNumber: string; readonly spaceName: string; readonly reflexVertices: readonly ReflexVertex[] }[];
+  readonly unclosedSpaces: readonly { readonly spaceId: string; readonly spaceNumber: string; readonly spaceName: string; readonly reason: "no_outline" | "open_boundary" }[];
+  readonly ambiguousHeightSpaces: readonly { readonly spaceId: string; readonly spaceNumber: string; readonly spaceName: string; readonly fallbackHeightMm: number }[];
+  readonly legacyThermalValues: readonly { readonly elementId: string; readonly surfaceCategory: string; readonly field: "uValue" | "rValue" | "shgc"; readonly originalText: string; readonly parsedNumericSi?: number }[];
+  readonly openingGeometryIssues: readonly { readonly elementId: string; readonly hostSurfaceId: string; readonly withinHostBounds: boolean; readonly overlapsSiblingIds: readonly string[] }[];
+}
 export interface SiteCrs {
   readonly crsCode?: string; readonly crsLabel?: string;
   readonly horizontalDatum?: string; readonly verticalDatum?: string;
