@@ -85,7 +85,8 @@ export function PlanScalarHeatmapLayer({ model, overlay, viewports }: Props) {
             )
           : overlay.cells
         const polys = cells.map((cell, idx) => {
-          const corners = cellCornersModel(cell).map((p) => modelToPaper(vp.frame, p))
+          const rawPts = cell.polygon && cell.polygon.length >= 3 ? cell.polygon : cellCornersModel(cell)
+          const corners = rawPts.map((p) => modelToPaper(vp.frame, p))
           const pts = corners.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ')
           const [r, g, b] = sampleHeatmapColor(
             cell.value,

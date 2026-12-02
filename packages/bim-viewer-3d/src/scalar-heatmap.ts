@@ -25,6 +25,8 @@ export interface ScalarHeatmapCell {
   readonly depthMm: number;
   /** Optional cell plan yaw rotation in degrees (for rotated stair flights & surfaces). */
   readonly rotationDeg?: number;
+  /** Optional exact plan-view polygon in kernel mm (e.g. curved duct elbows/fittings) for 2D plan projection. */
+  readonly polygon?: readonly { readonly x: number; readonly y: number }[];
   /** Numeric scalar value for false-color mapping. */
   readonly value: number;
   /** Optional threshold breach marker (renders a crisp high-contrast border). */

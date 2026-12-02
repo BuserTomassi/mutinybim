@@ -4,12 +4,16 @@ import {
   VIEW_ANALYSIS_OVERLAY_FEATURE,
   bagMeasure,
   elementsOfKind,
+  fittingBody,
   loadAnchorOf,
   peerReads,
   spaceOutlines,
   spacesOfZone,
+  straightPiece,
   type ElementId,
   type ModelState,
+  type Ring,
+  type RunFitting,
   type RunSegment,
   type Space,
   type Vec2,
@@ -158,16 +162,91 @@ function polygonCentroid(pts: readonly Vec2[]): Vec2 {
 function ductHalfWidthMm(seg: RunSegment): number {
   switch (seg.size.shape) {
     case "rect":
-      return Math.max(140, seg.size.width * 0.5);
+      return seg.size.width * 0.5;
     case "round":
-      return Math.max(120, seg.size.diameter * 0.5);
+      return seg.size.diameter * 0.5;
     case "pipe":
-      return Math.max(100, seg.size.nominalMm * 0.5);
+      return seg.size.nominalMm * 0.5;
     case "conduit":
-      return Math.max(100, seg.size.tradeSizeMm * 0.5);
+      return seg.size.tradeSizeMm * 0.5;
     default:
-      return 120;
+      return 100;
   }
+}
+
+/**
+ * Exact horizontal straight-duct endpoints `[start, end]` trimmed back by library
+ * fitting takeoffs (matching `drawRunSegment` in `bim-kernel/drawing/runs.ts`),
+ * plus distance offsets `[startDistMm, endDistMm]` along `seg.start -> seg.end`.
+ * Returns null for vertical risers or segments fully consumed by adjacent fittings.
+ */
+function trimmedStraightPlanSpan(
+  model: ModelState,
+  seg: RunSegment,
+): { readonly a: Vec2; readonly b: Vec2; readonly startDistMm: number; readonly endDistMm: number; readonly totalLenMm: number } | null {
+  const fullDx = seg.end.x - seg.start.x;
+  const fullDy = seg.end.y - seg.start.y;
+  const totalLenMm = Math.hypot(fullDx, fullDy);
+  if (totalLenMm < 5) return null;
+
+  const fromLibrary = [seg.links.start, seg.links.end].some((l) => {
+    const f = l ? model.elements[l.elementId] : undefined;
+    return f?.kind === "run_fitting" && f.family !== undefined;
+  });
+  if (fromLibrary) {
+    const piece = straightPiece(model.elements, seg);
+    if (piece.lengthMm <= 1) return null;
+    const pDx = piece.end.x - piece.start.x;
+    const pDy = piece.end.y - piece.start.y;
+    if (Math.hypot(pDx, pDy) < 2) return null;
+    const ux = fullDx / totalLenMm;
+    const uy = fullDy / totalLenMm;
+    const startDistMm = Math.max(0, (piece.start.x - seg.start.x) * ux + (piece.start.y - seg.start.y) * uy);
+    const endDistMm = Math.min(totalLenMm, (piece.end.x - seg.start.x) * ux + (piece.end.y - seg.start.y) * uy);
+    if (endDistMm - startDistMm < 2) return null;
+    return {
+      a: { x: piece.start.x, y: piece.start.y },
+      b: { x: piece.end.x, y: piece.end.y },
+      startDistMm,
+      endDistMm,
+      totalLenMm,
+    };
+  }
+  return {
+    a: { x: seg.start.x, y: seg.start.y },
+    b: { x: seg.end.x, y: seg.end.y },
+    startDistMm: 0,
+    endDistMm: totalLenMm,
+    totalLenMm,
+  };
+}
+
+/**
+ * Exact plan-view polygon(s) for a `run_fitting` (smooth radius elbows, conical
+ * taps, tees, transitions) derived from `fittingBody(model.elements, f)`, inset
+ * slightly (`inset = 0.84`) so crisp black double-line fitting walls remain clear.
+ */
+function fittingPlanPolygons(model: ModelState, f: RunFitting, inset = 0.84): readonly (readonly Vec2[])[] {
+  const body = fittingBody(model.elements, f);
+  const polys: Vec2[][] = [];
+  const side = (r: Ring, k: 1 | -1): Vec2 => {
+    const h = Math.abs(r.a.z) <= Math.abs(r.b.z) ? r.a : r.b;
+    return { x: r.center.x + k * inset * h.x, y: r.center.y + k * inset * h.y };
+  };
+  for (const tube of body.tubes) {
+    if (tube.rings.length < 2) continue;
+    const left: Vec2[] = [];
+    const right: Vec2[] = [];
+    for (const r of tube.rings) {
+      left.push(side(r, 1));
+      right.push(side(r, -1));
+    }
+    const poly = [...left, ...right.reverse()];
+    if (poly.length >= 3 && polygonAreaMm2(poly) >= 25) {
+      polys.push(poly);
+    }
+  }
+  return polys;
 }
 
 function rectRibbonPolygon(a: Vec2, b: Vec2, halfWidthMm: number): readonly Vec2[] {
@@ -229,14 +308,15 @@ interface LegendSpec {
 function drawLegendCard(ctx: ViewGraphicsContext, legend: LegendSpec): void {
   const winW = ctx.window.max.x - ctx.window.min.x;
   const winH = ctx.window.max.y - ctx.window.min.y;
-  const cardW = Math.min(76, Math.max(46, winW * 0.36));
+  const cardW = Math.min(68, Math.max(46, winW * 0.34));
   const hasSwatches = Boolean(legend.swatches && legend.swatches.length > 0);
   const cardH = hasSwatches
     ? 8.8 + (legend.swatches?.length ?? 0) * 4.0 + (legend.note ? 3.8 : 0)
     : 15.2 + (legend.note ? 3.8 : 0);
   if (winW < cardW + 4 || winH < cardH + 4) return;
 
-  const x = ctx.window.max.x - cardW - 2.2;
+  const rightInset = winW > cardW + 20 ? 14.0 : 2.2;
+  const x = ctx.window.max.x - cardW - rightInset;
   const y = ctx.window.max.y - cardH - 2.2;
   const prims = ctx.prims;
 
@@ -485,82 +565,8 @@ function drawHvacPlanUnder(ctx: ViewGraphicsContext, rawHints: unknown): void {
     return;
   }
 
-  // Duct modes draw colored ribbons underneath duct linework so fittings/tags stay razor-sharp.
-  const ductSystems = elementsOfKind(ctx.model.elements, "mep_system").filter((s) => s.domain === "duct");
-  const systemById = new Map(ductSystems.map((s) => [s.id, s]));
-  const reportBySystemId = new Map<ElementId, SystemPressureReport>();
-  for (const sys of ductSystems) {
-    const rep = systemPressure(ctx.model, sys.id);
-    if (rep) reportBySystemId.set(sys.id, rep);
-  }
-  const segments = elementsOfKind(ctx.model.elements, "run_segment").filter(
-    (seg) => systemById.has(seg.systemId) && (!levelId || seg.levelId === levelId),
-  );
-  if (segments.length === 0) return;
-
-  if (hints.mode === "duct_velocity") {
-    let maxVel = DUCT_HIGH_VELOCITY_FPM;
-    const rows: { seg: RunSegment; vel: number }[] = [];
-    for (const seg of segments) {
-      const rep = reportBySystemId.get(seg.systemId);
-      const elp = rep?.elements[seg.id];
-      const sys = systemById.get(seg.systemId);
-      const vel =
-        elp?.kind === "segment"
-          ? elp.velocityFpm
-          : seg.flow > 0
-            ? (ductPerformance(seg.flow, seg.size, seg.insulation, sys?.design)?.velocityFpm ?? 0)
-            : 0;
-      rows.push({ seg, vel });
-      if (vel > maxVel) maxVel = vel;
-    }
-    const maxScale = Math.max(DUCT_HIGH_VELOCITY_FPM, Math.ceil(maxVel / 100) * 100);
-    for (const { seg, vel } of rows) {
-      const poly = rectRibbonPolygon(seg.start, seg.end, ductHalfWidthMm(seg) * 1.15);
-      ctx.prims.push({
-        kind: "fill",
-        points: poly.map((p) => ctx.toPaper(p)),
-        grey: 0.5,
-        color: thermalHex(vel, 0, maxScale, 0.25),
-      });
-    }
-    return;
-  }
-
-  if (hints.mode === "duct_critical_path") {
-    const { criticalIdsBySystem, splitBySegId } = collectCriticalPathSplits(ctx.model, reportBySystemId);
-    for (const seg of segments) {
-      const isCrit = criticalIdsBySystem.get(seg.systemId)?.has(seg.id) ?? false;
-      const hw = ductHalfWidthMm(seg) * 1.22;
-      const split = isCrit ? splitBySegId.get(seg.id) : undefined;
-      if (split) {
-        const tap: Vec2 = {
-          x: seg.start.x + (seg.end.x - seg.start.x) * split.tapFraction,
-          y: seg.start.y + (seg.end.y - seg.start.y) * split.tapFraction,
-        };
-        const segs: readonly { a: Vec2; b: Vec2; crit: boolean }[] = [
-          { a: seg.start, b: tap, crit: split.upstreamAtStart },
-          { a: tap, b: seg.end, crit: !split.upstreamAtStart },
-        ];
-        for (const sub of segs) {
-          if (Math.hypot(sub.b.x - sub.a.x, sub.b.y - sub.a.y) < 1) continue;
-          ctx.prims.push({
-            kind: "fill",
-            points: rectRibbonPolygon(sub.a, sub.b, hw).map((p) => ctx.toPaper(p)),
-            grey: 0.5,
-            color: sub.crit ? "#f87171" : "#86efac",
-          });
-        }
-      } else {
-        ctx.prims.push({
-          kind: "fill",
-          points: rectRibbonPolygon(seg.start, seg.end, hw).map((p) => ctx.toPaper(p)),
-          grey: 0.5,
-          color: isCrit ? "#f87171" : "#86efac",
-        });
-      }
-    }
-  }
+  // Duct modes draw inside duct & curved-fitting geometry in `drawHvacPlanOver`
+  // (above the duct opaque white mask) so fills sit cleanly inside double-line walls.
 }
 
 function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
@@ -675,50 +681,132 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
   const ductSystems = elementsOfKind(ctx.model.elements, "mep_system").filter((s) => s.domain === "duct");
   const systemById = new Map(ductSystems.map((s) => [s.id, s]));
   const reportBySystemId = new Map<ElementId, SystemPressureReport>();
+  const activeSystemIds = new Set<ElementId>();
   for (const sys of ductSystems) {
     const rep = systemPressure(ctx.model, sys.id);
-    if (rep) reportBySystemId.set(sys.id, rep);
+    if (rep) {
+      reportBySystemId.set(sys.id, rep);
+      // Exclude uncalculated / zero-flow combustion vents (e.g. WH-2 intake/flue) from HVAC air overlays.
+      if (rep.calculable && rep.requiredEspPa > 0) activeSystemIds.add(sys.id);
+    }
   }
-  const segments = elementsOfKind(ctx.model.elements, "run_segment").filter(
-    (seg) => systemById.has(seg.systemId) && (!levelId || seg.levelId === levelId),
-  );
-  if (segments.length === 0) return;
+  const segments = elementsOfKind(ctx.model.elements, "run_segment").filter((seg) => {
+    if (!activeSystemIds.has(seg.systemId)) return false;
+    if (levelId && seg.levelId !== levelId) return false;
+    const rep = reportBySystemId.get(seg.systemId);
+    // Skip disconnected / zero-flow combustion vents (e.g. WH-2 flue on sys-ea) not in pressure report.
+    return Boolean(rep?.elements[seg.id]);
+  });
+  const fittings = elementsOfKind(ctx.model.elements, "run_fitting").filter((f) => {
+    if (!activeSystemIds.has(f.systemId)) return false;
+    if (levelId && f.levelId !== levelId) return false;
+    const rep = reportBySystemId.get(f.systemId);
+    return Boolean(rep?.elements[f.id]);
+  });
+  if (segments.length === 0 && fittings.length === 0) return;
+
+  const DUCT_INSET = 0.84;
 
   if (hints.mode === "duct_velocity") {
     let maxVel = DUCT_HIGH_VELOCITY_FPM;
-    let highCount = 0;
+    const segPieces: { a: Vec2; b: Vec2; hw: number; vel: number; high: boolean }[] = [];
+    const fitPolys: { polys: readonly (readonly Vec2[])[]; vel: number }[] = [];
+
     for (const seg of segments) {
+      const span = trimmedStraightPlanSpan(ctx.model, seg);
+      if (!span) continue;
+      const hw = ductHalfWidthMm(seg) * DUCT_INSET;
       const rep = reportBySystemId.get(seg.systemId);
       const elp = rep?.elements[seg.id];
       const sys = systemById.get(seg.systemId);
-      const vel =
-        elp?.kind === "segment"
-          ? elp.velocityFpm
-          : seg.flow > 0
-            ? (ductPerformance(seg.flow, seg.size, seg.insulation, sys?.design)?.velocityFpm ?? 0)
-            : 0;
+      const ux = (seg.end.x - seg.start.x) / span.totalLenMm;
+      const uy = (seg.end.y - seg.start.y) / span.totalLenMm;
+
+      if (elp?.kind === "segment" && elp.stretches.length > 1) {
+        // Color each stretch between mid-span takeoffs at its true stepped-down velocity!
+        for (const st of elp.stretches) {
+          const d0 = Math.max(span.startDistMm, st.fromMm);
+          const d1 = Math.min(span.endDistMm, st.toMm);
+          if (d1 - d0 < 2) continue;
+          const vel = ductPerformance(st.flowCfm, seg.size, seg.insulation, sys?.design)?.velocityFpm ?? 0;
+          if (vel > maxVel) maxVel = vel;
+          segPieces.push({
+            a: { x: seg.start.x + ux * d0, y: seg.start.y + uy * d0 },
+            b: { x: seg.start.x + ux * d1, y: seg.start.y + uy * d1 },
+            hw,
+            vel,
+            high: vel > DUCT_HIGH_VELOCITY_FPM,
+          });
+        }
+      } else {
+        const vel =
+          elp?.kind === "segment"
+            ? elp.velocityFpm
+            : seg.flow > 0
+              ? (ductPerformance(seg.flow, seg.size, seg.insulation, sys?.design)?.velocityFpm ?? 0)
+              : 0;
+        if (vel > maxVel) maxVel = vel;
+        segPieces.push({ a: span.a, b: span.b, hw, vel, high: vel > DUCT_HIGH_VELOCITY_FPM });
+      }
+    }
+
+    for (const f of fittings) {
+      const rep = reportBySystemId.get(f.systemId);
+      const elp = rep?.elements[f.id];
+      if (!elp || elp.kind !== "fitting" || elp.paths.length === 0) continue;
+      const vel = Math.max(...elp.paths.map((p) => p.velocityFpm));
+      if (!Number.isFinite(vel) || vel <= 0) continue;
       if (vel > maxVel) maxVel = vel;
-      if (vel > DUCT_HIGH_VELOCITY_FPM) {
-        highCount += 1;
+      const polys = fittingPlanPolygons(ctx.model, f, DUCT_INSET);
+      if (polys.length > 0) fitPolys.push({ polys, vel });
+    }
+
+    const maxScale = Math.max(DUCT_HIGH_VELOCITY_FPM, Math.ceil(maxVel / 100) * 100);
+    let highCount = 0;
+
+    // 1. Fill straight duct interiors cleanly inside double-line walls
+    for (const sp of segPieces) {
+      ctx.prims.push({
+        kind: "fill",
+        points: rectRibbonPolygon(sp.a, sp.b, sp.hw).map((p) => ctx.toPaper(p)),
+        grey: 0.5,
+        color: thermalHex(sp.vel, 0, maxScale, 0.32),
+      });
+    }
+    // 2. Fill curved elbows, tees, and conical taps seamlessly inside their sheet-metal outlines
+    for (const fp of fitPolys) {
+      const col = thermalHex(fp.vel, 0, maxScale, 0.32);
+      for (const poly of fp.polys) {
         ctx.prims.push({
-          kind: "line",
-          a: ctx.toPaper(seg.start),
-          b: ctx.toPaper(seg.end),
-          pen: "medium",
-          color: "#b91c1c",
+          kind: "fill",
+          points: poly.map((p) => ctx.toPaper(p)),
+          grey: 0.5,
+          color: col,
         });
       }
     }
+    // 3. Highlight high-velocity stretches (> 1,200 FPM) with a crisp crimson centerline
+    for (const sp of segPieces) {
+      if (!sp.high) continue;
+      highCount += 1;
+      ctx.prims.push({
+        kind: "line",
+        a: ctx.toPaper(sp.a),
+        b: ctx.toPaper(sp.b),
+        pen: "medium",
+        color: "#b91c1c",
+      });
+    }
+
     if (showLegend) {
-      const maxScale = Math.max(DUCT_HIGH_VELOCITY_FPM, Math.ceil(maxVel / 100) * 100);
       drawLegendCard(ctx, {
         title: "Duct Air Velocity",
         unit: "FPM",
         minLabel: "0",
         midLabel: `${DUCT_HIGH_VELOCITY_FPM}`,
         maxLabel: `${maxScale}`,
-        note: `${highCount} high-velocity segment${highCount === 1 ? "" : "s"} (> ${DUCT_HIGH_VELOCITY_FPM} FPM)`,
-        lighten: 0.25,
+        note: `${highCount} high-velocity stretch${highCount === 1 ? "" : "es"} (> ${DUCT_HIGH_VELOCITY_FPM} FPM)`,
+        lighten: 0.32,
       });
     }
     return;
@@ -727,28 +815,74 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
   if (hints.mode === "duct_critical_path") {
     const { criticalIdsBySystem, splitBySegId } = collectCriticalPathSplits(ctx.model, reportBySystemId);
     const visibleSys = new Set<ElementId>();
+    const critLines: { a: Vec2; b: Vec2 }[] = [];
+
+    // 1. Fill straight duct interiors trimmed cleanly at fitting joint faces (split at mid-span critical takeoffs)
     for (const seg of segments) {
       visibleSys.add(seg.systemId);
+      const span = trimmedStraightPlanSpan(ctx.model, seg);
+      if (!span) continue;
+      const hw = ductHalfWidthMm(seg) * DUCT_INSET;
       const isCrit = criticalIdsBySystem.get(seg.systemId)?.has(seg.id) ?? false;
-      if (!isCrit) continue;
-      const split = splitBySegId.get(seg.id);
-      const a = seg.start;
-      const b = split
-        ? {
-            x: seg.start.x + (seg.end.x - seg.start.x) * split.tapFraction,
-            y: seg.start.y + (seg.end.y - seg.start.y) * split.tapFraction,
-          }
-        : seg.end;
-      const pA = split && !split.upstreamAtStart ? b : a;
-      const pB = split && !split.upstreamAtStart ? seg.end : b;
+      const split = isCrit ? splitBySegId.get(seg.id) : undefined;
+      if (split) {
+        const tapDist = split.tapFraction * span.totalLenMm;
+        const ux = (seg.end.x - seg.start.x) / span.totalLenMm;
+        const uy = (seg.end.y - seg.start.y) / span.totalLenMm;
+        const clampedTap = Math.max(span.startDistMm, Math.min(span.endDistMm, tapDist));
+        const tapPt: Vec2 = { x: seg.start.x + ux * clampedTap, y: seg.start.y + uy * clampedTap };
+        const subs: readonly { a: Vec2; b: Vec2; crit: boolean }[] = [
+          { a: span.a, b: tapPt, crit: split.upstreamAtStart },
+          { a: tapPt, b: span.b, crit: !split.upstreamAtStart },
+        ];
+        for (const sub of subs) {
+          if (Math.hypot(sub.b.x - sub.a.x, sub.b.y - sub.a.y) < 2) continue;
+          ctx.prims.push({
+            kind: "fill",
+            points: rectRibbonPolygon(sub.a, sub.b, hw).map((p) => ctx.toPaper(p)),
+            grey: 0.5,
+            color: sub.crit ? "#fca5a5" : "#bbf7d0",
+          });
+          if (sub.crit) critLines.push({ a: sub.a, b: sub.b });
+        }
+      } else {
+        ctx.prims.push({
+          kind: "fill",
+          points: rectRibbonPolygon(span.a, span.b, hw).map((p) => ctx.toPaper(p)),
+          grey: 0.5,
+          color: isCrit ? "#fca5a5" : "#bbf7d0",
+        });
+        if (isCrit) critLines.push({ a: span.a, b: span.b });
+      }
+    }
+
+    // 2. Fill every curved elbow, conical tap, tee, and transition inside its exact fittingBody outline
+    for (const f of fittings) {
+      visibleSys.add(f.systemId);
+      const isCrit = criticalIdsBySystem.get(f.systemId)?.has(f.id) ?? false;
+      const polys = fittingPlanPolygons(ctx.model, f, DUCT_INSET);
+      const col = isCrit ? "#fca5a5" : "#bbf7d0";
+      for (const poly of polys) {
+        ctx.prims.push({
+          kind: "fill",
+          points: poly.map((p) => ctx.toPaper(p)),
+          grey: 0.5,
+          color: col,
+        });
+      }
+    }
+
+    // 3. Crisp crimson critical-path spine along straight critical segments
+    for (const cl of critLines) {
       ctx.prims.push({
         kind: "line",
-        a: ctx.toPaper(pA),
-        b: ctx.toPaper(pB),
-        pen: "heavy",
+        a: ctx.toPaper(cl.a),
+        b: ctx.toPaper(cl.b),
+        pen: "medium",
         color: "#b91c1c",
       });
     }
+
     const reports = [...visibleSys]
       .map((id) => reportBySystemId.get(id))
       .filter((r): r is SystemPressureReport => Boolean(r && r.calculable && r.requiredEspPa > 0))
@@ -762,8 +896,8 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
           ? `Governing: ${gov.rootLabel || gov.systemName} ${gov.systemName} · REQ ESP ${gov.requiredEspInWc.toFixed(2)} in. w.g.`
           : "Static-pressure critical path",
         swatches: [
-          { color: "#f87171", label: "Critical Path (Governing ESP)" },
-          { color: "#86efac", label: "Non-Critical Branch / Trunk" },
+          { color: "#fca5a5", label: "Critical Path (Governing ESP)" },
+          { color: "#bbf7d0", label: "Non-Critical Branch / Trunk" },
         ],
       });
     }
