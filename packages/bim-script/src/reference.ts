@@ -1692,6 +1692,70 @@ export interface SurfaceSample {
   readonly elevationMm: number; readonly surfaceId: string;
   readonly slope?: { readonly dx: number; readonly dy: number; readonly grade: number; readonly aspectDeg: number };
 }
+export interface PsychrometricAirInput {
+  readonly dryBulb?: Measure | number;
+  readonly relativeHumidity?: number;
+  readonly wetBulb?: Measure | number;
+  readonly dewPoint?: Measure | number;
+  readonly humidityRatio?: Measure | number;
+  readonly enthalpy?: Measure | number;
+}
+export interface PsychrometricPressureInput {
+  readonly barometricPressure?: Measure | number;
+  readonly elevation?: Measure | number;
+}
+export type PsychrometricsSpec =
+  | (PsychrometricAirInput & PsychrometricPressureInput & { readonly op: "state" })
+  | (PsychrometricPressureInput & { readonly op: "siteCondition"; readonly idOrBasis: string })
+  | (PsychrometricPressureInput & { readonly op: "mix"; readonly streams: readonly (PsychrometricAirInput & { readonly label?: string; readonly airflow: Measure | number })[] })
+  | (PsychrometricPressureInput & { readonly op: "coil"; readonly entering: PsychrometricAirInput; readonly leaving: PsychrometricAirInput; readonly airflow: Measure | number })
+  | (PsychrometricPressureInput & { readonly op: "erv"; readonly outdoor: PsychrometricAirInput; readonly exhaust: PsychrometricAirInput; readonly airflow: Measure | number; readonly sensibleEffectiveness: number; readonly latentEffectiveness?: number });
+export interface PsychrometricsResult {
+  readonly ok: boolean;
+  readonly op: PsychrometricsSpec["op"];
+  readonly values: Readonly<Record<string, string | number | boolean | null>>;
+  readonly detail: unknown;
+  readonly issues: readonly { readonly severity: string; readonly message: string }[];
+  readonly raw: unknown;
+}
+export interface MultiZoneVentilationZoneSpec {
+  readonly zoneId: string;
+  readonly name: string;
+  readonly voz: Measure | number;
+  readonly primaryAirflow: Measure | number;
+  readonly dischargeAirflow?: Measure | number;
+  readonly ez?: number;
+  readonly primaryAirFractionEp?: number;
+  readonly localRecirculationEr?: number;
+  readonly rpPzCfm?: number;
+  readonly raAzCfm?: number;
+}
+export interface VentilationMultiZoneSpec {
+  readonly unitId?: string;
+  readonly systemLabel?: string;
+  readonly standard?: "ashrae_62_1" | "imc";
+  readonly method?: "simplified" | "appendix_a";
+  readonly occupantDiversityD?: number;
+  readonly systemPrimaryAirflow?: Measure | number;
+  readonly unitOutdoorAir?: Measure | number | null;
+  readonly unitMinOutdoorAir?: Measure | number | null;
+  readonly unitExhaust?: Measure | number | null;
+  readonly zones?: readonly MultiZoneVentilationZoneSpec[];
+}
+export interface VentilationMultiZoneResult {
+  readonly ok: boolean;
+  readonly ev: number | null;
+  readonly xs: number | null;
+  readonly vouCfm: number | null;
+  readonly vpsCfm: number | null;
+  readonly votCfm: number | null;
+  readonly criticalZoneName: string | null;
+  readonly unitComparison: string;
+  readonly conflicts: readonly string[];
+  readonly issues: readonly { readonly severity: string; readonly message: string }[];
+  readonly detail: unknown;
+  readonly raw: unknown;
+}
 export interface ProfileViewInputSpec {
   readonly id?: string; readonly name: string; readonly discipline?: string;
   readonly horizontalScale: number; readonly verticalScale: number;

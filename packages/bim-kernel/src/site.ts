@@ -120,18 +120,36 @@ export interface SiteClimateRef {
   readonly source?: string;
 }
 
+/** Design-condition sizing basis (maps directly to ASHRAE Climatic Design Conditions & EnergyPlus SizingPeriod:DesignDay). */
+export type SiteDesignConditionBasis =
+  | "cooling_dry_bulb"
+  | "peak_enthalpy"
+  | "peak_dew_point"
+  | "peak_wet_bulb"
+  | "heating_dry_bulb"
+  | "custom"
+  | (string & {});
+
 /** One design-day weather condition on the site (SI units on the wire; scripts convert via `@permitzip/bim-units`). */
 export interface SiteDesignCondition {
-  /** Stable identifier within the site (e.g. "summer-0.4", "winter-99.6"). */
+  /** Stable identifier within the site (e.g. "summer-0.4", "summer-0.4-enthalpy", "winter-99.6"). */
   readonly id: string;
-  /** Human-readable label (e.g. "Summer 0.4% Cooling", "Winter 99.6% Heating"). */
+  /** Human-readable label (e.g. "Summer 0.4% Cooling", "Summer 0.4% Peak Enthalpy (DOAS)", "Winter 99.6% Heating"). */
   readonly label: string;
   /** Season category; open string for custom/shoulder periods. */
   readonly season: "summer" | "winter" | (string & {});
+  /** Sizing basis (e.g. RTU sensible peak `cooling_dry_bulb` vs DOAS `peak_enthalpy` / `peak_dew_point` vs `heating_dry_bulb`). */
+  readonly basis?: SiteDesignConditionBasis;
   /** Maximum (summer) or design (winter) dry-bulb temperature, °C. */
   readonly dryBulbC: number;
-  /** Coincident wet-bulb temperature, °C (typical for summer conditions). */
+  /** Coincident wet-bulb temperature, °C (typical for sensible cooling design days). */
   readonly wetBulbC?: number;
+  /** Coincident or peak dew-point temperature, °C (typical for dehumidification / DOAS design days). */
+  readonly dewPointC?: number;
+  /** Peak or coincident moist-air specific enthalpy (SI 0 °C datum), kJ/kg_da (typical for DOAS peak-enthalpy design days). */
+  readonly enthalpyKJPerKg?: number;
+  /** Coincident relative humidity fraction in [0, 1]. */
+  readonly relativeHumidity?: number;
   /** Daily dry-bulb temperature range, K (°C interval). */
   readonly dailyRangeC?: number;
   /** Representative calendar month (1–12). */

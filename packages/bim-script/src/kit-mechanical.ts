@@ -8,6 +8,8 @@ import {
   runInsulationSchema,
   runNeighbours,
   sameInsulation,
+  siteBarometricPressurePa,
+  siteOf,
   sub3,
   unitSystemOf,
   type Command,
@@ -303,6 +305,116 @@ export interface ConnectDiffusersResult {
   readonly idPrefix: string;
   readonly connectedCount: number;
   readonly terminals: readonly { readonly elementId: string; readonly port: string; readonly cfm?: number }[];
+}
+
+export interface PsychrometricAirInput {
+  /** Dry-bulb temperature (`units.of("temperature", 95, "degF")` or °C number). */
+  readonly dryBulb: Measure | number;
+  /** Relative humidity in `%` (0–100). */
+  readonly relativeHumidityPct?: number;
+  /** Wet-bulb temperature (`Measure` or °C number). */
+  readonly wetBulb?: Measure | number;
+  /** Dew-point temperature (`Measure` or °C number). */
+  readonly dewPoint?: Measure | number;
+  /** Humidity ratio (`Measure` of `humidity_ratio` or kg/kg number). */
+  readonly humidityRatio?: Measure | number;
+  /** Specific enthalpy (`Measure` of `specific_enthalpy` or kJ/kg number, SI 0 °C datum). */
+  readonly enthalpy?: Measure | number;
+}
+
+export interface PsychrometricPressureInput {
+  /** Override site barometric pressure (`Measure` of `pressure` or Pa number). Omit to use the model's site elevation automatically. */
+  readonly barometricPressure?: Measure | number;
+  /** Override site elevation (`Measure` of `length` or meters number). Omit to use the model's site elevation automatically. */
+  readonly elevation?: Measure | number;
+}
+
+export type PsychrometricsSpec =
+  | (PsychrometricAirInput & PsychrometricPressureInput & { readonly op: "state" })
+  | (PsychrometricPressureInput & {
+      readonly op: "siteCondition";
+      /** Design condition `id` (e.g. `"summer-0.4-enthalpy"`) or `basis` (e.g. `"peak_enthalpy"`, `"cooling_dry_bulb"`, `"heating_dry_bulb"`). */
+      readonly idOrBasis: string;
+    })
+  | (PsychrometricPressureInput & {
+      readonly op: "mix";
+      readonly streams: readonly (PsychrometricAirInput & {
+        readonly label?: string;
+        /** Volumetric airflow (`Measure` of `flow_air` or cfm number). */
+        readonly airflow: Measure | number;
+      })[];
+    })
+  | (PsychrometricPressureInput & {
+      readonly op: "coil";
+      readonly entering: PsychrometricAirInput;
+      readonly leaving: PsychrometricAirInput;
+      /** Volumetric airflow (`Measure` of `flow_air` or cfm number). */
+      readonly airflow: Measure | number;
+    })
+  | (PsychrometricPressureInput & {
+      readonly op: "erv";
+      readonly outdoor: PsychrometricAirInput;
+      readonly exhaust: PsychrometricAirInput;
+      /** Volumetric airflow (`Measure` of `flow_air` or cfm number). */
+      readonly airflow: Measure | number;
+      readonly sensibleEffectiveness: number;
+      readonly latentEffectiveness?: number;
+    });
+
+export interface PsychrometricsResult {
+  readonly ok: boolean;
+  readonly op: PsychrometricsSpec["op"];
+  readonly values: Readonly<Record<string, string | number | boolean | null>>;
+  readonly detail: unknown;
+  readonly issues: readonly { readonly severity: string; readonly message: string }[];
+  readonly raw: unknown;
+}
+
+export interface MultiZoneVentilationZoneSpec {
+  readonly zoneId: string;
+  readonly name: string;
+  /** Zone outdoor airflow Voz (`Measure` of `flow_air` or cfm number). */
+  readonly voz: Measure | number;
+  /** Zone primary airflow Vpz (`Measure` of `flow_air` or cfm number). */
+  readonly primaryAirflow: Measure | number;
+  /** Optional discharge airflow Vdz (`Measure` of `flow_air` or cfm number). */
+  readonly dischargeAirflow?: Measure | number;
+  readonly ez?: number;
+  readonly primaryAirFractionEp?: number;
+  readonly localRecirculationEr?: number;
+  readonly rpPzCfm?: number;
+  readonly raAzCfm?: number;
+}
+
+export interface VentilationMultiZoneSpec {
+  /** Serving unit element id in the model. Omit when passing explicit `zones`. */
+  readonly unitId?: string;
+  readonly systemLabel?: string;
+  readonly standard?: "ashrae_62_1" | "imc";
+  readonly method?: "simplified" | "appendix_a";
+  readonly occupantDiversityD?: number;
+  /** Override system primary airflow Vps (`Measure` of `flow_air` or cfm number). */
+  readonly systemPrimaryAirflow?: Measure | number;
+  readonly unitOutdoorAir?: Measure | number | null;
+  readonly unitMinOutdoorAir?: Measure | number | null;
+  readonly unitExhaust?: Measure | number | null;
+  /** Optional explicit zones for standalone multi-zone evaluation. */
+  readonly zones?: readonly MultiZoneVentilationZoneSpec[];
+}
+
+export interface VentilationMultiZoneResult {
+  readonly ok: boolean;
+  readonly ev: number | null;
+  readonly xs: number | null;
+  readonly vouCfm: number | null;
+  readonly vpsCfm: number | null;
+  readonly votCfm: number | null;
+  readonly criticalZoneName: string | null;
+  readonly unitComparison: string;
+  readonly conflicts: readonly string[];
+  readonly issues: readonly { readonly severity: string; readonly message: string }[];
+  readonly detail: unknown;
+  readonly raw: unknown;
 }
 
 // ------------------------------------------------------------------ damper part builder
@@ -999,6 +1111,225 @@ export const mechanical = {
       idPrefix,
       connectedCount: terminals.length,
       terminals,
+    };
+  },
+
+  /**
+   * Evaluates ASHRAE Fundamentals Ch. 1 moist-air psychrometrics (`state`, `siteCondition`,
+   * `mix`, `coil`, `erv`) via the Mechanical pack's psychrometrics calcs. Automatically reads
+   * the model's site barometric pressure when neither `elevation` nor `barometricPressure` is given.
+   */
+  psychrometrics(ctx: ScriptContext, spec: PsychrometricsSpec): PsychrometricsResult {
+    const tempC = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new ScriptRunError(`${what} must be a finite number.`);
+        return v;
+      }
+      if (v.kind !== "temperature") throw new ScriptRunError(`${what} must be a temperature measure, got ${v.kind}.`);
+      return measureIn(v, "degC");
+    };
+    const airflowCfm = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") {
+        if (!Number.isFinite(v) || v <= 0) throw new ScriptRunError(`${what} must be a positive number.`);
+        return v;
+      }
+      if (v.kind !== "flow_air") throw new ScriptRunError(`${what} must be a flow_air measure, got ${v.kind}.`);
+      return measureIn(v, "cfm");
+    };
+    const humidityRatioKgPerKg = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") return v;
+      if (v.kind !== "humidity_ratio") throw new ScriptRunError(`${what} must be a humidity_ratio measure, got ${v.kind}.`);
+      return measureIn(v, "kg/kg");
+    };
+    const enthalpyKJ = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") return v;
+      if (v.kind !== "specific_enthalpy") throw new ScriptRunError(`${what} must be a specific_enthalpy measure, got ${v.kind}.`);
+      return measureIn(v, "kJ/kg");
+    };
+    const pressureInputs = (): Record<string, number> => {
+      if (spec.barometricPressure !== undefined) {
+        const pa =
+          typeof spec.barometricPressure === "number"
+            ? spec.barometricPressure
+            : spec.barometricPressure.kind === "pressure"
+              ? measureIn(spec.barometricPressure, "Pa")
+              : (() => {
+                  throw new ScriptRunError(`barometricPressure must be a pressure measure, got ${spec.barometricPressure.kind}.`);
+                })();
+        return { barometric_pressure_pa: pa };
+      }
+      if (spec.elevation !== undefined) {
+        return { elevation_m: altitudeMeters(spec.elevation) };
+      }
+      const sitePa = onWorking(ctx, "mechanical.psychrometrics:site", (m) => siteBarometricPressurePa(siteOf(m)));
+      return { barometric_pressure_pa: sitePa };
+    };
+    const encodeAir = (a: PsychrometricAirInput, label: string): Record<string, number> => ({
+      dry_bulb_c: tempC(a.dryBulb, `${label} dryBulb`),
+      ...(a.relativeHumidityPct !== undefined ? { relative_humidity: a.relativeHumidityPct } : {}),
+      ...(a.wetBulb !== undefined ? { wet_bulb_c: tempC(a.wetBulb, `${label} wetBulb`) } : {}),
+      ...(a.dewPoint !== undefined ? { dew_point_c: tempC(a.dewPoint, `${label} dewPoint`) } : {}),
+      ...(a.humidityRatio !== undefined ? { humidity_ratio_kg_per_kg: humidityRatioKgPerKg(a.humidityRatio, `${label} humidityRatio`) } : {}),
+      ...(a.enthalpy !== undefined ? { enthalpy_kj_per_kg: enthalpyKJ(a.enthalpy, `${label} enthalpy`) } : {}),
+    });
+
+    const wrap = (res: ReturnType<ScriptContext["calc"]>): PsychrometricsResult => {
+      if (!res.ok) {
+        return { ok: false, op: spec.op, values: {}, detail: null, issues: [{ severity: "error", message: res.reason }], raw: res };
+      }
+      const values: Record<string, string | number | boolean | null> = {};
+      for (const v of res.run.values) values[v.key] = v.value;
+      return {
+        ok: true,
+        op: spec.op,
+        values,
+        detail: res.run.detail,
+        issues: res.run.issues.map((i) => ({ severity: i.severity, message: i.message })),
+        raw: res,
+      };
+    };
+
+    const pIn = pressureInputs();
+    if (spec.op === "state") {
+      return wrap(ctx.calc({ calc: "mech.psychrometric_state", inputs: { ...encodeAir(spec, "state"), ...pIn } }));
+    }
+    if (spec.op === "siteCondition") {
+      const target = spec.idOrBasis.trim().toLowerCase();
+      const cond = onWorking(ctx, "mechanical.psychrometrics:siteCondition", (m) => {
+        const list = siteOf(m).designConditions ?? [];
+        return list.find((c) => c.id.toLowerCase() === target || (c.basis !== undefined && c.basis.toLowerCase() === target));
+      });
+      if (!cond) {
+        throw new ScriptRunError(
+          `Site design condition "${spec.idOrBasis}" wasn't found. Add it with building.setSiteLocation(ctx, { designConditions: [...] }).`,
+        );
+      }
+      const moisture: Record<string, number> =
+        cond.enthalpyKJPerKg !== undefined && (cond.basis === "peak_enthalpy" || (cond.wetBulbC === undefined && cond.dewPointC === undefined))
+          ? { enthalpy_kj_per_kg: cond.enthalpyKJPerKg }
+          : cond.dewPointC !== undefined && (cond.basis === "peak_dew_point" || cond.wetBulbC === undefined)
+            ? { dew_point_c: cond.dewPointC }
+            : cond.wetBulbC !== undefined
+              ? { wet_bulb_c: cond.wetBulbC }
+              : cond.relativeHumidity !== undefined
+                ? { relative_humidity: cond.relativeHumidity * 100 }
+                : { relative_humidity: cond.season === "winter" ? 80 : 50 };
+      return wrap(ctx.calc({ calc: "mech.psychrometric_state", inputs: { dry_bulb_c: cond.dryBulbC, ...moisture, ...pIn } }));
+    }
+    if (spec.op === "mix") {
+      return wrap(
+        ctx.calc({
+          calc: "mech.psychrometric_mix",
+          inputs: {
+            streams: spec.streams.map((s, idx) => ({
+              ...(s.label ? { label: s.label } : {}),
+              ...encodeAir(s, s.label ?? `stream[${idx}]`),
+              cfm: airflowCfm(s.airflow, `${s.label ?? `stream[${idx}]`} airflow`),
+            })),
+            ...pIn,
+          },
+        }),
+      );
+    }
+    if (spec.op === "coil") {
+      return wrap(
+        ctx.calc({
+          calc: "mech.psychrometric_coil",
+          inputs: {
+            entering: encodeAir(spec.entering, "entering"),
+            leaving: encodeAir(spec.leaving, "leaving"),
+            cfm: airflowCfm(spec.airflow, "coil airflow"),
+            ...pIn,
+          },
+        }),
+      );
+    }
+    return wrap(
+      ctx.calc({
+        calc: "mech.psychrometric_erv",
+        inputs: {
+          outdoor: encodeAir(spec.outdoor, "outdoor"),
+          exhaust: encodeAir(spec.exhaust, "exhaust"),
+          cfm: airflowCfm(spec.airflow, "erv airflow"),
+          sensible_effectiveness: spec.sensibleEffectiveness,
+          ...(spec.latentEffectiveness !== undefined ? { latent_effectiveness: spec.latentEffectiveness } : {}),
+          ...pIn,
+        },
+      }),
+    );
+  },
+
+  /**
+   * Computes multi-zone ASHRAE 62.1-2019 §6.2.5 / Normative Appendix A (or IMC) system
+   * ventilation efficiency `Ev`, critical zone, and required outdoor air intake `Vot = Vou / Ev`,
+   * surfacing serving-unit capacity checks and schedule conflicts.
+   */
+  ventilationMultiZone(ctx: ScriptContext, spec: VentilationMultiZoneSpec): VentilationMultiZoneResult {
+    const flowCfm = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") return v;
+      if (v.kind !== "flow_air") throw new ScriptRunError(`${what} must be a flow_air measure, got ${v.kind}.`);
+      return measureIn(v, "cfm");
+    };
+    const inputs: Record<string, unknown> = {
+      ...(spec.unitId ? { unit_id: spec.unitId } : {}),
+      ...(spec.systemLabel ? { system_label: spec.systemLabel } : {}),
+      ...(spec.standard ? { standard: spec.standard } : {}),
+      ...(spec.method ? { method: spec.method } : {}),
+      ...(spec.occupantDiversityD !== undefined ? { occupant_diversity_d: spec.occupantDiversityD } : {}),
+      ...(spec.systemPrimaryAirflow !== undefined ? { system_primary_airflow_vps_cfm: flowCfm(spec.systemPrimaryAirflow, "systemPrimaryAirflow") } : {}),
+      ...(spec.unitOutdoorAir !== undefined ? { unit_outdoor_air_cfm: spec.unitOutdoorAir === null ? null : flowCfm(spec.unitOutdoorAir, "unitOutdoorAir") } : {}),
+      ...(spec.unitMinOutdoorAir !== undefined ? { unit_min_outdoor_air_cfm: spec.unitMinOutdoorAir === null ? null : flowCfm(spec.unitMinOutdoorAir, "unitMinOutdoorAir") } : {}),
+      ...(spec.unitExhaust !== undefined ? { unit_exhaust_cfm: spec.unitExhaust === null ? null : flowCfm(spec.unitExhaust, "unitExhaust") } : {}),
+      ...(spec.zones
+        ? {
+            zones: spec.zones.map((z) => ({
+              zone_id: z.zoneId,
+              name: z.name,
+              voz_cfm: flowCfm(z.voz, `zone ${z.zoneId} voz`),
+              primary_airflow_vpz_cfm: flowCfm(z.primaryAirflow, `zone ${z.zoneId} primaryAirflow`),
+              ...(z.dischargeAirflow !== undefined ? { discharge_airflow_vdz_cfm: flowCfm(z.dischargeAirflow, `zone ${z.zoneId} dischargeAirflow`) } : {}),
+              ...(z.ez !== undefined ? { ez: z.ez } : {}),
+              ...(z.primaryAirFractionEp !== undefined ? { primary_air_fraction_ep: z.primaryAirFractionEp } : {}),
+              ...(z.localRecirculationEr !== undefined ? { local_recirculation_er: z.localRecirculationEr } : {}),
+              ...(z.rpPzCfm !== undefined ? { rp_pz_cfm: z.rpPzCfm } : {}),
+              ...(z.raAzCfm !== undefined ? { ra_az_cfm: z.raAzCfm } : {}),
+            })),
+          }
+        : {}),
+    };
+    const res = ctx.calc({ calc: "mech.ventilation_multi_zone", inputs });
+    if (!res.ok) {
+      return {
+        ok: false,
+        ev: null,
+        xs: null,
+        vouCfm: null,
+        vpsCfm: null,
+        votCfm: null,
+        criticalZoneName: null,
+        unitComparison: "unknown",
+        conflicts: [],
+        issues: [{ severity: "error", message: res.reason }],
+        detail: null,
+        raw: res,
+      };
+    }
+    const val = (k: string) => res.run.values.find((v) => v.key === k)?.value ?? null;
+    const detailRec = asRecord(res.run.detail);
+    const conflicts = Array.isArray(detailRec?.conflicts) ? detailRec.conflicts.filter((c): c is string => typeof c === "string") : [];
+    return {
+      ok: true,
+      ev: typeof val("ev") === "number" ? (val("ev") as number) : null,
+      xs: typeof val("xs") === "number" ? (val("xs") as number) : null,
+      vouCfm: typeof val("vou_cfm") === "number" ? (val("vou_cfm") as number) : null,
+      vpsCfm: typeof val("vps_cfm") === "number" ? (val("vps_cfm") as number) : null,
+      votCfm: typeof val("vot_cfm") === "number" ? (val("vot_cfm") as number) : null,
+      criticalZoneName: typeof val("critical_zone") === "string" ? (val("critical_zone") as string) : null,
+      unitComparison: typeof val("unit_comparison") === "string" ? (val("unit_comparison") as string) : "unknown",
+      conflicts,
+      issues: res.run.issues.map((i) => ({ severity: i.severity, message: i.message })),
+      detail: res.run.detail,
+      raw: res,
     };
   },
 };

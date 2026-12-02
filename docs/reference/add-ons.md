@@ -111,7 +111,7 @@ Air and hydronic networks served by equipment; ventilation and pressurization.
 | Add-on library rows | 3 |
 | Block tables | 2 |
 | Built-in part types | 9 |
-| Calculations | 5 |
+| Calculations | 10 |
 | Commands | 6 |
 | Connector end types | 4 |
 | Connector faces | 1 |
