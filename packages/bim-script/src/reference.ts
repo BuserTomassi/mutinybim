@@ -1756,6 +1756,32 @@ export interface VentilationMultiZoneResult {
   readonly detail: unknown;
   readonly raw: unknown;
 }
+export interface DesignDayLoadsSpec {
+  readonly spaceIds?: readonly string[];
+  readonly unitId?: string;
+  readonly indoorCoolingF?: number;
+  readonly indoorHeatingF?: number;
+  readonly indoorRhPct?: number;
+  readonly supplyDeltaTF?: number;
+  readonly infiltrationAch?: number;
+  readonly includeUnconditioned?: boolean;
+  readonly apply?: boolean;
+}
+export interface DesignDayLoadsResult {
+  readonly ok: boolean;
+  readonly coolingTotalBtuh: number;
+  readonly coolingTons: number;
+  readonly coolingSensibleBtuh: number;
+  readonly coolingLatentBtuh: number;
+  readonly heatingTotalBtuh: number;
+  readonly supplyCfm: number;
+  readonly ft2PerTon: number | null;
+  readonly appliedLoadPoints: number;
+  readonly spaces: readonly Record<string, unknown>[];
+  readonly issues: readonly { readonly severity: string; readonly message: string }[];
+  readonly detail: unknown;
+  readonly raw: CalcRun;
+}
 export interface ProfileViewInputSpec {
   readonly id?: string; readonly name: string; readonly discipline?: string;
   readonly horizontalScale: number; readonly verticalScale: number;
