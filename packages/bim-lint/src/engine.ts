@@ -240,9 +240,11 @@ export class LintEngine {
       for (const id of scope.changed) {
         const kind = (model.elements[id] ?? opts.previous?.elements[id])?.kind;
         if (kind === undefined) {
-          // On a pre-edit `was` check (`opts.previous === undefined`), an id absent from `model.elements`
+          // On a pre-edit `was` check (`opts.previous === null`), an id absent from `model.elements`
           // is newly created by the upcoming edit — not a deleted element of unknown kind.
-          if (opts.previous !== undefined) unknownKind = true;
+          // When `opts.previous === undefined` (standalone scoped run after a deletion without passing `previous`),
+          // keep `unknownKind = true` so cross-kind `reads` rules still re-run (e.g. deleting a footing re-flags its column).
+          if (opts.previous !== null) unknownKind = true;
         } else {
           changedKinds.add(kind);
         }
