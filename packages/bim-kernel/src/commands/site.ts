@@ -104,8 +104,12 @@ const siteDesignConditionSchema = z
     id: z.string().trim().min(1).max(64),
     label: z.string().trim().min(1).max(120),
     season: z.string().trim().min(1).max(32),
+    basis: z.string().trim().min(1).max(48).optional(),
     dryBulbC: z.number().finite().min(-90).max(70),
     wetBulbC: z.number().finite().min(-90).max(60).optional(),
+    dewPointC: z.number().finite().min(-90).max(60).optional(),
+    enthalpyKJPerKg: z.number().finite().min(-120).max(500).optional(),
+    relativeHumidity: z.number().finite().min(0).max(1).optional(),
     dailyRangeC: z.number().finite().min(0).max(50).optional(),
     month: z.number().int().min(1).max(12).optional(),
     day: z.number().int().min(1).max(31).optional(),
@@ -374,12 +378,19 @@ export function executeSiteCommand(model: ModelState, command: SiteCommand): Exe
             if (d.wetBulbC !== undefined && d.wetBulbC > d.dryBulbC + 1e-6) {
               refuse("invalid_value", `Design condition "${d.id}": wet-bulb temperature (${d.wetBulbC} °C) cannot exceed dry-bulb (${d.dryBulbC} °C)`);
             }
+            if (d.dewPointC !== undefined && d.dewPointC > d.dryBulbC + 1e-6) {
+              refuse("invalid_value", `Design condition "${d.id}": dew-point temperature (${d.dewPointC} °C) cannot exceed dry-bulb (${d.dryBulbC} °C)`);
+            }
             return {
               id: d.id,
               label: d.label,
               season: d.season,
+              ...(d.basis !== undefined ? { basis: d.basis } : {}),
               dryBulbC: Math.round(d.dryBulbC * 100) / 100,
               ...(d.wetBulbC !== undefined ? { wetBulbC: Math.round(d.wetBulbC * 100) / 100 } : {}),
+              ...(d.dewPointC !== undefined ? { dewPointC: Math.round(d.dewPointC * 100) / 100 } : {}),
+              ...(d.enthalpyKJPerKg !== undefined ? { enthalpyKJPerKg: Math.round(d.enthalpyKJPerKg * 100) / 100 } : {}),
+              ...(d.relativeHumidity !== undefined ? { relativeHumidity: Math.round(d.relativeHumidity * 10000) / 10000 } : {}),
               ...(d.dailyRangeC !== undefined ? { dailyRangeC: Math.round(d.dailyRangeC * 100) / 100 } : {}),
               ...(d.month !== undefined ? { month: d.month } : {}),
               ...(d.day !== undefined ? { day: d.day } : {}),

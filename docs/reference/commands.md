@@ -1514,7 +1514,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 
 - location?: { latitudeDeg: number; longitudeDeg: number; elevationMm?: number; timeZoneOffsetHours?: number; label?: string } | null
 - climate?: { climateZone?: string; weatherAssetRef?: string; stationId?: string; stationName?: string; source?: string } | null
-- designConditions?: { id: string; label: string; season: string; dryBulbC: number; wetBulbC?: number; dailyRangeC?: number; month?: number; day?: number; windSpeedMPerS?: number; windDirectionDeg?: number; skyClearness?: number }[] | null
+- designConditions?: { id: string; label: string; season: string; basis?: string; dryBulbC: number; wetBulbC?: number; dewPointC?: number; enthalpyKJPerKg?: number; relativeHumidity?: number; dailyRangeC?: number; month?: number; day?: number; windSpeedMPerS?: number; windDirectionDeg?: number; skyClearness?: number }[] | null
 
 ## set_slope
 

@@ -52,7 +52,9 @@ import { PRESSURIZATION_TABLE_TITLE, renderPressurizationTable } from "./blocks/
 import { VENTILATION_TABLE_TITLE, renderVentilationTable } from "./blocks/ventilation-table";
 import { MECHANICAL_CALCS } from "./calc/mechanical/plugins";
 import { PRESSURIZATION_CALCS } from "./calc/mechanical/pressurization";
+import { PSYCHROMETRIC_CALCS } from "./calc/psychrometrics/plugin";
 import { VentilationEngine, ventilationReaderContribution } from "./calc/ventilation/engine";
+import { MULTI_ZONE_VENTILATION_CALCS } from "./calc/ventilation/multi-zone-plugin";
 import { VENTILATION_CALCS } from "./calc/ventilation/plugin";
 import { mechanicalAdapter } from "./connections/adapter";
 import { mechanicalConnect, mechanicalSourcesFor } from "./connect/terminals";
@@ -149,7 +151,7 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(BLOCK_TABLE_POINT, TABLES),
   ventilationReaderContribution(OUTDOOR_AIR_ENGINE),
   contribute(PRESSURE_TARGET_POINT, [SPACE_USE_TARGETS]),
-  contribute(CALC_POINT, [...MECHANICAL_CALCS, ...VENTILATION_CALCS, ...PRESSURIZATION_CALCS]),
+  contribute(CALC_POINT, [...MECHANICAL_CALCS, ...VENTILATION_CALCS, ...MULTI_ZONE_VENTILATION_CALCS, ...PRESSURIZATION_CALCS, ...PSYCHROMETRIC_CALCS]),
   contribute(LINT_RULE_POINT, withLintRank([...balanceRules, ...routeCrossingRules], BALANCE_LINT_RANK)),
   contribute(AGENT_TOOL_POINT, MECHANICAL_AGENT_TOOLS),
   contribute(PACK_READ_POINT, MECHANICAL_PACK_READS),
