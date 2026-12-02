@@ -56,7 +56,7 @@ type Elements = Readonly<Record<string, BimElement>>;
 
 export type ThermalTableScope = AirTableScope;
 
-export const HVAC_LOADS_TABLE_KIND = "mech.hvac_loads_table";
+export const HVAC_LOADS_TABLE_KIND = "mech.thermal_loads_table";
 export const HVAC_LOADS_TABLE_TITLE = "HVAC HEATING & COOLING LOADS SCHEDULE";
 export const HVAC_LOADS_TABLE_MAX_ROWS = 60;
 

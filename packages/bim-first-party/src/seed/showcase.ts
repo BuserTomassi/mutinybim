@@ -2766,7 +2766,7 @@ function buildShowcase(modelId: string): ModelState {
         },
       },
     },
-    { type: "create_view", viewId: "view-diag-air", name: "Live Air Schematic", viewType: "detail", props: { discipline: "mechanical", diagram: { kind: "air_schematic" } } },
+    { type: "create_view", viewId: "view-diag-air", name: "Live Air Schematic", viewType: "detail", props: { discipline: "mechanical", diagram: { kind: "air_schematic", hints: { highlightCriticalPath: true } } } },
     { type: "create_sheet", sheetId: "sheet-m101", number: "M-101", name: "MECHANICAL HVAC PLAN & SCHEDULES", discipline: "mechanical", group: "Mechanical", sortOrder: 401 },
     { type: "place_viewport", viewportId: "vp-mech-l1", sheetId: "sheet-m101", viewId: "view-mech-l1", center: { x: 245, y: 195 } },
     { type: "place_viewport", viewportId: "vp-sched-air", sheetId: "sheet-m101", viewId: "view-sched-air", center: { x: 635, y: 185 } },
@@ -2934,7 +2934,7 @@ function buildShowcase(modelId: string): ModelState {
       block: {
         template: "HVAC heating and cooling loads schedule",
         title: "HVAC HEATING & COOLING LOADS SCHEDULE",
-        table: { kind: "mech.hvac_loads_table", scope: { kind: "model" } },
+        table: { kind: "mech.thermal_loads_table", scope: { kind: "model" } },
       },
     },
     {

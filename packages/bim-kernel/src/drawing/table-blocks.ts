@@ -202,6 +202,14 @@ function computeColumnWidths(headers: readonly string[], rows: ReadonlyArray<rea
       totalWidthMm * 0.44,
     ];
   }
+  const weights = headers.map((h, ci) => {
+    const longestHeaderWord = Math.max(...h.split(/\s+/).map((w) => w.length), 0);
+    const maxLen = Math.max(h.length, longestHeaderWord + 3, ...rows.map((r) => (r[ci] ?? "").length));
+    return Math.max(8, Math.min(36, maxLen));
+  });
+  const sum = weights.reduce((a, b) => a + b, 0) || cols;
+  const raw = weights.map((w) => (totalWidthMm * w) / sum);
+  if (cols < 6) return raw;
   const padX = 1.6;
   const minWidths = headers.map((h, ci) => {
     const isNum = looksNumericColumn(rows, ci);
@@ -214,13 +222,6 @@ function computeColumnWidths(headers: readonly string[], rows: ReadonlyArray<rea
     );
     return Math.min(totalWidthMm * 0.35, longestToken + padX * 2.4);
   });
-  const weights = headers.map((h, ci) => {
-    const longestHeaderWord = Math.max(...h.split(/\s+/).map((w) => w.length), 0);
-    const maxLen = Math.max(h.length, longestHeaderWord + 3, ...rows.map((r) => (r[ci] ?? "").length));
-    return Math.max(8, Math.min(36, maxLen));
-  });
-  const sum = weights.reduce((a, b) => a + b, 0) || cols;
-  const raw = weights.map((w) => (totalWidthMm * w) / sum);
   const minSum = minWidths.reduce((a, b) => a + b, 0);
   if (minSum <= totalWidthMm) {
     const spare = totalWidthMm - minSum;
@@ -620,8 +621,8 @@ export function expandStructuredTableBlocks(scene: SheetScene, opts: ExpandStruc
     const baseSize = Math.round(sampleEm * 0.718 * 100) / 100;
     const colCount = parsed.headers.length;
     const baseBlockW = block.layout.width > 0 ? block.layout.width : 175;
-    // Scale wide multi-column schedules (e.g. 7-11 column HVAC loads, psychrometric & ventilation tables)
-    // to a readable natural width while staying clamped clear of adjacent blocks, viewports and the title strip.
+    // Scale wide multi-column schedules (6+ columns) to a readable natural width
+    // while staying clamped clear of adjacent blocks, viewports and the title strip.
     const naturalWideW =
       colCount >= 9 ? Math.max(baseBlockW, colCount * 36) : colCount >= 6 ? Math.max(baseBlockW, colCount * 34) : baseBlockW;
     const maxNaturalCap = colCount >= 9 ? 680 : colCount >= 6 ? 380 : 220;

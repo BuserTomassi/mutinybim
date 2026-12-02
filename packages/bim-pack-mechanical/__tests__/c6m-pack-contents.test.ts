@@ -72,7 +72,7 @@ describe("the Mechanical add-on", () => {
       { command: "move_equipment", kinds: ["equipment"] },
     ]);
     const tables = MECHANICAL_PACK.contributions.filter((c) => c.pointId === BLOCK_TABLE_POINT.id).flatMap((c) => c.items);
-    expect(tables.map((t) => (typeof t === "object" && t !== null && "kind" in t ? t.kind : null))).toEqual(["ventilation", "pressurization", "mech.hvac_loads_table", "mech.psychrometric_coil_table"]);
+    expect(tables.map((t) => (typeof t === "object" && t !== null && "kind" in t ? t.kind : null))).toEqual(["ventilation", "pressurization", "mech.thermal_loads_table", "mech.psychrometric_coil_table"]);
   });
 
   it("passes the add-on conformance suite", () => {
