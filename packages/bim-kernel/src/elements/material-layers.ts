@@ -96,7 +96,7 @@ export function assemblyThermalSummary(
   }
   const rImp = convert(rSi, "m2.K/W", "h.ft2.degF/Btu");
   const uSi = rSi > 0 ? 1 / rSi : 0;
-  const uImp = rImp > 0 ? 1 / rImp : 0;
+  const uImp = uSi > 0 ? convert(uSi, "W/m2.K", "Btu/h.ft2.degF") : 0;
   return {
     totalThicknessMm,
     rSiM2KPerW: Math.round(rSi * 1000) / 1000,

@@ -16,6 +16,8 @@ import {
   nearestWallFace,
   planLevelSync,
   querySurfaceElevation,
+  siteBarometricPressurePa,
+  siteElevationMm,
   siteOf,
   surfacesAt,
   unitSystemOf,
@@ -33,6 +35,9 @@ import {
   type SiteCrs,
   type SiteLinearUnit,
   type SurfaceSample,
+  type SiteClimateRef,
+  type SiteDesignCondition,
+  type SiteLocation,
   type SurfacesAtResult,
   type SyncStorey,
   type Wall,
@@ -1397,7 +1402,135 @@ export const building = {
     });
     return { x: measure("length", p.x, "mm"), y: measure("length", p.y, "mm") };
   },
+
+  /**
+   * Reads the model's site geographic location, climate reference, design-day
+   * conditions, true north angle, and derived ISA barometric pressure.
+   */
+  siteLocation(ctx: ScriptContext): SiteLocationReport {
+    return onWorking(ctx, "building.siteLocation", (model) => {
+      const site = siteOf(model);
+      return {
+        trueNorthDeg: site.trueNorthDeg,
+        elevationMm: siteElevationMm(site),
+        barometricPressurePa: Math.round(siteBarometricPressurePa(site) * 100) / 100,
+        ...(site.location ? { location: site.location } : {}),
+        ...(site.climate ? { climate: site.climate } : {}),
+        designConditions: site.designConditions ?? [],
+      };
+    });
+  },
+
+  /**
+   * Sets or updates geographic location, climate/weather reference, and
+   * design-day conditions on the model's `SiteElement` (`set_site_location`).
+   * Quantities (`elevation`, `dryBulb`, `wetBulb`, `dailyRange`, `windSpeed`)
+   * accept `@permitzip/bim-units` `Measure` values so units stay strictly typed.
+   */
+  setSiteLocation(ctx: ScriptContext, spec: SetSiteLocationSpec): void {
+    const tempC = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new ScriptRunError(`${what} must be a finite number.`);
+        return v;
+      }
+      if (v.kind !== "temperature") throw new ScriptRunError(`${what} must be a temperature measure, got ${v.kind}.`);
+      return measureIn(v, "degC");
+    };
+    const deltaC = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new ScriptRunError(`${what} must be a finite number.`);
+        return v;
+      }
+      if (v.kind !== "temperature_delta") throw new ScriptRunError(`${what} must be a temperature_delta measure, got ${v.kind}.`);
+      return measureIn(v, "delta_degC");
+    };
+    const speedMPerS = (v: Measure | number, what: string): number => {
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) throw new ScriptRunError(`${what} must be a finite number.`);
+        return v;
+      }
+      if (v.kind !== "velocity") throw new ScriptRunError(`${what} must be a velocity measure, got ${v.kind}.`);
+      return measureIn(v, "m/s");
+    };
+    const location =
+      spec.location === undefined
+        ? undefined
+        : spec.location === null
+          ? null
+          : {
+              latitudeDeg: spec.location.latitudeDeg,
+              longitudeDeg: spec.location.longitudeDeg,
+              ...(spec.location.elevation !== undefined ? { elevationMm: mm(spec.location.elevation, "Site elevation") } : {}),
+              ...(spec.location.timeZoneOffsetHours !== undefined ? { timeZoneOffsetHours: spec.location.timeZoneOffsetHours } : {}),
+              ...(spec.location.label !== undefined ? { label: spec.location.label } : {}),
+            };
+    const designConditions =
+      spec.designConditions === undefined
+        ? undefined
+        : spec.designConditions === null
+          ? null
+          : spec.designConditions.map((d) => ({
+              id: d.id,
+              label: d.label,
+              season: d.season,
+              dryBulbC: tempC(d.dryBulb, `Design condition "${d.id}" dryBulb`),
+              ...(d.wetBulb !== undefined ? { wetBulbC: tempC(d.wetBulb, `Design condition "${d.id}" wetBulb`) } : {}),
+              ...(d.dailyRange !== undefined ? { dailyRangeC: deltaC(d.dailyRange, `Design condition "${d.id}" dailyRange`) } : {}),
+              ...(d.month !== undefined ? { month: d.month } : {}),
+              ...(d.day !== undefined ? { day: d.day } : {}),
+              ...(d.windSpeed !== undefined ? { windSpeedMPerS: speedMPerS(d.windSpeed, `Design condition "${d.id}" windSpeed`) } : {}),
+              ...(d.windDirectionDeg !== undefined ? { windDirectionDeg: d.windDirectionDeg } : {}),
+              ...(d.skyClearness !== undefined ? { skyClearness: d.skyClearness } : {}),
+            }));
+    ctx.edit({
+      type: "set_site_location",
+      ...(location !== undefined ? { location } : {}),
+      ...(spec.climate !== undefined ? { climate: spec.climate } : {}),
+      ...(designConditions !== undefined ? { designConditions } : {}),
+    });
+  },
 };
+
+export interface SiteLocationSpec {
+  readonly latitudeDeg: number;
+  readonly longitudeDeg: number;
+  readonly elevation?: Measure;
+  readonly timeZoneOffsetHours?: number;
+  readonly label?: string;
+}
+
+export interface SiteDesignConditionSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly season: "summer" | "winter" | (string & {});
+  /** Dry-bulb temperature (`units.of("temperature", 94, "degF")` or °C number). */
+  readonly dryBulb: Measure | number;
+  /** Coincident wet-bulb temperature (`units.of("temperature", 76, "degF")` or °C number). */
+  readonly wetBulb?: Measure | number;
+  /** Daily dry-bulb range (`units.of("temperature_delta", 20, "delta_degF")` or K/°C number). */
+  readonly dailyRange?: Measure | number;
+  readonly month?: number;
+  readonly day?: number;
+  /** Design wind speed (`units.of("velocity", 7.5, "mph")` or m/s number). */
+  readonly windSpeed?: Measure | number;
+  readonly windDirectionDeg?: number;
+  readonly skyClearness?: number;
+}
+
+export interface SetSiteLocationSpec {
+  readonly location?: SiteLocationSpec | null;
+  readonly climate?: SiteClimateRef | null;
+  readonly designConditions?: readonly SiteDesignConditionSpec[] | null;
+}
+
+export interface SiteLocationReport {
+  readonly trueNorthDeg: number;
+  readonly elevationMm: number;
+  readonly barometricPressurePa: number;
+  readonly location?: SiteLocation;
+  readonly climate?: SiteClimateRef;
+  readonly designConditions: readonly SiteDesignCondition[];
+}
 
 /** A placed part: its id, and a route end at one of its connectors (for `routes.along({ from })`). */
 export interface PlacedPart {

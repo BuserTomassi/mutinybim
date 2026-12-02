@@ -53,7 +53,12 @@ const CURRENCY = dim({ $: 1 });
 const POWER_PER_AREA = dim({ M: 1, T: -3 });
 const THERMAL_RESISTANCE = dim({ M: -1, L: -2, T: 3, Th: 1 });
 const THERMAL_RESISTANCE_AREA = dim({ M: -1, T: 3, Th: 1 });
+const THERMAL_TRANSMITTANCE = dim({ M: 1, T: -3, Th: -1 });
+const THERMAL_CONDUCTIVITY = dim({ M: 1, L: 1, T: -3, Th: -1 });
 const SPECIFIC_HEAT = dim({ L: 2, T: -2, Th: -1 });
+const SPECIFIC_ENTHALPY = dim({ L: 2, T: -2 });
+const SPECIFIC_VOLUME = dim({ L: 3, M: -1 });
+const ENERGY_PER_AREA = dim({ M: 1, T: -2 });
 const FLOW_PER_COUNT = dim({ L: 3, T: -1, C: -1 });
 
 interface Options {
@@ -262,6 +267,28 @@ const LIST: readonly UnitDefinition[] = [
   unit("J/kg.K", "Joules per kilogram kelvin", SPECIFIC_HEAT, 1, "J/(kg·K)", { aliases: ["J/(kg*K)", "J/kg/K", "J/kgK"] }),
   unit("kJ/kg.K", "Kilojoules per kilogram kelvin", SPECIFIC_HEAT, 1000, "kJ/(kg·K)", { aliases: ["kJ/(kg*K)", "kJ/kg/K", "kJ/kgK"] }),
   unit("Btu/lb.degF", "Btu per pound Fahrenheit degree", SPECIFIC_HEAT, BTU / (LB * 5 / 9), "Btu/(lb·°F)", { aliases: ["Btu/(lb*F)", "BTU/lb/F", "Btu/lbF"] }),
+  unit("W/m2.K", "Watts per square metre kelvin", THERMAL_TRANSMITTANCE, 1, "W/(m²·K)", { ucum: "W/(m2.K)", aliases: ["W/(m2*K)", "W/m2K", "W/(m2.K)", "W/m²·K", "W/(m²*K)"] }),
+  unit("Btu/h.ft2.degF", "Btu per hour square foot Fahrenheit degree", THERMAL_TRANSMITTANCE, BTU / (3600 * FT2 * 5 / 9), "Btu/(h·ft²·°F)", { aliases: ["Btu/(hr*ft2*F)", "BTU/h/ft2/F", "Btu/(h*ft2*F)", "Btu/hr.ft2.degF"] }),
+  unit("W/m.K", "Watts per metre kelvin", THERMAL_CONDUCTIVITY, 1, "W/(m·K)", { ucum: "W/(m.K)", aliases: ["W/(m*K)", "W/mK", "W/(m.K)", "W/m·K"] }),
+  unit("Btu.in/h.ft2.degF", "Btu inch per hour square foot Fahrenheit degree", THERMAL_CONDUCTIVITY, (BTU * IN) / (3600 * FT2 * 5 / 9), "Btu·in/(h·ft²·°F)", { aliases: ["Btu*in/(h*ft2*F)", "BTU.in/hr.ft2.F", "Btu.in/(h.ft2.F)"] }),
+  unit("Btu/h.ft.degF", "Btu per hour foot Fahrenheit degree", THERMAL_CONDUCTIVITY, BTU / (3600 * FT * 5 / 9), "Btu/(h·ft·°F)", { aliases: ["Btu/(h*ft*F)", "BTU/h/ft/F", "Btu/hr.ft.degF"] }),
+  // psychrometrics: humidity ratio (kg_w/kg_da), specific enthalpy, specific volume
+  unit("kg/kg", "Kilograms water per kilogram dry air", DIMENSIONLESS, 1, "kg/kg", { ucum: "kg/kg", aliases: ["kg_w/kg_da"] }),
+  unit("g/kg", "Grams water per kilogram dry air", DIMENSIONLESS, 1e-3, "g/kg", { ucum: "g/kg", aliases: ["g_w/kg_da"] }),
+  unit("lb/lb", "Pounds water per pound dry air", DIMENSIONLESS, 1, "lb/lb", { aliases: ["lb_w/lb_da"] }),
+  unit("gr/lb", "Grains water per pound dry air", DIMENSIONLESS, 1 / 7000, "gr/lb", { aliases: ["grains/lb", "gr/lb_da"] }),
+  unit("J/kg", "Joules per kilogram", SPECIFIC_ENTHALPY, 1, "J/kg", { ucum: "J/kg" }),
+  unit("kJ/kg", "Kilojoules per kilogram", SPECIFIC_ENTHALPY, 1000, "kJ/kg", { ucum: "kJ/kg" }),
+  unit("Btu/lb", "Btu per pound", SPECIFIC_ENTHALPY, BTU / LB, "Btu/lb", { aliases: ["BTU/lb", "Btu/lb_da"] }),
+  unit("m3/kg", "Cubic metres per kilogram", SPECIFIC_VOLUME, 1, "m³/kg", { ucum: "m3/kg", aliases: ["m³/kg"] }),
+  unit("ft3/lb", "Cubic feet per pound", SPECIFIC_VOLUME, FT3 / LB, "ft³/lb", { aliases: ["ft³/lb", "cf/lb"] }),
+  // building energy use intensity (annual energy per floor area, coherent SI = J/m² per year)
+  unit("J/m2.yr", "Joules per square metre per year", ENERGY_PER_AREA, 1, "J/(m²·yr)", { aliases: ["J/(m2*yr)"] }),
+  unit("kWh/m2.yr", "Kilowatt-hours per square metre per year", ENERGY_PER_AREA, 3.6e6, "kWh/(m²·yr)", { aliases: ["kWh/(m2*yr)", "kWh/m²·yr"] }),
+  unit("kBtu/ft2.yr", "Thousand Btu per square foot per year", ENERGY_PER_AREA, (1000 * BTU) / FT2, "kBtu/(ft²·yr)", { aliases: ["kBtu/(ft2*yr)", "kBtu/ft²·yr", "kBtu/sf/yr"] }),
+  // air change rate (1/s coherent SI; 1 ACH = 1/3600 s⁻¹)
+  unit("ACH", "Air changes per hour", FREQUENCY, 1 / 3600, "ACH", { aliases: ["ach", "1/h", "1/hr"] }),
+  unit("1/s", "Reciprocal seconds", FREQUENCY, 1, "1/s", { ucum: "s-1", aliases: ["s-1"] }),
 ];
 
 export const UNITS: Readonly<Record<UnitCode, UnitDefinition>> = Object.freeze(Object.fromEntries(LIST.map((u) => [u.code, u])) as Record<UnitCode, UnitDefinition>);

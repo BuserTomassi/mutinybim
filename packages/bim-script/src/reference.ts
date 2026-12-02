@@ -943,6 +943,30 @@ export type SymbolPrimitive = NonNullable<PartTypeDefinition["symbol"]>[number];
 export type CeilingGridSpec =
   | { readonly preset: "2x4" | "2x2"; readonly origin?: PlanPoint; readonly rotationDeg?: number }
   | { readonly preset?: undefined; readonly spacingX: Measure; readonly spacingY: Measure; readonly origin?: PlanPoint; readonly rotationDeg?: number };
+export interface SiteLocationSpec {
+  readonly latitudeDeg: number; readonly longitudeDeg: number; readonly elevation?: Measure;
+  readonly timeZoneOffsetHours?: number; readonly label?: string;
+}
+export interface SiteClimateRef {
+  readonly climateZone?: string; readonly weatherAssetRef?: string; readonly stationId?: string;
+  readonly stationName?: string; readonly source?: string;
+}
+export interface SiteDesignConditionSpec {
+  readonly id: string; readonly label: string; readonly season: "summer" | "winter" | (string & {});
+  readonly dryBulb: Measure | number; readonly wetBulb?: Measure | number; readonly dailyRange?: Measure | number;
+  readonly month?: number; readonly day?: number; readonly windSpeed?: Measure | number;
+  readonly windDirectionDeg?: number; readonly skyClearness?: number;
+}
+export interface SetSiteLocationSpec {
+  readonly location?: SiteLocationSpec | null; readonly climate?: SiteClimateRef | null;
+  readonly designConditions?: readonly SiteDesignConditionSpec[] | null;
+}
+export interface SiteLocationReport {
+  readonly trueNorthDeg: number; readonly elevationMm: number; readonly barometricPressurePa: number;
+  readonly location?: { readonly latitudeDeg: number; readonly longitudeDeg: number; readonly elevationMm?: number; readonly timeZoneOffsetHours?: number; readonly label?: string };
+  readonly climate?: SiteClimateRef;
+  readonly designConditions: readonly { readonly id: string; readonly label: string; readonly season: "summer" | "winter" | (string & {}); readonly dryBulbC: number; readonly wetBulbC?: number; readonly dailyRangeC?: number; readonly month?: number; readonly day?: number; readonly windSpeedMPerS?: number; readonly windDirectionDeg?: number; readonly skyClearness?: number }[];
+}
 export interface WallMountSpec { readonly wall: string; readonly along?: Measure; readonly side?: 1 | -1; readonly toward?: PlanPoint; readonly offset?: Measure }
 export interface CalloutBoundarySpec { readonly from?: PlanPoint; readonly to?: PlanPoint; readonly polygon?: readonly PlanPoint[]; readonly head?: PlanPoint; readonly showLabel?: boolean; readonly syncViewCrop?: boolean }
 export type TextStyleRole = "part_mark" | "link_label" | "tag" | "dimension" | "note" | "space_label";
