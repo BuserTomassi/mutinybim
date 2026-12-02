@@ -1,6 +1,7 @@
-import { elementsOfKind, isSource, loadOf, oneLineItemsExtent, partLabelOf, runLabel, runNeighbours, sizeLabel } from "@permitzip/bim-kernel";
-import type { BimElement, DiagramEdge, DiagramGraph, DiagramGraphDef, DiagramGraphLayoutInput, DiagramGraphLayoutResult, DiagramHints, DiagramLayoutNode, DiagramLayoutRow, DiagramNode, DiagramPieceRef, DiagramPipeRole, ElementId, MepSystem, OneLineItem, RunGraphNode, RunSegment, Vec2 } from "@permitzip/bim-kernel";
+import { asRevision, DEFAULT_SETTINGS, elementsOfKind, isSource, loadOf, oneLineItemsExtent, paramValue, partLabelOf, runLabel, runNeighbours, sizeLabel } from "@permitzip/bim-kernel";
+import type { BimElement, DiagramEdge, DiagramGraph, DiagramGraphDef, DiagramGraphLayoutInput, DiagramGraphLayoutResult, DiagramHints, DiagramLayoutNode, DiagramLayoutRow, DiagramNode, DiagramPieceRef, DiagramPipeRole, ElementId, MepSystem, ModelState, OneLineItem, RunGraphNode, RunSegment, Vec2 } from "@permitzip/bim-kernel";
 import type { PackRefusal } from "@permitzip/bim-kernel/packs";
+import { systemPressure, type SystemPressureReport } from "../routing/pressure";
 import { AIR_SCHEMATIC_KIND } from "../ui";
 
 /**
@@ -227,6 +228,89 @@ function airServiceTag(kind: string): string {
   return AIR_SYSTEM_TAG[kind] ?? kind.replace(/_air$/i, "").toUpperCase();
 }
 
+const PA_PER_IN_WC = 249.0889;
+const COMBUSTION_CONNECTOR_RE = /(?:^|[_-])(flue|combustion|combustion_air|air_intake|intake|vent_in|vent_out|exhaust_vent)(?:$|[_-])/i;
+
+/**
+ * True when a disconnected duct component has no HVAC air-handling source and
+ * attaches exclusively to fuel-fired appliance combustion-air / flue connectors
+ * (e.g. a condensing water heater's 3" PVC intake & exhaust flue). Those belong
+ * on plumbing/fuel-gas schematics rather than rendering as "! NO UNIT" HVAC alarms.
+ */
+function isCombustionVentComponent(_elements: Elements, w: Walk): boolean {
+  if (w.root.includes("#")) return false;
+  let sawPartConnector = false;
+  for (const n of w.nodes) {
+    const hash = n.indexOf("#");
+    if (hash < 0) continue;
+    sawPartConnector = true;
+    const conn = n.slice(hash + 1);
+    if (!COMBUSTION_CONNECTOR_RE.test(conn)) return false;
+  }
+  return sawPartConnector && (w.load.get(w.root) ?? 0) === 0;
+}
+
+function asModelForPressure(elements: Elements): ModelState {
+  return { modelId: "air-schematic", revision: asRevision(0), elements, connections: [], settings: DEFAULT_SETTINGS };
+}
+
+function unitRatedEspInWc(elements: Elements, unitId: ElementId): number | null {
+  const el = elements[unitId];
+  if (el?.kind !== "part") return null;
+  const pt = elements[el.typeId];
+  const raw =
+    pt?.kind === "part_type"
+      ? paramValue(pt.definition, el.values, "static_pressure")
+      : el.values["static_pressure"];
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+  return null;
+}
+
+interface AirPressureSummary {
+  readonly criticalElementIds: ReadonlySet<string>;
+  readonly criticalEndIds: ReadonlySet<string>;
+  readonly endLossInWcByElementId: ReadonlyMap<string, number>;
+  readonly unitEspInWcByUnitId: ReadonlyMap<string, number>;
+}
+
+function computeAirPressureSummary(elements: Elements, systems: readonly MepSystem[]): AirPressureSummary {
+  const model = asModelForPressure(elements);
+  const criticalElementIds = new Set<string>();
+  const criticalEndIds = new Set<string>();
+  const endLossInWcByElementId = new Map<string, number>();
+  const unitEspInWcByUnitId = new Map<string, number>();
+
+  for (const sys of systems) {
+    let report: SystemPressureReport | null = null;
+    try {
+      report = systemPressure(model, sys.id);
+    } catch {
+      report = null;
+    }
+    if (!report || !report.calculable || report.requiredEspPa <= 0) continue;
+
+    for (const step of report.criticalPath) {
+      criticalElementIds.add(step.elementId);
+    }
+    let maxEnd: { readonly elementId: ElementId; readonly pathPa: number } | null = null;
+    for (const end of report.ends) {
+      const lossInWc = Math.round((end.pathPa / PA_PER_IN_WC) * 100) / 100;
+      const prev = endLossInWcByElementId.get(end.elementId) ?? 0;
+      if (lossInWc > prev) endLossInWcByElementId.set(end.elementId, lossInWc);
+      if (!maxEnd || end.pathPa > maxEnd.pathPa) maxEnd = end;
+    }
+    if (maxEnd && maxEnd.pathPa > 0) {
+      criticalEndIds.add(maxEnd.elementId);
+    }
+    if (report.rootId) {
+      const prev = unitEspInWcByUnitId.get(report.rootId) ?? 0;
+      unitEspInWcByUnitId.set(report.rootId, Math.round((prev + report.requiredEspInWc) * 100) / 100);
+    }
+  }
+
+  return { criticalElementIds, criticalEndIds, endLossInWcByElementId, unitEspInWcByUnitId };
+}
+
 /** The air schematic's graph: one tree per unit (combining Supply + Return trunks or Exhaust Intake + Roof Discharge off the same unit), or per duct system when no unit is attached yet. */
 export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}): DiagramGraph {
   const hidden = new Set<string>(hints.hidden ?? []);
@@ -236,10 +320,14 @@ export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}):
   const warnings: DiagramGraph["warnings"][number][] = [];
   const systems = airSystems(elements, hints.systemKinds).filter((s) => !hidden.has(s.id));
 
+  const explicitKinds = Boolean(hints.systemKinds && hints.systemKinds.length > 0);
+  const pressureSummary = computeAirPressureSummary(elements, systems);
+
   for (const system of systems) {
     reads.add(system.id);
     const comps = systemComponents(elements, system);
     for (const w of comps) {
+      if (!explicitKinds && isCombustionVentComponent(elements, w)) continue;
       for (const n of w.nodes) {
         const el = elementOf(elements, n);
         if (el) reads.add(el.id);
@@ -287,6 +375,23 @@ export function airSchematicGraph(elements: Elements, hints: DiagramHints = {}):
       }
     }
   }
+  // Append Total Required ESP (in. w.g.) summary to each served HVAC unit box when duct pressure is calculable.
+  for (let i = 0; i < roots.length; i++) {
+    const r = roots[i]!;
+    if (!r.elementId) continue;
+    const reqEsp = pressureSummary.unitEspInWcByUnitId.get(r.elementId);
+    if (reqEsp === undefined || reqEsp <= 0) continue;
+    const rated = unitRatedEspInWc(elements, r.elementId);
+    const espText =
+      rated !== null
+        ? `ESP ${reqEsp.toFixed(2)} / ${rated.toFixed(2)} in.w.g.${reqEsp <= rated ? " OK" : " OVER"}`
+        : `REQ ESP ${reqEsp.toFixed(2)} in.w.g.`;
+    roots[i] = {
+      ...r,
+      lines: [...r.lines, { text: espText, bold: true }],
+    };
+  }
+
   return { roots, warnings, reads: [...reads].sort() };
 }
 
@@ -398,12 +503,33 @@ function portLabelOf(c: DiagramNode): string {
  * - Crisp ASHRAE terminal symbols (X = supply diffuser, / = return grille, \+box = exhaust grille, sloped hood = roof discharge) with mark + CFM cleanly to the right.
  * - Duct size & CFM labels floating cleanly ABOVE each horizontal line with directional airflow arrowheads (zero white masks erasing lines).
  */
-export function layoutAirSchematic(roots: readonly DiagramNode[]): DiagramGraphLayoutResult {
+export interface AirSchematicLayoutOptions {
+  readonly elements?: Elements;
+  readonly highlightCriticalPath?: boolean;
+  readonly systemKinds?: readonly string[];
+}
+
+export function layoutAirSchematic(roots: readonly DiagramNode[], opts: AirSchematicLayoutOptions = {}): DiagramGraphLayoutResult {
   const items: OneLineItem[] = [];
   const nodes: DiagramLayoutNode[] = [];
   const pieces: Record<string, DiagramPieceRef> = {};
   const ranges: Record<string, readonly [number, number]> = {};
   const entries: Record<string, Vec2> = {};
+  const highlightCritical = opts.highlightCriticalPath === true && opts.elements !== undefined;
+  const pressure = highlightCritical && opts.elements ? computeAirPressureSummary(opts.elements, airSystems(opts.elements, opts.systemKinds)) : null;
+
+  const nodeOnCriticalPath = (n: DiagramNode): boolean => {
+    if (!pressure) return false;
+    if (n.elementId && (pressure.criticalEndIds.has(n.elementId) || pressure.criticalElementIds.has(n.elementId))) return true;
+    if (n.feed?.elementIds?.some((id) => pressure.criticalElementIds.has(id))) return true;
+    return n.children.some((c) => nodeOnCriticalPath(c));
+  };
+
+  const edgeOnCriticalPath = (n: DiagramNode): boolean => {
+    if (!pressure) return false;
+    if (n.feed?.elementIds?.some((id) => pressure.criticalElementIds.has(id))) return true;
+    return n.children.length === 0 ? Boolean(n.elementId && pressure.criticalEndIds.has(n.elementId)) : nodeOnCriticalPath(n);
+  };
 
   // Step 1: Assign clean top-to-bottom Y coordinates to every node (leaves stack at DY; branch headers center vertically across their children).
   const yOf = new Map<string, number>();
@@ -441,11 +567,12 @@ export function layoutAirSchematic(roots: readonly DiagramNode[]): DiagramGraphL
   /** Draw a clean horizontal duct segment from `from` to `to` (same Y) with centered directional arrowhead and label cleanly ABOVE the line. */
   const drawHorizontalRun = (n: DiagramNode, from: Vec2, to: Vec2, pieceId: string) => {
     const dashed = isDashedFlow(n);
+    const isCrit = edgeOnCriticalPath(n);
     const dir: 1 | -1 = isReturnFlow(n) ? -1 : 1;
     items.push({
       shape: "line",
       points: [from, to],
-      weight: "medium",
+      weight: isCrit ? "heavy" : "medium",
       nodeId: pieceId,
       ...(dashed ? { dashed: true } : {}),
     });
@@ -543,11 +670,12 @@ export function layoutAirSchematic(roots: readonly DiagramNode[]): DiagramGraphL
         drawHorizontalRun(n, from, pt(x, y), pieceId);
       }
       // Vertical header spine & junction dots use `n.id` so the branch header is itself directly draggable via DiagramLayer!
+      const branchCrit = nodeOnCriticalPath(n);
       if (Math.abs(topY - botY) > 0.05) {
         items.push({
           shape: "line",
           points: [pt(x, topY), pt(x, botY)],
-          weight: "medium",
+          weight: branchCrit ? "heavy" : "medium",
           nodeId: n.id,
           ...(dashed ? { dashed: true } : {}),
         });
@@ -588,13 +716,23 @@ export function layoutAirSchematic(roots: readonly DiagramNode[]): DiagramGraphL
         }
       }
       items.push(...sym.items);
+      const isCritTerminal = Boolean(pressure && n.elementId && pressure.criticalEndIds.has(n.elementId));
+      if (isCritTerminal) {
+        // Double heavy border around governing critical terminal (matching Domestic Water Riser convention)
+        items.push(rectItem(at, sym.w + 2.2, sym.h + 2.2, `${n.id}:crit-ring`, "heavy"));
+      }
       if (n.lines.length > 0) {
-        // Place terminal mark + CFM cleanly to the RIGHT of the symbol (never colliding with adjacent stacked rows!)
+        const lossInWc = pressure && n.elementId ? pressure.endLossInWcByElementId.get(n.elementId) : undefined;
+        const termLines =
+          isCritTerminal && lossInWc !== undefined
+            ? [...n.lines, { text: `CRIT · ΔP ${lossInWc.toFixed(2)} in.w.g.`, bold: true }]
+            : n.lines;
+        // Place terminal mark + CFM (+ CRIT ΔP when governing) cleanly to the RIGHT of the symbol
         items.push({
           shape: "text",
           at: pt(at.x + sym.w / 2 + 2.8, at.y + 2.6),
-          widthMm: 34,
-          lines: n.lines,
+          widthMm: isCritTerminal ? 44 : 34,
+          lines: termLines,
           nodeId: n.id,
           role: "equipment",
         });
@@ -629,5 +767,10 @@ export const AIR_SCHEMATIC_LAYOUT_ROW: DiagramLayoutRow = {
   serviceSections: false,
   check: () => null,
   layout: () => NO_STORED_SPEC,
-  layoutGraph: (input: DiagramGraphLayoutInput) => layoutAirSchematic(input.roots),
+  layoutGraph: (input: DiagramGraphLayoutInput) =>
+    layoutAirSchematic(input.roots, {
+      elements: input.elements,
+      highlightCriticalPath: input.hints.highlightCriticalPath === true,
+      ...(input.hints.systemKinds ? { systemKinds: input.hints.systemKinds } : {}),
+    }),
 };
