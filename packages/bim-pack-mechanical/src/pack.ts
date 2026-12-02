@@ -49,6 +49,7 @@ import { MECHANICAL_MEASURE_RULE } from "./measure";
 import { spaceUseCatalog, spaceUsePressureTarget } from "@permitzip/bim-library";
 import { MECHANICAL_AGENT_TOOLS, MECHANICAL_PACK_READS } from "./agent-tools";
 import { PRESSURIZATION_TABLE_TITLE, renderPressurizationTable } from "./blocks/pressurization-table";
+import { THERMAL_BLOCK_TABLES } from "./blocks/thermal-loads-table";
 import { VENTILATION_TABLE_TITLE, renderVentilationTable } from "./blocks/ventilation-table";
 import { MECHANICAL_CALCS } from "./calc/mechanical/plugins";
 import { PRESSURIZATION_CALCS } from "./calc/mechanical/pressurization";
@@ -116,6 +117,7 @@ const TABLES: readonly BlockTableDef[] = [
       return renderPressurizationTable(model, table);
     },
   },
+  ...THERMAL_BLOCK_TABLES,
 ];
 
 const catalog = spaceUseCatalog().catalog;

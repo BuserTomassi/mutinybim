@@ -1,11 +1,12 @@
 import { createElement } from 'react'
-import { Fan, Flame, TableProperties, Wind } from 'lucide-react'
+import { Fan, Flame, TableProperties, Thermometer, Wind } from 'lucide-react'
 import { ADDON_UI } from '@permitzip/bim-pack-mechanical/ui'
 import type { BuildingModelRibbonContext } from '../building-model-ribbon'
 import { contributionsFrom, tabsFrom } from '../contributions/screens'
 import type { PartSectionProps, RailSectionProps, RouteSectionProps, RunSectionProps, SpaceLoadsSectionProps } from '../contributions/types'
 
 const RAIL_ID = ADDON_UI.slots[0].id
+const THERMAL_LOADS_RAIL_ID = 'thermal-loads-panel'
 const KITCHEN_HEAT_RAIL_ID = 'kitchen-heat-panel'
 
 /** This add-on's loader map: each id in its `ADDON_UI` and the screen code behind it (here and in `../balance`). */
@@ -33,6 +34,13 @@ export const SCREENS = contributionsFrom(ADDON_UI, {
           return b.pressurizationTableCommand(place ? () => place((sheet, submit) => b.placeTableBlock(sheet, b.pressurizationTableBlock({ kind: 'model' }), submit)) : undefined, ctx.editBlocked)
         },
       })),
+    'model-thermal-loads': () =>
+      import('./ribbon').then((m) => ({
+        command: (ctx: BuildingModelRibbonContext) => {
+          const rail = ctx.plan?.openRail
+          return m.thermalLoadsPanelCommand(rail ? () => rail.open(THERMAL_LOADS_RAIL_ID) : null, rail ? rail.blocked : null)
+        },
+      })),
     'model-kitchen-heat': () =>
       import('./ribbon').then((m) => ({
         command: (ctx: BuildingModelRibbonContext) => {
@@ -41,7 +49,7 @@ export const SCREENS = contributionsFrom(ADDON_UI, {
         },
       })),
   },
-  icons: { Fan, Flame, TableProperties, Wind },
+  icons: { Fan, Flame, TableProperties, Thermometer, Wind },
   components: {
     [RAIL_ID]: () =>
       import('./VentilationPanel').then((m) => {
@@ -77,6 +85,13 @@ export const SCREENS = contributionsFrom(ADDON_UI, {
           return createElement(m.PartAirSideFields, props)
         }
         return AirSideSection
+      }),
+    [THERMAL_LOADS_RAIL_ID]: () =>
+      import('./ThermalLoadsPanel').then((m) => {
+        function ThermalLoadsSection(props: RailSectionProps) {
+          return createElement(m.ThermalLoadsPanel, { ...props, canEdit: false, onSelectElement: props.onSelectSpace })
+        }
+        return ThermalLoadsSection
       }),
     [KITCHEN_HEAT_RAIL_ID]: () =>
       import('./KitchenHeatPanel').then((m) => {

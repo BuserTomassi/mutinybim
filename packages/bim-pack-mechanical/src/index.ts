@@ -56,3 +56,4 @@ export * from "./schedules/templates";
 export * from "./fields/vendor";
 export * from "./detail-symbols";
 export * from "./loads/thermal-channels";
+export * from "./blocks/thermal-loads-table";

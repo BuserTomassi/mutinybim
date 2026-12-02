@@ -17,6 +17,7 @@ export const ADDON_UI = {
     // Mechanical › Analyze (round 15): the trade's own tab, not the Model tab. Ids and test ids stay as they were.
     { id: "model-ventilation", order: 10, label: "Ventilation", icon: "Fan", testId: "ribbon-model-ventilation", target: "trade-analyze" },
     { id: "sheet-pressurization-table", order: 20, label: "Pressurization table", icon: "Wind", testId: "ribbon-sheet-pressurization-table", target: "sheet-live-table" },
+    { id: "model-thermal-loads", order: 15, label: "Thermal & loads", icon: "Thermometer", testId: "ribbon-model-thermal-loads", target: "trade-analyze" },
     { id: "model-kitchen-heat", order: 20, label: "Kitchen heat…", icon: "Flame", testId: "ribbon-model-kitchen-heat", target: "trade-analyze" },
   ],
   slots: [
@@ -27,6 +28,7 @@ export const ADDON_UI = {
     { slot: "run-section", id: "run-pressure", label: "Pressure", order: 40 },
     { slot: "part-section", id: "part-air-side", label: "Mount, hoods and flex" },
     { slot: "route-section", id: "route-design", label: "Insulation and airflow" },
+    { slot: "rail", id: "thermal-loads-panel", label: "Thermal & loads" },
     { slot: "rail", id: "kitchen-heat-panel", label: "Kitchen heat" },
     { slot: "space-loads-section", id: "space-kitchen-heat", label: "Kitchen heat" },
     { slot: "workflow-host", id: "mechanical-workflow", label: "Mechanical tools", subject: "mechanical" },

@@ -109,7 +109,7 @@ Air and hydronic networks served by equipment; ventilation and pressurization.
 | What it contributes | Items |
 | --- | --- |
 | Add-on library rows | 3 |
-| Block tables | 2 |
+| Block tables | 4 |
 | Built-in part types | 9 |
 | Calculations | 10 |
 | Commands | 6 |

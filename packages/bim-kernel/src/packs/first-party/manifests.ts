@@ -65,7 +65,7 @@ const STORED_OWNERS: Readonly<Record<StoredNameKind, ReadonlyMap<string, FirstPa
   claim: new Map([["slide_branch", M], ["resize_run", M], ["move_equipment", M]]),
   diagram: new Map([["one_line", E], ["electrical_riser", E], ["controls_diagram", E], ["plumbing_riser", P], ["plumbing_isometric", P], ["air_schematic", M]]),
   form: new Map([["panel", E], ["switchboard", E], ["feeder", E], ["connection_types", E], ["equipment_connections", E], ["lighting_controls", E], ["photometric_summary", E], ["egress_lighting_compliance", E], ["gas_equipment", P], ["gas_connections", P]]),
-  table: new Map([["ventilation", M], ["pressurization", M], ["gas", P]]),
+  table: new Map([["ventilation", M], ["pressurization", M], ["mech.hvac_loads_table", M], ["mech.psychrometric_coil_table", M], ["gas", P]]),
   /** Built-in pipe materials whose products (sizes, joints) a first-party add-on supplies. */
   pipe_material: new Map(["copper", "pex", "cpvc", "cast_iron", "pvc", "abs", "steel", "black_steel", "galvanized", "pp_r", "csst", "pe"].map((m) => [m, P])),
   /** Stored catalog record types (`CATALOG_ENTRY_POINT`) a first-party add-on registers (round 12, E12). */

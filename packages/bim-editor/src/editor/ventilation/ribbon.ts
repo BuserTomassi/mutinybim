@@ -1,4 +1,4 @@
-import { Fan, Flame, TableProperties } from 'lucide-react'
+import { Fan, Flame, TableProperties, Thermometer } from 'lucide-react'
 import { DEFAULT_FIELD_BLOCK_WIDTH_MM, sheetPaper, type ElementId, type Sheet, type Vec2 } from '@permitzip/bim-kernel'
 import type { RibbonCommand } from '../ribbon/types'
 import { newId, type SubmitCommand } from '../views-sheets/types'
@@ -21,6 +21,19 @@ export function ventilationPanelCommand(tabId: string, open: (() => void) | null
     disabledReason: open ? blocked : 'The model is still loading.',
     ...(open ? { run: open } : {}),
     testId: `ribbon-${tabId}-ventilation`,
+  }
+}
+
+export function thermalLoadsPanelCommand(open: (() => void) | null, blocked: string | null): RibbonCommand {
+  return {
+    id: 'model-thermal-loads',
+    label: 'Thermal & loads',
+    icon: Thermometer,
+    description: 'Site design days with live ASHRAE psychrometrics, 3D envelope & convexity audit, space/zone HVAC cooling & heating loads, and multi-zone ASHRAE 62.1 Ev',
+    keywords: ['thermal', 'hvac loads', 'cooling', 'heating', 'energyplus', 'psychrometrics', 'design day', 'wwr', 'envelope', 'convex'],
+    disabledReason: open ? blocked : 'The model is still loading.',
+    ...(open ? { run: open } : {}),
+    testId: 'ribbon-model-thermal-loads',
   }
 }
 

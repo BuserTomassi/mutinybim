@@ -44,7 +44,7 @@ describe("the Mechanical add-on", () => {
     // Round 9 A9: `set_terminal_cfm` came with the terminal kind (its stored name unchanged). Round 11 K11: the three
     // round-1 commands' cases for its kinds (`claims`), which are never parsed under their own type.
     expect(count(COMMAND_POINT)).toBe(6);
-    expect(count(BLOCK_TABLE_POINT)).toBe(2);
+    expect(count(BLOCK_TABLE_POINT)).toBe(4);
     expect(count(OUTDOOR_AIR_READER_POINT)).toBe(1);
     expect(count(PRESSURE_TARGET_POINT)).toBe(1);
     expect(count(CALC_POINT)).toBeGreaterThanOrEqual(4);
@@ -72,7 +72,7 @@ describe("the Mechanical add-on", () => {
       { command: "move_equipment", kinds: ["equipment"] },
     ]);
     const tables = MECHANICAL_PACK.contributions.filter((c) => c.pointId === BLOCK_TABLE_POINT.id).flatMap((c) => c.items);
-    expect(tables.map((t) => (typeof t === "object" && t !== null && "kind" in t ? t.kind : null))).toEqual(["ventilation", "pressurization"]);
+    expect(tables.map((t) => (typeof t === "object" && t !== null && "kind" in t ? t.kind : null))).toEqual(["ventilation", "pressurization", "mech.hvac_loads_table", "mech.psychrometric_coil_table"]);
   });
 
   it("passes the add-on conformance suite", () => {

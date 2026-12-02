@@ -26,6 +26,16 @@ export interface PressurizationTableSpec {
   readonly scope: AirTableScope;
 }
 
+export interface HvacLoadsTableSpec {
+  readonly kind: "mech.hvac_loads_table";
+  readonly scope: AirTableScope;
+}
+
+export interface PsychrometricCoilTableSpec {
+  readonly kind: "mech.psychrometric_coil_table";
+  readonly scope: AirTableScope;
+}
+
 /** The gas schedule's spec: stored on a field block whether or not Plumbing and gas is loaded, so the kernel owns its shape. */
 export type GasTableScope = { readonly kind: "model" } | { readonly kind: "level"; readonly levelId: ElementId } | { readonly kind: "zone"; readonly zoneId: ElementId };
 
@@ -73,7 +83,7 @@ export interface LegendTableSpec {
   readonly monochromeLines?: boolean;
 }
 
-export type BlockTableSpec = VentilationTableSpec | PressurizationTableSpec | GasTableSpec | KeynotesTableSpec | LegendTableSpec;
+export type BlockTableSpec = VentilationTableSpec | PressurizationTableSpec | HvacLoadsTableSpec | PsychrometricCoilTableSpec | GasTableSpec | KeynotesTableSpec | LegendTableSpec;
 export type BlockTableKind = BlockTableSpec["kind"];
 
 /** Gas loads standing on devices have no zone to read, so a gas schedule lists the model or a level. */
@@ -92,7 +102,7 @@ const keynoteTable = z
   })
   .strict();
 
-const scopedTableKind = z.enum(["ventilation", "pressurization", "gas"]);
+const scopedTableKind = z.enum(["ventilation", "pressurization", "mech.hvac_loads_table", "mech.psychrometric_coil_table", "gas"]);
 
 /** Every computed table kind a field block may hold. */
 export const blockTableKindSchema = z.enum([...scopedTableKind.options, "keynotes", "legend"]);
@@ -156,6 +166,10 @@ export function blockTableSpec(input: BlockTableInput): BlockTableSpec {
       return { kind: "ventilation", scope: typed };
     case "pressurization":
       return { kind: "pressurization", scope: typed };
+    case "mech.hvac_loads_table":
+      return { kind: "mech.hvac_loads_table", scope: typed };
+    case "mech.psychrometric_coil_table":
+      return { kind: "mech.psychrometric_coil_table", scope: typed };
     case "gas":
       return { kind: "gas", scope: typed };
   }

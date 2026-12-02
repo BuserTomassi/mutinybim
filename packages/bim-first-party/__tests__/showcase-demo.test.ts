@@ -228,7 +228,7 @@ describe("createShowcaseDemoModel", () => {
     }
   });
 
-  it("renders all 27 Arch D sheets cleanly (including Civil C-101/C-301 and flagship 5-sheet Plumbing P-001..P-501) with no unresolved callout references and verified passing normal + egress photometrics", () => {
+  it("renders all 28 Arch D sheets cleanly (including M-301 HVAC Loads, Civil C-101/C-301 and flagship 5-sheet Plumbing P-001..P-501) with no unresolved callout references and verified passing normal + egress photometrics", () => {
     const sheets = active.filter((el): el is Extract<typeof el, { kind: "sheet" }> => el.kind === "sheet");
     expect(sheets.map((s) => s.number).sort()).toEqual([
       "A-101",
@@ -248,6 +248,7 @@ describe("createShowcaseDemoModel", () => {
       "E-203",
       "M-101",
       "M-201",
+      "M-301",
       "M-501",
       "P-001",
       "P-101",

@@ -1,0 +1,1744 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client'
+
+import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleAlert,
+  Play,
+  Save,
+  Thermometer,
+  Wind,
+  X,
+} from 'lucide-react'
+import { convert, measure, measureIn } from '@permitzip/bim-units'
+import {
+  asElementId,
+  bagChannel,
+  elementsOfKind,
+  extractModelAnalyticalBoundaries,
+  loadAnchorOf,
+  setBagChannel,
+  setBagMeasure,
+  siteBarometricPressurePa,
+  siteElevationMm,
+  siteOf,
+  spaceBasis,
+  type Command,
+  type ElementId,
+  type ModelState,
+  type QuantityBag,
+  type ReflexVertex,
+  type SiteDesignCondition,
+  type Space,
+  type SpaceAnalyticalBoundaries,
+  type TypedCustomChannel,
+} from '@permitzip/bim-kernel'
+import {
+  THERMAL_LOAD_CHANNELS,
+  coilProcess,
+  enthalpyBtuPerLbFromSI,
+  evaluateMultiZoneSystemFromModel,
+  mixAir,
+  psychrometricState,
+  type MultiZoneVentilationResult,
+  type PsychrometricState,
+} from '@permitzip/bim-pack-mechanical'
+import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
+import { Badge } from '../../ui/badge'
+import { Button } from '../../ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '../../ui/card'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../../ui/empty'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
+import { Separator } from '../../ui/separator'
+import { Skeleton } from '../../ui/skeleton'
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table'
+import { ventilationEngine } from './pack'
+
+export interface ThermalLoadsPanelProps {
+  /** Null while the model is loading. */
+  readonly model: ModelState | null
+  readonly error?: string | null
+  readonly canEdit: boolean
+  /** The level the open plan shows; null or undefined lists the whole model. */
+  readonly levelId?: ElementId | null
+  readonly levelName?: string | null
+  readonly projectId?: string | null
+  /** Dispatches an undoable model command (`set_site_location`, `create_load`, `edit_load_point`). */
+  readonly onCommand?: (command: Command, label: string) => Promise<string | null | void> | string | null | void
+  /** Selects a space, wall, opening, or HVAC unit in the model. */
+  readonly onSelectElement?: (id: ElementId) => void
+  /** Alias matching `RailSectionProps.onSelectSpace` when hosted directly in the left rail. */
+  readonly onSelectSpace?: (spaceId: ElementId) => void
+  /** Opens the Spaces panel (empty-state next step). */
+  readonly onOpenSpaces?: () => void
+  readonly onClose: () => void
+  /**
+   * Optional external solver hook (e.g. EnergyPlus WASM / HTTP runner in #306).
+   * Invoked by "Run Design-Day Loads" when supplied.
+   */
+  readonly onRunSolver?: (model: ModelState) => Promise<void> | void
+}
+
+/** Starter ASHRAE design-day conditions offered when a site has none configured yet. */
+export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly SiteDesignCondition[] = [
+  {
+    id: 'summer-0.4-db',
+    label: 'Summer 0.4% Cooling (RTU DB)',
+    season: 'summer',
+    basis: 'cooling_dry_bulb',
+    dryBulbC: 35.0,
+    wetBulbC: 24.4,
+    dailyRangeC: 11.1,
+    month: 7,
+    day: 21,
+  },
+  {
+    id: 'summer-0.4-enthalpy',
+    label: 'Summer 0.4% Peak Enthalpy (DOAS)',
+    season: 'summer',
+    basis: 'peak_enthalpy',
+    dryBulbC: 31.7,
+    enthalpyKJPerKg: 82.0,
+    dailyRangeC: 9.4,
+    month: 7,
+    day: 21,
+  },
+  {
+    id: 'winter-99.6',
+    label: 'Winter 99.6% Heating',
+    season: 'winter',
+    basis: 'heating_dry_bulb',
+    dryBulbC: -10.0,
+    month: 1,
+    day: 21,
+  },
+]
+
+const FALLBACK_SUMMER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[0]!
+const FALLBACK_WINTER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[2]!
+
+/** Maximum numeric value accepted by kernel `customQuantitySchema`. */
+const MAX_CUSTOM_QUANTITY_VALUE = 1_000_000
+
+/** Baseline ASHRAE 90.1 / Fundamentals fallback assumptions for deterministic design-day preview. */
+const DEFAULT_EXTERIOR_WALL_U_SI = 0.45 // W/(m²·K) (~R-13)
+const DEFAULT_ROOF_U_SI = 0.25 // W/(m²·K) (~R-23)
+const DEFAULT_EXTERIOR_FLOOR_U_SI = 0.35 // W/(m²·K)
+const DEFAULT_GROUND_FLOOR_U_SI = 0.2 // W/(m²·K) effective
+const DEFAULT_WINDOW_U_SI = 2.27 // W/(m²·K) (~U-0.40 IP)
+const DEFAULT_WINDOW_SHGC = 0.38
+const DEFAULT_DOOR_U_SI = 2.8 // W/(m²·K)
+const DEFAULT_INTERNAL_SENSIBLE_W_PER_M2 = 21.5 // ~2.0 W/ft² (lighting + receptacles)
+const DEFAULT_OCCUPANT_SENSIBLE_W = 73 // ~250 Btu/h per person
+const DEFAULT_OCCUPANT_LATENT_W = 59 // ~200 Btu/h per person
+const DEFAULT_AREA_PER_OCCUPANT_M2 = 18.6 // ~200 ft²/person fallback
+const DEFAULT_OA_M3_PER_S_PER_PERSON = 0.00236 // ~5 cfm/person
+const DEFAULT_OA_M3_PER_S_PER_M2 = 0.000305 // ~0.06 cfm/ft²
+const SUPPLY_DELTA_T_F = 20 // 75 °F room - 55 °F supply
+const GRAINS_PER_LB = 7000
+const LB_PER_HR_PER_KG_PER_S = 7936.6414387
+
+export interface ThermalConditionPsychrometrics {
+  readonly condition: SiteDesignCondition
+  readonly state: PsychrometricState
+  readonly dryBulbF: number
+  readonly wetBulbF: number
+  readonly dewPointF: number
+  readonly humidityRatioGrPerLb: number
+  readonly enthalpyBtuPerLb: number
+  readonly relativeHumidityPct: number
+}
+
+export interface NonConvexSpaceFinding {
+  readonly spaceId: ElementId
+  readonly label: string
+  readonly reflexCount: number
+  readonly maxReflexAngleDeg: number
+  readonly reflexVertices: readonly ReflexVertex[]
+}
+
+export interface UnclosedSpaceFinding {
+  readonly spaceId: ElementId
+  readonly label: string
+  readonly reason: 'no_outline' | 'open_boundary' | 'not_watertight'
+}
+
+export interface AmbiguousHeightFinding {
+  readonly spaceId: ElementId
+  readonly label: string
+  readonly fallbackHeightMm: number
+  readonly fallbackHeightFt: number
+}
+
+export interface LegacyThermalFinding {
+  readonly elementId: ElementId
+  readonly surfaceCategory: string
+  readonly field: 'uValue' | 'rValue' | 'shgc'
+  readonly originalText: string
+}
+
+export interface OpeningGeometryFinding {
+  readonly elementId: ElementId
+  readonly hostSurfaceId: string
+  readonly withinHostBounds: boolean
+  readonly overlapsSiblingIds: readonly ElementId[]
+}
+
+export interface EnvelopeAuditSummary {
+  readonly spaceCount: number
+  readonly watertightCount: number
+  readonly floorAreaM2: number
+  readonly floorAreaFt2: number
+  readonly exteriorWallGrossAreaM2: number
+  readonly exteriorWallGrossAreaFt2: number
+  readonly windowAreaM2: number
+  readonly windowAreaFt2: number
+  readonly wwrPct: number
+  readonly nonConvexSpaces: readonly NonConvexSpaceFinding[]
+  readonly unclosedSpaces: readonly UnclosedSpaceFinding[]
+  readonly ambiguousHeightSpaces: readonly AmbiguousHeightFinding[]
+  readonly legacyThermalValues: readonly LegacyThermalFinding[]
+  readonly openingGeometryIssues: readonly OpeningGeometryFinding[]
+  readonly totalIssueCount: number
+  readonly ready: boolean
+}
+
+export interface SpaceThermalLoads {
+  readonly coolingSensibleBtuh: number
+  readonly coolingLatentBtuh: number
+  readonly coolingTotalBtuh: number
+  readonly coolingTons: number
+  readonly heatingTotalBtuh: number
+  readonly supplyCfm: number
+}
+
+export interface SpaceThermalLoadRow {
+  readonly spaceId: ElementId
+  readonly label: string
+  readonly floorAreaFt2: number
+  readonly occupants: number
+  readonly existingLoadPointId: ElementId | null
+  readonly persisted: SpaceThermalLoads | null
+  readonly preview: SpaceThermalLoads
+}
+
+export interface ThermalLoadsTotals {
+  readonly coolingSensibleBtuh: number
+  readonly coolingLatentBtuh: number
+  readonly coolingTotalBtuh: number
+  readonly coolingTons: number
+  readonly heatingTotalBtuh: number
+  readonly supplyCfm: number
+  readonly floorAreaFt2: number
+  readonly ft2PerTon: number | null
+}
+
+export interface CoilCheckSummary {
+  readonly sensibleHeatRatio: number
+  readonly sensibleFactorIp: number
+  readonly totalFactorIp: number
+  readonly condensateLbPerHr: number
+  readonly mixedDryBulbF: number
+  readonly mixedWetBulbF: number
+}
+
+export interface MultiZoneSystemSummary {
+  readonly unitId: ElementId
+  readonly result: MultiZoneVentilationResult
+}
+
+export interface ThermalPanelSnapshot {
+  readonly site: {
+    readonly label: string | null
+    readonly climateZone: string | null
+    readonly stationLabel: string | null
+    readonly hasLocation: boolean
+    readonly hasDesignConditions: boolean
+    readonly elevationMm: number
+    readonly elevationFt: number
+    readonly elevationM: number
+    readonly barometricPressurePa: number
+    readonly barometricPressureKPa: number
+    readonly barometricPressurePsia: number
+    readonly designConditions: readonly SiteDesignCondition[]
+    readonly selectedConditionId: string | null
+    readonly selectedPsychrometrics: ThermalConditionPsychrometrics | null
+  }
+  readonly envelope: EnvelopeAuditSummary
+  readonly spaces: readonly SpaceThermalLoadRow[]
+  readonly persistedLoadPointCount: number
+  readonly persistedTotals: ThermalLoadsTotals
+  readonly previewTotals: ThermalLoadsTotals
+  readonly coilCheck: CoilCheckSummary | null
+  readonly multiZoneSystems: readonly MultiZoneSystemSummary[]
+}
+
+const FMT_INT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
+const FMT_DEC1 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const FMT_DEC2 = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const FMT_RATIO = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
+
+function formatSpaceLabel(spaceNumber: string, spaceName: string, fallbackId: string): string {
+  const joined = [spaceNumber, spaceName].map((p) => p.trim()).filter((p) => p.length > 0).join(' ')
+  return joined || fallbackId
+}
+
+function conditionBasisLabel(condition: SiteDesignCondition): string {
+  switch (condition.basis) {
+    case 'cooling_dry_bulb':
+      return 'RTU Dry-Bulb'
+    case 'peak_enthalpy':
+      return 'DOAS Peak Enthalpy'
+    case 'peak_dew_point':
+      return 'Peak Dew-Point'
+    case 'peak_wet_bulb':
+      return 'Peak Wet-Bulb'
+    case 'heating_dry_bulb':
+      return 'Heating Dry-Bulb'
+    default:
+      return condition.season === 'winter' ? 'Winter' : 'Summer'
+  }
+}
+
+function computeConditionPsychrometrics(
+  condition: SiteDesignCondition,
+  barometricPressurePa: number,
+): ThermalConditionPsychrometrics {
+  const candidates: Array<() => PsychrometricState> = []
+
+  if (condition.basis === 'peak_enthalpy' && condition.enthalpyKJPerKg !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        barometricPressurePa,
+      }),
+    )
+  }
+  if (condition.basis === 'peak_dew_point' && condition.dewPointC !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        dewPointC: condition.dewPointC!,
+        barometricPressurePa,
+      }),
+    )
+  }
+  if (condition.wetBulbC !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        wetBulbC: condition.wetBulbC!,
+        barometricPressurePa,
+      }),
+    )
+  }
+  if (condition.enthalpyKJPerKg !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        barometricPressurePa,
+      }),
+    )
+  }
+  if (condition.dewPointC !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        dewPointC: condition.dewPointC!,
+        barometricPressurePa,
+      }),
+    )
+  }
+  if (condition.relativeHumidity !== undefined) {
+    candidates.push(() =>
+      psychrometricState({
+        dryBulbC: condition.dryBulbC,
+        relativeHumidity: Math.max(0.01, Math.min(1, condition.relativeHumidity!)),
+        barometricPressurePa,
+      }),
+    )
+  }
+  candidates.push(() =>
+    psychrometricState({
+      dryBulbC: condition.dryBulbC,
+      relativeHumidity: condition.season === 'winter' ? 0.5 : 0.45,
+      barometricPressurePa,
+    }),
+  )
+
+  let state: PsychrometricState | null = null
+  for (const attempt of candidates) {
+    try {
+      state = attempt()
+      break
+    } catch {
+      // Try next valid moisture specification if a user-authored pair is out of bounds.
+    }
+  }
+  if (!state) {
+    state = psychrometricState({
+      dryBulbC: Math.max(-90, Math.min(70, condition.dryBulbC)),
+      relativeHumidity: 0.5,
+      barometricPressurePa,
+    })
+  }
+
+  return {
+    condition,
+    state,
+    dryBulbF: convert(state.dryBulbC, 'degC', 'degF'),
+    wetBulbF: convert(state.wetBulbC, 'degC', 'degF'),
+    dewPointF: convert(state.dewPointC, 'degC', 'degF'),
+    humidityRatioGrPerLb: state.humidityRatioKgPerKg * GRAINS_PER_LB,
+    enthalpyBtuPerLb: enthalpyBtuPerLbFromSI(state.dryBulbC, state.humidityRatioKgPerKg),
+    relativeHumidityPct: state.relativeHumidity * 100,
+  }
+}
+
+function peakSolarIrradianceWPerM2(azimuthDeg: number): number {
+  const az = ((azimuthDeg % 360) + 360) % 360
+  if (az < 45 || az >= 315) return 140 // North
+  if (az >= 135 && az < 225) return 360 // South
+  return 480 // East / West peak
+}
+
+function readPersistedSpaceLoads(
+  elements: ModelState['elements'],
+  spaceId: ElementId,
+): { readonly existingLoadPointId: ElementId | null; readonly persisted: SpaceThermalLoads | null; readonly count: number } {
+  let coolingSensibleBtuh = 0
+  let coolingLatentBtuh = 0
+  let coolingTotalBtuh = 0
+  let heatingTotalBtuh = 0
+  let supplyCfm = 0
+  let hasThermalData = false
+  let existingLoadPointId: ElementId | null = null
+  let count = 0
+
+  for (const lp of elementsOfKind(elements, 'load_point')) {
+    const anchor = loadAnchorOf(lp)
+    if (anchor.kind !== 'space' || anchor.id !== spaceId) continue
+
+    const sens = bagChannel(lp.values, THERMAL_LOAD_CHANNELS.coolingSensible)
+    const lat = bagChannel(lp.values, THERMAL_LOAD_CHANNELS.coolingLatent)
+    const tot = bagChannel(lp.values, THERMAL_LOAD_CHANNELS.coolingTotal)
+    const heat = bagChannel(lp.values, THERMAL_LOAD_CHANNELS.heatingTotal)
+
+    const lpSens = sens ? measureIn(sens, 'Btu/h') : 0
+    const lpLat = lat ? measureIn(lat, 'Btu/h') : 0
+    const lpTot = tot ? measureIn(tot, 'Btu/h') : lpSens + lpLat
+    const lpHeat = heat ? measureIn(heat, 'Btu/h') : 0
+    const lpCfm = lp.values.cfm ?? 0
+
+    const carriesThermal = Boolean(sens || lat || tot || heat)
+    if (!carriesThermal) continue
+
+    hasThermalData = true
+    count += 1
+    coolingSensibleBtuh += lpSens
+    coolingLatentBtuh += lpLat
+    coolingTotalBtuh += lpTot
+    heatingTotalBtuh += lpHeat
+    supplyCfm += lpCfm
+
+    if (!existingLoadPointId && (lp.basis === 'calc' || lp.source?.ref.startsWith('thermal-loads'))) {
+      existingLoadPointId = lp.id
+    }
+  }
+
+  if (!hasThermalData) {
+    return { existingLoadPointId: null, persisted: null, count: 0 }
+  }
+
+  return {
+    existingLoadPointId,
+    count,
+    persisted: {
+      coolingSensibleBtuh: Math.round(coolingSensibleBtuh),
+      coolingLatentBtuh: Math.round(coolingLatentBtuh),
+      coolingTotalBtuh: Math.round(coolingTotalBtuh),
+      coolingTons: convert(coolingTotalBtuh, 'Btu/h', 'ton_r'),
+      heatingTotalBtuh: Math.round(heatingTotalBtuh),
+      supplyCfm: Math.round(supplyCfm),
+    },
+  }
+}
+
+function summarizeTotals(
+  rows: readonly SpaceThermalLoadRow[],
+  pick: (r: SpaceThermalLoadRow) => SpaceThermalLoads | null,
+  totalFloorAreaFt2: number,
+): ThermalLoadsTotals {
+  let coolingSensibleBtuh = 0
+  let coolingLatentBtuh = 0
+  let coolingTotalBtuh = 0
+  let heatingTotalBtuh = 0
+  let supplyCfm = 0
+
+  for (const row of rows) {
+    const loads = pick(row)
+    if (!loads) continue
+    coolingSensibleBtuh += loads.coolingSensibleBtuh
+    coolingLatentBtuh += loads.coolingLatentBtuh
+    coolingTotalBtuh += loads.coolingTotalBtuh
+    heatingTotalBtuh += loads.heatingTotalBtuh
+    supplyCfm += loads.supplyCfm
+  }
+
+  const coolingTons = convert(coolingTotalBtuh, 'Btu/h', 'ton_r')
+  const ft2PerTon = coolingTons > 1e-6 && totalFloorAreaFt2 > 0 ? totalFloorAreaFt2 / coolingTons : null
+
+  return {
+    coolingSensibleBtuh: Math.round(coolingSensibleBtuh),
+    coolingLatentBtuh: Math.round(coolingLatentBtuh),
+    coolingTotalBtuh: Math.round(coolingTotalBtuh),
+    coolingTons,
+    heatingTotalBtuh: Math.round(heatingTotalBtuh),
+    supplyCfm: Math.round(supplyCfm),
+    floorAreaFt2: totalFloorAreaFt2,
+    ft2PerTon,
+  }
+}
+
+function computeSpaceDesignDayLoads(
+  model: ModelState,
+  sp: SpaceAnalyticalBoundaries,
+  spaceEl: Space | undefined,
+  outdoorCooling: PsychrometricState,
+  outdoorHeating: PsychrometricState,
+  indoorCooling: PsychrometricState,
+  indoorHeating: PsychrometricState,
+  sensibleFactorIp: number,
+  ventEngine: ReturnType<typeof ventilationEngine>,
+): { readonly loads: SpaceThermalLoads; readonly occupants: number; readonly oaM3PerS: number } {
+  const deltaTCoolK = Math.max(0, outdoorCooling.dryBulbC - indoorCooling.dryBulbC)
+  const deltaTHeatK = Math.max(0, indoorHeating.dryBulbC - outdoorHeating.dryBulbC)
+
+  let envCoolSensibleW = 0
+  let envHeatW = 0
+
+  for (const surf of sp.surfaces) {
+    const uFromSurface =
+      surf.assemblyThermal?.uValueWPerM2K ??
+      surf.uValue?.parsedNumericSi ??
+      (surf.rValue?.parsedNumericSi && surf.rValue.parsedNumericSi > 0 ? 1 / surf.rValue.parsedNumericSi : undefined)
+
+    if (surf.category === 'exterior_wall') {
+      const u = uFromSurface ?? DEFAULT_EXTERIOR_WALL_U_SI
+      envCoolSensibleW += u * surf.netAreaM2 * (deltaTCoolK + 4)
+      envHeatW += u * surf.netAreaM2 * deltaTHeatK
+    } else if (surf.category === 'roof') {
+      const u = uFromSurface ?? DEFAULT_ROOF_U_SI
+      envCoolSensibleW += u * surf.netAreaM2 * (deltaTCoolK + 10)
+      envHeatW += u * surf.netAreaM2 * deltaTHeatK
+    } else if (surf.category === 'floor_exterior') {
+      const u = uFromSurface ?? DEFAULT_EXTERIOR_FLOOR_U_SI
+      envCoolSensibleW += u * surf.netAreaM2 * deltaTCoolK
+      envHeatW += u * surf.netAreaM2 * deltaTHeatK
+    } else if (surf.category === 'floor_ground') {
+      const u = uFromSurface ?? DEFAULT_GROUND_FLOOR_U_SI
+      envHeatW += u * surf.netAreaM2 * deltaTHeatK * 0.5
+    }
+
+    for (const sub of surf.subSurfaces) {
+      if (sub.role !== 'fill') continue
+      if (sub.openingType === 'door') {
+        const uDoor = sub.uValue.parsedNumericSi ?? DEFAULT_DOOR_U_SI
+        envCoolSensibleW += uDoor * sub.grossAreaM2 * deltaTCoolK
+        envHeatW += uDoor * sub.grossAreaM2 * deltaTHeatK
+      } else {
+        const uWin = sub.uValue.parsedNumericSi ?? DEFAULT_WINDOW_U_SI
+        const shgc = sub.shgc.parsedNumericSi ?? DEFAULT_WINDOW_SHGC
+        const solarWPerM2 = peakSolarIrradianceWPerM2(surf.azimuthDeg)
+        envCoolSensibleW += uWin * sub.grossAreaM2 * deltaTCoolK + sub.grossAreaM2 * shgc * solarWPerM2
+        envHeatW += uWin * sub.grossAreaM2 * deltaTHeatK
+      }
+    }
+  }
+
+  const basis = spaceEl ? spaceBasis(model.elements, spaceEl) : null
+  const occupants =
+    basis?.occupants !== null && basis?.occupants !== undefined && basis.occupants > 0
+      ? basis.occupants
+      : Math.max(1, Math.round(sp.floorAreaM2 / DEFAULT_AREA_PER_OCCUPANT_M2))
+
+  const internalSensibleW = sp.floorAreaM2 * DEFAULT_INTERNAL_SENSIBLE_W_PER_M2 + occupants * DEFAULT_OCCUPANT_SENSIBLE_W
+  const internalLatentW = occupants * DEFAULT_OCCUPANT_LATENT_W
+
+  let oaM3PerS = occupants * DEFAULT_OA_M3_PER_S_PER_PERSON + sp.floorAreaM2 * DEFAULT_OA_M3_PER_S_PER_M2
+  try {
+    const sv = ventEngine.space(model.elements, sp.spaceId)
+    const voz = sv?.standards[sv.governing.standard]?.voz
+    const vozVal = voz !== null && voz !== undefined ? Number(voz) : Number.NaN
+    if (Number.isFinite(vozVal) && vozVal > 0) {
+      oaM3PerS = vozVal
+    }
+  } catch {
+    // Fall back to baseline ASHRAE 62.1 outdoor air rate when ventilation reader cannot resolve the space.
+  }
+
+  let oaCoolSensibleW = 0
+  let oaCoolLatentW = 0
+  let oaHeatSensibleW = 0
+  if (oaM3PerS > 0) {
+    const oaCool = coilProcess(outdoorCooling, indoorCooling, oaM3PerS)
+    oaCoolSensibleW = Math.max(0, -oaCool.sensibleWatts)
+    oaCoolLatentW = Math.max(0, -oaCool.latentWatts)
+
+    const oaHeat = coilProcess(outdoorHeating, indoorHeating, oaM3PerS)
+    oaHeatSensibleW = Math.max(0, oaHeat.sensibleWatts)
+  }
+
+  const coolingSensibleW = envCoolSensibleW + internalSensibleW + oaCoolSensibleW
+  const coolingLatentW = internalLatentW + oaCoolLatentW
+  const heatingTotalW = envHeatW + oaHeatSensibleW
+
+  const coolingSensibleBtuh = Math.round(convert(coolingSensibleW, 'W', 'Btu/h'))
+  const coolingLatentBtuh = Math.round(convert(coolingLatentW, 'W', 'Btu/h'))
+  const coolingTotalBtuh = coolingSensibleBtuh + coolingLatentBtuh
+  const heatingTotalBtuh = Math.round(convert(heatingTotalW, 'W', 'Btu/h'))
+  const supplyCfm =
+    coolingSensibleBtuh > 0 && sensibleFactorIp > 0
+      ? Math.max(10, Math.round(coolingSensibleBtuh / (sensibleFactorIp * SUPPLY_DELTA_T_F)))
+      : 0
+
+  return {
+    occupants,
+    oaM3PerS,
+    loads: {
+      coolingSensibleBtuh,
+      coolingLatentBtuh,
+      coolingTotalBtuh,
+      coolingTons: convert(coolingTotalBtuh, 'Btu/h', 'ton_r'),
+      heatingTotalBtuh,
+      supplyCfm,
+    },
+  }
+}
+
+/**
+ * Pure, deterministic snapshot backing `ThermalLoadsPanel`: computes site
+ * psychrometrics, `#304` 3D envelope & convexity readiness, persisted +
+ * preview design-day HVAC loads, coil check, and ASHRAE 62.1 multi-zone Ev.
+ */
+export function computeThermalPanelSnapshot(
+  model: ModelState,
+  selectedConditionId?: string,
+  levelId?: ElementId | null,
+): ThermalPanelSnapshot {
+  const site = siteOf(model)
+  const elevationMm = siteElevationMm(site)
+  const elevationM = elevationMm / 1000
+  const elevationFt = convert(elevationMm, 'mm', 'ft')
+  const barometricPressurePa = siteBarometricPressurePa(site)
+  const barometricPressureKPa = convert(barometricPressurePa, 'Pa', 'kPa')
+  const barometricPressurePsia = convert(barometricPressurePa, 'Pa', 'psi')
+
+  const designConditions = site.designConditions ?? []
+  const selectedCondition =
+    (selectedConditionId ? designConditions.find((c) => c.id === selectedConditionId) : undefined) ??
+    designConditions.find((c) => c.season === 'summer') ??
+    designConditions[0] ??
+    null
+
+  const selectedPsychrometrics = selectedCondition
+    ? computeConditionPsychrometrics(selectedCondition, barometricPressurePa)
+    : null
+
+  const activeSummerCondition =
+    (selectedCondition && selectedCondition.season !== 'winter' ? selectedCondition : undefined) ??
+    designConditions.find((c) => c.season !== 'winter') ??
+    FALLBACK_SUMMER_CONDITION
+  const activeWinterCondition =
+    (selectedCondition && selectedCondition.season === 'winter' ? selectedCondition : undefined) ??
+    designConditions.find((c) => c.season === 'winter') ??
+    FALLBACK_WINTER_CONDITION
+
+  const outdoorCooling = computeConditionPsychrometrics(activeSummerCondition, barometricPressurePa).state
+  const outdoorHeating = computeConditionPsychrometrics(activeWinterCondition, barometricPressurePa).state
+  const indoorCooling = psychrometricState({
+    dryBulbC: convert(75, 'degF', 'degC'),
+    relativeHumidity: 0.5,
+    barometricPressurePa,
+  })
+  const indoorHeating = psychrometricState({
+    dryBulbC: convert(70, 'degF', 'degC'),
+    relativeHumidity: 0.3,
+    barometricPressurePa,
+  })
+  const supplyCooling = psychrometricState({
+    dryBulbC: convert(55, 'degF', 'degC'),
+    relativeHumidity: 0.9,
+    barometricPressurePa,
+  })
+  const referenceCoil = coilProcess(indoorCooling, supplyCooling, 1)
+
+  // --- #304 Envelope & convexity audit
+  const extracted = extractModelAnalyticalBoundaries(model)
+  const scopedExtractedSpaces = levelId
+    ? extracted.spaces.filter((sp) => sp.levelId === levelId)
+    : extracted.spaces
+
+  const nonConvexSpaces: NonConvexSpaceFinding[] = []
+  const unclosedSpaces: UnclosedSpaceFinding[] = []
+  const ambiguousHeightSpaces: AmbiguousHeightFinding[] = []
+  const legacyThermalValues: LegacyThermalFinding[] = []
+  const openingGeometryIssues: OpeningGeometryFinding[] = []
+  const seenUnclosed = new Set<string>()
+  const seenLegacy = new Set<string>()
+  const seenOpening = new Set<string>()
+
+  let floorAreaM2 = 0
+  let exteriorWallGrossAreaM2 = 0
+  let windowAreaM2 = 0
+  let watertightCount = 0
+
+  for (const sp of scopedExtractedSpaces) {
+    floorAreaM2 += sp.floorAreaM2
+    exteriorWallGrossAreaM2 += sp.exteriorWallGrossAreaM2
+    windowAreaM2 += sp.windowAreaM2
+    if (sp.watertight) {
+      watertightCount += 1
+    } else {
+      seenUnclosed.add(sp.spaceId)
+      unclosedSpaces.push({
+        spaceId: sp.spaceId,
+        label: formatSpaceLabel(sp.spaceNumber, sp.spaceName, sp.spaceId),
+        reason: 'not_watertight',
+      })
+    }
+
+    if (!sp.isConvex && sp.reflexVertices.length > 0) {
+      const maxReflexAngleDeg = sp.reflexVertices.reduce((m, v) => Math.max(m, v.interiorAngleDeg), 0)
+      nonConvexSpaces.push({
+        spaceId: sp.spaceId,
+        label: formatSpaceLabel(sp.spaceNumber, sp.spaceName, sp.spaceId),
+        reflexCount: sp.reflexVertices.length,
+        maxReflexAngleDeg,
+        reflexVertices: sp.reflexVertices,
+      })
+    }
+
+    if (sp.verticalBounds.isAmbiguousDefault) {
+      ambiguousHeightSpaces.push({
+        spaceId: sp.spaceId,
+        label: formatSpaceLabel(sp.spaceNumber, sp.spaceName, sp.spaceId),
+        fallbackHeightMm: sp.verticalBounds.heightMm,
+        fallbackHeightFt: convert(sp.verticalBounds.heightMm, 'mm', 'ft'),
+      })
+    }
+
+    for (const surf of sp.surfaces) {
+      if (surf.sourceElementId) {
+        for (const [field, tv] of [
+          ['uValue', surf.uValue],
+          ['rValue', surf.rValue],
+        ] as const) {
+          if (tv?.needsUpgrade) {
+            const key = `${surf.sourceElementId}:${field}`
+            if (!seenLegacy.has(key)) {
+              seenLegacy.add(key)
+              legacyThermalValues.push({
+                elementId: surf.sourceElementId,
+                surfaceCategory: surf.category,
+                field,
+                originalText: tv.originalText ?? '',
+              })
+            }
+          }
+        }
+      }
+      for (const sub of surf.subSurfaces) {
+        for (const [field, tv] of [
+          ['uValue', sub.uValue],
+          ['shgc', sub.shgc],
+        ] as const) {
+          if (tv.needsUpgrade) {
+            const key = `${sub.elementId}:${field}`
+            if (!seenLegacy.has(key)) {
+              seenLegacy.add(key)
+              legacyThermalValues.push({
+                elementId: sub.elementId,
+                surfaceCategory: sub.openingType,
+                field,
+                originalText: tv.originalText ?? '',
+              })
+            }
+          }
+        }
+        if ((!sub.withinHostBounds || sub.overlapsSiblingIds.length > 0) && !seenOpening.has(sub.elementId)) {
+          seenOpening.add(sub.elementId)
+          openingGeometryIssues.push({
+            elementId: sub.elementId,
+            hostSurfaceId: sub.hostSurfaceId,
+            withinHostBounds: sub.withinHostBounds,
+            overlapsSiblingIds: sub.overlapsSiblingIds,
+          })
+        }
+      }
+    }
+  }
+
+  for (const sp of elementsOfKind(model.elements, 'space')) {
+    if (levelId && sp.levelId !== levelId) continue
+    if (seenUnclosed.has(sp.id)) continue
+    if (sp.bounds.kind === 'none') {
+      seenUnclosed.add(sp.id)
+      unclosedSpaces.push({
+        spaceId: sp.id,
+        label: formatSpaceLabel(sp.number, sp.name, sp.id),
+        reason: 'no_outline',
+      })
+    } else if (sp.bounds.kind === 'bounded' && sp.bounds.open) {
+      seenUnclosed.add(sp.id)
+      unclosedSpaces.push({
+        spaceId: sp.id,
+        label: formatSpaceLabel(sp.number, sp.name, sp.id),
+        reason: 'open_boundary',
+      })
+    }
+  }
+
+  const totalIssueCount =
+    nonConvexSpaces.length +
+    unclosedSpaces.length +
+    ambiguousHeightSpaces.length +
+    legacyThermalValues.length +
+    openingGeometryIssues.length
+
+  const floorAreaFt2 = convert(floorAreaM2, 'm2', 'ft2')
+  const exteriorWallGrossAreaFt2 = convert(exteriorWallGrossAreaM2, 'm2', 'ft2')
+  const windowAreaFt2 = convert(windowAreaM2, 'm2', 'ft2')
+  const wwrPct = exteriorWallGrossAreaM2 > 1e-9 ? (windowAreaM2 / exteriorWallGrossAreaM2) * 100 : 0
+
+  const envelope: EnvelopeAuditSummary = {
+    spaceCount: scopedExtractedSpaces.length,
+    watertightCount,
+    floorAreaM2,
+    floorAreaFt2,
+    exteriorWallGrossAreaM2,
+    exteriorWallGrossAreaFt2,
+    windowAreaM2,
+    windowAreaFt2,
+    wwrPct,
+    nonConvexSpaces,
+    unclosedSpaces,
+    ambiguousHeightSpaces,
+    legacyThermalValues,
+    openingGeometryIssues,
+    totalIssueCount,
+    ready: scopedExtractedSpaces.length > 0 && totalIssueCount === 0,
+  }
+
+  // --- Per-space persisted + design-day preview loads
+  const ventEngine = ventilationEngine()
+  let persistedLoadPointCount = 0
+  let totalOaM3PerS = 0
+  const spaceRows: SpaceThermalLoadRow[] = []
+
+  for (const sp of scopedExtractedSpaces) {
+    const rawSpace = model.elements[sp.spaceId]
+    const spaceEl = rawSpace?.kind === 'space' ? rawSpace : undefined
+    const persistedRead = readPersistedSpaceLoads(model.elements, sp.spaceId)
+    persistedLoadPointCount += persistedRead.count
+    const computed = computeSpaceDesignDayLoads(
+      model,
+      sp,
+      spaceEl,
+      outdoorCooling,
+      outdoorHeating,
+      indoorCooling,
+      indoorHeating,
+      referenceCoil.sensibleFactorIp,
+      ventEngine,
+    )
+    totalOaM3PerS += computed.oaM3PerS
+    spaceRows.push({
+      spaceId: sp.spaceId,
+      label: formatSpaceLabel(sp.spaceNumber, sp.spaceName, sp.spaceId),
+      floorAreaFt2: convert(sp.floorAreaM2, 'm2', 'ft2'),
+      occupants: computed.occupants,
+      existingLoadPointId: persistedRead.existingLoadPointId,
+      persisted: persistedRead.persisted,
+      preview: computed.loads,
+    })
+  }
+
+  spaceRows.sort((a, b) => a.label.localeCompare(b.label, 'en-US', { numeric: true }))
+
+  const persistedTotals = summarizeTotals(spaceRows, (r) => r.persisted, floorAreaFt2)
+  const previewTotals = summarizeTotals(spaceRows, (r) => r.preview, floorAreaFt2)
+
+  // --- System cooling coil check (mixed outdoor + return air to 55 °F / 90% RH leaving state)
+  let coilCheck: CoilCheckSummary | null = null
+  if (previewTotals.supplyCfm > 0) {
+    const totalSupplyM3PerS = convert(previewTotals.supplyCfm, 'cfm', 'm3/s')
+    const oaFlow = Math.min(totalOaM3PerS, totalSupplyM3PerS)
+    const returnFlow = Math.max(0, totalSupplyM3PerS - oaFlow)
+    const entering =
+      returnFlow > 1e-6 && oaFlow > 1e-6
+        ? mixAir([
+            { state: outdoorCooling, airflowM3PerS: oaFlow },
+            { state: indoorCooling, airflowM3PerS: returnFlow },
+          ]).state
+        : oaFlow > 1e-6
+          ? outdoorCooling
+          : indoorCooling
+    const coil = coilProcess(entering, supplyCooling, totalSupplyM3PerS)
+    coilCheck = {
+      sensibleHeatRatio: coil.sensibleHeatRatio,
+      sensibleFactorIp: coil.sensibleFactorIp,
+      totalFactorIp: coil.totalFactorIp,
+      condensateLbPerHr: coil.condensateKgPerS * LB_PER_HR_PER_KG_PER_S,
+      mixedDryBulbF: convert(entering.dryBulbC, 'degC', 'degF'),
+      mixedWetBulbF: convert(entering.wetBulbC, 'degC', 'degF'),
+    }
+  }
+
+  // --- Multi-zone ASHRAE 62.1 Ev per serving HVAC unit
+  const servingUnitIds = new Set<ElementId>()
+  for (const z of elementsOfKind(model.elements, 'zone')) {
+    if (z.servedBy && (z.purpose === 'ventilation' || z.purpose === 'thermal')) {
+      servingUnitIds.add(z.servedBy)
+    }
+  }
+  const multiZoneSystems: MultiZoneSystemSummary[] = [...servingUnitIds]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((unitId) => ({
+      unitId,
+      result: evaluateMultiZoneSystemFromModel(model.elements, unitId, { engine: ventEngine }),
+    }))
+
+  const siteLabelParts = [site.location?.label?.trim(), site.climate?.climateZone?.trim()].filter(
+    (part): part is string => Boolean(part && part.length > 0),
+  )
+  const stationLabel = [site.climate?.stationId, site.climate?.stationName].filter(Boolean).join(' · ') || null
+
+  return {
+    site: {
+      label: siteLabelParts.length > 0 ? siteLabelParts.join(' · ') : null,
+      climateZone: site.climate?.climateZone ?? null,
+      stationLabel,
+      hasLocation: Boolean(site.location),
+      hasDesignConditions: designConditions.length > 0,
+      elevationMm,
+      elevationFt,
+      elevationM,
+      barometricPressurePa,
+      barometricPressureKPa,
+      barometricPressurePsia,
+      designConditions,
+      selectedConditionId: selectedCondition?.id ?? null,
+      selectedPsychrometrics,
+    },
+    envelope,
+    spaces: spaceRows,
+    persistedLoadPointCount,
+    persistedTotals,
+    previewTotals,
+    coilCheck,
+    multiZoneSystems,
+  }
+}
+
+function setThermalChannelSafe(bag: QuantityBag | undefined, channel: TypedCustomChannel, btuh: number): QuantityBag {
+  const m = measure('thermal_power', Math.max(0, btuh), 'Btu/h')
+  if (Math.abs(btuh) <= MAX_CUSTOM_QUANTITY_VALUE) {
+    return setBagChannel(bag, channel, m)
+  }
+  return setBagMeasure(bag, channel.name, m, 'MBH', channel.add)
+}
+
+function buildThermalBag(loads: SpaceThermalLoads): QuantityBag {
+  let bag: QuantityBag = loads.supplyCfm > 0 ? { cfm: loads.supplyCfm } : {}
+  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingSensible, loads.coolingSensibleBtuh)
+  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingLatent, loads.coolingLatentBtuh)
+  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingTotal, loads.coolingTotalBtuh)
+  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.heatingTotal, loads.heatingTotalBtuh)
+  return bag
+}
+
+/**
+ * Builds valid kernel `create_load` / `edit_load_point` commands to persist
+ * computed `basis: "calc"` thermal loads for every space in `snapshot`.
+ */
+export function buildThermalLoadCommands(model: ModelState, snapshot: ThermalPanelSnapshot): readonly Command[] {
+  const conditionId = snapshot.site.selectedConditionId ?? 'default-design-day'
+  const conditionLabel = snapshot.site.selectedPsychrometrics?.condition.label ?? 'ASHRAE default design day'
+  const source = { kind: 'calc' as const, ref: `thermal-loads:${conditionId}`.slice(0, 200) }
+  const note = `Design-day HVAC loads (${conditionLabel})`.slice(0, 200)
+
+  const commands: Command[] = []
+  const newLoads: Array<{
+    readonly id: string
+    readonly anchor: { readonly kind: 'space'; readonly id: string }
+    readonly service: 'heat_gain'
+    readonly basis: 'calc'
+    readonly values: QuantityBag
+    readonly source: { readonly kind: 'calc'; readonly ref: string }
+    readonly note: string
+  }> = []
+
+  for (const row of snapshot.spaces) {
+    const values = buildThermalBag(row.preview)
+    if (row.existingLoadPointId) {
+      commands.push({
+        type: 'edit_load_point',
+        loadId: row.existingLoadPointId,
+        service: 'heat_gain',
+        basis: 'calc',
+        values,
+        source,
+        note,
+      })
+    } else {
+      const baseId = `lp:thermal:${row.spaceId}`
+      let candidateId = baseId
+      let suffix = 1
+      while (model.elements[asElementId(candidateId)]) {
+        suffix += 1
+        candidateId = `${baseId}:${suffix}`
+      }
+      newLoads.push({
+        id: candidateId,
+        anchor: { kind: 'space', id: row.spaceId },
+        service: 'heat_gain',
+        basis: 'calc',
+        values,
+        source,
+        note,
+      })
+    }
+  }
+
+  if (newLoads.length > 0) {
+    commands.unshift({
+      type: 'create_load',
+      loads: newLoads,
+    })
+  }
+
+  return commands
+}
+
+/**
+ * Building Model › Mechanical › Analyze › Thermal & HVAC Loads:
+ * Site & design-day psychrometrics switcher, live #304 3D envelope & convexity
+ * readiness audit, space/zone HVAC loads (persisted + instant ASHRAE design-day
+ * preview + external solver hook), coil check, and ASHRAE 62.1 multi-zone Ev.
+ */
+export function ThermalLoadsPanel({
+  model,
+  error,
+  canEdit,
+  levelId = null,
+  levelName = null,
+  onCommand,
+  onSelectElement,
+  onSelectSpace,
+  onOpenSpaces,
+  onClose,
+  onRunSolver,
+}: ThermalLoadsPanelProps) {
+  const [selectedConditionId, setSelectedConditionId] = useState<string | undefined>(undefined)
+  const [hasPreview, setHasPreview] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [applying, setApplying] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionStatus, setActionStatus] = useState<string | null>(null)
+
+  const selectElement = useCallback(
+    (id: ElementId) => {
+      if (onSelectElement) {
+        onSelectElement(id)
+      } else {
+        onSelectSpace?.(id)
+      }
+    },
+    [onSelectElement, onSelectSpace],
+  )
+
+  const snapshot = useMemo(
+    () => (model ? computeThermalPanelSnapshot(model, selectedConditionId, levelId) : null),
+    [model, selectedConditionId, levelId],
+  )
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      onClose()
+    }
+  }
+
+  const handleSetDefaultConditions = async () => {
+    if (!canEdit || !onCommand) return
+    setActionError(null)
+    setActionStatus(null)
+    setApplying(true)
+    try {
+      const cmd: Command = {
+        type: 'set_site_location',
+        designConditions: [...DEFAULT_THERMAL_DESIGN_CONDITIONS],
+      }
+      const res = await onCommand(cmd, 'Set default ASHRAE design-day conditions')
+      if (typeof res === 'string' && res.trim().length > 0) {
+        setActionError(res)
+      } else {
+        setActionStatus('Default ASHRAE design-day conditions saved to site.')
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  const handleRunLoads = async () => {
+    if (!model) return
+    setActionError(null)
+    setActionStatus(null)
+    setRunning(true)
+    try {
+      if (onRunSolver) {
+        await onRunSolver(model)
+      }
+      setHasPreview(true)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const handleApplyToModel = async () => {
+    if (!model || !snapshot || !canEdit || !onCommand || snapshot.spaces.length === 0) return
+    setActionError(null)
+    setActionStatus(null)
+    setApplying(true)
+    try {
+      const cmds = buildThermalLoadCommands(model, snapshot)
+      for (const cmd of cmds) {
+        const label =
+          cmd.type === 'create_load'
+            ? `Apply design-day HVAC loads (${cmd.loads.length} space${cmd.loads.length === 1 ? '' : 's'})`
+            : 'Update design-day HVAC load point'
+        const res = await onCommand(cmd, label)
+        if (typeof res === 'string' && res.trim().length > 0) {
+          setActionError(res)
+          return
+        }
+      }
+      setActionStatus(
+        `Applied design-day loads to ${snapshot.spaces.length} space${snapshot.spaces.length === 1 ? '' : 's'}.`,
+      )
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  const header = (
+    <header className="flex items-center gap-2">
+      <Thermometer className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <h2 className="truncate text-sm font-semibold">Thermal &amp; HVAC Loads</h2>
+        {levelId && levelName ? <p className="truncate text-[11px] text-muted-foreground">{levelName}</p> : null}
+      </div>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="shrink-0"
+        aria-label="Close Thermal & HVAC Loads"
+        title="Close (Esc)"
+        onClick={onClose}
+      >
+        <X />
+      </Button>
+    </header>
+  )
+
+  if (error) {
+    return (
+      <section
+        className="flex min-w-0 flex-col gap-3 p-3"
+        aria-label="Thermal & HVAC Loads"
+        onKeyDown={onKeyDown}
+        data-testid="thermal-loads-panel"
+      >
+        {header}
+        <Alert variant="destructive" data-testid="thermal-loads-panel-error">
+          <CircleAlert />
+          <AlertTitle>Thermal loads can’t be shown</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      </section>
+    )
+  }
+
+  if (!model || !snapshot) {
+    return (
+      <section
+        className="flex min-w-0 flex-col gap-3 p-3"
+        aria-label="Thermal & HVAC Loads"
+        aria-busy="true"
+        onKeyDown={onKeyDown}
+        data-testid="thermal-loads-panel"
+      >
+        {header}
+        <p className="text-xs text-muted-foreground">Loading the model…</p>
+        <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-28 w-full" />
+      </section>
+    )
+  }
+
+  const showPreview = hasPreview
+  const hasPersisted = snapshot.persistedLoadPointCount > 0
+  const activeTotals = showPreview ? snapshot.previewTotals : hasPersisted ? snapshot.persistedTotals : null
+  const psychro = snapshot.site.selectedPsychrometrics
+
+  return (
+    <section
+      className="flex min-w-0 flex-col gap-3 p-3"
+      aria-label="Thermal & HVAC Loads"
+      onKeyDown={onKeyDown}
+      data-testid="thermal-loads-panel"
+    >
+      {header}
+
+      {actionError ? (
+        <Alert variant="destructive" data-testid="thermal-action-error">
+          <CircleAlert />
+          <AlertTitle>Action failed</AlertTitle>
+          <AlertDescription>{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {actionStatus ? (
+        <p className="text-xs text-success-700" role="status" data-testid="thermal-action-status">
+          {actionStatus}
+        </p>
+      ) : null}
+
+      {/* Section 1: Site & Design Day Switcher */}
+      <Card size="sm" data-testid="thermal-site-section">
+        <CardHeader className="pb-1">
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Site &amp; Design Day
+            </CardTitle>
+            {psychro ? (
+              <Badge variant="outline" className="text-[11px]" data-testid="thermal-condition-basis">
+                {conditionBasisLabel(psychro.condition)}
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
+            <span className="font-medium text-foreground" data-testid="thermal-site-label">
+              {snapshot.site.label ?? 'Site location not set'}
+            </span>
+            <span className="tabular-nums text-muted-foreground" data-testid="thermal-site-elevation">
+              Elev {FMT_INT.format(snapshot.site.elevationFt)} ft ({FMT_INT.format(snapshot.site.elevationM)} m)
+            </span>
+          </div>
+          <p className="text-[11px] tabular-nums text-muted-foreground" data-testid="thermal-site-pressure">
+            ISA Barometric: {FMT_DEC2.format(snapshot.site.barometricPressureKPa)} kPa ({FMT_DEC2.format(snapshot.site.barometricPressurePsia)} psia)
+            {snapshot.site.stationLabel ? ` · ${snapshot.site.stationLabel}` : ''}
+          </p>
+
+          {snapshot.site.hasDesignConditions && snapshot.site.selectedConditionId ? (
+            <>
+              <Select
+                value={snapshot.site.selectedConditionId}
+                onValueChange={(value) => setSelectedConditionId(value)}
+              >
+                <SelectTrigger size="sm" aria-label="Design day condition" data-testid="thermal-condition-select">
+                  <SelectValue placeholder="Select design condition" />
+                </SelectTrigger>
+                <SelectContent>
+                  {snapshot.site.designConditions.map((cond) => (
+                    <SelectItem key={cond.id} value={cond.id}>
+                      {cond.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              {psychro ? (
+                <div
+                  className="grid grid-cols-3 gap-1.5 rounded-md border border-border bg-muted/40 p-2 text-xs tabular-nums"
+                  data-testid="thermal-psychro-readout"
+                >
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">DB</span>
+                    <span className="font-medium" data-testid="thermal-psychro-db">
+                      {FMT_DEC1.format(psychro.dryBulbF)} °F
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">WB</span>
+                    <span className="font-medium" data-testid="thermal-psychro-wb">
+                      {FMT_DEC1.format(psychro.wetBulbF)} °F
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">DP</span>
+                    <span className="font-medium" data-testid="thermal-psychro-dp">
+                      {FMT_DEC1.format(psychro.dewPointF)} °F
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">W</span>
+                    <span className="font-medium" data-testid="thermal-psychro-w">
+                      {FMT_DEC1.format(psychro.humidityRatioGrPerLb)} gr/lb
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">h</span>
+                    <span className="font-medium" data-testid="thermal-psychro-h">
+                      {FMT_DEC1.format(psychro.enthalpyBtuPerLb)} Btu/lb
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] text-muted-foreground">RH</span>
+                    <span className="font-medium" data-testid="thermal-psychro-rh">
+                      {FMT_DEC1.format(psychro.relativeHumidityPct)}%
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <Alert data-testid="thermal-site-empty-notice">
+              <CircleAlert />
+              <AlertTitle className="text-xs">No design-day conditions set</AlertTitle>
+              <AlertDescription className="flex flex-col items-start gap-2 text-xs">
+                <span>
+                  Configure site location and ASHRAE design days in Site settings, or load starter RTU DB, DOAS Peak Enthalpy, and Winter Heating conditions.
+                </span>
+                {canEdit && onCommand ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={applying}
+                    onClick={handleSetDefaultConditions}
+                    data-testid="thermal-set-default-conditions"
+                  >
+                    Set default design days
+                  </Button>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Section 2: Live Envelope & Convexity Readiness Audit (#304) */}
+      <Card size="sm" data-testid="thermal-envelope-section">
+        <CardHeader className="pb-1">
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Envelope Readiness
+            </CardTitle>
+            {snapshot.envelope.ready ? (
+              <Badge
+                variant="outline"
+                className="gap-1 border-border text-success-700"
+                data-testid="thermal-envelope-ready-badge"
+              >
+                <CheckCircle2 className="size-3" aria-hidden="true" />
+                Envelope ready
+              </Badge>
+            ) : snapshot.envelope.totalIssueCount > 0 ? (
+              <Badge variant="outline" className="gap-1 border-border text-warning-700" data-testid="thermal-envelope-issues-badge">
+                <AlertTriangle className="size-3" aria-hidden="true" />
+                {snapshot.envelope.totalIssueCount} issue{snapshot.envelope.totalIssueCount === 1 ? '' : 's'}
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          <div
+            className="grid grid-cols-4 gap-1.5 rounded-md border border-border bg-muted/40 p-2 text-xs tabular-nums"
+            data-testid="thermal-envelope-metrics"
+          >
+            <div>
+              <span className="block text-[10px] text-muted-foreground">Spaces</span>
+              <span className="font-medium">{snapshot.envelope.spaceCount}</span>
+            </div>
+            <div>
+              <span className="block text-[10px] text-muted-foreground">Watertight</span>
+              <span className="font-medium">
+                {snapshot.envelope.watertightCount}/{snapshot.envelope.spaceCount}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] text-muted-foreground">Ext. Wall</span>
+              <span className="font-medium">{FMT_INT.format(snapshot.envelope.exteriorWallGrossAreaFt2)} ft²</span>
+            </div>
+            <div>
+              <span className="block text-[10px] text-muted-foreground">WWR</span>
+              <span className="font-medium">{FMT_DEC1.format(snapshot.envelope.wwrPct)}%</span>
+            </div>
+          </div>
+
+          {snapshot.envelope.totalIssueCount > 0 ? (
+            <div className="flex flex-col gap-1" data-testid="thermal-envelope-findings">
+              {snapshot.envelope.nonConvexSpaces.map((item) => (
+                <button
+                  key={`nonconvex:${item.spaceId}`}
+                  type="button"
+                  onClick={() => selectElement(item.spaceId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid={`thermal-finding-nonconvex-${item.spaceId}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.label}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — {item.reflexCount} reflex corner{item.reflexCount === 1 ? '' : 's'} ({FMT_INT.format(item.maxReflexAngleDeg)}°)
+                    </span>
+                  </span>
+                  <Badge variant="outline" className="shrink-0 text-[10px] text-warning-700">
+                    Non-convex
+                  </Badge>
+                </button>
+              ))}
+
+              {snapshot.envelope.unclosedSpaces.map((item) => (
+                <button
+                  key={`unclosed:${item.spaceId}`}
+                  type="button"
+                  onClick={() => selectElement(item.spaceId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid={`thermal-finding-unclosed-${item.spaceId}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.label}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — {item.reason === 'no_outline' ? 'no outline drawn' : item.reason === 'open_boundary' ? 'open boundary' : 'not watertight'}
+                    </span>
+                  </span>
+                  <Badge variant="destructive" className="shrink-0 text-[10px]">
+                    Unclosed
+                  </Badge>
+                </button>
+              ))}
+
+              {snapshot.envelope.ambiguousHeightSpaces.map((item) => (
+                <button
+                  key={`height:${item.spaceId}`}
+                  type="button"
+                  onClick={() => selectElement(item.spaceId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid={`thermal-finding-height-${item.spaceId}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.label}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — default height ({FMT_DEC1.format(item.fallbackHeightFt)} ft)
+                    </span>
+                  </span>
+                  <Badge variant="outline" className="shrink-0 text-[10px] text-warning-700">
+                    Ambiguous height
+                  </Badge>
+                </button>
+              ))}
+
+              {snapshot.envelope.legacyThermalValues.map((item) => (
+                <button
+                  key={`legacy:${item.elementId}:${item.field}`}
+                  type="button"
+                  onClick={() => selectElement(item.elementId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid={`thermal-finding-legacy-${item.elementId}-${item.field}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.elementId}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — legacy {item.field} ({item.originalText || 'text'})
+                    </span>
+                  </span>
+                  <Badge variant="outline" className="shrink-0 text-[10px] text-warning-700">
+                    Legacy U-value
+                  </Badge>
+                </button>
+              ))}
+
+              {snapshot.envelope.openingGeometryIssues.map((item) => (
+                <button
+                  key={`opening:${item.elementId}`}
+                  type="button"
+                  onClick={() => selectElement(item.elementId)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid={`thermal-finding-opening-${item.elementId}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.elementId}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — {!item.withinHostBounds ? 'outside host wall bounds' : `overlaps ${item.overlapsSiblingIds.join(', ')}`}
+                    </span>
+                  </span>
+                  <Badge variant="destructive" className="shrink-0 text-[10px]">
+                    Opening
+                  </Badge>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* Section 3: Space & Zone HVAC Loads + Multi-Zone 62.1 Ev */}
+      <Card size="sm" data-testid="thermal-loads-section">
+        <CardHeader className="pb-1">
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Space &amp; Zone HVAC Loads
+            </CardTitle>
+            {showPreview ? (
+              <Badge variant="secondary" className="text-[10px]" data-testid="thermal-loads-mode-badge">
+                Preview
+              </Badge>
+            ) : hasPersisted ? (
+              <Badge variant="outline" className="text-[10px]" data-testid="thermal-loads-mode-badge">
+                Model loads
+              </Badge>
+            ) : null}
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2.5">
+          {snapshot.spaces.length === 0 ? (
+            <Empty className="border py-4" data-testid="thermal-loads-empty">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Thermometer />
+                </EmptyMedia>
+                <EmptyTitle className="text-xs">No enclosed spaces yet</EmptyTitle>
+                <EmptyDescription className="text-xs">
+                  Draw or trace spaces on a floor plan to audit the 3D thermal envelope and calculate cooling &amp; heating loads.
+                </EmptyDescription>
+              </EmptyHeader>
+              {onOpenSpaces ? (
+                <EmptyContent>
+                  <Button size="sm" variant="outline" onClick={onOpenSpaces}>
+                    Open Spaces
+                  </Button>
+                </EmptyContent>
+              ) : null}
+            </Empty>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={handleRunLoads}
+                  disabled={running}
+                  data-testid="thermal-run-loads-btn"
+                >
+                  <Play className="size-3.5" aria-hidden="true" />
+                  {running ? 'Running…' : 'Run Design-Day Loads'}
+                </Button>
+                {canEdit && onCommand ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={applying || !showPreview}
+                    onClick={handleApplyToModel}
+                    data-testid="thermal-apply-loads-btn"
+                  >
+                    <Save className="size-3.5" aria-hidden="true" />
+                    {applying ? 'Applying…' : 'Apply to Model'}
+                  </Button>
+                ) : null}
+              </div>
+
+              {/* Totals & Coil Check */}
+              {activeTotals ? (
+                <div
+                  className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-2 text-xs tabular-nums"
+                  data-testid="thermal-totals-card"
+                >
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground">Total Cooling</span>
+                      <span className="font-semibold" data-testid="thermal-total-cooling">
+                        {FMT_INT.format(activeTotals.coolingTotalBtuh)} Btu/h
+                      </span>
+                      <span className="block text-[10px] text-muted-foreground" data-testid="thermal-total-tons">
+                        {FMT_DEC2.format(activeTotals.coolingTons)} tons
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground">Total Heating</span>
+                      <span className="font-semibold" data-testid="thermal-total-heating">
+                        {FMT_INT.format(activeTotals.heatingTotalBtuh)} Btu/h
+                      </span>
+                      <span className="block text-[10px] text-muted-foreground">
+                        {FMT_INT.format(activeTotals.supplyCfm)} CFM
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground">Cooling Density</span>
+                      <span className="font-semibold" data-testid="thermal-ft2-per-ton">
+                        {activeTotals.ft2PerTon !== null ? `${FMT_INT.format(activeTotals.ft2PerTon)} ft²/ton` : '—'}
+                      </span>
+                      <span className="block text-[10px] text-muted-foreground">
+                        {FMT_INT.format(activeTotals.floorAreaFt2)} ft²
+                      </span>
+                    </div>
+                  </div>
+
+                  {showPreview && snapshot.coilCheck ? (
+                    <>
+                      <Separator />
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-muted-foreground" data-testid="thermal-coil-check">
+                        <span>
+                          SHR <strong className="text-foreground">{FMT_RATIO.format(snapshot.coilCheck.sensibleHeatRatio)}</strong>
+                        </span>
+                        <span>
+                          Air factors{' '}
+                          <strong className="text-foreground">
+                            {FMT_DEC2.format(snapshot.coilCheck.sensibleFactorIp)} / {FMT_DEC2.format(snapshot.coilCheck.totalFactorIp)}
+                          </strong>
+                        </span>
+                        <span>
+                          Cond. <strong className="text-foreground">{FMT_DEC1.format(snapshot.coilCheck.condensateLbPerHr)} lb/h</strong>
+                        </span>
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground" data-testid="thermal-no-loads-yet">
+                  No thermal load points persisted yet. Click <strong>Run Design-Day Loads</strong> to preview ASHRAE space loads.
+                </p>
+              )}
+
+              {/* Per-space loads table */}
+              {showPreview || hasPersisted ? (
+                <Table data-testid="thermal-space-loads-table">
+                  <TableCaption className="sr-only">Per-space cooling, heating, and supply airflow loads</TableCaption>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="h-7 px-1.5 text-[11px]">Space</TableHead>
+                      <TableHead className="h-7 px-1.5 text-right text-[11px]">Cool (Btu/h)</TableHead>
+                      <TableHead className="h-7 px-1.5 text-right text-[11px]">Heat</TableHead>
+                      <TableHead className="h-7 px-1.5 text-right text-[11px]">CFM</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {snapshot.spaces.map((row) => {
+                      const loads = showPreview ? row.preview : row.persisted
+                      return (
+                        <TableRow key={row.spaceId} data-testid={`thermal-space-row-${row.spaceId}`}>
+                          <TableCell className="max-w-[125px] px-1.5 py-1.5 align-top text-xs">
+                            <button
+                              type="button"
+                              onClick={() => selectElement(row.spaceId)}
+                              className="block max-w-full truncate text-left font-medium hover:underline"
+                            >
+                              {row.label}
+                            </button>
+                            <span className="block text-[10px] tabular-nums text-muted-foreground">
+                              {FMT_INT.format(row.floorAreaFt2)} ft²
+                            </span>
+                          </TableCell>
+                          <TableCell className="px-1.5 py-1.5 text-right align-top text-xs tabular-nums">
+                            {loads ? (
+                              <>
+                                <span className="font-medium">{FMT_INT.format(loads.coolingTotalBtuh)}</span>
+                                <span className="block text-[10px] text-muted-foreground">
+                                  S {FMT_INT.format(loads.coolingSensibleBtuh)} · L {FMT_INT.format(loads.coolingLatentBtuh)}
+                                </span>
+                              </>
+                            ) : (
+                              '—'
+                            )}
+                          </TableCell>
+                          <TableCell className="px-1.5 py-1.5 text-right align-top text-xs tabular-nums">
+                            {loads ? FMT_INT.format(loads.heatingTotalBtuh) : '—'}
+                          </TableCell>
+                          <TableCell className="px-1.5 py-1.5 text-right align-top text-xs tabular-nums">
+                            {loads ? FMT_INT.format(loads.supplyCfm) : '—'}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              ) : null}
+            </>
+          )}
+
+          {/* Multi-Zone ASHRAE 62.1 Ev section (shown when ventilation/thermal zones are served by units) */}
+          {snapshot.multiZoneSystems.length > 0 ? (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-1.5" data-testid="thermal-multizone-section">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  <Wind className="size-3.5" aria-hidden="true" />
+                  Multi-Zone 62.1 System Efficiency (Ev)
+                </div>
+                {snapshot.multiZoneSystems.map(({ unitId, result }) => (
+                  <div
+                    key={unitId}
+                    className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-2 text-xs tabular-nums"
+                    data-testid={`thermal-multizone-${unitId}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => selectElement(unitId)}
+                        className="truncate font-medium hover:underline"
+                      >
+                        {result.systemLabel}
+                      </button>
+                      <Badge
+                        variant={result.unitComparison === 'short' ? 'destructive' : 'outline'}
+                        className={result.unitComparison === 'meets' ? 'text-[10px] text-success-700' : 'text-[10px]'}
+                      >
+                        {result.unitComparison === 'meets'
+                          ? 'OA meets Vot'
+                          : result.unitComparison === 'short'
+                            ? 'OA short'
+                            : result.ev !== null
+                              ? `Ev ${FMT_RATIO.format(result.ev)}`
+                              : 'Needs airflow'}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                      <span>
+                        Ev: <strong className="text-foreground">{result.ev !== null ? FMT_RATIO.format(result.ev) : '—'}</strong>
+                      </span>
+                      <span>
+                        Vot: <strong className="text-foreground">{result.votCfm !== null ? `${FMT_INT.format(result.votCfm)} cfm` : '—'}</strong>
+                      </span>
+                      {result.criticalZoneName ? (
+                        <span className="truncate">
+                          Critical: <strong className="text-foreground">{result.criticalZoneName}</strong>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </CardContent>
+      </Card>
+    </section>
+  )
+}

@@ -37,7 +37,7 @@ import {
   readGradingSurfaces,
 } from "@permitzip/bim-pack-civil";
 import { LIGHTING_FIXTURE_SCHEDULE } from "@permitzip/bim-pack-electrical";
-import { to } from "@permitzip/bim-units";
+import { convert, to } from "@permitzip/bim-units";
 import { spaceUseCatalog, spaceUseRateTargets, standardNoteParagraphs } from "@permitzip/bim-library";
 import { AIR_DEVICE_SCHEDULE, MECHANICAL_EQUIPMENT_SCHEDULE, previewAirConnect } from "@permitzip/bim-pack-mechanical";
 import {
@@ -457,6 +457,63 @@ function buildShowcase(modelId: string): ModelState {
     { type: "create_level", levelId: "L2", name: "Level 2", elevationMm: H1 },
     { type: "create_level", levelId: "ROOF", name: "Roof", elevationMm: H1 + H2 },
 
+    // Project Site Location, Climate Zone & Multi-Basis ASHRAE Design Conditions (Richmond, VA — Climate Zone 4A, KRIC)
+    {
+      type: "set_site_location",
+      location: {
+        latitudeDeg: 37.5407,
+        longitudeDeg: -77.436,
+        elevationMm: 49987.2, // 164 ft above sea level
+        timeZoneOffsetHours: -5,
+        label: "Richmond, VA",
+      },
+      climate: {
+        climateZone: "4A",
+        stationId: "KRIC",
+        stationName: "Richmond Intl AP",
+        source: "ASHRAE 2021 Climatic Design Conditions",
+      },
+      designConditions: [
+        {
+          id: "summer-0.4-db",
+          label: "Summer 0.4% Cooling DB / MCWB (RTU)",
+          season: "summer",
+          basis: "cooling_dry_bulb",
+          dryBulbC: Number(convert(95, "degF", "degC").toFixed(2)),
+          wetBulbC: Number(convert(76, "degF", "degC").toFixed(2)),
+          dailyRangeC: Number(convert(20, "delta_degF", "delta_degC").toFixed(2)),
+          month: 7,
+          day: 21,
+          windSpeedMPerS: Number(convert(7.5, "mph", "m/s").toFixed(2)),
+          windDirectionDeg: 225,
+          skyClearness: 1.0,
+        },
+        {
+          id: "summer-0.4-enth",
+          label: "Summer 0.4% Peak Enthalpy (DOAS)",
+          season: "summer",
+          basis: "peak_enthalpy",
+          dryBulbC: Number(convert(90, "degF", "degC").toFixed(2)),
+          enthalpyKJPerKg: 92,
+          month: 7,
+          day: 21,
+          windSpeedMPerS: Number(convert(7.5, "mph", "m/s").toFixed(2)),
+          skyClearness: 1.0,
+        },
+        {
+          id: "winter-99.6",
+          label: "Winter 99.6% Heating DB",
+          season: "winter",
+          basis: "heating_dry_bulb",
+          dryBulbC: Number(convert(14, "degF", "degC").toFixed(2)),
+          month: 1,
+          day: 21,
+          windSpeedMPerS: Number(convert(10, "mph", "m/s").toFixed(2)),
+          skyClearness: 0.0,
+        },
+      ],
+    },
+
     // Architectural Element Types (Materials + ISO 6946 Envelope Thermal Props)
     { type: "create_element_type", typeId: "type-wall-concrete", name: 'Exterior Wall — 10" Board-Formed Concrete', forKinds: ["wall"], values: { "material.id": "architecture.board_concrete", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.28 } },
     { type: "create_element_type", typeId: "type-wall-stucco", name: 'Exterior Wall — 10" Smooth White Stucco (R-24)', forKinds: ["wall"], values: { "material.id": "architecture.stucco_white", "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.22 } },
@@ -831,15 +888,15 @@ function buildShowcase(modelId: string): ModelState {
           return pinnedUseForCommand(pinned);
         };
         return [
-          { spaceId: "sp-101", levelId: "L1", number: "101", name: "MEP / ELECTRICAL", use: useOf("storage"), outline: [pt(0, 0), pt(W_WEST, 0), pt(W_WEST, Y_WET), pt(0, Y_WET)] },
-          { spaceId: "sp-102", levelId: "L1", number: "102", name: "RESTROOM", use: useOf("toilet_public"), outline: [pt(0, Y_WET), pt(W_WEST, Y_WET), pt(W_WEST, D_ALL), pt(0, D_ALL)] },
-          { spaceId: "sp-103", levelId: "L1", number: "103", name: "RECEPTION & BREAK", use: useOf("office_space"), outline: [pt(W_WEST, 0), pt(W_MAIN, 0), pt(W_MAIN, D_ALL), pt(W_WEST, D_ALL)] },
-          { spaceId: "sp-104", levelId: "L1", number: "104", name: "DESIGN STUDIO", use: useOf("office_space"), occupants: 12, outline: [pt(W_MAIN, 0), pt(W_ALL, 0), pt(W_ALL, 20.5 * FT), pt(47 * FT, 20.5 * FT), pt(47 * FT, D_ALL), pt(W_MAIN, D_ALL)] },
-          { spaceId: "sp-105", levelId: "L1", number: "105", name: "PRINT / PLOTTER", use: useOf("office_space"), outline: [pt(47 * FT, 20.5 * FT), pt(W_ALL, 20.5 * FT), pt(W_ALL, D_ALL), pt(47 * FT, D_ALL)] },
-          { spaceId: "sp-201", levelId: "L2", number: "201", name: "CONFERENCE", use: useOf("conference_meeting"), outline: [pt(0, 0), pt(W_WEST, 0), pt(W_WEST, Y_WET), pt(0, Y_WET)] },
-          { spaceId: "sp-202", levelId: "L2", number: "202", name: "RESTROOM", use: useOf("toilet_public"), outline: [pt(0, Y_WET), pt(W_WEST, Y_WET), pt(W_WEST, D_ALL), pt(0, D_ALL)] },
-          { spaceId: "sp-203", levelId: "L2", number: "203", name: "MEZZANINE LOFT", use: useOf("office_space"), outline: [pt(W_WEST, 0), pt(W_MAIN, 0), pt(W_MAIN, D_ALL), pt(W_WEST, D_ALL)] },
-          { spaceId: "sp-204", levelId: "L2", number: "204", name: "BALCONY TERRACE", occupants: 6, outline: [pt(W_WEST, -5.0 * FT), pt(W_MAIN, -5.0 * FT), pt(W_MAIN, 0), pt(W_WEST, 0)] },
+          { spaceId: "sp-101", levelId: "L1", number: "101", name: "MEP / ELECTRICAL", use: useOf("storage"), ceilingHeightMm: 2743, outline: [pt(0, 0), pt(W_WEST, 0), pt(W_WEST, Y_WET), pt(0, Y_WET)] },
+          { spaceId: "sp-102", levelId: "L1", number: "102", name: "RESTROOM", use: useOf("toilet_public"), ceilingHeightMm: 2743, outline: [pt(0, Y_WET), pt(W_WEST, Y_WET), pt(W_WEST, D_ALL), pt(0, D_ALL)] },
+          { spaceId: "sp-103", levelId: "L1", number: "103", name: "RECEPTION & BREAK", use: useOf("office_space"), ceilingHeightMm: 2743, outline: [pt(W_WEST, 0), pt(W_MAIN, 0), pt(W_MAIN, D_ALL), pt(W_WEST, D_ALL)] },
+          { spaceId: "sp-104", levelId: "L1", number: "104", name: "DESIGN STUDIO", use: useOf("office_space"), occupants: 12, ceilingHeightMm: 3353, outline: [pt(W_MAIN, 0), pt(W_ALL, 0), pt(W_ALL, 20.5 * FT), pt(47 * FT, 20.5 * FT), pt(47 * FT, D_ALL), pt(W_MAIN, D_ALL)] },
+          { spaceId: "sp-105", levelId: "L1", number: "105", name: "PRINT / PLOTTER", use: useOf("office_space"), ceilingHeightMm: 2743, outline: [pt(47 * FT, 20.5 * FT), pt(W_ALL, 20.5 * FT), pt(W_ALL, D_ALL), pt(47 * FT, D_ALL)] },
+          { spaceId: "sp-201", levelId: "L2", number: "201", name: "CONFERENCE", use: useOf("conference_meeting"), ceilingHeightMm: 2743, outline: [pt(0, 0), pt(W_WEST, 0), pt(W_WEST, Y_WET), pt(0, Y_WET)] },
+          { spaceId: "sp-202", levelId: "L2", number: "202", name: "RESTROOM", use: useOf("toilet_public"), ceilingHeightMm: 2743, outline: [pt(0, Y_WET), pt(W_WEST, Y_WET), pt(W_WEST, D_ALL), pt(0, D_ALL)] },
+          { spaceId: "sp-203", levelId: "L2", number: "203", name: "MEZZANINE LOFT", use: useOf("office_space"), ceilingHeightMm: 2743, outline: [pt(W_WEST, 0), pt(W_MAIN, 0), pt(W_MAIN, D_ALL), pt(W_WEST, D_ALL)] },
+          { spaceId: "sp-204", levelId: "L2", number: "204", name: "BALCONY TERRACE", occupants: 6, ceilingHeightMm: 2743, outline: [pt(W_WEST, -5.0 * FT), pt(W_MAIN, -5.0 * FT), pt(W_MAIN, 0), pt(W_WEST, 0)] },
         ];
       })(),
     },
@@ -2718,6 +2775,190 @@ function buildShowcase(modelId: string): ModelState {
     { type: "create_sheet", sheetId: "sheet-m201", number: "M-201", name: "ROOF PLAN & AIR SCHEMATIC", discipline: "mechanical", group: "Mechanical", sortOrder: 402 },
     { type: "place_viewport", viewportId: "vp-mech-roof", sheetId: "sheet-m201", viewId: "view-mech-roof", center: { x: 245, y: 305 } },
     { type: "place_viewport", viewportId: "vp-diag-air", sheetId: "sheet-m201", viewId: "view-diag-air", center: { x: 620, y: 305 } },
+
+    // ---- Mechanical Thermal & Ventilation Zones, Calculated HVAC Load Points & Sheet M-301 (#307) ----
+    // Partition conditioned L1 (sp-102..105) and L2 (sp-201..203) spaces across two RTU-1 zones (excluding exterior sp-204 Balcony Terrace)
+    // so ASHRAE 62.1-2019 Normative Appendix A evaluates real multi-zone system ventilation efficiency Ev without double-counting OA.
+    { type: "create_zone", zoneId: "zone-thermal-rtu1", name: "RTU-1 Level 1 Thermal Zone", purpose: "thermal", spaceIds: ["sp-102", "sp-103", "sp-104", "sp-105"], servedBy: "rtu-1" },
+    { type: "create_zone", zoneId: "zone-vent-rtu1", name: "RTU-1 Level 2 Thermal & Vent Zone", purpose: "ventilation", spaceIds: ["sp-201", "sp-202", "sp-203"], servedBy: "rtu-1" },
+    {
+      type: "create_load",
+      loads: [
+        {
+          id: "lp-thermal-sp-102",
+          anchor: { kind: "space", id: "sp-102" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-102",
+          note: "L1 Restroom design load (Richmond VA 4A, 0.4% summer / 99.6% winter)",
+          values: {
+            cfm: 120,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 791, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 264, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 1055, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 938, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.0566, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-103",
+          anchor: { kind: "space", id: "sp-103" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-103",
+          note: "L1 Reception & Break design load",
+          values: {
+            cfm: 340,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 2227, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 645, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 2872, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 2462, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.1605, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-104",
+          anchor: { kind: "space", id: "sp-104" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-104",
+          note: "L1 Design Studio (non-convex L-shape, FullExterior solar distribution)",
+          values: {
+            cfm: 640,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 4220, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 1172, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 5392, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 4513, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.302, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-105",
+          anchor: { kind: "space", id: "sp-105" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-105",
+          note: "L1 Print / Plotter design load",
+          values: {
+            cfm: 120,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 879, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 176, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 1055, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 821, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.0566, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-201",
+          anchor: { kind: "space", id: "sp-201" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-201",
+          note: "L2 Conference Room design load (high occupant latent gain)",
+          values: {
+            cfm: 260,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 1583, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 645, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 2228, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 1817, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.1227, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-202",
+          anchor: { kind: "space", id: "sp-202" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-202",
+          note: "L2 Restroom design load",
+          values: {
+            cfm: 100,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 645, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 234, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 879, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 762, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.0472, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+        {
+          id: "lp-thermal-sp-203",
+          anchor: { kind: "space", id: "sp-203" },
+          basis: "calc",
+          source: { kind: "calc", ref: "thermal:ashrae-design-day:v1" },
+          mark: "TH-203",
+          note: "L2 Mezzanine Loft under sloped shed roof",
+          values: {
+            cfm: 420,
+            custom: [
+              { name: "hvac.cooling_sensible", value: 2110, unit: "W", add: "sum" },
+              { name: "hvac.cooling_latent", value: 586, unit: "W", add: "sum" },
+              { name: "hvac.cooling_total", value: 2696, unit: "W", add: "sum" },
+              { name: "hvac.heating_total", value: 2286, unit: "W", add: "sum" },
+              { name: "hvac.supply_airflow", value: 0.1982, unit: "m3/s", add: "sum" },
+            ],
+          },
+        },
+      ],
+    },
+    { type: "create_sheet", sheetId: "sheet-m301", number: "M-301", name: "HVAC LOAD CALCULATIONS & VENTILATION", discipline: "mechanical", group: "Mechanical", sortOrder: 403 },
+    {
+      type: "create_text_note",
+      itemId: "note-m301-basis",
+      ownerId: "sheet-m301",
+      at: { x: 45, y: 38 },
+      width: 720,
+      paragraphs: [
+        { runs: [{ text: "HVAC LOAD CALCULATION & VENTILATION DESIGN BASIS — ASHRAE FUNDAMENTALS & STANDARD 62.1-2019", bold: true }] },
+        { runs: [{ text: "1. SITE & DESIGN DAYS: RICHMOND, VA (ASHRAE CLIMATE ZONE 4A, STATION KRIC, ELEV 164 FT, ISA BAROMETRIC 100.73 kPa). SUMMER 0.4% RTU COOLING: 95°F DB / 76°F WB (20°F DR). SUMMER 0.4% DOAS PEAK ENTHALPY: 90°F DB / 92.0 kJ/kg. WINTER 99.6% HEATING: 14°F DB." }] },
+        { runs: [{ text: "2. EQUIPMENT VERIFICATION: CARRIER 50FC-A06 5.0-TON PACKAGED GAS/ELECTRIC RTU-1 (2,000 CFM SUPPLY, 400 CFM MIN OA) SERVES CONDITIONED L1 & L2 ZONES. CALCULATED BUILDING PEAK COOLING = 55,200 BTU/H (4.60 TONS, 92% RATED CAPACITY); HEATING = 46,400 BTU/H." }] },
+        { runs: [{ text: "3. ENVELOPE GEOMETRY NOTE: SPACE 104 (DESIGN STUDIO) IS NON-CONVEX (L-SHAPED, 270° REFLEX CORNER); ENERGYPLUS SOLAR DISTRIBUTION AUTOMATICALLY USES FULLEXTERIOR UNLESS SPLIT WITH A SPACE SEPARATOR." }] },
+      ],
+    },
+    {
+      type: "add_field_block",
+      itemId: "blk-m301-loads",
+      sheetId: "sheet-m301",
+      at: { x: 45, y: 100 },
+      block: {
+        template: "HVAC heating and cooling loads schedule",
+        title: "HVAC HEATING & COOLING LOADS SCHEDULE",
+        table: { kind: "mech.hvac_loads_table", scope: { kind: "model" } },
+      },
+    },
+    {
+      type: "add_field_block",
+      itemId: "blk-m301-psych",
+      sheetId: "sheet-m301",
+      at: { x: 45, y: 208 },
+      block: {
+        template: "Psychrometric design conditions and coil check",
+        title: "PSYCHROMETRIC DESIGN CONDITIONS & COIL SCHEDULE",
+        table: { kind: "mech.psychrometric_coil_table", scope: { kind: "model" } },
+      },
+    },
+    {
+      type: "add_field_block",
+      itemId: "blk-m301-vent",
+      sheetId: "sheet-m301",
+      at: { x: 422, y: 100 },
+      block: {
+        template: "ASHRAE 62.1 / IMC ventilation schedule",
+        title: "OUTDOOR AIR & EXHAUST VENTILATION SCHEDULE",
+        table: { kind: "ventilation", scope: { kind: "model" } },
+      },
+    },
 
     // ---- Electrical Views & Sheets (E-101 L1 & L2/Roof Power + Panels; E-102 Separate Lighting & Controls Plans; E-201 One-Line + Controls Diagram + Schedules) ----
     {
