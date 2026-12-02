@@ -4,7 +4,7 @@
  * Script-level site geographic location, climate reference, and design-day
  * authoring via `building.setSiteLocation` and `building.siteLocation`.
  */
-import { SITE_LOCATION_FEATURE } from "@permitzip/bim-kernel";
+import { SITE_LOCATION_FEATURE, executeCommand, withUpgradePolicy } from "@permitzip/bim-kernel";
 import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { building, defineScript, runScript, sliceModel, units, type ScriptReport } from "../src";
 
@@ -106,5 +106,42 @@ describe("building.setSiteLocation and building.siteLocation", () => {
         scriptHash: "test-site-bad",
       }),
     ).rejects.toThrow(/temperature measure/);
+  });
+
+  it("hydrates an already-persisted site element even when reads omits kinds: ['site']", async () => {
+    const base = createDemoModel();
+    const seeded = withUpgradePolicy((f) => f === SITE_LOCATION_FEATURE, () =>
+      executeCommand(base, {
+        type: "set_site_location",
+        location: { latitudeDeg: 37.5407, longitudeDeg: -77.436, elevationMm: 50_000, label: "Richmond, VA" },
+        climate: { climateZone: "4A", stationId: "KRIC" },
+      }),
+    );
+    expect(seeded.ok).toBe(true);
+    if (!seeded.ok) return;
+
+    const readOnly = defineScript({
+      kind: "layout",
+      reads: { levels: true },
+      parameters: {},
+      run(ctx) {
+        ctx.report("site", building.siteLocation(ctx));
+      },
+    });
+    const out = await runScript(readOnly, {
+      slice: sliceModel(seeded.model, readOnly.manifest.reads, [], [SITE_LOCATION_FEATURE]),
+      values: {},
+      scriptHash: "test-site-hydrate",
+    });
+    expect(out.kind).toBe("edits");
+    if (out.kind !== "edits") return;
+    const report = out.report?.find((r: ScriptReport) => r.label === "site")?.value as {
+      location?: { label?: string };
+      climate?: { climateZone?: string };
+      elevationMm: number;
+    };
+    expect(report.location?.label).toBe("Richmond, VA");
+    expect(report.climate?.climateZone).toBe("4A");
+    expect(report.elevationMm).toBe(50_000);
   });
 });
