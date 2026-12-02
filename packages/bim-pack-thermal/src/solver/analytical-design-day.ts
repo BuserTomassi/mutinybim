@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import {
+  siteBarometricPressurePa,
+  siteOf,
+  type AnalyticalSubSurface,
+  type AnalyticalSurface,
+  type ElementId,
+  type SiteDesignCondition,
+  type SpaceAnalyticalBoundaries,
+} from "@permitzip/bim-kernel";
+import { compileModelToEpJson, resolveSpaceInternalLoads } from "../epjson/compiler";
+import { validateEpJsonDocument } from "../epjson/schema-check";
+import {
+  computeThermalInputFingerprint,
+  sumThermalSpaceLoads,
+  type ThermalAnalysisDiagnostic,
+  type ThermalSolveRequest,
+  type ThermalSolveResult,
+  type ThermalSolver,
+  type ThermalSpaceLoadComponents,
+  type ThermalSpaceLoadResult,
+} from "./types";
+
+/**
+ * Deterministic pure-TypeScript ASHRAE steady-state / RTS design-day
+ * heat-balance reference solver (`engine: "ashrae_design_day_reference"`).
+ *
+ * Uses MutinyBIM's exact #304 3D analytical space boundaries, site elevation
+ * ISA barometric pressure, moist-air psychrometrics, ASHRAE Clear-Sky solar
+ * irradiance by latitude/azimuth/tilt, and evaluates ALL stored site design
+ * days per space so peak cooling (e.g. RTU sensible DB vs. DOAS peak enthalpy)
+ * and worst-case winter heating are captured immediately in-browser with zero
+ * external server.
+ */
+
+const DEG_TO_RAD = Math.PI / 180;
+const CP_AIR_J_PER_KG_K = 1006;
+const H_FG_J_PER_KG = 2_501_000;
+const H_EXTERIOR_W_PER_M2K = 22.7; // ASHRAE summer exterior film coefficient
+const SOLAR_ABSORPTANCE_OPAQUE = 0.7;
+const PEOPLE_SENSIBLE_W_EACH = 73; // ~250 Btu/h seated/light office work
+const PEOPLE_LATENT_W_EACH = 59; // ~200 Btu/h seated/light office work
+
+// Default U-values [W/(m²·K)] when an assembly carries no explicit U/R/layer set.
+const DEFAULT_U_SI: Readonly<Record<AnalyticalSurface["category"], number>> = {
+  exterior_wall: 0.36, // ~R-15 IP
+  interior_wall: 1.6,
+  air_wall: 0,
+  floor_ground: 0.45,
+  floor_interior: 1.2,
+  floor_exterior: 0.35,
+  roof: 0.19, // ~R-30 IP
+  ceiling: 1.4,
+  shading: 0,
+};
+const DEFAULT_WINDOW_U_SI = 2.27;
+const DEFAULT_WINDOW_SHGC = 0.38;
+const DEFAULT_DOOR_U_SI = 2.2;
+
+// ASHRAE Fundamentals clear-sky constants (A: W/m², B: optical depth, C: diffuse ratio) by month 1..12
+const ASHRAE_SOLAR_MONTH: ReadonlyArray<readonly [number, number, number, number]> = [
+  // [declinationDeg, A, B, C]
+  [0, 1200, 0.142, 0.058], // index 0 unused
+  [-20.0, 1230, 0.142, 0.058], // Jan 21
+  [-10.8, 1214, 0.144, 0.06], // Feb 21
+  [0.0, 1185, 0.156, 0.071], // Mar 21
+  [11.6, 1135, 0.18, 0.097], // Apr 21
+  [20.0, 1104, 0.196, 0.121], // May 21
+  [23.45, 1088, 0.205, 0.134], // Jun 21
+  [20.6, 1085, 0.207, 0.136], // Jul 21
+  [12.3, 1107, 0.201, 0.122], // Aug 21
+  [0.0, 1151, 0.177, 0.092], // Sep 21
+  [-10.5, 1192, 0.16, 0.073], // Oct 21
+  [-19.8, 1220, 0.149, 0.063], // Nov 21
+  [-23.45, 1233, 0.142, 0.057], // Dec 21
+];
+
+// ASHRAE daily-range temperature fraction f(hour): T(h) = T_max - f(h) * dailyRange
+const DAILY_RANGE_FRACTION: Readonly<Record<number, number>> = {
+  8: 0.71,
+  9: 0.55,
+  10: 0.38,
+  11: 0.23,
+  12: 0.13,
+  13: 0.05,
+  14: 0.01,
+  15: 0.0,
+  16: 0.03,
+  17: 0.1,
+};
+
+function round2(v: number): number {
+  const r = Math.round(v * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function round6(v: number): number {
+  const r = Math.round(v * 1e6) / 1e6;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+/** Saturation water-vapor pressure over liquid water / ice (Pa) via Buck's equation. */
+function saturationVaporPressurePa(tempC: number): number {
+  if (tempC >= 0) {
+    return 611.21 * Math.exp((18.678 - tempC / 234.5) * (tempC / (257.14 + tempC)));
+  }
+  return 611.15 * Math.exp((23.036 - tempC / 333.7) * (tempC / (279.82 + tempC)));
+}
+
+/** Humidity ratio W [kg_w / kg_da] from partial vapor pressure and barometric pressure (Pa). */
+function humidityRatioFromPw(pwPa: number, barometricPa: number): number {
+  const safePw = Math.max(0, Math.min(pwPa, barometricPa * 0.95));
+  return (0.621945 * safePw) / Math.max(100, barometricPa - safePw);
+}
+
+/** Moist air dry-air density [kg_da / m³] at (tempC, W, barometricPa). */
+function moistAirDensityKgPerM3(tempC: number, humidityRatio: number, barometricPa: number): number {
+  return barometricPa / (287.055 * (tempC + 273.15) * (1 + 1.6078 * humidityRatio));
+}
+
+/** Resolve design-day humidity ratio W [kg_w / kg_da] from any SiteDesignCondition basis. */
+function resolveDesignHumidityRatio(cond: SiteDesignCondition, barometricPa: number): number {
+  const db = cond.dryBulbC;
+  if (cond.basis === "peak_enthalpy" && cond.enthalpyKJPerKg !== undefined) {
+    const w = (cond.enthalpyKJPerKg - 1.006 * db) / (2501.0 + 1.86 * db);
+    return Math.max(0.0005, Math.min(0.04, w));
+  }
+  if (cond.basis === "peak_dew_point" && cond.dewPointC !== undefined) {
+    return humidityRatioFromPw(saturationVaporPressurePa(cond.dewPointC), barometricPa);
+  }
+  if (cond.wetBulbC !== undefined) {
+    const wb = Math.min(cond.wetBulbC, db);
+    const wsWb = humidityRatioFromPw(saturationVaporPressurePa(wb), barometricPa);
+    const w = ((2501.0 - 2.326 * wb) * wsWb - 1.006 * (db - wb)) / (2501.0 + 1.86 * db - 4.186 * wb);
+    return Math.max(0.0005, Math.min(0.04, w));
+  }
+  if (cond.dewPointC !== undefined) {
+    return humidityRatioFromPw(saturationVaporPressurePa(cond.dewPointC), barometricPa);
+  }
+  if (cond.enthalpyKJPerKg !== undefined) {
+    const w = (cond.enthalpyKJPerKg - 1.006 * db) / (2501.0 + 1.86 * db);
+    return Math.max(0.0005, Math.min(0.04, w));
+  }
+  if (cond.relativeHumidity !== undefined) {
+    const rh = Math.max(0.05, Math.min(1, cond.relativeHumidity));
+    return humidityRatioFromPw(rh * saturationVaporPressurePa(db), barometricPa);
+  }
+  const winter = isWinter(cond);
+  if (winter) {
+    return humidityRatioFromPw(0.7 * saturationVaporPressurePa(db), barometricPa);
+  }
+  // Summer fallback: 50% RH
+  return humidityRatioFromPw(0.5 * saturationVaporPressurePa(db), barometricPa);
+}
+
+function isWinter(cond: SiteDesignCondition): boolean {
+  return cond.season.toLowerCase() === "winter" || cond.basis === "heating_dry_bulb";
+}
+
+/**
+ * ASHRAE Clear-Sky incident total solar irradiance [W/m²] on a tilted surface
+ * of compass azimuth `surfaceAzimuthDeg` (0 = N, 90 = E, 180 = S, 270 = W) and
+ * `tiltDeg` (0 = horizontal roof, 90 = vertical wall) at `solarHour` (0..24).
+ */
+function incidentSolarIrradianceWPerM2(
+  latDeg: number,
+  month: number,
+  solarHour: number,
+  surfaceAzimuthDeg: number,
+  tiltDeg: number,
+  skyClearness: number,
+  overhangShadingFactor = 1.0,
+): number {
+  if (skyClearness <= 0) return 0;
+  const m = Math.max(1, Math.min(12, Math.round(month)));
+  const [declDeg, A, B, C] = ASHRAE_SOLAR_MONTH[m]!;
+  const lat = latDeg * DEG_TO_RAD;
+  const decl = declDeg * DEG_TO_RAD;
+  const hourAngle = (solarHour - 12) * 15 * DEG_TO_RAD;
+
+  const sinAlt = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(hourAngle);
+  if (sinAlt <= 0.02) return 0;
+
+  const alt = Math.asin(Math.min(1, sinAlt));
+  const cosAlt = Math.max(1e-4, Math.cos(alt));
+
+  // Solar azimuth clockwise from North [0, 360)
+  const cosAzN = Math.max(-1, Math.min(1, (Math.sin(decl) - Math.sin(lat) * sinAlt) / (Math.cos(lat) * cosAlt)));
+  let solarAzDeg = Math.acos(cosAzN) / DEG_TO_RAD;
+  if (solarHour > 12) solarAzDeg = 360 - solarAzDeg;
+
+  const idn = A * skyClearness * Math.exp(-B / sinAlt);
+  const tilt = tiltDeg * DEG_TO_RAD;
+  const azDiff = (solarAzDeg - surfaceAzimuthDeg) * DEG_TO_RAD;
+  const cosTheta = Math.max(0, sinAlt * Math.cos(tilt) + cosAlt * Math.sin(tilt) * Math.cos(azDiff));
+
+  const beam = idn * cosTheta * overhangShadingFactor;
+  const skyView = (1 + Math.cos(tilt)) / 2;
+  const groundView = (1 - Math.cos(tilt)) / 2;
+  const diffuse = C * idn * skyView;
+  const groundReflected = 0.2 * idn * (sinAlt + C) * groundView;
+  return Math.max(0, beam + diffuse + groundReflected);
+}
+
+function surfaceUValueSi(surface: AnalyticalSurface): number {
+  if (surface.uValue?.parsedNumericSi !== undefined && surface.uValue.parsedNumericSi > 0) {
+    return surface.uValue.parsedNumericSi;
+  }
+  if (surface.rValue?.parsedNumericSi !== undefined && surface.rValue.parsedNumericSi > 0) {
+    return 1 / (surface.rValue.parsedNumericSi + 0.17);
+  }
+  if (surface.assemblyThermal && surface.assemblyThermal.uValueWPerM2K > 0) {
+    return surface.assemblyThermal.uValueWPerM2K;
+  }
+  return DEFAULT_U_SI[surface.category] ?? 0.4;
+}
+
+function subSurfaceUValueSi(sub: AnalyticalSubSurface): number {
+  if (sub.uValue.parsedNumericSi !== undefined && sub.uValue.parsedNumericSi > 0) {
+    return sub.uValue.parsedNumericSi;
+  }
+  return sub.openingType === "door" ? DEFAULT_DOOR_U_SI : DEFAULT_WINDOW_U_SI;
+}
+
+function subSurfaceShgc(sub: AnalyticalSubSurface): number {
+  if (sub.openingType === "door") return 0;
+  if (sub.shgc.parsedNumericSi !== undefined && sub.shgc.parsedNumericSi > 0 && sub.shgc.parsedNumericSi <= 1) {
+    return sub.shgc.parsedNumericSi;
+  }
+  return DEFAULT_WINDOW_SHGC;
+}
+
+/** Check if any exterior shading overhang sits directly above a fenestration polygon. */
+function overhangBeamFactor(sub: AnalyticalSubSurface, shadingSurfaces: readonly AnalyticalSurface[]): number {
+  if (shadingSurfaces.length === 0 || sub.verticesMm.length === 0) return 1.0;
+  let subMaxZ = -Infinity;
+  let subCx = 0;
+  let subCy = 0;
+  for (const v of sub.verticesMm) {
+    if (v[2] > subMaxZ) subMaxZ = v[2];
+    subCx += v[0];
+    subCy += v[1];
+  }
+  subCx /= sub.verticesMm.length;
+  subCy /= sub.verticesMm.length;
+
+  for (const sh of shadingSurfaces) {
+    let shMinX = Infinity;
+    let shMaxX = -Infinity;
+    let shMinY = Infinity;
+    let shMaxY = -Infinity;
+    let shAvgZ = 0;
+    for (const v of sh.verticesMm) {
+      if (v[0] < shMinX) shMinX = v[0];
+      if (v[0] > shMaxX) shMaxX = v[0];
+      if (v[1] < shMinY) shMinY = v[1];
+      if (v[1] > shMaxY) shMaxY = v[1];
+      shAvgZ += v[2];
+    }
+    shAvgZ /= sh.verticesMm.length;
+    // Shading plane above window top and within 1.5 m horizontally of window centroid
+    if (shAvgZ >= subMaxZ - 50 && shAvgZ <= subMaxZ + 2500) {
+      if (subCx >= shMinX - 1000 && subCx <= shMaxX + 1000 && subCy >= shMinY - 1000 && subCy <= shMaxY + 1000) {
+        return 0.55; // Overhang intercepts ~45% of high-angle summer beam radiation
+      }
+    }
+  }
+  return 1.0;
+}
+
+interface CoolingEval {
+  readonly conditionId: string;
+  readonly sensibleW: number;
+  readonly latentW: number;
+  readonly totalW: number;
+  readonly components: ThermalSpaceLoadComponents;
+}
+
+function evaluateSpaceCooling(
+  sp: SpaceAnalyticalBoundaries,
+  loads: ReturnType<typeof resolveSpaceInternalLoads>,
+  cond: SiteDesignCondition,
+  latDeg: number,
+  trueNorthDeg: number,
+  barometricPa: number,
+  indoorTempC: number,
+  indoorW: number,
+  infiltrationAch: number,
+  shadingSurfaces: readonly AnalyticalSurface[],
+): CoolingEval {
+  const month = cond.month ?? 7;
+  const dailyRange = cond.dailyRangeC ?? 10.5;
+  const clearness = cond.skyClearness ?? 1.0;
+  const outdoorW = resolveDesignHumidityRatio(cond, barometricPa);
+  const hasExteriorEnvelope = sp.surfaces.some((s) => s.adjacency.kind === "outside");
+  const infilM3PerS = hasExteriorEnvelope ? (sp.volumeM3 * infiltrationAch) / 3600 : 0;
+
+  // Evaluate across sunlit daytime hours (08:00..17:00) to capture orientation-specific peak
+  let best: CoolingEval | null = null;
+  for (let hour = 8; hour <= 17; hour++) {
+    const f = DAILY_RANGE_FRACTION[hour] ?? 0;
+    const outdoorT = cond.dryBulbC - f * dailyRange;
+    const rho = moistAirDensityKgPerM3(outdoorT, outdoorW, barometricPa);
+
+    let envelopeW = 0;
+    let glazingSolarW = 0;
+    let glazingConductionW = 0;
+
+    for (const s of sp.surfaces) {
+      if (s.adjacency.kind === "outside") {
+        const u = surfaceUValueSi(s);
+        const trueAz = (((s.azimuthDeg + trueNorthDeg) % 360) + 360) % 360;
+        const irr = incidentSolarIrradianceWPerM2(latDeg, month, hour, trueAz, s.tiltDeg, clearness, 1.0);
+        const solAirDelta = (SOLAR_ABSORPTANCE_OPAQUE * irr) / H_EXTERIOR_W_PER_M2K - (s.tiltDeg < 45 ? 3.5 : 0);
+        const tSolAir = outdoorT + solAirDelta;
+        envelopeW += u * s.netAreaM2 * (tSolAir - indoorTempC);
+
+        for (const sub of s.subSurfaces) {
+          const uSub = subSurfaceUValueSi(sub);
+          const shgc = subSurfaceShgc(sub);
+          const shadeFactor = overhangBeamFactor(sub, shadingSurfaces);
+          const subIrr = incidentSolarIrradianceWPerM2(latDeg, month, hour, trueAz, s.tiltDeg, clearness, shadeFactor);
+          glazingConductionW += uSub * sub.grossAreaM2 * (outdoorT - indoorTempC);
+          glazingSolarW += shgc * sub.grossAreaM2 * subIrr;
+        }
+      } else if (s.adjacency.kind === "ground") {
+        // Ground slab slight summer conductive sink (capped)
+        const tGround = Math.min(indoorTempC, 18.0 + 0.15 * (cond.dryBulbC - 20));
+        const u = surfaceUValueSi(s);
+        envelopeW += u * s.netAreaM2 * (tGround - indoorTempC) * 0.25;
+      }
+    }
+
+    const peopleSensibleW = loads.occupants * PEOPLE_SENSIBLE_W_EACH;
+    const peopleLatentW = loads.occupants * PEOPLE_LATENT_W_EACH;
+    const lightingW = loads.lightingW;
+    const equipmentW = loads.equipmentW;
+
+    const ventilationSensibleW = rho * CP_AIR_J_PER_KG_K * loads.totalOutdoorAirM3PerS * (outdoorT - indoorTempC);
+    const ventilationLatentW = rho * H_FG_J_PER_KG * loads.totalOutdoorAirM3PerS * Math.max(0, outdoorW - indoorW);
+
+    const infilSensibleW = rho * CP_AIR_J_PER_KG_K * infilM3PerS * (outdoorT - indoorTempC);
+    const infilLatentW = rho * H_FG_J_PER_KG * infilM3PerS * Math.max(0, outdoorW - indoorW);
+
+    const sensibleW = Math.max(
+      0,
+      envelopeW + glazingSolarW + glazingConductionW + peopleSensibleW + lightingW + equipmentW + ventilationSensibleW + infilSensibleW,
+    );
+    const latentW = Math.max(0, peopleLatentW + ventilationLatentW + infilLatentW);
+    const totalW = sensibleW + latentW;
+
+    if (!best || totalW > best.totalW) {
+      best = {
+        conditionId: cond.id,
+        sensibleW,
+        latentW,
+        totalW,
+        components: {
+          envelopeW: round2(envelopeW),
+          glazingSolarW: round2(glazingSolarW),
+          glazingConductionW: round2(glazingConductionW),
+          peopleSensibleW: round2(peopleSensibleW),
+          peopleLatentW: round2(peopleLatentW),
+          lightingW: round2(lightingW),
+          equipmentW: round2(equipmentW),
+          ventilationSensibleW: round2(ventilationSensibleW),
+          ventilationLatentW: round2(ventilationLatentW),
+          infiltrationW: round2(infilSensibleW + infilLatentW),
+        },
+      };
+    }
+  }
+
+  return best!;
+}
+
+function evaluateSpaceHeating(
+  sp: SpaceAnalyticalBoundaries,
+  loads: ReturnType<typeof resolveSpaceInternalLoads>,
+  cond: SiteDesignCondition,
+  barometricPa: number,
+  indoorTempC: number,
+  infiltrationAch: number,
+): { readonly conditionId: string; readonly heatingW: number } {
+  const outdoorT = cond.dryBulbC;
+  const outdoorW = resolveDesignHumidityRatio(cond, barometricPa);
+  const rho = moistAirDensityKgPerM3(outdoorT, outdoorW, barometricPa);
+  const deltaT = Math.max(0, indoorTempC - outdoorT);
+  const hasExteriorEnvelope = sp.surfaces.some((s) => s.adjacency.kind === "outside");
+  const infilM3PerS = hasExteriorEnvelope ? (sp.volumeM3 * infiltrationAch) / 3600 : 0;
+
+  let lossW = 0;
+  for (const s of sp.surfaces) {
+    if (s.adjacency.kind === "outside") {
+      lossW += surfaceUValueSi(s) * s.netAreaM2 * deltaT;
+      for (const sub of s.subSurfaces) {
+        lossW += subSurfaceUValueSi(sub) * sub.grossAreaM2 * deltaT;
+      }
+    } else if (s.adjacency.kind === "ground") {
+      // Ground slab edge/floor winter loss (soil temperature damped relative to winter air)
+      const tGround = Math.min(12.0, Math.max(-5.0, 10.0 + 0.35 * outdoorT));
+      const gDelta = Math.max(0, indoorTempC - tGround);
+      lossW += surfaceUValueSi(s) * s.netAreaM2 * gDelta * 0.55;
+    }
+  }
+
+  // Ventilation & infiltration sensible heating loads (zero solar/internal credit per ASHRAE)
+  lossW += rho * CP_AIR_J_PER_KG_K * (loads.totalOutdoorAirM3PerS + infilM3PerS) * deltaT;
+
+  return {
+    conditionId: cond.id,
+    heatingW: Math.max(0, lossW),
+  };
+}
+
+/**
+ * Pure-TS ASHRAE steady-state / RTS design-day reference thermal solver.
+ */
+export class AnalyticalDesignDaySolver implements ThermalSolver {
+  readonly id = "thermal.ashrae_design_day_reference";
+  readonly engine = "ashrae_design_day_reference";
+  readonly engineVersion = "1.0.0";
+
+  async solve(request: ThermalSolveRequest): Promise<ThermalSolveResult> {
+    const startMs = Date.now();
+    const compiled = compileModelToEpJson(request.model, request.compileOptions);
+    const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
+      engine: this.engine,
+      engineVersion: this.engineVersion,
+      epJsonDigest: compiled.digest,
+      indoorCoolingTempC: request.indoorCoolingTempC ?? 23.9,
+      indoorHeatingTempC: request.indoorHeatingTempC ?? 21.1,
+      indoorRelativeHumidity: request.indoorRelativeHumidity ?? 0.5,
+      supplyAirDeltaTC: request.supplyAirDeltaTC ?? 11.1,
+      infiltrationAch: request.infiltrationAch ?? 0.3,
+    });
+    const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
+
+    const validation = validateEpJsonDocument(compiled.epJson);
+    if (!validation.ok) {
+      const diagnostics: ThermalAnalysisDiagnostic[] = validation.errors.map((e) => ({
+        code: e.code,
+        severity: "error",
+        message: `${e.path}: ${e.message}`,
+      }));
+      return {
+        engine: this.engine,
+        engineVersion: this.engineVersion,
+        status: "failed",
+        inputFingerprint,
+        watchedElementIds: compiled.watchedElementIds,
+        spaces: [],
+        totals: sumThermalSpaceLoads([], floorAreaBySpace),
+        warnings: compiled.warnings,
+        diagnostics,
+        durationMs: Math.max(0, Date.now() - startMs),
+        error: `Compiled epJSON failed structural validation (${validation.errors.length} error(s)).`,
+      };
+    }
+
+    const site = siteOf(request.model);
+    const barometricPa = siteBarometricPressurePa(site);
+    const latDeg = site.location?.latitudeDeg ?? 39.7392;
+    const indoorCoolC = request.indoorCoolingTempC ?? 23.9;
+    const indoorHeatC = request.indoorHeatingTempC ?? 21.1;
+    const indoorRh = request.indoorRelativeHumidity ?? 0.5;
+    const supplyDeltaT = Math.max(3.0, request.supplyAirDeltaTC ?? 11.1);
+    const infiltrationAch = Math.max(0, request.infiltrationAch ?? 0.3);
+
+    const indoorW = humidityRatioFromPw(indoorRh * saturationVaporPressurePa(indoorCoolC), barometricPa);
+    const rhoIndoor = moistAirDensityKgPerM3(indoorCoolC, indoorW, barometricPa);
+
+    const coolingConditions = compiled.designConditions.filter((c) => !isWinter(c));
+    const heatingConditions = compiled.designConditions.filter((c) => isWinter(c));
+    const activeCooling = coolingConditions.length > 0 ? coolingConditions : compiled.designConditions;
+    const activeHeating = heatingConditions.length > 0 ? heatingConditions : compiled.designConditions;
+
+    const spacesOut: ThermalSpaceLoadResult[] = [];
+    const diagnostics: ThermalAnalysisDiagnostic[] = [];
+
+    for (const sp of compiled.boundaries.spaces) {
+      const zoneName = compiled.spaceToZoneName.get(sp.spaceId);
+      if (!zoneName) continue;
+      const spaceEl = request.model.elements[sp.spaceId];
+      if (spaceEl?.kind !== "space") continue;
+      const loads = resolveSpaceInternalLoads(request.model, spaceEl, sp.floorAreaM2);
+
+      // Evaluate ALL cooling design conditions and pick the peak total load per space
+      let peakCool: CoolingEval | null = null;
+      for (const cond of activeCooling) {
+        const evaluated = evaluateSpaceCooling(
+          sp,
+          loads,
+          cond,
+          latDeg,
+          site.trueNorthDeg,
+          barometricPa,
+          indoorCoolC,
+          indoorW,
+          infiltrationAch,
+          compiled.boundaries.shadingSurfaces,
+        );
+        if (!peakCool || evaluated.totalW > peakCool.totalW) {
+          peakCool = evaluated;
+        }
+      }
+
+      // Evaluate ALL heating design conditions and pick worst-case peak heating load
+      let peakHeat: { readonly conditionId: string; readonly heatingW: number } | null = null;
+      for (const cond of activeHeating) {
+        const evaluated = evaluateSpaceHeating(sp, loads, cond, barometricPa, indoorHeatC, infiltrationAch);
+        if (!peakHeat || evaluated.heatingW > peakHeat.heatingW) {
+          peakHeat = evaluated;
+        }
+      }
+
+      const coolingSensibleW = round2(peakCool?.sensibleW ?? 0);
+      const coolingLatentW = round2(peakCool?.latentW ?? 0);
+      const coolingTotalW = round2(coolingSensibleW + coolingLatentW);
+      const heatingTotalW = round2(peakHeat?.heatingW ?? 0);
+
+      const supplyCoolM3PerS = coolingSensibleW / (rhoIndoor * CP_AIR_J_PER_KG_K * supplyDeltaT);
+      const supplyHeatM3PerS = heatingTotalW / (rhoIndoor * CP_AIR_J_PER_KG_K * 18.9);
+      const supplyAirflowM3PerS = round6(Math.max(loads.totalOutdoorAirM3PerS, supplyCoolM3PerS, supplyHeatM3PerS));
+
+      spacesOut.push({
+        spaceId: sp.spaceId,
+        zoneName,
+        coolingSensibleW,
+        coolingLatentW,
+        coolingTotalW,
+        heatingTotalW,
+        supplyAirflowM3PerS,
+        outdoorAirM3PerS: round6(loads.totalOutdoorAirM3PerS),
+        peakCoolingConditionId: peakCool?.conditionId ?? activeCooling[0]?.id ?? "summer-design",
+        peakHeatingConditionId: peakHeat?.conditionId ?? activeHeating[0]?.id ?? "winter-design",
+        components: peakCool?.components ?? {
+          envelopeW: 0,
+          glazingSolarW: 0,
+          glazingConductionW: 0,
+          peopleSensibleW: 0,
+          peopleLatentW: 0,
+          lightingW: 0,
+          equipmentW: 0,
+          ventilationSensibleW: 0,
+          ventilationLatentW: 0,
+          infiltrationW: 0,
+        },
+      });
+    }
+
+    diagnostics.push({
+      code: "design_day_summary",
+      severity: "info",
+      message: `Evaluated ${spacesOut.length} space(s) across ${activeCooling.length} cooling and ${activeHeating.length} heating design condition(s) at ${Math.round(barometricPa)} Pa.`,
+    });
+
+    return {
+      engine: this.engine,
+      engineVersion: this.engineVersion,
+      status: "succeeded",
+      inputFingerprint,
+      watchedElementIds: compiled.watchedElementIds,
+      spaces: spacesOut,
+      totals: sumThermalSpaceLoads(spacesOut, floorAreaBySpace),
+      warnings: compiled.warnings,
+      diagnostics,
+      durationMs: Math.max(0, Date.now() - startMs),
+    };
+  }
+}

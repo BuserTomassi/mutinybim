@@ -256,3 +256,5 @@ export * from "./annotation/markup-commands";
 export * from "./drawing/profile-view";
 export * from "./drawing/scale-bar";
 export * from "./annotation/survey-primitives";
+// Async analysis-run metadata, deterministic fingerprinting, and O(touched) staleness (#306).
+export * from "./analysis";

@@ -1,0 +1,1274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import {
+  SITE_ID,
+  asElementId,
+  elementsOfKind,
+  extractModelAnalyticalBoundaries,
+  loadAnchorOf,
+  loadPointQuantities,
+  materialOf,
+  parseThermalTextValue,
+  payloadDigest,
+  siteBarometricPressurePa,
+  siteOf,
+  utf8Bytes,
+  type AnalyticalBoundaryOptions,
+  type AnalyticalSubSurface,
+  type AnalyticalSurface,
+  type ElementId,
+  type MaterialDef,
+  type MaterialLayerSet,
+  type ModelAnalyticalBoundaries,
+  type ModelState,
+  type ParsedThermalValue,
+  type SiteDesignCondition,
+  type Space,
+  type SpaceAnalyticalBoundaries,
+  type Vec3,
+} from "@permitzip/bim-kernel";
+import type { ExportTargetDef, ExportTargetInput, ExportTargetOutput } from "@permitzip/bim-kernel/formats";
+import { convert } from "@permitzip/bim-units";
+
+/**
+ * Deterministic epJSON 26.1 compiler for "EnergyPlus version 26.x" software
+ * (permitzip/mutinybim#306).
+ *
+ * Pure TypeScript, zero Node-only imports. Converts MutinyBIM's shared 3D
+ * analytical space boundaries (#304), site coordinates/design days (#303),
+ * layered envelope materials, and space internal/ventilation loads into a
+ * byte-for-byte deterministic EnergyPlus 26.1 epJSON document.
+ */
+
+export const EPJSON_VERSION = "26.1";
+
+export type BuildingTerrain = "Country" | "Suburbs" | "City" | "Ocean" | "Urban";
+
+export interface EpJsonCompileOptions {
+  /** Override EnergyPlus `Version.version_identifier` (default `"26.1"`). */
+  readonly version?: string;
+  /** Building terrain roughness class (default `"Suburbs"`). */
+  readonly terrain?: BuildingTerrain;
+  /** Simulation timesteps per hour (default `4`). */
+  readonly timestepsPerHour?: number;
+  /** Set `run_simulation_for_weather_file_run_periods: "Yes"` when an EPW file will be attached. */
+  readonly runWeatherFilePeriod?: boolean;
+  /** Optional level filter for level-scoped exports. */
+  readonly levelId?: ElementId;
+  /** Optional material layer set catalogue forwarded to `extractModelAnalyticalBoundaries`. */
+  readonly materialLayerSets?: ReadonlyMap<string, MaterialLayerSet>;
+  /** Optional linked surface sources forwarded to `extractModelAnalyticalBoundaries`. */
+  readonly linked?: AnalyticalBoundaryOptions["linked"];
+  /** Default cooling setpoint °C (default `23.9` / 75 °F). */
+  readonly coolingSetpointC?: number;
+  /** Default heating setpoint °C (default `21.1` / 70 °F). */
+  readonly heatingSetpointC?: number;
+}
+
+export interface EpJsonCompileCounts {
+  readonly zones: number;
+  readonly surfaces: number;
+  readonly fenestrations: number;
+  readonly shadings: number;
+  readonly designDays: number;
+  readonly constructions: number;
+}
+
+export interface EpJsonCompileResult {
+  readonly epJson: Record<string, unknown>;
+  readonly jsonText: string;
+  readonly digest: string;
+  readonly boundaries: ModelAnalyticalBoundaries;
+  readonly spaceToZoneName: ReadonlyMap<ElementId, string>;
+  readonly zoneNameToSpaceId: ReadonlyMap<string, ElementId>;
+  readonly designConditions: readonly SiteDesignCondition[];
+  readonly watchedElementIds: readonly ElementId[];
+  readonly warnings: readonly string[];
+  readonly counts: EpJsonCompileCounts;
+}
+
+/** Fallback design days when a site has no authored `designConditions`. */
+export const DEFAULT_DESIGN_CONDITIONS: readonly SiteDesignCondition[] = [
+  {
+    id: "default-summer-0.4",
+    label: "Default Summer 0.4% Cooling DB",
+    season: "summer",
+    basis: "cooling_dry_bulb",
+    dryBulbC: 33.3,
+    wetBulbC: 23.8,
+    dailyRangeC: 10.5,
+    month: 7,
+    day: 21,
+    windSpeedMPerS: 3.4,
+    windDirectionDeg: 180,
+    skyClearness: 1.0,
+  },
+  {
+    id: "default-winter-99.6",
+    label: "Default Winter 99.6% Heating DB",
+    season: "winter",
+    basis: "heating_dry_bulb",
+    dryBulbC: -10.0,
+    dailyRangeC: 0.0,
+    month: 1,
+    day: 21,
+    windSpeedMPerS: 4.9,
+    windDirectionDeg: 270,
+    skyClearness: 0.0,
+  },
+];
+
+// Default ASHRAE 90.1 / 62.1 baseline values when not authored on the space.
+const DEFAULT_OCCUPANTS_PER_M2 = 0.0538; // ~5 people / 1,000 ft² (office)
+const DEFAULT_LIGHTING_W_PER_M2 = 8.61; // ~0.80 W/ft²
+const DEFAULT_EQUIPMENT_W_PER_M2 = 10.76; // ~1.00 W/ft²
+const DEFAULT_OA_M3S_PER_PERSON = 0.00236; // 5 CFM / person
+const DEFAULT_OA_M3S_PER_M2 = 0.000305; // 0.06 CFM / ft²
+const DEFAULT_WINDOW_U_SI = 2.27; // ~0.40 Btu/(h·ft²·°F) double low-e
+const DEFAULT_WINDOW_SHGC = 0.38;
+const DEFAULT_DOOR_U_SI = 2.2;
+const R_AIR_FILMS_SI = 0.17; // 0.13 interior + 0.04 exterior
+
+function byLex(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function roundN(v: number, digits: number): number {
+  const f = 10 ** digits;
+  const r = Math.round(v * f) / f;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function sanitizeEpName(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9_.: -]+/g, "_").replace(/\s+/g, " ").trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 96) : "Unnamed";
+}
+
+function makeUniqueName(preferred: string, used: Set<string>): string {
+  const base = sanitizeEpName(preferred);
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  for (let i = 2; i < 10_000; i++) {
+    const candidate = `${base}_${i}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `${base}_${used.size}`;
+  used.add(fallback);
+  return fallback;
+}
+
+/**
+ * Recursively canonicalize an epJSON object tree with lexicographically sorted
+ * keys and normalized numbers (`-0` -> `0`, `undefined` keys omitted), ensuring
+ * byte-for-byte deterministic output across runs and runtimes.
+ */
+export function canonicalizeEpJson<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "number") {
+    return (Object.is(value, -0) ? 0 : value) as T;
+  }
+  if (typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeEpJson(item)) as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src).sort(byLex)) {
+    const v = src[key];
+    if (v === undefined) continue;
+    out[key] = canonicalizeEpJson(v);
+  }
+  return out as T;
+}
+
+/** Magnus-Tetens dew-point (°C) from dry-bulb (°C) and relative humidity fraction in (0, 1]. */
+function dewPointFromDbRh(dbC: number, rh: number): number {
+  const clampedRh = Math.max(0.01, Math.min(1, rh));
+  const a = 17.625;
+  const b = 243.04;
+  const alpha = Math.log(clampedRh) + (a * dbC) / (b + dbC);
+  return roundN((b * alpha) / (a - alpha), 2);
+}
+
+function isWinterCondition(cond: SiteDesignCondition): boolean {
+  if (cond.season.toLowerCase() === "winter") return true;
+  if (cond.basis === "heating_dry_bulb") return true;
+  return false;
+}
+
+function compileDesignDay(cond: SiteDesignCondition, barometricPressurePa: number): Record<string, unknown> {
+  const winter = isWinterCondition(cond);
+  const month = cond.month ?? (winter ? 1 : 7);
+  const day = cond.day ?? 21;
+  const base: Record<string, unknown> = {
+    month,
+    day_of_month: day,
+    day_type: winter ? "WinterDesignDay" : "SummerDesignDay",
+    maximum_dry_bulb_temperature: roundN(cond.dryBulbC, 2),
+    daily_dry_bulb_temperature_range: roundN(cond.dailyRangeC ?? (winter ? 0 : 10.5), 2),
+    dry_bulb_temperature_range_modifier_type: "DefaultMultipliers",
+    barometric_pressure: roundN(barometricPressurePa, 1),
+    wind_speed: roundN(cond.windSpeedMPerS ?? (winter ? 4.9 : 3.4), 2),
+    wind_direction: roundN(cond.windDirectionDeg ?? (winter ? 270 : 180), 1),
+    rain_indicator: "No",
+    snow_indicator: "No",
+    daylight_saving_time_indicator: "No",
+    solar_model_indicator: "ASHRAEClearSky",
+    sky_clearness: roundN(cond.skyClearness ?? (winter ? 0.0 : 1.0), 3),
+  };
+
+  if (cond.basis === "peak_enthalpy" && cond.enthalpyKJPerKg !== undefined) {
+    base.humidity_condition_type = "Enthalpy";
+    base.enthalpy_at_maximum_dry_bulb = roundN(cond.enthalpyKJPerKg * 1000, 1);
+  } else if (cond.basis === "peak_dew_point" && cond.dewPointC !== undefined) {
+    base.humidity_condition_type = "DewPoint";
+    base.wetbulb_or_dewpoint_at_maximum_dry_bulb = roundN(cond.dewPointC, 2);
+  } else if (cond.wetBulbC !== undefined) {
+    base.humidity_condition_type = "WetBulb";
+    base.wetbulb_or_dewpoint_at_maximum_dry_bulb = roundN(cond.wetBulbC, 2);
+  } else if (cond.dewPointC !== undefined) {
+    base.humidity_condition_type = "DewPoint";
+    base.wetbulb_or_dewpoint_at_maximum_dry_bulb = roundN(cond.dewPointC, 2);
+  } else if (cond.enthalpyKJPerKg !== undefined) {
+    base.humidity_condition_type = "Enthalpy";
+    base.enthalpy_at_maximum_dry_bulb = roundN(cond.enthalpyKJPerKg * 1000, 1);
+  } else if (cond.relativeHumidity !== undefined) {
+    base.humidity_condition_type = "DewPoint";
+    base.wetbulb_or_dewpoint_at_maximum_dry_bulb = dewPointFromDbRh(cond.dryBulbC, cond.relativeHumidity);
+  } else {
+    base.humidity_condition_type = "WetBulb";
+    base.wetbulb_or_dewpoint_at_maximum_dry_bulb = roundN(winter ? cond.dryBulbC : Math.min(cond.dryBulbC - 5, 22.0), 2);
+  }
+
+  return base;
+}
+
+function verticesToEpJson(verticesMm: readonly Vec3[]): Array<{
+  readonly vertex_x_coordinate: number;
+  readonly vertex_y_coordinate: number;
+  readonly vertex_z_coordinate: number;
+}> {
+  return verticesMm.map((v) => ({
+    vertex_x_coordinate: roundN(v[0] / 1000, 4),
+    vertex_y_coordinate: roundN(v[1] / 1000, 4),
+    vertex_z_coordinate: roundN(v[2] / 1000, 4),
+  }));
+}
+
+function centroidMm(verticesMm: readonly Vec3[]): Vec3 {
+  if (verticesMm.length === 0) return [0, 0, 0];
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (const v of verticesMm) {
+    x += v[0];
+    y += v[1];
+    z += v[2];
+  }
+  return [x / verticesMm.length, y / verticesMm.length, z / verticesMm.length];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function dist3(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function surfaceTypeOf(category: AnalyticalSurface["category"]): "Wall" | "Floor" | "Roof" | "Ceiling" {
+  switch (category) {
+    case "exterior_wall":
+    case "interior_wall":
+    case "air_wall":
+      return "Wall";
+    case "floor_ground":
+    case "floor_interior":
+    case "floor_exterior":
+      return "Floor";
+    case "roof":
+      return "Roof";
+    case "ceiling":
+      return "Ceiling";
+    case "shading":
+      return "Wall";
+  }
+}
+
+function defaultConstructionForCategory(category: AnalyticalSurface["category"]): string {
+  switch (category) {
+    case "exterior_wall":
+      return "Const_ExteriorWall_Default";
+    case "interior_wall":
+    case "air_wall":
+      return "Const_InteriorWall_Default";
+    case "floor_ground":
+      return "Const_FloorGround_Default";
+    case "floor_interior":
+    case "floor_exterior":
+      return "Const_FloorInterior_Default";
+    case "roof":
+      return "Const_Roof_Default";
+    case "ceiling":
+      return "Const_Ceiling_Default";
+    case "shading":
+      return "Const_ExteriorWall_Default";
+  }
+}
+
+interface MaterialRegistry {
+  readonly materials: Record<string, Record<string, unknown>>;
+  readonly noMass: Record<string, Record<string, unknown>>;
+  readonly simpleGlazing: Record<string, Record<string, unknown>>;
+  readonly constructions: Record<string, Record<string, unknown>>;
+  readonly warnings: string[];
+  readonly warnedLegacyKeys: Set<string>;
+}
+
+function createMaterialRegistry(warnings: string[]): MaterialRegistry {
+  const noMass: Record<string, Record<string, unknown>> = {
+    Mat_ExteriorWall_Default: {
+      roughness: "MediumRough",
+      thermal_resistance: 2.6, // ~R-15 IP + films
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.7,
+      visible_absorptance: 0.7,
+    },
+    Mat_InteriorWall_Default: {
+      roughness: "Smooth",
+      thermal_resistance: 0.45,
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.5,
+      visible_absorptance: 0.5,
+    },
+    Mat_FloorGround_Default: {
+      roughness: "MediumRough",
+      thermal_resistance: 1.5,
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.7,
+      visible_absorptance: 0.7,
+    },
+    Mat_FloorInterior_Default: {
+      roughness: "MediumSmooth",
+      thermal_resistance: 0.65,
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.6,
+      visible_absorptance: 0.6,
+    },
+    Mat_Roof_Default: {
+      roughness: "Rough",
+      thermal_resistance: 5.1, // ~R-30 IP
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.7,
+      visible_absorptance: 0.7,
+    },
+    Mat_Ceiling_Default: {
+      roughness: "Smooth",
+      thermal_resistance: 0.5,
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.5,
+      visible_absorptance: 0.5,
+    },
+    Mat_Door_Default: {
+      roughness: "MediumSmooth",
+      thermal_resistance: roundN(Math.max(0.05, 1 / DEFAULT_DOOR_U_SI - R_AIR_FILMS_SI), 4),
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.7,
+      visible_absorptance: 0.7,
+    },
+  };
+
+  const simpleGlazing: Record<string, Record<string, unknown>> = {
+    Glazing_Window_Default: {
+      u_factor: DEFAULT_WINDOW_U_SI,
+      solar_heat_gain_coefficient: DEFAULT_WINDOW_SHGC,
+      visible_transmittance: 0.65,
+    },
+  };
+
+  const constructions: Record<string, Record<string, unknown>> = {
+    Const_ExteriorWall_Default: { outside_layer: "Mat_ExteriorWall_Default" },
+    Const_InteriorWall_Default: { outside_layer: "Mat_InteriorWall_Default" },
+    Const_FloorGround_Default: { outside_layer: "Mat_FloorGround_Default" },
+    Const_FloorInterior_Default: { outside_layer: "Mat_FloorInterior_Default" },
+    Const_Roof_Default: { outside_layer: "Mat_Roof_Default" },
+    Const_Ceiling_Default: { outside_layer: "Mat_Ceiling_Default" },
+    Const_Window_Default: { outside_layer: "Glazing_Window_Default" },
+    Const_Door_Default: { outside_layer: "Mat_Door_Default" },
+  };
+
+  return {
+    materials: {},
+    noMass,
+    simpleGlazing,
+    constructions,
+    warnings,
+    warnedLegacyKeys: new Set<string>(),
+  };
+}
+
+function recordLegacyThermalWarning(reg: MaterialRegistry, elementId: string | undefined, label: string, parsed: ParsedThermalValue | undefined): void {
+  if (!parsed || !parsed.needsUpgrade) return;
+  const key = `${elementId ?? "surface"}:${parsed.kind}:${parsed.originalText ?? ""}`;
+  if (reg.warnedLegacyKeys.has(key)) return;
+  reg.warnedLegacyKeys.add(key);
+  const who = elementId ? `element ${elementId}` : label;
+  if (parsed.source === "legacy_text") {
+    reg.warnings.push(
+      `Legacy text ${parsed.kind} "${parsed.originalText ?? ""}" on ${who} was parsed as ${roundN(parsed.parsedNumericSi ?? 0, 4)} SI (${parsed.detectedUnit ?? "unit"}); upgrade to a typed numeric property.`,
+    );
+  } else if (parsed.source === "unparseable_text") {
+    reg.warnings.push(`Unparseable ${parsed.kind} "${parsed.originalText ?? ""}" on ${who}; falling back to default thermal property.`);
+  }
+}
+
+function ensureMaterialLayer(reg: MaterialRegistry, materialId: string, thicknessMm: number): string {
+  const mat: MaterialDef | null = materialOf(materialId);
+  const thicknessM = roundN(Math.max(0.001, thicknessMm / 1000), 4);
+  const safeMatId = sanitizeEpName(`${materialId}_${Math.round(thicknessMm)}mm`);
+  if (mat && typeof mat.thermalConductivityWPerMK === "number" && mat.thermalConductivityWPerMK > 0) {
+    if (!reg.materials[safeMatId]) {
+      const solarAbs = mat.reflectance !== undefined ? roundN(Math.max(0.05, Math.min(0.98, 1 - mat.reflectance)), 3) : 0.7;
+      reg.materials[safeMatId] = {
+        roughness: (mat.roughness ?? 0.8) > 0.7 ? "MediumRough" : "MediumSmooth",
+        thickness: thicknessM,
+        conductivity: roundN(mat.thermalConductivityWPerMK, 4),
+        density: roundN(mat.densityKgPerM3 ?? 1600, 1),
+        specific_heat: roundN(mat.specificHeatJPerKgK ?? 1000, 1),
+        thermal_absorptance: 0.9,
+        solar_absorptance: solarAbs,
+        visible_absorptance: solarAbs,
+      };
+    }
+    return safeMatId;
+  }
+  const fallbackName = `NoMass_${safeMatId}`;
+  if (!reg.noMass[fallbackName]) {
+    reg.noMass[fallbackName] = {
+      roughness: "MediumRough",
+      thermal_resistance: roundN(Math.max(0.05, thicknessM / 0.5), 4),
+      thermal_absorptance: 0.9,
+      solar_absorptance: 0.7,
+      visible_absorptance: 0.7,
+    };
+    reg.warnings.push(`Material "${materialId}" has no thermalConductivityWPerMK; synthesized Material:NoMass "${fallbackName}".`);
+  }
+  return fallbackName;
+}
+
+function resolveSurfaceConstruction(
+  reg: MaterialRegistry,
+  surface: AnalyticalSurface,
+  layerSets?: ReadonlyMap<string, MaterialLayerSet>,
+): string {
+  recordLegacyThermalWarning(reg, surface.sourceElementId, surface.id, surface.uValue);
+  recordLegacyThermalWarning(reg, surface.sourceElementId, surface.id, surface.rValue);
+
+  if (surface.materialLayerSetId && layerSets) {
+    const set = layerSets.get(surface.materialLayerSetId);
+    if (set && set.layers.length > 0) {
+      const constName = sanitizeEpName(`Const_LayerSet_${set.id}`);
+      if (!reg.constructions[constName]) {
+        const layerNames: string[] = [];
+        for (const layer of set.layers) {
+          if (layer.thicknessMm <= 0) continue;
+          layerNames.push(ensureMaterialLayer(reg, layer.materialId, layer.thicknessMm));
+        }
+        if (layerNames.length > 0) {
+          const entry: Record<string, unknown> = { outside_layer: layerNames[0] };
+          for (let i = 1; i < Math.min(layerNames.length, 10); i++) {
+            entry[`layer_${i + 1}`] = layerNames[i];
+          }
+          reg.constructions[constName] = entry;
+        }
+      }
+      if (reg.constructions[constName]) return constName;
+    }
+  }
+
+  // Explicit R-value or U-value on the surface/assembly
+  let rSi: number | null = null;
+  if (surface.rValue?.parsedNumericSi !== undefined && surface.rValue.parsedNumericSi > 0) {
+    rSi = surface.rValue.parsedNumericSi;
+  } else if (surface.uValue?.parsedNumericSi !== undefined && surface.uValue.parsedNumericSi > 0) {
+    rSi = Math.max(0.05, 1 / surface.uValue.parsedNumericSi - R_AIR_FILMS_SI);
+  } else if (surface.assemblyThermal && surface.assemblyThermal.rSiM2KPerW > 0) {
+    rSi = Math.max(0.05, surface.assemblyThermal.rSiM2KPerW - R_AIR_FILMS_SI);
+  }
+
+  if (rSi !== null && Number.isFinite(rSi)) {
+    const rRounded = roundN(rSi, 3);
+    const matName = `Mat_NoMass_R${String(rRounded).replace(".", "_")}`;
+    const constName = `Const_NoMass_R${String(rRounded).replace(".", "_")}`;
+    if (!reg.noMass[matName]) {
+      reg.noMass[matName] = {
+        roughness: "MediumRough",
+        thermal_resistance: Math.max(0.05, rRounded),
+        thermal_absorptance: 0.9,
+        solar_absorptance: 0.7,
+        visible_absorptance: 0.7,
+      };
+    }
+    if (!reg.constructions[constName]) {
+      reg.constructions[constName] = { outside_layer: matName };
+    }
+    return constName;
+  }
+
+  return defaultConstructionForCategory(surface.category);
+}
+
+function resolveSubSurfaceConstruction(
+  reg: MaterialRegistry,
+  sub: AnalyticalSubSurface,
+  model: ModelState,
+): string {
+  // Also inspect raw opening element values in case an author used an alternate thermal key
+  const rawEl = model.elements[sub.elementId];
+  const rawValues = rawEl && "values" in rawEl ? (rawEl.values as Readonly<Record<string, unknown>> | undefined) : undefined;
+  let uParsed: ParsedThermalValue = sub.uValue;
+  if (uParsed.source === "missing" && rawValues) {
+    const fallbackRaw = rawValues["u_value"] ?? rawValues["thermal.u_value"] ?? rawValues["architecture.thermal_transmittance"];
+    if (fallbackRaw !== undefined) uParsed = parseThermalTextValue(fallbackRaw, "u_value");
+  }
+  let shgcParsed: ParsedThermalValue = sub.shgc;
+  if (shgcParsed.source === "missing" && rawValues) {
+    const fallbackRaw = rawValues["shgc"] ?? rawValues["thermal.shgc"] ?? rawValues["architecture.shgc"];
+    if (fallbackRaw !== undefined) shgcParsed = parseThermalTextValue(fallbackRaw, "shgc");
+  }
+
+  recordLegacyThermalWarning(reg, sub.elementId, sub.id, uParsed);
+  recordLegacyThermalWarning(reg, sub.elementId, sub.id, shgcParsed);
+
+  if (sub.openingType === "door") {
+    if (uParsed.parsedNumericSi !== undefined && uParsed.parsedNumericSi > 0) {
+      const rSi = roundN(Math.max(0.05, 1 / uParsed.parsedNumericSi - R_AIR_FILMS_SI), 3);
+      const matName = `Mat_Door_R${String(rSi).replace(".", "_")}`;
+      const constName = `Const_Door_R${String(rSi).replace(".", "_")}`;
+      if (!reg.noMass[matName]) {
+        reg.noMass[matName] = {
+          roughness: "MediumSmooth",
+          thermal_resistance: rSi,
+          thermal_absorptance: 0.9,
+          solar_absorptance: 0.7,
+          visible_absorptance: 0.7,
+        };
+      }
+      if (!reg.constructions[constName]) {
+        reg.constructions[constName] = { outside_layer: matName };
+      }
+      return constName;
+    }
+    return "Const_Door_Default";
+  }
+
+  const uSi = uParsed.parsedNumericSi !== undefined && uParsed.parsedNumericSi > 0 ? roundN(uParsed.parsedNumericSi, 3) : DEFAULT_WINDOW_U_SI;
+  const shgc = shgcParsed.parsedNumericSi !== undefined && shgcParsed.parsedNumericSi > 0 && shgcParsed.parsedNumericSi <= 1 ? roundN(shgcParsed.parsedNumericSi, 3) : DEFAULT_WINDOW_SHGC;
+
+  if (uSi === DEFAULT_WINDOW_U_SI && shgc === DEFAULT_WINDOW_SHGC) {
+    return "Const_Window_Default";
+  }
+
+  const tag = `U${String(uSi).replace(".", "_")}_S${String(shgc).replace(".", "_")}`;
+  const matName = `Glazing_${tag}`;
+  const constName = `Const_Window_${tag}`;
+  if (!reg.simpleGlazing[matName]) {
+    reg.simpleGlazing[matName] = {
+      u_factor: uSi,
+      solar_heat_gain_coefficient: shgc,
+      visible_transmittance: roundN(Math.min(0.85, Math.max(0.2, shgc * 1.45)), 3),
+    };
+  }
+  if (!reg.constructions[constName]) {
+    reg.constructions[constName] = { outside_layer: matName };
+  }
+  return constName;
+}
+
+export interface ResolvedSpaceInternalLoads {
+  readonly occupants: number;
+  readonly lightingW: number;
+  readonly equipmentW: number;
+  readonly oaPerPersonM3PerS: number;
+  readonly oaPerAreaM3PerSM2: number;
+  readonly totalOutdoorAirM3PerS: number;
+}
+
+/** Resolve space occupants, lighting W, equipment W, and outdoor air rates from authored space fields, space use, and anchored load points. */
+export function resolveSpaceInternalLoads(model: ModelState, space: Space, floorAreaM2: number): ResolvedSpaceInternalLoads {
+  const safeArea = Math.max(0.1, floorAreaM2);
+  const occupants =
+    typeof space.occupants === "number" && Number.isFinite(space.occupants) && space.occupants >= 0
+      ? space.occupants
+      : typeof space.use?.occupantsPerM2 === "number" && Number.isFinite(space.use.occupantsPerM2) && space.use.occupantsPerM2 >= 0
+        ? space.use.occupantsPerM2 * safeArea
+        : DEFAULT_OCCUPANTS_PER_M2 * safeArea;
+
+  let lightingW: number | null = null;
+  let equipmentW: number | null = null;
+  let oaPerPersonM3PerS = DEFAULT_OA_M3S_PER_PERSON;
+  let oaPerAreaM3PerSM2 = DEFAULT_OA_M3S_PER_M2;
+
+  // Check space values overrides if present
+  const vals = space.values as Readonly<Record<string, unknown>> | undefined;
+  if (vals) {
+    const lpd = vals["thermal.lighting_w_per_m2"] ?? vals["lighting_w_per_m2"];
+    if (typeof lpd === "number" && Number.isFinite(lpd) && lpd >= 0) lightingW = lpd * safeArea;
+    const epd = vals["thermal.equipment_w_per_m2"] ?? vals["equipment_w_per_m2"];
+    if (typeof epd === "number" && Number.isFinite(epd) && epd >= 0) equipmentW = epd * safeArea;
+  }
+
+  // Check space.use.rates (cfm per person / per area, va per area)
+  if (space.use?.rates) {
+    let hasOaPerson = false;
+    let hasOaArea = false;
+    let vaTotal = 0;
+    for (const rate of space.use.rates) {
+      if (rate.key === "cfm" && rate.per === "occupant") {
+        oaPerPersonM3PerS = convert(rate.value, "cfm", "m3/s");
+        hasOaPerson = true;
+      } else if (rate.key === "cfm" && rate.per === "area") {
+        oaPerAreaM3PerSM2 = convert(rate.value, "cfm", "m3/s");
+        hasOaArea = true;
+      } else if (rate.key === "va" && rate.per === "area") {
+        vaTotal += rate.value * safeArea;
+      } else if (rate.key === "va" && rate.per === "occupant") {
+        vaTotal += rate.value * occupants;
+      }
+    }
+    if (hasOaPerson && !hasOaArea) oaPerAreaM3PerSM2 = 0;
+    if (hasOaArea && !hasOaPerson) oaPerPersonM3PerS = 0;
+    if (vaTotal > 0 && lightingW === null && equipmentW === null) {
+      // Split general electrical density 45% lighting / 55% plug equipment when unsplit
+      lightingW = vaTotal * 0.45;
+      equipmentW = vaTotal * 0.55;
+    }
+  }
+
+  // Check anchored electrical load_points on this space (excluding prior thermal calc writeback points)
+  const loadPoints = elementsOfKind(model.elements, "load_point");
+  let anchoredVa = 0;
+  let anchoredOaCfm = 0;
+  for (const lp of loadPoints) {
+    if (lp.basis === "calc" && lp.source?.ref.startsWith("thermal:")) continue;
+    const anchor = loadAnchorOf(lp);
+    if (anchor.kind !== "space" || anchor.id !== space.id) continue;
+    const bag = loadPointQuantities(model.elements, lp);
+    if (typeof bag.va === "number" && bag.va > 0) anchoredVa += bag.va;
+    if (lp.service === "outside_air" && typeof bag.cfm === "number" && bag.cfm > 0) {
+      anchoredOaCfm += bag.cfm;
+    }
+  }
+  if (anchoredVa > 0 && equipmentW === null) {
+    equipmentW = anchoredVa * 0.85; // ~0.85 power factor W/VA
+  }
+
+  const finalLightingW = lightingW ?? DEFAULT_LIGHTING_W_PER_M2 * safeArea;
+  const finalEquipmentW = equipmentW ?? DEFAULT_EQUIPMENT_W_PER_M2 * safeArea;
+  const baseOaM3PerS = occupants * oaPerPersonM3PerS + safeArea * oaPerAreaM3PerSM2;
+  const totalOutdoorAirM3PerS = anchoredOaCfm > 0 ? Math.max(baseOaM3PerS, convert(anchoredOaCfm, "cfm", "m3/s")) : baseOaM3PerS;
+
+  return {
+    occupants: roundN(occupants, 3),
+    lightingW: roundN(finalLightingW, 2),
+    equipmentW: roundN(finalEquipmentW, 2),
+    oaPerPersonM3PerS: roundN(oaPerPersonM3PerS, 6),
+    oaPerAreaM3PerSM2: roundN(oaPerAreaM3PerSM2, 6),
+    totalOutdoorAirM3PerS: roundN(totalOutdoorAirM3PerS, 6),
+  };
+}
+
+interface PendingSurface {
+  readonly name: string;
+  readonly spaceId: ElementId;
+  readonly zoneName: string;
+  readonly surface: AnalyticalSurface;
+  readonly constructionName: string;
+  readonly centroid: Vec3;
+}
+
+function collectWatchedElementIds(
+  model: ModelState,
+  spaces: readonly SpaceAnalyticalBoundaries[],
+  shadingSurfaces: readonly AnalyticalSurface[],
+): readonly ElementId[] {
+  const ids = new Set<string>();
+  if (model.elements[SITE_ID]) ids.add(SITE_ID);
+  for (const sp of spaces) {
+    ids.add(sp.spaceId);
+    if (sp.levelId) ids.add(sp.levelId);
+    if (sp.verticalBounds.roofElementId) ids.add(sp.verticalBounds.roofElementId);
+    if (sp.verticalBounds.ceilingElementId) ids.add(sp.verticalBounds.ceilingElementId);
+    for (const s of sp.surfaces) {
+      if (s.sourceElementId) ids.add(s.sourceElementId);
+      for (const sub of s.subSurfaces) ids.add(sub.elementId);
+    }
+  }
+  for (const sh of shadingSurfaces) {
+    if (sh.sourceElementId) ids.add(sh.sourceElementId);
+  }
+  for (const lp of elementsOfKind(model.elements, "load_point")) {
+    if (lp.basis === "calc" && lp.source?.ref.startsWith("thermal:")) continue;
+    const anchor = loadAnchorOf(lp);
+    if (anchor.kind === "space" && ids.has(anchor.id)) ids.add(lp.id);
+  }
+  return [...ids].sort(byLex).map(asElementId);
+}
+
+/**
+ * Compile a MutinyBIM `ModelState` into a deterministic EnergyPlus 26.1 `epJSON`
+ * document with full geometry, materials, design days, internal loads, outdoor
+ * air, and IdealLoadsAirSystem sizing definitions.
+ */
+export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptions = {}): EpJsonCompileResult {
+  const warnings: string[] = [];
+  const rawBoundaries = extractModelAnalyticalBoundaries(model, {
+    ...(opts.materialLayerSets ? { materialLayerSets: opts.materialLayerSets } : {}),
+    ...(opts.linked ? { linked: opts.linked } : {}),
+  });
+
+  const filteredSpaces = opts.levelId
+    ? rawBoundaries.spaces.filter((s) => s.levelId === opts.levelId)
+    : rawBoundaries.spaces;
+
+  const site = siteOf(model);
+  const barometricPa = siteBarometricPressurePa(site);
+
+  const nonConvexSpaces = filteredSpaces.filter((s) => !s.isConvex);
+  const solarDistribution = nonConvexSpaces.length > 0 ? "FullExterior" : "FullInteriorAndExterior";
+  if (nonConvexSpaces.length > 0) {
+    const names = nonConvexSpaces.map((s) => (s.spaceNumber ? `${s.spaceNumber} ${s.spaceName}`.trim() : s.spaceName || s.spaceId));
+    warnings.push(
+      `Non-convex space(s) detected (${names.join(", ")}); selected Building.solar_distribution = "FullExterior" for "EnergyPlus version 26.x" software compatibility.`,
+    );
+  }
+
+  if (!site.location) {
+    warnings.push("Site has no authored geographic location; using default Site:Location coordinates (39.7392, -104.9903).");
+  }
+  const lat = site.location?.latitudeDeg ?? 39.7392;
+  const lon = site.location?.longitudeDeg ?? -104.9903;
+  const tz = site.location?.timeZoneOffsetHours ?? Math.max(-12, Math.min(14, Math.round(lon / 15)));
+  const elevM = roundN((site.location?.elevationMm ?? 0) / 1000, 3);
+  const locName = sanitizeEpName(site.location?.label?.trim() || "Default Site");
+
+  const designConditions: readonly SiteDesignCondition[] =
+    site.designConditions && site.designConditions.length > 0 ? site.designConditions : DEFAULT_DESIGN_CONDITIONS;
+  if (!site.designConditions || site.designConditions.length === 0) {
+    warnings.push("Site has no authored designConditions; emitted default summer and winter SizingPeriod:DesignDay objects.");
+  }
+
+  const designDayObjects: Record<string, Record<string, unknown>> = {};
+  const usedDesignDayNames = new Set<string>();
+  for (const cond of designConditions) {
+    const ddName = makeUniqueName(cond.label ? `${cond.id} - ${cond.label}` : cond.id, usedDesignDayNames);
+    designDayObjects[ddName] = compileDesignDay(cond, barometricPa);
+  }
+
+  const matReg = createMaterialRegistry(warnings);
+  const zonesObj: Record<string, Record<string, unknown>> = {};
+  const surfacesObj: Record<string, Record<string, unknown>> = {};
+  const fenestrationsObj: Record<string, Record<string, unknown>> = {};
+  const shadingsObj: Record<string, Record<string, unknown>> = {};
+  const peopleObj: Record<string, Record<string, unknown>> = {};
+  const lightsObj: Record<string, Record<string, unknown>> = {};
+  const equipObj: Record<string, Record<string, unknown>> = {};
+  const dsoaObj: Record<string, Record<string, unknown>> = {};
+  const sizingZoneObj: Record<string, Record<string, unknown>> = {};
+  const sizingSystemObj: Record<string, Record<string, unknown>> = {};
+  const idealLoadsObj: Record<string, Record<string, unknown>> = {};
+  const equipListObj: Record<string, Record<string, unknown>> = {};
+  const equipConnObj: Record<string, Record<string, unknown>> = {};
+  const thermostatObj: Record<string, Record<string, unknown>> = {};
+
+  const spaceToZoneName = new Map<ElementId, string>();
+  const zoneNameToSpaceId = new Map<string, ElementId>();
+  const usedZoneNames = new Set<string>();
+  const usedSurfaceNames = new Set<string>();
+  const usedFenNames = new Set<string>();
+  const usedShadingNames = new Set<string>();
+
+  const pendingSurfaces: PendingSurface[] = [];
+  const pendingBySpace = new Map<ElementId, PendingSurface[]>();
+
+  const sortedSpaces = [...filteredSpaces].sort((a, b) => byLex(a.spaceId, b.spaceId));
+
+  for (const sp of sortedSpaces) {
+    const rawZoneLabel = sp.spaceNumber ? `Zone_${sp.spaceNumber}_${sp.spaceId}` : `Zone_${sp.spaceId}`;
+    const zoneName = makeUniqueName(rawZoneLabel, usedZoneNames);
+    spaceToZoneName.set(sp.spaceId, zoneName);
+    zoneNameToSpaceId.set(zoneName, sp.spaceId);
+
+    zonesObj[zoneName] = {
+      direction_of_relative_north: 0,
+      x_origin: 0,
+      y_origin: 0,
+      z_origin: 0,
+      multiplier: 1,
+      ceiling_height: roundN(sp.verticalBounds.heightMm / 1000, 4),
+      volume: roundN(Math.max(0.01, sp.volumeM3), 4),
+      floor_area: roundN(Math.max(0.01, sp.floorAreaM2), 4),
+    };
+
+    const list: PendingSurface[] = [];
+    const sortedSurfaces = [...sp.surfaces].sort((a, b) => byLex(a.id, b.id));
+    for (const s of sortedSurfaces) {
+      if (s.verticesMm.length < 3 || s.grossAreaM2 < 1e-4) {
+        warnings.push(`Skipped degenerate analytical surface ${s.id} on space ${sp.spaceId} (area ${roundN(s.grossAreaM2, 5)} m²).`);
+        continue;
+      }
+      const surfName = makeUniqueName(`${zoneName}_${s.id}`, usedSurfaceNames);
+      const constructionName = resolveSurfaceConstruction(matReg, s, opts.materialLayerSets);
+      const pending: PendingSurface = {
+        name: surfName,
+        spaceId: sp.spaceId,
+        zoneName,
+        surface: s,
+        constructionName,
+        centroid: centroidMm(s.verticesMm),
+      };
+      pendingSurfaces.push(pending);
+      list.push(pending);
+    }
+    pendingBySpace.set(sp.spaceId, list);
+
+    // Internal loads & HVAC ideal loads for the space
+    const spaceEl = model.elements[sp.spaceId];
+    if (spaceEl?.kind === "space") {
+      const loads = resolveSpaceInternalLoads(model, spaceEl, sp.floorAreaM2);
+      if (loads.occupants > 0) {
+        peopleObj[`People_${zoneName}`] = {
+          zone_or_zonelist_or_space_or_spacelist_name: zoneName,
+          number_of_people_schedule_name: "AlwaysOn",
+          number_of_people_calculation_method: "People",
+          number_of_people: loads.occupants,
+          fraction_radiant: 0.3,
+          sensible_heat_fraction: "Autocalculate",
+          activity_level_schedule_name: "Activity_Office",
+        };
+      }
+      if (loads.lightingW > 0) {
+        lightsObj[`Lights_${zoneName}`] = {
+          zone_or_zonelist_or_space_or_spacelist_name: zoneName,
+          schedule_name: "AlwaysOn",
+          design_level_calculation_method: "LightingLevel",
+          lighting_level: loads.lightingW,
+          return_air_fraction: 0.0,
+          fraction_radiant: 0.42,
+          fraction_visible: 0.18,
+          fraction_replaceable: 1.0,
+        };
+      }
+      if (loads.equipmentW > 0) {
+        equipObj[`Equip_${zoneName}`] = {
+          zone_or_zonelist_or_space_or_spacelist_name: zoneName,
+          schedule_name: "AlwaysOn",
+          design_level_calculation_method: "EquipmentLevel",
+          design_level: loads.equipmentW,
+          fraction_latent: 0.0,
+          fraction_radiant: 0.3,
+          fraction_lost: 0.0,
+        };
+      }
+
+      const dsoaName = `DSOA_${zoneName}`;
+      dsoaObj[dsoaName] = {
+        outdoor_air_method: "Sum",
+        outdoor_air_flow_per_person: loads.oaPerPersonM3PerS,
+        outdoor_air_flow_per_zone_floor_area: loads.oaPerAreaM3PerSM2,
+      };
+
+      sizingZoneObj[`SizingZone_${zoneName}`] = {
+        zone_or_zonelist_name: zoneName,
+        zone_cooling_design_supply_air_temperature_input_method: "SupplyAirTemperature",
+        zone_cooling_design_supply_air_temperature: 12.8,
+        zone_cooling_design_supply_air_temperature_difference: 11.1,
+        zone_heating_design_supply_air_temperature_input_method: "SupplyAirTemperature",
+        zone_heating_design_supply_air_temperature: 40.0,
+        zone_heating_design_supply_air_temperature_difference: 18.9,
+        zone_cooling_design_supply_air_humidity_ratio: 0.0085,
+        zone_heating_design_supply_air_humidity_ratio: 0.008,
+        design_specification_outdoor_air_object_name: dsoaName,
+        cooling_design_air_flow_method: "DesignDay",
+        heating_design_air_flow_method: "DesignDay",
+      };
+
+      const idealName = `IdealLoads_${zoneName}`;
+      const supplyNode = `${zoneName}_SupplyNode`;
+      const airNode = `${zoneName}_AirNode`;
+      const returnNode = `${zoneName}_ReturnNode`;
+      const equipListName = `EquipList_${zoneName}`;
+
+      idealLoadsObj[idealName] = {
+        zone_supply_air_node_name: supplyNode,
+        maximum_heating_supply_air_temperature: 40.0,
+        minimum_cooling_supply_air_temperature: 12.8,
+        maximum_heating_supply_air_humidity_ratio: 0.0156,
+        minimum_cooling_supply_air_humidity_ratio: 0.0077,
+        heating_limit: "NoLimit",
+        cooling_limit: "NoLimit",
+        dehumidification_control_type: "ConstantSensibleHeatRatio",
+        cooling_sensible_heat_ratio: 0.7,
+        humidification_control_type: "None",
+        design_specification_outdoor_air_object_name: dsoaName,
+        outdoor_air_inlet_node_name: `${zoneName}_OANode`,
+        demand_controlled_ventilation_type: "None",
+        outdoor_air_economizer_type: "NoEconomizer",
+        heat_recovery_type: "None",
+      };
+
+      equipListObj[equipListName] = {
+        load_distribution_scheme: "SequentialLoad",
+        equipment: [
+          {
+            zone_equipment_object_type: "ZoneHVAC:IdealLoadsAirSystem",
+            zone_equipment_name: idealName,
+            zone_equipment_cooling_sequence: 1,
+            zone_equipment_heating_or_no_load_sequence: 1,
+          },
+        ],
+      };
+
+      equipConnObj[`EquipConn_${zoneName}`] = {
+        zone_name: zoneName,
+        zone_conditioning_equipment_list_name: equipListName,
+        zone_air_inlet_node_or_nodelist_name: supplyNode,
+        zone_air_node_name: airNode,
+        zone_return_air_node_or_nodelist_name: returnNode,
+      };
+
+      thermostatObj[`Thermostat_${zoneName}`] = {
+        zone_or_zonelist_name: zoneName,
+        control_type_schedule_name: "ThermostatControlType",
+        control_1_object_type: "ThermostatSetpoint:DualSetpoint",
+        control_1_name: "DualSetpoint_Default",
+      };
+    }
+  }
+
+  // Pair reciprocal inter-zone surfaces before writing BuildingSurface:Detailed
+  const pairedPartner = new Map<string, string>();
+  for (const ps of pendingSurfaces) {
+    if (pairedPartner.has(ps.name)) continue;
+    if (ps.surface.adjacency.kind !== "surface") continue;
+    const adjList = pendingBySpace.get(ps.surface.adjacency.adjacentSpaceId);
+    if (!adjList) continue;
+    let best: PendingSurface | null = null;
+    let bestDist = Infinity;
+    for (const cand of adjList) {
+      if (pairedPartner.has(cand.name)) continue;
+      if (cand.surface.adjacency.kind !== "surface" || cand.surface.adjacency.adjacentSpaceId !== ps.spaceId) continue;
+      const sameSource = ps.surface.sourceElementId !== undefined && ps.surface.sourceElementId === cand.surface.sourceElementId;
+      const opposing = dot3(ps.surface.normal, cand.surface.normal) < -0.85;
+      const d = dist3(ps.centroid, cand.centroid);
+      if (sameSource || (opposing && d < 600)) {
+        if (d < bestDist) {
+          bestDist = d;
+          best = cand;
+        }
+      }
+    }
+    if (best) {
+      pairedPartner.set(ps.name, best.name);
+      pairedPartner.set(best.name, ps.name);
+    }
+  }
+
+  // Emit BuildingSurface:Detailed and FenestrationSurface:Detailed
+  for (const ps of pendingSurfaces) {
+    const { surface } = ps;
+    let outsideBoundaryCondition: string;
+    let sunExposure: "SunExposed" | "NoSun" = "NoSun";
+    let windExposure: "WindExposed" | "NoWind" = "NoWind";
+    let outsideBoundaryConditionObject: string | undefined;
+
+    switch (surface.adjacency.kind) {
+      case "outside":
+        outsideBoundaryCondition = "Outdoors";
+        sunExposure = "SunExposed";
+        windExposure = "WindExposed";
+        break;
+      case "ground":
+        outsideBoundaryCondition = "Ground";
+        break;
+      case "adiabatic":
+        outsideBoundaryCondition = "Adiabatic";
+        break;
+      case "surface": {
+        const partner = pairedPartner.get(ps.name);
+        if (partner) {
+          outsideBoundaryCondition = "Surface";
+          outsideBoundaryConditionObject = partner;
+        } else {
+          outsideBoundaryCondition = "Adiabatic";
+          warnings.push(
+            `Surface ${ps.name} references adjacent space ${surface.adjacency.adjacentSpaceId} with no reciprocal partner surface; degraded boundary condition to Adiabatic.`,
+          );
+        }
+        break;
+      }
+    }
+
+    const surfEntry: Record<string, unknown> = {
+      surface_type: surfaceTypeOf(surface.category),
+      construction_name: ps.constructionName,
+      zone_name: ps.zoneName,
+      outside_boundary_condition: outsideBoundaryCondition,
+      sun_exposure: sunExposure,
+      wind_exposure: windExposure,
+      vertices: verticesToEpJson(surface.verticesMm),
+    };
+    if (outsideBoundaryConditionObject !== undefined) {
+      surfEntry.outside_boundary_condition_object = outsideBoundaryConditionObject;
+    }
+    surfacesObj[ps.name] = surfEntry;
+
+    // Hosted fenestrations
+    const sortedSubs = [...surface.subSurfaces].sort((a, b) => byLex(a.id, b.id));
+    for (const sub of sortedSubs) {
+      if (sub.verticesMm.length < 3 || sub.grossAreaM2 < 1e-4) {
+        warnings.push(`Skipped degenerate sub-surface ${sub.id} on surface ${ps.name}.`);
+        continue;
+      }
+      const fenName = makeUniqueName(`${ps.name}_${sub.elementId}`, usedFenNames);
+      const fenEntry: Record<string, unknown> = {
+        surface_type: sub.openingType === "door" ? "Door" : "Window",
+        construction_name: resolveSubSurfaceConstruction(matReg, sub, model),
+        building_surface_name: ps.name,
+      };
+      const maxVerts = Math.min(sub.verticesMm.length, 4);
+      for (let i = 0; i < maxVerts; i++) {
+        const v = sub.verticesMm[i]!;
+        fenEntry[`vertex_${i + 1}_x_coordinate`] = roundN(v[0] / 1000, 4);
+        fenEntry[`vertex_${i + 1}_y_coordinate`] = roundN(v[1] / 1000, 4);
+        fenEntry[`vertex_${i + 1}_z_coordinate`] = roundN(v[2] / 1000, 4);
+      }
+      fenestrationsObj[fenName] = fenEntry;
+    }
+  }
+
+  // Emit Shading:Building:Detailed
+  const sortedShadings = [...rawBoundaries.shadingSurfaces].sort((a, b) => byLex(a.id, b.id));
+  for (const sh of sortedShadings) {
+    if (sh.verticesMm.length < 3 || sh.grossAreaM2 < 1e-4) continue;
+    const shName = makeUniqueName(`Shading_${sh.id}`, usedShadingNames);
+    shadingsObj[shName] = {
+      vertices: verticesToEpJson(sh.verticesMm),
+    };
+  }
+
+  // System-level sizing object (one reference system sizing descriptor per thermal zone or building)
+  const thermalZones = elementsOfKind(model.elements, "zone")
+    .filter((z) => z.purpose === "thermal")
+    .sort((a, b) => byLex(a.id, b.id));
+  if (thermalZones.length > 0) {
+    for (const tzEl of thermalZones) {
+      const sysName = sanitizeEpName(`AirLoop_${tzEl.name || tzEl.id}`);
+      sizingSystemObj[`SizingSystem_${sysName}`] = {
+        airloop_name: sysName,
+        type_of_load_to_size_on: "Sensible",
+        design_outdoor_air_flow_rate: "Autosize",
+        central_heating_maximum_system_air_flow_ratio: 0.3,
+        preheat_design_temperature: 7.0,
+        preheat_design_humidity_ratio: 0.008,
+        precool_design_temperature: 12.8,
+        precool_design_humidity_ratio: 0.008,
+        central_cooling_design_supply_air_temperature: 12.8,
+        central_heating_design_supply_air_temperature: 40.0,
+        type_of_zone_sum_to_use: "Coincident",
+        all_outdoor_air_in_cooling: "No",
+        all_outdoor_air_in_heating: "No",
+      };
+    }
+  } else if (sortedSpaces.length > 0) {
+    sizingSystemObj["SizingSystem_Default"] = {
+      airloop_name: "AirLoop_Default",
+      type_of_load_to_size_on: "Sensible",
+      design_outdoor_air_flow_rate: "Autosize",
+      central_heating_maximum_system_air_flow_ratio: 0.3,
+      preheat_design_temperature: 7.0,
+      preheat_design_humidity_ratio: 0.008,
+      precool_design_temperature: 12.8,
+      precool_design_humidity_ratio: 0.008,
+      central_cooling_design_supply_air_temperature: 12.8,
+      central_heating_design_supply_air_temperature: 40.0,
+      type_of_zone_sum_to_use: "Coincident",
+      all_outdoor_air_in_cooling: "No",
+      all_outdoor_air_in_heating: "No",
+    };
+  }
+
+  const coolingSetpointC = roundN(opts.coolingSetpointC ?? 23.9, 2);
+  const heatingSetpointC = roundN(opts.heatingSetpointC ?? 21.1, 2);
+
+  const rawDoc: Record<string, unknown> = {
+    Version: {
+      "Version 1": {
+        version_identifier: opts.version ?? EPJSON_VERSION,
+      },
+    },
+    SimulationControl: {
+      "SimulationControl 1": {
+        do_zone_sizing_calculation: "Yes",
+        do_system_sizing_calculation: "Yes",
+        do_plant_sizing_calculation: "No",
+        run_simulation_for_sizing_periods: "Yes",
+        run_simulation_for_weather_file_run_periods: opts.runWeatherFilePeriod ? "Yes" : "No",
+      },
+    },
+    Building: {
+      [sanitizeEpName(model.modelId || "MutinyBIM_Building")]: {
+        north_axis: roundN(site.trueNorthDeg, 4),
+        terrain: opts.terrain ?? "Suburbs",
+        loads_convergence_tolerance_value: 0.04,
+        temperature_convergence_tolerance_value: 0.4,
+        solar_distribution: solarDistribution,
+        maximum_number_of_warmup_days: 25,
+        minimum_number_of_warmup_days: 6,
+      },
+    },
+    Timestep: {
+      "Timestep 1": {
+        number_of_timesteps_per_hour: opts.timestepsPerHour ?? 4,
+      },
+    },
+    GlobalGeometryRules: {
+      "GlobalGeometryRules 1": {
+        starting_vertex_position: "UpperLeftCorner",
+        vertex_entry_direction: "Counterclockwise",
+        coordinate_system: "Relative",
+      },
+    },
+    "Site:Location": {
+      [locName]: {
+        latitude: roundN(lat, 5),
+        longitude: roundN(lon, 5),
+        time_zone: roundN(tz, 2),
+        elevation: elevM,
+      },
+    },
+    "SizingPeriod:DesignDay": designDayObjects,
+    ScheduleTypeLimits: {
+      Fraction: { lower_limit_value: 0.0, upper_limit_value: 1.0, numeric_type: "Continuous" },
+      Temperature: { lower_limit_value: -60.0, upper_limit_value: 200.0, numeric_type: "Continuous", unit_type: "Temperature" },
+      ActivityLevel: { lower_limit_value: 0.0, numeric_type: "Continuous", unit_type: "ActivityLevel" },
+      ControlType: { lower_limit_value: 0, upper_limit_value: 4, numeric_type: "Discrete" },
+    },
+    "Schedule:Constant": {
+      AlwaysOn: { schedule_type_limits_name: "Fraction", hourly_value: 1.0 },
+      Activity_Office: { schedule_type_limits_name: "ActivityLevel", hourly_value: 120.0 },
+      HeatingSetpoint: { schedule_type_limits_name: "Temperature", hourly_value: heatingSetpointC },
+      CoolingSetpoint: { schedule_type_limits_name: "Temperature", hourly_value: coolingSetpointC },
+      ThermostatControlType: { schedule_type_limits_name: "ControlType", hourly_value: 4 },
+    },
+    ...(Object.keys(matReg.materials).length > 0 ? { Material: matReg.materials } : {}),
+    "Material:NoMass": matReg.noMass,
+    "WindowMaterial:SimpleGlazingSystem": matReg.simpleGlazing,
+    Construction: matReg.constructions,
+    Zone: zonesObj,
+    "BuildingSurface:Detailed": surfacesObj,
+    ...(Object.keys(fenestrationsObj).length > 0 ? { "FenestrationSurface:Detailed": fenestrationsObj } : {}),
+    ...(Object.keys(shadingsObj).length > 0 ? { "Shading:Building:Detailed": shadingsObj } : {}),
+    ...(Object.keys(peopleObj).length > 0 ? { People: peopleObj } : {}),
+    ...(Object.keys(lightsObj).length > 0 ? { Lights: lightsObj } : {}),
+    ...(Object.keys(equipObj).length > 0 ? { ElectricEquipment: equipObj } : {}),
+    ...(Object.keys(dsoaObj).length > 0 ? { "DesignSpecification:OutdoorAir": dsoaObj } : {}),
+    "Sizing:Parameters": {
+      "Sizing:Parameters 1": {
+        heating_sizing_factor: 1.25,
+        cooling_sizing_factor: 1.15,
+      },
+    },
+    ...(Object.keys(sizingZoneObj).length > 0 ? { "Sizing:Zone": sizingZoneObj } : {}),
+    ...(Object.keys(sizingSystemObj).length > 0 ? { "Sizing:System": sizingSystemObj } : {}),
+    "ThermostatSetpoint:DualSetpoint": {
+      DualSetpoint_Default: {
+        heating_setpoint_temperature_schedule_name: "HeatingSetpoint",
+        cooling_setpoint_temperature_schedule_name: "CoolingSetpoint",
+      },
+    },
+    ...(Object.keys(thermostatObj).length > 0 ? { "ZoneControl:Thermostat": thermostatObj } : {}),
+    ...(Object.keys(idealLoadsObj).length > 0 ? { "ZoneHVAC:IdealLoadsAirSystem": idealLoadsObj } : {}),
+    ...(Object.keys(equipListObj).length > 0 ? { "ZoneHVAC:EquipmentList": equipListObj } : {}),
+    ...(Object.keys(equipConnObj).length > 0 ? { "ZoneHVAC:EquipmentConnections": equipConnObj } : {}),
+    "Output:Table:SummaryReports": {
+      "Output:Table:SummaryReports 1": {
+        reports: [{ report_name: "AllSummary" }],
+      },
+    },
+    "OutputControl:Table:Style": {
+      "OutputControl:Table:Style 1": {
+        column_separator: "CommaAndHTML",
+      },
+    },
+  };
+
+  const epJson = canonicalizeEpJson(rawDoc);
+  const jsonText = `${JSON.stringify(epJson, null, 2)}\n`;
+  const digest = payloadDigest(utf8Bytes(jsonText));
+  const watchedElementIds = collectWatchedElementIds(model, sortedSpaces, sortedShadings);
+
+  const counts: EpJsonCompileCounts = {
+    zones: Object.keys(zonesObj).length,
+    surfaces: Object.keys(surfacesObj).length,
+    fenestrations: Object.keys(fenestrationsObj).length,
+    shadings: Object.keys(shadingsObj).length,
+    designDays: Object.keys(designDayObjects).length,
+    constructions: Object.keys(matReg.constructions).length,
+  };
+
+  return {
+    epJson,
+    jsonText,
+    digest,
+    boundaries: rawBoundaries,
+    spaceToZoneName,
+    zoneNameToSpaceId,
+    designConditions,
+    watchedElementIds,
+    warnings,
+    counts,
+  };
+}
+
+/**
+ * Add-on export target registered on `EXPORT_TARGET_POINT` inside `THERMAL_PACK`.
+ *
+ * Uses lowercase `.epjson` to satisfy kernel `exportTargetRowProblems` while
+ * emitting standard epJSON 26.1 files accepted by "EnergyPlus version 26.x" software.
+ */
+export const THERMAL_EPJSON_EXPORT_TARGET: ExportTargetDef = {
+  id: "thermal.epjson",
+  label: 'epJSON 26.1 ("EnergyPlus version 26.x" software)',
+  extension: ".epjson",
+  mediaType: "application/json",
+  scopes: ["model", "level"],
+  write(input: ExportTargetInput): ExportTargetOutput {
+    const compiled = compileModelToEpJson(input.model, {
+      ...(input.scope.kind === "level" ? { levelId: input.scope.levelId } : {}),
+    });
+    const baseName = input.fileName?.trim() || `${sanitizeEpName(input.project.name || input.model.modelId || "model")}.epjson`;
+    const fileName = baseName.toLowerCase().endsWith(".epjson") ? baseName : `${baseName}.epjson`;
+    const bytes = utf8Bytes(compiled.jsonText);
+    const { zones, surfaces, fenestrations, designDays } = compiled.counts;
+    return {
+      bytes,
+      fileName,
+      summary: `${zones} zone(s), ${surfaces} surface(s), ${fenestrations} fenestration(s), ${designDays} design day(s)`,
+      warnings: compiled.warnings,
+      counts: {
+        zones: compiled.counts.zones,
+        surfaces: compiled.counts.surfaces,
+        fenestrations: compiled.counts.fenestrations,
+        shadings: compiled.counts.shadings,
+        designDays: compiled.counts.designDays,
+        constructions: compiled.counts.constructions,
+      },
+    };
+  },
+};
