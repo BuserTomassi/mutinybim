@@ -1,4 +1,5 @@
-import { Cable, Network, PackagePlus, Route, Ruler } from 'lucide-react'
+import { Activity, Cable, Flame, Gauge, Network, PackagePlus, Route, Ruler, Thermometer, Wind, X } from 'lucide-react'
+import type { HvacHeatmapMode } from './hvac-heatmap'
 import { AIR_CONNECT_WORDS, SIZE_DUCTS_WORDS } from '@permitzip/bim-pack-mechanical/ui'
 import { tradeTab } from '../ribbon/trade-tab'
 import type { RibbonCommand, RibbonGroup, RibbonTab } from '../ribbon/types'
@@ -19,6 +20,12 @@ export interface MechanicalRibbon {
   readonly sizeDucts: MechanicalAction
   /** Diagrams › Air schematic: the live air schematic view, drawn from the model's ducts. */
   readonly airSchematic: MechanicalAction
+  /** Optional 3D HVAC space & duct color overlays (cooling/heating density, pressurization, velocity, critical path). */
+  readonly hvacOverlay3d?: {
+    readonly mode: HvacHeatmapMode
+    readonly setMode: (mode: HvacHeatmapMode) => void
+    readonly blocked: string | null
+  }
 }
 
 const cmd = (id: string, label: string, icon: RibbonCommand['icon'], description: string, a: MechanicalAction, keywords: readonly string[]): RibbonCommand => ({ id, label, icon, description, keywords: [...keywords], disabledReason: a.blocked, run: a.run, testId: `ribbon-mechanical-${id}` })
@@ -40,7 +47,46 @@ export function mechanicalTab(m: MechanicalRibbon, select: RibbonGroup): RibbonT
       },
     ],
     connect: { id: 'mechanical-connect', label: 'Connect', commands: [cmd('connect-to-duct', AIR_CONNECT_WORDS.label, Cable, AIR_CONNECT_WORDS.description, m.connectToDuct, AIR_CONNECT_WORDS.keywords)] },
-    analyze: { id: 'mechanical-analyze', label: 'Analyze', commands: [cmd('size-ducts', SIZE_DUCTS_WORDS.label, Ruler, SIZE_DUCTS_WORDS.description, m.sizeDucts, SIZE_DUCTS_WORDS.keywords)] },
+    analyze: {
+      id: 'mechanical-analyze',
+      label: 'Analyze',
+      commands: [
+        cmd('size-ducts', SIZE_DUCTS_WORDS.label, Ruler, SIZE_DUCTS_WORDS.description, m.sizeDucts, SIZE_DUCTS_WORDS.keywords),
+        ...(m.hvacOverlay3d
+          ? [
+              {
+                id: 'hvac-overlay-3d',
+                label:
+                  m.hvacOverlay3d.mode === 'off'
+                    ? 'Color Overlays'
+                    : m.hvacOverlay3d.mode === 'cooling_density'
+                      ? 'Overlay: Cooling'
+                      : m.hvacOverlay3d.mode === 'heating_density'
+                        ? 'Overlay: Heating'
+                        : m.hvacOverlay3d.mode === 'pressurization'
+                          ? 'Overlay: Pressure'
+                          : m.hvacOverlay3d.mode === 'duct_velocity'
+                            ? 'Overlay: Velocity'
+                            : 'Overlay: Critical ESP',
+                icon: Thermometer,
+                description: 'Toggle configurable 2D plan & 3D HVAC color overlays for spaces (cooling/heating load density, pressurization) and ducts (velocity fpm, governing critical-path ESP)',
+                keywords: ['heatmap', 'color', 'gradient', 'cooling', 'heating', 'pressurization', 'velocity', 'critical path', 'esp', '3d'],
+                disabledReason: m.hvacOverlay3d.blocked,
+                pressed: m.hvacOverlay3d.mode !== 'off',
+                children: [
+                  { id: 'hvac-3d-cooling', label: 'Spaces: Cooling Load Density (Btu/h·ft²)', icon: Thermometer, description: 'False-color thermal gradient of space cooling load intensity', pressed: m.hvacOverlay3d.mode === 'cooling_density', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('cooling_density'), testId: 'ribbon-mechanical-hvac-3d-cooling' },
+                  { id: 'hvac-3d-heating', label: 'Spaces: Heating Load Density (Btu/h·ft²)', icon: Flame, description: 'False-color thermal gradient of space heating load intensity', pressed: m.hvacOverlay3d.mode === 'heating_density', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('heating_density'), testId: 'ribbon-mechanical-hvac-3d-heating' },
+                  { id: 'hvac-3d-pressurization', label: 'Spaces: Pressurization (+/- CFM/ft²)', icon: Wind, description: 'Positive (warm), neutral, and negative (cool) space/zone pressure balance with target-conflict highlights', pressed: m.hvacOverlay3d.mode === 'pressurization', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('pressurization'), testId: 'ribbon-mechanical-hvac-3d-pressurization' },
+                  { id: 'hvac-3d-velocity', label: 'Ducts: Air Velocity (fpm)', icon: Gauge, description: 'Color duct runs by airflow velocity (fpm), flagging high-velocity runs above 1,200 fpm', pressed: m.hvacOverlay3d.mode === 'duct_velocity', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('duct_velocity'), testId: 'ribbon-mechanical-hvac-3d-velocity' },
+                  { id: 'hvac-3d-critical', label: 'Ducts: Critical Path & Total ESP', icon: Activity, description: 'Highlight the governing highest-resistance duct path determining required fan ESP (in. w.g.)', pressed: m.hvacOverlay3d.mode === 'duct_critical_path', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('duct_critical_path'), testId: 'ribbon-mechanical-hvac-3d-critical' },
+                  { id: 'hvac-3d-off', label: 'Hide HVAC color overlay', icon: X, description: 'Clear the 3D HVAC space/duct color overlay', pressed: m.hvacOverlay3d.mode === 'off', disabledReason: m.hvacOverlay3d.blocked, run: () => m.hvacOverlay3d?.setMode('off'), testId: 'ribbon-mechanical-hvac-3d-off' },
+                ],
+                testId: 'ribbon-mechanical-hvac-overlay-3d',
+              } satisfies RibbonCommand,
+            ]
+          : []),
+      ],
+    },
     documents: [
       {
         id: 'mechanical-diagrams',

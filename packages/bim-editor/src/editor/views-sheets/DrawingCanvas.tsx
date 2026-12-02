@@ -36,6 +36,8 @@ import { PROPERTIES_DEFAULT_WIDTH_PX, PROPERTIES_SURFACE, ResizableSideRail } fr
 import { KeynotePicker } from './KeynotePicker'
 import { cleanKey, keynoteCommand } from './keynotes'
 import { useDrawnScene, type DrawingTarget } from './use-drawn-scene'
+import type { ScalarHeatmapOverlay } from '@permitzip/bim-viewer-3d'
+import { PlanScalarHeatmapLayer } from './PlanScalarHeatmapLayer'
 import type { ModelEditBridge } from '../view-input/bridge'
 import { ModelDrawingLayer } from '../view-input/ModelDrawingLayer'
 import { LevelLinesLayer } from '../view-input/LevelLinesLayer'
@@ -239,6 +241,8 @@ interface Props {
   readonly onAddView?: () => void
   /** A floor or ceiling plan opened on the sheet: screen ↔ plan points through the paper, so plan tools draw in it (null: none open). */
   readonly onPlanPointer?: (pointer: PlanPointer | null) => void
+  /** Active scalar heatmap overlay (HVAC load density, pressurization, velocity, critical path, or photometrics) projected onto 2D plan views. */
+  readonly scalarHeatmap?: ScalarHeatmapOverlay | null
 }
 
 /** Detailing: drawn the same on a sheet, in a detail view and over a plan or section. */
@@ -315,7 +319,7 @@ interface PlacedFrame {
 }
 
 /** Sheet editor and detail-view drafting canvas: the printed drawing underneath, interaction on top. */
-export function DrawingCanvas({ target, model, historyChannel = null, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onEditSheet, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer }: Props) {
+export function DrawingCanvas({ target, model, historyChannel = null, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onEditSheet, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer, scalarHeatmap = null }: Props) {
   const overlayRef = useRef<SVGSVGElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const paperRef = useRef<HTMLDivElement | null>(null)
@@ -2470,6 +2474,19 @@ export function DrawingCanvas({ target, model, historyChannel = null, sheetTitle
               aria-label={active ? `Editing ${active.view.name} on the sheet` : target.kind === 'sheet' ? 'Sheet. Drop views here.' : 'Detail view drawing area'}
             >
               <RedlineGeometry lines={reviewedLines} paper={paper} />
+              {scalarHeatmap && (
+                <PlanScalarHeatmapLayer
+                  model={model}
+                  overlay={scalarHeatmap}
+                  viewports={
+                    target.kind === 'sheet'
+                      ? placed.map((entry) => ({ view: entry.view, frame: entry.frame }))
+                      : modelView
+                        ? [{ view: modelView.view, frame: modelView.frame }]
+                        : []
+                  }
+                />
+              )}
               {placed.filter((entry) => entry.viewport.id !== active?.viewport.id).map(renderFrame)}
               {active && (
                 <path

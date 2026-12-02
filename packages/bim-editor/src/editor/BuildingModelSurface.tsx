@@ -343,10 +343,17 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     setLightingPresetState(next)
     viewer?.setLightingPreset(next)
   }, [viewer])
+  const [activeScalarHeatmap, setActiveScalarHeatmap] = useState<Parameters<ModelViewer3D['setScalarHeatmap']>[0]>(null)
   const setViewerScalarHeatmap = useCallback(
-    (overlay: Parameters<ModelViewer3D['setScalarHeatmap']>[0]) => viewer?.setScalarHeatmap(overlay),
+    (overlay: Parameters<ModelViewer3D['setScalarHeatmap']>[0]) => {
+      setActiveScalarHeatmap(overlay)
+      viewer?.setScalarHeatmap(overlay)
+    },
     [viewer],
   )
+  useEffect(() => {
+    viewer?.setScalarHeatmap(activeScalarHeatmap)
+  }, [viewer, activeScalarHeatmap])
   const setViewerLightEmitters = useCallback(
     (emitters: Parameters<ModelViewer3D['setLightEmitters']>[0]) => viewer?.setLightEmitters(emitters),
     [viewer],
@@ -4004,6 +4011,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 blockFreshness={openSheet ? (itemId) => <SheetFreshness projectId={projectId} modelId={config?.authority?.modelId ?? shownModel.modelId} sheetNumber={openSheet.number} revision={shownModel.revision} blockId={itemId} /> : undefined}
                 onActiveViewChange={setSheetModelView}
                 onPlanPointer={setSheetPlanPointer}
+                scalarHeatmap={activeScalarHeatmap}
                 onOpenTagStyles={(styleId, sampleElementId) => setTagStylesOpen({ styleId, sampleElementId })}
                 viewportProperties={(viewId) => {
                   const liveEl = shownModel.elements[viewId]

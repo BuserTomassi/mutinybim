@@ -233,16 +233,24 @@ export function useElectricalWorkflow(input: ElectricalWorkflowInput): Electrica
       inputSetLightEmitters?.([])
     }
   }, [inputSetLightEmitters])
+  const elecHeatmapActiveRef = useRef(false)
   useEffect(() => {
     if (!inputSetScalarHeatmap) return
     if (!model || heatmapMode === 'off') {
-      inputSetScalarHeatmap(null)
+      if (elecHeatmapActiveRef.current) {
+        elecHeatmapActiveRef.current = false
+        inputSetScalarHeatmap(null)
+      }
       return
     }
+    elecHeatmapActiveRef.current = true
     const built = buildPhotometricsHeatmap(model, heatmapMode, input.levelId ?? null)
     inputSetScalarHeatmap(built.overlay)
     return () => {
-      inputSetScalarHeatmap(null)
+      if (elecHeatmapActiveRef.current) {
+        elecHeatmapActiveRef.current = false
+        inputSetScalarHeatmap(null)
+      }
     }
   }, [inputSetScalarHeatmap, model, heatmapMode, input.levelId])
   const closeDock = useCallback(() => setDock(null), [])
