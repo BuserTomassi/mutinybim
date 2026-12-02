@@ -111,7 +111,7 @@ describe("f11-one-ledger", () => {
       const before = m;
       const { model: after, changed } = commit(m, c, EXAMPLE);
       const scope = { ...engine.scopeFor(changed, engine.boxesIn(before, changed), engine.boxesIn(after, changed), radius), pairsFrom: changed };
-      const was = engine.run(scope, { config: CFG });
+      const was = engine.run(scope, { config: CFG, previous: null });
       engine.advance(after, changed);
       const now = engine.run(scope, { config: CFG, previous: before });
       ledger.apply(after, changed, new Map([["lint_rule", lintFindingChange(was, now, after, "main")]]));
