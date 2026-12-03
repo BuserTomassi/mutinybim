@@ -365,6 +365,8 @@ const COMMAND_ALIASES: Readonly<Record<string, readonly string[]>> = {
   update: ["set_parameters", "set_element_values"],
   change: ["set_parameters", "set_element_values"],
   modify: ["set_parameters", "set_element_values"],
+  // "define a part type" is saving the definition. set_part_type changes which type a placed part uses.
+  define: ["save_part_types"],
   mark: ["set_parameters"],
   turn: ["rotate_elements"],
   spin: ["rotate_elements"],

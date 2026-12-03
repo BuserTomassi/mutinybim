@@ -1178,8 +1178,8 @@ function retargetRun(el: BimElement, partId: ElementId, newPort: string): BimEle
 
 /**
  * Point placed parts at another part type. Placement, mark and connections
- * stay. The new type brings its geometry, its parameters and, for electrical
- * equipment, the single-line symbol its family name draws.
+ * stay. The new type brings its geometry, its parameters and the diagram
+ * symbol its family name draws.
  */
 function setPartType(model: ModelState, command: Extract<PartCommand, { type: "set_part_type" }>): ExecuteResult {
   const reader = new TrackedReader(model);
@@ -1257,7 +1257,7 @@ function setPartType(model: ModelState, command: Extract<PartCommand, { type: "s
       if (typeof info.spaces === "number") {
         const spaces = info.spaces;
         const over = positions.find((p) => p > spaces);
-        if (over !== undefined) refuse("invalid_value", `${part.mark || part.id} feeds a circuit on position ${over}, and ${type.definition.typeName} has ${spaces}. Move those circuits first.`, [part.id, link.id]);
+        if (over !== undefined) refuse("invalid_value", `${part.mark || part.id} serves position ${over}, and ${type.definition.typeName} has ${spaces}. Move what it serves off those positions first.`, [part.id, link.id]);
       }
       if (link.source.port !== info.port || positions.length !== link.source.positions.length) {
         working[link.id] = { ...link, source: { ...link.source, port: info.port, positions } };
