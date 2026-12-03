@@ -71,6 +71,7 @@ type CreateSpace = Extract<Command, { type: "create_space" }>;
 type EditSpace = Extract<Command, { type: "edit_space" }>;
 type CreateElement = Extract<Command, { type: "create_element" }>;
 type PlacePart = Extract<Command, { type: "place_part" }>;
+type SetPartType = Extract<Command, { type: "set_part_type" }>;
 type CreateLevel = Extract<Command, { type: "create_level" }>;
 type SpaceInWalls = Extract<Command, { type: "place_space_in_walls" }>;
 type CreateCeiling = Extract<Command, { type: "create_ceiling" }>;
@@ -1881,6 +1882,26 @@ export const equipment = {
     ctx.edit(command);
     const partId = command.partId;
     return { id: partId, connector: (connectorId) => ({ kind: "part", partId, connectorId }), command };
+  },
+
+  /**
+   * Points placed parts at another part type. Each part stays where it is,
+   * with its mark and its connections. The new type supplies the geometry,
+   * the parameters and, for electrical equipment, the single-line symbol.
+   */
+  changeType(ctx: ScriptContext, spec: { readonly parts: string | readonly string[]; readonly type: string }): void {
+    const ids = typeof spec.parts === "string" ? [spec.parts] : [...spec.parts];
+    if (ids.length === 0) throw new ScriptRunError("equipment.changeType needs at least one part.");
+    const known = onWorkingIfAny(ctx, (model) => model.elements[spec.type] !== undefined) ?? ctx.model.find(spec.type) !== undefined;
+    const libraryDefinition = known ? undefined : (builtinPartType(spec.type)?.definition ?? ctx.model.libraryPart(spec.type));
+    if (!known && !libraryDefinition) throw new ScriptRunError(`Part type "${spec.type}" isn't in this model or the starter library.`);
+    const command: SetPartType = {
+      type: "set_part_type",
+      partIds: ids,
+      typeId: spec.type,
+      ...(libraryDefinition ? { partType: libraryDefinition } : {}),
+    };
+    ctx.edit(command);
   },
 
   /**

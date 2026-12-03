@@ -176,6 +176,15 @@ export function SelectionPanel({
         saveMessage={saveMessage}
         formatValue={(def, value) => session.formatValue(def, value)}
         partsOfType={() => session.partsOfType(el.typeId)}
+        typeChoices={definition ? session.partCatalog().filter((t) => t.definition.category === definition.category).map((t) => ({ typeId: t.typeId, label: `${t.definition.familyName} — ${t.definition.typeName}` })).sort((a, b) => a.label.localeCompare(b.label)) : []}
+        onChangeType={(typeId) => {
+          const entry = session.partCatalog().find((t) => t.typeId === typeId)
+          if (!entry) return "That type isn't in the library."
+          return session.submitCommand(
+            { type: 'set_part_type', partIds: [el.id], typeId, ...(entry.inModel ? {} : { partType: entry.definition }), label: `Change ${el.mark || 'part'} to ${entry.definition.typeName}` },
+            `Change ${el.mark || 'part'} to ${entry.definition.familyName}`,
+          )
+        }}
         onInstance={submitInstance}
         onType={(values) => session.setPartValues(el.id, 'type', values)}
         onRotate={(deg) => session.rotatePart(el.id, deg)}

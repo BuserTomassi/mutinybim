@@ -42,7 +42,7 @@ import { runLabel } from "./routing/validate";
 import { organizationUsers } from "./organization/commands";
 import { applyServiceDelete, planServiceDelete } from "./connections/delete";
 import { serviceDependents } from "./connections/validate";
-import { serviceLinkName, translateThroughNetworks } from "./connections/model";
+import { serviceLinkName, sourceTradeOf, translateThroughNetworks } from "./connections/model";
 import { catalogEntryName } from "./catalog/model";
 import { adoptPartStarterConnectionType } from "./load-points/adopt-starter";
 import { isKernelElementKind } from "./registry/element-kinds";
@@ -52,7 +52,7 @@ import { documentIndex } from "./commands/views";
 import { PART_MOUNTS, type PartMount } from "./part-mount";
 import { INTAKE_KINDS, INTAKE_LABELS, takesIntake, type IntakeChoice } from "./part-model/intake-hood";
 import { onMountingPlane } from "./mounting-plane";
-import { PACK_PARAMETER_KEY, resolveConnectors } from "./parts";
+import { PACK_PARAMETER_KEY, resolveConnectors, type ResolvedConnector } from "./parts";
 
 const idSchema = z.string().min(1).max(200);
 const vec2Schema = z.object({ x: z.number().finite(), y: z.number().finite() });
@@ -135,6 +135,15 @@ export const partCommandSchemas = [
     mount: z.enum(["as_drawn", ...PART_MOUNTS]).optional(),
     /** Instance scope: hood, louver or screen per duct opening ("none" takes the type's off, null goes back to the type's). */
     intakes: z.record(z.string().min(1).max(40), z.union([z.enum([...INTAKE_KINDS, "none"]), z.null()])).optional(),
+  }),
+  z.object({
+    type: z.literal("set_part_type"),
+    /** What the change does, in words, for the approval card and history. */
+    label: z.string().trim().min(1).max(160).optional(),
+    partIds: z.array(idSchema).min(1).max(200),
+    typeId: idSchema,
+    /** The type's definition, when the model does not have this type yet (it is pinned into the model). */
+    partType: partTypeDefinitionSchema.optional(),
   }),
   z.object({
     type: z.literal("plan_part"),
@@ -320,7 +329,8 @@ function partTypeFor(reader: TrackedReader, working: Record<string, BimElement>,
     return type;
   }
   if (!command.partType) {
-    refuse("element_not_found", `Part type ${command.typeId} isn't in this model yet; send its definition with the ${verb === "place" ? "placement" : "plan"} to add it`, [typeId]);
+    const withWhat = verb === "place" ? "placement" : verb === "plan" ? "plan" : "change";
+    refuse("element_not_found", `Part type ${command.typeId} isn't in this model yet; send its definition with the ${withWhat} to add it`, [typeId]);
   }
   const first = partTypeIssues(command.partType)[0];
   if (first) refuse("invalid_value", `${command.partType.typeName}: ${first.message}`, [typeId]);
@@ -1091,10 +1101,180 @@ function undo(model: ModelState, command: Extract<PartCommand, { type: "undo" }>
   return result;
 }
 
+/** Instance values the new type still accepts. A name the new type doesn't have is dropped. */
+function valuesForType(def: PartTypeElement["definition"], values: Readonly<Record<string, ParamValue>>): Record<string, ParamValue> {
+  const next: Record<string, ParamValue> = {};
+  for (const [name, value] of Object.entries(values)) {
+    if (instanceValueIssues(def, { [name]: value }).some((issue) => issue.field === name)) continue;
+    next[name] = value;
+  }
+  return next;
+}
+
+/**
+ * Where a connected port lands on the new type: the same connector id when
+ * the new type has it, otherwise the one connector of the same domain.
+ * Refuses when a connection would have nowhere to go.
+ */
+function portRemap(before: readonly ResolvedConnector[], after: readonly ResolvedConnector[], used: readonly string[], part: PartInstance, typeName: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const taken = new Set<string>();
+  const pending: ResolvedConnector[] = [];
+  const name = part.mark || part.id;
+  for (const port of used) {
+    const old = before.find((c) => c.id === port);
+    const same = after.find((c) => c.id === port && (!old || c.domain === old.domain));
+    if (same) {
+      map.set(port, port);
+      taken.add(port);
+    } else if (old) pending.push(old);
+    else refuse("has_dependents", `${name} is connected at ${port}, which ${typeName} doesn't have. Disconnect it first.`, [part.id]);
+  }
+  for (const old of pending) {
+    const hits = after.filter((c) => c.domain === old.domain && !taken.has(c.id));
+    const hit = hits.length === 1 ? hits[0] : undefined;
+    if (!hit) {
+      const where = hits.length === 0 ? `no ${old.domain} connector` : `more than one ${old.domain} connector`;
+      refuse("has_dependents", `${name} is connected at ${old.label}, and ${typeName} has ${where} to move that connection to. Disconnect it first.`, [part.id]);
+    }
+    map.set(old.id, hit.id);
+    taken.add(hit.id);
+  }
+  return map;
+}
+
+function remapRecord<T>(rec: Readonly<Record<string, T>> | undefined, map: Map<string, string>): Record<string, T> | undefined {
+  if (!rec) return undefined;
+  const out: Record<string, T> = {};
+  for (const [key, value] of Object.entries(rec)) out[map.get(key) ?? key] = value;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** The other end of a run, so its back-pointer names the part's new connector. */
+function retargetRun(el: BimElement, partId: ElementId, newPort: string): BimElement | null {
+  if (el.kind === "run_segment") {
+    let changed = false;
+    const links = { ...el.links };
+    for (const end of ["start", "end"] as const) {
+      const link = links[end];
+      if (link?.elementId === partId && link.port !== newPort) {
+        links[end] = { elementId: link.elementId, port: newPort };
+        changed = true;
+      }
+    }
+    return changed ? { ...el, links } : null;
+  }
+  if (el.kind === "run_fitting") {
+    let changed = false;
+    const ports = el.ports.map((p) => {
+      if (p.link?.elementId !== partId || p.link.port === newPort) return p;
+      changed = true;
+      return { ...p, link: { elementId: p.link.elementId, port: newPort } };
+    });
+    return changed ? { ...el, ports } : null;
+  }
+  return null;
+}
+
+/**
+ * Point placed parts at another part type. Placement, mark and connections
+ * stay. The new type brings its geometry, its parameters and, for electrical
+ * equipment, the single-line symbol its family name draws.
+ */
+function setPartType(model: ModelState, command: Extract<PartCommand, { type: "set_part_type" }>): ExecuteResult {
+  const reader = new TrackedReader(model);
+  const ids = uniqueIds(command.partIds, "type change");
+  const working = draftElements(model.elements);
+  const touched: ElementId[] = [];
+  const type = partTypeFor(reader, working, touched, command, "use");
+  const parts: PartInstance[] = [];
+  for (const id of ids) {
+    const el = reader.get(id);
+    if (el.kind !== "part") refuse("invalid_value", `${id} is not a part`, [id]);
+    parts.push(el);
+  }
+  const wrong = parts.find((part) => {
+    const current = reader.get(part.typeId);
+    return current.kind === "part_type" && current.definition.category !== type.definition.category;
+  });
+  if (wrong) {
+    const current = reader.get(wrong.typeId);
+    const from = current.kind === "part_type" ? current.definition.category.replace(/_/g, " ") : "its category";
+    refuse("invalid_value", `${wrong.mark || wrong.id} is ${from}; ${type.definition.typeName} is ${type.definition.category.replace(/_/g, " ")}. Change it to a type in the same category.`, [wrong.id, type.id]);
+  }
+  const changing = parts.filter((part) => part.typeId !== type.id);
+  if (changing.length === 0) refuse("invalid_value", `${parts.length === 1 ? (parts[0]?.mark || "This part") : "These parts"} already ${parts.length === 1 ? "is" : "are"} ${type.definition.typeName}`);
+  for (const part of changing) {
+    const current = requireKind(reader.get(part.typeId), "part_type");
+    const values = valuesForType(type.definition, part.values);
+    const missing = instanceValueIssues(type.definition, values)[0];
+    if (missing) refuse("invalid_value", `${part.mark || part.id}: ${missing.message}`, [part.id]);
+    const before = resolveConnectors(current.definition, part.values);
+    const after = resolveConnectors(type.definition, values);
+    const used = [...Object.keys(part.links ?? {}), ...Object.keys(part.served ?? {})];
+    const remap = portRemap(before, after, used, part, type.definition.typeName);
+    const afterIds = new Set(after.map((c) => c.id));
+    const intakes = part.intakes ? Object.fromEntries(Object.entries(part.intakes).filter(([id]) => afterIds.has(id))) : undefined;
+    const { links: _links, served: _served, intakes: _intakes, clearances: _clearances, positionId: _positionId, values: _values, typeId: _typeId, ...rest } = part;
+    const nextLinks = remapRecord(part.links, remap);
+    const nextServed = remapRecord(part.served, remap);
+    const next: PartInstance = {
+      ...rest,
+      typeId: type.id,
+      values,
+      ...(nextLinks ? { links: nextLinks } : {}),
+      ...(nextServed ? { served: nextServed } : {}),
+      ...(intakes && Object.keys(intakes).length > 0 ? { intakes } : {}),
+    };
+    for (const [oldPort, ref] of Object.entries(part.links ?? {})) {
+      const newPort = remap.get(oldPort) ?? oldPort;
+      if (newPort === oldPort) continue;
+      const other = working[ref.elementId];
+      const updated = other ? retargetRun(other, part.id, newPort) : null;
+      if (updated) {
+        working[updated.id] = updated;
+        touched.push(updated.id);
+      }
+    }
+    for (const [oldPort, linkId] of Object.entries(part.served ?? {})) {
+      const newPort = remap.get(oldPort) ?? oldPort;
+      const link = working[linkId];
+      if (link?.kind !== "service_link") continue;
+      const members = link.members.map((m) => (m.elementId === part.id && m.connector === oldPort ? { ...m, connector: newPort } : m));
+      if (members.some((m, i) => m.connector !== link.members[i]?.connector)) {
+        working[link.id] = { ...link, members };
+        touched.push(link.id);
+      }
+    }
+    working[part.id] = next;
+    touched.push(part.id);
+    const info = sourceTradeOf(working, next)?.info;
+    if (!info) continue;
+    for (const linkId of part.feeds ?? []) {
+      const link = working[linkId];
+      if (link?.kind !== "service_link" || link.source.elementId !== part.id) continue;
+      const positions = info.spaces === "none" ? [] : link.source.positions;
+      if (typeof info.spaces === "number") {
+        const spaces = info.spaces;
+        const over = positions.find((p) => p > spaces);
+        if (over !== undefined) refuse("invalid_value", `${part.mark || part.id} feeds a circuit on position ${over}, and ${type.definition.typeName} has ${spaces}. Move those circuits first.`, [part.id, link.id]);
+      }
+      if (link.source.port !== info.port || positions.length !== link.source.positions.length) {
+        working[link.id] = { ...link, source: { ...link.source, port: info.port, positions } };
+        touched.push(link.id);
+      }
+    }
+  }
+  const who = changing.length === 1 ? (changing[0]?.mark || "1 part") : `${changing.length} parts`;
+  return finish(reader, working, touched, [], NO_INTENTS, { summary: [`Changed ${who} to ${type.definition.familyName}, ${type.definition.typeName}`] });
+}
+
 export function executePartCommand(model: ModelState, command: PartCommand, context: CommandContext): ExecuteResult {
   switch (command.type) {
     case "place_part":
       return placePart(model, command);
+    case "set_part_type":
+      return setPartType(model, command);
     case "move_elements":
       return moveElements(model, command);
     case "rotate_elements":

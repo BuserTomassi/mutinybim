@@ -37,6 +37,10 @@ export interface PartInspectorProps {
   onType: (values: Record<string, ParamValue | null>) => string | null
   onRotate: (deg: number) => string | null
   onDelete: () => void
+  /** Types this part can become (the same category). The current type is included. */
+  typeChoices?: readonly { readonly typeId: string; readonly label: string }[]
+  /** Point this part at another type. Returns a refusal, or null when the change was accepted. */
+  onChangeType?: (typeId: string) => string | null
   /** Model elements map so pack parameter sets (`PARAMETER_SET_POINT`) matching this part's class appear in the Inspector. */
   elements?: ModelState['elements']
   /** Bumped by the ribbon's Edit type: opens the type editor as the button here does. */
@@ -302,6 +306,33 @@ export function PartInspector(props: PartInspectorProps) {
               <Input id="bm-part-height" inputMode="decimal" value={texts[HEIGHT] ?? ''} onChange={(e) => setTexts({ ...texts, [HEIGHT]: e.target.value })} disabled={!canEdit} />
             </Field>
           </FieldGroup>
+          {props.typeChoices && props.typeChoices.length > 0 && props.onChangeType && (
+            <Field>
+              <FieldLabel htmlFor="bm-part-type">Type</FieldLabel>
+              <Select
+                value={props.typeId}
+                onValueChange={(id) => {
+                  if (id === props.typeId || !props.onChangeType) return
+                  setError(props.onChangeType(id))
+                }}
+                disabled={!canEdit}
+              >
+                <SelectTrigger id="bm-part-type" size="sm" data-testid="part-type-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {props.typeChoices.map((choice) => (
+                      <SelectItem key={choice.typeId} value={choice.typeId}>
+                        {choice.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <FieldDescription>The single-line symbol and the type parameters follow this type. The part stays where it is.</FieldDescription>
+            </Field>
+          )}
         </FieldSet>
         {instanceSections.map((s) => (
           <FieldSet key={s.id} data-testid={`inspector-section-${s.id}`}>

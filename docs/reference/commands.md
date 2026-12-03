@@ -2,7 +2,7 @@
 
 # Edit commands (ctx.edit)
 
-Every single edit a script may send with `ctx.edit`, read from the kernel's own schemas and those of the add-ons in force: 220 commands. The kit functions build these for you; reach for a command directly only when no kit function fits.
+Every single edit a script may send with `ctx.edit`, read from the kernel's own schemas and those of the add-ons in force: 221 commands. The kit functions build these for you; reach for a command directly only when no kit function fits.
 
 | Command | From |
 | --- | --- |
@@ -174,6 +174,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 | [`set_parameters`](#set_parameters) | kernel |
 | [`set_part_clearances`](#set_part_clearances) | kernel |
 | [`set_part_host`](#set_part_host) | kernel |
+| [`set_part_type`](#set_part_type) | kernel |
 | [`set_pipe_insulation`](#set_pipe_insulation) | add-on |
 | [`set_pipe_sizes`](#set_pipe_sizes) | kernel |
 | [`set_print_black_only`](#set_print_black_only) | kernel |
@@ -1471,6 +1472,13 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - host: { kind: "slab"; elementId: string } | { kind: "linked"; referenceId: string; globalId?: string; localId?: number; name: string; surface?: "slab"|"roof"; topMm: number } | { kind: "element"; elementId: string; stationMm: number } | { kind: "wall_face"; elementId: string; stationMm: number; side: 1 | -1; faceOffsetMm?: number } | null
 - curbMm?: number | null
 - seat?: boolean
+
+## set_part_type
+
+- label?: string
+- partIds: string[]
+- typeId: string
+- partType?: { familyName: string; typeName: string; typeMark?: string; category: "mechanical_equipment"|"air_terminal"|"duct_accessory"|"pipe_accessory"|"plumbing_fixture"|"electrical_equipment"|"electrical_device"|"lighting_fixture"|"generic"; description?: string; hosting?: "free"|"wall_face"|"ceiling"|"floor"; typeParams: { name: string; label: string; kind: "number"|"length"|"angle"|"text"|"boolean"|"choice"|"material"; unit?: string; min?: number; max?: number; maxLength?: number; choices?: string[]; required?: boolean; default?: number | string | boolean; formula?: string }[]; typeValues: object; instanceParams: { name: string; label: string; kind: "number"|"length"|"angle"|"text"|"boolean"|"choice"|"material"; unit?: string; min?: number; max?: number; maxLength?: number; choices?: string[]; required?: boolean; default?: number | string | boolean; formula?: string }[]; connectors: { id: string; label: string; domain: unknown; systemKind: unknown; position: unknown[]; direction: unknown[]; shape: "rect"|"round"|"none"; width?: number | {…} | {…}; height?: number | {…} | {…}; diameter?: number | {…} | {…}; flow?: number | {…} | {…}; voltage?: number | {…} | {…}; poles?: number; loadClass?: string; continuous?: boolean; motorHp?: number | {…} | {…}; flowDirection?: "in"|"out"|"bidirectional"; widthAxis?: unknown[]; intake?: "hood"|"louver"|"screen"; values?: object; endType?: unknown }[]; geometry: { kind: "box"; center: unknown[]; size: unknown[] } | { kind: "cylinder"; center: unknown[]; radius: number | {…} | {…}; height: number | {…} | {…}; axis: "x"|"y"|"z" } | { kind: "extrusion"; profile: unknown[][]; z: number | {…} | {…}; height: number | {…} | {…} }[]; symbol: { kind: "rect"; center: unknown[]; size: unknown[]; fill?: "solid"|"mask"; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} } | { kind: "circle"; center: unknown[]; radius: number | {…} | {…}; fill?: "solid"|"mask"; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} } | { kind: "arc"; center: unknown[]; radius: number | {…} | {…}; startDeg: number; sweepDeg: number; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} } | { kind: "line"; from: unknown[]; to: unknown[]; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} } | { kind: "polyline"; points: unknown[][]; closed: boolean; fill?: "solid"|"mask"; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} } | { kind: "text"; at: unknown[]; text: string; heightMm: number; anchor?: "start"|"middle"|"end"; uprightOffset?: unknown[]; mask?: boolean; units?: "model"|"paper"; minPaperMm?: number; pen?: "thin"|"medium"|"wide"|"heavy"; detailLevels?: "coarse"|"medium"|"fine"[]; upright?: boolean; when?: {…} }[]; tagFields: string[]; source: { kind: "builtin"; libraryVersion: string } | { kind: "revit"; familyName: string; typeName: string; revitCategory: string; origin?: string; boundingBoxGeometry: boolean } | { kind: "cut_sheet"; fileName: string; fileId?: string } | { kind: "script"; key?: string; version?: string } | { kind: "ifc"; entity: string; typeName: string; boundingBoxGeometry: true }; model?: { schema: 2; id: string; referencePlanes: {…}[]; sketches: {…}[]; profiles: {…}[]; features: {…} | {…} | {…} | {…} | {…} | {…} | {…}[]; symbols: {…}[]; planDisplay: "model"|"symbol"|"both"; types: {…}[] } | { id: string; referencePlanes: {…}[]; sketches: {…}[]; features: {…} | {…}[]; planDisplay: "model"|"symbol"|"both"; types: {…}[] }; clearances?: { id: string; name: string; purpose: string; face: "front"|"back"|"left"|"right"|"top"|"bottom"; depth: number | {…} | {…}; width?: number | {…} | {…}; height?: number | {…} | {…}; offset?: number | {…} | {…}; fromFloor?: boolean; basis?: {…}; excludes?: "solid"|"foreign_systems"; toStructure?: boolean; endsAtSuspendedCeiling?: boolean; cite?: string }[]; positions?: { id: string; name: string; role: string; envelopes: {…}[] }[] }
 
 ## set_pipe_insulation
 
