@@ -1,4 +1,5 @@
 import { elementsOfKind } from "../store";
+import { segmentSpansInOutline } from "../geometry";
 import { modelLevels, viewModelLevel } from "../levels";
 import { z } from "zod";
 import { emForCapHeight, textWidth } from "./text-layout";
@@ -298,39 +299,6 @@ function areaElevationSpan(model: Pick<ModelState, "elements">, el: BimElement):
   return { z0, z1: nextZ ?? z0 + 3000 };
 }
 
-/** 1D intervals `[u0, u1]` where the section cut ray `cutStart..cutEnd` slices across a closed 2D floor polygon. */
-function slicePolygonAlongCut(poly: readonly Vec2[], cutStart: Vec2, cutEnd: Vec2): Array<readonly [number, number]> {
-  const dx = cutEnd.x - cutStart.x;
-  const dy = cutEnd.y - cutStart.y;
-  const cutLen = Math.hypot(dx, dy);
-  if (cutLen < 1e-3 || poly.length < 3) return [];
-  const ux = dx / cutLen;
-  const uy = dy / cutLen;
-  const nx = -uy;
-  const ny = ux;
-  const hits: number[] = [];
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[j]!;
-    const b = poly[i]!;
-    const da = (a.x - cutStart.x) * nx + (a.y - cutStart.y) * ny;
-    const db = (b.x - cutStart.x) * nx + (b.y - cutStart.y) * ny;
-    if ((da <= 0 && db > 0) || (db <= 0 && da > 0)) {
-      const t = da / (da - db);
-      const px = a.x + (b.x - a.x) * t;
-      const py = a.y + (b.y - a.y) * t;
-      hits.push((px - cutStart.x) * ux + (py - cutStart.y) * uy);
-    }
-  }
-  hits.sort((a, b) => a - b);
-  const out: Array<readonly [number, number]> = [];
-  for (let i = 0; i + 1 < hits.length; i += 2) {
-    const u0 = Math.max(0, hits[i]!);
-    const u1 = Math.min(cutLen, hits[i + 1]!);
-    if (u1 - u0 > 50) out.push([u0, u1]);
-  }
-  return out;
-}
-
 /**
  * 2D outlines of a room or space in `view`'s own drawing coordinates:
  * - Floor plans & RCPs: its 2D floor polygon(s) in plan mm.
@@ -351,7 +319,7 @@ export function hostAreaOutlinesInView(
   if (!span) return [];
   const out: Vec2[][] = [];
   for (const poly of floorPolys) {
-    const slices = slicePolygonAlongCut(poly, cut.start, cut.end);
+    const slices = segmentSpansInOutline(poly, cut.start, cut.end).filter(([u0, u1]) => u1 - u0 > 50);
     for (const [u0, u1] of slices) {
       out.push([
         { x: u0, y: span.z0 },

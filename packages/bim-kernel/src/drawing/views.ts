@@ -27,7 +27,7 @@ import {
   type Viewport,
   type VisualStyle,
 } from "../documents";
-import { add, length, perp, scale, sub, unit } from "../geometry";
+import { add, length, perp, scale, segmentSpansInOutline, sub, unit } from "../geometry";
 import { modelLevels, viewFloorMm, viewLevelNames, viewModelLevel } from "../levels";
 import { spacesOnLevel } from "../spaces/space-index";
 import { outlineAreaMm2, spaceOutlines } from "../spaces/space-geometry";
@@ -1893,7 +1893,7 @@ function drawSection(model: ModelState, view: ViewElement, p: Painter, display: 
     if (!shown.visible) continue;
     if (el.kind === "slab") {
       const top = ownFloor(model, el, floor);
-      for (const [s0, s1] of polygonCrossings(el.outline, cut.start, cut.end, cutLen)) {
+      for (const [s0, s1] of segmentSpansInOutline(el.outline, cut.start, cut.end)) {
         slabCuts.push({ poly: [{ x: s0, y: top - el.thickness }, { x: s1, y: top - el.thickness }, { x: s1, y: top }, { x: s0, y: top }], tone: shown.halftone ? "halftone" : toneFor(model, view, el) });
       }
       continue;
@@ -2277,26 +2277,6 @@ function crossing(a: Vec2, b: Vec2, c: Vec2, d: Vec2): number | null {
   const t = (ac.x * s.y - ac.y * s.x) / denom;
   const u = (ac.x * r.y - ac.y * r.x) / denom;
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? t : null;
-}
-
-/** Stretches of the cut line inside a polygon, in along-cut distance. */
-function polygonCrossings(outline: readonly Vec2[], a: Vec2, b: Vec2, cutLen: number): Array<[number, number]> {
-  const ts: number[] = [];
-  for (let i = 0; i < outline.length; i++) {
-    const c = outline[i];
-    const d = outline[(i + 1) % outline.length];
-    if (!c || !d) continue;
-    const t = crossing(a, b, c, d);
-    if (t !== null) ts.push(t * cutLen);
-  }
-  ts.sort((x, y) => x - y);
-  const out: Array<[number, number]> = [];
-  for (let i = 0; i + 1 < ts.length; i += 2) {
-    const s0 = ts[i];
-    const s1 = ts[i + 1];
-    if (s0 !== undefined && s1 !== undefined) out.push([s0, s1]);
-  }
-  return out;
 }
 
 // ── 3D (isometric) ───────────────────────────────────────────────────────────

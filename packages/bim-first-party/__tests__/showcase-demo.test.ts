@@ -36,6 +36,22 @@ describe("createShowcaseDemoModel", () => {
     expect(texts("view-plumb-water-l1")).toContain("P-101");
   });
 
+  it("draws the floor slabs in a partial section whose cut line starts and ends inside the floor plate", () => {
+    const view = model.elements["view-sec-partial-west"];
+    const cut = view?.kind === "view" ? view.props?.section : undefined;
+    const scale = view?.kind === "view" ? view.props?.scale : undefined;
+    if (!cut || !scale) throw new Error("the Showcase has no partial section");
+    const cutOnPaper = Math.hypot(cut.end.x - cut.start.x, cut.end.y - cut.start.y) / scale;
+    // The Level 1 slab, the Level 2 slab and the west roof deck all lie under the whole cut line.
+    const fullWidthCuts = buildViewScene(model, "view-sec-partial-west").scene.primitives.filter((p) => {
+      if (p.kind !== "fill" || p.grey <= 0 || p.grey >= 1) return false;
+      const xs = p.points.map((q) => q.x);
+      return Math.abs(Math.max(...xs) - Math.min(...xs) - cutOnPaper) < 0.5;
+    });
+    expect(fullWidthCuts.length).toBeGreaterThanOrEqual(3);
+    expect(documentIndex(model).viewportByView.get("view-sec-partial-west")?.sheetId).toBe("sheet-a201");
+  });
+
   it("passes model validation cleanly with coordinated architecture and MEP elements", () => {
     expect(model.modelId).toBe("showcase-test");
     expect(validateModel(model)).toEqual([]);
