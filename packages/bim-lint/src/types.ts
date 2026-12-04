@@ -29,13 +29,21 @@ export interface LinkedRef {
 }
 
 export interface Finding {
-  /** Stable: the rule plus the sorted element ids and linked GlobalIds. Acceptances suppress by it. */
+  /** Stable: the rule, the sorted element ids and linked GlobalIds, then the subject when there is one. Acceptances suppress by it. */
   readonly id: string;
   readonly rule: string;
   readonly severity: Severity;
   /** Ours, sorted. */
   readonly elementIds: readonly string[];
   readonly linked?: readonly LinkedRef[];
+  /**
+   * What the rule reviewed when that is not a model element: a library code,
+   * a saved table's edition, a rounded figure ("library_set:HW-OFC-PASS").
+   * It is part of the id, so an acceptance covers this subject only and the
+   * finding returns when the subject changes. Selection and scope still go by
+   * `elementIds`. Absent: the id is the rule and the ids, as it always was.
+   */
+  readonly subject?: string;
   readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number };
   /** Plain words, at most 160 characters. */
   readonly message: string;

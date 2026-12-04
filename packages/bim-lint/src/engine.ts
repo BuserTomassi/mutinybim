@@ -551,9 +551,11 @@ export class LintEngine {
       emit: (f) => {
         const elementIds = [...new Set(f.elementIds)].sort();
         const linked: LinkedRef[] | undefined = f.linked ? [...f.linked] : undefined;
-        const id = findingId(f.rule, elementIds, linked ?? []);
+        const { subject: said, ...rest } = f;
+        const subject = said?.trim();
+        const id = findingId(f.rule, elementIds, linked ?? [], subject);
         if (found.has(id)) return;
-        found.set(id, { ...f, id, elementIds, ...(linked ? { linked } : {}) });
+        found.set(id, { ...rest, id, elementIds, ...(linked ? { linked } : {}), ...(subject ? { subject } : {}) });
       },
     };
   }

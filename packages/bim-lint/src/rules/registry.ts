@@ -265,9 +265,15 @@ export function rulesFor(rules: readonly RuleDef[], config: ExtensibleRuleConfig
 
 const MAX_ID = 160;
 
-/** Stable finding id: rule plus sorted ids (ours, then linked GlobalIds); long ones are shortened deterministically. */
-export function findingId(rule: string, elementIds: readonly string[], linked: readonly LinkedRef[] = []): string {
-  const parts = [...[...elementIds].sort(), ...linked.map((l) => `linked:${l.globalId}`).sort()];
+/** A finding's subject as it goes into the id: trimmed, with the id's own separator escaped so it can't read as another part. Empty: none. */
+function findingSubject(subject: string | undefined): string {
+  return (subject ?? "").trim().replace(/%/g, "%25").replace(/\|/g, "%7C");
+}
+
+/** Stable finding id: rule plus sorted ids (ours, then linked GlobalIds), then `subject:<what was reviewed>` when the finding has one; long ones are shortened deterministically. */
+export function findingId(rule: string, elementIds: readonly string[], linked: readonly LinkedRef[] = [], subject?: string): string {
+  const about = findingSubject(subject);
+  const parts = [...[...elementIds].sort(), ...linked.map((l) => `linked:${l.globalId}`).sort(), ...(about ? [`subject:${about}`] : [])];
   const id = `${rule}:${parts.join("|")}`;
   if (id.length <= MAX_ID) return id;
   let h = 2166136261;

@@ -159,6 +159,15 @@ Element rules run only on what an edit touched. If your rule reads other
 kinds (a column rule that reads the footing under it), list them in `reads` so
 it re-runs when they change.
 
+A person can accept a finding, and the acceptance is kept by the finding's id:
+the rule plus the elements it names. If your rule reviews something that is not
+an element (a library code, a saved table's edition, a rounded figure), say so
+in `subject`, for example `ctx.emit({ ..., subject: "library_set:HW-OFC-PASS" })`.
+The subject becomes part of the id, so the acceptance covers that subject only
+and the finding comes back when it changes. Leave `subject` out and the id is
+the rule and the elements, as before. Adding a subject to a rule that already
+ships changes its ids, so acceptances people made for it stop matching.
+
 ## Rules every pack follows
 
 - **Through the contract only.** No imports of kernel internals. The kernel

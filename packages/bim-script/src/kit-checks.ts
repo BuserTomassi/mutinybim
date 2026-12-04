@@ -86,6 +86,8 @@ export interface CompactClashFinding {
   readonly elements: readonly string[];
   readonly level: string;
   readonly message: string;
+  /** What the rule reviewed when that is not a model element (a library code, a saved table); part of the finding's id. */
+  readonly subject?: string;
 }
 
 export interface ClashReport {
@@ -162,6 +164,11 @@ export function evaluateClashes(model: ModelState, options: RawClashReportOption
   });
 }
 
+/** A finding as the compact report lists it. */
+export function compactClashFinding(f: Finding): CompactClashFinding {
+  return { rule: f.rule, severity: f.severity, elements: f.elementIds, level: f.at.level, message: f.message, ...(f.subject ? { subject: f.subject } : {}) };
+}
+
 /** Formats clash findings into a summary, compact, or full report for scripts and `bim_run_script`. */
 export function evaluateClashReport(model: ModelState, options: RawClashReportOptions = {}, touchedIds: readonly string[] = []): ClashReport {
   const scope: ClashScope = options.scope ?? "all";
@@ -181,15 +188,7 @@ export function evaluateClashReport(model: ModelState, options: RawClashReportOp
   const findings =
     detail === "full"
       ? sliced
-      : sliced.map(
-          (f): CompactClashFinding => ({
-            rule: f.rule,
-            severity: f.severity,
-            elements: f.elementIds,
-            level: f.at.level,
-            message: f.message,
-          }),
-        );
+      : sliced.map(compactClashFinding);
   return { scope, detail, total: all.length, shown: findings.length, by_severity: bySeverity, by_rule: byRule, findings };
 }
 

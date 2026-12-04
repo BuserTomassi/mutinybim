@@ -56,7 +56,7 @@ const settingsInput = {
 };
 
 /**
- * Our element ids a finding id names (`rule:a|b|linked:G`, see findingId).
+ * Our element ids a finding id names (`rule:a|b|linked:G|subject:S`, see findingId).
  * A shortened id (`…#hash`) loses its tail, so its last, cut part is dropped.
  */
 export function findingIdElementIds(findingId: string): string[] {
@@ -66,7 +66,7 @@ export function findingIdElementIds(findingId: string): string[] {
   const body = shortened ? findingId.slice(colon + 1, findingId.lastIndexOf("#")) : findingId.slice(colon + 1);
   const parts = body.split("|");
   if (shortened) parts.pop();
-  return parts.filter((p) => p.length > 0 && !p.startsWith("linked:"));
+  return parts.filter((p) => p.length > 0 && !p.startsWith("linked:") && !p.startsWith("subject:"));
 }
 
 export type FindingLookup = { readonly status: "found"; readonly finding: Finding } | { readonly status: "missing" } | { readonly status: "unconfirmed" };
