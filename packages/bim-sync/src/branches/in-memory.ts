@@ -18,6 +18,7 @@ import {
 import { SyncHub, type HubOptions } from "../hub";
 import { Sequencer } from "../sequencer";
 import { InMemoryCommitStore } from "../store";
+import { SavedInMemoryCommitStore } from "../saved-store";
 import { storeHistory, type HistoryReader } from "./history";
 import { InMemoryBranchRegistry, type InMemoryRegistrySnapshot } from "./registry";
 import { BranchService } from "./service";
@@ -71,6 +72,21 @@ export interface InMemoryLineageOptions {
   readonly responsibleOn?: (input: { readonly userId: string; readonly chain: readonly LineageRow[]; readonly changed: (lineageId: string) => Promise<readonly BimElement[]> }) => Promise<ReadonlySet<string>>;
 }
 
+/** What changed on a host: an `edit` on Main or a copy (it has a revision), or its `records` (a branch, a copy or a saved version). */
+export type InMemoryHostChange = "edit" | "records";
+
+/** How a host that saves its own state (the single-machine hosted app's file) is told to save it. */
+export interface InMemoryHostPersistence {
+  /**
+   * Writes `snapshot()` where it outlives the process, as the host is when this
+   * is called or later, and resolves once it is written. An edit on Main or a
+   * copy is then reported durable, and its author answered, only after the
+   * write that holds it. If this rejects, that model stops taking edits, so
+   * try a failed write again in here.
+   */
+  readonly save: () => Promise<void>;
+}
+
 /** Main, its copies and its saved versions as plain data (JSON-safe): what a single-machine host saves to start again after a restart. */
 export interface InMemoryHostSnapshot {
   readonly main: { readonly head: ModelState; readonly history: readonly Changeset[] };
@@ -92,7 +108,7 @@ export class InMemoryBranchHost {
   private readonly branches = new Map<string, Promise<ServedModel>>();
   /** Own changesets of copies closed in this process (`reopen` reads them, as a restarted server reads its database). */
   private readonly ownLog = new Map<string, readonly Changeset[]>();
-  private readonly changeListeners = new Set<() => void>();
+  private readonly changeListeners = new Set<(what: InMemoryHostChange) => void>();
 
   private constructor(
     readonly main: ServedModel,
@@ -101,11 +117,17 @@ export class InMemoryBranchHost {
     /** Who is responsible and who approved (the host's records). Absent: branches don't serve merges. */
     private readonly mergeSource: MergeApprovalSource | null,
     private readonly lineageOptions: InMemoryLineageOptions,
+    /** Absent: the commit boundary is memory (tests, the development server). */
+    private readonly persistence: InMemoryHostPersistence | null,
   ) {}
 
-  /** `restored`: a `snapshot()` saved earlier; `initial` is then ignored. */
-  static async start(initial: ModelState, hubOptions: Omit<HubOptions, "branches"> = {}, mergeSource: MergeApprovalSource | null = null, lineageOptions: InMemoryLineageOptions = {}, restored?: InMemoryHostSnapshot): Promise<InMemoryBranchHost> {
-    const store = restored ? new InMemoryCommitStore(restored.main.head, restored.main.history) : new InMemoryCommitStore(initial);
+  private static storeFor(head: ModelState, history: readonly Changeset[], persistence: InMemoryHostPersistence | null): InMemoryCommitStore {
+    return persistence ? new SavedInMemoryCommitStore(head, history, persistence.save) : new InMemoryCommitStore(head, history);
+  }
+
+  /** `restored`: a `snapshot()` saved earlier; `initial` is then ignored. `persistence`: how this host's state is saved (see InMemoryHostPersistence). */
+  static async start(initial: ModelState, hubOptions: Omit<HubOptions, "branches"> = {}, mergeSource: MergeApprovalSource | null = null, lineageOptions: InMemoryLineageOptions = {}, restored?: InMemoryHostSnapshot, persistence: InMemoryHostPersistence | null = null): Promise<InMemoryBranchHost> {
+    const store = InMemoryBranchHost.storeFor(restored ? restored.main.head : initial, restored ? restored.main.history : [], persistence);
     const sequencer = await Sequencer.start(store);
     const registry = new InMemoryBranchRegistry(undefined, restored?.registry);
     const modelId = restored ? restored.main.head.modelId : initial.modelId;
@@ -113,22 +135,25 @@ export class InMemoryBranchHost {
     const served: { host: InMemoryBranchHost | null } = { host: null };
     const lineages = InMemoryBranchHost.lineageService(modelId, ROOT_LINEAGE_ID, registry, served, lineageOptions);
     const hub = new SyncHub(sequencer, { ...hubOptions, branches: service, lineages });
-    const host = new InMemoryBranchHost({ store, sequencer, hub, opened: null }, registry, hubOptions, mergeSource, lineageOptions);
+    const host = new InMemoryBranchHost({ store, sequencer, hub, opened: null }, registry, hubOptions, mergeSource, lineageOptions, persistence);
     served.host = host;
     for (const [modelId, own] of Object.entries(restored?.copies ?? {})) host.ownLog.set(modelId, own);
-    sequencer.onCommit(() => host.changed());
-    registry.onStored(() => host.changed());
+    sequencer.onCommit(() => host.changed("edit"));
+    registry.onStored(() => host.changed("records"));
     return host;
   }
 
-  /** Called after any edit on Main or a copy, and after a branch, copy or saved version changes: the cue to save `snapshot()`. */
-  onChange(listener: () => void): () => void {
+  /**
+   * Called after any edit on Main or a copy, and after a branch, copy or saved version changes: the cue to save `snapshot()`.
+   * A host started with `persistence` is already asked to save each edit, so it needs this for `records` only.
+   */
+  onChange(listener: (what: InMemoryHostChange) => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
   }
 
-  private changed(): void {
-    for (const listener of this.changeListeners) listener();
+  private changed(what: InMemoryHostChange): void {
+    for (const listener of this.changeListeners) listener(what);
   }
 
   /** Main, every copy and every saved version now, as plain data. */
@@ -136,7 +161,17 @@ export class InMemoryBranchHost {
     const base = await this.baseModelId();
     const copies: Record<string, readonly Changeset[]> = {};
     for (const ref of await this.registry.list(base)) copies[ref.modelId] = await this.ownChanges(ref);
-    return { main: { head: await this.main.store.head(), history: await this.main.store.changesSince(0) }, registry: this.registry.snapshot(), copies };
+    // Read last and in one step: an edit decided while the copies were read is then in both the head and the history, or in neither.
+    return { main: this.main.store.headWithHistory(), registry: this.registry.snapshot(), copies };
+  }
+
+  /** Every edit decided so far on Main and on each open copy is saved (rejects when one could not be). */
+  async drain(): Promise<void> {
+    await this.main.sequencer.exportSnapshot();
+    for (const opening of [...this.branches.values()]) {
+      const served = await opening.catch(() => null);
+      if (served) await served.sequencer.exportSnapshot();
+    }
   }
 
   private async ownChanges(ref: BranchRef): Promise<readonly Changeset[]> {
@@ -290,9 +325,9 @@ export class InMemoryBranchHost {
     const checkpoint = this.lineageOptions.checkpoints && own.length > 0 ? await this.lineageOptions.checkpoints.latest(modelId, Math.max(...own.map((c) => c.revision))) : null;
     const opened = openLineageHead({ fork, checkpoint, own });
     // The copy's own changesets stay in its log, so a later reopen, undo or save still has them.
-    const store = new InMemoryCommitStore(opened.model, own);
+    const store = InMemoryBranchHost.storeFor(opened.model, own, this.persistence);
     const sequencer = await Sequencer.start(store);
-    sequencer.onCommit(() => this.changed());
+    sequencer.onCommit(() => this.changed("edit"));
     sequencer.setWriteGate(() => {
       const state = this.registry.stateOf(modelId) ?? "closed";
       return branchAcceptsEdits(state) ? null : branchClosedMessage(state);

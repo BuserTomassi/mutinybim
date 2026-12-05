@@ -103,10 +103,10 @@ export interface CommitStore {
  * back here (the single-machine hosted app does).
  */
 export class InMemoryCommitStore implements CommitStore {
-  private generation = 0;
-  private model: ModelState;
-  private readonly log: Changeset[];
-  private readonly outcomes = new Map<string, CommitOutcome>();
+  protected generation = 0;
+  protected model: ModelState;
+  protected readonly log: Changeset[];
+  protected readonly outcomes = new Map<string, CommitOutcome>();
   private persistenceQueue: Promise<unknown> = Promise.resolve();
 
   /** `history`: the changesets that led to `initial`, oldest first (kept so undo, branches and versions still read them). */
@@ -127,6 +127,11 @@ export class InMemoryCommitStore implements CommitStore {
 
   async changesSince(revision: number): Promise<readonly Changeset[]> {
     return this.log.filter((cs) => cs.revision > revision);
+  }
+
+  /** The head and the changesets that led to it, read in one step: a host saving both must not catch an edit between two reads. */
+  headWithHistory(): { readonly head: ModelState; readonly history: readonly Changeset[] } {
+    return { head: this.model, history: [...this.log] };
   }
 
   async transact(

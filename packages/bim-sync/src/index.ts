@@ -1,6 +1,7 @@
 export * from "./store";
 export * from "./command-digest";
 export * from "./group-commit";
+export * from "./saved-store";
 export * from "./sequencer";
 export * from "./protocol";
 export * from "./protocol-version";
