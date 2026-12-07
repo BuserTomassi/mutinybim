@@ -19,6 +19,20 @@ const NOTHING = '__none__'
 const NO_SET = PackSet.create([])
 
 /**
+ * The line above the priced rows. With no line priced it shows no amount, so
+ * a change the book can't price never reads as costing nothing; with some
+ * lines unpriced it says how many the total leaves out.
+ */
+function headline(priced: PricedDelta, owner: string, show: (m: { minor: number; currency: string }) => string): string {
+  const book = `${priced.source.party.label}’s book (${owner})`
+  if (priced.lines.length === 0) return `Nothing in this change has a price in ${book}.`
+  const missing = priced.noRate.length
+  if (missing === 0) return `${show(priced.total)} with ${book}.`
+  const left = missing === 1 ? '1 line has no price and isn’t included.' : `${missing} lines have no price and aren’t included.`
+  return `${show(priced.total)} with ${book}. ${left}`
+}
+
+/**
  * Price this change with a price book you can read, here in your browser
  * only. Optional: the change order itself never carries a price, and nothing
  * here is saved or sent. Every amount names its book and owner; a code the
@@ -96,8 +110,8 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
         <p className="text-xs text-destructive">{priced.message}</p>
       ) : priced.kind === 'ready' ? (
         <div className="text-xs">
-          <p className="font-medium">
-            {show(priced.priced.total)} with {priced.priced.source.party.label}’s book ({priced.owner}). Only you see this; it isn’t saved.
+          <p className="font-medium" data-testid="price-delta-headline">
+            {headline(priced.priced, priced.owner, show)} Only you see this; it isn’t saved.
           </p>
           <ul className="text-muted-foreground">
             {priced.priced.lines.map((l) => (
