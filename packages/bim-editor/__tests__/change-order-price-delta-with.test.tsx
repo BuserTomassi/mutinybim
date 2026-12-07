@@ -56,14 +56,14 @@ describe('PriceDeltaWith headline', () => {
   it('names the total and the book when every line is priced', async () => {
     render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
     await pick('gc')
-    expect(headline()).toMatch(/^\$850\.00 with GC Acme’s book \(GC Acme\)\./)
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme \(your company\)\./)
     expect(headline()).not.toMatch(/no price/i)
   })
 
   it('shows no amount when nothing in the change has a price in the book', async () => {
     render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
     await pick('empty')
-    expect(headline()).toMatch(/Nothing in this change has a price in GC Empty’s book \(GC Empty\)/)
+    expect(headline()).toMatch(/^Nothing in this change has a price in GC Empty \(your company\)\./)
     expect(headline()).not.toMatch(/\$/)
     expect(screen.getByText('+20 ft of TEST-0100: No price in this book')).toBeTruthy()
   })
@@ -71,13 +71,37 @@ describe('PriceDeltaWith headline', () => {
   it('says how many lines a partial total leaves out', async () => {
     render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20), d('NO-RATE', 5)]} />)
     await pick('gc')
-    expect(headline()).toMatch(/^\$850\.00 with GC Acme’s book \(GC Acme\)\. 1 line has no price and isn’t included\./)
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme \(your company\)\. 1 line has no price and isn’t included\./)
   })
 
   it('counts every unpriced line', async () => {
     render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20), d('NO-RATE', 5), d('NO-RATE-2', -3)]} />)
     await pick('gc')
     expect(headline()).toMatch(/2 lines have no price and aren’t included\./)
+  })
+
+  it('a slower read of an earlier pick never replaces the book picked last', async () => {
+    let releaseGc: () => void = () => {}
+    const gcHeld = new Promise<void>((r) => (releaseGc = r))
+    mockPort = { ...testPort, read: async (a: { id: string }) => (a.id === 'gc' ? (await gcHeld, testPort.read(a)) : testPort.read(a)) }
+    render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    await pick('empty')
+    expect(headline()).toMatch(/^Nothing in this change has a price in GC Empty/)
+    await act(async () => {
+      releaseGc()
+      await gcHeld
+    })
+    expect(headline()).toMatch(/^Nothing in this change has a price in GC Empty/)
+    expect(headline()).not.toMatch(/850/)
+  })
+
+  it('keeps the picked book and prices again when the change’s lines change', async () => {
+    const { rerender } = render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme/)
+    rerender(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 10)]} />)
+    expect(headline()).toMatch(/^\$425\.00 with GC Acme/)
   })
 
   it('on the Showcase, the owner pro forma book prices no CSI-coded line and says so', async () => {
@@ -87,7 +111,7 @@ describe('PriceDeltaWith headline', () => {
     const busway = { group: 'code:firm:csi_2018:26 25 00', measure: 'qto.length', unit: 'ft', delta: 184, label: '+184 ft of 26 25 00' } as QuantityDelta
     render(<PriceDeltaWith projectId="showcase-demo" deltas={[busway]} />)
     await pick('dev-schematic-2026')
-    expect(headline()).toMatch(/^Nothing in this change has a price in Campus Owner Pro Forma’s book/)
+    expect(headline()).toMatch(/^Nothing in this change has a price in Developer Schematic Pro Forma \(UniFormat II\) \(Campus Owner Pro Forma\)\./)
     expect(headline()).not.toMatch(/\$/)
   })
 })

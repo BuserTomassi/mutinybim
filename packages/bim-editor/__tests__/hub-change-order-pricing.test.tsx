@@ -60,7 +60,7 @@ describe('Project Hub change-order pricing', () => {
     renderHub((await showcaseOrders()).filter((o) => o.number === 'PCO-001'))
     await priceWith('campus-ref-2026')
     // 184 ft × $420 + 2 ea × $68,000; the CHW header piping (23 21 13) has no rate in this book.
-    expect(headline()).toMatch(/^\$213,280\.00 with .*’s book \(.*\)\. 1 line has no price and isn’t included\./)
+    expect(headline()).toMatch(/^\$213,280\.00 with Engineer's Estimate — Detailed CSI 2018 \(your company\)\. 1 line has no price and isn’t included\./)
     expect(pricing().getByText(/23 21 13.*: No price in this book/)).toBeTruthy()
     expect(pricing().queryByText(/\$0(\.00)?\b/)).toBeNull()
   })
@@ -68,8 +68,23 @@ describe('Project Hub change-order pricing', () => {
   it('a book that prices nothing in the change shows no amount', async () => {
     renderHub((await showcaseOrders()).filter((o) => o.number === 'PCO-001'))
     await priceWith('dev-schematic-2026')
-    expect(headline()).toMatch(/^Nothing in this change has a price in Campus Owner Pro Forma’s book/)
+    expect(headline()).toMatch(/^Nothing in this change has a price in Developer Schematic Pro Forma \(UniFormat II\) \(Campus Owner Pro Forma\)\./)
     expect(headline()).not.toMatch(/\$/)
+  })
+
+  it('the picked book stays picked when the reader switches change orders', async () => {
+    renderHub(await showcaseOrders())
+    await priceWith('campus-ref-2026')
+    expect(headline()).toMatch(/^\$213,280\.00 with Engineer's Estimate/)
+    await act(async () => {
+      fireEvent.click(screen.getByText(/ASR-001 — Additional Engineering Services/))
+    })
+    // ASR-001 is engineering hours; the book has no fee rates, so nothing is priced, but the book is still the one picked.
+    expect(headline()).toMatch(/^Nothing in this change has a price in Engineer's Estimate — Detailed CSI 2018 \(your company\)\./)
+    await act(async () => {
+      fireEvent.click(screen.getAllByText(/PCO-001 — Data Hall 02/)[0]!)
+    })
+    expect(headline()).toMatch(/^\$213,280\.00 with Engineer's Estimate/)
   })
 
   it('nothing is priced until the reader picks a book', async () => {

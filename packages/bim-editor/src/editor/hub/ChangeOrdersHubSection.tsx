@@ -520,7 +520,7 @@ export function ChangeOrdersHubSection({
                         ))}
                       </TableBody>
                     </Table>
-                    <PriceDeltaWith key={selected.id} projectId={projectId} deltas={quantityDeltas} />
+                    <PriceDeltaWith projectId={projectId} deltas={quantityDeltas} />
                   </>
                 )}
               </div>

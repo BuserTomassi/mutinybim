@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatMoney, money } from '@permitzip/bim-units'
 import { priceQuantityDeltas, type PricedDelta, type QuantityDelta } from '@permitzip/bim-kernel'
 import { PackSet } from '@permitzip/bim-kernel/packs'
@@ -10,10 +10,11 @@ import { Spinner } from '../../ui/spinner'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { priceBooksApiFrom } from '../../contracts/bim/cost-source/client'
 import { priceBookCostSource } from '../../contracts/bim/cost-source/cost-source'
-import type { PriceBookSummary } from '../../contracts/bim/cost-source/types'
+import type { PriceBookSummary, ReadablePriceBook } from '../../contracts/bim/cost-source/types'
 
 type Books = { readonly kind: 'loading' } | { readonly kind: 'error'; readonly message: string } | { readonly kind: 'ready'; readonly books: readonly PriceBookSummary[] }
-type Priced = { readonly kind: 'none' } | { readonly kind: 'loading' } | { readonly kind: 'error'; readonly message: string } | { readonly kind: 'ready'; readonly priced: PricedDelta; readonly owner: string }
+type Book = { readonly kind: 'none' } | { readonly kind: 'loading' } | { readonly kind: 'error'; readonly message: string } | { readonly kind: 'ready'; readonly readable: ReadablePriceBook }
+type Priced = Exclude<Book, { readonly kind: 'ready' }> | { readonly kind: 'ready'; readonly priced: PricedDelta; readonly book: string }
 
 const NOTHING = '__none__'
 const NO_SET = PackSet.create([])
@@ -23,8 +24,7 @@ const NO_SET = PackSet.create([])
  * a change the book can't price never reads as costing nothing; with some
  * lines unpriced it says how many the total leaves out.
  */
-function headline(priced: PricedDelta, owner: string, show: (m: { minor: number; currency: string }) => string): string {
-  const book = `${priced.source.party.label}’s book (${owner})`
+function headline(priced: PricedDelta, book: string, show: (m: { minor: number; currency: string }) => string): string {
   if (priced.lines.length === 0) return `Nothing in this change has a price in ${book}.`
   const missing = priced.noRate.length
   if (missing === 0) return `${show(priced.total)} with ${book}.`
@@ -32,11 +32,17 @@ function headline(priced: PricedDelta, owner: string, show: (m: { minor: number;
   return `${show(priced.total)} with ${book}. ${left}`
 }
 
+/** A book as the picker lists it: its name, and whose it is. */
+function bookWords(b: PriceBookSummary): string {
+  return `${b.name} (${b.mine ? 'your company' : (b.owner.name ?? 'another company')})`
+}
+
 /**
  * Price this change with a price book you can read, here in your browser
  * only. Optional: the change order itself never carries a price, and nothing
  * here is saved or sent. Every amount names its book and owner; a code the
- * book has no rate for says "No price", never $0.
+ * book has no rate for says "No price", never $0. The picked book stays
+ * picked when `deltas` change, and the change is priced again.
  */
 export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: string; readonly deltas: readonly QuantityDelta[] }) {
   const costSource = useEditorHost().data.costSource
@@ -44,7 +50,9 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
   const [attempt, setAttempt] = useState(0)
   const [books, setBooks] = useState<Books>({ kind: 'loading' })
   const [picked, setPicked] = useState<string>(NOTHING)
-  const [priced, setPriced] = useState<Priced>({ kind: 'none' })
+  const [book, setBook] = useState<Book>({ kind: 'none' })
+  // The book the person picked last: a slower read of an earlier pick is dropped, not shown.
+  const latest = useRef<string>(NOTHING)
 
   useEffect(() => {
     let live = true
@@ -61,18 +69,29 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
   }, [priceBooksApi, projectId, attempt])
 
   async function pick(id: string) {
+    latest.current = id
     setPicked(id)
-    if (id === NOTHING) return setPriced({ kind: 'none' })
-    setPriced({ kind: 'loading' })
+    if (id === NOTHING) return setBook({ kind: 'none' })
+    setBook({ kind: 'loading' })
     try {
       const readable = await priceBooksApi.read(id, projectId)
-      const source = priceBookCostSource(readable)
-      setPriced({ kind: 'ready', priced: priceQuantityDeltas(deltas, NO_SET, source.id, readable.readerCompany.organizationId, [source]), owner: readable.book.owner.name ?? 'another company' })
+      if (latest.current === id) setBook({ kind: 'ready', readable })
     } catch (err) {
-      console.error('[PriceDeltaWith] pricing the change failed', err)
-      setPriced({ kind: 'error', message: err instanceof Error ? err.message : "Couldn't price this change with that book." })
+      console.error('[PriceDeltaWith] reading the price book failed', err)
+      if (latest.current === id) setBook({ kind: 'error', message: err instanceof Error ? err.message : "Couldn't read that price book." })
     }
   }
+
+  const priced = useMemo<Priced>(() => {
+    if (book.kind !== 'ready') return book
+    try {
+      const source = priceBookCostSource(book.readable)
+      return { kind: 'ready', priced: priceQuantityDeltas(deltas, NO_SET, source.id, book.readable.readerCompany.organizationId, [source]), book: bookWords(book.readable.book) }
+    } catch (err) {
+      console.error('[PriceDeltaWith] pricing the change failed', err)
+      return { kind: 'error', message: err instanceof Error ? err.message : "Couldn't price this change with that book." }
+    }
+  }, [book, deltas])
 
   if (books.kind === 'loading') return <p className="text-xs text-muted-foreground">Loading your price books…</p>
   if (books.kind === 'error') {
@@ -97,7 +116,7 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
           <SelectItem value={NOTHING}>Don’t price it</SelectItem>
           {books.books.map((b) => (
             <SelectItem key={b.id} value={b.id}>
-              {b.name} ({b.mine ? 'your company' : (b.owner.name ?? 'another company')})
+              {bookWords(b)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -111,7 +130,7 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
       ) : priced.kind === 'ready' ? (
         <div className="text-xs">
           <p className="font-medium" data-testid="price-delta-headline">
-            {headline(priced.priced, priced.owner, show)} Only you see this; it isn’t saved.
+            {headline(priced.priced, priced.book, show)} Only you see this; it isn’t saved.
           </p>
           <ul className="text-muted-foreground">
             {priced.priced.lines.map((l, i) => (
