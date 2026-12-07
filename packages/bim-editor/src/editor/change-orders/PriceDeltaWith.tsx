@@ -114,13 +114,13 @@ export function PriceDeltaWith({ projectId, deltas }: { readonly projectId: stri
             {headline(priced.priced, priced.owner, show)} Only you see this; it isn’t saved.
           </p>
           <ul className="text-muted-foreground">
-            {priced.priced.lines.map((l) => (
-              <li key={`${l.group}|${l.measure}`}>
+            {priced.priced.lines.map((l, i) => (
+              <li key={`${i}|${l.group}|${l.measure}`}>
                 {l.label}: {show(l.amount)}
               </li>
             ))}
-            {priced.priced.noRate.map((l) => (
-              <li key={`no:${l.group}|${l.label}`}>{l.label}: No price in this book</li>
+            {priced.priced.noRate.map((l, i) => (
+              <li key={`no:${i}|${l.group}`}>{l.label}: No price in this book</li>
             ))}
           </ul>
         </div>
