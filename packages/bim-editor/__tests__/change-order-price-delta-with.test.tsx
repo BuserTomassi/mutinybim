@@ -96,6 +96,84 @@ describe('PriceDeltaWith headline', () => {
     expect(headline()).not.toMatch(/850/)
   })
 
+  it('picking A, then B, then A again never shows the first, slower read of A', async () => {
+    let releaseFirst: () => void = () => {}
+    const firstHeld = new Promise<void>((r) => (releaseFirst = r))
+    let gcReads = 0
+    mockPort = {
+      ...testPort,
+      read: async (a: { id: string }) => {
+        if (a.id !== 'gc' || ++gcReads > 1) return testPort.read(a)
+        await firstHeld
+        // The first read of GC Acme answers late, with a rate the book no longer has.
+        return answer({ ...BOOKS.gc, rates: [rate('TEST-0100', 9_999)], readerCompany: { organizationId: 'org-gc', name: 'x' } })
+      },
+    }
+    render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    await pick('empty')
+    await pick('gc')
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme/)
+    await act(async () => {
+      releaseFirst()
+      await firstHeld
+    })
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme/)
+    expect(headline()).not.toMatch(/1,999\.80/)
+  })
+
+  it('another project starts over: nothing picked, and a read still out for the old project never shows', async () => {
+    let releaseGc: () => void = () => {}
+    const gcHeld = new Promise<void>((r) => (releaseGc = r))
+    const reads: string[] = []
+    mockPort = {
+      ...testPort,
+      read: async (a: { id: string; projectId?: string }) => {
+        reads.push(a.id)
+        await gcHeld
+        return testPort.read(a)
+      },
+    }
+    const { rerender } = render(<PriceDeltaWith projectId="project-a" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    expect(reads).toEqual(['gc'])
+    rerender(<PriceDeltaWith projectId="project-b" deltas={[d('TEST-0100', 20)]} />)
+    const sel = (await screen.findByLabelText('Price with')) as HTMLSelectElement
+    expect(sel.value).toBe('__none__')
+    await act(async () => {
+      releaseGc()
+      await gcHeld
+    })
+    expect(screen.queryByTestId('price-delta-headline')).toBeNull()
+    expect((screen.getByLabelText('Price with') as HTMLSelectElement).value).toBe('__none__')
+  })
+
+  it('a book priced on one project is gone after switching to another', async () => {
+    const { rerender } = render(<PriceDeltaWith projectId="project-a" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme/)
+    rerender(<PriceDeltaWith projectId="project-b" deltas={[d('TEST-0100', 20)]} />)
+    await screen.findByLabelText('Price with')
+    expect(screen.queryByTestId('price-delta-headline')).toBeNull()
+  })
+
+  it('another price-book service starts over too', async () => {
+    const { rerender } = render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
+    await pick('gc')
+    expect(headline()).toMatch(/^\$850\.00 with GC Acme/)
+    mockPort = { ...testPort }
+    rerender(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
+    expect(((await screen.findByLabelText('Price with')) as HTMLSelectElement).value).toBe('__none__')
+    expect(screen.queryByTestId('price-delta-headline')).toBeNull()
+  })
+
+  it('a change with no quantity lines says so, never $0.00', async () => {
+    render(<PriceDeltaWith projectId="p" deltas={[]} />)
+    await pick('gc')
+    expect(headline()).toMatch(/^This change has no quantity lines to price\./)
+    expect(headline()).not.toMatch(/\$/)
+  })
+
   it('keeps the picked book and prices again when the change’s lines change', async () => {
     const { rerender } = render(<PriceDeltaWith projectId="p" deltas={[d('TEST-0100', 20)]} />)
     await pick('gc')
