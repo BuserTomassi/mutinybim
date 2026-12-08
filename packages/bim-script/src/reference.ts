@@ -3765,10 +3765,15 @@ export interface PricedTakeoff {
   readonly noRate: readonly Record<string, unknown>[]; readonly total: Money; readonly coverage: PricingCoverage;
   readonly breakdownTotals?: PricedBreakdownTotals; readonly breakdownGaps?: readonly RateBreakdownGap[]; readonly totalProvenance: Record<string, unknown>;
 }
+export interface PricedDeltaLine {
+  readonly group: string; readonly measure: string; readonly label: string;
+  readonly quantity: number; readonly per: string; readonly unitRate: Money; readonly amount: Money;
+}
 export interface PricedDelta {
-  readonly source: { readonly id: string; readonly currency: string }; readonly total: Money;
-  readonly coverage: PricingCoverage;
-  readonly lines: readonly Record<string, unknown>[]; readonly noRate: readonly Record<string, unknown>[];
+  readonly source: { readonly id: string; readonly party: CostParty; readonly basis: string; readonly currency: string; readonly effectiveDate: string };
+  readonly lines: readonly PricedDeltaLine[];
+  readonly noRate: readonly { readonly group: string; readonly label: string }[];
+  readonly total: Money; readonly coverage: PricingCoverage;
 }
 export interface PricedTakeoffReportInput {
   readonly id: string; readonly revision: string;

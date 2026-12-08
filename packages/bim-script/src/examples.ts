@@ -122,6 +122,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["budget", "estimate", "cost", "rollup", "reconciliation", "rounding", "pin"],
   },
   {
+    name: "change-order-pricing",
+    title: "Change order priced with each party's own book",
+    builds: "Prices one change order's shared quantity lines with an owner estimate and a GC bid, each read only by its own party. A line a book has no rate for is named as unpriced, never $0. Report-only; nothing is stored in the model.",
+    topics: ["change order", "cost", "price book", "quantity delta", "owner", "gc", "no price", "5d"],
+  },
+  {
     name: "quantity-handoff",
     title: "Quantity handoff with PDF reference evidence",
     builds: "A model wall, a takeoff schedule and count, length and area from a synthetic calibrated PDF page. The length is reviewed and the other measurements stay pending.",

@@ -267,16 +267,23 @@ export default defineScript({
   },
   {
     name: "cost.priceDelta",
-    summary: "Price revision-to-revision quantity deltas privately per party for AIA-style change orders without storing money in the model.",
-    signature: "priceDelta(deltas: readonly QuantityDelta[], set: PackSet, sourceId: string, reader: ReaderParty, extra?: ReaderCostSources): PricedDelta",
-    topics: ["cost", "change order", "delta", "quantity delta", "5d"],
+    summary: "Price a change order's quantity lines (`+184 ft of 26 25 00`) with one party's private CostSourceDef, in memory. A line the book has no general rate for is listed in noRate, never priced at $0; coverage.status says complete, partial or unpriced. The change order itself carries quantities only.",
+    signature: "priceDelta(ctx: ScriptContext, deltas: readonly QuantityDelta[], sourceId: string, reader: ReaderParty, options?: PriceTakeoffOptions): PricedDelta",
+    topics: ["cost", "change order", "delta", "quantity delta", "price book", "no price", "5d"],
     example: `import { cost, defineScript } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
   reads: {},
   parameters: {},
   run(ctx) {
-    ctx.report("Delta pricing helper ready", typeof cost.priceDelta);
+    ${SAMPLE_COST_BOOK}
+    // A change order's shared lines: quantities only, never a rate.
+    const deltas = [
+      { group: "code:firm:csi_2018:26 25 00", measure: "qto.length", unit: "ft", delta: 184, label: "+184 ft of 26 25 00" },
+      { group: "code:firm:csi_2018:23 21 13", measure: "qto.length", unit: "ft", delta: 140, label: "+140 ft of 23 21 13" },
+    ];
+    const priced = cost.priceDelta(ctx, deltas, "owner-csi", "owner-1", { sources: [book] });
+    ctx.report("Change order priced", { coverage: priced.coverage.status, total: priced.total, noPrice: priced.noRate.map((l) => l.label) });
   },
 });
 `,
