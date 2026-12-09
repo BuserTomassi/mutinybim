@@ -240,16 +240,28 @@ Capture count, length and area from one calibrated PDF page as evidence separate
 
 Uses: `documents.recordReferenceMeasurement`, `documents.reviewReferenceMeasurement`, `documents.takeoffSchedule`
 
-## IFC export and import (app steps)
+## IFC export
 
 Task: ifc export
 
-IFC export and import are steps the person takes in the app, not script calls: a script can't write or read a file. Export IFC writes the last saved model as IFC 4.3 (IFC4X3_ADD2) only; there is no IFC2X3 or IFC4 output.
+A script exports IFC with `documents.exportModel(ctx, { format: "ifc" })`: the saved model as IFC 4.3 (IFC4X3_ADD2), whole model only. There is no IFC2X3 or IFC4 output.
 
-1. Make and apply the model changes with a script first: Export IFC writes the last saved model, so a preview that wasn't applied isn't in the file.
-2. Then tell the person to run Export IFC in the app (the Sheets tab, Issue group). It writes IFC 4.3 (IFC4X3_ADD2) only; if they need IFC2X3 or IFC4, say the app doesn't write it.
-3. To bring an IFC model in, the person uses Link a model in the app; a script then reads and edits around the linked reference.
-4. A script can report what the export will carry (levels, element counts) with ctx.report, but it can't make the file.
+1. Call `documents.exportModel(ctx, { format: "ifc" })`. IFC writes the whole model: a level, element, view or sheet scope is refused. It writes IFC 4.3 (IFC4X3_ADD2) only; if the person needs IFC2X3 or IFC4, say it isn't written.
+2. An export-only script writes the current saved revision: `bim_run_script` returns the file's download link or path, its counts and its warnings in `exported_files`.
+3. A script that also changes the model previews an export manifest; the file is built from the saved model after approval, so a preview that wasn't applied isn't in the file.
+4. Where the app has Export IFC set up (the Sheets tab, Issue group), a person can export there too. It writes the same IFC 4.3 of the last saved model.
+
+Uses: `documents.exportModel`, `ctx.export`
+
+## IFC import (app step)
+
+Task: ifc import
+
+Bringing an IFC model in is a step the person takes in the app, not a script call: a script can't read a file.
+
+1. Ask the person to use Link a model in the app. An app that doesn't keep linked model files shows Link a model switched off and says why.
+2. Once the model is linked, a script reads and edits around the linked reference.
+3. To send the model out as IFC, a script can make the file: search: "ifc export".
 
 Uses: `ctx.model`, `ctx.report`
 
@@ -529,7 +541,7 @@ Task: export
 
 Export model/view/sheet to GLB/OBJ/STL/IFC/DWG/DXF.
 
-1. Read the elements you want to export (`reads: { levels: true, kinds: ["part", "part_type"] }` or `kinds: "all"` for a full-building, view, or sheet export).
+1. Read the elements you want to export (`reads: { levels: true, kinds: ["part", "part_type"] }`, or `reads: { all: true }` for a full-building, view, or sheet export).
 2. Call `documents.exportModel(ctx, { format: "dwg", scope: "model", unit: "in" })` for 3D AutoCAD DWG (or `format: "dxf"`, with optional `version: "AC1018" | "AC1032"`, `mode: "3d" | "2d"`), or `scope: { view: "Level 1 Plan" }` / `scope: { sheet: "A-101" }` for 2D plan/section/sheet CAD drawings.
 3. Use `format: "glb"` (default, metres with PBR materials), `format: "obj"` (optional `unit` and `upAxis`), `format: "stl"`, `format: "ifc"`, `format: "dwg"`, or `format: "dxf"`.
 4. Export-only scripts work with no edits: `bim_run_script` executes the export and returns download links or file paths in `exported_files`.

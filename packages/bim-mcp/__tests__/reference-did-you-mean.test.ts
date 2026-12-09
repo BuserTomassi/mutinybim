@@ -92,7 +92,8 @@ describe("reference-did-you-mean", () => {
     const before = await models.head("demo");
     const answer = await reference({ stage: "exchange" }, false);
     expect(answer.recipes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "IFC export and import (app steps)", capability: expect.objectContaining({ status: "app_step" }) }),
+      expect.objectContaining({ name: "IFC import (app step)", capability: expect.objectContaining({ status: "app_step" }) }),
+      expect.objectContaining({ name: "IFC export", capability: expect.objectContaining({ status: "script_unavailable", reason: expect.stringContaining("Synthetic runner not installed") }) }),
       expect.objectContaining({ name: "CAD link", capability: expect.objectContaining({ status: "script_unavailable", reason: expect.stringContaining("Synthetic runner not installed") }) }),
     ]));
     expect(await models.head("demo")).toEqual(before);
@@ -191,10 +192,11 @@ describe("reference-did-you-mean", () => {
     expect(hits.find((h) => h.name === "route_run")).toMatchObject({ options: ["capEnd"] });
   });
 
-  it('search "IFC export" says it is an app step that writes IFC 4.3 only', async () => {
+  it('search "IFC export" says a script writes it, as IFC 4.3 only', async () => {
     const answer = await reference({ search: "IFC export" });
     const first = (answer.hits as { name: string; summary: string }[])[0];
-    expect(first?.name).toBe("IFC export and import (app steps)");
+    expect(first?.name).toBe("IFC export");
     expect(first?.summary).toContain("IFC 4.3");
+    expect(first?.summary).toContain("documents.exportModel");
   });
 });

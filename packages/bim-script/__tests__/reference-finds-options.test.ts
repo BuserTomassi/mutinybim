@@ -70,12 +70,30 @@ describe("reference-finds-options", () => {
     expect(model?.example).toContain(".find(");
   });
 
-  it.each(["IFC export", "export ifc", "ifc 4.3"])('"%s" finds the IFC entry: an app step, IFC 4.3 only, no file from a script', (query) => {
+  // #802: the IFC recipe said "a script can't write or read a file" while documents.exportModel wrote IFC.
+  it.each(["IFC export", "export ifc", "ifc 4.3"])('"%s" finds the IFC export entry: a script call, IFC 4.3 only', (query) => {
     const hit = searchReference(query)[0];
-    expect(hit?.name).toBe("IFC export and import (app steps)");
+    expect(hit?.name).toBe("IFC export");
     expect(summaryOf(hit)).toContain("IFC 4.3");
-    expect(summaryOf(hit)).toContain("can't write");
-    expect(KIT_RECIPES.find((r) => r.name === hit?.name)?.steps.join(" ")).toContain("Export IFC");
+    expect(summaryOf(hit)).toContain("documents.exportModel");
+    expect(summaryOf(hit)).not.toContain("can't write");
+    const recipe = KIT_RECIPES.find((r) => r.name === hit?.name);
+    expect(recipe?.uses).toContain("documents.exportModel");
+    expect(recipe?.example).toContain('format: "ifc"');
+    expect(recipe?.steps.join(" ")).toContain("Export IFC");
+  });
+
+  it.each(["import ifc", "ifc import", "link a model"])('"%s" finds the IFC import entry: an app step, no file read by a script', (query) => {
+    const hit = searchReference(query)[0];
+    expect(hit?.name).toBe("IFC import (app step)");
+    expect(summaryOf(hit)).toContain("can't read");
+  });
+
+  // #802: the runner refuses `reads: { kinds: "all" }` (kinds is a list); the whole model is `reads: { all: true }`.
+  it("no recipe tells an agent to read kinds: \"all\"", () => {
+    const naming = KIT_RECIPES.filter((r) => /kinds: "all"/.test([...r.steps, r.example].join(" "))).map((r) => r.name);
+    expect(naming).toEqual([]);
+    expect(KIT_RECIPES.find((r) => r.name === "Export 3D/DWG")?.steps.join(" ")).toContain("reads: { all: true }");
   });
 
   it("routes.along routes conduit (not tray), and routes.conduit and routes.ductBank are found by their trade words", () => {
