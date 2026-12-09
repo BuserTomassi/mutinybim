@@ -399,6 +399,15 @@ function classRefusal(classId: string, el: CoreElement | ClassifiedElement): str
 
 const sameVec = (a: Vec2, b: Vec2): boolean => a.x === b.x && a.y === b.y;
 
+/** A thickness as stored: to 0.1 mm. */
+const roundThickness = (mm: number): number => Math.round(mm * 10) / 10;
+
+/** A wall at a new thickness, rounded to 0.1 mm. A wall placed by a face keeps that face where it is; its centreline moves with the new thickness. */
+function withWallThickness(wall: Extract<CoreElement, { kind: "wall" }>, thicknessMm: number): CoreElement {
+  const thick = { ...wall, thickness: roundThickness(thicknessMm) };
+  return thick.placement ? placed(thick, thick.placement) : thick;
+}
+
 /** The element with `placement` written and its flat fields mirrored, so a reader that knows only the flat fields sees the same geometry. */
 function placed(el: CoreElement, p: GeometricPlacement): CoreElement {
   const r = (v: Vec2): Vec2 => roundVec(v);
@@ -603,11 +612,34 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
             if (wrong) refuse("invalid_value", `${type.name} is a type for ${type.forKinds.map((k) => `${k}s`).join(" and ")}; ${coreElementName(wrong)} is a ${wrong.kind}`, [wrong.id]);
           }
         }
+        // A wall takes its new type's name, and its drawn thickness when the type states one (as drawing a wall of that type would).
+        // A wall that already has this type keeps the thickness it has, so retyping a mixed selection never undoes a hand-set thickness.
+        const newType = command.typeId === null ? null : (working[asElementId(command.typeId)] ?? reader.find(asElementId(command.typeId)));
+        const wallLabel = newType?.kind === "element_type" ? newType.name : null;
+        const drawnThickness = command.typeId === null ? undefined : starterElementType(command.typeId)?.size?.thicknessMm;
+        let resized = 0;
         for (const el of targets) {
           const base = current(el);
-          write(el, command.typeId === null ? without(base, "typeId") : { ...base, typeId: asElementId(command.typeId) });
+          if (command.typeId === null) {
+            const cleared = without(base, "typeId");
+            // An untyped wall reads as a plain wall again, as one drawn without a type does.
+            write(el, cleared.kind === "wall" && base.typeId !== undefined ? { ...cleared, wallType: "Wall" } : cleared);
+            continue;
+          }
+          const typed = { ...base, typeId: asElementId(command.typeId) };
+          if (typed.kind !== "wall") {
+            write(el, typed);
+            continue;
+          }
+          const named = wallLabel === null ? typed : { ...typed, wallType: wallLabel };
+          if (drawnThickness === undefined || base.typeId === command.typeId) write(el, named);
+          else {
+            if (roundThickness(drawnThickness) !== typed.thickness) resized++;
+            write(el, withWallThickness(named, drawnThickness));
+          }
         }
-        summary = command.typeId === null ? `Cleared the type of ${plural(targets.length, "element")}` : `Set the type of ${plural(targets.length, "element")}${adopted ? `. ${adopted}` : ""}`;
+        const resizedWords = drawnThickness !== undefined && resized > 0 ? `; ${resized === 1 ? "the wall is" : `the ${resized} walls are`} now ${fineLengthText(roundThickness(drawnThickness), unitSystemOf(model))} thick` : "";
+        summary = command.typeId === null ? `Cleared the type of ${plural(targets.length, "element")}` : `Set the type of ${plural(targets.length, "element")}${resizedWords}${adopted ? `. ${adopted}` : ""}`;
         break;
       }
       case "set_element_values": {
@@ -714,15 +746,12 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
       }
       case "set_element_thickness": {
         const targets = core();
-        const t = Math.round(command.thicknessMm * 10) / 10;
+        const t = roundThickness(command.thicknessMm);
         for (const el of targets) {
           const base = current(el);
           if (base.kind === "slab") write(el, { ...base, thickness: t });
-          else if (base.kind === "wall") {
-            const thick = { ...base, thickness: t };
-            // A wall placed by a face keeps that face where it is; its centreline moves with the new thickness.
-            write(el, thick.placement ? placed(thick, thick.placement) : thick);
-          } else refuse("wrong_kind", `${coreElementName(el)} has no thickness to set; floors and walls do`, [el.id]);
+          else if (base.kind === "wall") write(el, withWallThickness(base, t));
+          else refuse("wrong_kind", `${coreElementName(el)} has no thickness to set; floors and walls do`, [el.id]);
         }
         summary = `Set ${plural(targets.length, "element")} to ${fineLengthText(t, unitSystemOf(model))} thick`;
         break;
