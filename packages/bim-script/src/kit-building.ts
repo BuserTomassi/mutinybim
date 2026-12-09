@@ -1331,6 +1331,16 @@ export const building = {
     const ids = typeof elementIds === "string" ? [elementIds] : [...elementIds];
     ctx.edit({ type: "set_element_values", elementIds: ids, values: { [MATERIAL_ID_KEY]: materialId } });
   },
+  /**
+   * Give one or more elements a type (a type id the model has, or a starter
+   * type an add-on ships, which comes with the change), or clear it with null.
+   * A wall takes the type's name, and its drawn thickness when the type states
+   * one (a face-placed wall keeps its face); clearing keeps the thickness.
+   */
+  setType(ctx: ScriptContext, elementIds: string | readonly string[], typeId: string | null): void {
+    const ids = typeof elementIds === "string" ? [elementIds] : [...elementIds];
+    ctx.edit({ type: "set_element_type", elementIds: ids, typeId });
+  },
   /** Pin / lock elements (building, structure, parts, or MEP runs) so edits leave them alone. */
   lock(ctx: ScriptContext, elementIds: string | readonly string[], reason = "Pinned by script"): void {
     const ids = typeof elementIds === "string" ? [elementIds] : [...elementIds];
