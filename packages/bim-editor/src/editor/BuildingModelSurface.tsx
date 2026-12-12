@@ -1,13 +1,12 @@
 'use client'
 
-import { SheetLinkedRecords } from './views-sheets/SheetLinkedRecords'
 import { confirmedExportSource } from './export-3d/saved-export-source'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement } from 'react'
 import { clientOnly as dynamic } from '@permitzip/bim-editor/client-only'
 import { useEditorNavigation } from '@permitzip/bim-editor/host'
 import { toast } from 'sonner'
 import { Check, ChevronDown, Compass, Focus, RefreshCw, Sparkles, TableProperties, Wind, X, ArrowLeft } from 'lucide-react'
-import { AUTO_TAG_CATEGORIES, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, ingestDemGridToLocalPoints, planAutoTags, portInfo, resolveViewProps, runLabel, siteOf, siteOriginFromElement, type CategoryId, type Command, type RunFitting, type RunSegment, SYSTEM_KINDS, displayContextOf, documentIndex, viewCamera3d, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf } from '@permitzip/bim-kernel'
+import { AUTO_TAG_CATEGORIES, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, ingestDemGridToLocalPoints, planAutoTags, portInfo, resolveViewProps, runLabel, siteOriginFromElement, type CategoryId, type Command, type RunFitting, type RunSegment, SYSTEM_KINDS, displayContextOf, documentIndex, viewCamera3d, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf } from '@permitzip/bim-kernel'
 import type { AtmosphereControlsValue } from './lighting/AtmosphereControlsPopover'
 import { atmosphereControlsFromView, viewAtmosphereFromControls } from './lighting/view-atmosphere-adapter'
 import { useRenderExportController } from './lighting/useRenderExportController'
@@ -133,6 +132,7 @@ const DeleteConfirmDialog = dynamic(() => import('./DeleteConfirmDialog').then((
 const CodeStudyModelLinkHost = dynamic(() => import('./code-study/CodeStudyModelLinkHost').then((m) => m.CodeStudyModelLinkHost), { ssr: false })
 const SectionCutOverlay = dynamic(() => import('./views-sheets/SectionCutOverlay').then((m) => m.SectionCutOverlay), { ssr: false })
 const SheetBlockFreshnessChip = dynamic(() => import('./blocks/SheetBlockFreshnessChip').then((m) => m.SheetBlockFreshnessChip), { ssr: false, loading: () => <LoadingLine label="Checking the sheet's blocks…" /> })
+const SheetLinkedRecords = dynamic(() => import('./views-sheets/SheetLinkedRecords').then((m) => m.SheetLinkedRecords), { ssr: false })
 const VersionsDialog = dynamic(() => import('./versions/VersionsDialog').then((m) => m.VersionsDialog), { ssr: false })
 const AtmosphereControlsPopover = dynamic(() => import('./lighting/AtmosphereControlsPopover').then((m) => m.AtmosphereControlsPopover), { ssr: false })
 const RenderExportDialog = dynamic(() => import('./lighting/RenderExportDialog').then((m) => m.RenderExportDialog), { ssr: false })
@@ -201,7 +201,7 @@ import { addOns, loadAddOns } from '../contracts/building-model/add-ons'
 import { MemoRibbon, useStableCommands, useStableRibbonTabs } from './ribbon/stable-ribbon'
 import { useModelPacks } from './state/use-model-packs'
 import { buildingModelQuickCommands, buildingModelRibbon, PROJECTION_SHORTCUT, type BoxCategory, type BuildingModelTool, type RibbonSelection } from './building-model-ribbon'
-import { OrientationControls } from './orientation/OrientationControls'
+const OrientationControls = dynamic(() => import('./orientation/OrientationControls').then((m) => m.OrientationControls), { ssr: false })
 import { OrbitPointMarker } from './orientation/OrbitPointMarker'
 import { OrbitPointClicks } from './orbit-point'
 import { walkKeyAction, WALKING_HINT } from './walk-keys'
@@ -5493,7 +5493,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                   <AtmosphereControlsPopover
                     value={atmosphereControls}
                     onChange={applyAtmosphereControls}
-                    site={model ? siteOf(model) : undefined}
+                    site={site}
                     align="end"
                     className="bg-background/95 shadow-xs"
                     realistic={liveStyle === 'realistic'}
@@ -5534,7 +5534,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     onOpenRenderExport={viewer ? () => setRenderExportOpen(true) : undefined}
                     onOpenSiteContext={canEdit && model ? () => setSiteContextOpen(true) : undefined}
                     onOpenDecals={canEdit && model ? () => setDecalPlacementOpen(true) : undefined}
-                    decalCount={model ? (siteOf(model).visualContext?.decals?.length ?? 0) : 0}
+                    decalCount={site.visualContext?.decals?.length ?? 0}
                   />
                   <RenderExportDialog
                     {...renderExport}
@@ -5549,12 +5549,12 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     onOpenChange={setSiteContextOpen}
                     hideTrigger
                     disabled={!canEdit || !model}
-                    initialOrigin={model ? siteOriginFromElement(siteOf(model)) : null}
+                    initialOrigin={siteOriginFromElement(site)}
                     siteContextPort={host.data.siteContext}
                     className="bg-background/95 shadow-xs"
                     onApply={(payload) => {
                       if (!canEdit || !model) return
-                      const currentSite = siteOf(model)
+                      const currentSite = site
                       const prevCtx = currentSite.visualContext ?? {}
                       const nextOrigin = {
                         latitudeDeg: payload.latitudeDeg,
@@ -5626,7 +5626,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     onOpenChange={setDecalPlacementOpen}
                     hideTrigger
                     disabled={!canEdit || !model}
-                    decals={model ? (siteOf(model).visualContext?.decals ?? []) : []}
+                    decals={site.visualContext?.decals ?? []}
                     className="bg-background/95 shadow-xs"
                     onSaveDecals={(nextDecals) => {
                       if (!canEdit || !model) return
@@ -5722,7 +5722,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             }}
             onScatterAsset={(asset) => {
               if (!canEdit) return
-              const currentSite = siteOf(model)
+              const currentSite = site
               const prevCtx = currentSite.visualContext ?? {}
               const existingGroups = prevCtx.scatterGroups ?? []
               const groupId = `scatter-${asset.id.replace(/[^a-zA-Z0-9_-]+/g, '-')}`

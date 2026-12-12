@@ -267,9 +267,9 @@ export default defineScript({
   },
   {
     name: "cost.priceDelta",
-    summary: "Price a change order's quantity lines (`+184 ft of 26 25 00`) with one party's private CostSourceDef, in memory. A line the book has no general rate for is listed in noRate, never priced at $0; coverage.status says complete, partial or unpriced. The change order itself carries quantities only.",
+    summary: "Price a change order's quantity lines (`+184 ft of 26 25 00`) with one party's private CostSourceDef, in memory. A line the book has no general rate for is listed in noRate, never priced at $0; coverage.status says complete, partial or unpriced. The change order itself carries quantities only. Supply classification separately from size; without it, only the full group and measure can match.",
     signature: "priceDelta(ctx: ScriptContext, deltas: readonly QuantityDelta[], sourceId: string, reader: ReaderParty, options?: PriceTakeoffOptions): PricedDelta",
-    topics: ["cost", "change order", "delta", "quantity delta", "price book", "no price", "5d"],
+    topics: ["cost", "change order", "delta", "quantity delta", "price book", "no price", "5d", "classification", "size"],
     example: `import { cost, defineScript } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
@@ -559,6 +559,13 @@ export default defineScript({
     topics: ["units", "airflow", "cfm", "quantity"],
   },
   {
+    name: "units.parse",
+    summary: "Read a displayed quantity as a measure. Choose the system that printed the text. Bare lengths use feet for imperial and millimetres for metric.",
+    signature: 'parse(text: string, kind: string, unitSystem: "imperial" | "metric"): Measure',
+    example: layout(`    const width = units.parse("1 524 mm", "length", "metric");\n    ctx.report("Width in feet", units.in_(width, "ft"));`),
+    topics: ["units", "parse", "schedule", "thousands", "metric", "imperial"],
+  },
+  {
     name: "units.in_",
     summary: "A measure's value in a unit (`units.in_(width, \"in\")` is 24 for a 24 in width).",
     signature: "in_(m: Measure, unit: string): number",
@@ -764,6 +771,13 @@ export default defineScript({
     topics: ["branch", "tee", "tap", "wye", "takeoff", "vertical drop", "top face", "bottom face", "pumped", "force main"],
   },
   {
+    name: "routes.continueToSide",
+    summary: "Continues an existing open end toward the side of another run with a takeoff. For a short level gap, the kernel can shorten the existing straight piece and add a full-length connecting piece in the same edit. It does not silently snap a skewed pipe.",
+    signature: "continueToSide(ctx: ScriptContext, spec: { segment: string; end: \"start\" | \"end\"; trunk: string; id?: string }): void",
+    example: KIT_EXAMPLE_SOURCES["short-pipe-takeoff"]!,
+    topics: ["continue", "existing open end", "short gap", "tap", "takeoff", "connect to side"],
+  },
+  {
     name: "routes.removeBranch",
     summary: "Cleanly removes a routed branch — its segments, elbows/transitions/caps, and its hosted trunk takeoff (`tap`, `tee`, or `wye`) — while leaving the trunk intact and freeing connected part connectors.",
     signature: "removeBranch(ctx: ScriptContext, spec: { from: string | RouteHandle | { part: string | { id: string }; connector: string }; includeSubBranches?: boolean; policy?: \"disconnect\" | \"cascade\" }): { removedIds: readonly string[]; segmentIds: readonly string[]; fittingIds: readonly string[]; takeoffIds: readonly string[]; trunkIds: readonly string[]; freedParts: readonly { partId: string; connectorId: string }[] }",
@@ -793,7 +807,7 @@ export default defineScript({
   },
   {
     name: "routes.legalAngles",
-    summary: "Returns the legal plan headings and discrete elbow turn angles (`allowsAnyAngle`, `turnAnglesDeg`, `planStepsDeg`, `headingsDeg`, `maxTurnDeg`) for any pipe, duct, or conduit run.",
+    summary: "Returns the legal plan headings and discrete elbow turn angles (`allowsAnyAngle`, `turnAnglesDeg`, `planStepsDeg`, `headingsDeg`, `maxTurnDeg`) for any pipe, duct, or conduit run. A level pipe leg drawn off those headings can get a suggested plan offset, with an available elbow and approximate segment lengths. Check the revised whole route before applying.",
     signature: "legalAngles(spec: RunAngleConstraintsInput): LegalRunAngles",
     example: route(`    const legal = routes.legalAngles({ domain: "pipe", systemKind: "domestic_cold_water", size: routes.pipe(units.in(2), "copper") });\n    ctx.report("legal", legal);`),
     topics: ["route angles", "elbow angles", "snap", "legal angles", "piping", "duct", "conduit"],
@@ -1107,7 +1121,7 @@ export default defineScript({
   },
   {
     name: "building.roof",
-    summary: "A flat, single-slope shed, two-slope gable, or four-slope hip roof (`architecture.roof`) with optional `form`, `slopeRise`, `slopeDirectionDeg`, `baseOffset`, and `material`; returns its id.",
+    summary: "A flat, single-slope shed, two-slope gable, or four-slope hip roof (`architecture.roof`) with optional `form`, `slopeRise`, `slopeDirectionDeg`, `baseOffset`, and `material`; returns its id. Form, slope and base offset are read only when the roof is made: a later set_element_values on them is refused, so make the roof again to change them.",
     signature: "roof(ctx: ScriptContext, spec: Omit<ChainSpec, \"closed\" | \"topLevel\" | \"topOffset\" | \"top\" | \"base\"> & { readonly form?: \"flat\" | \"shed\" | \"gable\" | \"hip\"; readonly slopeRise?: number; readonly slopeDirectionDeg?: number; readonly baseOffset?: Measure }): string",
     example: layout(`    building.roof(ctx, { level: "L2", form: "gable", slopeRise: 0.5, slopeDirectionDeg: 90, points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(30), y: units.ft(0) }, { x: units.ft(30), y: units.ft(20) }, { x: units.ft(0), y: units.ft(20) }], thickness: units.in(8), material: "architecture.asphalt_shingle" });`),
     topics: ["roof", "gable", "hip", "shed", "slope", "metal roof", "architecture", "material"],
@@ -1261,10 +1275,10 @@ export default defineScript({
   },
   {
     name: "building.door",
-    summary: "A door in a wall, its centre `along` the wall from its start; returns its id. Supports `operation` (all IFC4 types: `SINGLE_SWING_LEFT`, `SINGLE_SWING_RIGHT`, `DOUBLE_DOOR_SINGLE_SWING`, `DOUBLE_SWING_LEFT`/`RIGHT`, `DOUBLE_DOOR_DOUBLE_SWING`, `SLIDING_TO_LEFT`/`RIGHT`, `DOUBLE_DOOR_SLIDING`, `FOLDING_TO_LEFT`/`RIGHT`, `DOUBLE_DOOR_FOLDING`, `ROLLINGUP`, `REVOLVING`, `SWING_FIXED_LEFT`/`RIGHT`, plus lowercase aliases like `double`, `sliding_left`, `overhead`), `hinge` (`\"left\" | \"right\"`), `swing` (`\"inward\" | \"outward\"`) / `side` (`1 | -1`), `handing` (`\"LH\" | \"RH\" | \"LHR\" | \"RHR\"`), `fireRating`, and `frameDepth`.",
+    summary: "A door in a wall with its centre `along` the wall from its start. Returns its id. For a glazed balcony door use `glazedLeaf: true` on a left- or right-hinged single swing door. The moving leaf gets one transparent glass pane and the frame keeps its material. Omit to inherit from the door type or use false for an opaque leaf. Supports `operation` (all IFC4 types: `SINGLE_SWING_LEFT`, `SINGLE_SWING_RIGHT`, `DOUBLE_DOOR_SINGLE_SWING`, `DOUBLE_SWING_LEFT`/`RIGHT`, `DOUBLE_DOOR_DOUBLE_SWING`, `SLIDING_TO_LEFT`/`RIGHT`, `DOUBLE_DOOR_SLIDING`, `FOLDING_TO_LEFT`/`RIGHT`, `DOUBLE_DOOR_FOLDING`, `ROLLINGUP`, `REVOLVING`, `SWING_FIXED_LEFT`/`RIGHT`, plus lowercase aliases like `double`, `sliding_left`, `overhead`), `hinge` (`\"left\" | \"right\"`), `swing` (`\"inward\" | \"outward\"`) / `side` (`1 | -1`), `handing` (`\"LH\" | \"RH\" | \"LHR\" | \"RHR\"`), `fireRating`, and `frameDepth`. Face along the host wall from start to end. `inward` opens to your left (`side: 1`) and `outward` to your right (`side: -1`), regardless of which side contains the room. From `(0, 0)` to `(10, 0)`, left is +Y. Reverse the wall and left is −Y. An explicit `side` overrides `swing`. Schedules use classes: [\"arch.door\"] and the fire_rating column, not category: door.",
     signature: "door(ctx: ScriptContext, spec: DoorSpec): string",
-    example: layout(`${WALLS}\n    building.door(ctx, { wall: walls.element(1), along: units.ft(5), width: units.in(36), height: units.in(84), mark: "101", operation: "SINGLE_SWING_RIGHT", swing: "inward" });\n    building.door(ctx, { wall: walls.element(3), along: units.ft(10), width: units.ft(6), height: units.ft(7), mark: "102", operation: "DOUBLE_DOOR_SINGLE_SWING", swing: "outward" });`),
-    topics: ["door", "opening", "architecture", "swing", "handing", "operation", "double door", "sliding door", "overhead door"],
+    example: layout(`${WALLS}\n    building.door(ctx, { wall: walls.element(1), along: units.ft(5), width: units.in(36), height: units.in(84), mark: "101", operation: "SINGLE_SWING_RIGHT", swing: "inward", glazedLeaf: true });\n    building.door(ctx, { wall: walls.element(3), along: units.ft(10), width: units.ft(6), height: units.ft(7), mark: "102", operation: "DOUBLE_DOOR_SINGLE_SWING", swing: "outward" });`),
+    topics: ["door", "opening", "architecture", "swing", "handing", "operation", "double door", "sliding door", "overhead door", "glass door", "glazed swing door", "door glazing", "balcony door", "glazedLeaf"],
   },
   {
     name: "building.flipDoor",
@@ -1651,7 +1665,7 @@ export default defineScript({
   },
   {
     name: "documents.schedule",
-    summary: "A schedule view; returns its id. Give `classes` (any class `documents.scheduleFields(ctx)` lists, including `mep.load_point` and `mep.pipe` with provider fields) with `columns` as plain field-path strings (`[\"number\", \"name\", \"area\"]`) OR full `ScheduleColumn` objects (`{ id, kind: \"field\" | \"parameter\" | \"formula\" | \"aggregate\", path?, expression?, fn?, relationship?, heading?, total? }` — formula expressions MUST wrap field paths in curly braces like `\"{area} * 1\"` with optional `unit`, never bare identifiers or `{ field: \"...\" }`), OR pass `category` + string `columns` (`[\"mark\", \"type_name\", \"level\"]`) for a one-category list. Supports optional `graphics` (`SheetTableGraphics`: `border`, `rowDivider`, `columnDivider`, `headerFill`, `zebraStripe`, `titleAlign`, `textSizeMm`, `maxWidthMm`, `cellPaddingMm`) and optional `footerNotes` printed below the table / grand totals. Put it on a sheet with `documents.place`; edit later with `documents.editSchedule`.",
+    summary: "A schedule view; returns its id. Give `classes` (any class `documents.scheduleFields(ctx)` lists, including `mep.load_point` and `mep.pipe` with provider fields) with `columns` as plain field-path strings (`[\"number\", \"name\", \"area\"]`) OR full `ScheduleColumn` objects (`{ id, kind: \"field\" | \"parameter\" | \"formula\" | \"aggregate\", path?, expression?, fn?, relationship?, heading?, total? }` — formula expressions MUST wrap field paths in curly braces like `\"{area} * 1\"` with optional `unit`, never bare identifiers or `{ field: \"...\" }`), OR pass `category` + string `columns` (`[\"mark\", \"type_name\", \"level\"]`) for a one-category list. Supports optional `graphics` (`SheetTableGraphics`: `border`, `rowDivider`, `columnDivider`, `headerFill`, `zebraStripe`, `titleAlign`, `textSizeMm`, `maxWidthMm`, `cellPaddingMm`) and optional `footerNotes` printed below the table / grand totals. For a formula column, `round({width}, 1 ft)` rounds half steps away from zero (42 in becomes 4 ft). Place the schedule with `documents.place` and edit it with `documents.editSchedule`.",
     signature: `schedule(ctx: ScriptContext, spec: { name: string; category: ScheduleCategory; columns: readonly string[]; title?: string; itemize?: boolean; graphics?: ${TABLE_GRAPHICS_TYPE}; footerNotes?: readonly string[]; id?: string } | { name: string; classes: readonly string[]; columns: readonly (string | ScheduleColumn)[]; levels?: readonly string[]; filters?: readonly ScheduleFilter[]; sort?: readonly (string | { path: string; direction: "asc" | "desc" })[]; groups?: readonly (string | { path: string; header?: boolean; footer?: boolean; totals?: boolean })[]; totals?: boolean; itemize?: boolean; includeSubclasses?: boolean; graphics?: ${TABLE_GRAPHICS_TYPE}; footerNotes?: readonly string[]; id?: string }): string`,
     example: layout(`${UNIT}\n    const rooms = documents.schedule(ctx, { name: "Room schedule", classes: ["arch.room"], columns: ["number", "name", "area", { id: "double_area", kind: "formula", expression: "{area} * 2", heading: "2x Area" }], sort: ["number"], totals: true, graphics: { headerFill: "light", zebraStripe: true, titleAlign: "left" } });\n    const equipmentSchedule = documents.schedule(ctx, { name: "Equipment schedule", category: "mechanical_equipment", columns: ["mark", "type_name", "level"], graphics: { border: "box", headerFill: "light" } });\n    const sheet = documents.sheet(ctx, { number: "A-601", name: "Schedules" });\n    documents.place(ctx, sheet, rooms, { x: units.mm(150), y: units.mm(400) });\n    documents.place(ctx, sheet, equipmentSchedule, { x: units.mm(450), y: units.mm(400) });`),
     topics: ["schedule", "make a schedule", "schedule columns", "schedule formula", "formula column", "curly braces", "room schedule", "space schedule", "equipment schedule", "table", "classes", "table graphics", "zebra stripe", "header fill", "border"],
@@ -3723,7 +3737,7 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
       "An uncaught kernel refusal stops the run. bim_run_script returns { status: \"stopped\", code: \"step_refused\", message, kernel_code, element_ids, nothing_changed: true }. Syntax, runtime and kit helper errors use script_error.",
       "Branch on kernel_code. With already_exists, choose a fresh ID with ctx.id(). With element_not_found, check the ID and the script's reads. For wrong_kind, invalid_value or unsupported_geometry, read the message to see what the request needs.",
       "element_ids names the elements the kernel reported. Use bim_query_elements({ ids }) to inspect those that exist on the model. A stopped script may name an ID it generated during the run, since the edits have yet to be applied.",
-      "A refusal during full-model preflight appears as has_issues with the same fields. When bim_check_output returns a refused batch, that batch also includes kernel_code and element_ids.",
+      "A refusal during full-model preflight appears as has_issues with the same fields. When bim_check_output returns a refused batch, that batch also includes kernel_code and element_ids. For a creation ID left out of the reads, already_exists suggests reads.ids or the read for the kind the script requested. It does not print the existing element's kind.",
       "Inside a script, call scriptRefusalOf(err) in a catch. A refused edit leaves the script's model unchanged, so the script can recover and continue.",
     ],
     uses: ["scriptRefusalOf", "ctx.edit", "ctx.id"],
@@ -4147,10 +4161,11 @@ export const KIT_RECIPES: readonly KitRecipe[] = [
       "Inspect exact class IDs and field paths first with `documents.scheduleFields(ctx)` (lists all classes) and `documents.scheduleFields(ctx, [\"mep.plumbing_fixture\"])` (lists that class's fields and relationships).",
       "For `classes` schedules, each entry in `columns` is either a plain field-path string (`\"mark\"`, `\"type_name\"`, `\"own.dfu\"`) OR a full `ScheduleColumn` object `{ id, kind, ... }` — never `{ field: \"...\" }`.",
       "Formula columns (`kind: \"formula\"`) MUST wrap field paths in curly braces inside `expression` (e.g. `expression: \"{own.mbh} * 1000\"` or `expression: \"{area} * 2\"`) and respect dimensional units; bare unbraced names fail formula compilation.",
+      "For Fahrenheit rounding, use `degF` for a standalone absolute temperature and `delta_degF` for a difference. In `round(72.5 degF, 1 °F)` the step is a difference and the result is 73 °F. Use explicit differences in conditional steps, such as `if(true, 1 delta_degF, 2 delta_degF)`.",
       "For simple single-category lists (`plumbing_fixture`, `mechanical_equipment`, `pipe`, `duct`), pass `{ name, category, columns: [\"mark\", \"type_name\", \"level\"] }` with plain string column names.",
     ],
     uses: ["documents.scheduleFields", "documents.schedule", "documents.scheduleRows"],
-    topics: ["schedule", "schedule columns", "schedule formula", "formula syntax", "curly braces", "documents.schedule", "schedule error", "aggregate"],
+    topics: ["schedule", "schedule columns", "schedule formula", "formula syntax", "curly braces", "documents.schedule", "schedule error", "aggregate", "Fahrenheit", "round temperature", "temperature difference"],
     example: layout(`${UNIT}\n    const fields = documents.scheduleFields(ctx, ["arch.room"])[0]?.fields.map((f) => f.path) ?? [];\n    const sched = documents.schedule(ctx, { name: "Room Area Schedule", classes: ["arch.room"], columns: ["number", "name", { id: "area", kind: "field", path: "area", heading: "Area", total: true }, { id: "area_double", kind: "formula", expression: "{area} * 2", heading: "2x Area" }], sort: ["number"], totals: true });\n    ctx.report("Schedule", { sched, fieldCount: fields.length });`),
   },
   {

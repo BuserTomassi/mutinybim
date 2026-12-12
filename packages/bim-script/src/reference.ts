@@ -1814,7 +1814,7 @@ export interface GhostPlacement { readonly key: string; readonly roomId: string;
 export interface ProposerRequest { readonly typeId: string; readonly roomIds: readonly string[]; readonly options?: Readonly<Record<string, unknown>> }
 export interface ProposerAnswer { readonly ghosts: readonly GhostPlacement[]; readonly summary: string; readonly passes: boolean; readonly notes: readonly string[] }
 /** A schedule column beyond a plain field path: a formula, an aggregate over a relationship, a part parameter. */
-export interface ScheduleColumn { readonly id: string; readonly kind: "field" | "parameter" | "formula" | "aggregate"; readonly path?: string; readonly expression?: string; readonly fn?: string; readonly relationship?: string; readonly heading?: string; readonly total?: boolean }
+export interface ScheduleColumn { readonly id: string; readonly kind: "field" | "parameter" | "formula" | "aggregate"; readonly path?: string; readonly expression?: string; readonly unit?: string; readonly fn?: string; readonly relationship?: string; readonly heading?: string; readonly total?: boolean }
 export interface ScheduleFilter { readonly path: string; readonly op: "equals" | "not_equals" | "contains" | "greater_than" | "less_than" | "present" | "absent"; readonly value?: string }
 /** One schedule row: cells by column id (SI by default, or display-unit numbers when units: "display"), and display formatted strings in the schedule's display units. */
 export interface ScheduleRow { readonly key: string; readonly element: string; readonly elements?: readonly string[]; readonly cells: Readonly<Record<string, number | string | boolean | null>>; readonly display: Readonly<Record<string, string>> }
@@ -2107,7 +2107,7 @@ export type WindowPartitioning = "SINGLE_PANEL" | "DOUBLE_PANEL_VERTICAL" | "DOU
 export interface FloorOpeningSpec { floor: string; center: PlanPoint; diameter?: Measure; width?: Measure; depth?: Measure }
 export interface OpeningSpec { wall: string; along: Measure; width?: Measure; height?: Measure; sill?: Measure; side?: 1 | -1; typeId?: string; mark?: string; material?: string; frameDepth?: Measure; external?: boolean; values?: Record<string, string | number | boolean>; id?: string }
 export interface WallOpeningSpec extends OpeningSpec { diameter?: Measure }
-export interface DoorSpec extends OpeningSpec { operation?: DoorOperation; hinge?: "left" | "right"; swing?: DoorSwing; handing?: DoorHanding; fireRating?: string }
+export interface DoorSpec extends OpeningSpec { operation?: DoorOperation; hinge?: "left" | "right"; swing?: DoorSwing; handing?: DoorHanding; fireRating?: string; glazedLeaf?: boolean }
 export interface WindowSpec extends OpeningSpec { partitioning?: WindowPartitioning }
 export interface PlacedPart { readonly id: string; connector(connectorId: string): RouteEnd }
 export type SystemLinePattern = "solid" | "dashed" | "dotted" | "dash_dot" | "dash_dot_dot" | "dash_dot_dot_dot" | "long_dash";
@@ -3252,7 +3252,7 @@ export interface ScriptDetailImpact {
 export interface GraphEdge { readonly from: NodeRef; readonly to: NodeRef; readonly kind: string; readonly cause: string }
 export interface RankedItem { readonly node: NodeRef; readonly label: string; readonly cause: string; readonly weight: number; readonly edges?: readonly GraphEdge[] }
 export interface RankedAnswer { readonly items: readonly RankedItem[]; readonly more: number; readonly empty?: string }
-export interface QuantityDelta { readonly measure: string; readonly group: string; readonly delta: number; readonly unit: string; readonly label: string }
+export interface QuantityDelta { readonly measure: string; readonly group: string; readonly classification?: { readonly system: string; readonly code: string }; readonly delta: number; readonly unit: string; readonly label: string }
 export interface DependsOnAnswer extends RankedAnswer { readonly quantityDeltas: readonly QuantityDelta[] }
 export interface RecordDecisionInput {
   readonly determinationId?: string;

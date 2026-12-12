@@ -971,6 +971,7 @@ async function checked(helpers: ScriptToolHost, run: RunOnModel, clashOptions?: 
   let reportClashes: (() => Promise<ClashReport>) | undefined;
   const check = checkScriptOutput(run.head, output, {
     features: run.slice.features,
+    slice: run.slice,
     ...(clashOptions && output.kind === "edits" && output.steps > 0
       ? {
           onAfterEdits: (after, touchedIds) => {
@@ -1538,7 +1539,7 @@ const referenceIndex = (keepsScripts: boolean, reads = scriptAddOnReads()) => ({
     parts: "Define: parts.part + ctx.parts.define; place: equipment.place",
     reads: "reads: walls for spaces; segments/fittings/systems for routes",
     provenance: "strictProvenance; blocking_decisions: ctx.decisions.supersede",
-    native_first: "Native live views: documents.diagram, documents.schedule/formSchedule, documents.placeLegend, cost.takeoff — not hand-drawn schematics/tables",
+    native_first: "documents.diagram/schedule/formSchedule/placeLegend, cost.takeoff, not hand-drawn schematics/tables",
     see_values: "ctx.report:50/16KB; await",
     units: "Kit:units.*; ctx.edit:mm",
   },
@@ -2097,9 +2098,10 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             const policy = session.upgradePolicy();
             const features = sliceFeatures(policy);
             const head = session.model();
+            let slice: ModelSlice | undefined;
             if (checkedReads) {
               const reads = checkedReads;
-              const slice = await scriptReadSlice(head, (model, arrivalLevelReaders) =>
+              slice = await scriptReadSlice(head, (model, arrivalLevelReaders) =>
                 sliceModel(model, reads, args.selection ?? [], features, {}, { arrivalLevelReaders }),
                 scopedSurfaceReader(helpers, extra, modelArgs, head), { source: checkedSource, reads });
               body.reads = sliceSummary(slice);
@@ -2107,7 +2109,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             if (args.output) {
               const output = withModelStatePacks(head, () => parseScriptOutput(args.output));
               if (output.kind === "part_types") await drawingEngine(helpers);
-              const check = withModelStatePacks(head, () => checkScriptOutput(head, output, { features }));
+              const check = withModelStatePacks(head, () => checkScriptOutput(head, output, { features, ...(slice ? { slice } : {}) }));
               const outWarnings = check.kind === "edits" && check.warnings ? check.warnings : [];
               body.output = {
                 status: check.ok ? "ok" : "has_issues",

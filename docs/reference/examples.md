@@ -4,6 +4,111 @@
 
 Copy and adapt a script to build, export or check a model.
 
+## Short pipe takeoff
+
+Continues a level branch into its main across a 30 mm gap with one takeoff and no short straight stub.
+
+Run it: `npm run example -- short-pipe-takeoff`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/short-pipe-takeoff.ts`](../../packages/bim-script/examples/short-pipe-takeoff.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Continue a branch that ends 30 mm short of its main without adding a short stub.
+import { building, defineScript, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["run_segment", "run_fitting", "mep_system"] },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const pt = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+    const system = { id: ctx.id("short-takeoff-water"), kind: "domestic_cold_water" as const, name: "Short takeoff exercise" };
+    const base = { level, domain: "pipe" as const, height: units.mm(2700), system };
+    // Outside the building in the Showcase demo, on a separate synthetic system.
+    const main = routes.along(ctx, { ...base, id: "demo-short-takeoff-main", size: routes.pipe(units.in(2), "copper"), points: [pt(200000, 201000), pt(203000, 201000)] });
+    const branch = routes.along(ctx, { ...base, id: "demo-short-takeoff-branch", size: routes.pipe(units.in(1), "copper"), points: [pt(201500, 200000), pt(201500, 200970)] });
+    routes.continueToSide(ctx, { segment: branch.segment(1), end: "end", trunk: main.segment(1), id: "demo-short-takeoff-join" });
+    ctx.note({ publicNote: "Demonstrate the short straight branch connection on a synthetic piping system." });
+    ctx.label("Continue the short branch into its main");
+  },
+});
+```
+
+## Pipe plan offset
+
+Draws a level domestic-water offset with an available 45 degree elbow and an explanatory detail on P-904. Set off_angle to test the refused direct leg first.
+
+Run it: `npm run example -- pipe-plan-offset`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/pipe-plan-offset.ts`](../../packages/bim-script/examples/pipe-plan-offset.ts).
+
+```ts
+/** Recover a level pipe leg that was aimed at 41° by drawing a 0°/45° offset. */
+import { building, defineScript, documents, drafting, routes, units } from "@permitzip/bim-script";
+
+const point = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: { off_angle: { type: "boolean", label: "Try the invalid direct route", default: false } },
+  run(ctx, { off_angle }) {
+    const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+    const origin = 60_000;
+    const run = 6096;
+    const heading = 41 * Math.PI / 180;
+    const dx = run * Math.cos(heading);
+    const dy = run * Math.sin(heading);
+    // At 45°, the second leg's X and Y contributions are identical.
+    const k = dx - dy;
+    const first = point(origin, origin);
+    const turn = point(origin + k, origin);
+    const last = point(origin + dx, origin + dy);
+    ctx.note({ publicNote: "Demonstrate the two-leg plan offset for a 41 degree domestic-water run." });
+    routes.along(ctx, { id: "offset-demo", level, domain: "pipe", size: routes.pipe(units.in(1), "pex"),
+      system: { id: "offset-demo-water", kind: "domestic_cold_water", name: "Offset sample water" },
+      height: units.ft(9), points: off_angle ? [first, last] : [first, turn, last] });
+
+    const detail = drafting.view(ctx, { name: "Pipe plan offset correction", scale: 24, discipline: "plumbing" });
+    const a = point(0, 0), b = point(k, 0), c = point(dx, dy);
+    drafting.line(ctx, { view: detail, from: a, to: c, lineStyle: "hidden" });
+    drafting.line(ctx, { view: detail, from: a, to: b, lineStyle: "wide" });
+    drafting.line(ctx, { view: detail, from: b, to: c, lineStyle: "wide" });
+    drafting.note(ctx, { view: detail, at: point(0, dy + 700),
+      text: "DASHED: REFUSED DIRECT LEG. SOLID: LEVEL PLAN OFFSET WITH A 45 DEGREE ELBOW." });
+    drafting.fitCrop(ctx, detail);
+    const sheet = documents.sheet(ctx, { number: "P-904", name: "Pipe plan offset", discipline: "plumbing" });
+    documents.place(ctx, sheet, detail, point(240, 150));
+  },
+});
+```
+
+## Door schedule category
+
+Create a door schedule with the mark and fire rating fields. An optional control refuses the unsupported door category without staging an edit.
+
+Run it: `npm run example -- door-schedule-category`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/door-schedule-category.ts`](../../packages/bim-script/examples/door-schedule-category.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// A door is a class, not one of the legacy schedule categories.
+import { defineScript, documents, type ScheduleSpec } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { kinds: ["opening", "element_type"] },
+  parameters: { try_unsupported_category: { type: "boolean", label: "Try the unsupported door category", default: false } },
+  run(ctx, input) {
+    const selection = { id: "demo-door-class-schedule", name: "Door class exercise", columns: ["mark", "fire_rating"] };
+    if (input.try_unsupported_category) {
+      documents.schedule(ctx, { ...selection, category: "door" } as unknown as ScheduleSpec);
+      return;
+    }
+    documents.schedule(ctx, { ...selection, classes: ["arch.door"] });
+    ctx.note({ publicNote: "Demonstrate the door schedule class and native fire-rating column." });
+    ctx.label("Create a door class schedule");
+  },
+});
+```
+
 ## Inverse trig part formulas
 
 Two formula-driven angle markers share y = 1 and the same asin/acos inputs; x = 1 and x = -1 show the two atan2 quadrants. Their schedule reads evaluated atan2, asin, acos and atan parameters.
@@ -936,6 +1041,46 @@ export default defineScript({
 });
 ```
 
+## Price a sized change order line
+
+Prices a 40 ft change using its explicit code and reports an ambiguous legacy row as unpriced.
+
+Run it: `npm run example -- sized-delta-pricing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/sized-delta-pricing.ts`](../../packages/bim-script/examples/sized-delta-pricing.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// npm run example -- sized-delta-pricing
+import { cost, defineScript, type CostSourceDef } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: {},
+  parameters: {},
+  run(ctx) {
+    const classification = { system: "firm:cost_codes", code: "PL" };
+    const book: CostSourceDef = {
+      id: "estimate",
+      party: { kind: "gc", id: "gc-1", label: "Sample GC" },
+      basis: "estimate",
+      currency: "USD",
+      effectiveDate: "2026-12-01",
+      visibility: { kind: "party_only" },
+      rates: () => [{
+        classification, measure: "qto.length", per: "ft", unitRate: { minor: 1500, currency: "USD" },
+        provenance: { ownedBy: { party: "gc-1" }, source: "Sample rates", date: "2026-12-01" },
+      }],
+    };
+    // The group alone cannot distinguish a literal PL|2210 from PL sized 2210.
+    const row = { group: "code:firm:cost_codes:PL|2210", measure: "qto.length", delta: 40, unit: "ft" };
+    const priced = cost.priceDelta(ctx, [
+      { ...row, classification, label: "PL size 2210" },
+      { ...row, label: "Legacy PL|2210" },
+    ], book.id, book.party.id, { sources: [book] });
+    ctx.report("Change order", { coverage: priced.coverage, total: priced.total, unpriced: priced.noRate });
+  },
+});
+```
+
 ## Budget and estimate reconciliation
 
 Compares exact approved budget and detailed estimate snapshots, separating missing lines, explicit rounding tolerance, and material differences without editing the model.
@@ -1255,6 +1400,41 @@ export default defineScript({
 });
 ```
 
+## Grouped lengths
+
+Create a window using a metric width or read W101 on the metric Showcase Window Schedule. Check the grouped feet and inches from a site measurement too.
+
+Run it: `npm run example -- grouped-lengths`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/grouped-lengths.ts`](../../packages/bim-script/examples/grouped-lengths.ts).
+
+```ts
+// Set showcase to read W101 on A-103 with BIM_DEV_UNITS=metric.
+import { building, defineScript, documents, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["opening", "view", "wall", "element_type"] },
+  parameters: { showcase: { type: "boolean", label: "Use the metric Showcase Window Schedule", default: false } },
+  run(ctx, { showcase }) {
+    let text = "1 524 mm";
+    if (showcase) {
+      const window = documents.scheduleRows(ctx, "Window Schedule").rows.find((row) => row.cells.mark === "W101");
+      if (!window?.display.width) throw new Error("Open the metric Showcase to read W101.");
+      text = window.display.width;
+    }
+    const width = units.parse(text, "length", "metric");
+    const distance = units.parse(`1,250'-6"`, "length", "imperial");
+    ctx.report("Grouped lengths", { text, widthMm: units.in_(width, "mm"), distanceFt: units.in_(distance, "ft") });
+    if (!showcase) {
+      ctx.note({ publicNote: "Use a grouped metric width for a sample window." });
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      const wall = building.wall(ctx, { level, from: { x: units.ft(0), y: units.ft(0) }, to: { x: units.ft(14), y: units.ft(0) },
+        thickness: units.in(6), height: units.ft(10) });
+      building.window(ctx, { wall, along: units.ft(6), width, height: units.ft(3), sill: units.ft(3), mark: "GROUP-1" });
+    }
+  },
+});
+```
+
 ## Small office
 
 Two floors of a 40 x 30 ft office: exterior and interior walls, doors and windows, rooms found from the walls (open office, conference, office), and a plan of each floor on its own sheet.
@@ -1340,16 +1520,50 @@ export default defineScript({
 });
 ```
 
+## Door trim
+
+A door schedule rounds the length of two jambs and a head to whole feet. Read the same estimate for D104 on Showcase sheet A-103.
+
+Run it: `npm run example -- door-trim`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/door-trim.ts`](../../packages/bim-script/examples/door-trim.ts).
+
+```ts
+// Estimate trim for one face using nominal inches. Set showcase to read A-103.
+import { building, defineScript, documents, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["opening", "view", "wall", "element_type"] },
+  parameters: { showcase: { type: "boolean", label: "Use the Showcase Door Schedule", default: false } },
+  run(ctx, { showcase }) {
+    const mark = showcase ? "D104" : "TRIM-1";
+    let schedule = "Door Schedule";
+    if (!showcase) {
+      ctx.note({ publicNote: "Estimate one face of door trim from nominal jamb and head lengths." });
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      const wall = building.wall(ctx, { level, from: { x: units.ft(0), y: units.ft(0) }, to: { x: units.ft(14), y: units.ft(0) },
+        thickness: units.in(6), height: units.ft(10) });
+      building.door(ctx, { wall, along: units.ft(6), width: units.in(42), height: units.in(96), mark });
+      schedule = documents.schedule(ctx, { name: "Door Trim Estimate", classes: ["arch.door"], columns: ["mark", "width", "height",
+        { id: "trim", kind: "formula", heading: "EST. TRIM", expression: "round(2 * round({height}, 1 in) + round({width}, 1 in), 1 ft)", unit: "ft" }] });
+    }
+    const door = documents.scheduleRows(ctx, schedule).rows.find((row) => row.cells.mark === mark);
+    // Two 96 in jambs and a 42 in head give 19.5 ft, halfway between 19 and 20.
+    if (door?.cells.trim !== units.ft(20).value) throw new Error("Expected 20 ft of trim for this door.");
+    ctx.report("Door trim", { mark, trim: door.display.trim });
+  },
+});
+```
+
 ## Door schedule handing
 
-A synthetic door and editable Architecture handing field on A-103. Reads the field before and after a door hinge edit, or verifies D102 on the Showcase Door Schedule.
+A glazed swing door and its editable handing and glazing fields on A-103. Flips the hinge and checks the pane stays on the door, or verifies D102 on the Showcase Door Schedule.
 
 Run it: `npm run example -- door-schedule-handing`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/door-schedule-handing.ts`](../../packages/bim-script/examples/door-schedule-handing.ts).
 
 ```ts
 /**
- * Read a door's editable Architecture add-on field from the same schedule the
- * grid opens. Flip the door using the kit, then check the new published value.
+ * Set a glass pane in a single swing door. Flip its hinge and check that
+ * the schedule still shows one glazed door with the same mark.
  * Run on an empty model, or set `showcase` to true for A-103's Door Schedule.
  */
 import { building, defineScript, documents, units } from "@permitzip/bim-script";
@@ -1365,9 +1579,10 @@ export default defineScript({
       const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
       const walls = building.walls(ctx, { level, points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(14), y: units.ft(0) }],
         thickness: units.in(6), height: units.ft(9) });
-      building.door(ctx, { wall: walls.element(1), along: units.ft(6), width: units.in(36), mark, handing: "LHR" });
+      building.door(ctx, { wall: walls.element(1), along: units.ft(6), width: units.in(36), mark, handing: "LHR", glazedLeaf: true });
       schedule = documents.schedule(ctx, { name: "Door Schedule", classes: ["arch.door"], columns: ["mark",
-        { id: "handing", kind: "field", path: "architecture.door_handing", heading: "HANDING" }], sort: ["mark"] });
+        { id: "handing", kind: "field", path: "architecture.door_handing", heading: "HANDING" },
+        { id: "leaf", kind: "field", path: "architecture.glazed_leaf", heading: "GLAZED LEAF" }], sort: ["mark"] });
       const sheet = documents.sheet(ctx, { number: "A-103", name: "Door schedule demo" });
       documents.place(ctx, sheet, schedule, { x: units.mm(225), y: units.mm(175) });
     }
@@ -1376,9 +1591,10 @@ export default defineScript({
     building.flipDoor(ctx, before.element, "hinge");
     const after = documents.scheduleRows(ctx, schedule).rows.find((row) => row.key === before.key);
     if (!after || after.cells.handing === before.cells.handing) throw new Error(`The schedule did not show the new handing for ${mark}.`);
+    if (before.cells.leaf !== true || after.cells.leaf !== true) throw new Error(`Check the glazing for ${mark} in the Door Schedule.`);
     if (showcase) ctx.note({ publicNote: "Demonstrate the revised hinge hand on the synthetic A-103 Door Schedule." });
     ctx.label(`Flip ${mark} and verify the Door Schedule handing`);
-    ctx.report("Door handing", { mark, before: before.cells.handing, after: after.cells.handing });
+    ctx.report("Door handing", { mark, before: before.cells.handing, after: after.cells.handing, glazedLeaf: after.cells.leaf });
   },
 });
 ```
@@ -1684,6 +1900,99 @@ export default defineScript({
     });
     equipment.changeType(ctx, { parts: placed.id, type: "builtin:panelboard-225-mcb@1" });
     ctx.label("P2 is a panelboard");
+  },
+});
+```
+
+## Undo a deletion in a different group and phase
+
+On Showcase E-001, prepare and inspect an isolated review wall, delete it in another active group and phase, then undo your own delete. Check the implicit defaults and explicitly authored membership.
+
+Run it: `npm run example -- undo-delete-keeps-phase --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/undo-delete-keeps-phase.ts`](../../packages/bim-script/examples/undo-delete-keeps-phase.ts).
+
+```ts
+/**
+ * Delete and undo with a different group and phase active.
+ *
+ * Use a disposable Showcase. Run "prepare-defaults" to give the isolated
+ * wall on E-001 implicit General / New construction membership while making
+ * Undo exercise / Existing active. Optional named control: "prepare-authored"
+ * puts the wall in Review target / Site E&SC 2 under the same active context.
+ *
+ * Preview and approve the preparation separately. In E-001's Undo exercise
+ * wall view, delete the wall and Undo your own delete without switching the
+ * active context. Run "inspect" again to check the restored membership.
+ * "delete" also previews the deletion from a disposable copy. Like any saved
+ * edit, only its author can undo it; the editor cannot undo an agent's save.
+ *
+ * Read-only start: npm run example -- undo-delete-keeps-phase --showcase
+ */
+import { defineScript } from "@permitzip/bim-script";
+
+const wall = "group-review-already";
+const authoredGroup = "bulk-review-target";
+const authoredPhase = "phase-esc-2";
+const activeGroup = "showcase-undo-exercise";
+const activePhase = "phase-existing";
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  notes: { publicNote: "Exercise deleting and restoring synthetic Showcase wall under a different active group and phase." },
+  parameters: {
+    step: {
+      type: "choice", label: "Undo exercise step", default: "inspect",
+      choices: [
+        { value: "inspect", label: "Read the saved membership" },
+        { value: "prepare-defaults", label: "Prepare the implicit General / New construction case" },
+        { value: "prepare-authored", label: "Prepare the named Review target / Site E&SC 2 case" },
+        { value: "delete", label: "Preview deleting the wall" },
+      ],
+    },
+  },
+  run(ctx, { step }) {
+    if (ctx.model.find("sheet-e001")?.kind !== "sheet") {
+      if (step !== "inspect") throw new Error("Use a disposable copy of the Showcase model.");
+      ctx.report("Exercise needs Showcase", "Open a disposable Showcase copy and start with sheet E-001.");
+      return;
+    }
+    const target = () => {
+      const el = ctx.model.find(wall);
+      return el?.kind === "wall" ? el : undefined;
+    };
+    const settings = () => {
+      const record = ctx.model.find("organization-settings");
+      return record?.kind === "organization" && record.entry.type === "settings" ? record.entry : undefined;
+    };
+    if (step === "prepare-authored" || step === "prepare-defaults") {
+      if (!target()) throw new Error("The Showcase undo exercise wall is not present.");
+      ctx.edit({ type: "assign_elements_to_group", ids: [wall], groupId: step === "prepare-authored" ? authoredGroup : "grp-general" });
+      ctx.edit({ type: "set_element_phases", ids: [wall], phaseCreated: step === "prepare-authored" ? authoredPhase : "phase-new", phaseDemolished: null });
+      if (!ctx.model.find(activeGroup)) ctx.edit({ type: "create_group", groupId: activeGroup, name: "Undo exercise" });
+      ctx.edit({ type: "set_active_group", groupId: activeGroup });
+      ctx.edit({ type: "set_active_phase", phaseId: activePhase });
+      ctx.label("Prepare the Showcase delete-and-undo exercise");
+    } else if (step === "delete") {
+      if (!target()) throw new Error("The Showcase undo exercise wall is not present.");
+      const active = settings();
+      if (active?.activeGroupId !== activeGroup || active.activePhaseId !== activePhase) throw new Error("Save one of the prepare steps first.");
+      ctx.edit({ type: "delete_elements", ids: [wall], policy: "refuse" });
+      ctx.label("Delete the isolated Showcase exercise wall");
+    } else if (step !== "inspect") {
+      throw new Error("Choose inspect, prepare-authored, prepare-defaults, or delete.");
+    }
+    const el = target();
+    const active = settings();
+    ctx.report("Undo exercise wall membership", {
+      revision: ctx.model.revision,
+      present: el !== undefined,
+      storedGroup: el?.groupId ?? null,
+      storedPhase: el?.phaseCreated ?? null,
+      effectiveGroup: el ? el.groupId ?? "grp-general" : null,
+      effectivePhase: el ? el.phaseCreated ?? "phase-new" : null,
+      activeGroup: active?.activeGroupId ?? "grp-general",
+      activePhase: active?.activePhaseId ?? "phase-new",
+    });
   },
 });
 ```
@@ -3064,6 +3373,10 @@ Run it: `npm run example -- commercial-kitchen-dwv-grease`, or paste it to an as
  *    to both sanitary and grease mains
  *  - Under-slab plumbing plan (`viewBottom: ft(-4), viewDepth: ft(0)` — never
  *    negative `viewDepth`), live DWV riser diagram, and fixture schedule on P-101
+ *
+ * The same route can be drawn with metric source measures. When message units
+ * are metric, drainage routing refusals describe grade as a percentage and
+ * height differences in millimetres. Neither setting changes the route itself.
  *
  * Run with `bim_run_script` or `npm run example -- commercial-kitchen-dwv-grease`.
  */

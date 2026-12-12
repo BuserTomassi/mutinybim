@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { refuse, type AuthoredWrite, type CommandError, type ExecuteOk, type ExecuteResult, type IntentPredicate } from "../command-core";
+import { lengthText, unitSystemOf } from "../display-units";
 import type { KernelErrorCode } from "../model";
 import type { SystemKind } from "../parts";
 import { asElementId, type Connection, type ElementId, type ModelState, type Vec2 } from "../types";
@@ -495,6 +496,22 @@ function stretchToSide(model: ModelState, cmd: Extract<ConnectCommand, { type: "
   // At the trunk's height: straight on into it. Otherwise rise or drop on the way (to the trunk's height, which a tap needs).
   // A sloped trunk: the branch's own fall may bring it there with no drop, so that is tried first.
   const attempts: Array<Array<Vec2 & { elevationMm?: number }>> = Math.abs(info.position.z - trunkZ) <= 1 ? [[hit]] : sloped ? [[hit], ...rises] : rises;
+  // An end stopping just short of the trunk (a gap under the shortest straight piece): a piece that short isn't made,
+  // so the end is pulled back along itself and one piece of the shortest length runs on into the trunk. Same line, one edit.
+  const short = model.settings.minStraightMm - t;
+  if (short > 1e-3 && Math.abs(info.position.z - trunkZ) <= 1 && Math.abs(out.z) < 1e-6) {
+    const pieceLength = Math.hypot(piece.end.x - piece.start.x, piece.end.y - piece.start.y, piece.end.z - piece.start.z);
+    // A sub-tolerance drag is refused even when the remaining gap needs a legal straight.
+    const backoff = Math.max(short, model.settings.connectorToleranceMm);
+    if (pieceLength - backoff >= model.settings.minStraightMm - 1e-3) {
+      const chain = new Chain(model, exec);
+      const back = chain.attempt({ type: "drag_run", elementId: piece.id, grip: cmd.from.port === "start" ? "start" : "end", delta: { x: r3(-out.x * backoff), y: r3(-out.y * backoff), z: 0 } });
+      if (back.ok) {
+        const on = chain.attempt({ ...base, points: [hit] });
+        if (on.ok) return chain.result(`Continued into the ${runLabel(model.elements, trunk)} with a tap (the end was ${lengthText(t, unitSystemOf(model))} short of it)`);
+      }
+    }
+  }
   let first: string | null = null;
   for (const points of attempts) {
     const r = exec(model, { ...base, points });

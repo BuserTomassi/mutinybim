@@ -1,3 +1,4 @@
+import { DEFAULT_UNIT_SYSTEM, fineLengthText, lengthText, type UnitSystem } from "../display-units";
 import type { SystemKind } from "../parts";
 import type { Vec2 } from "../types";
 import { normalizeWorkingAngleDeg } from "../work-frame";
@@ -36,8 +37,12 @@ export function routeSnapHeadings(): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
-/** Why leg `i` (vector `v`, not plumb) can't head that way in plan, or null. `angles`: the pipe's turns (45° and 90° when absent). `workFrameDeg`: active working angle (0 when absent). */
-export function ductLegPlanIssue(i: number, v: RunPoint, pipe: boolean, angles: readonly number[] = DEFAULT_PIPE_TURN_ANGLES, workFrameDeg = 0): string | null {
+/**
+ * Why leg `i` (vector `v`, not plumb) can't head that way in plan, or null. `angles`: the pipe's turns (45° and 90° when absent).
+ * `workFrameDeg`: active working angle (0 when absent). `units`: how the sideways miss of a nearly-square leg and a suggested
+ * offset's lengths are written. `minStraightMm`: the shortest straight piece, below which no offset is suggested.
+ */
+export function ductLegPlanIssue(i: number, v: RunPoint, pipe: boolean, angles: readonly number[] = DEFAULT_PIPE_TURN_ANGLES, workFrameDeg = 0, units: UnitSystem = DEFAULT_UNIT_SYSTEM, minStraightMm = 0): string | null {
   if (!pipe) return null;
   const deg = (((Math.atan2(v.y, v.x) * 180) / Math.PI) + 360) % 360;
   const steps = planStepsFor(angles);
@@ -50,8 +55,14 @@ export function ductLegPlanIssue(i: number, v: RunPoint, pipe: boolean, angles: 
   const off = Math.abs(relDeg - nearRel);
   const nearWorld = (((nearRel + frame) % 360) + 360) % 360;
   const nearLabel = Math.abs(frame) > 1e-6 ? `${(Math.round(nearWorld * 100) / 100)}°` : `${(nearWorld % 360).toFixed(0)}°`;
-  const at = off < 1 ? `${deg.toFixed(2)}°, ${off.toFixed(2)}° off ${nearLabel}` : `${deg.toFixed(0)}°`;
-  const fix = off < 1 ? `; line its points up on ${nearLabel}` : "";
+  // How far the leg's far end sits off the square line, over the leg's plan length: the number a person moves the point by.
+  const planLen = Math.hypot(v.x, v.y);
+  const miss = planLen * Math.sin((off * Math.PI) / 180);
+  const by = `its end is ${fineLengthText(miss, units)} off that line over ${lengthText(planLen, units)}`;
+  const at = off < 1 ? `${deg.toFixed(2)}°, ${off.toFixed(2)}° off ${nearLabel} (${by})` : `${deg.toFixed(0)}°`;
+  // The offset is worked out from east-west, so it is only suggested when no working angle is set.
+  const offset = Math.abs(frame) > 1e-6 ? "" : offsetWords(v, deg, steps, angles, units, minStraightMm);
+  const fix = off < 1 ? `; line its points up on ${nearLabel}` : offset;
   if (Math.abs(frame) > 1e-6) {
     const shownFrame = Math.round(frame * 100) / 100;
     if (steps.length === 1 && steps[0] === 45) return `Leg ${i + 1} runs at ${at}; draw pipe square to the working angle (${shownFrame}°) or at 45°${fix}`;
@@ -59,6 +70,39 @@ export function ductLegPlanIssue(i: number, v: RunPoint, pipe: boolean, angles: 
   }
   if (steps.length === 1 && steps[0] === 45) return `Leg ${i + 1} runs at ${at}; draw pipe east-west, north-south or at 45°${fix}`;
   return `Leg ${i + 1} runs at ${at}; this run's pipe elbows turn ${turnAnglesWords(angles)}, so draw it at a multiple of ${turnAnglesWords(steps)} from east-west${fix}`;
+}
+
+/**
+ * The offset that gets an off-angle leg (plan heading `deg`) from its start to its end: a piece on the legal heading
+ * just below `deg` and one on the heading just above, joined by the elbow that turns between them. "" when that
+ * turn isn't one of the pipe's elbows. Headings in degrees counterclockwise from east, as the refusal prints them.
+ */
+export function offAngleOffset(v: RunPoint, deg: number, steps: readonly number[], angles: readonly number[]): { readonly fromDeg: number; readonly toDeg: number; readonly elbowDeg: number; readonly firstMm: number; readonly secondMm: number } | null {
+  let lower = -Infinity;
+  let upper = Infinity;
+  for (const step of steps) {
+    if (!(step > 0)) continue;
+    lower = Math.max(lower, Math.floor(deg / step) * step);
+    upper = Math.min(upper, Math.ceil(deg / step) * step);
+  }
+  const elbowDeg = upper - lower;
+  if (!Number.isFinite(elbowDeg) || elbowDeg <= 0 || !angles.some((a) => Math.abs(a - elbowDeg) < 0.01)) return null;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const [cl, sl, cu, su] = [Math.cos(rad(lower)), Math.sin(rad(lower)), Math.cos(rad(upper)), Math.sin(rad(upper))];
+  const det = Math.sin(rad(elbowDeg));
+  const firstMm = (v.x * su - v.y * cu) / det;
+  const secondMm = (cl * v.y - sl * v.x) / det;
+  if (!(firstMm > 0 && secondMm > 0)) return null;
+  return { fromDeg: lower % 360, toDeg: upper % 360, elbowDeg, firstMm, secondMm };
+}
+
+function offsetWords(v: RunPoint, deg: number, steps: readonly number[], angles: readonly number[], units: UnitSystem, minStraightMm: number): string {
+  // This is a planar construction, not a validation of pitch, fitting take-up, or adjacent legs.
+  if (Math.abs(v.z) >= 0.01) return "";
+  const o = offAngleOffset(v, deg, steps, angles);
+  if (!o || Math.min(o.firstMm, o.secondMm) < minStraightMm) return "";
+  const piece = (mm: number, heading: number) => `${lengthText(mm, units)} at ${heading.toFixed(heading % 1 === 0 ? 0 : 1)}°`;
+  return `. For this leg, try a ${turnAnglesWords([o.elbowDeg])} elbow with plan legs about ${piece(o.firstMm, o.fromDeg)} and ${piece(o.secondMm, o.toDeg)}; add a point at the turn and check the whole route`;
 }
 
 /** The heading on `steps` nearest `deg` (0 to 360°). */

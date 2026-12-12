@@ -466,7 +466,7 @@ function legIssue(i: number, v: RunPoint, minStraight: number, pipe = false, pip
     return geometry(`Leg ${i + 1} climbs at an angle; legs run level, straight up and down, or ${at}`);
   }
   if (!plumb) {
-    const planWhy = ductLegPlanIssue(i, v, pipe, pipeAngles, workFrameDeg);
+    const planWhy = ductLegPlanIssue(i, v, pipe, pipeAngles, workFrameDeg, units, minStraight);
     if (planWhy) return geometry(planWhy);
   }
   const length = len3(v);
@@ -546,7 +546,7 @@ function routeRun(model: ModelState, given: Extract<RoutingCommand, { type: "rou
     const inches = Math.round((cmd.size.nominalMm / 25.4) * 1000) / 1000;
     const need = minSlopeFor(inches, system.design?.pipe);
     const slope = cmd.slopeInPerFt ?? need;
-    if (slope + 1e-9 < need) refuse("invalid_value", `${inPerFtLabel(slope)} is flatter than the ${inPerFtLabel(need)} ${system.name} needs for ${inches}" pipe; change the system's slope rule to go flatter`);
+    if (slope + 1e-9 < need) refuse("invalid_value", `${inPerFtLabel(slope, unitSystemOf(model))} is flatter than the ${inPerFtLabel(need, unitSystemOf(model), true)} ${system.name} needs for ${inches}" pipe; change the system's slope rule to go flatter`);
     const flowWithPoints = cmd.flow ? cmd.flow === "with_points" : start?.kind !== "run_branch";
     const kindOf = (a: Anchor | null): "rigid" | "slide" | "free" => (!a ? "free" : a.branch?.dir ? "slide" : "rigid");
     const down = flowWithPoints ? end : start;

@@ -58,6 +58,16 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(named.map((l) => l.id)).toEqual(["level-1"]);
   }, 120_000);
 
+  it("undo-delete-keeps-phase inspects the untouched Showcase fixture without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["undo-delete-keeps-phase"] ?? "", {
+      repoRoot: REPO_ROOT, modelId: "showcase-demo", start: "showcase",
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toEqual([{ label: "Undo exercise wall membership", value: expect.objectContaining({
+      present: true, storedGroup: "bulk-review-target", storedPhase: "phase-esc-1",
+    }) }]);
+  }, 120_000);
+
   it("budget reconciliation reports pinned line outcomes without applying anything", async () => {
     const result = await run("budget-reconciliation");
     expect(result.steps).toBe(0);
@@ -296,9 +306,10 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
   it("door-schedule-handing: flips the saved door and puts its editable add-on field on A-103", async () => {
     const { model, label } = await run("door-schedule-handing");
     const door = ofKind(model, "opening").find((e) => field(e, "mark") === "DEMO-1");
-    expect(door).toMatchObject({ values: { "architecture.door_handing": "RHR" } });
+    expect(door).toMatchObject({ values: { "architecture.door_handing": "RHR", "architecture.glazed_leaf": true } });
     expect(ofKind(model, "view").find((e) => field(e, "name") === "Door Schedule")).toMatchObject({ props: { scheduleV2: {
-      columns: expect.arrayContaining([expect.objectContaining({ id: "handing", path: "architecture.door_handing" })]),
+      columns: expect.arrayContaining([expect.objectContaining({ id: "handing", path: "architecture.door_handing" }),
+        expect.objectContaining({ id: "leaf", path: "architecture.glazed_leaf" })]),
     } } });
     expect(ofKind(model, "sheet")).toEqual(expect.arrayContaining([expect.objectContaining({ number: "A-103" })]));
     expect(label).toBe("Flip DEMO-1 and verify the Door Schedule handing");

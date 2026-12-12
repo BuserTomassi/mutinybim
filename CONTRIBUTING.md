@@ -6,6 +6,21 @@ professionals in every building trade. You do not need to be both.
 This guide covers sign-off, setup, tests, the rules every change follows, how
 issues are claimed, and how pull requests are reviewed.
 
+## Review skills for contributors
+
+Read these guides directly or use them with a coding agent in this checkout.
+
+- [Kernel Lens](.agents/skills/kernel-lens/SKILL.md) helps you decide where
+  a rule belongs before you write code. Start with the
+  [MutinyBIM layer guide](.agents/skills/kernel-lens/references/mutiny-os.md).
+- [Feature QC](.agents/skills/feature-qc/SKILL.md) walks you through
+  [local MCP, Showcase and editor checks](.agents/skills/feature-qc/references/mutiny-bim.md).
+  Use the [evidence template](.agents/skills/feature-qc/references/evidence.md)
+  to link what you actually tested on the reviewed commit.
+
+In Codex CLI or the IDE, invoke `$kernel-lens` or `$feature-qc`. Other
+clients can read the linked files. These guides work without a plugin.
+
 ## Sign your commits (DCO)
 
 We use the [Developer Certificate of Origin](https://developercertificate.org)

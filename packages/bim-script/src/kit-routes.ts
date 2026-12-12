@@ -297,6 +297,11 @@ export const routes = {
     return send(ctx, command(ctx, { ...rest, points: spec.points ?? [] }, { from: { kind: "run_branch", segmentId: spec.trunk, ...(spec.face ? { face: spec.face } : {}) } }));
   },
 
+  /** Continue an existing open run end into the side of another run with a takeoff. */
+  continueToSide(ctx: ScriptContext, spec: { readonly segment: string; readonly end: "start" | "end"; readonly trunk: string; readonly id?: string }): void {
+    ctx.edit({ type: "stretch_to_side", from: { elementId: spec.segment, port: spec.end }, onto: spec.trunk, idPrefix: spec.id ?? ctx.id("takeoff") });
+  },
+
   /**
    * Removes a branch cleanly — its segments, elbows/transitions/caps, and its
    * hosted trunk takeoff (`tap`, `tee`, or `wye`) — while keeping the trunk

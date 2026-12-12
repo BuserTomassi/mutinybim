@@ -50,7 +50,7 @@ function showcase(modelId: string, packs: readonly { id: string; version: string
   return { ...plain, revision: 0 as ModelState["revision"], settings: { ...plain.settings, packs: [...packs] } };
 }
 
-type RunBody = { status?: string; code?: string; message?: string; report?: { label: string; value: unknown }[] };
+type RunBody = { status?: string; code?: string; message?: string; apply_with?: { args: Record<string, unknown> }; report?: { label: string; value: unknown }[] };
 type Tool = { content: { text: string }[] };
 
 function connect(client: Client): CliTransportOverrides {
@@ -111,6 +111,7 @@ describe("a tool server that lists bim-pack-openings", () => {
     await models.seed(level("pinned", [PIN]));
     await models.seed(level("unpinned", []));
     await models.seed(showcase("showcase-pinned", [PIN]));
+    await models.seed(createShowcaseDemoModel("showcase-hardware", { optIn: [addOnPack] }));
   }, 120_000);
 
   afterAll(async () => {
@@ -145,6 +146,41 @@ describe("a tool server that lists bim-pack-openings", () => {
     const body = await run("unpinned");
     expect(body).toMatchObject({ code: "script_error" });
     expect(body.message).toContain('No add-on read "openings.read_part" on this model. ctx.reads() lists them.');
+  }, 120_000);
+
+  it("previews and saves an Openings catalog edit on a pinned Showcase", async () => {
+    // The catalog record's type belongs to the opt-in add-on: the host must
+    // check and apply it with the model's pinned add-ons, not its own set.
+    const source = `import { defineScript } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { ids: ["op-wall"], kinds: ["opening", "service_catalog"] },
+  parameters: {},
+  run(ctx) {
+    const door = ctx.model.ofKind("opening").find((record) => record.id === "op-door-1");
+    if (!door) throw new Error("Open the OP-101 Showcase with the Openings add-on pinned first.");
+    ctx.note({ publicNote: "Give OP-1 a push-to-exit hardware set." });
+    ctx.edit({
+      type: "save_catalog_entry",
+      entry: { type: "openings.hardware_set", id: "op-hw-push-demo", name: "Synthetic push-to-exit set",
+        closingDevice: "closer", latching: "panic_hardware", holdOpen: "none", pairHardware: "none",
+        handed: "non_handed", mechanicalLock: "one_operation" },
+    });
+    ctx.edit({ type: "set_element_values", elementIds: [door.id], values: { "openings.hardware_set": "op-hw-push-demo" } });
+  },
+});
+`;
+    const model_id = "showcase-hardware";
+    const call = async (name: string, args: Record<string, unknown>): Promise<RunBody> =>
+      JSON.parse(((await client.callTool({ name, arguments: args })) as Tool).content[0]?.text ?? "{}");
+    const before = await models.head(model_id);
+    const preview = await call("bim_run_script", { model_id, script: { source } });
+    expect(preview).toMatchObject({ status: "previewed", apply_with: { args: expect.any(Object) } });
+    expect(await models.head(model_id)).toBe(before);
+    expect(await call("bim_apply_output", preview.apply_with!.args)).toMatchObject({ status: "saved" });
+    const after = await models.head(model_id);
+    expect(after?.revision).toBe((before?.revision ?? -1) + 1);
+    expect(after?.elements["op-door-1"]).toMatchObject({ values: { "openings.hardware_set": "op-hw-push-demo" } });
   }, 120_000);
 
   it("the reference's Showcase example proposes the Openings sheet on a pinned Showcase", async () => {
