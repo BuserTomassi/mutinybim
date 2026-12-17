@@ -13,6 +13,7 @@ import { isGravity } from "./pipe/design";
 import type { RunFitting, RunPoint } from "./types";
 import { drainSystemKinds, serviceById } from "../services/registry";
 import { packConnectorLoad } from "../fields/pack-parameters";
+import { outfallOf } from "../networks/gravity-outfall";
 
 type Elements = Record<string, BimElement>;
 
@@ -493,8 +494,16 @@ export function isSourceNode(elements: Readonly<Elements>, node: Node): boolean 
   return part?.kind === "part" && isSourceConnector(elements, part, node.slice(hash + 1));
 }
 
-/** Prefer the lowest open end in project coordinates, then the lowest segment end. Sorted nodes break ties within 0.5 mm. */
+/**
+ * Where a gravity run drains to. Prefer a record a gravity outfall row reads (a
+ * sewer connection, a structure), lowest invert first, so finishing a drain at its
+ * outfall never turns the count up a stack. Otherwise the lowest open end in
+ * project coordinates, then the lowest segment end. Ties go to the first node
+ * in sort order; segment ends tie within 0.5 mm.
+ */
 export function gravityOutfallNode(elements: Readonly<Elements>, nodes: readonly RunGraphNode[]): RunGraphNode | undefined {
+  const outfall = registeredOutfallNode(elements, nodes);
+  if (outfall !== undefined) return outfall;
   let best: { n: RunGraphNode; z: number; open: boolean } | undefined;
   for (const n of nodes) {
     const el = elements[n];
@@ -506,6 +515,25 @@ export function gravityOutfallNode(elements: Readonly<Elements>, nodes: readonly
       const z = elevation + el[end].z;
       if (!best || (open && !best.open) || (open === best.open && z < best.z - 0.5)) best = { n, z, open };
     }
+  }
+  return best?.n;
+}
+
+/** The node of a record that `outfallOf` reads as a gravity outfall: lowest invert, then sort order; an unset invert comes last. */
+function registeredOutfallNode(elements: Readonly<Elements>, nodes: readonly RunGraphNode[]): RunGraphNode | undefined {
+  let best: { n: RunGraphNode; invert: number } | undefined;
+  const seen = new Map<string, number | null>();
+  for (const n of [...nodes].sort()) {
+    const hash = n.indexOf("#");
+    const id = hash < 0 ? n : n.slice(0, hash);
+    let invert = seen.get(id);
+    if (invert === undefined) {
+      const el = elements[id];
+      const o = el ? outfallOf(el, elements) : null;
+      invert = o ? o.invertMm ?? Number.POSITIVE_INFINITY : null;
+      seen.set(id, invert);
+    }
+    if (invert !== null && (!best || invert < best.invert)) best = { n, invert };
   }
   return best?.n;
 }
