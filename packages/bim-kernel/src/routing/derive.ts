@@ -345,7 +345,8 @@ export function runNeighbours(elements: Readonly<Elements>, node: Node, opts?: R
  * branch fittings follow their hosts, then each touched system's segments
  * carry the sum of the loads beyond them, counted away from the system's
  * source (a unit or panel). Without a source, use the outfall for gravity
- * systems. Otherwise prefer a run end over the first element in the run.
+ * systems. Otherwise prefer a run end upstream of any inline part with
+ * directed ports, else a run end, over the first element in the run.
  * Returns the ids it changed, sorted so every path reports the same order.
  */
 export function deriveRuns(elements: Elements, seeds: Iterable<ElementId>): ElementId[] {
@@ -510,6 +511,76 @@ export function gravityOutfallNode(elements: Readonly<Elements>, nodes: readonly
   return best?.n;
 }
 
+/** A connector's declared `flowDirection` on its part type, when it names one. */
+function partConnectorDirection(elements: Readonly<Elements>, node: Node): "in" | "out" | null {
+  const hash = node.indexOf("#");
+  if (hash < 0) return null;
+  const part = elements[node.slice(0, hash)];
+  if (part?.kind !== "part") return null;
+  const type = elements[part.typeId];
+  if (type?.kind !== "part_type") return null;
+  const dir = type.definition.connectors.find((c) => c.id === node.slice(hash + 1))?.flowDirection;
+  return dir === "in" || dir === "out" ? dir : null;
+}
+
+/** A walk step through one part from its `out` connector to its `in` connector: against the part's declared flow. */
+function againstFlow(elements: Readonly<Elements>, from: Node, to: Node): boolean {
+  const a = from.indexOf("#");
+  const b = to.indexOf("#");
+  if (a < 0 || b < 0 || from.slice(0, a) !== to.slice(0, b)) return false;
+  return partConnectorDirection(elements, from) === "out" && partConnectorDirection(elements, to) === "in";
+}
+
+/**
+ * The run end a pressure run without a source is counted from. The walk enters
+ * an inline part with directed ports (`in` and `out`, such as a meter) only on
+ * its `in` side, so the count starts upstream of it whatever the ids are. With no such part, or none that every
+ * run end could agree with, the run end with the fewest steps against a part's
+ * flow, first by id.
+ */
+function upstreamRunEnd(elements: Readonly<Elements>, nodes: readonly Node[]): Node | undefined {
+  const ends = nodes.filter((n) => isRunEnd(elements, n));
+  let candidate = ends[0];
+  if (candidate === undefined) return undefined;
+  if (!nodes.some((n) => partConnectorDirection(elements, n) === "out")) return candidate;
+  const endSet = new Set(ends);
+  const tried = new Set<Node>();
+  let best: { n: Node; against: number } | undefined;
+  // Each pass moves the root upstream of the first part walked against its flow; a run of n directed parts settles within n + 1 passes.
+  while (candidate !== undefined && !tried.has(candidate)) {
+    tried.add(candidate);
+    const parent = new Map<Node, Node | null>([[candidate, null]]);
+    const queue: Node[] = [candidate];
+    let against = 0;
+    let firstAgainst: Node | undefined;
+    for (let i = 0; i < queue.length; i++) {
+      const n = queue[i]!;
+      for (const m of runNeighbours(elements, n).sort()) {
+        if (parent.has(m) || (!m.includes("#") && !elements[m])) continue;
+        parent.set(m, n);
+        queue.push(m);
+        if (againstFlow(elements, n, m)) {
+          against += 1;
+          firstAgainst ??= m;
+        }
+      }
+    }
+    if (!best || against < best.against) best = { n: candidate, against };
+    if (firstAgainst === undefined) break;
+    // The run ends beyond that part's `in` connector, in walk order from it.
+    const below = new Set<Node>([firstAgainst]);
+    let next: Node | undefined;
+    for (const n of queue) {
+      const up = parent.get(n);
+      if (n !== firstAgainst && (up === null || up === undefined || !below.has(up))) continue;
+      below.add(n);
+      if (endSet.has(n) && !tried.has(n) && (next === undefined || n < next)) next = n;
+    }
+    candidate = next;
+  }
+  return best?.n;
+}
+
 /** One connected system: walk it, pick the root, sum loads below each node, write segment flows. */
 function flowComponent(elements: Elements, start: Node, visited: Set<Node>, capture: FlowTree[] | null): ElementId[] {
   const nodes: Node[] = [];
@@ -531,7 +602,7 @@ function flowComponent(elements: Elements, start: Node, visited: Set<Node>, capt
   // open stub must not take the outlet's load just because its id sorts first.
   const kind = sourceNode ? null : systemKindNear(elements, nodes);
   const outfall = kind && isGravity(kind) ? gravityOutfallNode(elements, nodes) : undefined;
-  const root = sourceNode ?? outfall ?? nodes.find((n) => isRunEnd(elements, n)) ?? nodes.find((n) => !n.includes("#")) ?? nodes[0];
+  const root = sourceNode ?? outfall ?? upstreamRunEnd(elements, nodes) ?? nodes.find((n) => !n.includes("#")) ?? nodes[0];
   if (root === undefined) return [];
 
   // Iterative post-order over the BFS tree from the root.
