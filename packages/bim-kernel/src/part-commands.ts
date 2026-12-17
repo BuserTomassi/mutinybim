@@ -818,6 +818,19 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
     working[sheet.id] = { ...sheet, viewIds: sheet.viewIds.filter((v) => !plan.removed.has(v as ElementId)) };
     sheetsTouched.push(sheet.id);
   }
+  // A view that stays no longer hides a deleted element, so a new element given the same id is drawn there.
+  const viewsUnhidden: ElementId[] = [];
+  for (const view of elementsOfKind(model.elements, "view")) {
+    const hidden = view.props?.hiddenElementIds;
+    if (plan.removed.has(view.id) || !hidden?.some((id) => plan.removed.has(id as ElementId))) continue;
+    const current = working[view.id];
+    if (current?.kind !== "view") continue;
+    reader.get(view.id);
+    const { hiddenElementIds: _old, ...props } = current.props ?? {};
+    const kept = hidden.filter((id) => !plan.removed.has(id as ElementId));
+    working[view.id] = { ...current, props: kept.length === 0 ? props : { ...props, hiddenElementIds: kept } };
+    viewsUnhidden.push(view.id);
+  }
   // Runs: cut links to what stays; cascade caps the run ends it leaves open. Trunks stay whole when a branch goes.
   const runs = applyRunDelete(working, runPlan, command.policy === "cascade");
   const served = applyServiceDelete(reader, working, plan.removed, servicePlan);
@@ -847,7 +860,7 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
     ...(unservedZones.length > 0 ? [`${plural(unservedZones.length, "zone")} no longer ${unservedZones.length === 1 ? "names" : "name"} what was deleted`] : []),
     ...(stranded.length > 0 ? [`${plural(stranded.length, "part")} stood on it and now ${stranded.length === 1 ? "has" : "have"} nothing under ${stranded.length === 1 ? "it" : "them"}`] : []),
   ];
-  return finish(reader, working, [...runs.touched, ...served, ...sheetsTouched, ...unservedZones], [], NO_INTENTS, { removedIds: [...plan.removed], removedConnections: plan.connections, ...(summary.length > 0 ? { summary } : {}) });
+  return finish(reader, working, [...runs.touched, ...served, ...sheetsTouched, ...viewsUnhidden, ...unservedZones], [], NO_INTENTS, { removedIds: [...plan.removed], removedConnections: plan.connections, ...(summary.length > 0 ? { summary } : {}) });
 }
 
 function mergeValues(
