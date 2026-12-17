@@ -346,6 +346,8 @@ interface PortFacts {
   /** CFM at a duct port, GPM at a pipe port. */
   readonly flow?: number;
   readonly voltage?: number;
+  /** What a pipe port carries where that is no flow rate: in the set and under the name a pipe's own load goes (`PIPE_LOADS`). */
+  readonly load?: { readonly set: string; readonly quantity: boolean; readonly value: PropertyInput & { readonly kind: "number" } };
 }
 
 function sizeFacts(s: RunSize): PortFacts {
@@ -1844,13 +1846,17 @@ export function exportIfc(opts: IfcExportOptions): IfcExportResult {
       setName = "Pset_DistributionPortTypeCable";
       design("Voltage", facts.voltage, "V");
     } else return;
+    shareSet(port, setName, false, props);
+    if (facts.load) shareSet(port, facts.load.set, facts.load.quantity, [facts.load.value]);
+  };
+  const shareSet = (port: StepRef, setName: string, quantity: boolean, props: ReadonlyArray<PropertyInput & { readonly kind: "number" }>) => {
     if (props.length === 0) return;
     // To a millionth, so 3 in computed two ways (76.2 and 76.19999999999999) is one size.
-    const key = `${setName}|${props.map((p) => `${p.name}=${Math.round(p.value * 1e6) / 1e6}`).join("|")}`;
+    const key = `${setName}${quantity ? "|qto" : ""}|${props.map((p) => `${p.name}=${Math.round(p.value * 1e6) / 1e6}`).join("|")}`;
     let shared = portSets.get(key);
     if (!shared) {
       const bag = new PropertyBag();
-      for (const p of props) bag.set(setName, p);
+      for (const p of props) bag[quantity ? "quantity" : "set"](setName, p);
       const guid = guids.derived(`port-set:${key}`);
       const written = writeSets(g, units, bag, () => guid)[0];
       if (!written) return;
@@ -1945,6 +1951,19 @@ export function exportIfc(opts: IfcExportOptions): IfcExportResult {
   }
   const INLINE_ENDS = ["start", "end"] as const;
   const connections: Array<readonly [string, string]> = [];
+  // A part's pipe connector states its design `flow` in the unit its service counts (a gas input in MBH, a fixture's
+  // fixture units, gallons per minute), as a pipe segment's stored flow is. The same rule as a segment's: a flow rate
+  // only where that is gallons per minute, a load in the set a pipe's load goes in, and no number where the unit isn't known.
+  const connectorFlowFacts = (partId: string, connectorId: string, systemKind: string | undefined, flow: number | undefined): Pick<PortFacts, "flow" | "load"> => {
+    if (flow === undefined || !(flow > 0)) return {};
+    const unit = pipeFlowUnitOf(systemKind, services);
+    if (unit === "GPM") return { flow };
+    const load = Object.hasOwn(PIPE_LOADS, unit) ? PIPE_LOADS[unit] : undefined;
+    if (load) return { load: { set: load.set, quantity: load.quantity, value: { kind: "number", name: load.name, value: load.as ? fromSI(toSI(flow, load.unit), load.as) : flow, unit: load.as ?? load.unit } } };
+    const label = systemKind ? serviceRoutingRules(systemKind, services).label : "none";
+    warn(`${partId}: its connector ${connectorId} carries ${Math.round(flow * 100) / 100}, but its system (${label}) doesn't say in what unit, so that number isn't in the file. To send it, give the connector a system whose kind counts its flow, then export again.`);
+    return {};
+  };
   const writePorts = (el: BimElement): void => {
     const host = products.get(el.id);
     if (!host) return;
@@ -1958,7 +1977,8 @@ export function exportIfc(opts: IfcExportOptions): IfcExportResult {
         const [dx, dy, dz] = mountPoint(el.mount, c.direction);
         const across = def?.widthAxis ? mountPoint(el.mount, def.widthAxis) : null;
         const placement = host.placement ? geo.placement(host.placement, geo.facing({ x, y, z }, { x: dx, y: dy, z: dz }, across ? { x: across[0], y: across[1], z: across[2] } : undefined)) : null;
-        const facts: PortFacts = c.shape === "rect" ? { width: c.width, height: c.height, flow: c.flow, voltage: c.voltage } : { diameter: c.diameter, flow: c.flow, voltage: c.voltage };
+        const flow = c.domain === "pipe" ? connectorFlowFacts(el.id, c.id, c.systemKind, c.flow) : { flow: c.flow };
+        const facts: PortFacts = c.shape === "rect" ? { width: c.width, height: c.height, ...flow, voltage: c.voltage } : { diameter: c.diameter, ...flow, voltage: c.voltage };
         writePort(el.id, c.id, c.label, def?.flowDirection, c.domain, c.systemKind, placement, facts);
       }
       for (const [connector, link] of Object.entries(el.links ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) connections.push([`${el.id}|${connector}`, `${link.elementId}|${link.port}`]);
