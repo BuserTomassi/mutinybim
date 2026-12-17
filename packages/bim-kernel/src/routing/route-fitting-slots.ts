@@ -33,27 +33,29 @@ export function routeFittingSlotsFor(domain: RunSegment["domain"], kind: SystemK
 }
 
 /**
- * Slots a gravity run also takes, for the turn slots it fills. The editor's
- * elbow pick and a script's `pipe_elbow_90` name one family for every 90°
- * turn; on a gravity run it fills each direction-change slot the family is
- * made for and that the route doesn't name on its own. A turn direction the
+ * Slots a gravity run also takes, for the turn and branch slots it fills. The
+ * editor's elbow pick and a script's `pipe_elbow_90` name one family for every
+ * 90° turn, and the takeoff pick and `pipe_tee` one family for every branch
+ * (#1329); on a gravity run each fills the direction-change slots the family
+ * is made for and that the route doesn't name on its own. A direction the
  * family can never take keeps the system's default, so a closet bend picked
  * for a route's turns takes the drop under its outlet and leaves a level
- * change of direction to the system's sweep.
+ * change of direction to the system's sweep, and a sanitary tee picked for a
+ * branch takes one into a stack and leaves a level branch to the system's
+ * combination wye.
  */
 const GRAVITY_ALIASES: Readonly<Partial<Record<FittingSlot, readonly FittingSlot[]>>> = {
   pipe_elbow_90: GRAVITY_TURN_SLOTS,
   pipe_elbow_45: ["drain_turn_45"],
+  pipe_tee: ["drain_branch_hv", "drain_branch_hh"],
 };
 
-/** Gravity turn slot → the direction key of a pipe family's direction rule. */
-const DIRECTION_OF: Readonly<Partial<Record<FittingSlot, "hv" | "vh" | "hh">>> = { drain_turn_hv: "hv", drain_turn_vh: "vh", drain_turn_hh: "hh" };
+/** Gravity turn or branch slot → the direction key of a pipe family's direction rule. */
+const DIRECTION_OF: Readonly<Partial<Record<FittingSlot, "hv" | "vh" | "hh">>> = { drain_turn_hv: "hv", drain_turn_vh: "vh", drain_turn_hh: "hh", drain_branch_hv: "hv", drain_branch_hh: "hh" };
 
 /**
  * The route's `fittings` as the slots it fills: a slot the run never fills is
  * refused, naming the slots it does take; an alias fills its gravity slots.
- * `pipe_tee` stays accepted on a gravity run (a branch there is chosen by its
- * angle and flow); it fills nothing there.
  */
 export function routeFittingOverrides(fittings: RouteFittings | undefined, domain: RunSegment["domain"], gravity: boolean): RouteFittings | undefined {
   if (!fittings) return undefined;
@@ -62,10 +64,10 @@ export function routeFittingOverrides(fittings: RouteFittings | undefined, domai
   for (const [slot, choice] of Object.entries(fittings) as [FittingSlot, FittingChoice | undefined][]) {
     if (!choice) continue;
     const alias = gravity && domain === "pipe" ? GRAVITY_ALIASES[slot] : undefined;
-    const kept = takes.includes(slot) || alias !== undefined || (gravity && domain === "pipe" && slot === "pipe_tee");
+    const kept = takes.includes(slot) || alias !== undefined;
     if (!kept) {
       const what = domain === "pipe" ? (gravity ? "a pipe run on this system" : "a pipe run") : `a run that isn't pipe`;
-      refuse("invalid_value", `fittings.${slot} isn't a slot ${what} fills, so it would change nothing. Its fittings take: ${takes.join(", ")}${gravity && domain === "pipe" ? " (pipe_elbow_90 and pipe_elbow_45 name one family for every 90° or 45° turn)" : ""}`);
+      refuse("invalid_value", `fittings.${slot} isn't a slot ${what} fills, so it would change nothing. Its fittings take: ${takes.join(", ")}${gravity && domain === "pipe" ? " (pipe_elbow_90 and pipe_elbow_45 name one family for every 90° or 45° turn, pipe_tee one for every branch)" : ""}`);
     }
     out[slot] = choice;
   }

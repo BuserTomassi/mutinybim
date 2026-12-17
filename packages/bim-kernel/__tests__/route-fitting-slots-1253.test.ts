@@ -104,7 +104,7 @@ describe("#1253 a closet bend shortens the leg under a water closet", () => {
   it("a slot the run never fills is refused by name with the slots it takes, never dropped", () => {
     for (const family of ["dwv.closet_bend", "dwv.quarter_bend_short_sweep"]) {
       expect(refusal(m, closetLeg(16, { elbow_round: { family } }))).toBe(
-        "fittings.elbow_round isn't a slot a pipe run on this system fills, so it would change nothing. Its fittings take: drain_turn_hv, drain_turn_vh, drain_turn_hh, drain_turn_45, drain_branch_hv, drain_branch_hh, pipe_reducer, pipe_cap (pipe_elbow_90 and pipe_elbow_45 name one family for every 90° or 45° turn)",
+        "fittings.elbow_round isn't a slot a pipe run on this system fills, so it would change nothing. Its fittings take: drain_turn_hv, drain_turn_vh, drain_turn_hh, drain_turn_45, drain_branch_hv, drain_branch_hh, pipe_reducer, pipe_cap (pipe_elbow_90 and pipe_elbow_45 name one family for every 90° or 45° turn, pipe_tee one for every branch)",
       );
     }
   });

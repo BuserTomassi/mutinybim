@@ -926,7 +926,11 @@ function routeRun(model: ModelState, given: Extract<RoutingCommand, { type: "rou
     let effectiveSystem = fitSystem;
     if (pipe && (f.fittingType === "wye" || f.fittingType === "tee") && f.angleDeg !== undefined && Math.abs(f.angleDeg - 90) > 1) {
       const slot = slotFor(f.fittingType, sizes, { angleDeg: f.angleDeg, gravity: isGravity(system.systemKind), ...(orientation ? { orientation } : {}) });
-      if (!routeFittings?.[slot]) {
+      // A family named for this slot is used. One that `pipe_tee` names for every branch (#1329) is used only at its own
+      // branch angle; at another angle the branch still matches the family made for it (a 45° wye).
+      const picked = routeFittings?.[slot];
+      const pickedFits = picked !== undefined && (cmd.fittings?.[slot] !== undefined || Math.abs((fittingFamily(picked.family)?.pipe?.branch?.angleDeg ?? 90) - f.angleDeg) <= 1);
+      if (!pickedFits) {
         const matched = pipeBranchForAngle(system.systemKind, pa?.size.shape === "pipe" ? pa.size : undefined, f.angleDeg);
         if (matched) {
           effectiveSystem = { ...fitSystem, fittingDefaults: { ...(fitSystem.fittingDefaults ?? {}), [slot]: { family: matched.id } } };
