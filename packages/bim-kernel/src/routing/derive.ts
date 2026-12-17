@@ -495,9 +495,9 @@ export function isSourceNode(elements: Readonly<Elements>, node: Node): boolean 
 }
 
 /**
- * Where a gravity run drains to. Prefer a record a gravity outfall row reads (a
- * sewer connection, a structure), lowest invert first, so finishing a drain at its
- * outfall never turns the count up a stack. Otherwise the lowest open end in
+ * Where a gravity run drains to. Prefer a record a gravity outfall row reads (an
+ * add-on's outfall part or structure), lowest invert first, so finishing a run at
+ * its outfall never turns the count toward a high open end. Otherwise the lowest open end in
  * project coordinates, then the lowest segment end. Ties go to the first node
  * in sort order; segment ends tie within 0.5 mm.
  */
