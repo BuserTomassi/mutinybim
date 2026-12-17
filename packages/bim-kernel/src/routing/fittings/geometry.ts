@@ -403,6 +403,18 @@ function transitionSides(elements: Elements, f: RunFitting): { near: RunFitting[
   return { near: pb, far: pa };
 }
 
+/**
+ * How far the fitting at the other end of `link` reaches into what is linked there: 0 for a
+ * segment, part or nothing. Another transition counts 0, so two linked transitions never
+ * build each other's bodies.
+ */
+function fittingReachInto(elements: Elements, link: RunFitting["ports"][number]["link"]): number {
+  if (!link) return 0;
+  const other = elements[link.elementId];
+  if (other?.kind !== "run_fitting" || other.fittingType === "transition") return 0;
+  return Math.max(0, fittingBody(elements, other).takeoffs[link.port] ?? 0);
+}
+
 function transitionBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): FittingBody {
   const sides = transitionSides(elements, f);
   if (!sides) return emptyBody(f, rf.family);
@@ -411,7 +423,9 @@ function transitionBody(elements: Elements, f: RunFitting, rf: ResolvedFitting):
   const t = unit3(far.direction);
   const w = widthAxisFor(t, linkedWidthAxisOf(elements, f, far) ?? linkedWidthAxisOf(elements, f, near) ?? RISER_DEFAULT_WIDTH_AXIS);
   const h = unit3(cross3(t, w));
-  const start = near.position;
+  // Linked straight to another fitting (a reducer on an elbow's leg), the body starts at that fitting's face, past its reach.
+  const reach = fittingReachInto(elements, near.link);
+  const start = add3(near.position, scale3(t, reach));
   const end = add3(add3(add3(start, scale3(t, shape.lengthMm)), scale3(w, shape.shiftW)), scale3(h, shape.shiftH));
   const rings = [ring(start, t, w, near.size), ring(end, t, w, far.size)];
   return {
@@ -419,7 +433,7 @@ function transitionBody(elements: Elements, f: RunFitting, rf: ResolvedFitting):
     tubes: [{ rings, faceted: true }],
     plates: [],
     faces: { [near.id]: { center: start, normal: near.direction, size: near.size }, [far.id]: { center: end, normal: far.direction, size: far.size } },
-    takeoffs: { [near.id]: 0, [far.id]: shape.lengthMm },
+    takeoffs: { [near.id]: 0, [far.id]: reach + shape.lengthMm },
     lengthMm: shape.lengthMm,
   };
 }
