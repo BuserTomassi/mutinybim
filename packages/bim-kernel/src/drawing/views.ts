@@ -966,9 +966,14 @@ function circleAt(c: Vec2, r: number, line: (a: Vec2, b: Vec2, pen: Pen) => void
   }
 }
 
-/** A load point on a run element's open end: a small circle at the end and its designator beside it (the "nub"). */
-function drawLoadPoints(model: ModelState, hostId: string, line: (a: Vec2, b: Vec2, pen: Pen) => void, text: (at: Vec2, text: string, size: number) => void, scaleMm: number): void {
+/**
+ * A load point on a run element's open end: a small circle at the end and its designator beside it (the "nub").
+ * The view hides one like any other element: by id (`hiddenElementIds`) or by its class, Load points
+ * (`categoryOverrides["mep.load_point"]`, the view's or its template's) (#1119).
+ */
+function drawLoadPoints(model: ModelState, view: Pick<ViewElement, "props">, hostId: string, line: (a: Vec2, b: Vec2, pen: Pen) => void, text: (at: Vec2, text: string, size: number) => void, scaleMm: number): void {
   for (const lp of loadPointsOnHost(model.elements, hostId)) {
+    if (!elementLook(model, view, lp).visible) continue;
     const at = loadPointPosition(model.elements, lp);
     if (!at) continue;
     const c = { x: at.point.x, y: at.point.y };
@@ -1561,7 +1566,7 @@ function drawPlan(
           takenBoxes: takenPartBoxes,
           symbolScale: symScale,
         });
-        drawLoadPoints(model, el.id, line, (at, text, size) => textIn(p, at, text, size, "middle", tone), frame.scale);
+        drawLoadPoints(model, view, el.id, line, (at, text, size) => textIn(p, at, text, size, "middle", tone), frame.scale);
         break;
       }
       case "run_fitting": {
@@ -1579,7 +1584,7 @@ function drawPlan(
           showInsulation: !runInsulationHidden(view),
           symbolScale: symScale,
         });
-        drawLoadPoints(model, el.id, line, (at, text, size) => textIn(p, at, text, size, "middle", tone), frame.scale);
+        drawLoadPoints(model, view, el.id, line, (at, text, size) => textIn(p, at, text, size, "middle", tone), frame.scale);
         break;
       }
       case "part":
