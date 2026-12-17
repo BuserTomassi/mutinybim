@@ -3556,10 +3556,10 @@ export default defineScript({
   },
   {
     name: "plumbing.manageStack",
-    summary: "Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`).",
+    summary: "Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`). `list` also returns `lost`: named stacks whose pipe was deleted or redrawn, each with its `stack_id`, `number` and `pipe_id`. A lost stack keeps its number until `edit` gives it a `pipeId` on the stack again or `delete` removes the name.",
     signature: "manageStack(ctx: ScriptContext, spec: ManageStackSpec): ManageStackResult",
     example: route(`    const stack = routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(4), "cast_iron"), system: { id: "san-1", kind: "sanitary", name: "Sanitary" }, height: units.ft(-1), points: [{ x: units.ft(5), y: units.ft(5), height: units.ft(-1) }, { x: units.ft(5), y: units.ft(5), height: units.ft(14) }] });\n    plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "S-1", name: "Core Soil Stack", serves: "Restrooms" });`),
-    topics: ["plumbing", "stack", "vertical stack", "riser", "name stack", "edit stack", "soil stack", "vent stack", "condensate", "condensate stack"],
+    topics: ["plumbing", "stack", "vertical stack", "riser", "name stack", "edit stack", "soil stack", "vent stack", "condensate", "condensate stack", "lost stack", "stack pipe deleted", "stack number already exists"],
   },
   {
     name: "plumbing.setInsulationSchedule",

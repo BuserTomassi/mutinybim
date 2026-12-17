@@ -142,11 +142,16 @@ function stackRows(stacks: ReturnType<typeof stacksOf>["stacks"]) {
   }));
 }
 
+function lostRows(lost: ReturnType<typeof stacksOf>["lost"]) {
+  return lost.map((l) => ({ stack_id: l.record.id, number: l.record.number, ...(l.record.name ? { name: l.record.name } : {}), pipe_id: l.record.pipeId, lost: l.reason }));
+}
+
 /** What `stacksRead` adds to the plumbing read; empty when the model has no stacks. */
 export interface StacksRead {
   readonly stacks?: ReturnType<typeof stackRows>;
   readonly stacks_truncated?: number;
-  readonly stacks_lost?: ReadonlyArray<ReturnType<typeof stacksOf>["lost"][number]["reason"]>;
+  /** Named stacks whose pipe is gone or no longer a stack: each keeps its number until it is pointed at a pipe again (edit_stack pipeId) or its name is removed (#1121). */
+  readonly stacks_lost?: ReturnType<typeof lostRows>;
 }
 
 /** Stacks as the Plumbing tab lists them (r4-plumbing P5): each named stack by number, then drawn runs tall enough to be one. */
@@ -156,7 +161,7 @@ export function stacksRead(model: Pick<ModelState, "elements">): StacksRead {
   return {
     stacks: stackRows(stacks),
     ...(stacks.length > STACK_ROWS ? { stacks_truncated: stacks.length - STACK_ROWS } : {}),
-    ...(lost.length > 0 ? { stacks_lost: lost.map((l) => l.reason) } : {}),
+    ...(lost.length > 0 ? { stacks_lost: lostRows(lost) } : {}),
   };
 }
 
