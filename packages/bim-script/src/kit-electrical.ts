@@ -202,7 +202,11 @@ export interface InsertDisconnectSpec {
   readonly disconnectId?: string;
   /** Disconnect mark shown on plan & One-Line (defaults to `SD-<equipment.mark>`). */
   readonly mark?: string;
-  /** Optional explicit built-in or model part type ID (defaults to NEMA 3R/1 non-fused or fused disconnect matched to ratingA). */
+  /**
+   * Optional explicit built-in or model part type ID. Defaults to the smallest built-in non-fused
+   * (or fused) switch rated for `ratingA` whose fuses are not above it; the call refuses when none fits,
+   * or when the given type's switch rating is below `ratingA` or its fuses above it.
+   */
   readonly typeId?: string;
   /** Choose a fused disconnect switch when auto-selecting the built-in type (default false). */
   readonly fused?: boolean;
@@ -214,7 +218,11 @@ export interface InsertDisconnectSpec {
   readonly sourceId?: string;
   /** Optional breaker positions on `sourceId` when creating a new upstream link. */
   readonly positions?: readonly number[];
-  /** Optional circuit rating in amps (defaults to existing circuit rating or 30 A). */
+  /**
+   * Amps the disconnect must be rated for (defaults to the existing circuit's rating, or 30 A). It sizes the
+   * switch and the disconnect-to-equipment link. It never changes an existing circuit's breaker; it becomes the
+   * breaker only of the new circuit made from `sourceId` when the equipment had none.
+   */
   readonly ratingA?: number;
   /** Optional downstream link ID (defaults to `ckt-<disconnectId>-to-<equipmentId>`). */
   readonly downstreamLinkId?: string;
@@ -226,7 +234,14 @@ export interface InsertDisconnectResult {
   readonly typeId: string;
   readonly upstreamLinkId: string | null;
   readonly downstreamLinkId: string;
+  /** Plain-words notes on what the call changed beyond the switch, e.g. a unit moved off a shared circuit, or fuses below ratingA. */
+  readonly notes: readonly string[];
 }
+
+const BUILTIN_DISCONNECTS = {
+  nonFused: ["builtin:disconnect-nf-30-480@1", "builtin:disconnect-nf-60-480@1"],
+  fused: ["builtin:disconnect-fused-60-480@1", "builtin:disconnect-fused-100-480@1"],
+} as const;
 
 function asFt(value: Measure | number | undefined): number | undefined {
   if (value === undefined) return undefined;
@@ -600,7 +615,8 @@ export const electrical = {
   /**
    * Places a local disconnect switch within sight of a piece of HVAC/motor equipment
    * (NEC 440.14 / 430.102) and routes power inline (`panel -> disconnect -> equipment`),
-   * preserving the existing upstream circuit's breaker positions and ratings.
+   * preserving the existing upstream circuit's breaker positions and ratings. Equipment on a
+   * shared circuit moves to its own circuit at the shared circuit's rating; `notes` says so.
    */
   insertDisconnect(ctx: ScriptContext, equipmentRef: PlacedPart | string, spec: InsertDisconnectSpec = {}): InsertDisconnectResult {
     const refId = typeof equipmentRef === "string" ? equipmentRef : equipmentRef.id;
@@ -613,18 +629,49 @@ export const electrical = {
       const links = elementsOfKind(m.elements, "service_link");
       const upstream: ServiceLink | undefined = links.find((l) => l.members.some((mem) => mem.elementId === part.id));
       const ratingA = spec.ratingA ?? upstream?.electrical?.ratingA ?? 30;
-      const typeId =
-        spec.typeId ??
-        (spec.fused
-          ? ratingA > 60
-            ? "builtin:disconnect-fused-100-480@1"
-            : "builtin:disconnect-fused-60-480@1"
-          : ratingA > 30
-            ? "builtin:disconnect-nf-60-480@1"
-            : "builtin:disconnect-nf-30-480@1");
+      const who = part.mark.trim() || part.id;
+      const ratingsOf = (id: string): { switchA: number | null; fuseA: number | null } | null => {
+        const el = m.elements[id];
+        const values = el?.kind === "part_type" ? el.definition.typeValues : builtinPartType(id)?.definition.typeValues;
+        if (!values) return null;
+        const amps = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+        return { switchA: amps(values.bus_rating), fuseA: amps(values.fuse_rating) };
+      };
+      let typeId: string;
+      if (spec.typeId !== undefined) {
+        typeId = spec.typeId;
+      } else {
+        // The smallest built-in switch rated for ratingA whose fuses (if any) are not above it.
+        const family = spec.fused ? BUILTIN_DISCONNECTS.fused : BUILTIN_DISCONNECTS.nonFused;
+        const fit = family.find((id) => {
+          const r = ratingsOf(id);
+          return r !== null && (r.switchA ?? 0) >= ratingA && (r.fuseA === null || r.fuseA <= ratingA);
+        });
+        if (!fit) {
+          const offered = family
+            .map((id) => ratingsOf(id))
+            .filter((r): r is NonNullable<typeof r> => r !== null)
+            .map((r) => `${r.switchA} A${r.fuseA !== null ? ` with ${r.fuseA} A fuses` : ""}`)
+            .join(", ");
+          throw new Error(
+            `No built-in ${spec.fused ? "fused" : "non-fused"} disconnect fits ${ratingA} A for ${who} (the built-in ones are ${offered}). ` +
+              (spec.fused
+                ? `Pass typeId with a fused disconnect type rated ${ratingA} A or more with fuses of ${ratingA} A or less, or leave fused off.`
+                : `Pass typeId with a disconnect type rated ${ratingA} A or more.`),
+          );
+        }
+        typeId = fit;
+      }
+      const placed = ratingsOf(typeId);
+      if (placed?.switchA != null && placed.switchA < ratingA) {
+        throw new Error(`${typeId} is a ${placed.switchA} A switch, below the ${ratingA} A asked for ${who}. Pick a disconnect type rated ${ratingA} A or more.`);
+      }
+      if (placed?.fuseA != null && placed.fuseA > ratingA) {
+        throw new Error(`${typeId} has ${placed.fuseA} A fuses, above the ${ratingA} A asked for ${who}. Pick a disconnect type with fuses of ${ratingA} A or less.`);
+      }
       const inModel = m.elements[typeId]?.kind === "part_type";
       const libraryDef = inModel ? undefined : builtinPartType(typeId)?.definition;
-      return { part, upstream, ratingA, typeId, libraryDef };
+      return { part, upstream, ratingA, typeId, libraryDef, who, placed };
     });
 
     const slug = (found.part.mark.trim() || found.part.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "eq";
@@ -645,6 +692,10 @@ export const electrical = {
       mark,
     });
 
+    const notes: string[] = [];
+    if (found.placed?.fuseA != null && found.placed.fuseA < found.ratingA) {
+      notes.push(`${mark} has ${found.placed.fuseA} A fuses (from ${found.typeId}), below the ${found.ratingA} A asked for; electrical.check reads those fuses as ${found.who}'s overcurrent protection.`);
+    }
     let upstreamLinkId: string | null = null;
     if (found.upstream) {
       if (found.upstream.members.length === 1) {
@@ -682,8 +733,11 @@ export const electrical = {
           ...(spec.positions ? { positions: [...spec.positions] } : {}),
           members: [{ elementId: disconnectId }],
           description: `${found.part.mark || found.part.id} (via ${mark})`,
-          electrical: { ratingA: found.ratingA },
+          // Keep the shared circuit's breaker: ratingA sizes the switch, not the panel breaker.
+          ...(found.upstream.electrical ? { electrical: found.upstream.electrical } : { electrical: { ratingA: found.ratingA } }),
         });
+        const keptA = found.upstream.electrical?.ratingA ?? found.ratingA;
+        notes.push(`${found.who} shared circuit ${found.upstream.id}; it is now fed through ${mark} on its own circuit ${upstreamLinkId}, with the shared circuit's ${keptA} A rating.`);
       }
     } else if (spec.sourceId) {
       upstreamLinkId = `ckt-${spec.sourceId}-to-${disconnectId}`;
@@ -714,6 +768,7 @@ export const electrical = {
       typeId: found.typeId,
       upstreamLinkId,
       downstreamLinkId,
+      notes,
     };
   },
 

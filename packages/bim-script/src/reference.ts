@@ -3671,16 +3671,19 @@ export interface TitleBlockDefinitionSpec {
   readonly slots: readonly (TitleBlockGraphicSlotSpec | Record<string, unknown>)[];
 }
 export type TitleBlockDefinitionRef = Record<string, unknown>;
-/** Defaults: id disc-<equipment id>, mark SD-<equipment mark>, a non-fused NEMA 3R/1 switch for ratingA (30 A), 900 mm to the side of the equipment at its height. */
+/** Defaults: id disc-<equipment id>, mark SD-<equipment mark>, the smallest built-in non-fused NEMA 3R/1 switch rated for ratingA (the circuit's rating, else 30 A), 900 mm to the side of the equipment at its height. The call refuses when no switch fits, or the given type is rated below ratingA or has fuses above it. */
 export interface InsertDisconnectSpec {
   readonly disconnectId?: string; readonly mark?: string; readonly typeId?: string; readonly fused?: boolean;
   readonly offset?: { readonly x?: Measure | number; readonly y?: Measure | number }; readonly height?: Measure | number;
   /** The panel that feeds it, when the equipment has no circuit yet, and the breaker positions there. */
   readonly sourceId?: string; readonly positions?: readonly number[];
+  /** Amps the switch must be rated for. It never changes an existing circuit's breaker; it is the breaker only of a new circuit from sourceId. */
   readonly ratingA?: number; readonly downstreamLinkId?: string;
 }
+/** notes: plain words on what changed beyond the switch (a unit moved off a shared circuit, fuses below ratingA). */
 export interface InsertDisconnectResult {
   readonly disconnectId: string; readonly mark: string; readonly typeId: string; readonly upstreamLinkId: string | null; readonly downstreamLinkId: string;
+  readonly notes: readonly string[];
 }
 /** outfall: the outfall or sewer manhole's id or mark; omit it to check every outfall. */
 export interface OutfallReportOptions { readonly outfall?: string; readonly plumbingEdition?: string; readonly plumbing_edition?: string; readonly state?: string }
