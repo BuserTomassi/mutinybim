@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, Plus, Printer, Stamp, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { elementsOfKind, scaleLabel, unitSystemOf, setOrder, sheetPaperSize, type ModelState, type Sheet, type SheetRevision } from '@permitzip/bim-kernel'
@@ -505,6 +505,9 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
 
 // ── Issue set ────────────────────────────────────────────────────────────────
 
+/** How long the sheets picked must rest before the set is checked again: checking a large set takes the host seconds. */
+const SHEETS_SETTLE_MS = 600
+
 export function IssueSetDialog({ projectId, modelId, model, save, canIssue, blockedReason, onCancel, onPrintAgain }: {
   projectId: string
   modelId: string
@@ -522,6 +525,8 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   const sheets = useMemo(() => setOrder(elementsOfKind(model.elements, 'sheet').filter((e) => !e.deleted)), [model])
   const [picked, setPicked] = useState<Set<string>>(() => new Set(sheets.map((s) => s.id)))
   const [status, setStatus] = useState<SetStatus | null>(null)
+  /** The sheets `status` answers for; null when the newest check failed. */
+  const [checkedKey, setCheckedKey] = useState<string | null>(null)
   const [loading, setLoading] = useState<string | null>(save.pending > 0 ? 'Waiting for your edits to save…' : 'Checking the set…')
   const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('Issued for permit')
@@ -540,6 +545,9 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   const { pending, waitForSaved } = save
 
   const [checkRun, setCheckRun] = useState(0)
+  const checkedOnce = useRef(false)
+  /** A number typed by the person stays; otherwise each check suggests the next one. */
+  const revTyped = useRef(false)
   /** Check again (after a refusal, or when the sheets picked change). */
   const recheck = () => {
     setError(null)
@@ -548,8 +556,13 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   }
 
   useEffect(() => {
+    if (listKey === '') {
+      setLoading(null)
+      return
+    }
     let live = true
     const run = async () => {
+      setCheckedKey(null)
       try {
         const notSaved = await saveFirst({ pending, waitForSaved })
         if (!live) return
@@ -560,7 +573,8 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
         const next = await fetchSetStatusFrom(drawingSets, projectId, modelId, listKey === 'all' ? undefined : listKey.split(','))
         if (!live) return
         setStatus(next)
-        if (next.check.status === 'ready') setRevNumber(next.check.nextRevision)
+        setCheckedKey(listKey)
+        if (next.check.status === 'ready' && !revTyped.current) setRevNumber(next.check.nextRevision)
         setAccepted(false)
       } catch (err) {
         console.error('[IssueSetDialog] checking the set failed', err)
@@ -569,16 +583,20 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
         if (live) setLoading(null)
       }
     }
-    void run()
+    const timer = setTimeout(() => void run(), checkedOnce.current ? SHEETS_SETTLE_MS : 0)
+    checkedOnce.current = true
     return () => {
       live = false
+      clearTimeout(timer)
     }
   }, [drawingSets, projectId, modelId, listKey, pending, waitForSaved, checkRun])
 
   const ready = status?.check.status === 'ready' ? status.check : null
+  /** The check on screen is finished and answers for the sheets picked now. */
+  const current = loading === null && checkedKey === listKey
   const differs = ready && ready.comparison.status !== 'matches_print'
   const issue = async () => {
-    if (!ready || loading !== null) return
+    if (!ready || !current) return
     setBusy(true)
     setError(null)
     try {
@@ -607,6 +625,8 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   const rowMissing = addRow && (!revNumber.trim() || !revDate.trim() || !revText.trim())
   const codeBlocked = status?.codeCheck && !status.codeCheck.ok ? status.codeCheck.words : null
   const reason = !canIssue ? blockedReason : !ready ? null : picked.size === 0 ? 'Pick at least one sheet.' : codeBlocked ? `${codeBlocked}. Each signer opens the sheet and chooses Re-check and sign, or Override with a reason.` : !name.trim() ? 'Name the issue.' : rowMissing ? 'The revision row needs a number, a date and a description.' : differs && !accepted ? 'Print the set again, or confirm you checked the sheets that changed.' : null
+  /** A reason from the last answer keeps its line while the next is worked out, so a scrolled dialog doesn't shift. */
+  const reasonHidden = canIssue && picked.size > 0 && !current
 
   return (
     <SetDialog open onOpenChange={(open) => !open && !busy && onCancel()}>
@@ -632,7 +652,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               <p className="text-xs text-muted-foreground" data-testid="issued-sheet-links-unavailable">{NO_ISSUED_SHEET_LINKS}</p>
             )}
           </div>
-        ) : loading ? (
+        ) : loading && !ready ? (
           <p className="flex items-center gap-2 text-sm"><Spinner />{loading}</p>
         ) : status?.check.status === 'refused' ? (
           <p className="text-sm text-danger-600" role="alert">{status.check.message}</p>
@@ -642,33 +662,48 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               model={model}
               report={qualityReport}
             />
-            <Alert className={differs ? 'border-warning-300 bg-warning-50' : 'border-success-300 bg-success-50'} data-testid="issue-print-check" data-status={ready.comparison.status}>
-              <AlertTitle>{differs ? 'Changed since the last print' : 'Matches the last print'}</AlertTitle>
-              <AlertDescription>
-                <p>{ready.message}</p>
-                {status?.history.lastPrint && (
-                  <p className="text-xs">
-                    Last set print: Rev {status.history.lastPrint.modelRevision}, {when(status.history.lastPrint.printedAt)}
-                    {status.history.lastPrint.printedByName ? ` by ${status.history.lastPrint.printedByName}` : ''}.{' '}
-                    <a className="underline" href={status.history.lastPrint.downloadUrl} target="_blank" rel="noopener noreferrer">Open it</a>
-                  </p>
-                )}
-                {differs && (
-                  <div className="mt-2 flex flex-col gap-2">
-                    <Button variant="outline" size="sm" className="self-start" onClick={onPrintAgain} data-testid="issue-print-again">
-                      <Printer data-icon="inline-start" />
-                      Print the set again
-                    </Button>
-                    <Field orientation="horizontal">
-                      <Checkbox id="is-accept" checked={accepted} onCheckedChange={(c) => setAccepted(c === true)} data-testid="issue-accept-changes" />
-                      <FieldLabel htmlFor="is-accept" className="font-normal">I&apos;ve checked these sheets as they draw now. Issue them anyway.</FieldLabel>
-                    </Field>
-                  </div>
-                )}
-              </AlertDescription>
-            </Alert>
-            {/* C10: approvals checked against an older rule block a reissue until their signer acts. */}
-            {status?.codeCheck && <IssueBlockedNotice check={status.codeCheck} />}
+            {/* The last answer keeps its space while the next one is worked out, so the sheet list below doesn't move under the pointer. */}
+            <div className="relative" aria-busy={loading !== null}>
+              {!current && (
+                <div className="absolute inset-0 flex flex-wrap content-start items-center gap-2 text-sm" role="status" data-testid="issue-check-pending">
+                  {loading ? <><Spinner />{loading}</> : picked.size === 0 ? 'Pick at least one sheet to check the set.' : (
+                    <>
+                      The sheets picked haven&apos;t been checked.
+                      <Button variant="outline" size="sm" onClick={recheck}>Check again</Button>
+                    </>
+                  )}
+                </div>
+              )}
+              <div className={current ? 'flex flex-col gap-4' : 'invisible flex flex-col gap-4'}>
+                <Alert className={differs ? 'border-warning-300 bg-warning-50' : 'border-success-300 bg-success-50'} data-testid="issue-print-check" data-status={ready.comparison.status}>
+                  <AlertTitle>{differs ? 'Changed since the last print' : 'Matches the last print'}</AlertTitle>
+                  <AlertDescription>
+                    <p>{ready.message}</p>
+                    {status?.history.lastPrint && (
+                      <p className="text-xs">
+                        Last set print: Rev {status.history.lastPrint.modelRevision}, {when(status.history.lastPrint.printedAt)}
+                        {status.history.lastPrint.printedByName ? ` by ${status.history.lastPrint.printedByName}` : ''}.{' '}
+                        <a className="underline" href={status.history.lastPrint.downloadUrl} target="_blank" rel="noopener noreferrer">Open it</a>
+                      </p>
+                    )}
+                    {differs && (
+                      <div className="mt-2 flex flex-col gap-2">
+                        <Button variant="outline" size="sm" className="self-start" onClick={onPrintAgain} data-testid="issue-print-again">
+                          <Printer data-icon="inline-start" />
+                          Print the set again
+                        </Button>
+                        <Field orientation="horizontal">
+                          <Checkbox id="is-accept" checked={accepted} onCheckedChange={(c) => setAccepted(c === true)} data-testid="issue-accept-changes" />
+                          <FieldLabel htmlFor="is-accept" className="font-normal">I&apos;ve checked these sheets as they draw now. Issue them anyway.</FieldLabel>
+                        </Field>
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
+                {/* C10: approvals checked against an older rule block a reissue until their signer acts. */}
+                {status?.codeCheck && <IssueBlockedNotice check={status.codeCheck} />}
+              </div>
+            </div>
             <Field>
               <FieldLabel htmlFor="is-name">Issue</FieldLabel>
               <Input id="is-name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
@@ -682,7 +717,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               <div className="grid grid-cols-[5rem_8rem_1fr] gap-2">
                 <Field>
                   <FieldLabel htmlFor="is-rev">Rev</FieldLabel>
-                  <Input id="is-rev" value={revNumber} maxLength={10} onChange={(e) => setRevNumber(e.target.value)} />
+                  <Input id="is-rev" value={revNumber} maxLength={10} onChange={(e) => { revTyped.current = true; setRevNumber(e.target.value) }} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="is-date">Date</FieldLabel>
@@ -703,7 +738,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
                 recheck()
               }}
             />
-            <p className="text-xs text-muted-foreground">Issues from saved Rev {ready.revision}. If anyone saves before you press Issue, nothing is issued and you&apos;re asked to check again.</p>
+            <p className={current ? 'text-xs text-muted-foreground' : 'invisible text-xs text-muted-foreground'}>Issues from saved Rev {ready.revision}. If anyone saves before you press Issue, nothing is issued and you&apos;re asked to check again.</p>
             {status && status.history.issues.length > 0 && (
               <FieldSet>
                 <FieldLegend variant="label">Earlier issues</FieldLegend>
@@ -730,13 +765,13 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
         <SetDialogFooter>
           <Button variant="outline" onClick={onCancel} disabled={busy}>{issued ? 'Done' : 'Cancel'}</Button>
           {!issued && (
-            <Button onClick={() => void issue()} disabled={busy || loading !== null || !ready || reason !== null} title={reason ?? undefined} data-testid="issue-set-confirm">
+            <Button onClick={() => void issue()} disabled={busy || !current || !ready || reason !== null} title={reasonHidden ? undefined : reason ?? undefined} data-testid="issue-set-confirm">
               {busy ? <Spinner data-icon="inline-start" /> : <Stamp data-icon="inline-start" />}
               {busy ? 'Issuing…' : 'Issue set'}
             </Button>
           )}
         </SetDialogFooter>
-        {!issued && reason && ready && <p className="text-right text-xs text-muted-foreground" data-testid="issue-blocked-reason">{reason}</p>}
+        {!issued && reason && ready && <p className={reasonHidden ? 'invisible text-right text-xs text-muted-foreground' : 'text-right text-xs text-muted-foreground'} data-testid="issue-blocked-reason">{reason}</p>}
       </SetDialogContent>
     </SetDialog>
   )

@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { asRevision, DEFAULT_SETTINGS, type ElementId, type ModelState, type Sheet } from '@permitzip/bim-kernel'
 import { MutinyThemeProvider } from '@permitzip/bim-ui'
 import type { EditorDataAnswer, EditorDrawingSetsPort } from '@permitzip/bim-editor-host'
@@ -95,4 +95,81 @@ it('does not show an output receipt for a refused print', async () => {
   fireEvent.click(screen.getByTestId('print-set-confirm'))
   expect(await screen.findByText('The saved sheets changed.')).toBeVisible()
   expect(screen.queryByTestId('drawing-set-receipt')).toBeNull()
+})
+
+describe('picking sheets to issue', () => {
+  const ready = (over: object = {}) => reply({
+    check: { status: 'ready', message: 'Compared.', revision: 6, nextRevision: '2', sheets: [page(first, 1), page(second, 2)], comparison: { status: 'matches_print' }, ...over },
+    history: { issues: [], lastPrint: null },
+  })
+  const issueDialog = () => <IssueSetDialog {...baseProps} canIssue blockedReason="" onPrintAgain={jest.fn()} />
+  const box = (name: RegExp) => within(screen.getByTestId('set-sheet-picker')).getByRole('checkbox', { name })
+  const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 700)) })
+
+  it('keeps the list while it checks, and checks once for several quick picks', async () => {
+    let finish: (answer: EditorDataAnswer) => void = () => {}
+    const status = jest.fn<Promise<EditorDataAnswer>, [unknown]>(async () => ready())
+    show(issueDialog(), { status })
+    await screen.findByTestId('set-sheet-picker')
+    expect(screen.getByTestId('issue-set-confirm')).toBeEnabled()
+    status.mockImplementation(() => new Promise((done) => { finish = done }))
+    fireEvent.click(box(/A-101/))
+    fireEvent.click(box(/A-101/))
+    fireEvent.click(box(/A-201/))
+    expect(box(/A-101/)).toBeChecked()
+    expect(box(/A-201/)).not.toBeChecked()
+    expect(screen.getByTestId('issue-check-pending')).toHaveTextContent('Checking the set…')
+    // The earlier answer isn't shown as if it covered the new pick, and can't be issued on.
+    expect(screen.getByTestId('issue-set-confirm')).toBeDisabled()
+    expect(screen.getByTestId('issue-print-check').closest('.invisible')).not.toBeNull()
+    expect(status).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(status).toHaveBeenLastCalledWith({ projectId: 'project', modelId: 'paper-set-test', sheets: [first.id] })
+    await act(async () => finish(ready()))
+    expect(screen.queryByTestId('issue-check-pending')).toBeNull()
+    expect(screen.getByTestId('issue-set-confirm')).toBeEnabled()
+  })
+
+  it("keeps the hint line's space while it checks, so the list doesn't shift in a scrolled dialog", async () => {
+    show(issueDialog(), { status: jest.fn(async () => ready({ comparison: { status: 'no_print' } })) })
+    expect(await screen.findByTestId('issue-blocked-reason')).not.toHaveClass('invisible')
+    fireEvent.click(box(/A-101/))
+    expect(screen.getByTestId('issue-blocked-reason')).toHaveClass('invisible')
+    await settle()
+    expect(screen.getByTestId('issue-blocked-reason')).not.toHaveClass('invisible')
+  })
+
+  it("keeps a revision number the person typed, and doesn't ask the host about no sheets", async () => {
+    const status = jest.fn(async () => ready())
+    show(issueDialog(), { status })
+    await screen.findByTestId('set-sheet-picker')
+    expect(screen.getByLabelText('Rev')).toHaveValue('2')
+    fireEvent.change(screen.getByLabelText('Rev'), { target: { value: 'B' } })
+    fireEvent.click(box(/A-101/))
+    fireEvent.click(box(/A-201/))
+    await settle()
+    expect(status).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('issue-check-pending')).toHaveTextContent('Pick at least one sheet')
+    expect(screen.getByTestId('issue-set-confirm')).toBeDisabled()
+    fireEvent.click(box(/A-201/))
+    await waitFor(() => expect(screen.getByTestId('issue-set-confirm')).toBeEnabled(), { timeout: 3000 })
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText('Rev')).toHaveValue('B')
+  })
+
+  it("doesn't issue on an earlier answer after a check fails, and can check again", async () => {
+    const quiet = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const status = jest.fn(async () => ready())
+    show(issueDialog(), { status })
+    await screen.findByTestId('set-sheet-picker')
+    status.mockRejectedValueOnce(new Error('The set could not be reached.'))
+    fireEvent.click(box(/A-101/))
+    expect(await screen.findByText('The set could not be reached.', undefined, { timeout: 3000 })).toBeVisible()
+    expect(screen.getByTestId('issue-set-confirm')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(screen.getByTestId('issue-set-confirm')).toBeEnabled(), { timeout: 3000 })
+    expect(screen.queryByText('The set could not be reached.')).toBeNull()
+    quiet.mockRestore()
+  })
 })
