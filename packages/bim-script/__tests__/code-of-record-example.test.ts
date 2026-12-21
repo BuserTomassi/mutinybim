@@ -10,9 +10,9 @@ const packs = PackSet.create([...installedFirstPartyPacks()]);
 const empty: ModelState = { modelId: "code-example", revision: asRevision(0), elements: {}, connections: [], settings: DEFAULT_SETTINGS };
 
 async function run(model: ModelState) {
-  const output = await runScript(example, {
+  const output = await withUpgradePolicy(() => true, () => runScript(example, {
     slice: sliceModel(model, example.manifest.reads), values: {}, scriptHash: "sha256:code-example", packs,
-  });
+  }));
   if (output.kind !== "edits") throw new Error(output.kind);
   return output;
 }
