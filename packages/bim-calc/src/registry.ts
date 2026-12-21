@@ -5,7 +5,7 @@ import { z } from "zod";
 import { PERMITZIP_DESIGN_CRITERIA } from "./packs/design-criteria";
 import { IFGC_EDITIONS, ifgcEdition, isIfgcYear } from "./packs/ifgc/pack";
 import { IPC_EDITIONS, ipcEdition, isIpcYear } from "./packs/ipc/pack";
-import { CODE_ADOPTIONS, ELECTRICAL_ADOPTIONS, ELECTRICAL_ADOPTIONS_SOURCE, adoptionFor, adoptionTableKey, codeBookFor, isNecYear, modelYearFromAdoption, necYearFromAdoption, noTablesForCode, recordedCodeOutsideNec, type CodeDiscipline, type ProjectCodeAdoption, type ProjectElectricalAdoption } from "./packs/jurisdictions";
+import { CODE_ADOPTIONS, ELECTRICAL_ADOPTIONS, ELECTRICAL_ADOPTIONS_SOURCE, adoptionFor, adoptionTableKey, codeBookFor, isNecYear, modelYearFromAdoption, necYearFromAdoption, noTablesForCode, recordedCodeOutsideNec, recordedCodeWords, type CodeDiscipline, type ProjectCodeAdoption, type ProjectElectricalAdoption } from "./packs/jurisdictions";
 import { NEC_EDITIONS, isNecEdition, necEdition, type NecEdition, type NecEditionYear } from "./packs/nec/pack";
 import type { CalcContext, CalcDomain, CalcPlugin, CalcRun, CalcStep, Citation, CodeEdition, DesignCriteria } from "./types";
 
@@ -250,15 +250,6 @@ function placeWords(request: Pick<RunRequest, "jurisdiction" | "state">): string
   if (state && !j?.locality && !j?.authority) return state;
   if (j) return jurisdictionWords(j);
   return request.state ? request.state.toUpperCase() : null;
-}
-
-/**
- * A recorded code in words, its edition once: a Code Study record may name the
- * code with its year ("NFPA 70 (NEC) 2023", edition "2023"), or apart from it
- * ("DC Electrical Code", edition "2023 NEC").
- */
-function recordedCodeWords(a: { readonly codeName: string; readonly edition: string }): string {
-  return a.codeName.includes(a.edition) ? a.codeName : `${a.codeName} ${a.edition}`;
 }
 
 /** The edition asked for one family: `editions[family]`, else the older per-family field. */

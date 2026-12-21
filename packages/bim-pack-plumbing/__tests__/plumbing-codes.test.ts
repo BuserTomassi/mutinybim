@@ -51,8 +51,9 @@ describe("which plumbing / fuel gas edition", () => {
 
   it("an edition the library doesn't hold is refused by name, and a non-Virginia 2021 IPC says its values are Virginia's", () => {
     expect(registry.run({ calc: "plumbing.size_drain", inputs: { role: "stack", dfu: 10 }, projectAdoptions: { plumbing: { codeName: "IPC", edition: "2018", status: "confirmed" } } })).toEqual({ ok: false, reason: expect.stringMatching(/2018 IPC; the code library holds the 2021 edition only/) });
-    // It offers only what exists: nothing in MutinyBIM imports code tables.
+    // Proposing an individual table does not install another edition in this resolver.
     expect(registry.run({ calc: "plumbing.size_drain", inputs: { role: "stack", dfu: 10 }, projectAdoptions: { plumbing: { codeName: "IPC 2018", edition: "2018", status: "confirmed" } } })).toEqual({ ok: false, reason: "This project's plumbing code (IPC 2018) is the 2018 IPC; the code library holds the 2021 edition only (Virginia's adoption). Give plumbing_edition: \"2021\" to run it under 2021 knowing it isn't the adopted edition." });
+    expect(registry.run({ calc: "plumbing.size_gas", inputs: registry.get("plumbing.size_gas")?.info.example, projectAdoptions: { fuel_gas: { codeName: "IFGC 2024", edition: "2024", status: "confirmed" } } })).toEqual({ ok: false, reason: 'This project\'s fuel gas code (IFGC 2024) is the 2024 IFGC; the code library holds the 2021 edition only (Virginia\'s adoption). Give fuel_gas_edition: "2021" to run it under 2021 knowing it isn\'t the adopted edition.' });
     const md = run("plumbing.size_drain", { role: "stack", dfu: 10 }, { state: "MD" });
     expect(md.citations.map((c) => c.text)).toEqual(expect.arrayContaining([expect.stringMatching(/^MPC 2021 Table 710\.1\(2\) \(values from the Virginia adoption of the 2021 IPC .*check local amendments\)$/)]));
   });

@@ -143,9 +143,12 @@ describe('host capability gating (#798, #799)', () => {
     expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toContain('documents.exportModel')
     expect(drawingSetsUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Printing and issuing sets: not available here, because this computer/)
 
-    // A host's connect hint is a place; the tooltip reads as one sentence around it.
-    const hinted = createLocalEditorHost({ authorityUrl: AUTHORITY, connectHint: 'the tool server (docs/CONNECT-AN-AGENT.md)' })
-    expect(ifcExportUnavailableReason(hinted.data, hinted.capabilities)).toBe("Export IFC: not available here, because this computer doesn't provide it. Connect it in the tool server (docs/CONNECT-AN-AGENT.md), or open this model where it is set up. A connected AI can still write the IFC file with a script: documents.exportModel with format \"ifc\".")
+    // Connecting an AI doesn't enable a missing print or export service.
+    expect(bare.capabilities?.connectHint).toBeNull()
+    expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).not.toMatch(/Connect it in|open this model/i)
+    expect(drawingSetsUnavailableReason(bare.data, bare.capabilities)).toBe("Printing and issuing sets: not available here, because this computer doesn't provide it.")
+    const hinted = createLocalEditorHost({ authorityUrl: AUTHORITY, connectHint: 'Settings › Integrations' })
+    expect(ifcExportUnavailableReason(hinted.data, hinted.capabilities)).toContain('Connect it in Settings › Integrations.')
 
     const printing = createLocalEditorHost({ authorityUrl: AUTHORITY, drawingSets: stubDrawingSets() })
     expect(drawingSetsUnavailableReason(printing.data, printing.capabilities)).toBeNull()

@@ -61,6 +61,8 @@ describe("a verified NEC basis", () => {
     ["NFPA 70", "2023", "2023", "NFPA 70 2023"],
     // The Code Study's own name for the code may carry its year: say it once.
     ["NFPA 70 (NEC) 2023", "2023", "2023", "NFPA 70 (NEC) 2023"],
+    // The year must stand alone. A local ordinance number is not the edition.
+    ["NEC (Ordinance 12023)", "2023", "2023", "NEC (Ordinance 12023) 2023"],
     ["National Electrical Code", "2020", "2020", "National Electrical Code 2020"],
     ["Virginia Electrical Code", "2020 NEC", "2020", "Virginia Electrical Code 2020 NEC"],
     ["Maryland Electrical Code", "2020", "2020", "Maryland Electrical Code 2020"],
