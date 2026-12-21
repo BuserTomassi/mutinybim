@@ -252,6 +252,15 @@ function placeWords(request: Pick<RunRequest, "jurisdiction" | "state">): string
   return request.state ? request.state.toUpperCase() : null;
 }
 
+/**
+ * A recorded code in words, its edition once: a Code Study record may name the
+ * code with its year ("NFPA 70 (NEC) 2023", edition "2023"), or apart from it
+ * ("DC Electrical Code", edition "2023 NEC").
+ */
+function recordedCodeWords(a: { readonly codeName: string; readonly edition: string }): string {
+  return a.codeName.includes(a.edition) ? a.codeName : `${a.codeName} ${a.edition}`;
+}
+
 /** The edition asked for one family: `editions[family]`, else the older per-family field. */
 function askedEdition(request: CodeRequest, family: string, legacy: string | undefined): string | undefined {
   return request.editions?.[family] ?? legacy;
@@ -269,10 +278,10 @@ function resolveNec(request: CodeRequest): CodeResolution {
     const other = recordedCodeOutsideNec(projectPlace ? { ...a, jurisdiction: projectPlace } : a);
     if (other) return { ok: false, reason: `${noTablesForCode(other)} Verify the adopted base code and local amendments. Give nec_edition (2020 or 2023) for an explicit NEC comparison.` };
     const found = necYearFromAdoption(a);
-    if (found && "unsupported" in found) return { ok: false, reason: `This project's electrical code is ${a.codeName} ${a.edition} (NEC ${found.unsupported}); the NEC pack covers 2020 and 2023. Give nec_edition to run it under one of those, knowing it isn't the adopted edition.` };
+    if (found && "unsupported" in found) return { ok: false, reason: `This project's electrical code is ${recordedCodeWords(a)} (NEC ${found.unsupported}); the NEC pack covers 2020 and 2023. Give nec_edition to run it under one of those, knowing it isn't the adopted edition.` };
     if (found) {
-      const cite: Citation = { source: "code", code: a.codeName, edition: found.year, clause: "adoption", detail: `project Code Study, ${a.status}`, text: `${a.codeName} ${a.edition}: NEC ${found.year} (this project's Code Study, ${a.status})` };
-      return { ok: true, code: necEdition(found.year), step: { label: "Code edition", detail: `The project's Code Study lists ${a.codeName} ${a.edition}${a.status === "unconfirmed" ? " (not yet confirmed)" : ""}`, cite: [cite] } };
+      const cite: Citation = { source: "code", code: a.codeName, edition: found.year, clause: "adoption", detail: `project Code Study, ${a.status}`, text: `${recordedCodeWords(a)}: NEC ${found.year} (this project's Code Study, ${a.status})` };
+      return { ok: true, code: necEdition(found.year), step: { label: "Code edition", detail: `The project's Code Study lists ${recordedCodeWords(a)}${a.status === "unconfirmed" ? " (not yet confirmed)" : ""}`, cite: [cite] } };
     }
   }
   const place = requestJurisdiction(request);
@@ -304,7 +313,7 @@ function resolveModelCode(discipline: "plumbing" | "fuel_gas", asked: string | u
   const book = BOOK[discipline];
   const supported = discipline === "plumbing" ? isIpcYear : isIfgcYear;
   const make = (year: "2021", code: string, libraryText: boolean): CodeEdition => (discipline === "plumbing" ? ipcEdition(year, { code, libraryText }) : ifgcEdition(year, { code, libraryText }));
-  const refuseYear = (year: string, whose: string) => ({ ok: false as const, reason: `${whose} is the ${year} ${book.model}; the code library holds the 2021 edition only (Virginia's adoption). Give ${book.field}: "2021" to run it under 2021 knowing it isn't the adopted edition, or import the ${year} tables.` });
+  const refuseYear = (year: string, whose: string) => ({ ok: false as const, reason: `${whose} is the ${year} ${book.model}; the code library holds the 2021 edition only (Virginia's adoption). Give ${book.field}: "2021" to run it under 2021 knowing it isn't the adopted edition.` });
   if (asked) {
     if (!supported(asked)) return refuseYear(asked, "The edition asked for");
     const va = state === "VA";
@@ -313,15 +322,14 @@ function resolveModelCode(discipline: "plumbing" | "fuel_gas", asked: string | u
   if (project) {
     // A matching publication year does not make the Uniform Plumbing Code an IPC adoption.
     if (discipline === "plumbing" && [project.codeName, project.instrument, project.edition].some((s) => s && /\bUPC\b|Uniform Plumbing Code/i.test(s))) {
-      const label = project.codeName.includes(project.edition) ? project.codeName : `${project.codeName} ${project.edition}`;
-      return { ok: false, reason: `This project's plumbing code is ${label}. MutinyBIM has no UPC tables. Give plumbing_edition: "2021" for an explicit IPC comparison.` };
+      return { ok: false, reason: `This project's plumbing code is ${recordedCodeWords(project)}. MutinyBIM has no UPC tables. Give plumbing_edition: "2021" for an explicit IPC comparison.` };
     }
     const year = modelYearFromAdoption(project);
-    if (year && !supported(year)) return refuseYear(year, `This project's ${book.words} (${project.codeName} ${project.edition})`);
+    if (year && !supported(year)) return refuseYear(year, `This project's ${book.words} (${recordedCodeWords(project)})`);
     if (year) {
       const virginia = /virginia|\bV(PC|FGC)\b/i.test(`${project.codeName} ${project.edition}`);
-      const cite: Citation = { source: "code", code: project.codeName, edition: year, clause: "adoption", detail: `project Code Study, ${project.status}`, text: `${project.codeName} ${project.edition}: ${year} ${book.model} (this project's Code Study, ${project.status})` };
-      return { ok: true, code: make("2021", virginia ? (discipline === "plumbing" ? "VPC" : "VFGC") : project.codeName, virginia), step: { label: "Code edition", detail: `The project's Code Study lists ${project.codeName} ${project.edition}${project.status === "unconfirmed" ? " (not yet confirmed)" : ""}`, cite: [cite] } };
+      const cite: Citation = { source: "code", code: project.codeName, edition: year, clause: "adoption", detail: `project Code Study, ${project.status}`, text: `${recordedCodeWords(project)}: ${year} ${book.model} (this project's Code Study, ${project.status})` };
+      return { ok: true, code: make("2021", virginia ? (discipline === "plumbing" ? "VPC" : "VFGC") : project.codeName, virginia), step: { label: "Code edition", detail: `The project's Code Study lists ${recordedCodeWords(project)}${project.status === "unconfirmed" ? " (not yet confirmed)" : ""}`, cite: [cite] } };
     }
   }
   if (where) {

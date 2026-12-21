@@ -82,12 +82,16 @@ it('uses the pinned issue check and the per-page issued revisions for the receip
     }),
   })
   await screen.findByText(/Issues from saved Rev 5/)
+  // Not every host has a project Workspace: the description names no storage place, and the host's answer says where.
+  const description = screen.getByText(/this dialog says where the PDF is kept/)
+  expect(description).not.toHaveTextContent(/Workspace/)
   fireEvent.click(screen.getByTestId('issue-set-confirm'))
   const issued = within(await screen.findByRole('list', { name: 'Issued pages' }))
   expect(issue).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ expectedRevision: 5 }) }))
   expect(issued.getByText('Issued · Page 2')).toBeVisible()
   expect(issued.getAllByText(/Sheet rev 2/)).toHaveLength(2)
   expect(screen.getByTestId('drawing-set-receipt')).toHaveTextContent('saved model Rev 6')
+  expect(screen.getByTestId('issue-set-result')).toHaveTextContent('Filed the set.')
 })
 
 it('does not show an output receipt for a refused print', async () => {

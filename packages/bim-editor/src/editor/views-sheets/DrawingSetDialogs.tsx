@@ -613,7 +613,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
       <SetDialogContent container={portal} className="max-h-[90vh] max-w-xl overflow-y-auto" data-testid="issue-set-dialog">
         <SetDialogHeader>
           <SetDialogTitle>Issue the set</SetDialogTitle>
-          <SetDialogDescription>Adds the revision row, captures the model, draws the set from that capture and files the PDF in the project&apos;s Workspace › Issued drawings. Later edits never change an issued set.</SetDialogDescription>
+          <SetDialogDescription>Adds the revision row, captures the model, draws the set from that capture and saves the PDF. Once it&apos;s issued, this dialog says where the PDF is kept. Later edits never change an issued set.</SetDialogDescription>
         </SetDialogHeader>
         {issued ? (
           <div className="flex flex-col gap-2 text-sm" data-testid="issue-set-result">

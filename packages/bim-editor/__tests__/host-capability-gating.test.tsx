@@ -143,6 +143,10 @@ describe('host capability gating (#798, #799)', () => {
     expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toContain('documents.exportModel')
     expect(drawingSetsUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Printing and issuing sets: not available here, because this computer/)
 
+    // A host's connect hint is a place; the tooltip reads as one sentence around it.
+    const hinted = createLocalEditorHost({ authorityUrl: AUTHORITY, connectHint: 'the tool server (docs/CONNECT-AN-AGENT.md)' })
+    expect(ifcExportUnavailableReason(hinted.data, hinted.capabilities)).toBe("Export IFC: not available here, because this computer doesn't provide it. Connect it in the tool server (docs/CONNECT-AN-AGENT.md), or open this model where it is set up. A connected AI can still write the IFC file with a script: documents.exportModel with format \"ifc\".")
+
     const printing = createLocalEditorHost({ authorityUrl: AUTHORITY, drawingSets: stubDrawingSets() })
     expect(drawingSetsUnavailableReason(printing.data, printing.capabilities)).toBeNull()
     const exporting = { ...bare.data, ifcExport: { list: jest.fn(), start: jest.fn(), download: jest.fn() } }
