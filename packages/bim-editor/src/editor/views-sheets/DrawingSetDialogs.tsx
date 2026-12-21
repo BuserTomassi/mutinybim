@@ -207,7 +207,7 @@ function SheetPicker({ sheets, picked, disabled, onChange }: { sheets: readonly 
   const inches = (mm: number) => Math.round(mm / IN * 100) / 100
   return (
     <FieldSet>
-      <FieldLegend variant="label">Sheets ({picked.size} of {sheets.length}, in printed order)</FieldLegend>
+      <FieldLegend variant="label">Sheets ({sheets.filter((s) => picked.has(s.id)).length} of {sheets.length}, in printed order)</FieldLegend>
       <div className="flex max-h-44 flex-col gap-1.5 overflow-y-auto rounded-md border p-2" data-testid="set-sheet-picker">
         {sheets.map((s) => {
           const included = picked.has(s.id)
@@ -264,9 +264,11 @@ function SetPages({ revision, pages, requested, action }: {
   )
 }
 
-/** The picked sheets in printed order; undefined when every sheet is picked (the server's binding order). */
-function pickedList(sheets: readonly Sheet[], picked: ReadonlySet<string>): string[] | undefined {
-  return picked.size === sheets.length ? undefined : sheets.filter((s) => picked.has(s.id)).map((s) => s.id)
+/** The selected sheets in printed order. Omit the ID list only for the complete set. */
+function sheetSelection(sheets: readonly Sheet[], picked: ReadonlySet<string>) {
+  const selected = sheets.filter((s) => picked.has(s.id))
+  const list = selected.length === sheets.length ? undefined : selected.map((s) => s.id)
+  return { selected, list }
 }
 
 export interface SaveState {
@@ -439,16 +441,18 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
   const [error, setError] = useState<string | null>(null)
   const [printed, setPrinted] = useState<Extract<PrintSetResult, { status: 'printed' }> | null>(null)
   const [submitted, setSubmitted] = useState<readonly string[]>([])
+  const { list, selected } = sheetSelection(sheets, picked)
   const run = async () => {
+    if (selected.length === 0) return
     setError(null)
     setBusy(save.pending > 0 ? 'Waiting for your edits to save…' : 'Drawing the set…')
     try {
       const notSaved = await saveFirst(save)
       if (notSaved) return setError(notSaved)
       setBusy('Drawing the set…')
-      const result = await printSetFrom(drawingSets, projectId, modelId, { sheets: pickedList(sheets, picked) })
+      const result = await printSetFrom(drawingSets, projectId, modelId, { sheets: list })
       if (result.status === 'refused') return setError(result.message)
-      setSubmitted(sheets.filter((s) => picked.has(s.id)).map((s) => s.number))
+      setSubmitted(selected.map((s) => s.number))
       setPrinted(result)
       toast.success(`Printed ${result.sheets.length} sheet${result.sheets.length === 1 ? '' : 's'} from Rev ${result.revision}.`)
     } catch (err) {
@@ -492,7 +496,7 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
         <SetDialogFooter>
           <Button variant="outline" onClick={onCancel} disabled={busy !== null}>{printed ? 'Done' : 'Cancel'}</Button>
           {!printed && (
-            <Button onClick={() => void run()} disabled={busy !== null || picked.size === 0} data-testid="print-set-confirm">
+            <Button onClick={() => void run()} disabled={busy !== null || selected.length === 0} data-testid="print-set-confirm">
               {busy ? <Spinner data-icon="inline-start" /> : <Printer data-icon="inline-start" />}
               {busy ?? 'Print set'}
             </Button>
@@ -508,7 +512,7 @@ export function PrintSetDialog({ projectId, modelId, model, save, onCancel }: { 
 /** How long the sheets picked must rest before the set is checked again: checking a large set takes the host seconds. */
 const SHEETS_SETTLE_MS = 600
 
-export function IssueSetDialog({ projectId, modelId, model, save, canIssue, blockedReason, onCancel, onPrintAgain }: {
+interface IssueSetDialogProps {
   projectId: string
   modelId: string
   model: ModelState
@@ -518,17 +522,20 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   onCancel: () => void
   /** Close and open Print set. */
   onPrintAgain: () => void
-}) {
+}
+
+export function IssueSetDialog(props: IssueSetDialogProps) {
+  // A receipt, confirmation or in-flight check belongs to one project and branch.
+  return <ModelIssueSetDialog key={JSON.stringify([props.projectId, props.modelId, props.model.modelId])} {...props} />
+}
+
+function ModelIssueSetDialog({ projectId, modelId, model, save, canIssue, blockedReason, onCancel, onPrintAgain }: IssueSetDialogProps) {
   const IssuedSheetLinks = useOptionalEditorHost()?.shell.IssuedSheetLinks
   const drawingSets = useEditorHost().data.drawingSets
   const portal = usePortalContainer()
   const sheets = useMemo(() => setOrder(elementsOfKind(model.elements, 'sheet').filter((e) => !e.deleted)), [model])
   const [picked, setPicked] = useState<Set<string>>(() => new Set(sheets.map((s) => s.id)))
-  const [status, setStatus] = useState<SetStatus | null>(null)
-  /** The sheets `status` answers for; null when the newest check failed. */
-  const [checkedKey, setCheckedKey] = useState<string | null>(null)
-  const [loading, setLoading] = useState<string | null>(save.pending > 0 ? 'Waiting for your edits to save…' : 'Checking the set…')
-  const [error, setError] = useState<string | null>(null)
+  const [issueError, setIssueError] = useState<string | null>(null)
   const [name, setName] = useState('Issued for permit')
   const [addRow, setAddRow] = useState(true)
   const [revNumber, setRevNumber] = useState(() => nextRevisionNumber(sheets))
@@ -540,47 +547,56 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
   const [submitted, setSubmitted] = useState<readonly string[]>([])
   const [verifyIssue, setVerifyIssue] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const list = pickedList(sheets, picked)
-  const listKey = list?.join(',') ?? 'all'
   const { pending, waitForSaved } = save
-
   const [checkRun, setCheckRun] = useState(0)
+  // Keep IDs opaque. The check and the issue must use the same ordered selection,
+  // even for IDs such as "all" or "one,two", or if a picked sheet was deleted.
+  const request = useMemo(() => ({
+    ...sheetSelection(sheets, picked), drawingSets, revision: model.revision, pending, waitForSaved, checkRun,
+  }), [sheets, picked, drawingSets, model.revision, pending, waitForSaved, checkRun])
+  const [answer, setAnswer] = useState<{ request: typeof request; status: SetStatus } | null>(null)
+  const [failure, setFailure] = useState<{ request: typeof request; message: string } | null>(null)
+  const status = answer?.status
+  const { list, selected } = request
   const checkedOnce = useRef(false)
   /** A number typed by the person stays; otherwise each check suggests the next one. */
   const revTyped = useRef(false)
-  /** Check again (after a refusal, or when the sheets picked change). */
   const recheck = () => {
-    setError(null)
-    setLoading('Checking the set…')
+    setIssueError(null)
     setCheckRun((n) => n + 1)
+  }
+  const pick = (next: Set<string>) => {
+    setIssueError(null)
+    setPicked(next)
   }
 
   useEffect(() => {
-    if (listKey === '') {
-      setLoading(null)
-      return
-    }
+    if (issued || busy || request.selected.length === 0) return
+    const { selected, list, drawingSets, pending, waitForSaved } = request
+    const fail = (message: string) => setFailure({ request, message })
     let live = true
     const run = async () => {
-      setCheckedKey(null)
       try {
         const notSaved = await saveFirst({ pending, waitForSaved })
         if (!live) return
-        if (notSaved) {
-          setError(notSaved)
-          return
-        }
-        const next = await fetchSetStatusFrom(drawingSets, projectId, modelId, listKey === 'all' ? undefined : listKey.split(','))
+        if (notSaved) return fail(notSaved)
+        // The pending count will trigger a fresh check against the saved revision.
+        if (pending > 0) return
+        const next = await fetchSetStatusFrom(drawingSets, projectId, modelId, list)
         if (!live) return
-        setStatus(next)
-        setCheckedKey(listKey)
-        if (next.check.status === 'ready' && !revTyped.current) setRevNumber(next.check.nextRevision)
+        const check = next.check
+        if (check.status === 'refused') return fail(check.message)
+        if (check.revision < request.revision || check.sheets.length !== selected.length ||
+          check.sheets.some((s, i) => s.number !== selected[i]?.number || s.title !== selected[i]?.title)) {
+          return fail('The saved set differs from the selected sheets. Wait for the model to sync, then check again.')
+        }
+        setFailure(null)
+        setAnswer({ status: next, request })
+        if (!revTyped.current) setRevNumber(check.nextRevision)
         setAccepted(false)
       } catch (err) {
         console.error('[IssueSetDialog] checking the set failed', err)
-        if (live) setError(err instanceof Error ? err.message : "The set couldn't be checked. Try again.")
-      } finally {
-        if (live) setLoading(null)
+        if (live) fail(err instanceof Error ? err.message : "The set couldn't be checked. Try again.")
       }
     }
     const timer = setTimeout(() => void run(), checkedOnce.current ? SHEETS_SETTLE_MS : 0)
@@ -589,16 +605,19 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
       live = false
       clearTimeout(timer)
     }
-  }, [drawingSets, projectId, modelId, listKey, pending, waitForSaved, checkRun])
+  }, [projectId, modelId, request, issued, busy])
 
   const ready = status?.check.status === 'ready' ? status.check : null
   /** The check on screen is finished and answers for the sheets picked now. */
-  const current = loading === null && checkedKey === listKey
+  const current = pending === 0 && answer?.request === request
+  const checkError = failure?.request === request ? failure.message : null
+  const error = checkError ?? issueError
+  const loading = current || checkError || selected.length === 0 ? null : pending > 0 ? 'Waiting for your edits to save…' : 'Checking the set…'
   const differs = ready && ready.comparison.status !== 'matches_print'
   const issue = async () => {
-    if (!ready || !current) return
+    if (!ready || !current || busy || reason !== null) return
     setBusy(true)
-    setError(null)
+    setIssueError(null)
     try {
       const result = await issueSetFrom(drawingSets, projectId, modelId, {
         name: name.trim(),
@@ -612,21 +631,22 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
         setIssued(result)
         toast.success(result.message)
       } else {
-        setError(result.message)
-        if (result.status === 'needs_print' || result.status === 'refused') recheck()
+        setIssueError(result.message)
       }
     } catch (err) {
       console.error('[IssueSetDialog] issuing the set failed', err)
-      setError(err instanceof Error ? err.message : "The set couldn't be issued. Try again.")
+      setIssueError(err instanceof Error ? err.message : "The set couldn't be issued. Try again.")
     } finally {
+      // Even a failed response can follow a model change. Never retry on an older check.
+      setCheckRun((n) => n + 1)
       setBusy(false)
     }
   }
   const rowMissing = addRow && (!revNumber.trim() || !revDate.trim() || !revText.trim())
   const codeBlocked = status?.codeCheck && !status.codeCheck.ok ? status.codeCheck.words : null
-  const reason = !canIssue ? blockedReason : !ready ? null : picked.size === 0 ? 'Pick at least one sheet.' : codeBlocked ? `${codeBlocked}. Each signer opens the sheet and chooses Re-check and sign, or Override with a reason.` : !name.trim() ? 'Name the issue.' : rowMissing ? 'The revision row needs a number, a date and a description.' : differs && !accepted ? 'Print the set again, or confirm you checked the sheets that changed.' : null
+  const reason = !canIssue ? blockedReason : !ready ? null : selected.length === 0 ? 'Pick at least one sheet.' : codeBlocked ? `${codeBlocked}. Each signer opens the sheet and chooses Re-check and sign, or Override with a reason.` : !name.trim() ? 'Name the issue.' : rowMissing ? 'The revision row needs a number, a date and a description.' : differs && !accepted ? 'Print the set again, or confirm you checked the sheets that changed.' : null
   /** A reason from the last answer keeps its line while the next is worked out, so a scrolled dialog doesn't shift. */
-  const reasonHidden = canIssue && picked.size > 0 && !current
+  const reasonHidden = canIssue && selected.length > 0 && !current
 
   return (
     <SetDialog open onOpenChange={(open) => !open && !busy && onCancel()}>
@@ -652,10 +672,8 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               <p className="text-xs text-muted-foreground" data-testid="issued-sheet-links-unavailable">{NO_ISSUED_SHEET_LINKS}</p>
             )}
           </div>
-        ) : loading && !ready ? (
+        ) : loading && !ready && !failure ? (
           <p className="flex items-center gap-2 text-sm"><Spinner />{loading}</p>
-        ) : status?.check.status === 'refused' ? (
-          <p className="text-sm text-danger-600" role="alert">{status.check.message}</p>
         ) : ready ? (
           <FieldGroup>
             <PrePrintQualityGate
@@ -666,7 +684,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
             <div className="relative" aria-busy={loading !== null}>
               {!current && (
                 <div className="absolute inset-0 flex flex-wrap content-start items-center gap-2 text-sm" role="status" data-testid="issue-check-pending">
-                  {loading ? <><Spinner />{loading}</> : picked.size === 0 ? 'Pick at least one sheet to check the set.' : (
+                  {loading ? <><Spinner />{loading}</> : selected.length === 0 ? 'Pick at least one sheet to check the set.' : (
                     <>
                       The sheets picked haven&apos;t been checked.
                       <Button variant="outline" size="sm" onClick={recheck}>Check again</Button>
@@ -688,12 +706,12 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
                     )}
                     {differs && (
                       <div className="mt-2 flex flex-col gap-2">
-                        <Button variant="outline" size="sm" className="self-start" onClick={onPrintAgain} data-testid="issue-print-again">
+                        <Button variant="outline" size="sm" className="self-start" disabled={busy} onClick={onPrintAgain} data-testid="issue-print-again">
                           <Printer data-icon="inline-start" />
                           Print the set again
                         </Button>
                         <Field orientation="horizontal">
-                          <Checkbox id="is-accept" checked={accepted} onCheckedChange={(c) => setAccepted(c === true)} data-testid="issue-accept-changes" />
+                          <Checkbox id="is-accept" disabled={busy} checked={accepted} onCheckedChange={(c) => setAccepted(c === true)} data-testid="issue-accept-changes" />
                           <FieldLabel htmlFor="is-accept" className="font-normal">I&apos;ve checked these sheets as they draw now. Issue them anyway.</FieldLabel>
                         </Field>
                       </div>
@@ -706,26 +724,26 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
             </div>
             <Field>
               <FieldLabel htmlFor="is-name">Issue</FieldLabel>
-              <Input id="is-name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+              <Input id="is-name" disabled={busy} value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
               <FieldDescription>Prints as the PDF title, e.g. Issued for permit, Bid set, Addendum 1.</FieldDescription>
             </Field>
             <Field orientation="horizontal">
-              <Checkbox id="is-row" checked={addRow} onCheckedChange={(c) => setAddRow(c === true)} />
+              <Checkbox id="is-row" disabled={busy} checked={addRow} onCheckedChange={(c) => setAddRow(c === true)} />
               <FieldLabel htmlFor="is-row" className="font-normal">Add a revision row to every issued sheet</FieldLabel>
             </Field>
             {addRow && (
               <div className="grid grid-cols-[5rem_8rem_1fr] gap-2">
                 <Field>
                   <FieldLabel htmlFor="is-rev">Rev</FieldLabel>
-                  <Input id="is-rev" value={revNumber} maxLength={10} onChange={(e) => { revTyped.current = true; setRevNumber(e.target.value) }} />
+                  <Input id="is-rev" disabled={busy} value={revNumber} maxLength={10} onChange={(e) => { revTyped.current = true; setRevNumber(e.target.value) }} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="is-date">Date</FieldLabel>
-                  <Input id="is-date" value={revDate} maxLength={20} onChange={(e) => setRevDate(e.target.value)} />
+                  <Input id="is-date" disabled={busy} value={revDate} maxLength={20} onChange={(e) => setRevDate(e.target.value)} />
                 </Field>
                 <Field>
                   <FieldLabel htmlFor="is-desc">Description</FieldLabel>
-                  <Input id="is-desc" value={revText} maxLength={80} onChange={(e) => setRevText(e.target.value)} />
+                  <Input id="is-desc" disabled={busy} value={revText} maxLength={80} onChange={(e) => setRevText(e.target.value)} />
                 </Field>
               </div>
             )}
@@ -733,10 +751,7 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               sheets={sheets}
               picked={picked}
               disabled={busy}
-              onChange={(next) => {
-                setPicked(next)
-                recheck()
-              }}
+              onChange={pick}
             />
             <p className={current ? 'text-xs text-muted-foreground' : 'invisible text-xs text-muted-foreground'}>Issues from saved Rev {ready.revision}. If anyone saves before you press Issue, nothing is issued and you&apos;re asked to check again.</p>
             {status && status.history.issues.length > 0 && (
@@ -760,7 +775,16 @@ export function IssueSetDialog({ projectId, modelId, model, save, canIssue, bloc
               </FieldSet>
             )}
           </FieldGroup>
-        ) : null}
+        ) : sheets.length === 0 ? (
+          <p>This model has no sheets to issue yet.</p>
+        ) : (
+          <>
+            <SheetPicker sheets={sheets} picked={picked} onChange={pick} />
+            {loading ? <p role="status">{loading}</p> : selected.length > 0 ? (
+              <Button variant="outline" onClick={recheck}>Check again</Button>
+            ) : <p>Pick at least one sheet to check the set.</p>}
+          </>
+        )}
         {error && <p className="text-sm text-danger-600" role="alert">{error}</p>}
         <SetDialogFooter>
           <Button variant="outline" onClick={onCancel} disabled={busy}>{issued ? 'Done' : 'Cancel'}</Button>
