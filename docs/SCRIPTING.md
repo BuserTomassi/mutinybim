@@ -123,9 +123,10 @@ Record the project's code with `ctx.decisions.record` on the model key
 `code_of_record.<discipline>`: value `"<instrument> <edition>"`, `edition`,
 and `instrument` and `edition` inputs, as the Codes of Record form saves it.
 The `ctx.decisions.record` reference lists the editions calculations have
-tables for, in the words that resolve. Another code can be recorded, but
-that discipline's calculations stop and say there are no tables for it. See
-the runnable
+tables for. A custom entry stays in the model even if it cannot supply
+the calculation basis. Give an explicit edition for a comparison. Verify
+local amendments before using the IPC or IFGC values from Virginia’s adoption.
+See the runnable
 [`code-of-record-edition.ts`](../packages/bim-script/examples/code-of-record-edition.ts)
 example.
 

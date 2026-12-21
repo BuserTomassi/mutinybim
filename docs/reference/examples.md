@@ -682,6 +682,7 @@ Run it: `npm run example -- code-of-record-edition`, or paste it to an assistant
  * records a code the same way, with `ctx.decisions.record` on the model key
  * `code_of_record.<discipline>`.
  *
+ * Existing decisions are left alone. On a new model:
  * 1. The electrical code is recorded as NFPA 70 (NEC) 2023. `ctx.calc` names
  *    no edition, so it reads that record, runs under NEC 2023, and its
  *    "Code edition" step says where the edition came from.
@@ -725,7 +726,7 @@ export default defineScript({
       ? { ran: `NEC ${feeder.run.code?.edition ?? ""}`, codeEdition: feeder.run.steps.find((s) => s.label === "Code edition")?.detail ?? null }
       : { refused: feeder.reason });
     ctx.report("Plumbing", drain.ok ? { ran: `IPC ${drain.run.code?.edition ?? ""}` } : { refused: drain.reason });
-    ctx.label(feeder.ok ? `Electrical code NFPA 70 (NEC) 2023: the feeder calc ran under NEC ${feeder.run.code?.edition ?? ""}` : "Electrical code recorded; the feeder calc refused");
+    ctx.label(feeder.ok ? `Feeder calculation used NEC ${feeder.run.code?.edition ?? ""}` : "Feeder calculation refused");
   },
 });
 ```
