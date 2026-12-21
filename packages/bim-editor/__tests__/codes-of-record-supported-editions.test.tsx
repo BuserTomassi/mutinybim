@@ -95,7 +95,7 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
       expect(screen.queryByTestId('codes-no-tables')).toBeNull()
       const basis = codeOfRecordCalcBasis({ discipline, instrument: option.instrument, edition: option.edition }, 'US-VA')
       expect(basis).toMatchObject({ runs: true, family: option.family, edition: option.edition })
-      if (basis?.runs) expect(screen.getByTestId('codes-tables-used')).toHaveTextContent(`calculations will use the ${basis.tables} ${option.edition} tables.`)
+      if (basis?.runs) expect(screen.getByTestId('codes-tables-used')).toHaveTextContent(`calculations will use the ${basis.tables} ${option.edition} tables by default.`)
     }
     const last = options[options.length - 1]!
     fireEvent.click(screen.getByTestId('codes-save'))
@@ -104,7 +104,7 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
     expect(codesOfRecord(form.model().elements)).toContainEqual(expect.objectContaining({ discipline, instrument: last.instrument, edition: last.edition }))
   })
 
-  it('says before saving that a typed electrical code with no tables will stop calculations', async () => {
+  it('says before saving that a typed electrical code with no tables will stop automatic calculations', async () => {
     open(withPlace(emptyModel(), 'US-VA'))
     await pickDiscipline('electrical')
     await choose(screen.getByTestId('codes-supported-edition'), ANOTHER)
@@ -113,18 +113,18 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
     fireEvent.change(screen.getByLabelText('Edition'), { target: { value: '2021' } })
     const notice = screen.getByTestId('codes-no-tables')
     expect(within(notice).getByText('Electrical calculations won’t run under this code')).toBeInTheDocument()
-    expect(notice).toHaveTextContent('MutinyBIM has no electrical calculation tables for IBC 2021. You can still record it. While it is the project’s code, electrical calculations stop and say why instead of giving results.')
+    expect(notice).toHaveTextContent('MutinyBIM cannot select electrical tables for IBC 2021. You can still record it. Calculations that rely on this code will stop unless you request an explicit comparison.')
     expect(screen.getByTestId('codes-save')).toBeEnabled()
 
     // A typed code the resolver recognises gets no warning.
     fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'NEC' } })
     fireEvent.change(screen.getByLabelText('Edition'), { target: { value: '2020' } })
     expect(screen.queryByTestId('codes-no-tables')).toBeNull()
-    expect(screen.getByTestId('codes-tables-used')).toHaveTextContent('Electrical calculations will use the NEC 2020 tables.')
+    expect(screen.getByTestId('codes-tables-used')).toHaveTextContent('Electrical calculations will use the NEC 2020 tables by default.')
 
     // An edition MutinyBIM doesn't bundle is warned about.
     fireEvent.change(screen.getByLabelText('Edition'), { target: { value: '2017' } })
-    expect(screen.getByTestId('codes-no-tables')).toHaveTextContent('no electrical calculation tables for NEC 2017')
+    expect(screen.getByTestId('codes-no-tables')).toHaveTextContent('cannot select electrical tables for NEC 2017')
   })
 
   it('warns when what the code is adopted as names a code with no tables', async () => {
@@ -152,7 +152,7 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
     expect(screen.getByLabelText('Code')).toHaveValue('UPC')
     expect(screen.getByLabelText('Edition')).toHaveValue('2021')
     expect(screen.getByLabelText('Adopted as (optional)')).toHaveValue('California Plumbing Code 2022')
-    expect(screen.getByTestId('codes-no-tables')).toHaveTextContent('MutinyBIM has no plumbing calculation tables for California Plumbing Code 2022 (UPC 2021).')
+    expect(screen.getByTestId('codes-no-tables')).toHaveTextContent('MutinyBIM cannot select plumbing tables for California Plumbing Code 2022 (UPC 2021).')
     expect(screen.getByTestId('codes-why')).toHaveTextContent('Nothing changed yet.')
 
     // What the resolver decides for a typed code is what the form says, whichever way it goes.
@@ -160,6 +160,48 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
     expect(screen.getByLabelText('Code')).toHaveValue('NFPA 54')
     const runs = codeOfRecordCalcBasis({ discipline: 'fuel_gas', instrument: 'NFPA 54', edition: '2021' }, 'US-VA')?.runs
     expect(screen.queryByTestId('codes-no-tables') === null).toBe(runs)
+  })
+
+  it('restores a manual code after trying a listed one and saves its amendment and authority intact', async () => {
+    const original: CodeOfRecord = {
+      discipline: 'plumbing', instrument: 'UPC', edition: '2021', adoptedAs: 'Local code',
+      amendment: { id: 'county', version: '3' }, jurisdiction: { country: 'US', subdivision: 'US-MD' },
+    }
+    const form = open(withCode(withPlace(emptyModel(), 'US-VA'), original, 'det-p'))
+    await pickDiscipline('plumbing')
+    fireEvent.change(screen.getByLabelText('Adopted as (optional)'), { target: { value: 'Local revision' } })
+    await choose(screen.getByTestId('codes-supported-edition'), 'IPC 2021')
+    expect(screen.getByLabelText('Adopted as (optional)')).toHaveValue('')
+    expect(screen.getByTestId('codes-tables-used')).toHaveTextContent('Virginia’s adoption')
+    await choose(screen.getByTestId('codes-supported-edition'), ANOTHER)
+    expect(screen.getByLabelText('Adopted as (optional)')).toHaveValue('Local revision')
+    expect(screen.getByLabelText('Code')).toHaveValue('UPC')
+    expect(screen.getByTestId('codes-no-tables')).toBeVisible()
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await screen.findByText('Saved.')
+    expect(codesOfRecord(form.model().elements)).toEqual([{ ...original, adoptedAs: 'Local revision' }])
+    form.rerender()
+    await pickDiscipline('fuel_gas')
+    await pickDiscipline('plumbing')
+    expect(screen.getByLabelText('Adopted as (optional)')).toHaveValue('Local revision')
+  })
+
+  it('explains a location fallback and never attaches an unsaved project location to a code', async () => {
+    const form = open(withPlace(emptyModel(), 'US-VA'))
+    fireEvent.click(screen.getByText('Where the project is'))
+    fireEvent.change(screen.getByLabelText('Region (optional)'), { target: { value: 'US-MD' } })
+    fireEvent.click(screen.getByText('Codes', { selector: 'button' }))
+    await pickDiscipline('fuel_gas')
+    await choose(screen.getByTestId('codes-supported-edition'), ANOTHER)
+    fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'IFGC' } })
+    fireEvent.change(screen.getByLabelText('Edition'), { target: { value: 'current' } })
+    expect(screen.getByTestId('codes-tables-used')).toHaveTextContent('The project location supplies the default')
+    fireEvent.change(screen.getByLabelText('Code'), { target: { value: 'NFPA 54' } })
+    fireEvent.change(screen.getByLabelText('Edition'), { target: { value: '2021' } })
+    expect(screen.getByTestId('codes-no-tables')).toBeVisible()
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await screen.findByText('Saved.')
+    expect(codesOfRecord(form.model().elements)[0]).toMatchObject({ instrument: 'NFPA 54', edition: '2021', jurisdiction: { subdivision: 'US-VA' } })
   })
 
   it('shows each discipline its own placeholders; only Building suggests the IBC', async () => {
@@ -175,6 +217,7 @@ describe('Codes of Record: supported editions for electrical, plumbing and fuel 
       expect(screen.getByLabelText('Code')).toHaveAttribute('placeholder', words.code)
       expect(screen.getByLabelText('Edition')).toHaveAttribute('placeholder', words.edition)
       expect(screen.getByLabelText('Adopted as (optional)')).toHaveAttribute('placeholder', words.adoptedAs)
+      expect(words.adoptedAs).not.toMatch(/Virginia|20[0-9]{2}/)
       if (discipline !== 'building') expect(`${words.code} ${words.adoptedAs}`).not.toMatch(/\bIBC\b|USBC/)
     }
     expect(CODE_OF_RECORD_PLACEHOLDERS.electrical).toMatchObject({ code: 'NFPA 70 (NEC)' })

@@ -26,15 +26,14 @@ const ANOTHER_CODE = 'another-code'
  * a claim about what any place has adopted.
  */
 export const CODE_OF_RECORD_PLACEHOLDERS: Readonly<Record<string, { readonly code: string; readonly edition: string; readonly adoptedAs: string }>> = {
-  building: { code: 'IBC', edition: '2021', adoptedAs: 'Virginia USBC 2021' },
-  structural: { code: 'IBC', edition: '2021', adoptedAs: 'Virginia USBC 2021' },
-  // No state fire code is in the Code Map data, so no adopted-as example is offered for it.
-  fire: { code: 'IFC', edition: '2021', adoptedAs: '' },
-  energy: { code: 'IECC', edition: '2021', adoptedAs: 'Virginia Energy Conservation Code 2021' },
-  mechanical: { code: 'IMC', edition: '2021', adoptedAs: 'Virginia Mechanical Code 2021' },
-  plumbing: { code: 'IPC', edition: '2021', adoptedAs: 'Virginia Plumbing Code 2021' },
-  fuel_gas: { code: 'IFGC', edition: '2021', adoptedAs: 'Virginia Fuel Gas Code 2021' },
-  electrical: { code: 'NFPA 70 (NEC)', edition: '2020', adoptedAs: 'Virginia Electrical Code 2020' },
+  building: { code: 'IBC', edition: '2021', adoptedAs: 'Local building code title' },
+  structural: { code: 'IBC', edition: '2021', adoptedAs: 'Local structural code title' },
+  fire: { code: 'IFC', edition: '2021', adoptedAs: 'Local fire code title' },
+  energy: { code: 'IECC', edition: '2021', adoptedAs: 'Local energy code title' },
+  mechanical: { code: 'IMC', edition: '2021', adoptedAs: 'Local mechanical code title' },
+  plumbing: { code: 'IPC', edition: '2021', adoptedAs: 'Local plumbing code title' },
+  fuel_gas: { code: 'IFGC', edition: '2021', adoptedAs: 'Local fuel gas code title' },
+  electrical: { code: 'NFPA 70 (NEC)', edition: '2020', adoptedAs: 'Local electrical code title' },
 }
 
 /** Whether a discipline's saved code is shown as typed text: it has one and it isn't a listed edition. */
@@ -79,6 +78,7 @@ export function CodesOfRecordForm({
   const [edition, setEdition] = useState(initialCode?.edition ?? '')
   const [adoptedAs, setAdoptedAs] = useState(initialCode?.adoptedAs ?? '')
   const [anotherCode, setAnotherCode] = useState(typedByHand(initialCode))
+  const [typedCode, setTypedCode] = useState<Pick<CodeOfRecord, 'instrument' | 'edition' | 'adoptedAs'> | null>(null)
   const [sourceReference, setSourceReference] = useState(initialStructural?.sourceReference ?? '')
   const [confirmation, setConfirmation] = useState<StructuralCodeConfirmation>(initialStructural?.confirmation ?? 'unconfirmed')
   const [save, setSave] = useState<Save>({ state: 'idle' })
@@ -106,6 +106,7 @@ export function CodesOfRecordForm({
     setEdition(c?.edition ?? '')
     setAdoptedAs(c?.adoptedAs ?? '')
     setAnotherCode(d !== 'structural' && typedByHand(c))
+    setTypedCode(null)
     setSourceReference(d === 'structural' ? family?.current?.sourceReference ?? '' : '')
     setConfirmation(d === 'structural' ? family?.current?.confirmation ?? 'unconfirmed' : 'confirmed')
     setSave({ state: 'idle' })
@@ -134,17 +135,25 @@ export function CodesOfRecordForm({
   const placeholders = CODE_OF_RECORD_PLACEHOLDERS[discipline] ?? { code: '', edition: '', adoptedAs: '' }
   const disciplineWords = CODE_OF_RECORD_DISCIPLINE_LABELS[discipline] ?? discipline.replace(/_/g, ' ')
 
+  const sameEdition = selectedCode?.instrument === instrument.trim() && selectedCode.edition === edition.trim()
+  const codePlace = selectedCode?.jurisdiction ?? jurisdiction
   const chooseCode = (value: string) => {
     if (value === ANOTHER_CODE) {
-      // Start the typed code empty rather than from a listed edition, so what is typed is the person's own words.
-      if (!anotherCode && chosenEdition) {
-        setInstrument('')
-        setEdition('')
-      }
+      // Changing a pick must not attach an old adoption to a different code.
+      // Switching back restores the person's manual entry, including edits.
+      if (anotherCode) return
+      setInstrument(typedCode?.instrument ?? '')
+      setEdition(typedCode?.edition ?? '')
+      setAdoptedAs(typedCode?.adoptedAs ?? '')
       setAnotherCode(true)
     } else {
       const option = supportedEditions.find((o) => o.label === value)
       if (!option) return
+      if (anotherCode) setTypedCode({ instrument, edition, adoptedAs })
+      if (option.instrument !== instrument || option.edition !== edition) {
+        const original = selectedCode?.instrument === option.instrument && selectedCode.edition === option.edition
+        setAdoptedAs(original ? selectedCode.adoptedAs ?? '' : '')
+      }
       setInstrument(option.instrument)
       setEdition(option.edition)
       setAnotherCode(false)
@@ -182,7 +191,8 @@ export function CodesOfRecordForm({
         instrument: instrument.trim(),
         edition: edition.trim(),
         ...(adoptedAs.trim() ? { adoptedAs: adoptedAs.trim() } : {}),
-        ...(parsedPlace ? { jurisdiction: parsedPlace } : {}),
+        ...(codePlace ? { jurisdiction: codePlace } : {}),
+        ...(sameEdition && selectedCode?.amendment ? { amendment: selectedCode.amendment } : {}),
       }
       const words = discipline === 'structural'
         ? await onSaveCode(code, { confirmation, sourceReference: sourceReference.trim() })
@@ -330,7 +340,7 @@ export function CodesOfRecordForm({
             <>
             <Field>
               <FieldLabel htmlFor="codes-instrument">Code</FieldLabel>
-              <Input id="codes-instrument" value={instrument} onChange={(e) => setInstrument(e.target.value)} placeholder={placeholders.code} disabled={!canEdit || discipline === 'structural'} />
+              <Input id="codes-instrument" value={instrument} onChange={(e) => { setInstrument(e.target.value); setSave({ state: 'idle' }) }} placeholder={placeholders.code} disabled={!canEdit || discipline === 'structural'} />
             </Field>
             <Field>
               <FieldLabel htmlFor="codes-edition">Edition</FieldLabel>
@@ -342,7 +352,7 @@ export function CodesOfRecordForm({
                   </SelectGroup></SelectContent>
                 </Select>
               ) : (
-                <Input id="codes-edition" value={edition} onChange={(e) => setEdition(e.target.value)} placeholder={placeholders.edition} disabled={!canEdit} />
+                <Input id="codes-edition" value={edition} onChange={(e) => { setEdition(e.target.value); setSave({ state: 'idle' }) }} placeholder={placeholders.edition} disabled={!canEdit} />
               )}
               {discipline === 'structural' ? <FieldDescription>Recording an edition does not activate unverified design calculations. Unsupported older records are preserved, not silently changed.</FieldDescription> : null}
             </Field>
@@ -350,19 +360,25 @@ export function CodesOfRecordForm({
           ) : null}
           <Field>
             <FieldLabel htmlFor="codes-adopted">Adopted as (optional)</FieldLabel>
-            <Input id="codes-adopted" value={adoptedAs} onChange={(e) => setAdoptedAs(e.target.value)} placeholder={placeholders.adoptedAs} disabled={!canEdit} />
+            <Input id="codes-adopted" value={adoptedAs} onChange={(e) => { setAdoptedAs(e.target.value); setSave({ state: 'idle' }) }} placeholder={placeholders.adoptedAs} disabled={!canEdit} />
             <FieldDescription>The code the authority enforces, when it isn’t the model code itself.</FieldDescription>
           </Field>
+          {selectedCode?.amendment && !sameEdition ? (
+            <FieldDescription>The previous amendment ({selectedCode.amendment.id}) applies to the old edition. Verify amendments before using the new one.</FieldDescription>
+          ) : null}
           {calcBasis && !calcBasis.runs ? (
             <Alert data-testid="codes-no-tables">
               <AlertTitle>{disciplineWords} calculations won’t run under this code</AlertTitle>
               <AlertDescription>
-                MutinyBIM has no {disciplineWords.toLowerCase()} calculation tables for {codeLabel({ instrument: instrument.trim(), edition: edition.trim(), ...(adoptedAs.trim() ? { adoptedAs: adoptedAs.trim() } : {}) })}. You can still record it. While it is the project’s code, {disciplineWords.toLowerCase()} calculations stop and say why instead of giving results.
+                MutinyBIM cannot select {disciplineWords.toLowerCase()} tables for {codeLabel({ instrument: instrument.trim(), edition: edition.trim(), ...(adoptedAs.trim() ? { adoptedAs: adoptedAs.trim() } : {}) })}. You can still record it. Calculations that rely on this code will stop unless you request an explicit comparison.
               </AlertDescription>
             </Alert>
           ) : calcBasis?.runs ? (
             <p className="text-xs text-muted-foreground" data-testid="codes-tables-used">
-              {disciplineWords} calculations will use the {calcBasis.tables} {calcBasis.edition} tables.
+              {calcBasis.fromPlace ? 'No edition year is specified. The project location supplies the default. ' : ''}
+              {disciplineWords} calculations will use the {calcBasis.tables} {calcBasis.edition} tables by default.{' '}
+              {calcBasis.family === 'ipc' || calcBasis.family === 'ifgc' ? 'Table values come from Virginia’s adoption. ' : ''}
+              Verify the local adoption and amendments.
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2">

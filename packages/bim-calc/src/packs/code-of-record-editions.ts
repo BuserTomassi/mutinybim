@@ -1,22 +1,20 @@
-import { codeLabel, type CodeOfRecord, type JurisdictionId } from "@permitzip/bim-kernel";
+import { codeOfRecordDecision, type CodeOfRecord, type JurisdictionId } from "@permitzip/bim-kernel";
 import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { CODE_EDITION_POINT, type CodeRequest } from "../registry";
-import { IFGC_EDITIONS } from "./ifgc/pack";
-import { IPC_EDITIONS } from "./ipc/pack";
-import { NEC_EDITIONS } from "./nec/pack";
+import { modelYearFromAdoption } from "./jurisdictions";
 
 /**
  * The code-of-record disciplines whose calculations MutinyBIM has tables for,
- * and the editions it bundles. The years are the packs' own edition lists
+ * and the editions it bundles. The years come from the active family definitions
  * (`NEC_EDITIONS`, `IPC_EDITIONS`, `IFGC_EDITIONS`), the same ones `isNecYear`,
  * `isIpcYear` and `isIfgcYear` check, so a new bundled edition appears here
  * by itself. The instrument is the name recorded for that edition, chosen so
  * the code-edition resolvers recognise it.
  */
 const CALC_CODE_BOOKS = {
-  electrical: { family: "nec", instrument: "NFPA 70 (NEC)", tables: "NEC", editions: NEC_EDITIONS },
-  plumbing: { family: "ipc", instrument: "IPC", tables: "IPC", editions: IPC_EDITIONS },
-  fuel_gas: { family: "ifgc", instrument: "IFGC", tables: "IFGC", editions: IFGC_EDITIONS },
+  electrical: { family: "nec", instrument: "NFPA 70 (NEC)", tables: "NEC" },
+  plumbing: { family: "ipc", instrument: "IPC", tables: "IPC" },
+  fuel_gas: { family: "ifgc", instrument: "IFGC", tables: "IFGC" },
 } as const;
 
 export type CalcCodeOfRecordDiscipline = keyof typeof CALC_CODE_BOOKS;
@@ -41,11 +39,16 @@ export function isCalcCodeOfRecordDiscipline(discipline: string): discipline is 
   return Object.prototype.hasOwnProperty.call(CALC_CODE_BOOKS, discipline);
 }
 
+function familyDefinition(family: string) {
+  return activePackSet().items(CODE_EDITION_POINT).find((def) => def.family === family);
+}
+
 /** The code editions MutinyBIM has calculation tables for in a discipline; empty for a discipline with none. */
 export function supportedCodeOfRecordEditions(discipline: string): readonly SupportedCodeOfRecordEdition[] {
   if (!isCalcCodeOfRecordDiscipline(discipline)) return [];
   const book = CALC_CODE_BOOKS[discipline];
-  return book.editions.map((edition) => ({ discipline, family: book.family, instrument: book.instrument, edition, label: `${book.instrument} ${edition}` }));
+  const editions = familyDefinition(book.family)?.editions ?? [];
+  return editions.map((edition) => ({ discipline, family: book.family, instrument: book.instrument, edition, label: `${book.instrument} ${edition}` }));
 }
 
 /** The supported edition a recorded code is, by its exact instrument and edition; null for anything else. */
@@ -55,14 +58,14 @@ export function supportedCodeOfRecordEditionOf(code: Pick<CodeOfRecord, "discipl
 
 /** Whether calculations would run under a code of record, and under which tables. */
 export type CodeOfRecordCalcBasis =
-  | { readonly runs: true; readonly family: string; readonly edition: string; readonly tables: string }
+  | { readonly runs: true; readonly family: string; readonly edition: string; readonly tables: string; readonly fromPlace?: true }
   | { readonly runs: false; readonly reason: string };
 
 /**
  * What a discipline's calculations would do if this code were the project's
  * code of record, asked of the same code-edition resolver `ctx.calc` uses,
  * given the record exactly as `ctx.calc` reads it back: the stored value
- * (`codeLabel`), the edition and the instrument, at the project's place. Null
+ * (`codeOfRecordDecision`), the edition and the instrument, at the project's place. Null
  * for a discipline with no calculation tables. No edition is asked for, so the
  * answer is the recorded code's (or, when it names no year, the place's).
  */
@@ -75,8 +78,9 @@ export function codeOfRecordCalcBasis(
   const instrument = code.instrument.trim();
   const edition = code.edition.trim();
   const adoptedAs = code.adoptedAs?.trim();
+  const decision = codeOfRecordDecision({ discipline: code.discipline, instrument, edition, ...(adoptedAs ? { adoptedAs } : {}) });
   const adoption = {
-    codeName: codeLabel({ instrument, edition, ...(adoptedAs ? { adoptedAs } : {}) }),
+    codeName: decision.value,
     edition,
     status: "confirmed" as const,
     ...(instrument ? { instrument } : {}),
@@ -85,8 +89,12 @@ export function codeOfRecordCalcBasis(
   const request: CodeRequest = code.discipline === "electrical"
     ? { projectAdoption: { ...adoption, ...(where ? { jurisdiction: where } : {}) }, ...(where ? { jurisdiction: where } : {}) }
     : { projectAdoptions: { [code.discipline]: adoption }, ...(where ? { jurisdiction: where } : {}) };
-  const def = activePackSet().items(CODE_EDITION_POINT).find((d) => d.family === book.family);
+  const def = familyDefinition(book.family);
   if (!def) return { runs: false, reason: `No code pack "${book.family}" is installed.` };
   const resolved = def.resolve(request);
-  return resolved.ok ? { runs: true, family: resolved.code.family, edition: resolved.code.edition, tables: book.tables } : { runs: false, reason: resolved.reason };
+  if (!resolved.ok) return { runs: false, reason: resolved.reason };
+  return {
+    runs: true, family: resolved.code.family, edition: resolved.code.edition, tables: book.tables,
+    ...(where && !modelYearFromAdoption(adoption) ? { fromPlace: true } : {}),
+  };
 }

@@ -128,6 +128,23 @@ describe("supported code-of-record editions", () => {
     }
   });
 
+  it.each(["", "current"])("uses the project location for a recognised family with edition '%s' only where an adoption exists", (edition) => {
+    const ipc = { discipline: "plumbing", instrument: "IPC", edition };
+    const ifgc = { discipline: "fuel_gas", instrument: "IFGC", edition };
+    for (const code of [ipc, ifgc]) {
+      expect(codeOfRecordCalcBasis(code, "US-VA")).toMatchObject({ runs: true, edition: "2021", fromPlace: true });
+      expect(codeOfRecordCalcBasis(code, null)?.runs).toBe(false);
+      expect(codeOfRecordCalcBasis(code, "SE")?.runs).toBe(false);
+      expect(codeOfRecordCalcBasis({ ...code, instrument: "IBC" }, "US-VA")?.runs).toBe(false);
+    }
+    expect(codeOfRecordCalcBasis(ifgc, "US-MD")?.runs).toBe(false);
+    expect(codeOfRecordCalcBasis(ipc, "US-MD")).toMatchObject({ runs: true, family: "ipc", fromPlace: true });
+    const project = { codeName: "IPC", edition, status: "confirmed" as const };
+    const options = { state: "VA", projectAdoptions: { plumbing: project } };
+    expect(registry.resolvesCode("plumbing.size_drain", options)).toBe(true);
+    expect(registry.resolvesCode("plumbing.size_drain", { ...options, projectAdoptions: { plumbing: { ...project, instrument: "IBC" } } })).toBe(false);
+  });
+
   it("matches a recorded code to a listed edition only by its exact instrument and edition", () => {
     expect(supportedCodeOfRecordEditionOf({ discipline: "electrical", instrument: "NFPA 70 (NEC)", edition: "2023" })?.label).toBe("NFPA 70 (NEC) 2023");
     expect(supportedCodeOfRecordEditionOf({ discipline: "electrical", instrument: "NEC", edition: "2023" })).toBeNull();
