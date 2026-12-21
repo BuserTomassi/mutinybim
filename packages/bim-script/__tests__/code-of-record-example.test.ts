@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { DEFAULT_SETTINGS, asRevision, codeOfRecordDecision, executeCommand, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, GRAPH_DETERMINATIONS_FEATURE, asRevision, codeOfRecordDecision, executeCommand, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
 import { PackSet } from "@permitzip/bim-kernel/packs";
 import { installedFirstPartyPacks } from "@permitzip/bim-pack";
 import example from "../examples/code-of-record-edition";
@@ -9,13 +9,17 @@ import { runScript, sliceModel } from "../src";
 const packs = PackSet.create([...installedFirstPartyPacks()]);
 const empty: ModelState = { modelId: "code-example", revision: asRevision(0), elements: {}, connections: [], settings: DEFAULT_SETTINGS };
 
-async function run(model: ModelState) {
-  const output = await withUpgradePolicy(() => true, () => runScript(example, {
-    slice: sliceModel(model, example.manifest.reads), values: {}, scriptHash: "sha256:code-example", packs,
-  }));
+async function run(model: ModelState, features: readonly string[] = [GRAPH_DETERMINATIONS_FEATURE]) {
+  const output = await runScript(example, {
+    slice: sliceModel(model, example.manifest.reads, [], features), values: {}, scriptHash: "sha256:code-example", packs,
+  });
   if (output.kind !== "edits") throw new Error(output.kind);
   return output;
 }
+
+it("still refuses to record decisions on a model server without that capability", async () => {
+  await expect(run(empty, [])).rejects.toThrow("Decisions can't be recorded yet");
+});
 
 it("reads a newly recorded NEC edition immediately and refuses the unsupported UPC", async () => {
   const output = await run(empty);
