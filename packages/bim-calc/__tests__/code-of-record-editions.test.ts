@@ -1,0 +1,112 @@
+/**
+ * @jest-environment node
+ *
+ * The Codes form's edition lists and its "no tables" notice come from
+ * `supportedCodeOfRecordEditions` and `codeOfRecordCalcBasis`. Each listed
+ * edition must resolve when saved and read back the way `ctx.calc` reads it,
+ * and the form's answer must agree with that calculation path for any code.
+ */
+import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
+import { DEFAULT_SETTINGS, codeOfRecordDecision, executeCommand, readActiveCodeAdoptions, withUpgradePolicy, type CodeOfRecord, type ModelState, type Revision } from "@permitzip/bim-kernel";
+import {
+  CALC_CODE_OF_RECORD_DISCIPLINES,
+  IFGC_EDITIONS,
+  IPC_EDITIONS,
+  NEC_EDITIONS,
+  builtinCalcRegistry,
+  codeOfRecordCalcBasis,
+  supportedCodeOfRecordEditionOf,
+  supportedCodeOfRecordEditions,
+  type RunRequest,
+} from "../src";
+
+installFirstPartyAddOns();
+const registry = builtinCalcRegistry();
+
+const CALC_FOR: Readonly<Record<string, string>> = { electrical: "nec.size_circuit", plumbing: "plumbing.pressure_report", fuel_gas: "plumbing.size_gas" };
+
+/** Records the code as the Codes form saves it, then reads it back and asks the calc's resolver, as `ctx.calc` does. */
+function calcResolves(code: CodeOfRecord, place: string | null): boolean {
+  let model: ModelState = { modelId: "code-of-record-editions", revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS };
+  const record = (command: Parameters<typeof executeCommand>[1]) => {
+    const result = withUpgradePolicy(() => true, () => executeCommand(model, command));
+    if (!result.ok) throw new Error(result.error.message);
+    model = result.model;
+  };
+  if (place) record({ type: "record_determination", determinationId: "det-place", subject: { kind: "model" }, key: "jurisdiction", value: place, reasoning: "Where the project is.", decidedBy: "test", confidence: "high" });
+  const decision = codeOfRecordDecision(code);
+  record({ type: "record_determination", determinationId: "det-code", subject: { kind: "model" }, ...decision, inputs: [...decision.inputs], reasoning: "test", decidedBy: "test", confidence: "high" });
+  // The same reading and request shape as ctx.calc (packages/bim-script/src/context.ts).
+  const adoptions = readActiveCodeAdoptions(model, { electrical: "Electrical", plumbing: "IPC", fuel_gas: "IFGC" });
+  const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) => (a ? { codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) } : undefined);
+  const electrical = adoptions.byDomain.electrical;
+  const plumbing = toAdoption(adoptions.byDomain.plumbing);
+  const fuelGas = toAdoption(adoptions.byDomain.fuel_gas);
+  const request: Omit<RunRequest, "calc" | "inputs"> = {
+    ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}),
+    ...(electrical ? { projectAdoption: { ...toAdoption(electrical)!, ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) } } : {}),
+    ...(plumbing || fuelGas ? { projectAdoptions: { ...(plumbing ? { plumbing } : {}), ...(fuelGas ? { fuel_gas: fuelGas } : {}) } } : {}),
+  };
+  const calc = CALC_FOR[code.discipline];
+  if (!calc) throw new Error(`no calc for ${code.discipline}`);
+  return registry.resolvesCode(calc, request);
+}
+
+describe("supported code-of-record editions", () => {
+  it("lists exactly the bundled editions, in the words the resolvers recognise", () => {
+    expect(CALC_CODE_OF_RECORD_DISCIPLINES).toEqual(["electrical", "plumbing", "fuel_gas"]);
+    expect(supportedCodeOfRecordEditions("electrical").map((o) => o.label)).toEqual(NEC_EDITIONS.map((y) => `NFPA 70 (NEC) ${y}`));
+    expect(supportedCodeOfRecordEditions("plumbing").map((o) => o.label)).toEqual(IPC_EDITIONS.map((y) => `IPC ${y}`));
+    expect(supportedCodeOfRecordEditions("fuel_gas").map((o) => o.label)).toEqual(IFGC_EDITIONS.map((y) => `IFGC ${y}`));
+    for (const discipline of ["building", "structural", "fire", "energy", "mechanical"]) {
+      expect(supportedCodeOfRecordEditions(discipline)).toEqual([]);
+      expect(codeOfRecordCalcBasis({ discipline, instrument: "IBC", edition: "2021" }, "US-VA")).toBeNull();
+    }
+  });
+
+  const options = CALC_CODE_OF_RECORD_DISCIPLINES.flatMap((d) => supportedCodeOfRecordEditions(d));
+  it.each(options.flatMap((o) => [null, "US-VA", "US-MD", "SE"].map((place) => [o.label, o.discipline, place, o] as const)))("%s (%s) at %s resolves when saved and read back like ctx.calc", (_label, discipline, place, option) => {
+    const code = { discipline, instrument: option.instrument, edition: option.edition };
+    expect(calcResolves(code, place)).toBe(true);
+    expect(codeOfRecordCalcBasis(code, place)).toEqual({ runs: true, family: option.family, edition: option.edition, tables: expect.any(String) });
+    expect(supportedCodeOfRecordEditionOf(code)).toEqual(option);
+  });
+
+  it.each([
+    // [discipline, instrument, edition, adoptedAs, place, runs]
+    ["electrical", "IBC", "2021", undefined, "US-VA", false],
+    ["electrical", "NEC", "2017", undefined, "US-VA", false],
+    ["electrical", "CSA C22.1", "24", undefined, null, false],
+    ["electrical", "NFPA 70 (NEC)", "2023", "Canadian Electrical Code 2024", null, false],
+    ["electrical", "NEC", "2023", undefined, null, true],
+    ["electrical", "NFPA 70", "2020", "Virginia Electrical Code 2020", "US-VA", true],
+    ["electrical", "Virginia Electrical Code", "2020", undefined, "US-VA", true],
+    ["plumbing", "UPC", "2021", undefined, "US-VA", false],
+    ["plumbing", "IPC", "2018", undefined, "US-VA", false],
+    ["plumbing", "IPC", "2021", "Virginia Plumbing Code 2021", "US-VA", true],
+    ["plumbing", "IPC", "current", undefined, null, false],
+    ["plumbing", "IPC", "current", undefined, "US-VA", true],
+    ["fuel_gas", "IFGC", "2024", undefined, "US-VA", false],
+  ] as const)("%s %s %s (adopted as %s) at %s: the form and ctx.calc agree", (discipline, instrument, edition, adoptedAs, place, runs) => {
+    const code = { discipline, instrument, edition, ...(adoptedAs ? { adoptedAs } : {}) };
+    expect(calcResolves(code, place)).toBe(runs);
+    expect(codeOfRecordCalcBasis(code, place)?.runs).toBe(runs);
+  });
+
+  // The plumbing and fuel gas resolvers read the year from any recorded name (other than the UPC's), so these run today.
+  // Whatever the resolver decides, the form must say the same: this pins agreement, not the rule.
+  it.each([
+    ["plumbing", "IBC", "2021"],
+    ["fuel_gas", "NFPA 54", "2021"],
+  ] as const)("%s %s %s: the form says what ctx.calc does", (discipline, instrument, edition) => {
+    const code = { discipline, instrument, edition }
+    expect(codeOfRecordCalcBasis(code, "US-VA")?.runs).toBe(calcResolves(code, "US-VA"));
+  });
+
+  it("matches a recorded code to a listed edition only by its exact instrument and edition", () => {
+    expect(supportedCodeOfRecordEditionOf({ discipline: "electrical", instrument: "NFPA 70 (NEC)", edition: "2023" })?.label).toBe("NFPA 70 (NEC) 2023");
+    expect(supportedCodeOfRecordEditionOf({ discipline: "electrical", instrument: "NEC", edition: "2023" })).toBeNull();
+    expect(supportedCodeOfRecordEditionOf({ discipline: "plumbing", instrument: "UPC", edition: "2021" })).toBeNull();
+    expect(supportedCodeOfRecordEditionOf({ discipline: "building", instrument: "IBC", edition: "2021" })).toBeNull();
+  });
+});
