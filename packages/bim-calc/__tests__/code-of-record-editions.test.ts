@@ -93,14 +93,39 @@ describe("supported code-of-record editions", () => {
     expect(codeOfRecordCalcBasis(code, place)?.runs).toBe(runs);
   });
 
-  // The plumbing and fuel gas resolvers read the year from any recorded name (other than the UPC's), so these run today.
-  // Whatever the resolver decides, the form must say the same: this pins agreement, not the rule.
   it.each([
-    ["plumbing", "IBC", "2021"],
-    ["fuel_gas", "NFPA 54", "2021"],
-  ] as const)("%s %s %s: the form says what ctx.calc does", (discipline, instrument, edition) => {
-    const code = { discipline, instrument, edition }
-    expect(codeOfRecordCalcBasis(code, "US-VA")?.runs).toBe(calcResolves(code, "US-VA"));
+    ["plumbing", "IBC", "2021", undefined],
+    ["plumbing", "Municipal Plumbing Code", "2021", undefined],
+    ["plumbing", "IFGC", "2021", undefined],
+    ["plumbing", "IPC", "2021", "UPC 2021"],
+    ["plumbing", "IPC", "2021", "Virginia Plumbing Code 2018"],
+    ["fuel_gas", "NFPA 54", "2021", undefined],
+    ["fuel_gas", "IPC", "2021", undefined],
+    ["fuel_gas", "IFGC", "2021", "NFPA 54"],
+    ["fuel_gas", "Unlisted standard", "current", undefined],
+  ] as const)("%s %s %s cannot borrow unrelated tables from a matching year or the project state", (discipline, instrument, edition, adoptedAs) => {
+    const code = { discipline, instrument, edition, ...(adoptedAs ? { adoptedAs } : {}) };
+    expect(calcResolves(code, "US-VA")).toBe(false);
+    expect(codeOfRecordCalcBasis(code, "US-VA")?.runs).toBe(false);
+  });
+
+  it.each([
+    ["plumbing", "International Plumbing Code", "US-MD"],
+    ["plumbing", "Maryland Plumbing Code", "US-MD"],
+    ["plumbing", "VPC", "US-VA"],
+    ["fuel_gas", "Virginia Fuel Gas Code", "US-VA"],
+    ["fuel_gas", "International Fuel Gas Code", "US-VA"],
+  ] as const)("recognises %s %s at %s", (discipline, instrument, place) => {
+    expect(calcResolves({ discipline, instrument, edition: "2021" }, place)).toBe(true);
+  });
+
+  it("still allows explicit comparisons without treating an unrelated project code as an adoption", () => {
+    const project = { codeName: "IBC 2021", edition: "2021", status: "confirmed" as const };
+    for (const [calc, discipline, family] of [["plumbing.size_drain", "plumbing", "ipc"], ["plumbing.size_gas", "fuel_gas", "ifgc"]] as const) {
+      const args = { projectAdoptions: { [discipline]: project }, state: "VA" };
+      expect(registry.resolvesCode(calc, args)).toBe(false);
+      expect(registry.resolvesCode(calc, { ...args, editions: { [family]: "2021" } })).toBe(true);
+    }
   });
 
   it("matches a recorded code to a listed edition only by its exact instrument and edition", () => {
