@@ -4,7 +4,7 @@
  * A door or window names only its wall, not a level. The 3D export must stand it on that wall's floor: the Showcase's
  * upstairs doors and windows once came out on the ground floor.
  */
-import { asElementId, type ModelState } from "@permitzip/bim-kernel";
+import { asElementId, DEFAULT_PARTITION, type ModelState } from "@permitzip/bim-kernel";
 import { extractExportScene } from "@permitzip/bim-kernel/formats";
 import { createShowcaseDemoModel } from "../src/seed";
 
@@ -29,8 +29,8 @@ describe("opening height in the 3D export", () => {
     if (wall?.kind !== "wall") throw new Error("Missing upper wall");
     const elements = {
       ...model.elements,
-      [wall.id]: { ...wall, partition: { ...wall.partition, level: "former floor" } },
-      [opening.id]: { ...opening, partition: { ...opening.partition, level: "former floor" } },
+      [wall.id]: { ...wall, partition: { ...(wall.partition ?? DEFAULT_PARTITION), level: "former floor" } },
+      [opening.id]: { ...opening, partition: { ...(opening.partition ?? DEFAULT_PARTITION), level: "former floor" } },
     };
     const exported = extractExportScene({ ...model, elements }, { kind: "level", levelId: asElementId("L2") });
     const included = new Set(exported.nodes.map((node) => node.id));
