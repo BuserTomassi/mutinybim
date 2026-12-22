@@ -2057,6 +2057,16 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(r.model.elements["sched-stack-dfu"]).toMatchObject({ kind: "view", viewType: "schedule" });
   }, 120_000);
 
+  it("schedule-pick-values on Showcase: in keeps the picked stacks, not_in the others (#1296)", async () => {
+    const r = await runExample(KIT_EXAMPLE_SOURCES["schedule-pick-values"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(r.report?.find((x) => x.label === "Picked stacks")?.value).toEqual(["1", "3"]);
+    const others = r.report?.find((x) => x.label === "Other stacks")?.value as string[];
+    expect(others).toContain("2");
+    expect(others.filter((n) => n === "1" || n === "3" || !n)).toEqual([]);
+    const saved = r.model.elements["sched-picked-stacks"];
+    expect(saved?.kind === "view" ? saved.props?.scheduleV2?.filters : null).toEqual([{ path: "stack.number", op: "in", value: ["1", "3"] }]);
+  }, 120_000);
+
   it("riser-trap-arm: a side branch off a vertical riser with no height takes the waste's height and falls to its tee (#1243)", async () => {
     const r = await run("riser-trap-arm");
     const value = r.report?.find((x) => x.label === "riser-trap-arm")?.value as { tee: { label: string } | null; wasteHeightMm: number; teeHeightMm: number; fallIn: number } | undefined;

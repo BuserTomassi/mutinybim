@@ -17,7 +17,8 @@ import { TAGS_MASK_LEADER_FEATURE } from "../organization/model";
 import { PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
 import { DIAGRAM_FAULT_CURRENT_FEATURE, DIAGRAM_FILTERS_FEATURE, DIAGRAM_LINK_LOADS_FEATURE, DIAGRAM_SCHEMATIC_HINTS_FEATURE } from "../diagrams/definition";
 import { viewGraphicsHintsRefusal, viewGraphicsRowByKey, type ViewGraphicsHints } from "../layout/view-graphics-point";
-import { normalizeScheduleDefinitionV2, staticScheduleSourceSchema } from "../schedules/definition";
+import { SCHEDULE_LIST_FILTER_OPS, SCHEDULE_VALUE_FILTER_OPS, normalizeScheduleDefinitionV2, staticScheduleSourceSchema } from "../schedules/definition";
+import { LIST_FILTER_TAKES_A_LIST, SCHEDULES_LIST_FILTERS_FEATURE, VALUE_FILTER_TAKES_ONE, isListFilter } from "../schedules/filter-list";
 import {
   CUT_PATTERNS,
   DEFAULT_CUT_HEIGHT_MM,
@@ -275,6 +276,22 @@ const scheduleColumnBase = {
   widthMm: z.number().min(8).max(200).optional(),
   highlights: z.array(z.object({ when: scheduleFormula, tone: z.enum(["warning", "danger"]), reason: z.string().trim().min(1).max(200) }).strict()).max(8).readonly().optional(),
 };
+/** One condition: a single value, or a list of them for `in` and `not_in`. */
+const scheduleFilter = z.discriminatedUnion("op", [
+  z.object({ path: schedulePath, op: z.enum(SCHEDULE_VALUE_FILTER_OPS), value: z.string({ error: VALUE_FILTER_TAKES_ONE }).max(120).optional() }).strict(),
+  z
+    .object({
+      path: schedulePath,
+      op: z.enum(SCHEDULE_LIST_FILTER_OPS),
+      value: z
+        .array(z.string().trim().min(1, "A filter's list can't hold a blank value. Use \"present\" or \"absent\" to filter on blanks").max(120), { error: LIST_FILTER_TAKES_A_LIST })
+        .min(1, 'The "in" and "not_in" filter conditions need at least one value')
+        .max(100)
+        .readonly(),
+    })
+    .strict(),
+]);
+
 export const scheduleV2ObjectSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
@@ -314,7 +331,7 @@ export const scheduleV2ObjectSchema = z
       .min(1)
       .max(60)
       .readonly(),
-    filters: z.array(z.object({ path: schedulePath, op: z.enum(["equals", "not_equals", "contains", "greater_than", "less_than", "present", "absent"]), value: z.string().max(120).optional() }).strict()).max(16).readonly(),
+    filters: z.array(scheduleFilter).max(16).readonly(),
     sort: z.array(z.object({ path: schedulePath, direction: z.enum(["asc", "desc"]) }).strict()).max(8).readonly(),
     groups: z.array(z.object({ path: schedulePath, header: z.boolean(), footer: z.boolean(), totals: z.boolean() }).strict()).max(4).readonly(),
     grandTotals: z.boolean(),
@@ -1393,6 +1410,9 @@ function checkProps(viewType: ViewElement["viewType"], props: ViewProps, viewId:
     }
     if (props.scale !== undefined && props.scale !== 1) fail("Schedules print at their own size; they have no drawing scale.", [viewId]);
     if (props.cropView === true) fail("A schedule is always as big as its rows; it has no crop box.", [viewId]);
+    if (props.scheduleV2?.filters.some(isListFilter) && !peerReads(SCHEDULES_LIST_FILTERS_FEATURE)) {
+      fail("Schedule filters with several values can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.", [viewId]);
+    }
   } else if (props.schedule || props.formSchedule || props.scheduleV2) fail("Only schedule views list elements in a table.", [viewId]);
   if (props.diagram) {
     if (viewType !== "detail") fail("A live diagram is a drafting view; create it as a detail view.", [viewId]);

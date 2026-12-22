@@ -5,10 +5,12 @@ import type {
   ScheduleColumnDef,
   ScheduleDefinitionV2,
   ScheduleFilter,
+  ScheduleValueFilter,
   StaticScheduleColumn,
   StaticScheduleRow,
   StaticScheduleSource,
 } from "../definition";
+import { filterValueList, filterValueProblem, isListFilter, isOneOf, sameNumber } from "../filter-list";
 import type { CellEditPlan, ScheduleCellEdit } from "./edit";
 import type { ScheduleEngineContext, ScheduleSession } from "./session";
 import {
@@ -146,7 +148,19 @@ function compareKeys(
   return 0;
 }
 
-function passesStaticFilter(raw: CellValue, filter: ScheduleFilter): boolean {
+/** A filter with its list of values (for `in` and `not_in`) read once for the whole table. */
+interface StaticFilter {
+  readonly path: string;
+  passes(raw: CellValue): boolean;
+}
+
+function staticFilter(filter: ScheduleFilter): StaticFilter {
+  if (!isListFilter(filter)) return { path: filter.path, passes: (raw) => passesStaticFilter(raw, filter) };
+  const list = filterValueList(filter);
+  return { path: filter.path, passes: (raw) => isOneOf(list, raw, () => cellText(raw), (n) => n) === (filter.op === "in") };
+}
+
+function passesStaticFilter(raw: CellValue, filter: ScheduleValueFilter): boolean {
   if (filter.op === "present") return raw !== null && raw !== "";
   if (filter.op === "absent") return raw === null || raw === "";
   const want = (filter.value ?? "").trim();
@@ -155,8 +169,8 @@ function passesStaticFilter(raw: CellValue, filter: ScheduleFilter): boolean {
     if (Number.isFinite(target)) {
       if (filter.op === "greater_than") return raw > target;
       if (filter.op === "less_than") return raw < target;
-      if (filter.op === "equals") return Math.abs(raw - target) <= 1e-9 * Math.max(1, Math.abs(target));
-      if (filter.op === "not_equals") return Math.abs(raw - target) > 1e-9 * Math.max(1, Math.abs(target));
+      if (filter.op === "equals") return sameNumber(raw, target);
+      if (filter.op === "not_equals") return !sameNumber(raw, target);
     }
   }
   const text = cellText(raw).toLowerCase();
@@ -310,7 +324,11 @@ function planStaticSchedule(definition: ScheduleDefinitionV2): {
       problems.push({ code: "unknown_field", message: `"${path}" isn't a column key in this static table.` });
     }
   };
-  for (const f of definition.filters) checkPath(f.path);
+  for (const f of definition.filters) {
+    checkPath(f.path);
+    const why = filterValueProblem(f);
+    if (why) problems.push({ code: "filter_value", message: why });
+  }
   for (const s of definition.sort) checkPath(s.path);
   for (const g of definition.groups) checkPath(g.path);
 
@@ -344,6 +362,7 @@ class StaticScheduleSession implements ScheduleSession {
     const desc = sortSpecs.map((s) => s.direction === "desc");
 
     const rows: StaticInternalRow[] = [];
+    const filters = definition.filters.map(staticFilter);
     const srcRows = definition.source.rows;
     for (let idx = 0; idx < srcRows.length; idx++) {
       const rawRow = srcRows[idx] ?? {};
@@ -354,9 +373,8 @@ class StaticScheduleSession implements ScheduleSession {
         return raw && typeof raw === "object" ? lengthLabelText(raw, units) : raw;
       };
       let ok = true;
-      for (const f of definition.filters) {
-        const val = value(f.path);
-        if (!passesStaticFilter(val, f)) {
+      for (const f of filters) {
+        if (!f.passes(value(f.path))) {
           ok = false;
           break;
         }

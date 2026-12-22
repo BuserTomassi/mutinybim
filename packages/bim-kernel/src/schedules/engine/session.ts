@@ -37,7 +37,8 @@ import type { ObjectClass, Registry, RelationshipDef } from "../../registry/type
 import { elementOrder, elementsOfKind } from "../../store";
 import { connectorEndsTable } from "../../kinds/ends";
 import type { BimElement, ElementKind, ModelState } from "../../types";
-import { scheduleColumnPin, type ScheduleColumnDef, type ScheduleDefinitionV2, type ScheduleFilter, type SchedulePin } from "../definition";
+import { scheduleColumnPin, type ScheduleColumnDef, type ScheduleDefinitionV2, type ScheduleListFilter, type SchedulePin, type ScheduleValueFilter } from "../definition";
+import { filterValueList, filterValueProblem, isListFilter, isOneOf, sameNumber, type FilterValueList } from "../filter-list";
 import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit } from "./edit";
 import { V1_SCHEDULE_PROFILE_ID } from "./v1";
 import { FieldReaders, resolveStep, type Elements, type FieldType, type PathReader } from "./fields";
@@ -691,6 +692,8 @@ class Session implements ScheduleSession {
   private readonly sortSpecs: readonly { readonly path: string; readonly reader: PathReader | null; readonly desc: boolean }[];
   private readonly groupReaders: readonly (PathReader | null)[];
   private readonly filterReaders: readonly (PathReader | null)[];
+  /** Beside each filter: its values, when it takes a list. */
+  private readonly filterLists: readonly (FilterValueList | null)[];
   private readonly levelReader: PathReader | null;
   private readonly candidateClasses: readonly ObjectClass[];
   /** The candidate classes by id: an element that names one of them (`classId`) belongs even when no rule recognises it. */
@@ -785,7 +788,12 @@ class Session implements ScheduleSession {
     this.filterReaders = definition.filters.map((f) => planner.reader(f.path, undefined, parameterPaths.has(f.path)));
     this.levelReader = src.kind === "classes" && src.scope?.levels?.length ? planner.reader("level") : null;
     problems.push(...planner.problems);
+    for (const f of definition.filters) {
+      const why = filterValueProblem(f);
+      if (why) problems.push({ code: "filter_value", message: why });
+    }
     if (problems.length > 0) throw new ScheduleDefinitionError(problems);
+    this.filterLists = definition.filters.map((f) => (isListFilter(f) ? filterValueList(f) : null));
 
     this.plans = plans;
     this.classes = classes;
@@ -947,7 +955,9 @@ class Session implements ScheduleSession {
       const f = this.definition.filters[i];
       const r = this.filterReaders[i];
       if (!f || !r) continue;
-      if (!passesFilter(r.read(row.el, this.elements, reads), r.type, f, this.profile)) return false;
+      const value = r.read(row.el, this.elements, reads);
+      const list = this.filterLists[i];
+      if (isListFilter(f) ? !(list && passesListFilter(value, r.type, f, list, this.profile)) : !passesFilter(value, r.type, f, this.profile)) return false;
     }
     return true;
   }
@@ -1506,7 +1516,14 @@ function sameTotals(a: ReadonlyMap<ColumnId, Measure | null>, b: ReadonlyMap<Col
   return true;
 }
 
-function passesFilter(v: CellValue, type: FieldType, f: ScheduleFilter, profile: DisplayProfile): boolean {
+/** `in` and `not_in`: whether a cell is one of the filter's values. */
+function passesListFilter(v: CellValue, type: FieldType, f: ScheduleListFilter, list: FilterValueList, profile: DisplayProfile): boolean {
+  const unit = type.unit;
+  const found = isOneOf(list, v, () => cellText(v, type.kind, profile), unit ? (n) => toSI(n, unit) : null);
+  return f.op === "in" ? found : !found;
+}
+
+function passesFilter(v: CellValue, type: FieldType, f: ScheduleValueFilter, profile: DisplayProfile): boolean {
   if (f.op === "present") return v !== null && v !== "";
   if (f.op === "absent") return v === null || v === "";
   const want = (f.value ?? "").trim();
@@ -1516,8 +1533,8 @@ function passesFilter(v: CellValue, type: FieldType, f: ScheduleFilter, profile:
       const target = toSI(n, type.unit);
       if (f.op === "greater_than") return v > target;
       if (f.op === "less_than") return v < target;
-      if (f.op === "equals") return Math.abs(v - target) <= 1e-9 * Math.max(1, Math.abs(target));
-      if (f.op === "not_equals") return Math.abs(v - target) > 1e-9 * Math.max(1, Math.abs(target));
+      if (f.op === "equals") return sameNumber(v, target);
+      if (f.op === "not_equals") return !sameNumber(v, target);
     }
   }
   const text = cellText(v, type.kind, profile).toLowerCase();
