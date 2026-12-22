@@ -130,10 +130,11 @@ describe("the standalone app's data host", () => {
 
 describe('"not available here"', () => {
   it('says what is missing, where, and what to do', () => {
-    expect(unavailableWords('Linked models', { hostName: 'this computer', connectHint: null })).toBe("Linked models: not available here, because this computer doesn't provide it. Open this model in an app that has it set up.")
+    expect(unavailableWords('Linked models', { hostName: 'this computer', connectHint: null })).toBe("Linked models: not available here, because this computer doesn't provide it.")
     expect(unavailableWords('Linked models', { hostName: 'Acme', connectHint: 'Settings › Integrations' })).toContain('Connect it in Settings › Integrations')
+    expect(unavailableWords('Export IFC', { hostName: 'MutinyBIM', connectHint: null })).toBe("Export IFC: not available here, because MutinyBIM doesn't provide it.")
     const err = new EditorServiceUnavailableError('The code study')
     expect(isEditorServiceUnavailable(err)).toBe(true)
-    expect(err.message).toBe("The code study: not available here, because this app doesn't provide it. Open this model in an app that has it set up.")
+    expect(err.message).toBe("The code study: not available here, because this app doesn't provide it.")
   })
 })
