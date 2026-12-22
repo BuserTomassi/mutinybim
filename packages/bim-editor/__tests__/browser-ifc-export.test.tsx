@@ -1,9 +1,11 @@
 import '@testing-library/jest-dom'
 import { randomUUID } from 'node:crypto'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision } from '@permitzip/bim-kernel'
 import { EditorHostProvider } from '../src/host'
 import { createBrowserIfcExport, createLocalEditorHost } from '../src/host/local'
+import { runFileWorker } from '../src/host/browser-file-worker'
+import type { IfcFileJob } from '../src/host/ifc-worker-client'
 import { TooltipProvider } from '../src/ui/tooltip'
 import { ifcExportDownloadSchema, ifcExportListSchema, ifcExportViewSchema } from '../src/contracts/building-model/ifc-export-contract'
 import { ifcExportUnavailableReason } from '../src/editor/host-capability-reasons'
@@ -122,6 +124,97 @@ describe('createBrowserIfcExport', () => {
     expect(ifcExportUnavailableReason(exporting.data, exporting.capabilities)).toBeNull()
     const bare = createLocalEditorHost({ authorityUrl: AUTHORITY })
     expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Export IFC: not available here/)
+  })
+})
+
+describe('IFC file worker', () => {
+  function workerStub(): Worker {
+    return Object.assign(new EventTarget(), {
+      onerror: null, onmessage: null, onmessageerror: null, terminate: jest.fn(), postMessage: jest.fn(),
+    })
+  }
+
+  function answer(worker: Worker, job: IfcFileJob, modelId = job.model.modelId) {
+    const data = {
+      jobId: job.jobId,
+      result: {
+        bytes: new Uint8Array([42]), schema: 'IFC4X3_ADD2',
+        row: { modelId, revision: job.model.revision, fileName: job.fileName, byteLength: 1, mediaType: 'application/x-step', counts: {}, warnings: [] },
+      },
+    }
+    worker.onmessage?.(new MessageEvent('message', { data }))
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    jest.useRealTimers()
+  })
+
+  it('posts only the public projection, limits concurrency and drops cancelled and stale results', async () => {
+    const model = run(savedModel(), {
+      type: 'record_determination', determinationId: 'd', subject: { kind: 'model' }, key: 'test.note', value: true,
+      reasoning: 'Checked the project basis.', publicNote: 'Coordination confirmed.', privateNote: 'Internal only',
+      decidedBy: 'Engineer', confidence: 'high',
+    })
+    const scope = { projectId: 'p', modelId: model.modelId }
+    const first = workerStub()
+    const second = workerStub()
+    const createWorker = jest.fn(() => second).mockReturnValueOnce(first)
+    const port = createBrowserIfcExport({ createWorker })
+    const controller = new AbortController()
+    const pending = port.startFromModel!({ ...scope, model, signal: controller.signal })
+    await waitFor(() => expect(first.postMessage).toHaveBeenCalledTimes(1))
+    const sent = JSON.stringify(jest.mocked(first.postMessage).mock.calls)
+    expect(sent).toContain('Coordination confirmed.')
+    expect(sent).not.toContain('Internal only')
+    expect(model.elements.d).toMatchObject({ determination: { privateNote: 'Internal only' } })
+    expect((await port.startFromModel!({ ...scope, model })).status).toBe(409)
+    expect(createWorker).toHaveBeenCalledTimes(1)
+    controller.abort()
+    expect((await pending).status).toBe(409)
+    expect(first.terminate).toHaveBeenCalledTimes(1)
+
+    let current = true
+    const retry = port.startFromModel!({ ...scope, model, isCurrent: () => current })
+    await waitFor(() => expect(second.postMessage).toHaveBeenCalledTimes(1))
+    current = false
+    answer(second, jest.mocked(second.postMessage).mock.calls[0]![0])
+    expect((await retry).status).toBe(409)
+    expect(second.terminate).toHaveBeenCalledTimes(1)
+    expect(await (await port.list(scope)).json()).toEqual({ exports: [] })
+  })
+
+  it.each(['wrong job', 'wrong model', 'startup error', 'success'])('releases the worker after %s and only publishes matching bytes', async (scenario) => {
+    const worker = workerStub()
+    const port = createBrowserIfcExport({ createWorker: () => worker })
+    const model = savedModel()
+    const scope = { projectId: 'p', modelId: model.modelId }
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const pending = port.startFromModel!({ ...scope, model })
+    await waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(1))
+    const job: IfcFileJob = jest.mocked(worker.postMessage).mock.calls[0]![0]
+    if (scenario === 'startup error') worker.onerror?.(new ErrorEvent('error', { message: 'Could not load writer' }))
+    else if (scenario === 'wrong job') answer(worker, { ...job, jobId: 'obsolete' })
+    else answer(worker, job, scenario === 'wrong model' ? 'other' : model.modelId)
+    const view = ifcExportViewSchema.parse(await (await pending).json())
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
+    if (scenario === 'success') {
+      expect(view).toMatchObject({ status: 'ready', file: { bytes: 1 } })
+      expect(log).not.toHaveBeenCalled()
+    } else {
+      expect(view).toMatchObject({ status: 'failed', file: null })
+      expect((await port.download({ ...scope, artifactId: job.jobId })).status).toBe(404)
+      expect(log).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('terminates an unresponsive writer after the deadline', async () => {
+    const worker = workerStub()
+    jest.useFakeTimers()
+    const pending = runFileWorker(() => worker, {})
+    jest.advanceTimersByTime(300_000)
+    await expect(pending).rejects.toThrow(/five minutes/)
+    expect(worker.terminate).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -164,6 +164,7 @@ export interface EditorIfcExportPort {
     readonly model: unknown
     /** Recheck the snapshot after asynchronously loading the writer. */
     readonly isCurrent?: () => boolean
+    readonly signal?: AbortSignal
     readonly project?: { readonly name: string; readonly number?: string }
   }): Promise<EditorDataAnswer>
 }

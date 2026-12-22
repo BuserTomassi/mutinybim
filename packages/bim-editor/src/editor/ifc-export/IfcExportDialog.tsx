@@ -161,9 +161,10 @@ export function IfcExportDialog(props: IfcExportDialogProps) {
 
 function ModelExports({ projectId, modelId, pendingEdits, readSavedModel, projectName, projectNumber, onClose }: IfcExportDialogProps) {
   const active = useRef(false)
+  const job = useRef<AbortController | null>(null)
   useEffect(() => {
     active.current = true
-    return () => { active.current = false }
+    return () => { active.current = false; job.current?.abort() }
   }, [])
   const host = useEditorHost()
   const ifcExport = host.data.ifcExport
@@ -211,17 +212,24 @@ function ModelExports({ projectId, modelId, pendingEdits, readSavedModel, projec
   }, [fetchList, unavailable])
 
   const run = async () => {
-    if (!modelId) return
+    if (!modelId || job.current) return
     const saved = inBrowser ? (readSavedModel?.() ?? null) : null
     if (inBrowser && !saved) {
       toast.error("The saved model isn't loaded in this editor yet. Wait for it to open or reconnect, then export again.")
       return
     }
+    const controller = new AbortController()
+    job.current = controller
     setRunning(true)
     try {
       const project = projectName?.trim() ? { name: projectName.trim(), ...(projectNumber?.trim() ? { number: projectNumber.trim() } : {}) } : undefined
-      const done = await startIfcExportFrom(ifcExport, projectId, modelId, saved ? { model: saved, isCurrent: () => active.current && readSavedModel?.() === saved, ...(project ? { project } : {}) } : undefined)
-      if (!active.current) return
+      const done = await startIfcExportFrom(ifcExport, projectId, modelId, saved ? {
+        model: saved,
+        signal: controller.signal,
+        isCurrent: () => active.current && readSavedModel?.() === saved,
+        ...(project ? { project } : {}),
+      } : undefined)
+      if (!active.current || controller.signal.aborted) return
       // The browser evicts old blobs. Only offer files that it still keeps.
       if (inBrowser) await load()
       else setExports((list) => [done, ...(list ?? []).filter((e) => e.jobId !== done.jobId)])
@@ -229,11 +237,12 @@ function ModelExports({ projectId, modelId, pendingEdits, readSavedModel, projec
       if (done.status === 'ready') toast.success(`IFC file ready${done.file ? `: ${done.file.name}` : ''}.`)
       else toast.error(done.error ?? "The IFC export didn't finish.")
     } catch (err) {
-      if (!active.current) return
+      if (!active.current || controller.signal.aborted) return
       console.error('[IfcExportDialog] export failed', err)
       toast.error(err instanceof Error ? err.message : "The IFC export couldn't start. Try again.")
       await load()
     } finally {
+      job.current = null
       setRunning(false)
     }
   }
@@ -344,6 +353,9 @@ function ModelExports({ projectId, modelId, pendingEdits, readSavedModel, projec
           <Button variant="outline" onClick={onClose}>
             Close
           </Button>
+          {inBrowser && running && (
+            <Button variant="outline" onClick={() => job.current?.abort()} data-testid="ifc-export-cancel">Cancel export</Button>
+          )}
           <Button onClick={() => void run()} disabled={exportDisabled !== null || anyRunning} data-testid="ifc-export-start">
             {running ? <Spinner data-icon="inline-start" /> : <FileBox data-icon="inline-start" />}
             {running ? 'Exporting…' : 'Export IFC'}

@@ -15,7 +15,8 @@ import { hostedReferences } from './ifc-references'
 import { uploadFile } from './upload'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
 import { EditorHostProvider } from '@permitzip/bim-editor/host'
-import { createBrowserIfcExport, createLocalEditorHost, createLocalShellHost } from '@permitzip/bim-editor/host/local'
+import { editorIfcExport } from '../../../packages/bim-editor/demo/browser-exports'
+import { createLocalEditorHost, createLocalShellHost } from '@permitzip/bim-editor/host/local'
 import { PortalContainerProvider } from '@permitzip/bim-editor/ui/overlay-boundary'
 import { TooltipProvider } from '@permitzip/bim-editor/ui/tooltip'
 import { BuildingModelSurface, type BuildingModelView } from '@permitzip/bim-editor/editor/BuildingModelSurface'
@@ -84,7 +85,7 @@ const editor = createLocalEditorHost({
   partPreview: true,
   displayName: data.displayName,
   // Export IFC writes the file in this browser from the saved model, as Export 3D does: anyone who can open the model can download it, view-only included.
-  ifcExport: createBrowserIfcExport({ byName: data.displayName }),
+  ifcExport: editorIfcExport(data.displayName),
   token: 'session',
 })
 const filesBase = `/api/models/${encodeURIComponent(data.modelId)}/uploads/`

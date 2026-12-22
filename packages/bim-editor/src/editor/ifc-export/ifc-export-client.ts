@@ -50,13 +50,14 @@ export function writesInBrowser(port: IfcExportPort): boolean {
 export interface IfcExportSource {
   readonly model: unknown
   readonly isCurrent?: () => boolean
+  readonly signal?: AbortSignal
   readonly project?: { readonly name: string; readonly number?: string }
 }
 
 export async function startIfcExportFrom(port: IfcExportPort, projectId: string, modelId: string, saved?: IfcExportSource): Promise<IfcExportView> {
   const p = portOf(port)
   const res = p.startFromModel && saved
-    ? await p.startFromModel({ projectId, modelId, model: saved.model, ...(saved.isCurrent ? { isCurrent: saved.isCurrent } : {}), ...(saved.project ? { project: saved.project } : {}) })
+    ? await p.startFromModel({ ...saved, projectId, modelId })
     : await p.start({ projectId, modelId })
   return answer(res, ifcExportViewSchema, 'Exporting IFC')
 }
