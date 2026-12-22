@@ -95,7 +95,9 @@ export interface ExportArtifactRow {
   readonly skipped?: readonly ExportSkippedKind[];
 }
 
-const builtins: ExportTargetDef[] = [];
+// PackSet caches combined rows by the builtin array identity. Lazy imports
+// must publish a new snapshot without changing any previously returned list.
+let builtins: readonly ExportTargetDef[] = [];
 
 /** A writer the core packages ship (IFC), registered by its package when it loads. Same rules as the import formats. */
 export function registerBuiltinExportTarget(def: ExportTargetDef): void {
@@ -103,7 +105,7 @@ export function registerBuiltinExportTarget(def: ExportTargetDef): void {
   if (had === def) return;
   if (had) throw new Error(`Export format "${def.id}" is already registered by another writer`);
   if (def.id.includes(".")) throw new Error(`Export format "${def.id}": a built-in writer's id is bare; an add-on contributes "<pack>.<name>" through EXPORT_TARGET_POINT`);
-  builtins.push(def);
+  builtins = Object.freeze([...builtins, def]);
 }
 
 export const EXPORT_TARGET_POINT = defineExtensionPoint<ExportTargetDef>({
