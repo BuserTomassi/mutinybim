@@ -41,8 +41,22 @@ export async function fetchIfcExportsFrom(port: IfcExportPort, projectId: string
   return (await answer(await portOf(port).list({ projectId }), ifcExportListSchema, 'Loading IFC exports')).exports
 }
 
-export async function startIfcExportFrom(port: IfcExportPort, projectId: string, modelId: string): Promise<IfcExportView> {
-  const res = await portOf(port).start({ projectId, modelId })
+/** True when the host writes the file in this browser from the saved model the editor holds (`startFromModel`). */
+export function writesInBrowser(port: IfcExportPort): boolean {
+  return typeof port?.startFromModel === 'function'
+}
+
+/** The saved model and the project's name, for a host that writes the file in this browser. */
+export interface IfcExportSource {
+  readonly model: unknown
+  readonly project?: { readonly name: string; readonly number?: string }
+}
+
+export async function startIfcExportFrom(port: IfcExportPort, projectId: string, modelId: string, saved?: IfcExportSource): Promise<IfcExportView> {
+  const p = portOf(port)
+  const res = p.startFromModel && saved
+    ? await p.startFromModel({ projectId, modelId, model: saved.model, ...(saved.project ? { project: saved.project } : {}) })
+    : await p.start({ projectId, modelId })
   return answer(res, ifcExportViewSchema, 'Exporting IFC')
 }
 

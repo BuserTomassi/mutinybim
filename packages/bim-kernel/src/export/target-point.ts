@@ -41,6 +41,15 @@ export interface ExportTargetInput {
   readonly options?: Readonly<Record<string, unknown>>;
 }
 
+/** Records a writer left out of its file, one row per kind: how many, and why in words. */
+export interface ExportSkippedKind {
+  readonly kind: string;
+  /** The kind as a person reads it ("View"). */
+  readonly label: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
 export interface ExportTargetOutput {
   readonly bytes: Uint8Array;
   readonly fileName: string;
@@ -51,6 +60,8 @@ export interface ExportTargetOutput {
   readonly counts?: Readonly<Record<string, number>>;
   /** Present for built-in mesh targets, measured during that writer's own extraction. */
   readonly meshManifest?: MeshArtifactManifest;
+  /** Optional: records of the model the writer did not put in the file, by kind, with the reason. */
+  readonly skipped?: readonly ExportSkippedKind[];
 }
 
 export interface ExportTargetDef<Out extends ExportTargetOutput = ExportTargetOutput> {
@@ -81,6 +92,8 @@ export interface ExportArtifactRow {
   readonly warnings: readonly string[];
   readonly counts: Readonly<Record<string, number>>;
   readonly meshManifest?: MeshArtifactManifest;
+  /** What the writer left out of the file and why, when it says. */
+  readonly skipped?: readonly ExportSkippedKind[];
 }
 
 const builtins: ExportTargetDef[] = [];
@@ -177,6 +190,7 @@ export function describeExport(
       warnings: out.warnings,
       counts: out.counts ?? {},
       ...(out.meshManifest ? { meshManifest: out.meshManifest } : {}),
+      ...(out.skipped ? { skipped: out.skipped } : {}),
     },
   };
 }

@@ -225,6 +225,42 @@ function isProductKind(kind: string): boolean {
   return row !== undefined && kindNatureOf(row) === "physical";
 }
 
+/** One kind of record the file left out: how many, and why, in the words a person reads. */
+export interface IfcSkippedKind {
+  readonly kind: string;
+  readonly label: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
+const NATURE_REASONS: Readonly<Record<string, string>> = {
+  document: "A drawing or document (a view, a sheet, a schedule), not a built thing. Issue sheets as PDFs.",
+  record: "A record (a type, a decision, a finding), not a built thing.",
+  intent: "A design intent with no body (a constraint, a program area), not a built thing.",
+};
+
+/**
+ * Why `exportIfc` left each kind in `report.skipped` out of the file, by the same rule it skipped them with: a
+ * drawing aid, a ceiling open to structure, a kind whose row calls it a document, record or intent, or a kind no
+ * row names. Read inside the model's pack set (as `exportTo` runs a writer), so a pack's own kinds are named.
+ * Most first, then by kind.
+ */
+export function skippedKinds(skipped: Readonly<Record<string, number>>): IfcSkippedKind[] {
+  return Object.entries(skipped)
+    .filter(([, count]) => count > 0)
+    .map(([kind, count]) => {
+      const row = kindRowOf(kind);
+      const nature = row ? kindNatureOf(row) : undefined;
+      const reason = DRAWING_AID_KINDS.has(kind) ? "A drawing aid parts are placed on, not a built thing."
+        : kind === "ceiling" ? "Open to structure: there is no ceiling to build."
+        : !row ? "No kind row says what this record is or where it sits."
+        : nature && NATURE_REASONS[nature] ? NATURE_REASONS[nature]
+        : `Its kind is ${nature ?? "unknown"}, not a physical building element.`;
+      return { kind, label: row?.label ?? kind, count, reason };
+    })
+    .sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
+}
+
 /** A run's section as a swept profile: a rectangle for rect and oval duct, a circle for round duct, pipe and conduit. */
 function sectionOf(s: RunSize): Section {
   return s.shape === "rect" || s.shape === "oval" ? { width: s.width, height: s.height } : s.shape === "round" ? { diameter: s.diameter } : s.shape === "pipe" ? { diameter: s.nominalMm } : { diameter: s.tradeSizeMm };

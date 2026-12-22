@@ -151,6 +151,17 @@ export interface EditorIfcExportPort {
   start(input: { readonly projectId: string; readonly modelId: string }): Promise<EditorDataAnswer>
   /** Body: `{ url }`. */
   download(input: { readonly projectId: string; readonly artifactId: string }): Promise<EditorDataAnswer>
+  /**
+   * Optional: write the file from the saved model the editor already holds (a kernel `ModelState`), with no
+   * server reading the model, and keep it for this tab only. When a host gives it, the editor calls it in place
+   * of `start`. Body: the new export, as `start` answers, with its optional `review`.
+   */
+  startFromModel?(input: {
+    readonly projectId: string
+    readonly modelId: string
+    readonly model: unknown
+    readonly project?: { readonly name: string; readonly number?: string }
+  }): Promise<EditorDataAnswer>
 }
 
 /** Propose changes to this model from a linked model's IFC (an agreement, a run, its progress). */

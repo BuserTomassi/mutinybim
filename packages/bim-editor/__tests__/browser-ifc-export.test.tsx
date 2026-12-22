@@ -1,0 +1,156 @@
+import '@testing-library/jest-dom'
+import { randomUUID } from 'node:crypto'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision } from '@permitzip/bim-kernel'
+import { EditorHostProvider } from '../src/host'
+import { createBrowserIfcExport, createLocalEditorHost } from '../src/host/local'
+import { TooltipProvider } from '../src/ui/tooltip'
+import { ifcExportDownloadSchema, ifcExportListSchema, ifcExportViewSchema } from '../src/contracts/building-model/ifc-export-contract'
+import { ifcExportUnavailableReason } from '../src/editor/host-capability-reasons'
+import { IfcExportDialog, notesByWording } from '../src/editor/ifc-export/IfcExportDialog'
+
+/**
+ * Export IFC in the open apps: the writer runs in the browser on the saved model the editor holds, keeps the
+ * file in the tab, and the dialog shows what the file holds and each kind of record it left out, with why,
+ * before the download.
+ */
+
+const AUTHORITY = 'ws://127.0.0.1:3095/sync'
+
+function run(model: ModelState, cmd: Command): ModelState {
+  const res = withUpgradePolicy(() => true, () => executeCommand(model, cmd))
+  if (!res.ok) throw new Error(`Command ${cmd.type} failed: ${res.error.message}`)
+  return { ...res.model, revision: (model.revision + 1) as Revision }
+}
+
+function savedModel(modelId = 'ifc-browser'): ModelState {
+  let m: ModelState = { modelId, revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS }
+  m = run(m, { type: 'create_level', levelId: 'L1', name: 'Level 1', elevationMm: 0 })
+  m = run(m, { type: 'create_sheet', sheetId: 's-1', number: 'M-101', name: 'Mechanical plan' })
+  return run(m, { type: 'create_view', viewId: 'v-plan', name: 'Level 1 Plan', viewType: 'floor_plan', props: { level: 'L1', scale: 48 } })
+}
+
+beforeAll(() => {
+  if (globalThis.crypto && !globalThis.crypto.randomUUID) Object.defineProperty(globalThis.crypto, 'randomUUID', { value: randomUUID, configurable: true })
+  if (!HTMLElement.prototype.hasPointerCapture) HTMLElement.prototype.hasPointerCapture = () => false
+  HTMLElement.prototype.scrollIntoView = () => undefined
+})
+
+let blobs: Blob[] = []
+beforeEach(() => {
+  blobs = []
+  const createObjectURL = jest.fn((blob: Blob) => `blob:http://localhost/ifc-${blobs.push(blob)}`)
+  Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true })
+  Object.defineProperty(URL, 'revokeObjectURL', { value: jest.fn(), configurable: true, writable: true })
+})
+
+describe('createBrowserIfcExport', () => {
+  it('writes the saved model as IFC 4.3 in the browser and answers with the review the contract reads', async () => {
+    const port = createBrowserIfcExport({ byName: 'Sam', now: () => new Date('2026-12-21T12:00:00Z') })
+    const model = savedModel()
+    const view = ifcExportViewSchema.parse(await (await port.startFromModel!({ projectId: 'p', modelId: model.modelId, model, project: { name: 'Clinic', number: '24-01' } })).json())
+    expect(view).toMatchObject({ status: 'ready', modelId: 'ifc-browser', revision: model.revision, byName: 'Sam', error: null, workspace: null })
+    expect(view.file).toMatchObject({ name: '24-01-Clinic.ifc' })
+    expect(view.file!.bytes).toBeGreaterThan(0)
+    expect(view.counts).toMatchObject({ storeys: 1 })
+    expect(view.review?.schema).toBe('IFC4X3_ADD2')
+    expect(view.review?.skipped).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'sheet', count: 1, reason: expect.stringMatching(/drawing or document/) }),
+      expect.objectContaining({ kind: 'view', count: 1 }),
+    ]))
+
+    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p' })).json())
+    expect(listed.exports.map((e) => e.jobId)).toEqual([view.jobId])
+    expect(ifcExportListSchema.parse(await (await port.list({ projectId: 'other' })).json()).exports).toEqual([])
+
+    const link = ifcExportDownloadSchema.parse(await (await port.download({ projectId: 'p', artifactId: view.file!.artifactId })).json())
+    expect(link.url).toMatch(/^blob:/)
+    expect(blobs[0]?.size).toBe(view.file!.bytes)
+    expect((await port.download({ projectId: 'p', artifactId: 'gone' })).status).toBe(404)
+  })
+
+  it('refuses a start without the model and a model that is not the one named, in words', async () => {
+    const port = createBrowserIfcExport()
+    const start = await port.start({ projectId: 'p', modelId: 'm' })
+    expect(start.status).toBe(409)
+    expect(await start.json()).toEqual({ error: expect.stringMatching(/in your browser/) })
+    const wrong = await port.startFromModel!({ projectId: 'p', modelId: 'other', model: savedModel() })
+    expect(wrong.status).toBe(409)
+    expect((await port.startFromModel!({ projectId: 'p', modelId: 'm', model: { not: 'a model' } })).status).toBe(409)
+  })
+
+  it('keeps the last five files of a project and lets the older ones go', async () => {
+    const port = createBrowserIfcExport()
+    const model = savedModel()
+    const ids: string[] = []
+    for (let i = 0; i < 6; i++) {
+      const view = ifcExportViewSchema.parse(await (await port.startFromModel!({ projectId: 'p', modelId: model.modelId, model })).json())
+      ids.push(view.jobId)
+      if (i === 0) await port.download({ projectId: 'p', artifactId: view.file!.artifactId })
+    }
+    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p' })).json())
+    expect(listed.exports.map((e) => e.jobId)).toEqual(ids.slice(1).reverse())
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/ifc-1')
+  })
+
+  it('serves Export IFC on a local host that takes it, and the bare host still says why not', () => {
+    const exporting = createLocalEditorHost({ authorityUrl: AUTHORITY, ifcExport: createBrowserIfcExport() })
+    expect(ifcExportUnavailableReason(exporting.data, exporting.capabilities)).toBeNull()
+    const bare = createLocalEditorHost({ authorityUrl: AUTHORITY })
+    expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Export IFC: not available here/)
+  })
+})
+
+describe('IfcExportDialog on a host that writes in the browser', () => {
+  function dialog(readSavedModel: () => ModelState | null) {
+    const host = createLocalEditorHost({ authorityUrl: AUTHORITY, ifcExport: createBrowserIfcExport({ byName: 'Sam' }) })
+    return render(
+      <EditorHostProvider host={host}>
+        <TooltipProvider>
+          <IfcExportDialog projectId="p" modelId="ifc-browser" pendingEdits={0} readSavedModel={readSavedModel} projectName="Clinic" onClose={jest.fn()} />
+        </TooltipProvider>
+      </EditorHostProvider>,
+    )
+  }
+
+  it('exports the saved model, reviews what the file holds and left out, then downloads that file', async () => {
+    const model = savedModel()
+    dialog(() => model)
+    expect(await screen.findByText('No IFC exports yet')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('ifc-export-start'))
+    const review = await screen.findByTestId('ifc-export-review')
+    expect(review).toHaveTextContent('IFC4X3_ADD2')
+    expect(review).toHaveTextContent('1 storeys')
+    expect(screen.getByTestId('ifc-export-left-out')).toHaveTextContent(/Left out of the file \(2 records\)/)
+    expect(screen.getByTestId('ifc-export-left-out')).toHaveTextContent(/drawing or document/)
+
+    const names: string[] = []
+    const clicked = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    fireEvent.click(screen.getByTestId('ifc-export-download'))
+    await screen.findByTestId('ifc-export-download')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(names).toEqual(['Clinic.ifc'])
+    clicked.mockRestore()
+  })
+
+  it('shows every wording of the writer\'s notes once, with the elements it was said of', () => {
+    const noBody = 'its part geometry did not resolve, so it has no body in the file'
+    const size = 'the outside diameter is unknown. The body uses the trade size.'
+    const whips = ['w-1', 'w-2', 'w-3', 'w-4']
+    expect(notesByWording([...whips.map((id) => `${id}: ${size}`), `imp.boulder: ${noBody}`, 'Material layers of 2 walls: not written', `w-5: ${size}`])).toEqual([
+      { note: size, count: 5, ids: [...whips, 'w-5'] },
+      { note: noBody, count: 1, ids: ['imp.boulder'] },
+      { note: 'Material layers of 2 walls: not written', count: 1, ids: [] },
+    ])
+  })
+
+  it('says so, and writes nothing, while the saved model is not loaded', async () => {
+    dialog(() => null)
+    await screen.findByText('No IFC exports yet')
+    fireEvent.click(screen.getByTestId('ifc-export-start'))
+    expect(screen.queryByTestId('ifc-export-review')).toBeNull()
+    expect(screen.queryByTestId('ifc-export-row')).toBeNull()
+  })
+})
