@@ -880,7 +880,10 @@ function appendElementGeometry(
   const lineLevelId = (el.kind === "wall" || el.kind === "beam") && el.placement?.kind === "line" ? el.placement.levelId : undefined;
   // A component (furniture on Level 2) stands on its point placement's level.
   const pointLevelId = el.kind === "component" && el.placement?.kind === "point" ? el.placement.levelId : undefined;
-  const floorMm = levelElevation(model, recordLevelId ?? lineLevelId ?? pointLevelId);
+  // A door or window names only its wall, so it stands on that wall's floor.
+  const host = el.kind === "opening" ? model.elements[el.hostId] : undefined;
+  const hostLevelId = host?.kind === "wall" && host.placement?.kind === "line" ? host.placement.levelId : undefined;
+  const floorMm = levelElevation(model, recordLevelId ?? lineLevelId ?? pointLevelId ?? hostLevelId);
 
   if (el.kind === "part_type") {
     appendPartTypeDefinition(builder, el, detail, radialSegments, creaseAngleDeg, warn);
