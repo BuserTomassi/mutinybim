@@ -132,23 +132,23 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report).toMatchObject({ added: 0, changed: 1, deleted: 1, deletes: true, families: [{ family: "delete", elements: 1 }, { family: "geometry", elements: 1 }] });
   }, 120_000);
 
-  it("apply-consequences with showcase: an understated label on the print room still shows the move and the delete, and nothing lands", async () => {
+  it("apply-consequences with showcase: an understated label still shows the move and the delete, and nothing lands", async () => {
     const start = freshShowcase();
     const run = await runScriptThroughCoreTools(start, KIT_EXAMPLE_SOURCES["apply-consequences"] ?? "", { repoRoot: REPO_ROOT, apply: false, values: { showcase: true } });
-    expect(run.preview).toMatchObject({ status: "previewed", label: "Tidy the print room", consequences: { deletes: true, exportsFiles: false } });
+    expect(run.preview).toMatchObject({ status: "previewed", label: "Tidy Level 1", consequences: { deletes: true, exportsFiles: false } });
     const preview = run.preview?.consequences as { deleted: number; changed: number; families: Record<string, number>; lines: string[] };
     // The label names a tidy-up; the approval says a wall and its door go.
     expect(preview.deleted).toBeGreaterThanOrEqual(2);
     expect(preview.families.geometry).toBeGreaterThanOrEqual(1);
     expect(preview.lines[0]).toMatch(/^DELETES \d+ elements? \(delete_elements\)$/);
-    expect(preview.lines).toContain("  - wall w-l1-print-s");
-    expect(preview.lines.some((l) => l.startsWith("  - opening d-106"))).toBe(true);
-    expect(preview.lines).toContain("  - wall w-l1-print-w moved 2'-0\" in x");
+    expect(preview.lines).toContain("  - wall w-l1-n-main");
+    expect(preview.lines.some((l) => l.startsWith("  - opening d-105"))).toBe(true);
+    expect(preview.lines).toContain("  - wall w-l1-print-w moved -2'-0\" in x");
     expect(preview.lines.join("\n")).not.toContain("{");
     // Previewed only: the Showcase keeps both walls where they were.
-    expect(run.model.elements["w-l1-print-s"]).toEqual(start.elements["w-l1-print-s"]);
+    expect(run.model.elements["w-l1-n-main"]).toEqual(start.elements["w-l1-n-main"]);
     expect(run.model.elements["w-l1-print-w"]).toEqual(start.elements["w-l1-print-w"]);
-    expect(run.model.elements["d-106"]).toEqual(start.elements["d-106"]);
+    expect(run.model.elements["d-105"]).toEqual(start.elements["d-105"]);
   }, 120_000);
 
   it("aav-trap-arm refuses to overwrite an existing project library type", async () => {
@@ -465,9 +465,10 @@ describe("examples: every showcase script runs through the core tools", () => {
     });
     expect(result.steps).toBe(0);
     expect(result.report).toMatchObject([
+      { value: { insulationId: "roof-dh-flat", counterpartId: "deck-dh-roof", status: "clear", penetrationMm: 0 } },
+      { value: { liningId: "deck-dh-roof", status: "fit", expectedGapMm: 0, minGapMm: 0, maxGapMm: 0 } },
+      { value: { liningId: "deck-dh-roof", status: "mismatch", expectedGapMm: 102, minGapMm: 0, maxGapMm: 0 } },
       { value: { insulationId: "roof-east-flat", counterpartId: "deck-roof-east", status: "clear", penetrationMm: 0 } },
-      { value: { liningId: "deck-roof-east", status: "fit", expectedGapMm: 102, minGapMm: 102, maxGapMm: 102 } },
-      { value: { liningId: "deck-roof-east", status: "mismatch", expectedGapMm: 0, minGapMm: 102, maxGapMm: 102 } },
     ]);
   }, 120_000);
 
@@ -849,6 +850,16 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(Math.abs((coilLoadBtuh ?? 0) - 56_957)).toBeLessThanOrEqual(5);
     expect(Math.min(roomsBtuh ?? 0, outdoorAirBtuh ?? 0, fanHeatBtuh ?? 0)).toBeGreaterThan(0);
     expect(Math.abs((coilLoadBtuh ?? 0) - (roomsBtuh ?? 0) - (outdoorAirBtuh ?? 0) - (fanHeatBtuh ?? 0))).toBeLessThanOrEqual(2);
+  }, 120_000);
+
+  it("unit-components-once gives one air handler its coil load and its drawing set from one component list", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["unit-components-once"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    const [load, set, open] = result.report as readonly { label: string; value: unknown }[];
+    expect(load?.value).toMatchObject({ supplyCfm: 2000, outdoorAirCfm: 400, returnAirCfm: 1700, reliefAirCfm: 100, recirculatedCfm: 1600 });
+    // The room, airflow and mixed air of sheet M-311, so the same coil load. Relief leaves before the air mixes.
+    expect(Math.abs((load?.value as { coilLoadBtuh: number }).coilLoadBtuh - 56_957)).toBeLessThanOrEqual(5);
+    expect((set?.value as { number: string }[]).map((s) => s.number)).toEqual(["BA-301", "BA-302", "BA-303", "BA-304", "BA-305"]);
+    expect(open?.value).toEqual(expect.arrayContaining(["Connect exactly one DDC to the unit controls port."]));
   }, 120_000);
 
   it("room-airflow sizes the M-301 rooms from their own loads at two supply air temperatures without saving", async () => {

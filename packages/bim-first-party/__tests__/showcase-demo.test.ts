@@ -6,7 +6,7 @@
  * - Builds cleanly with zero validation issues across Architecture + Mechanical + Electrical + Plumbing
  * - Uses smooth non-ribbed PBR materials on cut-sheet commercial equipment, sinks, luminaires & millwork
  * - Has zero 3D ceiling coordination clashes (lights vs diffusers/grilles, lights vs columns, ducts vs ceiling/deck)
- * - Uses real `connect_into` flex duct runs on all 4 supply diffusers + both return grilles
+ * - Uses `connect_into` flex duct runs on four supply diffusers, with rigid ducts at five more outlets and all four returns
  * - Circuits all mechanical/plumbing loads (`RTU-1`, `WH-1`, `EF-1`) and interior + exterior luminaires
  * - Populates all 6 live diagrams (Air Schematic, One-Line, Lighting Controls, Water Riser, Sanitary/Vent Riser, Isometric)
  * - Renders all 12 Arch D construction sheets cleanly via `buildSheetSceneFor`
@@ -48,6 +48,7 @@ import { CHANGE_HEIGHT_REGISTERS } from "../src/seed/showcase-change-height";
 import { AIR_SCHEMATIC_FIT_DIFFUSERS } from "../src/seed/showcase-air-schematic-fit";
 import { REGISTER_DETAIL_IDS } from "../src/seed/showcase-duct-registers";
 import { DUCT_PRESSURE_DIFFUSER, DUCT_PRESSURE_DIFFUSER_OPEN } from "../src/seed/showcase-duct-pressure-parts";
+import { SEQUENCE_PART_IDS } from "../src/seed/showcase-sequence";
 import { LINED_RETURN_GRILLES } from "../src/seed/showcase-lined-return-sound";
 import { PART_LEVEL_GRILLES } from "../src/seed/showcase-part-level";
 import { SMALL_AIR_TERMINALS_PART_IDS } from "../src/seed/showcase-small-air-terminals";
@@ -141,7 +142,7 @@ describe("createShowcaseDemoModel", () => {
     const pad = selected.paths.find((path) => path.kind === "exit_discharge");
     expect(selected.coverage.exitDoors.sampled).toEqual(["d-101"]);
     expect(pad?.gridPoints).toHaveLength(9);
-    expect(printed).toContain("projecting exit");
+    expect(printed).toContain("projecting exit over a buried slab");
     expect(printed).toContain("5 exterior door pads. Selecting D101 alone samples 1.");
     expect(printed).toContain(`${pad?.minFc} fc initially and ${pad?.minFc90Min} fc after 90 minutes.`);
     const proof = sheetProof(model, "sheet-e203", { labelsOnly: true });
@@ -822,7 +823,7 @@ describe("createShowcaseDemoModel", () => {
     }
   });
 
-  it("maintains zero ceiling/plenum coordination clashes and connects flex ducts to all 6 L1 supply/return air terminals", () => {
+  it("keeps supply and return ducts clear and the four supply flex connections intact", () => {
     const parts = active.filter((el): el is Extract<typeof el, { kind: "part" }> => el.kind === "part");
     const cols = active.filter((el): el is Extract<typeof el, { kind: "column" }> => el.kind === "column");
     const partCategory = (p: Extract<(typeof active)[number], { kind: "part" }>) => {
@@ -832,10 +833,10 @@ describe("createShowcaseDemoModel", () => {
 
     const l1CeilingLights = parts.filter((p) => partCategory(p) === "lighting_fixture" && p.levelId === "L1" && !p.host);
     // The M-401 grilles, M-402 grilles, M-205/M-207 diffusers, M-208 registers, M-215 grilles, M-216 registers, M-217 diffusers, M-403 terminals, M-404 diffusers and M-405 grilles are standalone examples outside the campus.
-    const detail = new Set<string>([...AIRFLOW_GRILLES, ...NECK_SWAP_GRILLES, ...TYPICAL_FLOOR_DIFFUSERS, REJOIN_DIFFUSER, ...CHANGE_HEIGHT_REGISTERS, ...SMALL_AIR_TERMINALS_PART_IDS, ...PART_LEVEL_GRILLES, ...REGISTER_DETAIL_IDS, ...AIR_SCHEMATIC_FIT_DIFFUSERS, DUCT_PRESSURE_DIFFUSER, DUCT_PRESSURE_DIFFUSER_OPEN, ...LINED_RETURN_GRILLES]);
+    const detail = new Set<string>([...AIRFLOW_GRILLES, ...NECK_SWAP_GRILLES, ...TYPICAL_FLOOR_DIFFUSERS, REJOIN_DIFFUSER, ...CHANGE_HEIGHT_REGISTERS, ...SMALL_AIR_TERMINALS_PART_IDS, ...PART_LEVEL_GRILLES, ...REGISTER_DETAIL_IDS, ...AIR_SCHEMATIC_FIT_DIFFUSERS, DUCT_PRESSURE_DIFFUSER, DUCT_PRESSURE_DIFFUSER_OPEN, ...LINED_RETURN_GRILLES, ...SEQUENCE_PART_IDS]);
     const l1AirTerminals = parts.filter((p) => partCategory(p) === "air_terminal" && p.levelId === "L1" && !detail.has(p.id));
     expect(l1CeilingLights.length).toBeGreaterThanOrEqual(10);
-    expect(l1AirTerminals.length).toBe(7);
+    expect(l1AirTerminals.length).toBe(9);
 
     // Minimum clearance: lights vs air terminals >= 950 mm, lights vs columns >= 750 mm
     for (const l of l1CeilingLights) {
@@ -859,7 +860,7 @@ describe("createShowcaseDemoModel", () => {
     for (const d of ducts) {
       if (d.id === "showcase-ohdoor-duct-s1") continue;
       const isHoriz = Math.abs(d.start.z - d.end.z) < 20;
-      if (isHoriz && d.start.z < 3658 && onCampus(d)) {
+      if (d.levelId === "L1" && isHoriz && d.start.z < 3658 && onCampus(d)) {
         const halfH = d.size.shape === "rect" ? d.size.height / 2 : d.size.shape === "round" ? d.size.diameter / 2 : 0;
         expect(d.start.z - halfH).toBeGreaterThanOrEqual(2896);
         expect(d.start.z + halfH).toBeLessThanOrEqual(3454);
@@ -872,9 +873,10 @@ describe("createShowcaseDemoModel", () => {
       }
     }
 
-    // Real `connect_into` flex connectors for SD-1..SD-4 + RG-1..RG-2
+    // Real `connect_into` flex connectors for SD-1..SD-4. The four return runs are rigid.
     const flexSegments = ducts.filter((d) => d.id.includes("-flex"));
-    expect(flexSegments.length).toBe(12);
+    expect(flexSegments).toHaveLength(8);
+    expect(flexSegments.every(d => d.systemId === "sys-sa")).toBe(true);
 
     // Zero 3D clashes between Supply Air and Return Air duct segments (including insulation wrap!)
     const ductAabb = (d: (typeof ducts)[number]) => {
@@ -889,13 +891,16 @@ describe("createShowcaseDemoModel", () => {
       const padX = isVert ? halfW : isEW ? 0 : halfW;
       const padY = isVert ? halfH : isEW ? halfW : 0;
       const padZ = isVert ? 0 : halfH;
+      // Segment elevations are local to each level. Compare their occupied volumes in a common frame.
+      const level = model.elements[d.levelId];
+      if (level?.kind !== "level") throw new Error(`Unknown level for ${d.id}`);
       return {
         minX: Math.min(d.start.x, d.end.x) - padX,
         maxX: Math.max(d.start.x, d.end.x) + padX,
         minY: Math.min(d.start.y, d.end.y) - padY,
         maxY: Math.max(d.start.y, d.end.y) + padY,
-        minZ: Math.min(d.start.z, d.end.z) - padZ,
-        maxZ: Math.max(d.start.z, d.end.z) + padZ,
+        minZ: level.elevationMm + Math.min(d.start.z, d.end.z) - padZ,
+        maxZ: level.elevationMm + Math.max(d.start.z, d.end.z) + padZ,
       };
     };
     const saDucts = ducts.filter((d) => d.systemId === "sys-sa");
@@ -993,6 +998,11 @@ describe("createShowcaseDemoModel", () => {
     if (e201?.kind !== "viewport" || oneLine?.kind !== "view") throw new Error("Missing E-201 one-line");
     const diagram = evaluateDiagram(model.elements, oneLine, "imperial")!;
     expect(diagram.equipment).toEqual(expect.arrayContaining(["mdp", "hp-1", "t-1", "lp-1", "rtu-1", "rec-tl", "sd-1e", "sd-2d"]));
+    const labels = diagram.items.flatMap((item) => item.shape === "text"
+      ? (item.note?.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join(""))
+      : []);
+    expect(labels).toContain("100A MCB");
+    expect(labels).toContain("100A, 80A FUSES");
     expect(diagram.extent.max.x - diagram.extent.min.x).toBeLessThanOrEqual(e201.size.x);
     expect(diagram.extent.max.y - diagram.extent.min.y).toBeLessThanOrEqual(e201.size.y);
 
@@ -1153,6 +1163,16 @@ describe("createShowcaseDemoModel", () => {
       "A-301",
       "A-302",
       "A-501",
+      "BA-101",
+      "BA-102",
+      "BA-103",
+      "BA-104",
+      "BA-105",
+      "BA-201",
+      "BA-202",
+      "BA-203",
+      "BA-204",
+      "BA-205",
       "C-001",
       "C-100",
       "C-101",
@@ -1251,6 +1271,8 @@ describe("createShowcaseDemoModel", () => {
       "M-309",
       "M-310",
       "M-311",
+      "M-312",
+      "M-313",
       "M-401",
       "M-402",
       "M-403",
@@ -1562,6 +1584,10 @@ describe("createShowcaseDemoModel", () => {
         // A text sheet: the return path and sides of a ceiling return plenum in the energy export, no views.
         expect(scene.primitives.length).toBeGreaterThan(30);
         expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("WHAT A NATIVE RUN REPORTS");
+      } else if (sh.number === "M-313") {
+        // Three printed tables: unit types checked against IECC 2021 C403, the open items, and the values for COMcheck.
+        expect(scene.primitives.length).toBeGreaterThan(200);
+        expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("HVAC VALUES TO TYPE INTO COMCHECK");
       } else if (sh.number === "M-306") {
         // A text sheet: the ventilation engine's table for three school rooms and its recirculation check, no views.
         expect(scene.primitives.length).toBeGreaterThan(50);
@@ -1604,6 +1630,27 @@ describe("createShowcaseDemoModel", () => {
         expect(labels.filter((label) => label === `20'-0"`)).toHaveLength(2);
         expect(labels).toEqual(expect.arrayContaining([`24'-0"`, "GRAND TOTAL", `64'-0"`]));
         expect(scene.textBlocks?.some((block) => block.itemId === "note-s522-basis")).toBe(true);
+      } else if (sh.number.startsWith("BA-")) {
+        // Native diagrams draw their lettering as separate text blocks.
+        const expected: Record<string, string[]> = {
+          "BA-101": ["CONTROL FLOW DIAGRAM", "Ducted return, 1,700 CFM at the grilles.", "104 DESIGN STUDIO", "Measured outdoor air", "Trim to 400 CFM", "OAD-C", "PRESSURE SWITCH", "15 of 15 terminals assigned"],
+          "BA-102": ["OPERATING MODES", "GAS HEAT", "hold 400 CFM of outdoor air in 2,000 CFM of supply air (OAD-C)", "Exhaust: EF-1 300 CFM."],
+          "BA-103": ["Occupied outdoor air below 400 CFM", "WITNESSED RESULTS", "SIMULATED PASS", "SF-P ALARM"],
+          "BA-104": ["DDC-1 / BAS-01 / DEVICE 1001", "SF-P", "Supply fan proof", "OAD-C", "analog-input", "Alarm: 1,200 ppm for 2 min", "Mon to Fri, 7 am to 6 pm"],
+          "BA-105": ["STATE POINTS AND ENERGYPLUS PARTS", "Mixed air"],
+          // A second unit: electric heat, hot gas reheat, a ceiling plenum return and its own controller.
+          "BA-201": ["Ceiling plenum return, 1,300 CFM at the grilles.", "218 NOC / OPERATIONS CENTER", "1 served space.", "Position for 500 CFM", "HGR", "SMK", "DMP-C", "CO2", "19 of 19 terminals assigned", "DESIGN INTENT ONLY"],
+          "BA-202": ["ELECTRIC HEAT", "HOT GAS REHEAT", "BAROMETRIC RELIEF", "SMOKE SHUTDOWN", "hold 500 CFM of outdoor air in 1,600 CFM of supply air", "Exhaust: EF-81 300 CFM."],
+          "BA-203": ["Duct smoke detector in alarm", "1,300 ppm for 10 min", "NOT SIMULATED", "it covers gas heat, and this unit has electric heat"],
+          "BA-204": ["DEVICE 1081", "RTU-81 Electric heat", "HT1", "DMP-P", "RH-C"],
+          "BA-205": ["STATE POINTS AND ENERGYPLUS PARTS", "HOT GAS REHEAT, 76% OF THE TIMESTEP", "Room humidity control"],
+        };
+        // One space between lines, so a phrase is found where it wraps.
+        const text = sceneToSvg(scene).replace(/<[^>]*>/g, " ").replace(/[\s\u00a0]+/g, " ");
+        for (const token of expected[sh.number]!) expect({ sheet: sh.number, text }).toMatchObject({ text: expect.stringContaining(token) });
+        if (sh.number.startsWith("BA-2")) expect(text).not.toMatch(/gas heat stage|DDC-1/i);
+        expect(scene.textBlocks?.length).toBeGreaterThan(100);
+        expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "S-526") {
         // The original and the placed copy must both print the footing callout.
         const printed = sceneToSvg(scene).replace(/\u00a0/g, " ");
@@ -1946,7 +1993,8 @@ describe("createShowcaseDemoModel", () => {
       }
       if (sh.number === "M-501") {
         const plain = svg.replace(/\u00a0/g, " ");
-        expect(plain).toContain("CARRIER 48FCDA06");
+        expect(plain).toContain("TRANE YHK072 CANDIDATE");
+        expect(plain).toContain("6-TON");
         expect(plain).toContain("INSULATED ROOF CURB");
         expect(plain).toContain("HOODED WALL CAP");
       }
@@ -1967,7 +2015,7 @@ describe("createShowcaseDemoModel", () => {
         expect(svg).toContain("SD-1");
         expect(svg).toContain("RG-1");
         expect(svg).toContain("EG-1");
-        expect(svg).toContain("16&quot;x10&quot;");
+        expect(svg).toContain("20&quot;x10&quot;");
       }
       if (sh.number === "S-101") {
         expect(svg).toContain("FOOTING AND PILE CAP SCHEDULE");
@@ -2214,7 +2262,7 @@ describe("createShowcaseDemoModel", () => {
     for (const f of lp.footings.filter((x) => !bay.has(x.id))) {
       expect(f.load.total).toBeGreaterThan(0);
     }
-    // RTU-1 (620 lb operating weight on East Roof) transfers into East Studio footings
+    // RTU-1 (1,300 lb operating weight allowance on East Roof) transfers into East Studio footings
     expect(lp.footings.some((f) => f.load.equipment > 0)).toBe(true);
     // Continuous column C25B receives both L2 floor and Roof gravity reactions
     const c25bLoad = lp.columns.find((c) => c.id === "col-l1-1");
@@ -2373,7 +2421,7 @@ describe("createShowcaseDemoModel", () => {
       expect(resolveViewProps(model.elements, powerView).props.hideDeviceMarks).toBe(true);
     }
 
-    // Verify per-equipment includeEquipmentIds pins RTU-1 (15A) onto the >=60A Distribution One-Line
+    // Verify per-equipment includeEquipmentIds pins RTU-1 (25A) onto the >=60A Distribution One-Line
     const dist60 = model.elements["view-oneline-dist"];
     expect(dist60?.kind).toBe("view");
     if (dist60?.kind === "view") {
@@ -2409,10 +2457,10 @@ describe("createShowcaseDemoModel", () => {
       expect(s301Svg).toContain("TOTAL DEFL.");
       expect(s301Svg).toContain("TOTAL L/Δ");
       expect(s301Svg).toContain("L/1032");
-      // G2-B4 takes the 556 lb gas-heat RTU's share of roof equipment load.
-      // The 6.706 m span and 7.703 mm total deflection round to L/871.
-      expect(Math.round(g2b4!.span / g2b4!.maxDeflection!)).toBe(871);
-      expect(s301Svg).toContain("L/871");
+      // G2-B4 takes the 1,300 lb design RTU's share of roof equipment load.
+      // The 6.706 m span and about 9.05 mm total deflection round to L/741.
+      expect(Math.round(g2b4!.span / g2b4!.maxDeflection!)).toBe(741);
+      expect(s301Svg).toContain("L/741");
       expect(s301Svg).toContain("L/754");
       expect(s301Svg.replace(/\u00a0/g, " ")).toContain("STRUCTURAL DEFLECTION &amp; LOAD PATH BASIS");
       // The load path read (#79) is shown here: the basis note names the script that reads these numbers.
@@ -2456,10 +2504,10 @@ describe("createShowcaseDemoModel", () => {
       const mechBuilt = buildViewScene(model, mechPlan.id);
       const whiteMasks = mechBuilt.scene.primitives.filter((pr) => pr.kind === "fill" && pr.grey === 1);
       expect(whiteMasks.length).toBeGreaterThan(10);
-      // Type-mark GRDs (SD-1, RG-1) expose draggable auto-mark hit boxes and promote cleanly into mark tags
+      // Type-mark GRDs (SD-1, RG-3) expose draggable auto-mark hit boxes and promote cleanly into mark tags
       const mechMarks = planAutoPartMarks(model, mechPlan, mechBuilt.frame);
       expect(mechMarks.some((h) => h.text === "SD-1")).toBe(true);
-      expect(mechMarks.some((h) => h.text === "RG-1")).toBe(true);
+      expect(mechMarks.some((h) => h.partId === "rg-2" && h.text === "RG-3")).toBe(true);
       const sdHit = mechMarks.find((h) => h.text === "SD-1")!;
       expect(tagLines(model, { elementId: sdHit.partId, template: "mark", leader: false })).toEqual(["SD-1"]);
     }

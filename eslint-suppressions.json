@@ -2277,7 +2277,7 @@
   },
   "packages/bim-pack-civil/src/earthwork.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 31
+      "count": 27
     }
   },
   "packages/bim-pack-civil/src/esc.ts": {
@@ -2626,7 +2626,7 @@
   },
   "packages/bim-pack-mechanical/src/diagrams/hvac-system-schematic.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 14
+      "count": 12
     }
   },
   "packages/bim-pack-mechanical/src/diagrams/hydronic-schematic.ts": {

@@ -4708,6 +4708,7 @@ export interface PlacedPart {
  * Local `+Y` faces out of the wall into the room so wall-anchored symbols (receptacles,
  * switches, panels) touch the wall line cleanly without cutting into the wall thickness,
  * and follow automatically whenever the wall moves, stretches, or changes thickness.
+ * A type's wall_recess_offset moves its pocket vertically without moving the part.
  */
 export interface WallMountSpec {
   /** Wall element id to mount on. */
