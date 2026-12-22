@@ -36,6 +36,7 @@ export function CodesOfRecordForm({
   canEdit,
   onSaveCode,
   onSaveJurisdiction,
+  renderImpact,
 }: {
   readonly codes: readonly CodeOfRecord[]
   readonly structuralCodes?: readonly StructuralCodeRecordState[]
@@ -44,6 +45,8 @@ export function CodesOfRecordForm({
   /** Saves the code in the model; confirmed changes notify signers, while drafts do not. */
   readonly onSaveCode: (code: CodeOfRecord, details?: CodeSaveDetails) => Promise<string>
   readonly onSaveJurisdiction: (j: JurisdictionId) => Promise<void>
+  /** What saving would affect, shown above Save. Null: nothing to save yet, or a draft, which leaves the code of record alone. */
+  readonly renderImpact?: (entered: CodeOfRecord | null) => React.ReactNode
 }) {
   const [view, setView] = useState<'codes' | 'place'>('codes')
   const [discipline, setDiscipline] = useState<string>('building')
@@ -118,19 +121,21 @@ export function CodesOfRecordForm({
           ? 'Nothing changed yet.'
           : null
 
+  const entered: CodeOfRecord = {
+    discipline: codeDiscipline,
+    instrument: instrument.trim(),
+    edition: edition.trim(),
+    ...(adoptedAs.trim() ? { adoptedAs: adoptedAs.trim() } : {}),
+    ...(parsedPlace ? { jurisdiction: parsedPlace } : {}),
+  }
+  const isDraft = discipline === 'structural' && confirmation === 'unconfirmed'
+
   const submit = async () => {
     setSave({ state: 'saving' })
     try {
-      const code: CodeOfRecord = {
-        discipline: codeDiscipline,
-        instrument: instrument.trim(),
-        edition: edition.trim(),
-        ...(adoptedAs.trim() ? { adoptedAs: adoptedAs.trim() } : {}),
-        ...(parsedPlace ? { jurisdiction: parsedPlace } : {}),
-      }
       const words = discipline === 'structural'
-        ? await onSaveCode(code, { confirmation, sourceReference: sourceReference.trim() })
-        : await onSaveCode(code)
+        ? await onSaveCode(entered, { confirmation, sourceReference: sourceReference.trim() })
+        : await onSaveCode(entered)
       setSave({ state: 'saved', words })
     } catch (err) {
       console.error('[CodesOfRecordForm] saving the code of record failed', {
@@ -279,6 +284,7 @@ export function CodesOfRecordForm({
             <FieldDescription>The code the authority enforces, when it isn’t the model code itself.</FieldDescription>
           </Field>
           <div className="flex flex-wrap items-center gap-2">
+            {renderImpact?.(why === null && !isDraft ? entered : null)}
             <Button onClick={() => void submit()} disabled={why !== null || save.state === 'saving'} data-testid="codes-save">
               {save.state === 'saving' ? <Spinner data-icon="inline-start" /> : null}
               {discipline === 'structural'

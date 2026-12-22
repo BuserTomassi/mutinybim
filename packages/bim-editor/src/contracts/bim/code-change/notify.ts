@@ -4,6 +4,7 @@ import {
   codeChangeKey,
   codeOfRecordChanges,
   readCheckingContext,
+  type CarryResult,
   type CodeOfRecord,
   type CodeOfRecordChange,
   type CurrentCodes,
@@ -11,6 +12,32 @@ import {
 import type { ModelSignoffsResponse } from "./api"
 import type { EditorDataHost } from "@permitzip/bim-editor-host"
 import { postCodeChangeFrom } from "./client"
+
+/** One change of the project's codes of record, read against the approvals signed on the model. */
+export interface CodeChangeReadInput {
+  readonly before: readonly CodeOfRecord[]
+  readonly after: readonly CodeOfRecord[]
+  readonly log: ModelSignoffsResponse
+  /** What the project uses once `after` is in force. */
+  readonly current: CurrentCodes
+}
+
+/** The project's codes once `code` is saved: it replaces its own discipline's code and no other. */
+export function codesAfterSaving(before: readonly CodeOfRecord[], code: CodeOfRecord): CodeOfRecord[] {
+  return [...before.filter((c) => c.discipline !== code.discipline), code]
+}
+
+/**
+ * For each discipline that moved, the approvals that read "checked against an
+ * older rule" under `after`. Pure: it posts nothing. The notice after a save
+ * and the preview before it both read this, so they can't disagree.
+ */
+export function approvalsAffectedByCodeChange(input: CodeChangeReadInput): Array<{ readonly change: CodeOfRecordChange; readonly carry: CarryResult }> {
+  const changes = codeOfRecordChanges(input.before, input.after)
+  if (changes.length === 0) return []
+  const index = new CheckingContextIndex(input.log.records.map((r) => ({ id: r.id, signer: r.actorUserId, signerName: r.actorName, context: readCheckingContext(r.payload) })))
+  return changes.map((change) => ({ change, carry: codeChangeCarry(index, { instruments: [change.instrument] }, input.current) }))
+}
 
 export interface CodeChangeTold {
   readonly change: CodeOfRecordChange
@@ -27,20 +54,12 @@ export interface CodeChangeTold {
  * their signers once. Nothing else is ever a code change: a state's adoption
  * table moving rings no bell.
  */
-export async function tellSignersOfCodeChangeFrom(port: EditorDataHost["codeChange"], input: {
+export async function tellSignersOfCodeChangeFrom(port: EditorDataHost["codeChange"], input: CodeChangeReadInput & {
   readonly projectId: string
   readonly modelId: string
-  readonly before: readonly CodeOfRecord[]
-  readonly after: readonly CodeOfRecord[]
-  readonly log: ModelSignoffsResponse
-  readonly current: CurrentCodes
 }): Promise<CodeChangeTold[]> {
-  const changes = codeOfRecordChanges(input.before, input.after)
-  if (changes.length === 0) return []
-  const index = new CheckingContextIndex(input.log.records.map((r) => ({ id: r.id, signer: r.actorUserId, signerName: r.actorName, context: readCheckingContext(r.payload) })))
   const out: CodeChangeTold[] = []
-  for (const change of changes) {
-    const carry = codeChangeCarry(index, { instruments: [change.instrument] }, input.current)
+  for (const { change, carry } of approvalsAffectedByCodeChange(input)) {
     const recordIds = carry.older.map((o) => o.record.id)
     const { written } = await postCodeChangeFrom(port, input.projectId, {
       modelId: input.modelId,
