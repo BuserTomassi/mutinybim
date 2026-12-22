@@ -2159,6 +2159,44 @@ export default defineScript({
 });
 ```
 
+## Same-size dampers on outdoor and supply air ducts
+
+Place equal-size volume dampers on two air systems and compare their connector types.
+
+Run it: `npm run example -- mixed-system-dampers`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/mixed-system-dampers.ts`](../../packages/bim-script/examples/mixed-system-dampers.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+import { building, defineScript, mechanical, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "route",
+  notes: { publicNote: "Insert equal-size volume dampers on outdoor and supply air ducts." },
+  reads: { levels: true, kinds: ["part", "part_type", "mep_system", "run_segment", "run_fitting"] },
+  parameters: {},
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const size = routes.rect(units.in(12), units.in(8));
+    // Keep the sample clear of the Showcase building when run on the demo.
+    const x = 1800;
+    for (const [kind, name, mark, offset] of [
+      ["outside_air", "Outdoor air", "VD-OA", 0],
+      ["supply_air", "Supply air", "VD-SA", 4],
+    ] as const) {
+      const y = units.ft(1700 + offset);
+      const duct = routes.along(ctx, {
+        id: "demo-" + mark, level, domain: "duct", size, height: units.ft(10),
+        system: { id: "demo-" + kind, kind, name },
+        points: [{ x: units.ft(x), y }, { x: units.ft(x + 8), y }],
+      });
+      const damper = mechanical.placeDamper(ctx, { segment: duct.segment(1), mark });
+      ctx.report(mark, { system: kind, type: damper.typeId });
+    }
+    ctx.label("Compare equal-size dampers on outdoor and supply air ducts");
+  },
+});
+```
+
 ## Volume damper in a round supply drop
 
 Inserts an inline damper on a vertical round duct, with ports and body along the drop.
@@ -17907,6 +17945,60 @@ export default defineScript({
     // 3. Runs on a host with an EnergyPlus worker. The result's hvacSystems[].returnPlenums holds the heat picked up.
     thermal.runEnergyPlus(ctx, { label: "RTU-P1 with a ceiling return plenum", hvacMode: "auto", writeback: false });
     ctx.label(`RTU-P1 returns air from ${row.roomZoneNames.length} rooms through the ceiling plenum`);
+  },
+});
+```
+
+## Rooms that keep their own hours
+
+On Showcase, rooms on RTU-1 follow the unit's hours on a cooling design day. The script keeps the print room's equipment on all night and gives the conference room an evening schedule (thermal.upsertSchedule, thermal.roomGainSchedule), then reports the hours each room has in the EnergyPlus model.
+
+Run it: `npm run example -- room-gain-hours --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/room-gain-hours.ts`](../../packages/bim-script/examples/room-gain-hours.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Give rooms their own hours in the cooling load.
+ *
+ * On a cooling design day, a room's people, lights and equipment follow the
+ * operating schedule of the unit its thermal zone names. A room that runs all
+ * night, such as a server room, needs to say so: `"always_on"`. A room can
+ * also follow an operating schedule of its own.
+ *
+ * On Showcase this keeps the print room's equipment on all night, gives the
+ * conference room an evening schedule, and reads the hours back from the
+ * EnergyPlus model. Run it: `npm run example -- room-gain-hours`.
+ */
+import { defineScript, thermal } from "@permitzip/bim-script";
+
+const PRINT_ROOM = "sp-105";
+const CONFERENCE = "sp-201";
+const OFFICE = "sp-104";
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Keep the print room's equipment on all night and give the conference room its evening hours." },
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Set the hours of two rooms");
+    const rooms = new Set(thermal.compileEpJson(ctx, { includeEpJson: false }).summary.designOutdoorAir.map((z) => z.spaceId));
+    if (![PRINT_ROOM, CONFERENCE, OFFICE].every((id) => rooms.has(id))) {
+      ctx.report("Not the Showcase", { note: "Name your own rooms at the top of this script, then run it again." });
+      return;
+    }
+    const evening = thermal.upsertSchedule(ctx, {
+      id: "occ_evening_meetings", name: "Evening meetings", valueType: "fraction",
+      rules: [{ dayTypes: ["all_days"], periods: [{ untilHour: 13, value: 0 }, { untilHour: 21, value: 1 }, { untilHour: 24, value: 0 }] }],
+    });
+    thermal.roomGainSchedule(ctx, { rooms: [PRINT_ROOM], schedule: "always_on" });
+    thermal.roomGainSchedule(ctx, { rooms: [CONFERENCE], schedule: evening.key });
+
+    const { epJson, warnings } = thermal.compileEpJson(ctx, {});
+    const people = Object.entries((epJson?.People ?? {}) as Record<string, { number_of_people_schedule_name: string }>);
+    const hours = (room: string) => people.find(([name]) => name.endsWith(`_${room}`))?.[1].number_of_people_schedule_name;
+    ctx.report("Hours in the EnergyPlus model", { printRoom: hours(PRINT_ROOM), conference: hours(CONFERENCE), officeOnTheUnit: hours(OFFICE), warnings: warnings.length });
+    if (hours(PRINT_ROOM) === hours(OFFICE) || hours(CONFERENCE) === hours(OFFICE)) throw new Error("A room still follows the unit's hours.");
   },
 });
 ```

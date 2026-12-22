@@ -127,6 +127,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "duct-top-bottom-taps-and-tees", title: "Duct top/bottom face taps and SMACNA tees",
     builds: "Routes a rectangular supply trunk with a bottom-face drop branch turning horizontally, SMACNA vaned tee, bullhead tee, curved pants wye, and a branch off a rectangular vertical riser.",
     topics: ["duct", "bottom tap", "top tap", "face tap", "rooftop duct", "SMACNA", "rectangular tee", "turning vanes", "bullhead tee", "pants wye", "twin-elbow", "rectangular riser", "branch"] },
+  { name: "mixed-system-dampers", title: "Same-size dampers on outdoor and supply air ducts",
+    builds: "Place equal-size volume dampers on two air systems and compare their connector types.",
+    topics: ["mixed system dampers", "outdoor air damper", "supply damper", "damper type", "same size damper", "mechanical.placeDamper"] },
   { name: "vertical-round-damper", title: "Volume damper in a round supply drop",
     builds: "Inserts an inline damper on a vertical round duct, with ports and body along the drop.",
     topics: ["vertical damper", "round damper", "volume damper", "duct drop", "riser damper", "mechanical.placeDamper"] },
@@ -1246,6 +1249,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "A ceiling return plenum in the energy model",
     builds: "Two offices and a file room under one flat roof, with a ceiling return plenum over all three (thermal.returnPlenum) and a rooftop unit with diffusers. The offices' return air passes through the plenum on its way to the unit and the file room's returns in duct. Reports which rooms return through the plenum from thermal.compileEpJson, then queues an EnergyPlus run whose result gives the heat the return air picks up there. The unit's numbers are synthetic.",
     topics: ["return plenum", "ceiling plenum", "plenum return", "return air", "ducted return", "AirLoopHVAC:ReturnPlenum", "plenum heat", "heat pickup", "lighting heat to return", "roof load", "coil load", "EnergyPlus", "rooftop unit", "M-309"],
+  },
+  {
+    name: "room-gain-hours",
+    title: "Rooms that keep their own hours",
+    fixture: "showcase",
+    builds: "On Showcase, rooms on RTU-1 follow the unit's hours on a cooling design day. The script keeps the print room's equipment on all night and gives the conference room an evening schedule (thermal.upsertSchedule, thermal.roomGainSchedule), then reports the hours each room has in the EnergyPlus model.",
+    topics: ["internal gains", "people", "lights", "equipment", "server room", "always on", "occupancy schedule", "operating schedule", "design day", "peak cooling load", "EnergyPlus", "thermal.roomGainSchedule"],
   },
   {
     name: "split-room-energy-zones",
