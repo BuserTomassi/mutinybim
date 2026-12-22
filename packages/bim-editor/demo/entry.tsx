@@ -9,7 +9,8 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
 import { MutinyThemeProvider, useMutinyPortalContainer } from '@permitzip/bim-ui'
 import { EditorHostProvider } from '@permitzip/bim-editor/host'
-import { createBrowserIfcExport, createLocalEditorHost } from '@permitzip/bim-editor/host/local'
+import { editorIfcExport } from './browser-exports'
+import { createLocalEditorHost } from '@permitzip/bim-editor/host/local'
 import { PortalContainerProvider } from '@permitzip/bim-editor/ui/overlay-boundary'
 import { TooltipProvider } from '@permitzip/bim-editor/ui/tooltip'
 import { BuildingModelSurface, type BuildingModelView } from '@permitzip/bim-editor/editor/BuildingModelSurface'
@@ -91,7 +92,7 @@ function render(config: Exclude<DemoConfig, { authority: 'native' }>, nativeMemb
     displayName,
     firmParts,
     drawingSets: config.authority === 'in-process' && config.drawingSets ? createDemoDrawingSets(displayName) : undefined,
-    ifcExport: createBrowserIfcExport({ byName: displayName }),
+    ifcExport: editorIfcExport(displayName),
     underlays: config.authority === 'in-process' && projectId === 'showcase-demo' ? createDemoReferenceUnderlays() : undefined,
     linked: config.authority === 'in-process' && config.linkedModels
       ? { ...createDemoLinkedModels(displayName), ifcImport: createDemoProposals({ userId, displayName }) } : undefined,

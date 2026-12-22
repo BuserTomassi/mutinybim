@@ -25,6 +25,8 @@ interface KeptExport {
 export interface BrowserIfcExportOptions {
   /** Who the exports list as their author. */
   readonly byName?: string
+  /** A fresh, dedicated file worker. Hosts without a worker keep the inline path. */
+  readonly createWorker?: () => Worker
   /** The clock that stamps each file. Defaults to the system clock. */
   readonly now?: () => Date
 }
@@ -53,6 +55,7 @@ function newJobId(): string {
 
 export function createBrowserIfcExport(options: BrowserIfcExportOptions = {}): EditorIfcExportPort {
   const now = options.now ?? (() => new Date())
+  let busy = false
   const byProject = new Map<string, KeptExport[]>()
   const kept = (projectId: string) => byProject.get(projectId) ?? []
   const release = (entry: KeptExport) => {
@@ -73,20 +76,36 @@ export function createBrowserIfcExport(options: BrowserIfcExportOptions = {}): E
       entry.url ??= URL.createObjectURL(entry.blob)
       return jsonAnswer({ url: entry.url, expiresInSeconds: 0 })
     },
-    async startFromModel({ projectId, modelId, model, project, isCurrent }) {
+    async startFromModel({ projectId, modelId, model, project, isCurrent, signal }) {
       if (!isModelState(model) || model.modelId !== modelId) return jsonAnswer({ error: "The saved model isn't open in this editor. Reload, then export again." }, 409)
+      if (busy) return jsonAnswer({ error: 'An IFC export is already running.' }, 409)
+      const invalid = () => signal?.aborted || (isCurrent && !isCurrent())
+      const outdated = () => jsonAnswer({ error: signal?.aborted ? 'Export cancelled.' : 'The saved model changed. Check the open branch and export again.' }, 409)
+      if (invalid()) return outdated()
       const startedAt = now().toISOString()
       const jobId = newJobId()
       const name = project?.name.trim() || modelId
       const fileName = `${fileStem(project?.number ? `${project.number} ${name}` : name)}.ifc`
       const base = { jobId, modelId, revision: model.revision, startedAt, byName: options.byName ?? null, workspace: null }
       let entry: KeptExport
+      busy = true
       try {
-        const { writeIfc } = await import('./write-ifc')
-        if (isCurrent && !isCurrent()) return jsonAnswer({ error: 'The saved model changed. Check the open branch and export again.' }, 409)
-        const { bytes, row, schema } = writeIfc(model, { id: projectId, name, ...(project?.number ? { number: project.number } : {}) }, startedAt, fileName)
+        const details = { id: projectId, name, ...(project?.number ? { number: project.number } : {}) }
+        const write = async () => {
+          if (options.createWorker) {
+            const { writeIfcInWorker } = await import('./ifc-worker-client')
+            const { fileSnapshot } = await import('./browser-file-worker')
+            if (invalid()) return null
+            return writeIfcInWorker(options.createWorker, { ...fileSnapshot(model), jobId, project: details, startedAt, fileName }, signal)
+          }
+          const { writeIfc } = await import('./write-ifc')
+          return invalid() ? null : writeIfc(model, details, startedAt, fileName)
+        }
+        const result = await write()
+        if (!result || invalid()) return outdated()
+        const { bytes, row, schema } = result
         // Blob copies the bytes now: the download sends exactly the file the review describes.
-        const blob = new Blob([new Uint8Array(bytes)], { type: row.mediaType })
+        const blob = new Blob([bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes)], { type: row.mediaType })
         entry = {
           blob,
           url: null,
@@ -98,9 +117,12 @@ export function createBrowserIfcExport(options: BrowserIfcExportOptions = {}): E
           },
         }
       } catch (err) {
+        if (invalid()) return outdated()
         console.error('[browser-ifc-export] the IFC writer failed', err)
         const reason = err instanceof Error && err.message ? err.message : 'The IFC writer stopped for a reason it did not name.'
         entry = { blob: null, url: null, view: { ...base, status: 'failed', finishedAt: now().toISOString(), error: `${reason} No file was written.`, file: null, counts: null, warnings: 0 } }
+      } finally {
+        busy = false
       }
       const list = [entry, ...kept(projectId)]
       for (const old of list.slice(KEPT_PER_PROJECT)) release(old)
