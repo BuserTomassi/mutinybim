@@ -3,11 +3,12 @@
  *
  * Showcase schedules that filter by a list of values (#1296): P-111 picks two
  * stacks by number with one `in`; the footing schedule (S-101) and the air
- * device schedule (M-201) leave the study groups out with one `not_in`, and
+ * device schedule (M-101) leave the study groups out with one `not_in`, and
  * list just what a `not_equals` for each group would.
  */
 import type { ModelState, ScheduleDefinitionV2, ScheduleFilter } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
+import { FOUNDATION_TYPES_GROUP } from "../src/seed/showcase-foundation-types";
 import { createShowcaseDemoModel } from "../src/seed";
 
 describe("Showcase schedules that filter by a list of values", () => {
@@ -35,6 +36,9 @@ describe("Showcase schedules that filter by a list of values", () => {
   it.each(["view-sched-footings", "view-sched-air"])("%s leaves the same rows out as one not_equals per group", (viewId) => {
     const def = definitionOf(viewId);
     expect(def.filters.filter((f) => f.op === "not_in")).toHaveLength(1);
+    if (viewId === "view-sched-footings") {
+      expect(def.filters).toContainEqual({ path: "group_id", op: "not_in", value: expect.arrayContaining([FOUNDATION_TYPES_GROUP]) });
+    }
     const oneByOne = def.filters.flatMap((f): ScheduleFilter[] => (f.op === "not_in" ? f.value.map((value) => ({ path: f.path, op: "not_equals" as const, value })) : [f]));
     expect(oneByOne.length).toBeGreaterThan(def.filters.length);
     const now = rowsOf(viewId, def);

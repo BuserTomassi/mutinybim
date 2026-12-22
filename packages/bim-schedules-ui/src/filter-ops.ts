@@ -36,6 +36,6 @@ export function tidyFilter(filter: ScheduleFilter): ScheduleFilter {
 /** "is one of B-01, B-02": a filter as a sentence after its field's name. */
 export function filterWords(filter: ScheduleFilter): string {
   const label = FILTER_OPS.find((o) => o.value === filter.op)?.label ?? filter.op.replace(/_/g, " ");
-  const value = isListFilter(filter) ? filter.value.join(", ") : (filter.value ?? "");
+  const value = isListFilter(filter) ? filter.value.map((v) => v.includes(",") ? JSON.stringify(v) : v).join(", ") : (filter.value ?? "");
   return value ? `${label} ${value}` : label;
 }

@@ -4,13 +4,11 @@ import type { Kind, Measure } from "@permitzip/bim-units";
 import type {
   ScheduleColumnDef,
   ScheduleDefinitionV2,
-  ScheduleFilter,
-  ScheduleValueFilter,
   StaticScheduleColumn,
   StaticScheduleRow,
   StaticScheduleSource,
 } from "../definition";
-import { filterValueList, filterValueProblem, isListFilter, isOneOf, sameNumber } from "../filter-list";
+import { compileScheduleFilter, filterValueProblem } from "../filter-list";
 import type { CellEditPlan, ScheduleCellEdit } from "./edit";
 import type { ScheduleEngineContext, ScheduleSession } from "./session";
 import {
@@ -146,47 +144,6 @@ function compareKeys(
     if (cmp !== 0) return desc[i] ? -cmp : cmp;
   }
   return 0;
-}
-
-/** A filter with its list of values (for `in` and `not_in`) read once for the whole table. */
-interface StaticFilter {
-  readonly path: string;
-  passes(raw: CellValue): boolean;
-}
-
-function staticFilter(filter: ScheduleFilter): StaticFilter {
-  if (!isListFilter(filter)) return { path: filter.path, passes: (raw) => passesStaticFilter(raw, filter) };
-  const list = filterValueList(filter);
-  return { path: filter.path, passes: (raw) => isOneOf(list, raw, () => cellText(raw), (n) => n) === (filter.op === "in") };
-}
-
-function passesStaticFilter(raw: CellValue, filter: ScheduleValueFilter): boolean {
-  if (filter.op === "present") return raw !== null && raw !== "";
-  if (filter.op === "absent") return raw === null || raw === "";
-  const want = (filter.value ?? "").trim();
-  if (typeof raw === "number") {
-    const target = Number(want);
-    if (Number.isFinite(target)) {
-      if (filter.op === "greater_than") return raw > target;
-      if (filter.op === "less_than") return raw < target;
-      if (filter.op === "equals") return sameNumber(raw, target);
-      if (filter.op === "not_equals") return !sameNumber(raw, target);
-    }
-  }
-  const text = cellText(raw).toLowerCase();
-  const w = want.toLowerCase();
-  switch (filter.op) {
-    case "equals":
-      return text === w;
-    case "not_equals":
-      return text !== w;
-    case "contains":
-      return text.includes(w);
-    case "greater_than":
-      return COLLATOR.compare(text, w) > 0;
-    case "less_than":
-      return COLLATOR.compare(text, w) < 0;
-  }
 }
 
 function planStaticSchedule(definition: ScheduleDefinitionV2): {
@@ -362,7 +319,7 @@ class StaticScheduleSession implements ScheduleSession {
     const desc = sortSpecs.map((s) => s.direction === "desc");
 
     const rows: StaticInternalRow[] = [];
-    const filters = definition.filters.map(staticFilter);
+    const filters = definition.filters.map((f) => ({ path: f.path, passes: compileScheduleFilter(f, cellText, (n) => n) }));
     const srcRows = definition.source.rows;
     for (let idx = 0; idx < srcRows.length; idx++) {
       const rawRow = srcRows[idx] ?? {};

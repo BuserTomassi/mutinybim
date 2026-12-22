@@ -18,7 +18,7 @@ import { PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
 import { DIAGRAM_FAULT_CURRENT_FEATURE, DIAGRAM_FILTERS_FEATURE, DIAGRAM_LINK_LOADS_FEATURE, DIAGRAM_SCHEMATIC_HINTS_FEATURE } from "../diagrams/definition";
 import { viewGraphicsHintsRefusal, viewGraphicsRowByKey, type ViewGraphicsHints } from "../layout/view-graphics-point";
 import { SCHEDULE_LIST_FILTER_OPS, SCHEDULE_VALUE_FILTER_OPS, normalizeScheduleDefinitionV2, staticScheduleSourceSchema } from "../schedules/definition";
-import { LIST_FILTER_TAKES_A_LIST, SCHEDULES_LIST_FILTERS_FEATURE, VALUE_FILTER_TAKES_ONE, isListFilter } from "../schedules/filter-list";
+import { SCHEDULES_LIST_FILTERS_FEATURE, isListFilter, listFilterValues, singleFilterValue } from "../schedules/filter-list";
 import {
   CUT_PATTERNS,
   DEFAULT_CUT_HEIGHT_MM,
@@ -278,18 +278,8 @@ const scheduleColumnBase = {
 };
 /** One condition: a single value, or a list of them for `in` and `not_in`. */
 const scheduleFilter = z.discriminatedUnion("op", [
-  z.object({ path: schedulePath, op: z.enum(SCHEDULE_VALUE_FILTER_OPS), value: z.string({ error: VALUE_FILTER_TAKES_ONE }).max(120).optional() }).strict(),
-  z
-    .object({
-      path: schedulePath,
-      op: z.enum(SCHEDULE_LIST_FILTER_OPS),
-      value: z
-        .array(z.string().trim().min(1, "A filter's list can't hold a blank value. Use \"present\" or \"absent\" to filter on blanks").max(120), { error: LIST_FILTER_TAKES_A_LIST })
-        .min(1, 'The "in" and "not_in" filter conditions need at least one value')
-        .max(100)
-        .readonly(),
-    })
-    .strict(),
+  z.object({ path: schedulePath, op: z.enum(SCHEDULE_VALUE_FILTER_OPS), value: singleFilterValue }).strict(),
+  z.object({ path: schedulePath, op: z.enum(SCHEDULE_LIST_FILTER_OPS), value: listFilterValues }).strict(),
 ]);
 
 export const scheduleV2ObjectSchema = z
@@ -516,6 +506,15 @@ const viewPropsPatch = viewPropsPatchObject.superRefine((patch, ctx) => {
 
 /** A set_view_properties change: present fields replace; `discipline: null` clears it. Add-ons' records (`ViewGraphicsHints`) replace whole. */
 export type ViewPropsPatch = z.infer<typeof viewPropsPatch> & ViewGraphicsHints;
+
+const LIST_FILTERS_UNREAD = "Schedule filters with several values can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
+
+/** Undo and document restore must respect the same peer capability as explicit edits. */
+export function documentRestoreRefusal(restored: BimElement, current: BimElement | undefined): string | null {
+  if (restored.kind !== "view" || restored.deleted || !restored.props?.scheduleV2?.filters.some(isListFilter) || peerReads(SCHEDULES_LIST_FILTERS_FEATURE)) return null;
+  const existing = current?.kind === "view" && !current.deleted ? current.props?.scheduleV2 : undefined;
+  return existing && canonicalJson(existing.filters) === canonicalJson(restored.props.scheduleV2.filters) ? null : LIST_FILTERS_UNREAD;
+}
 
 /** Every key the kernel doesn't name must be a view graphics row's record in force, saved as that row allows on this view. */
 function checkViewGraphicsPatch(viewType: ViewElement["viewType"], patch: Readonly<Record<string, unknown>> | undefined, viewId: string): void {
@@ -1410,9 +1409,6 @@ function checkProps(viewType: ViewElement["viewType"], props: ViewProps, viewId:
     }
     if (props.scale !== undefined && props.scale !== 1) fail("Schedules print at their own size; they have no drawing scale.", [viewId]);
     if (props.cropView === true) fail("A schedule is always as big as its rows; it has no crop box.", [viewId]);
-    if (props.scheduleV2?.filters.some(isListFilter) && !peerReads(SCHEDULES_LIST_FILTERS_FEATURE)) {
-      fail("Schedule filters with several values can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.", [viewId]);
-    }
   } else if (props.schedule || props.formSchedule || props.scheduleV2) fail("Only schedule views list elements in a table.", [viewId]);
   if (props.diagram) {
     if (viewType !== "detail") fail("A live diagram is a drafting view; create it as a detail view.", [viewId]);
@@ -1857,6 +1853,8 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
     const touched: ElementId[] = [];
     const authored: AuthoredWrite[] = [];
     const write = (el: BimElement) => {
+      const refusal = documentRestoreRefusal(el, working[el.id]);
+      if (refusal) fail(refusal, [el.id]);
       working[el.id] = el;
       touched.push(el.id);
     };

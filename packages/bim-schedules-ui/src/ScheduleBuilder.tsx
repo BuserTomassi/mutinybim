@@ -164,8 +164,16 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
   };
 
   const addFormulaBlocked = !expression.trim() ? "Type a formula first." : firstError ? "Fix the formula first." : null;
-  const emptyList = draft.filters.findIndex((f) => isListFilter(f) && f.value.every((v) => v.trim() === ""));
-  const saveBlocked = classes.length === 0 ? "Choose at least one kind of item to list." : draft.columns.length === 0 ? "Add at least one column." : draft.name.trim() === "" ? "Give the schedule a name." : emptyList >= 0 ? `Give filter ${emptyList + 1} at least one value.` : null;
+  const filters = draft.filters.map(tidyFilter);
+  let listError: string | null = null;
+  for (const [index, filter] of filters.entries()) {
+    if (!isListFilter(filter)) continue;
+    if (!filter.value.length) listError = `Give filter ${index + 1} at least one value.`;
+    else if (filter.value.length > 100) listError = `Use at most 100 values in filter ${index + 1}.`;
+    else if (filter.value.some((value) => value.length > 120)) listError = `Keep each value in filter ${index + 1} to 120 characters or fewer.`;
+    if (listError) break;
+  }
+  const saveBlocked = classes.length === 0 ? "Choose at least one kind of item to list." : draft.columns.length === 0 ? "Add at least one column." : draft.name.trim() === "" ? "Give the schedule a name." : listError;
   const hasExpand = draft.columns.some((c) => c.kind === "expand");
   const expandCol = draft.columns.find((c): c is Extract<ScheduleColumnDef, { kind: "expand" }> => c.kind === "expand");
 
@@ -174,7 +182,7 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave({ ...draft, filters: draft.filters.map(tidyFilter) });
+      await onSave({ ...draft, filters });
       onOpenChange(false);
     } catch (err) {
       console.error("[ScheduleBuilder] save failed", err);

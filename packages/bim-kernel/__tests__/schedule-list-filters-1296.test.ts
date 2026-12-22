@@ -77,6 +77,20 @@ describe("schedule filters with a list of values", () => {
     expect(marks([{ path: "tag", op: "not_equals", value: "A" }, { path: "tag", op: "not_equals", value: "B" }], table)).toHaveLength(2);
   });
 
+  it("keeps commas within one value and distinguishes zero from a blank", () => {
+    const table: ScheduleDefinitionV2 = {
+      ...terminals,
+      source: { kind: "static", columns: [{ key: "tag", label: "Tag" }, { key: "qty", label: "Qty" }], rows: [{ tag: "A, B", qty: 0 }, { tag: "A", qty: null }, { tag: "B", qty: 2 }] },
+      columns: [{ id: "tag", kind: "field", path: "tag" }],
+      sort: [],
+    };
+    expect(marks([{ path: "tag", op: "in", value: [" a, b "] }], table)).toEqual(["A, B"]);
+    expect(marks([{ path: "qty", op: "in", value: ["0.0"] }], table)).toEqual(["A, B"]);
+    expect(marks([{ path: "qty", op: "not_in", value: ["0", "2"] }], table)).toEqual(["A"]);
+    expect(() => marks([{ path: "qty", op: "in", value: [" "] }], table)).toThrow("blank value");
+    expect(() => marks([{ path: "mark", op: "in", value: Array<string>(101).fill("x") }])).toThrow("100 values");
+  });
+
   it("saves the list on the view, and reads other names for the conditions", () => {
     const r = save(model, [{ path: "mark", op: "one_of", value: [first] }, { path: "mark", op: "not in", value: [second] }]);
     if (!r.ok) throw new Error(r.message);

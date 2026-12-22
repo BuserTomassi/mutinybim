@@ -34,6 +34,7 @@ function seedModel(): ModelState {
 /** A client whose hello leaves out `strip` (an editor tab of an older release). */
 function attach(hub: SyncHub, actor: Actor, id: string, strip?: string) {
   const outcomes: CommitOutcome[] = [];
+  const denials: string[] = [];
   const conn = { id, send: (data: string) => client.receive(data) };
   const toServer = (data: string) => {
     if (!strip) return data;
@@ -44,13 +45,13 @@ function attach(hub: SyncHub, actor: Actor, id: string, strip?: string) {
   const client: SyncClient = new SyncClient(
     { send: (data) => void hub.handle(conn, toServer(data)), close: () => hub.leave(conn) },
     actor,
-    { onOutcome: (_req, outcome) => outcomes.push(outcome) },
+    { onOutcome: (_req, outcome) => outcomes.push(outcome), onDenied: (reason) => denials.push(reason) },
     60_000,
     { clientSessionId: `${id}-session`, meter: null },
   );
   hub.join(conn, { actorId: actor.id, canWrite: true });
   client.opened();
-  return { client, outcomes, close: () => hub.leave(conn) };
+  return { client, outcomes, denials, close: () => hub.leave(conn) };
 }
 
 const filter = (filters: readonly ScheduleFilter[]) => ({ type: "edit_schedule", viewId: "sched", steps: [{ op: "filter", filters }] }) as Command;
@@ -68,6 +69,24 @@ describe("schedule filters with several values through the model server", () => 
     await settle();
     expect(fresh.outcomes[0]?.status).toBe("committed");
     expect(await stored(seq)).toEqual([LIST]);
+    fresh.close();
+  });
+
+  it("asks an older page to update when it joins after a list was saved", async () => {
+    const seq = await Sequencer.start(new InMemoryCommitStore(seedModel()));
+    const hub = new SyncHub(seq);
+    const fresh = attach(hub, avery, "fresh");
+    await settle();
+    fresh.client.submit(filter([LIST]));
+    await settle();
+    expect(await stored(seq)).toEqual([LIST]);
+    const older = attach(hub, priya, "older", SCHEDULES_LIST_FILTERS_FEATURE);
+    await settle();
+    expect(older.denials).toEqual([expect.stringContaining("list filter")]);
+    fresh.client.submit(filter([]));
+    await settle();
+    expect(await stored(seq)).toEqual([]);
+    older.close();
     fresh.close();
   });
 

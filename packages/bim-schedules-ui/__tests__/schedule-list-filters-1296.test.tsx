@@ -52,6 +52,17 @@ it("won't save an empty list, and says which filter needs a value", () => {
   expect(saveButton()).toBeDisabled();
 });
 
+it("blocks overlong lists and values before saving", () => {
+  openBuilder([{ path: "mark", op: "in", value: ["0"] }]);
+  fireEvent.change(values(), { target: { value: Array.from({ length: 101 }, (_, i) => String(i)).join("\n") } });
+  expect(screen.getByText("Use at most 100 values in filter 1.")).toBeInTheDocument();
+  expect(saveButton()).toBeDisabled();
+  fireEvent.change(values(), { target: { value: "x".repeat(121) } });
+  expect(saveButton()).toBeDisabled();
+  fireEvent.change(values(), { target: { value: "0" } });
+  expect(saveButton()).toBeEnabled();
+});
+
 it("going back to one value keeps the first of the list", async () => {
   const onSave = openBuilder([{ path: "mark", op: "in", value: ["B-01", "B-02"] }]);
   fireEvent.change(screen.getByRole("combobox", { name: "Condition" }), { target: { value: "not_equals" } });
@@ -62,6 +73,6 @@ it("going back to one value keeps the first of the list", async () => {
 });
 
 it("the column sheet reads a list filter in words", () => {
-  render(<ScheduleColumnsSheet open onOpenChange={() => undefined} definition={definition([{ path: "mark", op: "not_in", value: ["B-01", "B-02"] }])} fields={[]} onStep={() => null} />);
-  expect(screen.getByRole("list", { name: "Rows shown only where" })).toHaveTextContent("mark is not one of B-01, B-02");
+  render(<ScheduleColumnsSheet open onOpenChange={() => undefined} definition={definition([{ path: "mark", op: "not_in", value: ["B-01", "B-02", "Kitchen, Bath"] }])} fields={[]} onStep={() => null} />);
+  expect(screen.getByRole("list", { name: "Rows shown only where" })).toHaveTextContent('mark is not one of B-01, B-02, "Kitchen, Bath"');
 });
