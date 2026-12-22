@@ -1628,6 +1628,33 @@ export default defineScript({
     ],
   },
   {
+    name: "building.moveMembers",
+    summary:
+      "Move whole beams, columns and footings by a plan delta (`by`), as dragging them in the editor does: a beam's two ends go together, so length and direction stay, and levels, heights, section, material and values stay. Footings anchored to a moved column follow it; beams and unanchored footings that only meet it stay unless named. A locked element refuses the whole move. One `move_elements`, one undo step.",
+    signature: "moveMembers(ctx: ScriptContext, ids: string | readonly string[], delta: PlanPoint): void",
+    example: layout(`    const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+    const at = (x: number, y: number) => ({ x: units.ft(x), y: units.ft(y) });
+    const column = building.column(ctx, { level, at: at(0, 0), width: units.in(16), depth: units.in(16), height: units.ft(12) });
+    const beam = building.beam(ctx, { level, from: at(0, 0), to: at(20, 0), width: units.in(8), depth: units.in(18) });
+    building.moveMembers(ctx, [column, beam], at(0, 10));`, '{ levels: true, kinds: ["beam", "column", "component"] }'),
+    topics: ["beam", "column", "footing", "move beam", "move column", "move footing", "move members", "relocate frame", "translate beam", "move_elements", "brace"],
+    searchPhrases: ["move a whole beam", "move a column", "relocate a structural frame", "shift beams and columns"],
+  },
+  {
+    name: "building.copyMembers",
+    summary:
+      "Copy beams, columns, footings and placed parts by a plan delta, as Copy and Paste do; returns the new ids in order. Copies keep level, heights, section, material and values, and start unlocked with no mark and no IFC identity; references and anchors join copies of what was copied together and are dropped otherwise. One `copy_elements`, one undo step.",
+    signature: "copyMembers(ctx: ScriptContext, ids: string | readonly string[], delta: PlanPoint): string[]",
+    example: layout(`    const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+    const at = (x: number, y: number) => ({ x: units.ft(x), y: units.ft(y) });
+    const column = building.column(ctx, { level, at: at(0, 0), width: units.in(16), depth: units.in(16), height: units.ft(12) });
+    const beam = building.beam(ctx, { level, from: at(0, 0), to: at(20, 0), width: units.in(8), depth: units.in(18) });
+    // A second bay line 24 ft north.
+    building.copyMembers(ctx, [column, beam], at(0, 24));`, '{ levels: true, kinds: ["beam", "column", "component"] }'),
+    topics: ["beam", "column", "footing", "copy beam", "copy column", "copy members", "duplicate frame", "paste", "copy_elements", "repeat bay"],
+    searchPhrases: ["copy a beam", "duplicate columns", "repeat a structural bay", "copy and paste a frame"],
+  },
+  {
     name: "building.moveBeamEnd",
     summary:
       "Stretch or shorten one end of an existing straight beam in plan: the same change as dragging its end grip. The other end, section, material, roll and both end heights stay. Snapping to a column or beam is only a choice of `to`; no connection or support is recorded. Refused in words: an id that is not a beam, a curved beam, an end moved onto the other end. One `set_element_placement`, one undo step. Read the beams (`reads.kinds: [\"beam\"]`) and levels.",
@@ -3973,10 +4000,10 @@ export default defineScript({
   },
   {
     name: "parts.setConnectorDisposition",
-    summary: "Marks one connector on a placed part as intentionally open (`open_as_designed`, `capped`, or `future`) with an optional reason, or passes `null` to clear an instance disposition so `checks.openEnds` and `open-part-connector` check it again. A duct/pipe run end (`<segmentId>:end`) or a run segment/fitting id is refused in words: run ends take no disposition; cap them with `routes.capEnd` or `routes.trimExtend`, or connect them.",
+    summary: "Marks one connector on a placed part as intentionally open (`open_as_designed`, `capped`, or `future`) with an optional reason. A rooftop unit's return marked `open_as_designed` takes its air from the rooms or the ceiling plenum, so the unit can have a coil load without return duct (example `plenum-return-coil-load`). Pass `null` to clear an instance disposition so `checks.openEnds` and `open-part-connector` check it again. A duct/pipe run end (`<segmentId>:end`) or a run segment/fitting id is refused in words: run ends take no disposition; cap them with `routes.capEnd` or `routes.trimExtend`, or connect them.",
     signature: "setConnectorDisposition(ctx: ScriptContext, partId: string, connectorId: string, disposition: ConnectorDisposition | null): void",
     example: layout(`    const rtuType = parts.starterTypes(ctx, "rooftop")[0];\n    if (!rtuType) throw new Error("No starter rooftop unit");\n    const unit = equipment.place(ctx, { level: "L1", type: rtuType.id, at: { x: units.ft(10), y: units.ft(10) }, mark: "RTU-1" });\n    parts.setConnectorDisposition(ctx, unit.id, "return", { status: "open_as_designed", reason: "plenum return" });`),
-    topics: ["connector disposition", "connectorDispositions", "open_as_designed", "future port", "free connector", "unconnected port"],
+    topics: ["connector disposition", "connectorDispositions", "open_as_designed", "plenum return", "open return", "future port", "free connector", "unconnected port"],
   },
   {
     name: "building.roomAssemblyProvenance",
@@ -4854,7 +4881,7 @@ export default defineScript({
   },
   {
     name: "plumbing.reviewIndirectWaste",
-    summary: "Compare an open indirect waste or condensate pipe end with the clear rectangular opening centred on a selected receptor. Width and depth follow local axes. Supply rimOffset above the part insertion point. Reports the bare outlet’s lowest edge above the rim and projected edge margin (negative outside), both as lengths. Optional minimumGap and maximumGap are project limits. Missing receptor or dimensions are unverified. For unlisted pipe, supply the bare outlet outsideDiameter as a positive length for this review only. Otherwise a downward vertical outlet gives only the elevation gap, without a margin or limit check. Omit outsideDiameter for listed sizes. A full projection reports outsideDiameter and diameterSource (catalog or supplied). Check angled discharge, capture, splashing and applicable rules separately. Include levels, run_segment, mep_system, part, part_type and all load_point rows. See indirect-waste-review.",
+    summary: "Compare an open indirect waste or condensate pipe end with the clear rectangular opening centred on a selected receptor. Width and depth follow local axes. Supply rimOffset above the part insertion point. Reports the bare outlet’s lowest edge above the rim and projected edge margin (negative outside), both as lengths. Optional minimumGap and maximumGap are project limits. Missing receptor or dimensions are unverified. For unlisted pipe, supply the bare outlet outsideDiameter as a positive length for this review only. Otherwise a downward vertical outlet gives only the elevation gap, without a margin or limit check. Omit outsideDiameter for listed sizes. A full projection reports outsideDiameter and diameterSource (catalog or supplied). A review (not measured) lists its reasons: outside_opening (the pipe\u2019s outer edge crosses the opening), at_or_below_rim (the lowest edge is not above the rim), below_minimum and above_maximum (the gap is outside your limits), and verify_direction (the selected end is not a plumb drop: it is level, rises or leans, so the end face is not at one elevation and the projection does not show where it discharges; check that outlet by hand or redraw it as a vertical drop). verify_direction never clears a review and no option waives it. Check angled discharge, capture, splashing and applicable rules separately. Include levels, run_segment, mep_system, part, part_type and all load_point rows. See indirect-waste-review.",
     signature: "reviewIndirectWaste(ctx: ScriptContext, spec: IndirectWasteReviewSpec): IndirectWasteReview",
     topics: ["indirect waste", "condensate", "condensate air gap", "discharge", "air gap", "receptor", "floor sink", "missed drain", "open outlet", "air break", "drain alignment", "outlet diameter", "outside diameter", "edge margin"],
     example: kitExampleSource("indirect-waste-review"),
@@ -5038,7 +5065,7 @@ export default defineScript({
   },
   {
     name: "mechanical.designDayLoads",
-    summary: "Computes ASHRAE design-day cooling (sensible, latent, total Btu/h & tons), heating (Btu/h), and supply airflow (CFM) per space from 3D space boundaries and site design days. Loads are at the coil, with outdoor air. Each room's airflow comes from its own load without outdoor air (`roomCoolingSensibleBtuh`, `roomHeatingBtuh`), at least the outdoor air minimum, and `airflowGovernedBy` says which set it. `units` estimates gross cooling at each unit’s peak hour, including outdoor air and fan heat. Net or nominal ratings alone cannot verify equipment selection. `incompleteUnits` explains missing inputs and gives a simultaneous room peak when available. The airflow assumes a supply air difference: set `supplyDeltaTF` (default 20) and `heatingSupplyDeltaTF` (default 34) to the unit's real supply air. Solar gains use true bearings. Example `room-airflow`. Pass `{ apply: true }` to persist calculated `load_point` records (`basis: \"calc\"`) onto each space.",
+    summary: "Computes ASHRAE design-day cooling (sensible, latent, total Btu/h & tons), heating (Btu/h), and supply airflow (CFM) per space from 3D space boundaries and site design days. Loads are at the coil, with outdoor air. Each room's airflow comes from its own load without outdoor air (`roomCoolingSensibleBtuh`, `roomHeatingBtuh`), at least the outdoor air minimum, and `airflowGovernedBy` says which set it. `units` estimates gross cooling at each unit’s peak hour, including outdoor air and fan heat. Net or nominal ratings alone cannot verify equipment selection. `incompleteUnits` explains missing inputs and gives a simultaneous room peak when available. A return open to the ceiling plenum needs its port marked open (example `plenum-return-coil-load`). The airflow assumes a supply air difference: set `supplyDeltaTF` (default 20) and `heatingSupplyDeltaTF` (default 34) to the unit's real supply air. Solar gains use true bearings. Example `room-airflow`. Pass `{ apply: true }` to persist calculated `load_point` records (`basis: \"calc\"`) onto each space.",
     signature: "designDayLoads(ctx: ScriptContext, spec?: DesignDayLoadsSpec): DesignDayLoadsResult",
     example: route(`    const loads = mechanical.designDayLoads(ctx);\n    ctx.report("Design-day loads", { tons: loads.coolingTons, heatBtuh: loads.heatingTotalBtuh, cfm: loads.supplyCfm, supplyAirBelowRoomF: loads.supplyDeltaTF, units: loads.units.map((u) => ({ mark: u.mark, hour: u.hour, grossBtuh: u.totalBtuh, ratingBasis: u.ratedFrom })), incompleteUnits: loads.incompleteUnits });`, '{ levels: true, kinds: ["site", "space", "zone", "wall", "opening", "slab", "architecture.roof", "load_point", "part", "part_type"], calc: ["mech.thermal_design_day_loads"] }'),
     topics: ["mechanical", "hvac", "thermal", "loads", "cooling", "heating", "design day", "energyplus", "tonnage", "load_point", "cfm", "supply airflow", "room airflow", "supply air temperature", "unit peak hour", "block load", "rated capacity", "rooftop unit", "is the unit big enough", "equipment check", "solar gains", "true bearings"],
