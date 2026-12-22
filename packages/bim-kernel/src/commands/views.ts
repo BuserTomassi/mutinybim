@@ -6,6 +6,7 @@ import { z } from "zod";
 import { canonicalJson } from "../canonical";
 import { SHEET_PDF_FEATURE, pdfAspect, type SheetFigureSpec, figureNeedsInlineImages, sheetFigureSchema } from "../annotation/figures";
 import { SHEET_INLINE_IMAGES_FEATURE } from "../drawing/inline-picture";
+import { GRID_HEAD_MAX_LATERAL_MM, gridHeadSettings } from "../annotation/grid-heads";
 import { sheetMarkupSpecSchema } from "../annotation/markups";
 import { applyKeyedTextPatch, applyTextReplaces, textReplaceOpsSchema } from "../annotation/text-patch";
 import { recomputeDerivedAfter } from "../derived";
@@ -44,6 +45,7 @@ import {
   VIEW_FLOOR_UNDERLAY_FEATURE,
   VIEW_SITE_IMAGERY_FEATURE,
   VIEW_3D_ANNOTATIONS_FEATURE,
+  VIEW_GRID_HEADS_FEATURE,
   VIEW_HIDDEN_ELEMENTS_FEATURE,
   VIEW_PROFILE_FEATURE,
   VIEW_RANGE_AND_BROWSER_FEATURE,
@@ -393,6 +395,14 @@ const MAX_CATEGORY_OVERRIDES = 500;
 /** A floor plan's site aerial setting as stored (`ViewSiteImagery`). */
 const siteImagerySchema = z.object({ show: z.boolean(), opacityPct: z.number().finite().min(10).max(100).optional(), halftone: z.boolean().optional() }).strict();
 
+/** How a plan prints its grid heads: automatic jogging on or off, and heads placed by hand (paper mm from the grid line, within the sheet's reach). */
+const gridHeadsSchema = z
+  .object({
+    auto: z.boolean().optional(),
+    manual: z.record(id, z.object({ a: z.number().finite().min(-GRID_HEAD_MAX_LATERAL_MM).max(GRID_HEAD_MAX_LATERAL_MM).optional(), b: z.number().finite().min(-GRID_HEAD_MAX_LATERAL_MM).max(GRID_HEAD_MAX_LATERAL_MM).optional() }).strict()).refine((o) => Object.keys(o).length <= 512, "Place heads on at most 512 grids in a view.").optional(),
+  })
+  .strict();
+
 const viewPropsPatchObject = z
   .object({
     level: z.string().min(1).max(40),
@@ -423,6 +433,8 @@ const viewPropsPatchObject = z
     detailSource: detailSourceSchema.nullable(),
     showClearanceLabels: z.boolean(),
     hideDeviceMarks: z.boolean(),
+    /** Grid head jogging and hand-placed heads; `null` returns to automatic jogging. Offsets are paper mm from the grid line. */
+    gridHeads: gridHeadsSchema.nullable(),
     hiddenDraftingCategories: z.array(z.enum(DRAFTING_CATEGORIES)).max(DRAFTING_CATEGORIES.length),
     hiddenDrafting: z.array(z.enum(GRANULAR_HIDE_DRAFTING)).max(GRANULAR_HIDE_DRAFTING.length),
     hideDrafting: z.array(z.enum(HIDE_DRAFTING)).max(HIDE_DRAFTING.length),
@@ -507,17 +519,33 @@ const viewPropsPatch = viewPropsPatchObject.superRefine((patch, ctx) => {
 /** A set_view_properties change: present fields replace; `discipline: null` clears it. Add-ons' records (`ViewGraphicsHints`) replace whole. */
 export type ViewPropsPatch = z.infer<typeof viewPropsPatch> & ViewGraphicsHints;
 
+const GRID_HEADS_UNREAD = "Grid head settings can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.";
+
+/** Older peers can edit a scale or symbol without touching grid heads. A null reset writes auto. */
+function checkGridHeadsPatch(gridHeads: unknown, viewId: string): void {
+  if (gridHeads !== undefined && !peerReads(VIEW_GRID_HEADS_FEATURE)) fail(GRID_HEADS_UNREAD, [viewId]);
+}
+
 const LIST_FILTERS_UNREAD = "Schedule filters with several values can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
-/** Undo and document restore must respect the same peer capability as explicit edits. */
+/** Shared by writes, document restore and collaborative undo. Preserve settings
+ * when only an unrelated field changes, even with an older peer connected. */
 export function documentRestoreRefusal(restored: BimElement, current: BimElement | undefined): string | null {
-  if (restored.kind !== "view" || restored.deleted || !restored.props?.scheduleV2?.filters.some(isListFilter) || peerReads(SCHEDULES_LIST_FILTERS_FEATURE)) return null;
-  const existing = current?.kind === "view" && !current.deleted ? current.props?.scheduleV2 : undefined;
-  return existing && canonicalJson(existing.filters) === canonicalJson(restored.props.scheduleV2.filters) ? null : LIST_FILTERS_UNREAD;
+  if ((restored.kind !== "view" && restored.kind !== "view_template") || restored.deleted) return null;
+  const existing = current?.kind === restored.kind && !current.deleted ? current.props : undefined;
+  if (restored.props?.gridHeads && !peerReads(VIEW_GRID_HEADS_FEATURE)) {
+    if (!existing?.gridHeads || canonicalJson(existing.gridHeads) !== canonicalJson(restored.props.gridHeads)) return GRID_HEADS_UNREAD;
+  }
+  if (restored.kind === "view" && restored.props?.scheduleV2?.filters.some(isListFilter) && !peerReads(SCHEDULES_LIST_FILTERS_FEATURE)) {
+    const previous = current?.kind === "view" && !current.deleted ? current.props?.scheduleV2 : undefined;
+    if (!previous || canonicalJson(previous.filters) !== canonicalJson(restored.props.scheduleV2.filters)) return LIST_FILTERS_UNREAD;
+  }
+  return null;
 }
 
 /** Every key the kernel doesn't name must be a view graphics row's record in force, saved as that row allows on this view. */
 function checkViewGraphicsPatch(viewType: ViewElement["viewType"], patch: Readonly<Record<string, unknown>> | undefined, viewId: string): void {
+  checkGridHeadsPatch(patch?.gridHeads, viewId);
   for (const [key, value] of Object.entries(patch ?? {})) {
     if (KERNEL_VIEW_PROP_KEYS.has(key) || value === undefined) continue;
     const refusal = viewGraphicsHintsRefusal(key, value, viewType);
@@ -556,7 +584,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     viewType: z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "schedule", "detail", "profile"]),
     cropMin: vec2,
     cropMax: vec2,
-    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, ...view3dPropsShape }).partial().optional(),
+    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema, ...view3dPropsShape }).partial().optional(),
   }),
   z.object({
     ...base,
@@ -565,7 +593,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     description: z.string().max(400).optional(),
     viewTypes: z.array(z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "detail", "schedule", "profile"])).max(8).optional(),
     locks: z.array(z.enum(VIEW_TEMPLATE_LOCK_KEYS)).max(VIEW_TEMPLATE_LOCK_KEYS.length),
-    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema }).partial(),
+    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema }).partial(),
     sourceLibraryId: z.string().min(1).max(200).optional(),
   }),
   z.object({
@@ -1102,7 +1130,7 @@ function replacedScheduleKinds(current: ViewProps | undefined, patch: z.infer<ty
 
 /** Patch fields replace; `discipline: null` clears the discipline (everything prints in ink). `diagramHints` merges into `diagram.hints`. */
 function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPropsPatch>): ViewProps {
-  const { discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
+  const { gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
   let merged: ViewProps = { ...current, ...rest };
   if (siteImagery !== undefined) {
     const { siteImagery: _oldImagery, ...withoutImagery } = merged;
@@ -1163,6 +1191,11 @@ function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPr
   if (lastReviewedRevision !== undefined) {
     const { lastReviewedRevision: _oldRev, ...withoutRev } = merged;
     merged = lastReviewedRevision === null ? withoutRev : { ...withoutRev, lastReviewedRevision };
+  }
+  if (gridHeads !== undefined) {
+    // A null reset explicitly requests the new automatic layout. A placement alone preserves the view's mode.
+    const auto = gridHeads === null ? true : gridHeads.auto ?? current?.gridHeads?.auto ?? false;
+    merged = { ...merged, gridHeads: gridHeadSettings(auto, gridHeads?.manual) };
   }
   if (detailSource !== undefined) {
     const { detailSource: _oldSource, ...withoutSource } = merged;
@@ -1283,7 +1316,12 @@ function defaultViewProps(viewType: ViewElement["viewType"], patch: z.infer<type
           : viewType === "detail"
             ? { scale: DEFAULT_DETAIL_SCALE }
             : viewType === "floor_plan" || viewType === "ceiling_plan"
-              ? { scale: DEFAULT_PLAN_SCALE, cutHeightMm: viewType === "ceiling_plan" ? 2743.2 : DEFAULT_CUT_HEIGHT_MM, viewDepthMm: 0, detailLevel: "medium" }
+              ? {
+                  scale: DEFAULT_PLAN_SCALE, cutHeightMm: viewType === "ceiling_plan" ? 2743.2 : DEFAULT_CUT_HEIGHT_MM,
+                  viewDepthMm: 0, detailLevel: "medium",
+                  // Persist the choice only at creation. Reading an older plan must never reposition its labels.
+                  ...(peerReads(VIEW_GRID_HEADS_FEATURE) ? { gridHeads: gridHeadSettings(true) } : {}),
+                }
               : { scale: DEFAULT_PLAN_SCALE, detailLevel: "medium" };
   return patch ? mergeProps(defaults, patch) : defaults;
 }
@@ -2010,6 +2048,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         const newName = command.name ?? nextCopyName(docs(), view.name);
         uniqueViewName(docs(), newName, null);
         refuseUngatedCallouts(command.newViewId, view.props?.hiddenDraftingCategories);
+        checkGridHeadsPatch(view.props?.gridHeads, command.newViewId);
         checkFlythroughPatch(view.viewType, view.props?.flythrough, command.newViewId);
         const copy: ViewElement = { ...view, ...NEW_META, id: asElementId(command.newViewId), name: newName, props: withoutWorking(view.props) };
         write(copy);
