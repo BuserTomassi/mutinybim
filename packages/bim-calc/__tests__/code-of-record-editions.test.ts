@@ -119,6 +119,39 @@ describe("supported code-of-record editions", () => {
     expect(calcResolves({ discipline, instrument, edition: "2021" }, place)).toBe(true);
   });
 
+  it.each([
+    ["fuel_gas", "Virginia Fuel Gas Code (VFGC)", null, true],
+    ["fuel_gas", "Virginia Fuel Gas Code (VFGC)", "US-VA", true],
+    ["fuel_gas", "International Fuel Gas Code (IFGC)", "US-VA", true],
+    ["plumbing", "Virginia Plumbing Code (VPC)", "US-VA", true],
+    ["plumbing", "International Plumbing Code (IPC)", null, true],
+    ["plumbing", "Maryland Plumbing Code (MPC)", "US-MD", true],
+    ["plumbing", " Virginia  Plumbing code (vpc) ", "US-VA", true],
+    ["plumbing", "Virginia Plumbing Code (MPC)", null, false],
+    ["plumbing", "Virginia Plumbing Code (VPC)", "US-MD", false],
+    ["plumbing", "Virginia Plumbing Code (IPC)", "US-VA", false],
+    ["plumbing", "Municipal Plumbing Code (IPC)", "US-VA", false],
+    ["plumbing", "International Plumbing Code (IFGC)", "US-VA", false],
+    ["fuel_gas", "Virginia Fuel Gas Code (VFGC) 2018", "US-VA", false],
+    ["fuel_gas", "Virginia Fuel Gas Code (IFGC)", "US-VA", false],
+    ["fuel_gas", "International Fuel Gas Code (IFGC) (NFPA 54)", null, false],
+  ] as const)("pairs the exact %s title and abbreviation %s at %s", (discipline, instrument, place, runs) => {
+    const code = { discipline, instrument, edition: "2021" };
+    const legacy = { codeName: instrument, edition: "2021", status: "confirmed" as const };
+    const calc = discipline === "plumbing" ? "plumbing.size_drain" : "plumbing.size_gas";
+    expect(registry.resolvesCode(calc, { ...(place ? { jurisdiction: place } : {}), projectAdoptions: { [discipline]: legacy } })).toBe(runs);
+    expect(calcResolves(code, place)).toBe(runs);
+    expect(codeOfRecordCalcBasis(code, place)?.runs).toBe(runs);
+  });
+
+  it("requires the adopting title and the named instrument to agree", () => {
+    const code = { discipline: "fuel_gas", instrument: "International Fuel Gas Code (IFGC)", edition: "2021" };
+    for (const [adoptedAs, runs] of [["Virginia Fuel Gas Code (VFGC)", true], ["Virginia Fuel Gas Code (MPC)", false]] as const) {
+      expect(calcResolves({ ...code, adoptedAs }, "US-VA")).toBe(runs);
+      expect(codeOfRecordCalcBasis({ ...code, adoptedAs }, "US-VA")?.runs).toBe(runs);
+    }
+  });
+
   it("still allows explicit comparisons without treating an unrelated project code as an adoption", () => {
     const project = { codeName: "IBC 2021", edition: "2021", status: "confirmed" as const };
     for (const [calc, discipline, family] of [["plumbing.size_drain", "plumbing", "ipc"], ["plumbing.size_gas", "fuel_gas", "ifgc"]] as const) {

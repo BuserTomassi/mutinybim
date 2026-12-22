@@ -310,10 +310,16 @@ function namesModelBook(discipline: keyof typeof BOOK, project: ProjectCodeAdopt
   const title = instrument && code.endsWith(suffix) ? code.slice(0, -suffix.length) : code;
   const matches = (name: string): boolean => {
     const bare = year ? name.replace(/^(?:19|20)\d{2} | (?:19|20)\d{2}$/g, "") : name;
-    if (bare === book.model.toLowerCase() || bare === book.title.toLowerCase()) return true;
+    // Code Study also records "Full title (abbreviation)". Keep the pair
+    // together so a different jurisdiction or family cannot borrow its year.
+    const names = (full: string, short: string): boolean => {
+      const title = normalize(full);
+      const abbreviation = normalize(short);
+      return bare === title || bare === abbreviation || bare === `${title} (${abbreviation})`;
+    };
+    if (names(book.title, book.model)) return true;
     const rows = state ? CODE_ADOPTIONS[state] ?? [] : Object.values(CODE_ADOPTIONS).flat();
-    return rows.some((r) => r.discipline === discipline && r.editionYear === year &&
-      (bare === normalize(r.codeName) || bare === normalize(r.shortName)));
+    return rows.some((r) => r.discipline === discipline && r.editionYear === year && names(r.codeName, r.shortName));
   };
   if (year && [code, instrument, edition].some((s) => s.match(/\b(?:19|20)\d{2}\b/g)?.some((y) => y !== year))) return false;
   if (instrument && !matches(instrument)) return false;
