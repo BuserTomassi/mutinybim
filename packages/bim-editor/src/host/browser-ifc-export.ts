@@ -61,19 +61,19 @@ export function createBrowserIfcExport(options: BrowserIfcExportOptions = {}): E
   }
 
   return {
-    async list({ projectId }) {
-      return jsonAnswer({ exports: kept(projectId).map((e) => e.view) })
+    async list({ projectId, modelId }) {
+      return jsonAnswer({ exports: kept(projectId).filter((e) => e.view.modelId === modelId).map((e) => e.view) })
     },
     async start() {
       return jsonAnswer({ error: START_NEEDS_MODEL }, 409)
     },
-    async download({ projectId, artifactId }): Promise<EditorDataAnswer> {
-      const entry = kept(projectId).find((e) => e.view.file?.artifactId === artifactId)
+    async download({ projectId, modelId, artifactId }): Promise<EditorDataAnswer> {
+      const entry = kept(projectId).find((e) => e.view.modelId === modelId && e.view.file?.artifactId === artifactId)
       if (!entry?.blob) return jsonAnswer({ error: 'That IFC file is no longer kept in this tab. Export IFC again.' }, 404)
       entry.url ??= URL.createObjectURL(entry.blob)
       return jsonAnswer({ url: entry.url, expiresInSeconds: 0 })
     },
-    async startFromModel({ projectId, modelId, model, project }) {
+    async startFromModel({ projectId, modelId, model, project, isCurrent }) {
       if (!isModelState(model) || model.modelId !== modelId) return jsonAnswer({ error: "The saved model isn't open in this editor. Reload, then export again." }, 409)
       const startedAt = now().toISOString()
       const jobId = newJobId()
@@ -83,6 +83,7 @@ export function createBrowserIfcExport(options: BrowserIfcExportOptions = {}): E
       let entry: KeptExport
       try {
         const { writeIfc } = await import('./write-ifc')
+        if (isCurrent && !isCurrent()) return jsonAnswer({ error: 'The saved model changed. Check the open branch and export again.' }, 409)
         const { bytes, row, schema } = writeIfc(model, { id: projectId, name, ...(project?.number ? { number: project.number } : {}) }, startedAt, fileName)
         // Blob copies the bytes now: the download sends exactly the file the review describes.
         const blob = new Blob([new Uint8Array(bytes)], { type: row.mediaType })

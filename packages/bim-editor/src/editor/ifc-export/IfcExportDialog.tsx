@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, FileBox, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
@@ -113,7 +113,7 @@ function IfcExportReview({ e }: { readonly e: IfcExportView }) {
           </ul>
         </div>
       ) : (
-        <p>Nothing in the model was left out.</p>
+        <p>The writer listed no skipped records.</p>
       )}
       {review.warnings.length > 0 && (
         <div>
@@ -140,7 +140,7 @@ function summary(e: IfcExportView): string {
   return parts.filter((p): p is string => !!p).join(' · ')
 }
 
-export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedModel, projectName, projectNumber, onClose }: {
+interface IfcExportDialogProps {
   projectId: string
   /** Null when no model server serves this project. */
   modelId: string | null
@@ -152,10 +152,24 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
   projectName?: string
   projectNumber?: string | null
   onClose: () => void
-}) {
+}
+
+export function IfcExportDialog(props: IfcExportDialogProps) {
+  // Do not carry another branch’s list, review or download across navigation.
+  return <ModelExports key={JSON.stringify([props.projectId, props.modelId])} {...props} />
+}
+
+function ModelExports({ projectId, modelId, pendingEdits, readSavedModel, projectName, projectNumber, onClose }: IfcExportDialogProps) {
+  const active = useRef(false)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
   const host = useEditorHost()
   const ifcExport = host.data.ifcExport
   const inBrowser = writesInBrowser(ifcExport)
+  const browserModel = inBrowser && modelId ? modelId : undefined
+  const hasSource = !inBrowser || Boolean(modelId && readSavedModel?.()?.modelId === modelId)
   // Where the host has no IFC export the ribbon shows Export IFC disabled; a request that still arrives says why and asks nothing.
   const unavailable = ifcExportUnavailableReason(host.data, host.capabilities)
   const [exports, setExports] = useState<IfcExportView[] | null>(null)
@@ -166,14 +180,14 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
 
   const fetchList = useCallback(
     () =>
-      fetchIfcExportsFrom(ifcExport, projectId).then(
-        (list) => ({ list, error: null }),
+      fetchIfcExportsFrom(ifcExport, projectId, browserModel).then(
+        (list) => ({ list: inBrowser ? list.filter((e) => e.modelId === browserModel) : list, error: null }),
         (err: unknown) => {
           console.error('[IfcExportDialog] loading exports failed', err)
           return { list: null, error: err instanceof Error ? err.message : "This project's IFC exports couldn't be loaded. Try again." }
         },
       ),
-    [ifcExport, projectId],
+    [ifcExport, projectId, browserModel, inBrowser],
   )
 
   const load = async () => {
@@ -206,12 +220,16 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
     setRunning(true)
     try {
       const project = projectName?.trim() ? { name: projectName.trim(), ...(projectNumber?.trim() ? { number: projectNumber.trim() } : {}) } : undefined
-      const done = await startIfcExportFrom(ifcExport, projectId, modelId, saved ? { model: saved, ...(project ? { project } : {}) } : undefined)
-      setExports((list) => [done, ...(list ?? []).filter((e) => e.jobId !== done.jobId)])
+      const done = await startIfcExportFrom(ifcExport, projectId, modelId, saved ? { model: saved, isCurrent: () => active.current && readSavedModel?.() === saved, ...(project ? { project } : {}) } : undefined)
+      if (!active.current) return
+      // The browser evicts old blobs. Only offer files that it still keeps.
+      if (inBrowser) await load()
+      else setExports((list) => [done, ...(list ?? []).filter((e) => e.jobId !== done.jobId)])
       setReviewed(done.jobId)
       if (done.status === 'ready') toast.success(`IFC file ready${done.file ? `: ${done.file.name}` : ''}.`)
       else toast.error(done.error ?? "The IFC export didn't finish.")
     } catch (err) {
+      if (!active.current) return
       console.error('[IfcExportDialog] export failed', err)
       toast.error(err instanceof Error ? err.message : "The IFC export couldn't start. Try again.")
       await load()
@@ -224,7 +242,10 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
     if (!e.file) return
     setDownloading(e.jobId)
     try {
-      saveFile(await ifcExportDownloadUrlFrom(ifcExport, projectId, e.file.artifactId), e.file.name)
+      const current = () => active.current && (!inBrowser || (modelId && e.modelId === modelId && readSavedModel?.()?.modelId === modelId))
+      if (!current()) return
+      const url = await ifcExportDownloadUrlFrom(ifcExport, projectId, e.file.artifactId, browserModel)
+      if (current()) saveFile(url, e.file.name)
     } catch (err) {
       console.error('[IfcExportDialog] download link failed', err)
       toast.error(err instanceof Error ? err.message : "The download link couldn't be made. Try again.")
@@ -236,7 +257,9 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
   const exportDisabled = unavailable ?? (!modelId ? "This project's model server isn't connected, so there is no saved model to export. Reload, or ask an admin to connect it." : running ? 'An export is running.' : null)
   const anyRunning = running || (exports ?? []).some((e) => e.status === 'exporting')
   // The export just made, or else the newest one with a review: what its download holds and leaves out.
-  const shownReview = (exports ?? []).find((e) => e.jobId === reviewed && e.review) ?? (exports ?? []).find((e) => e.status === 'ready' && e.review) ?? null
+  const shownReview = reviewed
+    ? exports?.find((e) => e.jobId === reviewed && e.review)
+    : exports?.find((e) => e.status === 'ready' && e.review)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -244,8 +267,8 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
         <DialogHeader>
           <DialogTitle>Export IFC</DialogTitle>
           <DialogDescription>
-            An IFC 4.3 file of the last saved model for Revit, Navisworks and contractors: levels, spaces, zones, systems and circuits, and every element with its parameters. Planned equipment is listed without a body. Exporting again keeps every element&apos;s IFC id.
-            {inBrowser && ' This app writes the file in your browser and keeps it in this tab until you close it. Each export lists what it left out of the file and why.'}
+            An IFC 4.3 file of the last saved model for Revit, Navisworks and contractors: levels, spaces, zones, systems and circuits, and building elements with their parameters. Planned equipment is listed without a body. Exporting again keeps every element&apos;s IFC id.
+            {inBrowser && ' This app writes the file in your browser and keeps the last five project exports in this tab until you close it. Each export lists what it left out of the file and why.'}
           </DialogDescription>
         </DialogHeader>
         {pendingEdits > 0 && <p className="text-xs text-muted-foreground">{pendingEdits} of your changes {pendingEdits === 1 ? "isn't" : "aren't"} saved yet; the export writes the model as last saved.</p>}
@@ -261,7 +284,9 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
             </AlertDescription>
           </Alert>
         )}
-        {unavailable ? null : exports === null && !loadError ? (
+        {unavailable ? null : !hasSource && exports?.length ? (
+          <p>Reconnect to the saved model to see its exports.</p>
+        ) : exports === null && !loadError ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner />
             Loading exports…
@@ -285,7 +310,7 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
                     {e.file?.name ?? (e.status === 'exporting' ? 'Writing the file…' : 'No file')}
                     <Badge variant={e.status === 'failed' ? 'destructive' : e.status === 'ready' ? 'secondary' : 'outline'}>{STATUS_WORDS[e.status]}</Badge>
                   </ItemTitle>
-                  <ItemDescription>{e.status === 'failed' ? e.error : `${summary(e)}${e.file ? ` · ${sizeWords(e.file.bytes)}` : ''}${e.warnings > 0 ? ` · ${e.warnings} written as generic or adjusted` : ''}`}</ItemDescription>
+                  <ItemDescription>{e.status === 'failed' ? e.error : `${summary(e)}${e.file ? ` · ${sizeWords(e.file.bytes)}` : ''}${e.warnings > 0 ? ` · ${e.warnings} writer notes` : ''}`}</ItemDescription>
                   {e.status === 'ready' && e.workspace && (
                     <ItemDescription data-testid="ifc-export-files-status">
                       {e.workspace.status === 'filed' ? `Also in the project's Files › ${e.workspace.folder} as ${e.workspace.name}` : `Not added to the project's Files: ${e.workspace.reason}. Download it here instead.`}
@@ -294,12 +319,14 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
                 </ItemContent>
                 <ItemActions>
                   {e.status === 'exporting' && <Spinner />}
-                  {e.status === 'ready' && e.file && (
+                  {e.status === 'ready' && e.file && (e.review && e.jobId !== shownReview?.jobId ? (
+                    <Button variant="outline" size="sm" onClick={() => setReviewed(e.jobId)} data-testid="ifc-export-review-file">Review</Button>
+                  ) : (
                     <Button variant="outline" size="sm" onClick={() => void download(e)} disabled={downloading !== null} data-testid="ifc-export-download">
                       {downloading === e.jobId ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}
                       Download
                     </Button>
-                  )}
+                  ))}
                   {e.status === 'failed' && (
                     <Button variant="outline" size="sm" onClick={() => void run()} disabled={exportDisabled !== null || anyRunning} title={exportDisabled ?? (anyRunning ? 'An export is running.' : undefined)} data-testid="ifc-export-retry">
                       <RotateCcw data-icon="inline-start" />
@@ -311,7 +338,7 @@ export function IfcExportDialog({ projectId, modelId, pendingEdits, readSavedMod
             ))}
           </ItemGroup>
         ) : null}
-        {!unavailable && shownReview && <IfcExportReview e={shownReview} />}
+        {!unavailable && hasSource && shownReview && <IfcExportReview e={shownReview} />}
         {exportDisabled && !running && <p className="text-xs text-muted-foreground">{exportDisabled}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

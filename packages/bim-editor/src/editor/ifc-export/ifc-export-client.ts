@@ -37,8 +37,8 @@ async function answer<T>(res: EditorDataAnswer, schema: z.ZodType<T>, doing: str
   return parsed.data
 }
 
-export async function fetchIfcExportsFrom(port: IfcExportPort, projectId: string): Promise<IfcExportView[]> {
-  return (await answer(await portOf(port).list({ projectId }), ifcExportListSchema, 'Loading IFC exports')).exports
+export async function fetchIfcExportsFrom(port: IfcExportPort, projectId: string, modelId?: string): Promise<IfcExportView[]> {
+  return (await answer(await portOf(port).list({ projectId, ...(modelId ? { modelId } : {}) }), ifcExportListSchema, 'Loading IFC exports')).exports
 }
 
 /** True when the host writes the file in this browser from the saved model the editor holds (`startFromModel`). */
@@ -49,17 +49,18 @@ export function writesInBrowser(port: IfcExportPort): boolean {
 /** The saved model and the project's name, for a host that writes the file in this browser. */
 export interface IfcExportSource {
   readonly model: unknown
+  readonly isCurrent?: () => boolean
   readonly project?: { readonly name: string; readonly number?: string }
 }
 
 export async function startIfcExportFrom(port: IfcExportPort, projectId: string, modelId: string, saved?: IfcExportSource): Promise<IfcExportView> {
   const p = portOf(port)
   const res = p.startFromModel && saved
-    ? await p.startFromModel({ projectId, modelId, model: saved.model, ...(saved.project ? { project: saved.project } : {}) })
+    ? await p.startFromModel({ projectId, modelId, model: saved.model, ...(saved.isCurrent ? { isCurrent: saved.isCurrent } : {}), ...(saved.project ? { project: saved.project } : {}) })
     : await p.start({ projectId, modelId })
   return answer(res, ifcExportViewSchema, 'Exporting IFC')
 }
 
-export async function ifcExportDownloadUrlFrom(port: IfcExportPort, projectId: string, artifactId: string): Promise<string> {
-  return (await answer(await portOf(port).download({ projectId, artifactId }), ifcExportDownloadSchema, 'Getting the IFC download')).url
+export async function ifcExportDownloadUrlFrom(port: IfcExportPort, projectId: string, artifactId: string, modelId?: string): Promise<string> {
+  return (await answer(await portOf(port).download({ projectId, artifactId, ...(modelId ? { modelId } : {}) }), ifcExportDownloadSchema, 'Getting the IFC download')).url
 }

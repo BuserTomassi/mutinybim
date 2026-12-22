@@ -59,14 +59,14 @@ describe('createBrowserIfcExport', () => {
       expect.objectContaining({ kind: 'view', count: 1 }),
     ]))
 
-    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p' })).json())
+    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p', modelId: model.modelId })).json())
     expect(listed.exports.map((e) => e.jobId)).toEqual([view.jobId])
-    expect(ifcExportListSchema.parse(await (await port.list({ projectId: 'other' })).json()).exports).toEqual([])
+    expect(ifcExportListSchema.parse(await (await port.list({ projectId: 'other', modelId: model.modelId })).json()).exports).toEqual([])
 
-    const link = ifcExportDownloadSchema.parse(await (await port.download({ projectId: 'p', artifactId: view.file!.artifactId })).json())
+    const link = ifcExportDownloadSchema.parse(await (await port.download({ projectId: 'p', modelId: model.modelId, artifactId: view.file!.artifactId })).json())
     expect(link.url).toMatch(/^blob:/)
     expect(blobs[0]?.size).toBe(view.file!.bytes)
-    expect((await port.download({ projectId: 'p', artifactId: 'gone' })).status).toBe(404)
+    expect((await port.download({ projectId: 'p', modelId: model.modelId, artifactId: 'gone' })).status).toBe(404)
   })
 
   it('refuses a start without the model and a model that is not the one named, in words', async () => {
@@ -79,6 +79,30 @@ describe('createBrowserIfcExport', () => {
     expect((await port.startFromModel!({ projectId: 'p', modelId: 'm', model: { not: 'a model' } })).status).toBe(409)
   })
 
+  it('keeps branch files and metadata out of other branches, including requests without a branch', async () => {
+    const port = createBrowserIfcExport()
+    const model = savedModel('bld~private')
+    const projectId = 'bld'
+    const entry = await port.startFromModel!({ projectId, modelId: model.modelId, model })
+    const view = ifcExportViewSchema.parse(await entry.json())
+    for (const scope of [{ projectId }, { projectId, modelId: 'bld' }, { projectId, modelId: 'bld~other' }]) {
+      expect(await (await port.list(scope)).json()).toEqual({ exports: [] })
+      expect((await port.download({ ...scope, artifactId: view.file!.artifactId })).status).toBe(404)
+    }
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('abandons the export when the confirmed source changes during the lazy import', async () => {
+    const port = createBrowserIfcExport()
+    const model = savedModel()
+    const scope = { projectId: 'p', modelId: model.modelId }
+    let active = true
+    const job = port.startFromModel!({ ...scope, model, isCurrent: () => active })
+    active = false
+    expect((await job).status).toBe(409)
+    expect(await (await port.list(scope)).json()).toEqual({ exports: [] })
+  })
+
   it('keeps the last five files of a project and lets the older ones go', async () => {
     const port = createBrowserIfcExport()
     const model = savedModel()
@@ -86,9 +110,9 @@ describe('createBrowserIfcExport', () => {
     for (let i = 0; i < 6; i++) {
       const view = ifcExportViewSchema.parse(await (await port.startFromModel!({ projectId: 'p', modelId: model.modelId, model })).json())
       ids.push(view.jobId)
-      if (i === 0) await port.download({ projectId: 'p', artifactId: view.file!.artifactId })
+      if (i === 0) await port.download({ projectId: 'p', modelId: model.modelId, artifactId: view.file!.artifactId })
     }
-    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p' })).json())
+    const listed = ifcExportListSchema.parse(await (await port.list({ projectId: 'p', modelId: model.modelId })).json())
     expect(listed.exports.map((e) => e.jobId)).toEqual(ids.slice(1).reverse())
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/ifc-1')
   })
@@ -133,6 +157,33 @@ describe('IfcExportDialog on a host that writes in the browser', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(names).toEqual(['Clinic.ifc'])
     clicked.mockRestore()
+  })
+
+  it('offers only the reviewed download and drops evicted files without reopening the dialog', async () => {
+    let model = savedModel()
+    dialog(() => model)
+    await screen.findByText('No IFC exports yet')
+    for (let i = 0; i < 6; ++i) {
+      model = { ...model, revision: (8 + i) as Revision }
+      fireEvent.click(screen.getByTestId('ifc-export-start'))
+      await screen.findByText(new RegExp('saved model revision ' + model.revision + '$'))
+    }
+    expect(screen.getAllByTestId('ifc-export-row')).toHaveLength(5)
+    expect(screen.getAllByTestId('ifc-export-download')).toHaveLength(1)
+    fireEvent.click(screen.getAllByTestId('ifc-export-review-file')[0]!)
+    expect(screen.getByTestId('ifc-export-review')).toHaveTextContent('saved model revision 12')
+    expect(screen.getByTestId('ifc-export-download').closest('[data-testid="ifc-export-row"]')).toHaveTextContent('Rev 12')
+  })
+
+  it('refuses a cached file after the active model is no longer available', async () => {
+    let model: ModelState | null = savedModel()
+    dialog(() => model)
+    await screen.findByText('No IFC exports yet')
+    fireEvent.click(screen.getByTestId('ifc-export-start'))
+    const button = await screen.findByTestId('ifc-export-download')
+    model = null
+    fireEvent.click(button)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
   })
 
   it('shows every wording of the writer\'s notes once, with the elements it was said of', () => {
