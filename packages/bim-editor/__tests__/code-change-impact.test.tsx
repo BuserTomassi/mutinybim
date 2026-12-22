@@ -269,6 +269,28 @@ describe('before saving: what the new code affects', () => {
     expect(screen.getByText(/^Saved\. 5 approvals now read/)).toBeInTheDocument()
   })
 
+  it('keeps a delayed building receipt off a new plumbing edit', async () => {
+    let finish!: () => void
+    const port = portWith(jest.fn(async () => answer(SIX)))
+    port.record.mockImplementationOnce(() => new Promise<ReturnType<typeof answer>>((resolve) => {
+      finish = () => resolve(answer({ written: 4 }))
+    }))
+    const { submit, refresh } = show(modelWith(IBC_2021), port)
+    await settle()
+    type('codes-edition', '2024')
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await settle()
+    refresh()
+    expect(port.record).toHaveBeenCalledTimes(1)
+    await pickOption(screen.getByRole('combobox', { name: 'Discipline' }), 'Plumbing')
+    await pickOption(screen.getByTestId('codes-supported-edition'), 'IPC 2021')
+    await act(async () => finish())
+    await settle()
+    expect(screen.queryByText(/^Saved\./)).toBeNull()
+    expect(screen.getByTestId('codes-save')).toBeEnabled()
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
   it('saves while the approvals are still loading', async () => {
     const signoffs = jest.fn().mockImplementationOnce(() => new Promise(() => undefined)).mockImplementation(async () => answer(SIX))
     const { submit } = show(modelWith(IBC_2021), portWith(signoffs))
