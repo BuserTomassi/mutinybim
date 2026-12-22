@@ -86,7 +86,6 @@ const editor = createLocalEditorHost({
   // Export IFC writes the file in this browser from the saved model, as Export 3D does: anyone who can open the model can download it, view-only included.
   ifcExport: createBrowserIfcExport({ byName: data.displayName }),
   token: 'session',
-  connectHint: 'Connect your own AI assistant to this model: Connect an assistant, in the bar above.',
 })
 const filesBase = `/api/models/${encodeURIComponent(data.modelId)}/uploads/`
 const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
