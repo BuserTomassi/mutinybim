@@ -22,7 +22,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
 import { fetchModelSignoffsFrom } from '../../contracts/bim/code-change/client'
-import { codesAfterSaving, tellSignersOfCodeChangeFrom } from '../../contracts/bim/code-change/notify'
+import { approvalComparisonLimits, codesAfterSaving, tellSignersOfCodeChangeFrom } from '../../contracts/bim/code-change/notify'
 import { disciplineWords } from '../../contracts/bim/code-change/words'
 import type { SubmitCommand } from '../views-sheets/types'
 import { CodeChangeImpact, useApprovalsLog } from './CodeChangeImpact'
@@ -70,18 +70,24 @@ export async function tellSignersAfterCodeSaved(
   port: EditorDataHost['codeChange'],
   input: { readonly projectId: string; readonly modelId: string; readonly before: readonly CodeOfRecord[]; readonly after: readonly CodeOfRecord[]; readonly current: CurrentCodes },
 ): Promise<string> {
-  if (!port) return 'Saved. Nobody was notified, because no record is kept here of which code each approval was checked against.'
+  const { message: limits, ambiguous } = approvalComparisonLimits(input.before, input.after)
+  const receipt = (message: string) => limits ? `${message} ${limits}` : message
+  if (!port) return receipt('Saved. Nobody was notified, because no record is kept here of which code each approval was checked against.')
   try {
     const log = await fetchModelSignoffsFrom(port, input.projectId, input.modelId)
     const told = await tellSignersOfCodeChangeFrom(port, { ...input, log })
     if (told.length === 0) return 'Saved. The code itself didn’t change, so nobody was notified.'
     const older = told.reduce((n, t) => n + t.olderApprovals, 0)
     const written = told.reduce((n, t) => n + t.written, 0)
-    return toldWords(older, written)
+    if (ambiguous) {
+      const result = written === 0 ? 'No new notices were sent.' : `${written} ${written === 1 ? 'person was' : 'people were'} told.`
+      return receipt(`Saved. ${result}`)
+    }
+    return receipt(toldWords(older, written))
   } catch (err) {
     console.error('[CodesOfRecordDialog] the code was saved; telling the signers failed', err)
     const why = err instanceof Error && err.message ? ` ${err.message}` : ''
-    return `Saved. The people whose approvals relied on the old code weren't told yet.${why}`
+    return receipt(`Saved. The people whose approvals relied on the old code weren't told yet.${why}`)
   }
 }
 
@@ -110,7 +116,7 @@ export function CodesOfRecordDialog({
 }) {
   const codeChange = useEditorHost().data.codeChange
   const baseModelId = parseBranchModelId(modelId)?.baseModelId ?? modelId
-  const approvals = useApprovalsLog(codeChange, projectId, baseModelId)
+  const approvals = useApprovalsLog(canEdit ? codeChange : undefined, projectId, baseModelId)
   const codes = codesOfRecord(model.elements)
   const structuralCodes = structuralCodeRecordStates(model.elements)
 
@@ -153,7 +159,7 @@ export function CodesOfRecordDialog({
               : 'Changing a code here notifies nobody, because no record is kept of which code each approval was checked against.'} Saving a draft does not change the current code.
           </DialogDescription>
         </DialogHeader>
-        <CodesOfRecordForm codes={codes} structuralCodes={structuralCodes} jurisdiction={projectJurisdiction(model.elements)} canEdit={canEdit} onSaveCode={saveCode} onSaveJurisdiction={saveJurisdiction} renderImpact={(entered) => <CodeChangeImpact entered={entered} model={model} approvals={approvals} />} />
+        <CodesOfRecordForm key={JSON.stringify([projectId, modelId, canEdit])} codes={codes} structuralCodes={structuralCodes} jurisdiction={projectJurisdiction(model.elements)} canEdit={canEdit} onSaveCode={saveCode} onSaveJurisdiction={saveJurisdiction} renderImpact={(entered) => <CodeChangeImpact entered={entered} model={model} approvals={approvals} />} />
       </DialogContent>
     </Dialog>
   )

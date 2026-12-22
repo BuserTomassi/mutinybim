@@ -2,7 +2,7 @@
 
 import '@testing-library/jest-dom'
 import { randomUUID } from 'node:crypto'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import {
   DEFAULT_SETTINGS,
   buildCheckingContext,
@@ -21,7 +21,7 @@ import { EditorHostProvider } from '../src/host'
 import { createLocalEditorHost } from '../src/host/local'
 import type { ModelSignoffsResponse } from '../src/contracts/bim/code-change/api'
 import type { BimJson } from '../src/contracts/bim/json'
-import { signedByWords } from '../src/editor/code-change/CodeChangeImpact'
+import { signedByWords, useApprovalsLog } from '../src/editor/code-change/CodeChangeImpact'
 import { CodesOfRecordDialog, tellSignersAfterCodeSaved } from '../src/editor/code-change/CodesOfRecordDialog'
 import { TooltipProvider } from '../src/ui/tooltip'
 
@@ -185,6 +185,59 @@ describe('before saving: what the new code affects', () => {
     type('codes-edition', '2021')
     await settle()
     expect(impact()).toBeEmptyDOMElement()
+  })
+
+  it('hides the previous signer list immediately and explains replacements before typing settles', async () => {
+    const port = portWith(jest.fn(async () => answer(SIX)), 0)
+    show(modelWith(IBC_2021), port)
+    type('codes-edition', '2024')
+    await settle()
+    expect(impact()).toHaveTextContent('Ana Ruiz')
+    type('codes-instrument', 'NBC')
+    expect(impact()).not.toHaveTextContent('Ana Ruiz')
+    expect(impact()).toHaveTextContent('Approvals checked against IBC rules aren’t compared with NBC.')
+    expect(port.record).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await settle()
+    expect(screen.getByText(/^Saved\./)).toHaveTextContent('Review those approvals separately.')
+    expect(port.record).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ recordIds: [] }) }))
+  })
+
+  it('previews notices without predicting which conflicting edition a legacy pin will use', async () => {
+    const port = portWith(jest.fn(async () => answer(SIX)))
+    show(modelWith(IBC_2021, { ...IBC_2021, discipline: 'structural' }), port)
+    type('codes-edition', '2024')
+    await settle()
+    expect(impact()).toHaveTextContent('would flag 5 approvals for notification.')
+    expect(impact()).toHaveTextContent('Review each discipline separately.')
+    expect(impact()).not.toHaveTextContent('will read')
+    expect(port.record).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await settle()
+    expect(screen.getByText(/^Saved\./)).toHaveTextContent('Saved. 4 people were told. Different records')
+    expect(port.record).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps both discipline records and flags an ambiguous instrument even without a sign-off log', async () => {
+    const { state } = show(modelWith(IBC_2021, { ...IBC_2021, discipline: 'structural' }))
+    type('codes-edition', '2024')
+    expect(impact()).toHaveTextContent('building (IBC 2024) and structural (IBC 2021)')
+    expect(impact()).toHaveTextContent('Approval checks match IBC by name only.')
+    fireEvent.click(screen.getByTestId('codes-save'))
+    await settle()
+    expect(screen.getByText(/^Saved\./)).toHaveTextContent('Review each discipline separately.')
+    expect(codesOfRecord(state.model.elements)).toMatchObject([IBC_2024, { ...IBC_2021, discipline: 'structural' }])
+  })
+
+  it.each(['model', 'project', 'host'] as const)('never reuses another %s’s signers during a pending request', async (change) => {
+    const signoffs = jest.fn().mockResolvedValueOnce(answer(SIX)).mockImplementation(() => new Promise(() => undefined))
+    const first = { project: 'p', model: SIX.modelId, host: portWith(signoffs) }
+    const { result, rerender } = renderHook(({ host, model, project }) => useApprovalsLog(host as never, project, model), { initialProps: first })
+    await settle()
+    expect(result.current.state).toBe('ready')
+    rerender({ ...first, [change]: change === 'host' ? portWith(signoffs) : 'next' })
+    expect(result.current).toEqual({ state: 'loading' })
+    expect(signoffs).toHaveBeenCalledTimes(2)
   })
 
   it('says a change marks no approvals, and that a different code altogether is not compared', async () => {

@@ -2,6 +2,7 @@ import {
   CheckingContextIndex,
   codeChangeCarry,
   codeChangeKey,
+  codeLabel,
   codeOfRecordChanges,
   readCheckingContext,
   type CarryResult,
@@ -25,6 +26,30 @@ export interface CodeChangeReadInput {
 /** The project's codes once `code` is saved: it replaces its own discipline's code and no other. */
 export function codesAfterSaving(before: readonly CodeOfRecord[], code: CodeOfRecord): CodeOfRecord[] {
   return [...before.filter((c) => c.discipline !== code.discipline), code]
+}
+
+/** Legacy rule pins identify the instrument, without a discipline. Keep the
+ * same notification recipients as the host and disclose where that comparison
+ * is incomplete. Never infer a new signer's scope from a matching year. */
+export function approvalComparisonLimits(before: readonly CodeOfRecord[], after: readonly CodeOfRecord[]): { message: string; ambiguous: boolean } {
+  let ambiguous = false
+  const limits = new Set<string>()
+  for (const { from, to } of codeOfRecordChanges(before, after)) {
+    if (!to) continue
+    const name = to.instrument.toLowerCase()
+    if (from && from.instrument.toLowerCase() !== name) {
+      limits.add(`Approvals checked against ${from.instrument} rules aren’t compared with ${to.instrument}. Review those approvals separately.`)
+    }
+    const conflicts = after.filter((c) => c.discipline !== to.discipline && c.instrument.toLowerCase() === name &&
+      // Compare the records on the same key with the kernel’s full equality, including the adopting authority.
+      codeOfRecordChanges([to], [{ ...c, discipline: to.discipline, instrument: to.instrument }]).length > 0)
+    if (conflicts.length) {
+      ambiguous = true
+      const entries = [to, ...conflicts].map((c) => `${c.discipline.replace(/_/g, ' ')} (${codeLabel(c)})`)
+      limits.add(`Different records for ${entries.join(' and ')}. Approval checks match ${to.instrument} by name only. Review each discipline separately.`)
+    }
+  }
+  return { message: [...limits].join(' '), ambiguous }
 }
 
 /**
