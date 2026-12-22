@@ -19,6 +19,25 @@ function openingsOn(model: ModelState, levelId: string): string[] {
 describe("opening height in the 3D export", () => {
   const model = createShowcaseDemoModel("opening-export-level");
 
+  it("keeps an upper opening with its host on a floor export even when their partition labels are stale", () => {
+    const upper = openingsOn(model, "L2");
+    const { nodes } = extractExportScene(model, { kind: "elements", ids: upper.map(asElementId) });
+    const id = nodes.find((node) => upper.includes(node.id))?.id;
+    const opening = id && model.elements[id];
+    if (!opening || opening.kind !== "opening") throw new Error("Missing upper opening");
+    const wall = model.elements[opening.hostId];
+    if (wall?.kind !== "wall") throw new Error("Missing upper wall");
+    const elements = {
+      ...model.elements,
+      [wall.id]: { ...wall, partition: { ...wall.partition, level: "former floor" } },
+      [opening.id]: { ...opening, partition: { ...opening.partition, level: "former floor" } },
+    };
+    const exported = extractExportScene({ ...model, elements }, { kind: "level", levelId: asElementId("L2") });
+    const included = new Set(exported.nodes.map((node) => node.id));
+    expect(included.has(wall.id)).toBe(true);
+    expect(included.has(opening.id)).toBe(true);
+  });
+
   it.each(["L1", "L2"])("stands each %s door and window inside its own wall's height", (levelId) => {
     const ids = openingsOn(model, levelId);
     expect(ids.length).toBeGreaterThan(5);
