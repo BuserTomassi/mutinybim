@@ -6,14 +6,18 @@ anything, open [app.mutinybim.com](https://app.mutinybim.com).
 
 ## The demo
 
-You need Node 22.13 or newer.
+You need Git and Node 22.13 or newer. Start with a fresh checkout, or skip
+the first two commands if you are already in the repository root.
 
 ```bash
+git clone https://github.com/permitzip/mutinybim.git
+cd mutinybim
 npm ci
 npm run demo
 ```
 
-Open <http://127.0.0.1:3095>. The editor opens the **Showcase Campus** model —
+Open <http://127.0.0.1:3095/m/showcase-demo?view=plan>. The editor opens
+the **Showcase Campus** model —
 a full multi-discipline creative studio and data hall campus (architecture,
 structural steel frame & footings, mechanical RTU/CRAH & flex ductwork,
 480V/208V electrical distribution & photometrics, plumbing/gas risers & site
@@ -44,7 +48,9 @@ npm run demo:mechanical  # legacy mechanical-only rooftop unit & duct fixture (f
 
 ## The full stack, with Docker
 
-You need Docker with Compose v2.
+You need Docker with Compose v2. Stop the in-memory demo with Ctrl+C first.
+Both servers use port 3095. Docker starts a separate model and does not
+import work from the in-memory demo.
 
 ```bash
 docker compose up --build
@@ -97,7 +103,25 @@ listens on `127.0.0.1:9999`. The authority accepts sign-in from its configured
 issuer. An identity at a different issuer
 is a separate person. [Native session and role guide](../services/bim-authority/NATIVE-SESSIONS.md)
 
-Other root commands:
+## Contributing code or documentation
+
+Install the model server dependencies before running tests or type checks.
+The docs site also has a separate lockfile. See [Contributing](../CONTRIBUTING.md)
+for the full setup and sign-off rules.
+
+```bash
+npm ci --prefix services/bim-authority
+npm run check:changed
+```
+
+To build the documentation site locally after the root `npm ci`, run
+
+```bash
+npm ci --prefix tools/docs-site
+npm run build --prefix tools/docs-site
+```
+
+## Other root commands
 
 ```bash
 npm test           # unit tests (Jest)
@@ -105,7 +129,7 @@ npm run typecheck  # TypeScript for everything (first run: npm ci --prefix servi
 npm run lint       # ESLint, including the boundary and license rules
 npm run example -- rooftop-unit   # run an example script against a fresh model (packages/bim-script/examples)
 npm run mutinybim-script -- run script.json --slice slice.json   # run a script against a model slice
-npm run mcp        # the tool server on stdio, for an assistant to start (see below)
+npm run mcp        # the tool server on stdio, for an assistant to start
 npm run mcp:http   # the tool server at http://127.0.0.1:3333/mcp
 npm run perf:bim:ci    # the perf gate at 250k (MUTINYBIM_PERF_BUDGETS=relative on a busy machine)
 npm run perf:suites    # the perf tests that build a full-size model, one at a time

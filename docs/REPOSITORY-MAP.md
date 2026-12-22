@@ -16,7 +16,7 @@ explains how the packages fit together.
   firm libraries (`bim-library`), and the versioned add-on contract (`bim-pack`).
 - **Trade add-ons:** architecture, structural, civil (grading TINs, storm &
   site utilities, parking/photometrics), site constraints, development
-  (quantity-only pro forma), electrical (panels, circuits, feeders, fault
+  (project costs and income with user-supplied assumptions), electrical (panels, circuits, feeders, fault
   current, one-line), mechanical (air networks, ducts, ventilation), plumbing
   and gas (water, sanitary, vent, fuel gas, risers/isometrics), thermal &
   EnergyPlus modeling (`bim-pack-thermal`), plus fire protection inside the
@@ -60,9 +60,9 @@ explains how the packages fit together.
 
 ## Packages
 
-Package names use the `@permitzip/bim-*` prefix. Tagged releases publish
-them to GitHub Packages (see [docs/RELEASING.md](RELEASING.md)). To
-change the code, work in this workspace.
+Package names use the `@permitzip/bim-*` prefix. Releases publish to GitHub
+Packages when maintainers enable `MUTINYBIM_PUBLISH`. See [Releasing](RELEASING.md)
+for details. To change the code, work in this workspace.
 
 **Foundations**
 
@@ -88,6 +88,7 @@ change the code, work in this workspace.
 | `packages/bim-ifc` | IFC 4.3 export: kernel model to STEP Part 21, reading the add-on registries so anything an add-on defines exports with no exporter change. |
 | `packages/bim-calc` | Calculation plugins: one deterministic, unit-typed interface for every trade, with versioned code and design-criteria packs. Every result names the clause or method it rests on. |
 | `packages/bim-lint` | Coordination checks over a model revision: clashes, equipment placement, nearby elements, document checks. Read-only. |
+| `packages/bim-moves` | Opt-in, read-only motion checks for straight slides and contact with linked geometry. |
 | `packages/bim-library` | The firm library format (classes, fields, calculations, schedule and tag templates, scripts), layering and pinning, the add-on package format, and a file-backed library provider. |
 
 **Add-on contract**

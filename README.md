@@ -94,7 +94,7 @@ yourself.
 
 ## Run it on your computer
 
-You need [Node.js](https://nodejs.org/) 22.13 or newer. The demo needs no
+You need Git and [Node.js](https://nodejs.org/) 22.13 or newer. The demo needs no
 database, Docker, account or keys.
 
 ```bash
@@ -104,11 +104,12 @@ npm ci
 npm run demo
 ```
 
-Open <http://127.0.0.1:3095>. The first start takes about a minute. The demo
+Open <http://127.0.0.1:3095/m/showcase-demo?view=plan>. The first start
+takes about a minute. The demo
 keeps its model in memory, so your edits are gone when you stop it.
 
-To keep your work, use Docker. This runs the editor with a model server and
-Postgres:
+To start a separate project that saves edits in Postgres, stop the demo with
+Ctrl+C to free port 3095. Then run Docker Compose from the repository root.
 
 ```bash
 docker compose up --build
@@ -118,7 +119,7 @@ Open <http://localhost:3095/m/demo?view=plan>.
 
 [Run MutinyBIM on your computer](docs/RUNNING-LOCALLY.md) covers the smaller
 demos, sign-in, the other commands and how to change ports. You can also
-download a tagged build from [Releases](https://github.com/permitzip/mutinybim/releases).
+download a tagged version from [Releases](https://github.com/permitzip/mutinybim/releases).
 
 ## Use it with Claude, ChatGPT or Cursor
 
@@ -157,8 +158,8 @@ To run the tool server yourself: [Connect an AI assistant](docs/CONNECT-AN-AGENT
 ## How it is built
 
 Mutiny is written in TypeScript. A shared kernel handles elements, units,
-connected networks, sheets and commits, and knows nothing about ducts, panels
-or beams. Trades are add-ons that plug into it through a
+connected networks, sheets and commits. Trade add-ons provide specialized
+parts, calculations and checks through a
 [versioned contract](docs/ADD-ON-CONTRACT.md), and tests enforce that boundary.
 
 Edits are sent as commands such as `route_run` or `create_level`. Your browser
