@@ -39,7 +39,7 @@ import { connectorEndsTable } from "../../kinds/ends";
 import type { BimElement, ElementKind, ModelState } from "../../types";
 import { scheduleColumnPin, type ScheduleColumnDef, type ScheduleDefinitionV2, type ScheduleListFilter, type SchedulePin, type ScheduleValueFilter } from "../definition";
 import { filterValueList, filterValueProblem, isListFilter, isOneOf, sameNumber, type FilterValueList } from "../filter-list";
-import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit } from "./edit";
+import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit, type TypeEditDraft } from "./edit";
 import { V1_SCHEDULE_PROFILE_ID } from "./v1";
 import { FieldReaders, resolveStep, type Elements, type FieldType, type PathReader } from "./fields";
 import { isStaticScheduleDefinition, openStaticSchedule, validateStaticScheduleDefinition } from "./static-rows";
@@ -168,7 +168,7 @@ export interface ScheduleSession {
   /** The substituted expression behind a formula or aggregate cell ("199 MBH × 1000 = 199,000 Btu/h"), null when it has none. */
   explain(rowKey: RowKey, columnId: ColumnId): string | null;
   /** The model commands a cell edit becomes (through the field's writer), and what to ask first for a type-scope edit. Commits nothing. */
-  planEdit(edit: ScheduleCellEdit): CellEditPlan;
+  planEdit(edit: ScheduleCellEdit, draft?: TypeEditDraft): CellEditPlan;
 }
 
 // ---------------------------------------------------------------- plan
@@ -1469,7 +1469,7 @@ class Session implements ScheduleSession {
     };
   }
 
-  planEdit(edit: ScheduleCellEdit): CellEditPlan {
+  planEdit(edit: ScheduleCellEdit, draft?: TypeEditDraft): CellEditPlan {
     const out = this.outByKey.get(edit.rowKey);
     if (!out) return { ok: false, reason: "That row isn't in the schedule any more; it may have just changed." };
     const plan = this.plans.find((p) => p.def.id === edit.columnId);
@@ -1493,7 +1493,7 @@ class Session implements ScheduleSession {
         break;
       }
     }
-    return planFieldEdit(this.elements, rows.map((r) => r.el), fieldType, edit.value);
+    return planFieldEdit(this.elements, rows.map((r) => r.el), fieldType, edit.value, draft);
   }
 
   explain(rowKey: RowKey, columnId: ColumnId): string | null {
