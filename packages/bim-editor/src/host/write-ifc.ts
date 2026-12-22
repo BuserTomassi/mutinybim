@@ -1,5 +1,5 @@
 import { IFC_SCHEMA } from '@permitzip/bim-ifc'
-import { projectModelForAudience, type ModelState } from '@permitzip/bim-kernel'
+import type { ModelState } from '@permitzip/bim-kernel'
 import { exportTo, type ExportArtifactRow } from '@permitzip/bim-kernel/formats'
 
 /**
@@ -9,7 +9,8 @@ import { exportTo, type ExportArtifactRow } from '@permitzip/bim-kernel/formats'
  */
 export function writeIfc(model: ModelState, project: { readonly id: string; readonly name: string; readonly number?: string }, timeStamp: string, fileName: string): { readonly bytes: Uint8Array; readonly row: ExportArtifactRow; readonly schema: string } {
   const { bytes, row } = exportTo('ifc', {
-    model: projectModelForAudience(model),
+    // exportTo applies the shared outside-audience projection before the writer runs.
+    model,
     project: { id: project.id, name: project.name, ...(project.number ? { number: project.number } : {}) },
     timeStamp,
     scope: { kind: 'model' },

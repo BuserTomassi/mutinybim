@@ -1,10 +1,9 @@
 import { payloadDigest } from "../authorship/canonical";
-import { withoutPrivateNote } from "../graph/records";
+import { projectModelForAudience } from "../graph/audience-projection";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
-import { elementValues } from "../store";
-import type { BimElement, ElementId, ModelState } from "../types";
+import type { ElementId, ModelState } from "../types";
 import type { MeshArtifactManifest } from "./mesh-manifest";
 
 /**
@@ -144,15 +143,6 @@ export interface ExportedArtifact {
   readonly row: ExportArtifactRow;
 }
 
-function modelForFileWriter(model: ModelState): ModelState {
-  let replacements: Record<string, BimElement> | undefined;
-  for (const element of elementValues(model.elements)) {
-    const shared = withoutPrivateNote(element);
-    if (shared !== element) (replacements ??= Object.create(null) as Record<string, BimElement>)[element.id] = shared;
-  }
-  return replacements ? { ...model, elements: { ...model.elements, ...replacements } } : model;
-}
-
 /** Write `input.model` with the writer `target` names, inside the model's pack set, and describe it as an artifact row. */
 export function exportTo(target: string, input: ExportTargetInput): ExportedArtifact {
   return withModelStatePacks(input.model, () => {
@@ -161,7 +151,7 @@ export function exportTo(target: string, input: ExportTargetInput): ExportedArti
     if (!def.scopes.includes(input.scope.kind)) throw new ExportTargetError(`${def.label} writes ${def.scopes.join(" or ")}, not one ${input.scope.kind}. Nothing was written.`);
     // A file can leave the model's audience. Apply the projection before any
     // registered writer sees the model, including writers added by other packs.
-    const model = modelForFileWriter(input.model);
+    const model = projectModelForAudience(input.model);
     const out = def.write(model === input.model ? input : { ...input, model });
     return describeExport(def, input, out);
   });
