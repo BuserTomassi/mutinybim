@@ -228,6 +228,7 @@ export function showcaseVentHeaderSheet(model: ModelState, asDrawn: readonly Pip
             { id: "size", kind: "field", path: "stack.size", heading: "SIZE", widthMm: 22 },
             { id: "level_range", kind: "field", path: "stack.level_range", heading: "LEVELS", widthMm: 46 },
             { id: "dfu", kind: "field", path: "stack.dfu", heading: "DFU", widthMm: 24, total: true },
+            { id: "count", kind: "field", path: "count", heading: "PIPE PIECES", widthMm: 24 },
           ],
           // Two stacks picked by number with one filter (#1296): their vents join the header into stack 2's, the one terminal through the roof.
           filters: [

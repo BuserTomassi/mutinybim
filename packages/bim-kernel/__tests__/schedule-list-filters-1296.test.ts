@@ -15,6 +15,7 @@ import {
   type ScheduleDefinitionV2,
   type ScheduleFilter,
 } from "../src";
+import { twoLevels } from "./a13a-fixtures";
 import { openScheduleWithFallback, scheduleV1ToV2 } from "../src/schedules/engine";
 import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 
@@ -115,6 +116,17 @@ describe("schedule filters with a list of values", () => {
     expect(wrong({ path: "mark", op: "equals", value: ["A", "B"] })).toThrow("takes one value");
     const table: ScheduleDefinitionV2 = { ...terminals, source: { kind: "static", columns: [{ key: "tag", label: "Tag" }], rows: [{ tag: "A" }] }, columns: [{ id: "tag", kind: "field", path: "tag" }], sort: [] };
     expect(() => marks([{ path: "tag", op: "not_in", value: "A" } as unknown as ScheduleFilter], table)).toThrow("take a list of values");
+  });
+
+  it("refuses to copy or restore list filters while an older peer is connected", () => {
+    const m = twoLevels("schedule-list-undo");
+    const older = (feature: string) => feature !== SCHEDULES_LIST_FILTERS_FEATURE;
+    const filters = [{ path: "mark", op: "in", value: [first] }];
+    m.ok({ type: "create_view", viewId: "s", name: "Terminals", viewType: "schedule", props: { scheduleV2: { ...terminals, filters } } });
+    expect(m.refused({ type: "duplicate_view", viewId: "s", newViewId: "other" }, older)).toContain("older version");
+    const remove = m.ok({ type: "set_view_properties", viewId: "s", props: { scheduleV2: terminals } }, older);
+    expect(m.refused({ type: "undo", revision: remove.revision }, older)).toContain("older version");
+    m.ok({ type: "undo", revision: remove.revision });
   });
 
   it("isn't stored where an older version would have to read it; one value still is", () => {
