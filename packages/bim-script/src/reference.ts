@@ -7519,7 +7519,7 @@ export interface ProFormaSource {
   readonly elementIds?: readonly string[]; readonly elementCount?: number; readonly note?: string;
 }
 export interface ProFormaWarning {
-  readonly code: "missing_occupancy" | "unmapped_occupancy" | "zero_area" | "count_conflict" | "missing_count" | "unassigned_count" | "demolished" | "unknown_column" | "no_target_profit" | "negative_count";
+  readonly code: "missing_occupancy" | "unmapped_occupancy" | "zero_area" | "count_conflict" | "missing_count" | "unassigned_count" | "demolished" | "unknown_column" | "no_target_profit" | "negative_count" | "no_opex" | "no_vacancy" | "no_soft_cost";
   readonly message: string; readonly ids?: readonly string[];
 }
 export interface ProFormaAreaRow {
