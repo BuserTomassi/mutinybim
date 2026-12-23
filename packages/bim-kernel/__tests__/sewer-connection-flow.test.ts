@@ -5,7 +5,7 @@
  * flow should still count toward the drain, as it does while the drain's low
  * end is open.
  */
-import { DEFAULT_SETTINGS, executeCommand, fieldText, type Command, type ElementId, type ModelState } from "../src";
+import { asElementId, DEFAULT_SETTINGS, executeCommand, fieldText, gravityOutfallNode, partNode, type Command, type ElementId, type ModelState } from "../src";
 import { installFirstPartyPacks } from "../src/packs";
 import { PLUMBING_GAS_PACK, outfallConnectionCommands, outfallWalk } from "@permitzip/bim-pack-plumbing";
 import { STACK_TOTALS, stackLoadPointCommand, threeStoreyStack } from "./fixtures/three-storey-stack";
@@ -54,5 +54,35 @@ describe("a drain taken to a sewer connection", () => {
 
     // The "Carries…" walk (Properties, pipe.carries.dfu) roots at the manhole too.
     expect(["stack-s1", "stack-s4", "bd-s2", "sc-s1"].map((id) => fieldText(head.elements, id, "pipe.carries.dfu"))).toEqual(["0", "30", "30", "30"]);
+  });
+
+  it("chooses the lowest registered invert, breaking ties by node id regardless of traversal order", () => {
+    let head: ModelState = { modelId: "roots", revision: 0 as ModelState["revision"], elements: {}, connections: [], settings: DEFAULT_SETTINGS };
+    const apply = (command: Command) => {
+      const result = executeCommand(head, command);
+      if (!result.ok) throw new Error(result.error.message);
+      head = result.model;
+    };
+    threeStoreyStack().setup.forEach(apply);
+    const plan = outfallConnectionCommands(head, "bd-s2", { kind: "new", partId: "mh", mark: "SMH", invertMm: null, rimMm: 0 }, "sc");
+    if ("refused" in plan) throw new Error(plan.refused);
+    plan.first.forEach(apply);
+    const next = plan.next?.(head) ?? [];
+    if ("refused" in next) throw new Error(next.refused);
+    next.forEach(apply);
+    const mh = head.elements.mh;
+    if (mh?.kind !== "part") throw new Error("Missing sewer connection");
+    const a = partNode("a", "in");
+    const b = partNode("b", "in");
+    const unknown = partNode("mh", "in");
+    const candidates = {
+      ...head.elements,
+      a: { ...mh, id: asElementId("a"), values: { sewer_invert: -400 } },
+      b: { ...mh, id: asElementId("b"), values: { sewer_invert: -600 } },
+    };
+    expect(gravityOutfallNode(candidates, [unknown, a, b])).toBe(b);
+    expect(gravityOutfallNode(candidates, [unknown, "stack-s1"])).toBe(unknown);
+    const tied = { ...candidates, a: { ...candidates.a, values: { sewer_invert: -600 } } };
+    expect(gravityOutfallNode(tied, [b, a, unknown])).toBe(a);
   });
 });

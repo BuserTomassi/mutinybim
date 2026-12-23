@@ -589,7 +589,7 @@ function inlineSupplyRoot(elements: Readonly<Elements>, nodes: readonly Node[], 
 function registeredOutfallNode(elements: Readonly<Elements>, nodes: readonly RunGraphNode[]): RunGraphNode | undefined {
   let best: { n: RunGraphNode; invert: number } | undefined;
   const seen = new Map<string, number | null>();
-  for (const n of [...nodes].sort()) {
+  for (const n of nodes) {
     const hash = n.indexOf("#");
     const id = hash < 0 ? n : n.slice(0, hash);
     let invert = seen.get(id);
@@ -599,7 +599,7 @@ function registeredOutfallNode(elements: Readonly<Elements>, nodes: readonly Run
       invert = o ? o.invertMm ?? Number.POSITIVE_INFINITY : null;
       seen.set(id, invert);
     }
-    if (invert !== null && (!best || invert < best.invert)) best = { n, invert };
+    if (invert !== null && (!best || invert < best.invert || (invert === best.invert && n < best.n))) best = { n, invert };
   }
   return best?.n;
 }
