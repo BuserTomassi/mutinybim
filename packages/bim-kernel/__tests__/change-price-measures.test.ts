@@ -86,6 +86,38 @@ describe("a change priced by the measure the list rates", () => {
     expect(doorOnly.total).toEqual(usd(5_000));
   });
 
+  it("prices two classes added or removed in the same change under one code", () => {
+    const door = { ...openingRecord("d", "w", "door", 1000, 2000), classification: [{ system: SYSTEM, code: "TEST-0100" }] } as BimElement;
+    const count = rate("TEST-0100", "qto.count", "ea", 5_000);
+    const perDoor = { ...count, classId: "arch.door" };
+    for (const records of [[low, door], [door, low]]) {
+      const ids = records.map((r) => r.id);
+      const added = change([], records, ids, [BY_LENGTH, perDoor]);
+      expect(added.total).toEqual(usd(105_000));
+      expect(added.coverage.status).toBe("complete");
+      expect(change(records, [], ids, [BY_LENGTH, perDoor]).total).toEqual(usd(-105_000));
+      const doorOnly = change([], records, ids, [perDoor]);
+      expect(doorOnly.total).toEqual(usd(5_000));
+      expect(doorOnly.coverage.status).toBe("partial");
+      expect(change([], records, ids, [count]).total).toEqual(usd(10_000));
+    }
+  });
+
+  it("does not cancel a removed door against a new window sharing its code", () => {
+    const classification = [{ system: SYSTEM, code: "TEST-0100" }];
+    const door = { ...openingRecord("d", "w", "door", 1000, 2000), classification } as BimElement;
+    const window = { ...openingRecord("n", "w", "window", 1000, 2000), classification } as BimElement;
+    const perDoor = { ...rate("TEST-0100", "qto.count", "ea", 5_000), classId: "arch.door" };
+    const before = modelOf([low, door]).elements;
+    const after = modelOf([low, window]).elements;
+    const plain = quantityDeltasBetween(before, after, ["d", "n"], { all: true });
+    const explained = quantityDeltasBetween(before, after, ["d", "n"], { all: true, explain: true });
+    expect(deltaDigest(explained)).toBe(deltaDigest(plain));
+    const priced = change([low, door], [low, window], ["d", "n"], [perDoor]);
+    expect(priced.total).toEqual(usd(-5_000));
+    expect(priced.coverage.status).toBe("partial");
+  });
+
   it("keeps the rows and digest an order signs", () => {
     const after = modelOf([low, wall("n", "TEST-0100", 3000, 9000)]).elements;
     const signed = quantityDeltasBetween(modelOf([low]).elements, after, [asElementId("n")]);
@@ -99,6 +131,17 @@ describe("two gates priced with a list that misses a code", () => {
   const gate = (records: readonly BimElement[]) => ({ stageId: "s", revision: 1, lineageId: "main", totals: { quantities: { lines: gateQuantityTotals(modelOf(records).elements) } } }) as unknown as GateBody;
   const pricing = { sourceId: "book", reader: READER, extra: [book([BY_LENGTH])] };
   const rated = wall("w", "TEST-0100", 3000);
+
+  it("does not charge a door rate for a frozen code total without class evidence", () => {
+    const count = rate("TEST-0100", "qto.count", "ea", 5_000);
+    const compare = (r: CostRate) => compareGates(gate([]), gate([rated]), { ...pricing, extra: [book([r])] }, PackSet.create([]));
+    const scoped = compare({ ...count, classId: "arch.door" });
+    expect(scoped.cost).toEqual([]);
+    expect(scoped.unpriced).toEqual(["TEST-0100"]);
+    expect(compare(count).cost).toMatchObject([{ after: 5_000 }]);
+    const { classification: _code, ...bare } = count;
+    expect(compare({ ...bare, groupKey: `code:${SYSTEM}:TEST-0100` }).cost).toMatchObject([{ after: 5_000 }]);
+  });
 
   it("names what the cost leaves out, and nothing when every group is priced", () => {
     const cmp = compareGates(gate([rated]), gate([rated, wall("n", "TEST-0200", 3000, 9000)]), pricing, PackSet.create([]));

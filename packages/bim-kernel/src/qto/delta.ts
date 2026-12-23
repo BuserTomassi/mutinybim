@@ -103,6 +103,7 @@ interface Acc {
   def: MeasureDef;
   group: QtoGroup;
   delta: number;
+  pricingClass?: string | null;
   byElement?: Map<string, { before: number; after: number }>;
   /** The measures each element has in this group and size, shared by the group's rows. */
   measuredBy?: Map<string, Set<string>>;
@@ -113,9 +114,12 @@ function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, 
   if (!m) return;
   const group = qtoGroupOf(elements, el, opts.system);
   const keep = opts.all === true ? m.rule.measures : m.rule.measures.filter((d) => d.primary === true);
+  // The review can price one class independently, even when two classes share
+  // a code and their counts cancel. Keep the primary rows an order signs intact.
+  const pricingClass = opts.all && group.classification ? measureClassOf(elements, el) : undefined;
+  const groupKey = `${group.key}\u0000${m.sizeGroup ?? ""}\u0000${pricingClass ?? ""}`;
   let measuredBy: Map<string, Set<string>> | undefined;
   if (opts.explain) {
-    const groupKey = `${group.key}\u0000${m.sizeGroup ?? ""}`;
     measuredBy = measuredByGroup.get(groupKey);
     if (!measuredBy) measuredByGroup.set(groupKey, (measuredBy = new Map<string, Set<string>>()));
     const keys = measuredBy.get(el.id) ?? new Set<string>();
@@ -126,11 +130,12 @@ function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, 
     const v = m.values[ruleDef.key];
     if (v === undefined || v === 0) continue;
     const def = ruleDef;
-    const key = `${ruleDef.key}\u0000${group.key}\u0000${m.sizeGroup ?? ""}`;
+    const key = `${ruleDef.key}\u0000${groupKey}`;
     let row = acc.get(key);
     if (row) row.delta += sign * v;
     else {
       row = { def: m.sizeGroup ? { ...def, from: `${def.from} (${m.sizeGroup})` } : def, group: m.sizeGroup ? { ...group, key: `${group.key}|${m.sizeGroup}`, label: `${m.sizeGroup} ${group.label}` } : group, delta: sign * v };
+      if (pricingClass !== undefined) row.pricingClass = pricingClass;
       if (measuredBy) {
         row.byElement = new Map();
         row.measuredBy = measuredBy;
@@ -187,7 +192,7 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
   }
   const display = options.display ?? "us";
   const out: QuantityDeltaEvidence[] = [];
-  for (const { def, group, delta, byElement, measuredBy } of acc.values()) {
+  for (const { def, group, delta, byElement, measuredBy, pricingClass } of acc.values()) {
     if (Math.abs(delta) < 1e-9) continue;
     const contributors = byElement && [...byElement]
       .filter(([, values]) => values.before !== values.after)
@@ -200,7 +205,9 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
         changedHostedIds: [...(causes?.get(elementId) ?? [])].sort(),
       }));
     const alsoMeasured = contributors && measuredBy && sharedMeasures(contributors.map((c) => measuredBy.get(c.elementId)), def.key);
-    const classIds = new Set(contributors?.map(({ elementId }) => (after[elementId] ? classIn(after, elementId) : classIn(before, elementId))));
+    const classes = pricingClass === undefined
+      ? new Set(contributors?.map(({ elementId }) => (after[elementId] ? classIn(after, elementId) : classIn(before, elementId))))
+      : new Set([pricingClass]);
     const classification = group.kind === "classification" && group.classification ? { system: group.classification.system, code: group.classification.code } : undefined;
     out.push({
       measure: def.key,
@@ -211,9 +218,9 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
       label: quantityDeltaLabel(def, group, delta, display),
       ...(contributors ? { contributors } : {}),
       ...(alsoMeasured ? { alsoMeasured } : {}),
-      ...(contributors ? { classId: classIds.size === 1 ? ([...classIds][0] ?? null) : null } : {}),
+      ...(pricingClass !== undefined || contributors ? { classId: classes.size === 1 ? ([...classes][0] ?? null) : null } : {}),
     });
   }
-  out.sort((x, y) => x.group.localeCompare(y.group) || x.measure.localeCompare(y.measure));
+  out.sort((x, y) => x.group.localeCompare(y.group) || x.measure.localeCompare(y.measure) || (x.classId ?? "").localeCompare(y.classId ?? ""));
   return out;
 }

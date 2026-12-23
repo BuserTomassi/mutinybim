@@ -68,8 +68,9 @@ export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDe
       throw new Error(`Price list ${source.id} is in ${source.currency} but a rate for ${rateLabel(r)} is in ${r.unitRate.currency}. Fix the rate in the list.`);
     }
     if (r.stageId !== undefined || r.typeId !== undefined || r.sizeGroup !== undefined || r.systemId !== undefined || r.systemKind !== undefined) continue;
-    if (r.classification) {
-      const key = `code:${r.classification.system}:${r.classification.code}\u0000${r.measure}`;
+    if (r.classification || r.groupKey?.startsWith("code:")) {
+      const target = r.classification ? `code:${r.classification.system}:${r.classification.code}` : r.groupKey;
+      const key = `${target}\u0000${r.measure}`;
       general.set(key, r);
       if (r.classId === undefined) anyClass.set(key, r);
       else oneClass.set(`${key}\u0000${r.classId}`, r);
@@ -82,7 +83,8 @@ export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDe
   const lines: PricedDeltaLine[] = [];
   const noRate: { group: string; label: string }[] = [];
   const unchanged: { group: string; label: string; ratedBy: string[] }[] = [];
-  const changed = new Set(deltas.map((d) => `${d.group}\u0000${d.measure}`));
+  const rowKey = (d: QuantityDeltaEvidence, measure: string) => `${d.group}\u0000${d.classId ?? ""}\u0000${measure}`;
+  const changed = new Set(deltas.map((d) => rowKey(d, d.measure)));
   let total = zeroMoney(source.currency);
   for (const d of deltas) {
     // A legacy key such as PL|2210 could be a literal code. Never guess a size by splitting it.
@@ -97,7 +99,7 @@ export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDe
       const ratedBy = (d.alsoMeasured ?? []).filter((m) => rateFor(m) !== undefined);
       if (ratedBy.length > 0) {
         // A rated measure that changed has its own row here, priced or named in noRate.
-        if (!ratedBy.some((m) => changed.has(`${d.group}\u0000${m}`))) unchanged.push({ group: d.group, label: d.label, ratedBy });
+        if (!ratedBy.some((m) => changed.has(rowKey(d, m)))) unchanged.push({ group: d.group, label: d.label, ratedBy });
         continue;
       }
     }

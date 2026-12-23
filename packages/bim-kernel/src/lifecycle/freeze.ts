@@ -2,9 +2,9 @@ import { canonicalize, sha256HexOf } from "../authorship/canonical";
 import type { AuthorRef } from "../authorship/types";
 import { readValueBasis } from "../basis/read";
 import type { ReaderCostSources, ReaderParty } from "../cost/sources";
-import type { QuantityDelta } from "../graph/types";
 import type { PackSet } from "../packs/set";
 import { activePackSet } from "../packs/scope";
+import type { QuantityDeltaEvidence } from "../qto/delta";
 import { priceQuantityDeltas } from "../qto/delta-price";
 import { qtoGroupOf } from "../qto/group";
 import { measureElement } from "../qto/measure";
@@ -110,11 +110,12 @@ export function gateCostByBasis(lines: readonly GateQuantityLine[], pricing: Gat
 
 /** The same prices, with the groups the list has no price for by any measure, by label. */
 function priceGate(lines: readonly GateQuantityLine[], pricing: GatePricing, set: PackSet): { readonly byBasis: Record<string, GateMoney>; readonly unpriced: readonly string[] } {
-  const byBasis = new Map<string, QuantityDelta[]>();
+  const byBasis = new Map<string, QuantityDeltaEvidence[]>();
   for (const line of lines) {
     for (const [basis, value] of Object.entries(line.byBasis)) {
       const list = byBasis.get(basis) ?? [];
-      list.push({ measure: line.measure, group: line.group, delta: value, unit: line.unit, label: line.label });
+      // A frozen code total has no class breakdown. Only a rate for the whole code is defensible.
+      list.push({ measure: line.measure, group: line.group, delta: value, unit: line.unit, label: line.label, classId: null });
       byBasis.set(basis, list);
     }
   }
