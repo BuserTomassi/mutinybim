@@ -60,13 +60,19 @@ function asUnit(code: string): UnitCode | null {
 export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDeltaEvidence)[], set: PackSet, sourceId: string, reader: ReaderParty, extra: ReaderCostSources = []): PricedDelta {
   const source = costSourceFor(set, sourceId, reader, extra);
   const general = new Map<string, CostRate>();
+  /** Code rates for any class, and code rates for one class, for rows that say which class they are. */
+  const anyClass = new Map<string, CostRate>();
+  const oneClass = new Map<string, CostRate>();
   for (const r of source.rates()) {
     if (r.unitRate.currency !== source.currency) {
       throw new Error(`Price list ${source.id} is in ${source.currency} but a rate for ${rateLabel(r)} is in ${r.unitRate.currency}. Fix the rate in the list.`);
     }
     if (r.stageId !== undefined || r.typeId !== undefined || r.sizeGroup !== undefined || r.systemId !== undefined || r.systemKind !== undefined) continue;
     if (r.classification) {
-      general.set(`code:${r.classification.system}:${r.classification.code}\u0000${r.measure}`, r);
+      const key = `code:${r.classification.system}:${r.classification.code}\u0000${r.measure}`;
+      general.set(key, r);
+      if (r.classId === undefined) anyClass.set(key, r);
+      else oneClass.set(`${key}\u0000${r.classId}`, r);
     } else if (r.groupKey) {
       general.set(`${r.groupKey}\u0000${r.measure}`, r);
     } else if (r.classId) {
@@ -81,9 +87,14 @@ export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDe
   for (const d of deltas) {
     // A legacy key such as PL|2210 could be a literal code. Never guess a size by splitting it.
     const group = d.classification ? `code:${d.classification.system}:${d.classification.code}` : d.group;
-    const rate = general.get(`${group}\u0000${d.measure}`);
+    const rateFor = (measure: string): CostRate | undefined => {
+      const key = `${group}\u0000${measure}`;
+      if (!("classId" in d) || !group.startsWith("code:")) return general.get(key);
+      return oneClass.get(`${key}\u0000${d.classId ?? ""}`) ?? anyClass.get(key);
+    };
+    const rate = rateFor(d.measure);
     if (!rate && "alsoMeasured" in d) {
-      const ratedBy = (d.alsoMeasured ?? []).filter((m) => general.has(`${group}\u0000${m}`));
+      const ratedBy = (d.alsoMeasured ?? []).filter((m) => rateFor(m) !== undefined);
       if (ratedBy.length > 0) {
         // A rated measure that changed has its own row here, priced or named in noRate.
         if (!ratedBy.some((m) => changed.has(`${d.group}\u0000${m}`))) unchanged.push({ group: d.group, label: d.label, ratedBy });

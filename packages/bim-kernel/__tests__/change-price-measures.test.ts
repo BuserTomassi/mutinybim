@@ -75,6 +75,17 @@ describe("a change priced by the measure the list rates", () => {
     expect(both.coverage.status).toBe("partial");
   });
 
+  it("charges a rate for one class only to that class", () => {
+    const door = { ...openingRecord("d", "w", "door", 1000, 2000), classification: [{ system: SYSTEM, code: "TEST-0100" }] } as BimElement;
+    const perDoor = { ...rate("TEST-0100", "qto.count", "ea", 5_000), classId: "arch.door" };
+    // One code for both: the wall by length, the door by count. The wall is not charged for a door.
+    const wallOnly = change([], [low], ["w"], [BY_LENGTH, perDoor]);
+    expect(wallOnly.total).toEqual(usd(100_000));
+    expect(wallOnly.coverage.status).toBe("complete");
+    const doorOnly = change([low], [low, door], ["d"], [BY_LENGTH, perDoor]);
+    expect(doorOnly.total).toEqual(usd(5_000));
+  });
+
   it("keeps the rows and digest an order signs", () => {
     const after = modelOf([low, wall("n", "TEST-0100", 3000, 9000)]).elements;
     const signed = quantityDeltasBetween(modelOf([low]).elements, after, [asElementId("n")]);

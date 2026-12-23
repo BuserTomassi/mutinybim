@@ -2,7 +2,7 @@ import { convert, unitCandidates, type UnitCode } from "@permitzip/bim-units";
 import type { QuantityDelta } from "../graph/types";
 import type { BimElement } from "../types";
 import { carryHostedIndex, hostIdOf } from "./hosted";
-import { measureElement } from "./measure";
+import { measureClassOf, measureElement } from "./measure";
 import { qtoGroupOf, type QtoGroup } from "./group";
 import type { MeasureDef } from "./types";
 
@@ -41,6 +41,8 @@ export interface QuantityDeltaEvidence extends QuantityDelta {
    * changed. A price list that rates one of these already covers this row.
    */
   readonly alsoMeasured?: readonly string[];
+  /** The class every contributor is, or null when they differ or have none. A rate for one class prices only its own rows. */
+  readonly classId?: string | null;
 }
 
 export interface QuantityDeltaOptions {
@@ -149,6 +151,11 @@ function sharedMeasures(sets: readonly (ReadonlySet<string> | undefined)[], own:
   return [...(first ?? [])].filter((key) => key !== own && rest.every((s) => s?.has(key))).sort();
 }
 
+function classIn(elements: Elements, id: string): string | null {
+  const el = elements[id];
+  return el ? measureClassOf(elements, el) : null;
+}
+
 /** Quantity changes between two records of a model over the elements `ids` (and the hosts they name). */
 export function quantityDeltasBetween(before: Readonly<Record<string, BimElement>>, after: Readonly<Record<string, BimElement>>, ids: readonly string[], options: QuantityDeltaOptions = {}): QuantityDeltaEvidence[] {
   const touched = new Set<string>(ids);
@@ -193,6 +200,7 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
         changedHostedIds: [...(causes?.get(elementId) ?? [])].sort(),
       }));
     const alsoMeasured = contributors && measuredBy && sharedMeasures(contributors.map((c) => measuredBy.get(c.elementId)), def.key);
+    const classIds = new Set(contributors?.map(({ elementId }) => (after[elementId] ? classIn(after, elementId) : classIn(before, elementId))));
     const classification = group.kind === "classification" && group.classification ? { system: group.classification.system, code: group.classification.code } : undefined;
     out.push({
       measure: def.key,
@@ -203,6 +211,7 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
       label: quantityDeltaLabel(def, group, delta, display),
       ...(contributors ? { contributors } : {}),
       ...(alsoMeasured ? { alsoMeasured } : {}),
+      ...(contributors ? { classId: classIds.size === 1 ? ([...classIds][0] ?? null) : null } : {}),
     });
   }
   out.sort((x, y) => x.group.localeCompare(y.group) || x.measure.localeCompare(y.measure));
