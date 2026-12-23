@@ -395,7 +395,7 @@ function memoryCostSource(seedShowcase = false): EditorCostSourcePort {
     'dev-schematic-2026': [
       { system: 'firm:uniformat_ii', code: 'A10', stageId: null, typeKey: null, measure: 'qto.volume', unit: 'yd3', unitRateMinor: 72_000, description: 'UniFormat II A10 — Foundations & Slab-on-Grade ($720/yd³ schematic)' },
       { system: 'firm:uniformat_ii', code: 'B10', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 15_500, description: 'UniFormat II B10 — Superstructure Framing ($155/lf schematic)' },
-      { system: 'firm:uniformat_ii', code: 'D30', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 6_200_000, description: 'UniFormat II D30 — HVAC & Mission-Critical Cooling Allowance' },
+      { system: 'firm:uniformat_ii', code: 'D30', stageId: null, typeKey: null, classId: 'mep.mechanical_equipment', measure: 'qto.count', unit: 'ea', unitRateMinor: 6_200_000, description: 'UniFormat II D30 — HVAC & Mission-Critical Cooling Allowance' },
       { system: 'firm:uniformat_ii', code: 'D50', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 8_900_000, description: 'UniFormat II D50 — 2N Electrical & Critical Power Allowance' },
     ],
   }

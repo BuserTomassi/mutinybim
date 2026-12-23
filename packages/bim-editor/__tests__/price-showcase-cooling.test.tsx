@@ -12,15 +12,23 @@ import { createLocalDataHost } from '../src/host/local-data'
 const CODE = '23 64 26'
 const host = createLocalDataHost(undefined, undefined, { showcaseSeed: true })
 const model = createShowcaseDemoModel()
+const priceShowcase = async (id: string) => priceWithBook(model, readablePriceBookResponse.parse(await (await host.costSource!.read({ id, projectId: 'showcase-demo' })).json()))
 
 describe('the sample price books on the Showcase', () => {
   it.each(['campus-ref-2026', 'gc-bid-apex-2026', 'gc-bid-summit-2026'])('%s prices cooling pipe by length and machines by count', async (bookId) => {
-    const readable = readablePriceBookResponse.parse(await (await host.costSource!.read({ id: bookId, projectId: 'showcase-demo' })).json())
-    const priced = priceWithBook(model, readable)
+    const priced = await priceShowcase(bookId)
     const cooling = priced.lines.filter((l) => l.code === CODE)
     expect(new Set(cooling.map((l) => `${l.classId} ${l.measure}`))).toEqual(new Set(['mep.mechanical_equipment qto.count', 'mep.pipe qto.length']))
     expect(priced.pricedTwice?.filter((t) => t.code === CODE) ?? []).toEqual([])
     expect(priced.unpriced.filter((u) => u.code === CODE)).toEqual([])
+  })
+
+  it('the schematic book charges its cooling allowance per machine, and names the pipe it leaves out', async () => {
+    const priced = await priceShowcase('dev-schematic-2026')
+    expect(new Set(priced.lines.filter((l) => l.code === 'D30').map((l) => l.classId))).toEqual(new Set(['mep.mechanical_equipment']))
+    const pipe = priced.unpriced.filter((u) => u.code === 'D30')
+    expect(new Set(pipe.map((u) => u.classId))).toEqual(new Set(['mep.pipe']))
+    expect(priced.coverage.status).toBe('partial')
   })
 })
 
