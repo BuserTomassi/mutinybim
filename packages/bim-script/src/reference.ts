@@ -7557,6 +7557,7 @@ export interface PricedDelta {
   readonly source: { readonly id: string; readonly party: CostParty; readonly basis: string; readonly currency: string; readonly effectiveDate: string };
   readonly lines: readonly PricedDeltaLine[];
   readonly noRate: readonly { readonly group: string; readonly label: string }[];
+  readonly unchanged: readonly { readonly group: string; readonly label: string; readonly ratedBy: readonly string[] }[];
   readonly total: Money; readonly coverage: PricingCoverage;
 }
 export interface PricedTakeoffReportInput {

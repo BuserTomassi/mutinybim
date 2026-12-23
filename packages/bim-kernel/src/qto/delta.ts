@@ -36,6 +36,11 @@ export interface QuantityContributor {
 /** Separate from graph answers and their script declarations, which don't carry contributor details. */
 export interface QuantityDeltaEvidence extends QuantityDelta {
   readonly contributors?: readonly QuantityContributor[];
+  /**
+   * The other measures that every contributor also has, whether or not they
+   * changed. A price list that rates one of these already covers this row.
+   */
+  readonly alsoMeasured?: readonly string[];
 }
 
 export interface QuantityDeltaOptions {
@@ -97,13 +102,24 @@ interface Acc {
   group: QtoGroup;
   delta: number;
   byElement?: Map<string, { before: number; after: number }>;
+  /** The measures each element has in this group and size, shared by the group's rows. */
+  measuredBy?: Map<string, Set<string>>;
 }
 
-function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, sign: 1 | -1, opts: QuantityDeltaOptions): void {
+function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, sign: 1 | -1, opts: QuantityDeltaOptions, measuredByGroup: Map<string, Map<string, Set<string>>>): void {
   const m = measureElement(elements, el);
   if (!m) return;
   const group = qtoGroupOf(elements, el, opts.system);
   const keep = opts.all === true ? m.rule.measures : m.rule.measures.filter((d) => d.primary === true);
+  let measuredBy: Map<string, Set<string>> | undefined;
+  if (opts.explain) {
+    const groupKey = `${group.key}\u0000${m.sizeGroup ?? ""}`;
+    measuredBy = measuredByGroup.get(groupKey);
+    if (!measuredBy) measuredByGroup.set(groupKey, (measuredBy = new Map<string, Set<string>>()));
+    const keys = measuredBy.get(el.id) ?? new Set<string>();
+    for (const def of m.rule.measures) if (m.values[def.key] !== undefined) keys.add(def.key);
+    measuredBy.set(el.id, keys);
+  }
   for (const ruleDef of keep) {
     const v = m.values[ruleDef.key];
     if (v === undefined || v === 0) continue;
@@ -113,7 +129,10 @@ function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, 
     if (row) row.delta += sign * v;
     else {
       row = { def: m.sizeGroup ? { ...def, from: `${def.from} (${m.sizeGroup})` } : def, group: m.sizeGroup ? { ...group, key: `${group.key}|${m.sizeGroup}`, label: `${m.sizeGroup} ${group.label}` } : group, delta: sign * v };
-      if (opts.explain) row.byElement = new Map();
+      if (measuredBy) {
+        row.byElement = new Map();
+        row.measuredBy = measuredBy;
+      }
       acc.set(key, row);
     }
     if (row.byElement) {
@@ -122,6 +141,12 @@ function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, 
       row.byElement.set(el.id, amounts);
     }
   }
+}
+
+/** The measures in every one of `sets`, less `own`. */
+function sharedMeasures(sets: readonly (ReadonlySet<string> | undefined)[], own: string): string[] {
+  const [first, ...rest] = sets;
+  return [...(first ?? [])].filter((key) => key !== own && rest.every((s) => s?.has(key))).sort();
 }
 
 /** Quantity changes between two records of a model over the elements `ids` (and the hosts they name). */
@@ -145,16 +170,17 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
   for (const h of hosts) touched.add(h);
   carryHostedIndex(before, after, ids);
   const acc = new Map<string, Acc>();
+  const measuredByGroup = new Map<string, Map<string, Set<string>>>();
   for (const id of touched) {
     const b = before[id];
     const a = after[id];
     if (b === a && !hosts.has(id)) continue;
-    if (b) addMeasured(acc, before, b, -1, options);
-    if (a) addMeasured(acc, after, a, 1, options);
+    if (b) addMeasured(acc, before, b, -1, options, measuredByGroup);
+    if (a) addMeasured(acc, after, a, 1, options, measuredByGroup);
   }
   const display = options.display ?? "us";
   const out: QuantityDeltaEvidence[] = [];
-  for (const { def, group, delta, byElement } of acc.values()) {
+  for (const { def, group, delta, byElement, measuredBy } of acc.values()) {
     if (Math.abs(delta) < 1e-9) continue;
     const contributors = byElement && [...byElement]
       .filter(([, values]) => values.before !== values.after)
@@ -166,6 +192,7 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
         existsAfter: Boolean(after[elementId]),
         changedHostedIds: [...(causes?.get(elementId) ?? [])].sort(),
       }));
+    const alsoMeasured = contributors && measuredBy && sharedMeasures(contributors.map((c) => measuredBy.get(c.elementId)), def.key);
     const classification = group.kind === "classification" && group.classification ? { system: group.classification.system, code: group.classification.code } : undefined;
     out.push({
       measure: def.key,
@@ -175,6 +202,7 @@ export function quantityDeltasBetween(before: Readonly<Record<string, BimElement
       unit: def.unit,
       label: quantityDeltaLabel(def, group, delta, display),
       ...(contributors ? { contributors } : {}),
+      ...(alsoMeasured ? { alsoMeasured } : {}),
     });
   }
   out.sort((x, y) => x.group.localeCompare(y.group) || x.measure.localeCompare(y.measure));

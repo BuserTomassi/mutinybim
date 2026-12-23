@@ -3,6 +3,7 @@ import { pricingCoverage, type PricingCoverage } from "../cost/price";
 import { costSourceFor, type ReaderCostSources, type ReaderParty } from "../cost/sources";
 import type { QuantityDelta } from "../graph/types";
 import type { PackSet } from "../packs/set";
+import type { QuantityDeltaEvidence } from "./delta";
 import type { CostBasis, CostParty, CostRate, Money } from "./types";
 
 /**
@@ -13,6 +14,11 @@ import type { CostBasis, CostParty, CostRate, Money } from "./types";
  * pricing separately from its display group. Otherwise the whole group
  * must match a general rate for that measure. Scoped rates cannot apply
  * to changes summed across scopes. A missing rate is reported in noRate.
+ *
+ * Rows that list every measure (`all` with `explain`) repeat one change once
+ * per measure: a taller wall is more face area and more volume. A list rates
+ * a wall by one of them, so a row whose elements all have a measure the list
+ * rates is covered by that rate, not missing a price.
  */
 
 export interface PricedDeltaLine {
@@ -31,6 +37,12 @@ export interface PricedDelta {
   readonly lines: readonly PricedDeltaLine[];
   /** Rows with no general rate in this list (or not grouped by a code), by label. */
   readonly noRate: readonly { readonly group: string; readonly label: string }[];
+  /**
+   * Rows the list rates only by a measure that didn't change (a taller wall
+   * rated by length). They cost nothing with this list, and are named so a
+   * total of zero says why.
+   */
+  readonly unchanged: readonly { readonly group: string; readonly label: string; readonly ratedBy: readonly string[] }[];
   readonly total: Money;
   /** Whether every delta was priced, only some were priced, or none had a rate. */
   readonly coverage: PricingCoverage;
@@ -45,7 +57,7 @@ function asUnit(code: string): UnitCode | null {
 }
 
 /** Price `deltas` with source `sourceId`, as `reader` (who must be allowed to read it). */
-export function priceQuantityDeltas(deltas: readonly QuantityDelta[], set: PackSet, sourceId: string, reader: ReaderParty, extra: ReaderCostSources = []): PricedDelta {
+export function priceQuantityDeltas(deltas: readonly (QuantityDelta | QuantityDeltaEvidence)[], set: PackSet, sourceId: string, reader: ReaderParty, extra: ReaderCostSources = []): PricedDelta {
   const source = costSourceFor(set, sourceId, reader, extra);
   const general = new Map<string, CostRate>();
   for (const r of source.rates()) {
@@ -63,11 +75,21 @@ export function priceQuantityDeltas(deltas: readonly QuantityDelta[], set: PackS
   }
   const lines: PricedDeltaLine[] = [];
   const noRate: { group: string; label: string }[] = [];
+  const unchanged: { group: string; label: string; ratedBy: string[] }[] = [];
+  const changed = new Set(deltas.map((d) => `${d.group}\u0000${d.measure}`));
   let total = zeroMoney(source.currency);
   for (const d of deltas) {
     // A legacy key such as PL|2210 could be a literal code. Never guess a size by splitting it.
     const group = d.classification ? `code:${d.classification.system}:${d.classification.code}` : d.group;
     const rate = general.get(`${group}\u0000${d.measure}`);
+    if (!rate && "alsoMeasured" in d) {
+      const ratedBy = (d.alsoMeasured ?? []).filter((m) => general.has(`${group}\u0000${m}`));
+      if (ratedBy.length > 0) {
+        // A rated measure that changed has its own row here, priced or named in noRate.
+        if (!ratedBy.some((m) => changed.has(`${d.group}\u0000${m}`))) unchanged.push({ group: d.group, label: d.label, ratedBy });
+        continue;
+      }
+    }
     const from = asUnit(d.unit);
     const per = rate ? asUnit(rate.per) : null;
     if (!rate || !from || !per) {
@@ -90,6 +112,7 @@ export function priceQuantityDeltas(deltas: readonly QuantityDelta[], set: PackS
     source: { id: source.id, party: source.party, basis: source.basis, currency: source.currency, effectiveDate: source.effectiveDate },
     lines,
     noRate,
+    unchanged,
     total: { minor: total.minor, currency: total.currency },
     coverage: pricingCoverage(lines.length, noRate.length),
   };
