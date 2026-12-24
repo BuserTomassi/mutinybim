@@ -90,6 +90,7 @@ Built in.
 | `clearance-intrusion` | error | 3 | `default`, `coordination`, `issue` | none | Something inside a part's clearance or an opening's fixed keep-out zone |
 | `dedicated-space-intrusion` | error | 1 | `default`, `coordination`, `issue` | none | A duct, pipe or other foreign system in the dedicated space for electrical equipment (NEC 110.26(E)) |
 | `duct-ceiling-clearance` | warning | 2 | `default`, `coordination`, `issue` | none | A ceiling, soffit or step comes within the clearance of a duct's top |
+| `equipment-service-space` | warning | 1 | `default`, `coordination`, `issue` | [`depth_in`](#equipment-service-space), [`height_in`](#equipment-service-space), [`width_in`](#equipment-service-space) | Mechanical equipment with no clear space to service it, or a closed ceiling through its service access |
 | `typical-copy-intake-near-exhaust` | warning | 1 | `default`, `coordination`, `issue` | none | A typical copy's outdoor-air intake lands within 10 ft of another copy's exhaust or plumbing vent |
 
 ## coordination
@@ -407,6 +408,16 @@ Open parking garage tier with openings under 20% of the perimeter wall area or 4
 | `min_open_sides` | number | `2` | sides | 1 to 4 | Fewest sides (N, E, S, W) the openings are spread over (IBC 2021 406.5.2). |
 | `band_in` | number | `24` | in | 0 to 72 | How far either side of the deck edge a spandrel, wall, column or beam counts as perimeter construction. |
 | `vehicle_area_words` | string list | `parking`, `garage`, `ramp`, `vehicle`, `drive aisle` |  |  | Words that mark a slab as a vehicle area: matched against the slab's mark, live-load use and other text values, and its type's name. |
+
+### equipment-service-space
+
+Mechanical equipment with no clear space to service it, or a closed ceiling through its service access. Pack `clearance`, warning.
+
+| Parameter | Type | Default | Unit | Range | What it changes |
+| --- | --- | --- | --- | --- | --- |
+| `depth_in` | number | `30` | in | 12 to 60 | How far out from the equipment the service space reaches, for equipment that states no service access of its own. IMC 306.1 asks for 30 in. |
+| `height_in` | number | `30` | in | 12 to 80 | How high the space beside the equipment is. IMC 306.1 gives no height. |
+| `width_in` | number | `30` | in | 12 to 60 | How wide that space is along the equipment. IMC 306.1 asks for 30 in. |
 
 ### wall-top-structure-gap
 

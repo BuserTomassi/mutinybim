@@ -219,6 +219,7 @@ import { showcaseWoodTrusses } from "./showcase-wood-trusses";
 import { STRUCTURAL_FRAME_PARTS_SYSTEMS, showcaseStructuralFrameParts } from "./showcase-structural-frame-parts";
 import { showcaseSecondaryGirder } from "./showcase-secondary-girder";
 import { showcaseShellCrossings } from "./showcase-shell-crossings";
+import { showcaseServiceSpace } from "./showcase-service-space";
 import { showcaseStudSpace } from "./showcase-stud-space";
 import { EXCLUDE_INDOOR_DECKS, showcaseIndoorDecks } from "./showcase-indoor-decks";
 import { CEILING_CLEARANCE_SYSTEM, showcaseCeilingClearance } from "./showcase-ceiling-clearance";
@@ -8526,6 +8527,8 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseIndoorDecks());
   // M-316: ducts under a sloped ceiling, one with an opening in it and a stepped one, checked along their whole length.
   m = runCmds(m, showcaseCeilingClearance());
+  // M-319: air handlers between trusses and over a closed ceiling with no room to service them, each beside a clear one.
+  m = runCmds(m, showcaseServiceSpace());
   m = runCmds(m, showcaseBuildingCodeGarage());
   m = runCmds(m, showcaseBuildingCodeSheet(m));
   m = runCmds(m, showcaseDeckLoop());

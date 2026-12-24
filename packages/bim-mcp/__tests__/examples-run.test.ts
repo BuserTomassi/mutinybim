@@ -1826,6 +1826,17 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(searchReference(query, 5).map(hit => hit.name)).toContain("checks.clashes");
   });
 
+  it("equipment-service-space reports the unit between trusses and the ceiling through filter access, and nothing once both are fixed", async () => {
+    const { report } = await run("equipment-service-space");
+    expect(report).toEqual([
+      { label: "As drawn", value: expect.objectContaining({ total: 2, by_rule: { "equipment-service-space": 2 } }) },
+      { label: "Both fixed", value: expect.objectContaining({ total: 0 }) },
+    ]);
+    const messages = ((report?.[0]?.value as ClashReport).findings ?? []).map((f) => f.message).join("\n");
+    expect(messages).toContain(`AH-1 has no clear 2'-6" x 2'-6" service space beside or below it`);
+    expect(messages).toContain("cuts through AH-2's filter access");
+  });
+
   it("shell-crossings reports the ceiling through the roof, the truss through the brick and the tray through the sloped wall, and nothing once all three are fixed", async () => {
     const { report } = await run("shell-crossings");
     expect(report).toEqual([

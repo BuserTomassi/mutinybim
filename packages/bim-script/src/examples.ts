@@ -1748,6 +1748,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["ceiling through roof", "ceiling above roof", "ceiling pokes out", "ceiling-through-roof", "truss through roof", "truss through wall", "truss through brick", "rafter", "framing through cladding", "building envelope", "shell", "sloped wall top", "stepped wall", "part over a low wall", "struct.framing_part", "hard clash", "clash", "clashes", "checks.clashes", "sloped roof"],
   },
   {
+    name: "equipment-service-space",
+    title: "Mechanical equipment with no room to service it",
+    builds: "Draws trusses 24 in. on center and two air handlers: one slid up between two trusses, and one whose stated filter access a gypsum ceiling cuts through. The clearance check reports both (equipment-service-space). Hanging the first under the trusses and leaving an access opening under the second clears them.",
+    topics: ["equipment service space", "equipment-service-space", "service access", "service clearance", "working space", "air handler between trusses", "air handler above ceiling", "can't reach the unit", "maintenance access", "filter access", "access opening", "access panel", "gypsum ceiling", "IMC 306.1", "coordination", "clearance", "checks.clashes"],
+  },
+  {
     name: "indoor-deck-envelope",
     title: "Which slabs and doors stand between a room and the outdoors",
     builds: "Draws a 40 x 24 ft hall open to a gable roof, with two low rooms at one end, a deck over them and a door into each. The envelope check reports nothing: the deck and the doors are indoors. A slab laid over the whole hall closes it off from the roof, and the check asks for its thermal data as an attic floor; a layer set clears it. With showcase on, it reads the same check on Showcase A-205.",

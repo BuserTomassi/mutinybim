@@ -236,6 +236,9 @@
     "sequence-step-no-value",
     "sequence-step-reference-gone"
   ],
+  "packages/bim-pack-mechanical/__tests__/service-space.test.ts": [
+    "equipment-service-space"
+  ],
   "packages/bim-pack-mechanical/__tests__/tap-rim.test.ts": [
     "duct-tap-overhang"
   ],
