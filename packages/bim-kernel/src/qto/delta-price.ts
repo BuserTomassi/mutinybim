@@ -52,6 +52,8 @@ export function priceQuantityDeltas(deltas: readonly QuantityDelta[], set: PackS
     if (r.unitRate.currency !== source.currency) {
       throw new Error(`Price list ${source.id} is in ${source.currency} but a rate for ${rateLabel(r)} is in ${r.unitRate.currency}. Fix the rate in the list.`);
     }
+    // A change row says how much was added or removed, never that something is demolished in place.
+    if (r.work === "demolition") continue;
     if (r.stageId !== undefined || r.typeId !== undefined || r.sizeGroup !== undefined || r.systemId !== undefined || r.systemKind !== undefined) continue;
     if (r.classification) {
       general.set(`code:${r.classification.system}:${r.classification.code}\u0000${r.measure}`, r);

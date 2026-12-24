@@ -729,6 +729,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["change order", "cost", "price book", "quantity delta", "owner", "gc", "no price", "5d"],
   },
   {
+    name: "renovation-pricing",
+    title: "Renovation priced by phase, with demolition rates",
+    builds: "Draws existing walls, a partition demolished in Phase 1 and a new wall in Phase 2, then prices them with cost.price: new work at normal rates, demolition at rates marked work: \"demolition\", existing work only listed. Shows one phase priced alone, and demolition named as unpriced when the book has no rate for it.",
+    topics: ["cost", "price", "price book", "demolition", "demolition rate", "renovation", "existing", "phase", "phasing", "no price", "5d"],
+  },
+  {
     name: "source-intake-review",
     title: "Source intake and alias review",
     builds: "Reviews synthetic mount witnesses, ambiguous sources and per-row copy/link destination collisions. Run report-only or preview an unissued review sheet. No source filesystem access.",
