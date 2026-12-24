@@ -6297,10 +6297,13 @@ export interface InsertDisconnectSpec {
   readonly offset?: { readonly x?: Measure | number; readonly y?: Measure | number }; readonly height?: Measure | number;
   /** The panel that feeds it, when the equipment has no circuit yet, and the breaker positions there. */
   readonly sourceId?: string; readonly positions?: readonly number[];
+  /** Amps the switch must carry. An existing circuit keeps its breaker; with sourceId and no circuit yet, also the new breaker. */
   readonly ratingA?: number; readonly downstreamLinkId?: string;
 }
 export interface InsertDisconnectResult {
   readonly disconnectId: string; readonly mark: string; readonly typeId: string; readonly upstreamLinkId: string | null; readonly downstreamLinkId: string;
+  /** The unit moved off a shared circuit, or the switch's fuses or breaker differ from the rating. */
+  readonly notes: readonly string[];
 }
 /** outfall: the outfall or sewer manhole's id or mark; omit it to check every outfall. */
 /** Fall per horizontal run. The source identifies the design detail or the adopted criterion. */
