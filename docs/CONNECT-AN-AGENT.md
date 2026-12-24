@@ -484,6 +484,38 @@ The tool server in this repository (section 1) serves the core pack. The
 other packs in the catalogue are served today by host applications that
 embed MutinyBIM; they move into this repository as tool server packs.
 
+### Install it as a plugin
+
+The plugin connects your assistant to `https://app.mutinybim.com/mcp` and
+teaches it how to work with a model. You sign in to MutinyBIM the first time
+it connects.
+
+**Claude Code**
+
+```bash
+claude plugin marketplace add permitzip/mutinybim
+claude plugin install mutinybim@mutinybim
+```
+
+This installs the core skill only. If you already added the server with
+`claude mcp add`, remove that entry with `claude mcp remove mutinybim` so the
+connection isn't listed twice.
+
+**Codex**
+
+```bash
+codex plugin marketplace add permitzip/mutinybim
+codex plugin add mutinybim@mutinybim
+```
+
+**Cursor** reads `.cursor-plugin/marketplace.json` at the root of this
+repository.
+
+The marketplace files are `.claude-plugin/marketplace.json`,
+`.agents/plugins/marketplace.json` and `.cursor-plugin/marketplace.json`.
+`packages/bim-plugin/__tests__/marketplace-files.test.ts` fails if one of them
+stops matching the package.
+
 ## Coming next
 
 - **Hosted services for the packs that need one** (Autodesk Docs linking,
