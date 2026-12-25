@@ -1484,6 +1484,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["pdf", "print pdf", "sheet pdf", "print sheet", "review print", "export pdf", "vector pdf"],
   },
   {
+    name: "export-optional-files",
+    title: "Keep the finished files when one export fails",
+    builds: "Write the saved model as IFC and each of up to four sheets as its own PDF. The IFC is required; a sheet that can't be printed is named in failed_files with the reason, and the other files are still saved.",
+    topics: ["optional", "failed_files", "keep finished files", "partial export", "export several files", "file set", "batch export", "ifc", "pdf"],
+  },
+  {
     name: "export-ifc",
     title: "Export the model as IFC 4.3",
     builds: "Write the saved model as one IFC 4.3 file, with what it holds and each kind of record it left out, and why, in metadata.skipped.",

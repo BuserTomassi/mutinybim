@@ -123,7 +123,7 @@ import {
   withBranchRouting,
 } from "../branches";
 import { libraryPartTypesFor } from "./library-parts";
-import type { LibrarySaveResult, ModelAccess, ModelArgs, ScriptAnalysisResult, ScriptExportedFile, ScriptLibrary, ScriptRenderedImage, ScriptToolHost, ToolResult } from "../host";
+import type { LibrarySaveResult, ModelAccess, ModelArgs, ScriptAnalysisResult, ScriptExportedFile, ScriptFailedExport, ScriptLibrary, ScriptRenderedImage, ScriptToolHost, ToolResult } from "../host";
 import { confirmedExportModel, exportSourceArgs, describeScriptExports, exportedFileFields, exportsAfterSave, partLibraryExportModel, scriptExportManifest, writeScriptExports } from "./deferred-export";
 import { exportScopeIssue } from "./export-files";
 import { actionReceipt, reviewInput, withActionResult } from "./action-receipt";
@@ -3536,6 +3536,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         let renderedImages: readonly ScriptRenderedImage[] = [];
         let renderNote: string | undefined;
         let exportedFiles: readonly ScriptExportedFile[] = [];
+        const failedFiles: ScriptFailedExport[] = [];
         let exportNote: string | undefined;
         let analysisResults: readonly ScriptAnalysisResult[] = [];
         let writebackPreviewCount = 0;
@@ -3614,6 +3615,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             const target = { project_id: args.project_id, model_id: args.model_id };
             const model = await confirmedExportModel(helpers, extra, target, run.head);
             exportedFiles = await writeScriptExports(helpers, extra, target, model, exportRequests, false, {
+              onFailed: (f) => failedFiles.push(f),
               ...(pinnedSheet ? { pinnedSheet } : {}),
               // A presentation render lives beyond one call. Its presence
               // must not make an unapproved PDF in the batch uncancellable.
@@ -3719,7 +3721,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             ...(linkedNote ? { linked_note: linkedNote } : {}),
             ...(coverage ? { linked_slice_coverage: coverage } : {}),
             ...(run.linkedRevisions ? { linked_revisions: run.linkedRevisions } : {}),
-            ...exportedFileFields(exportedFiles),
+            ...exportedFileFields(exportedFiles, failedFiles),
             ...(plannedExports ? {
               export_manifest: { ...plannedExports, status: payload.apply_with ? "pending_approval" : "not_ready" },
               export_note: "No file was created during preview.",
@@ -3818,6 +3820,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           if (exportedFiles.length > 0) {
             const names = exportedFiles.map((f) => f.fileName).join(", ");
             parts.push(`Exported ${exportedFiles.length} file${exportedFiles.length === 1 ? "" : "s"} (${names}).`);
+          }
+          if (failedFiles.length > 0) {
+            parts.push(`Could not make ${failedFiles.length} optional file${failedFiles.length === 1 ? "" : "s"} (${failedFiles.map((f) => f.request.label).join(", ")}); failed_files says why.`);
           }
           if (renderedImages.length > 0) {
             parts.push(`Rendered ${renderedImages.length} image${renderedImages.length === 1 ? "" : "s"} (attached below).`);
@@ -4853,9 +4858,10 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
                 executeCommand(source, { type: "save_part_types", label: "Export approved library definitions", types: definitions }, { actorId: "script-library-export" }),
               );
               if (!compiled.ok) throw new Error(compiled.error.message);
-              const exported = await writeScriptExports(helpers, extra, args, { ...compiled.model, revision: source.revision }, requestedExports, true);
+              const failed: ScriptFailedExport[] = [];
+              const exported = await writeScriptExports(helpers, extra, args, { ...compiled.model, revision: source.revision }, requestedExports, true, { onFailed: (f) => failed.push(f) });
               files = {
-                ...exportedFileFields(exported),
+                ...exportedFileFields(exported, failed),
                 export_source: {
                   kind: "saved_part_types",
                   parts: items.map((item, index) => {

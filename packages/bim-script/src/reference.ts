@@ -5720,6 +5720,8 @@ export interface ScriptExportRequest {
     | { readonly kind: "sheets"; readonly sheetIds: readonly string[] };
   readonly label: string;
   readonly fileName?: string;
+  /** true: when this file can't be made, the run's other files are still saved and failed_files lists this one with the reason. Default false: one failure saves no file. */
+  readonly optional?: boolean;
   readonly detail?: "fine" | "medium" | "coarse";
   readonly centerAtOrigin?: boolean;
   readonly unit?: "m" | "mm" | "in" | "ft";
@@ -5731,6 +5733,8 @@ export interface ExportModelSpec {
   readonly scope?: "model" | { readonly level: string } | { readonly elements: readonly string[] } | { readonly view: string } | { readonly sheet: string } | { readonly sheets: readonly string[] };
   readonly label?: string;
   readonly fileName?: string;
+  /** true: when this file can't be made, the run's other files are still saved and failed_files lists this one with the reason. Default false: one failure saves no file. */
+  readonly optional?: boolean;
   readonly detail?: "fine" | "medium" | "coarse";
   readonly centerAtOrigin?: boolean;
   readonly unit?: "m" | "mm" | "in" | "ft";

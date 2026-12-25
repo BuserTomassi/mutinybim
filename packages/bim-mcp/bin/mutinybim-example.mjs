@@ -52,6 +52,7 @@ try {
     const kinds = Object.entries(run.kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
     process.stdout.write(`${name}: ${run.label}\n  ${run.steps} edits, applied in one approval (${elapsed} s)\n  the model now has: ${kinds}\n  saved: ${saved}\n`);
   }
+  for (const file of run.failed ?? []) process.stdout.write(`  not exported ${file.target} "${file.label}": ${file.reason}\n`);
   for (const file of run.exported ?? []) {
     process.stdout.write(`  exported ${file.target} "${file.label}": ${file.mime}, ${file.sizeBytes} bytes${file.filePath ? ` at ${file.filePath}` : ""}\n`);
     if (typeof file.metadata?.summary === "string") process.stdout.write(`    ${file.metadata.summary}\n`);

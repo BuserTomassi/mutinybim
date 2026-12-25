@@ -109,6 +109,7 @@ export function showcaseDeliverableMatrix(model: ModelState): readonly Command[]
           "Template | Total Declared | Complete / Waived | Outstanding Action Items | Signature Verification",
           `${matrix.template.id} v${matrix.template.version} | ${matrix.rows.length} | ${matrix.rows.length - matrix.outstanding.length} | ${matrix.outstanding.length} | Issued record PDFs require PE signature at issue`,
           "Editable IFC 4.3: Export IFC (Sheets rail, Issue menu) or run export-ifc. Each lists what the file leaves out and why.",
+          "Several files at once: run export-optional-files. A sheet that can't be printed is named with its reason, and the finished files are kept.",
           "INFO: PE signing applies strictly to immutable issued record drawings and formal calculation deliverables — never to editable BIM models. Run bim_run_script(deliverable-matrix) to evaluate new receipts live.",
         ].join("\n"),
       },

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { BRANCH_SEPARATOR, DEFAULT_SETTINGS, parseBranchModelId, type ModelState } from "@permitzip/bim-kernel";
 import { RENDER_QUALITY_TIER, flythroughFrameCount, type PresentationRenderJob, type ScriptExportRequest } from "@permitzip/bim-script";
-import type { ModelAccess, ModelArgs, PinnedSheetAccess, ScriptExportedFile, ScriptToolHost } from "../host";
+import type { ModelAccess, ModelArgs, PinnedSheetAccess, ScriptExportedFile, ScriptFailedExport, ScriptToolHost } from "../host";
 import { exportScriptRequests } from "./export-files";
 
 type ExportTarget = { readonly project_id: string; readonly model_id?: string };
@@ -23,6 +23,7 @@ export function scriptExportManifest(
       target: r.target,
       scope: r.scope,
       file_name: r.fileName ?? null,
+      ...(r.optional ? { optional: true } : {}),
       options: {
         ...(r.detail === undefined ? {} : { detail: r.detail }),
         ...(r.centerAtOrigin === undefined ? {} : { center_at_origin: r.centerAtOrigin }),
@@ -50,12 +51,13 @@ function renderSettings(job: PresentationRenderJob) {
 /** Plain settings on the approval card. Do not copy a large list of element IDs into MCP elicitation. */
 export function describeScriptExports(requests: readonly ScriptExportRequest[]): string[] {
   return requests.map((r) => {
+    const unlessFails = r.optional ? " If this file can't be made, the others are still saved." : "";
     if (r.render) {
       const where = r.scope.kind === "view" ? `view ${r.scope.viewId}` : "whole model";
       const size = r.render.kind === "still"
         ? `${r.render.width} × ${r.render.height} PNG`
         : `${flythroughFrameCount(r.render.path, r.render.fps)} PNG frames of ${r.render.width} × ${r.render.height} in a ZIP, ${r.render.fps} fps`;
-      return `Render ${JSON.stringify(r.label)} on the server, path traced (${where}, ${size}, ${r.render.samples} samples)${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.`;
+      return `Render ${JSON.stringify(r.label)} on the server, path traced (${where}, ${size}, ${r.render.samples} samples)${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.${unlessFails}`;
     }
     const scope = r.scope.kind === "model" ? "whole model"
       : r.scope.kind === "level" ? `level ${r.scope.levelId}`
@@ -64,29 +66,42 @@ export function describeScriptExports(requests: readonly ScriptExportRequest[]):
       : r.scope.kind === "sheet" ? `sheet ${r.scope.sheetId}`
       : `${r.scope.ids.length} named element(s)`;
     const settings = [r.detail, r.unit, r.upAxis && `${r.upAxis}-up`, r.centerAtOrigin !== undefined && (r.centerAtOrigin ? "centred" : "not centred")].filter(Boolean);
-    return `Export ${JSON.stringify(r.label)} as ${r.target} (${[scope, ...settings].join(", ")})${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.`;
+    return `Export ${JSON.stringify(r.label)} as ${r.target} (${[scope, ...settings].join(", ")})${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.${unlessFails}`;
   });
 }
 
-export function exportedFileFields(files: readonly ScriptExportedFile[]): Record<string, unknown> {
-  if (files.length === 0) return {};
+/** The files saved, and each `optional` one that could not be made. */
+export function exportedFileFields(files: readonly ScriptExportedFile[], failed: readonly ScriptFailedExport[] = []): Record<string, unknown> {
   return {
-    exported_files: files.map((f, index) => ({
-      index: index + 1,
-      label: f.label,
-      target: f.target,
-      file_name: f.fileName,
-      mime: f.mime,
-      size_bytes: f.sizeBytes,
-      sha256: f.sha256,
-      revision: f.revision,
-      scope: f.scope,
-      ...(f.downloadUrl ? { download_url: f.downloadUrl } : {}),
-      ...(f.downloadAuth ? { download_auth: f.downloadAuth } : {}),
-      ...(f.filePath ? { file_path: f.filePath } : {}),
-      ...(f.metadata ? { metadata: f.metadata } : {}),
-    })),
+    ...(files.length > 0 ? { exported_files: exportedFileRows(files) } : {}),
+    ...(failed.length > 0 ? {
+      failed_files: failed.map(({ request, reason }) => ({
+        label: request.label,
+        target: request.target,
+        ...(request.fileName ? { file_name: request.fileName } : {}),
+        scope: request.scope,
+        reason,
+      })),
+    } : {}),
   };
+}
+
+function exportedFileRows(files: readonly ScriptExportedFile[]) {
+  return files.map((f, index) => ({
+    index: index + 1,
+    label: f.label,
+    target: f.target,
+    file_name: f.fileName,
+    mime: f.mime,
+    size_bytes: f.sizeBytes,
+    sha256: f.sha256,
+    revision: f.revision,
+    scope: f.scope,
+    ...(f.downloadUrl ? { download_url: f.downloadUrl } : {}),
+    ...(f.downloadAuth ? { download_auth: f.downloadAuth } : {}),
+    ...(f.filePath ? { file_path: f.filePath } : {}),
+    ...(f.metadata ? { metadata: f.metadata } : {}),
+  }));
 }
 
 /**
@@ -138,7 +153,7 @@ export async function writeScriptExports(
   model: ModelState,
   requests: readonly ScriptExportRequest[],
   approvedWrite: boolean,
-  { pinnedSheet, signal: callerSignal }: { readonly pinnedSheet?: PinnedSheetAccess; readonly signal?: AbortSignal } = {},
+  { pinnedSheet, signal: callerSignal, onFailed }: { readonly pinnedSheet?: PinnedSheetAccess; readonly signal?: AbortSignal; readonly onFailed?: (failed: ScriptFailedExport) => void } = {},
 ): Promise<readonly ScriptExportedFile[]> {
   // Approval commits the export independently of the caller's connection.
   const signal = approvedWrite ? undefined : callerSignal;
@@ -148,8 +163,8 @@ export async function writeScriptExports(
   const issue = helpers.exportDestinationIssue?.(target);
   if (issue) throw new Error(issue);
   return helpers.exportFiles
-    ? helpers.exportFiles(extra, target, model, requests, { approvedWrite, ...(pinnedSheet ? { pinnedSheet } : {}), ...(signal ? { signal } : {}) })
-    : exportScriptRequests(model, requests, signal ? { signal } : {});
+    ? helpers.exportFiles(extra, target, model, requests, { approvedWrite, ...(pinnedSheet ? { pinnedSheet } : {}), ...(signal ? { signal } : {}), ...(onFailed ? { onFailed } : {}) })
+    : exportScriptRequests(model, requests, { ...(signal ? { signal } : {}), ...(onFailed ? { onFailed } : {}) });
 }
 
 /** An optional effect of the existing apply. Never export a rebase, a predicted revision, or the newer head. */
@@ -169,7 +184,9 @@ export function exportsAfterSave(
     try {
       await drawingEngine();
       const model = await confirmedExportModel(helpers, extra, args, { modelId: basis.modelId, revision: saved.revision });
-      return exportedFileFields(await writeScriptExports(helpers, extra, args, model, requests, true));
+      const failed: ScriptFailedExport[] = [];
+      const files = await writeScriptExports(helpers, extra, args, model, requests, true, { onFailed: (f) => failed.push(f) });
+      return exportedFileFields(files, failed);
     } catch (error) {
       return { export_note: `The edit was saved, but file export did not finish: ${error instanceof Error ? error.message : String(error)}` };
     }

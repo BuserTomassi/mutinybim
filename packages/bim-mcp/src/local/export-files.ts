@@ -27,6 +27,7 @@ export function localScriptFileExporter(outDir: string = path.join(/*turbopackIg
       project: { id: args.project_id || safeModel, name: args.model_id || model.modelId || "Building Model" },
       pdfPrinter: printPdfsApart,
       ...(context?.signal ? { signal: context.signal } : {}),
+      ...(context?.onFailed ? { onFailed: context.onFailed } : {}),
       ...(renderer ? { renderer } : {}),
       async persist(artifact) {
         const stamp = now().toISOString().replace(/[:.]/g, "-");

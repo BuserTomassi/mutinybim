@@ -82,6 +82,11 @@ export interface ScriptExportRequest {
   readonly version?: "AC1015" | "AC1018" | "AC1024" | "AC1032";
   /** CAD export mode for model/level/elements scopes: `"3d"` (default) or `"2d"` (flat XY plan projection). */
   readonly mode?: "3d" | "2d";
+  /**
+   * `true`: when this file can't be made, the run's other files are still saved and
+   * `failed_files` lists this one with the reason. Default `false`: one failure saves no file.
+   */
+  readonly optional?: boolean;
   /** Fraction used for ideal-loads dehumidification in an epJSON export. */
   readonly indoorRelativeHumidity?: number;
   /**
@@ -274,6 +279,7 @@ const exportRequestSchema = z
     scope: exportScopeSchema,
     label: z.string().trim().min(1).max(160),
     fileName: z.string().trim().min(1).max(160).optional(),
+    optional: z.boolean().optional(),
     detail: z.enum(["fine", "medium", "coarse"]).optional(),
     centerAtOrigin: z.boolean().optional(),
     unit: z.enum(["m", "mm", "in", "ft"]).optional(),

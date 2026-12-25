@@ -10,7 +10,7 @@ import {
 } from "@permitzip/bim-kernel/formats";
 import { withModelStatePacks, type ModelPackState } from "@permitzip/bim-kernel/packs";
 import { pdfExportIssue, type ScriptExportRequest } from "@permitzip/bim-script";
-import type { ScriptExportedFile } from "../host";
+import type { ScriptExportedFile, ScriptFailedExport } from "../host";
 import { preflightRenders, renderPresentation, type PresentationRenderArtifact, type PresentationRenderOptions, type PresentationRenderer } from "../render/job";
 import { reportLongCallProgress } from "./apply-ledger";
 import { printPdfsHere, requireActivePrint, type PdfPrintJob, type PdfPrinter } from "./print-pdf";
@@ -45,6 +45,11 @@ export interface ExportScriptRequestsOptions {
    * other people to answer, or, by default, this process, on the calling thread.
    */
   readonly pdfPrinter?: PdfPrinter;
+  /**
+   * Told of each `optional` request whose file could not be made, once the others are saved.
+   * Left out, an `optional` request stops the batch like any other.
+   */
+  readonly onFailed?: (failed: ScriptFailedExport) => void;
   /** Aborts when nobody waits for the files any more. A host leaves it out once a person approved the export. */
   readonly signal?: AbortSignal;
   /** Project metadata passed to `EXPORT_TARGET_POINT` writers. */
@@ -153,6 +158,15 @@ async function ensureTargetLoaded(target: string): Promise<void> {
 
 const isPdfRequest = (req: ScriptExportRequest) => !req.render && (req.scope.kind === "sheets" || req.target === "pdf");
 
+/** No optional PDF starts once a run's optional ones have printed this long. Each is a print of its own, with its own time limit. */
+const OPTIONAL_PDFS_MS = 120_000;
+
+/** Why one file failed, without the writer's "Nothing was written.": the batch's other files are. */
+function failureWords(err: unknown): string {
+  const words = (err instanceof Error ? err.message : String(err)).replace(/\s*\bNothing was (?:written|saved|rendered)\.?/g, "").trim();
+  return words || "The file could not be made.";
+}
+
 const SCOPE_WORDS: Readonly<Record<ExportScopeKind, { readonly writes: string; readonly asked: string }>> = {
   model: { writes: "the whole model", asked: "the whole model" },
   level: { writes: "one level", asked: "one level" },
@@ -201,6 +215,11 @@ function loadedScopeIssue(model: ModelPackState, requests: readonly ScriptExport
  * request is built before any is persisted, so any other refusal (an unknown
  * target, a sheet that isn't there) also stops the batch with no file written,
  * and the refusal's "Nothing was written" stays true (#800).
+ *
+ * A request marked `optional` that can't be built is left out, the others are
+ * saved, and `opts.onFailed` is told why (#1958). Three things still stop the whole
+ * batch: a request no format could ever write, a caller who left, and a linked
+ * source the host won't read (`loadBackgrounds`).
  */
 export async function exportScriptRequests(
   model: ModelState,
@@ -237,10 +256,24 @@ export async function exportScriptRequests(
       ...(req.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: req.indoorRelativeHumidity } : {}),
     },
   });
-  /** The batch's PDFs, drawn together at the first one so a renderer is sent the model once. */
+  const mayFail = (req: ScriptExportRequest) => req.optional === true && opts.onFailed !== undefined;
+  /** Set when the host refuses a linked source: that stops the batch, whichever file asked. */
+  let sourceRefused = false;
+  const { loadBackgrounds: hostBackgrounds } = opts;
+  const loadBackgrounds: ExportScriptRequestsOptions["loadBackgrounds"] = hostBackgrounds && (async (views, signal) => {
+    try {
+      return await hostBackgrounds(views, signal);
+    } catch (err) {
+      // A print that ran out of time aborts its reads: that is the file's failure, not the source's.
+      if (!signal?.aborted) sourceRefused = true;
+      throw err;
+    }
+  });
+  /** The batch's required PDFs, drawn together at the first one so a renderer is sent the model once. An optional one is drawn alone. */
   let printed: ExportedArtifact[] | undefined;
-  const print = async (): Promise<ExportedArtifact[]> => {
-    const jobs = requests.filter(isPdfRequest).map((req): PdfPrintJob => {
+  let optionalPrintsFrom: number | undefined;
+  const print = async (pdfs: readonly ScriptExportRequest[]): Promise<ExportedArtifact[]> => {
+    const jobs = pdfs.map((req): PdfPrintJob => {
       const { model: _model, ...input } = inputOf(req);
       return { input, ...(req.scope.kind === "sheets" ? { sheetIds: req.scope.sheetIds } : {}) };
     });
@@ -248,11 +281,11 @@ export async function exportScriptRequests(
     // A long set answers a tool call as a long render does: pending, then read back.
     reportLongCallProgress({ done: rendered / Math.max(1, renders), message: `Printing ${sheets} sheet${sheets === 1 ? "" : "s"} to PDF on the server.` });
     return [...await (opts.pdfPrinter ?? printPdfsHere)(shared, jobs, {
-      ...(opts.loadBackgrounds ? { loadBackgrounds: opts.loadBackgrounds } : {}),
+      ...(loadBackgrounds ? { loadBackgrounds } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     })];
   };
-  for (const req of requests) {
+  const build = async (req: ScriptExportRequest): Promise<(typeof built)[number]> => {
     if (req.render) {
       // A presentation render: path traced in a render job from this saved revision, not written by an export target.
       // Its progress reaches a long tool call (pending answers, MCP progress notifications) and the host's own hook.
@@ -263,22 +296,36 @@ export async function exportScriptRequests(
         opts.render?.onProgress?.(fraction);
       };
       const render = await (opts.renderer ?? renderPresentation)(shared, req, { ...opts.render, onProgress });
-      built.push({ req, artifact: renderArtifact(shared, req, render, timeStamp), render });
-      continue;
+      return { req, artifact: renderArtifact(shared, req, render, timeStamp), render };
     }
     if (isPdfRequest(req)) {
-      printed ??= await print();
-      const artifact = printed.shift();
+      let artifact: ExportedArtifact | undefined;
+      if (mayFail(req)) {
+        optionalPrintsFrom ??= Date.now();
+        if (Date.now() - optionalPrintsFrom > OPTIONAL_PDFS_MS) throw new Error("The run's other optional PDFs used the time a run may print for. Print this one in a run of its own.");
+        [artifact] = await print([req]);
+      } else {
+        printed ??= await print(requests.filter((r) => isPdfRequest(r) && !mayFail(r)));
+        artifact = printed.shift();
+      }
       if (!artifact) throw new Error("A PDF is missing from the print. Nothing was written.");
-      built.push({ req, artifact });
-      continue;
+      return { req, artifact };
     }
     await ensureTargetLoaded(req.target);
-    built.push({ req, artifact: exportTo(req.target, inputOf(req)) });
+    return { req, artifact: exportTo(req.target, inputOf(req)) };
+  };
+  const failed: ScriptFailedExport[] = [];
+  for (const req of requests) {
+    try {
+      built.push(await build(req));
+    } catch (err) {
+      if (!mayFail(req) || sourceRefused || opts.signal?.aborted) throw err;
+      failed.push({ request: req, reason: failureWords(err) });
+    }
   }
   // A printer may finish after cancellation, or another export in the batch
   // may take time. Check once before the first write, never between files.
-  if (printed) requireActivePrint(opts.signal);
+  if (requests.some(isPdfRequest)) requireActivePrint(opts.signal);
   for (const { req, artifact, render } of built) {
     const bytes = artifact.bytes;
     const mime = artifact.row.mediaType;
@@ -322,6 +369,7 @@ export async function exportScriptRequests(
       },
     });
   }
+  for (const f of failed) opts.onFailed?.(f);
   return out;
 }
 

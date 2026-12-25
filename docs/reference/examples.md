@@ -23069,6 +23069,44 @@ export default defineScript({
 });
 ```
 
+## Keep the finished files when one export fails
+
+Write the saved model as IFC and each of up to four sheets as its own PDF. The IFC is required; a sheet that can't be printed is named in failed_files with the reason, and the other files are still saved.
+
+Run it: `npm run example -- export-optional-files`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/export-optional-files.ts`](../../packages/bim-script/examples/export-optional-files.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Several files in one run, keeping the finished ones when another fails.
+ *
+ * Without `optional`, one file that can't be made saves none of them. Here the
+ * IFC is required, and each sheet PDF is `optional`: if a sheet can't be
+ * printed, the IFC and the other sheets are still saved. `exported_files`
+ * lists what was saved and `failed_files` what wasn't, with the reason.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- export-optional-files --showcase`.
+ */
+import { defineScript, documents } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["sheet"] },
+  parameters: {},
+  run(ctx) {
+    if (ctx.model.ofKind("level").length === 0) {
+      ctx.report("File set", "Save at least one level to try this example.");
+      return;
+    }
+    documents.exportModel(ctx, { format: "ifc", fileName: "model.ifc" });
+    for (const sheet of ctx.model.ofKind("sheet").slice(0, 4)) {
+      documents.exportModel(ctx, { format: "pdf", scope: { sheet: sheet.id }, fileName: `${sheet.number}.pdf`, optional: true });
+    }
+  },
+});
+```
+
 ## Export the model as IFC 4.3
 
 Write the saved model as one IFC 4.3 file, with what it holds and each kind of record it left out, and why, in metadata.skipped.

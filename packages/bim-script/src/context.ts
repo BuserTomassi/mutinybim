@@ -902,6 +902,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         scope: cleanScope,
         label: cleanLabel,
         ...(request.fileName?.trim() ? { fileName: request.fileName.trim().slice(0, 160) } : {}),
+        ...(request.optional === true ? { optional: true } : {}),
         ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.centerAtOrigin !== undefined ? { centerAtOrigin: request.centerAtOrigin } : {}),
         ...(request.unit !== undefined ? { unit: request.unit } : {}),

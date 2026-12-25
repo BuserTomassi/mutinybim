@@ -100,6 +100,13 @@ export interface ScriptExportedFile {
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+/** An `optional` export request whose file could not be made, beside the files that were. */
+export interface ScriptFailedExport {
+  readonly request: ScriptExportRequest;
+  /** Why, in words. Never says nothing was written: other files may have been. */
+  readonly reason: string;
+}
+
 /** Host hook that writes authorized `ctx.export` / `documents.exportModel` requests to downloadable files. */
 export type ScriptFileExporter = (
   extra: unknown,
@@ -111,6 +118,11 @@ export type ScriptFileExporter = (
     readonly pinnedSheet?: PinnedSheetAccess;
     /** Aborts when the caller stops waiting for a run's files. Never given for an approved export, which carries on. */
     readonly signal?: AbortSignal;
+    /**
+     * Told of each `optional` request whose file could not be made. A host passes it to
+     * `exportScriptRequests`; one that doesn't keeps every batch all or nothing.
+     */
+    readonly onFailed?: (failed: ScriptFailedExport) => void;
   },
 ) => Promise<readonly ScriptExportedFile[]>;
 

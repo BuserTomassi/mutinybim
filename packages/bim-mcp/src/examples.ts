@@ -34,6 +34,8 @@ export interface ExampleRun {
   readonly report?: readonly ScriptReport[];
   /** Files the approved apply, or an export-only run, exported (`ctx.export`): the local host writes each one and names its path. */
   readonly exported?: readonly ExampleExportedFile[];
+  /** `optional` files that could not be made, with the reason. */
+  readonly failed?: readonly ExampleFailedFile[];
 }
 
 /** One file an example's apply exported, as `exported_files` reports it. */
@@ -46,6 +48,15 @@ export interface ExampleExportedFile {
   readonly filePath?: string;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
+
+/** One `optional` file an example's export could not make, as `failed_files` reports it. */
+export interface ExampleFailedFile {
+  readonly label: string;
+  readonly target: string;
+  readonly reason: string;
+}
+
+const failedFiles: z.ZodType<readonly ExampleFailedFile[]> = z.array(z.object({ label: z.string(), target: z.string(), reason: z.string() }));
 
 const exportedFiles = z.array(z.object({
   label: z.string(),
@@ -171,6 +182,7 @@ export async function runExample(source: string, options: { readonly repoRoot: s
   // An export-only script writes the saved revision in its run: its files come in the preview, with nothing to apply.
   const files = run.applied?.exported_files ?? run.preview?.exported_files;
   const exported = files === undefined ? [] : exportedFiles.parse(files);
+  const failed = failedFiles.parse(run.applied?.failed_files ?? run.preview?.failed_files ?? []);
   return {
     ...(savedPartIds ? { savedPartIds } : {}),
     label: String(run.preview?.label ?? (savedPartIds ? "Saved to temporary example library" : "")),
@@ -179,6 +191,7 @@ export async function runExample(source: string, options: { readonly repoRoot: s
     kinds,
     ...(previewReport && (reported || previewReport.length > 0) ? { report: previewReport } : {}),
     ...(exported.length ? { exported } : {}),
+    ...(failed.length ? { failed } : {}),
   };
 }
 

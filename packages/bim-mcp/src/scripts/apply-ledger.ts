@@ -197,7 +197,7 @@ export function refusedReplay(state: "pending" | "ended" | "unknown"): ToolResul
   });
 }
 
-interface Receipt { readonly action?: unknown; readonly status?: unknown; readonly kind?: unknown; readonly revision?: unknown; readonly exported_files?: unknown }
+interface Receipt { readonly action?: unknown; readonly status?: unknown; readonly kind?: unknown; readonly revision?: unknown; readonly exported_files?: unknown; readonly failed_files?: unknown }
 
 function receiptOf(result: ToolResult): Receipt {
   const first = result.content[0];
@@ -482,7 +482,7 @@ export function createApplyLedger(options: ApplyLedgerOptions = {}): ApplyLedger
         clearTimeout(entry.alone);
         if (running.get(call.key) === entry) running.delete(call.key);
         const { answeredPending } = entry;
-        if (!answeredPending && (tool !== "bim_apply_output" || !onlyARetry(result, call) || receiptOf(result).exported_files !== undefined)) return;
+        if (!answeredPending && (tool !== "bim_apply_output" || !onlyARetry(result, call) || receiptOf(result).exported_files !== undefined || receiptOf(result).failed_files !== undefined)) return;
         ended.set(call.key, { answeredPending, access: entry.access, callerId: entry.callerId, result, at: now(), applyId: entry.id });
         forget();
         if (!answeredPending) return;
