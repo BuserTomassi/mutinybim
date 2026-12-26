@@ -739,7 +739,7 @@ export const viewCommandSchemas = [
   z.object({
     type: z.literal("set_view_crop"),
     viewId: id,
-    /** The crop box in the view's own frame: plan mm; sections along-cut mm by elevation mm. */
+    /** The crop box in the view's own frame: plan mm; sections along-cut mm from the drawing's left end by elevation mm. */
     crop: crop.optional(),
     /** Optional custom closed polygon crop boundary (model mm, >= 3 vertices); null clears back to rectangular crop. */
     cropPolygon: z.array(vec2).min(3).max(200).nullable().optional(),

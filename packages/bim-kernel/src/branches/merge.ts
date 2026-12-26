@@ -174,6 +174,7 @@ function mergeObjectThreeWay(
   skipIgnoredTopLevel: boolean,
   derivedKeys?: ReadonlySet<string>,
   viewProps = false,
+  reviewReverts = false,
 ): Record<string, unknown> {
   const keys = new Set<string>([...Object.keys(baseObj), ...Object.keys(oursObj), ...Object.keys(theirsObj)]);
   const out: Record<string, unknown> = {};
@@ -198,6 +199,13 @@ function mergeObjectThreeWay(
       continue;
     }
     if (!oursChanged) {
+      // The target touched this record, but the prior source line cannot be verified.
+      // A field equal to the fork may be a deliberate restoration after landing.
+      if (reviewReverts) {
+        conflicts.push({ path, base: bv ?? null, ours: ov ?? null, theirs: tv ?? null });
+        if (oHas) out[key] = ov;
+        continue;
+      }
       if (tHas) out[key] = tv;
       continue;
     }
@@ -205,9 +213,11 @@ function mergeObjectThreeWay(
       if (oHas) out[key] = ov;
       continue;
     }
+    // One member of a set or map may have been deliberately restored
+    // even though the rest of the field differs from the fork.
     if (viewProps && key === "hiddenElementIds") {
       const ids = mergeHiddenIds(bv, ov, tv);
-      if (ids) {
+      if (ids && (!reviewReverts || sameValue(ids, ov))) {
         if (ids.length) out[key] = ids;
         continue;
       }
@@ -217,19 +227,19 @@ function mergeObjectThreeWay(
     const partLinks = skipIgnoredTopLevel && baseObj.kind === "part" && key === "links";
     if (partLinks || (viewProps && key === "references")) {
       const entries = mergeById(bv, ov, tv);
-      if (entries) {
+      if (entries && (!reviewReverts || sameValue(entries, ov))) {
         if (!partLinks || Object.keys(entries).length) out[key] = entries;
         continue;
       }
     }
     if (skipIgnoredTopLevel && baseObj.kind === "view" && key === "props" &&
         (bv === undefined || isPlainRecord(bv)) && isPlainRecord(ov) && isPlainRecord(tv)) {
-      out[key] = mergeObjectThreeWay(bv ?? {}, ov, tv, path, conflicts, false, undefined, true);
+      out[key] = mergeObjectThreeWay(bv ?? {}, ov, tv, path, conflicts, false, undefined, true, reviewReverts);
       continue;
     }
     // Both sides changed this key differently — recurse into nested plain maps (`values`, `props`, `fields`)
     if (isPlainRecord(bv) && isPlainRecord(ov) && isPlainRecord(tv) && (key === "values" || key === "props" || key === "fields" || key === "typeValues")) {
-      out[key] = mergeObjectThreeWay(bv, ov, tv, path, conflicts, false);
+      out[key] = mergeObjectThreeWay(bv, ov, tv, path, conflicts, false, undefined, false, reviewReverts);
       continue;
     }
     conflicts.push({ path, base: bv ?? null, ours: ov ?? null, theirs: tv ?? null });
@@ -740,6 +750,7 @@ export function threeWayMerge(
   connections?: { readonly branch: ConnectionChanges; readonly main: ConnectionChanges },
   mainElements?: Iterable<BimElement>,
   sides?: MergeSideNames,
+  reviewReverts = false,
 ): ThreeWayMerge {
   const { r: receiving, i: incoming, onI: onIncoming } = sideNames(sides);
   const mainSet: ReadonlySet<ElementId> = changedOnMain instanceof Set ? changedOnMain : new Set(changedOnMain);
@@ -800,6 +811,16 @@ export function threeWayMerge(
     // touched this id. Restoring a document still needs the duplicate checks.
     const ours = mainSet.has(id) ? main(id) : baseEl;
     if (ours === baseEl || content(baseEl) === content(ours)) {
+      // After a source rebase we may be comparing from before a prior landing.
+      // A net-zero edit can then be the target removing work it received.
+      if (reviewReverts && mainSet.has(id)) {
+        conflicts.push({
+          elementId: id,
+          kind: ours === null ? "deleted_on_main" : "both_modified",
+          words: `${receiving} restored ${id} to its earlier state. The previous merge base cannot be verified. Keep that choice or explicitly accept the change from ${incoming}.`,
+        });
+        continue;
+      }
       if (isNewlyAddedLiveRecord(baseEl, theirs) && theirs !== null) {
         if (theirs.kind === "view" && theirs.viewType === "schedule") {
           const dup = findDuplicateScheduleView(theirs, [...mainScheduleViewById.values()]);
@@ -885,6 +906,8 @@ export function threeWayMerge(
         fieldConflicts,
         true,
         derivedKeys,
+        false,
+        reviewReverts,
       ) as unknown as BimElement;
       if (fieldConflicts.length === 0) {
         if (content(mergedRecord) === content(ours)) {
@@ -1256,6 +1279,7 @@ export function threeWayMergeSettings(
   theirs: ModelSettings,
   resolutions: readonly MergeResolution[] = [],
   sides?: MergeSideNames,
+  reviewRestoredKeys?: ReadonlySet<string>,
 ): SettingsMergeResult {
   const resList = resolutions.filter((r) => r.elementId === MODEL_SETTINGS_MERGE_ID && hasMergeResolutionValue(r));
   const wholeRes = resList.find((r) => !r.field);
@@ -1280,7 +1304,7 @@ export function threeWayMergeSettings(
       else delete rawOut[key];
       continue;
     }
-    if (!oChanged) {
+    if (!oChanged && !reviewRestoredKeys?.has(key)) {
       if (theirs[key] !== undefined) rawOut[key] = theirs[key];
       else delete rawOut[key];
       changedKeys.push(key);

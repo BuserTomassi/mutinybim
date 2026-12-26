@@ -102,7 +102,7 @@ export function showcaseBeamConcreteSheet(model: ModelState): readonly Command[]
       viewId: BEAM_CONCRETE_SECTION_VIEW,
       name: "Precast bay section across the tie beams",
       viewType: "section",
-      crop: { min: { x: 0, y: -1 * FT }, max: { x: 80 * FT, y: 22 * FT } },
+      crop: { min: { x: 6 * FT, y: -1 * FT }, max: { x: 86 * FT, y: 22 * FT } },
       props: {
         scale: 96,
         discipline: "structure",

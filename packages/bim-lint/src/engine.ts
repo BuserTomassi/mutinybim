@@ -3,7 +3,7 @@ import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { REACH_ZONE_RULES } from "./clearance-reach";
 import { aabbOverlap, growAabb, p3, unionAabb, type Aabb } from "./geometry/convex";
 import { IndexState, pointInPolygon, surfaceHoldsUp, type BodyRecord, type Surface } from "./index-state";
-import { findingId, ruleNotChecked, rulesFor, type RuleContext, type RuleDef, type RuleNotChecked } from "./rules/registry";
+import { clashComparisonKey, findingId, ruleNotChecked, rulesFor, type RuleContext, type RuleDef, type RuleNotChecked } from "./rules/registry";
 import { effectiveLintConfig, ruleSettingSources, severitySetBy } from "./settings";
 import { activeLintRules } from "./rules";
 import { elementName, elementShape, isSweptElbow, openingVoidBox } from "./shapes";
@@ -539,7 +539,12 @@ export class LintEngine {
       const sources = ruleSettingSources(model, given.config);
       out = out.map((f) => (f.severityFrom === undefined ? f : { ...f, setBy: (sources[f.rule] ?? []).filter((s) => severitySetBy(s, f.rule, model, given.config)) }));
     }
-    out.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    out.sort((a, b) => {
+      const order = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      if (order) return order;
+      const left = clashComparisonKey(a), right = clashComparisonKey(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
     return out;
   }
 
@@ -848,8 +853,9 @@ export class LintEngine {
         const { subject: said, ...rest } = f;
         const subject = said?.trim();
         const id = findingId(f.rule, elementIds, linked ?? [], subject);
-        if (found.has(id)) return;
-        found.set(id, { ...rest, id, elementIds, ...(linked ? { linked } : {}), ...(subject ? { subject } : {}) });
+        const key = linked?.length ? clashComparisonKey({ id, linked, ruleVersion: f.ruleVersion }) : id;
+        if (found.has(key)) return;
+        found.set(key, { ...rest, id, elementIds, ...(linked ? { linked } : {}), ...(subject ? { subject } : {}) });
       },
     };
   }

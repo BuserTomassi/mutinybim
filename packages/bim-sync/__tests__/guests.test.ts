@@ -79,6 +79,7 @@ test("a guest may send four kinds of message, and every other kind there is does
     interest: { interest: { areas: [{ level: "*" }] } },
     schedule_open: { subscriptionId: "s1", target: { viewId: "v1" }, window: { from: 0, to: 10 } },
     undo_history: { requestId: "r1", revision: 1 },
+    branch_list: { requestId: "r6" },
     state_at: { requestId: "r2", model: "main", revision: 0, ids: [] },
     read_save_receipt: { idempotencyKey: "guest-1", commandDigest: "0".repeat(16) },
     asks_listen: { requestId: "r3", waitMs: 0 },
@@ -94,7 +95,7 @@ test("a guest may send four kinds of message, and every other kind there is does
     expect(a.heard).toEqual([]);
   }
   expect(clientMessageSchema.safeParse({ type: "command", ...real.command }).success).toBe(true);
-  for (const type of ["sync", "asks_listen", "ask_report", "ask_approval"]) expect([type, clientMessageSchema.safeParse({ type, ...real[type] }).success]).toEqual([type, true]);
+  for (const type of ["sync", "branch_list", "asks_listen", "ask_report", "ask_approval"]) expect([type, clientMessageSchema.safeParse({ type, ...real[type] }).success]).toEqual([type, true]);
   expect(await head()).toBe(before);
 });
 

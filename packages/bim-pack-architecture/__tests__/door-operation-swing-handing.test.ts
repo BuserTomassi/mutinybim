@@ -150,6 +150,9 @@ describe("arch.door operation, swing, and handing", () => {
     expect(() => encodeGlazingDividers({ vertical: [0.28, 0.36] }, 845, 2100)).not.toThrow();
     const layout = encodeGlazingDividers({ vertical: [0.1] }, 1000, 2100);
     expect(readGlazingDividers(layout, 1000, 2100)).toEqual({ vertical: [0.1] });
+    for (const stored of ['{"vertical":["0.5"]}', '{"horizontal":[null]}', '{"vertical":null}', "[0.5]", "null"]) {
+      expect(readGlazingDividers(stored, 1000, 2100)).toBeNull();
+    }
     const control = bodyOf(makeDoorModel({ "architecture.glazed_leaf": true }, 1, 500));
     for (const stored of [layout, "bad JSON", '{"vertical":"0.5"}', '{"other":[0.5]}', "{}"]) {
       const model = makeDoorModel({ "architecture.glazed_leaf": true, [GLAZING_DIVIDERS_KEY]: stored }, 1, 500);

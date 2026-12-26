@@ -41,6 +41,7 @@ export function approvalConsequencesShowcaseCommands(): readonly Command[] {
         paragraph("5. Decline it. Nothing changes: Level 1 keeps both walls and door D105."),
         paragraph(""),
         paragraph("The consequences come from the staged steps and the model diff. A script reads the same with ctx.consequences()."),
+        paragraph("Once a newer preview of the same script is saved, its older approval page says so, with the revision, and offers no Approve."),
       ],
     },
   ];

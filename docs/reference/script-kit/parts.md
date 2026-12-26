@@ -6,6 +6,7 @@ Making part types: a part's bodies, connectors and parameters.
 
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
+- [`parts.setLeadTime`](#partssetleadtime): Store a lead time on a part type in the model: weeks from order to delivery, where the figure came from (required: a lead time with no source is refused), and optionally its basis rung.
 - [`parts.previewTypeReload`](#partspreviewtypereload): Review one explicitly selected instance before replacing its current project part type with a supplied native library definition.
 - [`parts.typeChangeImpact`](#partstypechangeimpact): Before changing a part type's values (`set_parameters` with `scope: "type"`): every placed part of the type, with each parameter and connector flow, voltage or size that part would read differently, and the parts that would read the same.
 - [`parts.part`](#partspart): Build a part such as a rooftop unit with optional sizes, plan graphics and an assembly of components.
@@ -28,6 +29,68 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`parts.connectorAt`](#partsconnectorat): Reads one connector of a placed part in model terms: its centre (`x`, `y` in plan, `z` above the part's level, `elevation` above project zero), the unit `direction` it faces with its plan `headingDeg` (null facing up or down), its `size` (and, for a rectangular opening, the unit `widthAxis` its width lies along as placed), `domain`, `systemKind`, what it is `joinedTo`, and the part's placement (`part.base` is the base height above the level).
 - [`parts.placement`](#partsplacement): Reads where a placed part stands: `x`, `y` (insertion point in plan), `base` (its base height above its level: `equipment.place`'s `height`, stored as `offsetMm`), `levelId`, `levelElevation`, `baseElevation` above project zero, `rotationDeg` counter-clockwise from east, `typeId` and `mark`.
 - [`parts.setConnectorDisposition`](#partssetconnectordisposition): Marks one connector on a placed part as intentionally open (`open_as_designed`, `capped`, or `future`) with an optional reason.
+
+## parts.setLeadTime
+
+Store a lead time on a part type in the model: weeks from order to delivery, where the figure came from (required: a lead time with no source is refused), and optionally its basis rung. Kept on the type as type values; every other value and the geometry are kept.
+
+```ts
+setLeadTime(ctx: ScriptContext, partTypeRef: string, input: LeadTimeInput): { readonly typeId: string }
+```
+
+Topics: lead time, long lead, procurement, bill of materials, part type, basis
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A bill of materials by product type, with long-lead flags and linked cut
+ * sheets. Two equipment types are placed: a switchboard with its
+ * manufacturer, model and a cut sheet reference, and a generic exhaust fan
+ * with no product chosen. A person enters the switchboard's lead time with
+ * where the figure came from (here a synthetic quote); the read and the
+ * schedule both flag it long-lead because it is over the 12 weeks the script
+ * gives. The fan reads "Generic, not selected" and has no lead time: none is
+ * guessed, and a lead time with no source is refused.
+ */
+import { building, defineScript, documents, equipment, parts, schedule, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["part", "part_type", "submittal"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: a bill of materials by product type with a long-lead flag from a stored lead time." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+
+    const board = parts.part("Switchboard", { category: "electrical_equipment", type: "800 A, synthetic" });
+    board.box({ length: units.mm(1500), width: units.mm(600), height: units.mm(2200) });
+    board.param("manufacturer", { label: "Manufacturer", value: "Example Electric" });
+    board.param("model_number", { label: "Model / series", value: "SB-800" });
+    board.param("cut_sheet", { label: "Manufacturer literature", value: "cut-sheet:example-sb-800" });
+    const fan = parts.part("Exhaust fan", { category: "mechanical_equipment", type: "Generic, 500 cfm" });
+    fan.box({ length: units.mm(600), width: units.mm(600), height: units.mm(400) });
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.switchboard", definition: board.build() }, { typeId: "example.exhaust-fan", definition: fan.build() }] });
+
+    equipment.place(ctx, { level, type: "example.switchboard", at: { x: units.mm(0), y: units.mm(0) }, mark: "SB-1" });
+    equipment.place(ctx, { level, type: "example.switchboard", at: { x: units.mm(3000), y: units.mm(0) }, mark: "SB-2" });
+    equipment.place(ctx, { level, type: "example.exhaust-fan", at: { x: units.mm(0), y: units.mm(4000) }, mark: "EF-1" });
+
+    // Entered by a person, with its source. No source: refused.
+    parts.setLeadTime(ctx, "example.switchboard", { weeks: 30, source: "Synthetic quote Q-100 (example)", basis: "selected" });
+
+    const bom = schedule.billOfMaterials(ctx, { longLeadOver: { weeks: 12 } });
+    ctx.report("Bill of materials", bom.rows.map((r) => ({ type: r.label, quantity: r.quantity, product: r.product, cutSheet: r.cutSheet, leadTimeWeeks: r.leadTime?.weeks ?? null, longLead: r.longLead })));
+    ctx.report("Not selected", bom.notSelected);
+
+    const view = documents.billOfMaterialsSchedule(ctx, { name: "Bill of materials", longLeadOver: { weeks: 12 } });
+    ctx.report("Schedule", view);
+  },
+});
+```
+
+</details>
 
 ## parts.previewTypeReload
 

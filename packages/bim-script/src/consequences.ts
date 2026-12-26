@@ -109,7 +109,8 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "set_part_position": "geometry", "set_pipe_sizes": "geometry", "set_project_origin": "geometry",
   "set_slab_edge_thickening": "geometry", "set_slope": "geometry", "set_straight_slider": "geometry",
   "set_survey_point": "geometry", "set_true_north": "geometry", "set_wall_end_attachment": "geometry",
-  "slide_branch": "geometry", "split_run": "geometry", "stretch_to_side": "geometry", "swap_fitting": "geometry",
+  "slide_branch": "geometry", "split_run": "geometry", "stretch_to_side": "geometry",
+  "struct.set_w_beam_section": "geometry", "swap_fitting": "geometry",
   "sync_levels": "geometry", "trim_extend_runs": "geometry",
   // property
   "add_link_members": "property", "answer_question": "property", "apply_construction_stage_date_rebase": "property",
@@ -247,7 +248,7 @@ const BOOKKEEPING: ReadonlySet<string> = new Set(["version", "authoredRev", "sch
 const GEOMETRY_FIELDS: ReadonlySet<string> = new Set([
   "start", "end", "position", "origin", "location", "at", "points", "path", "polygon", "boundary", "outline", "vertices",
   "rotation", "rotationDeg", "angleDeg", "angle", "levelId", "level", "storeyId", "placement", "geometry", "transform",
-  "bodyProfile", "endAttachments", "profile", "slope", "size", "width", "height", "depth", "length", "thickness", "diameter",
+  "bodyProfile", "endAttachments", "profile", "sectionName", "slope", "size", "width", "height", "depth", "length", "thickness", "diameter",
   "baseSurface", "topSurface", "hostId", "anchor", "crop", "cropBox", "camera",
 ]);
 
@@ -547,7 +548,8 @@ function geometrySummary(before: BimElement, after: BimElement, changes: readonl
 
 function nameOf(el: BimElement): string | undefined {
   const n = (el as { name?: unknown }).name;
-  return typeof n === "string" && n.length > 0 ? clip(n) : undefined;
+  if (typeof n === "string" && n.length > 0) return clip(n);
+  return "sectionName" in el && el.sectionName ? clip(el.sectionName) : undefined;
 }
 
 function idsToCompare(input: ConsequenceInput): string[] {
@@ -694,6 +696,9 @@ export function consequenceHeading(g: ConsequenceGroup): string {
   const ops = g.operations.map((o) => `${o.type}${o.count > 1 ? ` ×${o.count}` : ""}`).join(", ");
   const head = g.family === "delete" ? `DELETES ${plural(g.elements, "element")}`
     : g.family === "export" ? `EXPORTS ${plural(g.files?.length ?? 0, "file")} after saving`
+    // A resize during creation is a step, while the element itself counts once under create.
+    : g.family === "geometry" && g.elements === 0 && g.operations.length > 0
+      ? `${g.label}: ${plural(g.operations.reduce((count, op) => count + op.count, 0), "step")}`
     : g.family === "revert" && g.elements === 0 ? g.label
     : `${g.label}: ${plural(g.elements, "element")}`;
   return `${head}${ops ? ` (${ops})` : ""}`;

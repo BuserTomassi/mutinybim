@@ -450,6 +450,16 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
     expect(oneText.warnings).toEqual([]);
   });
 
+  it("reads pdf.js flat path buffers and skips a path without one", () => {
+    const OPS = { save: 10, restore: 11, transform: 12, moveTo: 13, lineTo: 14, curveTo: 15, curveTo2: 16, curveTo3: 17, closePath: 18, rectangle: 19, constructPath: 91 };
+    const path = [0, 72, 72, 1, 288, 72, 1, 288, 144, 4];
+    const read = (buffer: unknown) => extractPdfVectorsFromOps({ fnArray: [OPS.constructPath], argsArray: [[20, [buffer], null]] }, OPS, [], 612, 792).vectors.segments;
+    const expected = [[72, 72, 288, 72, 0], [288, 72, 288, 144, 0], [288, 144, 72, 72, 0]];
+    expect(read(new Float32Array(path))).toEqual(expected);
+    expect(read(path)).toEqual(expected);
+    for (const missing of [null, undefined, 7, {}]) expect(read(missing)).toEqual([]);
+  });
+
   it("keeps a pinned PDF on empty or text-only scan reload, but accepts linework without labels", () => {
     const expectedDigest = "sha256:" + "c".repeat(64);
     const source = { provider: "model.files", ref: "original", format: "pdf" as const, page: 2, name: "Plan.pdf", sourceFileDigest: expectedDigest };

@@ -176,6 +176,14 @@ it("leaves a thin solid out of the shadow maps it can't show in, once asked to, 
   expect(drawn(batch, eye([0, 0, 20], [0, 0, 0])).ids).toHaveLength(6);
 });
 
+it("goes by the shape itself for a shaped solid, whatever size it says it has", () => {
+  const shaped = (id: string, ...size: Vec3Tuple) => ({ ...piece(id, [0, 0, 0], { size: [0.001, 0.001, 0.001], as: "mesh" }), shape: new THREE.BoxGeometry(...size) });
+  const batch = batchOf([shaped("rail", 6, 0.02, 0.02), shaped("panel", 2, 1, 0.02)]);
+  batch.leaveOutThin = true;
+  const sun = new THREE.OrthographicCamera(-50, 50, 50, -50, -50, 50);
+  expect(drawn(batch, sun, { mapWidth: 1000 }).ids).toEqual(["panel"]);
+});
+
 describe("finding one of many", () => {
   const ramp = new THREE.BoxGeometry(1, 1, 1).rotateZ(Math.PI / 4);
   const down = (x: number) => new THREE.Raycaster(new THREE.Vector3(x, 10, 0), new THREE.Vector3(0, -1, 0));

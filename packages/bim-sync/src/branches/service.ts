@@ -7,12 +7,14 @@ import {
   mergeResolutionWords,
   asElementId,
   branchAcceptsEdits,
+  branchApprovalsOf,
   branchClosedMessage,
   branchModelId,
   forkSteps,
   mergeIntoPlanHasWrites,
   parseBranchModelId,
   summarizeChangeset,
+  type BranchApprovals,
   type BranchBase,
   type BranchRef,
   type HistoryCommitSummary,
@@ -56,6 +58,8 @@ export interface BranchServiceOptions {
   readonly branch?: BranchRef | null;
   /** The model as it stands (round 9 `coverage_check` reads classes, systems and sheets from it). Absent: coverage isn't served. */
   readonly head?: () => Promise<ModelState>;
+  /** On a branch: Main as it stands, for the branch approval rule. Absent: the branch list doesn't say it. */
+  readonly mainHead?: () => Promise<ModelState>;
   /** On a branch: pull/rebase Main's latest changes into this open branch, optionally resolving conflicts. */
   readonly rebase?: (
     who: BranchCaller,
@@ -188,8 +192,10 @@ export class BranchService {
     const { requestId } = msg;
     const registry = this.opts.registry;
     switch (msg.type) {
-      case "branch_list":
-        return { type: "branches", requestId, branches: await this.withParents(who.lineage && isLineageStore(registry) ? await this.readableBranches(registry, who.lineage, msg.includeNested === true && this.servesMergeInto()) : await registry.list(this.baseModelId)) };
+      case "branch_list": {
+        const approvals = await this.approvalRule(who);
+        return { type: "branches", requestId, ...(approvals ? { approvals } : {}), branches: await this.withParents(who.lineage && isLineageStore(registry) ? await this.readableBranches(registry, who.lineage, msg.includeNested === true && this.servesMergeInto()) : await registry.list(this.baseModelId)) };
+      }
       case "branch_create": {
         if (!who.canWrite) throw new BranchRefusal(BRANCH_EDIT_REQUIRED);
         const named = await this.namedFork(msg.from, who);
@@ -612,6 +618,29 @@ export class BranchService {
       ...(sourceClosed ? { sourceClosed } : {}),
       message: `Merged ${where} as Rev ${landed.revision} (${counts}).${closeResult}${resolved}`,
     };
+  }
+
+  /** The rule as it holds where this caller is. Undefined when it can't be read, or isn't theirs to read: never a guess. */
+  private async approvalRule(who: BranchCaller): Promise<BranchApprovals | undefined> {
+    const { registry, mainHead, head } = this.opts;
+    const branch = this.branch;
+    const read = branch ? mainHead : head;
+    if (!read) return undefined;
+    try {
+      if (branch && isLineageStore(registry)) {
+        const rows = await registry.rows(this.baseModelId);
+        const row = rows.find((r) => r.lineage.id === branch.branchId);
+        const root = rows.find((r) => r.lineage.parent === null);
+        if (!row || !root) return undefined;
+        // Private, shop and submittal copies ask whatever Main's rule says, so their readers hear only that.
+        if (row.lineage.role !== "proposal") return "each_step";
+        if (who.lineage && !rightsOn(who.lineage.rightsOf([root]), root.lineage.id).has("read")) return undefined;
+      }
+      return branchApprovalsOf((await read()).settings);
+    } catch (err) {
+      console.error("[bim-sync] reading the branch approval rule failed", { modelId: this.opts.modelId, err });
+      return undefined;
+    }
   }
 
   /** Only parent-aware branch lists and explicitly requested history lanes include nested forks. */

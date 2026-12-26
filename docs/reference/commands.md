@@ -252,6 +252,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 | [`struct.delete_wood_design`](#structdelete_wood_design) | add-on |
 | [`struct.save_pad_calc`](#structsave_pad_calc) | add-on |
 | [`struct.save_wood_design`](#structsave_wood_design) | add-on |
+| [`struct.set_w_beam_section`](#structset_w_beam_section) | add-on |
 | [`supersede_determination`](#supersede_determination) | kernel |
 | [`swap_fitting`](#swap_fitting) | kernel |
 | [`sync_levels`](#sync_levels) | kernel |
@@ -2153,6 +2154,18 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - input: object
 - savedAt: string
 - revision: string
+
+## struct.set_w_beam_section
+
+- beam_id: string
+- designation: string
+- mode: "initial"|"reoptimize"|"manual_override"
+- run_key: string
+- catalogue_publication: string
+- catalogue_release: string
+- reason: string
+- design_input?: { beam_id: string; catalogue: { id: string; slot: string; name: string; columns: {…}[]; rows: number|string|null[][]; citation: {…}; stages?: string[] }; candidate_designations?: string[]; fy_ksi: number; e_ksi: number; unbraced_length_ft: number; c_b?: number; restraints: { support_rotation: "restrained"|"unrestrained"; segment_ends: "both_ends_lateral_or_twist_braced"|"other_or_unknown"; load_height: "shear_center"|"compression_flange"|"other_or_unknown"; bending_axis: "major"|"minor"; support_condition: "simple_span"|"other_or_unknown"; composite_action: "none"|"present_or_unknown"; other_actions: "none"|"present_or_unknown"; section_condition: "intact"|"modified_or_unknown"; web_transverse_stiffeners: "none"|"present" }; service_loads_complete: boolean; service_dead: { uniform_plf: number; point_loads?: {…}[] }; service_live: { uniform_plf: number; point_loads?: {…}[] }; service_equipment: { uniform_plf: number; point_loads?: {…}[] }; live_limit_denominator: number; total_limit_denominator: number; strength_self_weight_factor: number; design_basis: "LRFD"; mu_excluding_self_weight_kip_ft: number; vu_excluding_self_weight_kip: number } | { beam_id: string; catalogue: { id: string; slot: string; name: string; columns: {…}[]; rows: number|string|null[][]; citation: {…}; stages?: string[] }; candidate_designations?: string[]; fy_ksi: number; e_ksi: number; unbraced_length_ft: number; c_b?: number; restraints: { support_rotation: "restrained"|"unrestrained"; segment_ends: "both_ends_lateral_or_twist_braced"|"other_or_unknown"; load_height: "shear_center"|"compression_flange"|"other_or_unknown"; bending_axis: "major"|"minor"; support_condition: "simple_span"|"other_or_unknown"; composite_action: "none"|"present_or_unknown"; other_actions: "none"|"present_or_unknown"; section_condition: "intact"|"modified_or_unknown"; web_transverse_stiffeners: "none"|"present" }; service_loads_complete: boolean; service_dead: { uniform_plf: number; point_loads?: {…}[] }; service_live: { uniform_plf: number; point_loads?: {…}[] }; service_equipment: { uniform_plf: number; point_loads?: {…}[] }; live_limit_denominator: number; total_limit_denominator: number; strength_self_weight_factor: number; design_basis: "ASD"; ma_excluding_self_weight_kip_ft: number; va_excluding_self_weight_kip: number }
+- expected_current_section?: string | null
 
 ## supersede_determination
 

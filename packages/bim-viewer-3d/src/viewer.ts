@@ -337,7 +337,7 @@ function shadeBatch(batch: SolidBatch, shaded: boolean): void {
   const [first] = batch.solids;
   batch.receiveShadow = shaded || first?.shape === "mesh";
   batch.castShadow = batch.receiveShadow && castsShadow(first?.group);
-  batch.leaveOutThin = shaded && first?.shape !== "mesh";
+  batch.leaveOutThin = shaded;
 }
 
 /** A drawing view's visual style, as the live model shows it. */

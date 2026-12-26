@@ -280,7 +280,7 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe) {
       // On whatever they stand on. Someone off the ground is looked under, and one aboard something stands on that.
       const off = p.stance === "air" || climbed !== null;
       if (!root.visible || driver) shadow?.hide();
-      else shadow?.lay(root.position, off ? wardrobe?.floorUnder(root.position) ?? null : root.position.y, root.rotation.y, figure.spread);
+      else shadow?.lay(root.position, off ? wardrobe?.floorUnder(root.position) ?? null : root.position.y, root.rotation.y, figure.spread, figure.touches);
       if (tag) {
         const h = THREE.MathUtils.clamp(distance * .032, .12, .68);
         // Over the roof of what they drive, where it can be read.

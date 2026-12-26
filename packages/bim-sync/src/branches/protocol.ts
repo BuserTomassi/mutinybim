@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { mergeResolutionInputSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema } from "@permitzip/bim-kernel";
-import type { BimElement, BranchBase, BranchRef, Changeset, HistoryCommitSummary, MergeConflict, MergeResolutionOutcome, SavedVersion } from "@permitzip/bim-kernel";
+import type { BimElement, BranchApprovals, BranchBase, BranchRef, Changeset, HistoryCommitSummary, MergeConflict, MergeResolutionOutcome, SavedVersion } from "@permitzip/bim-kernel";
 import { coverageCheckSchema, type CoverageResult } from "./coverage";
 import { STATE_AT_MAX_IDS, UNDO_HISTORY_MAX_CHANGESETS } from "./limits";
 
@@ -189,7 +189,16 @@ export interface BranchMergeIntoResult {
 }
 
 export type BranchServerMessage =
-  | { readonly type: "branches"; readonly requestId: string; readonly branches: readonly BranchRef[] }
+  | {
+      readonly type: "branches";
+      readonly requestId: string;
+      readonly branches: readonly BranchRef[];
+      /**
+       * How agents' ordinary edits land on this session's branch, or on Main's sessions on its branches (the rule is Main's,
+       * `set_branch_approvals`). Only for people to read: every save reads the rule again. Absent when it couldn't be read, and from older servers.
+       */
+      readonly approvals?: BranchApprovals;
+    }
   | { readonly type: "branch_saved"; readonly requestId: string; readonly branch: BranchRef }
   | {
       readonly type: "branch_rebase_result";

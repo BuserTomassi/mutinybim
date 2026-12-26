@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type BodyPoints, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
+import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type BodyPoints, type GroundTouch, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
 import { frameShare, within } from "./frame-time";
 import { DEFAULT_GAME_WALK_CONFIG, type GameWalkController } from "./game-walk";
 import type { PartTypeMesh, PartTypeSkin } from "./native-geometry";
@@ -241,6 +241,7 @@ class WornPart implements Figure {
   readonly root = new THREE.Group();
   readonly topM: number;
   readonly spread: Spread;
+  touches: readonly GroundTouch[] = [];
   private readonly footing: AvatarFooting;
   /** 1 while it stands or walks, 0 while it flies, climbs or sits. */
   private grounded = 1;
@@ -287,7 +288,9 @@ class WornPart implements Figure {
     const posed = this.reach.step(values, held, seconds);
     if (posed) {
       this.skins?.place(posed);
-      this.liftM = this.grounded * this.footing.lift(posed) * MM;
+      const lift = this.footing.lift(posed);
+      this.liftM = this.grounded * lift * MM;
+      this.touches = this.grounded < 1 ? [] : this.footing.touches(posed, lift).map((touch) => this.underRoot(touch));
     }
     // Whatever it stands on stays on the ground, whoever made its poses.
     this.root.matrix.elements[13] = this.liftM;
@@ -302,6 +305,13 @@ class WornPart implements Figure {
         mesh.matrixWorldNeedsUpdate = true;
       }
     }
+  }
+
+  /** From the part's frame, millimetres, to the one its root is in, metres. */
+  private underRoot({ x, y, long, wide, turn, firm }: GroundTouch): GroundTouch {
+    point.set(x * MM, y * MM, 0).applyMatrix4(this.root.matrix);
+    out.set(Math.cos(turn), Math.sin(turn), 0).transformDirection(this.root.matrix);
+    return { x: point.x, y: point.z, long: long * MM, wide: wide * MM, turn: Math.atan2(out.z, out.x), firm };
   }
 
   /** What the hands hold, in the part's own frame. */

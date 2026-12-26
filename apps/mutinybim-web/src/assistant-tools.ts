@@ -53,6 +53,7 @@ import type { AgentEditResult, AgentSocketFactory } from "@permitzip/bim-sync";
 import { agentActorId } from "@permitzip/bim-sync";
 import { requestedPlanReview, type RequestedPlanReview } from "./approval-feedback";
 import { buildScriptApprovalPlan } from "./approval-plan";
+import { savedRevision } from "./approval-work";
 import { APPROVAL_KEEP_MS, APPROVAL_WAIT_MS, type ApprovalBook, type LandingOutcome, type PendingApproval } from "./assistant-approvals";
 import { withoutInternalNotesOnWire } from "./internal-note-wire";
 import { keyedQueue } from "./keyed-queue";
@@ -549,7 +550,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
    * otherwise the approvals page (shown by the assistant as a link when it
    * can open links), waiting a little under a minute.
    */
-  async function askPerson(server: McpServer, extraValue: unknown, person: UserRow, clientName: string, spec: { readonly modelId: string; readonly modelName: string; readonly summary: string; readonly details: readonly string[]; readonly elicitationDetails?: readonly string[]; readonly kind: PendingApproval["kind"]; readonly key: string | null; readonly landing?: Landing | ForwardLanding; readonly plan?: RequestedPlanReview; readonly includeDetailsInPrompt?: boolean; readonly browserOnly?: boolean; readonly waiting?: ApprovalIo["waiting"]; readonly answeredPending?: ApprovalIo["answeredPending"] }): Promise<{ readonly answer: "approved"; readonly item?: PendingApproval } | { readonly answer: "declined" } | { readonly answer: "waiting"; readonly item: PendingApproval; readonly outdated?: true }> {
+  async function askPerson(server: McpServer, extraValue: unknown, person: UserRow, clientName: string, spec: { readonly modelId: string; readonly modelName: string; readonly summary: string; readonly details: readonly string[]; readonly elicitationDetails?: readonly string[]; readonly kind: PendingApproval["kind"]; readonly key: string | null; readonly landing?: Landing | ForwardLanding; readonly plan?: RequestedPlanReview; readonly includeDetailsInPrompt?: boolean; readonly browserOnly?: boolean; readonly waiting?: ApprovalIo["waiting"]; readonly answeredPending?: ApprovalIo["answeredPending"] }): Promise<{ readonly answer: "approved"; readonly item?: PendingApproval } | { readonly answer: "declined" } | { readonly answer: "waiting"; readonly item: PendingApproval; readonly outdated?: true; readonly saved?: true }> {
     const extra = asExtra(extraValue);
     const elicitation = server.server.getClientCapabilities()?.elicitation;
     const canForm = Boolean(elicitation) && (Boolean(elicitation?.form) || !elicitation?.url);
@@ -604,6 +605,8 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     }
     if (answer === "timeout") return { answer: "waiting", item };
     if (answer === "outdated") return { answer: "waiting", item, outdated: true };
+    // The row holds the words, with the revision.
+    if (answer === "saved") return { answer: "waiting", item: await approvals.get(person.id, item.id) ?? item, saved: true };
     if (answer === "declined") return { answer: "declined" };
     const inCall = approvedInCall.getStore();
     if (inCall) inCall.add(item.id);
@@ -789,7 +792,11 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
             ? { elicitationDetails: [CONSEQUENCES_HEADING, ...consequenceLines(proposal.consequences, { sample: false }), ...(proposal.exportDetails ?? [])] }
             : proposal.exportDetails ? { elicitationDetails: proposal.exportDetails } : {}),
           kind: "retry", key,
-          ...(proposal.planReview && proposal.outputEvidence ? { plan: { format: "script-plan/v1", baseRevision: proposal.outputEvidence.baseRevision, plan: proposal.planReview, recipientGrant: grant.grantId, ...(proposal.touchedIds ? { touchedIds: proposal.touchedIds } : {}) } } : {}),
+          ...(proposal.planReview && proposal.outputEvidence ? { plan: {
+            format: "script-plan/v1", baseRevision: proposal.outputEvidence.baseRevision, plan: proposal.planReview, recipientGrant: grant.grantId,
+            ...(proposal.verifiedScriptRun ? { work: proposal.outputEvidence.previewHash } : {}),
+            ...(proposal.touchedIds ? { touchedIds: proposal.touchedIds } : {}),
+          } } : {}),
           includeDetailsInPrompt: Boolean(proposal.previewBinding), browserOnly: !!cli || proposal.pullComment,
           ...(io.waiting ? { waiting: io.waiting } : {}),
           ...(io.answeredPending ? { answeredPending: io.answeredPending } : {}),
@@ -803,6 +810,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         if (returned) return returned;
         if (asked.answer === "approved") return { approved: true, by: "person" };
         if (asked.answer === "declined") return { approved: false, declined: true, message: `Not applied: ${person.display_name} declined it. Nothing changed.` };
+        if (asked.saved) return { approved: false, message: `Not applied a second time. ${asked.item.outcome ?? "A newer preview of the same script was already saved."} Nothing changed from this request. Read the model before previewing it again.` };
         if (asked.outdated) return { approved: false, outdated: true, message: "Not applied: the model changed while this waited for approval, so this preview can't be approved any more. Nothing changed. Run bim_run_script again and show the person the new preview." };
         return { approved: false, message: `Not applied yet: waiting for ${person.display_name} to approve it at ${origin}/approvals/${asked.item.id}. Tell them to open that link and press Approve, then send exactly the same request again. Nothing changed.` };
       },
@@ -1220,13 +1228,13 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       // A change approved on the approvals page while this call waited is marked applied (or not) when the call ends.
       const inner = async (args: unknown, extra: unknown): Promise<unknown> => {
         const approved = new Set<string>();
-        const settle = async (why: ReturnType<typeof notApplied>) => {
+        const settle = async (why: ReturnType<typeof notApplied>, revision?: number) => {
           const words = why === null
             ? "Approved and applied by your assistant."
             : why.unconfirmed
               ? "Approved, but the model server hasn't confirmed it yet. Check the model before asking again."
               : `Approved, but it wasn't applied: ${why.reason.replace(/\.$/, "")}. Ask your assistant again.`;
-          for (const id of approved) await approvals.settle(person.id, id, why === null, words);
+          for (const id of approved) await approvals.settle(person.id, id, why === null, words, undefined, revision);
         };
         try {
           const result: unknown = await approvedInCall.run(approved, () => placement?.(name, args, extra) ?? (routed as (a: unknown, e: unknown) => unknown)(args, extra));
@@ -1234,9 +1242,9 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           if (isPendingAnswer(result) && typeof extra === "object" && extra !== null) {
             const already = endedFirst.get(extra);
             endedFirst.delete(extra);
-            if (already !== undefined) await settle(notApplied(already));
-            else settleWhenEnded.set(extra, async (ended) => settle(notApplied(ended)));
-          } else await settle(notApplied(result));
+            if (already !== undefined) await settle(notApplied(already), savedRevision(already));
+            else settleWhenEnded.set(extra, async (ended) => settle(notApplied(ended), savedRevision(ended)));
+          } else await settle(notApplied(result), savedRevision(result));
           return result;
         } catch (err) {
           if (approved.size > 0) console.error("[mutinybim-web] a tool call failed after its change was approved", { tool: name, userId: person.id, err });

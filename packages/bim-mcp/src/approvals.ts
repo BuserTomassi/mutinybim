@@ -50,6 +50,8 @@ export interface ApprovalProposal {
   readonly exportDetails?: readonly string[];
   /** Optional visual evidence from the checked base and result, never supplied by the script. */
   readonly planReview?: ScriptApprovalPlan;
+  /** The server reran this script and bound previewHash to its inputs. Outside outputs supply their own provenance. */
+  readonly verifiedScriptRun?: true;
   /** Binds a deferred approval to the same pinned preview, even when two previews have the same title and counts. */
   readonly previewBinding?: string;
   /** Existing approval gate retry binding for an exact, staged model action. */
