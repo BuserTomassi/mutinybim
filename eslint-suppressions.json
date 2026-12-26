@@ -2586,7 +2586,7 @@
   },
   "packages/bim-pack-plumbing/src/diagrams/dwv-riser-layout.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 18
+      "count": 17
     }
   },
   "packages/bim-pack-plumbing/src/diagrams/gas-riser-layout.ts": {

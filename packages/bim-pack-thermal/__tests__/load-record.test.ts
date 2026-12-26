@@ -196,19 +196,22 @@ describe("weather inputs in the source of a thermal load", () => {
     request.epwText = warm;
     const first = await pending;
     const changed = await solver.solve(request);
+    const annual = await solver.solve({ model, epwText: warm, compileOptions: { annual: { epwText: cool } } });
     const sizing = await solver.solve({ model });
-    for (const result of [first, changed, sizing]) expect(result.status).toBe("succeeded");
-    expect(sent).toEqual([cool, warm, undefined]);
+    for (const result of [first, changed, annual, sizing]) expect(result.status).toBe("succeeded");
+    expect(sent).toEqual([cool, warm, cool, undefined]);
     expect(changed.inputFingerprint).not.toBe(first.inputFingerprint);
-    const compiled = compileModelToEpJson(model);
+    expect(annual.inputFingerprint).toBe(first.inputFingerprint);
+    const compiled = compileModelToEpJson(model, { annual: { epwText: cool } });
     expect(first.inputFingerprint).toBe(computeThermalInputFingerprint(model, compiled.watchedElementIds, {
       engine: solver.engine,
       epJsonDigest: compiled.digest,
       epwDigest: `sha384:${createHash("sha384").update(cool).digest("hex")}`,
     }));
-    expect(sizing.inputFingerprint).toBe(computeThermalInputFingerprint(model, compiled.watchedElementIds, {
+    const design = compileModelToEpJson(model);
+    expect(sizing.inputFingerprint).toBe(computeThermalInputFingerprint(model, design.watchedElementIds, {
       engine: solver.engine,
-      epJsonDigest: compiled.digest,
+      epJsonDigest: design.digest,
     }));
   });
 });

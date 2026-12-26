@@ -121,6 +121,7 @@ Built in.
 | `wall-top-structure-gap` | warning | 1 | `default`, `coordination`, `issue` | [`min_gap_in`](#wall-top-structure-gap), [`max_gap_in`](#wall-top-structure-gap) | A wall top stops short of the slab or flat roof over it |
 | `wall-end-junction` | warning | 1 | `default`, `coordination`, `issue` | none | A wall end no longer joins its intended wall |
 | `ceiling-through-roof` | error | 2 | `default`, `coordination`, `issue` | none | A ceiling comes out through a roof, or lies above it |
+| `wall-thickness-differs-from-type` | warning | 1 | `default`, `coordination`, `issue` | none | A wall's thickness differs from its type's |
 
 ## documents
 

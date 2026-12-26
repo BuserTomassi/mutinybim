@@ -709,7 +709,8 @@ function* scopedClashSteps(
         const issue = rule.partialModelReadIssue?.(model, partial);
         if (issue) throw new ScriptReadError(issue);
       }
-      if (!rule.coordinationGroup || !rule.kinds) continue;
+      // A built-in rule can read a subject's type without belonging to a clash category.
+      if (!rule.kinds || (!rule.coordinationGroup && !(partial && rule.partialReadIssue))) continue;
       let subjects = recordsOfKinds(model.elements, rule.kinds);
       if (selected && rule.dependencyIds) {
         // The engine rechecks all readers of a changed kind. Keep only the ones

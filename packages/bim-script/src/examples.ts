@@ -1662,6 +1662,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["furniture", "casework", "height", "base offset", "upper cabinet", "table", "component", "ifc import"],
   },
   {
+    name: "wall-type-thickness",
+    title: "Wall thickness against its type",
+    builds: "Draws two walls of one 6 in. partition type, one at the type's thickness and one 4 1/2 in. thick, and runs the wall-thickness-differs-from-type check with checks.clashes onlyRules: one warning names the thinner wall, its type and the 1 1/2 in. difference. The fix option clears that wall's type and gives it back with building.setType, which sets it to the type's thickness.",
+    topics: ["wall type", "wall thickness", "type thickness", "thickness differs from type", "wall-thickness-differs-from-type", "wall drawn at its own size", "ifc export", "type mismatch", "coordination", "onlyRules", "lint", "building.setType"],
+  },
+  {
     name: "ceiling-thickness",
     title: "Ceiling thickness",
     builds: "Draws an acoustic tile ceiling 52 mm thick and a gypsum ceiling at the usual thickness, then gives the gypsum ceiling its own 32 mm thickness with its underside kept in place.",

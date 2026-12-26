@@ -121,7 +121,7 @@ function resolveFixtureLocalBounds(part: PartInstance, type: PartTypeElement, lu
     lensZMm = lensPrim.minZ - 4;
   } else if (lum.mountKind === "bollard") {
     lensPrim = boxes.reduce((best, cur) => (cur.maxZ > best.maxZ ? cur : best), first);
-    lensZMm = Math.max(lensPrim.minZ + 120, lensPrim.maxZ - 120);
+    lensZMm = lensPrim.maxZ - 120;
   } else if (lum.mountKind === "wall") {
     const projecting = boxes.filter((b) => b.maxY - b.minY >= 50);
     const pool = projecting.length > 0 ? projecting : boxes;

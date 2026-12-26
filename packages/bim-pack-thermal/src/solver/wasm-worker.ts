@@ -5,6 +5,7 @@ import type { ElementId } from "@permitzip/bim-kernel";
 import { compileModelToEpJson, type EpJsonCompileResult } from "../epjson/compiler";
 import { idealLoadsSystemName } from "../epjson/ideal-loads-report";
 import { validateEpJsonDocument } from "../epjson/schema-check";
+import { resolveWorkerWeather } from "./worker-weather";
 import { readHvacSystemResults, type HvacSystemResult } from "./hvac-readback";
 import { runSeries } from "./eso-series";
 import { readVentilationResult, type VentilationResult } from "./ventilation-readback";
@@ -487,10 +488,11 @@ export class WasmThermalSolver implements ThermalSolver {
     return rt;
   }
 
-  async solve(request: ThermalSolveRequest): Promise<ThermalSolveResult> {
+  async solve(input: ThermalSolveRequest): Promise<ThermalSolveResult> {
+    const startMs = Date.now();
+    const request = resolveWorkerWeather(input);
     // The runtime can load asynchronously. Send the same weather that identified this run.
     const epwText = request.epwText;
-    const startMs = Date.now();
     let compiled: EpJsonCompileResult;
     try {
       compiled = compileModelToEpJson(request.model, solveCompileOptions(request));

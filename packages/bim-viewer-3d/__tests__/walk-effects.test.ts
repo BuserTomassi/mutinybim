@@ -343,4 +343,25 @@ describe("lights that follow", () => {
     lights.setEmitterStates(null, null, true, "standard");
     expect(total()).toBeCloseTo(full);
   });
+
+  it("covers what glows on a lamp that is off, and leaves one that shines on its battery alone", () => {
+    const root = new THREE.Group();
+    const piece = (material: THREE.Material) => new THREE.Mesh(new THREE.BoxGeometry(), material);
+    const asked: string[] = [];
+    const lights = new SceneLightingController({ toneMappingExposure: 1 } as unknown as THREE.WebGLRenderer, new THREE.Scene(), new THREE.HemisphereLight(), new THREE.DirectionalLight(), new THREE.DirectionalLight(), root, null, new THREE.Color(),
+      (id, material) => { asked.push(id); return id === "bare" ? [] : [piece(material), piece(material)]; });
+    lights.setEmitters([emitter("wall", 0), emitter("bare", 3000), emitter("battery", 6000, { activeInBlackout: true, blackoutScale: 0.3 })], true, "standard");
+    const drawn = () => {
+      const out = { faces: 0, pieces: 0 };
+      root.traverse((o) => { if (o instanceof THREE.Mesh) out[o.geometry instanceof THREE.BoxGeometry ? "pieces" : "faces"]++; });
+      return out;
+    };
+    // Nothing is asked while every lamp is on.
+    expect([asked, drawn()]).toEqual([[], { faces: 3, pieces: 0 }]);
+    lights.setEmitterStates(() => "lost", null, true, "standard");
+    // The one with nothing to cover still gets a dull face.
+    expect([asked, drawn()]).toEqual([["wall", "bare"], { faces: 2, pieces: 2 }]);
+    lights.setEmitterStates(null, null, true, "standard");
+    expect(drawn()).toEqual({ faces: 3, pieces: 0 });
+  });
 });
