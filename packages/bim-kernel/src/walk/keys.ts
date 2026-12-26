@@ -16,6 +16,8 @@ export const WALK_LETTERS = {
   help: "H",
   /** Turns your microphone on and off in a meeting. */
   microphone: "M",
+  /** Shows everyone in the walk the spot you are looking at. */
+  point: "P",
 } as const;
 
 type Taken = (typeof WALK_LETTERS)[keyof typeof WALK_LETTERS];
@@ -23,8 +25,8 @@ type Taken = (typeof WALK_LETTERS)[keyof typeof WALK_LETTERS];
 /**
  * The eight pairs of a part with the most controls it may have
  * (`MAX_DRIVE_CONTROLS`). Taking one of these letters for the walk leaves such
- * a part a control without keys. The one letter still free for the walk is P;
- * after that, use a key that isn't a letter.
+ * a part a control without keys. No letter is left over: give the walk's next
+ * action a key that isn't a letter.
  */
 const PAIRS = [["R", "F"], ["T", "G"], ["U", "J"], ["I", "K"], ["O", "L"], ["Z", "X"], ["V", "B"], ["Y", "N"]] as const;
 type Free<P> = P extends readonly [infer A, infer B] ? (Extract<A | B, Taken> extends never ? P : never) : never;
@@ -34,3 +36,10 @@ const TAKEN: ReadonlySet<string> = new Set(Object.values(WALK_LETTERS));
 
 /** Pairs of letters a walk leaves free, one above the other or side by side, in the order they are given out. */
 export const FREE_WALK_PAIRS = PAIRS.filter((pair): pair is FreeWalkPair => !pair.some((letter) => TAKEN.has(letter)));
+
+/**
+ * Switches the light a person carries, where the view lets them have one. A
+ * number, by its place on the keyboard: every pair of letters a walk leaves
+ * free is one a driven part can use.
+ */
+export const WALK_LIGHT_KEY = { code: "Digit1", label: "1" } as const;

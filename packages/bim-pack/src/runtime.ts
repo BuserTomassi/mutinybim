@@ -144,6 +144,8 @@ export { penetration, distance, growAabb, memberFrame, stationRange, frameBox, f
 
 // Calcs and code editions.
 export { CALC_POINT, CODE_EDITION_POINT, defineCalc, isCalcUnit, type CalcUnit, type CalcValue, type RunRequest, type RunResult, type CalcContext, type CalcOutput, type CalcPlugin, type CodeEdition, type CodeFamilyDef, type CodeRequest, type CodeResolution, type RegisteredCalc } from "@permitzip/bim-calc";
+// Structural editions: a confirmed Code of Record resolves to one edition, and a calc runs a rule only for an edition it implements.
+export { STRUCTURAL_CODE_EDITIONS, STRUCTURAL_CODE_IDENTITIES, resolveStructuralEdition, requireStructuralRule, type StructuralCodeFamily, type StructuralEditionResolution } from "@permitzip/bim-calc";
 
 // Library. `matchBuiltinUse`: the built-in use a use from any library stands for, for an add-on that keeps defaults by use.
 export { SPACE_USE_POINT, SPACE_USE_RATE_POINT, SPACE_USE_RATE_VALUE_POINT, matchBuiltinUse, type BuiltinUseMatch, type SpaceUseRateTarget, type SpaceUseRateValue, type SpaceUseRow } from "@permitzip/bim-library";
@@ -196,6 +198,7 @@ export { layoutRowFor, ratedSegmentsNear, ROUTING_TAP_OFFSET_FEATURE, ROUTING_IN
 export { ROUTING_CONNECT_INTO_FEATURE, CONNECT_INTO_NOT_BUILT, planConnectInto, type ConnectInto, type ConnectIntoSource, type ConnectIntoPlan, type ConnectIntoAnswer, type ConnectIntoSourcePlan, type ConnectIntoSourceRefusal, type ConnectIntoFitting } from "@permitzip/bim-kernel";
 export { GEOMETRY_SOLID_PROGRAM_2_FEATURE, PART_MODEL_SCHEMA_2, PART_SYMBOL_VIEWS, IMPORTED_BODY_FORMATS, partModelSchema2, anyPartModelSchema, partModelSchemaVersion, type PartModel2, type AnyPartModel, type PartFeature2, type PartProfile, type PartSymbol, type ImportedBodyRef } from "@permitzip/bim-kernel";
 export { DOCUMENTS_SHEET_SETS_FEATURE, SCHEDULES_EDIT_STEPS_FEATURE, WALLS_TOP_CONSTRAINT_FEATURE, PARTS_CLASS_SOLIDS_FEATURE, type ScheduleEditStep } from "@permitzip/bim-kernel";
+export { WALK_WORD_POINT, type WalkAddedWord, type WalkDo, type WalkHappening, type WalkNow, type WalkWordRow } from "@permitzip/bim-kernel";
 export { STARTER_ELEMENT_TYPE_POINT, type StarterElementTypeRow } from "@permitzip/bim-kernel";
 export { SURFACE_FACE_POINT, SURFACE_FACE_ROLES, WALLS_SURFACE_BINDING_FEATURE, surfaceFaceRow, type SurfaceFaceRow, type SurfaceFaceRole, type FacePair } from "@permitzip/bim-kernel";
 export { MATERIAL_POINT, MATERIAL_LAYER_SET_POINT, VISUAL_ASSET_POINT, VISUAL_ASSET_CATALOG_KINDS, MATERIAL_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_TOP_ID_KEY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_PATTERNS, MATERIAL_CUT_HATCHES, MATERIAL_SURFACE_HATCHES, allMaterials, allMaterialLayerSets, materialLayerSetCatalogue, materialLayerSetOf, materialOf, allVisualAssets, visualAssetOf, listVisualAssets, parseHexColor, materialCutGrey, resolveElementMaterial, resolveElementFaceMaterials, computeSolarPosition, solarPositionForSite, dayOfYearFromMonthDay, type ElementFaceMaterials, type MaterialDef, type MaterialTextureMaps, type MaterialPattern, type MaterialCutHatch, type MaterialSurfaceHatch, type VisualAssetCatalogKind, type VisualAssetBoundsMm, type VisualAssetDef, type VisualAssetFilter, type SolarPositionInput, type SolarPosition, type SiteVisualContext, type SiteImageryDrape, type SiteContextMassing, type SiteScatterGroup, type SiteScatterInstance } from "@permitzip/bim-kernel";
@@ -254,10 +257,22 @@ export {
   inlineTextLinePrimitives,
   hatchPolygonPrimitives,
   USABLE_SOURCE_POINT,
+  PLAY_VALUES_POINT,
+  type PlayValuesRow,
   type UsableSourceRow,
   type Usable,
   type UseAim,
   type UseEvent,
+  EFFECT_SOURCE_POINT,
+  type EffectSourceRow,
+  type EffectRead,
+  type EffectNode,
+  type EffectRule,
+  type EffectUse,
+  type EffectHandle,
+  LAMP_SOURCE_POINT,
+  type LampSourceRow,
+  type Lamp,
   CHART_KIND_POINT,
   chartKind,
   chartKinds,

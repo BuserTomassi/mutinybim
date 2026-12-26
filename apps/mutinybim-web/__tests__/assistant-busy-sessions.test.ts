@@ -18,6 +18,7 @@ import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { createApp, type App } from "../src/app";
 import { HOSTED_PROJECT_ID } from "../src/assistant-tools";
 import type { WebConfig } from "../src/config";
+import { SessionWork } from "../src/session-work";
 import { localScripts, type HostedScripts } from "../src/script-sandbox";
 
 const REDIRECT = "https://assistant.example/oauth/callback";
@@ -287,3 +288,22 @@ test("a call that starts while another session is closed to make room keeps its 
     close.mockRestore();
   }
 }, 240_000);
+
+test("a call the records ended before it ran no longer keeps its session", async () => {
+  await start();
+  const sam = await person();
+  const client = await connect(sam.access);
+  const started = jest.spyOn(SessionWork.prototype, "start");
+  const quiet = jest.spyOn(console, "error").mockImplementation(() => {});
+  // Turning on a tool family is stored before the call reaches the tool server.
+  const saved = jest.spyOn(app.db, "saveAssistantSession").mockImplementationOnce(() => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
+  try {
+    expect(await call(client, "bim_enable_pack", { family: "coordination" })).toMatchObject({ message: expect.stringContaining("wasn't run") });
+    const work = started.mock.contexts[0];
+    const session = started.mock.calls[0]?.[0];
+    if (!work || !session) throw new Error("the call was never counted");
+    await until("the call stops counting", () => !work.busy(session));
+  } finally {
+    for (const spy of [started, quiet, saved]) spy.mockRestore();
+  }
+}, 60_000);

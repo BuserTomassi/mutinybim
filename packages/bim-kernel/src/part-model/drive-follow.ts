@@ -79,11 +79,13 @@ export function steeredBy(drive: PartDrive, from: DrivePose, to: DrivePose, seco
 export interface DriveOwnMove extends DriveTravel {
   readonly steer: number;
 }
-/** What someone watching has: where it was, where it is, and the time between. The rest is estimated. */
+/** What someone watching has: where it was, where it is, the time between, and the steering its driver holds when they say so. The rest is estimated. */
 export interface DriveSeenMove {
   readonly from: DrivePose;
   readonly to: DrivePose;
   readonly seconds: number;
+  /** 1 left to -1 right. Absent: read from how it turned, so it is straight at a standstill. */
+  readonly steer?: number | undefined;
 }
 
 /**
@@ -101,12 +103,12 @@ export function stepDriveFollowers(drive: PartDrive, { rolled, steered }: DriveF
     if (then !== value) next[param] = then;
   };
   if (rolled) {
-    const by = "steer" in move ? move.rolledMm : rolledMm(move.from, move.to);
+    const by = "rolledMm" in move ? move.rolledMm : rolledMm(move.from, move.to);
     const round = rolled.max - rolled.min;
     if (by !== 0) set(rolled, (now) => rolled.min + ((((now - rolled.min + by) % round) + round) % round));
   }
   if (steered && seconds > 0) {
-    const share = "steer" in move ? within(move.steer, -1, 1) : steeredBy(drive, move.from, move.to, seconds);
+    const share = move.steer !== undefined ? within(move.steer, -1, 1) : "rolledMm" in move ? 0 : steeredBy(drive, move.from, move.to, seconds);
     const goal = share > 0 ? share * steered.max : -share * steered.min;
     const most = (Math.max(steered.max, -steered.min) * seconds) / LOCK_SECONDS;
     set(steered, (now) => (Math.abs(goal - now) <= most ? goal : now + Math.sign(goal - now) * most));

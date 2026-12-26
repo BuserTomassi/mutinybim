@@ -248,11 +248,11 @@ export function LinesFields({
             </Field>
             {onOpenTextStyles && (
               <Field>
-                <FieldLabel>Text types</FieldLabel>
+                <FieldLabel>Text styles</FieldLabel>
                 <Button variant="outline" size="sm" className="w-full" onClick={onOpenTextStyles} data-testid="view-open-text-styles">
-                  Edit text types &amp; opaque masks…
+                  Edit text styles…
                 </Button>
-                <FieldDescription className="text-xs">Unified fonts, paper sizes and white backgrounds for device marks, circuit labels and tags.</FieldDescription>
+                <FieldDescription className="text-xs">Fonts, heights and backgrounds for marks, circuit labels, tags, room names and view titles.</FieldDescription>
               </Field>
             )}
             <Field orientation="horizontal">

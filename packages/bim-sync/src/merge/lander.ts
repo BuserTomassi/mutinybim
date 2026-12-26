@@ -14,6 +14,8 @@ export function sequencerLander(input: {
   readonly sequencer: Pick<Sequencer, "head" | "submit">;
   readonly actor: Actor;
   readonly branchModelId: string;
+  /** Asked in the target's commit queue, just before the write. A reason refuses it. */
+  readonly recheck?: () => Promise<string | null>;
 }): MainLander {
   const session = `merge-${globalThis.crypto.randomUUID()}`;
   return {
@@ -34,7 +36,7 @@ export function sequencerLander(input: {
             ...(sourceRevision !== undefined ? { sourceRevision } : {}),
           },
         },
-        { mergeLanding: { writes, add, remove, ...(settings ? { settings } : {}) } },
+        { mergeLanding: { writes, add, remove, ...(settings ? { settings } : {}) }, ...(input.recheck ? { recheck: input.recheck } : {}) },
       );
       return outcome.status === "committed" ? { ok: true, revision: outcome.revision } : { ok: false, message: outcome.error.message };
     },

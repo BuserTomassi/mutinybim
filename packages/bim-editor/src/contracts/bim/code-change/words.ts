@@ -7,6 +7,7 @@ export const CODE_OF_RECORD_DISCIPLINE_LABELS: Readonly<Record<string, string>> 
   "structural.asce7": "Structural · ASCE 7",
   "structural.aisc360": "Structural · AISC 360",
   "structural.aci318": "Structural · ACI 318",
+  "structural.nds": "Structural · NDS",
   fire: "Fire",
   energy: "Energy",
   mechanical: "Mechanical",

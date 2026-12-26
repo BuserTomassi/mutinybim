@@ -7,4 +7,4 @@
 export { fragmentReader, hostedSurfaces, matchesRegistration, sourceRevision, type FragmentFiles, type Read } from "./surfaces";
 export { OccurrenceFaces } from "./faces";
 export { Elevations, type Column, type Probe } from "./elevations";
-export { readStated, statesSiThermalUnit, type ReadItems, type StatedFacts } from "./stated";
+export { STATED_DETAIL_LIMIT, readSlabs, readStated, statesSiThermalUnit, type ReadItems, type SlabFacts, type StatedFacts } from "./stated";

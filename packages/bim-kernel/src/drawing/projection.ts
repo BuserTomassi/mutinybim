@@ -730,6 +730,28 @@ export class FaceIndex {
       }
     }
   }
+
+  /** Calls `visit` with each face whose box overlaps `box` and that comes nearer than `behind`. Stops when `visit` returns true. */
+  over(box: Pick<Face, "minU" | "minV" | "maxU" | "maxV">, behind: number, visit: (f: Face) => boolean): void {
+    if (this.faces.length === 0) return;
+    const nodes = this.nodes ?? this.build();
+    const stack = [0];
+    while (stack.length > 0) {
+      const at = (stack.pop() as number) * NODE;
+      if ((nodes[at + 4] as number) <= behind || (nodes[at + 2] as number) <= box.minU || (nodes[at] as number) >= box.maxU || (nodes[at + 3] as number) <= box.minV || (nodes[at + 1] as number) >= box.maxV) continue;
+      const child = nodes[at + 5] as number;
+      if (child >= 0) {
+        stack.push(child, child + 1);
+        continue;
+      }
+      const from = -child - 1;
+      for (let k = from; k < from + (nodes[at + 6] as number); k++) {
+        const f = this.faces[this.slots[k] as number] as Face;
+        if (f.maxU <= box.minU || f.minU >= box.maxU || f.maxV <= box.minV || f.minV >= box.maxV) continue;
+        if (visit(f)) return;
+      }
+    }
+  }
 }
 
 /** Reorder ids[lo..hi] so ids[n] is the one a full sort by `key` puts there, with none greater before it and none less after (Hoare's selection). */

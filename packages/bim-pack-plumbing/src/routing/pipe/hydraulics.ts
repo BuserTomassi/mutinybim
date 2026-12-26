@@ -1007,7 +1007,7 @@ function pressureWalk(
   const isDhwr = system.systemKind === "domestic_hot_water_return";
   const hot = system.systemKind === "domestic_hot_water" || isDhwr;
   const tempF = design.waterTempF ?? (hot ? PIPE_DESIGN_DEFAULTS.hotWaterTempF : PIPE_DESIGN_DEFAULTS.waterTempF);
-  const gpmLoads = design.demandMethod === "flow_is_gpm" || isDhwr || system.systemKind === "hydronic_supply" || system.systemKind === "hydronic_return";
+  const gpmLoads = design.demandMethod === "flow_is_gpm" || isDhwr || primaryQuantity(system.systemKind) === "gpm_fixed";
   const table = design.demandTable?.map((p) => ({ x: p.fu, y: p.gpm })) ?? [];
   const demandMethod = gpmLoads ? "flow_is_gpm" : design.demandMethod ?? PIPE_DESIGN_DEFAULTS.demandMethod;
   const projectSettings = projectPlumbingSettings(elements);

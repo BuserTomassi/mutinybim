@@ -15,6 +15,7 @@ import {
 } from "./types";
 import { nativeDesignDayReceipt, thermalDesignDayBasis } from "./native-design-day";
 import { parseEnergyPlusSummaryOutput } from "./wasm-worker";
+import { weatherFingerprintFields } from "./worker-input";
 
 /**
  * Stateless HTTP worker client for native "EnergyPlus version 26.x" software
@@ -84,6 +85,7 @@ export class HttpThermalSolver implements ThermalSolver {
     const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
       engine: this.engine,
       epJsonDigest: compiled.digest,
+      ...weatherFingerprintFields(epw),
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 

@@ -25,6 +25,7 @@ import {
   type ThermalSpaceLoadResult,
   type ThermalUnavailableField,
 } from "./types";
+import { weatherFingerprintFields } from "./worker-input";
 
 /**
  * Environment-agnostic WASM adapter for "EnergyPlus version 26.x" software
@@ -487,6 +488,8 @@ export class WasmThermalSolver implements ThermalSolver {
   }
 
   async solve(request: ThermalSolveRequest): Promise<ThermalSolveResult> {
+    // The runtime can load asynchronously. Send the same weather that identified this run.
+    const epwText = request.epwText;
     const startMs = Date.now();
     let compiled: EpJsonCompileResult;
     try {
@@ -497,6 +500,7 @@ export class WasmThermalSolver implements ThermalSolver {
     const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
       engine: this.engine,
       epJsonDigest: compiled.digest,
+      ...weatherFingerprintFields(epwText),
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 
@@ -543,7 +547,7 @@ export class WasmThermalSolver implements ThermalSolver {
       const rawOutput = await runtime.run({
         epJson: compiled.epJson,
         epJsonText: compiled.jsonText,
-        ...(request.epwText !== undefined ? { epwText: request.epwText } : {}),
+        ...(epwText !== undefined ? { epwText } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
       });
 

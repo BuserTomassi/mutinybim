@@ -77,6 +77,8 @@ describe("operation families", () => {
     expect(operationFamily("place_part")).toBe("create");
     expect(operationFamily("struct.save_pad_calc")).toBe("create");
     expect(operationFamily("struct.delete_pad_calc")).toBe("delete");
+    expect(operationFamily("struct.save_wood_design")).toBe("create");
+    expect(operationFamily("struct.delete_wood_design")).toBe("delete");
     expect(operationFamily("not_a_command")).toBeNull();
   });
 });

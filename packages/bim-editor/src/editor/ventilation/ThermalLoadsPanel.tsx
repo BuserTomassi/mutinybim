@@ -76,6 +76,7 @@ import { Skeleton } from '../../ui/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs'
 import { SiteOrientationControl } from '../site/SiteOrientationControl'
+import { loadRunSchema, solved } from './load-run-answer'
 import { ventilationEngine } from './pack'
 
 const LazyScenarioComparePanel = lazy(() =>
@@ -1342,30 +1343,13 @@ export function ThermalLoadsPanel({
           if (!resp.ok) {
             setLastRun({ source: baseSnapshot, failure: `Load calculation failed (HTTP ${resp.status}).` })
           } else {
-            const payload = (await resp.json()) as {
-              ok?: boolean
-              mode?: string
-              engineVersion?: string
-              counts?: { zones?: number; surfaces?: number; fenestrations?: number; designDays?: number }
-              result?: {
-                status?: string
-                engine?: string
-                engineVersion?: string
-                durationMs?: number
-                spaces?: {
-                  spaceId: string
-                  coolingSensibleW: number
-                  // null: the solver did not report it. Never filled in here.
-                  coolingLatentW: number | null
-                  coolingTotalW: number | null
-                  heatingTotalW: number
-                  supplyAirflowM3PerS: number
-                  airflowBasis?: ThermalAirflowBasis
-                  outdoorAirM3PerS: number | null
-                  loadBasis?: 'coil_with_ventilation' | 'zone'
-                }[]
-              }
+            const read = loadRunSchema.safeParse(await resp.json())
+            if (!read.success) {
+              console.error('[ThermalLoadsPanel] unexpected load calculation answer', read.error.issues.slice(0, 3))
+              setLastRun({ source: baseSnapshot, failure: 'Could not read the load calculation from the server.' })
+              return
             }
+            const payload = read.data
             const native = payload.mode === 'energyplus_native' || payload.mode === 'http_worker'
             if (payload.ok === false || (payload.result?.status !== undefined && payload.result.status !== 'succeeded') ||
                 (!native && payload.mode !== 'ashrae_design_day_reference') || !Array.isArray(payload.result?.spaces)) {
@@ -1380,13 +1364,8 @@ export function ThermalLoadsPanel({
             const bySpaceId = new Map<string, SpaceThermalLoads>()
             if (Array.isArray(payload.result?.spaces)) {
               for (const s of payload.result.spaces) {
-                if (
-                  s.loadBasis !== 'coil_with_ventilation' ||
-                  typeof s.coolingLatentW !== 'number' ||
-                  typeof s.coolingTotalW !== 'number' ||
-                  ![s.coolingSensibleW, s.coolingLatentW, s.coolingTotalW, s.heatingTotalW, s.supplyAirflowM3PerS, s.outdoorAirM3PerS]
-                    .every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0)
-                ) {
+                if (s.loadBasis !== 'coil_with_ventilation' || !solved(s.coolingSensibleW) || !solved(s.coolingLatentW) || !solved(s.coolingTotalW) ||
+                  !solved(s.heatingTotalW) || !solved(s.supplyAirflowM3PerS) || !solved(s.outdoorAirM3PerS)) {
                   continue
                 }
                 const coolingSensibleBtuh = Math.round(convert(Math.max(0, s.coolingSensibleW), 'W', 'Btu/h'))
@@ -2157,9 +2136,11 @@ export function ThermalLoadsPanel({
                           ? 'OA meets Vot'
                           : result.unitComparison === 'short'
                             ? 'OA short'
-                            : result.ev !== null
-                              ? `Ev ${FMT_RATIO.format(result.ev)}`
-                              : 'Needs airflow'}
+                            : result.unitComparison === 'insufficient_data'
+                              ? 'Insufficient zone data'
+                              : result.ev !== null
+                                ? `Ev ${FMT_RATIO.format(result.ev)}`
+                                : 'Needs airflow'}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">

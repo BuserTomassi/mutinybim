@@ -38,6 +38,13 @@ If the model server reports missing modules, run
   open. Use disposable local models, and leave production models and unrelated
   processes untouched.
 
+## Walk, meetings, avatars and games
+
+Read [the gaming room](docs/GAMING-ROOM.md) first. It is one room: people talk,
+play in and change the same building together, and anyone's agent can add to it
+with a script. Never build a second viewer, a simplified guest page, or a game
+that needs our code to change.
+
 ## Tools: script-first, ten at most
 
 The script API (`packages/bim-script`) is the product. We built 159 add-on

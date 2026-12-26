@@ -45,27 +45,6 @@
       "count": 2
     }
   },
-  "packages/bim-ifc/src/export.ts": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 2
-    },
-    "@typescript-eslint/no-unsafe-member-access": {
-      "count": 6
-    },
-    "@typescript-eslint/no-unsafe-return": {
-      "count": 1
-    }
-  },
-  "packages/bim-ifc/src/import/geometry.ts": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 1
-    }
-  },
-  "packages/bim-ifc/src/properties.ts": {
-    "@typescript-eslint/no-unsafe-argument": {
-      "count": 4
-    }
-  },
   "packages/bim-library/src/builtin/equipment-list.ts": {
     "@typescript-eslint/no-unsafe-assignment": {
       "count": 1

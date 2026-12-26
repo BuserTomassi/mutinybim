@@ -55,7 +55,7 @@ export function showcaseSweptTerrain(): readonly Command[] {
   ];
 }
 
-// Four independent TIN strips. Local x=0 is the initial front axle. Place
+// Five independent TIN strips. Local x=0 is the initial front axle. Place
 // breaks at the SU-30 front axle, wheelbase midpoint and rear axle in metres.
 function clearanceCases(): readonly Command[] {
   const groupId = "group-c108", viewId = "view-c108", sheetId = "sheet-c108";
@@ -64,13 +64,16 @@ function clearanceCases(): readonly Command[] {
       z: (_x: number, y: number) => 0.05 * y },
     { id: "crest", label: "250 mm clearance", east: 652, north: 406, limits: { groundClearanceMm: 250 },
       z: (x: number) => -0.10 * Math.abs(x + 3.048) },
+    // A 470 mm drop between the 10 ft and 15 ft stations on a 20 ft route.
+    { id: "trench", label: "6% grade limit", east: 641, north: 400, limits: { maxGradePct: 6 },
+      z: (x: number) => x === 3.53 || x === 4.406 ? -0.47 : 0 },
     { id: "front", label: "5 deg approach", east: 630, north: 394, limits: { approachAngleDeg: 5 },
       z: (x: number) => 0.20 * Math.max(x, 0) },
     { id: "rear", label: "5 deg departure", east: 652, north: 394, limits: { departureAngleDeg: 5 },
       z: (x: number) => 0.20 * Math.max(-x - 6.096, 0) },
   ];
-  const xs = [-9, -6.096, -3.048, 0, 6];
   const surfaces = cases.map(({ id, east, north, z }) => {
+    const xs = id === "trench" ? [-9, 3.528, 3.53, 4.406, 4.408, 9] : [-9, -6.096, -3.048, 0, 6];
     const points = xs.flatMap((x, i) => [-1.5, 1.5].map((y, j) =>
       `<P id="${2 * i + j + 1}">${north + y} ${east + x} ${z(x, y)}</P>`));
     const faces = xs.slice(1).map((_, i) => {
@@ -83,7 +86,7 @@ function clearanceCases(): readonly Command[] {
   const lines = cases.map(({ id, label, east, north, limits }) => ({
     type: CREATE_FEATURE_LINE, id: "fl-c108-" + id, name: "SU-30  /  " + label, levelId: "L1", role: "swept_path",
     sweptPathTerrain: { surfaceId: "gs-c108-" + id, ...limits },
-    vertices: [east, east + 3].map(x => ({ xMm: x * 1000, yMm: north * 1000, relativeToSurfaceId: "gs-c108-" + id })),
+    vertices: [east, east + (id === "trench" ? 6.096 : 3)].map(x => ({ xMm: x * 1000, yMm: north * 1000, relativeToSurfaceId: "gs-c108-" + id })),
   } as unknown as Command));
   const note = (id: string, y: number, text: string, title = false): Command => ({
     type: "create_text_note", itemId: "c108-" + id, ownerId: sheetId, at: { x: 45, y }, width: 700,
@@ -103,9 +106,10 @@ function clearanceCases(): readonly Command[] {
     },
     { type: "create_sheet", sheetId, number: "C-108", name: "TRUCK CLEARANCE STUDIES", discipline: "civil", group: "Civil", sortOrder: 58 },
     { type: "place_viewport", viewportId: "vp-c108", sheetId, viewId, center: { x: 385, y: 300 }, scale: 65, title: "none" },
-    note("title", 42, "SU-30   /   Four ways the ground can interfere", true),
+    note("title", 42, "SU-30   /   Five ways the ground can interfere", true),
     note("top", 65, "Top row   /   A 5% cross slope exceeds the 3% input. The crest rises 304.8 mm above the axle chord against 250 mm of clearance."),
-    note("bottom", 84, "Bottom row   /   A 20% slope beyond each end of the vehicle tests the front and rear overhangs independently."),
+    note("trench", 84, "Middle row   /   The 880 mm trench lies between 5 ft stations. A 5 ft request and the default 300 mm terrain check both flag the 6% grade limit at 3.6 m."),
+    note("bottom", 103, "Bottom row   /   A 20% slope beyond each end of the vehicle tests the front and rear overhangs independently."),
     note("scope", 510, "Synthetic inputs only. Each case checks one limit, starting at the front axle at station zero. The heavy outline shows the first conflict."),
     note("replay", 528, "Run civil-swept-terrain on Showcase for sampled margins. Verify actual vehicle limits and intervening ground before design use."),
   ];

@@ -71,13 +71,15 @@ export type Primitive =
       readonly pen: Pen;
       readonly dash?: readonly number[];
       readonly tone?: Tone;
+      /** A colour specified for appearance alone does not imply a routed line. */
+      readonly authoredInk?: boolean;
       /** Optional routed-run connectivity group id (system id) for 2D plan crossing line breaks. */
       readonly runGroup?: string;
       /** Optional model elevation (mm) for 2D plan crossing priority (higher stays continuous). */
       readonly runElevationMm?: number;
     } & PrimitiveStyle &
       PrimitiveOwner)
-  | ({ readonly kind: "rect"; readonly at: Vec2; readonly size: Vec2; readonly pen: Pen } & PrimitiveStyle & PrimitiveOwner)
+  | ({ readonly kind: "rect"; readonly at: Vec2; readonly size: Vec2; readonly pen: Pen; readonly tone?: Tone } & PrimitiveStyle & PrimitiveOwner)
   /** A true vector circle outline on paper (center `at`, radius `r` paper mm) so circular plan symbols stay crisp at any zoom or print DPI. */
   | ({ readonly kind: "circle"; readonly at: Vec2; readonly r: number; readonly pen: Pen; readonly dash?: readonly number[]; readonly tone?: Tone } & PrimitiveStyle & PrimitiveOwner)
   /** A filled polygon with no outline (section poche, shaded surfaces). `grey`: 0 black, 1 white; a tone lightens it. `color` replaces the grey in colour; a monochrome print uses the grey. */

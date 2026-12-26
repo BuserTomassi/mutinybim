@@ -98,6 +98,26 @@ export function wordsIn(system: WordSystem): Words {
   };
 }
 
+/**
+ * Generated calc wording, worked in US customary units, restated for a metric
+ * model: each length (`9.250 in.`, `13.23 ft`) and area (`13.88 in²`) after a
+ * number prints in SI, and a member's `plies x b x d in.` keeps its ply count.
+ * Section moduli and moments of inertia (in³, in⁴), forces and stresses are
+ * left as the calc worked them. Imperial text comes back unchanged.
+ */
+export function inUnitSystem(text: string, system: WordSystem): string {
+  if (system === "imperial") return text;
+  const num = (t: string): number => Number(t.replace(/,/g, ""));
+  const si = (t: string, unit: WordUnit): string => (Number.isFinite(num(t)) ? metricText(measure(num(t), unit)) : t);
+  const NUM = String.raw`\d[\d,]*(?:\.\d+)?`;
+  return text
+    .replace(new RegExp(String.raw`\b(\d+) x (${NUM}) x (${NUM}) in\.`, "g"), (_a, plies: string, b: string, d: string) => `${plies} x ${si(b, "in")} x ${si(d, "in")}`)
+    .replace(new RegExp(String.raw`(${NUM}) ?in²`, "g"), (_a, v: string) => si(v, "in²"))
+    .replace(new RegExp(String.raw`(${NUM}) ?ft²`, "g"), (_a, v: string) => si(v, "ft²"))
+    .replace(new RegExp(String.raw`(${NUM}) ?in(?:\.|\b(?![²³⁴]))`, "g"), (_a, v: string) => si(v, "in"))
+    .replace(new RegExp(String.raw`(${NUM}) ?ft\b(?![²·-])`, "g"), (_a, v: string) => si(v, "ft"));
+}
+
 const IMPERIAL_WORDS = wordsIn("imperial");
 const METRIC_WORDS = wordsIn("metric");
 

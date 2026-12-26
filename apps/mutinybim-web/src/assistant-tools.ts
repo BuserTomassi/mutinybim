@@ -224,6 +224,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
   res.end(JSON.stringify(body));
 }
 
+interface McpCall {
+  body: unknown;
+  /** The tool server has the message, whatever it was, so it may have run: nobody may say that it didn't. */
+  handedOver: boolean;
+}
+
+/** The id a `tools/call` waits for an answer under, or null for any other message. */
+function toolCallId(body: unknown): string | number | null {
+  if (typeof body !== "object" || body === null || !("method" in body) || body.method !== "tools/call" || !("id" in body)) return null;
+  return typeof body.id === "string" || typeof body.id === "number" ? body.id : null;
+}
+
 function rpcError(res: ServerResponse, status: number, code: number, message: string, headers: Record<string, string> = {}): void {
   sendJson(res, status, { jsonrpc: "2.0", error: { code, message }, id: null }, headers);
 }
@@ -1351,7 +1363,25 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     return live.session;
   }
 
-  async function handleMcp(req: IncomingMessage, res: ServerResponse, family: string): Promise<void> {
+  /** One tool request. When our own records don't answer in time, the assistant reads what to do next, not the site's error page. */
+  async function answerMcp(req: IncomingMessage, res: ServerResponse, family: string): Promise<void> {
+    const call: McpCall = { body: undefined, handedOver: false };
+    try {
+      await handleMcp(req, res, family, call);
+    } catch (err) {
+      const late = typeof err === "object" && err !== null && "name" in err && err.name === "TimeoutError";
+      if (call.handedOver || res.headersSent || !late) throw err;
+      // The sign-in is checked before the body is read.
+      if (req.method === "POST" && !req.readableEnded) call.body = await readRaw(req, BODY_LIMIT).then((raw) => JSON.parse(raw ?? "null") as unknown).catch(() => undefined);
+      const id = toolCallId(call.body);
+      console.error("[mutinybim-web] a tool request ended before it ran: the database didn't answer in time", { method: req.method });
+      const words = `The server's records didn't answer in time, so this ${id === null ? "request" : "call"} wasn't run and nothing changed. Send it again.`;
+      if (id === null) return rpcError(res, 503, -32000, words, { "retry-after": "2" });
+      sendJson(res, 200, { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: words }], isError: true } });
+    }
+  }
+
+  async function handleMcp(req: IncomingMessage, res: ServerResponse, family: string, call: McpCall): Promise<void> {
     const method = req.method ?? "GET";
     if (method === "OPTIONS") {
       res.writeHead(204, CORS);
@@ -1385,6 +1415,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         console.error("[mutinybim-web] an assistant sent JSON that didn't parse", { err });
         return rpcError(res, 400, -32700, "That request isn't JSON.");
       }
+      call.body = body;
       res.once("close", startToolCall(body));
     }
     const abort = new AbortController();
@@ -1420,6 +1451,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       if (known === "full") return tooBusy(res);
       if (!known) return rpcError(res, 404, -32001, "That session ended or isn't yours. Start a new one.");
       // An approval response must be able to reach a tool call that is still running.
+      call.handedOver = true;
       return sendWeb(res, await connectionClosed.run(abort.signal, () => known.transport.handleRequest(webRequest(req, raw, abort.signal), { parsedBody: body })), abort);
     }
     if (method !== "POST") return rpcError(res, 400, -32000, "No session: start with an initialize request.");
@@ -1434,6 +1466,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     const row: AssistantSessionRow = { id: newId, user_id: signedIn.user.id, grant_id: signedIn.grantId, family, families: [], run_id: runId, init: body, last_seen_at: nowMs };
     live.session = { transport, server, userId: signedIn.user.id, grantId: signedIn.grantId, row, lastSeen: nowMs, touched: nowMs };
     await server.connect(transport);
+    call.handedOver = true;
     const response = await transport.handleRequest(webRequest(req, raw, abort.signal), { parsedBody: body });
     if (sessions.has(newId)) {
       await db.saveAssistantSession(row);
@@ -1539,7 +1572,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       }
       const family = toolPathOf(pathname, auth.families);
       if (family === null) return false;
-      await handleMcp(req, res, family);
+      await answerMcp(req, res, family);
       return true;
     },
     async close() {

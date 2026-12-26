@@ -41,7 +41,7 @@ export function buildShowcaseTemplate(): ShowcaseTemplate {
   const text = JSON.stringify(contents);
   if (text.includes(modelId)) throw new Error("The Showcase now stores its own model id, so it can't be kept as a template. Take the id out.");
   const meshFiles = meshFileDigestsOf(contents.elements).map((digest) => {
-    const mesh = meshFileBodies.exactMesh(digest);
+    const mesh = meshFileBodies.exactMesh(null, digest);
     if (!mesh) throw new Error(`The Showcase names a mesh file its build didn't load: ${digest}`);
     return [digest, encodeMeshFile(mesh.positions, mesh.indices)] as const;
   });
@@ -52,7 +52,7 @@ export function buildShowcaseTemplate(): ShowcaseTemplate {
 export function adoptShowcaseTemplate({ contents, meshFiles }: ShowcaseTemplate): void {
   installFirstPartyAddOns();
   for (const [digest, bytes] of meshFiles) {
-    const refused = meshFileBodies.has(digest) ? null : meshFileBodies.add(digest, bytes);
+    const refused = meshFileBodies.has(null, digest) ? null : meshFileBodies.share(digest, bytes);
     if (refused) throw new Error(`The Showcase's mesh file ${digest} wasn't loaded: ${refused}`);
   }
   template = contents;

@@ -366,6 +366,21 @@ export function foundationCandidates(footings: readonly FrameFooting[], column: 
   return pads;
 }
 
+/**
+ * The foundations a point load bearing at `z` lands on, with the load path's footprint and elevation rules (the
+ * column rule, for a post or a wall's station): a pad or strip footing, or, through a pedestal, the pad under it.
+ * Equal matches are all returned, never one picked by element order.
+ */
+export function foundationsUnder(footings: readonly FrameFooting[], point: Vec2, z: number): readonly FrameFooting[] {
+  const matches: FrameFooting[] = [];
+  const index = footingBuckets(footings);
+  const only = bearingAt(index.near(point), point, z, matches);
+  if (!only?.pedestal) return matches.filter((f) => !f.pedestal);
+  const pads: FrameFooting[] = [];
+  bearingAt(index.near(only.position).filter((f) => !f.pedestal), only.position, only.pedestal.baseZMm, pads);
+  return pads;
+}
+
 /** A named pad is not interchangeable with a column or its intermediate pedestal. */
 export function foundationPad(footings: readonly FrameFooting[], id: string): FrameFooting | undefined {
   const entry = footingBuckets(footings).byId.get(id);

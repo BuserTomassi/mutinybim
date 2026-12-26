@@ -231,6 +231,8 @@ function wrapAngle(a: number): number {
   return r;
 }
 
+const DEFAULT_STATION_MM = 300;
+
 /** Resample an open polyline at uniform arc-length steps (mm). */
 function resamplePolyline(pts: readonly Vec2[], stepMm: number): (Vec2 & { stationMm: number })[] {
   const first = pts[0];
@@ -312,7 +314,7 @@ export function solveVehicleSweptPath(
     readonly ignoreElementIds?: ReadonlySet<string>;
   } = {},
 ): SweptPathResult {
-  const stepMm = Math.max(150, options.stepMm ?? 300);
+  const stepMm = Math.max(150, options.stepMm ?? DEFAULT_STATION_MM);
   const clearanceBufferFt = Math.max(0, options.clearanceBufferFt ?? 1.0);
   const clearanceMm = clearanceBufferFt * MM_PER_FT;
 
@@ -776,7 +778,7 @@ export const sweptPathInput = z
     featureLineId: z.string().min(1).max(120).optional().describe("Optional civil.feature_line id (role 'swept_path') to trace; if omitted, uses `centerlineFt` or the first swept_path feature line in the model."),
     centerlineFt: z.array(ptFtSchema).min(2).max(500).optional().describe("Optional explicit centerline polyline points in feet [{ xFt, yFt }]."),
     clearanceBufferFt: z.number().finite().min(0).max(10).default(1.0).describe("Lateral/longitudinal clearance buffer outside vehicle body in feet (default 1.0 ft)."),
-    stepFt: z.number().finite().positive().optional().describe("Station spacing in feet (default 300 mm, minimum 150 mm)."),
+    stepFt: z.number().finite().positive().optional().describe("Station spacing in feet (default 300 mm, minimum 150 mm, capped at 300 mm when checking terrain)."),
     terrain: sweptPathTerrainSchema.optional().describe("Sample one model surface. Only supplied limits are checked."),
     checkModelObstacles: z.boolean().default(true).describe("Check swept envelope against model curbs, landscape islands, parking bays, and building footprints (default true)."),
   })
@@ -784,7 +786,7 @@ export const sweptPathInput = z
 
 export const SWEPT_PATH_CALC = defineCalc({
   id: "civil.swept_path",
-  version: "1.2.1",
+  version: "1.2.2",
   domain: "civil",
   title: "Vehicle swept-path turning envelope & obstacle clearance (AASHTO / NFPA 1901)",
   summary:
@@ -817,8 +819,11 @@ export const SWEPT_PATH_CALC = defineCalc({
     }
 
     const obstacleModel = input.checkModelObstacles ? ctx.model : undefined;
+    // Keep plan and terrain on the same poses. A coarse plan step can skip
+    // an entire trench that the normal terrain screen would detect.
+    const requestedMm = input.stepFt === undefined ? DEFAULT_STATION_MM : input.stepFt * MM_PER_FT;
     const res = solveVehicleSweptPath(centerlineMm, spec, {
-      ...(input.stepFt !== undefined ? { stepMm: input.stepFt * MM_PER_FT } : {}),
+      stepMm: input.terrain ? Math.min(requestedMm, DEFAULT_STATION_MM) : requestedMm,
       clearanceBufferFt: input.clearanceBufferFt,
       ...(obstacleModel ? { model: obstacleModel } : {}),
     });

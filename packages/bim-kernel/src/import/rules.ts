@@ -1182,8 +1182,17 @@ const opening: ImportRuleDef = {
     const offset = extent.offset + (into?.along ?? 0);
     const bottom = b.min.z + (into?.up ?? 0);
     if (offset - width / 2 < -1 || offset + width / 2 > length + 1) return fail("it doesn't fit on the wall it is in");
+    // One the file turns round in its wall opens toward its own +y, with its left and right as seen from there, and so
+    // does one whose file says it does. The wall can have come in running the other way, so the side is read against the
+    // wall as it is here. One that only stands along its wall says no side, as before.
+    const inFile = p.turnedEnumAttributes ? ctx.product?.(p.hostId)?.placement : null;
+    const turned = inFile ? facesBack(p, inFile.xAxis) : false;
+    const against = turned || (p.turnedEnumAttributes && p.opensTowardY) ? facesBack(p, { x: dx / length, y: dy / length }) : false;
+    const side = against ? -1 : turned ? 1 : null;
+    const own = base(ctx, side === -1 ? { ...p, enumAttributes: p.turnedEnumAttributes } : p, level);
     const plain: Opening = {
-      ...base(ctx, p, level),
+      ...own,
+      ...(side ? { values: { ...own.values, "host.side": side } } : {}),
       kind: "opening",
       openingType,
       mark: importedMark(ctx, p),
@@ -1214,6 +1223,12 @@ const opening: ImportRuleDef = {
     return { ok: true, records: [cut ? { ...placed, values: { ...placed.values, ...cut.values } } : placed] };
   },
 };
+
+/** Whether an upright product's own x axis runs against this direction in plan, so its own +y points to the direction's right. */
+function facesBack(p: ImportProduct, along: Vec2): boolean {
+  const own = p.placement;
+  return !!own && own.zAxis.z > 0.99 && own.xAxis.x * along.x + own.xAxis.y * along.y < -0.99;
+}
 
 const FILL_CUT_CONFLICT = "the file does not show a matching rectangular through-cut for its frame";
 

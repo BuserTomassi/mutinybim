@@ -109,7 +109,7 @@ readable.
 ### Read the Structural Code of Record
 
 The model's active `code_of_record.*` determinations hold each adopted code
-edition. Structural keeps IBC, ASCE 7, AISC 360 and ACI 318 in separate slots.
+edition. Structural keeps IBC, ASCE 7, AISC 360, ACI 318 and NDS in separate slots.
 Declare `reads: { kinds: ["determination"] }`, then inspect the relevant
 `code_of_record.structural...` key and its `source_reference` input. Do not
 fill an unresolved slot with a default. See

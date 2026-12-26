@@ -11,7 +11,9 @@ import { Toaster } from 'sonner'
 import { Badge, Button, Card, CardDescription, CardTitle, MutinyThemeProvider, Spinner, Textarea, isMutinyColorScheme, useMutinyPortalContainer, type ColorSchemeAdapter, type MutinyColorScheme } from '@permitzip/bim-ui'
 import { Ellipsis, Sparkles } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@permitzip/bim-editor/ui/dropdown-menu'
+import { listDrawingFiles } from './drawing-files'
 import { hostedReferences } from './ifc-references'
+import { modelPictures } from './model-pictures'
 import { uploadFile } from './upload'
 import { meetingRelay } from './meeting-relay'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
@@ -29,9 +31,10 @@ registerOptInAddOns()
 import { AiError, providerName, readAiSettings } from './ai'
 import { askAboutModel } from './ask-model'
 import { ApprovalNotices } from './ApprovalNotices'
+import { Approvals } from './approvals'
+import { assistantConnected } from './assistant-connected'
 import { hostedPullRequests, hostedResponsibilities } from './merges'
-import { GuestLink } from './GuestLink'
-import { branchIdFromHref } from '@permitzip/bim-editor/contracts/building-model/branch-href'
+import { hostedGuestLink } from './guest-links'
 import { Reviews, type ActiveCopy, type ReviewComparisonSession } from './Reviews'
 
 interface PageData {
@@ -106,17 +109,7 @@ const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
     await uploadFile(data.modelId, file, signal)
   },
   drawingFiles: {
-    async list(_project, signal) {
-      // An older upload is still a valid sheet source after the first 100 files.
-      const drawings = new Map<string, { id: string; name: string }>()
-      for (let page = 0; ; page++) {
-        const reply = await fetch(filesBase.slice(0, -1) + '?page=' + page, { signal })
-        if (!reply.ok) throw new Error('Unable to list model drawings.')
-        const { files, more } = await reply.json() as { more: boolean; files: { id: string; name: string; category: string; sizeBytes: number }[] }
-        for (const file of files) if (file.category === 'drawing' && file.sizeBytes <= 150 * 1024 ** 2) drawings.set(file.id, file)
-        if (!more) return [...drawings.values()]
-      }
-    },
+    list: (_project, signal) => listDrawingFiles(filesBase.slice(0, -1), signal),
     async read(_project, id) {
       if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid file.')
       const reply = await fetch(filesBase + id)
@@ -125,13 +118,7 @@ const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
     },
   },
   sheetImages: {
-    async link({ fileId }) {
-      return /^[0-9a-f-]{36}$/.test(fileId) ? Response.json({ download_url: filesBase + fileId }) : Response.json({}, { status: 404 })
-    },
-    async bytes({ url }) {
-      if (!url.startsWith(filesBase) || !/^[0-9a-f-]{36}$/.test(url.slice(filesBase.length))) return new Response(null, { status: 404 })
-      return fetch(url)
-    },
+    ...modelPictures(filesBase, (url, signal) => fetch(url, { signal })),
     async upload({ file }) {
       if (!(file instanceof File) || new URLSearchParams(location.search).has('branch')) return Response.json({ error: 'Add pictures on the main model.' }, { status: 403 })
       try {
@@ -144,11 +131,15 @@ const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
   },
 } : {}
 const localHost = { ...editor, data: { ...editor.data, ...uploadPorts } }
+const approvals = new Approvals()
 const host = {
   ...localHost,
   data: {
     ...localHost.data,
     meetingRelay: meetingRelay(data.modelId),
+    ...(data.access === 'owner' ? { guestLink: hostedGuestLink(data.modelId) } : {}),
+    approvals,
+    assistantConnected,
     responsibilities: hostedResponsibilities(data.modelId, data.userId),
     ...(data.access === 'view' ? {} : { pullRequests: hostedPullRequests(data.modelId, data.userId) }),
   },
@@ -282,7 +273,7 @@ function HostedEditor() {
   const onSignedOut = useCallback(() => setSignedOut(true), [])
   if (signedOut) return <p role="alert" className="px-3 py-2 text-sm">You are signed out. Log in again and reopen this model.</p>
   return <>
-    <ApprovalNotices modelId={data.modelId} modelName={data.modelName} onSignedOut={onSignedOut} />
+    <ApprovalNotices approvals={approvals} modelId={data.modelId} modelName={data.modelName} onSignedOut={onSignedOut} />
     <EditorHostProvider host={host}>
       <BuildingModelSurface compareMergeItems projectId={data.modelId} projectName={data.modelName} projectNumber="" userId={data.userId} userName={data.displayName} initialView={initialView} initialSheetNumber={new URLSearchParams(location.search).get('sheet') ?? undefined}
         workspaceActions={<HostedBar activeCopy={activeCopy} onComparison={setComparison} />}
@@ -294,7 +285,6 @@ function HostedEditor() {
 }
 
 function HostedBar({ activeCopy, onComparison }: { readonly activeCopy: ActiveCopy; readonly onComparison: (session: ReviewComparisonSession | null) => void }) {
-  const { search } = host.router.useLocation()
   const [askOpen, setAskOpen] = useState(false)
   const close = useCallback(() => setAskOpen(false), [])
   return (
@@ -313,7 +303,6 @@ function HostedBar({ activeCopy, onComparison }: { readonly activeCopy: ActiveCo
           {data.quoteLabel && <DropdownMenuItem asChild><a href={`/quote?model=${encodeURIComponent(data.modelId)}`}>{data.quoteLabel}</a></DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {data.access === 'owner' && !activeCopy && !branchIdFromHref(`?${search}`) && <GuestLink modelId={data.modelId} />}
       {data.access === 'view' && <Badge variant="secondary" title="The owner shared this model to view. Edits are refused.">View only</Badge>}
       {data.reviewsEnabled ? <Reviews onComparison={onComparison} activeCopy={activeCopy} router={host.router} modelId={data.modelId} modelName={data.modelName} userId={data.userId} onOpen={close} /> : null}
       <Button type="button" variant={askOpen ? 'outline' : 'default'} size="sm" onClick={() => setAskOpen((v) => !v)} aria-expanded={askOpen}>

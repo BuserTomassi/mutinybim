@@ -2,9 +2,12 @@ import type * as THREE from "three";
 import type { ParamValue, RideOf } from "@permitzip/bim-kernel";
 import { defineExtensionPoint } from "@permitzip/bim-kernel/packs";
 import type { Solid } from "./native-geometry";
+import type { HandHold } from "./walk-grip";
+
+export type { HandGrip, HandHold } from "./walk-grip";
 
 /**
- * How a thing people use moves on screen (`viewer.walk_mover` v1). What can
+ * How a thing people use moves on screen (`viewer.walk_mover` v2). What can
  * be used, its states and its timing come from the model and the add-ons
  * (`kernel.usable_source`); a mover only draws where it is now. A part with
  * bodies and joints needs none.
@@ -26,8 +29,6 @@ export interface WalkMover {
   start?(job: WalkMoverJob): WalkMoverMotion | null;
   /** Show a level beside the thing in place of moving anything. */
   readout?(scene: THREE.Scene): WalkReadout;
-  /** Which way the walker's hand goes to it. Absent: a press. */
-  readonly reach?: "door" | "press";
 }
 
 export interface WalkMoverJob {
@@ -55,26 +56,34 @@ export interface WalkMoverJob {
 export interface WalkRider {
   /** Where it is drawn. The mover's to add, move and dispose of, even when it stays still. */
   readonly mesh: THREE.Mesh;
+  /** Its type, its values or an add-on says it is put on this one. False: it only sits near, so it goes along only where it touches what moves. */
+  readonly putOn: boolean;
   /** The piece it goes with, by the mover's own name for it, or that it stays. Null: see where it sits. A name the mover doesn't have counts as null. */
   readonly ride: RideOf;
 }
 
 /** An element's drawing while people use it. */
 export interface WalkMoverMotion {
-  /** Stand where the use now is: 0 in its first state and 1 in its last, with the values between for a mover that wants them. */
-  step(fraction: number, values: Readonly<Record<string, ParamValue>>): void;
-  /** Where a hand goes, nearest this eye. */
-  handle?(eye: THREE.Vector3): THREE.Vector3;
+  /**
+   * Stand where the use now is: 0 in its first state and 1 in its last, with the values between for a mover that wants
+   * them. `lead` is how far it is through the wait before it moves, and 1 from then on, for what goes first: a lever.
+   */
+  step(fraction: number, values: Readonly<Record<string, ParamValue>>, lead: number): void;
+  /** What a hand holds while it uses this, on the side nearest `eye`, for `seconds`. Absent or null: it presses the middle. */
+  hold?(eye: THREE.Vector3, seconds: number): HandHold | null;
   dispose(): void;
 }
 
 export interface WalkReadout {
-  show(camera: THREE.PerspectiveCamera, at: THREE.Vector3, mark: string, value: number): void;
+  /** Stand it by the thing, facing the camera. True when its face was drawn again. Returning nothing says it wasn't. */
+  show(camera: THREE.PerspectiveCamera, at: THREE.Vector3, mark: string, value: number): boolean | void;
   /** Which way a person facing it means: -1 down, 1 up. */
   aim(camera: THREE.PerspectiveCamera): number;
-  /** Where that key is. */
-  button(delta: number): THREE.Vector3;
-  /** Where the use key shows so it doesn't cover the value. Absent: on the thing itself. */
+  /** Press that key: what the finger is on, for `seconds`. */
+  press(delta: number, seconds: number): HandHold;
+  /** Advance one frame, for a key that goes down and comes up. */
+  step?(seconds: number): void;
+  /** Where the ring that marks it shows, so it doesn't cover the value. Absent: on the thing itself. */
   key?(): THREE.Vector3;
   hide(): void;
   dispose(): void;
@@ -82,7 +91,7 @@ export interface WalkReadout {
 
 export const WALK_MOVER_POINT = defineExtensionPoint<WalkMover>({
   id: "viewer.walk_mover",
-  version: 1,
+  version: 2,
   label: "How things move in a walk",
   idOf: (mover) => mover.id,
 });

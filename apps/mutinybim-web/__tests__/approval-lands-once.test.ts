@@ -98,6 +98,20 @@ test("pressing Approve twice applies the change once", async () => {
   expect(landed).toHaveLength(1);
 });
 
+test("whoever else listens hears a no at once, and a yes only when it was applied from here", async () => {
+  const heard: unknown[] = [];
+  for (const applied of [true, false]) {
+    const book = open(async () => ({ applied, words: "" }));
+    book.setAnswered((item, saved) => heard.push([item.id, saved]));
+    const no = await book.create(script);
+    await book.answer(person, no.id, false);
+    await book.answer(person, no.id, false);
+    const yes = await book.create(edit);
+    await book.answer(person, yes.id, true);
+    expect(heard.splice(0)).toEqual([[no.id, false], ...(applied ? [[yes.id, true]] : [])]);
+  }
+});
+
 test("a decline recorded as the call stops waiting applies nothing", async () => {
   const book = open();
   const item = await book.create(edit);
@@ -111,6 +125,16 @@ test("a decline recorded as the call stops waiting applies nothing", async () =>
   await answer;
   expect(await book.answer(person, item.id, true)).toMatchObject({ state: "declined" });
   expect(landed).toEqual([]);
+});
+
+test("the first of two answers counts, and the second is told which one that was", async () => {
+  const book = open();
+  for (const [first, state] of [[true, "approved"], [false, "declined"]] as const) {
+    const { id } = await book.create(script);
+    expect(await book.answer(person, id, first)).toMatchObject({ state });
+    expect(await book.answer(person, id, !first)).toMatchObject({ state });
+    expect(await book.get(person, id)).toMatchObject({ state });
+  }
 });
 
 test("a change the model refuses is shown as not applied", async () => {

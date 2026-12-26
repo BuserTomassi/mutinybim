@@ -4,6 +4,7 @@ import { asElementId, type CropBox3d } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
 import { firstKeptHit } from "../src/crop-box";
+import { DrawMeshes } from "../src/draw-meshes";
 import { batchMeshSolids, type MeshBatch } from "../src/mesh-batches";
 import { DEFAULT_ELEVATIONS, type Solid } from "../src/native-geometry";
 import { prismsSolid } from "../src/prism-mesh";
@@ -30,7 +31,7 @@ function fixture() {
     scene, nativeRoot, renderer, mode: "3d", visualStyle: "shaded", cutPlane: null, sectionPlanes: [], cropBoxPlanes: [],
     planarReflectionController: new PlanarReflectionController(),
     cropOutline: { set: noop }, cameraListeners: [], fragments: { update: noop }, invalidateShadows: noop,
-    nativeEntries: [], nativeEntriesByElement: new Map(), instanceSlotsByElement: new Map(), instanceLookup: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(),
     batchedIds: new Set(), material: () => material, palette: { edge: new THREE.LineBasicMaterial() },
     elevations: DEFAULT_ELEVATIONS, authoredLevels: null, hiddenGroups: new Set(), hiddenElements: new Set(),
     displayContext: null, categoryView: null, travelGhostRoot: new THREE.Group(), groupRoot: new THREE.Group(),
@@ -40,7 +41,7 @@ function fixture() {
   const draw = view as unknown as {
     drawSolid(s: Solid, material: THREE.Material, outline: boolean): void;
     drawBatch(b: MeshBatch): void;
-    drawInstanced(solids: Solid[], tone: () => string, material: () => THREE.Material): void;
+    drawTogether(drawn: readonly { s: Solid; material: THREE.Material }[], meshes: DrawMeshes): void;
   };
   function hit(origin: THREE.Vector3, direction: THREE.Vector3) {
     scene.updateMatrixWorld(true);
@@ -180,13 +181,13 @@ it("keeps a through-hole open and includes the second wall in a shared draw", ()
   expect(above(1)).toBeNull();
 });
 
-it("uses the transformed instance, and repeated crop edits skip distant bins", () => {
+it("uses the piece where it stands in its batch, and repeated crop edits skip distant bins", () => {
   const { view, draw, nativeRoot, material, hit } = fixture();
   const remote: Solid = { ...beam, elementId: asElementId("remote"), center: [100, 0, 0] };
   const here: Solid = { ...beam, center: [20, 2, 0], pitch: Math.PI / 6 };
-  draw.drawInstanced([remote, here], () => "normal", () => material);
-  const instance = nativeRoot.children[0] as THREE.InstancedMesh;
-  const read = jest.spyOn(instance, "getMatrixAt");
+  draw.drawTogether([remote, here].map((s) => ({ s, material })), new DrawMeshes());
+  const batch = nativeRoot.children[0] as THREE.BatchedMesh;
+  const read = jest.spyOn(batch, "getMatrixAt");
   view.setCropBox({ ...crop, center: { x: 20500, y: 0, z: 2000 } });
   view.setCropBox({ ...crop, center: { x: 20700, y: 0, z: 2000 } });
   expect(read.mock.calls.map(([slot]) => slot)).toEqual([1, 1]);

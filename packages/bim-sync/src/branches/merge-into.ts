@@ -18,6 +18,7 @@ import {
   type ModelState,
 } from "@permitzip/bim-kernel";
 import { netConnectionChanges } from "@permitzip/bim-kernel/lineages";
+import type { LineageRow } from "../lineages/rights";
 import type { HistoryReader } from "./history";
 
 /**
@@ -37,6 +38,10 @@ export interface BranchLine {
 export interface BranchMergeIntoHost {
   /** The line of a branch, by id. */
   line(branchId: string): Promise<BranchLine>;
+  /** Wait for any rebase already running on a branch, so its record and its line agree. */
+  decided(branchId: string): Promise<void>;
+  /** After landing, close only the previewed source, in its own queue. Null leaves the target merge intact. */
+  closeSource?(source: BranchRef, revision: number, mayClose: (rows: readonly LineageRow[]) => boolean): Promise<BranchRef | null>;
   /** Land a plan on the target as one revision attributed to `actor`, recording the source and its head. */
   land(input: {
     readonly target: BranchRef;
@@ -46,6 +51,8 @@ export interface BranchMergeIntoHost {
     readonly sourceRevision: number;
     readonly targetHead: number;
     readonly label: string;
+    /** Ask this in the target's commit queue, just before the write. A reason means nothing is written. */
+    readonly recheck: () => Promise<string | null>;
   }): Promise<{ readonly ok: true; readonly revision: number } | { readonly ok: false; readonly message: string }>;
 }
 

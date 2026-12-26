@@ -18,12 +18,13 @@ import type { BimElement, SectionPoint } from "../types";
  * and the drawing's own cases.
  *
  * A body is several parts, each one of the `KindSolidShape` forms with a
- * look: `solid` (shaded as its role) or `glazing` (see-through in 3D, cut
- * like any other part in sections).
+ * look: `solid` (shaded as its role), `glazing` (see-through in 3D, cut like
+ * any other part in sections) or `closure` (what moves to close an
+ * opening, whichever way it goes).
  */
 
 /** How one part of a class body looks in 3D. Absent: `solid`. */
-export const SOLID_LOOKS = ["solid", "glazing"] as const;
+export const SOLID_LOOKS = ["solid", "glazing", "closure"] as const;
 export type SolidLook = (typeof SOLID_LOOKS)[number];
 
 export interface ClassSolidPart {

@@ -36,6 +36,8 @@ export async function ask<T extends BranchServerMessage['type']>(channel: Branch
 
 export type BranchRebaseReply = Extract<BranchServerMessage, { type: 'branch_rebase_result' }>
 export type BranchMergeIntoReply = Extract<BranchServerMessage, { type: 'branch_merge_into_result' }>
+/** What an apply expects to find: the previewed heads, and where each branch's numbers started (a rebase reuses numbers). */
+export type MergeIntoExpect = Pick<BranchMergeIntoReply, 'sourceHead' | 'targetHead' | 'sourceStart' | 'targetStart'>
 
 /** A branch's parent's name: the branch it was started from, or Main (#1339; older servers send no parent). */
 export function parentNameOf(branch: BranchRef, branches: readonly BranchRef[]): string {
@@ -159,7 +161,7 @@ export function useBranches(channel: BranchChannel | null, connected: boolean, s
    * carries the heads the person saw, so a branch that moved since is refused.
    */
   const mergeInto = useCallback(
-    async (input: { readonly source: string; readonly target: string; readonly preview: boolean; readonly expect?: { readonly sourceHead: number; readonly targetHead: number } }): Promise<BranchMergeIntoReply> => {
+    async (input: { readonly source: string; readonly target: string; readonly preview: boolean; readonly expect?: MergeIntoExpect }): Promise<BranchMergeIntoReply> => {
       if (!channel) throw new Error('Not connected to the model server yet. Try again in a moment.')
       const reply = await ask(channel, { type: 'branch_merge_into', source: input.source, target: input.target, ...(input.preview ? { preview: true } : {}), ...(input.expect ? { expect: input.expect } : {}) }, 'branch_merge_into_result')
       if (reply.status === 'merged') reload()

@@ -166,7 +166,8 @@ it("moves the same account to its newest tab instead of adding it twice", async 
   await phone.say({ kind: "join", start: true });
   expect(a.last("over")).toEqual({ kind: "over", reason: "moved" });
   expect(phone.last("state")).toMatchObject({ host: "a-phone", people: [{ id: "b" }, { id: "a-phone" }] });
-  expect(b.last("gone")).toEqual({ kind: "gone", id: "a" });
+  // The new place says which one it takes, and comes first, so nobody is told that Avery left or joined.
+  expect(b.events().slice(-3)).toMatchObject([{ kind: "person", person: { id: "a-phone" }, was: "a" }, { kind: "gone", id: "a" }, { kind: "host", id: "a-phone" }]);
   expect(hub.meetingPeople()).toBe(2);
 });
 

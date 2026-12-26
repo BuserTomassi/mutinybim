@@ -152,6 +152,16 @@ describe("mutiny new, info, query and examples", () => {
     expect(JSON.parse(result.stdout).rows).toHaveLength(500);
   }, 60_000);
 
+  it("variants prepare names the field that is wrong in the selections", async () => {
+    await mutiny("new", at("variants.model.json"));
+    const pin = JSON.parse((await mutiny("variants", "pin", at("variants.model.json"))).out) as { snapshot: string };
+    const pick = (id: string) => ({ id, name: id, projectLabel: "Sample", monochrome: false, sheets: [{ sheetId: "s", number: "G-1", title: "Plan", views: [null], noteIds: [] }] });
+    writeFileSync(at("variants.json"), JSON.stringify([pick("owner"), pick("submission")]));
+    const r = await mutiny("variants", "prepare", at("variants.model.json"), "--spec", at("variants.json"), "--snapshot", pin.snapshot, "--out", at("variants-out"));
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/variants\.json can't be used: 0\.sheets\.0\.views\.0: /);
+  });
+
   it("examples lists the kit's examples", async () => {
     const r = await mutiny("examples", "--json");
     expect((JSON.parse(r.out) as { name: string }[]).map((e) => e.name)).toEqual(KIT_EXAMPLES.map((e) => e.name));
@@ -762,6 +772,43 @@ describe("mutiny mcp: the tool server on a model file", () => {
     expect(saved.revision).toBe(1);
     expect(kinds(saved)).toContain("wall");
     expect(readFileSync(filePath + ".bak", "utf8")).toBe(before);
+  }, 90_000);
+
+  it("a free move on a model file stays not proven, and the reference says why", async () => {
+    const box = (id: string, y: number) => ({
+      [`${id}-type`]: { id: `${id}-type`, kind: "part_type", version: 1, authoredRev: {}, definition: { familyName: id, typeName: id, category: "generic", typeParams: [], typeValues: {}, instanceParams: [],
+        geometry: [{ kind: "box", center: [0, 0, 500], size: [600, 600, 1000] }], symbol: [], connectors: [], tagFields: [], source: { kind: "builtin", libraryVersion: "1" } } },
+      [id]: { id, kind: "part", version: 1, authoredRev: {}, typeId: `${id}-type`, levelId: "level-1", position: { x: 0, y }, offsetMm: 0, rotationDeg: 0, mark: id, values: {} },
+    });
+    const model = starterModel("slide");
+    const filePath = at("slide.model.json");
+    writeFileSync(filePath, modelFileText({ ...model, elements: { ...model.elements, ...box("cart", 0), ...box("post", 2000) } } as unknown as ModelState));
+    let stop: () => void = () => {};
+    const stopped = new Promise<void>((resolve) => (stop = resolve));
+    const err: string[] = [];
+    const serving = runMutiny(["mcp", filePath, "--http", "--port", "0", "--read-only"], io({ untilStopped: () => stopped }, { out: [], err }));
+    const started = Date.now();
+    while (!err.some((l) => /serving .* at http/.test(l))) {
+      if (Date.now() - started > 30_000) throw new Error(`mutiny mcp didn't start: ${err.join("\n")}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const client = new Client({ name: "mutiny-test", version: "1.0.0" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(/at (http:\/\/\S+\/mcp)/.exec(err.join("\n"))?.[1] ?? "")));
+      const text = async (name: string, args: Record<string, unknown>) => ((await client.callTool({ name, arguments: args })) as { content: { text: string }[] }).content[0]?.text ?? "";
+      const source = `import { checks, defineScript, units } from "@permitzip/bim-script";
+export default defineScript({ kind: "layout", reads: { all: true }, parameters: {}, async run(ctx) {
+  const answer = await checks.move(ctx, { partId: "cart", kind: "slide", localAxis: [1, 0, 0], from: units.mm(0), to: units.mm(4000) });
+  ctx.report("cart", { state: answer.state, unresolved: answer.unresolved });
+} });`;
+      const ran = JSON.parse(await text("bim_run_script", { model_id: "slide", script: { source, reads: { all: true } } })) as { report?: { value: unknown }[] };
+      expect(ran.report?.[0]?.value).toEqual({ state: "not-proven", unresolved: ["$linked-inventory"] });
+      expect(await text("bim_script_reference", { topic: "checks.move" })).toContain("A model file opened with `mutiny mcp`");
+    } finally {
+      await client.close();
+      stop();
+    }
+    expect(await serving).toBe(0);
   }, 90_000);
 
   it("refuses mutinybim-mcp's --model and --model-server: the file is the model", async () => {
