@@ -8,7 +8,7 @@ export function showcaseBeamInventory(originals: readonly Beam[]) {
   if (!edge) throw new Error("Missing S-601 edge beam");
   const level = originals.filter((beam) => beam !== edge);
   const secondaryBay = level.filter((b) => b.groupId === "group-s605-secondary-girder");
-  expect(secondaryBay.map((b) => b.id).sort()).toEqual(["s605-beam-b1", "s605-beam-b2", "s605-beam-g1"]);
+  expect(secondaryBay.map((b) => b.id).sort()).toEqual(["s605-beam-b1", "s605-beam-b2", "s605-beam-b3", "s605-beam-g1"]);
   const annotationBay = level.filter((b) => b.groupId === "group-s509-annotation");
   expect(annotationBay.map((b) => b.id).sort()).toEqual(["s509-g1", "s509-g2", "s509-g3", "s509-g4"]);
   const statedBay = level.filter((b) => b.groupId === "group-s533-own-sections");

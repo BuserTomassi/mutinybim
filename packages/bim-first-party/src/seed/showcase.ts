@@ -71,6 +71,7 @@ import { measure, readDurationText } from "@permitzip/bim-units";
 import { PACK_READ_POINT, PackSet, WHOLE_MODEL_READ_SCOPE, isPackRefusal, withModelStatePacks, type Pack } from "@permitzip/bim-kernel/packs";
 import { gasPressurePair, partInventoryOf, requiredFixturesOf, densityLoads, noTablesForCode, pinSpaceUse, pinnedUseForCommand, recordedCodeOutsideNec } from "@permitzip/bim-calc";
 import { assignDataHallMepStageCommands, showcaseDataHall } from "./showcase-data-hall";
+import { showcaseBillOfMaterials } from "./showcase-bill-of-materials";
 import { activityMapShowcaseCommands } from "./activity-map-showcase";
 import { showcaseBudgetReview } from "./showcase-budget-review";
 import { sourceIntakeShowcaseCommands } from "./source-intake-showcase";
@@ -119,6 +120,7 @@ import {
   computeUtilityDemand,
   cutFillBetween,
   readGradingSurfaces,
+  runDesignStorm,
   runDetentionRouting,
   sizeRiprapApron,
   solveStormHydraulics,
@@ -220,7 +222,8 @@ import { showcaseSheetScripting } from "./showcase-sheet-scripting";
 import { showcaseOpeningSills } from "./showcase-opening-sills";
 import { showcaseCeilingPlanHeaders } from "./showcase-ceiling-plan-headers";
 import { showcaseDoorHoles } from "./showcase-door-holes";
-import { EXCLUDE_STOREFRONT, showcaseMullionSettings, showcaseStorefront } from "./showcase-storefront";
+import { EXCLUDE_STOREFRONT, showcaseStorefront, showcaseMullionSettings } from "./showcase-storefront";
+import { showcaseWallTypeThickness, showcaseWallTypeThicknessSheet } from "./showcase-wall-type-thickness";
 import { EXCLUDE_RENOVATION_PHASES, showcaseRenovationPhases, showcaseRenovationPrice } from "./showcase-renovation-phases";
 import { showcaseWallTops } from "./showcase-wall-tops";
 import { SHOWCASE_PRECAST_GROUP, showcasePrecastBearing } from "./showcase-precast-bearing";
@@ -241,6 +244,7 @@ import { EXCLUDE_INDOOR_DECKS, showcaseIndoorDecks } from "./showcase-indoor-dec
 import { CEILING_CLEARANCE_SYSTEM, showcaseCeilingClearance } from "./showcase-ceiling-clearance";
 import { showcaseWallHeadGap } from "./showcase-wall-head-gap";
 import { showcaseBuildingCodeGarage, showcaseBuildingCodeSheet } from "./showcase-building-code";
+import { showcaseFallHazardSheet } from "./showcase-fall-hazards";
 import { showcaseDeckLoop, showcaseDeckLoopSheet } from "./showcase-deck-loop";
 import { showcaseMediterraneanFacade, showcaseMediterraneanFacadeSheet } from "./showcase-mediterranean-facade";
 import { showcaseWaterFeatures, showcaseWaterFeaturesSheet } from "./showcase-water-features";
@@ -257,9 +261,10 @@ import { showcaseIfcRooms, showcaseIfcRoomsSheet } from "./showcase-ifc-rooms";
 import { showcaseHiddenLinkedElementsSheet } from "./showcase-hidden-linked-elements";
 import { showcaseLocalLinkedObjectsSheet } from "./showcase-local-linked-objects";
 import { showcaseLinkedPropertiesAdviceSheet } from "./showcase-linked-properties-advice";
+import { showcaseLayoutPointsSheet } from "./showcase-layout-points";
 import { showcaseLinkedStairsSheet } from "./showcase-linked-stairs";
 import { showcaseIfcMeshParts, showcaseIfcMeshSheet } from "./showcase-ifc-mesh";
-import { showcasePathOfTravel } from "./showcase-path-of-travel";
+import { showcasePathOfTravel, showcaseStudioBase } from "./showcase-path-of-travel";
 import { showcaseEnvelopeCodeSheet } from "./showcase-envelope-code";
 import { showcaseSheetImagesSheet } from "./showcase-sheet-images";
 import { showcasePresentationRenderSheet } from "./showcase-presentation-render";
@@ -5372,6 +5377,12 @@ function buildShowcase(modelId: string): ModelState {
         ],
       },
     },
+    // The leader follows the cold header when the plan separates the two runs.
+    {
+      type: "add_drawing_item", itemId: "tag-cw-header-enl", ownerId: "view-plumb-water-enlarged",
+      shape: "tag", points: [pt(5.1 * FT, 17.7 * FT)],
+      tag: { elementId: dcwL1Header(), template: "pipe_size", leader: true, mask: true, anchorT: 0.25 },
+    },
     // Cleanly staggered explicit tags with leaders in the enlarged water core so WH-1, ET-1, RP-1 & RPZ-1 never overlap!
     { type: "add_drawing_item", itemId: "tag-wh1-enl", ownerId: "view-plumb-water-enlarged", shape: "tag", points: [pt(15.6 * FT, 18.8 * FT)], tag: { elementId: "wh-1", template: "mark", leader: true } },
     { type: "add_drawing_item", itemId: "tag-et1-enl", ownerId: "view-plumb-water-enlarged", shape: "tag", points: [pt(9.6 * FT, 18.0 * FT)], tag: { elementId: "et-1", template: "mark", leader: true } },
@@ -5520,7 +5531,7 @@ function buildShowcase(modelId: string): ModelState {
       viewId: "view-plumb-riser-dwv",
       name: "Sanitary, Vent & Storm Riser Diagram",
       viewType: "detail",
-      props: { discipline: "plumbing", diagram: { kind: "plumbing_riser", hints: { systemKinds: ["sanitary", "vent", "storm"], compact: true, maxWidthMm: 460, hidden: dwvExampleSystems } } },
+      props: { discipline: "plumbing", diagram: { kind: "plumbing_riser", hints: { systemKinds: ["sanitary", "vent", "storm"], showCapacity: true, compact: true, maxWidthMm: 460, hidden: dwvExampleSystems } } },
     },
     {
       type: "create_view",
@@ -6079,9 +6090,12 @@ function buildShowcase(modelId: string): ModelState {
     { "ci-2": Math.round(10 * FT), "smh-1": Math.round(62 * FT) },
     { returnPeriodYr: 10, includeEgl: false },
   );
+  const showcaseStorm = runDesignStorm({ duration_min: 1440, return_period_yr: 10 }).detail;
+  const showcaseStormDepths = (key: "stormIn" | "publishedIn") =>
+    [5, 60, 120, 1440].map((min) => showcaseStorm.nested.find((n) => n.durationMin === min)?.[key].toFixed(2)).join(" / ");
   const showcaseDetention = runDetentionRouting({
     area_acres: 1.8,
-    rainfall_in: 4.2,
+    rainfall_in: showcaseStorm.totalDepthIn,
     curve_number: 84,
     tc_min: 12,
     basin: {
@@ -6879,7 +6893,8 @@ function buildShowcase(modelId: string): ModelState {
       width: 365,
       paragraphs: [
         { runs: [{ text: "STORMWATER DETENTION ROUTING (NRCS TR-55 & MODIFIED PULS)", bold: true }] },
-        { runs: [{ text: `BASIN: 1.80 ac, CN = 84, 24-hr P = 4.20 in, Tc = 12.0 min -> TR-55 Runoff Q = ${showcaseDetention.detail.runoff.runoffDepthIn.toFixed(2)} in` }] },
+        { runs: [{ text: `10-YR, 24-HR DESIGN STORM (ALTERNATING BLOCKS), WETTEST 5 MIN / 1 HR / 2 HR / 24 HR: ${showcaseStormDepths("stormIn")} in (RAINFALL TABLE: ${showcaseStormDepths("publishedIn")} in)` }] },
+        { runs: [{ text: `BASIN: 1.80 ac, CN = 84, 24-hr P = ${showcaseStorm.totalDepthIn.toFixed(2)} in, Tc = 12.0 min -> TR-55 Runoff Q = ${showcaseDetention.detail.runoff.runoffDepthIn.toFixed(2)} in` }] },
         { runs: [{ text: `INFLOW PEAK: ${showcaseDetention.detail.routing.peakInflowCfs.toFixed(2)} cfs   |   ROUTED OUTFLOW PEAK: ${showcaseDetention.detail.routing.peakOutflowCfs.toFixed(2)} cfs (${showcaseDetention.detail.routing.attenuationPct.toFixed(1)}% ATTENUATION)` }] },
         { runs: [{ text: `PEAK WSEL: ${showcaseDetention.detail.routing.peakStageFt.toFixed(2)} ft   |   MAX STORAGE: ${showcaseDetention.detail.routing.maxStorageFt3.toFixed(0)} ft³ (${showcaseDetention.detail.routing.maxStorageAcFt.toFixed(3)} ac-ft)` }] },
         { runs: [{ text: `OUTFALL RIPRAP APRON (FHWA HEC-14, 18" RCP): L = ${showcaseApron.apronLengthFt.toFixed(1)} ft, W = ${showcaseApron.upstreamWidthFt.toFixed(1)}' to ${showcaseApron.downstreamWidthFt.toFixed(1)}', D50 = ${showcaseApron.d50In.toFixed(1)}" (${showcaseApron.riprapClass})` }] },
@@ -8011,6 +8026,8 @@ function buildShowcase(modelId: string): ModelState {
   // Assign Building B Data Hall MEP segments to Phase 2B stage, then derive Campus 4D / 5D / BEP sheets
   // from the live Showcase model state, and finally enable strict provenance governance out of the box.
   m = runCmds(m, assignDataHallMepStageCommands(m));
+  // E-153 (#2285): lead times stored on the Building B equipment types and a live bill of materials schedule.
+  m = runCmds(m, showcaseBillOfMaterials(m));
 
   // =========================================================================
   // WAVE 3 — Project Operating Schedule, Shared Performance Curve, Composable
@@ -8644,6 +8661,8 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseCeilingClearance());
   m = runCmds(m, showcaseBuildingCodeGarage());
   m = runCmds(m, showcaseBuildingCodeSheet(m));
+  // A-1081: unguarded edges and openings of the Level 2 floor, terrace and east roof, against a supplied guard height and drop.
+  m = runCmds(m, showcaseFallHazardSheet(m));
   m = runCmds(m, showcaseDeckLoop());
   m = runCmds(m, showcaseDeckLoopSheet());
   // A-1110: a cornice, a sill course and a ridge cap swept along paths, on a clay barrel tile roof.
@@ -8855,6 +8874,9 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcasePipeIsoSheet(m));
   m = runCmds(m, showcaseDoorClearance(m));
   m = runCmds(m, showcaseDoorClearanceSheet(m));
+  // A-1108: a wall drawn at its own thickness beside one that takes its type's; the coordination check warns on the first.
+  m = runCmds(m, showcaseWallTypeThickness());
+  m = runCmds(m, showcaseWallTypeThicknessSheet());
   // M-212: rooftop condensers against the modeled footprint; the coordination check reads the wing's roof, not only slabs.
   m = runCmds(m, showcaseRooftopFootprint());
   m = runCmds(m, showcaseRooftopFootprintSheet());
@@ -9555,6 +9577,7 @@ function buildShowcase(modelId: string): ModelState {
   m = showcaseIfcMeshParts(m);
   m = runCmds(m, showcaseIfcMeshSheet(m));
   // Sheet A-1099: path of travel from each Level 1 room to its exterior doors, past every wall, desk and table placed above.
+  m = runCmds(m, showcaseStudioBase(m));
   m = runCmds(m, showcasePathOfTravel(m));
   // E-203: compare a one-door scenario against the schedule without narrowing the building-wide check.
   const egressGrid = { gridSpacingFt: 2, workplaneHeightIn: 0 };
@@ -9699,6 +9722,8 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseCo2ControlSheet());
   // BA-105: RTU-1's recorded EnergyPlus run. The recorded runs come last, so they are of the finished campus.
   m = runCmds(m, showcaseUnitEnergy(m));
+  // Sheet G-945: Level 1 grid intersections and sleeves named and in site coordinates, as the layout point file has them.
+  m = runCmds(m, showcaseLayoutPointsSheet());
   m = runCmds(m, showcaseCo2Control(m));
   // G-011: Parcel B-1's one-page site summary (zoning fit, yield, cost, carbon). Last, so it reads the finished campus.
   return runCmds(m, showcaseSiteSummary(m));

@@ -323,6 +323,7 @@ import { resolveDrawingOwner, resolveSheetElement } from "./sheet-reference";
 import { onCompleteWorking, onUneditedInput, onWorking, onWorkingWithTouched, sliceOf, withWorkingEdits } from "./working";
 import { SITE_SUMMARY_CONTROLS, siteSummary, siteSummaryNoteCommands, type ProFormaInput, type SiteSummary, type SiteSummaryControl, type SiteSummarySource, type SiteSummaryZoningRead } from "@permitzip/bim-pack-development";
 import { cost } from "./kit-cost";
+import { layoutPoints, layoutPointsForExport, type LayoutPointRow, type LayoutPointSet, type LayoutPointsSpec } from "./kit-layout-points";
 import { isModel3dTarget, pictureMeasures, resolveModel3dTarget, view3dForAnnotation, type BodySpot, type Model3dTarget, type ModelPoint3 } from "./view3d-targets";
 import { clarificationEvidenceReview, type ClarificationEvidenceReview, type ClarificationEvidenceReviewSpec } from "./clarification-evidence";
 import { conflictOf, conflictQuestionText, conflictRefs, conflictTable, type ConflictSpec, type ConflictTable } from "./conflicts";
@@ -333,6 +334,7 @@ import { underlayControlReview, type UnderlayControlReview, type UnderlayControl
 import { readDrawingSchedule, type ReadDrawingScheduleSpec, type DrawingScheduleRead } from "./underlay-schedule";
 export type { ReadDrawingScheduleSpec, DrawingScheduleRead } from "./underlay-schedule";
 import { readDrawingTags, type ReadDrawingTagsSpec, type DrawingTagRead } from "./underlay-reads";
+import { billOfMaterialsSchedule } from "./kit-bill-of-materials";
 export type { DrawingTag, DrawingTagRead, ReadDrawingTagsSpec } from "./underlay-reads";
 
 /**
@@ -1820,13 +1822,13 @@ export interface VerticalViewSpec {
   readonly from: { readonly x: Measure; readonly y: Measure };
   /** End of the cut/view plane on plan. */
   readonly to: { readonly x: Measure; readonly y: Measure };
-  /** +1 looks to the left of from→to, -1 to the right (default +1). */
+  /** +1 looks to the left of from→to, so `from` is at the drawing's left. -1 looks to the right, so `to` is (default +1). */
   readonly direction?: 1 | -1;
   /** Far clip depth beyond the plane (default 20 ft). */
   readonly depth?: Measure;
   /**
    * Optional explicit crop, in the section's own frame: x is the distance along the cut from
-   * `from` toward `to` (0 at `from`), y is the elevation above project zero (model z). Either
+   * the end at the drawing's left (0 at `from`, or at `to` when `direction` is -1), y is the elevation above project zero (model z). Either
    * corner order: `{ from: { x: ft(-2), y: ft(-1) }, to: { x: ft(32), y: ft(14) } }`.
    */
   readonly crop?: { readonly from: { readonly x: Measure; readonly y: Measure }; readonly to: { readonly x: Measure; readonly y: Measure } };
@@ -2776,6 +2778,10 @@ export interface ExportModelSpec {
   readonly version?: "AC1015" | "AC1018" | "AC1024" | "AC1032";
   /** CAD export mode for model/level/elements scopes: `"3d"` (default) or `"2d"` (flat XY plan projection). */
   readonly mode?: "3d" | "2d";
+  /** `layout-points-csv` only: the points to write, the result of `documents.layoutPoints` or its `points`. */
+  readonly points?: LayoutPointSet | readonly LayoutPointRow[];
+  /** `layout-points-csv` only: coordinate column order, `"northing_easting"` (default) or `"easting_northing"`. */
+  readonly columns?: "northing_easting" | "easting_northing";
 }
 
 /** Where a linked CAD (`.dwg` / `.dxf`) or scaled vector PDF underlay sits in 3D model space. */
@@ -2989,6 +2995,15 @@ function requireConflictQuestions(ctx: ScriptContext): void {
 }
 
 export const documents = {
+  /**
+   * Named layout points on one level for a total station or layout tool: grid intersections (`A-3`), both ends of named
+   * walls (`<wall>-S`, `<wall>-E`) and the centre of every wall sleeve, each with its model position and its site
+   * coordinates in the saved survey system (null, with `basisProblem`, when the model has none). Export them with
+   * `documents.exportModel(ctx, { format: "layout-points-csv", points })`.
+   */
+  layoutPoints(ctx: ScriptContext, spec: LayoutPointsSpec): LayoutPointSet {
+    return layoutPoints(ctx, spec);
+  },
   /** Measure the drawn plan outlines named in a typed brief on this script's authorized slice. */
   measureDesignOption(ctx: ScriptContext, brief: DesignOptionBrief): DesignOptionEvidence {
     const records = Object.fromEntries(designOptionSelectedIds(brief).map((id) => [id, ctx.model.find(id)]));
@@ -3204,6 +3219,8 @@ export const documents = {
     ctx.edit({ type: "create_view", viewId, name: definition.name, viewType: "schedule", props: { scheduleV2: definition } });
     return viewId;
   },
+  /** Creates a live bill of materials schedule: one row per part type, linked cut sheets, LONG LEAD against `longLeadOver`. */
+  billOfMaterialsSchedule,
   /** Records source geometry from a calibrated, pinned PDF. It stays pending until reviewed. */
   recordReferenceMeasurement(ctx: ScriptContext, input: Omit<Extract<Command, { type: "record_reference_measurement" }>, "type" | "measurementId"> & { readonly measurementId?: string }): string {
     const measurementId = input.measurementId ?? ctx.id("measurement");
@@ -6597,6 +6614,10 @@ export const documents = {
     if (target === "pdf" && (!spec.scope || spec.scope === "model" || (!("sheet" in spec.scope) && !("sheets" in spec.scope)))) {
       throw new ScriptRunError('PDF requires scope: { sheet: "M-101" } or scope: { sheets: ["M-101", "A-101"] }.');
     }
+    const isPointFile = target === "layout-points-csv";
+    if (isPointFile && spec.points === undefined) throw new ScriptRunError('A layout point file needs its points: documents.exportModel(ctx, { format: "layout-points-csv", points: documents.layoutPoints(ctx, { level, include }) }).');
+    if (!isPointFile && (spec.points !== undefined || spec.columns !== undefined)) throw new ScriptRunError('points and columns are for format "layout-points-csv" only.');
+    const points = spec.points === undefined ? undefined : layoutPointsForExport(spec.points);
     const req = onWorking(ctx, "documents.exportModel", (model): ScriptExportRequest => {
       let scope: ScriptExportRequest["scope"];
       let defaultLabel: string;
@@ -6694,6 +6715,8 @@ export const documents = {
         ...(spec.upAxis !== undefined ? { upAxis: spec.upAxis } : {}),
         ...(spec.version !== undefined ? { version: spec.version } : {}),
         ...(spec.mode !== undefined ? { mode: spec.mode } : {}),
+        ...(points ? { points } : {}),
+        ...(spec.columns !== undefined ? { columns: spec.columns } : {}),
       };
     });
     ctx.export(req);

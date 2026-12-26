@@ -181,7 +181,7 @@ it("leans out after a rail that swings away and back, once and evenly, without b
 
 it("tells whatever they wear what they hold, which way it faces and how far they came up, seen or not", () => {
   const steps: FigureStep[] = [];
-  const worn: Figure = { root: new THREE.Group(), topM: 1.8, spread: { across: 0.3, along: 0.2, ahead: 0 }, step: (step) => void steps.push(step), dispose: () => {} };
+  const worn: Figure = { root: new THREE.Group(), topM: 1.8, spread: { across: 0.3, along: 0.2, ahead: 0 }, touches: [], step: (step) => void steps.push(step), dispose: () => {} };
   const wardrobe = Object.assign(Object.create(Wardrobe.prototype) as Wardrobe, { wearable: () => exampleFoldingLeaves(), shadows: new FootShadows(), floorUnder: () => null, claim: () => () => {}, figure: () => worn });
   const share = new WalkTogether(new THREE.Scene(), jest.fn(), jest.fn(), undefined, undefined, wardrobe);
   const eyes = new THREE.PerspectiveCamera();

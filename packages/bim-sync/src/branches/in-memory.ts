@@ -245,7 +245,7 @@ export class InMemoryBranchHost {
       land: async ({ target, source, actor, plan, sourceRevision, targetHead, label, recheck }) => {
         const opened = await hostOf().open(target.modelId);
         if (!opened) return { ok: false, message: `Branch "${target.name}" can't be opened right now. Try again.` };
-        return sequencerLander({ sequencer: opened.sequencer, actor, branchModelId: source.modelId, recheck }).land({
+        return sequencerLander({ sequencer: opened.sequencer, actor, branchModelId: source.modelId, sourceFork: source, recheck }).land({
           writes: plan.writes,
           add: plan.addConnections,
           remove: plan.removeConnections,
@@ -480,6 +480,7 @@ export class InMemoryBranchHost {
       },
       branch: ref,
       head: () => sequencer.head(),
+      mainHead: () => this.main.sequencer.head(),
       mergeInto: InMemoryBranchHost.mergeIntoVia({ host: this }),
       rebaseReparents: true,
       rebase: (who, resolutions) =>

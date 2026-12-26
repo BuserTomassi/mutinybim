@@ -1,4 +1,5 @@
 import type * as THREE from "three";
+import type { GroundTouch } from "@permitzip/bim-kernel";
 import type { Spread } from "./walk-foot-shadows";
 
 /**
@@ -48,6 +49,8 @@ export interface Figure {
   readonly topM: number;
   /** The ground it covers. */
   readonly spread: Spread;
+  /** Where it touches the ground now, metres along x and z in the frame `root` is put in. */
+  readonly touches: readonly GroundTouch[];
   step(step: FigureStep): void;
   dispose(): void;
 }

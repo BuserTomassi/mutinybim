@@ -14,6 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { listDrawingFiles } from './drawing-files'
 import { hostedReferences } from './ifc-references'
 import { modelPictures } from './model-pictures'
+import { modelMeshFiles, noLinkedModels } from './mesh-files'
 import { uploadFile } from './upload'
 import { meetingRelay } from './meeting-relay'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
@@ -136,6 +137,7 @@ const host = {
   ...localHost,
   data: {
     ...localHost.data,
+    references: { ...(localHost.data.references ?? noLinkedModels), meshFile: modelMeshFiles(data.modelId) },
     meetingRelay: meetingRelay(data.modelId),
     ...(data.access === 'owner' ? { guestLink: hostedGuestLink(data.modelId) } : {}),
     approvals,

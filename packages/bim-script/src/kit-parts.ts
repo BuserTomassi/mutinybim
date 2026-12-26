@@ -1,5 +1,7 @@
 import {
   builtinPartType,
+  withLeadTime,
+  type LeadTimeInput,
   avatarOf,
   BUILTIN_SERVICES,
   BUILTIN_SYSTEM_KIND_IDS,
@@ -2938,6 +2940,29 @@ export const parts = {
    * - Hybrid floor (`units: "model"` + `minPaperMm`): mid-sized meters/valves plotted 1:1 at 1/4" and
    *   uniformly floored (geometry + embedded text together) at 1/8" or smaller scales.
    */
+  /**
+   * Stores a lead time on a part type already in the model: weeks from order to delivery, where the figure
+   * came from, and optionally its basis rung. A lead time with no source is refused: none is guessed.
+   * Geometry, connectors and every other value are kept; `schedule.billOfMaterials` and the bill of
+   * materials schedule read it back. One undo step.
+   */
+  setLeadTime(ctx: ScriptContext, partTypeRef: string, input: LeadTimeInput): { readonly typeId: string } {
+    const resolved = onWorking(ctx, "parts.setLeadTime", (model) => {
+      let pt;
+      try {
+        pt = partTypeAt(model, partTypeRef);
+      } catch (err) {
+        throw new ScriptRunError(`parts.setLeadTime: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      try {
+        return { typeId: pt.id, definition: withLeadTime(pt.definition, input) };
+      } catch (err) {
+        throw new ScriptRunError(`parts.setLeadTime: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+    ctx.edit({ type: "save_part_types", label: `Set the lead time of ${resolved.definition.familyName} ${resolved.definition.typeName}`, types: [{ typeId: resolved.typeId, definition: resolved.definition }] });
+    return { typeId: resolved.typeId };
+  },
   setPlanSymbol(
     ctx: ScriptContext,
     partTypeRef: string,

@@ -2,7 +2,7 @@ import { lengthText, unitSystemOf } from "../display-units";
 import { nominalSizeText, sizeLabel } from "../routing/rules";
 import { systemLineCode } from "../routing/system-graphics";
 import type { BimElement, ModelState, RunFitting, RunSegment, Vec2, Wall } from "../types";
-import { isSingleLineRun } from "./runs";
+import { fittingPlanStyle, isSingleLineRun } from "./runs";
 import type { DetailLevel } from "../part-model/schema";
 
 /** One single-line horizontal run segment participating in a vertically stacked plan group. */
@@ -541,7 +541,11 @@ export function computePlanRunLayout(input: StackedRunLayoutInput): StackedRunLa
   for (const el of candidates) {
     if (el.kind !== "run_fitting") continue;
     const o = combineFittingOffset(el);
-    if (o) fittingOffsets.set(el.id, o);
+    if (!o) continue;
+    const look = lookOf(el);
+    if (fittingPlanStyle(input.model, el, look.detailLevel ?? detail, look.singleLineBelowMm ?? null) === "single") {
+      fittingOffsets.set(el.id, o);
+    }
   }
 
   // Propagate display offsets onto vertical riser/drop segments connected to offset runs/fittings.

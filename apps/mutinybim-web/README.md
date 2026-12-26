@@ -35,7 +35,7 @@ account in a private window and share the model with it to edit together.
 | `/settings` | Their name; password; linking a sign-in provider; **Your AI**: their own provider key, kept only in their browser. |
 | `/connect` | The address to paste into Claude, ChatGPT, Grok or Cursor (`<this app>/mcp`), the assistants they have signed in (and Sign out), and agent keys for a tool server on their own computer. |
 | `/oauth/authorize` | "Let “<assistant>” use your models?": Allow or Don't allow. |
-| `/approvals`, `/approvals/<id>` | Changes an assistant proposed when it couldn't ask the person itself: exactly what changes, Approve or Decline. The header's Approvals link counts what is waiting; every signed-in page and the editor show a notice with Approve / Decline while any wait. The editor and the header re-check `/api/hosted/approvals/waiting`, the signed-in person's own requests, every few seconds. A notice without Approve says why: the change is approved on its review page, or a later change touched the same items. Then nothing is saved, the assistant's `bim_apply_output` answers `stale_preview`, and only a new preview can be approved. |
+| `/approvals`, `/approvals/<id>` | Changes an assistant proposed when it couldn't ask the person itself: exactly what changes, Approve or Decline. The header's Approvals link counts what is waiting; every signed-in page and the editor show a notice with Approve / Decline while any wait. The editor and the header re-check `/api/hosted/approvals/waiting`, the signed-in person's own requests, every few seconds. A notice without Approve says why: the change is approved on its review page, or a later change touched the same items. Then nothing is saved, the assistant's `bim_apply_output` answers `stale_preview`, and only a new preview can be approved. Once a newer preview of the same script is saved, its older requests close and say so with the revision. |
 
 ### Bring your own AI
 
@@ -94,8 +94,12 @@ by address and the person signs in; there is no key to paste.
   of affected outlines from the exact checked model or copy revision. This
   view shows only supported 2D plan shapes, not a full model, 3D geometry, or
   every property change. Reading it saves no model change or file. A stale
-  proposal asks for a fresh preview, and a proposal that lost its copy approval
-  permission cannot be reopened. If the original script call timed out, the
+  proposal offers no Approve, names or counts the items a later change
+  touched, and asks for a fresh preview. When the same assistant connection
+  previews the same script again on that model or copy and the newer one is
+  saved, the older request closes as already saved, with the revision.
+  Without a confirmed revision it only reads as out of date. A proposal that
+  lost its copy approval permission cannot be reopened. If the original script call timed out, the
   assistant must send the exact checked apply call again after approval. The
   same page can return the script for changes with a note and one optional
   plan pin. Returning closes that approval without changing the model or

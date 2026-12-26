@@ -193,12 +193,12 @@ export function registerBimSpatialTools(server: McpServer, caller: ResolveBimCal
     {
       title: "Stand parts on a slab or roof",
       description:
-        "Say what parts stand on: one of our slabs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab leaves them flagged 'nothing under it'.",
+        "Say what parts stand on: one of our slabs or roofs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab or roof leaves them flagged 'nothing under it'.",
       inputSchema: {
         ...target,
         ...baseRevision,
         part_ids: z.array(z.string().min(1).max(200)).min(1).max(200),
-        slab_id: z.string().min(1).max(200).optional().describe("One of our slabs."),
+        slab_id: z.string().min(1).max(200).optional().describe("One of our slabs or roofs."),
         linked: z
           .object({
             linked_model_id: z.string().min(1).max(200),

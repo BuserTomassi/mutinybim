@@ -27,7 +27,7 @@ const patchesOf = (shadows: FootShadows) => {
   return Array.from({ length: mesh.count }, (_, i) => {
     mesh.getMatrixAt(i, matrix);
     const { x, y, z } = new THREE.Vector3().setFromMatrixPosition(matrix);
-    return { x, y, z, across: new THREE.Vector3().setFromMatrixColumn(matrix, 0).length(), strength: mesh.geometry.getAttribute("strength").getX(i) };
+    return { x, y, z, across: new THREE.Vector3().setFromMatrixColumn(matrix, 0).length(), strength: mesh.geometry.getAttribute("strength").getX(i), dark: mesh.geometry.getAttribute("strength").getY(i) };
   });
 };
 
@@ -35,7 +35,7 @@ describe("the patch under someone", () => {
   it("is one draw for a whole crowd, each where they stand, and gives its place to the next who comes", () => {
     const shadows = new FootShadows();
     const crowd = Array.from({ length: 40 }, () => shadows.add());
-    crowd.forEach((one, i) => one.lay(new THREE.Vector3(i, 0, -i), 0, 0, SPREAD));
+    crowd.forEach((one, i) => one.lay(new THREE.Vector3(i, 0, -i), 0, 0, SPREAD, []));
     const laid = patchesOf(shadows);
     expect(laid).toHaveLength(40);
     laid.forEach(({ x, z, strength }, i) => expect([x, z, strength]).toEqual([i, -i, 1]));
@@ -53,7 +53,7 @@ describe("the patch under someone", () => {
     const shadows = new FootShadows();
     const one = shadows.add();
     const at = (y: number, floor: number | null) => {
-      one.lay(new THREE.Vector3(0, y, 0), floor, 0, SPREAD);
+      one.lay(new THREE.Vector3(0, y, 0), floor, 0, SPREAD, []);
       const [patch] = patchesOf(shadows);
       if (!patch) throw new Error("no patch");
       return patch;
@@ -66,6 +66,34 @@ describe("the patch under someone", () => {
     expect(at(3, 2).strength).toBe(0);
     expect(at(2, 2).strength).toBe(1);
     expect(at(2, null).strength).toBe(0);
+    shadows.dispose();
+  });
+
+  it("has a small spot besides where each foot touches, turned with them, gone with the foot and with a hop", () => {
+    const shadows = new FootShadows();
+    const [one, other] = [shadows.add(), shadows.add()];
+    const sole = { x: 0.1, y: -0.2, long: 0.12, wide: 0.05, turn: Math.PI / 2, firm: 1 };
+    const spots = (y: number, touches: (typeof sole)[], yaw = 0) => {
+      one.lay(new THREE.Vector3(5, y, 0), 0, yaw, SPREAD, touches);
+      return patchesOf(shadows).filter(({ dark }) => dark > 0);
+    };
+    const both = spots(0, [sole, { ...sole, x: -0.1 }]);
+    expect(both.map(({ x }) => x)).toEqual([expect.closeTo(5.1), expect.closeTo(4.9)]);
+    for (const { z, across, strength } of both) {
+      expect(z).toBeCloseTo(-0.2);
+      expect(across).toBeLessThan(0.2);
+      expect(strength).toBe(0);
+    }
+    // Facing -X now, so what was before them is to that side.
+    expect(spots(0, [sole], Math.PI / 2)).toMatchObject([{ x: expect.closeTo(4.8), z: expect.closeTo(-0.1) }]);
+    expect(spots(0.05, [sole])).toEqual([]);
+    spots(0, [sole, sole]);
+    one.hide();
+    expect(patchesOf(shadows).some(({ dark, strength }) => dark > 0 || strength > 0)).toBe(false);
+    one.dispose();
+    other.dispose();
+    for (let i = 0; i < 4; i++) shadows.add();
+    expect(patchesOf(shadows)).toHaveLength(4);
     shadows.dispose();
   });
 
@@ -98,7 +126,7 @@ describe("the patch under someone", () => {
     const spread = spreadOf([[-0.2, 1], [0.2, 1], [-0.2, 3], [0.2, 3]]);
     expect(spread.ahead).toBeCloseTo(-2);
     const shadows = new FootShadows();
-    shadows.add().lay(new THREE.Vector3(5, 0, 5), 0, Math.PI / 2, spread);
+    shadows.add().lay(new THREE.Vector3(5, 0, 5), 0, Math.PI / 2, spread, []);
     const [patch] = patchesOf(shadows);
     expect(patch?.x).toBeCloseTo(7);
     expect(patch?.z).toBeCloseTo(5);
@@ -191,10 +219,27 @@ describe("feet on the ground", () => {
     for (let i = 0; i < 60; i++) figure.step(still);
     const stood = lowest(figure);
     const off: number[] = [];
+    expect(figure.touches.length).toBeGreaterThan(1);
+    const across = figure.touches.map(({ x }) => x);
+    expect(Math.min(...across)).toBeLessThan(-0.03);
+    expect(Math.max(...across)).toBeCloseTo(-Math.min(...across), 1);
+    expect(Math.max(...across)).toBeLessThan(0.5);
+    for (const { long, wide, firm } of figure.touches) {
+      expect(long).toBeGreaterThan(0.06);
+      expect(wide).toBeLessThan(long);
+      expect(firm).toBeGreaterThan(0.8);
+    }
+    const down = new Set<number>();
     for (let i = 0; i < 90; i++) {
       figure.step({ ...still, movedM: 1.4 / 60 });
       off.push(Math.abs(lowest(figure) - stood) * 1000);
+      down.add(figure.touches.length);
     }
+    // One foot after the other, never none.
+    expect(down.has(1)).toBe(true);
+    expect(down.has(0)).toBe(false);
+    figure.step({ ...still, airborne: true, seconds: 1 });
+    expect(figure.touches).toEqual([]);
     expect(Math.max(...off)).toBeLessThan(5);
     figure.dispose();
   });

@@ -34,6 +34,8 @@ export interface CodeSolid {
   pieces(): readonly Convex[];
   /** Guard infill that lets air through (cable, picket or bar railing): open for ventilation, still a guard. */
   readonly airy?: boolean;
+  /** Guard run in plan. Its ends divide the edge into intervals of distinct coverage. */
+  readonly guardPath?: readonly Vec2[];
   /** A wall's line and its hosted openings, so a probe through a window or opening finds air. */
   readonly wall?: { readonly start: Vec2; readonly end: Vec2; readonly holes: readonly WallHole[] };
 }
@@ -183,7 +185,7 @@ function railingSolid(elements: Elements, el: BimElement): CodeSolid | null {
     pieces.push(prismConvex([{ x: a.x + nx, y: a.y + ny }, { x: b.x + nx, y: b.y + ny }, { x: b.x - nx, y: b.y - ny }, { x: a.x - nx, y: a.y - ny }], z0, z1));
   }
   if (pieces.length === 0 || !(spec.heightMm > 0)) return null;
-  return { id: el.id, kind: RAILING_KIND, box: boxOf(pieces.flatMap((p) => p.points)), pieces: () => pieces, airy: AIRY_RAILINGS.has(spec.style) };
+  return { id: el.id, kind: RAILING_KIND, guardPath: spec.path, box: boxOf(pieces.flatMap((p) => p.points)), pieces: () => pieces, airy: AIRY_RAILINGS.has(spec.style) };
 }
 
 /**
@@ -210,10 +212,10 @@ function wallHoles(elements: Elements): Map<string, WallHole[]> {
 function withHoles(solid: CodeSolid, el: BimElement | undefined, holes: Map<string, WallHole[]>): CodeSolid {
   if (el?.kind !== "wall") return solid;
   const list = holes.get(el.id);
-  if (!list || list.length === 0) return solid;
+  if (!list || list.length === 0) return { ...solid, guardPath: [el.start, el.end] };
   const base = solid.box.min.z;
   const moved = list.map((h) => ({ ...h, zLo: h.zLo + base, zHi: h.zHi + base }));
-  return { ...solid, wall: { start: el.start, end: el.end, holes: moved } };
+  return { ...solid, guardPath: [el.start, el.end], wall: { start: el.start, end: el.end, holes: moved } };
 }
 
 /** Stairs and railings: the add-on solids the lint index holds no body for. */
@@ -358,11 +360,26 @@ export function signedArea(ring: readonly Vec2[]): number {
   return s / 2;
 }
 
+/** One edge of a plan ring, with the unit normal pointing away from the material. */
+export interface RingEdge {
+  readonly a: Vec2;
+  readonly b: Vec2;
+  readonly out: Vec2;
+  readonly ring: "outline" | "hole";
+  readonly index: number;
+  /** Which hole the edge is on (0 for the first), on a hole's edges only. */
+  readonly hole?: number;
+}
+
 /** The edges of a slab's rings, each with the unit normal pointing away from the slab's material. */
-export function slabEdges(slab: Slab): { readonly a: Vec2; readonly b: Vec2; readonly out: Vec2; readonly ring: "outline" | "hole"; readonly index: number }[] {
-  const { outline, holes } = slabRings(slab);
-  const edges: { a: Vec2; b: Vec2; out: Vec2; ring: "outline" | "hole"; index: number }[] = [];
-  const add = (ring: readonly Vec2[], kind: "outline" | "hole") => {
+export function slabEdges(slab: Slab): RingEdge[] {
+  return ringEdges(slabRings(slab));
+}
+
+/** The edges of an outline and its holes (a slab's, a roof's), each with the unit normal pointing away from the material. Edges under 50 mm are left out. */
+export function ringEdges({ outline, holes }: { readonly outline: readonly Vec2[]; readonly holes: readonly (readonly Vec2[])[] }): RingEdge[] {
+  const edges: RingEdge[] = [];
+  const add = (ring: readonly Vec2[], kind: "outline" | "hole", hole?: number) => {
     // Counter-clockwise outline: material is on the left, so away is the right-hand normal. A hole is the reverse.
     const ccw = signedArea(ring) > 0;
     const sign = (kind === "outline") === ccw ? 1 : -1;
@@ -370,10 +387,10 @@ export function slabEdges(slab: Slab): { readonly a: Vec2; readonly b: Vec2; rea
       const a = ring[i] as Vec2, b = ring[(i + 1) % ring.length] as Vec2;
       const len = Math.hypot(b.x - a.x, b.y - a.y);
       if (len < 50) continue;
-      edges.push({ a, b, out: { x: (sign * (b.y - a.y)) / len, y: (sign * -(b.x - a.x)) / len }, ring: kind, index: edges.length });
+      edges.push({ a, b, out: { x: (sign * (b.y - a.y)) / len, y: (sign * -(b.x - a.x)) / len }, ring: kind, index: edges.length, ...(hole === undefined ? {} : { hole }) });
     }
   };
   add(outline, "outline");
-  for (const h of holes) add(h, "hole");
+  holes.forEach((h, i) => add(h, "hole", i));
   return edges;
 }

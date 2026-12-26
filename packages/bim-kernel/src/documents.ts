@@ -242,7 +242,10 @@ export interface ReferenceDisplay {
 export interface SectionCut {
   readonly start: Vec2;
   readonly end: Vec2;
-  /** +1 looks to the left of start→end, -1 to the right. */
+  /**
+   * +1 looks to the left of start→end, so `start` is at the drawing's left. -1 looks to the right, so `end` is.
+   * The crop and the view's own notes measure from that left end (`seenCut`).
+   */
   readonly direction: 1 | -1;
   /** How far beyond the cut line the section sees, in model mm. */
   readonly depthMm: number;

@@ -8,16 +8,20 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { danglingReferences, entityCounts, exportIfc4Architecture, importIfc, readStep } from "@permitzip/bim-ifc";
 import { asRevision, commandSchema, executeCommand, withUpgradePolicy, type Command, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { CORE_TOOL_BUDGET } from "@permitzip/bim-mcp";
 import { starterModel } from "@permitzip/bim-mcp/local";
 import { evaluateClashReport, KIT_EXAMPLES } from "@permitzip/bim-script";
+import { AgentSessionError } from "@permitzip/bim-sync";
 import { runMutiny, type MutinyIo } from "../src/cli";
 import { crossingGridModel } from "../../bim-mcp/testing/crossing-grid";
 import { modelFileText, modelIdForPath, parseModelFile } from "../src/model-file";
@@ -877,6 +881,106 @@ test("remote failures identify the problem without echoing request data", async 
   }
   fetch.mockResolvedValueOnce(Response.json({ name: "private" }));
   expect((await mutiny("auth", "status")).err).toContain("compatible");
+});
+
+test("files ifc-update blames a bad --patch, not the server, and sends only a valid one", async () => {
+  const origin = "https://example.test", id = "44b588a0-d7a0-46a6-9d13-91352c84ee21";
+  jest.replaceProperty(process, "env", { MUTINYBIM_SERVER: origin, MUTINYBIM_TOKEN: "fixture" });
+  const sent: unknown[] = [];
+  jest.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url === origin + "/cli/account") return Response.json({ name: "Tester", scope: "cli:links:office", models: [] });
+    if (url !== origin + "/api/models/office/uploads/ifc") throw new Error("Unexpected remote request");
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true, referenceId: id, versionId: null });
+  });
+  const update = (patch: string) => mutiny("files", "ifc-update", id, "--model", "office", "--patch", patch);
+  for (const patch of ["{broken", "null", '{"rotation":90}', '{"adjustment":{"x":0,"y":0,"z":0,"rotationDeg":360}}']) {
+    const refused = await update(patch);
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain("--patch must be a JSON object");
+  }
+  expect(sent).toEqual([]);
+  const patch = { adjustment: { x: 1, y: 2, z: 3, rotationDeg: 90 } };
+  expect((await update(JSON.stringify(patch))).code).toBe(0);
+  expect(sent).toEqual([{ action: "update", referenceId: id, patch }]);
+});
+
+test("a remote failure names its kind and never prints a login, address or message", async () => {
+  jest.replaceProperty(process, "env", { MUTINYBIM_TOKEN: "fixture" });
+  const fetch = jest.spyOn(globalThis, "fetch");
+  const secret = "SECRET_LOGIN https://private.example/model";
+  const failed = (cause: object) => Object.assign(new TypeError(secret), { cause: Object.assign(new Error(secret), cause) });
+  const looped = new TypeError(secret);
+  looped.cause = looped;
+  for (const [error, words] of [
+    [failed({ code: "UND_ERR_SOCKET" }), "the connection closed before the server answered (UND_ERR_SOCKET)"],
+    [failed({ code: "ECONNRESET" }), "the connection closed before the server answered (ECONNRESET)"],
+    [failed({ code: "ECONNREFUSED" }), "nothing answers at the server address (ECONNREFUSED)"],
+    [failed({ code: "ENOTFOUND", hostname: secret }), "name could not be looked up (ENOTFOUND)"],
+    [failed({ code: "UND_ERR_CONNECT_TIMEOUT" }), "could not be reached in time (UND_ERR_CONNECT_TIMEOUT)"],
+    [failed({ code: "CERT_HAS_EXPIRED" }), "certificate was not accepted (CERT_HAS_EXPIRED)"],
+    [failed({ code: "EHOSTUNREACH" }), "(EHOSTUNREACH)"],
+    [new StreamableHTTPError(401, secret), "did not accept your login (HTTP 401)"],
+    [new StreamableHTTPError(404, secret), "refused the request (HTTP 404)"],
+    [new StreamableHTTPError(503, secret), "busy or restarting (HTTP 503)"],
+    [new McpError(ErrorCode.ConnectionClosed, secret, secret), "closed before the server answered (tool error -32000)"],
+    [new McpError(ErrorCode.RequestTimeout, secret), "took too long to answer (tool error -32001)"],
+    [new McpError(ErrorCode.InvalidParams, secret), "refused the request (tool error -32602)"],
+    [new AgentSessionError("denied", secret), "refused access (model connection denied)"],
+    // Facts it doesn't know are left out, even where a login or an address could be.
+    [failed({ code: "SECRET_LOGIN" }), "Remote command failed (TypeError)."],
+    [failed({ code: "toString", status: secret }), "Remote command failed (TypeError)."],
+    [Object.assign(new Error(secret), { name: secret, code: secret }), "Remote command failed. Check the server"],
+    [looped, "Remote command failed (TypeError)."],
+    [secret, "Remote command failed. Check the server"],
+  ] as const) {
+    fetch.mockRejectedValueOnce(error);
+    const { code, out, err } = await mutiny("auth", "status");
+    expect({ code, out }).toEqual({ code: 1, out: "" });
+    expect(err).toContain(words);
+    expect(err).toMatch(/^Remote command failed[^\n]*$/);
+    expect(err).not.toMatch(/SECRET|private|https?:/);
+  }
+});
+
+test("a remote command never reuses the connection that waited while it loaded the model code", async () => {
+  const seen: { path: string; from: number | undefined; connection: string | undefined }[] = [];
+  const server = createServer((req, res) => {
+    const reply = (body?: unknown, status = 200) => void res.writeHead(status, { "content-type": "application/json" }).end(body === undefined ? "" : JSON.stringify(body));
+    seen.push({ path: req.url ?? "", from: req.socket.remotePort, connection: req.headers.connection });
+    if (req.url === "/oauth/token") return reply({ access_token: "fixture", refresh_token: "fixture", expires_in: 3600, scope: "cli:read" });
+    if (req.url === "/cli/account") return reply({ name: "Tester", scope: "cli:read", project_id: "hosted", models: [] });
+    if (req.method !== "POST") return reply(undefined, 405);
+    let text = "";
+    req.on("data", (part: Buffer) => { text += part.toString(); }).on("end", () => {
+      const { id, method, params } = JSON.parse(text) as { id?: number; method: string; params?: { protocolVersion?: string } };
+      if (id === undefined) return reply(undefined, 202);
+      reply({ jsonrpc: "2.0", id, result: method === "initialize"
+        ? { protocolVersion: params?.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+        : { content: [{ type: "text", text: '{"revision":7}' }] } });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const origin = `http://127.0.0.1:${port}`;
+    const { credential } = await import("../src/login");
+    jest.replaceProperty(process, "env", {});
+    const expired = JSON.stringify({ access: "old", refresh: "old", client: "mutiny-cli", expires: 0, scope: "cli:read" });
+    expect(await credential(origin, "info", "cli:read", jest.fn(), async (_account, operation) => operation === "get" ? expired : null)).toBe("fixture");
+    jest.replaceProperty(process, "env", { MUTINYBIM_SERVER: origin, MUTINYBIM_TOKEN: "fixture" });
+    const result = await mutiny("info", "--model", "office");
+    expect(result.err).toBe("");
+    expect(json(result)).toEqual({ revision: 7 });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+  const before = seen.filter(({ path }) => path !== "/mcp");
+  const after = seen.filter(({ path }) => path === "/mcp");
+  expect(before.map(({ path, connection }) => [path, connection])).toEqual([["/oauth/token", "close"], ["/cli/account", "close"]]);
+  expect(after.length).toBeGreaterThanOrEqual(3);
+  for (const { from } of before) expect(after.map((request) => request.from)).not.toContain(from);
 });
 
 test("remote commands refuse ambiguous edits and credentials for another server", async () => {

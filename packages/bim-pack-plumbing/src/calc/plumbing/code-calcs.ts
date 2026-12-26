@@ -1,3 +1,4 @@
+import { stackCapacityDfu } from "./drain-capacity";
 import { PIPE_DESIGN_DEFAULTS, PIPE_MATERIALS, PIPE_SPEC_IDS, pipeSpec, slopeColumn, slopeMeets } from "@permitzip/bim-kernel";
 import { flowTestSupplyPsi, hazenWilliamsPsiPer100Ft, hunterStyleGpm, interpolateTable } from "../../routing/pipe/hydraulics";
 import { z } from "zod";
@@ -411,7 +412,7 @@ export const sizeDrainCalc = defineCalc({
       cite = [ipcCite(ed, "branch_stack"), ipcCite(ed, "stack_reduction")];
       const intervals = input.branch_intervals ?? 1;
       const row = TABLE_710_1_2.find((r) => {
-        const total = intervals <= 3 ? r.stackUpTo3 : r.stackOver3;
+        const total = stackCapacityDfu(r, intervals);
         return total !== null && total >= dfu && (input.max_interval_dfu === undefined || (r.oneInterval !== null && r.oneInterval >= input.max_interval_dfu));
       });
       size = row?.nominalIn ?? null;

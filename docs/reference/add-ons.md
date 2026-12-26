@@ -197,6 +197,7 @@ Grids, walls, doors, windows, openings, floors, ceilings, roofs, columns and sta
 | Element classes | 15 |
 | Element kinds | 5 |
 | Field providers | 1 |
+| Form schedules | 1 |
 | IFC import rules | 3 |
 | IFC relationships | 3 |
 | Linked model categories in plans | 5 |
@@ -225,9 +226,9 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | Block dependencies | 7 |
 | Bodies by class | 14 |
 | Calculation sheets | 9 |
-| Calculations | 12 |
+| Calculations | 15 |
 | Catalog record types | 1 |
-| Commands | 5 |
+| Commands | 6 |
 | Derived-zone rules | 1 |
 | Element classes | 26 |
 | Element kinds | 3 |
@@ -266,7 +267,7 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | --- | --- |
 | Add-on library rows | 11 |
 | Built-in part types | 17 |
-| Calculations | 16 |
+| Calculations | 17 |
 | Commands | 6 |
 | Element classes | 48 |
 | Element kinds | 4 |

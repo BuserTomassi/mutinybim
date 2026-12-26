@@ -1008,7 +1008,7 @@ Input: `project_id`, `model_id`, `base_revision`?, `element_id`, `scope`, `zones
 
 ### bim_set_part_host
 
-Say what parts stand on: one of our slabs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab leaves them flagged 'nothing under it'.
+Say what parts stand on: one of our slabs or roofs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab or roof leaves them flagged 'nothing under it'.
 
 Input: `project_id`, `model_id`, `base_revision`?, `part_ids`, `slab_id`?, `linked`?, `remove_host`?, `curb_in`?, `seat`?
 

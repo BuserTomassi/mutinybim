@@ -236,7 +236,7 @@ export const KNOWN_POINTS: readonly KnownPoint[] = [
     COMMAND_POINT,
     (items) =>
       items.flatMap((def) => {
-        const literal = def.schema.shape.type;
+        const literal: unknown = def.schema.shape.type;
         const out: string[] = [];
         if (!(literal instanceof z.ZodLiteral) || literal.value !== def.type) out.push(`command ${def.type}: its schema's type must be z.literal("${def.type}")`);
         if (!isFunction(def.execute)) out.push(`command ${def.type} has no execute`);

@@ -52,9 +52,15 @@ const DOTS = 2;
 /** Runs of at least this many copies on average are drawn as instances even where there is multi-draw, which some graphics drivers take apart again. */
 const COPIES = 32;
 
+const REACH = new THREE.Vector3();
+
 /** How wide a solid's shadow can be, in metres: a long thin pipe throws a thin line. */
-function shadowBreadth({ shape, size: [x, y, z] }: Pick<Solid, "shape" | "size">): number {
-  const [a, b, c] = shape === "cylinder" ? [x, y, y] : [x, y, z];
+function shadowBreadth({ solid: { shape: kind, size: [x, y, z] }, shape }: Piece): number {
+  let [a, b, c] = kind === "cylinder" ? [x, y, y] : [x, y, z];
+  if (kind === "mesh") {
+    if (!shape.boundingBox) shape.computeBoundingBox();
+    [a, b, c] = shape.boundingBox?.getSize(REACH).toArray() ?? [a, b, c];
+  }
   return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
 }
 
@@ -291,7 +297,7 @@ export class SolidBatch extends PieceBatch {
     super(list, ({ shape }) => shape, material, origin);
     this.position.copy(origin);
     this.solids = list.map(({ solid }) => solid);
-    this.breadths = Float32Array.from(this.solids, shadowBreadth);
+    this.breadths = Float32Array.from(list, shadowBreadth);
     this.thinnest = this.breadths.reduce((least, breadth) => Math.min(least, breadth), Infinity);
     this.edges = list.some((piece) => edgesOf(piece) !== NO_LINES) ? new BatchEdges(list, edgeMaterial, origin) : null;
     if (this.edges) this.add(this.edges);

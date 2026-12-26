@@ -316,6 +316,33 @@ describe("what an avatar stands on", () => {
     expect(footing.lift([turned("left", 0, -12), turned("right", 40)])).toBeCloseTo(12);
   });
 
+  it("touches the ground with what is down, whichever way it lies, and with nothing that lifted", () => {
+    const at = (...pose: Placed[]) => footing.touches(pose, footing.lift(pose));
+    const flat = at(turned("trunk", 0), turned("left", 0), turned("right", 0));
+    expect(flat).toHaveLength(2);
+    expect(flat[0]).toMatchObject({ x: expect.closeTo(50), y: expect.closeTo(100), long: expect.closeTo(100), firm: expect.closeTo(1) });
+    expect(Math.sin(flat[0]?.turn ?? 1)).toBeCloseTo(0);
+    // On its heel: only the heel, and the other foot is up.
+    const heel = at(turned("left", 20), turned("right", 20, 30));
+    expect(heel).toHaveLength(1);
+    expect(heel[0]?.long).toBeLessThan(20);
+    expect(at(turned("left", 0, 400), turned("right", 0, 400))).toEqual([]);
+  });
+
+  it("touches it right under a wheel, however far it rolled", () => {
+    const ring = Array.from({ length: 72 }, (_, i) => (i * Math.PI) / 36).flatMap((a) => [-50, 50].flatMap((y) => [300 * Math.sin(a), y, 300 - 300 * Math.cos(a)]));
+    const wheel = finishSteps(AvatarFooting.steps([{ body: "wheel", positions: ring }, { body: "seat", positions: [0, 0, 1200] }]));
+    for (let deg = 0; deg < 360; deg += 7) {
+      const [c, s] = [Math.cos(deg * Math.PI / 180), Math.sin(deg * Math.PI / 180)];
+      const pose = [{ id: "wheel", transform: [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, -300 * s, 0, 300 * (1 - c), 1] }] satisfies Placed[];
+      const [touch, ...more] = wheel.touches(pose, wheel.lift(pose));
+      expect(more).toEqual([]);
+      expect(Math.abs(touch?.x ?? 999)).toBeLessThan(30);
+      expect(Math.max(touch?.long ?? 999, touch?.wide ?? 999)).toBeLessThan(100);
+      expect(touch?.firm).toBeCloseTo(1);
+    }
+  });
+
   it("leaves a hop a hop, and doesn't stand it on a hand that hangs lower than its feet", () => {
     expect(footing.lift([turned("left", 0, 400), turned("right", 0, 400)])).toBe(-80);
     expect(footing.lift([turned("trunk", 0, -1500), turned("left", 0), turned("right", 0)])).toBeCloseTo(0);

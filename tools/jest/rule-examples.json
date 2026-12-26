@@ -135,6 +135,9 @@
     "wall-junction-coverage",
     "wall-junction-target"
   ],
+  "packages/bim-lint/__tests__/wall-thickness-type.test.ts": [
+    "wall-thickness-differs-from-type"
+  ],
   "packages/bim-lint/__tests__/wall-top-structure-gap.test.ts": [
     "wall-top-structure-gap"
   ],

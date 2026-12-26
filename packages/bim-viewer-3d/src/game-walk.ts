@@ -129,6 +129,16 @@ const GROUND_SMOOTH_RATE = 18;
 /** A crouch starts gently, falls fast and settles without a bounce, in about a quarter of a second. */
 const CROUCH_RATE = 18;
 const MOVE_SMOOTH_RATE = 18;
+/** Off the floor there is nothing to push against: a jump keeps its way, and steering only bends it. */
+const AIR_STEER_RATE = 5;
+const AIR_DRIFT_RATE = 0.4;
+/** A jump pressed this long before landing is taken on landing. */
+const JUMP_EARLY_SECONDS = 0.12;
+/** The part of a landing's speed the knees take, and the most they take: a jump bends them about 6 cm, a long drop 12 cm. */
+const KNEES = 0.8;
+const MAX_KNEES_MPS = 6;
+/** The lowest eyes a shared walk carries. Someone shorter bends their knees less, and never to below this. */
+const LOWEST_EYE_M = 0.1;
 /** Reaching a sprint, and the wider view that goes with it. */
 const SPRINT_RATE = 10;
 const SPRINT_VIEW_RATE = 8;
@@ -143,6 +153,7 @@ const LEDGE_JUMP_M = 0.65;
 const HOLD_LOOK_SECONDS = 0.1;
 /** After letting go, nothing is grabbed again for this long. */
 const LET_GO_SECONDS = 0.5;
+const LET_GO_MPS = 0.4;
 const ease = (t: number) => THREE.MathUtils.smoothstep(t, 0, 1);
 
 /** Which way a climber faces, level and one metre long. */
@@ -480,6 +491,10 @@ export class GameWalkController {
   private flying = false;
   private airborne = false;
   private verticalSpeed = 0;
+  /** Seconds left in which a jump already asked for is still taken. */
+  private jumpSoon = 0;
+  /** The knees are still taking a landing, which slows nobody as a crouch does. */
+  private landing = false;
   /** 0 at a walk, 1 at a full sprint. */
   private sprintPace = 0;
   private sprintView = 0;
@@ -843,9 +858,7 @@ export class GameWalkController {
   launch(speedMps: number): boolean {
     const at = this.standingAt();
     if (!at || !(speedMps > 0)) return false;
-    this.footY = at.y;
-    this.takeoff.set(at.x, at.y, at.z);
-    this.airborne = true;
+    this.leaveFloor(at);
     this.verticalSpeed = speedMps;
     return true;
   }
@@ -995,6 +1008,8 @@ export class GameWalkController {
 
   private resetAir(): void {
     this.verticalSpeed = 0;
+    this.jumpSoon = 0;
+    this.landing = false;
     this.spaceHeld = false;
     this.lastSpaceAt = -Infinity;
     this.airborne = false;
@@ -1023,16 +1038,35 @@ export class GameWalkController {
     this.climb = null;
     if (!this.airborne) {
       if (!toggle && !this.hasSupport) return;
-      this.footY = this.supportY;
-      this.takeoff.set(camera.position.x, this.footY, camera.position.z);
-      this.airborne = true;
-    } else if (!toggle) return;
+      this.leaveFloor(camera.position);
+    } else if (!toggle) {
+      if (!this.flying) this.jumpSoon = JUMP_EARLY_SECONDS;
+      return;
+    }
     if (toggle) {
+      this.jumpSoon = 0;
       this.flying = !this.flying;
       this.heldKeys.delete("down");
       this.onFlight?.(this.flying);
     }
     this.verticalSpeed = toggle ? 0 : this.config.jumpSpeedMps;
+  }
+
+  private leaveFloor(at: { readonly x: number; readonly z: number }): void {
+    this.jumpSoon = 0;
+    this.footY = this.supportY;
+    this.takeoff.set(at.x, this.footY, at.z);
+    this.airborne = true;
+  }
+
+  /** The knees take a landing on the spring a crouch moves on, so everyone in the walk sees them bend. */
+  private bendKnees(fellMps: number): void {
+    if (this.crouched || this.reducedMotion?.matches) return;
+    this.landing = true;
+    // On the first step out of a crouch the eyes can still be at the minimum.
+    const room = Math.min(this.currentEyeHeight, this.config.eyeHeightM) - LOWEST_EYE_M;
+    const height = THREE.MathUtils.clamp(room / (DEFAULT_GAME_WALK_CONFIG.eyeHeightM - LOWEST_EYE_M), 0, 1);
+    this.eyeSpeed -= KNEES * Math.min(fellMps, MAX_KNEES_MPS) * height;
   }
 
   /** Cast from the previous position to the new head or foot, including any slide in plan. */
@@ -1072,8 +1106,10 @@ export class GameWalkController {
         this.velocity.y = 0;
         this.levelled = true;
       }
+      const fellMps = -this.verticalSpeed;
       this.verticalSpeed = 0;
       if (!rising && !this.flying) {
+        this.bendKnees(fellMps);
         this.airborne = false;
         this.hasSupport = true;
         this.groundSettled = true;
@@ -1083,6 +1119,7 @@ export class GameWalkController {
       // A jump beyond the edge of a model must not leave the walker falling forever.
       if (!this.flying && this.footY < this.takeoff.y - MAX_GROUND_DROP_M) {
         position.copy(this.takeoff);
+        this.jumpSoon = 0;
         this.footY = this.takeoff.y;
         this.verticalSpeed = 0;
         this.airborne = false;
@@ -1189,6 +1226,9 @@ export class GameWalkController {
     }
 
     if (!this.riding) {
+      // WalkPlay checks for a stand interaction after all slices of a frame.
+      // Give it the landing first. A bounce uses up the jump through launch().
+      if (this.jumpSoon > 0 && !this.airborne) this.launch(this.config.jumpSpeedMps);
       const slices = Math.ceil(dt / SLICE_SEC - 1e-6);
       this.levelled = false;
       let closer = MAX_SUPPORT_STEPS * Math.ceil(dt / 0.1 - 1e-6);
@@ -1225,7 +1265,9 @@ export class GameWalkController {
 
     const stoop = this.flying ? 0 : this.stoop();
     const sprinting = this.sprinting && (this.flying || !this.crouched) && stoop < 0.1 && this.scratchDesiredVel.lengthSq() > 0;
-    this.sprintPace = sprinting ? this.sprintPace + (1 - this.sprintPace) * (1 - Math.exp(-dt * SPRINT_RATE)) : 0;
+    const jumping = this.airborne && !this.flying && !this.climb;
+    // Nobody finds or loses pace in the air.
+    if (!jumping) this.sprintPace = sprinting ? this.sprintPace + (1 - this.sprintPace) * (1 - Math.exp(-dt * SPRINT_RATE)) : 0;
     const { walkSpeedMps, sprintSpeedMps, crouchSpeedMps } = this.config;
     const baseSpeed = THREE.MathUtils.lerp(THREE.MathUtils.lerp(walkSpeedMps, sprintSpeedMps, this.sprintPace), crouchSpeedMps, stoop);
     const speed = baseSpeed * this.speedScale;
@@ -1237,7 +1279,8 @@ export class GameWalkController {
       this.scratchDesiredVel.normalize().multiplyScalar(speed);
     }
 
-    const moveAlpha = 1 - Math.exp(-dt * MOVE_SMOOTH_RATE);
+    const drifting = jumping && this.scratchDesiredVel.lengthSq() === 0;
+    const moveAlpha = 1 - Math.exp(-dt * (drifting ? AIR_DRIFT_RATE : jumping ? AIR_STEER_RATE : MOVE_SMOOTH_RATE));
     this.velocity.lerp(this.scratchDesiredVel, moveAlpha);
     // Hover immediately on release, including blur and the transition back to walking.
     if (lift || !this.scratchDesiredVel.y) this.velocity.y = this.scratchDesiredVel.y;
@@ -1253,6 +1296,8 @@ export class GameWalkController {
     }
 
     if (this.modelChanged) this.keepClear(camera.position);
+    // Being moved clear of something is not pace.
+    const { x: fromX, z: fromZ } = camera.position;
 
     // Measure each step from the actual support. The smoothed eye can lag
     // several risers behind while sprinting or on a slow frame.
@@ -1319,6 +1364,9 @@ export class GameWalkController {
       }
     }
 
+    // Drifting into a wall ends there: past its corner they don't set off again.
+    if (drifting) this.velocity.set((camera.position.x - fromX) / dt, 0, (camera.position.z - fromZ) / dt);
+
     this.climbRest = Math.max(0, this.climbRest - dt);
     this.sinceHoldLook += dt;
     if (!this.climb && this.config.abilities.climb && !this.flying && this.climbRest === 0) this.reachForClimb(camera.position, atEdge);
@@ -1349,6 +1397,8 @@ export class GameWalkController {
       }
     }
 
+    if (this.airborne) this.jumpSoon = Math.max(0, this.jumpSoon - dt);
+
     // Smooth standing <-> crouched eye height transition
     const targetEyeHeight = this.crouched ? Math.min(this.config.crouchEyeHeightM, this.config.eyeHeightM) : this.config.eyeHeightM;
     const change = targetEyeHeight - this.currentEyeHeight;
@@ -1358,6 +1408,7 @@ export class GameWalkController {
     const ceiling = rise > 0 ? this.verticalHit(camera.position, head, rise) : undefined;
     this.currentEyeHeight += ceiling ? THREE.MathUtils.clamp(ceiling.point.y - head, 0, rise) : rise;
     if (ceiling) this.eyeSpeed = 0;
+    if (ceiling || this.crouched || this.eyeSpeed === 0) this.landing = false;
     camera.position.y = this.footY + this.currentEyeHeight;
 
     if (
@@ -1521,7 +1572,8 @@ export class GameWalkController {
     this.climbRest = LET_GO_SECONDS;
     this.airborne = true;
     this.verticalSpeed = 0;
-    this.velocity.set(-climb.dir.x * 2, 0, -climb.dir.z * 2);
+    // Clear of the rungs, and no further.
+    this.velocity.set(-climb.dir.x * LET_GO_MPS, 0, -climb.dir.z * LET_GO_MPS);
     this.takeoff.set(camera.position.x, this.footY, camera.position.z);
   }
 
@@ -1542,6 +1594,7 @@ export class GameWalkController {
   private stoop(): number {
     const { eyeHeightM, crouchEyeHeightM } = this.config;
     if (eyeHeightM <= crouchEyeHeightM) return Number(this.crouched);
+    if (this.landing) return 0;
     return THREE.MathUtils.clamp((eyeHeightM - this.currentEyeHeight) / (eyeHeightM - crouchEyeHeightM), 0, 1);
   }
 
@@ -1620,6 +1673,7 @@ export class GameWalkController {
         steering = undefined;
         pauseHover();
         this.spaceHeld = false;
+        this.jumpSoon = 0;
         this.lastSpaceAt = -Infinity;
         this.heldKeys.clear();
         this.sprinting = false;

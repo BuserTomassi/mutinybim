@@ -22,6 +22,7 @@ export * from "./grading-annotations";
 export * from "./grading-checks";
 export * from "./earthwork";
 export * from "./hydrology";
+export * from "./design-storm";
 export * from "./hec22";
 export * from "./inlets";
 export * from "./detention";

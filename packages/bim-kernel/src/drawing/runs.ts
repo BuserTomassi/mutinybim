@@ -1380,39 +1380,47 @@ function fittingSize(model: ModelState, f: RunFitting): RunSegment["size"] | und
   return undefined;
 }
 
+type FittingPlanStyle = "single" | "double" | {
+  singlePort: RunFitting["ports"][number];
+  doublePort: RunFitting["ports"][number];
+};
+
+/** Only single-line symbols move with stacked runs. Mixed transitions stay at the double-line connection. */
+export function fittingPlanStyle(model: ModelState, f: RunFitting, detail: DetailLevel, threshold: number | null): FittingPlanStyle {
+  const single = isSingleLineRun(f.domain, fittingSize(model, f), detail, threshold);
+  const [a, b] = f.ports;
+  if (f.fittingType === "transition" && a && b && flatDir(a.direction) &&
+      single !== isSingleLineRun(f.domain, b.size, detail, threshold)) {
+    return { singlePort: single ? a : b, doublePort: single ? b : a };
+  }
+  return single ? "single" : "double";
+}
+
 export function drawRunFitting(model: ModelState, f: RunFitting, line: LineFn, vanes = true, scaleMmPerPaperMm = 48, opts?: Pick<RunDrawOptions, "detail" | "singleLineBelowMm" | "singleLinePen" | "circle" | "displayOffset" | "symbolScale" | "showInsulation">): void {
   if (opts?.showInsulation !== false) drawInsulationPlan(model, f, line);
   const detail = opts?.detail ?? (vanes ? "fine" : "medium");
   const threshold = opts?.singleLineBelowMm ?? null;
   const symScaleMm = scaleMmPerPaperMm * (opts?.symbolScale ?? 1);
-  // Transition straddling a singleLineBelowMm threshold: one side is double-line and the other single-line regardless of port order.
-  if (opts !== undefined && f.fittingType === "transition" && f.ports.length >= 2) {
-    const [pa, pb] = f.ports;
-    if (pa && pb) {
-      const aSingle = isSingleLineRun(f.domain, pa.size, detail, threshold);
-      const bSingle = isSingleLineRun(f.domain, pb.size, detail, threshold);
-      if (aSingle !== bSingle && flatDir(pa.direction)) {
-        const p = plan(f.position);
-        const doublePort = aSingle ? pb : pa;
-        const singlePort = aSingle ? pa : pb;
-        const d = unit(plan(doublePort.direction));
-        const n = perp(d);
-        const halfW = (f.domain === "duct" ? sizeWidth(doublePort.size) : drawnWidth(doublePort.size)) / 2;
-        const halfLen = Math.max(halfW, 1.4 * scaleMmPerPaperMm);
-        const pDouble = add(p, scale(d, halfLen));
-        const pSingle = add(p, scale(unit(plan(singlePort.direction)), halfLen));
-        const d1 = add(pDouble, scale(n, halfW));
-        const d2 = add(pDouble, scale(n, -halfW));
-        const pen = opts.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium");
-        line(d1, d2, "medium");
-        line(d1, pSingle, "medium");
-        line(d2, pSingle, "medium");
-        line(p, pSingle, pen);
-        return;
-      }
-    }
+  const style = opts !== undefined ? fittingPlanStyle(model, f, detail, threshold) : f.domain === "duct" ? "double" : "single";
+  if (typeof style === "object") {
+    const { singlePort, doublePort } = style;
+    const p = plan(f.position);
+    const d = unit(plan(doublePort.direction));
+    const n = perp(d);
+    const halfW = (f.domain === "duct" ? sizeWidth(doublePort.size) : drawnWidth(doublePort.size)) / 2;
+    const halfLen = Math.max(halfW, 1.4 * scaleMmPerPaperMm);
+    const pDouble = add(p, scale(d, halfLen));
+    const pSingle = add(p, scale(unit(plan(singlePort.direction)), halfLen));
+    const d1 = add(pDouble, scale(n, halfW));
+    const d2 = add(pDouble, scale(n, -halfW));
+    const pen = opts?.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium");
+    line(d1, d2, "medium");
+    line(d1, pSingle, "medium");
+    line(d2, pSingle, "medium");
+    line(p, pSingle, pen);
+    return;
   }
-  const singleLine = opts !== undefined ? isSingleLineRun(f.domain, fittingSize(model, f), detail, threshold) : f.domain !== "duct";
+  const singleLine = style === "single";
   if (singleLine && opts !== undefined) {
     drawSchematicFitting(model, f, line, symScaleMm, opts.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium"), opts.circle, opts.displayOffset);
     return;

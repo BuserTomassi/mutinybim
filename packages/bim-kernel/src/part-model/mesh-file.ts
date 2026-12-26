@@ -43,6 +43,9 @@ const HEADER_BYTES = 16;
  */
 export const MESH_FILE_LIMITS = { vertices: 500_000, triangles: 300_000, extentMm: 300_000 } as const;
 
+/** The biggest a mesh file can be, in bytes. A host refuses more before it reads the file. */
+export const MESH_FILE_MAX_BYTES = 16 + MESH_FILE_LIMITS.vertices * 24 + MESH_FILE_LIMITS.triangles * 12;
+
 /** Box of a mesh in its part's frame, millimetres. */
 export interface MeshFileBounds {
   readonly min: readonly [number, number, number];
@@ -409,6 +412,31 @@ export function meshFileInfoOf(el: BimElement | undefined): MeshFileInfo | null 
   if (typeof mesh !== "object" || mesh === null) return null;
   const digest: unknown = Reflect.get(mesh, "digest");
   return typeof digest === "string" && parseContentDigest(digest) ? (mesh as MeshFileInfo) : null;
+}
+
+/**
+ * What a model's own `mesh_file` record keeps about the file with this digest, or null when it has none. This is
+ * what says a model may be given a stored file. A part type naming the digest doesn't count: any script can write a
+ * part type, and only a server writes the record (`refuseWrittenMeshFiles`).
+ */
+export function meshFileNamed(elements: Readonly<Record<string, BimElement>>, digest: string): MeshFileInfo | null {
+  if (!parseContentDigest(digest)) return null;
+  const info = meshFileInfoOf(elements[meshFileId(digest)]);
+  return info?.digest === digest ? info : null;
+}
+
+/** The commands that may bring in a `mesh_file` record: a server lands it, or the model gets back one it had. */
+const MESH_FILE_WRITERS: ReadonlySet<string> = new Set(["import_elements", "merge_branch_part", "undo", "discard_branch_changes"]);
+
+/**
+ * Why this edit is refused, when it would add or change a `mesh_file` record and isn't one of the few that may. A
+ * host gives out a stored file by that record, so a person or a script that could write one could ask for any file
+ * whose digest they know.
+ */
+export function refuseWrittenMeshFiles(before: ModelState, command: string, after: Pick<ModelState, "elements">, changed: readonly ElementId[]): string | null {
+  if (MESH_FILE_WRITERS.has(command)) return null;
+  const written = changed.some((id) => String(after.elements[id]?.kind) === MESH_FILE_KIND && after.elements[id] !== before.elements[id]);
+  return written ? "A mesh file's record is written by the server that stores the file, never by an edit. Nothing changed." : null;
 }
 
 /** The imported body of a part type whose whole shape is one mesh file: one `join`, nothing else. */

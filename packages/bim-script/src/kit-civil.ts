@@ -477,6 +477,16 @@ export interface CivilInletCapacitySpec {
   readonly head?: Measure | number;
 }
 
+export interface CivilDesignStormSpec {
+  readonly durationMin: number;
+  /** Block length in whole minutes. Default 5. */
+  readonly stepMin?: number;
+  /** Reads the pack's synthetic rainfall table. Give this or `depths`. */
+  readonly returnPeriodYr?: number;
+  /** Published depths for one return period, such as NOAA Atlas 14 at the site. A plain number is inches. */
+  readonly depths?: readonly { readonly durationMin: number; readonly depth: Measure | number }[];
+}
+
 export interface CivilDetentionRoutingSpec {
   readonly area: Measure | number;
   readonly rainfallIn: number;
@@ -921,6 +931,24 @@ export const civil = {
         ...(spec.curbLength !== undefined ? { curb_length_ft: lengthFt(spec.curbLength, "Curb opening length") } : {}),
         ...(spec.curbHeight !== undefined ? { curb_height_ft: lengthFt(spec.curbHeight, "Curb opening height") } : {}),
         ...(spec.head !== undefined ? { head_ft: lengthFt(spec.head, "Ponding head") } : {}),
+      },
+    });
+  },
+
+  /**
+   * Builds an alternating-block design storm from rainfall depths by duration (`civil.design_storm`), so every
+   * shorter duration inside it holds its published depth. `total_depth_in` is the rainfall for `civil.detentionRouting`.
+   */
+  designStorm(ctx: ScriptContext, spec: CivilDesignStormSpec): RunResult {
+    return ctx.calc({
+      calc: "civil.design_storm",
+      inputs: {
+        duration_min: spec.durationMin,
+        ...(spec.stepMin !== undefined ? { step_min: spec.stepMin } : {}),
+        ...(spec.returnPeriodYr !== undefined ? { return_period_yr: spec.returnPeriodYr } : {}),
+        ...(spec.depths !== undefined
+          ? { depths: spec.depths.map((d) => ({ duration_min: d.durationMin, depth_in: lengthIn(d.depth, `${d.durationMin}-minute rainfall depth`) })) }
+          : {}),
       },
     });
   },

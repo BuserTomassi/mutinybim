@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { branchAcceptsEdits, type BranchRef } from '@permitzip/bim-kernel'
+import { branchAcceptsEdits, type BranchApprovals, type BranchRef } from '@permitzip/bim-kernel'
 import type { BranchRequest, BranchServerMessage } from '@permitzip/bim-sync'
 
 /** The model socket as the branch screens use it (SyncClient implements it). */
@@ -19,7 +19,8 @@ export type BranchListState =
   | { readonly status: 'error'; readonly message: string }
   /** `refreshing`: a newer list was asked for; the last answer stays on screen until it comes (no blank list in between). */
   /** `refreshError`: the newest ask failed; the list shown is the last one the server gave. */
-  | { readonly status: 'ready'; readonly branches: readonly BranchRef[]; readonly refreshing?: boolean; readonly refreshError?: string }
+  /** `approvals`: whether agents' edits ask first on the open branch (on Main: on its branches). Only the current response can supply the rule. */
+  | { readonly status: 'ready'; readonly branches: readonly BranchRef[]; readonly refreshing?: boolean; readonly refreshError?: string; readonly approvals?: BranchApprovals }
 
 class BranchRequestRefused extends Error {}
 
@@ -77,7 +78,7 @@ export function useBranches(channel: BranchChannel | null, connected: boolean, s
   const [nonce, setNonce] = useState(0)
   // The answer remembers which channel and request it answers; anything else reads as loading.
   const [answer, setAnswer] = useState<{ readonly channel: BranchChannel; readonly scope: string | undefined; readonly nonce: number; readonly state: BranchListState } | null>(null)
-  // The last list the server gave, shown while a newer one is on its way.
+  // Keep branch rows during a refresh. The owner may have changed the approval rule since the last list.
   const [shown, setShown] = useState<{ readonly channel: BranchChannel; readonly scope: string | undefined; readonly branches: readonly BranchRef[] } | null>(null)
   const available = channel !== null && connected && channel.branchesAvailable()
 
@@ -91,7 +92,8 @@ export function useBranches(channel: BranchChannel | null, connected: boolean, s
     ask(channel, { type: 'branch_list' }, 'branches').then(
       (got) => {
         if (!live) return
-        setAnswer({ channel, scope, nonce, state: { status: 'ready', branches: got.branches } })
+        const list = { branches: got.branches, ...(got.approvals ? { approvals: got.approvals } : {}) }
+        setAnswer({ channel, scope, nonce, state: { status: 'ready', ...list } })
         setShown({ channel, scope, branches: got.branches })
       },
       (err: unknown) => {
@@ -106,16 +108,16 @@ export function useBranches(channel: BranchChannel | null, connected: boolean, s
     }
   }, [channel, available, nonce, scope])
 
-  const lastList = available && shown && shown.channel === channel && shown.scope === scope ? shown.branches : null
+  const lastList = available && shown && shown.channel === channel && shown.scope === scope ? shown : null
   const state: BranchListState =
     channel !== null && connected && !available
       ? { status: 'unavailable' }
       : available && answer && answer.channel === channel && answer.scope === scope && answer.nonce === nonce
         ? answer.state.status === 'error' && lastList
-          ? { status: 'ready', branches: lastList, refreshError: answer.state.message }
+          ? { status: 'ready', branches: lastList.branches, refreshError: answer.state.message }
           : answer.state
         : lastList
-          ? { status: 'ready', branches: lastList, refreshing: true }
+          ? { status: 'ready', branches: lastList.branches, refreshing: true }
           : { status: 'loading' }
 
   const reload = useCallback(() => setNonce((n) => n + 1), [])
@@ -123,7 +125,10 @@ export function useBranches(channel: BranchChannel | null, connected: boolean, s
   /** Show the server's record of a branch now, then ask for the whole list again. */
   const showSaved = useCallback(
     (branch: BranchRef) => {
-      if (channel) setShown((prev) => ({ channel, scope, branches: withBranch(prev && prev.channel === channel && prev.scope === scope ? prev.branches : [], branch) }))
+      if (channel) setShown((prev) => {
+        const last = prev && prev.channel === channel && prev.scope === scope ? prev : null
+        return { channel, scope, branches: withBranch(last?.branches ?? [], branch) }
+      })
       reload()
     },
     [channel, scope, reload],

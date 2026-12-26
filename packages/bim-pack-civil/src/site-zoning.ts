@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   elementsOfKind,
   isFloorAreaSlab,
+  isReadonlyArray,
   outlineAreaMm2,
   type BimElement,
   type ModelState,
@@ -187,7 +188,7 @@ function strVal(values: Readonly<Record<string, unknown>> | undefined, key: stri
 
 export function zoneOutlineOf(zone: Zone): readonly Vec2[] | null {
   const b = zone.bounds as { readonly kind?: string; readonly outline?: readonly Vec2[] } | undefined;
-  if (b?.kind === "outline" && Array.isArray(b.outline) && b.outline.length >= 3) {
+  if (b?.kind === "outline" && isReadonlyArray(b.outline) && b.outline.length >= 3) {
     return b.outline;
   }
   return null;
