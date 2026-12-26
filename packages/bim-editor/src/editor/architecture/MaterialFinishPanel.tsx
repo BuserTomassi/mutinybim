@@ -24,6 +24,8 @@ import {
   isIdentityMaterialUvTransform,
   isProjectAssetRef,
   libraryMaterialBody,
+  paintPictures,
+  picturesLeftWords,
   materialIn,
   partVisualAssetSchema,
   projectAssetProvenance,
@@ -40,7 +42,7 @@ import {
   type PartTypeElement,
   type PartVisualAsset,
 } from '@permitzip/bim-kernel'
-import { Box, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { Box, Brush, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -68,6 +70,8 @@ export interface MaterialFinishPanelProps {
   readonly notify: (message: string, kind?: 'info' | 'error') => void
   /** Material library API base for "Save to my library" (the hosted app's and the dev server's `/api/library`). */
   readonly libraryApiBase?: string
+  /** Opens the window to draw on this part. */
+  readonly onDraw?: (() => void) | undefined
 }
 
 interface FaceSpec {
@@ -280,6 +284,7 @@ export function MaterialFinishPanel({
   editBlocked,
   notify,
   libraryApiBase = '/api/library',
+  onDraw,
 }: MaterialFinishPanelProps): ReactNode {
   // The add-ons' materials and layer sets, then the model's own project ones (catalog records).
   const registeredMaterials = allMaterials()
@@ -346,6 +351,9 @@ export function MaterialFinishPanel({
   const blocked = editBlocked !== null
   const directValues = directValuesOf(el)
   const ownPrimaryId = stringValue(directValues, MATERIAL_ID_KEY)
+  // What hides a drawing on the part's own finishes hides the reason to make one.
+  const drawBlocked = editBlocked ?? (currentAsset ? 'This part shows a 3D file, which has its own look. Remove the file to draw on the part.'
+    : ownPrimaryId ? 'This part wears one material all over, which would hide a drawing. Clear the material to draw on the part.' : null)
   const activeMaterial = frameMaterial ?? resolveElementMaterial(model, el)
   const ownProvenance = activeMaterial ? projectAssetProvenance(model.elements, activeMaterial.id) : null
 
@@ -360,10 +368,10 @@ export function MaterialFinishPanel({
     try {
       const body = libraryMaterialBody(mat, { scope: 'personal', provenance: projectAssetProvenance(model.elements, mat.id) })
       const res = await fetch(`${libraryApiBase}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-      if (res.ok) notify(`Saved ${mat.name} to your library.`)
+      if (res.ok) notify(`Saved ${mat.name} to your library.${picturesLeftWords(mat.textures?.paint ? paintPictures(mat.textures.paint).length : 0)}`)
       else {
-        const answer = (await res.json().catch(() => null)) as { readonly error?: string } | null
-        notify(answer?.error ?? `The library didn't take ${mat.name} (${res.status}).`, 'error')
+        const answer = (await res.json().catch(() => null)) as { readonly error?: unknown } | null
+        notify(typeof answer?.error === 'string' && answer.error ? answer.error : `The library didn't take ${mat.name} (${res.status}).`, 'error')
       }
     } catch {
       notify('The material library could not be reached.', 'error')
@@ -934,6 +942,16 @@ export function MaterialFinishPanel({
             </CollapsibleContent>
           </Collapsible>
         </div>
+      ) : null}
+
+      {partType && onDraw ? (
+        <Field className="gap-1.5">
+          <Button type="button" variant="outline" size="sm" data-testid="draw-on-part" disabled={drawBlocked !== null} aria-describedby={drawBlocked ? 'draw-on-part-why' : undefined} onClick={onDraw}>
+            <Brush aria-hidden="true" className="size-3.5" />
+            Draw on it
+          </Button>
+          {drawBlocked ? <FieldDescription id="draw-on-part-why">{drawBlocked}</FieldDescription> : null}
+        </Field>
       ) : null}
 
       {partType ? (

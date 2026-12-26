@@ -107,11 +107,11 @@ describe("arch.door operation, swing, and handing", () => {
     });
     for (const [left, right] of [[2610, 2790], [2820, 3180], [3210, 3390]]) {
       expect(boxes).toContainEqual([left, right, 120, 853, 6, "glazing"]);
-      expect(boxes).toContainEqual([left, right, 853, 883, 45, undefined]);
+      expect(boxes).toContainEqual([left, right, 853, 883, 45, "closure"]);
       expect(boxes).toContainEqual([left, right, 883, 1990, 6, "glazing"]);
     }
-    expect(boxes).toContainEqual([2790, 2820, 120, 1990, 45, undefined]);
-    expect(boxes).toContainEqual([3180, 3210, 120, 1990, 45, undefined]);
+    expect(boxes).toContainEqual([2790, 2820, 120, 1990, 45, "closure"]);
+    expect(boxes).toContainEqual([3180, 3210, 120, 1990, 45, "closure"]);
     expect(parts).toHaveLength(bodyOf(control).length - 1 + 6 + 5);
   });
 

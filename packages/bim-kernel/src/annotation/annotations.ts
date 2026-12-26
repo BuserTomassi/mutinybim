@@ -1386,6 +1386,13 @@ function styleOfTag(model: Pick<ModelState, "elements">, spec: TagSpec) {
   return organizationOf({ elements: model.elements, connections: [] }).tagStyleById.get(styleId)?.entry ?? null;
 }
 
+/** Whether a tag prints a field: named in its own lines, or in its style's. */
+export function tagPrintsField(model: Pick<ModelState, "elements">, spec: TagSpec, field: string): boolean {
+  const style = styleOfTag(model, spec);
+  if (style) return style.lines.some((line) => tagTemplateFields(line).includes(field));
+  return spec.template === "fields" && (spec.fields?.includes(field) ?? false);
+}
+
 /** The tag's cap height on paper: its style's Text Type (when named), else its style's size, else its own, else the model's assigned tag Text Type, else 2.4 mm. */
 export function tagTextSizeMm(model: Pick<ModelState, "elements">, spec: TagSpec): number {
   const style = styleOfTag(model, spec);

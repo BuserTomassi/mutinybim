@@ -238,26 +238,35 @@ function sceneOf(model: ModelState, kernelNear: (box: Aabb) => readonly CodeSoli
   };
 }
 
+/** An element whose body couldn't be read, so nothing near it was measured against it. */
+export interface UnreadSolid {
+  readonly el: BimElement;
+  readonly err: unknown;
+}
+
 /** The whole model as a scene, for a script's read. */
-export function modelScene(model: ModelState): CodeScene {
+export function modelScene(model: ModelState): { readonly scene: CodeScene; readonly unread: readonly UnreadSolid[] } {
   const elements = model.elements;
   const holes = wallHoles(elements);
   const levelZ = new Map<string, number>();
   for (const l of levelsOf(elements)) levelZ.set(l.name.trim().toLowerCase(), l.elevationMm);
   const grid = new PlanGrid();
+  const unread: UnreadSolid[] = [];
   for (const el of recordsOfKinds(elements, SHAPED_KINDS)) {
     let shape;
     try {
-      shape = elementShape(elements, el, (name) => levelZ.get(name.trim().toLowerCase()) ?? null);
-    } catch {
-      shape = null;
+      shape = elementShape(elements, el, (name) => levelZ.get(name.trim().toLowerCase()) ?? null, (err) => unread.push({ el, err }));
+    } catch (err) {
+      // not skipped: the review lists it as unverified
+      unread.push({ el, err });
+      continue;
     }
     if (!shape) continue;
     const pieces = shape.pieces;
     let cached: readonly Convex[] | null = null;
-    grid.add(withHoles({ id: el.id, kind: el.kind, box: shape.box, pieces: () => (cached ??= safePieces(pieces)) }, el, holes));
+    grid.add(withHoles({ id: el.id, kind: el.kind, box: shape.box, pieces: () => (cached ??= pieces()) }, el, holes));
   }
-  return sceneOf(model, (box) => grid.query(box));
+  return { scene: sceneOf(model, (box) => grid.query(box)), unread };
 }
 
 /** A lint run's scene: the engine's own index for kernel bodies and linked obstacles. */
@@ -272,19 +281,11 @@ export function lintScene(model: ModelState, obstaclesNear: (box: Aabb) => reado
     const el = b.elementId ? elements[b.elementId] : undefined;
     const kind = el?.kind ?? b.linkedKind ?? "other";
     let cached: readonly Convex[] | null = null;
-    const base: CodeSolid = { id, kind, box: b.box, pieces: () => (cached ??= safePieces(() => b.pieces())) };
+    const base: CodeSolid = { id, kind, box: b.box, pieces: () => (cached ??= b.pieces()) };
     const solid = el?.kind === "wall" ? withHoles(base, el, (holes ??= wallHoles(elements))) : base;
     solids.set(id, solid);
     return [solid];
   }));
-}
-
-function safePieces(read: () => readonly Convex[]): readonly Convex[] {
-  try {
-    return read();
-  } catch {
-    return [];
-  }
 }
 
 /** Where a vertical line at (x, y) passes through a solid, as intervals (a wall's opening splits its span). */

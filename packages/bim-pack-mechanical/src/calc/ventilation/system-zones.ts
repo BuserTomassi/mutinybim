@@ -37,13 +37,16 @@ const SAME_PEOPLE = 1;
 /** Airflows are written in whole cfm. */
 const SAME_CFM = 1;
 
-/** A room's supply air from the unit (null: not known), and the unit's part of its outdoor air. */
+type Mode = "cooling" | "heating";
+
+/** A room's supply air from the unit (null: not known), and the unit's part of its outdoor air in each mode. */
 interface RoomShare {
   readonly share: number;
+  readonly heatingShare: number;
   readonly cfm: number | null;
   /** Why the unit's supply air there isn't known, in words. */
   readonly why: string | null;
-  /** Another unit brings it outdoor air too. */
+  /** Another unit brings it outdoor air too, in either mode. */
   readonly shared: boolean;
 }
 
@@ -53,6 +56,8 @@ export interface SystemRoom {
   readonly share: number;
   /** This unit's part of all the supply air units bring the room, outdoor air or not. Null: not known. */
   readonly supplyShare: number | null;
+  /** The same while heating. It differs only when a unit there states an outdoor airflow of its own for heating. */
+  readonly heatingShare: number;
 }
 
 export interface SystemZone {
@@ -73,6 +78,8 @@ export interface SystemZones {
   readonly lumped: string | null;
   /** A shared room's whole need is counted, because the units' shares aren't known. */
   readonly countedWhole: boolean;
+  /** Why a shared room's whole need is counted while heating, in words. Null: every share is known. */
+  readonly heatingCountedWhole: string | null;
   /** Some rooms differ only in airflow per floor area, so an engineer may still call them one zone (IMC: "similar"). */
   readonly similarApart: boolean;
 }
@@ -88,7 +95,7 @@ export interface SystemZonesInput {
   /** The supply diffusers standing in a room that no other unit's ducts feed. A null airflow: one states none. */
   readonly roomDiffusers: (spaceId: ElementId) => { readonly count: number; readonly cfm: number | null };
   /** The scheduled supply and outdoor airflow of a unit. */
-  readonly unitAirflows: (unit: BimElement) => { readonly supplyCfm: number | null; readonly outdoorCfm: number | null };
+  readonly unitAirflows: (unit: BimElement) => { readonly supplyCfm: number | null; readonly outdoorCfm: number | null; readonly heatingOutdoorCfm: number | null };
   /** A zone's own discharge airflow or recirculation is stated for the whole zone, so it can't be split. */
   readonly statesWholeZone: (zone: Zone) => boolean;
   /** Count rooms that differ only in airflow per floor area as one zone. */
@@ -150,6 +157,8 @@ export function fedByOthers(elements: Elements, diffuserId: ElementId, unitId: E
   return by !== undefined && !by.has(unitId);
 }
 
+export const COUNTED_WHOLE = "A room that another unit supplies too is counted whole, because the units' shares aren't known.";
+
 /** Splits what a unit supplies into the ventilation zones the code counts. */
 export function systemZonesOf(input: SystemZonesInput): SystemZones {
   const { elements, reader, standard, unitId } = input;
@@ -186,15 +195,21 @@ export function systemZonesOf(input: SystemZonesInput): SystemZones {
     }
     return { cfm: null, why: `${markOf(source)} has no supply diffuser there` };
   };
+  /** A unit that states no airflow of its own for heating brings the same outdoor air in both modes. */
+  const outdoorIn = (source: BimElement, mode: Mode): number | null => {
+    const { outdoorCfm, heatingOutdoorCfm } = input.unitAirflows(source);
+    return mode === "heating" && heatingOutdoorCfm !== null ? heatingOutdoorCfm : outdoorCfm;
+  };
   /** True unless the model says the source has no outdoor air. */
-  const bringsOutdoorAir = (source: BimElement): boolean => {
-    const { outdoorCfm } = input.unitAirflows(source);
+  const bringsOutdoorAir = (source: BimElement, mode: Mode): boolean => {
+    const outdoorCfm = outdoorIn(source, mode);
     if (outdoorCfm !== null) return outdoorCfm > 0;
     const def = source.kind === "part" ? definitionOf(elements, source) : null;
     return def === null || resolveConnectors(def, source.kind === "part" ? source.values : {}).some((c) => c.domain === "duct" && c.systemKind === "outside_air");
   };
-  const allOutdoorAir = (source: BimElement): boolean => {
-    const { supplyCfm, outdoorCfm } = input.unitAirflows(source);
+  const allOutdoorAir = (source: BimElement, mode: Mode): boolean => {
+    const { supplyCfm } = input.unitAirflows(source);
+    const outdoorCfm = outdoorIn(source, mode);
     return supplyCfm !== null && outdoorCfm !== null && supplyCfm > 0 && outdoorCfm >= supplyCfm;
   };
   /** The other units that supply a room. */
@@ -219,7 +234,7 @@ export function systemZonesOf(input: SystemZonesInput): SystemZones {
     const others = othersIn(space).filter(suppliesAir);
     if (!unit || others.length === 0) return 1;
     const all = [unit, ...others];
-    if (new Set(all.map(allOutdoorAir)).size > 1) return null;
+    if ((["cooling", "heating"] as const).some((mode) => new Set(all.map((source) => allOutdoorAir(source, mode))).size > 1)) return null;
     const flows = all.map((source) => supplyTo(source, space).cfm);
     const total = flows.reduce<number | null>((a, f) => (a === null || f === null ? null : a + f), 0);
     const mine = flows[0] ?? null;
@@ -227,31 +242,66 @@ export function systemZonesOf(input: SystemZonesInput): SystemZones {
   };
   const own = supplyOutletsOf(elements, unitId);
   let countedWhole = false;
+  let heatingCountedWhole: string | null = null;
+  const percent = (share: number): string => `${Math.round(share * 1000) / 10}%`;
+  /** The unit's part of a room's outdoor air in one mode, by the supply air of the units that bring outdoor air then. A string: why it isn't known. */
+  const partOf = (space: Space, from: BimElement, sharing: readonly BimElement[], mode: Mode): number | string => {
+    if (sharing.length === 0) return 1;
+    // A unit that brings outdoor air only in the other mode has no part in this one. One that never brings any is still compared with its supply air's part.
+    if (!bringsOutdoorAir(from, mode) && bringsOutdoorAir(from, mode === "cooling" ? "heating" : "cooling")) return 0;
+    const sources = [from, ...sharing];
+    if (new Set(sources.map((s) => allOutdoorAir(s, mode))).size > 1) return "one of them is an outdoor air unit, and supply airflow doesn't say how they divide it";
+    const flows = sources.map((source) => supplyTo(source, space));
+    const total = flows.reduce<number | null>((a, f) => (a === null || f.cfm === null ? null : a + f.cfm), 0);
+    const mine = flows[0]?.cfm ?? null;
+    return mine === null || total === null ? `the model doesn't say how much of the supply air there each one brings: ${[...new Set(flows.flatMap((f) => f.why ?? []))].join("; ")}` : mine / total;
+  };
+  /** The part while heating: the cooling part, until a unit there states an outdoor airflow of its own for heating. */
+  const heatingPartOf = (space: Space, from: BimElement, others: readonly BimElement[], cooling: number | string): number | string => {
+    const states = (source: BimElement): boolean => input.unitAirflows(source).heatingOutdoorCfm !== null;
+    if (![from, ...others].some(states)) return cooling;
+    const [room, mark] = [labelOf(space), markOf(from)];
+    // `outdoor_cfm` alone doesn't say that another unit still brings outdoor air there while heating.
+    const silent = others.filter((o) => !states(o) && bringsOutdoorAir(o, "cooling"));
+    const sharing = others.filter((o) => bringsOutdoorAir(o, "heating"));
+    const part = silent.length > 0
+      ? `${list(silent.map(markOf))} ${silent.length === 1 ? "states" : "state"} no outdoor airflow for heating, so the units' shares while heating aren't known`
+      : partOf(space, from, sharing, "heating");
+    if (part === cooling) return part;
+    if (typeof part === "string") notes.push(`While heating, the whole need of ${room} is counted for ${mark}, because ${part}.`);
+    else if (part === 0) notes.push(`While heating, ${room} gets outdoor air from ${list(sharing.map(markOf))} and none from ${mark}, so none of the room's outdoor air is counted for ${mark} then.`);
+    else if (sharing.length === 0) notes.push(`While heating, only ${mark} brings outdoor air to ${room}, so the room's whole need is counted for it then.`);
+    else notes.push(`While heating, ${room} is shared with ${list(sharing.map(markOf))}. Of the supply air there from units that bring outdoor air then, ${mark} brings ${percent(part)}, so that part of the room's outdoor air is counted for it.`);
+    return part;
+  };
   const shares = new Map<ElementId, RoomShare>();
   const shareOf = (space: Space): RoomShare => {
     const known = shares.get(space.id);
     if (known) return known;
-    const sharing = unit ? othersIn(space).filter(bringsOutdoorAir) : [];
-    let answer: RoomShare = { share: 1, cfm: null, why: null, shared: false };
-    if (unit && sharing.length > 0) {
-      const flows = [unit, ...sharing].map((source) => supplyTo(source, space));
-      const total = flows.reduce<number | null>((a, f) => (a === null || f.cfm === null ? null : a + f.cfm), 0);
-      const { cfm: mine, why } = flows[0] ?? { cfm: null, why: null };
-      const who = list(sharing.map(markOf));
-      const mixed = new Set([unit, ...sharing].map(allOutdoorAir)).size > 1;
-      if (mine !== null && total !== null && !mixed) {
-        answer = { share: mine / total, cfm: mine, why, shared: true };
-        notes.push(`${labelOf(space)} is shared with ${who}. ${markOf(unit)} brings ${Math.round((mine / total) * 1000) / 10}% of the supply air there, so that part of the room's outdoor air is counted for it.`);
-      } else {
+    const sources = othersIn(space);
+    let answer: RoomShare = { share: 1, heatingShare: 1, cfm: null, why: null, shared: false };
+    if (unit && sources.length > 0) {
+      const sharing = sources.filter((o) => bringsOutdoorAir(o, "cooling"));
+      const [room, mark, who] = [labelOf(space), markOf(unit), list(sharing.map(markOf))];
+      const cooling = partOf(space, unit, sharing, "cooling");
+      if (typeof cooling === "string") {
         countedWhole = true;
-        answer = { share: 1, cfm: mine, why, shared: true };
-        notes.push(`${labelOf(space)} gets outdoor air from ${who} too. Its whole need is counted for ${markOf(unit)}, because ${mixed ? "one of them is an outdoor air unit, and supply airflow doesn't say how they divide it" : `the model doesn't say how much of the supply air there each one brings: ${[...new Set(flows.flatMap((f) => f.why ?? []))].join("; ")}`}.`);
+        notes.push(`${room} gets outdoor air from ${who} too. Its whole need is counted for ${mark}, because ${cooling}.`);
+      } else if (cooling === 0) {
+        notes.push(`${room} gets outdoor air from ${who}. ${mark} brings it none while cooling, so none of the room's outdoor air is counted for ${mark} then.`);
+      } else if (sharing.length > 0) {
+        notes.push(`${room} is shared with ${who}. ${mark} brings ${percent(cooling)} of the supply air there, so that part of the room's outdoor air is counted for it.`);
+      }
+      const heating = heatingPartOf(space, unit, sources, cooling);
+      if (typeof heating === "string") heatingCountedWhole = heating === cooling ? COUNTED_WHOLE : `The whole need of ${room} is counted, because ${heating}.`;
+      if (sources.some((o) => bringsOutdoorAir(o, "cooling") || bringsOutdoorAir(o, "heating"))) {
+        answer = { share: typeof cooling === "string" ? 1 : cooling, heatingShare: typeof heating === "string" ? 1 : heating, ...supplyTo(unit, space), shared: true };
       }
     }
     shares.set(space.id, answer);
     return answer;
   };
-  const roomOf = (space: Space): SystemRoom => ({ space, share: shareOf(space).share, supplyShare: supplyShareOf(space) });
+  const roomOf = (space: Space): SystemRoom => ({ space, share: shareOf(space).share, heatingShare: shareOf(space).heatingShare, supplyShare: supplyShareOf(space) });
 
   const out: SystemZone[] = [];
   const lumped: string[] = [];
@@ -347,7 +397,7 @@ export function systemZonesOf(input: SystemZonesInput): SystemZones {
     const { cfm } = shareOf(space);
     out.push({ id: space.id, name: labelOf(space), modelZone: zone, rooms: [roomOf(space)], supplyCfm: cfm });
   }
-  return { zones: out, notes: [...new Set(notes)], lumped: lumped.length > 0 ? lumped.join(" ") : null, countedWhole, similarApart };
+  return { zones: out, notes: [...new Set(notes)], lumped: lumped.length > 0 ? lumped.join(" ") : null, countedWhole, heatingCountedWhole, similarApart };
 }
 
 /** Everything a unit's comparison reads in the model: its zones and rooms, the diffusers there, and the ducts and other units that supply them. */

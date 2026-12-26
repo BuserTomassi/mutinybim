@@ -40,6 +40,7 @@ import { branchApprovalsOf } from "@permitzip/bim-kernel";
 import { confirmAddress, shareByInvitation } from "../__fixtures__/invitation";
 import { seedTeamShare } from "../__fixtures__/team-share";
 import { ApprovalNotices } from "../client/ApprovalNotices";
+import { Approvals } from "../client/approvals";
 import { createApp, type App } from "../src/app";
 import { approvalStanding, type ApprovalPlanEvidence } from "../src/approval-plan";
 import { webRest } from "../src/db-supabase";
@@ -186,7 +187,7 @@ async function approveInEditor(cookie: string, modelId: string, modelName: strin
   });
   try {
     const onSignedOut = jest.fn();
-    const ui = render(createElement(ApprovalNotices, { modelId, modelName, onSignedOut }));
+    const ui = render(createElement(ApprovalNotices, { approvals: new Approvals(), modelId, modelName, onSignedOut }));
     const button = await ui.findByRole("button", { name: "Approve" });
     expect(ui.getByRole("region", { name: "Waiting for your approval" }).textContent).toContain("to change this model");
     expect(ui.getByRole("link", { name: "See exactly what changes" }).getAttribute("href")).toBe(`/approvals/${requestId}`);
@@ -2521,7 +2522,19 @@ test("CLI saves only to the approved copy or explicitly authorized Main", async 
     await writeFile(file, LEVEL_SCRIPT(id, id, onMain ? 5000 : 4000));
     const flags = onMain ? ["--main"] : ["--branch", branch];
     const run = () => cli(access, "run", file, "--model", baseId, ...flags, "--apply");
-    await expect(run()).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining("not_approved") });
+    // execFile also rejects on startup and transport failures. Distinguish those from a refusal
+    // without printing stderr, which can contain the server address or private data.
+    const failure = await run().then(() => null, (error: unknown) => error);
+    if (failure && typeof failure === "object" && "stdout" in failure && failure.stdout === "") {
+      const stderr = "stderr" in failure && typeof failure.stderr === "string" ? failure.stderr : "";
+      const step = stderr.includes("Review the proposed change at") ? "after preview" : "before the approval prompt";
+      const reason = stderr.includes("timed out") ? "timeout"
+        : stderr.includes("Cannot read the CLI account") ? "account request failed"
+        : stderr.includes("Unexpected response") ? "unexpected response"
+        : stderr.includes("Remote command failed") ? "remote command failed" : "no JSON output";
+      throw new Error(`CLI on ${onMain ? "Main" : "the copy"} failed ${step}: ${reason}`);
+    }
+    expect(failure).toMatchObject({ code: 1, stdout: expect.stringContaining("not_approved") });
     expect((await app.models.headFor(baseId, target))?.elements[id]).toBeUndefined();
     await approveOnPage(author, await waitingApproval(author));
     expect(await run()).toMatchObject({ status: "saved" });

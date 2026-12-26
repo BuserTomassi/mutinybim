@@ -12,6 +12,7 @@ import { anchorOfElementId, requirementById, requirementsAt, requirementsOf } fr
 import { nameOf } from "./names";
 import { decisionImpactsFor, partsOfChangedTypes, STORYBOOK_CHANGE_NOTE_KEY } from "./queries";
 import {
+  PROJECT_TEAM_PARTY,
   ISSUED_ARTIFACT_KIND,
   issuedArtifactBodySchema,
   partyPrivateNoteSchema,
@@ -746,6 +747,8 @@ function setRecordNotes(model: ModelState, c: Extract<GraphCommand, { type: "set
             ];
       if (updated.length > 0) out.privateNotes = updated;
       else delete out.privateNotes;
+      // An older note with no party is the project team's, so writing the team's note replaces it.
+      if (c.privateNote.partyId === PROJECT_TEAM_PARTY) delete out.privateNote;
     }
     return out;
   });

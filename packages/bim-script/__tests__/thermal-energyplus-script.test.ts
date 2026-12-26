@@ -19,6 +19,7 @@ import {
   type ModelState,
   type SiteElement,
 } from "@permitzip/bim-kernel";
+import type { ScriptReads } from "@permitzip/bim-library";
 import { exportTo } from "@permitzip/bim-kernel/formats";
 import {
   ENERGYPLUS_NATIVE_ENGINE,
@@ -161,6 +162,42 @@ describe("Script-first EnergyPlus 26.1 runner and epJSON export (#852)", () => {
     expect(capturedCompact?.epJson).toBeUndefined();
     expect(Object.keys(capturedCompact?.surfaceThermalAssemblies ?? {}).length).toBeLessThanOrEqual(2);
     expect(capturedCompact?.summary.truncatedAssemblies).toBe(true);
+  });
+
+  it("distinguishes a valid annual document from complete model coverage", async () => {
+    const model = buildSampleOfficeModel();
+    async function compile(reads: ScriptReads, areaOnly = false, maxWarnings = 50) {
+      const results: CompileEpJsonResult[] = [];
+      const script = defineScript({
+        kind: "layout", reads, parameters: {},
+        run(ctx) {
+          const result = thermal.compileEpJson(ctx, { annual: { weatherRef: "4A" }, includeEpJson: false, maxWarnings });
+          results.push(result);
+          ctx.report("Zones", result.summary.counts.zones);
+        },
+      });
+      const slice = sliceModel(model, reads, [], [], {}, { areaOnly });
+      await runScript(script, { slice, values: {}, scriptHash: "annual-coverage" });
+      if (!results[0]) throw new Error("Expected an epJSON compilation");
+      return results[0];
+    }
+
+    const partial = await compile({ levels: true, kinds: ["site", "wall", "space"] });
+    expect(partial.summary.valid).toBe(true);
+    expect(partial.summary.counts.fenestrations).toBe(0);
+    expect(partial.warnings[0]).toContain("reads: { all: true }");
+
+    const selective = await compile({ levels: true, kinds: ["site", "wall", "space", "opening"] });
+    expect(selective.summary.counts.fenestrations).toBe(1);
+    expect(selective.warnings.join(" ")).not.toContain("partial model");
+
+    const full = await compile({ all: true });
+    expect(full.summary.counts.fenestrations).toBe(1);
+    expect(full.warnings.join(" ")).not.toContain("partial model");
+    const area = await compile({ all: true }, true, 1);
+    expect(area.warnings).toHaveLength(1);
+    expect(area.warnings[0]).toContain("level or zone");
+    expect(area.warnings[0]).toContain(`${full.warnings.length} additional warning(s) omitted.`);
   });
 
   it("thermal.exportEpJson queues epjson export requests and EXPORT_TARGET_POINT writes deterministic epJSON bytes", async () => {

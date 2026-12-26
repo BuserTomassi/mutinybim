@@ -240,6 +240,9 @@ export interface MechanicalSystemDesignSpec {
   readonly fittingDefaults?: SetSystemDesignCmd["fittingDefaults"];
 }
 
+/** How many ducts a `sizeDucts` report line names before it counts the rest. */
+const MAX_DUCTS_NAMED = 10;
+
 export interface SizeDuctsSpec {
   /** Duct system id or name (sizes all segments carrying airflow in that system). */
   readonly system?: string;
@@ -258,7 +261,11 @@ export interface SizeDuctsSpec {
   readonly maxAspectRatio?: number;
   /** Apply proposed sizes via `resize_stretch` (default `false` — propose only). */
   readonly apply?: boolean;
-  /** Rethrow on unresizable short-stub refusals instead of skipping them cleanly (default `false`). */
+  /**
+   * With `apply: true`: stop the run on the first resize the model refuses (for example a leg too short for
+   * the fittings the new size needs) instead of leaving that segment as it is and listing it in `skipped`
+   * (default `false`).
+   */
   readonly strict?: boolean;
   /** Optional deterministic id prefix for `resize_stretch`. */
   readonly idPrefix?: string;
@@ -274,6 +281,12 @@ export interface DuctSizeProposal {
   readonly applied: boolean;
   readonly velocityFpm: number | null;
   readonly frictionInPer100Ft: number | null;
+  /** Rectangular: the depth the sizing held (`holdHeight`, else the segment's own), mm; `null` when none was held. */
+  readonly holdHeight: number | null;
+  /** Whether `suggested` is at `holdHeight`. `false`: no width at that depth meets the criteria, so `suggested` is the least sheet metal at any depth (see `note`). `null` when no depth was held. */
+  readonly heightHeld: boolean | null;
+  /** Why the depth was not held, when it was not. */
+  readonly note?: string;
 }
 
 export interface SizeDuctsResult {
@@ -281,6 +294,7 @@ export interface SizeDuctsResult {
   readonly applied: boolean;
   readonly appliedCount: number;
   readonly segments: readonly DuctSizeProposal[];
+  /** Segments not sized or not resized, and why. With `apply: true` the run's report also lists them. */
   readonly skipped: readonly { readonly segmentId: string; readonly reason: string }[];
 }
 
@@ -792,8 +806,10 @@ export interface VentilationMultiZoneResult {
   readonly occupantDiversity: { readonly value: number; readonly stored: number; readonly reason: string; readonly used: boolean } | null;
   /** The system for cooling and for heating supply, and which one the result is. Null when no served space stores an Ez. */
   readonly supplyCases: { readonly cooling: VentilationSupplyCase; readonly heating: VentilationSupplyCase; readonly governing: "cooling" | "heating" } | null;
-  /** The unit's outdoor air against the need with cool supply air: "meets", "short", or "unknown" with the reason in `issues`. */
+  /** The unit's outdoor air against the need: "meets", "short", or "unknown" with the reason in `issues`. With cool supply air, and with warm too when the unit states an outdoor airflow for heating: short in either is "short". A split-dependent verdict returns "insufficient_data" and null votCfm. */
   readonly unitComparison: string;
+  /** Model mode: the outdoor airflow the unit states for heating (`heating_outdoor_cfm`) against the need with warm supply air. Null when it states none. */
+  readonly heatingOutdoorAir: { readonly outdoorAirCfm: number; readonly requiredCfm: number | null; readonly comparison: string; readonly marginCfm: number | null } | null;
   /** Model mode: which rooms were counted as ventilation zones of their own, and what part of a room other units supply too was counted. */
   readonly zoningNotes: readonly string[];
   readonly conflicts: readonly string[];
@@ -1549,6 +1565,11 @@ export const mechanical = {
    * level or zone. A partial read is refused, unless `cfm` is given.
    */
   sizeDucts(ctx: ScriptContext, spec: SizeDuctsSpec): SizeDuctsResult {
+    const holdOf = (ans: Record<string, unknown>): Pick<DuctSizeProposal, "holdHeight" | "heightHeld" | "note"> => ({
+      holdHeight: typeof ans.holdHeightMm === "number" ? ans.holdHeightMm : null,
+      heightHeld: typeof ans.heightHeld === "boolean" ? ans.heightHeld : null,
+      ...(typeof ans.note === "string" ? { note: ans.note } : {}),
+    });
     const holdHeightMm = spec.holdHeight !== undefined ? lengthMm(spec.holdHeight, "Duct holdHeight") : undefined;
     // A script can pass null from a read. Only an actual override can skip the flow check.
     const explicitCfm = spec.cfm ?? undefined;
@@ -1604,6 +1625,7 @@ export const mechanical = {
             applied: false,
             velocityFpm: typeof pick?.velocityFpm === "number" ? pick.velocityFpm : null,
             frictionInPer100Ft: typeof pick?.frictionInPer100Ft === "number" ? pick.frictionInPer100Ft : null,
+            ...holdOf(ans),
           },
         ],
         skipped: [],
@@ -1622,6 +1644,9 @@ export const mechanical = {
       applied: boolean;
       velocityFpm: number | null;
       frictionInPer100Ft: number | null;
+      holdHeight: number | null;
+      heightHeld: boolean | null;
+      note?: string;
     }> = [];
     const skipped: Array<{ readonly segmentId: string; readonly reason: string }> = [];
     const prefix = spec.idPrefix ?? ctx.id("dsize");
@@ -1669,6 +1694,7 @@ export const mechanical = {
         applied: false,
         velocityFpm: typeof pick?.velocityFpm === "number" ? pick.velocityFpm : null,
         frictionInPer100Ft: typeof pick?.frictionInPer100Ft === "number" ? pick.frictionInPer100Ft : null,
+        ...holdOf(ans),
       });
     }
 
@@ -1778,6 +1804,22 @@ export const mechanical = {
         if (p) p.applied = true;
       }
       appliedCount = appliedIds.size;
+
+      // Say in the run's report what the apply did not do as asked, not only in the return value.
+      // One line each, with a few ids: a run's report is capped, and a large system must not fill it.
+      const some = (items: readonly string[], where: string): string =>
+        items.length > MAX_DUCTS_NAMED ? `${items.slice(0, MAX_DUCTS_NAMED).join("; ")}; and ${items.length - MAX_DUCTS_NAMED} more, listed in the result's ${where}` : items.join("; ");
+      const offDepth = proposals.filter((p) => p.applied && p.heightHeld === false);
+      if (offDepth.length > 0) {
+        ctx.report("mechanical.sizeDucts", `Resized without holding the depth: ${some(offDepth.map((p) => `${p.segmentId} (${p.note ?? "no width at that depth meets the criteria"})`), "segments")}`);
+      }
+      if (skipped.length > 0) {
+        const wanted = proposals.filter((p) => p.changed).length;
+        ctx.report(
+          "mechanical.sizeDucts",
+          `Resized ${appliedCount} of ${wanted} duct segment${wanted === 1 ? "" : "s"} that needed a new size. Left as they were: ${some(skipped.map((k) => `${k.segmentId} (${k.reason})`), "skipped")}.${appliedCount < wanted ? " Pass strict: true to stop the run at a refused resize instead." : ""}`,
+        );
+      }
     }
 
     return {
@@ -2584,6 +2626,7 @@ export const mechanical = {
         occupantDiversity: null,
         supplyCases: null,
         unitComparison: "unknown",
+        heatingOutdoorAir: null,
         zoningNotes: [],
         conflicts: [],
         recirculation: null,
@@ -2605,6 +2648,8 @@ export const mechanical = {
     const cases = asRecord(detailRec?.ezCases);
     const [cooling, heating] = [supplyCase(cases?.cooling), supplyCase(cases?.heating)];
     const governing = cases?.governing;
+    const warm = asRecord(asRecord(detailRec?.unitCheck)?.heating);
+    const number = (v: unknown): number | null => (typeof v === "number" ? v : null);
     return {
       ok: true,
       ev: typeof val("ev") === "number" ? (val("ev") as number) : null,
@@ -2619,6 +2664,7 @@ export const mechanical = {
           : null,
       supplyCases: cooling && heating && (governing === "cooling" || governing === "heating") ? { cooling, heating, governing } : null,
       unitComparison: typeof val("unit_comparison") === "string" ? (val("unit_comparison") as string) : "unknown",
+      heatingOutdoorAir: warm && typeof warm.outdoorCfm === "number" ? { outdoorAirCfm: warm.outdoorCfm, requiredCfm: number(warm.votCfm) ?? number(warm.atLeastCfm), comparison: String(warm.comparison), marginCfm: number(warm.marginCfm) } : null,
       zoningNotes,
       conflicts,
       recirculation,
@@ -3088,8 +3134,26 @@ export const mechanical = {
       [SPACE_GAIN_PARAM.equipmentVentedPct]: equipment?.ventedPct,
     };
     for (const [key, value] of Object.entries(gains)) if (value !== undefined) values[key] = value;
-    const [problem] = resolveRoomGainInputs(values, undefined).problems;
-    if (problem) throw new ScriptRunError(`mechanical.setSpaceThermalLoads: ${problem.replace(/, so the .*? used\./, ".")}`);
+    // Check each edited split with the shares this call leaves in place. A
+    // previous script step can have changed them since the input snapshot.
+    const retained = [
+      [SPACE_GAIN_PARAM.lightingToReturnPct, SPACE_GAIN_PARAM.lightingRadiantPct, SPACE_GAIN_PARAM.lightingVisiblePct],
+      [SPACE_GAIN_PARAM.equipmentRadiantPct, SPACE_GAIN_PARAM.equipmentLatentPct, SPACE_GAIN_PARAM.equipmentVentedPct],
+    ].filter(group => group.some(key => values[key] !== undefined)).flat().filter(key => values[key] === undefined);
+    const validate = (input: Readonly<Record<string, unknown>>, room = "") => {
+      const [problem] = resolveRoomGainInputs(input, undefined).problems;
+      if (problem) throw new ScriptRunError(`mechanical.setSpaceThermalLoads${room}: ${problem.replace(/, so the .*? used\./, ".")}`);
+    };
+    if (retained.length === 0) validate(values);
+    else onWorking(ctx, "mechanical.setSpaceThermalLoads", model => {
+      for (const id of ids) {
+        const space = model.elements[id];
+        if (space?.kind !== "space") throw new ScriptRunError(`mechanical.setSpaceThermalLoads: cannot check the heat shares for "${id}". Include the space in reads or create it first.`);
+        const combined: Record<string, unknown> = { ...values };
+        for (const key of retained) combined[key] = space.values?.[key];
+        validate(combined, ` for "${id}"`);
+      }
+    });
 
     if (Object.keys(values).length === 0) {
       throw new ScriptRunError(

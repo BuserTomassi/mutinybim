@@ -1056,7 +1056,9 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       const { people, lighting, equipment, problems } = loads.gains;
       warnings.push(...problems.map((p) => `${spaceLabel(spaceEl)}: ${p}`));
       if (loads.occupantsNote && loads.sources.occupants === "ashrae_default") {
-        assumedPeople.set(loads.occupantsNote, [...(assumedPeople.get(loads.occupantsNote) ?? []), spaceLabel(spaceEl)]);
+        const grouped = assumedPeople.get(loads.occupantsNote);
+        if (grouped) grouped.push(spaceLabel(spaceEl));
+        else assumedPeople.set(loads.occupantsNote, [spaceLabel(spaceEl)]);
       }
       if (loads.occupants > 0) {
         const activityName = `Activity_${people.heatW.value}W`;
@@ -1375,7 +1377,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
   /** Linear scale, about its own centre, of each opening on a surface that openings fill. */
   const openingScale = new Map<string, number>();
   const openingFits: EpJsonOpeningFit[] = [];
-  const recordOpeningFit = (ps: PendingSurface, sub: AnalyticalSubSurface, fit: SubSurfaceFit, fenName: string | undefined): void => {
+  const recordOpeningFit = (ps: PendingSurface, sub: AnalyticalSubSurface, fit: SubSurfaceFit, fenName: string | undefined, scale: number): void => {
     const split = sub.openingWidthMm !== undefined && sub.openingWidthMm > sub.widthMm + 1;
     if (!split && fit.kind === "inside") return;
     const el = model.elements[sub.elementId];
@@ -1383,7 +1385,9 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     const label = mark ?? sub.elementId;
     const what = sub.openingType === "door" ? "Door" : sub.openingType === "window" ? "Window" : "Opening";
     const openingAreaM2 = roundN(((sub.openingWidthMm ?? sub.widthMm) * sub.heightMm) / 1e6, 4);
-    const exportedAreaM2 = fit.kind === "outside" ? 0 : roundN(fit.kind === "clipped" ? fit.areaM2 : sub.grossAreaM2, 4);
+    // The export scales both dimensions after fitting the opening to this face.
+    const fittedAreaM2 = fit.kind === "outside" ? 0 : fit.kind === "clipped" ? fit.areaM2 : sub.grossAreaM2;
+    const exportedAreaM2 = roundN(fittedAreaM2 * scale ** 2, 4);
     const who = `${what} ${label}${mark ? ` (${sub.elementId})` : ""}`;
     let message: string;
     if (fit.kind === "outside") {
@@ -1491,7 +1495,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       const fit = fitSubSurfaceToBase(surface.verticesMm, sub.verticesMm);
       subFits.set(sub.id, fit);
       if (fit.kind === "outside") {
-        recordOpeningFit(ps, sub, fit, undefined);
+        recordOpeningFit(ps, sub, fit, undefined, 1);
         continue;
       }
       coveredM2 += fit.kind === "clipped" ? fit.areaM2 : sub.grossAreaM2;
@@ -1572,7 +1576,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       const middle = centroidMm(whole);
       const fitted = scale === 1 ? whole : whole.map((v): Vec3 => [middle[0] + (v[0] - middle[0]) * scale, middle[1] + (v[1] - middle[1]) * scale, middle[2] + (v[2] - middle[2]) * scale]);
       written += 1;
-      if (fit) recordOpeningFit(ps, sub, fit, fenName);
+      if (fit) recordOpeningFit(ps, sub, fit, fenName, scale);
       if (sub.role === "open" && outsideBoundaryCondition === "Outdoors") {
         warnings.push(`Opening ${sub.elementId} is a hole in exterior wall surface ${ps.name} with no door or window in it, so it is written as glass (${subConstructionName}). If the room goes on past it, draw the room out to the real exterior wall, so the doors and windows there count.`);
       }

@@ -38,6 +38,8 @@ export interface BranchCaller {
   readonly canWrite: boolean;
   /** Round 11 (W11): the caller's rights per copy; with it, lists show only copies they can read and closing a copy needs edit on it. */
   readonly lineage?: PrincipalLineage;
+  /** Current access for a second write after landing, or null if the caller has gone away. */
+  readonly current?: () => BranchCaller | null;
 }
 
 export interface BranchServiceOptions {
@@ -74,9 +76,15 @@ export const START_BRANCH_FROM_MAIN = "Branches start from Main. Switch back to 
 export const NOT_ON_A_BRANCH = "This session is on Main, so there is no Main to compare with. Open a branch first.";
 export const HISTORY_EDIT_PENDING = "This revision includes an edit of yours that is still being saved. Try again when it is saved.";
 const REQUEST_FAILED = "The model server couldn't do that just now; see its log. Try again.";
+/** Where a branch's own revision numbers start: a rebase moves it, so the same number can then hold other work. */
+const startIn = (rows: readonly LineageRow[], id: string): string | undefined => {
+  const parent = rows.find((r) => r.lineage.id === id)?.lineage.parent;
+  return parent ? `${parent.lineageId}@${parent.revision}` : undefined;
+};
 const NO_SUCH_COPY = "That copy no longer exists. Pick another from the list.";
 /** #1339 words. */
 export const MERGE_INTO_UNAVAILABLE = "Merging one branch into another isn't available on this model server yet. Ask your administrator to update the server.";
+export const MERGE_INTO_REBASED = "A branch was rebased while this merge was being worked out. Preview the merge again.";
 export const MERGE_INTO_STALE = "A branch changed after this merge was previewed. Preview the merge again, then approve what it shows.";
 export const MERGE_INTO_SAME = "A branch can't be merged into itself. Pick a different target branch.";
 export const MERGE_FROM_MAIN = "Main isn't merged into a branch. Pull Main's changes with branches.rebase(ctx) on the branch instead.";
@@ -520,9 +528,21 @@ export class BranchService {
       throw new BranchRefusal(BRANCH_EDIT_REQUIRED);
     }
     const ancestor = commonAncestor(lineageLookup(rows.map((r) => r.lineage)), source.branchId, target.branchId);
+    const decided = () => Promise.all([host.decided(source.branchId), host.decided(target.branchId)]);
+    await decided();
     const [sourceLine, targetLine] = await Promise.all([host.line(source.branchId), host.line(target.branchId)]);
     const computed = await computeBranchMergeInto({ source, target, ancestorRevision: ancestor.revision, sourceLine, targetLine, ...(msg.resolutions && msg.resolutions.length > 0 ? { resolutions: msg.resolutions } : {}) });
-    if (!msg.preview && msg.expect && (msg.expect.sourceHead !== computed.sourceHead || msg.expect.targetHead !== computed.targetHead)) {
+    // The ancestor came from `rows`. A rebase since then would pair it, or a record, with other work.
+    const rebased = async (...ids: readonly string[]) => {
+      const now = await registry.rows(this.baseModelId);
+      return ids.some((id) => startIn(now, id) !== startIn(rows, id));
+    };
+    await decided();
+    if (await rebased(source.branchId, target.branchId)) throw new BranchRefusal(msg.preview ? MERGE_INTO_REBASED : MERGE_INTO_STALE);
+    const starts = { sourceStart: startIn(rows, source.branchId), targetStart: startIn(rows, target.branchId) };
+    const { expect } = msg;
+    if (!msg.preview && expect && (expect.sourceHead !== computed.sourceHead || expect.targetHead !== computed.targetHead ||
+        (expect.sourceStart ?? starts.sourceStart) !== starts.sourceStart || (expect.targetStart ?? starts.targetStart) !== starts.targetStart)) {
       throw new BranchRefusal(MERGE_INTO_STALE);
     }
     const { plan } = computed;
@@ -537,6 +557,7 @@ export class BranchService {
       base: { kind: computed.base.kind, revision: computed.base.sourceRevision },
       sourceHead: computed.sourceHead,
       targetHead: computed.targetHead,
+      ...starts,
       creates: plan.creates,
       edits: plan.edits,
       deletes: plan.deletes,
@@ -560,22 +581,36 @@ export class BranchService {
     }
     const actor = { id: who.actorId, name: who.actorId, kind: who.actorId.startsWith("agent:") ? ("agent" as const) : ("human" as const) };
     const label = `Merge "${source.name}" into "${target.name}"${msg.summary ? `: ${msg.summary}` : ""}`.slice(0, 160);
-    const landed = await host.land({ target, source, actor, plan, sourceRevision: computed.sourceHead, targetHead: computed.targetHead, label });
+    const landed = await host.land({ target, source, actor, plan, sourceRevision: computed.sourceHead, targetHead: computed.targetHead, label, recheck: async () => ((await rebased(target.branchId)) ? MERGE_INTO_STALE : null) });
     if (!landed.ok) throw new BranchRefusal(landed.message);
+    // The target is already durable. Never report a refused merge if only the optional close failed.
     let sourceClosed = false;
-    let sourceAfter = source;
-    if (msg.closeSource) {
-      sourceAfter = await this.withParent(await registry.close(source.modelId, who.actorId));
-      this.setCurrent(sourceAfter);
-      sourceClosed = true;
+    if (msg.closeSource && host.closeSource) {
+      try {
+        const closed = await host.closeSource(source, computed.sourceHead, (latest) => {
+          if (startIn(latest, source.branchId) !== starts.sourceStart) return false;
+          const caller = who.current ? who.current() : who;
+          if (!caller || caller.actorId !== who.actorId) return false;
+          if (!caller.lineage) return !who.lineage && caller.canWrite;
+          this.requireEditOn(latest, caller.lineage, source.branchId);
+          return true;
+        });
+        if (closed) {
+          this.setCurrent(closed);
+          sourceClosed = true;
+        }
+      } catch (err) {
+        if (!(err instanceof BranchRefusal)) console.error("[bim-sync] source close after merge failed", { modelId: source.modelId, err });
+      }
     }
+    const closeResult = sourceClosed ? ` "${source.name}" is closed; its history is kept.` : msg.closeSource ? " Check the source branch before closing it. Its closure could not be confirmed." : "";
     return {
       ...answer,
-      source: sourceAfter,
+      source: sourceClosed ? { ...source, state: "closed" } : source,
       status: "merged",
       revision: landed.revision,
       ...(sourceClosed ? { sourceClosed } : {}),
-      message: `Merged ${where} as Rev ${landed.revision} (${counts}).${sourceClosed ? ` "${source.name}" is closed; its history is kept.` : ""}${resolved}`,
+      message: `Merged ${where} as Rev ${landed.revision} (${counts}).${closeResult}${resolved}`,
     };
   }
 

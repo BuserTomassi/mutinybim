@@ -184,6 +184,10 @@ export interface RuleDef {
   /** The slow reads `run` makes, in small steps that keep their answers for it. A run in turns pauses between them. */
   prepare?(ctx: RuleContext, el: BimElement): Steps<unknown>;
   run(ctx: RuleContext, el: BimElement): void;
+  /** Runs once in a check of the whole model, for what no element of ours can speak for (a linked model's own elements). An edit's check skips it. */
+  runOnModel?(ctx: RuleContext): void;
+  /** Runs in every check, for each element whose body couldn't be read and so is in no pair. */
+  onUnreadBody?(ctx: RuleContext, el: BimElement, err: unknown): void;
 }
 
 /** A rule that inherits metadata from its subject's named type only needs
@@ -507,6 +511,8 @@ export function rulesFor(rules: readonly RuleDef[], config: ExtensibleRuleConfig
       ...r,
       ...(severityOverride ? { severity: severityOverride } : {}),
       run: (ctx, el) => r.run(contextFor(ctx), el),
+      ...(r.runOnModel ? { runOnModel: (ctx: RuleContext) => r.runOnModel?.(contextFor(ctx)) } : {}),
+      ...(r.onUnreadBody ? { onUnreadBody: (ctx: RuleContext, el: BimElement, err: unknown) => r.onUnreadBody?.(contextFor(ctx), el, err) } : {}),
     });
   }
   return out;

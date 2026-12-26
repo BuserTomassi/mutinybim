@@ -248,6 +248,21 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]) }]);
   }, 120_000);
 
+  it("after-hours-walk adds both hall views beside the existing reception walks on G-450", async () => {
+    const start = freshShowcase();
+    const { model } = await runExample(KIT_EXAMPLE_SOURCES["after-hours-walk"] ?? "", { repoRoot: REPO_ROOT, start });
+    for (const id of ["view-g450-walk-day", "view-g450-walk-after-hours"]) {
+      expect(start.elements[id]?.kind).toBe("view");
+      expect(model.elements[id]).toEqual(start.elements[id]);
+    }
+    const added = ofKind(model, "view").filter((v) => !start.elements[v.id]);
+    const walk = (name: string) => added.find((v) => v.kind === "view" && v.name === name);
+    expect(walk("Hall walk, daytime")).toMatchObject({ props: { atmosphere: { lightingPreset: "afternoon", localTimeHours: 15.5 } } });
+    expect(walk("Hall walk, after hours")).toMatchObject({ props: {
+      atmosphere: { lightingPreset: "night", darkness: 0.9, fog: { visibilityMm: 9000 }, flashlight: { on: true } },
+    } });
+  }, 120_000);
+
   it("room-heat-gains with showcase states the heat of two rooms, and load-assumptions reads it back", async () => {
     const example = (name: string, start: ModelState) => runExample(KIT_EXAMPLE_SOURCES[name] ?? "", { repoRoot: REPO_ROOT, start });
     const set = await example("room-heat-gains", freshShowcase());
@@ -342,6 +357,30 @@ describe("examples: every showcase script runs through the core tools", () => {
     // The Showcase's emergency luminaires and exit signs carry battery packs: they stay on, and say why.
     expect(value<{ why: string }[]>("Stays on").length).toBeGreaterThan(0);
     expect(value<{ room: string }[]>("Rooms that lose service").length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // G-057's asset basis note sends a person here, and G-059 is already the Receiving Hall sheet.
+  it("asset-generation runs on the Showcase, puts its plan on a new sheet and leaves the Receiving Hall sheet as it was", async () => {
+    const start = freshShowcase();
+    const hall = start.elements["sheet-g059-receiving-hall"];
+    expect(hall).toMatchObject({ kind: "sheet", number: "G-059" });
+    const run = await runScriptThroughCoreTools(start, KIT_EXAMPLE_SOURCES["asset-generation"] ?? "", { repoRoot: REPO_ROOT, apply: true });
+    expect(run.preview).toMatchObject({ status: "previewed" });
+    expect(run.preview?.kernel_code).toBeUndefined();
+    expect(run.ok).toBe(true);
+    const made = ofKind(run.model, "sheet").filter((s) => !(s.id in start.elements));
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ number: "G-060", title: "Asset generation proof" });
+    const sheet = buildSheetSceneFor(run.model, made[0]!.id, { projectName: "Showcase" });
+    const labels = sheet.primitives.flatMap((p) => p.kind === "text" ? [p.text] : []);
+    for (const prefix of ["G-X", "G-Y", "D-X", "D-Y"]) {
+      for (const n of [1, 2, 3, 4]) expect(labels).toContain(`${prefix}${n}`);
+    }
+    // The original uncropped plan also printed the existing building's grids and fixtures.
+    expect(labels).not.toContain("GRID A");
+    expect(labels).not.toContain("WC-1");
+    expect(run.model.elements["sheet-g059-receiving-hall"]).toEqual(hall);
+    expect(ofKind(run.model, "sheet").filter((s) => field(s, "number") === "G-059")).toHaveLength(1);
   }, 120_000);
 
   it("standby-sources declares a generic inverter without inventing any connected load", async () => {
@@ -525,7 +564,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(section.findings?.every(f => f.elementIds.includes("cad-arch-sec-ew"))).toBe(true);
   }, 120_000);
 
-  it("civil-swept-terrain replays preset and custom grades plus four clearance cases without an edit", async () => {
+  it("civil-swept-terrain replays preset and custom grades plus five clearance cases without an edit", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["civil-swept-terrain"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
     });
@@ -540,6 +579,11 @@ describe("examples: every showcase script runs through the core tools", () => {
       { label: "C-107 route B · custom yard truck", value: {
         vehicleId: "yard-18", vehicleSource: "custom", surfaceId: "gs-c107-ramp", maxGradePct: 10,
         status: "CONFLICT", peakGradePct: expect.closeTo(12, 6), firstConflictMm: 7800,
+      } },
+      { label: "C-108 trench · 5 ft request", value: {
+        planOnly: { status: "PASS", firstConflictMm: null },
+        defaultTerrain: { status: "CONFLICT", firstConflictMm: 3600 },
+        coarseTerrain: { status: "CONFLICT", firstConflictMm: 3600 },
       } },
     ]);
   }, 120_000);
@@ -1077,7 +1121,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["school-ventilation"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
     });
-    const [uses, asDrawn, raised, balance] = result.report as readonly { label: string; value: unknown }[];
+    const [uses, asDrawn, raised, oneAirflow, withHeating, balance] = result.report as readonly { label: string; value: unknown }[];
     expect(uses).toMatchObject({ label: "Education space uses" });
     expect(uses?.value).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "classroom_5_8", peoplePer1000Ft2: 25, outdoorAirCfmPerPerson: 10, outdoorAirCfmPerFt2: 0.12, exhaustCfmPerFt2: null, recirculationLimit: null }),
@@ -1087,6 +1131,9 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(asDrawn).toMatchObject({ label: "Recirculation as drawn", value: { status: "over", groups: [{ suppliedCfm: 1500, exhaustCfm: 700, returnedCfm: 800, within: false }] } });
     expect((asDrawn?.value as { warnings: string[] }).warnings.join(" ")).toContain("up to 10.8% of its supply air can be air recirculated from S102 ART ROOM; the limit is 10%");
     expect(raised).toMatchObject({ label: "Recirculation with the fan raised", value: { status: "within", groups: [{ exhaustCfm: 900, returnedCfm: 600, within: true }], warnings: [] } });
+    // 2,500 cfm covers the gym's need with cool supply air only. A heating airflow of its own settles the other.
+    expect(oneAirflow?.value).toMatchObject({ verdict: "unknown", heating: null });
+    expect(withHeating?.value).toMatchObject({ verdict: "meets", heating: { outdoorAirCfm: 3000, comparison: "meets" } });
     expect(balance).toMatchObject({ label: "Art room air balance", value: { zones: [{ zoneId: "zone-m306-art" }] } });
     expect(result.model.elements["m306-ef-s1"]).toMatchObject({ values: { exhaust_cfm: 900 } });
     expect(result.model.elements["sp-m306-art"]).toMatchObject({ kind: "space", number: "S102", use: { useId: "art_classroom" } });
@@ -1132,6 +1179,33 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("check-showcase-moves names what stops each move on G-451 without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["check-showcase-moves"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject(["RAIL-A", "COLUMN-A", "PALLET-A1"].map((meets) => ({ value: { state: "blocked", meets } })));
+  }, 120_000);
+
+  it("yard-race names what stops each machine on G-452 and finishes the race without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["yard-race"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([{ value: { state: "blocked", meets: "LOWBEAM-1" } }, { value: { state: "blocked", meets: "BARRIER-2" } }, { value: { phase: "complete", laps: 3 } }]);
+  }, 120_000);
+
+  it("carry-a-load says what the crate meets on G-456 and the empty truck doesn't, without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["carry-a-load"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([
+      { value: { state: "not-proven", confirmedAtMm: null, stopsMm: null } },
+      { value: { state: "blocked", hits: "CRATE-1 meets LOWBEAM-2", confirmedAtMm: 7170, stopsMm: null } },
+    ]);
+  }, 120_000);
+
   it("inspect-decision records four Showcase clash decisions across three edits", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["inspect-decision"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
@@ -1175,10 +1249,53 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("condensate-stack names CD-1 on a blank model and only lists it on a second run", async () => {
+    const fresh = await run("condensate-stack");
+    expect(fresh.report?.[0]?.value).toMatchObject([{ number: "CD-1", tag: '1-1/2"//CD//CD-1' }]);
+    const again = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: fresh.model,
+    });
+    expect(again.steps).toBe(0);
+    expect(again.report).toEqual(fresh.report);
+  }, 120_000);
+
+  it("condensate-stack lists Showcase stacks with their fixture loads and makes no edits", async () => {
+    const demo = await runExample(KIT_EXAMPLE_SOURCES["condensate-stack"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(demo.steps).toBe(0);
+    // Each P-111 stack carries two 4 DFU water closets, one on each floor.
+    expect(demo.report?.[0]?.value).toEqual(expect.arrayContaining(
+      ["a", "b", "c"].map((suffix) => expect.objectContaining({
+        stack_id: `stack-p109-${suffix}`, pipe_id: expect.any(String), dfu_at_base: 8,
+      })),
+    ));
+  }, 120_000);
   it("typed-detail-lengths keeps both zeroes in the saved endpoints", async () => {
     const { model } = await run("typed-detail-lengths");
     expect(model.elements["length-150"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 0 }, { x: 150, y: 0 }] });
     expect(model.elements["length-204"]).toMatchObject({ shape: "line", points: [{ x: 0, y: 23 }, { x: 204, y: 23 }] });
+  });
+  it("zone-airflow-splits reports a shortfall or insufficient data without edits", async () => {
+    const result = await run("zone-airflow-splits");
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([
+      { label: "With splits", value: { unitComparison: "short", votCfm: 481.25 } },
+      { label: "Missing splits", value: { unitComparison: "insufficient_data", votCfm: null } },
+    ]);
+  }, 120_000);
+
+  it("gas-pressure-pair refuses the two impossible inputs without writing anything", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["gas-pressure-pair"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    const refusal = { sizing: "refused", pair: { ok: false, input: "drop" }, reason: expect.stringMatching(/drop: .*absolute outlet/) };
+    expect(result.report).toMatchObject([
+      { label: "1 psi drop", value: { sizing: "calculated", pair: { ok: true, outletPsig: 1 } } },
+      { label: "20 psi drop", value: refusal },
+      { label: "40 psi drop", value: refusal },
+    ]);
   });
 
   it("undo-delete-keeps-phase inspects the untouched Showcase fixture without saving", async () => {
@@ -1472,6 +1589,29 @@ describe("examples: every showcase script runs through the core tools", () => {
       briefDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
       program: [{ id: "sp-102", status: "met" }, { id: "sp-104", status: "met", shape: { area: { kind: "area", value: 50.958506 } } }],
     } }]);
+  }, 120_000);
+
+  it("site-summary-sheet prints Parcel B-1's four blocks on one sheet, withholds the amounts and proofs clean", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["site-summary-sheet"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    const [blocks, proof, hash] = result.report ?? [];
+    expect(blocks?.value).toMatchObject([
+      { block: "zoning", state: "not_set", rows: expect.arrayContaining([
+        "Floor area ratio: Check model areas against parcel (unverified)",
+        "Parking stalls: 42 provided (not_set)",
+        "Accessible stalls: 4 (1 van) provided (computed)",
+      ]) },
+      { block: "yield", state: "computed" },
+      { block: "cost", state: "withheld", rows: ["Total development cost: Withheld (withheld)", "Yield on cost: Withheld (withheld)", "Residual land value: Withheld (withheld)"] },
+      { block: "carbon", state: "not_estimated", rows: ["Embodied carbon, A1 to A3: Not estimated (not_estimated)"] },
+    ]);
+    expect(proof?.value).toMatchObject({ collision: 0, note_overhang: 0, title_block_overflow: 0 });
+    expect(String(hash?.value)).toMatch(/^sha384:/);
+    const sheet = ofKind(result.model, "sheet").find((el) => field<string>(el, "number") === "G-011A");
+    expect(sheet).toBeDefined();
+    // The amounts stay in the script: nothing in the model prints a dollar figure from this pro forma.
+    const notes = ofKind(result.model, "drawing_item").filter((el) => field<string>(el, "ownerId") === sheet!.id);
+    expect(notes).toHaveLength(7);
+    expect(JSON.stringify(notes)).not.toMatch(/\$\d/);
   }, 120_000);
 
   it("development-pro-forma works each stage from the drawn floors, units and stalls, and keeps the money out of the model", async () => {
@@ -1916,6 +2056,22 @@ describe("examples: every showcase script runs through the core tools", () => {
       { label: "Clashes the new pipes are in", value: [near[0]?.elements] },
       { label: "Whole model", value: expect.objectContaining({ total: 2, by_rule: { "clash-hard": 2 } }) },
     ]);
+  }, 120_000);
+
+  it("design-risk-report puts each clash and open question once in its room, else its level, and hatches the plan by density (#2282)", async () => {
+    const { report, model } = await run("design-risk-report");
+    const risk = report?.find((r) => r.label === "Where findings cluster")?.value as { totals: Record<string, number>; buckets: { roomNumber?: string; levelName: string; total: number; area: number | null; counts: Record<string, number>; density: Record<string, number> | null }[]; unlocated: { total: number } };
+    expect(risk.totals).toEqual({ clashes: 3, "questions:open": 2 });
+    expect(risk.unlocated.total).toBe(0);
+    expect(risk.buckets.map((b) => [b.roomNumber ?? b.levelName, b.counts.clashes, b.counts["questions:open"], b.area, b.density?.total ?? null])).toEqual([
+      ["R-1", 2, 1, 400, 7.5],
+      ["Risk sample level", 1, 0, null, null],
+      ["R-2", 0, 1, 400, 2.5],
+    ]);
+    expect(report?.find((r) => r.label === "Hatch by room")?.value).toEqual({ "R-1": "crosshatch", "Risk sample level": null, "R-2": "dots" });
+    const regions = ofKind(model, "drawing_item").filter((d) => field<string>(d, "shape") === "region");
+    expect(regions.map((d) => field<{ pattern?: string }>(d, "fill")?.pattern).sort()).toEqual(["crosshatch", "dots"]);
+    expect(ofKind(model, "sheet").map((s) => field<string>(s, "number"))).toEqual(["G-994"]);
   }, 120_000);
 
   it("duct-through-wall-opening: ducts in openings made for them are penetrations; a duct at a too-small opening is still a hard clash", async () => {
@@ -2587,7 +2743,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     type Out = { findings?: { severity: string; elements: string[]; message: string }[]; ibc?: string[]; landing60in?: string[]; linkedDoors?: number; parameters?: { name: string; value: unknown }[] };
     const r = await run("door-clearance-mep");
     const out = (r.report?.find((x) => x.label === "Door clearance")?.value ?? {}) as Out;
-    expect(r.label).toMatch(/^Door DC-1: [1-9]\d* clearance finding\(s\) on the drain stack and one on the low beam\. Overhead pipe and sink clear$/);
+    expect(r.label).toMatch(/^Door DC-1: [1-9]\d* clearance finding\(s\) on the drain stack and one on the low beam\. Overhead pipe, sink and the door's own hardware clear$/);
     const beam = ofKind(r.model, "beam").find((b) => b.kind === "beam" && b.values?.mark === "DC-B1");
     expect(beam).toBeDefined();
     expect(out.findings?.some(f => f.elements.includes(beam!.id))).toBe(true);
@@ -2924,17 +3080,19 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
 
   it("hvac-zone-map: the ducted split is one air loop with a terminal per room, the PTAC and the VPAK follow their stated heating, and the roof takes a roof type", async () => {
     const r = await run("hvac-zone-map");
-    type Row = { unit: string; object: string; zones: string[]; controlZone?: string; controlZoneBasis?: string; heating?: string; capacity?: string; airflow?: string; efficiency?: string; terminals?: string[] };
+    type Row = { unit: string; object: string; zones: string[]; controlZone?: string; controlZoneBasis?: string; controlZoneDetail?: string; heating?: string; capacity?: string; airflow?: string; efficiency?: string; terminals?: string[] };
     const rows = r.report?.find((x) => x.label === "HVAC units in the energy model")?.value as Row[];
     const zoneOf = (number: string) => expect.stringMatching(new RegExp(`_${ofKind(r.model, "space").find((sp) => field<string>(sp, "number") === number)?.id ?? "none"}$`));
     const byUnit = Object.fromEntries(rows.map((row) => [row.unit, row]));
     expect(Object.keys(byUnit).sort()).toEqual(["AHU-1", "PTAC-1", "VPAK-1"]);
-    // AHU-1: one unitary system for Living and Bedroom, controlled from the larger room, hard-sized from its ratings.
+    // AHU-1: one unitary system for Living and Bedroom, hard-sized from its ratings.
     expect(byUnit["AHU-1"]).toMatchObject({
       object: "AirLoopHVAC:UnitarySystem",
       zones: [zoneOf("101"), zoneOf("102")],
-      controlZone: zoneOf("101"),
-      controlZoneBasis: "largest_floor_area",
+      // The bedroom's sensor is linked to it. The larger living room's thermostat runs a radiant panel.
+      controlZone: zoneOf("102"),
+      controlZoneBasis: "thermostat",
+      controlZoneDetail: "room temperature sensor TS-1 is linked to it",
       heating: "heat_pump",
       capacity: "product_data",
       airflow: "product_data",

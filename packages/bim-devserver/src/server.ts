@@ -47,6 +47,7 @@ import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel, SHOWCASE_PROPOSED_BRANCH } from "@permitzip/bim-first-party/seed";
 import { installOptInPacks } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
 import { loadLocalOptInAddOns } from "../../bim-mcp/src/local/opt-in";
+import { starterModel } from "../../bim-mcp/src/local/starter-model";
 import { AnalyticalDesignDaySolver, compileModelToEpJson, extractThermalEnvelopeAndAssumptions, HttpThermalSolver, validateEpJsonDocument } from "../../bim-pack-thermal/src";
 import { buildSampleMarketGas } from "../../bim-kernel/__tests__/fixtures/sample-market-gas";
 import { createEditorDemo, type EditorDemo } from "../../bim-editor/demo/server";
@@ -135,7 +136,9 @@ const startingModel =
                   ? enlargedPlansDemoModel()
                   : process.env.BIM_DEV_MODEL === "firm-parts-a" || process.env.BIM_DEV_MODEL === "firm-parts-b"
                     ? firmPartsDemo(process.env.BIM_DEV_MODEL)
-                    : createDemoModel("f-a-demo");
+                    : process.env.BIM_DEV_MODEL === "blank"
+                      ? starterModel("blank-demo")
+                      : createDemoModel("f-a-demo");
 // Main plus branches, versions and copies, all in memory (bim-sync's in-memory branch host).
 const localMerges = process.env.BIM_DEV_AUTHORITY_URL ? null : new LocalMerges(startingModel.modelId);
 /** The model's mesh files on this computer (`mesh-files.ts`), once the editor is served. */
@@ -512,8 +515,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       try {
         const probe = await fetch("http://127.0.0.1:8090/health", { signal: AbortSignal.timeout(300) });
         if (probe.ok) {
-          const info = (await probe.json()) as { energyPlusAvailable?: boolean };
-          if (info.energyPlusAvailable) remoteUrl = "http://127.0.0.1:8090";
+          const info = (await probe.json()) as { energyPlusAvailable?: unknown } | null;
+          if (info?.energyPlusAvailable === true) remoteUrl = "http://127.0.0.1:8090";
         }
       } catch {
         // No local thermal worker running on :8090 — fall back to built-in quick estimate.

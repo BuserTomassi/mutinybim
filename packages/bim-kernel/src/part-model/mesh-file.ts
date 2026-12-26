@@ -3,8 +3,10 @@ import { meshBounds } from "./mat4";
 import { parseContentDigest } from "../authorship/canonical";
 import { sha384Digest } from "../authorship/sha384";
 import { mergeHolesIntoRing, signedArea2, triangulatePolygon2 } from "../drawing/cap-triangles";
-import { asElementId, type BimElement, type ElementId, type ModelElementBase, type Vec2 } from "../types";
+import { asElementId, type BimElement, type ElementId, type ModelElementBase, type ModelState, type Vec2 } from "../types";
 import { addImportedBodyFallback, importedBodiesChanged } from "./bodies";
+import { parseBranchModelId } from "../branches/types";
+import { modelInForce } from "../packs/scope";
 import type { PartTypeDefinition } from "../parts";
 import { PART_MODEL_SCHEMA_2, type ImportedBodyRef, type PartModel2 } from "./schema-2";
 
@@ -17,7 +19,7 @@ import { PART_MODEL_SCHEMA_2, type ImportedBodyRef, type PartModel2 } from "./sc
  *   which files it needs, and its counts, box, volume and area read without the file. Several types may name one.
  * - A **part type** draws it as a modeled part with one imported body (`format: "mbmesh"`, `contentHash` the digest,
  *   `fileId` the record's id): the path a vendor's glTF body already takes. The kernel never opens the file: a host
- *   loads it (`MeshFileBodies`), and a body not loaded is said in words, never drawn as another shape.
+ *   loads it for that model (`MeshFileBodies`), and a body not loaded is said in words, never drawn as another shape.
  *
  * File layout (little-endian):
  *
@@ -453,18 +455,56 @@ export function meshFilePartModel(info: MeshFileInfo): PartModel2 {
   };
 }
 
+/** One mesh file as read: what is drawn (float32) and what an export writes (float64, as stored). */
+interface ReadMeshFile {
+  readonly mesh: TriangleMesh;
+  readonly exact: MeshFileMesh;
+}
+
+/** The model a file is held for: a branch is part of the model it came from. */
+const heldFor = (modelId: string): string => parseBranchModelId(modelId)?.baseModelId ?? modelId;
+
 /**
- * Mesh files a host has read, by digest: an imported-body source the kernel draws from (`bodies.ts`). `add` checks
- * the file against its digest and reads it; a file that doesn't match is refused, so a wrong file is never drawn.
+ * Mesh files a host has read: an imported-body source the kernel draws from (`bodies.ts`). `add` checks the file
+ * against its digest and reads it; a file that doesn't match is refused, so a wrong file is never drawn.
+ *
+ * Each file is held for a model, and only that model (its branches included) is drawn, exported or answered from it:
+ * a server holds many people's models at once, and any part type can name any digest. The model is the one being read
+ * (`modelInForce`); while none is, only shared files are found. Two models with the same file share one copy in memory.
  */
 export class MeshFileBodies {
-  private readonly meshes = new Map<string, TriangleMesh>();
-  private readonly exact = new Map<string, MeshFileMesh>();
+  private readonly files = new Map<string, ReadMeshFile>();
+  private readonly byModel = new Map<string, Set<string>>();
+  private readonly forAll = new Set<string>();
+  private readonly keys = new Map<string, number>();
+  private nextKey = 1;
+  private readonly opened = new Map<string, number>();
   private release: (() => void) | null = null;
 
-  /** Keep a file read from storage under the digest it was asked for. Returns why not, when it isn't kept. */
-  add(digest: string, bytes: Uint8Array): string | null {
+  /** Keep a file read from storage under the digest it was asked for, for one model. Returns why not, when it isn't kept. */
+  add(modelId: string, digest: string, bytes: Uint8Array): string | null {
+    if (!modelId) return "it wasn't said which model it is for";
+    const why = this.read(digest, bytes);
+    if (why) return why;
+    const model = heldFor(modelId);
+    const held = this.byModel.get(model) ?? new Set<string>();
+    this.byModel.set(model, held.add(digest));
+    this.changed();
+    return null;
+  }
+
+  /** Keep a file that ships with the product (the Showcase's), for every model. Never a file a person brought. */
+  share(digest: string, bytes: Uint8Array): string | null {
+    const why = this.read(digest, bytes);
+    if (why) return why;
+    this.forAll.add(digest);
+    this.changed();
+    return null;
+  }
+
+  private read(digest: string, bytes: Uint8Array): string | null {
     if (sha384Digest(bytes) !== digest) return "the file doesn't match its digest";
+    if (this.files.has(digest)) return null;
     const mesh = decodeMeshFile(bytes);
     if (typeof mesh === "string") return mesh;
     // Whoever wrote it, a file is drawn only as an import writes one: one closed solid, every corner once, wound out.
@@ -472,48 +512,107 @@ export class MeshFileBodies {
     if (typeof solid === "string") return `it isn't one closed solid: ${solid}`;
     if (solid.turned + solid.collapsed + solid.merged > 0) return "it isn't written as an import writes one (corners repeated, triangles with no area or wound inwards)";
     const positions = Float32Array.from(mesh.positions);
-    this.exact.set(digest, mesh);
-    this.meshes.set(digest, { positions, indices: mesh.indices, triangleCount: mesh.indices.length / 3, bounds: meshBounds(positions) });
-    if (this.release) importedBodiesChanged();
-    else this.release = addImportedBodyFallback({ body: (ref) => (ref.format === MESH_FILE_FORMAT ? this.meshes.get(ref.contentHash) ?? null : null) });
+    this.files.set(digest, { exact: mesh, mesh: { positions, indices: mesh.indices, triangleCount: mesh.indices.length / 3, bounds: meshBounds(positions) } });
     return null;
   }
 
-  has(digest: string): boolean {
-    return this.meshes.has(digest);
+  private changed(): void {
+    this.keys.clear();
+    if (this.release) importedBodiesChanged();
+    else {
+      this.release = addImportedBodyFallback({
+        body: (ref) => (ref.format === MESH_FILE_FORMAT ? this.mesh(modelInForce(), ref.contentHash) : null),
+        heldKey: () => this.heldKey(modelInForce()),
+      });
+    }
   }
 
-  /** The file's triangles, in its part's frame (mm), or null when it isn't loaded. */
-  mesh(digest: string): TriangleMesh | null {
-    return this.meshes.get(digest) ?? null;
+  /** A small number for what this model holds: 0 for nothing, and a new one after any change. It is read for every part drawn. */
+  private heldKey(modelId: string | null): number {
+    const model = modelId ? heldFor(modelId) : "";
+    if (!this.byModel.has(model)) return 0;
+    let key = this.keys.get(model);
+    if (key === undefined) this.keys.set(model, (key = this.nextKey++));
+    return key;
   }
 
-  /** The file's own numbers (float64, as stored), or null when it isn't loaded: what an export writes. */
-  exactMesh(digest: string): MeshFileMesh | null {
-    return this.exact.get(digest) ?? null;
+  /** Whether the file is loaded for this model (null: only a shared one counts). */
+  has(modelId: string | null, digest: string): boolean {
+    return this.forAll.has(digest) || (modelId !== null && (this.byModel.get(heldFor(modelId))?.has(digest) ?? false));
+  }
+
+  /** The file's triangles, in its part's frame (mm), or null when it isn't loaded for this model. */
+  mesh(modelId: string | null, digest: string): TriangleMesh | null {
+    return this.has(modelId, digest) ? this.files.get(digest)?.mesh ?? null : null;
+  }
+
+  /** The file's own numbers (float64, as stored), or null when it isn't loaded for this model: what an export writes. */
+  exactMesh(modelId: string | null, digest: string): MeshFileMesh | null {
+    return this.has(modelId, digest) ? this.files.get(digest)?.exact ?? null : null;
+  }
+
+  /**
+   * Say a model is open here, and get back what closes it. When the last one that opened it closes (two tabs' sessions,
+   * a model and its branch), its files are forgotten, except one another model holds or one that ships with the product.
+   * A model nobody opened this way keeps its files for as long as the process runs.
+   */
+  open(modelId: string): () => void {
+    const model = heldFor(modelId);
+    this.opened.set(model, (this.opened.get(model) ?? 0) + 1);
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      const left = (this.opened.get(model) ?? 1) - 1;
+      if (left > 0) {
+        this.opened.set(model, left);
+        return;
+      }
+      this.opened.delete(model);
+      this.forget(model);
+    };
+  }
+
+  private forget(model: string): void {
+    const held = this.byModel.get(model);
+    if (!held) return;
+    this.byModel.delete(model);
+    for (const digest of held) {
+      if (this.forAll.has(digest) || [...this.byModel.values()].some((other) => other.has(digest))) continue;
+      this.files.delete(digest);
+    }
+    if (this.files.size === 0) this.clear();
+    else this.changed();
+  }
+
+  /** What is in memory: files read (each once, however many models hold it), and models holding any. */
+  get counts(): { readonly files: number; readonly models: number } {
+    return { files: this.files.size, models: this.byModel.size };
   }
 
   /** Forget every file and stop being a source. */
   clear(): void {
     this.release?.();
     this.release = null;
-    this.meshes.clear();
-    this.exact.clear();
+    this.files.clear();
+    this.byModel.clear();
+    this.forAll.clear();
+    this.keys.clear();
   }
 }
 
-/** The process's mesh files: what this host has loaded (the editor's tab, the dev server, a test). */
+/** The process's mesh files: what this host has loaded, model by model (the editor's tab, the dev server, a test). */
 export const meshFileBodies = new MeshFileBodies();
 
-/** Whether a part type's whole shape is a mesh file this host has loaded (false for any other type). */
+/** Whether a part type's whole shape is a mesh file this host has loaded for the model being read (false for any other type). */
 export function meshFileLoaded(def: PartTypeDefinition): boolean {
   const ref = meshFileBodyOf(def);
-  return ref !== null && meshFileBodies.has(ref.contentHash);
+  return ref !== null && meshFileBodies.has(modelInForce(), ref.contentHash);
 }
 
-/** A mesh file's own numbers (float64) for an imported body, when this host has it loaded. */
+/** A mesh file's own numbers (float64) for an imported body, when this host has it loaded for the model being read. */
 export function meshFileExact(ref: ImportedBodyRef): MeshFileMesh | null {
-  return ref.format === MESH_FILE_FORMAT ? meshFileBodies.exactMesh(ref.contentHash) : null;
+  return ref.format === MESH_FILE_FORMAT ? meshFileBodies.exactMesh(modelInForce(), ref.contentHash) : null;
 }
 
 /**
@@ -524,7 +623,8 @@ export function meshFileExact(ref: ImportedBodyRef): MeshFileMesh | null {
  */
 export interface MeshFileStore {
   get(digest: string): Promise<Uint8Array | null>;
-  put(digest: string, bytes: Uint8Array): Promise<void>;
+  /** `modelId` is the model it is kept for, for a host whose store isn't one model's already. */
+  put(digest: string, bytes: Uint8Array, modelId: string): Promise<void>;
 }
 
 /** The key a store keeps a mesh file under: `mesh-files/sha384-<hex>.mbmesh`. */
@@ -571,15 +671,15 @@ export interface MeshFilesLoaded {
 }
 
 /**
- * Load every mesh file a model names that this host hasn't yet, from `store`, checked against its digest. A file
+ * Load every mesh file a model names that this host hasn't yet for that model, from `store`, checked against its digest. A file
  * the store hasn't got, or that doesn't match, is reported missing; the parts it shapes then say their file isn't
  * loaded, and draw nothing rather than a wrong shape.
  */
-export async function loadMeshFiles(elements: Readonly<Record<string, BimElement>>, store: Pick<MeshFileStore, "get">, bodies: MeshFileBodies = meshFileBodies): Promise<MeshFilesLoaded> {
+export async function loadMeshFiles(model: Pick<ModelState, "modelId" | "elements">, store: Pick<MeshFileStore, "get">, bodies: MeshFileBodies = meshFileBodies): Promise<MeshFilesLoaded> {
   let loaded = 0;
   const missing: { digest: string; why: string }[] = [];
-  for (const digest of meshFileDigestsOf(elements)) {
-    if (bodies.has(digest)) continue;
+  for (const digest of meshFileDigestsOf(model.elements)) {
+    if (bodies.has(model.modelId, digest)) continue;
     let bytes: Uint8Array | null;
     try {
       bytes = await store.get(digest);
@@ -591,7 +691,7 @@ export async function loadMeshFiles(elements: Readonly<Record<string, BimElement
       missing.push({ digest, why: "the store has no file with this digest" });
       continue;
     }
-    const why = bodies.add(digest, bytes);
+    const why = bodies.add(model.modelId, digest, bytes);
     if (why) missing.push({ digest, why });
     else loaded++;
   }

@@ -8,6 +8,7 @@ import { DEFAULT_ATMOSPHERE_STATE } from "../src/atmosphere-controller";
 import { GameWalkController } from "../src/game-walk";
 import { WalkCompany } from "../src/walk-company";
 import { WalkAvatars } from "../src/walk-avatars";
+import { WalkMarks } from "../src/walk-marks";
 import { SiteContextRenderer } from "../src/site-context";
 import { ModelViewer3D } from "../src/viewer";
 import { WalkMotion } from "../src/walk";
@@ -54,8 +55,10 @@ function viewerRig(floorMesh: THREE.Mesh) {
     gameWalk: new GameWalkController(),
     company: new WalkCompany(),
     walkPlay,
+    walkEffects: { stop: () => false },
     gameWalkOn: false,
-    avatars: new WalkAvatars({ definition: () => null, types: () => [], meshes: () => [], material: () => new THREE.MeshBasicMaterial() }),
+    avatars: new WalkAvatars({ definition: () => null, types: () => [], meshes: () => [], skins: () => [], material: () => new THREE.MeshBasicMaterial() }),
+    marks: new WalkMarks(),
     walkEyesSet: false,
     pendingTeleport: null,
     gameWalkListeners: new Set(),

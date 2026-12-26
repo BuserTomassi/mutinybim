@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ElementId } from "@permitzip/bim-kernel";
 import { modeSupplyCfm, unitControl, unitControlNumber, type UnitOperatingModel, type UnitOperation } from "../unit-operating-model";
-import type { UnitControlId } from "../unit-controls";
+import { cfmOfM3PerS, type UnitControlId } from "../unit-controls";
 import { COOLING_MODE_LABELS, DEHUMIDIFICATION_MODES, DEHUMIDIFICATION_SETPOINT_PARAM, type CoilFitStage } from "./cooling-capacity-table";
 import type { HvacDehumidificationSummary } from "./hvac-topology";
 import { HVAC_RATING_PARAMS, type Sourced } from "./hvac-product-data";
@@ -26,6 +26,16 @@ export interface Planned<T> {
 export function plannedOutdoorAirflow({ model }: Pick<UnitOperation, "model">): Sourced<number> | undefined {
   const minimum = model.modes[0]?.outdoorAirflow;
   return minimum?.value ? { value: minimum.value.value, from: minimum.from } : undefined;
+}
+
+/**
+ * What to say of a unit that states another outdoor airflow for heating, where the program has one rate for both.
+ * `used`: what the simulation holds instead; undefined when it is sized from the unit's rooms.
+ */
+export function heatingOutdoorAirflowWarnings(unitMark: string, heating: Sourced<number> | undefined, used: Sourced<number> | undefined): readonly string[] {
+  if (!heating || heating.value === used?.value) return [];
+  const cfm = (m3s: number): string => `${Math.round(cfmOfM3PerS(m3s)).toLocaleString("en-US")} cfm`;
+  return [`${unitMark}: its outdoor airflow for heating (${cfm(heating.value)}, ${heating.from}) isn't in the simulation. EnergyPlus takes one minimum outdoor airflow for this unit, so ${used ? cfm(used.value) : "the one sized from its rooms"} is used in heating too. The heating loads and energy are for that airflow.`];
 }
 
 export interface EconomizerPlan {

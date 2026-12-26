@@ -5,6 +5,7 @@ import {
   type Quantity,
 } from "@permitzip/bim-units";
 import {
+  orderedPartSections,
   elementsOfKind,
   paramValue,
   resolveConnectors,
@@ -20,6 +21,7 @@ import {
   type Space,
   type Zone,
 } from "@permitzip/bim-kernel";
+import { cfmOfM3PerS, readHeatingOutdoorAirflow } from "@permitzip/bim-pack-thermal";
 import { AIRFLOW_KEY } from "../../kinds";
 import { OCCUPANT_DIVERSITY_KEY, storedOccupantDiversity } from "../../fields/ventilation-inputs";
 import {
@@ -33,7 +35,7 @@ import {
   type VentilationStandardId,
 } from "./kernel-seam";
 import { occupancyIssues } from "./occupancy-issues";
-import { fedByOthers, systemZonesOf, type SystemZones } from "./system-zones";
+import { COUNTED_WHOLE, fedByOthers, systemZonesOf, type SystemZones } from "./system-zones";
 import type { RecirculationCheck } from "./recirculation";
 import { unitRecirculation } from "./recirculation-model";
 import type { VentilationUseRow } from "./space";
@@ -53,7 +55,7 @@ import { EZ_RANGE, standardCite, ventilationCite, VENTILATION_STANDARDS } from "
 type Elements = Readonly<Record<string, BimElement>>;
 
 export type MultiZoneMethod = "simplified" | "appendix_a";
-export type MultiZoneUnitComparison = "meets" | "short" | "unknown";
+export type MultiZoneUnitComparison = "meets" | "short" | "unknown" | "insufficient_data";
 
 /** ASHRAE 62.1-2019 §6.2.5.3.1 / Table 6-3 simplified method ceiling on max(Zpz). */
 export const MULTI_ZONE_SIMPLIFIED_MAX_ZPZ = 0.55;
@@ -173,7 +175,7 @@ export interface MultiZoneIssue {
   readonly message: string;
   readonly cite: readonly VentilationCite[];
   /** `unit_short`: the shortage of the unit's own outdoor air. `below_minimum`: it is under the minimum the unit states. */
-  readonly code?: "unit_short" | "below_minimum";
+  readonly code?: "unit_short" | "below_minimum" | "missing_splits" | "inconsistent_airflow";
 }
 
 export interface MultiZoneStep {
@@ -203,12 +205,23 @@ export interface MultiZoneZoneResult {
   readonly modelZoneId?: string;
 }
 
+export interface HeatingOutdoorCheck {
+  readonly outdoorCfm: number;
+  /** Null: not known, or only a least value is (`atLeastCfm`). */
+  readonly votCfm: number | null;
+  readonly atLeastCfm?: number;
+  readonly comparison: MultiZoneUnitComparison;
+  readonly marginCfm: number | null;
+}
+
 /** Model mode: what the unit's stated outdoor air was compared with, and why it wasn't when it couldn't be. */
 export interface SystemUnitCheck {
   /** Vot with cool supply air, which the unit's stated outdoor air is compared with. Null: not known. */
   readonly coolVotCfm: number | null;
-  /** Vot with warm supply air, when a room stores an Ez. The model states no outdoor airflow for heating. */
+  /** Vot with warm supply air, when a room stores an Ez. */
   readonly warmVotCfm?: number | null;
+  /** Only when the unit states an outdoor airflow for heating: that airflow against the need with warm supply air. */
+  readonly heating?: HeatingOutdoorCheck;
   /** True: `coolVotCfm` is only the least the system can need (Vou), because Ev can't be worked out. */
   readonly atLeast?: true;
   /** Why the comparison is "unknown", in words. */
@@ -553,9 +566,9 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
       }
     }
 
-    const hasRpRa = z.rpPzCfm !== undefined || z.raAzCfm !== undefined;
-    const rpPzCfm = hasRpRa ? (z.rpPzCfm ?? 0) : null;
-    const raAzCfm = hasRpRa ? (z.raAzCfm ?? 0) : null;
+    // An omitted component is unknown. A real zero is supplied explicitly.
+    const rpPzCfm = z.rpPzCfm ?? null;
+    const raAzCfm = z.raAzCfm ?? null;
     if (rpPzCfm !== null && (!Number.isFinite(rpPzCfm) || rpPzCfm < 0)) {
       hasBlockingError = true;
       issues.push({ severity: "error", message: `${z.name}: Rp·Pz (${String(rpPzCfm)} cfm) must be non-negative.`, cite: [citesMap.vou] });
@@ -569,12 +582,28 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
       issues.push({ severity: "error", message: `${z.name}: Vbz (${String(z.vbzCfm)} cfm) must be non-negative.`, cite: [citesMap.vou] });
     }
 
-    const vbzCfm =
-      z.vbzCfm !== undefined
-        ? z.vbzCfm
-        : rpPzCfm !== null && raAzCfm !== null
-          ? rpPzCfm + raAzCfm
-          : z.vozCfm * ez;
+    // Before diversity, Vbz = Voz × Ez = Rp·Pz + Ra·Az. Both a model
+    // reader and an explicit script can supply redundant, conflicting values.
+    const fromZone = z.vozCfm * ez;
+    const known = (rpPzCfm ?? 0) + (raAzCfm ?? 0);
+    const complete = rpPzCfm !== null && raAzCfm !== null;
+    const vbzCfm = z.vbzCfm ?? (complete ? known : fromZone);
+    // Allow a thousandth of a cfm for sums of rounded room flows, plus
+    // half a unit in the sixth decimal of the model's effective Ez.
+    const flowTolerance = 0.001;
+    const zoneMismatch = Math.abs(vbzCfm - fromZone) > flowTolerance + 0.5e-6 * z.vozCfm;
+    const splitMismatch = complete ? Math.abs(known - vbzCfm) > flowTolerance : known > vbzCfm + flowTolerance;
+    if (zoneMismatch || splitMismatch) {
+      hasBlockingError = true;
+      issues.push({
+        severity: "error",
+        code: "inconsistent_airflow",
+        message: zoneMismatch
+          ? `${z.name}: check the outdoor air inputs. Vbz (${round6(vbzCfm)} cfm) must equal Voz × Ez (${round6(fromZone)} cfm) before diversity.`
+          : `${z.name}: check the people and area flows. Their stated ${complete ? "total" : "portion"} is ${round6(known)} cfm. Together they must equal Vbz (${round6(vbzCfm)} cfm) before diversity.`,
+        cite: [standardCite(std, "vbz"), standardCite(std, "voz")],
+      });
+    }
 
     normalized.push({
       zoneId: z.zoneId,
@@ -594,6 +623,8 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
 
   // Uncorrected outdoor air intake Vou.
   let vouSum = 0;
+  let additionalAreaCfm = 0;
+  const missingSplits: string[] = [];
   let sumRpPz = 0;
   let sumRaAz = 0;
   let sumVbz = 0;
@@ -611,6 +642,10 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
     } else {
       allRpRa = false;
       vouSum += occupantDiversityD * z.vbzCfm;
+      if (!isSingleZone && occupantDiversityD < 1 && z.vbzCfm > 0) {
+        missingSplits.push(z.name);
+        additionalAreaCfm += (1 - occupantDiversityD) * z.vbzCfm;
+      }
     }
     if (Math.abs(z.ez - 1) > 1e-9 || (z.hasExplicitVbz && Math.abs(z.vbzCfm - z.vozCfm) > 1e-6)) {
       allEzOneAndNoDistinctVbz = false;
@@ -679,6 +714,7 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
   let zoneResults: MultiZoneZoneResult[] = [];
   let ev: number | null = null;
   let votCfm: number | null = null;
+  let insufficientData = false;
   let criticalZoneId: string | null = null;
   let criticalZoneName: string | null = null;
 
@@ -738,6 +774,11 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
     }
   } else {
     // Multi-zone evaluation (ASHRAE 62.1-2019 §6.2.5.3.1 simplified or Normative Appendix A).
+    // For omitted splits the two limits assign all unknown Vbz to people
+    // or all to area. Each Evz is affine in Xs, so checking both limits
+    // accounts for a change of critical zone without enumerating splits.
+    let areaLimitEv = Infinity;
+    const deltaXs = additionalAreaCfm / vpsRaw;
     const draftZones: Array<Omit<MultiZoneZoneResult, "isCritical"> & { readonly evzRaw: number | null }> = [];
 
     for (const z of normalized) {
@@ -822,6 +863,10 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
         });
       }
 
+      if (evzRaw !== null && additionalAreaCfm > 0) {
+        const gain = method === "simplified" ? 1 : z.ep / (z.ep + (1 - z.ep) * z.er);
+        areaLimitEv = Math.min(areaLimitEv, evzRaw + deltaXs * gain);
+      }
       draftZones.push({
         zoneId: z.zoneId,
         name: z.name,
@@ -885,7 +930,20 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
 
     if (!hasBlockingError && evRaw !== null && evRaw > 0) {
       votCfm = round6(vouSum / evRaw);
-      steps.push({
+      if (missingSplits.length > 0) {
+        const areaLimitVou = vouSum + additionalAreaCfm;
+        const areaLimitVot = round6(areaLimitVou / areaLimitEv);
+        // For a physical intake <= Vps, unitOA * Evz - Vou is nonincreasing
+        // for every zone. A shortfall at the people limit is therefore certain.
+        insufficientData = unitOutdoorAirCfm === null || unitOutdoorAirCfm > vpsRaw ||
+          areaLimitVou > vpsRaw || (unitOutdoorAirCfm + 1e-6 >= votCfm && unitOutdoorAirCfm + 1e-6 < areaLimitVot);
+        const reason = insufficientData ? "Insufficient data for the outdoor air check." : "The comparison holds at both limits.";
+        const message = `${systemLabel}: ${reason} Supply both people (Rp·Pz) and area (Ra·Az) airflow splits for ${missingSplits.join(", ")} at D = ${occupantDiversityD}. The displayed calculation assumes all unsplit Vbz is people air.`;
+        issues.push({ severity: "warning", code: "missing_splits", message, cite: [citesMap.vou] });
+        steps.push({ label: "Missing zone airflow splits", detail: message, cite: [citesMap.vou] });
+        if (insufficientData) votCfm = null;
+      }
+      if (votCfm !== null) steps.push({
         label: "System ventilation efficiency & outdoor air intake",
         detail: `Critical zone: ${criticalZoneName ?? criticalZoneId} (Ev = min(Evz) = ${fmtRatio(ev)}); Vot = Vou / Ev = ${fmtCfm(vouCfm)} / ${fmtRatio(ev)} = ${fmtCfm(votCfm)} cfm`,
         cite: [citesMap.methodCite, citesMap.vot],
@@ -894,7 +952,7 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
   }
 
   // Unit comparison & schedule conflict surfacing.
-  let unitComparison: MultiZoneUnitComparison = "unknown";
+  let unitComparison: MultiZoneUnitComparison = insufficientData ? "insufficient_data" : "unknown";
   let unitMarginCfm: number | null = null;
 
   if (unitOutdoorAirCfm !== null && unitOutdoorAirCfm < 0) {
@@ -919,7 +977,8 @@ export function evaluateMultiZoneVentilation(input: MultiZoneVentilationInput): 
     });
   }
 
-  const underMinimum = belowMinimum({ systemLabel, unitOutdoorAirCfm, unitMinOutdoorAirCfm }, votCfm === null ? null : { cfm: votCfm, name: "Vot", mostCfm: votCfm });
+  // A definite shortfall for the command does not establish whether a different minimum meets both limits.
+  const underMinimum = belowMinimum({ systemLabel, unitOutdoorAirCfm, unitMinOutdoorAirCfm }, missingSplits.length > 0 || votCfm === null ? null : { cfm: votCfm, name: "Vot", mostCfm: votCfm });
   if (underMinimum !== null) {
     conflicts.push(underMinimum);
     issues.push({ severity: "warning", code: "below_minimum", message: underMinimum, cite: [citesMap.vot] });
@@ -1018,7 +1077,11 @@ function readUnitNumber(elements: Elements, unit: BimElement, paramNames: readon
 /** Both the printed coil scenario and the ventilation calculation use the
  * same scheduled flows. Leave absent values null for the caller to flag. */
 export function scheduledUnitAirflows(elements: Elements, unit: BimElement) {
+  const type = unit.kind === "part" ? elements[unit.typeId] : undefined;
+  const heating = unit.kind === "part" && type?.kind === "part_type" ? readHeatingOutdoorAirflow({ def: type.definition, values: unit.values, sections: orderedPartSections(type.definition.sections) }) : undefined;
   return {
+    /** Null: the unit states none of its own for heating. */
+    heatingOutdoorCfm: heating ? cfmOfM3PerS(heating.value) : null,
     supplyCfm: readUnitNumber(elements, unit, SCHEDULED_SUPPLY_PARAMS),
     outdoorCfm: readUnitNumber(elements, unit, UNIT_OUTDOOR_AIR_PARAMS),
     minimumOutdoorCfm: readUnitNumber(elements, unit, UNIT_MIN_OUTDOOR_AIR_PARAMS),
@@ -1203,7 +1266,7 @@ function governingSupply(cooling: MultiZoneVentilationResult, heating: MultiZone
   const governing: EzCaseId = need(heating) > need(cooling) ? "heating" : "cooling";
   const result = governing === "heating" ? heating : cooling;
   const one = (r: MultiZoneVentilationResult): SystemEzCase => ({ ev: r.ev, votCfm: r.votCfm, criticalZoneName: r.criticalZoneName });
-  const said = (name: string, r: MultiZoneVentilationResult): string => `${name} supply ${r.votCfm === null ? "can't be met at these airflows" : `needs ${fmtCfm(r.votCfm)} cfm (Ev ${fmtRatio(r.ev)}, critical zone ${r.criticalZoneName ?? "none"})`}`;
+  const said = (name: string, r: MultiZoneVentilationResult): string => `${name} supply ${r.unitComparison === "insufficient_data" ? "needs the missing airflow splits before it can be evaluated" : r.votCfm === null ? "can't be met at these airflows" : `needs ${fmtCfm(r.votCfm)} cfm (Ev ${fmtRatio(r.ev)}, critical zone ${r.criticalZoneName ?? "none"})`}`;
   return {
     ...result,
     ezCases: { cooling: one(cooling), heating: one(heating), governing },
@@ -1285,9 +1348,10 @@ export function evaluateMultiZoneSystemFromModel(
   const zoned = zoning(false);
   const result = solveSystem(elements, unit, unitMark, reader, standard, method, servedZones, zoned, opts);
   // Rooms that differ only in airflow per floor area can still be one zone where the code says "similar". When that decides it, say so.
-  if (!zoned.similarApart || result.unitComparison === "unknown") return result;
+  if (!zoned.similarApart || result.unitComparison === "unknown" || result.unitComparison === "insufficient_data") return result;
   const joined = solveSystem(elements, unit, unitMark, reader, standard, method, servedZones, zoning(true), opts).unitComparison;
   if (joined === "unknown" || joined === result.unitComparison) return result;
+  if (joined === "insufficient_data") return withoutVerdict(result, "Comparing these rooms as one zone needs their people and area airflow splits.");
   const [one, apart] = joined === "meets" ? ["meets the need", "it doesn't"] : ["doesn't meet the need", "it does"];
   return withoutVerdict(result, `The answer depends on whether rooms that differ only in supply airflow for their floor area count as one ventilation zone. As one zone the unit ${one}, and as separate zones ${apart}. An engineer has to decide.`);
 }
@@ -1316,20 +1380,88 @@ function withoutVerdict(judged: MultiZoneVentilationResult, why: string, warn = 
 /** The outdoor air a system needs with cool and with warm supply air, and the least it can need when Ev can't be worked out. */
 interface SystemNeed {
   readonly coolCfm: number | null;
-  /** Absent: no room stores an Ez, so warm supply air changes nothing. */
+  /** Absent: no room stores an Ez and shared rooms divide the same way in both modes, so warm supply air changes nothing. */
   readonly warmCfm?: number | null;
   readonly leastCfm: number | null;
+  readonly leastWarmCfm: number | null;
   /** Why `coolCfm` isn't known, in words. */
   readonly why: string;
+  /** Only when zone splits are missing: Vot for the unit's airflow for heating, judged at both split limits. Null: the splits decide it. */
+  readonly heatingVotCfm?: number | null;
+  /** The missing-splits warning that goes with `heatingVotCfm`. */
+  readonly heatingSplits?: string;
+}
+
+/** Compares the outdoor airflow the unit states for heating with the warm case, and makes one verdict of the two: short in either is short, and enough takes both. */
+function withHeatingCheck(cooled: MultiZoneVentilationResult, heatingCfm: number, need: SystemNeed, zoned: SystemZones, cite: VentilationCite): MultiZoneVentilationResult {
+  // When nothing differs while heating, warm supply air needs what cool supply air does.
+  // With zone splits missing, the cooling Vot is only one limit, so the heating airflow is judged by its own solve.
+  const splits = need.heatingSplits !== undefined && zoned.lumped === null;
+  const vot = zoned.lumped !== null ? null : splits ? (need.heatingVotCfm ?? null) : (cooled.unitCheck?.coolVotCfm ?? null) === null ? null : need.warmCfm === undefined ? need.coolCfm : need.warmCfm;
+  const least = vot === null && need.leastWarmCfm !== null && zoned.heatingCountedWhole === null && heatingCfm + 1e-6 < need.leastWarmCfm ? need.leastWarmCfm : null;
+  const against = vot ?? least;
+  const margin = against === null ? null : round6(heatingCfm - against);
+  const short = margin !== null && margin < -1e-6;
+  const unsure = short && zoned.heatingCountedWhole !== null;
+  const comparison: MultiZoneUnitComparison = margin === null || unsure ? "unknown" : short ? "short" : "meets";
+  const splitsDecide = splits && comparison === "unknown" && !unsure;
+  const heating: HeatingOutdoorCheck = { outdoorCfm: heatingCfm, votCfm: vot, ...(least !== null ? { atLeastCfm: least } : {}), comparison, marginCfm: comparison === "unknown" ? null : margin };
+  const cool = cooled.unitComparison;
+  const unstated = cooled.unitOutdoorAirCfm === null;
+  const reasons = [
+    ...(unstated ? ["The unit states an outdoor airflow for heating only, so the need with cool supply air isn't compared."] : []),
+    ...(comparison !== "unknown" ? [] : unsure ? [`For heating: ${zoned.heatingCountedWhole ?? COUNTED_WHOLE}`] : splitsDecide ? [`For heating: ${need.heatingSplits}`] : cool === "unknown" && !unstated ? [] : [`For heating: ${zoned.lumped ?? need.why}`]),
+  ];
+  const undecided: MultiZoneUnitComparison = cool === "insufficient_data" || (splitsDecide && cool !== "unknown") ? "insufficient_data" : "unknown";
+  const both: MultiZoneUnitComparison = cool === "short" || comparison === "short" ? "short" : cool === "meets" && comparison === "meets" ? "meets" : undecided;
+  // The need with cool supply air is met, so the reason is all there is to say.
+  const base = both !== "meets" && both !== "short" && cool === "meets" ? withoutVerdict(cooled, `It is enough with cool supply air. ${reasons.join(" ")}`) : cooled;
+  const what = least !== null ? "at least Vou" : "required Vot with warm supply air";
+  const step: readonly MultiZoneStep[] = margin === null || unsure || (both !== "meets" && both !== "short") ? [] : [{
+    label: UNIT_CHECK_LABEL,
+    detail: `${cooled.systemLabel}: unit OA for heating ${fmtCfm(heatingCfm)} cfm vs ${what} ${fmtCfm(against ?? 0)} cfm → ${short ? `SHORT by ${fmtCfm(-margin)} cfm` : `meets (+${fmtCfm(Math.max(0, margin))} cfm)`}`,
+    cite: [cite],
+  }];
+  const at = base.steps.findIndex((s) => s.label === EZ_CASES_LABEL);
+  const place = at < 0 ? base.steps.length : at;
+  const margins = [cooled.unitMarginCfm, heating.marginCfm].filter((m): m is number => m !== null);
+  return {
+    ...base,
+    unitComparison: both,
+    unitMarginCfm: (both !== "meets" && both !== "short") || margins.length === 0 ? null : Math.min(...margins),
+    unitCheck: { ...(base.unitCheck ?? { coolVotCfm: null }), heating, undecided: base === cooled ? [...(cooled.unitCheck?.undecided ?? []), ...reasons] : (base.unitCheck?.undecided ?? []) },
+    steps: [...base.steps.slice(0, place), ...step, ...base.steps.slice(place)],
+    issues: comparison === "short"
+      ? [...base.issues, { severity: "warning", code: "unit_short", message: `${cooled.systemLabel}: unit outdoor air for heating (${fmtCfm(heatingCfm)} cfm) is short of ${what} (${fmtCfm(against ?? 0)} cfm) by ${fmtCfm(-(margin ?? 0))} cfm.`, cite: [cite] }]
+      : base.issues,
+  };
+}
+
+/** Compares the outdoor air the unit states with the need: `outdoor_cfm` with cool supply air, and its own airflow for heating with warm. */
+function withUnitCheck(from: MultiZoneVentilationResult, need: SystemNeed, zoned: SystemZones, cite: VentilationCite, heatingCfm: number | null): MultiZoneVentilationResult {
+  // Contradictory inputs cannot establish even a lower bound for the unit.
+  const conflict = from.issues.find((issue) => issue.code === "inconsistent_airflow");
+  if (conflict) return { ...from, unitCheck: { coolVotCfm: null, undecided: [conflict.message] } };
+  const cooled = withCoolingCheck(from, need, zoned, cite, heatingCfm !== null);
+  return heatingCfm === null ? cooled : withHeatingCheck(cooled, heatingCfm, need, zoned, cite);
 }
 
 /** Compares the unit's stated outdoor air, a cooling airflow, with the cooling case. Withholds a verdict the inputs don't support. */
-function withUnitCheck(from: MultiZoneVentilationResult, need: SystemNeed, zoned: SystemZones, cite: VentilationCite): MultiZoneVentilationResult {
+function withCoolingCheck(from: MultiZoneVentilationResult, need: SystemNeed, zoned: SystemZones, cite: VentilationCite, statesHeating: boolean): MultiZoneVentilationResult {
   // One mixed zone alone isn't the single-zone case, so Vot = Voz is not the answer.
   const mixedAlone = zoned.lumped !== null && from.zones.length === 1;
   const result = mixedAlone ? { ...from, isSingleZone: false, ev: null, votCfm: null, vot: null, criticalZoneId: null, criticalZoneName: null, steps: from.steps.filter((s) => s.label !== SINGLE_ZONE_LABEL && s.label !== EZ_CASES_LABEL) } : from;
   const cool = mixedAlone ? null : need.coolCfm;
   const warm = need.warmCfm === undefined ? {} : { warmVotCfm: mixedAlone ? null : need.warmCfm };
+  const missing = result.issues.find((i) => i.code === "missing_splits");
+  // A missing split can leave either supply case unsettled. Keep a definite cooling shortfall.
+  if (result.unitComparison === "insufficient_data" && zoned.lumped === null && (cool === null || compareUnit(result, cool, cite)?.comparison !== "short")) {
+    return {
+      ...result,
+      ...(zoned.notes.length > 0 ? { zoningNotes: zoned.notes } : {}),
+      unitCheck: { coolVotCfm: cool, ...warm, undecided: [missing?.message ?? "Supply the missing people and area airflow splits."] },
+    };
+  }
   const against = (votCfm: number | null, atLeast: boolean): MultiZoneVentilationResult => {
     const check = compareUnit(result, votCfm, cite, atLeast ? "at least Vou" : need.warmCfm === undefined ? "required Vot" : "required Vot with cool supply air");
     const steps = result.steps.filter((s) => s.label !== UNIT_CHECK_LABEL);
@@ -1338,7 +1470,7 @@ function withUnitCheck(from: MultiZoneVentilationResult, need: SystemNeed, zoned
     const issues = result.issues.filter((i) => i.code !== "unit_short");
     // A lower bound settles that the unit is short, not that its minimum is enough.
     const warmest = need.warmCfm === undefined ? votCfm : need.warmCfm;
-    const judged = atLeast || votCfm === null || warmest === null ? null : { cfm: votCfm, name: need.warmCfm === undefined ? "Vot" : "Vot with cool supply air", mostCfm: Math.max(votCfm, warmest) };
+    const judged = missing || atLeast || votCfm === null || warmest === null ? null : { cfm: votCfm, name: need.warmCfm === undefined ? "Vot" : "Vot with cool supply air", mostCfm: Math.max(votCfm, warmest) };
     return withMinimumJudged({
       ...result,
       ...(zoned.notes.length > 0 ? { zoningNotes: zoned.notes } : {}),
@@ -1360,9 +1492,9 @@ function withUnitCheck(from: MultiZoneVentilationResult, need: SystemNeed, zoned
   }
   const compared = against(cool, false);
   if (compared.unitComparison === "short" && zoned.countedWhole) {
-    return withoutVerdict(compared, "A room that another unit supplies too is counted whole, because the units' shares aren't known.");
+    return withoutVerdict(compared, COUNTED_WHOLE);
   }
-  if (compared.unitComparison === "meets" && need.warmCfm !== undefined && compareUnit(result, need.warmCfm, cite)?.comparison !== "meets") {
+  if (!statesHeating && compared.unitComparison === "meets" && need.warmCfm !== undefined && compareUnit(result, need.warmCfm, cite)?.comparison !== "meets") {
     return withoutVerdict(compared, "It is enough with cool supply air. Warm supply air needs more, and the model states no outdoor airflow for heating to compare with that.");
   }
   return compared;
@@ -1386,7 +1518,7 @@ function solveSystem(
   const diversity = occupantDiversityOf(unit, unitMark, opts.occupantDiversityD, isSingle && zoned.lumped === null, multiZoneCitations(standard, method, isSingle && zoned.lumped === null).vou);
   const occupantDiversityD = diversity.value;
 
-  const { outdoorCfm: unitOutdoorAirCfm, minimumOutdoorCfm: unitMinOutdoorAirCfm, supplyCfm } = scheduledUnitAirflows(elements, unit);
+  const { outdoorCfm: unitOutdoorAirCfm, minimumOutdoorCfm: unitMinOutdoorAirCfm, heatingOutdoorCfm, supplyCfm } = scheduledUnitAirflows(elements, unit);
   const unitExhaustCfm = readUnitNumber(elements, unit, UNIT_EXHAUST_PARAMS);
   const unitExplicitVpsCfm = readUnitNumber(elements, unit, UNIT_VPS_PARAMS);
   const unitSupplyCfm =
@@ -1395,14 +1527,16 @@ function solveSystem(
 
   const missingMessages: string[] = [];
   const zoneInputs: MultiZoneZoneInput[] = [];
-  /** Each zone's Voz with warm supply air, beside `zoneInputs`' cooling Voz. Used only when a served space stores an Ez. */
-  const heatingVoz: number[] = [];
-  let hasEzCases = false;
+  /** Each zone's needs with warm supply air, beside `zoneInputs`' cooling ones. Used only when a served space stores an Ez, or a shared room divides another way while heating. */
+  const heatingInputs: MultiZoneZoneInput[] = [];
+  let heatingDiffers = false;
   /** Vou before any airflow is known: D × Rp·Pz + Ra·Az over the rooms. Null once a room can't be calculated. */
   let vouSoFar: number | null = 0;
+  let warmVouSoFar = 0;
   const need = { cooling: 0, heating: 0 };
   /** Ev can pass 1 with secondary recirculation or an Ez above 1, so Vou isn't the least the system needs. */
   let evAtMostOne = true;
+  let warmEvAtMostOne = true;
   let airflowMissing = false;
 
   for (const vz of zonesOf) {
@@ -1425,16 +1559,14 @@ function solveSystem(
 
     // Gather per-space Vbz, Rp·Pz, and Ra·Az when available from the reader.
     const zoneSpaces = vz.rooms;
-    const shared = zoneSpaces.some((r) => r.share !== 1);
-    let sumVbzCfm = 0;
-    let sumRpPzCfm = 0;
-    let sumRaAzCfm = 0;
+    const shared = zoneSpaces.some((r) => r.share !== 1 || r.heatingShare !== 1);
+    const sums = { cooling: { vbz: 0, rpPz: 0, raAz: 0 }, heating: { vbz: 0, rpPz: 0, raAz: 0 } };
     let hasAllSpaces = zoneSpaces.length > 0;
     let hasAllComponents = zoneSpaces.length > 0;
     let zoneEzCases = false;
     const byCase = { cooling: 0, heating: 0 };
 
-    for (const { space: sp, share } of zoneSpaces) {
+    for (const { space: sp, share, heatingShare } of zoneSpaces) {
       const sv = reader.space(elements, sp.id);
       const sStd = sv?.standards[standard];
       if (!sv || !sStd || sStd.vbz === null) {
@@ -1442,12 +1574,17 @@ function solveSystem(
         hasAllComponents = false;
         break;
       }
-      sumVbzCfm += share * to(sStd.vbz, "cfm");
+      const vbz = to(sStd.vbz, "cfm");
+      sums.cooling.vbz += share * vbz;
+      sums.heating.vbz += heatingShare * vbz;
+      if (heatingShare !== share) heatingDiffers = true;
       if (sStd.ezCases) zoneEzCases = true;
       const cooling = vozOf(sStd, "cooling") ?? 0;
-      if (cooling + 1e-6 < to(sStd.vbz, "cfm")) evAtMostOne = false;
+      if (cooling + 1e-6 < vbz) evAtMostOne = false;
       byCase.cooling += share * cooling;
-      byCase.heating += share * (vozOf(sStd, "heating") ?? 0);
+      const heating = vozOf(sStd, "heating") ?? 0;
+      if (heating + 1e-6 < vbz) warmEvAtMostOne = false;
+      byCase.heating += heatingShare * heating;
       if (sStd.status === "not_required") {
         continue;
       }
@@ -1455,22 +1592,32 @@ function solveSystem(
       if ((sStd.rp && sv.occupants === null) || (sStd.ra && areaFt2 === null)) {
         hasAllComponents = false;
       } else {
-        sumRpPzCfm += share * (sStd.rp && sv.occupants !== null ? to(sStd.rp.value, "cfm/occ") * sv.occupants : 0);
-        sumRaAzCfm += share * (sStd.ra && areaFt2 !== null ? to(sStd.ra.value, "cfm/ft2") * areaFt2 : 0);
+        const rpPz = sStd.rp && sv.occupants !== null ? to(sStd.rp.value, "cfm/occ") * sv.occupants : 0;
+        const raAz = sStd.ra && areaFt2 !== null ? to(sStd.ra.value, "cfm/ft2") * areaFt2 : 0;
+        sums.cooling.rpPz += share * rpPz;
+        sums.cooling.raAz += share * raAz;
+        sums.heating.rpPz += heatingShare * rpPz;
+        sums.heating.raAz += heatingShare * raAz;
       }
     }
 
     if ((zoneEzCases || shared) && hasAllSpaces) {
-      if (zoneEzCases) hasEzCases = true;
+      if (zoneEzCases) heatingDiffers = true;
       vozCfm = round6(byCase.cooling);
       heatingVozCfm = round6(byCase.heating);
     }
 
     need.cooling += vozCfm;
     need.heating += heatingVozCfm;
-    if (vouSoFar !== null) vouSoFar += hasAllComponents ? occupantDiversityD * sumRpPzCfm + sumRaAzCfm : occupantDiversityD * (hasAllSpaces ? sumVbzCfm : 0);
+    const vouOf = (s: typeof sums.cooling): number => (hasAllComponents ? occupantDiversityD * s.rpPz + s.raAz : occupantDiversityD * (hasAllSpaces ? s.vbz : 0));
+    if (vouSoFar !== null) vouSoFar += vouOf(sums.cooling);
+    warmVouSoFar += vouOf(sums.heating);
 
-    const vbzCfm = hasAllSpaces ? round6(sumVbzCfm) : vozCfm;
+    const partsOf = (s: typeof sums.cooling, voz: number) => ({
+      vbzCfm: hasAllSpaces ? round6(s.vbz) : voz,
+      ...(hasAllComponents ? { rpPzCfm: round6(s.rpPz), raAzCfm: round6(s.raAz) } : {}),
+    });
+    const vbzCfm = hasAllSpaces ? round6(sums.cooling.vbz) : vozCfm;
     const ez = vozCfm > 0 && hasAllSpaces ? round6(vbzCfm / vozCfm) : 1;
 
     // Resolve zone primary airflow Vpz: explicit override -> zone params -> supply air terminals -> single-zone unit fallback.
@@ -1491,24 +1638,25 @@ function solveSystem(
     const er = isRoom ? null : readZoneNumber(z, ZONE_ER_PARAMS);
     if (vdz !== null || ep !== null || er !== null) evAtMostOne = false;
 
-    heatingVoz.push(heatingVozCfm);
-    zoneInputs.push({
+    const input: MultiZoneZoneInput = {
       zoneId: vz.id,
       name: vz.name,
       vozCfm,
-      vbzCfm,
-      ...(hasAllComponents ? { rpPzCfm: round6(sumRpPzCfm), raAzCfm: round6(sumRaAzCfm) } : {}),
+      ...partsOf(sums.cooling, vozCfm),
       ez,
       primaryAirflowVpzCfm: vpz,
       ...(vdz !== null ? { dischargeAirflowVdzCfm: vdz } : {}),
       ...(ep !== null ? { primaryAirFractionEp: ep } : {}),
       ...(er !== null ? { localRecirculationEr: er } : {}),
-    });
+    };
+    zoneInputs.push(input);
+    heatingInputs.push(withVoz({ ...input, ...partsOf(sums.heating, heatingVozCfm) }, heatingVozCfm));
   }
 
   const oneZone = isSingle && zoned.lumped === null;
   const vpsOverride = opts.systemPrimaryAirflowVpsCfm ?? unitExplicitVpsCfm ?? undefined;
   const leastCfm = vouSoFar === null ? null : oneZone ? need.cooling : evAtMostOne && vpsOverride === undefined ? round6(vouSoFar) : null;
+  const leastWarmCfm = vouSoFar === null ? null : oneZone ? need.heating : evAtMostOne && warmEvAtMostOne && vpsOverride === undefined ? round6(warmVouSoFar) : null;
   const unitCite = multiZoneCitations(standard, method, oneZone).vot;
 
   if (missingMessages.length > 0) {
@@ -1516,8 +1664,9 @@ function solveSystem(
     const known = oneZone && vouSoFar !== null;
     const unitNeed: SystemNeed = {
       coolCfm: known ? need.cooling : null,
-      ...(hasEzCases ? { warmCfm: known ? need.heating : null } : {}),
+      ...(heatingDiffers ? { warmCfm: known ? need.heating : null } : {}),
       leastCfm,
+      leastWarmCfm,
       why: airflowMissing && vouSoFar !== null ? "The supply airflow of some rooms isn't stated, so Ev can't be worked out." : "The outdoor air of some rooms can't be calculated, so there is no total.",
     };
     const std = VENTILATION_STANDARDS[standard];
@@ -1551,28 +1700,35 @@ function solveSystem(
       ...(diversity.use ? { occupantDiversity: diversity.use } : {}),
       issues: [...missingMessages.map((message): MultiZoneIssue => ({ severity: "error", message, cite: [cite] })), ...(diversity.issue ? [diversity.issue] : [])],
       cites: [cite],
-    }, unitNeed, zoned, unitCite);
+    }, unitNeed, zoned, unitCite, heatingOutdoorCfm);
   }
 
-  const solve = (zones: readonly MultiZoneZoneInput[]): MultiZoneVentilationResult => evaluateMultiZoneVentilation({
+  const solve = (zones: readonly MultiZoneZoneInput[], outdoorCfm = unitOutdoorAirCfm): MultiZoneVentilationResult => evaluateMultiZoneVentilation({
     systemLabel: unitMark,
     standard,
     method,
     occupantDiversityD,
     ...(vpsOverride !== undefined ? { systemPrimaryAirflowVpsCfm: vpsOverride } : {}),
-    unitOutdoorAirCfm,
+    unitOutdoorAirCfm: outdoorCfm,
     unitMinOutdoorAirCfm,
     unitExhaustCfm,
     zones,
   });
   const cites = multiZoneCitations(standard, method, oneZone);
   const cooling = solve(zoneInputs);
-  const heating = hasEzCases ? solve(zoneInputs.map((z, i) => withVoz(z, heatingVoz[i] ?? z.vozCfm))) : null;
+  const heating = heatingDiffers ? solve(heatingInputs) : null;
+  // Missing zone splits make Vot a range, so a separate airflow for heating is judged at both limits by itself.
+  const forHeating = heatingOutdoorCfm === null ? null : solve(heatingDiffers ? heatingInputs : zoneInputs, heatingOutdoorCfm);
+  const heatingSplits = forHeating?.issues.find((i) => i.code === "missing_splits")?.message;
   const checked = withUnitCheck(
     heating ? governingSupply(cooling, heating, cites.primary) : cooling,
-    { coolCfm: cooling.votCfm, ...(heating ? { warmCfm: heating.votCfm } : {}), leastCfm, why: "The supply airflows can't carry the outdoor air the rooms need, so Vot can't be worked out." },
+    {
+      coolCfm: cooling.votCfm, ...(heating ? { warmCfm: heating.votCfm } : {}), leastCfm, leastWarmCfm, why: "The supply airflows can't carry the outdoor air the rooms need, so Vot can't be worked out.",
+      ...(forHeating && heatingSplits !== undefined ? { heatingVotCfm: forHeating.votCfm, heatingSplits } : {}),
+    },
     zoned,
     unitCite,
+    heatingOutdoorCfm,
   );
   const modelZoneOf = new Map(zonesOf.map((z) => [z.id as string, z.modelZone.id] as const));
   const solved = withStoredInputs({ ...checked, zones: checked.zones.map((z) => { const drawnIn = modelZoneOf.get(z.zoneId); return drawnIn === undefined || drawnIn === z.zoneId ? z : { ...z, modelZoneId: drawnIn }; }) }, diversity);
@@ -1582,7 +1738,9 @@ function solveSystem(
   // The use rows (and so their recirculation limits) are the first-party engine's; another pack's reader has none to read.
   if (!isEngine(reader) || result.zones.length === 0) return result;
   const recirculation = unitRecirculation({
-    elements, reader, standard, unit, unitMark, zones: servedZones, zoned, unitOutdoorAirCfm,
+    elements, reader, standard, unit, unitMark, zones: servedZones, zoned,
+    // The all-outdoor exemption must hold in both modes. A missing cooling rate proves neither.
+    unitOutdoorAirCfm: unitOutdoorAirCfm === null || heatingOutdoorCfm === null ? unitOutdoorAirCfm : Math.min(unitOutdoorAirCfm, heatingOutdoorCfm),
     supplyCfm: new Map(result.zones.map((z) => [z.zoneId, z.primaryAirflowVpzCfm] as const)),
     // A zone's supply air added up from its diffusers leaves out a room whose diffusers state none.
     supplyUnstatedIn: (zone, space) => {

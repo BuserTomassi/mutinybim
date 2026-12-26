@@ -83,7 +83,7 @@ import { units } from "./define";
 import { building, type PlanPoint } from "./kit-building";
 import { documents } from "./kit-documents";
 import type { ScriptAnalysisRequest, ScriptExportRequest } from "./output";
-import { onCompleteWorking, onWorking, onWorkingIfAny } from "./working";
+import { onCompleteWorking, onWorking, onWorkingIfAny, sliceOf } from "./working";
 
 export type {
   CompiledUnitVentilation,
@@ -718,15 +718,26 @@ export const thermal = {
         assemblyCount += 1;
       }
 
-      const allWarnings = [
+      // Validation only sees the exported objects. A missing window can leave a valid opaque wall.
+      const slice = sliceOf(ctx);
+      const coverage = slice?.areaOnly
+        ? "This epJSON covers a partial model limited to one level or zone. Open the whole model to check building totals."
+        : slice && !slice.complete
+          ? "This epJSON may cover only a partial model. Check for missing openings or equipment. Set reads: { all: true } to check the whole model."
+          : undefined;
+      const warnings = [
+        ...(coverage ? [coverage] : []),
         ...(annualResolved?.warning ? [annualResolved.warning] : []),
         ...compiled.warnings,
         ...validation.warnings.map((w) => `${w.path}: ${w.message}`),
       ];
-      const warnings =
-        allWarnings.length <= maxWarnings
-          ? allWarnings
-          : [...allWarnings.slice(0, maxWarnings - 1), `${allWarnings.length - (maxWarnings - 1)} additional warning(s) omitted.`];
+      if (warnings.length > maxWarnings) {
+        const omitted = warnings.length - maxWarnings + 1;
+        const last = coverage && maxWarnings === 1
+          ? `${coverage} ${omitted - 1} additional warning(s) omitted.`
+          : `${omitted} additional warning(s) omitted.`;
+        warnings.splice(maxWarnings - 1, omitted, last);
+      }
 
       const summary: CompileEpJsonSummary = {
         version: opts.version?.trim() || EPJSON_VERSION,

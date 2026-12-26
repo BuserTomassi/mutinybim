@@ -42,6 +42,7 @@ export * from "./pack";
 export * from "./climate";
 export * from "./code-limits";
 export * from "./energy-code-data";
+export { CONTROLS_LINK_ADAPTER, isRoomSensorType, linkControllerId } from "./room-sensors";
 export * from "./ventilation-control";
 export * from "./unit-controls";
 export * from "./unit-operating-model";

@@ -388,6 +388,8 @@ export interface ResizeRunsOptions {
   readonly transition?: Extract<Command, { type: "resize_stretch" }>["transition"];
   /** Pipe: slide hosted fittings (branch tees and wyes, valves, cleanouts) the least they need to clear the fittings beside them at the new size. */
   readonly slideHosted?: boolean;
+  /** Pipe: change only the size. Each piece keeps its own material and spec, and the material in `size` is ignored. */
+  readonly keepMaterial?: boolean;
   /**
    * Swap the part at the end of the resized run for another type in the same
    * edit: a grille or diffuser whose neck takes the new size. The part keeps
@@ -400,7 +402,7 @@ export interface ResizeRunsOptions {
 }
 
 const RESIZE_OPTIONS = knownOptionKeys<ResizeRunsOptions>({
-  segments: true, size: true, from: true, to: true, transition: true, slideHosted: true, retypeEnd: true, id: true,
+  segments: true, size: true, from: true, to: true, transition: true, slideHosted: true, keepMaterial: true, retypeEnd: true, id: true,
 });
 
 export interface SlopeRunOptions {
@@ -671,7 +673,9 @@ export const routes = {
    * `"duct.wye.pants"`, `"duct.tee.rect"`) to pick a specific SMACNA takeoff family.
    * A branch is on its trunk's system unless an add-on lets the branch's service
    * leave the trunk's (`SERVICE_BRANCH_POINT`): a vent run may leave a sanitary, grease waste or
-   * indirect waste pipe (an air admittance valve on its trap arm).
+   * indirect waste pipe (an air admittance valve on its trap arm). A domestic
+   * hot water return may tee off the hot supply. Each keeps its own system.
+   * See the domestic-water-recirc-pressure-loss example.
    *
    * `face: "top"` on a vertical riser goes on up out of its top, straight into
    * `to` directly above it (no points): from an open top as `routes.along`
@@ -740,6 +744,7 @@ export const routes = {
       ...(opts.from !== undefined ? { fromMm: mm(opts.from, "Stretch start") } : {}),
       ...(opts.to !== undefined ? { toMm: mm(opts.to, "Stretch end") } : {}),
       ...(opts.transition !== undefined ? { transition: opts.transition } : {}),
+      ...(opts.keepMaterial !== undefined ? { keepMaterial: opts.keepMaterial } : {}),
       ...(opts.slideHosted !== undefined ? { slideHosted: opts.slideHosted } : {}),
       ...(retype !== undefined ? { retypeEnd: { partId: retype.part, ...partTypeRef(ctx, retype.type, "routes.resize retypeEnd") } } : {}),
     });

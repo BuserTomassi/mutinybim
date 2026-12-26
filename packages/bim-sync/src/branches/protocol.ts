@@ -93,7 +93,7 @@ export const branchClientMessageSchemas = [
     summary: z.string().trim().min(1).max(400).optional(),
     resolutions: mergeIntoResolutionsInputSchema.optional(),
     closeSource: z.boolean().optional(),
-    expect: z.object({ sourceHead: revision, targetHead: revision }).strict().optional(),
+    expect: z.object({ sourceHead: revision, targetHead: revision, sourceStart: z.string().min(1).max(200).optional(), targetStart: z.string().min(1).max(200).optional() }).strict().optional(),
   }),
   z.object({ type: z.literal("version_list"), requestId }),
   z.object({ type: z.literal("version_save"), requestId, name: z.string().trim().min(1).max(80), revision: revision.optional() }),
@@ -170,6 +170,9 @@ export interface BranchMergeIntoResult {
   readonly base: BranchMergeIntoBaseWire;
   readonly sourceHead: number;
   readonly targetHead: number;
+  /** Where each branch's revision numbers start. An apply sends them back in `expect`. Absent from older servers, which refuse them. */
+  readonly sourceStart?: string;
+  readonly targetStart?: string;
   readonly creates: readonly string[];
   readonly edits: readonly string[];
   readonly deletes: readonly string[];

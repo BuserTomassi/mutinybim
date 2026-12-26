@@ -8,9 +8,9 @@ import { doorLeafSweeps, resolveDoorOperation } from "./graphics";
  * drawn as pieces that can move, so nothing is offered on them.
  */
 
-/** How long a hand takes to reach the handle before the leaf moves, and the leaf to swing. */
-const REACH_SECONDS = 0.42;
-const SWING_SECONDS = 0.52;
+/** How long a hand takes to reach the handle and turn it before the leaf moves, and the leaf to swing. */
+const REACH_SECONDS = 0.34;
+const SWING_SECONDS = 0.6;
 /** A leaf doesn't shut on a person this close to it. */
 const CLEAR_MM = 720;
 /** A door wider than this is used from anywhere along it. */

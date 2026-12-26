@@ -1601,6 +1601,25 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
             confidence: "high" as const,
           },
           {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-nds",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.nds",
+            title: "Structural Code of Record — NDS 2018",
+            value: "NDS 2018",
+            inputs: [
+              { key: "instrument", value: "NDS" },
+              { key: "edition", value: "2018" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active design standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2018",
+            confidence: "high" as const,
+          },
+          {
             type: "add_local_rule" as const,
             rule: {
               ruleId: "campus.nec_368_busway_clearance",

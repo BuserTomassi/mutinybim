@@ -91,6 +91,25 @@ describe("energyplus-smoke", () => {
       expect(eio).toMatch(/ZoneHVAC:PackagedTerminalHeatPump, PTHP_VPAK-1/i);
     }, 600_000);
 
+    it("runs a packaged terminal heat pump with an outdoor airflow of its own for heating", async () => {
+      const { model } = await runExample(KIT_EXAMPLE_SOURCES["hvac-zone-map"] ?? "", { repoRoot: REPO_ROOT, modelId: "hvac-heating-outdoor", ...(runner ? { runner } : {}) });
+      const type = model.elements["example.vpak-hp-1-5t"];
+      if (type?.kind !== "part_type") throw new Error("Missing the heat pump's type");
+      const stated: ModelState = { ...model, elements: { ...model.elements, [type.id]: { ...type, definition: { ...type.definition, typeValues: { ...type.definition.typeValues, outdoor_cfm: 60, heating_outdoor_cfm: 75 } } } } };
+      const compiled = compileModelToEpJson(stated, { hvacMode: "auto" });
+      expect(compiled.warnings.filter((w) => /outdoor airflow for heating/.test(w))).toEqual([]);
+      const input = join(dir, "heating-outdoor.epJSON");
+      writeFileSync(input, compiled.jsonText);
+      const out = join(dir, "heating-outdoor");
+      const run = spawnSync(BIN, ["-d", out, input], { encoding: "utf8", timeout: 300_000 });
+      const severe = readFileSync(join(out, "eplusout.err"), "utf8").split("\n").filter((l) => /\*\* (Severe|\s*Fatal)/.test(l));
+      expect({ status: run.status, severe }).toEqual({ status: 0, severe: [] });
+      // 60 cfm while cooling, 75 cfm while heating.
+      const eio = readFileSync(join(out, "eplusout.eio"), "utf8");
+      expect(eio).toMatch(/PTHP_VPAK-1\w*[^,]*, User-Specified Outdoor Air Flow Rate During Cooling Operation \[m3\/s\], 2\.832\d*E-002/i);
+      expect(eio).toMatch(/PTHP_VPAK-1\w*[^,]*, User-Specified Outdoor Air Flow Rate During Heating Operation \[m3\/s\], 3\.540\d*E-002/i);
+    }, 600_000);
+
     const withDrawThroughFan = (model: ModelState, typeId: string): ModelState => {
       const type = model.elements[typeId];
       if (type?.kind !== "part_type") throw new Error("Missing packaged unit type");

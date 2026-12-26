@@ -19,7 +19,7 @@ const L1 = asElementId("L1");
 const base = { version: 1, authoredRev: {} } as const;
 
 const port = (id: string, systemKind: string, flowDirection: "in" | "out", extra: Partial<PartConnector> = {}): PartConnector => ({ id, label: id, domain: "duct", systemKind, position: [0, 0, 0], direction: [0, 0, 1], shape: "round", diameter: 254, flowDirection, ...extra });
-const NUMBERS = ["airflow", "outdoor_cfm", "exhaust_cfm", "cooling_stage_1_airflow_cfm", "cooling_stage_2_airflow_cfm", "fan_speeds"].map((name) => ({ name, label: name, kind: "number" as const }));
+const NUMBERS = ["airflow", "supply_cfm", "outdoor_cfm", "heating_outdoor_cfm", "exhaust_cfm", "cooling_stage_1_airflow_cfm", "cooling_stage_2_airflow_cfm", "fan_speeds"].map((name) => ({ name, label: name, kind: "number" as const }));
 const partType = (id: string, category: PartTypeDefinition["category"], connectors: PartConnector[]): BimElement => ({
   ...base, id: asElementId(id), kind: "part_type",
   definition: { familyName: id, typeName: id, category, typeParams: [], typeValues: {}, instanceParams: NUMBERS, connectors, geometry: [], symbol: [], tagFields: ["mark"], source: { kind: "builtin", libraryVersion: "test" } },
@@ -131,6 +131,14 @@ describe("an art room in one zone with a classroom", () => {
     const unknown = check({ artCfm: 574, more: more.map((el) => (el.id === "sd-3" ? part("sd-3", "t-diffuser", 50, {}, { neck: ["rtu-2", "sa1"] }) : el)) });
     expect(unknown?.groups[0]).toMatchObject({ suppliedCfm: 574, exhaustCfm: 0, within: false });
     expect(words(unknown)).toMatch(/The 420 cfm exhausted from 105 Art room isn't credited, because another unit supplies the room too/);
+  });
+
+  it("doesn't divide a room's exhaust by supply air when one of its units is an outdoor air unit in either mode", () => {
+    const second = (values: Record<string, ParamValue>) => check({ artCfm: 574, more: [part("rtu-2", "t-unit", -100, { supply_cfm: 191, ...values }, { sa1: ["sd-3", "neck"] }), part("sd-3", "t-diffuser", 50, { airflow: 191 }, { neck: ["rtu-2", "sa1"] })] });
+    expect(second({ outdoor_cfm: 50, heating_outdoor_cfm: 100 })?.groups[0]?.exhaustCfm).toBeCloseTo((420 * 574) / 765, 6);
+    // It takes back none of the room's air in the mode where it supplies outdoor air only.
+    expect(second({ outdoor_cfm: 191, heating_outdoor_cfm: 50 })?.groups[0]).toMatchObject({ exhaustCfm: 0, within: false });
+    expect(second({ outdoor_cfm: 50, heating_outdoor_cfm: 191 })?.groups[0]).toMatchObject({ exhaustCfm: 0, within: false });
   });
 
   it("counts a fan's air once when it stands in one room and draws from two", () => {

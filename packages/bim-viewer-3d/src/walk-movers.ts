@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { z } from "zod";
-import type { Usable } from "@permitzip/bim-kernel";
-import { activePackSet } from "@permitzip/bim-kernel/packs";
+import { STILL_MOVER, type Usable } from "@permitzip/bim-kernel";
+import { activePackSet, PackSetError } from "@permitzip/bim-kernel/packs";
 import { WalkDoor } from "./walk-door";
 import { fitsOpening, type DoorOpening } from "./walk-fittings";
 import type { Solid } from "./native-geometry";
@@ -39,15 +39,14 @@ export const OWN_JOINTS = "part";
 
 interface BuiltinMover extends WalkMover {
   /** What a target that says only what draws it is used as: a leaf opens and shuts, a readout goes up and down. */
-  readonly plain: Usable;
+  readonly plain?: Usable;
 }
 
 const DOOR: BuiltinMover = {
   id: "door",
   label: "A door's leaf or curtain",
-  reach: "door",
   plain: {
-    id: "door", name: "Door", trigger: "use", delaySeconds: 0.42, seconds: 0.52, clearMm: 720, aim: { missMm: 800 }, mover: "door",
+    id: "door", name: "Door", trigger: "use", delaySeconds: 0.34, seconds: 0.6, clearMm: 720, aim: { missMm: 800 }, mover: "door",
     states: [{ name: "Closed", action: "Close door", values: { open: 0 } }, { name: "Open", action: "Open door", values: { open: 1 } }],
   },
   problem(how) {
@@ -76,8 +75,19 @@ const DOOR: BuiltinMover = {
     const opening = openingOf(read, solids);
     const near = { x: opening.foot.x, z: opening.foot.z, reach: opening.width / 2 + 0.3 };
     const fits = (other: readonly Solid[]) => fitsOpening(opening, other);
-    const fittings = riders?.(near, fits) ?? take(near, fits).map((mesh) => ({ mesh, ride: null }));
-    return new WalkDoor(scene, read, solids, material, fittings, { root: colliders, id: elementId });
+    const fittings = riders?.(near, fits) ?? take(near, fits).map((mesh) => ({ mesh, putOn: false, ride: null }));
+    const door = new WalkDoor(scene, read, solids, material, fittings, { root: colliders, id: elementId });
+    const { smoothstep } = THREE.MathUtils;
+    let turned = 0;
+    return {
+      // Its levers turn once a hand has closed on them, and come up again when the leaf is away.
+      step(fraction, _values, lead) {
+        turned = lead < 1 ? (fraction === 0 ? smoothstep(lead, 0.6, 1) : 0) : Math.min(turned, 1 - smoothstep(fraction, 0.3, 0.75));
+        door.step(fraction, turned);
+      },
+      hold: (eye, seconds) => door.hold(eye, seconds),
+      dispose: () => door.dispose(),
+    };
   },
 };
 
@@ -88,7 +98,10 @@ const THERMOSTAT: BuiltinMover = {
   readout: (scene) => new WalkThermostat(scene),
 };
 
-const BUILTIN: ReadonlyMap<string, BuiltinMover> = new Map([DOOR, THERMOSTAT].map((m) => [m.id, m]));
+/** A plain switch or breaker: nothing in its drawing says how it moves, so it stays as it is while people throw it. */
+const STILL: BuiltinMover = { id: STILL_MOVER, label: "Stays as it is drawn" };
+
+const BUILTIN: ReadonlyMap<string, BuiltinMover> = new Map([DOOR, THERMOSTAT, STILL].map((m) => [m.id, m]));
 
 export function plainUse(moverId: string): Usable | undefined {
   return BUILTIN.get(moverId)?.plain;
@@ -121,4 +134,17 @@ export function moverProblem(use: Usable, mover: WalkMover | undefined): string 
   // A missing mover may arrive with an add-on, so that answer isn't kept.
   if (use.how && mover) checked.set(use.how, { mover, why });
   return why;
+}
+
+/** What draws a use here, or why nothing can. Ask with the model's add-ons in force. */
+export function moverFor(use: Usable): { readonly mover?: WalkMover; readonly why: string | null } {
+  if (use.mover === undefined) return { why: null };
+  try {
+    const mover = walkMover(use.mover);
+    const why = moverProblem(use, mover);
+    return mover && why === null ? { mover, why } : { why };
+  } catch (err) {
+    // Written for another version of this point: the message names both.
+    return { why: err instanceof PackSetError ? err.message : `"${use.mover}" failed on it` };
+  }
 }

@@ -7,6 +7,8 @@ export const STRUCTURAL_CODE_EDITIONS = {
   asce7: ["2016", "2022"],
   aisc360: ["2016", "2022"],
   aci318: ["2014", "2019", "2025"],
+  /** ANSI/AWC NDS, National Design Specification for Wood Construction. */
+  nds: ["2018", "2024"],
 } as const;
 
 export type StructuralCodeFamily = keyof typeof STRUCTURAL_CODE_EDITIONS;
@@ -16,6 +18,7 @@ export const STRUCTURAL_CODE_IDENTITIES: Readonly<Record<StructuralCodeFamily, {
   asce7: { instrument: "ASCE 7", discipline: "structural.asce7", label: "ASCE/SEI 7" },
   aisc360: { instrument: "AISC 360", discipline: "structural.aisc360", label: "AISC 360" },
   aci318: { instrument: "ACI 318", discipline: "structural.aci318", label: "ACI 318" },
+  nds: { instrument: "NDS", discipline: "structural.nds", label: "NDS" },
 };
 
 export type StructuralEditionResolution =

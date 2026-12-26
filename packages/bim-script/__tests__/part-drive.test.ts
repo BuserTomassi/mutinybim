@@ -32,6 +32,17 @@ describe("PartBuilder.drive", () => {
     expect(lift().build()).not.toHaveProperty("behaviors");
   });
 
+  it("puts the driver's hands on what they hold", () => {
+    const side = (x: number) => ({ kind: "bar", at: [mm(x), mm(170), units.ft(4)], out: [0, 0, 1], along: [0, 1, 0], thickness: mm(28) }) as const;
+    const def = lift().drive({ ...how, grips: { left: side(-150), right: side(150) } }).build();
+    const stored = (x: number) => ({ kind: "bar", at: [x, 170, 1219.2], out: [0, 0, 1], along: [0, 1, 0], thicknessMm: 28 });
+    expect(def.behaviors?.[0]).toMatchObject({ grips: { left: stored(-150), right: stored(150) } });
+    expect(partTypeIssues(def)).toEqual([]);
+    expect(lift().drive({ ...how, grips: { left: { ...side(0), body: "deck" } } }).build().behaviors?.[0]).toMatchObject({ grips: { left: { ...stored(0), body: "deck" } } });
+    expect(() => lift().drive({ ...how, grips: { left: { ...side(0), body: "tiller" } } }).build()).toThrow(/left hand is on the body tiller/);
+    expect(() => lift().drive({ ...how, grips: { left: { ...side(0), at: [{ param: "raise" }, mm(0), mm(0)] } } })).toThrow(PartBuildError);
+  });
+
   it("refuses a speed set by a parameter, and a control the part doesn't have", () => {
     expect(() => lift().drive({ ...how, topSpeed: { param: "raise" } })).toThrow(PartBuildError);
     expect(() => lift().drive({ ...how, controls: [{ name: "Boom", param: "boom", perSecond: 1 }] }).build()).toThrow(/Boom moves boom/);

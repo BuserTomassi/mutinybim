@@ -223,6 +223,7 @@ export interface ScriptLibrary {
   scripts(): Promise<readonly StoredScriptItem[]>;
   partTypes(): Promise<readonly StoredPartTypeItem[]>;
   saveScript(scope: string, script: ScriptItem): Promise<LibrarySaveResult>;
+  /** `items` as `partTypeItemsFromRun` makes them, which leaves pictures in their project. */
   savePartTypesFromRun(scope: string, items: readonly PartTypeItem[]): Promise<readonly LibrarySaveResult[]>;
   readonly approvals: Pick<ScriptApprovalStore, "approvalOf">;
 }
@@ -331,6 +332,11 @@ export interface ScriptToolHost {
     readonly verify?: () => Promise<boolean>;
     /** The registration as it stands, only for a caller the host admitted whose `linkedRevisions` no longer match it. */
     readonly currentRevisions?: readonly string[];
+    /**
+     * The host read its own list of links and it is empty. Never set it for a list that is unread, refused, failed or
+     * still loading: a travel check can only answer "clear" on this word.
+     */
+    readonly registrationEmpty?: true;
     readonly sources: readonly LinkedSurfaceSource[]; readonly note: string | null; readonly samples?: readonly LinkedPointSample[];
   }>;
   now?(): Date;

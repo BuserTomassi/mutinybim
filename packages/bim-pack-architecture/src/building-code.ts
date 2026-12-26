@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementLevel, elementsOfKind, slabIsSloped, type BimElement, type Slab, type Vec2 } from "@permitzip/bim-kernel";
-import { clip, feet, type RuleParamDef, type RuleParamValue } from "@permitzip/bim-lint";
+import { clip, feet, type LinkedRef, type RuleParamDef, type RuleParamValue } from "@permitzip/bim-lint";
 import { checkStairArrival } from "./stair-arrival";
 import { insideSlab, resolvedStair, slabEdges, slabTop, spansAt, type CodeScene, type CodeSolid } from "./building-code-geometry";
 import { asStair, STAIR_KIND, type StairFlightLayout, type StairLandingLayout, type StairRecord } from "./kinds";
@@ -17,7 +17,8 @@ import { RAILING_KIND } from "./railing";
  * - `fail`: measured, and outside the limit;
  * - `pass`: measured, and within it (the item carries the evidence);
  * - `unverified`: the model lacks what the check needs (no guard, wall or
- *   railing modelled at an open edge; no floor at a stair's foot).
+ *   railing modelled at an open edge; no floor at a stair's foot), or
+ *   stairs are in a linked model (`linked-stairs.ts`).
  *
  * The lint rules (`building-code-rules.ts`) report fails and unverified items
  * as findings; `checks.buildingCode` returns every item, passes included.
@@ -51,7 +52,10 @@ export interface CodeCheckItem {
   /** Code and section, e.g. "IBC 2021 1011.5.2". */
   readonly section: string;
   readonly status: CodeStatus;
+  /** Ours. Empty for stairs in a linked model. */
   readonly elementIds: readonly string[];
+  /** The stairs and flights of one linked model that a review couldn't measure. */
+  readonly linked?: readonly LinkedRef[];
   /** What was measured: "flight 1", "edge 3", "tier Level 2". Part of a finding's id. */
   readonly subject: string;
   readonly measured?: number;

@@ -97,7 +97,7 @@ function open(model: ModelState, doorId = "d", hardwareId = "hw", older = false)
   const riders = (): WalkRider[] => (ride ? partFeatureSolids(part, DEFAULT_ELEVATIONS, model).map(({ bodyId, feature, solid }) => {
     const drawn = meshOf(solid);
     names.set(drawn.material as THREE.Material, feature ?? bodyId);
-    return { mesh: drawn, ride: ride.of(bodyId, feature) };
+    return { mesh: drawn, putOn: true, ride: ride.of(bodyId, feature) };
   }) : []);
   const motion = walkMover("door")?.start?.({ elementId: doorId, scene, colliders: new THREE.Group(), how: use.how, solids: elementSolids(door, DEFAULT_ELEVATIONS, model), material: () => new THREE.MeshBasicMaterial(), meshes: () => [], take: () => (older ? riders().map(({ mesh }) => mesh) : []), ...(older ? {} : { riders }) });
   if (!motion) throw new Error("it opens");
@@ -111,12 +111,12 @@ function open(model: ModelState, doorId = "d", hardwareId = "hw", older = false)
   return {
     shut,
     moved(fraction: number) {
-      motion.step(fraction, {});
+      motion.step(fraction, {}, 1);
       const now = places();
       return Object.keys(now).filter((name) => (now[name]?.distanceTo(shut[name] ?? new THREE.Vector3()) ?? 0) > 1e-3).sort();
     },
     places,
-    step: (fraction: number) => motion.step(fraction, {}),
+    step: (fraction: number) => motion.step(fraction, {}, 1),
   };
 }
 
@@ -211,7 +211,7 @@ it("rides on a scripted part's own moving body, however either is turned", () =>
       const ride = rideOn(model.elements, id, "sign");
       if (!ride) return [];
       restore.push(back);
-      return partFeatureSolids(partOf("sign"), DEFAULT_ELEVATIONS, model).map(({ bodyId, feature, solid }) => { const mesh = meshOf(solid); drawn.push(mesh); return { mesh, ride: ride.of(bodyId, feature) }; });
+      return partFeatureSolids(partOf("sign"), DEFAULT_ELEVATIONS, model).map(({ bodyId, feature, solid }) => { const mesh = meshOf(solid); drawn.push(mesh); return { mesh, putOn: true, ride: ride.of(bodyId, feature) }; });
     },
   });
   const camera = new THREE.PerspectiveCamera();

@@ -1,9 +1,12 @@
 import * as THREE from "three";
-import type { RideOf, Vec2 } from "@permitzip/bim-kernel";
+import { gripOnFace, type GripBox, type PartGrip, type RideOf, type Vec2 } from "@permitzip/bim-kernel";
 import { MM, kernelToScene } from "./coords";
 import type { Solid } from "./native-geometry";
 import { isMesh } from "./scene-objects";
+import { leafBox, outerPart } from "./walk-door-grips";
 import { looseBodies } from "./walk-fittings";
+import type { HandGrip, HandHold } from "./walk-grip";
+import { handGrip } from "./walk-hold";
 import type { WalkRider } from "./walk-mover-point";
 
 export interface WalkDoorSpec {
@@ -15,10 +18,20 @@ export interface WalkDoorSpec {
 
 const direction = (v: Vec2) => new THREE.Vector3(v.x, 0, -v.y).normalize();
 const up = new THREE.Vector3(0, 1, 0);
+/** The tallest body that can turn with its lever: a round rose can, and a tall plate the lever is one with can't (m). */
+const TURNS_M = 0.08;
+/** The height off its foot a person lifts a door from when it has no handle of its own (m). */
+const LIFT_FROM_M = 0.85;
+/** How far a lever turns to let its door go. */
+const LEVER_TURN = THREE.MathUtils.degToRad(42);
 
 interface Piece {
   mesh: THREE.Mesh;
   bounds: THREE.Box3;
+  /** Drawn by another part that is said to be put on the door. */
+  putOn?: boolean;
+  /** Drawn as what moves to close the opening. */
+  closes?: boolean;
   /** How something drawn by another part goes along. */
   ride?: RideOf;
 }
@@ -51,20 +64,22 @@ function pieces(solid: Solid, finish: THREE.Material, axes: THREE.Matrix4): Piec
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, finish);
     mesh.position.fromArray(solid.center);
-    return { mesh, bounds };
+    return { mesh, bounds, closes: solid.group === "closure" };
   });
 }
 
 /** What is drawn on or around the door by other parts, body by body, in the door's axes. */
 function fittingPieces(fittings: readonly WalkRider[], axes: THREE.Matrix4): Piece[] {
   const rotated = new THREE.BufferGeometry();
-  return fittings.flatMap(({ mesh: fitting, ride }) => looseBodies(fitting).map(geometry => {
+  return fittings.flatMap(({ mesh: fitting, putOn, ride }) => looseBodies(fitting).map(geometry => {
     rotated.setAttribute("position", geometry.getAttribute("position").clone());
     rotated.applyMatrix4(axes).computeBoundingBox();
-    return { mesh: new THREE.Mesh(geometry, fitting.material), bounds: rotated.boundingBox?.clone() ?? new THREE.Box3(), ride };
+    return { mesh: new THREE.Mesh(geometry, fitting.material), bounds: rotated.boundingBox?.clone() ?? new THREE.Box3(), putOn, ride };
   }));
 }
 
+/** The furthest a lever or a pull stands off its leaf. What nobody says is put on the door, and starts further out, is fixed to something else (m). */
+const STANDS_OFF_M = 0.07;
 /** How far off a swinging leaf something fixed to it stands. A lever is often drawn off the wall's face, with the leaf at the far one. */
 const OFF_LEAF_M = 0.3;
 /** The same for a leaf of sections, whose tracks run back into the room. */
@@ -74,11 +89,15 @@ const ROLLER_M = 0.05;
 /** Something on the floor that is no deeper than this is the leaf's own seal, and anything deeper a threshold or a pan. */
 const SEAL_M = 0.08;
 
-const beside = (leaf: THREE.Box3, b: THREE.Box3, off: number) => b.min.z >= leaf.min.z - off && b.max.z <= leaf.max.z + off;
+/** Whether it is by the leaf's faces: within `off` when it is said to be put on the door, or else near enough to touch. */
+const beside = (leaf: THREE.Box3, { bounds: b, putOn }: Piece, off: number) =>
+  b.min.z >= leaf.min.z - off && b.max.z <= leaf.max.z + off &&
+  (putOn === true || (b.min.z <= leaf.max.z + STANDS_OFF_M && b.max.z >= leaf.min.z - STANDS_OFF_M));
 
 /** Whether a fitting is fixed to a leaf that fills this much of the opening: inside it, against its face, off the frame round it, and not a threshold on the floor. */
-function rides(from: number, to: number, leaf: THREE.Box3, head: number, { bounds: b }: Piece): boolean {
-  return b.min.x >= from - 0.01 && b.max.x <= to + 0.01 && b.max.y <= head + 0.005 && b.max.y > leaf.min.y + 0.05 && beside(leaf, b, OFF_LEAF_M);
+function rides(from: number, to: number, leaf: THREE.Box3, head: number, p: Piece): boolean {
+  const b = p.bounds;
+  return b.min.x >= from - 0.01 && b.max.x <= to + 0.01 && b.max.y <= head + 0.005 && b.max.y > leaf.min.y + 0.05 && beside(leaf, p, OFF_LEAF_M);
 }
 
 /**
@@ -87,9 +106,10 @@ function rides(from: number, to: number, leaf: THREE.Box3, head: number, { bound
  * top of its section. One taller than a section and a half couldn't follow it
  * round the bend, so it is a track.
  */
-function ridesSections(leaf: THREE.Box3, sectionHeight: number, { bounds: b }: Piece): boolean {
+function ridesSections(leaf: THREE.Box3, sectionHeight: number, p: Piece): boolean {
+  const b = p.bounds;
   const middle = b.getCenter(new THREE.Vector3());
-  if (middle.x <= leaf.min.x - ROLLER_M || middle.x >= leaf.max.x + ROLLER_M || middle.y >= leaf.max.y || !beside(leaf, b, OFF_SECTION_M)) return false;
+  if (middle.x <= leaf.min.x - ROLLER_M || middle.x >= leaf.max.x + ROLLER_M || middle.y >= leaf.max.y || !beside(leaf, p, OFF_SECTION_M)) return false;
   if (b.max.y - b.min.y > Math.max(sectionHeight * 1.5, 0.05)) return false;
   return b.max.y > leaf.min.y + 0.05 ? middle.y > leaf.min.y : b.max.z - b.min.z <= SEAL_M;
 }
@@ -98,11 +118,54 @@ function extent(parts: Piece[]): THREE.Box3 {
   return parts.reduce((box, p) => box.union(p.bounds), new THREE.Box3());
 }
 
+/** A leaf as its grips see it, the way a part's are given: millimetres, X along the wall, Y off it and Z up. */
+class LeafFrame {
+  readonly along: THREE.Vector3;
+  readonly normal: THREE.Vector3;
+  readonly project: THREE.Matrix4;
+  readonly leaf: GripBox;
+  /** The way the free edge is, or null for a leaf that lifts. */
+  readonly toward: 1 | -1;
+  readonly free: { readonly axis: 0; readonly side: 1 | -1 } | null;
+  readonly edge: Pick<PartGrip, "free">;
+  /** Where a handle goes when the door has none: by the free edge, or in the middle of one that lifts. */
+  readonly x: number;
+  readonly z: number;
+  private readonly place: THREE.Matrix4;
+
+  constructor(private readonly pivot: THREE.Group, axes: THREE.Matrix4, box: THREE.Box3, sign: number) {
+    this.along = new THREE.Vector3().setFromMatrixColumn(axes, 0);
+    this.normal = new THREE.Vector3().setFromMatrixColumn(axes, 2);
+    this.place = new THREE.Matrix4().makeBasis(this.along.clone().multiplyScalar(MM), this.normal.clone().multiplyScalar(MM), up.clone().multiplyScalar(MM));
+    this.project = this.place.clone().invert();
+    this.leaf = leafBox(box, this.project.clone().multiply(axes));
+    this.toward = sign > 0 ? 1 : -1;
+    this.free = sign ? { axis: 0, side: this.toward } : null;
+    this.edge = sign ? { free: [this.toward, 0, 0] } : {};
+    const centre = box.getCenter(new THREE.Vector3());
+    this.x = (sign ? (sign > 0 ? box.max.x : box.min.x) - sign * 0.115 : centre.x) / MM;
+    this.z = (sign ? Math.min(centre.y, box.min.y + 1.01) : centre.y) / MM;
+  }
+
+  /** A point of the leaf's, from its pivot. */
+  point(x: number, y: number, z: number): THREE.Vector3 {
+    return new THREE.Vector3(x, y, z).applyMatrix4(this.place).sub(this.pivot.position);
+  }
+
+  /** A grip held by `frame`, which is the pivot or something on it. */
+  hold(frame: THREE.Object3D, grip: PartGrip): { frame: THREE.Object3D; grip: HandGrip } {
+    const origin = this.pivot.position.clone();
+    if (frame !== this.pivot) origin.add(frame.position);
+    return { frame, grip: handGrip(grip, new THREE.Matrix4().makeTranslation(origin.negate()).multiply(this.place)) };
+  }
+}
+
 /** Temporary scene-only copy of an architectural door. The viewer owns the
  * original objects, their materials and the walk collision policy. */
 export class WalkDoor {
   readonly group = new THREE.Group();
-  private readonly handles: THREE.Object3D[] = [];
+  private readonly handles: { readonly frame: THREE.Object3D; readonly grip: HandGrip }[] = [];
+  private readonly levers: { readonly pivot: THREE.Object3D; readonly axis: THREE.Vector3 }[] = [];
   private readonly hardware = new THREE.MeshStandardMaterial({ color: 0xb6b9ba, metalness: 0.65, roughness: 0.32 });
   private readonly motions: ((fraction: number) => void)[] = [];
   private readonly fittings: Piece[];
@@ -127,16 +190,13 @@ export class WalkDoor {
     this.fittings = fittingPieces(fittings, project);
     const piecesInOpening = [...all, ...this.fittings];
     for (const piece of piecesInOpening) this.group.add(piece.mesh);
-    const track = all.at(-1)?.bounds;
-    const panel = all.at(-5)?.bounds;
+    const panels = all.filter(p => p.closes);
+    const panel = panels[0]?.bounds;
+    const track = all.findLast(p => !p.closes)?.bounds;
     if (spec.sectional && panel && track) {
-      // SECTIONAL_DOOR_BODY emits optional lining, equal-height sections,
-      // then the vertical and horizontal tracks on each side. The tracks
-      // remain fixed. Take their actual elevation and inside face.
-      const height = panel.max.y - panel.min.y;
-      const panels = all.slice(0, -4).filter(({ bounds }) =>
-        Math.abs(bounds.min.x - panel.min.x) < MM && Math.abs(bounds.max.x - panel.max.x) < MM &&
-        Math.abs(bounds.max.y - bounds.min.y - height) < MM);
+      // SECTIONAL_DOOR_BODY emits its lining, if any, then the vertical and
+      // horizontal track on each side. They stay where they are: the sections
+      // follow the last one's elevation, on its side of the wall.
       const side = Math.sign(track.min.z + track.max.z - panel.min.z - panel.max.z);
       this.roll(panels, axes, along, normal, side, (track.min.y + track.max.y) / 2);
     } else if (moving.length && spec.operation === "ROLLINGUP") {
@@ -170,7 +230,7 @@ export class WalkDoor {
           return p.ride.piece === `leaf_${i + 1}` || (p.ride.piece === "leaf" && (sweeps.length === 1 || (middleOf(p) - middle) * sign <= 0));
         });
         const pivot = this.mount([...parts, ...on], new THREE.Vector3(x, box.min.y, z).applyMatrix4(axes));
-        this.grips(pivot, axes, box, sign, on.length > 0);
+        if (!this.grips(pivot, axes, box, sign, on, side)) this.plainHandles(pivot, axes, box, sign);
         this.motions.push(t => { pivot.rotation.y = side * sign * t * Math.PI / 2; });
       }
     }
@@ -188,6 +248,7 @@ export class WalkDoor {
       geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
       const collider = new THREE.Mesh(geometry, this.hardware);
       for (const { mesh } of piecesInOpening) mesh.userData.walkDoorId = collision.id;
+      collider.userData.pieces = piecesInOpening.map(({ mesh }) => mesh);
       collider.raycast = (ray, hits) => {
         for (const { mesh } of piecesInOpening) mesh.raycast(ray, hits);
       };
@@ -240,10 +301,14 @@ export class WalkDoor {
       origin.y = b.min.y;
       const on = riders[i] ?? [];
       const pivot = this.mount([...section, ...on], origin.applyMatrix4(axes));
-      if (!i) this.grips(pivot, axes, b, 0, on.length > 0);
       const next = sections[i + 1]?.[0]?.bounds.min.y ?? top;
-      return { pivot, origin, height: next - b.min.y };
+      return { pivot, origin, height: next - b.min.y, box: b, on };
     });
+    // By the hardware on whichever section has some, or else by a plain handle at the height a person lifts from.
+    if (!panels.some((p) => this.grips(p.pivot, axes, p.box, 0, p.on, 0))) {
+      const held = panels.find((p) => p.box.max.y > box.min.y + LIFT_FROM_M) ?? panels.at(-1);
+      if (held) this.plainHandles(held.pivot, axes, held.box, 0);
+    }
     const turn = trackY ?? top;
     this.motions.push(t => {
       let y = box.min.y + t * (turn - box.min.y);
@@ -261,49 +326,107 @@ export class WalkDoor {
     });
   }
 
-  /** Where a hand goes, and a plain handle there unless the door is drawn with hardware of its own. */
-  private grips(pivot: THREE.Group, axes: THREE.Matrix4, box: THREE.Box3, sign: number, fitted: boolean): void {
-    const centre = box.getCenter(new THREE.Vector3());
-    const x = sign ? (sign > 0 ? box.max.x : box.min.x) - sign * 0.115 : centre.x;
-    const y = sign ? Math.min(centre.y, box.min.y + 1.01) : centre.y;
-    for (const side of [-1, 1]) {
-      const z = side > 0 ? box.max.z : box.min.z;
-      const grip = new THREE.Group();
-      grip.position.set(x, y, z + side * 0.065).applyMatrix4(axes).sub(pivot.position);
-      grip.rotation.y = Math.atan2(-axes.elements[2], axes.elements[0]);
-      pivot.add(grip);
-      this.handles.push(grip);
-      if (fitted) continue;
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.021, 0.024), this.hardware);
-      grip.add(bar);
-      for (const post of sign ? [sign] : [-1, 1]) {
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.065, 12), this.hardware);
-        stem.rotation.x = Math.PI / 2;
-        // Local +Z points opposite the plan normal.
-        stem.position.set(post * 0.053, 0, side * 0.0325);
-        grip.add(stem);
+  /**
+   * Where a hand takes hold of the hardware a door is drawn with. False when
+   * nothing drawn there is for a hand. `swing` is the side the leaf goes
+   * toward along the door's normal, 0 for one that lifts.
+   */
+  private grips(pivot: THREE.Group, axes: THREE.Matrix4, box: THREE.Box3, sign: number, fittings: readonly Piece[], swing: number): boolean {
+    if (fittings.length === 0) return false;
+    const face = new LeafFrame(pivot, axes, box, sign);
+    const { leaf, project, free, toward } = face;
+    const found = ([-1, 1] as const).map((side) => ({
+      side,
+      own: gripOnFace({ leaf, fixed: fittings.map((p) => outerPart(p.mesh.geometry, project, leaf, side)), axis: 1, side, free, away: swing !== side }),
+    }));
+    if (!found.some(({ own }) => own)) return false;
+    const turning = new Map<THREE.Mesh, THREE.Object3D>();
+    for (const { side, own } of found) {
+      if (!own) {
+        // Nothing to hold on this face. One that lifts needs a handle. One that swings takes a palm going away, and fingers round its free edge coming.
+        const [near, far] = [leaf.min[1], leaf.max[1]];
+        if (!free) this.plainHandle(face, pivot, axes, sign, side);
+        else if (swing !== side) this.handles.push(face.hold(pivot, { kind: "push", at: [face.x, side > 0 ? far : near, face.z + 100], out: [0, side, 0], along: [1, 0, 0], ...face.edge }));
+        else this.handles.push(face.hold(pivot, { kind: "hook", at: [toward > 0 ? leaf.max[0] : leaf.min[0], (near + far) / 2, face.z + 100], out: [0, side, 0], along: [0, 0, 1], thicknessMm: far - near, ...face.edge }));
+        continue;
       }
+      const piece = own.pivot && fittings[own.piece];
+      let frame: THREE.Object3D = pivot;
+      if (piece && piece.bounds.max.y - piece.bounds.min.y < TURNS_M) {
+        frame = turning.get(piece.mesh) ?? this.lever(pivot, face.point(...own.pivot), face.along.clone().multiplyScalar(-toward), piece.mesh);
+        turning.set(piece.mesh, frame);
+      }
+      this.handles.push(face.hold(frame, own.grip));
     }
+    return true;
   }
 
-  step(openFraction: number): void {
+  /** A plain handle on each face of a door drawn without one: a lever on a leaf that swings, a pull on one that lifts. */
+  private plainHandles(pivot: THREE.Group, axes: THREE.Matrix4, box: THREE.Box3, sign: number): void {
+    const face = new LeafFrame(pivot, axes, box, sign);
+    for (const side of [-1, 1] as const) this.plainHandle(face, pivot, axes, sign, side);
+  }
+
+  private plainHandle(face: LeafFrame, pivot: THREE.Group, axes: THREE.Matrix4, sign: number, side: 1 | -1): void {
+    const { along, normal, x, z } = face;
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.135, 0.021, 0.024), this.hardware);
+    bar.rotation.y = Math.atan2(-axes.elements[2], axes.elements[0]);
+    const depth = (side > 0 ? face.leaf.max[1] : face.leaf.min[1]) + side * 65;
+    const at = face.point(x, depth, z);
+    const spindle = at.clone().addScaledVector(along, sign * 0.053);
+    const frame = sign ? this.lever(pivot, spindle, along.clone().multiplyScalar(-sign), bar) : pivot;
+    const middle = sign ? at.clone().sub(spindle) : at;
+    bar.position.copy(middle);
+    frame.add(bar);
+    for (const post of sign ? [sign] : [-1, 1]) {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.065, 12), this.hardware);
+      stem.quaternion.setFromUnitVectors(up, normal);
+      stem.position.copy(middle).addScaledVector(along, post * 0.053).addScaledVector(normal, -side * 0.0325);
+      frame.add(stem);
+    }
+    // The palm sits clear of the neck, toward the free end.
+    this.handles.push(face.hold(frame, { kind: sign ? "lever" : "bar", at: [x - sign * 12, depth, z], out: [0, side, 0], along: [1, 0, 0], thicknessMm: 22.4, ...face.edge }));
+  }
+
+  /** A lever that turns about `at`, its free end pointing `toward`, carrying a piece already on the leaf or one of its own. */
+  private lever(leaf: THREE.Group, at: THREE.Vector3, toward: THREE.Vector3, mesh: THREE.Mesh): THREE.Object3D {
+    const pivot = new THREE.Group();
+    pivot.position.copy(at);
+    leaf.add(pivot);
+    mesh.position.sub(at);
+    pivot.add(mesh);
+    // About this axis the free end goes down.
+    this.levers.push({ pivot, axis: new THREE.Vector3().crossVectors(toward, up).negate().normalize() });
+    return pivot;
+  }
+
+  /** `turned` is how far its levers are pressed down, 0 to 1. */
+  step(openFraction: number, turned = 0): void {
     const t = THREE.MathUtils.clamp(openFraction, 0, 1);
     for (const motion of this.motions) motion(t);
+    for (const { pivot, axis } of this.levers) pivot.quaternion.setFromAxisAngle(axis, turned * LEVER_TURN);
     if (this.collider) this.group.updateMatrixWorld(true);
   }
 
-  handle(camera: THREE.Vector3): THREE.Vector3 {
+  /** The handle on the walker's side, for a hand to take hold of for this long. Null when the door has none. */
+  hold(eye: THREE.Vector3, seconds: number): HandHold | null {
     let nearest = Infinity;
-    const result = new THREE.Vector3();
+    let hold: HandHold | null = null;
     const point = new THREE.Vector3();
-    for (const handle of this.handles) {
-      const d = handle.getWorldPosition(point).distanceToSquared(camera);
+    for (const { frame, grip } of this.handles) {
+      frame.updateWorldMatrix(true, false);
+      const d = point.copy(grip.at).applyMatrix4(frame.matrixWorld).distanceToSquared(eye);
       if (d < nearest) {
         nearest = d;
-        result.copy(point);
+        hold = { grip, frame, seconds };
       }
     }
-    return result;
+    return hold;
+  }
+
+  handle(eye: THREE.Vector3): THREE.Vector3 {
+    const hold = this.hold(eye, 0);
+    return hold ? hold.grip.at.clone().applyMatrix4(hold.frame.matrixWorld) : new THREE.Vector3();
   }
 
   dispose(): void {

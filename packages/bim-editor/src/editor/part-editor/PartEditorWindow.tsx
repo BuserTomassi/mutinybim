@@ -334,7 +334,7 @@ export default function PartEditorWindow({ backLabel, initial, freshCopy, sketch
   const featureIndex = full?.features.findIndex(f => f.id === selected) ?? -1
   const currentFeature = full?.features[featureIndex]
   const editTool = currentFeature?.kind === 'imported' ? 'import' : currentFeature?.kind
-  const activeBody = bodyTool ?? (editTool !== 'extrude' && editTool !== 'revolve' ? editTool : undefined)
+  const activeBody = bodyTool ?? (editTool !== 'extrude' && editTool !== 'revolve' && editTool !== 'skin' ? editTool : undefined)
   const inspect = (id: string | null) => {
     setBodyTool(undefined)
     if (panel === 'motion') setPose({})

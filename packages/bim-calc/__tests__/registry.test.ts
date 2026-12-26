@@ -175,6 +175,13 @@ describe("the catalogue", () => {
       "struct.spread_footing",
       "struct.wall_footing",
       "struct.wood_beam",
+      // Wood floor members, from the floor framing, NDS 2018 only.
+      "struct.wood_floor_member",
+      // Wood header selection and stud compression, NDS 2018 only, from the project's NDS Code of Record.
+      "struct.wood_header_design",
+      // Sawn wood roof members, from the roof framing, NDS 2018 only.
+      "struct.wood_roof_member",
+      "struct.wood_stud",
     ]);
     for (const c of list) {
       // The version is fingerprinted into every runKey. The simple-beam
