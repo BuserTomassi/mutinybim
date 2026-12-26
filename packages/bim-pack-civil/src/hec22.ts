@@ -1032,6 +1032,11 @@ export function solveStormHydraulics(elements: Elements, options: StormHydraulic
 // Profile view HGL / EGL overlay series
 // ---------------------------------------------------------------------------
 
+type StructureStations = ReadonlyMap<string, number> | Readonly<Record<string, number>>;
+
+// A station record holds only numbers. Maps from other realms have a callable get.
+const isStationMap = (stations: StructureStations): stations is ReadonlyMap<string, number> => typeof stations.get === "function";
+
 export interface StormProfileSeriesOptions {
   /** Return period label override (defaults to `hydraulics.returnPeriodYr`). */
   readonly returnPeriodYr?: number;
@@ -1046,11 +1051,12 @@ export interface StormProfileSeriesOptions {
  */
 export function stormProfileHydraulicSeries(
   hydraulics: StormHydraulicsResult,
-  structureStationsMm: ReadonlyMap<string, number> | Readonly<Record<string, number>>,
+  structureStationsMm: StructureStations,
   options: StormProfileSeriesOptions = {},
 ): readonly ProfileSeries[] {
-  const stationOf = (id: string): number | undefined =>
-    structureStationsMm instanceof Map ? structureStationsMm.get(id) : (structureStationsMm as Readonly<Record<string, number>>)[id];
+  const stationOf = isStationMap(structureStationsMm)
+    ? (id: string) => structureStationsMm.get(id)
+    : (id: string) => Object.hasOwn(structureStationsMm, id) ? structureStationsMm[id] : undefined;
 
   const rp = options.returnPeriodYr ?? hydraulics.returnPeriodYr;
 

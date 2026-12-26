@@ -628,6 +628,19 @@ test("only the verified author can release reviewed determination wording, with 
     })).toMatchObject({ status: "committed" });
     expect(await ownConn.edit(active, { idempotencyKey: "first-verified-note" })).toMatchObject({ status: "saved" });
     expect(await otherConn.edit(foreign, { idempotencyKey: "other-verified-note" })).toMatchObject({ status: "saved" });
+    // The editor can update public text but cannot replace the withheld project-team or firm notes.
+    const change = { type: "set_record_notes", recordId: old.determinationId } as const;
+    const privateNote = { partyId: "firm:gc", text: "Owner's cost review" };
+    expect(await ownConn.edit({ ...change, privateNote }, { idempotencyKey: "owner-firm-note" })).toMatchObject({ status: "saved" });
+    expect(await otherConn.edit({ ...change, publicNote: "Updated public summary" }, { idempotencyKey: "edit-public-note" })).toMatchObject({ status: "saved" });
+    expect(await otherConn.edit({ ...change, privateNote: { partyId: "internal", text: "Replacement" } }, { idempotencyKey: "blind-team-note" }))
+      .toMatchObject({ status: "refused", code: "forbidden" });
+    expect(await otherConn.edit({ ...change, privateNote: { partyId: privateNote.partyId, text: null } }, { idempotencyKey: "blind-firm-clear" }))
+      .toMatchObject({ status: "refused", code: "forbidden" });
+    expect((await main.sequencer.head()).elements[old.determinationId]).toMatchObject({
+      determination: { publicNote: "Updated public summary", privateNote: old.privateNote, privateNotes: [privateNote] },
+    });
+    expect(wire.editor.join("\n")).not.toContain(privateNote.text);
     const kept = await main.sequencer.changesSince(0);
     expect(kept.find((c) => c.idempotencyKey === "note-predates-authorship")?.privateNoteOrigin).toBeUndefined();
     expect(kept.find((c) => c.idempotencyKey === "first-verified-note")?.privateNoteOrigin).toMatchObject({ accountId: author.id, ids: [active.determinationId] });

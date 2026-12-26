@@ -32,7 +32,7 @@ it("batches a sloped roof without losing instancing, pick ownership, selection o
   const material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     nativeRoot, selectedRoot, groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d",
-    nativeEntries: [], nativeEntriesByElement: new Map(), instanceSlotsByElement: new Map(), instanceLookup: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(),
     material: () => material, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop,
@@ -40,8 +40,8 @@ it("batches a sloped roof without losing instancing, pick ownership, selection o
   });
   view.setAuthored(model);
   expect(nativeRoot.children).toHaveLength(2);
-  expect(nativeRoot.children.filter(child => child instanceof THREE.InstancedMesh)).toHaveLength(1);
-  const batch = nativeRoot.children.find(child => !(child instanceof THREE.InstancedMesh))!;
+  expect(nativeRoot.children.filter(child => child instanceof THREE.BatchedMesh)).toHaveLength(1);
+  const batch = nativeRoot.children.find(child => !(child instanceof THREE.BatchedMesh))!;
   expect(batch.children).toHaveLength(0);
   const [hit] = new THREE.Raycaster(new THREE.Vector3(2.3, 3, -0.4), new THREE.Vector3(0, -1, 0)).intersectObject(batch);
   expect(hit?.point.y).toBeCloseTo(1.08, 5);

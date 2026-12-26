@@ -37,7 +37,7 @@ export function branchProposalsShowcaseCommands(): readonly Command[] {
         paragraph(""),
         paragraph("A BRANCH AWAITING MERGE APPROVAL IS NEVER LOST", true),
         paragraph(`1. Open the Branch menu. "${SHOWCASE_PROPOSED_BRANCH}" reads "Merge proposed, awaiting approval", with Review the merge proposal under it.`),
-        paragraph("2. Check decisions under Merges in the Checklist. Even after approval, the proposer still needs to merge the changes."),
+        paragraph("2. Check decisions under Merges in the Checklist. Even after approval, the proposer still needs to merge the changes. When only some parts are approved, Merge approved parts lands those and the branch stays open. Keep working on it: the next preview compares each part that landed with what landed, so another change or a deletion carries over, and only a separate edit on Main conflicts."),
         paragraph("3. Merged and closed branches stay in the menu under Merged or closed, each with its state. No branch leaves the list without saying why."),
         paragraph("4. A branch another person or agent starts or proposes appears the next time the menu opens or the page regains focus; a branch you start shows at once."),
         paragraph("5. For script status, run the branch-proposals example. A standalone server sees only its own proposals. Check Merges in the editor for the full review list."),

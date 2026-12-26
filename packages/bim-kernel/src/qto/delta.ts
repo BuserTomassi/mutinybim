@@ -109,6 +109,18 @@ interface Acc {
   measuredBy?: Map<string, Set<string>>;
 }
 
+/**
+ * A size group's row label: the size, then the group's word ("4\" cast iron Pipe").
+ * A size that already ends with that word (a pack material named "Reinforced
+ * concrete pipe") keeps its own words, so the row never reads "pipe pipe" (#2656).
+ */
+function sizedGroupLabel(sizeGroup: string, groupLabel: string): string {
+  const size = sizeGroup.trimEnd().toLowerCase();
+  const word = groupLabel.trim().toLowerCase();
+  if (word !== "" && (size === word || size.endsWith(` ${word}`))) return sizeGroup;
+  return `${sizeGroup} ${groupLabel}`;
+}
+
 function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, sign: 1 | -1, opts: QuantityDeltaOptions, measuredByGroup: Map<string, Map<string, Set<string>>>): void {
   const m = measureElement(elements, el);
   if (!m) return;
@@ -134,7 +146,7 @@ function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, 
     let row = acc.get(key);
     if (row) row.delta += sign * v;
     else {
-      row = { def: m.sizeGroup ? { ...def, from: `${def.from} (${m.sizeGroup})` } : def, group: m.sizeGroup ? { ...group, key: `${group.key}|${m.sizeGroup}`, label: `${m.sizeGroup} ${group.label}` } : group, delta: sign * v };
+      row = { def: m.sizeGroup ? { ...def, from: `${def.from} (${m.sizeGroup})` } : def, group: m.sizeGroup ? { ...group, key: `${group.key}|${m.sizeGroup}`, label: sizedGroupLabel(m.sizeGroup, group.label) } : group, delta: sign * v };
       if (pricingClass !== undefined) row.pricingClass = pricingClass;
       if (measuredBy) {
         row.byElement = new Map();

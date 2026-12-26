@@ -154,6 +154,7 @@ export class ApprovalBook {
   /** Last loaded waiting approvals per person, for synchronous header rendering. */
   private readonly waitingCache = new Map<string, readonly WaitingApproval[]>();
   private lander: Lander | null = null;
+  private answered: ((item: PendingApproval, saved: boolean) => void) | null = null;
 
   constructor(
     private readonly db: Db,
@@ -187,6 +188,11 @@ export class ApprovalBook {
   /** How an approved edit lands after its call returned (the tool server sets it). */
   setLander(lander: Lander): void {
     this.lander = lander;
+  }
+
+  /** Who else hears that a request was declined, or approved and saved from here. It changes nothing about the answer. */
+  setAnswered(answered: (item: PendingApproval, saved: boolean) => void): void {
+    this.answered = answered;
   }
 
   /** A request as stored, except one left "applying" that this app isn't applying (it stopped, or lost the database, partway). */
@@ -294,6 +300,7 @@ export class ApprovalBook {
       next = { ...item, state: "declined", outcome: "You declined it. Nothing changed.", landing: null };
       if (!await this.db.updateAssistantApproval(toRow(next), "waiting")) return this.get(userId, id);
       this.waiters.get(id)?.("declined");
+      this.answered?.(item, false);
     } else {
       const lands = item.kind === "edit" && item.landing !== null && this.lander !== null;
       next = { ...item, state: "approved", outcome: APPLYING_WORDS, landing: null };
@@ -331,6 +338,7 @@ export class ApprovalBook {
       return { applied: false, words: `Approved, but it couldn't be applied: ${err instanceof Error ? err.message : String(err)}. Nothing changed; ask your assistant again.` };
     });
     await this.recordEnd(item.userId, item.id, ended);
+    if (ended.applied) this.answered?.(item, true);
     return ApprovalBook.ended(item, ended);
   }
 

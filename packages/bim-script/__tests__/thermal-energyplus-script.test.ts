@@ -19,6 +19,7 @@ import {
   type ModelState,
   type SiteElement,
 } from "@permitzip/bim-kernel";
+import type { ScriptReads } from "@permitzip/bim-library";
 import { exportTo } from "@permitzip/bim-kernel/formats";
 import {
   ENERGYPLUS_NATIVE_ENGINE,
@@ -163,6 +164,42 @@ describe("Script-first EnergyPlus 26.1 runner and epJSON export (#852)", () => {
     expect(capturedCompact?.summary.truncatedAssemblies).toBe(true);
   });
 
+  it("distinguishes a valid annual document from complete model coverage", async () => {
+    const model = buildSampleOfficeModel();
+    async function compile(reads: ScriptReads, areaOnly = false, maxWarnings = 50) {
+      const results: CompileEpJsonResult[] = [];
+      const script = defineScript({
+        kind: "layout", reads, parameters: {},
+        run(ctx) {
+          const result = thermal.compileEpJson(ctx, { annual: { weatherRef: "4A" }, includeEpJson: false, maxWarnings });
+          results.push(result);
+          ctx.report("Zones", result.summary.counts.zones);
+        },
+      });
+      const slice = sliceModel(model, reads, [], [], {}, { areaOnly });
+      await runScript(script, { slice, values: {}, scriptHash: "annual-coverage" });
+      if (!results[0]) throw new Error("Expected an epJSON compilation");
+      return results[0];
+    }
+
+    const partial = await compile({ levels: true, kinds: ["site", "wall", "space"] });
+    expect(partial.summary.valid).toBe(true);
+    expect(partial.summary.counts.fenestrations).toBe(0);
+    expect(partial.warnings[0]).toContain("reads: { all: true }");
+
+    const selective = await compile({ levels: true, kinds: ["site", "wall", "space", "opening"] });
+    expect(selective.summary.counts.fenestrations).toBe(1);
+    expect(selective.warnings.join(" ")).not.toContain("partial model");
+
+    const full = await compile({ all: true });
+    expect(full.summary.counts.fenestrations).toBe(1);
+    expect(full.warnings.join(" ")).not.toContain("partial model");
+    const area = await compile({ all: true }, true, 1);
+    expect(area.warnings).toHaveLength(1);
+    expect(area.warnings[0]).toContain("level or zone");
+    expect(area.warnings[0]).toContain(`${full.warnings.length} additional warning(s) omitted.`);
+  });
+
   it("thermal.exportEpJson queues epjson export requests and EXPORT_TARGET_POINT writes deterministic epJSON bytes", async () => {
     const model = buildSampleOfficeModel(15);
 
@@ -304,6 +341,39 @@ describe("Script-first EnergyPlus 26.1 runner and epJSON export (#852)", () => {
         scriptHash: "test-invalid-run-period",
       }),
     ).rejects.toThrow(ScriptRunError);
+  });
+
+  it("does not report or save a design-day response as a weather-file simulation", async () => {
+    const model = buildSampleOfficeModel();
+    const modes: unknown[] = [];
+    let runMode: string | undefined = "design_day";
+    const handler = createEnergyPlusAnalysisHandler({
+      workerUrl: "https://thermal-worker.example.test",
+      fetchImpl: async (_url, init) => {
+        modes.push(JSON.parse(String(init?.body)).options.designDayOnly);
+        return { ok: true, json: async () => ({ status: "succeeded", runMode, summaryJson: { spaces: [] } }) } as Response;
+      },
+    });
+    const run = (options: Record<string, boolean | string>) => handler.execute({
+      extra: {}, projectId: "demo", model, dryRun: false,
+      request: { engine: ENERGYPLUS_NATIVE_ENGINE, options, writeback: true },
+    });
+    const annual = await run({ annual: true });
+    expect(annual.status).toBe("failed");
+    expect(annual.error).toMatch(/weather.file.*design.day/i);
+    expect(annual.writebackCommands).toBeUndefined();
+
+    const conflict = await run({ annual: true, designDayOnly: true });
+    expect(conflict.status).toBe("failed");
+    expect(conflict.error).toMatch(/designDayOnly/);
+    const sizing = await run({ epwText: "weather data", designDayOnly: true });
+    expect(sizing.status).toBe("completed");
+    runMode = undefined;
+    expect((await run({ annual: true })).error).toMatch(/no run mode/);
+    runMode = "weather_file";
+    expect((await run({ designDayOnly: true })).status).toBe("failed");
+    expect((await run({ annual: true })).status).toBe("completed");
+    expect(modes).toEqual([false, true, false, true, false]);
   });
 
   it("createAnalysisRunner dispatches to mocked EnergyPlus worker with Bearer auth and emits energyplus_native writeback commands", async () => {

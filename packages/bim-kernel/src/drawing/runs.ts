@@ -3,7 +3,7 @@ import { paperTextWidth } from "../annotation/text-layout";
 import { partToWorld } from "../parts";
 import { flexPlanLines, flexPlanPoints } from "../routing/flex";
 import { FaceIndex, planProjector, projectSolid, splitHidden } from "./projection";
-import { elementSolid, ringPoints } from "./solids";
+import { elementSolid, ringPoints, type ElementSolid } from "./solids";
 import { fittingBody, segmentRings, segmentWidthAxis, straightPiece, type Ring } from "../routing/fittings/geometry";
 import { resolveFitting } from "../routing/fittings/library";
 import { resolveSegmentFlowDirection } from "../routing/flow-direction";
@@ -240,6 +240,14 @@ export function isSingleLineRun(domain: RunSegment["domain"], size: RunSegment["
   if (detail === "coarse") return true;
   if (detail === "fine") return false;
   return domain !== "duct";
+}
+
+/** Whether a section or elevation draws this run as its centreline, which hides nothing. */
+export function drawsCentreline(solid: ElementSolid, look: { readonly singleLineBelowMm: number | null }, detail: DetailLevel): boolean {
+  if (!solid.centerline || solid.centerline.length === 0) return false;
+  if (solid.category !== "duct" && solid.category !== "duct_fitting" && solid.category !== "pipe") return false;
+  if (look.singleLineBelowMm !== null) return look.singleLineBelowMm > 0 && (solid.sizeMm ?? 0) < look.singleLineBelowMm;
+  return isSingleLineRun(solid.category === "pipe" ? "pipe" : "duct", solid.sizeMm !== undefined ? { shape: "round", diameter: solid.sizeMm } : undefined, detail, null);
 }
 
 /** The system's line pattern and weight (system-graphics.ts): vent dashed, cold water dash-dot, gas long dash, or the system's own. */
@@ -1372,39 +1380,47 @@ function fittingSize(model: ModelState, f: RunFitting): RunSegment["size"] | und
   return undefined;
 }
 
+type FittingPlanStyle = "single" | "double" | {
+  singlePort: RunFitting["ports"][number];
+  doublePort: RunFitting["ports"][number];
+};
+
+/** Only single-line symbols move with stacked runs. Mixed transitions stay at the double-line connection. */
+export function fittingPlanStyle(model: ModelState, f: RunFitting, detail: DetailLevel, threshold: number | null): FittingPlanStyle {
+  const single = isSingleLineRun(f.domain, fittingSize(model, f), detail, threshold);
+  const [a, b] = f.ports;
+  if (f.fittingType === "transition" && a && b && flatDir(a.direction) &&
+      single !== isSingleLineRun(f.domain, b.size, detail, threshold)) {
+    return { singlePort: single ? a : b, doublePort: single ? b : a };
+  }
+  return single ? "single" : "double";
+}
+
 export function drawRunFitting(model: ModelState, f: RunFitting, line: LineFn, vanes = true, scaleMmPerPaperMm = 48, opts?: Pick<RunDrawOptions, "detail" | "singleLineBelowMm" | "singleLinePen" | "circle" | "displayOffset" | "symbolScale" | "showInsulation">): void {
   if (opts?.showInsulation !== false) drawInsulationPlan(model, f, line);
   const detail = opts?.detail ?? (vanes ? "fine" : "medium");
   const threshold = opts?.singleLineBelowMm ?? null;
   const symScaleMm = scaleMmPerPaperMm * (opts?.symbolScale ?? 1);
-  // Transition straddling a singleLineBelowMm threshold: one side is double-line and the other single-line regardless of port order.
-  if (opts !== undefined && f.fittingType === "transition" && f.ports.length >= 2) {
-    const [pa, pb] = f.ports;
-    if (pa && pb) {
-      const aSingle = isSingleLineRun(f.domain, pa.size, detail, threshold);
-      const bSingle = isSingleLineRun(f.domain, pb.size, detail, threshold);
-      if (aSingle !== bSingle && flatDir(pa.direction)) {
-        const p = plan(f.position);
-        const doublePort = aSingle ? pb : pa;
-        const singlePort = aSingle ? pa : pb;
-        const d = unit(plan(doublePort.direction));
-        const n = perp(d);
-        const halfW = (f.domain === "duct" ? sizeWidth(doublePort.size) : drawnWidth(doublePort.size)) / 2;
-        const halfLen = Math.max(halfW, 1.4 * scaleMmPerPaperMm);
-        const pDouble = add(p, scale(d, halfLen));
-        const pSingle = add(p, scale(unit(plan(singlePort.direction)), halfLen));
-        const d1 = add(pDouble, scale(n, halfW));
-        const d2 = add(pDouble, scale(n, -halfW));
-        const pen = opts.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium");
-        line(d1, d2, "medium");
-        line(d1, pSingle, "medium");
-        line(d2, pSingle, "medium");
-        line(p, pSingle, pen);
-        return;
-      }
-    }
+  const style = opts !== undefined ? fittingPlanStyle(model, f, detail, threshold) : f.domain === "duct" ? "double" : "single";
+  if (typeof style === "object") {
+    const { singlePort, doublePort } = style;
+    const p = plan(f.position);
+    const d = unit(plan(doublePort.direction));
+    const n = perp(d);
+    const halfW = (f.domain === "duct" ? sizeWidth(doublePort.size) : drawnWidth(doublePort.size)) / 2;
+    const halfLen = Math.max(halfW, 1.4 * scaleMmPerPaperMm);
+    const pDouble = add(p, scale(d, halfLen));
+    const pSingle = add(p, scale(unit(plan(singlePort.direction)), halfLen));
+    const d1 = add(pDouble, scale(n, halfW));
+    const d2 = add(pDouble, scale(n, -halfW));
+    const pen = opts?.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium");
+    line(d1, d2, "medium");
+    line(d1, pSingle, "medium");
+    line(d2, pSingle, "medium");
+    line(p, pSingle, pen);
+    return;
   }
-  const singleLine = opts !== undefined ? isSingleLineRun(f.domain, fittingSize(model, f), detail, threshold) : f.domain !== "duct";
+  const singleLine = style === "single";
   if (singleLine && opts !== undefined) {
     drawSchematicFitting(model, f, line, symScaleMm, opts.singleLinePen ?? (f.domain === "duct" ? "wide" : "medium"), opts.circle, opts.displayOffset);
     return;
@@ -1495,8 +1511,8 @@ export function drawRunFitting(model: ModelState, f: RunFitting, line: LineFn, v
 }
 
 /** A modeled part seen from above: its sharp and outline edges, with the ones it hides itself left out. */
-function drawPartModelPlan(model: ModelState, part: PartInstance, line: LineFn): void {
-  const solid = elementSolid(model, part, 0);
+function drawPartModelPlan(model: ModelState, part: PartInstance, line: LineFn, detail: DetailLevel): void {
+  const solid = elementSolid(model, part, 0, "display", undefined, detail);
   if (!solid?.mesh) return;
   const projected = projectSolid(solid, planProjector(false));
   if (projected.faces.length === 0) return;
@@ -1713,7 +1729,7 @@ export function drawPartSymbol(
   const resolved = opts.resolvedPlan === undefined ? resolvePartPlan(model, part, planSymbol, detail, viewScale, symScale) : opts.resolvedPlan;
   if (!resolved) return;
   const w = (q: Vec2) => partToWorld(part, q);
-  if (resolved.planDisplay === "model" || resolved.planDisplay === "both") drawPartModelPlan(model, part, line);
+  if (resolved.planDisplay === "model" || resolved.planDisplay === "both") drawPartModelPlan(model, part, line, detail);
   const symbols = resolved.symbols;
   const fill = opts.fill;
   const bb = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };

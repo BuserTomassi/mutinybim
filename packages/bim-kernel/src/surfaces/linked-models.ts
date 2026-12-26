@@ -18,9 +18,28 @@ const linkedKinds = new Map([
   ["IFCSTAIR", "stair"], ["IFCFURNITURE", "furniture"],
 ]);
 
-/** Shared occurrence kind for fragment readers and class-only linked indexes. */
+/** Shared occurrence kind for class-only linked indexes. A reader that knows more than the class asks `ifcOccurrenceKind`. */
 export function linkedIfcKind(ifcClass: string): string {
   return linkedKinds.get(ifcClass.toUpperCase()) ?? "other";
+}
+
+/** What a file says an occurrence is. */
+export interface IfcOccurrence {
+  readonly ifcClass: string;
+  /** Its PredefinedType, else its type's. */
+  readonly predefinedType?: string | null;
+  /** The class of the element it is a part of (IfcRelAggregates). */
+  readonly partOf?: string | null;
+}
+
+/**
+ * The kind of an IFC occurrence from everything the file says of it, not its
+ * class alone: IFC writes a roof as an IfcRoof with no body, made of IfcSlab
+ * parts, so a slab typed ROOF or a slab that is part of an IfcRoof is a roof.
+ */
+export function ifcOccurrenceKind({ ifcClass, predefinedType, partOf }: IfcOccurrence): string {
+  const kind = linkedIfcKind(ifcClass);
+  return kind === "slab" && (predefinedType?.toUpperCase() === "ROOF" || partOf?.toUpperCase() === "IFCROOF") ? "roof" : kind;
 }
 
 export function isLinkedWall(el: LinkedSurfaceElement, inferred = linkedIfcKind(el.ifcClass)): boolean {

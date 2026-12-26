@@ -160,7 +160,7 @@ export interface RenderSheetMarkupOptions {
   readonly label?: string;
   /** Zoom/crop tightly around these specific markup ids on the sheet. */
   readonly focusMarkupIds?: readonly string[];
-  /** Zoom/crop tightly around all markups on this sheet with this status ("open" | "addressed" | "all"). */
+  /** Zoom/crop tightly around all markups on this sheet with this status ("open" | "addressed" | "resolved" | "all"). */
   readonly focusStatus?: MarkupStatus | "all";
   /** Padding around auto-focused markups in paper mm (default 45 mm). */
   readonly padMm?: number;
@@ -170,7 +170,7 @@ export interface RenderSheetMarkupOptions {
   readonly regionIn?: { readonly min: Vec2; readonly max: Vec2 };
   /** Draw sheet review markups on top of the sheet (default true). */
   readonly includeMarkups?: boolean;
-  /** Include resolved markups when `includeMarkups` is true (default false). */
+  /** Include resolved markups. Defaults to true only when focusing by status "resolved" or "all". */
   readonly includeResolvedMarkups?: boolean;
   /** Print underlying sheet linework monochrome B&W so red/purple/yellow marker ink pops clearly (default true). */
   readonly monochromeSheet?: boolean;
@@ -298,6 +298,13 @@ export interface CommentMarkupSpec {
   readonly status?: MarkupStatus;
   readonly revision?: MarkupRevisionSpec;
   readonly revisionStatus?: MarkupRevisionStatus;
+}
+
+function requiredReviewText(kind: "comment" | "callout", text: unknown): string {
+  if (typeof text !== "string" || !text.trim()) {
+    throw new ScriptRunError(`markups.${kind} requires non-empty text. Add a review note or use markups.add for a bare stroke.`);
+  }
+  return text;
 }
 
 function buildArrowPoints(from: Vec2, to: Vec2, headLengthMm = 6): Vec2[] {
@@ -525,13 +532,15 @@ export const markups = {
           max: { x: r1(opts.regionIn.max.x * MM_PER_IN), y: r1(opts.regionIn.max.y * MM_PER_IN) },
         };
       }
+      // Use the same visibility for the crop's label bounds and the final image.
+      const includeResolved = opts.includeResolvedMarkups ??
+        (!regionMm && !opts.focusMarkupIds?.length && (opts.focusStatus === "resolved" || opts.focusStatus === "all"));
       if (!regionMm && (opts.focusMarkupIds?.length || opts.focusStatus)) {
         // Keep the selected strokes, even if a later edit changes their status.
         // Reuse the whole-sheet label layout so changes to nearby notes count too.
         const sheetId = sheet.id;
         const ids = new Set(opts.focusMarkupIds?.length ? opts.focusMarkupIds : sheetMarkupsOf(model, sheetId, opts.focusStatus).map((item) => item.id));
         const pad = opts.padMm ?? 45;
-        const includeResolved = opts.includeResolvedMarkups;
         crop = (current) => {
           const target = current.elements[sheetId];
           if (target?.kind !== "sheet" || target.deleted) return undefined;
@@ -562,7 +571,7 @@ export const markups = {
         ...(regionMm ? { regionMm } : {}),
         ...(markupCrop ? { markupCrop } : {}),
         includeMarkups: opts.includeMarkups ?? true,
-        ...(opts.includeResolvedMarkups ? { includeResolvedMarkups: true } : {}),
+        ...(includeResolved ? { includeResolvedMarkups: true } : {}),
         monochromeSheet: opts.monochromeSheet ?? true,
         ...(opts.highlightIds && opts.highlightIds.length > 0 ? { highlightIds: [...opts.highlightIds] } : {}),
         dpi: opts.dpi ?? (regionMm ? 220 : 150),
@@ -585,6 +594,7 @@ export const markups = {
       const warning = markupOwnerWarning(markups.orphaned(ctx).filter(m => status === "all" || m.status === status));
       if (warning) ctx.report("Omitted review markups", warning);
     }
+    const includeResolvedMarkups = status === "resolved" || status === "all";
     const queued: ScriptRenderRequest[] = [];
     const wantBoth = (opts.mode ?? "both") === "both" && sheets.length * 2 <= maxImages;
     const effectiveMode = opts.mode === "crop" ? "crop" : opts.mode === "full" ? "full" : wantBoth ? "both" : "full";
@@ -594,6 +604,7 @@ export const markups = {
       if (effectiveMode === "full" || effectiveMode === "both") {
         queued.push(
           markups.renderSheet(ctx, sheet.sheetId, {
+            includeResolvedMarkups,
             monochromeSheet: opts.monochromeSheet ?? true,
             dpi: opts.dpi ?? 150,
             maxPx: opts.maxPx ?? 1800,
@@ -604,6 +615,7 @@ export const markups = {
       if (effectiveMode === "crop" || effectiveMode === "both") {
         queued.push(
           markups.renderSheet(ctx, sheet.sheetId, {
+            includeResolvedMarkups,
             focusStatus: status,
             padMm: opts.padMm ?? 45,
             monochromeSheet: opts.monochromeSheet ?? true,
@@ -655,7 +667,7 @@ export const markups = {
       widthMm: spec.widthMm ?? 1.8,
       ...(spec.status ? { status: spec.status } : {}),
       ...(spec.author ? { author: spec.author } : {}),
-      note: spec.text,
+      note: requiredReviewText("callout", spec.text),
       markupKind: "callout",
       ...(spec.revision ? { revision: spec.revision } : {}),
       ...(spec.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),
@@ -735,7 +747,7 @@ export const markups = {
       widthMm: spec.widthMm ?? 1.6,
       ...(spec.status ? { status: spec.status } : {}),
       ...(spec.author ? { author: spec.author } : {}),
-      note: spec.text,
+      note: requiredReviewText("comment", spec.text),
       markupKind: "comment",
       ...(spec.revision ? { revision: spec.revision } : {}),
       ...(spec.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),

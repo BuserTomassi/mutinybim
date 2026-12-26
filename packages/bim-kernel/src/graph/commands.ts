@@ -12,6 +12,7 @@ import { anchorOfElementId, requirementById, requirementsAt, requirementsOf } fr
 import { nameOf } from "./names";
 import { decisionImpactsFor, partsOfChangedTypes, STORYBOOK_CHANGE_NOTE_KEY } from "./queries";
 import {
+  PROJECT_TEAM_PARTY,
   ISSUED_ARTIFACT_KIND,
   issuedArtifactBodySchema,
   partyPrivateNoteSchema,
@@ -603,7 +604,7 @@ export function strictProvenanceRefusal(
 ): ExecuteResult {
   if (!result.ok || beforeModel.settings.strictProvenance !== true) return result;
   const touchedSet = new Set<string>();
-  const candidateIds = directTouchedIdsOf(result) ?? result.changedIds;
+  const candidateIds = directTouchedIdsOf(result);
   for (const eid of [...candidateIds, ...result.removedIds]) {
     const prior = beforeModel.elements[eid];
     if (!prior) continue;
@@ -746,6 +747,8 @@ function setRecordNotes(model: ModelState, c: Extract<GraphCommand, { type: "set
             ];
       if (updated.length > 0) out.privateNotes = updated;
       else delete out.privateNotes;
+      // An older note with no party is the project team's, so writing the team's note replaces it.
+      if (c.privateNote.partyId === PROJECT_TEAM_PARTY) delete out.privateNote;
     }
     return out;
   });

@@ -1,10 +1,13 @@
 'use client'
 
 import {
+  activeClassRegistry,
   allMaterialLayerSets,
   allMaterials,
   assemblyMissingLayerWords,
   assemblyThermalSummary,
+  classSolidsOf,
+  instanceMaterial,
   layerSetOf,
   layerSetThicknessMm,
   MATERIAL_BOTTOM_ID_KEY,
@@ -21,6 +24,8 @@ import {
   isIdentityMaterialUvTransform,
   isProjectAssetRef,
   libraryMaterialBody,
+  paintPictures,
+  picturesLeftWords,
   materialIn,
   partVisualAssetSchema,
   projectAssetProvenance,
@@ -37,7 +42,7 @@ import {
   type PartTypeElement,
   type PartVisualAsset,
 } from '@permitzip/bim-kernel'
-import { Box, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { Box, Brush, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -65,6 +70,8 @@ export interface MaterialFinishPanelProps {
   readonly notify: (message: string, kind?: 'info' | 'error') => void
   /** Material library API base for "Save to my library" (the hosted app's and the dev server's `/api/library`). */
   readonly libraryApiBase?: string
+  /** Opens the window to draw on this part. */
+  readonly onDraw?: (() => void) | undefined
 }
 
 interface FaceSpec {
@@ -251,6 +258,18 @@ function SwatchChip({ mat, className }: { readonly mat: MaterialDef | null; read
 }
 
 /**
+ * The finish an opening's drawn body names for its frame and leaf, such as a storefront's for the doors and windows
+ * in it. Null when the opening has its own material, which is drawn instead, or when its body names none.
+ */
+function drawnFrameMaterial(model: ModelState, el: BimElement): MaterialDef | null {
+  if (el.kind !== 'opening' || instanceMaterial(model, el)) return null
+  const parts = classSolidsOf(el, { elements: model.elements, floorMm: 0 }, activeClassRegistry()) ?? []
+  const named = new Set(parts.filter((part) => part.look !== 'glazing').map((part) => part.materialId))
+  const [id] = named
+  return named.size === 1 && id !== undefined ? materialIn(model.elements, id) : null
+}
+
+/**
  * Compact, trade-agnostic inspector panel for element finishes:
  * - Primary PBR material swatch picker (with search & category filters)
  * - Layered assembly (`material.layer_set`) selector with layer-stack bar & R-value
@@ -265,6 +284,7 @@ export function MaterialFinishPanel({
   editBlocked,
   notify,
   libraryApiBase = '/api/library',
+  onDraw,
 }: MaterialFinishPanelProps): ReactNode {
   // The add-ons' materials and layer sets, then the model's own project ones (catalog records).
   const registeredMaterials = allMaterials()
@@ -323,6 +343,7 @@ export function MaterialFinishPanel({
     })
   }, [materials, searchQuery, selectedCategory])
 
+  const frameMaterial = useMemo(() => drawnFrameMaterial(model, el), [el, model])
   const currentUv = useMemo(() => resolveElementMaterialUvTransform(model, el), [el, model])
 
   if (materials.length === 0 && !partType) return null
@@ -330,7 +351,10 @@ export function MaterialFinishPanel({
   const blocked = editBlocked !== null
   const directValues = directValuesOf(el)
   const ownPrimaryId = stringValue(directValues, MATERIAL_ID_KEY)
-  const activeMaterial = resolveElementMaterial(model, el)
+  // What hides a drawing on the part's own finishes hides the reason to make one.
+  const drawBlocked = editBlocked ?? (currentAsset ? 'This part shows a 3D file, which has its own look. Remove the file to draw on the part.'
+    : ownPrimaryId ? 'This part wears one material all over, which would hide a drawing. Clear the material to draw on the part.' : null)
+  const activeMaterial = frameMaterial ?? resolveElementMaterial(model, el)
   const ownProvenance = activeMaterial ? projectAssetProvenance(model.elements, activeMaterial.id) : null
 
   // Promote a project material to the person's own library (all their projects). The click is the approval;
@@ -344,10 +368,10 @@ export function MaterialFinishPanel({
     try {
       const body = libraryMaterialBody(mat, { scope: 'personal', provenance: projectAssetProvenance(model.elements, mat.id) })
       const res = await fetch(`${libraryApiBase}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-      if (res.ok) notify(`Saved ${mat.name} to your library.`)
+      if (res.ok) notify(`Saved ${mat.name} to your library.${picturesLeftWords(mat.textures?.paint ? paintPictures(mat.textures.paint).length : 0)}`)
       else {
-        const answer = (await res.json().catch(() => null)) as { readonly error?: string } | null
-        notify(answer?.error ?? `The library didn't take ${mat.name} (${res.status}).`, 'error')
+        const answer = (await res.json().catch(() => null)) as { readonly error?: unknown } | null
+        notify(typeof answer?.error === 'string' && answer.error ? answer.error : `The library didn't take ${mat.name} (${res.status}).`, 'error')
       }
     } catch {
       notify('The material library could not be reached.', 'error')
@@ -550,7 +574,7 @@ export function MaterialFinishPanel({
                       {activeMaterial ? activeMaterial.name : 'Default material'}
                     </span>
                     <span className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
-                      {ownPrimaryId === null ? <span>Type default</span> : <span>Instance override</span>}
+                      <span>{ownPrimaryId !== null ? 'Instance override' : frameMaterial ? 'From its wall' : el.kind !== 'run_fitting' ? 'Type default' : activeMaterial ? 'From the runs it joins' : 'System color'}</span>
                       {activeMaterial ? (
                         <>
                           <span>·</span>
@@ -663,7 +687,7 @@ export function MaterialFinishPanel({
                   onClick={() => submitElementValue(MATERIAL_ID_KEY, null, `Reset ${what} material to default`)}
                 >
                   <RotateCcw className="size-3" />
-                  Use type default
+                  {el.kind === 'run_fitting' ? 'Follow the runs it joins' : 'Use type default'}
                 </Button>
               </div>
             </CollapsibleContent>
@@ -918,6 +942,16 @@ export function MaterialFinishPanel({
             </CollapsibleContent>
           </Collapsible>
         </div>
+      ) : null}
+
+      {partType && onDraw ? (
+        <Field className="gap-1.5">
+          <Button type="button" variant="outline" size="sm" data-testid="draw-on-part" disabled={drawBlocked !== null} aria-describedby={drawBlocked ? 'draw-on-part-why' : undefined} onClick={onDraw}>
+            <Brush aria-hidden="true" className="size-3.5" />
+            Draw on it
+          </Button>
+          {drawBlocked ? <FieldDescription id="draw-on-part-why">{drawBlocked}</FieldDescription> : null}
+        </Field>
       ) : null}
 
       {partType ? (
