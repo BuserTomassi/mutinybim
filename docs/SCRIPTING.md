@@ -152,7 +152,9 @@ returns five worked examples to copy.
 
 With the Architecture add-on enabled, `building.door` stores `fireRating`
 as `arch.fire_rating`. The built-in door schedule reads that value through
-the `fire_rating` column. Import `documents` from `@permitzip/bim-script`
+the `fire_rating` column. Write the unit: `"90 min"`, `"1-hour"` and
+`"1-1/2 hr"` all read as times. Text that does not, such as `"NR"` or a bare
+`"90"`, prints as typed. Import `documents` from `@permitzip/bim-script`
 and call `documents.schedule` inside the layout script's `run(ctx)`.
 
 ```ts

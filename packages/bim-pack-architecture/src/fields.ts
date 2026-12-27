@@ -4,7 +4,7 @@ import { ARCHITECTURE_CLASSES } from "./classes";
 import { isPocketDoor, resolveDoorHanding, resolveDoorOperation, resolveDoorSide } from "./graphics";
 import { asRailing, railingCompliance, railingSpec } from "./railing";
 import { asSweep, sweepLengthMm, sweepSectionSize } from "./sweep";
-import { FIRE_RESISTANCE_RATING } from "./ratings";
+import { fireRatingText } from "./ratings";
 import { valueOf } from "./values";
 
 /**
@@ -89,10 +89,7 @@ export const ARCHITECTURE_FIELD_PROVIDER: FieldProvider = {
       writer: locked("Set the fire rating on the type or in Properties."),
       group: "Ratings",
       deps: READS_TYPE,
-      read: (el, ctx) => {
-        const hours = FIRE_RESISTANCE_RATING.read?.(el, ctx.elements) ?? null;
-        return hours === null ? null : (FIRE_RESISTANCE_RATING.format?.(hours) ?? `${hours} h`);
-      },
+      read: (el, ctx) => fireRatingText(el, ctx.elements),
     },
     { path: "type", label: "Type", classes: ARCHITECTURE_CLASS_IDS, valueType: "text", writer: locked("Pick another type in Properties."), group: "Identity", deps: READS_TYPE, read: (el, ctx) => typeNameOf(el, ctx.elements) },
     { path: "function", label: "Wall function", classes: ["arch.wall"], valueType: "text", writer: locked("Set the wall function on the type."), group: "Identity", deps: READS_TYPE, read: (el, ctx) => enumWords(valueOf(el, ctx.elements, WALL_FUNCTION_KEY)) },

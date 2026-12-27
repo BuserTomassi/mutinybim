@@ -45,7 +45,11 @@ describe("ratingState on doors", () => {
     expect(withPackSet(set, () => ratingState(m.elements, m.elements["D-1"]!))).toEqual({ s: "unrated" });
   });
 
-  it.each(["45-minute", "20-min", "3/4 hr", "20 min.", "1 1/2 hr", "90 mins"])("%s doesn't read", (text) => {
+  it.each([["45-minute", 0.75], ["1-hour", 1], ["20-min", 20 / 60], ["3/4 hr", 0.75], ["20 min.", 20 / 60], ["1 1/2 hr", 1.5], ["90 mins", 1.5]] as const)("%s reads as a time", (text, hours) => {
+    expect(stateOf(text)).toEqual({ s: "rated", hours });
+  });
+
+  it.each(["C-label", "rated", "1-1/0 hr", "45 min / 1 h"])("%s doesn't read", (text) => {
     expect(stateOf(text)).toEqual({ s: "unreadable", key: "arch.fire_rating", raw: text });
   });
 
@@ -112,5 +116,5 @@ describe("review fixes to the rating reader", () => {
 describe("isUnratedLike", () => {
   it.each([undefined, null, false, 0, -0, "", "NR", "0 hours"])("%j is unrated-like", (v) => expect(isUnratedLike(v)).toBe(true));
   // Review fix: a negative number is a value that doesn't read, not an "unrated" sentinel.
-  it.each([true, 1, -1, -0.5, "1 hr", Number.NaN, "45-minute"])("%j is not", (v) => expect(isUnratedLike(v)).toBe(false));
+  it.each([true, 1, -1, -0.5, "1 hr", Number.NaN, "C-label"])("%j is not", (v) => expect(isUnratedLike(v)).toBe(false));
 });

@@ -169,7 +169,7 @@ export function openingsShowcaseCommands(options: ShowcaseOptions): readonly Rec
     cabinet("in-swing", x + 1300, y - 13500),
     cabinet("clear", x + 2260, y - 13500),
     // 0.10.0 (#358): a rolling door in the same rated wall, with no library fields: the rating rule reads it like the others.
-    door(5, 3000, { "architecture.door_operation": "ROLLINGUP", "arch.fire_rating": "45 min", "openings.hardware_set": set("exterior") }),
+    door(5, 3000, { "architecture.door_operation": "ROLLINGUP", "arch.fire_rating": "45-minute", "openings.hardware_set": set("exterior") }),
     // 0.10.1: the set of the door people can work in the Showcase (G-455), designated an exit so the one-motion rule reads its deadbolt.
     // Like that door it is left hand reverse: from the key side its hinges are on the left and it opens toward you, the way people leave.
     door(6, 6000, { "architecture.door_operation": "SINGLE_SWING_LEFT", "architecture.door_handing": "LHR", "host.side": -1, "arch.fire_rating": "60 min", "openings.egress_door": true, "openings.egress_direction": "OUTWARD", [OCCUPANT_LOAD_KEY]: 20, "openings.hardware_set": set("working") }),
@@ -179,7 +179,7 @@ export function openingsShowcaseCommands(options: ShowcaseOptions): readonly Rec
     { type: "create_text_note", itemId: `${p}-rating-handover-note`, ownerId: `${p}-sheet`, at: { x: 24, y: 24 }, width: 270, textSize: 4,
       paragraphs: [
         { runs: [{ text: "RATING HANDOVER — SYNTHETIC EXAMPLE", bold: true }] },
-        { runs: [{ text: "OP-2 is marked NR (explicit). OP-3 has no rating annotation. Neither is a rated duration." }] },
+        { runs: [{ text: "OP-2 is marked NR (explicit), and the schedule prints it as typed. OP-3 has no rating annotation. Neither is a rated duration." }] },
         { runs: [{ text: "The rating handover read reports the annotation source. The reviewer supplies the reading method, if known." }] },
       ] },
     {

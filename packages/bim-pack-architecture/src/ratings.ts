@@ -1,4 +1,6 @@
-import { type RatingKindRow } from "@permitzip/bim-kernel/rated-routes";
+import type { BimElement } from "@permitzip/bim-kernel";
+import { formatRating, type RatingKindRow } from "@permitzip/bim-kernel/rated-routes";
+import { readDurationText } from "@permitzip/bim-units";
 import { ACOUSTIC_RATING_KEY, SMOKE_BARRIER_KEY } from "./parameters";
 import { valueOf } from "./values";
 
@@ -11,15 +13,11 @@ import { valueOf } from "./values";
 export const FIRE_RESISTANCE_KEY = "arch.fire_resistance";
 export const DOOR_FIRE_RATING_KEY = "arch.fire_rating";
 
-/** "90 min", "1-1/2 hr", "2 h", "1" (hours) as hours; null when it doesn't read as a time. */
+/** "90 min", "1-hour", "3/4 hr", "2" (no unit reads as hours) as hours; null when it doesn't read as a time. */
 export function ratingHours(text: string): number | null {
-  const m = /^\s*(\d+(?:\.\d+)?)(?:-(\d+)\/(\d+))?\s*(min|minutes?|h|hr|hrs|hours?)?\s*$/i.exec(text);
-  if (!m) return null;
-  const whole = Number(m[1]);
-  const frac = m[2] && m[3] ? Number(m[2]) / Number(m[3]) : 0;
-  const value = whole + frac;
-  if (!Number.isFinite(value)) return null;
-  return /^min/i.test(m[4] ?? "") ? value / 60 : value;
+  const read = readDurationText(text);
+  if (read.s === "minutes") return read.minutes / 60;
+  return read.s === "no_unit" ? read.number : null;
 }
 
 export const FIRE_RESISTANCE_RATING: RatingKindRow = {
@@ -37,6 +35,25 @@ export const FIRE_RESISTANCE_RATING: RatingKindRow = {
   },
   format: (h) => (h < 1 ? `${Math.round(h * 60)}-minute` : `${h}-hour`),
 };
+
+/**
+ * The fire rating as a schedule prints it: in the kind's words when it reads as a time ("1-hour"), else the text as
+ * typed, so a rating nobody could read never looks like no rating. Text above the top level also prints as typed:
+ * "90" stays "90", not "90-hour".
+ */
+export function fireRatingText(el: BimElement, elements: Readonly<Record<string, BimElement>>): string | null {
+  const hours = FIRE_RESISTANCE_RATING.read(el, elements);
+  const top = FIRE_RESISTANCE_RATING.levels?.at(-1);
+  // A number under the hours key is hours by definition; only typed text can be missing its unit.
+  const inHours = hours !== null && valueOf(el, elements, FIRE_RESISTANCE_KEY) === hours;
+  if (hours !== null && (inHours || top === undefined || hours <= top)) return formatRating(FIRE_RESISTANCE_RATING, hours);
+  const keys = hours === null ? FIRE_RESISTANCE_RATING.parameterKeys : [DOOR_FIRE_RATING_KEY];
+  for (const key of keys) {
+    const typed = valueOf(el, elements, key);
+    if (typeof typed === "string" && typed.trim() !== "") return typed.trim();
+  }
+  return null;
+}
 
 export const SMOKE_BARRIER_RATING: RatingKindRow = {
   id: "smoke_barrier",
