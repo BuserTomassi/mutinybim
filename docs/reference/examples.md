@@ -34770,10 +34770,10 @@ export default defineScript({
   reads: { all: true, calc: ["mech.thermal_design_day_loads", "mech.unit_selection"] },
   parameters: {
     design_rh: { type: "number", label: "Room design humidity, %", default: 50 },
-    accepted_rh: { type: "number", label: "Highest accepted room humidity, %", default: 60 },
+    rh_limit: { type: "number", label: "Room humidity limit, %", default: 60 },
     reheat_setpoint: { type: "number", label: "Humidity that calls for reheat, %", default: 55 },
   },
-  run(ctx, { design_rh, accepted_rh, reheat_setpoint }) {
+  run(ctx, { design_rh, rh_limit, reheat_setpoint }) {
     // A model with no weather yet gets a synthetic site; one with its own keeps it.
     if (thermal.compileEpJson(ctx).summary.defaultDesignDays) {
       building.setSiteLocation(ctx, {
@@ -34826,7 +34826,7 @@ export default defineScript({
     // 4. The selection, at the site's design conditions. It passes only when the published tables cover the coil's real entering air.
     const selection = mechanical.selectUnit(ctx, {
       unit: unit.id,
-      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: accepted_rh, humiditySetpointPct: reheat_setpoint },
+      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: rh_limit, maxRelativeHumiditySource: "example value", humiditySetpointPct: reheat_setpoint },
       outdoorAir: 250,
       roomLoad: { sensible, latent },
       fan: { watts: 900, position: "blow_through", stageWatts: [{ stage: 1, watts: 350 }] },
@@ -44731,7 +44731,7 @@ export default defineScript({
 
 ## A rooftop unit's cooling tables as the maker prints them, with estimated cells marked
 
-Two classrooms on a made-up two-stage rooftop unit. Its catalog tables are blank where the wet bulb would be above the dry bulb, print subcooling at 80 °F and hot gas reheat at 75 °F entering dry bulb with the coil's bypass factors, and have many reheat rows with sensible below zero. One impossible row is left out and estimated. Reports what isn't the maker's own (PartBuilder.coolingTableReport), what the unit selection and the load report say about it, and the reheat EnergyPlus runs from a humidity setpoint stated only in the sequence. Sheet M-615 prints the tables live with the cells marked.
+Two classrooms on a made-up two-stage rooftop unit. Its catalog tables are blank where the wet bulb would be above the dry bulb, print subcooling at 80 °F and hot gas reheat at 75 °F entering dry bulb with the coil's bypass factors, and have many reheat rows with sensible below zero. One impossible row is left out and estimated. Stage 1 runs 1.8% under its table's lowest airflow, so the table is held there and marked not verified. Reports what isn't the maker's own (PartBuilder.coolingTableReport), what the unit selection and the load report say about it, and the reheat EnergyPlus runs from a humidity setpoint stated only in the sequence. Sheet M-615 prints the tables live with the cells marked.
 
 Run it: `npm run example -- published-cooling-tables`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/published-cooling-tables.ts`](../../packages/bim-script/examples/published-cooling-tables.ts).
 
@@ -44751,6 +44751,11 @@ Run it: `npm run example -- published-cooling-tables`, or paste it to an assista
  * - one row here prints a sensible capacity above the total, which can't be
  *   right. It is left out, and `extrapolateMissing` works it out from the rows
  *   beside it. It stays marked as an estimate wherever it is read.
+ *
+ * Stage 1 runs at 1,080 cfm, 1.8% under the lowest airflow printed for it. A
+ * table is held at its nearest printed airflow up to 3% outside, never carried
+ * past it, and the result is marked as not verified. Farther out, the unit is
+ * refused until its airflow is corrected or the maker's rows are added.
  *
  * `coolingTableReport()` says what in the tables isn't the maker's own. So do
  * `mechanical.selectUnit`, the load calculation report, the warnings of
@@ -44774,11 +44779,11 @@ const at = (x: number, y: number) => ({ x: ft(2600 + x), y: ft(1500 + y) });
 
 const WET_BULB = [62, 67, 72, 77];
 const OUTDOOR = [85, 95, 105];
-/** Two compressor stages. The bypass factor is the share of the air that passes the coil untouched. */
-interface Stage { readonly airflowCfm: number; readonly btuh: number; readonly bypassFactors: Readonly<Record<number, number>> }
+/** Two compressor stages: the middle airflow of each table, and the one the unit runs at. The bypass factor is the share of the air that passes the coil untouched. */
+interface Stage { readonly airflowCfm: number; readonly runsAtCfm: number; readonly btuh: number; readonly bypassFactors: Readonly<Record<number, number>> }
 const STAGES: readonly Stage[] = [
-  { airflowCfm: 1300, btuh: 38_000, bypassFactors: { 1100: 0.05, 1300: 0.06, 1500: 0.08 } },
-  { airflowCfm: 1900, btuh: 60_000, bypassFactors: { 1600: 0.06, 1900: 0.08, 2200: 0.11 } },
+  { airflowCfm: 1300, runsAtCfm: 1080, btuh: 38_000, bypassFactors: { 1100: 0.05, 1300: 0.06, 1500: 0.08 } },
+  { airflowCfm: 1900, runsAtCfm: 1900, btuh: 60_000, bypassFactors: { 1600: 0.06, 1900: 0.08, 2200: 0.11 } },
 ];
 
 /** Made-up rows at the dry bulbs a table is printed at, in hundreds of Btu/h. `share` of the cooling comes back from the reheat coil as heat. */
@@ -44803,7 +44808,7 @@ function rooftopUnit() {
     basis: "gross",
     source: "Made-up catalog table CAT-EXAMPLE, not a manufacturer's data",
     stages: STAGES.map((stage) => ({
-      airflowCfm: stage.airflowCfm,
+      airflowCfm: stage.runsAtCfm,
       rows: printed(stage, [75, 80, 85]),
       subcooling: { rows: printed(stage, [80], 0.25), dryBulbCorrection: { tableDryBulbF: 80, bypassFactors: stage.bypassFactors } },
       hotGasReheat: {

@@ -5,7 +5,9 @@
  * tied to the model. When its element is hidden in the view or deleted, the
  * print leaves it off, and the check says so instead of leaving a silent gap.
  * On a plan or a section a dimension that lost its element still prints, at
- * the place it last had, so the check says it can be wrong.
+ * the place it last had, so the check says it can be wrong. A tag in a section
+ * whose element is outside the view prints without its leader, and the check
+ * says that too.
  */
 import { type ModelState, type View3dCamera } from "@permitzip/bim-kernel";
 import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
@@ -107,5 +109,27 @@ describe("annotation-lost-anchor on a plan", () => {
   it("fires when an element it follows is deleted", () => {
     const m = commit(plan(), { type: "delete_elements", ids: ["g-2"], policy: "refuse" });
     expect(lost(m)).toEqual([expect.stringContaining("which it follows, was deleted")]);
+  });
+});
+
+describe("annotation-lost-anchor on a section", () => {
+  /** Two walls 20 ft apart, tagged in a section whose crop reaches `right`. */
+  function section(right: number): ModelState {
+    let m = commit(createDemoModel(), { type: "create_level", levelId: "lvl-1", name: "Level 1", elevationMm: 0 });
+    for (const [id, x] of [["w-a", 0], ["w-b", 20 * FT]] as const)
+      m = commit(m, { type: "create_element", kind: "wall", elementId: id, levelId: "lvl-1", placement: { kind: "line", start: { x, y: 0 }, end: { x: x + 5 * FT, y: 0 } }, size: { heightMm: 10 * FT, thicknessMm: 200 } });
+    m = commit(m, { type: "create_view", viewId: "v-s", name: "Section A", viewType: "section", crop: { min: { x: -5 * FT, y: 0 }, max: { x: right, y: 15 * FT } }, props: { scale: 48, section: { start: { x: 0, y: -5 * FT }, end: { x: 25 * FT, y: -5 * FT }, depthMm: 10 * FT, direction: 1 } } });
+    for (const id of ["w-a", "w-b"]) m = commit(m, { type: "add_drawing_item", itemId: `t-${id}`, ownerId: "v-s", shape: "tag", points: [{ x: 8 * FT, y: 12 * FT }], tag: { elementId: id, template: "mark", leader: true } });
+    return m;
+  }
+
+  it("near miss: tags whose elements the section shows raise nothing", () => {
+    expect(lost(section(30 * FT))).toEqual([]);
+  });
+
+  it("fires for the tag whose element is outside the crop, and only for it", () => {
+    const found = engineFor(section(12 * FT)).check({ config: config({ ruleset: "documents" }) }).filter((f) => f.rule === "annotation-lost-anchor");
+    expect(found.map((f) => f.elementIds)).toEqual([["t-w-b", "v-s", "w-b"]]);
+    expect(found[0]?.message).toMatch(/^A tag on Section A prints without its leader: the view shows none of .+, which it points at$/);
   });
 });

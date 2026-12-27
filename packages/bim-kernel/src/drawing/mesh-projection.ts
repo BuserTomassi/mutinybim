@@ -95,6 +95,48 @@ export function meshEdges(localPositions: ArrayLike<number>, indices: Uint32Arra
   return out;
 }
 
+const closedMeshes = new WeakMap<Uint32Array, boolean>();
+
+/**
+ * Whether a mesh has an inside, so a cut through it can be filled: every edge of a triangle is met, the other way
+ * round, by an edge of another. Edges are matched by where they are. A body whose faces keep their own corners (a
+ * flat-shaded sweep and its end caps) shares no corner by number and is closed all the same; an open sheet or a tube
+ * without its ends is not. Worked out once per index buffer, as the edges are.
+ */
+export function meshIsClosed(mesh: WorldMesh): boolean {
+  if (mesh.closed) return true;
+  if (mesh.surface || mesh.edges.length === 0) return false;
+  const hit = closedMeshes.get(mesh.indices);
+  if (hit !== undefined) return hit;
+  const closed = openEdgesMeet(mesh);
+  closedMeshes.set(mesh.indices, closed);
+  return closed;
+}
+
+function openEdgesMeet({ positions, indices, edges }: WorldMesh): boolean {
+  const places = new Map<string, number>();
+  const placeOf = (i: number): number => {
+    const key = `${positions[3 * i]},${positions[3 * i + 1]},${positions[3 * i + 2]}`;
+    const place = places.get(key) ?? places.size;
+    places.set(key, place);
+    return place;
+  };
+  // How many more triangles run along each pair of places one way than the other.
+  const runs = new Map<string, number>();
+  for (const e of edges) {
+    if (e.t1 >= 0) continue;
+    const a = placeOf(e.a);
+    const b = placeOf(e.b);
+    if (a === b) continue;
+    const forward = [0, 1, 2].some((k) => indices[3 * e.t0 + k] === e.a && indices[3 * e.t0 + ((k + 1) % 3)] === e.b);
+    const key = a < b ? `${a},${b}` : `${b},${a}`;
+    const left = (runs.get(key) ?? 0) + (forward === a < b ? 1 : -1);
+    if (left === 0) runs.delete(key);
+    else runs.set(key, left);
+  }
+  return runs.size === 0;
+}
+
 export function worldTriNormal(mesh: WorldMesh, t: number): RunPoint {
   return triNormal(mesh.positions, mesh.indices, t);
 }

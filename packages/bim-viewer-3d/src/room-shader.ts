@@ -8,7 +8,7 @@
  */
 import * as THREE from "three";
 import { CELL_M, FOOT_M, HEAD_M } from "./room-cover";
-import { HEIGHT_STEP_M, MAP_HEIGHT, MAP_WIDTH, ROOM_TEXELS, SIDE, TABLE_ROW, type RoomMap } from "./room-map";
+import { EDGE_BEFORE_M, EDGE_HIGH_STEP_M, EDGE_REACH_STEP_M, EDGE_ROW, EDGE_STEP_M, EDGE_TEXELS, HEIGHT_STEP_M, MAP_HEIGHT, MAP_WIDTH, MOST_EDGES_OF_ROOM, ROOM_TEXELS, SIDE, TABLE_ROW, type RoomMap } from "./room-map";
 
 /** Looked up this far out from a surface, metres. */
 const OUT_M = 0.15;
@@ -21,7 +21,7 @@ const READ = /* glsl */ `
 uniform highp sampler2D probesSH[ NUM_LIGHT_PROBE_GRIDS ];
 // The first cell of the map and the height storeys are looked up from.
 uniform vec3 probesMin[ NUM_LIGHT_PROBE_GRIDS ];
-// x: 1 while rooms have a light of their own. y: how much of the surroundings' light and reflections stays in them.
+// x: 1 while rooms have a light of their own. y: how much of the surroundings' light and reflections stays in them. z: 1 while they can differ in light.
 uniform vec3 probesMax[ NUM_LIGHT_PROBE_GRIDS ];
 uniform vec3 probesResolution[ NUM_LIGHT_PROBE_GRIDS ];
 
@@ -80,6 +80,41 @@ ivec2 roomAt( const in vec3 surface, const in vec3 facing, out float open ) {
 	return row;
 }
 
+ivec4 edgeTexel( const in int at ) {
+	return ivec4( texelFetch( probesSH[ 0 ], ivec2( at % ${MAP_WIDTH}, ${EDGE_ROW} + at / ${MAP_WIDTH} ), 0 ) * 255.0 + 0.5 );
+}
+
+// Near where a room is open to another, its light goes over to what both have on the line between them.
+void meetRooms( const in vec3 surface, const in vec3 facing, const in ivec2 row, inout vec3 above, inout vec3 below ) {
+	ivec4 ground = ivec4( texelFetch( probesSH[ 0 ], row + ivec2( 3, 0 ), 0 ) * 255.0 + 0.5 );
+	int count = min( ground.a >> 4, ${MOST_EDGES_OF_ROOM} );
+	if ( count == 0 ) return;
+	int first = ( ground.b + ( ground.a & 15 ) * 256 ) * ${EDGE_TEXELS};
+	vec3 at = surface + facing * ${f(OUT_M)};
+	at.xz -= probesMin[ 0 ].xz * ${f(CELL_M)};
+	at.y -= probesMin[ 0 ].y + float( ground.r + ground.g * 256 ) * 0.01;
+	float sum = 1.0;
+	for ( int i = 0; i < count; i ++ ) {
+		int edge = first + i * ${EDGE_TEXELS};
+		ivec4 one = edgeTexel( edge ), two = edgeTexel( edge + 1 ), high = edgeTexel( edge + 2 );
+		if ( high.b == 0 ) continue;
+		vec2 from = vec2( one.rb + one.ga * 256 ) * ${f(EDGE_STEP_M)} - ${f(EDGE_BEFORE_M)}, to = vec2( two.rb + two.ga * 256 ) * ${f(EDGE_STEP_M)} - ${f(EDGE_BEFORE_M)};
+		vec2 run = to - from, off = at.xz - from;
+		off -= run * saturate( dot( off, run ) / max( dot( run, run ), 1e-4 ) );
+		float past = max( max( float( high.r ) * ${f(EDGE_HIGH_STEP_M)} - at.y, at.y - float( high.g ) * ${f(EDGE_HIGH_STEP_M)} ), 0.0 );
+		float near = saturate( 1.0 - length( vec3( off, past ) ) / ( float( high.b ) * ${f(EDGE_REACH_STEP_M)} ) );
+		if ( near == 0.0 ) continue;
+		near *= near;
+		// On the line itself it is all there is, so both rooms are alike there, whatever else is near.
+		float share = near / max( 1.0 - near, 1e-4 );
+		above += share * roomLightOf( texelFetch( probesSH[ 0 ], ivec2( ( edge + 3 ) % ${MAP_WIDTH}, ${EDGE_ROW} + ( edge + 3 ) / ${MAP_WIDTH} ), 0 ) );
+		below += share * roomLightOf( texelFetch( probesSH[ 0 ], ivec2( ( edge + 4 ) % ${MAP_WIDTH}, ${EDGE_ROW} + ( edge + 4 ) / ${MAP_WIDTH} ), 0 ) );
+		sum += share;
+	}
+	above /= sum;
+	below /= sum;
+}
+
 #endif
 `;
 
@@ -87,9 +122,12 @@ ivec2 roomAt( const in vec3 surface, const in vec3 facing, out float open ) {
 const FIND = /* glsl */ `
 float roomOpen = 1.0;
 ivec2 roomRow = ivec2( - 1 );
+vec3 roomPlace, roomFacing;
 #if NUM_LIGHT_PROBE_GRIDS > 0
 if ( probesMax[ 0 ].x > 0.0 ) {
-	roomRow = roomAt( ( ( vec4( geometryPosition, 1.0 ) - viewMatrix[ 3 ] ) * viewMatrix ).xyz, transformNormalByInverseViewMatrix( nonPerturbedNormal, viewMatrix ), roomOpen );
+	roomPlace = ( ( vec4( geometryPosition, 1.0 ) - viewMatrix[ 3 ] ) * viewMatrix ).xyz;
+	roomFacing = transformNormalByInverseViewMatrix( nonPerturbedNormal, viewMatrix );
+	roomRow = roomAt( roomPlace, roomFacing, roomOpen );
 }
 #endif
 `;
@@ -109,6 +147,7 @@ if ( roomRow.x >= 0 ) {
 	// Else it has no light of its own, and keeps the scene's.
 	if ( roomSky.a > 0.0 ) {
 		vec3 roomAbove = roomLightOf( roomSky ), roomBelow = roomLightOf( texelFetch( probesSH[ 0 ], roomRow + ivec2( 1, 0 ), 0 ) );
+		if ( probesMax[ 0 ].z > 0.0 ) meetRooms( roomPlace, roomFacing, roomRow, roomAbove, roomBelow );
 		irradiance = mix( roomBelow, roomAbove, 0.5 + 0.5 * transformNormalByInverseViewMatrix( geometryNormal, viewMatrix ).y );
 		iblIrradiance *= probesMax[ 0 ].y;
 		#if defined( RE_IndirectSpecular ) && defined( STANDARD )
@@ -175,6 +214,11 @@ export class RoomLightGrid extends THREE.Light {
   /** How much of the surroundings' light and reflections is left in rooms, 0 to 1. */
   set keep(share: number) {
     this.boundingBox.max.y = share;
+  }
+
+  /** Whether one room can have another light than the next. By day all have the same. */
+  set differ(on: boolean) {
+    this.boundingBox.max.z = on ? 1 : 0;
   }
 
   /** Have what is new in the map on the graphics card with the next picture. True when there was something. */

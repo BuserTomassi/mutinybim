@@ -19,7 +19,7 @@ import {
 import {
   COOLING_SOLAR_HOURS,
   coolingModeTables,
-  coolingTableEstimates,
+  coolingTableCautions,
   roomGainSchedulesByKind,
   DEFAULT_SUPPLY_FAN,
   extractThermalEnvelopeAndAssumptions,
@@ -345,7 +345,7 @@ export function buildLoadCalculationReport(model: ModelState, options: LoadRepor
   for (const { unit } of served) {
     const type = elements[unit.typeId];
     const { tables } = type?.kind === "part_type" ? readCoolingCapacityTables({ def: type.definition, values: unit.values }) : { tables: null };
-    for (const words of tables ? coolingModeTables(tables).flatMap((t) => coolingTableEstimates(t, metric) ?? []) : []) estimated.set(words, [...(estimated.get(words) ?? []), unit.mark || unit.id]);
+    for (const words of tables ? coolingModeTables(tables).flatMap((t) => coolingTableCautions(t, metric)) : []) estimated.set(words, [...(estimated.get(words) ?? []), unit.mark || unit.id]);
   }
   for (const [words, marks] of estimated) add("equipment", `Capacity table, ${words}. Get these values from the maker before you select the unit on them.`, marks);
   const byReason = new Map<string, string[]>();

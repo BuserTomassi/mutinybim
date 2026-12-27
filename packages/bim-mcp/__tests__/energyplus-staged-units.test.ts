@@ -187,8 +187,8 @@ describe("energyplus-staged-units", () => {
       const type = elementsOfKind(from.elements, "part_type").find((e) => String(e.id) === "example.staged-rtu");
       return (type?.definition.curves ?? {}) as unknown as Record<string, Table>;
     };
-    /** Every minute a compressor runs, the coil's total and sensible against the published table read by hand, W. */
-    const againstTheTable = (ran: Ran, from: ModelState, days: readonly string[]) => {
+    /** Every minute a compressor runs, the coil's total and sensible against the published table read by hand at the stage's airflow, W. */
+    const againstTheTable = (ran: Ran, from: ModelState, days: readonly string[], stage1Cfm = 1300) => {
       const n = nodes(ran.doc);
       const seen: Record<string, { minutes: number; totalOff: number; sensibleOff: number; airOff: number; leastSensible: number }> = {};
       for (const i of days.flatMap((day) => ran.steps(day))) {
@@ -196,7 +196,7 @@ describe("energyplus-staged-units", () => {
         const [, kind, stage] = /^(.*)_stage_(\d)$/.exec(mode) ?? [];
         if (!stage) continue;
         const [t, w, m] = [ran.at(n.into, T, i), ran.at(n.into, W, i), ran.at(n.into, M, i)];
-        const at = [stage === "1" ? 1300 : 1900, F(wetBulb(t, w, ran.at("Environment", "Site Outdoor Air Barometric Pressure", i))), F(t), F(ran.at("Environment", "Site Outdoor Air Drybulb Temperature", i))];
+        const at = [stage === "1" ? stage1Cfm : 1900, F(wetBulb(t, w, ran.at("Environment", "Site Outdoor Air Barometric Pressure", i))), F(t), F(ran.at("Environment", "Site Outdoor Air Drybulb Temperature", i))];
         const [total, sensible] = ["total", "sensible"].map((q) => { const table = published(from)[`${kind}_${q}_capacity_stage_${stage}`]; return table ? byHand(table, at) : null; });
         // Past the table's edge, or next to a cell it doesn't print.
         if (total === null || total === undefined || sensible === null || sensible === undefined) continue;
@@ -279,6 +279,24 @@ describe("energyplus-staged-units", () => {
       // Hot gas reheat puts back more sensible heat than it takes out: the air leaves warmer.
       expect(seen.hot_gas_reheat_stage_2!.leastSensible).toBeLessThan(-500);
       expect(seen.cooling_stage_1!.leastSensible).toBeGreaterThan(5000);
+    });
+
+    it("gives a stage just under its table the table's lowest airflow, moves its own air, and counts the hours", () => {
+      // Stage 1's table is printed from 1,105 cfm, and the unit moves 1,090: 1.4% under.
+      const low = withType(model, (d) => ({ ...d, typeValues: { ...d.typeValues, cooling_stage_1_airflow_cfm: 1090 } }));
+      const ran = simulate(low, {}, watchAll);
+      const seen = againstTheTable(ran, low, ["HUMID", "SUMMER"], 1105);
+      const stage1 = Object.entries(seen).filter(([mode]) => mode.endsWith("_1"));
+      expect(stage1.map(([mode]) => mode).sort()).toEqual(["cooling_stage_1", "hot_gas_reheat_stage_1", "subcooling_stage_1"]);
+      for (const [mode, x] of stage1) expect([mode, x.minutes > 20, x.totalOff < 1, x.sensibleOff < 2, x.airOff < 0.01]).toEqual([mode, true, true, true, true]);
+      const [n, was] = [nodes(ran.doc), nodes(main.doc)];
+      const flow = (r: Ran, into: string): number => { const i = r.steps("SUMMER").find((step) => r.mode(step) === "cooling_stage_1"); return r.at(into, M, i ?? 0); };
+      expect(flow(ran, n.into) / flow(main, was.into)).toBeCloseTo(1090 / 1300, 5);
+      const summer = dayOf(ran.units, "SUMMER");
+      const hours = Object.entries(summer.hoursByMode).reduce((sum, [mode, h]) => sum + (mode.endsWith("_stage_1") ? h : 0), 0);
+      expect(summer.heldAtTableEdge.airflowHours).toBeCloseTo(hours, 2);
+      expect(summer.heldAtTableEdge.hours).toBeGreaterThanOrEqual(summer.heldAtTableEdge.airflowHours ?? Infinity);
+      expect(dayOf(main.units, "SUMMER").heldAtTableEdge).not.toHaveProperty("airflowHours");
     });
 
     /** The control room's water over each day: what is given off less what the unit takes, against what the room stores. Kilograms. */

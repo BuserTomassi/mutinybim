@@ -353,6 +353,45 @@ describe("A unit run in whole stages", () => {
     expect(readStagedUnitsResult({ ...stagedUnits!, units: [{ ...unit!, controlZoneName: "gone" }] }, fakeRun(stagedUnits!))).toMatchObject({ units: [], notes: [expect.stringMatching(/reports nothing for 101 Office/)] });
   });
 
+  // The example's stage 1 table is printed from 1,105 to 1,495 cfm.
+  const stage1At = (cfm: number) => withType(model, (d) => ({ ...d, typeValues: { ...d.typeValues, cooling_stage_1_airflow_cfm: cfm } }));
+
+  it("runs a stage whose airflow is just under its table, held at the table's edge, and says so everywhere", () => {
+    const low = stage1At(1090);
+    const { stagedUnits, watchedElementIds, warnings, epJson } = compile(low);
+    const [unit] = stagedUnits!.units;
+    const says = /^cooling stage 1: it runs at 1,090 cfm, 1\.4% under the lowest airflow in its table\. Its capacity is held at the table's 1,105 cfm\./;
+    expect(unit!.limits).toContainEqual(expect.stringMatching(says));
+    expect(warnings).toContainEqual(expect.stringContaining("RTU-S1: cooling stage 1: it runs at 1,090 cfm"));
+    expect(unit!.airflowHeld).toEqual([{ stage: 1, mode: "cooling" }, { stage: 1, mode: "subcooling" }, { stage: 1, mode: "hot_gas_reheat" }]);
+    // The capacity is the 1,105 cfm rows', and the air is the unit's own 1,090.
+    const tables = (from: ModelState) => (compile(from).epJson as unknown as Doc)["Table:Lookup"];
+    expect(tables(low)).toEqual(tables(stage1At(1105)));
+    const lines = Object.values((epJson as unknown as Doc)["EnergyManagementSystem:Program"]?.Staged1_Control ?? {})[0] as { program_line: string }[];
+    expect(lines.map((l) => l.program_line).join("\n")).toContain(`Flow = ${Number((1090 * 0.0004719474432 * standardAirDensity(160 * 0.3048)).toFixed(8))}`);
+
+    // Every hour of stage 1 leans on the edge, and is counted with the table's other edges.
+    const result = readStagedUnitsResult(stagedUnits, fakeRun(stagedUnits!));
+    expect(dayOf(result?.units ?? [], "SUMMER").heldAtTableEdge).toMatchObject({ hours: 0.333, airflowHours: 0.267, wetBulbHours: 0.067 });
+    let saved = low;
+    for (const command of stagedUnitCommands(low, { status: "succeeded", engineVersion: "26.1.0", watchedElementIds, stagedUnits: result! }, { ranAt: "2026-01-01T00:00:00.000Z" })) {
+      const next = withUpgradePolicy(() => true, () => executeCommand(saved, command));
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      saved = next.model;
+    }
+    const read = savedStagedRun(saved, dayOf(result?.units ?? [], "SUMMER").equipmentId);
+    expect(read.days[0]!.values).toMatchObject({ hours_held_at_table_edge: 0.333, hours_held_at_table_airflow: 0.267 });
+    expect(read.notes).toContainEqual(expect.stringMatching(says));
+    // The ordinary run of the same unit says it too.
+    expect(compileModelToEpJson(low, { hvacMode: "auto" }).warnings[0]).toMatch(/^RTU-S1 cooling stage 1: it runs at 1,090 cfm, 1\.4% under/);
+    // A unit inside its tables has none of it.
+    expect(staged()).toMatchObject({ airflowHeld: [] });
+  });
+
+  it("refuses a stage whose airflow is far outside its table, with how far and what to do", () => {
+    expect(refusal(stage1At(1050))).toEqual([expect.stringMatching(/airflow 1,050 cfm is outside the published 1,105 to 1,495 cfm, 5\.0% under the lowest\. .*Correct the stage's airflow, or add the maker's rows for it/)]);
+  });
+
   it("refuses to save a room under a day or hour key or an id the record cannot hold", () => {
     const { stagedUnits, watchedElementIds } = compile();
     const run = readStagedUnitsResult(stagedUnits, fakeRun(stagedUnits!))!;

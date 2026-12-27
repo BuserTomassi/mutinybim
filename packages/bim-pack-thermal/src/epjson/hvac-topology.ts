@@ -64,7 +64,7 @@ import {
   DEHUMIDIFICATION_MODES,
   coolingModeTables,
   coolingTableCoverage,
-  coolingTableEstimates,
+  coolingTableCautions,
   coolingTableNotes,
   fitCoolingStage,
   readCoolingCapacityTables,
@@ -346,7 +346,7 @@ export interface HvacTopologyCompileResult {
   /** The packaged units whose coils, airflows and nodes a run can report. */
   readonly reportSystems: readonly HvacReportSystem[];
   readonly warnings: readonly string[];
-  /** Those of `warnings` that name estimated cells in a unit's capacity tables. A reader who sees only the first few warnings must see these. */
+  /** Those of `warnings` that name estimated cells in a unit's capacity tables, or a stage that runs outside them. A reader who sees only the first few warnings must see these. */
   readonly estimateWarnings: readonly string[];
   /** Those that name rooms with exhaust and no supply air: a load the simulation leaves out, so they must be seen too. */
   readonly exhaustOnlyWarnings: readonly string[];
@@ -2082,7 +2082,7 @@ export function compileHvacTopologyToEpJson(
     const modeTables = operation.tables ? coolingModeTables(operation.tables) : [];
     const ofUnit = (note: string): string => `${rp.part.mark || rp.part.id} ${note}.`;
     warnings.push(...modeTables.flatMap(coolingTableNotes).map(ofUnit));
-    estimateWarnings.push(...modeTables.flatMap((t) => coolingTableEstimates(t) ?? []).map(ofUnit));
+    estimateWarnings.push(...modeTables.flatMap((t) => coolingTableCautions(t)).map(ofUnit));
     const table = operation.tables && topFit && stagePlan ? { tables: operation.tables, top: topFit, plan: stagePlan } : undefined;
     const oaFlow = plannedOutdoorAirflow(operation);
     const sizing = dxSizing(rp, {

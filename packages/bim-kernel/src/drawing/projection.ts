@@ -3,7 +3,7 @@ import type { RunPoint } from "../routing/types";
 import { seenCut } from "../section-cut";
 import type { DetailLevel } from "../documents";
 import type { Vec2 } from "../types";
-import { evenOddStrips, meshCutLoops, meshCutSegments, triangleSurface, vertex, worldTriNormal, type WorldMesh } from "./mesh-projection";
+import { evenOddStrips, meshCutLoops, meshCutSegments, meshIsClosed, triangleSurface, vertex, worldTriNormal, type WorldMesh } from "./mesh-projection";
 import { pieceEdgeStretches } from "./piece-seams";
 import type { SurfacePiece } from "../materials/surface";
 import type { ElementSolid, Piece } from "./solids";
@@ -304,6 +304,11 @@ function faceOf(owner: string, piece: number, points: readonly ProjPoint[], ligh
   return { owner, piece, poly, ...plane, minU, minV, maxU, maxV, light };
 }
 
+/** What the near plane cuts of a projected body, as faces on that plane. */
+export function cutShapeFaces({ solid, cuts, cutFills }: ProjectedSolid): Face[] {
+  return [...cuts, ...cutFills].flatMap((shape) => faceOf(solid.owner, -2, shape, 1) ?? []);
+}
+
 /** A body must reach this far to both sides of the near plane to be cut by it (one that only touches it is not). */
 const CUT_STRADDLE_MM = 1e-6;
 
@@ -399,13 +404,6 @@ export function projectSolidFaces(solid: ElementSolid, proj: Projector): Face[] 
   return faces;
 }
 
-/** True when every edge of the mesh joins two triangles: a body with an inside, whose section can be filled. */
-function watertight(mesh: WorldMesh): boolean {
-  if (mesh.closed) return true;
-  for (const e of mesh.edges) if (e.t1 < 0) return false;
-  return mesh.edges.length > 0;
-}
-
 function projectMeshFaces(owner: string, mesh: WorldMesh, proj: Projector, faces: Face[]): void {
   const lo = proj.nearMin;
   const hi = proj.nearMax;
@@ -444,14 +442,14 @@ function projectMeshFaces(owner: string, mesh: WorldMesh, proj: Projector, faces
     faces.push({ owner, piece: -2, poly, ...plane, minU, minV, maxU, maxV, light: toward, ...(surface ? { surface } : {}) });
   }
   // The section of a cut body at the near plane, as convex strips. An open sheet has no inside to fill.
-  if (!Number.isFinite(hi) || !watertight(mesh)) return;
+  if (!Number.isFinite(hi)) return;
   let nearest = -Infinity;
   let farthest = Infinity;
   for (const q of projected) {
     if (q.near > nearest) nearest = q.near;
     if (q.near < farthest) farthest = q.near;
   }
-  if (nearest <= hi + CUT_STRADDLE_MM || farthest >= hi - CUT_STRADDLE_MM) return;
+  if (nearest <= hi + CUT_STRADDLE_MM || farthest >= hi - CUT_STRADDLE_MM || !meshIsClosed(mesh)) return;
   const loops = meshCutLoops(mesh.indices, projected, (q) => hi - q.near, lerp).filter((l) => Math.abs(signedArea(l)) > 1);
   for (const strip of evenOddStrips(loops, (u, v) => ({ u, v, near: hi }))) {
     const cap = faceOf(owner, -2, strip, 1);
