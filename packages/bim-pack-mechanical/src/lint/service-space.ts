@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  ceilingCovers, ceilingHeightAtPoint, ceilingsOnLevel, ceilingThicknessMm, clearanceBounds, elementsOfKind, isAnalyticalStandIn, isOpenToStructure, lengthText,
+  areaConvexPieces, ceilingHeightAtPoint, ceilingPlanPieces, ceilingsAlong, ceilingThicknessMm, clearanceBounds, clipPolygonToConvex,
+  elementsOfKind, isAnalyticalStandIn, isOpenToStructure, lengthText, signedPolygonArea,
   mountedGeometry, partBaseMm, partClearances, placeClearance, resolveClearances, resolveElementMaterial, resolveGeometry, unitSystemOf,
   type BimElement, type Ceiling, type ClearanceFace, type PartInstance, type PlacedClearance, type Vec2,
 } from "@permitzip/bim-kernel";
@@ -40,8 +41,6 @@ const TRIED: ReadonlyArray<readonly [face: ClearanceFace, words: string]> = [["f
 /** Steps a trial space slides along a face. */
 const SLIDE_MM = 100;
 const MAX_SLIDES = 40;
-/** Points tried across a space, each way, when looking for a ceiling through it. */
-const CEILING_SAMPLES = 8;
 
 interface Space {
   readonly corners: PlacedClearance["corners"];
@@ -86,28 +85,25 @@ function liftsOut(ctx: RuleContext, ceiling: Ceiling): boolean {
 /** A closed ceiling that passes through the space, unless it has an opening there. Lowest storey first. */
 function ceilingThrough(ctx: RuleContext, part: PartInstance, space: Space): Obstacle | null {
   const levels = ctx.once(`${EQUIPMENT_SERVICE_SPACE_RULE_ID}.levels`, () => elementsOfKind(ctx.model.elements, "level").sort((a, b) => a.elevationMm - b.elevationMm || (a.id < b.id ? -1 : 1)));
-  const [a, b, , d] = space.corners;
-  const points: Vec2[] = [];
-  for (let i = 0; i <= CEILING_SAMPLES; i++) {
-    for (let j = 0; j <= CEILING_SAMPLES; j++) {
-      const s = i / CEILING_SAMPLES, t = j / CEILING_SAMPLES;
-      points.push({ x: a.x + (b.x - a.x) * s + (d.x - a.x) * t, y: a.y + (b.y - a.y) * s + (d.y - a.y) * t });
-    }
-  }
+  const { min, max } = boxOf(space);
+  const middle = (min.y + max.y) / 2;
   for (const level of levels) {
     if (level.elevationMm > space.topMm) break;
-    const closed = ctx.once(`${EQUIPMENT_SERVICE_SPACE_RULE_ID}.closed.${level.id}`, () =>
-      ceilingsOnLevel(ctx.model.elements, level.id).filter((c) => !isOpenToStructure(c) && !liftsOut(ctx, c)).sort((p, q) => (p.id < q.id ? -1 : 1)));
-    for (const ceiling of closed) {
-      if (!ctx.coexists(part.id, ceiling.id)) continue;
+    const nearby = ceilingsAlong(ctx.model.elements, level.id, { x: min.x, y: middle }, { x: max.x, y: middle }, (max.y - min.y) / 2);
+    for (const ceiling of nearby.sort((p, q) => (p.id < q.id ? -1 : 1))) {
+      if (!ctx.coexists(part.id, ceiling.id) || isAnalyticalStandIn(ceiling) || isOpenToStructure(ceiling) || liftsOut(ctx, ceiling)) continue;
       const thickness = ceilingThicknessMm(ceiling);
-      const at = points.filter((p) => {
-        const under = level.elevationMm + ceilingHeightAtPoint(ceiling, p);
-        return under < space.topMm && under + thickness > space.bottomMm;
-      });
-      if (!at.some((p) => ceilingCovers(ceiling, p))) continue;
-      const whole = { ...ceiling, holes: undefined };
-      if (at.some((p) => !ceilingCovers(ceiling, p) && ceilingCovers(whole, p))) continue;
+      // Use the same indexed ceiling pieces as penetration checks. Heights
+      // on a sloping plane reach their extremes at the clipped corners.
+      const crosses = (ring: readonly Vec2[]) => {
+        const overlap = clipPolygonToConvex(ring, space.corners);
+        if (overlap.length < 3 || Math.abs(signedPolygonArea(overlap)) < 1e-6) return false;
+        const heights = overlap.map((p) => level.elevationMm + ceilingHeightAtPoint(ceiling, p));
+        return Math.min(...heights) < space.topMm && Math.max(...heights) + thickness > space.bottomMm;
+      };
+      if (!ceilingPlanPieces(ceiling).some((piece) => crosses(piece.ring))) continue;
+      // This is an opening check. Required hatch size depends on the equipment.
+      if (ceiling.holes?.some((hole) => areaConvexPieces(hole).some(crosses))) continue;
       return { name: ctx.name(ceiling.id), id: ceiling.id };
     }
   }
@@ -120,6 +116,9 @@ function solidsNear(ctx: RuleContext, part: PartInstance, own: Aabb, near: Aabb)
     if (b.elementId === part.id) return false;
     if (b.linked) {
       if (b.linkedKind === "space" || b.linkedKind === "opening" || b.linkedKind === "covering" || b.linkedKind === "furniture") return false;
+      // A deck is never a copy of the unit. Test its real intersection even
+      // when the unit is recessed into it.
+      if (b.linkedKind === "slab" || b.linkedKind === "roof") return true;
       // Only a box and a plan hull are known. One that takes in most of the unit is its copy, or something hollow round it.
       const over = (["x", "y", "z"] as const).map((k) => Math.max(0, Math.min(own.max[k], b.box.max[k]) - Math.max(own.min[k], b.box.min[k])) / Math.max(1, own.max[k] - own.min[k]));
       return over.reduce((share, s) => share * s, 1) < 0.5;
@@ -127,10 +126,6 @@ function solidsNear(ctx: RuleContext, part: PartInstance, own: Aabb, near: Aabb)
     const el = b.elementId === null ? undefined : ctx.model.elements[b.elementId];
     return el !== undefined && el.kind !== "room" && el.kind !== "opening" && !isAnalyticalStandIn(el) && ctx.coexists(part.id, el.id);
   });
-}
-
-function isFloorOrRoof(ctx: RuleContext, b: BodyRecord): boolean {
-  return b.kind === "roof" || b.linkedKind === "slab" || b.linkedKind === "roof" || (b.elementId !== null && ctx.model.elements[b.elementId]?.kind === "slab");
 }
 
 /** What stops the space on one face, or null when it is clear somewhere along it. */
@@ -178,8 +173,9 @@ function checkUnstated(ctx: RuleContext, part: PartInstance, unitBox: Aabb): voi
     max: { x: unitBox.max.x + depth + width, y: unitBox.max.y + depth + width, z: bottom + Math.max(lz, height) },
   };
   const solids = solidsNear(ctx, part, unitBox, near);
-  // A floor or roof the unit stands on or is set into carries the person too, so it stops only a space that reaches below the unit.
-  const beside = solids.filter((b) => !isFloorOrRoof(ctx, b));
+  // A supporting surface stops at the bottom of the trial space and so
+  // fails its strict overlap test. Keep overhead slabs and roofs in the
+  // same geometric test as every other obstruction, on every side.
   const level = ctx.model.elements[part.levelId];
   const blocked: Array<{ readonly where: string; readonly by: Obstacle }> = [];
   /** Whether a space from this elevation up would start under the floor of the unit's own level, drawn or not. */
@@ -200,11 +196,11 @@ function checkUnstated(ctx: RuleContext, part: PartInstance, unitBox: Aabb): voi
       blocked.push({ where, by });
       continue;
     }
-    const by = blockedBy(ctx, part, at(0), reach, beside);
+    const by = blockedBy(ctx, part, at(0), reach, solids);
     if (!by) return;
     // Level with the unit's top instead: a unit high on a wall is worked on from lower down.
     const rise = lz - height;
-    if (!(rise < 0 && underFloor(bottom + rise)) && !blockedBy(ctx, part, at(rise), reach, rise < 0 ? solids : beside)) return;
+    if (!(rise < 0 && underFloor(bottom + rise)) && !blockedBy(ctx, part, at(rise), reach, solids)) return;
     blocked.push({ where, by });
   }
   const units = unitSystemOf(ctx.model);

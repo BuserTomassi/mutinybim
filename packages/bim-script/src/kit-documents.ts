@@ -167,6 +167,7 @@ import {
   type CategoryLineWeights,
   type CategoryOverrides,
   type CropBox3d,
+  type CutFill,
   type CutPattern,
   type DeliverableEvidence,
   type DeliverableMatrix,
@@ -428,7 +429,7 @@ export interface ClassScheduleSpec {
    * False: combine matching/grouped rows into one row with a count column (default true). With `groups`,
    * one row per group; without, elements whose shown cells all match. On such a row a total column (see
    * `totals`, or a column with `total: true`) shows its members' aggregate (sum, or max/min by the field's
-   * rule); any other column shows the members' shared value, or `<varies>` when they differ.
+   * rule); any other column shows the members' shared value, or `<varies>` when they print differently.
    */
   readonly itemize?: boolean;
   /** False omits the automatic Count on combined rows. Explicit count fields are always kept. */
@@ -449,6 +450,7 @@ export interface ScheduleRow {
   readonly element: string;
   /** Every element combined into a grouped (`itemize: false`) row. Absent on itemized rows. */
   readonly elements?: readonly string[];
+  /** A non-total column reads `<varies>` when the members differ, even when their formatted display strings agree. */
   readonly cells: Readonly<Record<string, number | string | boolean | null>>;
   /** Every cell formatted using the schedule's display profile and column unit/precision overrides (e.g. `"2.00 ft"`, `"12'-0\""`). */
   readonly display: Readonly<Record<string, string>>;
@@ -1670,6 +1672,8 @@ export interface ViewChanges {
   readonly viewDepth?: Measure;
   /** Ceiling plans: draw floor-level doors, swings, fixtures, and casework below the cut plane screened for coordination. */
   readonly showFloorUnderlay?: boolean;
+  /** Sections and elevations: fill cut walls, slabs and roofs plain (`"solid"`, the default) or each layer by its own material (`"material"`: its `planCutFill` shade and hatch), at fine detail and 1:50 or larger. */
+  readonly cutFill?: CutFill;
   /**
    * Floor plans: draw the site's aerial/ortho imagery (`rendering.setSiteImageryGeoBounds`) under the
    * linework and print it on the sheets the plan is placed on. `true` shows it at 60% opacity in colour;
@@ -1725,7 +1729,7 @@ export interface ViewChanges {
 const VIEW_CHANGE_OPTIONS = knownOptionKeys<ViewChanges>({
   gridHeadOffsets: true,
   viewTemplate: true, discipline: true, scale: true, cutHeight: true, viewTop: true, viewTopRef: true, browserGroup: true, sortOrder: true,
-  viewBottom: true, viewDepth: true, showFloorUnderlay: true, siteImagery: true, detailLevel: true, visualStyle: true, showLineCodes: true,
+  viewBottom: true, viewDepth: true, showFloorUnderlay: true, cutFill: true, siteImagery: true, detailLevel: true, visualStyle: true, showLineCodes: true,
   offsetStackedRuns: true, stackedRunSpacingMm: true, stackedRunCallout: true, showReferenceDisciplines: true, symbolScale: true, hide: true,
   hideElements: true, showClearanceLabels: true, hideDeviceMarks: true, hideDrafting: true, categoryOverrides: true, cropPolygon: true,
   diagramHints: true, locked: true, references: true,
@@ -2046,6 +2050,7 @@ export interface ViewTemplateSpec {
   readonly showHiddenLines?: boolean;
   readonly hiddenLineCategories?: ViewProps["hiddenLineCategories"];
   readonly cutPattern?: CutPattern;
+  readonly cutFill?: CutFill;
   readonly lineWeights?: Readonly<Partial<Record<ViewCategory, CategoryLineWeights>>>;
   readonly showLineCodes?: boolean;
   readonly offsetStackedRuns?: boolean;
@@ -2093,6 +2098,7 @@ function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "descripti
     ...(spec.showHiddenLines !== undefined ? { showHiddenLines: spec.showHiddenLines } : {}),
     ...(spec.hiddenLineCategories !== undefined ? { hiddenLineCategories: [...spec.hiddenLineCategories] } : {}),
     ...(spec.cutPattern !== undefined ? { cutPattern: spec.cutPattern } : {}),
+    ...(spec.cutFill !== undefined ? { cutFill: spec.cutFill } : {}),
     ...(spec.lineWeights !== undefined ? { lineWeights: spec.lineWeights } : {}),
     ...(spec.showLineCodes !== undefined ? { showLineCodes: spec.showLineCodes } : {}),
     ...(spec.offsetStackedRuns !== undefined ? { offsetStackedRuns: spec.offsetStackedRuns } : {}),
@@ -2387,6 +2393,7 @@ function cellAt(values: ColumnValues | undefined, i: number): number | string | 
 function rowsOut(
   name: string,
   set: RowSet,
+  session: ReturnType<typeof openScheduleWithFallback>,
   def: ScheduleDefinitionV2,
   unitSystem: "imperial" | "metric" | undefined,
   unitMode: "si" | "display" = "si",
@@ -2406,6 +2413,7 @@ function rowsOut(
   });
   const rows = set.rowKeys.map((key, i) => {
     const rowEls = set.rowElementIds?.[i];
+    const rawDifferences = rowEls ? session.rawDifferences?.(key) : undefined;
     const cellsEntries: [string, number | string | boolean | null][] = [];
     const displayEntries: [string, string][] = [];
     for (const c of set.columns) {
@@ -2422,7 +2430,7 @@ function rowsOut(
         continue;
       }
       const raw = cellAt(set.values.get(c.id), i);
-      cellsEntries.push([c.id, unitMode === "display" ? scheduleColumnDisplayValue(c, colDef, profile, raw) : raw]);
+      cellsEntries.push([c.id, rawDifferences?.has(c.id) ? SCHEDULE_VARIES_TEXT : unitMode === "display" ? scheduleColumnDisplayValue(c, colDef, profile, raw) : raw]);
       displayEntries.push([c.id, formatSchedulePaperCell(c, colDef, profile, raw)]);
     }
     return {
@@ -2766,6 +2774,8 @@ export interface ViewSettingsReport {
   };
   readonly detailLevel: DetailLevel | null;
   readonly visualStyle: VisualStyle | null;
+  /** How a section or elevation fills cut walls, slabs and roofs. */
+  readonly cutFill: CutFill;
   readonly offsetStackedRuns: boolean;
   readonly stackedRunSpacingMm: number;
   readonly stackedRunCallout: boolean;
@@ -3827,6 +3837,7 @@ export const documents = {
         ...(changes.viewDepth !== undefined ? { viewDepthMm: mm(changes.viewDepth, "View depth") } : {}),
         ...(changes.showFloorUnderlay !== undefined ? { showFloorUnderlay: changes.showFloorUnderlay } : {}),
         ...(changes.siteImagery !== undefined ? { siteImagery: viewSiteImageryPatch(changes.siteImagery) } : {}),
+        ...(changes.cutFill !== undefined ? { cutFill: changes.cutFill } : {}),
         ...(changes.detailLevel !== undefined ? { detailLevel: changes.detailLevel } : {}),
         ...(changes.visualStyle !== undefined ? { visualStyle: changes.visualStyle } : {}),
         ...(changes.showLineCodes !== undefined ? { showLineCodes: changes.showLineCodes } : {}),
@@ -4041,6 +4052,7 @@ export const documents = {
         },
         detailLevel: props.detailLevel ?? null,
         visualStyle: props.visualStyle ?? null,
+        cutFill: props.cutFill ?? "solid",
         offsetStackedRuns: v.viewType === "ceiling_plan" ? props.offsetStackedRuns === true : props.offsetStackedRuns !== false,
         stackedRunSpacingMm: props.stackedRunSpacingMm ?? 1.6,
         stackedRunCallout: props.stackedRunCallout === true,
@@ -4309,6 +4321,7 @@ export const documents = {
       return rowsOut(
         view.name,
         session.window(Math.max(0, window.offset ?? 0), Math.min(Math.max(1, window.limit ?? 200), 2000)),
+        session,
         def,
         model.settings?.unitSystem,
         window.units ?? "si",

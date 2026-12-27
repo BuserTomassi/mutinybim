@@ -13,6 +13,9 @@ import { alignWall as alignWallImpl, type AlignWallSpec, stemWall as stemWallImp
 import { joinFootings as joinFootingsImpl, type JoinFootingsResult, type JoinFootingsSpec } from "./kit-footing-join";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import {
+  activeClassRegistry,
+  classSolidsOf,
+  type OpenMotion,
   BOUNDING_ELEMENT_POINT,
   quantityValues,
   ELEMENT_BOUNDARY_CONDITION_KEY,
@@ -143,6 +146,7 @@ import {
   type SiteLinearUnit,
   type SurfaceSample,
   type ReflexVertex,
+  type ShadingOmission,
   type SiteClimateRef,
   type SiteDesignCondition,
   type SiteLocation,
@@ -4060,6 +4064,20 @@ export const building = {
     for (const command of placement) ctx.edit(command);
     return door.elementId;
   },
+  /** Read the moving groups of a door as seen in Walk, without changing the model. */
+  doorTravel(ctx: ScriptContext, doorId: string): readonly OpenMotion[] {
+    return onWorking(ctx, "building.doorTravel", ({ elements }) => {
+      const door = elements[doorId];
+      if (door?.kind !== "opening" || door.openingType !== "door") throw new Error(`${doorId} is not a door.`);
+      if (!elements[door.hostId]) throw new ScriptReadError(`The host of ${doorId} is missing. Include "wall" in reads.kinds or ${door.hostId} in reads.ids.`);
+      if (door.typeId && !elements[door.typeId]) throw new ScriptReadError(`The type of ${doorId} is missing. Include "element_type" in reads.kinds or ${door.typeId} in reads.ids.`);
+      // Plan pivots and relative displacements are independent of floor elevation.
+      const parts = classSolidsOf(door, { elements, floorMm: 0 }, activeClassRegistry());
+      const motions = new Set<OpenMotion>();
+      for (const part of parts ?? []) if (part.openMotion) motions.add(part.openMotion);
+      return [...motions];
+    });
+  },
   /** Flip an existing door's hinge/hand (`"hinge"`), swing face (`"swing"`), or both (`"both"`). */
   flipDoor(ctx: ScriptContext, doorId: string, which: "hinge" | "swing" | "both" = "swing"): void {
     const el = ctx.model.get(doorId);
@@ -4523,6 +4541,7 @@ export const building = {
       return {
         spaces: all.spaces,
         shadingSurfaces: all.shadingSurfaces,
+        shadingOmissions: all.shadingOmissions,
         verticalVoidLinks: all.verticalVoidLinks,
         totals: all.totals,
       };
@@ -4954,6 +4973,8 @@ export interface AssemblyThermalInspection {
 export interface BuildingSpaceBoundariesReport {
   readonly spaces: readonly SpaceAnalyticalBoundaries[];
   readonly shadingSurfaces: readonly AnalyticalSurface[];
+  /** Freestanding walls near enough to shade a room, and roofs with no readable height, that are not in `shadingSurfaces`. */
+  readonly shadingOmissions: readonly ShadingOmission[];
   readonly verticalVoidLinks: readonly VerticalVoidLink[];
   readonly totals: {
     readonly spaceCount: number;

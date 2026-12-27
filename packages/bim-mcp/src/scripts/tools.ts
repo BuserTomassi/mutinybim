@@ -1,3 +1,4 @@
+import { layoutBrief } from "../layout-review";
 import { discoveryGuide, grepDeclarations, programmableDiscovery, scriptExport } from "./discovery";
 import { compactReferenceHints, exampleIndex, examplePage, fitReferenceIndex, REFERENCE_INDEX_LIMIT } from "./example-index";
 import { cappedElementIds, stringifyToolJson } from "../answers";
@@ -98,7 +99,7 @@ import {
 import { PROTOCOL_FEATURES, type AgentSession } from "@permitzip/bim-sync";
 import { CHANGING_TOOL, READ_ONLY_TOOL } from "../annotations";
 import { interestOf, NO_AREA, withoutElements } from "../area";
-import { BRANCH_RULE_NOTE, MAX_TOUCHED_IDS, approvalAsks, elicitationAnswer, gateFor, type ApprovalIo, type ApprovalProposal, type BranchRuleGrant } from "../approvals";
+import { BRANCH_RULE_NOTE, MAX_TOUCHED_IDS, approvalAsks, APPROVAL_ANSWER_MS, APPROVAL_IN_CALL_MS, boxAnswer, gateFor, type ApprovalIo, type ApprovalProposal, type BranchRuleGrant } from "../approvals";
 import {
   MERGE_REVIEWS_UNAVAILABLE_MESSAGE,
   NO_BRANCHES_MESSAGE,
@@ -2415,17 +2416,17 @@ const referenceIndex = (keepsScripts: boolean, kit: string[], recipes: ReturnTyp
   limits: "500 steps,1GB,30s,2MB",
 });
 
-/** How a gated tool reaches the person through the client (MCP elicitation), when the client can. */
-export function approvalIo(server: McpServer): ApprovalIo {
+/** How a gated tool reaches the person through the client (MCP elicitation), when the client can. The box closes after `answerMs`. */
+export function approvalIo(server: McpServer, answerMs = APPROVAL_IN_CALL_MS): ApprovalIo {
   return {
+    answerMs,
     async confirm(message) {
       const low = (server as Partial<McpServer>).server;
       if (!low?.getClientCapabilities()?.elicitation) return "unsupported";
-      const answer = await low.elicitInput({
+      return boxAnswer(low.elicitInput({
         message,
         requestedSchema: { type: "object", properties: { approve: { type: "boolean", title: "Approve", description: "Land this change" } }, required: ["approve"] },
-      });
-      return elicitationAnswer(answer);
+      }, { timeout: answerMs }));
     },
   };
 }
@@ -2471,7 +2472,8 @@ async function gate(helpers: ScriptToolHost, server: McpServer, extra: unknown, 
   const approvals = gateFor(helpers.approvals, { exportsFiles: Boolean(proposal.exportDetails?.length), changesBranchApprovals: Boolean(proposal.changesBranchApprovals) });
   setApplyPhase("approval");
   const hooks = applyApprovalHooks();
-  const io = { ...approvalIo(server), ...hooks, ...(hooks && onPage ? { waiting: (where: Parameters<typeof hooks.waiting>[0]) => {
+  // An apply answers pending while the person decides. Any other call lasts only as long as its client waits.
+  const io = { ...approvalIo(server, hooks?.canAnswerPending ? APPROVAL_ANSWER_MS : APPROVAL_IN_CALL_MS), ...hooks, ...(hooks && onPage ? { waiting: (where: Parameters<typeof hooks.waiting>[0]) => {
     hooks.waiting(where);
     if (where.url) onPage(where.url);
   } } : {}) };
@@ -4022,6 +4024,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             ...(previewWarnings.length > 0 ? { warnings: previewWarnings } : {}),
             ...(got.change.unreadRecords ? { unread_records_about_deleted: capped(got.change.unreadRecords, MAX_FINDINGS).shown } : {}),
             ...(got.clashes ? { clashes: got.clashes } : {}),
+            ...("after" in got.change ? { client_review: layoutBrief(got.change.after, args.level !== undefined || args.zone !== undefined, run.head) } : {}),
             ...(got.placement ? { duplicates: got.placement.duplicates } : {}),
             ...(got.selfClashes ? { self_clashes: got.selfClashes } : {}),
             ...(got.governance

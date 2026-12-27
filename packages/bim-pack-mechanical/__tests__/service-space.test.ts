@@ -120,6 +120,31 @@ describe("equipment that states no service side", () => {
     expect(check(high.model)).toEqual([]);
   });
 
+  it("counts an overhead deck over the only free side, but allows clear headroom and a supporting floor", () => {
+    const deck = (topFt: number) => {
+      const s = new Site().unit([0, 0, 0]).part("W1", [0, 1, 0], [6, 0.4, 8]).part("W2", [-2.3, 0, 0], [0.4, 6, 8]).part("W3", [2.3, 0, 0], [0.4, 6, 8]);
+      const outline = [{ x: -1000, y: -1200 }, { x: 1000, y: -1200 }, { x: 1000, y: 1000 }, { x: -1000, y: 1000 }];
+      s.do({ type: "create_element", elementId: "deck", levelId: "L1", kind: "slab", placement: { kind: "area", outline }, size: { thicknessMm: 6 * IN } });
+      return s.do({ type: "set_element_placement", elementId: "deck", placement: { kind: "area", levelId: "L1", outline, offsetMm: topFt * FT, vertical: "top" } }).model;
+    };
+    const low = deck(2.5); // 24 in. clear below the 6 in. slab.
+    expect(check(low)[0]?.dependencyIds).toContain("deck");
+    expect(check(deck(3))).toEqual([]); // 30 in. clear.
+    expect(check(deck(0))).toEqual([]);
+  });
+
+  it("includes linked decks in headroom checks", () => {
+    const unit = new Site().unit([0, 0, 0]).model;
+    const linked = (bottom: number): LinkedModelIndex => ({
+      modelId: "str", label: "Structure", discipline: "structure", storeys: [], elements: [
+        { globalId: "deck", name: "Mezzanine", ifcClass: "IfcSlab", kind: "slab", storey: null, box: [-2000, -2000, bottom, 2000, 2000, bottom + 6 * IN] },
+      ],
+    });
+    expect(check(unit, {}, [linked(24 * IN)])[0]?.message).toContain("Mezzanine (linked)");
+    expect(check(unit, {}, [linked(30 * IN)])).toEqual([]);
+    expect(check(unit, {}, [linked(-6 * IN)])).toEqual([]);
+  });
+
   it("never looks for room under the floor", () => {
     const low = new Site().unit([0, 0, 0]).part("SLAB-OVER", [0, 0, 2], [28, 12, 0.5]);
     expect(check(low.model)).toHaveLength(1);
@@ -176,6 +201,16 @@ describe("equipment that states its service access", () => {
     expect(with_(8.5, { form: "soffit", hole: [-1, -0.6, 1, 0.6] })).toEqual([]);
     expect(with_(6, { form: "soffit" })).toEqual([]);
     expect(with_(8.5, { form: "open_to_structure" })).toEqual([]);
+  });
+
+  it("finds a narrow soffit between sample points and leaves a soffit outside the space alone", () => {
+    const withStrip = (x: number) => {
+      const site = new Site().unit([0, 0, 9.2], { clearances: below(3) });
+      const outline = [{ x, y: -600 }, { x: x + 75, y: -600 }, { x: x + 75, y: 600 }, { x, y: 600 }];
+      return check(site.do({ type: "create_ceiling", ceilings: [{ ceilingId: "strip", levelId: "L1", form: "soffit", heightMm: 8 * FT, outline }] }).model);
+    };
+    expect(withStrip(30)[0]?.elementIds).toEqual(["AHU-1", "strip"]);
+    expect(withStrip(700)).toEqual([]);
   });
 
   it("falls back to looking for a clear side when the zone is switched off on this unit", () => {

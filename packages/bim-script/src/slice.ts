@@ -424,7 +424,7 @@ function modelCalcs(model: ModelState, reads: ScriptReads): CalcInfo[] {
   return withPackSet(modelStatePackSet(model), () =>
     ids.flatMap((id) => {
       const info = scriptCalcs.get(id)?.info;
-      return info?.needsModel ? [info] : [];
+      return info?.needsModel || info?.readsGivenModel ? [info] : [];
     }),
   );
 }
@@ -940,13 +940,13 @@ const RUN_FLOW_KINDS = ["run_segment", "run_fitting", "part"] as const;
 const flowKindsNotRead = (slice: Pick<ModelSlice, "complete" | "reads">): string[] => RUN_FLOW_KINDS.filter((kind) => !sliceHoldsAll(slice, kind));
 
 /**
- * Why `helper` can't pick a size for something on a system the model already
+ * Why `helper` can't pick a size (or do what `doing` says) for something on a system the model already
  * has: the script wasn't given all of the system, so what it carries after the
  * script's edits isn't known. Null when it was. The same rule as `calcReadIssue`,
  * for a helper that reads a run's flow without a calc.
  */
-export function runFlowReadIssue(slice: Pick<ModelSlice, "complete" | "areaOnly" | "reads">, helper: string, system: string): string | null {
-  const why = `${helper} can't size ${system}: this script read only part of the model, so what the system carries isn't known`;
+export function runFlowReadIssue(slice: Pick<ModelSlice, "complete" | "areaOnly" | "reads">, helper: string, system: string, doing = "size"): string | null {
+  const why = `${helper} can't ${doing} ${system}: this script read only part of the model, so what the system carries isn't known`;
   if (slice.areaOnly) return `${why}. Run it again without a level or zone.`;
   const missing = flowKindsNotRead(slice);
   return missing.length === 0 ? null : `${why}. Add ${missing.map((kind) => `"${kind}"`).join(", ")} to reads.kinds and run the script again.`;

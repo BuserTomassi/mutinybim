@@ -232,12 +232,13 @@ models, so use the script there.
 
 Every change asks you before it lands. The server asks through your
 assistant (MCP elicitation): you see what will land and approve or decline;
-the assistant cannot answer for you. If the box closes before you answer,
-nothing lands and nothing is declined: ask your assistant to send the same
-request again. If your assistant cannot ask (it does
-not support elicitation), changes are refused in words and nothing lands.
-`--approve auto` lands changes without asking; use it only for a local demo
-on your own computer.
+the assistant cannot answer for you. You have 30 minutes to answer a change to
+the model, and one minute to answer a part type save. If the box closes before
+you answer, nothing lands and nothing is declined, and a later answer does
+nothing: ask your assistant to send the same request again. If your assistant
+cannot ask (it does not support elicitation), changes are refused in words and
+nothing lands. `--approve auto` lands changes without asking; use it only for a
+local demo on your own computer.
 
 ### Where scripts run
 

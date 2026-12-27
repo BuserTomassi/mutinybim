@@ -207,7 +207,7 @@ export interface MaterialDef {
    * (where 0 = black, 1 = white). Omit to use a light neutral cut fill.
    */
   readonly planCutFill?: string | number;
-  /** 2D cut hatch style (default "solid"). */
+  /** 2D cut hatch style. Omit it for the plain fill in plans, and the drafting hatch of `pattern` where a section fills cuts by material (`ViewProps.cutFill`). */
   readonly planCutHatch?: MaterialCutHatch;
   /** 2D surface hatch pattern for floors, ceilings, or elevations. */
   readonly surfaceHatch?: MaterialSurfaceHatch;

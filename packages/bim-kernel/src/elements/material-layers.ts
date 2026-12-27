@@ -149,6 +149,16 @@ export function layerFitOf(elements: Readonly<Record<string, BimElement>>, el: B
 /** Two layer thicknesses this close (mm) are the same. */
 const SAME_THICKNESS_MM = 0.01;
 
+/**
+ * An element's layers in order, exterior or top layer first, those of 0 mm left out. Null when it names no layer set or
+ * they don't add up to `thicknessMm` (within `layerToleranceMm`, the check IFC import and export make).
+ */
+export function layerStackMm(elements: Readonly<Record<string, BimElement>>, el: BimElement, thicknessMm: number): readonly MaterialLayer[] | null {
+  const layers = layerSetOf(elements, el)?.layers.filter((l) => l.thicknessMm > 0) ?? [];
+  if (layers.length === 0) return null;
+  return Math.abs(layerSumAgainst(layers, thicknessMm).differenceMm) > layerToleranceMm(thicknessMm) ? null : layers;
+}
+
 /** One material layer's place across a wall: `outerMm` is its exterior edge, `innerMm` its interior one, from the centre line, positive to the left of start → end. */
 export interface LayerBand {
   readonly layer: MaterialLayer;
@@ -166,10 +176,9 @@ export interface LayerBand {
  * side: `sided` is then false, and a layer may be the one at its mirrored place.
  */
 export function layerBandsMm(elements: Readonly<Record<string, BimElement>>, el: BimElement, widthMm: number): { readonly bands: readonly LayerBand[]; readonly sided: boolean } | null {
-  const layers = layerSetOf(elements, el)?.layers.filter((l) => l.thicknessMm > 0) ?? [];
-  if (layers.length === 0) return null;
-  const { layersMm: total, differenceMm } = layerSumAgainst(layers, widthMm);
-  if (Math.abs(differenceMm) > layerToleranceMm(widthMm)) return null;
+  const layers = layerStackMm(elements, el, widthMm);
+  if (!layers) return null;
+  const { layersMm: total } = layerSumAgainst(layers, widthMm);
   const side = elementTypeValue(elements, el, MATERIAL_EXTERIOR_SIDE_KEY);
   const sided = side === "left" || side === "right";
   const inwards = [...layers].reverse();

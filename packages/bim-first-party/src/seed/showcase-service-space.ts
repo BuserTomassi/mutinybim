@@ -2,7 +2,7 @@
 import type { ClearanceZone, Command, PartTypeDefinition } from "@permitzip/bim-kernel";
 
 /**
- * M-320: room to service equipment above a ceiling. Four bays of flat trusses
+ * M-321: room to service equipment above a ceiling. Four bays of flat trusses
  * 24 in. on center, each with one 18 in. wide air handler, and what
  * `equipment-service-space` says of each:
  *
@@ -32,15 +32,15 @@ const CEILING_FT = 8;
 /** The access opening's half width, ft: 24 in. by 48 in. under the unit. */
 const HATCH = { x: 1, y: 2 } as const;
 
-export const SERVICE_SPACE_SHEET = "sheet-m320-service-space";
-export const SERVICE_SPACE_GROUP = "group-m320-service-space";
+export const SERVICE_SPACE_SHEET = "sheet-m321-service-space";
+export const SERVICE_SPACE_GROUP = "group-m321-service-space";
 export const SERVICE_SPACE_IDS = {
-  units: ["m320-ahu-1", "m320-ahu-2", "m320-ahu-3", "m320-ahu-4"],
-  ceilings: ["m320-ceiling-3", "m320-ceiling-4"],
-  trusses: [0, 1, 2, 3].flatMap((bay) => [0, 1, 2, 3, 4].map((i) => `m320-truss-${bay + 1}-${i + 1}`)),
+  units: ["m321-ahu-1", "m321-ahu-2", "m321-ahu-3", "m321-ahu-4"],
+  ceilings: ["m321-ceiling-3", "m321-ceiling-4"],
+  trusses: [0, 1, 2, 3].flatMap((bay) => [0, 1, 2, 3, 4].map((i) => `m321-truss-${bay + 1}-${i + 1}`)),
 } as const;
 /** What the check reports on the sheet, as sorted element ids. */
-export const SERVICE_SPACE_FINDINGS: readonly (readonly string[])[] = [["m320-ahu-1"], ["m320-ahu-3", "m320-ceiling-3"]];
+export const SERVICE_SPACE_FINDINGS: readonly (readonly string[])[] = [["m321-ahu-1"], ["m321-ahu-3", "m321-ceiling-3"]];
 
 const at = (xFt: number, yFt: number) => ({ x: Math.round(X0 + xFt * FT), y: Math.round(Y0 + yFt * FT) });
 const rect = (x0: number, y0: number, x1: number, y1: number) => [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
@@ -76,7 +76,7 @@ function unitType(clearances?: ClearanceZone[]): PartTypeDefinition {
 
 export function showcaseServiceSpace(): readonly Command[] {
   const ids = SERVICE_SPACE_IDS, groupId = SERVICE_SPACE_GROUP, sheetId = SERVICE_SPACE_SHEET;
-  const planId = "view-m320-plan", sectionId = "view-m320-section", threeDId = "view-m320-3d";
+  const planId = "view-m321-plan", sectionId = "view-m321-section", threeDId = "view-m321-3d";
   const bay = (i: number) => i * PITCH_FT;
   const middle = (i: number) => bay(i) + BAY_FT / 2 - 1;
   const end = bay(3) + BAY_FT;
@@ -107,7 +107,7 @@ export function showcaseServiceSpace(): readonly Command[] {
       })),
     },
     { type: "set_element_values", elementIds: [...ids.ceilings], values: { "material.id": "architecture.gypsum_partition" } },
-    { type: "create_group", groupId, name: "M-320 Service Space", description: "Air handlers among trusses and over ceilings, checked for room to service them; shown only on M-320.", defaultVisibility: "hide" },
+    { type: "create_group", groupId, name: "M-321 Service Space", description: "Air handlers among trusses and over ceilings, checked for room to service them; shown only on M-321.", defaultVisibility: "hide" },
     { type: "assign_elements_to_group", groupId, ids: Object.values(ids).flat() },
     {
       type: "create_view", viewId: planId, name: "Service Space Plan", viewType: "floor_plan", crop: { min: at(-3, -2), max: at(end + 3, DEPTH_FT + 2) },
@@ -119,23 +119,23 @@ export function showcaseServiceSpace(): readonly Command[] {
       props: { scale: 48, discipline: "mechanical", groupDisplay: { [groupId]: "show" }, section: { start: at(-3, DEPTH_FT / 2 - 0.5), end: at(end + 3, DEPTH_FT / 2 - 0.5), depthMm: Math.round(4 * FT), direction: 1 } },
     },
     // A section draws no ceiling outside a room, so mark each one at its own height, open at the access opening.
-    ceilingLine("line-m320-ceiling-3", bay(2), bay(2) + BAY_FT),
-    ceilingLine("line-m320-ceiling-4a", bay(3), middle(3) - HATCH.x),
-    ceilingLine("line-m320-ceiling-4b", middle(3) + HATCH.x, bay(3) + BAY_FT),
-    ...ids.units.map((_, i) => label(`tag-m320-ahu-${i + 1}`, `AHU-${i + 1}`, middle(i) - 0.9, 12.2)),
-    label("tag-m320-gyp-3", "GYPSUM CEILING", bay(2) + 0.2, 7.2),
-    label("tag-m320-gyp-4", "ACCESS OPENING", bay(3) + 1.6, 7.2),
+    ceilingLine("line-m321-ceiling-3", bay(2), bay(2) + BAY_FT),
+    ceilingLine("line-m321-ceiling-4a", bay(3), middle(3) - HATCH.x),
+    ceilingLine("line-m321-ceiling-4b", middle(3) + HATCH.x, bay(3) + BAY_FT),
+    ...ids.units.map((_, i) => label(`tag-m321-ahu-${i + 1}`, `AHU-${i + 1}`, middle(i) - 0.9, 12.2)),
+    label("tag-m321-gyp-3", "GYPSUM CEILING", bay(2) + 0.2, 7.2),
+    label("tag-m321-gyp-4", "ACCESS OPENING", bay(3) + 1.6, 7.2),
     {
       type: "create_view", viewId: threeDId, name: "Service Space, 3D", viewType: "three_d", crop: { min: at(-3, -3), max: at(end + 3, DEPTH_FT + 3) },
       props: { scale: 64, groupDisplay: { [groupId]: "show" } },
     },
     { type: "set_3d_crop_box", viewId: threeDId, box: { center: { ...at(end / 2, DEPTH_FT / 2), z: 9 * FT }, halfSize: { x: (end / 2 + 2) * FT, y: 8 * FT, z: 5 * FT }, rotationDeg: 0 } },
-    { type: "create_sheet", sheetId, number: "M-320", name: "ROOM TO SERVICE EQUIPMENT", discipline: "mechanical", group: "Mechanical", sortOrder: 319 },
-    { type: "place_viewport", viewportId: "vp-m320-section", sheetId, viewId: sectionId, center: { x: 290, y: 110 } },
-    { type: "place_viewport", viewportId: "vp-m320-plan", sheetId, viewId: planId, center: { x: 290, y: 255 } },
-    { type: "place_viewport", viewportId: "vp-m320-3d", sheetId, viewId: threeDId, center: { x: 290, y: 430 } },
+    { type: "create_sheet", sheetId, number: "M-321", name: "ROOM TO SERVICE EQUIPMENT", discipline: "mechanical", group: "Mechanical", sortOrder: 320 },
+    { type: "place_viewport", viewportId: "vp-m321-section", sheetId, viewId: sectionId, center: { x: 290, y: 110 } },
+    { type: "place_viewport", viewportId: "vp-m321-plan", sheetId, viewId: planId, center: { x: 290, y: 255 } },
+    { type: "place_viewport", viewportId: "vp-m321-3d", sheetId, viewId: threeDId, center: { x: 290, y: 430 } },
     {
-      type: "create_text_note", itemId: "note-m320-service", ownerId: sheetId, at: { x: 590, y: 215 }, width: 195, textSize: 3,
+      type: "create_text_note", itemId: "note-m321-service", ownerId: sheetId, at: { x: 590, y: 215 }, width: 195, textSize: 3,
       paragraphs: [
         { runs: [{ text: "ROOM TO SERVICE EQUIPMENT", bold: true, size: 4.5 }] },
         line("Read the four bays from left to right in section. The trusses are 24 in. on center and each air handler is 18 in. wide."),
