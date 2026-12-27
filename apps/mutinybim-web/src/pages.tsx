@@ -8,7 +8,8 @@ import { EarlyAccessInvite, type EarlyAccessProvider } from "./early-access";
 import type { HostedApprovalCard, HostedApprovalDetail, HostedApprovalSubmission } from "./hosted-approvals";
 import type { ComponentProps, ReactNode } from "react";
 import { randomUUID } from "node:crypto";
-import { StorageCard, StorageLink, UploadCard } from "./upload-views";
+import { amount, StorageCard, StorageLink, UploadCard } from "./upload-views";
+import type { LargeModelFile } from "./model-file-size";
 import type { Usage, Upload } from "./uploads";
 import { cliGrant } from "./cli-grant";
 import { requestedPlanReview, returnedPlanReview } from "./approval-feedback";
@@ -632,7 +633,23 @@ function TemplatesCard({ templates, models, canMake }: { templates: readonly Mod
   );
 }
 
-function OwnModel({ m }: { m: ModelRow }) {
+/** Shown well before a file is too large for this app to open or save. Only the owner sees it: only they can fork. */
+function LargeFileWarning({ m, file }: { m: ModelRow; file: LargeModelFile }) {
+  const mostlyHistory = file.historyBytes >= file.bytes / 2;
+  return (
+    <Alert className="basis-full" role="status" data-testid="large-model-file">
+      <span>
+        This model&apos;s saved file has grown to {amount(file.bytes)}. {amount(file.historyBytes)} of that is the history of its changes and branches.
+        The larger the file, the longer it takes to open and save, and in time it may do neither.{" "}
+        {mostlyHistory
+          ? <>To go on in a smaller file, <a href={`/models/${m.id}/fork`}>fork this model</a> and work in the fork. It keeps the design, but not the history, branches, internal notes, sharing or issued files. This model stays as it is.</>
+          : <>Most of it is the design itself, so a fork would be large too. Consider splitting the design into more than one model.</>}
+      </span>
+    </Alert>
+  );
+}
+
+function OwnModel({ m, large }: { m: ModelRow; large: LargeModelFile | undefined }) {
   return (
     <li className="relative flex flex-wrap items-center gap-3 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5">
       <div className="flex min-w-0 basis-36 grow flex-col">
@@ -664,6 +681,7 @@ function OwnModel({ m }: { m: ModelRow }) {
           </Button>
         </ConfirmForm>
       </div>
+      {large && <LargeFileWarning m={m} file={large} />}
     </li>
   );
 }
@@ -860,7 +878,7 @@ function ModelStarterPreview({ starter }: { readonly starter: StarterPreview }) 
   );
 }
 
-export function modelsPage(config: WebConfig, user: UserRow, models: readonly ModelRow[], shared: readonly SharedModelRow[], flash?: Flash, linked: LinkedModelsView = { sections: [], keyMissing: [] }, pending: readonly ModelCreation[] = [], inbox: readonly Transfer[] = [], invitations: readonly InvitationCard[] = [], usage?: Usage, offer?: EarlyAccessProvider["offer"]): string {
+export function modelsPage(config: WebConfig, user: UserRow, models: readonly ModelRow[], shared: readonly SharedModelRow[], flash?: Flash, linked: LinkedModelsView = { sections: [], keyMissing: [] }, pending: readonly ModelCreation[] = [], inbox: readonly Transfer[] = [], invitations: readonly InvitationCard[] = [], usage?: Usage, offer?: EarlyAccessProvider["offer"], large: ReadonlyMap<string, LargeModelFile> = new Map()): string {
   const atLimit = models.length + pending.length >= config.modelLimit;
   const starters = atLimit ? [] : previewsOfStarters();
   const templates = models.filter((m) => m.is_template);
@@ -945,7 +963,7 @@ export function modelsPage(config: WebConfig, user: UserRow, models: readonly Mo
           ) : (
             <ul className="flex flex-col gap-2" data-testid="own-models">
               {projects.map((m) => (
-                <OwnModel key={m.id} m={m} />
+                <OwnModel key={m.id} m={m} large={large.get(m.id)} />
               ))}
             </ul>
           )}

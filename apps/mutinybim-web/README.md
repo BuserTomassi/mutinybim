@@ -1455,6 +1455,8 @@ four uploads can be in flight per process. Busy clients receive 429.
   models grow their file; a deployment that outgrows that points the editor at
   a model server with a Postgres commit store. A file of any size opens again,
   but the larger it is, the longer opening takes and the more memory a save needs.
+  From 512 MiB, My models tells the owner the file's size, how much of it is
+  history, and that a fork starts a smaller file.
 - Sharing is by invitation to an email address on the same server. Someone
   without an account signs up with that address and confirms it before they
   can accept.

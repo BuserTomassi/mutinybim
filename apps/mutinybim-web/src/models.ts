@@ -21,6 +21,7 @@ import path from "node:path";
 import type { Db } from "./db";
 import { HostedMerges, type BranchChecks, type MergeRecords } from "./hosted-merges";
 import { ModelFileBytes, writeParts } from "./model-file-bytes";
+import { largeModelFile, type LargeModelFile } from "./model-file-size";
 import { readModelFile } from "./model-file-read";
 import { adoptStarterTemplate } from "./starter-template";
 import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, type ModelState } from "@permitzip/bim-kernel";
@@ -340,6 +341,11 @@ export class ModelStore {
   /** Where a model's last save is, and Main in it, for a process that reads it apart from the server. */
   savedFile(modelId: string): SavedModelFile {
     return { file: this.file(modelId), inside: ["host", "main", "head"] };
+  }
+
+  /** What to tell the owner of a model whose saved file has grown large. Null while it hasn't. */
+  largeFile(modelId: string): Promise<LargeModelFile | null> {
+    return largeModelFile(this.savedFile(modelId));
   }
 
   /** Writes a new model's first snapshot. */
