@@ -440,6 +440,7 @@ import { showcaseCoatingSheet } from "./showcase-coating-quantities";
 import { CLOSET_BEND_SYSTEM, CLOSET_BEND_VENT_SYSTEM, showcaseClosetBendRuns, showcaseClosetBendSheet, showcaseClosetBendVents } from "./showcase-closet-bend";
 import { MOVED_STACK_SYSTEM, showcaseMovedStackBranches, showcaseMovedStackIsometrics, showcaseMovedStackMove, showcaseMovedStackRuns, showcaseMovedStackSheet } from "./showcase-moved-stack";
 import { VENT_DEAD_LEG_DRAIN_SYSTEM, VENT_DEAD_LEG_SYSTEM, showcaseVentDeadLegRuns, showcaseVentDeadLegSheet, showcaseVentDeadLegTrim } from "./showcase-vent-dead-leg";
+import { VENT_OPEN_ENDS_DRAIN_SYSTEM, VENT_OPEN_ENDS_SYSTEM, showcaseVentOpenEndRuns, showcaseVentOpenEndSheet } from "./showcase-vent-open-ends";
 import { CLEANOUT_SYSTEMS, CLEANOUT_VENT_SYSTEM, showcaseCleanoutProposal, showcaseCleanoutRuns, showcaseCleanoutSheet, showcaseCleanoutTubVent } from "./showcase-cleanouts";
 import { showcaseUtilityDemandSheet, showcaseUtilityDemandTemplates } from "./showcase-utility-demand";
 import { showcaseFixtureTagsSheet } from "./showcase-fixture-tags";
@@ -3673,7 +3674,7 @@ function buildShowcase(modelId: string): ModelState {
   // The P-102 riser and isometric show the building, excluding the same separate worked examples.
   const dwvExampleSystems = [
     DWV_RULES_SYSTEM, DWV_MATERIAL_SYSTEM, ...AAV_SYSTEMS, MOVED_STACK_SYSTEM, DOUBLE_FITTINGS_SYSTEM, CLOSET_BEND_SYSTEM, CLOSET_BEND_VENT_SYSTEM,
-    VENT_DEAD_LEG_SYSTEM, VENT_DEAD_LEG_DRAIN_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, VENT_HEADER_SLOPE_DRAIN_SYSTEM,
+    VENT_DEAD_LEG_SYSTEM, VENT_DEAD_LEG_DRAIN_SYSTEM, VENT_OPEN_ENDS_SYSTEM, VENT_OPEN_ENDS_DRAIN_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, VENT_HEADER_SLOPE_DRAIN_SYSTEM,
     VENT_HEADER_SYSTEM, VENT_HEADER_DRAIN_SYSTEM, DOOR_CLEARANCE_SYSTEM, ...CLEANOUT_SYSTEMS, IFC_PIPE_CHOICES_SANITARY_SYSTEM, IFC_PITCHED_REDUCER_SYSTEM_ID, HOUSE_IDS.plumbing.drain,
     MEDITERRANEAN_DRAIN_SYSTEM, PIPE_GRADE_SYSTEM,
   ];
@@ -9439,7 +9440,7 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseIndirectOpenEndRuns());
   m = runCmds(m, showcaseIndirectOpenEndSheet());
   m = runCmds(m, showcaseAavTrapArmRuns());
-  m = runCmds(m, showcaseAavTrapArmSheet(m, ["sys-vent", VENT_DEAD_LEG_SYSTEM, CLOSET_BEND_VENT_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, VENT_HEADER_SYSTEM, CLEANOUT_VENT_SYSTEM]));
+  m = runCmds(m, showcaseAavTrapArmSheet(m, ["sys-vent", VENT_DEAD_LEG_SYSTEM, VENT_OPEN_ENDS_SYSTEM, CLOSET_BEND_VENT_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, VENT_HEADER_SYSTEM, CLEANOUT_VENT_SYSTEM]));
   m = runCmds(m, showcaseDoubleFittingRuns());
   m = runCmds(m, showcaseDoubleFittingSheet(m));
   m = runCmds(m, showcaseClosetBendRuns());
@@ -9452,6 +9453,9 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseVentDeadLegRuns(m));
   m = runCmds(m, showcaseVentDeadLegTrim(m));
   m = runCmds(m, showcaseVentDeadLegSheet(m));
+  // P-119: vents that end open below the roof, beside one that goes through it and one that is capped.
+  m = runCmds(m, showcaseVentOpenEndRuns());
+  m = runCmds(m, showcaseVentOpenEndSheet(m));
   m = runCmds(m, showcasePipeIsoSheet(m));
   m = runCmds(m, showcaseDoorClearance(m));
   m = runCmds(m, showcaseDoorClearanceSheet(m));

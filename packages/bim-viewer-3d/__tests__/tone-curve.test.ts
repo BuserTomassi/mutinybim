@@ -6,7 +6,7 @@
  */
 import * as THREE from "three";
 import { SCENE_LIGHTING_PRESETS, SceneLightingController } from "../src/scene-lighting";
-import { openUnder, toneCurve } from "../src/tone-curve";
+import { toneCurve } from "../src/tone-curve";
 import { ModelViewer3D } from "../src/viewer";
 import { moodLight } from "../src/walk-light";
 
@@ -26,19 +26,41 @@ it("goes with the style, and back", () => {
     return renderer.toneMapping;
   };
   expect(curve("shaded_edges")).toBe(THREE.ACESFilmicToneMapping);
-  expect(curve("realistic")).toBe(THREE.NeutralToneMapping);
+  expect(curve("realistic")).toBe(THREE.CustomToneMapping);
   expect(curve("hidden_line")).toBe(THREE.ACESFilmicToneMapping);
 });
 
-it("opens eyes further only deep in the dark, and never makes a darker room look brighter", () => {
-  const opens = Array.from({ length: 101 }, (_, i) => {
+it("never makes a darker room look brighter", () => {
+  // The curve keeps the darkest tones itself, so eyes open only as far as the light asks.
+  const shows = Array.from({ length: 101 }, (_, i) => {
     const { eyesOpen = 1, sunIntensity } = moodLight(noon, { darkness: i / 100 });
-    return { film: openUnder(toneCurve(false), eyesOpen), real: openUnder(toneCurve(true), eyesOpen), eyesOpen, day: sunIntensity / noon.sunIntensity };
+    return (eyesOpen * sunIntensity) / noon.sunIntensity;
   });
-  expect(opens.map(({ film }) => film)).toEqual(opens.map(({ eyesOpen }) => eyesOpen));
-  expect(opens[0]!.real).toBe(1);
-  expect(opens[20]!.real / opens[20]!.eyesOpen).toBeLessThan(1.001);
-  expect(opens[85]!.real / opens[85]!.eyesOpen).toBeCloseTo(1.26, 1);
   // Half a level of the 255 a screen shows.
-  for (let i = 1; i < opens.length; i++) expect(opens[i]!.real * opens[i]!.day).toBeLessThan(opens[i - 1]!.real * opens[i - 1]!.day + 0.5 / 255);
+  for (let i = 1; i < shows.length; i++) expect(shows[i]!).toBeLessThan(shows[i - 1]! + 0.5 / 255);
+});
+
+/** The curve as the graphics card runs it: its shader, read as arithmetic. */
+function throughCurve(color: readonly number[]): number[] {
+  const body = /vec3 CustomToneMapping\([^{]*\{([^]*?)\n\}/.exec(THREE.ShaderChunk.tonemapping_pars_fragment)![1]!;
+  const each = (a: number | number[], b: number | number[], f: (x: number, y: number) => number) => [0, 1, 2].map((i) => f(typeof a === "number" ? a : a[i]!, typeof b === "number" ? b : b[i]!));
+  const script = body
+    .replace("color *= toneMappingExposure;", "")
+    .replace("color -= offset;", "color = each(color, offset, (a, b) => a - b);")
+    .replace("color *= newPeak / peak;", "color = each(color, newPeak / peak, (a, b) => a * b);")
+    .replace("return mix( color, vec3( newPeak ), g );", "return each(color, newPeak, (a, b) => a + (b - a) * g);")
+    .replace(/const float|float/g, "let").replace(/color\.r/g, "color[0]").replace(/color\.g/g, "color[1]").replace(/color\.b/g, "color[2]");
+  return (new Function("color", "each", "min", "max", script) as (c: readonly number[], e: typeof each, min: typeof Math.min, max: typeof Math.max) => number[])(color, each, Math.min, Math.max);
+}
+
+it("keeps a color's hue in a dim room, and what daylight showed", () => {
+  // Oak, #b88c5a, in linear light.
+  const oak = [0.479, 0.262, 0.102], hue = (c: readonly number[]) => c[0]! / c[2]!;
+  // Khronos' own curve makes it 10 times as red as it is blue at this light, and 20 times at half of it.
+  for (const light of [0.6, 0.3, 0.1]) expect(hue(throughCurve(oak.map((c) => c * light))) / hue(oak)).toBeLessThan(1.6);
+  // Dark bronze keeps nearly all of its light.
+  expect(throughCurve([0.01, 0.007, 0.005])[2]! / 0.005).toBeGreaterThan(0.9);
+  // White paper in full light is the same as before, and light brighter than white is still pressed together.
+  throughCurve([0.7, 0.7, 0.7]).forEach((c) => expect(c).toBeCloseTo(0.672, 3));
+  expect(Math.max(...throughCurve([9, 8, 7]))).toBeLessThan(1);
 });

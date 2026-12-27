@@ -3614,7 +3614,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     const pass = await run("plumbing-venting-check");
     expect(pass.label).toBe("Bathroom group on a wet vent: venting rules pass");
     // checks.rules found the venting rules, the new ones among them, and onlyRules ran those alone.
-    expect(value(pass).rules).toEqual(expect.arrayContaining(["unvented-fixture-trap", "trap-arm-length", "trap-arm-fall", "fixture-drain-vertical-before-vent", "wet-vent-order", "wet-vent-connections", "dry-vent-rise", "vent-drain-back", "air-admittance-valve-check", "vent-roof-terminal", "vent-header-sizing"]));
+    expect(value(pass).rules).toEqual(expect.arrayContaining(["unvented-fixture-trap", "trap-arm-length", "trap-arm-fall", "fixture-drain-vertical-before-vent", "wet-vent-order", "wet-vent-connections", "dry-vent-rise", "vent-drain-back", "air-admittance-valve-check", "vent-roof-terminal", "vent-roof-review", "vent-header-sizing"]));
     expect(value(pass)).toMatchObject({ findings: 0, byRule: {}, trapToVentMaxFtByTrapIn: { "1.25": 5, "1.5": 6, "2": 8, "3": 12, "4": 16 } });
     // The lavatory's vent is joined, and the water closet and floor drain have none of their own: the branch vents them.
     const joined = (id: string) => runNeighbours(pass.model.elements, `${id}#v`).length > 0;
@@ -3625,6 +3625,11 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(far.label).toBe("Bathroom group on a wet vent: 2 venting finding(s)");
     expect(value(far).byRule).toEqual({ "trap-arm-length": 1, "trap-arm-fall": 1 });
     expect(value(far).messages?.join(" | ")).toMatch(/VC-FD1 .*2 in\. trap allows 8 ft \(IPC Table 909\.1\)/);
+
+    // The same script with the lavatory's vent left open at 9 ft, under the roof that starts at 10 ft.
+    const low = await runExample((KIT_EXAMPLE_SOURCES["plumbing-venting-check"] ?? "").replace("default: ft(12)", "default: ft(9)"), { repoRoot: REPO_ROOT, modelId: "plumbing-venting-check-low" });
+    expect(value(low).byRule).toEqual({ "vent-roof-review": 1 });
+    expect(value(low).messages?.join(" | ")).toMatch(/ends open .* below the top of the roof modeled over it/);
   }, 120_000);
 
   it("door-clearance-mep: a drain stack in front of an exterior door is an error; a pipe above the head and a sink beside it are clear", async () => {
@@ -4013,6 +4018,8 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     const rows = r.report?.find((x) => x.label === "HVAC units in the energy model")?.value as Row[];
     const zoneOf = (number: string) => expect.stringMatching(new RegExp(`_${ofKind(r.model, "space").find((sp) => field<string>(sp, "number") === number)?.id ?? "none"}$`));
     const byUnit = Object.fromEntries(rows.map((row) => [row.unit, row]));
+    // The drain pan marked "AHU-1 PAN" is in the model and is no unit. The example checks its row says why.
+    expect(ofKind(r.model, "part").some((p) => field<string>(p, "mark") === "AHU-1 PAN")).toBe(true);
     expect(Object.keys(byUnit).sort()).toEqual(["AHU-1", "PTAC-1", "VPAK-1"]);
     // AHU-1: one unitary system for Living and Bedroom, hard-sized from its ratings.
     expect(byUnit["AHU-1"]).toMatchObject({

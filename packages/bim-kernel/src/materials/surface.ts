@@ -7,7 +7,7 @@ import { colourNumber, styleOfSystemId } from "../routing/system-graphics";
 import type { RunFitting, RunSegment } from "../routing/types";
 import type { BimElement, ModelState } from "../types";
 import type { MaterialDef } from "./contract";
-import { parseHexColor } from "./luminance";
+import { linearLight, parseHexColor } from "./luminance";
 import { partOwnMaterial } from "./part-materials";
 import { instanceMaterial, materialIn, materialOf, resolveElementFaceMaterials, resolveElementSurfaceMaterial } from "./registry";
 import { wallExteriorSide } from "./wall-side";
@@ -270,17 +270,33 @@ export function elementSurfaces(model: Pick<ModelState, "elements">, el: BimElem
 }
 
 /**
+ * How much of a color can be bare metal, 0 to 1. Metal has no color but its
+ * reflection, and every bare one throws back about half the light or more.
+ * What is darker is paint, anodizing, primer or rust over it, which has a color
+ * of its own and white highlights. Taken as metal it is black in any room.
+ */
+export function bareMetal(rgb: number): number {
+  const brightest = Math.max(linearLight(((rgb >> 16) & 0xff) / 255), linearLight(((rgb >> 8) & 0xff) / 255), linearLight((rgb & 0xff) / 255));
+  const t = Math.min(1, Math.max(0, (brightest - 0.15) / 0.3));
+  return t * t * (3 - 2 * t);
+}
+
+/**
  * What a surface looks like. `material`: its definition, when it names one the
  * model has. `realistic`: in a view meant to look real, where a system's pipe
- * is copper and not the color that tells it apart in a drawing.
+ * is copper and not the color that tells it apart in a drawing, and a dark metal
+ * is the coat on it (`bareMetal`), unless a picture says where it is bare.
  */
 export function surfaceLook(surface: Pick<Surface, "group" | "tint">, material: MaterialDef | null, realistic = false): SurfaceLook {
   const base = surfaceGroupLook(surface.group, realistic);
   const opacity = material?.opacity ?? base.opacity;
+  const color = (realistic ? undefined : surface.tint) ?? (material ? parseHexColor(material.color) : null) ?? base.color;
+  const metalness = material?.metalness ?? base.metalness;
+  const pictured = Boolean(material?.textures?.metalness ?? material?.textures?.paint?.shine);
   return {
-    color: (realistic ? undefined : surface.tint) ?? (material ? parseHexColor(material.color) : null) ?? base.color,
+    color,
     roughness: material?.roughness ?? base.roughness,
-    metalness: material?.metalness ?? base.metalness,
+    metalness: realistic && !pictured ? metalness * bareMetal(color) : metalness,
     ...(opacity !== undefined ? { opacity } : {}),
   };
 }

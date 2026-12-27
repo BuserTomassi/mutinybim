@@ -1,4 +1,4 @@
-import { organizationOf, phasesCoexist, phaseStatusAt, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { organizationOf, phaseCoversOverlap, phasesCoexist, phaseStatusAt, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { elementTypeValue } from "@permitzip/bim-pack/runtime";
 
 export const SEPARATION_GROUP_KEY = "struct.separation_group";
@@ -39,6 +39,14 @@ export function sameStructureAs(model: StructureModel, a: string, b: string): bo
   return !one || !two || one === two;
 }
 
+/** Whether `support` stands for as long as `member` does. */
+export function lastsAsLongAs(model: StructureModel, support: string, member: string): boolean {
+  const [a, b] = [model.elements[support], model.elements[member]];
+  if (!a || !b) return false;
+  return (a.phaseCreated === b.phaseCreated && a.phaseDemolished === b.phaseDemolished)
+    || phaseCoversOverlap(organizationOf({ elements: model.elements, connections: model.connections ?? [] }), a, b);
+}
+
 export interface SupportChain {
   readonly group: string;
   readonly phases: readonly BimElement[];
@@ -53,16 +61,23 @@ export function chainsCoexist(model: StructureModel, a: SupportChain, b: Support
   return a.phases.every((p) => b.phases.every((q) => overlap(model, p, q)));
 }
 
+/** One phase, and which chains stand in it. `phase` is null where one answer holds for all of them. */
+export interface Moment {
+  readonly phase: string | null;
+  readonly stands: (chain: SupportChain) => boolean;
+}
+
 /**
- * One test for each phase `root` stands in: which other chains stand then. A chain lists each distinct lifetime in it, so
- * where none is longer than the root's nothing is built or taken away meanwhile, and one test answers for them all.
+ * Each phase `root` stands in, with which other chains stand then. `root` is the supported member's own chain, never one
+ * that a plate is already part of: the phases without that plate would be left out. A chain lists each distinct lifetime
+ * in it, so where none is longer than the root's nothing is built or taken away meanwhile, and one test answers for all.
  */
-export function momentsOf(model: StructureModel, root: SupportChain, chains: readonly SupportChain[]): readonly ((chain: SupportChain) => boolean)[] {
-  if (chains.every((c) => c.phases.length === root.phases.length)) return [() => true];
+export function momentsOf(model: StructureModel, root: SupportChain, chains: readonly SupportChain[]): readonly Moment[] {
+  if (chains.every((c) => c.phases.length === root.phases.length)) return [{ phase: null, stands: () => true }];
   const org = organizationOf({ elements: model.elements, connections: model.connections ?? [] });
   return org.phases
-    .map((_phase, i) => (chain: SupportChain) => chain.phases.every((el) => ["new", "existing", "temporary"].includes(phaseStatusAt(org, el, i))))
-    .filter((stands) => stands(root));
+    .map((phase, i): Moment => ({ phase: phase.entry.name, stands: (chain) => chain.phases.every((el) => ["new", "existing", "temporary"].includes(phaseStatusAt(org, el, i))) }))
+    .filter(({ stands }) => stands(root));
 }
 
 /**

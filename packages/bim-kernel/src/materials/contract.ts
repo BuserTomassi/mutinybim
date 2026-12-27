@@ -210,7 +210,7 @@ export interface MaterialDef {
   readonly color: string;
   /** Physically based roughness in [0, 1] (default 0.8). */
   readonly roughness?: number;
-  /** Physically based metalness in [0, 1] (default 0). */
+  /** Physically based metalness in [0, 1] (default 0). A Realistic view takes a dark `color` as a coat over the metal (`bareMetal`). */
   readonly metalness?: number;
   /** Opacity in (0, 1] (default 1). */
   readonly opacity?: number;

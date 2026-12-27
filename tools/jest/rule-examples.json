@@ -380,6 +380,7 @@
     "sewer-walk"
   ],
   "packages/bim-pack-plumbing/__tests__/vent-roof-terminal.test.ts": [
+    "vent-roof-review",
     "vent-roof-terminal"
   ],
   "packages/bim-pack-plumbing/__tests__/ws2-plumbing-lint-rules.test.ts": [

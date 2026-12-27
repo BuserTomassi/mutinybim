@@ -9,12 +9,26 @@ export interface ColumnShare {
   readonly share: number;
 }
 
+/** What `plateShares` finds. */
+export interface PlateShares {
+  /**
+   * The stud right under the end, or the two that share it. Null when neither is there, "differs" when one phase or
+   * structure has one answer and another a different one, and "ambiguous" when studs overlap or stand at one station.
+   */
+  readonly columns: readonly ColumnShare[] | "differs" | "ambiguous" | null;
+  /** When "ambiguous", the studs there is no telling between. */
+  readonly tied?: readonly string[];
+  /** The phases of the beam in which neither a pair nor a stud in `taking` carries the end, by name. Empty where phases make no difference. */
+  readonly open: readonly string[];
+}
+
 type LevelBody = BeamBody & { readonly widthMm: number; readonly depthMm: number; readonly dropMm: number };
 
 /** A stud that carries the plate, `x` along it. */
 interface Stud {
   readonly id: string;
   readonly x: number;
+  readonly half: number;
   readonly chain: SupportChain;
 }
 
@@ -37,20 +51,21 @@ function isPlate(model: StructureModel, b: BeamBody): b is LevelBody {
 }
 
 /**
- * A stud directly under the end takes the whole reaction. Otherwise, return
- * the two studs that share a beam end resting on a wood plate between them, as the plate would share it as a simple span:
- * the nearer stud takes more. Null when a stud is missing on either side within `PLATE_REACH_MM`, when another beam (a
+ * Who takes a beam end that rests on a wood plate. A stud right under it takes it all: the one whose body covers the
+ * end's centre line, else the one under some of the end's width. Stored positions are rounded, so a stud must cover by
+ * more than `CONTACT_MM`. Otherwise the nearest stud on each side shares it, as the plate would as a simple span: the
+ * nearer one takes more. None when a stud is missing on either side within `PLATE_REACH_MM`, when another beam (a
  * header) carries the plate first, or when a stud right under the end stops short of the plate, which is a gap to close.
- * "ambiguous" when more than one stud is equally near at the same bearing station.
- * "differs" when one phase or structure has one pair and another has a different one: the end has one load to give.
+ * The end has one load to give, so answers that differ between phases or structures share nothing.
  *
- * `at` is the end in plan, `run` the way the beam goes, `halfMm` half its width, and `chain` the beam's own. It says
- * nothing of whether the plate can span there. Walls aren't read: the load path carries nothing into one.
+ * `at` is the end in plan, `run` the way the beam goes, `halfMm` half its width, and `chain` the beam's own; `taking` are
+ * the columns that take the whole end, of which `direct` meet the beam itself. It says nothing of whether the plate can
+ * span there. Walls aren't read: the load path carries nothing into one. Null when `plate` isn't a wood plate across the beam's way.
  */
 export function plateShares(
   model: StructureModel, plate: BeamBody, at: Vec2, run: Vec2, halfMm: number, chain: SupportChain,
-  beams: readonly BeamBody[], columns: readonly FrameSupportColumn[],
-): readonly [ColumnShare] | readonly [ColumnShare, ColumnShare] | "differs" | "ambiguous" | null {
+  beams: readonly BeamBody[], columns: readonly FrameSupportColumn[], taking: ReadonlySet<string>, direct: ReadonlySet<string>,
+): PlateShares | null {
   const length = Math.hypot(plate.end.x - plate.start.x, plate.end.y - plate.start.y);
   if (!(length > 0) || !isPlate(model, plate)) return null;
   const u = { x: (plate.end.x - plate.start.x) / length, y: (plate.end.y - plate.start.y) / length };
@@ -58,7 +73,8 @@ export function plateShares(
   const station = (p: Vec2) => (p.x - plate.start.x) * u.x + (p.y - plate.start.y) * u.y;
   const offset = (p: Vec2) => (p.y - plate.start.y) * u.x - (p.x - plate.start.x) * u.y;
   // A beam lying along the plate rests on more than its end.
-  if (Math.abs(run.x * u.y - run.y * u.x) < 0.5) return null;
+  const across = Math.abs(run.x * u.y - run.y * u.x);
+  if (across < 0.5) return null;
   const s = Math.min(length, Math.max(0, station(at)));
 
   const studs: Stud[] = [];
@@ -108,7 +124,7 @@ export function plateShares(
       if (Math.abs(offset(c.position) - side) > on.widthMm / 2 || x + half <= from || x - half >= to) continue;
       const joined = c.baseZMm < underside && c.topZMm >= underside - NEAR_MISS_MM ? extendChain(model, c.id, here) : null;
       if (!joined) continue;
-      if (c.topZMm >= underside - CONTACT_MM) studs.push({ id: c.id, x, chain: joined });
+      if (c.topZMm >= underside - CONTACT_MM) studs.push({ id: c.id, x, half, chain: joined });
       else if (!platedBelow && Math.abs(x - s) <= halfMm + c.radiusMm) short.push(joined);
     }
   };
@@ -118,17 +134,32 @@ export function plateShares(
   if (!root) return null;
   // Station projections in mm can differ by roundoff on a rotated plate.
   const sameStation = (x: number, y: number) => Math.abs(x - y) <= 1e-6;
+  const takers = [...taking].flatMap((id) => {
+    const through = studs.filter((c) => c.id === id).map((c) => c.chain);
+    // One that isn't under the plate meets the beam itself, so it carries the end without the plate too.
+    const own = through.length > 0 || !direct.has(id) ? null : extendChain(model, id, chain);
+    return own ? [own] : through;
+  });
+  const open: string[] = [];
+  const differs: PlateShares = { columns: "differs", open: [] };
+  const ambiguous = (among: readonly Stud[]): PlateShares => ({ columns: "ambiguous", tied: [...new Set(among.map((c) => c.id))], open: [] });
   let centred: Stud | null = null;
   let pair: readonly [Stud, Stud] | null = null;
-  for (const stands of momentsOf(model, root, [...studs, ...others].map((x) => x.chain).concat(short))) {
-    if (short.some(stands)) continue;
+  for (const { phase, stands } of momentsOf(model, chain, [root, ...[...studs, ...others].map((x) => x.chain), ...short, ...takers])) {
+    const bare = phase !== null && !takers.some(stands) && !others.some((o) => stands(o.chain));
+    if (short.some(stands)) {
+      if (bare) open.push(phase);
+      continue;
+    }
     const here = studs.filter((c) => stands(c.chain));
-    const onAxis = here.filter((c) => sameStation(c.x, s));
-    const direct = onAxis[0];
+    const covering = (byMm: number) => here.filter((c) => Math.abs(c.x - s) < c.half + byMm - CONTACT_MM);
+    const onAxis = covering(0);
+    const beneath = covering(halfMm * across);
+    const direct = onAxis[0] ?? (beneath.every((c) => c.id === beneath[0]?.id) ? beneath[0] : undefined);
     if (direct) {
       if (others.some((o) => stands(o.chain) && o.span[0] <= s && o.span[1] >= s)) continue;
-      if (onAxis.some((c) => c.id !== direct.id)) return "ambiguous";
-      if (pair || (centred && centred.id !== direct.id)) return "differs";
+      if (onAxis.some((c) => c.id !== direct.id)) return ambiguous(onAxis);
+      if (pair || (centred && centred.id !== direct.id)) return differs;
       centred = direct;
       continue;
     }
@@ -136,21 +167,23 @@ export function plateShares(
     const right = here.filter((c) => c.x > s && c.x <= s + PLATE_REACH_MM);
     const pairs = left.flatMap((a) => right.filter((b) => chainsCoexist(model, a.chain, b.chain)).map((b) => [a, b] as const)).sort((p, q) => p[1].x - p[0].x - (q[1].x - q[0].x));
     const nearest = pairs[0];
+    if (!nearest && bare) open.push(phase);
     if (!nearest || others.some((o) => stands(o.chain) && o.span[1] > nearest[0].x && o.span[0] < nearest[1].x)) continue;
-    if (centred) return "differs";
+    if (centred) return differs;
     const group = nearest[0].chain.group || nearest[1].chain.group;
-    if (pairs.some((p) => p.some((c) => c.chain.group && group && c.chain.group !== group))) return "differs";
+    if (pairs.some((p) => p.some((c) => c.chain.group && group && c.chain.group !== group))) return differs;
     // Tied stations give no basis for picking one stud by insertion order.
     // Reaching the same two studs through two plates is still one pair.
     const span = nearest[1].x - nearest[0].x;
-    if (pairs.some(([a, b]) => sameStation(b.x - a.x, span) &&
-        (a.id !== nearest[0].id || b.id !== nearest[1].id))) return "ambiguous";
-    if (pair && (pair[0].id !== nearest[0].id || pair[1].id !== nearest[1].id)) return "differs";
+    const rivals = pairs.filter(([a, b]) => sameStation(b.x - a.x, span));
+    const tied = ([0, 1] as const).map((side) => rivals.map((p) => p[side])).filter((c) => c.some((x) => x.id !== c[0]?.id)).flat();
+    if (tied.length > 0) return ambiguous(tied);
+    if (pair && (pair[0].id !== nearest[0].id || pair[1].id !== nearest[1].id)) return differs;
     pair = nearest;
   }
-  if (centred) return [{ id: centred.id, share: 1 }];
-  if (!pair) return null;
+  if (centred) return { columns: [{ id: centred.id, share: 1 }], open };
+  if (!pair) return { columns: null, open };
   const [a, b] = pair;
   const share = (s - a.x) / (b.x - a.x);
-  return [{ id: a.id, share: 1 - share }, { id: b.id, share }];
+  return { columns: [{ id: a.id, share: 1 - share }, { id: b.id, share }], open };
 }

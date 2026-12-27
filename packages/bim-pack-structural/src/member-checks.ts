@@ -6,7 +6,7 @@ import { deepestOverlap, distance, effectiveRuleParams, elementPlacementOf, elem
 import type { FrameSupportColumn } from "./frame";
 import { beamEndColumn, beamEndColumnFit, conflictingPlateStuds, BEARING_SLACK_MM, type ColumnFit } from "./load-path";
 import { memberMaterial, type MemberMaterial } from "./member-material";
-import { plateOf, plateSupportAt, WIDE_SPACING_MM, type PlateSupport } from "./plate-support";
+import { plateOf, plateSupportAt, WIDE_SPACING_MM, type PlateBody, type PlateSupport } from "./plate-support";
 
 /**
  * Structure against structure (#1226): the coordination check's clash rules
@@ -634,18 +634,18 @@ function analyticalEnd(ctx: RuleContext, el: Extract<BimElement, { kind: "beam" 
   return { kind: "disconnected", supportId: post.id, why: short && !reaches(short, s.connectionMm) ? missText(ctx, short, s.connectionMm, units) : `isn't carried by ${nameOf(ctx, post.id)}, which is tied to its level` };
 }
 
-/** The member a beam end lies over and meets without a seat on it: a rafter whose slope lifts its end off a plate touches only the plate's inner edge. */
-function plateAtEdge(me: Member, tip: { readonly x: number; readonly y: number }, supports: readonly Member[], tolMm: number): Member | null {
-  let best: { readonly on: Member; readonly gapMm: number } | null = null;
+/** The members a beam end lies over and meets without a seat on them, nearest first: a rafter whose slope lifts its end off a plate touches only the plate's inner edge. */
+function platesAtEdge(me: Member, tip: { readonly x: number; readonly y: number }, supports: readonly Member[], tolMm: number): readonly Member[] {
+  const met: { readonly on: Member; readonly gapMm: number }[] = [];
   for (const on of supports) {
     if (on.kind !== "beam" || !on.frame) continue;
     const [station, offset] = frameStations(on.frame, { ...tip, z: on.body.box.min.z });
     const within = ([lo, hi]: readonly [number, number], v: number) => v >= lo - BEARING_SLACK_MM && v <= hi + BEARING_SLACK_MM;
     if (!within(on.frame.ranges[0], station) || !within(on.frame.ranges[1], offset) || on.body.box.min.z >= me.body.box.max.z) continue;
     const gapMm = clearance(me.pieces, on.pieces);
-    if (gapMm <= tolMm && gapMm < (best?.gapMm ?? Infinity)) best = { on, gapMm };
+    if (gapMm <= tolMm) met.push({ on, gapMm });
   }
-  return best?.on ?? null;
+  return met.sort((a, b) => a.gapMm - b.gapMm).map((m) => m.on);
 }
 
 function measureBeamEnds(ctx: RuleContext, el: Extract<BimElement, { kind: "beam" }>, s: SeatSettings): BeamEnds | null {
@@ -695,29 +695,50 @@ function measureBeamEnds(ctx: RuleContext, el: Extract<BimElement, { kind: "beam
     }
     const tip = end === "start" ? el.start : el.end;
     const run = Math.hypot(el.end.x - el.start.x, el.end.y - el.start.y) || 1;
-    const plateUnder = (support: Member): NonNullable<BeamEnd["plate"]> | null => {
-      const plate = plateOf(ctx.model, ctx.model.elements[support.id], support.body);
-      const under = plate && { id: plate.id, support: plateSupportAt(ctx, el.id, plate, tip, { x: (el.end.x - el.start.x) / run, y: (el.end.y - el.start.y) / run }, f.ranges[1][1] - f.ranges[1][0]) };
-      if (under?.support.kind !== "loose" && under?.support.kind !== "incompatible") return under;
+    const plateUnder = (support: Member, meets: () => readonly Member[]): NonNullable<BeamEnd["plate"]> | null => {
+      const asPlate = (m: Member) => plateOf(ctx.model, ctx.model.elements[m.id], m.body);
+      const plate = asPlate(support);
+      if (!plate) return null;
       // A stud beside the end but within the load path's reach still takes it.
       const beside = beamEndColumnFit(ctx.model, el.id, end);
       const stud = beside?.fit === "bears" && !beside.ambiguous ? ctx.model.elements[beside.column.id] : undefined;
-      if (!stud) return under;
+      const under = plateSupportAt(ctx, {
+        beamId: el.id, at: tip, run: { x: (el.end.x - el.start.x) / run, y: (el.end.y - el.start.y) / run }, widthMm: f.ranges[1][1] - f.ranges[1][0],
+        ...(stud ? { beside: { id: stud.id, direct: beside?.through === undefined, lasts: phaseCoversOverlap(organizationOf(ctx.model), stud, el) } } : {}),
+        others: () => {
+          const plates: PlateBody[] = [], beams: string[] = [];
+          for (const m of meets()) {
+            if (m.id === plate.id || m.kind !== "beam") continue;
+            const other = asPlate(m);
+            if (other) plates.push(other);
+            else beams.push(m.id);
+          }
+          return { plates, beams };
+        },
+      }, plate);
+      if (!stud || (under.support.kind !== "loose" && under.support.kind !== "incompatible") || under.support.phase !== undefined) return under;
       // One stud must carry this end for the full lifetime of the beam.
       return phaseCoversOverlap(organizationOf(ctx.model), stud, el) ? null : under;
     };
     if (seat) {
       const { supportId } = seat;
       const on = supports.find((m) => m.id === supportId);
-      return made({ kind: "seat", ...seat }, (on && plateUnder(on)) ?? undefined);
+      const seats = () => supports.filter((m) => seatAt(f, end, m, s.seatGapMm, s.endZoneMm) !== null);
+      return made({ kind: "seat", ...seat }, (on && plateUnder(on, seats)) ?? undefined);
     }
     if (supports.some((support) => framedInto(f, end, support, s.tolMm, s.endZoneMm))) return made({ kind: "framed" });
     const found = beamEndColumnFit(ctx.model, el.id, end);
     const column = found && sameStructure(ctx, el.id, found.column.id) ? found.column : null;
-    if (found?.fit !== "bears" || found.ambiguous || !column) {
-      const on = plateAtEdge(me, tip, supports, s.tolMm);
-      const plate = on && plateUnder(on);
-      if (on && plate && plate.support.kind !== "unknown") return made({ kind: "plate", supportId: on.id }, plate);
+    const stud = found?.fit === "bears" && !found.ambiguous && column ? ctx.model.elements[column.id] : undefined;
+    // The load path names a stud that stands with the end in any phase. When it, or a plate between, doesn't last as
+    // long as the beam, the plate is read too.
+    const always = stud !== undefined && found?.steady === true;
+    if (!always) {
+      const edges = platesAtEdge(me, tip, supports, s.tolMm);
+      const [on] = edges;
+      const plate = on && plateUnder(on, () => edges);
+      const kind = plate?.support.kind;
+      if (on && plate && (stud ? kind !== "under" && kind !== "between" && kind !== "unknown" : kind !== "unknown")) return made({ kind: "plate", supportId: on.id }, plate);
     }
     const nearbyPartId = found?.fit === "bears" && column ? undefined : nearbyFramePart(f, end, frameParts, s);
     const endPartId = found?.fit === "bears" && column ? undefined : framePartAtEnd(f, end, frameParts, s.tolMm);
@@ -804,7 +825,7 @@ function runBearingLength(ctx: RuleContext, el: BimElement): void {
       const effect = counted?.fit === "bears" && !counted.ambiguous && counted.column.id === belowId ? "the load path counts it, but nothing carries the plate there" : "it doesn't carry that end";
       ctx.emit({
         rule: BEARING_LENGTH_RULE_ID, severity: "error", elementIds: [el.id, plateId, belowId], at, subject: `support_gap:${end}`,
-        message: clip(`${below} stops ${gap} short of ${above}, the plate under ${name} at its ${end}: ${effect}`),
+        message: clip(`${below} stops ${gap} short of ${above}, the plate under ${name} at its ${end}: ${effect}${inPhase(plate.support)}`),
         fix: { tool: "bim_run_script", hint: clip(`close the gap between ${above} and ${below}`, 120) },
       });
     }
@@ -846,6 +867,9 @@ function runBearingLength(ctx: RuleContext, el: BimElement): void {
   }
 }
 
+/** " in New construction", where one phase leaves an end open that another carries. */
+const inPhase = (support: PlateSupport): string => (support.phase === undefined ? "" : ` in ${support.phase}`);
+
 function runBeamEndUnsupported(ctx: RuleContext, el: BimElement): void {
   if (el.kind !== "beam") return;
   const measured = beamEnds(ctx, el);
@@ -859,7 +883,7 @@ function runBeamEndUnsupported(ctx: RuleContext, el: BimElement): void {
   const supported = measured.ends.some(({ support }) => support.kind === "seat" || support.kind === "framed" || support.kind === "plate" || support.kind === "connected");
   const cantilever = textOf(ctx, el, "struct.boundary_condition") === "Cantilever" && supported;
   for (const { end, support, plate, at } of measured.ends) {
-    if (plate?.support.kind === "under" && !cantilever && !textOf(ctx, el, END_LINK_KEYS[end])) {
+    if ((plate?.support.kind === "under" || plate?.support.kind === "between") && !cantilever && !textOf(ctx, el, END_LINK_KEYS[end])) {
       const studs = conflictingPlateStuds(ctx.model, el, end);
       if (studs.length) {
         ctx.emit({
@@ -874,8 +898,17 @@ function runBeamEndUnsupported(ctx: RuleContext, el: BimElement): void {
       const { left, right } = plate.support;
       ctx.emit({
         rule: BEAM_END_UNSUPPORTED_RULE_ID, severity: "warning", elementIds: [el.id, plate.id, left, right], at, subject: end,
-        message: clip(`${name}'s ${end} rests on ${nameOf(ctx, plate.id)}, but no pair of supports stands together in the same phase and structure`),
+        message: clip(`${name}'s ${end} rests on ${nameOf(ctx, plate.id)}, but no pair of supports stands together in the same phase and structure${inPhase(plate.support)}`),
         fix: { tool: "bim_run_script", hint: "check the supports' construction and demolition phases and separation groups" },
+      });
+      continue;
+    }
+    if (plate?.support.kind === "absent" && !cantilever) {
+      const on = nameOf(ctx, plate.id);
+      ctx.emit({
+        rule: BEAM_END_UNSUPPORTED_RULE_ID, severity: "warning", elementIds: [el.id, plate.id], at, subject: end,
+        message: clip(`${name}'s ${end} rests on ${on}, but ${on} isn't there${inPhase(plate.support)} and nothing else carries that end then`),
+        fix: { tool: "bim_run_script", hint: clip(`add a support under ${name} for that phase, or check the phases of ${name} and ${on}`, 120) },
       });
       continue;
     }
@@ -886,8 +919,8 @@ function runBeamEndUnsupported(ctx: RuleContext, el: BimElement): void {
       ctx.emit({
         rule: BEAM_END_UNSUPPORTED_RULE_ID, severity: "warning", elementIds: [el.id, plate.id, ...(carriedBy ? [carriedBy] : [])], at, subject: end,
         message: clip(carriedBy
-          ? `${name}'s ${end} rests on ${on}, which only ${nameOf(ctx, carriedBy)} carries: nothing is under it on the other side within ${reach}`
-          : `${name}'s ${end} rests on ${on}, but nothing carries ${on} within ${reach} of it`),
+          ? `${name}'s ${end} rests on ${on}, which only ${nameOf(ctx, carriedBy)} carries${inPhase(plate.support)}: nothing is under it on the other side within ${reach}`
+          : `${name}'s ${end} rests on ${on}, but nothing carries ${on} within ${reach} of it${inPhase(plate.support)}`),
         fix: { tool: "bim_run_script", hint: clip(`add a stud under ${on} at ${name}, or on the open side`, 120) },
       });
       continue;
@@ -1075,7 +1108,7 @@ export function memberClashRule(pack: string): RuleDef {
 export function bearingLengthRule(pack: string): RuleDef {
   return {
     id: BEARING_LENGTH_RULE_ID,
-    version: 3,
+    version: 4,
     pack,
     coordinationGroup: "structure",
     pairsOnly: true,
@@ -1096,7 +1129,7 @@ export function bearingLengthRule(pack: string): RuleDef {
 export function beamEndUnsupportedRule(pack: string): RuleDef {
   return {
     id: BEAM_END_UNSUPPORTED_RULE_ID,
-    version: 4,
+    version: 5,
     pack,
     coordinationGroup: "structure",
     pairsOnly: true,
