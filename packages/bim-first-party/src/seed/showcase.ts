@@ -279,6 +279,7 @@ import { showcaseHvacZonesSheet } from "./showcase-hvac-zones";
 import { showcaseEnergyCodeEdits, showcaseEnergyCodeSheet } from "./showcase-energy-code";
 import { showcaseUnitEnergy } from "./showcase-unit-energy";
 import { showcaseCo2Control, showcaseCo2ControlSheet } from "./showcase-co2-control";
+import { DUCT_BLANKS_SYSTEM, showcaseDuctBlankRuns, showcaseDuctBlankSheet } from "./showcase-duct-blanks";
 import { CAPACITY_TABLE_UNIT, showcaseCapacityTableSheet } from "./showcase-capacity-table";
 import { showcaseUnitSchematicSheet, showcaseUnitSchematicView, UNIT_SCHEMATIC_UNIT } from "./showcase-unit-schematic";
 import { showcaseUnitSelectionSheet } from "./showcase-unit-selection";
@@ -422,6 +423,7 @@ const STANDALONE_AIR_SYSTEMS = [
   DUCT_PRESSURE_SYSTEM,
   ...LINED_RETURN_SYSTEMS,
   FABRIC_DUCT_SYSTEM,
+  DUCT_BLANKS_SYSTEM,
   NECK_SWAP_SYSTEM,
   TYPICAL_FLOOR_SYSTEM,
   REJOIN_SYSTEM,
@@ -9700,6 +9702,9 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseUnitSchematicSheet(m));
   // M-317: a rooftop unit's capacity tables typed in as a maker prints them, with every cell that isn't the maker's own marked.
   m = runCmds(m, showcaseCapacityTableSheet());
+  // M-407: a supply duct laid flat for the shop, with its cut list and what it can't lay out.
+  m = runCmds(m, showcaseDuctBlankRuns());
+  m = runCmds(m, showcaseDuctBlankSheet(m));
   // M-310: the building's load calculation report as live tables (mechanical.placeLoadReport).
   m = runCmds(m, showcaseLoadReportSheet());
   // M-313: four rooftop unit types checked against IECC 2021 C403, one of them a size over the economizer limit. The types are saved, not placed.

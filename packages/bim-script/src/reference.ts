@@ -8563,6 +8563,78 @@ export interface FabricDuctResult {
   readonly citations: readonly string[];
 }
 
+export interface DuctCutListSettings {
+  /** Duct segment and fitting ids. Repeats are dropped. */
+  readonly elements: readonly string[];
+  /** What every piece mark starts with, such as "SA1" for SA1-S1. */
+  readonly marks: string;
+  readonly sheet: {
+    /** What the shop calls it, printed as given: "24 ga G90". */
+    readonly gauge: string;
+    readonly thickness: Measure;
+    readonly density: Measure;
+  };
+  /** Finished length of a full joint of straight duct. The last joint takes what is left. */
+  readonly jointLength: Measure;
+  readonly seam: {
+    readonly name: string;
+    /** Sheet added along the edge with the pocket half of the seam. */
+    readonly pocket: Measure;
+    /** Sheet added along the edge that goes into it. */
+    readonly flange: Measure;
+  };
+  readonly connector: {
+    readonly name: string;
+    /** Sheet added past each end of a piece. */
+    readonly allowance: Measure;
+    /** Cut back from each corner of that sheet. 0 slits the corner. */
+    readonly cornerNotch: Measure;
+  };
+}
+
+export interface DuctBlankRow {
+  readonly mark: string;
+  readonly qty: number;
+  /** "Straight joint", or the sides of a transition this shape is cut for. */
+  readonly piece: string;
+  readonly size: string;
+  readonly length: Measure;
+  readonly gauge: string;
+  /** The rectangle of sheet it is cut from. */
+  readonly blankWidth: Measure;
+  readonly blankLength: Measure;
+  /** Of one, inside the cut line. */
+  readonly area: Measure;
+  /** Of one. */
+  readonly weight: Measure;
+  readonly elementIds: readonly string[];
+}
+
+export interface DuctCutListReport {
+  readonly rows: readonly DuctBlankRow[];
+  readonly totals: { readonly blanks: number; readonly area: Measure; readonly weight: Measure };
+  /** Everything asked for that has no blank, and why. Read it before you call a list complete. */
+  readonly notLaidOut: readonly { readonly elementId: string; readonly what: string; readonly reason: string }[];
+  /** How the blanks are measured. */
+  readonly basis: readonly string[];
+}
+
+export interface SavedDuctCutList {
+  readonly name: string;
+  /** For a live view: \`diagram: { kind: "mechanical.duct_cut_list", hints: { roots: [id] } }\`. \`sheetIndex\` picks the page. */
+  readonly id: string;
+  readonly report: DuctCutListReport;
+}
+
+export interface ExportDuctBlanksSpec {
+  /** The name or id of a list kept with \`mechanical.saveDuctCutList\`. */
+  readonly saved: string;
+  /** Unit of every DXF and of the list. The model's own unless given. */
+  readonly unit?: "in" | "mm";
+  readonly label?: string;
+  readonly fileName?: string;
+}
+
 export interface FabricDuctOutletsSpec extends FabricDuctBodySpec {
   readonly staticPressure: Measure | number;
   /** One row of equal outlets at each clock position. */
@@ -9340,7 +9412,9 @@ export interface CivilSweptPathSpec {
 export interface CivilSiteComplianceSpec { readonly stageId?: string; readonly iteLandUseCode?: string; }
 export type CivilSitePlanMode = "off" | "site_plan" | "grading" | "esc" | "landscaping" | "utilities" | "photometrics";
 export interface CivilSitePlanGraphicsSpec {
-  readonly mode?: CivilSitePlanMode; readonly maskBuildingInterior?: boolean;
+  readonly mode?: CivilSitePlanMode;
+  /** On a site plan the mask prints the gross floor area: floors in use, not a roof deck over them or a pad at a door. Put a room, a space or walls on a slab to count it. */
+  readonly maskBuildingInterior?: boolean;
   readonly showMetesAndBounds?: boolean; readonly showParkingStriping?: boolean; readonly showSweptPath?: boolean;
   readonly escStageId?: string; readonly showLegend?: boolean;
   /** Zone fills, outlines, hatch lines and zone labels on this view. Each defaults to true. */

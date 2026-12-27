@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   elementsOfKind,
-  isFloorAreaSlab,
   isReadonlyArray,
   outlineAreaMm2,
   type BimElement,
@@ -14,6 +13,7 @@ import {
   type Zone,
 } from "@permitzip/bim-kernel";
 import { defineCalc, type CalcOutput, type CalcValue, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { buildingSlabs } from "./building-floors";
 import { CIVIL_PACK_ID } from "./ids";
 import { containsOutline } from "./site-containment";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM } from "./site-layout";
@@ -314,12 +314,18 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
   readonly groundFootprints: readonly BuildingFootprintSummary[];
   readonly buildingFootprintSqFt: number;
   readonly totalGfaSqFt: number;
+  /** Hard pads on the ground outside the building (door landings, stoops): impervious, but no floor area. */
+  readonly padSqFt: number;
 } {
   const levels = [...elementsOfKind(model.elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
   const groundLevel = levels.find((l) => Math.abs(l.elevationMm) < 500) ?? levels[0];
   const groundLevelId = groundLevel?.id;
 
-  const slabs = [...elementsOfKind(model.elements, "slab")] as Slab[];
+  const { floors, pads } = buildingSlabs(model);
+  const isOnGround = (slab: Slab): boolean => {
+    const slabLevel = slab.partition?.level;
+    return !groundLevel || !slabLevel || slabLevel === groundLevelId || slabLevel.toLowerCase() === groundLevel.name.toLowerCase();
+  };
   const rooms = [...elementsOfKind(model.elements, "room")] as Room[];
   const spaces = [...elementsOfKind(model.elements, "space")] as Space[];
 
@@ -331,23 +337,11 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
   let floorsWithinParcel = !!parcel;
   let footprintWithinParcel = !!parcel;
 
-  for (const slab of slabs) {
-    if (!isFloorAreaSlab(model.elements, slab)) continue;
-    if (!Array.isArray(slab.outline) || slab.outline.length < 3) continue;
-    const slabRole = (slab as unknown as { readonly role?: string }).role;
-    if (slabRole === "roof") continue;
-    // Skip civil site slabs (asphalt paving, concrete sidewalks, turf lawn, mulch beds)
-    if (slab.partition?.discipline === "civil") continue;
-    if (slab.id.startsWith("site-slab-") || (typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"))) continue;
+  for (const slab of floors) {
     const areaSqFt = outlineAreaMm2(slab.outline) / SQMM_PER_SQFT;
     if (areaSqFt <= 1) continue;
     allSlabSqFt += areaSqFt;
-    const slabLevel = slab.partition?.level;
-    const isGroundSlab =
-      !groundLevel ||
-      !slabLevel ||
-      slabLevel === groundLevelId ||
-      slabLevel.toLowerCase() === groundLevel.name.toLowerCase();
+    const isGroundSlab = isOnGround(slab);
     // A previous upper floor can invalidate the floor total while the ground
     // footprints still need checking. Clip each contributing slab at most once.
     if (parcel && (floorsWithinParcel || (isGroundSlab && footprintWithinParcel)) && !containsOutline(parcel, slab.outline)) {
@@ -359,11 +353,19 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
       groundFootprints.push({
         elementId: slab.id,
         name: slab.id,
-        levelId: slabLevel ?? groundLevelId ?? "",
+        levelId: slab.partition?.level ?? groundLevelId ?? "",
         outline: slab.outline,
         areaSqFt,
       });
     }
+  }
+
+  let padSqFt = 0;
+  for (const pad of pads) {
+    if (!isOnGround(pad)) continue;
+    padSqFt += outlineAreaMm2(pad.outline) / SQMM_PER_SQFT;
+    // Pads are in the impervious cover, which reads whether the footprint is all on the parcel.
+    if (parcel && footprintWithinParcel && !containsOutline(parcel, pad.outline)) footprintWithinParcel = false;
   }
 
   // Fallback to rooms/spaces if no floor slabs are modeled
@@ -439,6 +441,7 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
     groundFootprints,
     buildingFootprintSqFt: round(buildingFootprintSqFt, 1),
     totalGfaSqFt: round(totalGfaSqFt, 1),
+    padSqFt: round(padSqFt, 1),
   };
 }
 
@@ -745,7 +748,8 @@ export function evaluateSiteStatistics(
   let coverageWithinParcel = building.footprintWithinParcel && building.floorsWithinParcel && parkingWithinParcel;
   let drivePavementSqFt = 0;
   let dumpsterPadSqFt = 0;
-  let sidewalkSqFt = 0;
+  // A door landing or a stoop is paving, not building.
+  let sidewalkSqFt = building.padSqFt;
 
   for (const z of zones) {
     const out = zoneOutlineOf(z);
@@ -1035,7 +1039,7 @@ export const SITE_STATISTICS_CALC = defineCalc({
   domain: "civil",
   title: "Live site statistics, zoning compliance, open space, parking/ADA & ITE trip generation",
   summary:
-    "Computes parcel area & metes-and-bounds, building footprint/GFA, FAR, impervious coverage breakdown, open-space vs. non-open-space %, parking & 2010 ADA §208.2 compliance, LOD acreage, setback/easement checks, and ITE 11th Ed. weekday/peak trip generation live from model geometry. Preliminary: check it against the local ordinance.",
+    "Computes parcel area & metes-and-bounds, building footprint/GFA, FAR, impervious coverage breakdown, open-space vs. non-open-space %, parking & 2010 ADA §208.2 compliance, LOD acreage, setback/easement checks, and ITE 11th Ed. weekday/peak trip generation live from model geometry. A slab counts as floor area when a room, a space or a storey of wall stands on it, or walls surround it. A roof deck, or a pad at a door, does not. Preliminary: check it against the local ordinance.",
   codeFamily: null,
   needsModel: true,
   input: siteStatisticsInput,
@@ -1182,7 +1186,7 @@ function cachedSiteStats(model: ModelState): SiteStatisticsResult {
   return computed;
 }
 
-const SITE_LINT_READS = ["zone", "slab", "room", "space", "level", "part"] as const;
+const SITE_LINT_READS = ["zone", "slab", "wall", "architecture.roof", "room", "space", "level", "part"] as const;
 
 export const SITE_ZONING_LINT_RULES: readonly RuleDef[] = [
   {

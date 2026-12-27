@@ -65,8 +65,12 @@ describe("the Mechanical add-on", () => {
     expect(lint).toContainEqual(expect.objectContaining({ id: "duct-tap-overhang", version: 1, severity: "error" }));
     expect(lint).toContainEqual(expect.objectContaining({ id: "energy-code-option-missing", version: 1, severity: "warning" }));
     // Round 14 M14: air schematic; Wave 3: composable hydronic_schematic and hvac_system_schematic diagrams; a unit's operating modes and settings; its cooling capacity tables.
-    expect(count(DIAGRAM_GRAPH_POINT)).toBe(10);
-    expect(count(DIAGRAM_LAYOUT_POINT)).toBe(10);
+    // A saved duct cut list must have both its graph reader and its printable layout.
+    for (const point of [DIAGRAM_GRAPH_POINT, DIAGRAM_LAYOUT_POINT]) {
+      const rows = MECHANICAL_PACK.contributions.filter((c) => c.pointId === point.id).flatMap((c) => c.items);
+      expect(rows).toHaveLength(11);
+      expect(rows).toContainEqual(expect.objectContaining({ kind: "mechanical.duct_cut_list" }));
+    }
     // Declared by lane T: none yet (the duct and airflow tools are generic host tools).
     expect(count(AGENT_TOOL_POINT)).toBe(0);
     // Mechanical airflow clearance purpose (`mechanical.airflow`).
@@ -83,6 +87,7 @@ describe("the Mechanical add-on", () => {
       "mechanical.sequence",
       "mechanical.sequence_starter",
       "mechanical.energy_code",
+      "mechanical.duct_blanks",
       "mechanical.rtu_controls", "mechanical.rtu_simulation", "mechanical.rtu_drawings",
     ]);
   });

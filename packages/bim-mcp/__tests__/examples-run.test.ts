@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { withShowcaseFixture } from "../../bim-first-party/testing/showcase";
+import { parseCadFile } from "@permitzip/bim-cad";
 import { danglingReferences, entityCounts, exportIfc, importIfc, readStep, type StepToken } from "@permitzip/bim-ifc";
 import { buildSheetSceneFor, buildViewScene, builtinPartType, dimensionLabels, elementsAabb, executeCommand, fieldText, landImport, lengthText, measureElement, partConnector, ringPoint, runNeighbours, sceneToSvg, segmentRings, sheetDrawingArea, withUpgradePolicy, type BimElement, type DrawingItem, type ModelState } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
@@ -3139,6 +3140,25 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(value.unitExternalStaticInWc).toBeGreaterThan(value.inletStaticInWc);
     expect(value.airflow[0]?.last).toBeGreaterThan(value.airflow[0]?.first ?? Infinity);
     expect(value.assumed).toHaveLength(5);
+  }, 120_000);
+
+  it("duct-flat-patterns: a true-size DXF for each mark, the cut list beside them, and the joint with the tap named", async () => {
+    const r = await run("duct-flat-patterns");
+    const value = <T>(label: string) => r.report?.find((x) => x.label === label)?.value as T;
+    const rows = value<{ mark: string; qty: number; blankIn: string }[]>("Cut list");
+    // 24x12 at 56 in.: 72 of wrap and 1.25 of seam, by 56 and two 1.375 connectors.
+    expect(rows[0]).toMatchObject({ mark: "SA1-S1", qty: 3, blankIn: "73.250 x 58.750" });
+    expect(value<{ reason: string }[]>("No blank").map((n) => n.reason).join("\n")).toMatch(/opening for .* isn't laid out yet[\s\S]*Lay this fitting out in the shop/);
+    const [file] = r.exported ?? [];
+    expect(file).toMatchObject({ target: "mechanical.duct_blanks", fileName: "Supply-SA-1-flat-patterns.zip", mime: "application/zip" });
+    const zip = readZip(await readFile(file?.filePath ?? ""));
+    expect([...zip.keys()].sort()).toEqual(["cut-list.csv", "no-blank.csv", "settings.txt", ...rows.map((row) => `${row.mark}.dxf`)].sort());
+    const { cadUnit, vectors } = parseCadFile(zip.get("SA1-S1.dxf") ?? new Uint8Array(), { format: "dxf" });
+    expect({ cadUnit, width: vectors.bounds.maxX - vectors.bounds.minX, length: vectors.bounds.maxY - vectors.bounds.minY }).toEqual({ cadUnit: "in", width: expect.closeTo(73.25, 4), length: expect.closeTo(58.75, 4) });
+    expect(vectors.texts?.[0]?.text).toBe("SA1-S1");
+    // Every cell is quoted, including the numeric columns. Inch marks are escaped as two quotes.
+    const cutList = new TextDecoder().decode(zip.get("cut-list.csv")).split("\r\n");
+    expect(cutList).toContain('"SA1-S1","3","Straight joint","24""x12""","56.0000","24 ga G90","73.2500","58.7500","29.785","89.354","33.567","100.702","SA1-S1.dxf"');
   }, 120_000);
 
   it("lined-return-elbow-sound: each elbow's attenuation, the unit noise in the office and the speech between offices, read from the ducts drawn", async () => {

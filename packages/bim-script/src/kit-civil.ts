@@ -613,7 +613,11 @@ export interface CivilSitePlanGraphicsSpec {
    * `"photometrics"` (halftoned civil context), or `"off"`. Absent: keeps the view's current mode.
    */
   readonly mode?: CivilSitePlanMode;
-  /** Mask the building interior with a white fill and bold footprint, titled with the selected finished floor when given. Default true. */
+  /**
+   * Mask the building interior with a white fill and bold footprint, titled with the selected finished floor when given. Default true.
+   * On a site plan the title prints the gross floor area, as `civil.site_statistics` counts it: the floors in use, not a roof
+   * deck over them or a pad at a door. A slab with a room, a space or a storey of wall on it is always a floor.
+   */
   readonly maskBuildingInterior?: boolean;
   /** Draw parcel boundary bearing/distance labels (`L1..Ln`) on the plan (site_plan). Default true. */
   readonly showMetesAndBounds?: boolean;

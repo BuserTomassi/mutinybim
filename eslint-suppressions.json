@@ -2194,17 +2194,11 @@
   "packages/bim-pack-civil/src/site-plan-overlay.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 14
-    },
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "packages/bim-pack-civil/src/site-zoning.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 13
-    },
-    "no-restricted-syntax": {
-      "count": 1
     }
   },
   "packages/bim-pack-civil/src/spot-elevations.ts": {

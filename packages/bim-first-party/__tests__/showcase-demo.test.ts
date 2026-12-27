@@ -1388,6 +1388,7 @@ describe("createShowcaseDemoModel", () => {
       "M-404",
       "M-405",
       "M-406",
+      "M-407",
       "M-501",
       "M-701",
       "P-001",
@@ -1983,6 +1984,10 @@ describe("createShowcaseDemoModel", () => {
         // One live drawing: six capacity tables, and what in them isn't the maker's own.
         expect(scene.primitives.length).toBeGreaterThan(100);
         expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("STAGE 2  /  HOT GAS REHEAT");
+      } else if (sh.number === "M-407") {
+        // One live drawing: each blank with its cut and bend lines, and the list.
+        expect(scene.primitives.length).toBeGreaterThan(100);
+        expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("SA7-T1-A");
       } else if (sh.number === "M-318") {
         // Two panels in a section and a plan, and what the check says.
         const printed = sceneToSvg(scene).replace(/\u00a0/g, " ");
