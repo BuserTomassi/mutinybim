@@ -78,7 +78,7 @@ import type { Point3Spec } from "./kit-documents";
 import type { ScriptContext } from "./context";
 import { assertKnownOptions, knownOptionKeys, nearestOf } from "./option-keys";
 import { move, uses } from "./kit-move";
-import { ScriptReadError, sliceAsModel, sliceHoldsAll, type ModelSlice } from "./slice";
+import { ScriptReadError, sliceAsModel, sliceHoldsAll, unreadLinksWords, type ModelSlice } from "./slice";
 import { ScriptBuildError, comparingResults, onCompleteWorking, onUneditedInput, onWorking, onWorkingWithTouched, reportKeys, sliceOf } from "./working";
 import { floorFinishCoverage } from "./floor-finish-coverage";
 import { readFindingLedger, type FindingLedgerSpec } from "./finding-trace";
@@ -269,7 +269,13 @@ export interface ClashCheckSpec {
   /** Include clashes and clearances against attached references (default true). Closed linked roof
    * and slab faces can disprove a static clearance-intrusion bounds overlap. Review remaining linked depths in section. */
   readonly includeLinked?: boolean;
-  /** Distance threshold for hard clashes and junction findings (default 1/2"). */
+  /**
+   * How deep something may stand in the building (a wall, slab, roof, column, beam, a part classed as structure, or
+   * a linked element other than MEP) before it is a hard clash, and the threshold for junction findings (default 1/2").
+   * An overlap within it is listed as clash-soft. It doesn't apply between services and equipment (two pipes, two
+   * parts, a duct and a part), or to a riser that catches the edge of its floor opening: those are a hard clash from
+   * 0.1 mm deep.
+   */
   readonly tolerance?: Measure;
   /** Minimum clearance between MEP services (default 1"). */
   readonly softClearance?: Measure;
@@ -334,6 +340,8 @@ export interface ClashReportSpec extends ClashCheckSpec {
 export interface RawClashReportOptions {
   /** The host supplied only one level or zone, independent of the report filter. */
   readonly partialModel?: boolean;
+  /** Names of linked models the host couldn't read. */
+  readonly linkedUnread?: readonly string[];
   /** Compare against the input snapshot using the same scope and filters. */
   readonly compare?: boolean;
   readonly scope?: ClashScope;
@@ -460,6 +468,8 @@ export interface ClashReport {
   readonly revision?: number;
   readonly include_linked?: boolean;
   readonly linked_models?: number;
+  /** Linked models the host couldn't read, by name: a 0 says nothing about them. Absent: none known. */
+  readonly linked_unread?: readonly string[];
   readonly by_severity: { readonly error: number; readonly warning: number; readonly info: number };
   readonly by_rule: Readonly<Record<string, number>>;
   /** With `ids`: how the findings were narrowed ("near" or "involving" them), how many ids were given, and the ids the model doesn't have (they narrow nothing). */
@@ -807,6 +817,8 @@ function* scopedClashSteps(
   const coverage = { partial: !!options.partialModel || (!!slice && (!slice.complete || slice.areaOnly === true)) };
   const raw = yield* engine.checkSteps({
     config, ...coverage,
+    linkedGap: options.includeLinked === false && resolvedLinked.length > 0 ? "left_out" : slice?.linkedIncomplete || options.linkedUnread?.length ? "not_read" : null,
+    linkedUnread: options.linkedUnread ?? slice?.linkedUnread ?? [],
     ...(slice ? { readIssue: (el: BimElement) => arrivalReadIssue(slice, model, el) } : {}),
     ...(ids && ids.length > 0 ? { ids } : {}),
     ...(running ? { onlyRules: running } : {}),
@@ -1138,6 +1150,7 @@ function clashSummary(
   const resolvedLinked = linkedSources ?? slice?.linkedSources ?? [];
   const effectiveIncludeLinked = options.includeLinked !== false && resolvedLinked.length > 0;
   const linkedModels = effectiveIncludeLinked ? resolvedLinked.length : 0;
+  const unread = options.includeLinked === false ? [] : options.linkedUnread ?? slice?.linkedUnread ?? [];
   const bySeverity = { error: 0, warning: 0, info: 0 };
   const byRule: Record<string, number> = {};
   for (const f of all) {
@@ -1183,9 +1196,10 @@ function clashSummary(
     ...(changes ? { changes } : {}),
     scope, detail, total: all.length, ...(filters.length > 0 ? { filtered_by: filters } : {}),
     include_linked: effectiveIncludeLinked, linked_models: linkedModels,
+    ...(unread.length > 0 ? { linked_unread: unread } : {}),
     by_severity: bySeverity, by_rule: byRule,
     ...(givenIds ? { ids: { match: options.involving ? "involving" as const : "near" as const, given: givenIds.length, ...(notFound.length > 0 ? { notFound: notFound.slice(0, 20) } : {}) } } : {}),
-    ...(warning || namedScope || capped || reachCut || failed || past || unmatched ? { warning: [failed, warning, namedScope, capped, reachCut, past, unmatched].filter(Boolean).join(" ") } : {}),
+    ...(warning || namedScope || capped || reachCut || failed || past || unmatched || unread.length > 0 ? { warning: [failed, unreadLinksWords(unread), warning, namedScope, capped, reachCut, past, unmatched].filter(Boolean).join(" ") } : {}),
   };
   if (detail === "summary") return { ...report, shown: 0 };
   const sliced = all.slice(offset, offset + maxFindings);

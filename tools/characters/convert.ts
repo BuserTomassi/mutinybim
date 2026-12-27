@@ -35,12 +35,14 @@ const recipeSchema = z.strictObject({
     motions: z.record(z.enum(["still", "walk"]), z.string()),
     /** Prints, labels and makers' marks to cover, by the surface they are on. */
     cover: z.record(z.string(), z.array(z.strictObject({ at: corner, size: corner, from: corner.optional() }))).optional(),
+    /** Longest sides of its pictures that differ from `SIDE`, for a smaller file. */
+    sides: z.partialRecord(z.enum(["color", "body", "normal", "shine", "clear"]), z.number().int().min(64).max(4096)).optional(),
   })).min(1),
 });
 type Recipe = z.infer<typeof recipeSchema>;
 
 /** Sides of the pictures, by what they say. */
-const SIDE = { color: 2048, body: 2048, normal: 1024, shine: 512, clear: 1024 } as const;
+const SIDE = { color: 2048, body: 2048, normal: 1024, shine: 512, clear: 1024 };
 const QUALITY = { color: 86, normal: 90, shine: 88 } as const;
 /** Skin and the wet edge of an eye never shine like glass: less rough than this shows as white spots. */
 const LEAST_ROUGHNESS = 0.36;
@@ -48,7 +50,7 @@ const LEAST_ROUGHNESS = 0.36;
 const HAIR_SHADES = 64;
 
 /** The pictures of one surface, from the files whose names have it in them. */
-function pictured(name: string, files: ReadonlyMap<string, Uint8Array>, covers: readonly Cover[]): FigureMaterial {
+function pictured(name: string, files: ReadonlyMap<string, Uint8Array>, covers: readonly Cover[], side: typeof SIDE): FigureMaterial {
   const read = (kind: string) => {
     const bytes = files.get(`${name}_${kind}`);
     return bytes && readTga(bytes);
@@ -56,16 +58,16 @@ function pictured(name: string, files: ReadonlyMap<string, Uint8Array>, covers: 
   const color = read("color"), normal = read("normal"), shine = read("specular");
   if (!color) throw new Error(`There is no picture ${name}_color.`);
   const title = `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
-  if (name === "opacity") return { name: "Hair", clear: true, color: writePng(shrunk(color, SIDE.clear), HAIR_SHADES) };
+  if (name === "opacity") return { name: "Hair", clear: true, color: writePng(shrunk(color, side.clear), HAIR_SHADES) };
   const small = Math.max(color.width, color.height) === Math.min(color.width, color.height) ? 1 : 0.5;
   const upright = normal && (slopesAgree(normal) < 0 ? greenTurned(normal) : normal);
   // A color filled in leaves the bumps under it: they are the cloth's.
   const moved = covers.filter((c) => c.from);
   return {
     name: title,
-    color: writeJpeg(shrunk(covered(color, covers), SIDE.color * small), QUALITY.color),
-    ...(upright ? { normal: writeJpeg(shrunk(covered(upright, moved), (name === "body" ? SIDE.body : SIDE.normal) * small), QUALITY.normal) } : {}),
-    ...(shine ? { roughness: writeJpeg(shrunk(roughnessPicture(shine, LEAST_ROUGHNESS), SIDE.shine), QUALITY.shine) } : {}),
+    color: writeJpeg(shrunk(covered(color, covers), side.color * small), QUALITY.color),
+    ...(upright ? { normal: writeJpeg(shrunk(covered(upright, moved), (name === "body" ? side.body : side.normal) * small), QUALITY.normal) } : {}),
+    ...(shine ? { roughness: writeJpeg(shrunk(roughnessPicture(shine, LEAST_ROUGHNESS), side.shine), QUALITY.shine) } : {}),
   };
 }
 
@@ -88,7 +90,7 @@ export function convertFigure(recipe: Recipe, figure: Recipe["figures"][number],
   const clips = (["still", "walk"] as const).flatMap((when) => { const file = figure.motions[when]; return file ? [{ name: names[when], from: fbx(readFileSync(at(file))) }] : []; });
   const glb = figureToGlb(fbx(readFileSync(at(figure.folder, "Export", model))), {
     clips, leg: recipe.leg, still: new RegExp(recipe.still), copyright: recipe.source.copyright,
-    material: (own) => { const name = own.slice(own.indexOf("_") + 1); return pictured(name, pictures, figure.cover?.[name] ?? []); },
+    material: (own) => { const name = own.slice(own.indexOf("_") + 1); return pictured(name, pictures, figure.cover?.[name] ?? [], { ...SIDE, ...figure.sides }); },
   });
   const { author, license, url } = recipe.source;
   const source = { title: figure.name, author, license, url };

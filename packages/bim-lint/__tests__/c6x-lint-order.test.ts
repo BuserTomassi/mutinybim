@@ -171,7 +171,7 @@ const ADDED_PLUMBING_VENT_LAYOUT = [
 // so the new document rule follows edited-operator-view in the filtered rows.
 const LOST_ANCHOR: Row = [
   "annotation-lost-anchor", "warning", "documents", 1, undefined,
-  "A dimension that stopped following its element, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
+  "A dimension that stopped following its element, a tag in a section or elevation that shows none of it, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
 ];
 const PARALLEL_SUPPLY: Row = [
   "parallel-supply-flow", "warning", "systems", 1, undefined,
@@ -293,7 +293,7 @@ describe("c6x-lint-order", () => {
     expect(ids.indexOf("backflow-protection-insufficient")).toBeLessThan(at);
     expect(ids.indexOf("unvented-fixture-trap")).toBeLessThan(at);
     for (const r of rules.slice(at, at + ADDED_PLUMBING_VENT_LAYOUT.length)) {
-      expect(r.version).toBe(r.id === "vent-roof-terminal" ? 2 : 1);
+      expect(r.version).toBe(({ "vent-roof-terminal": 3, "vent-roof-review": 2, "air-admittance-valve-check": 2 } as Record<string, number>)[r.id] ?? 1);
       expect(r.pack).toBe("systems");
       expect(lintRuleRank(r)).toBe(915);
     }

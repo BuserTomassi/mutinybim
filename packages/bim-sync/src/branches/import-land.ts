@@ -30,6 +30,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { z } from "zod";
 import type { Sequencer } from "../sequencer";
+import { thisServerReads } from "../upgrade-policy";
 
 /**
  * Land a linked model's import on a new branch of Main (round 9 I9). The
@@ -212,7 +213,7 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
           clientSessionId: session,
           command: { type: "import_elements", sourceId: input.source.id.slice(0, 200), label: `Import ${input.source.label}`.slice(0, 160), chunk: i + 1, of: chunks.length },
         },
-        { importLanding: { records: pending } },
+        { writerReads: thisServerReads, importLanding: { records: pending } },
       );
       if (outcome.status === "committed") {
         landed += pending.length;
@@ -232,7 +233,7 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
       const probe = () => importRefusals(head, pending);
       const setAside =
         attempt < IMPORT_RETRIES
-          ? [...hit.map((r) => ({ id: r.id, reason: outcome.error.message })), ...(policy ? withUpgradePolicy(policy, probe) : probe())]
+          ? [...hit.map((r) => ({ id: r.id, reason: outcome.error.message })), ...(policy ? withUpgradePolicy(policy, probe, thisServerReads) : probe())]
           : keptRefusing(pending, outcome.error.message);
       const inChunk = new Set(pending.map((r) => r.id));
       for (const r of setAside) if (inChunk.has(r.id) && !dropped.some((d) => d.id === r.id)) dropped.push(r);

@@ -130,7 +130,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { activePackSet, withModelInForce } from "@permitzip/bim-kernel/packs";
 import { SYSTEM_SLOPE_BANDS } from "./system-slope-evidence";
-import { beamDimensions, beamSectionFromTop, beamSizeComponents, catalogueSectionOf, elementTypeOf, elementTypeValue, hasSectionCatalogue, memberSectionHoleOutline, memberSectionOutline, sectionOutlineBox, sectionProperties } from "@permitzip/bim-kernel/elements";
+import { beamDepthIsSquare, beamDepthScale, beamDimensions, beamSectionFromTop, beamSizeComponents, catalogueSectionOf, elementTypeOf, elementTypeValue, hasSectionCatalogue, memberSectionHoleOutline, memberSectionOutline, sectionOutlineBox, sectionProperties } from "@permitzip/bim-kernel/elements";
 import { LEGACY_QUANTITY_KEYS, QUANTITY_BINDINGS, fromSI, isUnitCode, toSI, unitAllowed, type LegacyQuantityKey, type UnitCode } from "@permitzip/bim-units";
 import { exportRecordEvidenceIds, type ExportRecordEvidence, type ExportRecordEvidenceRow } from "@permitzip/bim-kernel/formats";
 import { GeometryWriter, linearPoint, type Section, type Vec3 } from "./geometry";
@@ -2069,7 +2069,9 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const len = Math.hypot(dx, dy);
       const p = el.placement?.kind === "line" ? el.placement : null;
       const dim = beamDimensions(els, el);
-      let depth = dim.depthMm;
+      // The file's body has plumb ends, so its section is as deep as those ends: deeper than the stated depth where that is square to a sloped beam.
+      const depthScale = beamDepthScale(el);
+      let depth = dim.depthMm * depthScale;
       let width = dim.widthMm;
       const profile = el.sectionOutline ? null : catalogueSectionOf(el, els);
       const classParts = !profile && hasSectionCatalogue(el) ? null : classSolidsOf(el, { elements: els, floorMm: 0 }, activeClassRegistry(), "check");
@@ -2102,12 +2104,15 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       // A stored outline or an explicit mesh is authoritative. Otherwise sweep the catalogue's actual
       // profile, never the display body's outer rectangle or its exaggerated web and flange thicknesses.
       const catalogue = meshBody ? null : profile;
-      const stored = memberSectionOutline(el) ?? catalogue?.outline;
+      const stated = memberSectionOutline(el) ?? catalogue?.outline;
+      const plumb = (ring: readonly { readonly x: number; readonly y: number }[]) => (depthScale === 1 ? ring : ring.map((q) => ({ x: q.x, y: q.y * depthScale })));
+      const stored = stated && plumb(stated);
       // Top at the beam's line, as the beam is drawn (beamSectionMesh), and the justification taken from the outline's own depth.
       const box = stored && sectionOutlineBox(stored);
       const own = stored && box ? beamSectionFromTop(stored, box.maxY) : undefined;
       // The void moves with the outline, so the section's top stays on the beam's line.
-      const hole = stored && memberSectionHoleOutline(el);
+      const statedHole = stored && memberSectionHoleOutline(el);
+      const hole = statedHole && plumb(statedHole);
       const ownHole = hole && box ? beamSectionFromTop(hole, box.maxY) : undefined;
       if (box) depth = box.depth;
       if (catalogue) recordCatalogue(bag, catalogue);
@@ -2119,15 +2124,17 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const field = elementTypeValue(els, el, "struct.section");
       const sectionName = catalogue?.name ?? (field === undefined || typeof field === "string" ? field?.trim() || el.sectionName.trim() : "");
       const ownBody = own && len > 1e-3
-        ? geo.sweepOutline({ x: el.start.x, y: el.start.y, z: startOff + zShift }, { x: el.end.x, y: el.end.y, z: endOff + zShift }, own, sectionName || undefined, ownHole)
+        ? geo.sweepOutline({ x: el.start.x, y: el.start.y, z: startOff + zShift }, { x: el.end.x, y: el.end.y, z: endOff + zShift }, own,
+            // A profile deeper than the catalogue's must not carry its name. The element's own SectionName still does.
+            depthScale === 1 ? sectionName || undefined : undefined, ownHole)
         : null;
-      const stated = beamSizeComponents(els, el);
-      const axisOnly = !ownBody && !meshBody && !classParts?.length && (stated.widthMm === undefined || stated.depthMm === undefined);
+      const size = beamSizeComponents(els, el);
+      const axisOnly = !ownBody && !meshBody && !classParts?.length && (size.widthMm === undefined || size.depthMm === undefined);
       if (axisOnly) {
         // An incomplete section has a reference line but no physical volume. Keep whichever dimension was stated.
         bag.set("MutinyBIM_Placement", { kind: "text", name: "SectionSource", value: "AxisOnly" });
-        if (stated.widthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionWidth", value: stated.widthMm, unit: "mm" });
-        if (stated.depthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionDepth", value: stated.depthMm, unit: "mm" });
+        if (size.widthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionWidth", value: size.widthMm, unit: "mm" });
+        if (size.depthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionDepth", value: size.depthMm, unit: "mm" });
         warn(`${el.id}: beam section is incomplete. Only the reference axis is written, without a solid or volume.`);
       }
       // A plain rectangle uses the exact same section frame as the kernel's clash and drawing bodies.
@@ -2156,6 +2163,11 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const name = mark ?? (sectionName || null);
       product = writeElement(el, cls, name, mark, placement, body);
       if (sectionName) bag.set("MutinyBIM_Element", { kind: "text", name: "SectionName", value: sectionName });
+      if (beamDepthIsSquare(el) && (box || size.depthMm !== undefined)) {
+        // What the taller plumb profile stands for, for people and for reading this file back.
+        bag.set("MutinyBIM_Placement", { kind: "text", name: "DepthMeasured", value: "SquareToMember" });
+        bag.set("MutinyBIM_Placement", { kind: "number", name: "StatedDepth", value: Math.round((depth / depthScale) * 1e6) / 1e6, unit: "mm" });
+      }
       // Preserve the reference face independently of the sweep's origin.
       bag.set("MutinyBIM_Placement", { kind: "text", name: "Vertical", value: vAlign });
     } else {

@@ -140,6 +140,13 @@ thermal.runEnergyPlus(ctx, { hvacMode: "auto", stagedUnits: ["RTU-1"], writeback
   unit's published tables. A missing differential, minimum time, stage delay,
   humidity setpoint or release, or economizer limit stops the run, and the
   message names it.
+- Nothing is extrapolated past a published table. A minute with the coil's air or
+  the outdoor temperature outside it is worked at the table's edge and counted.
+  A stage's airflow never moves, so it is held there only up to 3% outside, the
+  airflow tolerance of the federal rating test (10 CFR 431 Subpart F,
+  Appendix A, (6)(i), 80 FR 79670). The unit's warnings say how far out it is and
+  how much the capacity changes with airflow there. Farther out, the unit is
+  refused: correct the stage's airflow, or add the maker's rows for it.
 - `thermal.stagedRunResult` reads the saved result: hours in each mode, starts
   per hour, room temperature and humidity, unmet hours, outdoor air against the
   need, and hours a table was held at its edge. Its `notes` say what the

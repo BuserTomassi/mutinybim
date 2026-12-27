@@ -125,6 +125,11 @@ export function holdBack(light: Color): Color {
   return light.multiplyScalar(1 / (1 + Math.max(light.r, light.g, light.b) / GIVEN_BACK_MOST));
 }
 
+/** The larger of two lights, color by color, kept in the first. */
+export function brighter(color: Color, than: Color): void {
+  color.setRGB(Math.max(color.r, than.r), Math.max(color.g, than.g), Math.max(color.b, than.b));
+}
+
 /** What a lamp puts on the floor right under it, for each unit of its intensity. */
 const underLamp = (mountM: number): number => mountM ** -LAMP_DECAY;
 

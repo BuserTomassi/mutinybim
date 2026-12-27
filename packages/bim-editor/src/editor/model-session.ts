@@ -13,6 +13,7 @@ import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
 import { askExample } from './meet/ask-example'
 import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
+import { WalkPeople } from './walk/walk-people'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
 import type { CategoryView, LoadedReference, ModelViewer3D, Pick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
 import type { EditorHostCapabilities, EditorReferencesPort } from '@permitzip/bim-editor-host'
@@ -782,11 +783,16 @@ export class ModelSession {
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
     /** Reads a picture file of the project, for what is painted on its parts. */
     private readonly projectPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
-  ) {}
+  ) {
+    this.walkPeople = references?.walkPeople && new WalkPeople(references.walkPeople)
+  }
+
+  /** The people the host offers to whoever walks. */
+  private readonly walkPeople: WalkPeople | undefined
 
   /** A picture painted on something: one a loaded surface brings with it, or a file of the project. */
   readonly readPicture = async (fileId: string, signal: AbortSignal): Promise<Uint8Array> => {
-    const own = this.kernel?.meshFileBodies.picture(this.meshFilesOpen?.modelId ?? null, fileId)
+    const own = this.kernel?.meshFileBodies.picture(this.meshFilesOpen?.modelId ?? null, fileId) ?? this.walkPeople?.picture(fileId)
     if (own) return own
     if (!this.projectPicture) throw new Error('this app keeps no pictures')
     return this.projectPicture(fileId, signal)
@@ -924,6 +930,7 @@ export class ModelSession {
         console.error('[model-session] a painted picture failed to load', { fileId, why })
         this.events.onActivity(`A picture painted in this model can't be shown (${why}), so the color under it shows instead.`)
       },
+      walkPeople: this.walkPeople,
     })
     if (this.waitingForContent || this.canvasCovered) viewer.setPaused(true)
     return viewer
@@ -5810,6 +5817,7 @@ export class ModelSession {
     this.container.classList.remove(CLICK_TAKEN_CLASS)
     this.closeLine()
     this.viewer?.dispose()
+    this.walkPeople?.dispose()
     this.meshFilesOpen?.close()
     this.meshFilesOpen = null
   }

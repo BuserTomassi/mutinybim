@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { clippedFaceContact, isReferenceTriangle } from "@permitzip/bim-kernel";
+import { clippedFaceContact, linkedFacesUsable } from "@permitzip/bim-kernel";
 import { aabbOfPoints, p3, triangleNormal, type Aabb, type Convex, type P3 } from "./convex";
 
 const dot = (p: P3, n: P3) => p.x * n.x + p.y * n.y + p.z * n.z;
@@ -9,28 +9,11 @@ function pointAt(xyz: readonly number[], i: number): P3 | undefined {
   return x === undefined || y === undefined || z === undefined ? undefined : p3(x, y, z);
 }
 
-// Slices supply immutable occurrence arrays. Validate the whole occurrence
-// once, including triangles outside this particular candidate run.
-const usable = new WeakMap<readonly number[], boolean>();
-function validFaces(xyz: readonly number[]): boolean {
-  const known = usable.get(xyz);
-  if (known !== undefined) return known;
-  for (let i = 0; i < xyz.length; i += 9) {
-    const a = pointAt(xyz, i), b = pointAt(xyz, i + 3), c = pointAt(xyz, i + 6);
-    if (!a || !b || !c || !isReferenceTriangle([a, b, c])) {
-      usable.set(xyz, false);
-      return false;
-    }
-  }
-  usable.set(xyz, true);
-  return true;
-}
-
 /** A point on a crossing, null for a miss, undefined if the bounds review
  * must stand. An entire run inside the bounds could lie inside material
  * without crossing a face. Never call that clear on surface evidence alone. */
 export function linkedFaceCrossing(pieces: readonly Convex[], box: Aabb, xyz: readonly number[], tolerance: number): P3 | null | undefined {
-  if (!pieces.length || !xyz.length || xyz.length % 9 || !validFaces(xyz)) return undefined;
+  if (!pieces.length || !linkedFacesUsable(xyz)) return undefined;
   let enclosed = false;
   for (const piece of pieces) {
     const { min, max } = aabbOfPoints(piece.points);
@@ -105,30 +88,4 @@ export function linkedClearanceMiss(zone: Convex, box: Aabb, xyz: readonly numbe
   }
   return bounds !== null && (["x", "y", "z"] as const).every(axis =>
     bounds.min[axis] === box.min[axis] && bounds.max[axis] === box.max[axis]);
-}
-
-/** Highest face at the placement point in world mm. Same projected triangle
- * test as linked point samples. Never assume a height for a vertical face,
- * an invalid occurrence, or a point outside the measured surface. */
-export function linkedTopAt(xyz: readonly number[], x: number, y: number): number | undefined {
-  if (!xyz.length || xyz.length % 9 || !validFaces(xyz)) return undefined;
-  let top: number | undefined;
-  for (let i = 0; i < xyz.length; i += 9) {
-    const ax = xyz[i], ay = xyz[i + 1];
-    const x1 = xyz[i + 3], y1 = xyz[i + 4];
-    const x2 = xyz[i + 6], y2 = xyz[i + 7];
-    if (ax === undefined || ay === undefined || x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) return undefined;
-    const bx = x1 - ax, by = y1 - ay;
-    const cx = x2 - ax, cy = y2 - ay;
-    const det = bx * cy - cx * by;
-    if (Math.abs(det) < 1e-9) continue;
-    const u = ((x - ax) * cy - (y - ay) * cx) / det;
-    const v = (bx * (y - ay) - by * (x - ax)) / det;
-    if (!(u >= -1e-9 && v >= -1e-9 && u + v <= 1 + 1e-9)) continue;
-    const az = xyz[i + 2], z1 = xyz[i + 5], z2 = xyz[i + 8];
-    if (az === undefined || z1 === undefined || z2 === undefined) return undefined;
-    const z = az + u * (z1 - az) + v * (z2 - az);
-    if (top === undefined || z > top) top = z;
-  }
-  return top;
 }

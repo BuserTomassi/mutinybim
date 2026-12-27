@@ -36,11 +36,16 @@ type Roomlike = Space | Room;
 
 const stated = (mm: number | null | undefined): number | null => (typeof mm === "number" && Number.isFinite(mm) && mm > 0 ? mm : null);
 
+/** The storey a room is on. */
+export function levelOfRoom(elements: Elements, el: Roomlike): Level | null {
+  const own = el.kind === "space" ? (el.levelId ?? (el.bounds.kind === "bounded" ? el.bounds.levelId : undefined)) : undefined;
+  const level = own ? elements[own] : undefined;
+  return level?.kind === "level" ? level : elementLevel(elements, el);
+}
+
 /** From a space's floor to its top, mm: the height it states, else to the storey over it. `levels` are the model's. */
 export function spaceExtentMm(elements: Elements, space: Space, levels: readonly Level[]): { readonly floorMm: number; readonly topMm: number } {
-  const own = space.levelId ?? (space.bounds.kind === "bounded" ? space.bounds.levelId : undefined);
-  const level = own ? elements[own] : undefined;
-  const floorMm = (level?.kind === "level" ? level : elementLevel(elements, space))?.elevationMm ?? 0;
+  const floorMm = levelOfRoom(elements, space)?.elevationMm ?? 0;
   return { floorMm, topMm: floorMm + (stated(space.ceilingHeightMm) ?? stated(space.slabToSlabMm) ?? toNextStorey(levels, floorMm)) };
 }
 
@@ -85,7 +90,7 @@ function roomExtentMm(elements: Elements, room: Room, levels: readonly Level[]):
   return { floorMm, topMm: floorMm + (heightMm ?? toNextStorey(levels, floorMm)) };
 }
 
-const sameList = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((one, i) => one === b[i]);
+export const sameList = <T>(a: readonly T[], b: readonly T[]): boolean => a.length === b.length && a.every((one, i) => one === b[i]);
 
 /**
  * Reads the volumes of one model as it changes. A room that is as it was comes

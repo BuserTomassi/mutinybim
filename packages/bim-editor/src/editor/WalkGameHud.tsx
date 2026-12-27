@@ -56,6 +56,64 @@ function RoleTable({ roles, units }: { readonly roles: readonly WalkGameRoleRepo
   )
 }
 
+/** One round of a game with several ways to win it, as it ended. */
+interface Tried { readonly way: string; readonly status: WalkGameStatus }
+
+/** What each round took, one under the other: the same job done on the roof and from inside. */
+function TriedTable({ tried }: { readonly tried: readonly Tried[] }) {
+  const counters = tried[0]?.status.counters.filter((c) => c.label) ?? []
+  const cell = 'py-1 pl-3 text-right tabular-nums'
+  return (
+    <table className="w-full text-xs" data-testid="walk-game-tried">
+      <thead className="text-(--mutiny-muted)">
+        <tr>
+          <th scope="col" className="py-1 text-left font-medium">How</th>
+          {counters.map((c) => <th key={c.id} scope="col" className="py-1 pl-3 text-right font-medium">{c.label}</th>)}
+          <th scope="col" className="py-1 pl-3 text-right font-medium">Time</th>
+        </tr>
+      </thead>
+      <tbody>
+        {tried.map(({ way, status }, i) => (
+          // Rounds only ever join the end.
+          <tr key={i} className="border-t border-(--mutiny-border)">
+            <th scope="row" className="break-words py-1 text-left font-medium">{way}</th>
+            {counters.map((c) => <td key={c.id} className={cell}>{status.counters.find(({ id }) => id === c.id)?.value ?? 0}</td>)}
+            <td className={cell}>{clockText(status.elapsedSeconds)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+type Stops = NonNullable<WalkGameStatus['stops']>
+
+/** The list as text, with what is in the way by id, for whoever fixes the design from it. */
+export function stopsText(stops: Stops): string {
+  return stops.map(({ say, elementIds = [], elementsMore, foundAtSeconds, checked }) => `- ${say}${checked === false || foundAtSeconds !== null ? '' : ' (nobody tried it)'}${elementIds.length > 0 ? ` In the way: ${elementIds.join(', ')}${elementsMore ? ` and ${elementsMore} more` : ''}.` : ''}`).join('\n')
+}
+
+function StopList({ stops }: { readonly stops: Stops }) {
+  const [copied, setCopied] = useState(false)
+  const lists = [
+    ['What stopped you', stops.filter((s) => s.checked !== false && s.foundAtSeconds !== null)],
+    ['Also in the way, and not tried', stops.filter((s) => s.checked !== false && s.foundAtSeconds === null)],
+    // Neither passed nor failed.
+    ["Couldn't be checked", stops.filter((s) => s.checked === false)],
+  ] as const
+  return (
+    <div className="flex flex-col gap-2 text-xs" data-testid="walk-game-stops">
+      {lists.map(([heading, list]) => list.length > 0 && (
+        <section key={heading} aria-label={heading}>
+          <h4 className="font-medium">{heading}</h4>
+          <ul className="list-disc pl-4">{list.map((s) => <li key={s.id} className="break-words">{s.say}</li>)}</ul>
+        </section>
+      ))}
+      <Button size="sm" variant="ghost" className="self-start" onClick={() => { void navigator.clipboard?.writeText(stopsText(stops)).then(() => setCopied(true), () => setCopied(false)) }}>{copied ? 'Copied' : 'Copy this list'}</Button>
+    </div>
+  )
+}
+
 /** Everyone's own score, best first, in a game that keeps people's apart: "You", or their role and which of several they were. */
 function standingsOf({ each = {}, roles }: WalkGameStatus, seat: string | null) {
   return Object.entries(each).map(([id, own]) => {
@@ -186,6 +244,15 @@ export function WalkGameHud({ viewer, game, viewId, units, onRound, onLeave = nu
   useEffect(() => { controls.current?.gentle(gentle) }, [gentle, viewer, viewId])
 
   const phase = view?.status.phase
+  // Rounds of a game with several ways to win it, to compare. They last as long as the view is open.
+  const [tried, setTried] = useState<readonly Tried[]>([])
+  const ended = useRef(view?.status)
+  ended.current = view?.status
+  useEffect(() => {
+    const status = ended.current
+    if (phase === undefined || phase === 'playing' || !status?.ways) return
+    setTried((before) => [...before, { way: status.ways?.find((w) => w.state === 'done')?.label ?? 'Not done', status }].slice(-6))
+  }, [phase])
   useEffect(() => {
     // The buttons to play again need a cursor.
     if (phase !== undefined && phase !== 'playing') document.exitPointerLock?.()
@@ -215,7 +282,7 @@ export function WalkGameHud({ viewer, game, viewId, units, onRound, onLeave = nu
     </CardContent>
   )
   const end = () => controls.current?.end()
-  const things = game.objectives?.length ?? 0
+  const things = game.objectives?.length ?? 0, ways = game.ways?.length ?? 0
   const playable = game.roles.filter((role) => !role.npc)
   let body
   if (!view || choosing) {
@@ -225,7 +292,7 @@ export function WalkGameHud({ viewer, game, viewId, units, onRound, onLeave = nu
           <CardTitle className="break-words text-base">{game.title}</CardTitle>
           {game.intro && <CardDescription className="break-words">{game.intro}</CardDescription>}
           <CardDescription>
-            {things > 0 && `${things} ${things === 1 ? 'thing' : 'things'} to do${game.timeLimitSeconds ? ` in ${clockText(game.timeLimitSeconds)}` : ''}. `}
+            {things > 0 && `${ways > 1 ? `${ways} ways to do it` : `${things} ${things === 1 ? 'thing' : 'things'} to do`}${game.timeLimitSeconds ? ` in ${clockText(game.timeLimitSeconds)}` : ''}. `}
             {things === 0 && game.timeLimitSeconds && `You have ${clockText(game.timeLimitSeconds)}. `}
             {game.roles.length > 1 && "NPCs play the roles you don't take."}
           </CardDescription>
@@ -249,6 +316,8 @@ export function WalkGameHud({ viewer, game, viewId, units, onRound, onLeave = nu
   } else {
     const { status } = view
     const late = status.objectives.filter((o) => o.late).length
+    const stops = status.stops ?? []
+    const cant = status.phase === 'lost' && status.objectives.some((o) => o.state === 'stopped')
     const slips = status.penalties.filter((p) => p.times > 0)
     const people = standingsOf(status, view.seat)
     const mine = view.seat === null ? undefined : status.each?.[view.seat]?.score
@@ -257,10 +326,12 @@ export function WalkGameHud({ viewer, game, viewId, units, onRound, onLeave = nu
     body = (
       <Card className="pointer-events-auto w-[26rem] max-w-full gap-3 p-4" role="status" data-testid="walk-game-summary">
         <CardHeader>
-          <CardTitle className="break-words text-base">{ENDED[status.phase]}: {status.title}</CardTitle>
+          <CardTitle className="break-words text-base">{cant ? "Can't be done" : ENDED[status.phase]}: {status.title}</CardTitle>
           <CardDescription>{ahead && `${ahead.name} came first. ${mine === undefined ? 'Together they' : 'You'} got `}{mine ?? status.score} points in {clockText(status.elapsedSeconds)}{late > 0 ? ` · ${late} late` : ''}</CardDescription>
         </CardHeader>
         <CardContent>
+          {tried.length > 0 && <TriedTable tried={tried} />}
+          {stops.length > 0 && <StopList stops={stops} />}
           {people.length > 1 && <Standings people={people} counters={status.counters} />}
           {status.objectives.length > 0 && <RoleTable roles={status.roles} units={units} />}
           {slips.length > 0 && <ul className="text-xs text-(--mutiny-muted)">{slips.map((p) => <li key={p.id}>{p.label}: {p.times} × −{p.points}</li>)}</ul>}

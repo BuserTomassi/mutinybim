@@ -6,8 +6,8 @@ import { toneCurve } from "./tone-curve";
 import { MM, kernelToScene } from "./coords";
 import { luminance } from "./adaptive-ink";
 import { buildMoodEnvironment, disposeEnvironmentTexture, environmentLight } from "./procedural-textures";
-import { LAMP_DECAY, LampGrid, LampsNear, lampHeadroom, lampReachM, type RoomLamp } from "./room-lamps";
-import { brighter, type RoomsLit } from "./room-light";
+import { brighter, LAMP_DECAY, LampGrid, LampsNear, lampHeadroom, lampReachM, type RoomLamp } from "./room-lamps";
+import type { RoomsLit } from "./room-light";
 import { lampWhiteness, usedToLamps } from "./lamp-white";
 import { buildIesSpotTexture, buildIesSpotTexture2d } from "./ies-cookie";
 

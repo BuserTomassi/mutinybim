@@ -66,6 +66,47 @@
           { "at": [0.50143, 0.88643], "size": [0.02357, 0.01071] }
         ]
       }
+    },
+    {
+      "id": "people.construction-man",
+      "name": "Man in coveralls with a tool belt",
+      "folder": "Assets/Avatars/Professions/Construction_Male_03",
+      "motions": {
+        "still": "Assets/Animations/all_animations_max_motextr_static/m_idle_breathe_01.max.fbx",
+        "walk": "Assets/Animations/all_animations_max_motextr_xy/m_walk_neutral.max.fbx"
+      },
+      "sides": { "body": 1024, "normal": 512, "shine": 256 },
+      "cover": {
+        "body": [
+          { "at": [0.4565, 0.6147], "size": [0.0118, 0.0205] },
+          { "at": [0.8672, 0.121], "size": [0.0118, 0.0205] }
+        ],
+        "tools": [
+          { "at": [0.4375, 0.4385], "size": [0.054, 0.026], "from": [0.37, 0.4385] },
+          { "at": [0.128, 0.757], "size": [0.146, 0.065] },
+          { "at": [0.078, 0.911], "size": [0.064, 0.0145], "from": [0.146, 0.911] },
+          { "at": [0.078, 0.9465], "size": [0.064, 0.0145], "from": [0.146, 0.9465] },
+          { "at": [0.743, 0.308], "size": [0.028, 0.052] },
+          { "at": [0.1, 0.326], "size": [0.017, 0.018] },
+          { "at": [0.348, 0.326], "size": [0.017, 0.018] },
+          { "at": [0.011, 0.569], "size": [0.06, 0.032], "from": [0.106, 0.569] }
+        ]
+      }
+    },
+    {
+      "id": "people.vest-man",
+      "name": "Man in an orange safety vest",
+      "folder": "Assets/Avatars/Professions/Construction_Male_07",
+      "motions": {
+        "still": "Assets/Animations/all_animations_max_motextr_static/m_idle_breathe_01.max.fbx",
+        "walk": "Assets/Animations/all_animations_max_motextr_xy/m_walk_neutral.max.fbx"
+      },
+      "sides": { "body": 1024, "normal": 512, "shine": 256 },
+      "cover": {
+        "body": [
+          { "at": [0.8415, 0.1275], "size": [0.0125, 0.0215] }
+        ]
+      }
     }
   ]
 }

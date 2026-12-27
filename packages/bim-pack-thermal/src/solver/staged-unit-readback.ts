@@ -77,7 +77,7 @@ export interface StagedUnitResult {
     readonly hoursShort: number | null;
   } | null;
   /** Hours the coil's table was read past its published range, where it holds its last value, and past which range. */
-  readonly heldAtTableEdge: { readonly hours: number; readonly wetBulbHours: number; readonly dryBulbHours: number; readonly outdoorHours: number };
+  readonly heldAtTableEdge: { readonly hours: number; /** The stage's own airflow is outside its table. Left out when no stage's is. */ readonly airflowHours?: number; readonly wetBulbHours: number; readonly dryBulbHours: number; readonly outdoorHours: number };
   /** Hours the table's capacity would have taken the air past saturation. */
   readonly hoursSaturated: number;
   /** The most the coil took out at one step, gross, and the mode it was in. Sensible below zero is heat added. */
@@ -184,6 +184,7 @@ function readUnit(unit: CompiledStagedUnit, eso: EsoSeries): readonly StagedUnit
     const need = unit.outdoorAirNeedM3PerS;
     const peak = steps.reduce<number | null>((best, i) => (at(total, i) > (best === null ? 0 : at(total, best)) ? i : best), null);
     const [totalWh, sensibleWh] = [total, sensible].map((v) => sum(steps, (i) => at(v, i) * hoursOf(i))) as [number, number];
+    const airflowHeld = (i: number): boolean => unit.airflowHeld.some((h) => h.stage === stateOf(i).stage && h.mode === stateOf(i).mode);
     const held = (which: keyof StagedUnitState["heldAt"]): number => hoursWhere(steps, (i) => stateOf(i).heldAt[which]);
     const byHour = new Map<number, number[]>();
     let elapsed = 0;
@@ -207,7 +208,7 @@ function readUnit(unit: CompiledStagedUnit, eso: EsoSeries): readonly StagedUnit
         const { least, most } = range(on, outdoor, 6);
         return { leastM3PerS: least, mostM3PerS: most, meanM3PerS: round(mean(on, outdoor), 6), needM3PerS: need, hoursShort: need === null ? null : hoursWhere(on, (i) => at(outdoor, i) < need * SHORT) };
       })(),
-      heldAtTableEdge: { hours: hoursWhere(steps, (i) => Object.values(stateOf(i).heldAt).includes(true)), wetBulbHours: held("wetBulb"), dryBulbHours: held("dryBulb"), outdoorHours: held("outdoor") },
+      heldAtTableEdge: { hours: hoursWhere(steps, (i) => airflowHeld(i) || Object.values(stateOf(i).heldAt).includes(true)), ...(unit.airflowHeld.length > 0 ? { airflowHours: hoursWhere(steps, airflowHeld) } : {}), wetBulbHours: held("wetBulb"), dryBulbHours: held("dryBulb"), outdoorHours: held("outdoor") },
       hoursSaturated: hoursWhere(steps, (i) => stateOf(i).saturated),
       coilPeak: peak === null ? null : { at: labelOf(peak), mode: stagedModeId(stateOf(peak)), totalW: round(at(total, peak), 1), sensibleW: round(at(sensible, peak), 1), latentW: round(at(total, peak) - at(sensible, peak), 1) },
       coilEnergyWh: { total: round(totalWh, 0), sensible: round(sensibleWh, 0), latent: round(totalWh - sensibleWh, 0) },

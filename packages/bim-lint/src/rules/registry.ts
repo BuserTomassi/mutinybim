@@ -1,7 +1,7 @@
-import { recordsOfKinds, type BimElement, type Component, type ADDON_HOSTED_ELEMENT_KINDS, type ElementKind, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { recordsOfKinds, sha384Digest, type BimElement, type Component, type ADDON_HOSTED_ELEMENT_KINDS, type ElementKind, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import type { PackReadScope } from "@permitzip/bim-kernel/packs";
 import type { Aabb, PairMeasure } from "../geometry/convex";
-import { isKnownRulePack, type ConstructabilityCategory, type Finding, type LintConfig, type LinkedModelIndex, type LinkedRef, type RulePack, type Ruleset, type Severity } from "../types";
+import { isKnownRulePack, type ConstructabilityCategory, type Finding, type LintConfig, type LinkedGap, type LinkedModelIndex, type LinkedRef, type RulePack, type Ruleset, type Severity } from "../types";
 import type { BodyRecord, IndexState, Surface } from "../index-state";
 import type { Steps } from "../turns";
 
@@ -30,6 +30,10 @@ export interface RuleContext {
   readonly readIssue?: (element: BimElement) => string | undefined;
   /** Linked inputs in scope for this run. Empty when include_linked is false. */
   readonly linked: readonly LinkedModelIndex[];
+  /** Set when `linked` is known not to be all there is, so a rule that finds nothing there can say so. */
+  readonly linkedGap: LinkedGap;
+  /** Names of the linked models not read, or read in part. Can be empty with `linkedGap` "not_read": the host didn't say which. */
+  readonly linkedUnread: readonly string[];
   /** The model before the edit (edit-scope rules only). */
   readonly previous: ModelState | null;
   /** Elements the edit changed (empty in a full check): pair findings are worded from their side. */
@@ -88,7 +92,11 @@ export interface RuleContext {
    * start it with the rule's or the add-on's own name. Nothing is kept between runs.
    */
   once<T>(key: string, compute: () => T): T;
-  emit(f: Omit<Finding, "id" | "elementIds"> & { readonly elementIds: readonly string[]; readonly linked?: readonly LinkedRef[] }): void;
+  /**
+   * `group`: every element of a finding whose `elementIds` lists only the first few (`firstOf` makes both). The id
+   * covers them all, so accepting a group accepts nothing that joins it later.
+   */
+  emit(f: Omit<Finding, "id" | "elementIds"> & { readonly elementIds: readonly string[]; readonly group?: FindingGroup; readonly linked?: readonly LinkedRef[] }): void;
 }
 
 export interface AvailabilityContext {
@@ -572,6 +580,18 @@ export function citesCodeClause(title: string): boolean {
   return /\b[A-Z]{2,}[A-Z0-9-]*\s+(?:\d{4}\s+)?(?:Table\s+)?\d+(?:\.\d+)*\b|§\s*\d/.test(title);
 }
 
+/** Every element of a group too long to list: `lead`, what the finding is about (a sheet, a valve), and the rest. */
+export interface FindingGroup {
+  readonly lead: readonly string[];
+  readonly ids: readonly string[];
+}
+
+/** A grouped finding's elements: any `lead`, then the first `max` of `ids` to show, and all of them for its id when that leaves some out. */
+export function firstOf(ids: readonly string[], max: number, lead: readonly string[] = []): { readonly elementIds: readonly string[]; readonly group?: FindingGroup } {
+  if (ids.length <= max) return { elementIds: [...lead, ...ids] };
+  return { elementIds: [...lead, ...ids.slice(0, max)], group: { lead, ids } };
+}
+
 const MAX_ID = 160;
 
 /** A finding's subject as it goes into the id: trimmed, with the id's own separator escaped so it can't read as another part. Empty: none. */
@@ -591,6 +611,42 @@ export function findingId(rule: string, elementIds: readonly string[], linked: r
     h = Math.imul(h, 16777619);
   }
   return `${id.slice(0, MAX_ID - 10)}#${(h >>> 0).toString(16)}`;
+}
+
+/** The longest id a group too long to list gets: what the accept and retract tools take. */
+const MAX_GROUP_ID = 200;
+/** How such an id ends: how many elements, and 64 hex digits of the SHA-384 of them all. */
+const GROUP_TAIL = /#group:\d+:[0-9a-f]{64}$/;
+
+/**
+ * The id of a finding on a group too long to list: `<rule>:<a>|<b>|#group:<count>:<digest>`. The digest is of the
+ * members as JSON, so ids that hold a `|` can't read as other ids. An element id may be any text, so what keeps this
+ * apart from every `findingId` is its length: always over `MAX_ID`. The ids in front are whole ones, `lead` first, so a
+ * lookup can check the finding from its sheet or valve instead of reading the whole model.
+ */
+export function groupFindingId(rule: string, group: FindingGroup, linked: readonly LinkedRef[] = [], subject?: string): string {
+  const ids = [...new Set([...group.lead, ...group.ids])].sort();
+  const members = JSON.stringify([ids, linked.map((l) => l.globalId).sort(), (subject ?? "").trim()]);
+  const tail = `#group:${ids.length}:${sha384Digest(new TextEncoder().encode(members)).slice("sha384:".length).slice(0, 64)}`;
+  let head = `${rule}:`;
+  for (const id of new Set([...group.lead, ...ids])) {
+    if (!id.includes("|") && head.length + id.length + 1 + tail.length <= MAX_GROUP_ID) head += `${id}|`;
+  }
+  return head.padEnd(MAX_ID + 1 - tail.length, "|") + tail;
+}
+
+/**
+ * Our element ids a finding id names (`rule:a|b|linked:G|subject:S`, see `findingId`), or the first few of a group too
+ * long to list. A shortened id (`…#hash`) loses its tail, so its last, cut part is dropped.
+ */
+export function findingIdElementIds(id: string): string[] {
+  const colon = id.indexOf(":");
+  if (colon <= 0) return [];
+  const group = id.length > MAX_ID && GROUP_TAIL.test(id);
+  const shortened = !group && /#[0-9a-f]{1,8}$/.test(id);
+  const parts = (group || shortened ? id.slice(colon + 1, id.lastIndexOf("#")) : id.slice(colon + 1)).split("|");
+  if (shortened) parts.pop();
+  return parts.filter((p) => p.length > 0 && !p.startsWith("linked:") && !p.startsWith("subject:"));
 }
 
 /**

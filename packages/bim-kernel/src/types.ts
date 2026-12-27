@@ -546,8 +546,14 @@ export interface Beam extends ModelElementBase, ElementCore {
   readonly end: Vec2;
   /** Rectangular cross-section width across the beam's line, mm. Absent on older records (falls back to type size or 200 mm). */
   readonly widthMm?: number;
-  /** Cross-section depth, mm. Absent on older records (falls back to type size or 400 mm). */
+  /** Cross-section depth, mm, in the measure `depthMeasured` names. Absent on older records (falls back to type size or 400 mm). */
   readonly depthMm?: number;
+  /**
+   * Which way the stated depth (and every height in its section: an outline's `y`, a flange's thickness) is measured on
+   * a sloped beam. `"square"`: square to the member, as its size is sold. Absent: vertically. The same thing on a level beam.
+   * `beamDepthScale` (`elements/beam-depth.ts`) turns either into the vertical depth.
+   */
+  readonly depthMeasured?: string;
   /**
    * Its own cross-section, one closed outer ring (an imported I, L or angle), across its line, y up. The
    * outline's top is placed at the beam's line, whatever height it was drawn at (`beamSectionFromTop`). `widthMm` / `depthMm` stay its outer box, which is what a reader that can't use an outline draws.

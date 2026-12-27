@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { areaRingsProblem, beamTopZ, clipPolygonToConvex, elementsOfKind, lengthText, levelOf, memberSectionHoleOutline, memberSectionOutline, planHostHoles, quantityText, signedPolygonArea, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { areaRingsProblem, beamTopZ, beamVerticalDepthMm, clipPolygonToConvex, elementsOfKind, lengthText, levelOf, memberSectionHoleOutline, memberSectionOutline, planHostHoles, quantityText, signedPolygonArea, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { wallCornerReach } from "../wood-framing/wall-corner";
 import { frameSupportsOf, type FrameSupports } from "../frame";
 import { foundationPad, foundationsUnder } from "../load-path";
@@ -409,7 +409,7 @@ function terminalGeometry(elements: Elements, supports: FrameSupports, result: T
       const box = beamSectionBox(member);
       const top = beamTopZ(member, levelOf(elements, member)?.elevationMm ?? 0, box?.depth ?? 0);
       const roll = member.placement?.kind === "line" ? member.placement.rollDeg ?? 0 : 0;
-      return [id, member.kind, point(member.start), point(member.end), r1(top.start), r1(top.end), box && [r1(box.width), r1(box.depth)], angle(roll), section];
+      return [id, member.kind, point(member.start), point(member.end), r1(top.start), r1(top.end), box && [r1(box.width), r1(beamVerticalDepthMm(member, box.depth))], angle(roll), section];
     }
     // A named foundation may itself be a pedestal. The pad index excludes those.
     const f = foundationPad(supports.footings, id) ?? supports.footings.find((candidate) => candidate.id === id);

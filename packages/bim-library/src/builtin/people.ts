@@ -7,10 +7,11 @@ const MOTIONS = { still: "Idle", walk: "Walk" } as const;
 /**
  * The people MutinyBIM offers by name. Their files come with it, in this
  * package's `figures` folder, and one is read only when somebody is placed
- * (`withPeople` in ../node-fs). `tools/characters` makes the files and this data.
+ * (`withPeople` in ../node-fs) or walked as. `tools/characters` makes the files and this data.
  */
 export const PEOPLE: FigureList = {
   format: "mutinybim-figures", version: 1,
+  everyday: ["people.construction-woman", "people.construction-man", "people.vest-man"],
   figures: [
     {
       id: "people.casual-woman", name: "Woman in a T-shirt and jeans",
@@ -31,6 +32,16 @@ export const PEOPLE: FigureList = {
       id: "people.construction-woman", name: "Woman in construction clothes",
       digest: "sha384:ddbae36c28e4a5317edcb0c704209307da53dec352cf03378a63cf13c7394a78b0727aeed967dade7a528307b53e9784", bytes: 2_625_993,
       source: { title: "Woman in construction clothes", ...ROCKETBOX }, motions: MOTIONS, head: "Bip01_Head",
+    },
+    {
+      id: "people.construction-man", name: "Man in coveralls with a tool belt",
+      digest: "sha384:6cdab1e683e4125017ee2532db774bac92959f86c8e2576f60a53c03c57b8c408b52758196eefdd867507b87b13b1ee3", bytes: 1_941_802,
+      source: { title: "Man in coveralls with a tool belt", ...ROCKETBOX }, motions: MOTIONS, head: "Bip01_Head",
+    },
+    {
+      id: "people.vest-man", name: "Man in an orange safety vest",
+      digest: "sha384:974cdc1f28d1ba5a56113ddd6a00e491e72fba46933621a9673deae76e0a207c358159b77bd6f32515d88c62824e03be", bytes: 1_719_464,
+      source: { title: "Man in an orange safety vest", ...ROCKETBOX }, motions: MOTIONS, head: "Bip01_Head",
     },
   ],
 };

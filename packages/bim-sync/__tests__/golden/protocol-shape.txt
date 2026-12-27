@@ -11,6 +11,7 @@ annotationLinkedAnchors = annotation:linked_anchors
 annotationTextStyles = annotation:text_styles
 annotationViewTitleStyle = annotation:view_title_style
 asks = presence:asks
+beamsDepthSquare = beams:depth_square
 blocksCalc = blocks:calc
 branchesDiscardChanges = branches:discard_changes
 branchesImport = branches:import
@@ -135,6 +136,7 @@ routingTeeRunOn = routing:tee_run_on
 saveReceipts = model:save_receipts
 savedSnapshotReceipts = model:saved_snapshot_receipts
 scheduleAutoCount = schedules:auto_count
+schedulesColumnAlign = schedules:column_align
 schedulesColumnWidths = schedules:column_widths
 schedulesEditSteps = schedules:edit_steps
 schedulesFooterNotes = schedules:footer_notes
@@ -192,6 +194,7 @@ viewsTypLabels = views:typ_labels
 viewsWalkBehind = views:walk-behind
 viewsWalkCourse = views:walk-course
 viewsWalkGame = views:walk-game_2
+viewsWalkWear = views:walk-wear
 viewsWalker = views:walker
 walkDrive = presence:walk_drive
 walkOrderedUses = presence:walk_ordered_uses
@@ -214,6 +217,7 @@ annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
 annotation:view_title_style
+beams:depth_square
 blocks:calc
 commands:exact-batch-revision
 construction:install_status
@@ -328,6 +332,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes
@@ -375,6 +380,7 @@ views:typ_labels
 views:walk-behind
 views:walk-course
 views:walk-game_2
+views:walk-wear
 views:walker
 walls:end_attachment
 walls:surface_binding
@@ -392,6 +398,7 @@ annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
 annotation:view_title_style
+beams:depth_square
 blocks:calc
 branches:state_broadcast
 commands:exact-batch-revision
@@ -511,6 +518,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes
@@ -557,6 +565,7 @@ views:typ_labels
 views:walk-behind
 views:walk-course
 views:walk-game_2
+views:walk-wear
 views:walker
 walls:end_attachment
 walls:surface_binding

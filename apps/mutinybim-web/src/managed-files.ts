@@ -105,6 +105,14 @@ export function managedFiles(options: SupabaseStoreOptions) {
         if (response.status === 404 || response.status === 400) return null;
         throw new Error("The stored file is unavailable.");
       },
+      async has(digest: string) {
+        // Asked for like the file itself, and let go once the answer starts: nothing of it is read.
+        const response = await request(root + "offered-figures/" + figureFileName(digest));
+        await response.body?.cancel();
+        if (response.ok) return true;
+        if (response.status === 404 || response.status === 400) return false;
+        throw new Error("The stored file is unavailable.");
+      },
       async add(digest: string, bytes: Uint8Array) {
         await ensure();
         if (!await write("offered-figures/" + figureFileName(digest), bytes)) throw new Error("The file couldn't be stored.");

@@ -1,5 +1,5 @@
 import {
-  applyMat4, canonicalJson, CARRY_TRIGGER, clearanceFaceElevation, DEFAULT_WALKER_BODY, elementBodyBox, GROUND_BODY, INTERACTION_REACH_MM, interactionStateIndex, isPartModel3, lengthText, levelValue, paramValue, partClearances, partFloorMm,
+  applyMat4, canonicalJson, CARRY_TRIGGER, clearanceFaceElevation, DEFAULT_WALKER_BODY, effectLinksOf, elementBodyBox, GROUND_BODY, INTERACTION_REACH_MM, interactionStateIndex, isPartModel3, lengthText, levelValue, paramValue, partClearances, partFloorMm,
   partInteractions, reachesPlanBox, resolveDim, resolvePartModel, rideOn, rideSettings, unitSystemOf, usablesOf,
   type ModelState, type ParamValue, type PartInstance, type PartInteraction, type PartTypeDefinition, type RideOf, type UnitSystem,
 } from "@permitzip/bim-kernel";
@@ -51,8 +51,10 @@ export interface UseObstacle {
 export interface UseMoveAnswer {
   readonly kind: "use";
   readonly partId: string;
-  /** The use or the clear space it is about. */
+  /** The use or the clear space it is about. When it couldn't be measured, still the one that was meant, or "" when nothing says which. */
   readonly use: string;
+  /** What it was tried to: a state by name, or a level's value. Absent for a clear space, and when nothing says which. */
+  readonly to?: string | number;
   /** `blocked` is proven, and so is `clear`. `not-proven` is neither: it couldn't be told, and `notChecked` or an obstacle that isn't `sure` says why. */
   readonly state: "clear" | "blocked" | "not-proven";
   /** How far it goes, and how much of that is proven free. */
@@ -93,7 +95,7 @@ type Turn = Extract<Going["by"], { kind: "turn" }>;
 /** One solid of something in the model, and the joint of the part that takes it along: null when it stays where it is. */
 interface Loose { readonly solid: Convex; readonly box: Aabb; readonly exact: boolean; readonly goes: string | null }
 interface Plan {
-  readonly id: string; readonly name: string; readonly needs: string; readonly pieces: readonly Going[];
+  readonly id: string; readonly to?: string | number; readonly name: string; readonly needs: string; readonly pieces: readonly Going[];
   /** What a thing put on the part does as it moves, solid by solid. Null for anything that isn't put on it. */
   readonly riding: (thing: Standing) => readonly Loose[] | "unread" | null;
 }
@@ -145,8 +147,8 @@ function chosenUse(def: PartTypeDefinition, id: string | undefined): PartInterac
 
 type Values = Readonly<Record<string, ParamValue>>;
 
-/** The parameter values at both ends of the move, and what a person does to get there. */
-function endsOf(use: PartInteraction, move: Pick<UseMove, "from" | "to">, valueOf: (name: string) => ParamValue | undefined): { readonly from: Values; readonly to: Values; readonly action: string } {
+/** The parameter values at both ends of the move, what the far one is called, and what a person does to get there. */
+function endsOf(use: PartInteraction, move: Pick<UseMove, "from" | "to">, valueOf: (name: string) => ParamValue | undefined): { readonly from: Values; readonly to: Values; readonly target: string | number; readonly action: string } {
   if (use.level) {
     const { level } = use, read = (v: string | number | undefined, or: number) => {
       if (v === undefined) return or;
@@ -155,7 +157,7 @@ function endsOf(use: PartInteraction, move: Pick<UseMove, "from" | "to">, valueO
     };
     const now = valueOf(level.param), from = read(move.from, typeof now === "number" ? now : level.start);
     const to = read(move.to, level.max - from >= from - level.min ? level.max : level.min);
-    return { from: { [level.param]: from }, to: { [level.param]: to }, action: `go to ${to}${level.unit ?? ""}` };
+    return { from: { [level.param]: from }, to: { [level.param]: to }, target: to, action: `go to ${to}${level.unit ?? ""}` };
   }
   const states = use.states ?? [], at = (name: string | number) => {
     const i = states.findIndex((s) => s.name === name);
@@ -166,7 +168,29 @@ function endsOf(use: PartInteraction, move: Pick<UseMove, "from" | "to">, valueO
   const to = move.to === undefined ? (from === states.length - 1 ? 0 : states.length - 1) : at(move.to);
   const a = states[from], b = states[to];
   if (!a || !b || a === b) throw new Error("it starts where it should end");
-  return { from: a.values, to: b.values, action: b.action?.toLowerCase() ?? `reach “${b.name}”` };
+  return { from: a.values, to: b.values, target: b.name, action: b.action?.toLowerCase() ?? `reach “${b.name}”` };
+}
+
+/**
+ * Which use is meant and how far, by what the thing itself says people do with it. It holds for what nobody here can
+ * measure too: a door an add-on moves, or a switch that only its wiring gives something to do.
+ */
+function meantBy(model: ModelState, move: Pick<UseMove, "partId" | "use" | "from" | "to" | "clearance">): Pick<UseMoveAnswer, "use" | "to"> {
+  if (move.clearance !== undefined) return { use: move.clearance };
+  const said = { use: move.use ?? "", ...(move.to === undefined ? {} : { to: move.to }) };
+  const el = model.elements[move.partId], type = el?.kind === "part" ? model.elements[el.typeId] : undefined;
+  if (!el) return said;
+  const own = usablesOf(model.elements, el.id), uses = own.length > 0 ? own : effectLinksOf(model.elements).uses.usesOf(el.id);
+  const meant = uses.filter((u) => u.trigger !== CARRY_TRIGGER && (move.use === undefined ? u.trigger === "use" : u.id === move.use));
+  const moving = meant.filter((u) => u.states || u.level), [use, another] = moving.length > 0 ? moving : meant;
+  if (!use || another) return said;
+  try {
+    const values = el.kind === "part" ? el.values : {}, def = type?.kind === "part_type" ? type.definition : undefined;
+    return { use: use.id, to: endsOf(use, move, (name) => (def ? paramValue(def, values, name) : undefined)).target };
+  } catch {
+    // It has one state, no such state, or is there already.
+    return { ...said, use: use.id };
+  }
 }
 
 function between(a: Values, b: Values, t: number): Values {
@@ -181,7 +205,7 @@ function planUse(model: ModelState, part: PartInstance, def: PartTypeDefinition,
   const use = chosenUse(def, move.use), mechanism = def.model;
   if (use.mover !== undefined) throw new Error(moverSays(use.mover));
   if (!mechanism || !isPartModel3(mechanism)) throw new Error("it has no moving pieces");
-  const { from, to, action } = endsOf(use, move, (name) => paramValue(def, part.values, name));
+  const { from, to, target, action } = endsOf(use, move, (name) => paramValue(def, part.values, name));
   const poses = Array.from({ length: LOOKS + 1 }, (_, i) => {
     const values = { ...part.values, ...between(from, to, i / LOOKS) };
     const pose = resolvePartModel(mechanism, (d) => resolveDim(def, values, d), { detail: "fine" });
@@ -242,7 +266,7 @@ function planUse(model: ModelState, part: PartInstance, def: PartTypeDefinition,
     const delta = startValue - saved;
     return by.kind === "turn" ? turned(solid, by, delta) : shifted(solid, by.along, delta * Math.sign(goes.get(joint) ?? 0));
   };
-  return { id: use.id, name: use.name, needs: `to ${action}`, pieces, riding: ridingOn(model, part, def, (body) => carrierOf(body)?.id ?? null, placeRider) };
+  return { id: use.id, to: target, name: use.name, needs: `to ${action}`, pieces, riding: ridingOn(model, part, def, (body) => carrierOf(body)?.id ?? null, placeRider) };
 }
 
 /**
@@ -461,12 +485,12 @@ export function openUses(model: ModelState, links: readonly MoveLink[]): UseChec
     check(move) {
       const { partId } = move, part = model.elements[partId], type = part?.kind === "part" ? model.elements[part.typeId] : undefined;
       const unread = (reason: string): UseMoveAnswer => ({
-        kind: "use", partId, use: move.clearance ?? move.use ?? "", state: "not-proven", opens: null, needsMm: null, hasMm: null, inTheWay: [], notChecked: [{ id: partId, reason }], person: null,
+        kind: "use", partId, ...meantBy(model, move), state: "not-proven", opens: null, needsMm: null, hasMm: null, inTheWay: [], notChecked: [{ id: partId, reason }], person: null,
         says: `Not checked: ${call(partId)}: ${reason}.`, basis,
       });
       if (part?.kind !== "part" || type?.kind !== "part_type") {
         const [theirs] = part ? usablesOf(model.elements, partId) : [];
-        return unread(theirs ? moverSays(theirs.mover) : "there is no such part");
+        return unread(theirs ? moverSays(theirs.mover) : part ? "only a placed part can be measured" : "there is no such part");
       }
       if (part.planned !== undefined) return unread("it isn't placed yet");
       let plan: Plan;
@@ -522,7 +546,7 @@ export function openUses(model: ModelState, links: readonly MoveLink[]): UseChec
       inTheWay.sort((a, b) => a.share - b.share || byCodePoint(a.obstacleId, b.obstacleId));
       const stop = inTheWay.find((o) => o.sure), longest = plan.pieces.reduce((a, b) => (travelOf(b) > travelOf(a) ? b : a));
       const answer = {
-        kind: "use" as const, partId, use: plan.id, state: stop ? "blocked" as const : inTheWay.length > 0 || notChecked.length > 0 ? "not-proven" as const : "clear" as const,
+        kind: "use" as const, partId, use: plan.id, ...(plan.to === undefined ? {} : { to: plan.to }), state: stop ? "blocked" as const : inTheWay.length > 0 || notChecked.length > 0 ? "not-proven" as const : "clear" as const,
         opens: { share: notChecked.length > 0 ? 0 : inTheWay[0]?.share ?? 1, of: travelOf(longest), unit: longest.by.kind === "turn" ? "deg" as const : "mm" as const },
         needsMm: Math.max(...reaches.map((r) => r.needsMm)), hasMm: stop?.hasMm ?? null, inTheWay, notChecked,
         person: move.person ? standsAt(move.person, partFloorMm(model, part), reaches) : null,

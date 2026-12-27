@@ -2154,7 +2154,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
         ...(opts.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: opts.indoorRelativeHumidity } : {}),
       })
     : undefined;
-  if (staged) warnings.push(...stagedUnitWarnings(staged.report));
+  // The ordinary export has said some of these already, in the same words.
+  if (staged) warnings.push(...stagedUnitWarnings(staged.report).filter((w) => !warnings.includes(w)));
   if (roomCapacitance) warnings.unshift(...roomCapacitanceNotes(roomCapacitance));
   const docWithHvac = { ...(staged?.doc ?? ventilation?.doc ?? docWithoutVentilation), ...(roomCapacitance ? roomCapacitanceObjects(roomCapacitance, runRooms) : {}) };
 

@@ -30,6 +30,12 @@ export const figureListSchema = z.looseObject({
   format: z.literal(FIGURE_LIST_FORMAT),
   version: z.literal(1),
   figures: z.array(offeredFigureSchema).max(500),
+  /**
+   * Who people look like in a walk when they chose nobody, by id: each keeps
+   * one of these. A list that has it, even empty, also offers its figures to
+   * everyone in a walk, guests included. The last list with one says who.
+   */
+  everyday: z.array(z.string().max(200)).max(16).optional(),
 }).refine(({ figures }) => new Set(figures.map((f) => f.id)).size === figures.length, "Two figures in the list have the same id.");
 export type FigureList = z.infer<typeof figureListSchema>;
 

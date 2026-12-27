@@ -339,9 +339,8 @@ function bollard() {
   return study("civil-site-bollard", SITE_BOLLARD_TYPE, geometry, {
     source: "Reliance R-1007-06 · pipe diameter reference", url: "https://www.reliance-foundry.com/shop/bollard/pipe/6-inch/steel-pipe-bollard-6-inch-dia",
     scope: "6⅝ in OD. Site-selected exposed length, bands and concrete embedment. No impact rating or engineered footing implied.",
-  }, [["exposure", "Height above grade", 42 * IN, 600, 2000], ["embedment", "Foundation depth", 900, 300, 2000]], {
-    visualAsset: artwork(CURATED_VISUAL_ASSET_ID.architecturalBollard),
-  });
+    // No 3D file: one has a fixed height, and this pipe is as tall as its type says.
+  }, [["exposure", "Height above grade", 42 * IN, 600, 2000], ["embedment", "Foundation depth", 900, 300, 2000]]);
 }
 
 function erosion(entrance: boolean) {

@@ -269,6 +269,8 @@ const RTU_81: Program = {
   ],
   setpoints: {
     ...SHARED, "unit.heating_setpoint": "70", "unit.cooling_setpoint": "75", "heating.fan_off_delay": "90", "space.co2_setpoint": "1,100", "space.co2_release": "950", "outdoor.co2_airflow": "650",
+    // Made up, beside the 65 °F its type states: outdoor air this wet stays out however cool it is.
+    "economizer.high_limit_enthalpy": "28",
     "space.humidity_setpoint": String(HUMIDITY_SETPOINT_PCT), "space.humidity_release": "55",
   },
   alarmLimits: { "co2.value": "1,300 ppm for 10 min", "humidity.value": "65% RH for 30 min" },
@@ -334,7 +336,7 @@ function devicePoints(model: ModelState, p: Program): readonly Command[] {
 /** The setpoints and times the starter steps read. */
 function settingPoints(model: ModelState, p: Program): readonly Command[] {
   const plan = starterSequenceOf(model.elements, p.unitId);
-  return pointCommands(model, p, (plan?.settings ?? []).map(({ name_in_text: _name, ...s }): Purposed => ({ ...s, hostId: p.unitId, access: "Read/write", group: "settings", ...(p.setpoints[s.purpose] ? { setpoint: p.setpoints[s.purpose] } : {}) })));
+  return pointCommands(model, p, [...(plan?.settings ?? []), ...(plan?.optional ?? []).filter((s) => p.setpoints[s.purpose])].map(({ name_in_text: _name, ...s }): Purposed => ({ ...s, hostId: p.unitId, access: "Read/write", group: "settings", ...(p.setpoints[s.purpose] ? { setpoint: p.setpoints[s.purpose] } : {}) })));
 }
 
 function steps(model: ModelState, unitId: string): readonly Command[] {

@@ -84,7 +84,7 @@ describe("A unit run in whole stages", () => {
     expect(unit).toMatchObject({ stages: 2, minimumOnMinutes: 4, minimumOffMinutes: 5, humiditySetpointPct: 55, gaps: [] });
     expect(unit.controls.map((c) => [c.id, c.text])).toEqual([
       ["cooling.differential", "1 °F"], ["cooling.minimum_on", "240 s"], ["cooling.minimum_off", "300 s"], ["cooling.stage_2_delay", "300 s"], ["cooling.stage_2_differential", "2 °F"], ["heating.differential", "1 °F"],
-      ["space.humidity_setpoint", "55% RH"], ["space.humidity_release", "50% RH"], ["economizer.high_limit", "65 °F"], ["economizer.compressor_delay", "300 s"],
+      ["space.humidity_setpoint", "55% RH"], ["space.humidity_release", "50% RH"], ["economizer.high_limit", "65 °F"], ["economizer.high_limit_enthalpy", "28 Btu/lb"], ["economizer.compressor_delay", "300 s"],
     ]);
     expect(unit.limits.join(" ")).toMatch(/no start-up loss.*Compressor power isn't in EnergyPlus's electricity totals/s);
     const heatless = staged(withType(model, (d) => ({ ...d, typeValues: { ...d.typeValues, heating_capacity_btuh: undefined } })));
@@ -196,8 +196,29 @@ describe("A unit run in whole stages", () => {
     }
     const all = refusal(withSettings(model, Object.fromEntries(needed.map((id) => [id, null]))));
     expect(all).toHaveLength(needed.length);
-    const limitless = withType(model, (d) => ({ ...d, sections: (d.sections ?? []).map((s) => (s.params?.economizer ? { ...s, params: { control: "modulating", economizer: true } } : s)) }));
+    const limitless = withType(withSettings(model, { "economizer.high_limit_enthalpy": null }), (d) => ({ ...d, sections: (d.sections ?? []).map((s) => (s.params?.economizer ? { ...s, params: { control: "modulating", economizer: true } } : s)) }));
     expect(refusal(limitless)).toEqual([expect.stringMatching(/economizer.*high limit|high limit.*economizer/i)]);
+  });
+
+  it("closes free cooling at an outdoor enthalpy only the sequence states, and warns once when there is none", () => {
+    const damp = /Free cooling closes on outdoor dry bulb alone \(65 °F\)/;
+    const enthalpy = "economizer.high_limit_enthalpy";
+    const program = (out: ReturnType<typeof compile>) => (Object.values((out.epJson as unknown as Doc)["EnergyManagementSystem:Program"]?.Staged1_Control ?? {})[0] as { program_line: string }[]).map((l) => l.program_line).join("\n");
+    const typed = elementsOfKind(model.elements, "part_type").find((e) => String(e.id) === "example.staged-rtu");
+    expect(JSON.stringify(typed)).not.toContain("economizer_high_limit_btu_lb");
+    const stated = compile();
+    // 28 Btu/lb: (28 - 7.687) x 2.326 = 47.25 kJ/kg on EnergyPlus's scale.
+    const [limit] = [...program(stated).matchAll(/OutdoorHeat <= ([\d.]+)/g)].map((m) => Number(m[1]));
+    expect(limit).toBeCloseTo(47_264, -2);
+    expect(stated.warnings.filter((w) => damp.test(w))).toEqual([]);
+    const alone = compile(withSettings(model, { [enthalpy]: null }));
+    expect(program(alone)).not.toContain("OutdoorHeat");
+    expect(alone.stagedUnits?.units[0]?.limits.filter((l) => damp.test(l))).toHaveLength(1);
+    expect(alone.warnings.filter((w) => damp.test(w))).toHaveLength(1);
+    // Listed with no value: the run goes by the dry bulb, and says the other is blank.
+    const blank = staged(withSettings(model, { [enthalpy]: "" }));
+    expect(blank.gaps).toEqual([expect.stringMatching(/enthalpy.*no value/i)]);
+    expect(blank.limits.filter((l) => damp.test(l))).toHaveLength(1);
   });
 
   it("refuses what it can't simulate, in words", () => {
@@ -351,6 +372,45 @@ describe("A unit run in whole stages", () => {
     // The zone the EnergyPlus control reads is the one the results follow.
     expect(Object.values((compile(twins).epJson as unknown as Doc)["EnergyManagementSystem:Sensor"] ?? {}).find((s) => s.output_variable_or_output_meter_name === "Zone Mean Air Temperature")).toMatchObject({ output_variable_or_output_meter_index_key_name: unit!.controlZoneName });
     expect(readStagedUnitsResult({ ...stagedUnits!, units: [{ ...unit!, controlZoneName: "gone" }] }, fakeRun(stagedUnits!))).toMatchObject({ units: [], notes: [expect.stringMatching(/reports nothing for 101 Office/)] });
+  });
+
+  // The example's stage 1 table is printed from 1,105 to 1,495 cfm.
+  const stage1At = (cfm: number) => withType(model, (d) => ({ ...d, typeValues: { ...d.typeValues, cooling_stage_1_airflow_cfm: cfm } }));
+
+  it("runs a stage whose airflow is just under its table, held at the table's edge, and says so everywhere", () => {
+    const low = stage1At(1090);
+    const { stagedUnits, watchedElementIds, warnings, epJson } = compile(low);
+    const [unit] = stagedUnits!.units;
+    const says = /^cooling stage 1: it runs at 1,090 cfm, 1\.4% under the lowest airflow in its table\. Its capacity is held at the table's 1,105 cfm\./;
+    expect(unit!.limits).toContainEqual(expect.stringMatching(says));
+    expect(warnings).toContainEqual(expect.stringContaining("RTU-S1: cooling stage 1: it runs at 1,090 cfm"));
+    expect(unit!.airflowHeld).toEqual([{ stage: 1, mode: "cooling" }, { stage: 1, mode: "subcooling" }, { stage: 1, mode: "hot_gas_reheat" }]);
+    // The capacity is the 1,105 cfm rows', and the air is the unit's own 1,090.
+    const tables = (from: ModelState) => (compile(from).epJson as unknown as Doc)["Table:Lookup"];
+    expect(tables(low)).toEqual(tables(stage1At(1105)));
+    const lines = Object.values((epJson as unknown as Doc)["EnergyManagementSystem:Program"]?.Staged1_Control ?? {})[0] as { program_line: string }[];
+    expect(lines.map((l) => l.program_line).join("\n")).toContain(`Flow = ${Number((1090 * 0.0004719474432 * standardAirDensity(160 * 0.3048)).toFixed(8))}`);
+
+    // Every hour of stage 1 leans on the edge, and is counted with the table's other edges.
+    const result = readStagedUnitsResult(stagedUnits, fakeRun(stagedUnits!));
+    expect(dayOf(result?.units ?? [], "SUMMER").heldAtTableEdge).toMatchObject({ hours: 0.333, airflowHours: 0.267, wetBulbHours: 0.067 });
+    let saved = low;
+    for (const command of stagedUnitCommands(low, { status: "succeeded", engineVersion: "26.1.0", watchedElementIds, stagedUnits: result! }, { ranAt: "2026-01-01T00:00:00.000Z" })) {
+      const next = withUpgradePolicy(() => true, () => executeCommand(saved, command));
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      saved = next.model;
+    }
+    const read = savedStagedRun(saved, dayOf(result?.units ?? [], "SUMMER").equipmentId);
+    expect(read.days[0]!.values).toMatchObject({ hours_held_at_table_edge: 0.333, hours_held_at_table_airflow: 0.267 });
+    expect(read.notes).toContainEqual(expect.stringMatching(says));
+    // The ordinary run of the same unit says it too.
+    expect(compileModelToEpJson(low, { hvacMode: "auto" }).warnings[0]).toMatch(/^RTU-S1 cooling stage 1: it runs at 1,090 cfm, 1\.4% under/);
+    // A unit inside its tables has none of it.
+    expect(staged()).toMatchObject({ airflowHeld: [] });
+  });
+
+  it("refuses a stage whose airflow is far outside its table, with how far and what to do", () => {
+    expect(refusal(stage1At(1050))).toEqual([expect.stringMatching(/airflow 1,050 cfm is outside the published 1,105 to 1,495 cfm, 5\.0% under the lowest\. .*Correct the stage's airflow, or add the maker's rows for it/)]);
   });
 
   it("refuses to save a room under a day or hour key or an id the record cannot hold", () => {

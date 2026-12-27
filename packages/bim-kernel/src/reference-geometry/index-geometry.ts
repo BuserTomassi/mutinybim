@@ -63,6 +63,8 @@ export interface ReferenceItem {
   readonly sourceLabel: string;
   readonly name: string;
   readonly ifcClass: string;
+  /** What the host read it as, when it said (`LinkedReferenceElement.kind`). */
+  readonly kind?: string;
   readonly rule: LinkedReferenceRule;
   readonly minZ: number;
   readonly maxZ: number;
@@ -228,6 +230,7 @@ export function buildLinkedReferenceIndex(models: readonly LinkedReferenceModel[
         sourceLabel: model.label,
         name: el.name,
         ifcClass: el.ifcClass.toUpperCase(),
+        ...(el.kind ? { kind: el.kind } : {}),
         rule,
         minZ: el.box[2],
         maxZ: el.box[5],

@@ -1024,8 +1024,22 @@ a container platform with volumes), not a serverless host. One process serves
 everything; run one copy per data folder. The script box needs a Linux kernel
 that lets an ordinary user make namespaces (Fly.io machines are expected to; the start-up log says either way. Docker's
 default seccomp profile doesn't, so a plain `docker run` reports scripts off).
-Size the machine for the app (3 GB) plus about 1.2 GB per script running at
+Size the machine for the app (4.5 GB at most) plus about 1.2 GB per script running at
 once: 8 GB for the default two.
+
+**Open models.** A model is read from its file on first use and held in memory
+while a page or an assistant is on it. Five minutes after the last use it is let
+go, once its file holds every change, and read again when next asked for. Above
+60 % of the heap's limit (`NODE_OPTIONS`, 4.5 GB in `fly.toml`), models nobody
+has used for 90 seconds go at once, the one used longest ago first. When a large
+model is waiting for room, or the heap is 90 % full, the 90 seconds don't count.
+Files over 8 MB are read one
+after another. A large one that doesn't fit waits up to 20 seconds, and then the
+page or assistant hears that the server is full. No file is taken to need more
+than half the heap before it is read, so a very large one can still open; if it
+turns out not to fit, reading stops with the same message. The log says when a model is
+let go, when memory fills up and when a model is refused, with sizes and counts
+only. The limits are in `src/open-models.ts`.
 
 Model creation stages and flushes the starter file before publishing a
 hard link on the same volume. Linux also syncs the staging and model
@@ -1174,8 +1188,8 @@ memory.
 - **Access** is checked here, in the web process: before linked plans are
   read, and again before each file is stored. A cancelled run stops its
   drawing. An export the person approved carries on.
-- **Memory.** At most 4 GB for drawings beside the web process's own 3 GB
-  heap on the 8 GB machine, and only while two heavy runs draw at once (the
+- **Memory.** At most 4 GB for drawings beside the web process's own heap
+  on the 8 GB machine, and only while two heavy runs draw at once (the
   whole Showcase campus in 3D takes about 0.9 GB). If the machine still runs
   short, Linux ends a drawing's process before the web process.
 - **Between runs** a process stays loaded for two minutes, because loading

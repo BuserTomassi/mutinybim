@@ -12,6 +12,7 @@
  * names and its connections; never a model scan.
  */
 import { catalogRecordUses } from "../catalog/record-uses";
+import { sameCanonicalJson } from "../canonical";
 import { serviceNeighbours } from "../connections/links";
 import { projectAssetRecordRefs } from "../materials/record-refs";
 import { networkOf } from "../network";
@@ -34,6 +35,12 @@ export interface DependencyContext {
    * Absent: only what the branch's records need is ordered, not what a removal would strand.
    */
   targetOf?(id: ElementId): BimElement | null;
+  /**
+   * Changed elements a conflict holds back, with their branch records. They
+   * land nothing here: they are read only so that a moved wall and the parts
+   * mounted on it still wait for each other.
+   */
+  readonly conflicted?: ReadonlyMap<ElementId, BimElement | null>;
   /** Legacy add-on pins on the receiving side, before incoming setup edits. */
   readonly targetSettings?: Pick<ModelState["settings"], "packs"> | undefined;
   /** Add-ons the merge's model settings turn on, by the id their switch would have (`addonsPinnedBy`). */
@@ -198,6 +205,31 @@ function changedPorts(before: BimElement, after: BimElement, bind: (other: Eleme
   }
 }
 
+/**
+ * Each part mounted on a wall on the receiving side whose wall the branch
+ * moved, when the branch changed the mount too. Landing the wall alone carries
+ * that part from its old station and pulls on the runs joined to it, though
+ * the branch kept it exactly where it was, removed it or took it off the wall.
+ * `stays`: the branch still has the part on the wall, so it needs the wall's new line as well.
+ */
+function* mountsOnMovedWalls(
+  records: ReadonlyMap<ElementId, BimElement | null>,
+  conflicted: ReadonlyMap<ElementId, BimElement | null> | undefined,
+  targetOf: (id: ElementId) => BimElement | null,
+): Generator<{ readonly part: ElementId; readonly wall: ElementId; readonly stays: boolean }> {
+  for (const [id, record] of [...records, ...(conflicted ?? [])]) {
+    const before = liveOrNull(targetOf(id));
+    if (before?.kind !== "part" || before.host?.kind !== "wall_face") continue;
+    const after = liveOrNull(record);
+    const stays = after?.kind === "part" && after.host?.kind === "wall_face" && after.host.elementId === before.host.elementId;
+    if (stays && sameCanonicalJson([before.host, before.position], [after.host, after.position])) continue;
+    const wall = asElementId(before.host.elementId);
+    const was = liveOrNull(targetOf(wall)), now = liveOrNull(records.get(wall) ?? conflicted?.get(wall));
+    if (was?.kind !== "wall" || now?.kind !== "wall") continue;
+    if (!sameCanonicalJson([was.start, was.end, was.thickness], [now.start, now.end, now.thickness])) yield { part: id, wall, stays };
+  }
+}
+
 const liveOrNull = (el: BimElement | null | undefined): BimElement | null => (el && isLiveElement(el) ? el : null);
 
 /**
@@ -211,7 +243,9 @@ const liveOrNull = (el: BimElement | null | undefined): BimElement | null => (el
  * and no longer does on the branch: landing the removal first would strand
  * that record. A joint stored on both ends that the branch made or cut binds
  * both ends. A joint both sides already have binds nothing new, so either
- * end can still land alone.
+ * end can still land alone. A wall and a part mounted on it bind both ways
+ * when the branch moved both, also when a conflict holds one of them back. A
+ * moved wall waits for a part the branch removed or took off it.
  */
 export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | null>, ctx: DependencyContext): Map<ElementId, ElementId[]> {
   const deps = new Map<ElementId, Set<ElementId>>();
@@ -265,6 +299,11 @@ export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | n
     if (target && record && was.size && now.size) changedPorts(target, record, bind);
   }
   if (ctx.targetOf) {
+    const wait = (from: ElementId, on: ElementId) => deps.set(from, (deps.get(from) ?? new Set()).add(on));
+    for (const { part, wall, stays } of mountsOnMovedWalls(records, ctx.conflicted, ctx.targetOf)) {
+      wait(wall, part);
+      if (stays) wait(part, wall);
+    }
     placementDependencies(records, ctx.targetOf, add);
     catalogDependencies(records, ctx.targetOf, add);
   }

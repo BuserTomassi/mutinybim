@@ -27,7 +27,7 @@ export function showcaseBeamInventory(originals: readonly Beam[]) {
   // S-602 uses material-tagged rectangular beams without catalogue sections.
   // They must keep their geometry without inflating the classified steel count.
   const connectivity = level.filter((beam) => beam.groupId === "group-s602-steel-bay");
-  expect(connectivity.map((beam) => beam.id).sort()).toEqual(["st-b-1", "st-b-2", "st-g-1", "st-g-2"]);
+  expect(connectivity.map((beam) => beam.id).sort()).toEqual(["st-b-1", "st-b-2", "st-b-3", "st-g-1", "st-g-2", "st-girt-1"]);
   // S-522's stretched joists and girder have rectangular sections. Check
   // their axes separately and never add them to the steel conversion count.
   const stretched = level.filter((beam) => beam.id.startsWith("s522-"));

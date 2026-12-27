@@ -1,8 +1,8 @@
 import { ADDON_HOSTED_ELEMENT_KINDS, DEDICATED_SPACE_RULE, forEachRingEdge, clearanceDepth, clearanceFaceElevation, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, hostWord, isAnalyticalStandIn, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { sweepHasReach, sweptEnclosure } from "../../clearance-reach";
-import { openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
+import { linkedTopAt, openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
 import { measurePair, prismConvex, type Aabb, type Convex } from "../../geometry/convex";
-import { linkedClearanceMiss, linkedTopAt } from "../../geometry/linked-faces";
+import { linkedClearanceMiss } from "../../geometry/linked-faces";
 import type { BodyRecord } from "../../index-state";
 import { depthText, enoughDepthMm } from "../../measure-bodies";
 import { storedDuct } from "../../stored-mechanical";

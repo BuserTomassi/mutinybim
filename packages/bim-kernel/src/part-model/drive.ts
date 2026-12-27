@@ -57,6 +57,7 @@ const bodyId = z.string().min(1).max(80);
 const drivenGrip = partGripSchema.extend({
   at: z.tuple([mm, mm, mm]),
   thicknessMm: z.number().positive().max(200).optional(),
+  depthMm: z.number().positive().max(200).optional(),
   /** The body it is on, by id: a wheel that turns, a lever. The hand goes where it goes. Absent: the body the seat is on. */
   body: bodyId.optional(),
 });

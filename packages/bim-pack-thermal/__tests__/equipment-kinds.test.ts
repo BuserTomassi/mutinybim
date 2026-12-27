@@ -39,6 +39,9 @@ function compile(...elements: BimElement[]) {
 }
 
 const UNIT = { connectors: [port("sa", "supply_air", "out"), port("ra", "return_air", "in")], typeValues: { heating_type: "gas", cooling_capacity_btuh: 60_000 } };
+/** A curve by the name of what it gives. */
+const curve = (name: string, dependentVar = name): PartTypeDefinition["curves"] => ({ [name]: { kind: "cubic", independentVar: "flow_fraction", dependentVar, coefficients: [0.04, 0.16, 0.1, 0.7] } });
+const EXHAUST = { connectors: [port("in", "exhaust_air", "in"), port("out", "exhaust_air", "out")], sections: [section("fan")], typeValues: { motor_hp: 0.25 } };
 const THROUGH = [port("top", "supply_air", "in"), port("bottom", "supply_air", "out")];
 
 const NO_DATA = "nothing in its data says it heats, cools or moves air or water. If it is a unit, give its type ratings with PartBuilder.hvacRatings, or set the zone's servedBy";
@@ -87,10 +90,42 @@ describe("what the energy export reads a part as", () => {
     expect(compile(...part("PB-1", "Plenum box", { connectors: THROUGH })).equipment).toEqual([expect.objectContaining({ kind: "other", unmapped: expect.stringContaining("only carries air another unit moves") })]);
   });
 
-  it("does not read a rooftop exhaust fan as a rooftop unit", () => {
-    const fan = { connectors: [port("in", "exhaust_air", "in"), port("out", "exhaust_air", "out")], sections: [section("fan")], typeValues: { motor_hp: 0.25 } };
-    const { equipment } = compile(...part("EF-1", "Rooftop exhaust fan", fan));
-    expect(equipment).toEqual([expect.objectContaining({ kind: "other", unmapped: expect.stringContaining("only exhaust or relief air") })]);
+  it.each([
+    ["no curve", undefined], ["a fan power curve", curve("power_fraction")], ["a curve of another name", curve("pressure")],
+  ])("does not read a rooftop exhaust fan with %s as a rooftop unit", (_what, curves) => {
+    // In the room, and the only equipment there is.
+    const { equipment, epJson } = compile(...part("EF-1", "Rooftop exhaust fan", { ...EXHAUST, ...(curves ? { curves } : {}) }, 4));
+    expect(equipment).toEqual([expect.objectContaining({ kind: "other", zoneNames: [], unmapped: expect.stringContaining("only exhaust or relief air") })]);
+    expect(epJson.AirLoopHVAC).toBeUndefined();
+  });
+
+  it.each([
+    ["a cooling rating", { typeValues: { cooling_tons: 5 } }],
+    ["a cooling curve", { curves: curve("cap_ft", "cap_ratio") }],
+  ] as [string, Partial<PartTypeDefinition>][])("still reads a unit from an exhaust-only part with %s", (_what, over) => {
+    expect(compile(...part("RTU-1", "Model 60", { ...EXHAUST, ...over })).units).toEqual(["RTU-1 rtu"]);
+  });
+
+  it.each([
+    ["a capacity curve", curve("cap_ft", "cap_ratio")],
+    ["a published capacity table", curve("cooling_total_capacity_stage_1", "gross_total_cooling_capacity")],
+    ["a curve whose output is the efficiency", curve("part_load", "eir_f_plr")],
+    ["a curve kept in the library", { heating_eir_ft: "firm:heat_pump" }],
+  ] as [string, PartTypeDefinition["curves"]][])("still reads a unit from %s alone", (_what, curves) => {
+    expect(compile(...part("RTU-1", "Model 60", { curves })).units).toEqual(["RTU-1 rtu"]);
+  });
+
+  it("does not read a unit from a fan curve alone, and says so", () => {
+    const curves = curve("power_fraction");
+    for (const connectors of [[], THROUGH]) {
+      const { equipment, warnings } = compile(...part("RTU-1", "Model 60", { curves, connectors }));
+      expect(equipment).toEqual([expect.objectContaining({ kind: "other", zoneNames: [], unmapped: expect.stringMatching(/curve that isn't read as heating or cooling, such as a fan power curve.*PartBuilder\.hvacRatings.*servedBy/) })]);
+      expect(warnings.filter((w) => w.includes("RTU-1"))).toHaveLength(1);
+    }
+    // With a supply connection, a fan section or an airflow it is a unit, as without the curve.
+    for (const over of [{ connectors: [port("sa", "supply_air", "out")] }, { sections: [section("fan")] }, { typeValues: { supply_cfm: 2000 } }]) {
+      expect(compile(...part("RTU-1", "Model 60", { curves, ...over })).units).toEqual(["RTU-1 rtu"]);
+    }
   });
 
   it("reads a diffuser named after its unit as a diffuser", () => {

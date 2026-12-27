@@ -5,7 +5,7 @@ import { electricalEngineForNode, electricalNodeDisplayReport, NODE_DEMAND_PROFI
 import { distributionOf } from "../connections/systems";
 import { electricalDiagramGraph } from "../diagrams/electrical-graph";
 import { containsPoint, elementsOfKind, evaluateDiagram, hasPartPlanSymbol, lengthText, paramValue, linkAdapterId, linkServing, pinnedUse, spaceLabel, spaceOutlines, spacesOnLevel, unitSystemOf, type BimElement, type PartInstance, type Space } from "@permitzip/bim-kernel";
-import { clip, emitNotChecked, feet, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
+import { clip, emitNotChecked, feet, firstOf, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
 
 /**
  * Electrical distribution: equipment nothing feeds, a one-line drawing a
@@ -126,7 +126,7 @@ const distributionRules: readonly RuleDef[] = [
       ctx.emit({
         rule: "phantom-utility",
         severity: "error",
-        elementIds: [el.id, ...unfed.slice(0, 4)],
+        ...firstOf(unfed, 4, [el.id]),
         at: { level: "", x_ft: 0, y_ft: 0, z_ft: 0 },
         message: clip(`One-line ${el.name} draws a utility above ${unfed.map((id) => ctx.name(id)).slice(0, 3).join(", ")}, which nothing feeds`),
         fix: { tool: "bim_feed_panel", hint: "feed it, or turn the utility hint off for this diagram" },

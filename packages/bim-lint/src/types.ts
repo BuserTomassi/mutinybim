@@ -143,7 +143,15 @@ export interface LinkedModelIndex {
   readonly discipline: "architecture" | "structure" | "mep" | "other";
   readonly storeys: readonly LinkedStorey[];
   readonly elements: readonly LinkedElement[];
+  /** The host left out some of this link's elements (see `LinkedSurfaceSource.partlyRead`). */
+  readonly partlyRead?: true;
 }
+
+/**
+ * Why a check can't speak for every linked model: "left_out", its settings exclude them and there are some; "not_read", the
+ * host said one is missing, still loading or only partly read. Null: nothing says so, which is no proof that all were read.
+ */
+export type LinkedGap = "left_out" | "not_read" | null;
 
 const LINKED_KIND_SET: ReadonlySet<string> = new Set(LINKED_KINDS);
 const LINKED_DISCIPLINE_SET: ReadonlySet<string> = new Set(["architecture", "structure", "mep", "other"]);
@@ -172,6 +180,7 @@ export function linkedIndexesFromSources(sources: readonly LinkedSurfaceSource[]
       modelId: source.modelId,
       ...(linkId !== undefined ? { linkId } : {}),
       ...(source.versionId ? { versionId: source.versionId } : {}),
+      ...(source.partlyRead ? { partlyRead: true as const } : {}),
       label: source.label,
       discipline: normalizeLinkedDiscipline(source.discipline),
       storeys: source.storeys ? source.storeys.map((s) => ({ name: s.name, elevationMm: s.elevationMm })) : [],

@@ -213,7 +213,8 @@ export interface CompileEpJsonSpec {
   /**
    * Units to run the way their controls do, by mark or id, with `hvacMode: "auto"`: whole compressor stages in one-minute
    * steps, at each stage's airflow, from `unitOperatingModel` and the published tables. A unit with a control setting
-   * missing is refused, and the message names it. Design-day runs only.
+   * missing is refused, and the message names it. A stage airflow up to 3% outside its table is held at the table's edge and
+   * said so; farther out is refused. Design-day runs only.
    */
   readonly stagedUnits?: StagedUnitRunOptions;
   /**

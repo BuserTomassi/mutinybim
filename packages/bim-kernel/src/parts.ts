@@ -717,7 +717,7 @@ function visitPartDimensions(def: PartTypeDefinition, visit: (field: string, dim
     }
   }
   for (const { id, grip } of def.interactions ?? []) {
-    if (grip) for (const d of [...grip.at, grip.thicknessMm]) if (d !== undefined) visit(`interactions.${id}.grip`, d);
+    if (grip) for (const d of [...grip.at, grip.thicknessMm, grip.depthMm]) if (d !== undefined) visit(`interactions.${id}.grip`, d);
   }
   if (def.model && "symbols" in def.model) {
     for (const symbol of def.model.symbols) for (const label of symbol.texts ?? []) {

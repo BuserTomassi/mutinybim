@@ -1,3 +1,4 @@
+import { readingKinds } from "./elements/reads";
 import { round } from "./geometry";
 import { GLOBAL_LEVEL, hasPartitionLevel, partitionMembers } from "./partition";
 import { elementValues } from "./store";
@@ -36,11 +37,15 @@ const levelsByElements = new WeakMap<object, readonly Level[]>();
  * so the levels are picked out once per elements record.
  */
 export function modelLevels(model: LevelSource): Level[] {
-  let levels = levelsByElements.get(model.elements);
+  const known = levelsByElements.get(model.elements);
+  if (known) return [...known];
+  // Asked of a view that notes what is read: it notes the kind, and the model's own answer serves.
+  const elements = readingKinds(model.elements, ["level"]);
+  let levels = levelsByElements.get(elements);
   if (!levels) {
-    const all = model.connections ? partitionMembers({ elements: model.elements, connections: model.connections }, (p) => p.level === GLOBAL_LEVEL) : elementValues(model.elements);
+    const all = model.connections ? partitionMembers({ elements, connections: model.connections }, (p) => p.level === GLOBAL_LEVEL) : elementValues(elements);
     levels = all.filter((el): el is Level => el.kind === "level");
-    levelsByElements.set(model.elements, levels);
+    levelsByElements.set(elements, levels);
   }
   return [...levels];
 }

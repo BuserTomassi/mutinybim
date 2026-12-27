@@ -66,7 +66,7 @@ test("a saved file past what one string holds opens with all of its history, and
 test("a file reads as JSON.parse reads it, wherever a read ends", async () => {
   await saved();
   const text = await readFile(file, "utf8");
-  for (const chunkBytes of [5, 1000, undefined]) expect(JSON.stringify(await readModelFile(file, chunkBytes))).toBe(text);
+  for (const chunkBytes of [5, 1000, undefined]) expect(JSON.stringify(await readModelFile(file, chunkBytes === undefined ? {} : { chunkBytes }))).toBe(text);
 });
 
 test("records opened from a file share what a change left alone, as they did before it was saved", async () => {

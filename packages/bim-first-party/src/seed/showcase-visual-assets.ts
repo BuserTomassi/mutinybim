@@ -1105,6 +1105,7 @@ const MAT_MATTE_STEEL: GlbPbrMaterial = {
 
 const MAT_CARRARA_MARBLE: GlbPbrMaterial = {
   name: "marble_carrara_honed",
+  finish: "architecture.marble_carrara",
   baseColorFactor: hexToLinearRgba("#eeece6"),
   metallicFactor: 0.02,
   roughnessFactor: 0.22,
@@ -1112,6 +1113,7 @@ const MAT_CARRARA_MARBLE: GlbPbrMaterial = {
 
 const MAT_BRUSHED_BRASS: GlbPbrMaterial = {
   name: "brass_brushed_satin",
+  finish: "architecture.brass_brushed",
   baseColorFactor: hexToLinearRgba("#c5a25b"),
   metallicFactor: 0.92,
   roughnessFactor: 0.26,
@@ -1243,65 +1245,22 @@ export const SHOWCASE_WORKTABLE_VISUAL: () => PartVisualAsset = createMemoizedVi
 });
 
 /**
- * 2. Café Break Island (6'-6" × 2'-6" × 36" H):
- * Waterfall honed Carrara marble top & end slabs, fluted American walnut
- * cabinet body, brushed-brass recessed toe-kick plinth, and 3 tucked stools.
+ * 2. Café Break Island (6'-6" × 2'-6" × 36" H), as its drawn body has it:
+ * honed Carrara marble top over a fluted American walnut case and a recessed
+ * brushed-brass plinth. It has no stools of its own: the drawings show none.
  */
 export const SHOWCASE_CAFE_ISLAND_VISUAL: () => PartVisualAsset = createMemoizedVisualAsset("showcase_cafe_island", (m) => {
-  // Honed Carrara marble beveled top slab (1981 × 762 × 44 mm at z = 870..914 mm)
+  // Honed Carrara marble beveled top slab (z = 870..914 mm)
   m.addChamferedBox(MAT_CARRARA_MARBLE, 0, 0, 892, 1981, 762, 44, 6, 1);
-  // Left & right waterfall marble side slabs descending to floor (z = 0..874 mm)
-  m.addBox(MAT_CARRARA_MARBLE, -968.5, 0, 437, 44, 758, 874);
-  m.addBox(MAT_CARRARA_MARBLE, 968.5, 0, 437, 44, 758, 874);
-
-  // Warm walnut recessed cabinet body (z = 100..870 mm, y = -350..+200 mm)
-  m.addBox(MAT_WALNUT_AMERICAN, 0, -75, 485, 1892, 550, 770);
-  // Architectural vertical walnut flutes along guest-facing (+Y) apron
+  // Walnut case (z = 100..870 mm), with vertical flutes under the seating overhang (+Y)
+  m.addBox(MAT_WALNUT_AMERICAN, 0, -70, 485, 1880, 560, 770);
   for (let i = -4; i <= 4; i++) {
     const fx = i * 204;
-    m.addTaperedCylinder(MAT_WALNUT_AMERICAN, [fx, 200, 112], [fx, 200, 858], 18, 18, 6, false);
+    m.addTaperedCylinder(MAT_WALNUT_AMERICAN, [fx, 210, 112], [fx, 210, 858], 18, 18, 6, false);
   }
-
-  // Brushed-brass recessed plinth & under-counter reveal strip
-  m.addBox(MAT_BRUSHED_BRASS, 0, -75, 50, 1820, 490, 100);
-  m.addBox(MAT_BRUSHED_BRASS, 0, 202, 864, 1892, 16, 14);
-
-  // 3 tucked counter stools along the +Y cantilevered seating overhang
-  const stoolSeatProfile: readonly Vec2[] = [
-    [125, 0],
-    [164, 14],
-    [168, 36],
-    [142, 48],
-  ];
-  const footrestProfile: readonly Vec2[] = [
-    [138, 0],
-    [146, 0],
-    [146, 12],
-    [138, 12],
-    [138, 0],
-  ];
-  for (const sx of [-540, 0, 540]) {
-    const sy = 310;
-    // Sculpted cognac-leather round cushion seat (z = 615..663 mm)
-    m.addLathe(MAT_LEATHER_COGNAC, sx, sy, 615, stoolSeatProfile, { radialSegments: 10 });
-    // 4 splayed slender matte-steel legs (z = 0..622 mm)
-    for (let k = 0; k < 4; k++) {
-      const ang = (Math.PI / 4) + (k * Math.PI) / 2;
-      const cosA = Math.cos(ang);
-      const sinA = Math.sin(ang);
-      m.addTaperedCylinder(
-        MAT_MATTE_STEEL,
-        [sx + cosA * 172, sy + sinA * 172, 0],
-        [sx + cosA * 108, sy + sinA * 108, 622],
-        11,
-        13,
-        5,
-        false,
-      );
-    }
-    // Circular brushed-brass footrest ring (z = 215 mm)
-    m.addLathe(MAT_BRUSHED_BRASS, sx, sy, 215, footrestProfile, { radialSegments: 10, capBottom: false, capTop: false });
-  }
+  // Brushed-brass recessed plinth and the reveal strip under the counter
+  m.addBox(MAT_BRUSHED_BRASS, 0, -70, 50, 1780, 480, 100);
+  m.addBox(MAT_BRUSHED_BRASS, 0, 212, 864, 1880, 16, 12);
 });
 
 /**

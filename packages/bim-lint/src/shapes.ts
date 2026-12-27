@@ -1,6 +1,7 @@
 import {
   activeClassRegistry,
   beamDimensions,
+  beamVerticalDepthMm,
   beamSectionPieces,
   rolledBeamLoft,
   columnSectionPieces,
@@ -1149,7 +1150,8 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
         const piece = loftConvex(rolled.r0, rolled.r1);
         return { role: "structure", ...(named === null ? { layer: el.partition?.level ?? "" } : {}), box: aabbOfPoints(piece.points), pieces: () => [piece] };
       }
-      const { widthMm, depthMm: depth } = beamDimensions(elements, el);
+      const { widthMm, depthMm } = beamDimensions(elements, el);
+      const depth = beamVerticalDepthMm(el, depthMm);
       const halfW = widthMm / 2;
       const vAlign = p?.vertical ?? "top";
       const zShift = vAlign === "bottom" ? depth : vAlign === "center" ? depth / 2 : 0;
