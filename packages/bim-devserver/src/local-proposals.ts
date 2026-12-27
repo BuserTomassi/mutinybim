@@ -19,6 +19,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
+import { createReadStream } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +69,18 @@ type ReadInput = Parameters<LinkedReader>[0];
 /** Use the same transform for reading the file and checking the review. */
 function readerPlacement({ x, y, z, rotationDeg }: LinkedProposalSource["adjustment"]) {
   return { dx: x * 1000, dy: y * 1000, dz: z * 1000, rotationDeg };
+}
+
+/** The file's digest as it is on disk now, or null when it can't be read. */
+async function fileSha256(file: string): Promise<string | null> {
+  const hash = createHash("sha256");
+  try {
+    for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  } catch (err) {
+    console.error("[bim-devserver/proposals] the linked file couldn't be checked", err);
+    return null;
+  }
+  return hash.digest("hex");
 }
 
 /** A refusal the person reads. */
@@ -253,8 +266,13 @@ export class LocalProposals {
     return null;
   }
 
-  private busy(): Run | null {
-    return [...this.runs.values()].find((r) => r.status === "converting" || r.status === "landing") ?? null;
+  /**
+   * One read at a time: reading a large file takes much of a laptop's memory. Ask after the last await
+   * before `begin`, so two requests that arrive together can't both find nothing running.
+   */
+  private busyRefusal(): { status: number; body: unknown } | null {
+    const busy = [...this.runs.values()].some((r) => r.status === "converting" || r.status === "landing");
+    return busy ? { status: 409, body: { error: "Another proposal is still converting on this computer. Wait for it to finish, or stop it, then try again." } } : null;
   }
 
   /** The linked file a run may read now, or why it can't. */
@@ -266,8 +284,6 @@ export class LocalProposals {
     if (blocked || !source.ifcPath || !source.version?.sha256) return refuse(409, blocked ?? "This linked model can't be read yet.");
     const userId = input.userId || "local-user";
     if (input.agreementVersion !== this.proposalVersion(input.projectId, userId, source)) return refuse(409, CHANGED);
-    // One read at a time: reading a large file takes much of a laptop's memory.
-    if (this.busy()) return refuse(409, "Another proposal is still converting on this computer. Wait for it to finish, or stop it, then try again.");
     const placement = readerPlacement(source.adjustment);
     const moved = placement.dx !== 0 || placement.dy !== 0 || placement.dz !== 0 || placement.rotationDeg !== 0;
     return {
@@ -295,6 +311,9 @@ export class LocalProposals {
   async preview(input: z.infer<typeof previewSchema>): Promise<{ status: number; body: unknown }> {
     const admitted = await this.admit(input);
     if (admitted.refusal) return admitted.refusal;
+    // From here to `begin` nothing may await.
+    const busy = this.busyRefusal();
+    if (busy) return busy;
     const { request, userId } = admitted;
     const run = this.begin(input, userId, "preview");
     void this.runPreview(run, request, { id: userId, name: "You", kind: "human" }).catch((err: unknown) => {
@@ -307,6 +326,9 @@ export class LocalProposals {
   async start(input: z.infer<typeof startSchema>): Promise<{ status: number; body: unknown }> {
     const admitted = await this.admit(input);
     if (admitted.refusal) return admitted.refusal;
+    // From here to `begin` nothing may await.
+    const busy = this.busyRefusal();
+    if (busy) return busy;
     const { request, userId } = admitted;
     const reviewed: { -readonly [K in keyof ReviewedPipeGroups]: ReviewedPipeGroups[K] } = {};
     for (const [kind, review] of [["pipe size", input.reviewPipeSizesFromRun], ["pipe material", input.choosePipeMaterialsFromRun]] as const) {
@@ -356,8 +378,10 @@ export class LocalProposals {
     const kept = this.reading?.proposalVersion === run.proposalVersion ? this.reading.source : null;
     // Whatever this run reads next, the kept read is used or out of date.
     this.dropReading();
-    let imported = kept;
+    let imported: ImportSource | null = null;
     try {
+      // The file may have been replaced on disk since. The reader then says so, as it does without a preview.
+      if (kept && await fileSha256(request.ifcPath) === request.expectedSha256) imported = kept;
       if (!imported) {
         const reading = this.read(request);
         run.reading = reading;

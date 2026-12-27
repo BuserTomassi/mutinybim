@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -758,6 +758,53 @@ describe('Propose changes in the local demo', () => {
       expect(count.reads).toBe(4);
     } finally {
       await kept.close();
+    }
+  });
+
+  it('starts one read when two requests arrive together', async () => {
+    const held = heldReader();
+    const s = await serve(dir, held.reader);
+    try {
+      const { referenceId } = await link(s);
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const input = { projectId, referenceId, agreementVersion, userId: person.userId };
+      const both = [() => s.proposals.preview(input), () => s.proposals.start({ ...input, name: 'Together' })];
+      for (const [i, asks] of [[both[0]!, both[0]!], [both[1]!, both[1]!], both].entries()) {
+        const answers = await Promise.all(asks.map((ask) => ask()));
+        expect(answers.map((a) => a.status).sort()).toEqual([202, 409]);
+        expect(held.calls).toHaveLength(i + 1);
+        const { runId } = proposeStartedSchema.parse(answers.find((a) => a.status === 202)!.body);
+        await s.port.stop({ projectId, referenceId, runId });
+        expect((await finished(s, referenceId, runId)).status).toBe('cancelled');
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('does not reuse a preview’s read once the file on disk was replaced', async () => {
+    // Checks the file's digest as the real reader process does.
+    const checked: LinkedReader = (input) => ({
+      result: (async () => {
+        if (sha256(await readFile(input.ifcPath)) !== input.expectedSha256) throw new ReadFailed('The stored file no longer matches this linked version.');
+        return inProcessReader(input).result;
+      })(),
+      cancel: () => undefined,
+    });
+    const s = await serve(dir, checked);
+    try {
+      const { referenceId } = await link(s);
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const previewed = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      expect((await finished(s, referenceId, previewed.runId)).status).toBe('done');
+      const { ifcPath } = (await s.store.proposalSource(projectId, referenceId))!;
+      await rm(ifcPath!);
+      await writeFile(ifcPath!, walls(1));
+      const started = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Replaced' })).body);
+      expect(await finished(s, referenceId, started.runId)).toMatchObject({ status: 'failed', branchId: null, error: expect.stringMatching(/no longer matches/) });
+      expect(await s.host.registry.list(projectId)).toEqual([]);
+    } finally {
+      await s.close();
     }
   });
 
