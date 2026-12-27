@@ -111,3 +111,28 @@ test("overlapping plans reuse a placed part's visible edges only at matching geo
     scans.mockRestore();
   }
 });
+
+test("a plan draws the part before the geometry engine is loaded, as 3D does", async () => {
+  const m = placed();
+  const part = m.head.elements["part"];
+  if (!part) throw new Error("no part");
+  setPartMeshProvider(null);
+  try {
+    expect(elementSolid(m.head, part, 0)?.mesh).toBeUndefined();
+    expect([lines(m, "iso", "medium"), lines(m, "plan", "medium")].map((n) => n > 0)).toEqual([true, true]);
+  } finally {
+    setPartMeshProvider(new MeshCache(await nodeManifoldEngine()));
+  }
+});
+
+test("a plan draws a box's four sides once, not once for its top and once for its bottom", async () => {
+  const m = placed();
+  expect(lines(m, "plan", "medium")).toBe(4);
+  setPartMeshProvider(null);
+  try {
+    // Before the engine every piece is a plain box at any detail level: the body and the bolt.
+    expect(lines(m, "plan", "medium")).toBe(8);
+  } finally {
+    setPartMeshProvider(new MeshCache(await nodeManifoldEngine()));
+  }
+});
