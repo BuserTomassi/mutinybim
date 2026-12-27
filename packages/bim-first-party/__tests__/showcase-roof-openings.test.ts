@@ -135,9 +135,10 @@ describe("Showcase A-1109: openings through a pitched roof", () => {
     expect(m.elements[ROOF_OPENINGS_SHEET]).toMatchObject({ number: "A-1109" });
     const lines = buildViewScene(m, ROOF_OPENINGS_VIEWS.plan).scene.primitives.flatMap((p) => (p.kind === "line" && p.pen === "medium" && Math.abs(p.a.y - p.b.y) < 1e-6 ? [p] : []));
     // The main roof's south and north eaves, the lean-to's two ends, and the ridge in two parts, one each side of the skylight.
+    // Then the hatch's and the skylight's curbs, two edges each, one in line with an end of the lean-to.
     const at = new Map<string, number>();
     for (const l of lines) at.set(l.a.y.toFixed(2), (at.get(l.a.y.toFixed(2)) ?? 0) + 1);
-    expect([...at.values()].sort()).toEqual([1, 1, 1, 1, 2]);
+    expect([...at.values()].sort()).toEqual([1, 1, 1, 1, 1, 1, 2, 2]);
     const schedule = JSON.stringify(buildViewScene(m, ROOF_OPENINGS_VIEWS.area).scene);
     expect(schedule).toContain("924 ft²");
     expect(schedule).toContain("R-1");
