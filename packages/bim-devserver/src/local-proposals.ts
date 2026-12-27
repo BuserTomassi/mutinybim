@@ -443,8 +443,10 @@ export class LocalProposals {
         return run.cancelled;
       },
     });
+    const current = await this.unchanged(run, actor.id);
+    // After the last await, so a Stop during that check counts too.
     if (result.status === "cancelled" || run.cancelled) return this.finish(run, { status: "cancelled", error: STOPPED });
-    if (!await this.unchanged(run, actor.id)) return this.finish(run, { status: "failed", error: CHANGED });
+    if (!current) return this.finish(run, { status: "failed", error: CHANGED });
     this.keepReading(run.proposalVersion, imported);
     this.finish(run, { status: "done", report: result.report });
   }

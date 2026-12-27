@@ -808,6 +808,37 @@ describe('Propose changes in the local demo', () => {
     }
   });
 
+  it('stops a preview during its last check of the link, and keeps no read', async () => {
+    const { reader, count } = countedReader();
+    const s = await serve(dir, reader);
+    try {
+      const { referenceId } = await link(s);
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const lookUp = s.store.proposalSource.bind(s.store);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let lookups = 0;
+      // A preview looks the link up when it is asked for, after the read, and once more before it finishes.
+      const spy = jest.spyOn(s.store, 'proposalSource').mockImplementation(async (...args) => {
+        lookups += 1;
+        if (lookups === 3) await held;
+        return lookUp(...args);
+      });
+      const { runId } = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      await waitFor(async () => lookups, (n) => n === 3);
+      expect((await s.port.stop({ projectId, referenceId, runId })).status).toBe(200);
+      release();
+      expect(await finished(s, referenceId, runId)).toMatchObject({ status: 'cancelled', report: null, branchId: null });
+      spy.mockRestore();
+      expect(count.reads).toBe(1);
+      const started = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'After the stop' })).body);
+      expect((await finished(s, referenceId, started.runId)).status).toBe('done');
+      expect(count.reads).toBe(2);
+    } finally {
+      await s.close();
+    }
+  });
+
   it('stops a preview, refuses a second run beside it, and fails one whose link changed while it read', async () => {
     const held = heldReader();
     const s = await serve(dir, held.reader);
