@@ -71,7 +71,8 @@ export class ScriptBuildError extends Error {
 }
 
 function runInWorkingScope<T>(w: Working, fn: () => T): T {
-  const run = w.features ? () => withUpgradePolicy((f) => w.features!.has(f), fn) : fn;
+  const { features } = w;
+  const run = features ? () => withUpgradePolicy((f) => features.has(f), fn) : fn;
   return withPackSet(w.packs, run);
 }
 
@@ -119,6 +120,8 @@ export function onCompleteWorking<T>(
 ): T {
   const w = WORKING.get(ctx);
   if (!w) throw new KitContextError(helper);
+  // A host can supply every record in one area. That still cannot answer a whole-model question.
+  if (w.slice?.areaOnly) throw new ScriptReadError(`${helper} needs the whole model. Run without a level or zone filter.`);
   if (w.slice?.complete !== true) {
     throw new ScriptReadError(
       incompleteMessage ?? `${helper} needs a complete working model. Set reads: { all: true } and run the script again.`,

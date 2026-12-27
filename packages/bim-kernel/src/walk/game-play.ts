@@ -7,6 +7,7 @@ import { mergeViewAtmosphere, type ViewAtmosphere } from "../view-atmosphere";
 import { stopShort, WALK_REACH_MM, WalkAisles } from "./aisles";
 import { crossedArea, inArea, WalkAreaIndex, type WalkArea } from "./areas";
 import { bindWalkGame, type BoundWalkGame } from "./bind";
+import { carryRefusal, type CarryRefusal, type WalkCarryLoad } from "./carry";
 import { DEFAULT_WALK_CHASE_NEAR_MM, DEFAULT_WALK_LOOK_SECONDS, WalkChaser } from "./chase";
 import {
   DEFAULT_NPC_SPEED_MM_PER_SEC, DEFAULT_WALK_FOLLOW_MM, isKnownObjective, isWalkMove, walkOnlyShows,
@@ -59,6 +60,18 @@ const DRIFT_SECONDS = 0.5;
 /** A counter stays exact and readable whatever a rule adds to it. */
 const COUNTER_LIMIT = 1e9;
 
+/** Which way a long thing leans, as someone faces who climbs it (0 along +x), and how steeply, from the floor. */
+export interface WalkLeans {
+  readonly turnDeg: number;
+  readonly tiltDeg: number;
+}
+/** Where its foot goes, too. */
+export interface WalkStands extends WalkLeans {
+  readonly at: RunPoint;
+}
+/** People stand a thing up no further from themselves than this. */
+export const WALK_STANDS_WITHIN_MM = 6000;
+
 /** Where a person stands, as a host tells it. */
 export interface WalkFoot extends RunPoint {
   /** Which way they look, in plan. Absent: the way they last walked. */
@@ -80,7 +93,7 @@ export const walkIsFor = (it: object, gentle: boolean): boolean => !("gentle" in
 export type WalkGameEffect =
   | { readonly type: "pick"; readonly role: string; readonly partId: string }
   /** `at` is where the thing stands now. */
-  | { readonly type: "drop"; readonly role: string; readonly partId: string; readonly at: RunPoint }
+  | { readonly type: "drop"; readonly role: string; readonly partId: string; readonly at: RunPoint; /** It leans from there on its foot. */ readonly leans?: WalkLeans }
   | { readonly type: "done"; readonly role: string; readonly objectiveId: string; readonly points: number; readonly late: boolean }
   /** `role` is null when nobody set it off. */
   | { readonly type: "penalty"; readonly role: string | null; readonly penaltyId: string; readonly points: number }
@@ -251,7 +264,8 @@ interface Role {
   /** The floor they last stood on. */
   floor: number;
   goal: Goal | null;
-  carrying: string | null;
+  /** The items they hold, by the game's names, in the order they took them. */
+  readonly carrying: string[];
   /** How it goes after people while it is an NPC, and its mind on it. */
   readonly hunts: { readonly how: WalkChase; readonly whom: ReadonlySet<string>; readonly avoids: readonly WalkArea[]; readonly chaser: WalkChaser } | null;
   /** An NPC only these people see. */
@@ -275,7 +289,16 @@ interface Press {
   readonly use: string;
 }
 
-interface Item {
+/** Something a person could take, or could if they had the hands and the strength, and where it lies. */
+export interface ReachedItem {
+  readonly partId: string;
+  readonly name: string;
+  readonly at: RunPoint;
+}
+
+interface Item extends WalkCarryLoad {
+  /** How it leans where it stands. Null: it lies there, or someone has it. */
+  leans: WalkLeans | null;
   readonly name: string;
   readonly partId: string;
   readonly team: boolean;
@@ -309,6 +332,12 @@ function toldPlace(told: WalkStateOf<"npc">, now: number): RunPoint {
   const [, , , , toX, toY, toZ, there] = told;
   const share = there > from ? Math.min(1, Math.max(0, (now - from) / (there - from))) : 1;
   return { x: x + (toX - x) * share, y: y + (toY - y) * share, z: z + (toZ - z) * share };
+}
+
+/** They no longer have it. */
+function letGo(role: Role | undefined, part: string): void {
+  const i = role?.carrying.indexOf(part) ?? -1;
+  if (i >= 0) role?.carrying.splice(i, 1);
 }
 
 const NO_EFFECTS: readonly WalkGameEffect[] = [];
@@ -383,10 +412,10 @@ export class WalkGamePlay {
     const acts = options.acts ?? {};
     this.aisles = new WalkAisles(bound.aisles);
     for (const [name, id] of bound.parts) this.names.set(id, [...(this.names.get(id) ?? []), name]);
-    this.items = new Map((game.items ?? []).flatMap(({ part, name, at, team }) => {
+    this.items = new Map((game.items ?? []).flatMap(({ part, name, at, team, hands, kg }) => {
       const partId = bound.parts.get(part);
       const from = at === undefined ? bound.under.get(part) : bound.places.get(at)?.at;
-      return partId !== undefined && from ? [[part, { name, partId, team: team === true, from, at: from, raisedMm: 0, heldBy: null }] as const] : [];
+      return partId !== undefined && from ? [[part, { name, partId, ...(hands !== undefined ? { hands } : {}), ...(kg !== undefined ? { kg } : {}), team: team === true, from, at: from, raisedMm: 0, heldBy: null, leans: null }] as const] : [];
     }));
     const objectives = game.objectives ?? [];
     this.casts = new Map(game.roles.map((spec) => [spec.id, { spec, speed: spec.speedMmPerSec ?? DEFAULT_NPC_SPEED_MM_PER_SEC, open: new Set<number>(), total: objectives.filter((o) => o.role === spec.id).length, seated: 0, walkedMm: 0, walking: 0, working: 0, waiting: 0, done: 0 }]));
@@ -460,7 +489,7 @@ export class WalkGamePlay {
       } : null,
       floor: start?.at.z ?? 0, held: null,
       id, cast, npc, inside: new Set(), doing: doingOf(npc ? spec.does ?? [] : [], !npc),
-      at: spec.away ? null : start?.at ?? null, heading: { x: Math.cos(turn), y: Math.sin(turn) }, goal: null, carrying: null, toward: null, told: null,
+      at: spec.away ? null : start?.at ?? null, heading: { x: Math.cos(turn), y: Math.sin(turn) }, goal: null, carrying: [], toward: null, told: null,
     };
     this.roles.set(id, role);
     for (const { start: from, at } of this.own.values()) at.set(id, from);
@@ -505,12 +534,12 @@ export class WalkGamePlay {
     const { cast } = role;
     role.at ??= this.bound.places.get(cast.spec.start)?.at ?? null;
     const stays = this.seatsOf(cast).every((r) => r === role || r.npc);
-    const wanted = stays && [...cast.open].some((i) => {
+    const wanted = new Set(!stays ? [] : [...cast.open].flatMap((i) => {
       const spec = this.tasks[i]?.spec;
-      return spec && isKnownObjective(spec) && spec.kind === "bring" && spec.part === role.carrying;
-    });
+      return spec && isKnownObjective(spec) && spec.kind === "bring" ? [spec.part] : [];
+    }));
     // An NPC with its hands full of something nobody asked for could do nothing else.
-    if (role.carrying && !wanted) this.setDown(role, this.elapsed);
+    for (const part of [...role.carrying]) if (!wanted.has(part)) this.setDown(role, this.elapsed, undefined, part);
     if (!stays) for (const place of role.inside) this.happen({ kind: "leave", place, role: id }, this.elapsed);
     this.settle();
     this.version++;
@@ -520,8 +549,10 @@ export class WalkGamePlay {
       role.doing = doingOf(cast.spec.does ?? [], false);
       return;
     }
-    const held = role.carrying ? this.items.get(role.carrying) : undefined;
-    if (held) held.heldBy = null;
+    for (const part of role.carrying) {
+      const held = this.items.get(part);
+      if (held) held.heldBy = null;
+    }
     this.roles.delete(id);
     for (const { at } of this.own.values()) at.delete(id);
     this.meets.gone(id);
@@ -640,7 +671,7 @@ export class WalkGamePlay {
       const task = this.tasks[i];
       if (!task?.area) return [];
       const { spec, area } = task;
-      if (!isKnownObjective(spec) || spec.kind !== "bring" || role?.carrying === spec.part) return [{ ...area, objectiveId: spec.id, fetch: false }];
+      if (!isKnownObjective(spec) || spec.kind !== "bring" || role?.carrying.includes(spec.part)) return [{ ...area, objectiveId: spec.id, fetch: false }];
       const at = this.itemAt(spec.part);
       return at ? [{ at, radiusMm: 300, objectiveId: spec.id, fetch: true }] : [];
     });
@@ -653,29 +684,64 @@ export class WalkGamePlay {
   }
 
   carriedBy(roleId: string): { readonly partId: string; readonly name: string } | null {
-    const part = this.roles.get(roleId)?.carrying;
-    const item = part ? this.items.get(part) : undefined;
+    const role = this.roles.get(roleId), part = role && this.inHand(role);
+    const item = part === undefined ? undefined : this.items.get(part);
     return item ? { partId: item.partId, name: item.name } : null;
   }
 
-  private nearestItem(role: Role | undefined, partId?: string): Item & { readonly part: string } | null {
-    if (!this.playing() || !role?.at || role.npc || role.carrying) return null;
+  /** Everything this person carries, in the order they took it. */
+  allCarriedBy(roleId: string): readonly { readonly partId: string; readonly name: string; readonly hands: number }[] {
+    return this.loadsOf(this.roles.get(roleId)).map(({ partId, name, hands }) => ({ partId, name, hands: hands ?? 1 }));
+  }
+
+  private loadsOf(role: Role | undefined): readonly Item[] {
+    return (role?.carrying ?? []).flatMap((part) => this.items.get(part) ?? []);
+  }
+
+  /** What they would set down now: what an open objective wants where they stand or are putting it, or else what they took last. */
+  private inHand(role: Role, at?: RunPoint): string | undefined {
+    const wanted = this.wantedAt(role, at), spec = wanted === undefined ? undefined : this.tasks[wanted]?.spec;
+    return spec && isKnownObjective(spec) && spec.kind === "bring" ? spec.part : role.carrying.at(-1);
+  }
+
+  /** Why they can't take this with what they have. A game that doesn't say how much people carry lets them hold one thing. */
+  private refuses(role: Role, item: Item): CarryRefusal | "full" | null {
+    if (!this.game.carries) return role.carrying.length > 0 ? "full" : null;
+    return carryRefusal(this.game.carries, this.loadsOf(role), item);
+  }
+
+  /** Whether this goes with what they have. People and the computer's people carry the same. */
+  private canCarry(role: Role, part: string): boolean {
+    const item = this.items.get(part);
+    return item !== undefined && this.refuses(role, item) === null;
+  }
+
+  /** The nearest item they reach that is `wanted`, by whether they can take it with what they have. */
+  private nearestItem(role: Role | undefined, wanted: (item: ReachedItem) => boolean = () => true, takes = true): Item & { readonly part: string } | null {
+    if (!this.playing() || !role?.at || role.npc) return null;
     let best: (Item & { readonly part: string }) | null = null;
     let nearest = WALK_GAME_PICK_UP_MM;
     for (const [part, item] of this.items) {
-      if (item.heldBy !== null || (partId !== undefined && item.partId !== partId) || !walkCheckpointReached(item.at, role.at, WALK_GAME_PICK_UP_MM)) continue;
+      if (item.heldBy !== null || !walkCheckpointReached(item.at, role.at, WALK_GAME_PICK_UP_MM)) continue;
       const mm = walkDistanceMm(item.at, role.at);
-      if (mm > nearest) continue;
+      if (mm > nearest || (this.refuses(role, item) === null) !== takes || !wanted(item)) continue;
       nearest = mm;
       best = { ...item, part };
     }
     return best;
   }
 
-  /** The nearest thing a person could pick up from where they stand. */
-  reachable(roleId: string): { readonly partId: string; readonly name: string; readonly at: RunPoint } | null {
-    const found = this.nearestItem(this.roles.get(roleId));
+  /** The nearest thing a person could pick up from where they stand, of those they look at. */
+  reachable(roleId: string, looksAt?: (item: ReachedItem) => boolean): ReachedItem | null {
+    const found = this.nearestItem(this.roles.get(roleId), looksAt);
     return found && { partId: found.partId, name: found.name, at: found.at };
+  }
+
+  /** The nearest thing they reach and can't take with what they have, and why. Only in a game that says how much people carry. */
+  tooMuch(roleId: string, looksAt?: (item: ReachedItem) => boolean): ReachedItem & { readonly refusal: CarryRefusal } | null {
+    const role = this.roles.get(roleId), found = this.game.carries ? this.nearestItem(role, looksAt, false) : null;
+    const refusal = role && found && this.refuses(role, found);
+    return found && refusal && refusal !== "full" ? { partId: found.partId, name: found.name, at: found.at, refusal } : null;
   }
 
   /** A person's word on where they stood as they did something, when it is near where they were last seen: news of it may be on its way. */
@@ -688,7 +754,7 @@ export class WalkGamePlay {
     this.goOn();
     const role = this.roles.get(roleId);
     this.stood(role, at);
-    const found = this.nearestItem(role, partId);
+    const found = this.nearestItem(role, (item) => partId === undefined || item.partId === partId);
     if (!found || !role) return false;
     this.take(role, found.part, this.elapsed);
     this.settle();
@@ -703,20 +769,23 @@ export class WalkGamePlay {
   }
 
   /** The open objective that setting it down at `at` would do: where they stand, unless they are putting it somewhere. */
-  private wantedAt(role: Role, at: RunPoint | null = role.at): number | undefined {
+  private wantedAt(role: Role, at: RunPoint | null = role.at, part?: string): number | undefined {
     return [...role.cast.open].find((i) => {
       const task = this.tasks[i];
-      return task?.area && isKnownObjective(task.spec) && task.spec.kind === "bring" && task.spec.part === role.carrying && at !== null && inArea(task.area, at);
+      return task?.area && isKnownObjective(task.spec) && task.spec.kind === "bring" && (part === undefined ? role.carrying.includes(task.spec.part) : task.spec.part === part) && at !== null && inArea(task.area, at);
     });
   }
 
-  /** A person sets down what they carry, where they stand, or in place when an open objective wants it here. */
-  putDown(roleId: string, at?: RunPoint): boolean {
+  /** A person sets down what they carry, or `partId` of it, where they stand, or in place when an open objective wants it here. With `stands` it leans there on its foot. */
+  putDown(roleId: string, at?: RunPoint, partId?: string, stands?: WalkStands): boolean {
     this.goOn();
     const role = this.roles.get(roleId);
     this.stood(role, at);
-    if (!role?.at || !role.carrying || !this.playing()) return false;
-    this.setDown(role, this.elapsed);
+    const part = role && (partId === undefined ? this.inHand(role) : role.carrying.find((name) => this.items.get(name)?.partId === partId));
+    if (!role?.at || part === undefined || !this.playing()) return false;
+    // Nobody reaches further than this.
+    const near = stands && walkDistanceMm(stands.at, role.at) <= WALK_STANDS_WITHIN_MM ? stands : undefined;
+    this.setDown(role, this.elapsed, undefined, part, near);
     this.settle();
     return true;
   }
@@ -843,7 +912,7 @@ export class WalkGamePlay {
         walkedMm: cast.walkedMm, walkingSeconds: cast.walking, workingSeconds: cast.working, waitingSeconds: cast.waiting, done: cast.done, objectives: cast.total,
       })),
       penalties: this.penalties.map(({ id, label, points }, i) => ({ id, label, points, times: this.penaltyTimes[i] ?? 0 })),
-      carrying: Object.fromEntries([...this.roles.values()].flatMap((r) => (r.npc || !r.carrying ? [] : [[r.id, this.items.get(r.carrying)?.name ?? ""]]))),
+      carrying: Object.fromEntries([...this.roles.values()].flatMap((r) => (r.npc || r.carrying.length === 0 ? [] : [[r.id, this.loadsOf(r).map(({ name }) => name).join(", ")]]))),
       counters: (this.game.counters ?? []).map(({ id, label }) => ({ id, ...(label !== undefined ? { label } : {}), value: this.total(id) })),
       ...(this.own.size > 0 ? { each: Object.fromEntries([...this.roles.values()].flatMap(({ id, npc }) => (npc ? [] : [[id, Object.fromEntries([...this.own].map(([counter, { at }]) => [counter, at.get(id) ?? 0]))]]))) } : {}),
       rules: this.rules.report(),
@@ -867,7 +936,8 @@ export class WalkGamePlay {
     const start = new Map((this.game.counters ?? []).map((c) => [c.id, c.start ?? 0]));
     for (const [id, value] of this.counters) if (value !== (start.get(id) ?? 0)) say(value, "counter", id);
     for (const [id, { start: from, at }] of this.own) for (const [seat, value] of at) if (value !== from) say(value, "counter", id, seat);
-    for (const [part, { at, from, raisedMm, heldBy }] of this.items) {
+    for (const [part, { at, from, raisedMm, heldBy, leans }] of this.items) {
+      if (leans) say([tenths(leans.turnDeg), tenths(leans.tiltDeg)], "leans", part);
       if (heldBy !== null) say(heldBy, "item", part);
       else if (at !== from) say([Math.round(at.x), Math.round(at.y), Math.round(at.z), Math.round(raisedMm)], "item", part);
     }
@@ -899,8 +969,10 @@ export class WalkGamePlay {
   }
 
   private saveRole(role: Role, say: <K extends WalkStateKind>(value: WalkStateOf<K>, kind: K, ...names: readonly string[]) => void): void {
-    const { id, npc, inside, at, doing, put } = role;
+    const { id, npc, inside, at, doing, put, carrying } = role;
     say([npc ? 1 : 0, ...inside], "seat", id);
+    // Who has each thing is its own entry. Of several, which they took later is told too: it is what they set down first.
+    carrying.forEach((part, n) => { if (n > 0) say(n, "nth", part); });
     if (put && !npc) say(put, "put", id);
     if (npc && (at === null) !== (role.cast.spec.away === true)) say(at === null ? 1 : 0, "away", id);
     if (!npc || !at) return;
@@ -989,8 +1061,14 @@ export class WalkGamePlay {
     if (gone.length === 0 && Object.keys(set).length === 0) return;
     // Who there is comes first, and who is away before where anyone stands: other entries name them.
     const entries: [string, WalkStateValue | undefined][] = [...gone.map((key): [string, undefined] => [key, undefined]), ...Object.entries(set)];
+    const order = new Map([...this.roles.values()].flatMap(({ carrying }) => carrying.map((part, n) => [part, n] as const)));
+    for (const [key, value] of entries) {
+      const { kind, name = "" } = readWalkStateKey(key) ?? {};
+      if (kind === "nth") order.set(name, readWalkEntry("nth", value) ?? 0);
+    }
     const first = (key: string) => ({ seat: 0, away: 1 } as Readonly<Record<string, number>>)[readWalkStateKey(key)?.kind ?? ""] ?? 2;
     for (const [key, value] of entries.sort((a, b) => first(a[0]) - first(b[0]))) this.standAt(key, value);
+    for (const { carrying } of this.roles.values()) carrying.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
     this.version++;
     this.left = 0;
     for (const cast of this.casts.values()) {
@@ -1043,6 +1121,18 @@ export class WalkGamePlay {
       case "item":
         this.takeItem(name, read("item"));
         return;
+      case "nth":
+        // `apply` puts what each person has in order once it knows who has what.
+        return;
+      case "leans": {
+        const item = this.items.get(name);
+        const is = read("leans");
+        if (!item) return;
+        const same = item.leans?.turnDeg === is?.[0] && item.leans?.tiltDeg === is?.[1];
+        item.leans = is && { turnDeg: is[0], tiltDeg: is[1] };
+        if (!same && is && item.heldBy === null) this.effects.push({ type: "drop", role: "", partId: item.partId, at: { ...item.at, z: item.at.z + item.raisedMm }, leans: { turnDeg: is[0], tiltDeg: is[1] } });
+        return;
+      }
       case "seat":
         this.takeSeat(name, read("seat"));
         return;
@@ -1178,7 +1268,7 @@ export class WalkGamePlay {
     const holder = typeof is === "string" ? this.roles.get(is) : undefined;
     if (!item) {
       this.missingGrips.delete(name);
-      if (holder && !holder.npc && !holder.carrying && !this.bound.parts.has(name) && this.game.bindings.parts?.[name] && this.game.items?.some(({ part }) => part === name)) {
+      if (holder && !holder.npc && holder.carrying.length === 0 && !this.bound.parts.has(name) && this.game.bindings.parts?.[name] && this.game.items?.some(({ part }) => part === name)) {
         this.forgetGrip(holder);
         this.missingGrips.set(name, holder);
       }
@@ -1186,13 +1276,13 @@ export class WalkGamePlay {
     }
     const before = item.heldBy;
     if (before !== null && before !== holder?.id) {
-      const held = this.roles.get(before);
-      if (held?.carrying === name) held.carrying = null;
+      letGo(this.roles.get(before), name);
     }
     if (holder) {
       this.forgetGrip(holder);
       item.heldBy = holder.id;
-      holder.carrying = name;
+      item.leans = null;
+      if (!holder.carrying.includes(name)) holder.carrying.push(name);
       if (before !== holder.id) this.effects.push({ type: "pick", role: holder.id, partId: item.partId });
       return;
     }
@@ -1202,14 +1292,14 @@ export class WalkGamePlay {
     item.heldBy = null;
     item.at = Array.isArray(is) ? { x, y, z } : item.from;
     item.raisedMm = raisedMm;
-    if (moved) this.effects.push({ type: "drop", role: before ?? "", partId: item.partId, at: { x, y, z: z + raisedMm } });
+    if (moved) this.effects.push({ type: "drop", role: before ?? "", partId: item.partId, at: { x, y, z: z + raisedMm }, ...(item.leans ? { leans: item.leans } : {}) });
   }
 
   private takeSeat(id: string, is: WalkStateOf<"seat"> | null): void {
     const was = this.roles.get(id);
     if (was && (!is || is[0] === 1)) this.forgetGrip(was);
     if (!is) {
-      if (was?.carrying) this.takeItem(was.carrying, null);
+      for (const part of [...was?.carrying ?? []]) this.takeItem(part, null);
       this.roles.delete(id);
       for (const { at } of this.own.values()) at.delete(id);
       this.meets.gone(id);
@@ -1458,7 +1548,7 @@ export class WalkGamePlay {
   /** Out of the game, until it is put somewhere again. What it carried stays where it stood. */
   private takeAway(role: Role | undefined, at: number): void {
     if (!role?.at || !role.npc) return;
-    this.place(role, undefined, undefined, at);
+    for (const part of [...role.carrying]) this.place(role, part, undefined, undefined, at);
     role.goal = null;
     role.doing.route = null;
     role.hunts?.chaser.forget();
@@ -1607,31 +1697,33 @@ export class WalkGamePlay {
     if (!item) return;
     this.forgetGrip(role);
     item.heldBy = role.id;
-    role.carrying = part;
+    item.leans = null;
+    role.carrying.push(part);
     this.version++;
     this.effects.push({ type: "pick", role: role.id, partId: item.partId });
     this.happen({ kind: "pick", part, role: role.id }, at);
   }
 
-  /** Set down what they carry: in place when an open objective wants it here, otherwise where they stand or at `to`. */
-  private setDown(role: Role, at: number, to?: RunPoint): void {
-    const wanted = this.wantedAt(role, to);
-    this.place(role, to, wanted === undefined ? undefined : this.tasks[wanted], at);
+  /** Set down what is in their hand, or `part` of it: in place when an open objective wants it here, otherwise where they stand or at `to`. */
+  private setDown(role: Role, at: number, to?: RunPoint, part = this.inHand(role, to), stands?: WalkStands): void {
+    if (part === undefined) return;
+    const wanted = this.wantedAt(role, to ?? stands?.at, part) ?? this.wantedAt(role, to, part);
+    this.place(role, part, to, wanted === undefined ? undefined : this.tasks[wanted], at, stands);
     if (wanted !== undefined) this.finish(wanted, at, undefined, role.id);
   }
 
-  private place(role: Role, to: RunPoint | undefined, wantedBy: Task | undefined, at: number): void {
-    const part = role.carrying;
-    const item = part ? this.items.get(part) : undefined;
-    if (!part || !item || !role.at) return;
-    item.at = wantedBy?.area?.at ?? to ?? role.at;
+  private place(role: Role, part: string, to: RunPoint | undefined, wantedBy: Task | undefined, at: number, stands?: WalkStands): void {
+    const item = this.items.get(part);
+    if (!item || !role.at) return;
+    item.at = stands?.at ?? wantedBy?.area?.at ?? to ?? role.at;
+    item.leans = stands ? { turnDeg: stands.turnDeg, tiltDeg: stands.tiltDeg } : null;
     item.heldBy = null;
-    role.carrying = null;
+    letGo(role, part);
     this.version++;
     const spec = wantedBy?.spec;
-    const raised = spec && isKnownObjective(spec) && spec.kind === "bring" ? spec.heightMm ?? 0 : 0;
+    const raised = !stands && spec && isKnownObjective(spec) && spec.kind === "bring" ? spec.heightMm ?? 0 : 0;
     item.raisedMm = raised;
-    this.effects.push({ type: "drop", role: role.id, partId: item.partId, at: { ...item.at, z: item.at.z + raised } });
+    this.effects.push({ type: "drop", role: role.id, partId: item.partId, at: { ...item.at, z: item.at.z + raised }, ...(item.leans ? { leans: item.leans } : {}) });
     this.happen({ kind: "drop", part, role: role.id, at: item.at }, at);
   }
 
@@ -1672,9 +1764,9 @@ export class WalkGamePlay {
       if (!task?.area || !role.at || task.retryAt > now || !isKnownObjective(task.spec) || task.spec.kind === "event") continue;
       const { spec, area } = task;
       // Hands full: that thing goes where it was fetched for before anything else.
-      if (role.carrying && (spec.kind !== "bring" || spec.part !== role.carrying)) continue;
-      if (spec.kind !== "bring" || role.carrying === spec.part) return this.goalAt(role.at, i, area.at, false, spec.kind === "use" || spec.kind === "bring");
-      const at = this.itemAt(spec.part);
+      if (role.carrying.length > 0 && (spec.kind !== "bring" || !role.carrying.includes(spec.part))) continue;
+      if (spec.kind !== "bring" || role.carrying.includes(spec.part)) return this.goalAt(role.at, i, area.at, false, spec.kind === "use" || spec.kind === "bring");
+      const at = this.canCarry(role, spec.part) ? this.itemAt(spec.part) : null;
       if (at) return this.goalAt(role.at, i, at, true, true);
     }
     return null;
@@ -1742,6 +1834,12 @@ export class WalkGamePlay {
       return left;
     }
     let to = stopShort(at, [step.to], step.shortMm)[0];
+    // A door may have shut since the last sighting. Look about on this side of it.
+    if (to && !seen.length && chaser.chasing() !== null && !this.bound.sight.clear(at, to)) {
+      chaser.stuck(at);
+      this.turnTo(role, at, step.to);
+      return left;
+    }
     if (to && barred(at, to)) {
       to = this.aisles.route(at, step.to).find((point) => walkDistanceMm(at, point) >= 1);
       if (!to || barred(at, to)) {
@@ -1792,7 +1890,7 @@ export class WalkGamePlay {
     if (goal.fetching) {
       const at = spec.kind === "bring" ? this.itemAt(spec.part) : null;
       // Someone moved it on the way: go after it.
-      if (spec.kind === "bring" && at && walkDistanceMm(at, goal.target) < 1) this.take(role, spec.part, now);
+      if (spec.kind === "bring" && at && walkDistanceMm(at, goal.target) < 1 && this.canCarry(role, spec.part)) this.take(role, spec.part, now);
       return 0;
     }
     if (spec.kind === "stay") {
@@ -1815,7 +1913,7 @@ export class WalkGamePlay {
         return 0;
       }
     }
-    if (spec.kind === "bring") this.place(role, undefined, task, now);
+    if (spec.kind === "bring") this.place(role, spec.part, undefined, task, now);
     this.finish(goal.task, now, undefined, role.id);
     return 0;
   }
@@ -1923,7 +2021,7 @@ export class WalkGamePlay {
         return { took: 0, over: true };
       }
       case "pick": {
-        const target = role.carrying ? null : this.itemAt(b.part);
+        const target = this.canCarry(role, b.part) ? this.itemAt(b.part) : null;
         const took = target ? this.walkTo(role, at, target, true, left) : null;
         if (took !== null) return { took, over: false };
         if (target) this.take(role, b.part, now);
@@ -1931,7 +2029,7 @@ export class WalkGamePlay {
       }
       case "drop": {
         const place = b.place === undefined ? undefined : this.bound.places.get(b.place);
-        if (!role.carrying || (b.place !== undefined && !place)) return { took: 0, over: true };
+        if (role.carrying.length === 0 || (b.place !== undefined && !place)) return { took: 0, over: true };
         const took = place ? this.walkTo(role, at, place.at, true, left) : null;
         if (took !== null) return { took, over: false };
         this.setDown(role, now, place?.at);

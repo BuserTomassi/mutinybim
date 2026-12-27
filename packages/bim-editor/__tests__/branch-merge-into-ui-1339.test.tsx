@@ -7,8 +7,8 @@
  * heads the person saw.
  */
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { BranchRef } from '@permitzip/bim-kernel'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { asElementId, type BranchRef } from '@permitzip/bim-kernel'
 import { BranchBanner } from '../src/editor/branches/BranchBanner'
 import { BranchPicker, branchRevisionLabel } from '../src/editor/branches/BranchPicker'
 import { MergeIntoBranchDialog, defaultMergeTarget } from '../src/editor/branches/MergeIntoBranchDialog'
@@ -143,5 +143,16 @@ describe('MergeIntoBranchDialog (#1339)', () => {
     rerender(<MergeIntoBranchDialog source={PLUMBING} branches={[UNIFIED, PLUMBING]} onOpenChange={() => {}} onMerge={refuse} />)
     fireEvent.click(screen.getByTestId('merge-into-preview-button'))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Preview the merge again'))
+  })
+
+  it('lists every record the source deleted that the target still has, also when nothing would merge', async () => {
+    const notDeleted = Array.from({ length: 7 }, (_, i) => ({ elementId: asElementId(`s-10${i}`), name: `Office ${i}` }))
+    const seen = reply('up_to_date', { creates: [], edits: [], notDeleted, message: '"Plumbing" deleted 7 records that "Unified set" still has.' })
+    render(<MergeIntoBranchDialog source={PLUMBING} branches={[UNIFIED, PLUMBING]} onOpenChange={() => {}} onMerge={jest.fn(async () => seen)} />)
+    fireEvent.click(screen.getByTestId('merge-into-preview-button'))
+    expect(await screen.findByTestId('merge-into-not-deleted')).toHaveTextContent('Office 6 s-106')
+    expect(within(screen.getByTestId('merge-into-not-deleted')).getAllByRole('listitem')).toHaveLength(7)
+    expect(screen.getByTestId('merge-into-preview')).toHaveTextContent('7 not removed')
+    expect(screen.getByTestId('merge-into-confirm')).toBeDisabled()
   })
 })

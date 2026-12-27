@@ -134,7 +134,7 @@ export class KernelCellPlanner implements CellCommandPlanner {
       if (plan.scope === 'type' && plan.confirm) {
         typeScope.push({ typeLabel: plan.typeLabel, instanceCount: plan.affectedElementIds.length, columnHeading: heading })
       } else if (plan.scope === 'instance' && plan.confirm) {
-        groupedRows.push({ rowKey: edit.rowKey, itemCount: plan.affectedElementIds.length, columnHeading: heading, message: plan.confirm })
+        groupedRows.push({ rowKey: edit.rowKey, itemCount: plan.affectedElementIds.length, columnHeading: heading, message: plan.confirm, ...(plan.lockedCount ? { lockedCount: plan.lockedCount } : {}) })
       }
     }
     if (refusals.length > 0 || commands.length === 0) return { command: null, typeScope, ...(groupedRows.length > 0 ? { groupedRows } : {}), refusals }

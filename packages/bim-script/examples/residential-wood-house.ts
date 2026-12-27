@@ -135,7 +135,7 @@ export default defineScript({
     const line = (id: string, direction: "x" | "y", supports: string, wall: string, method?: "perforated" | "ftao") => ({ id, direction, supports, walls: [{ wall, type: "SW1", ...(method ? { method } : {}) }] });
     const system = structural.lateralSystem(ctx, {
       basis: { basis: "asd", source: "SAMPLE: ASD level forces (0.6W, 0.7E)" },
-      diaphragms: [diaphragm(roof, 2000, 2600, 15 / 32, "8d common"), diaphragm(deck, 2200, 2800, 23 / 32, "10d common")],
+      diaphragms: [diaphragm(roof, 2000, 2600, 15 / 32, "8d common"), { ...diaphragm(deck, 2200, 2800, 23 / 32, "10d common"), openingTie: { lb: 1200, source: "SAMPLE strap along the stair hole" } }],
       lines: [
         line("RA", "x", roof, upper.south), line("RB", "x", roof, upper.north, "ftao"), line("R1", "y", roof, upper.west), line("R2", "y", roof, upper.east),
         line("FA", "x", deck, lower.south), line("FB", "x", deck, lower.north, "perforated"), line("F1", "y", deck, lower.west), line("F2", "y", deck, lower.east),

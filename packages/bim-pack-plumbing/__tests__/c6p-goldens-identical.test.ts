@@ -6,6 +6,7 @@
  *
  * - The riser and isometric goldens the moved suites compare against are the
  *   bytes they were before the move (sha-256 of each file at the round's base).
+ *   The isometric's was taken again when its labels were moved off its pipes.
  * - 7492 Sample Market gas golden: 1,024,407 Btu/h and the 1-1/4" manifold, read
  *   through the built-in calc registry (what agents and the Plumbing tab run)
  *   and through this add-on's own calc row in a set holding only it: the
@@ -22,7 +23,7 @@ import { buildSampleMarketGas, SAMPLE_MARKET_GAS_SYSTEM, SAMPLE_MARKET_GAS_TOTAL
 import { PLUMBING_GAS_PACK, type GasSystemSizing } from "../src";
 
 const GOLDEN_SHA256: Readonly<Record<string, string>> = {
-  "isometric-stack.svg": "e6f4e16dad0dda602c7cac936f3abdbed7541f5f27e07966d3d2ce9b2e63e38c",
+  "isometric-stack.svg": "e5229e6e7119f8880cd847860fd894db9adf39023275adbd164806bf3ab9c598",
   "riser-gas-propane.svg": "897cfb0917d8c627c686d993d2461f1e3527b48e196cd48a159e62b5e22a1336",
   "riser-stack-sanitary.svg": "9a3c7a6661006b71da9acb34ea8540000114ce3d86e6e71551478f9ddf0abd27",
   "riser-sample-market-dcw.svg": "bd7a44024f22196be54d93b884122029a8eabecdbc98747caf1647dae568cf1b",

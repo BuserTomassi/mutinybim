@@ -62,7 +62,7 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   // create
   "add_architecture": "create", "add_construction_stage": "create", "add_drawing_item": "create",
   "add_field_block": "create", "add_local_rule": "create", "add_question": "create", "add_sheet_markup": "create",
-  "add_submittal": "create", "civil.build_grading_surface": "create", "civil.create_feature_line": "create",
+  "add_submittal": "create", "architecture.state_barriers": "create", "civil.build_grading_surface": "create", "civil.create_feature_line": "create",
   "civil.create_spot_elevation": "create", "civil.create_terrain_wall_contact": "create",
   "civil.import_landxml_pipe_networks": "create", "civil.import_landxml_surfaces": "create", "civil.layout_storm": "create",
   "copy_drawing_items": "create", "copy_elements": "create", "copy_to_levels": "create",
@@ -125,7 +125,7 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "rename_view": "property", "save_analysis_result": "property", "reorder_construction_stages": "property", "replace_reference_pdf": "property",
   "reply_question": "property", "review_reference_measurement": "property", "set_3d_crop_box": "property",
   "set_3d_view_camera": "property", "set_active_group": "property", "set_active_phase": "property",
-  "set_classification": "property", "set_construction_stage": "property", "set_element_class": "property",
+  "set_classification": "property", "set_construction_stage": "property", "set_install_status": "property", "set_element_class": "property",
   "set_element_linked_copy": "property", "set_element_phases": "property", "set_element_supports": "property",
   "set_element_type": "property", "set_element_values": "property", "set_fitting_coefficient": "property",
   "set_group_typical": "property", "set_level_linked_storey": "property", "set_load_allocation_policy": "property",

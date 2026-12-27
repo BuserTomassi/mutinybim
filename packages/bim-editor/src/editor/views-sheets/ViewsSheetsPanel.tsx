@@ -1,8 +1,8 @@
 'use client'
 
 import { useCallback, useMemo, useState } from 'react'
-import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Plus, Printer, Scissors, Search, Sparkles, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
-import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
+import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
+import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -60,8 +60,6 @@ export type PanelRequest =
   | { readonly kind: 'export_3d' }
   /** Sheets › Project info: the facts every title block prints, filled in once. */
   | { readonly kind: 'project_info' }
-  /** Open Cmd+J on a new thread with a drafted prompt to make sheets, views and schedules by script (nothing is sent or changed until the person approves). */
-  | { readonly kind: 'agent_make' }
 
 interface Props {
   readonly model: ModelState | null
@@ -167,11 +165,6 @@ export function NewMenuItems({ onRequest, disabled }: { onRequest: (request: Pan
         <FileText data-icon="inline-start" />
         New sheet
       </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem disabled={disabled} onSelect={() => onRequest({ kind: 'agent_make' })} data-testid="new-menu-agent-make">
-        <Sparkles data-icon="inline-start" />
-        Make sheets, views and schedules with the agent…
-      </DropdownMenuItem>
     </>
   )
 }
@@ -268,19 +261,16 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
   const viewGroupBy: ViewGroupMode = viewGroupChoice ?? (hasDisciplinedViews ? 'discipline' : 'type')
   const setViewGroupBy = setViewGroupChoice
   const sortViews = useMemo(() => {
-    const base = model ? byLevelThenName(model) : (a: ViewElement, b: ViewElement) => a.name.localeCompare(b.name, undefined, { numeric: true })
+    const listed = compareViews(model ?? { elements: {} })
+    const byLevel = compareViewsByLevel(model ?? { elements: {} })
     return (a: ViewElement, b: ViewElement): number => {
       if (viewSortBy === 'name') return a.name.localeCompare(b.name, undefined, { numeric: true })
-      const pa = effectivePropsOf(a)
-      const pb = effectivePropsOf(b)
       if (viewSortBy === 'discipline') {
-        const da = disciplineDisplayLabel(pa.discipline)
-        const db = disciplineDisplayLabel(pb.discipline)
-        return da.localeCompare(db) || base(a, b)
+        const da = disciplineDisplayLabel(effectivePropsOf(a).discipline)
+        const db = disciplineDisplayLabel(effectivePropsOf(b).discipline)
+        return da.localeCompare(db) || byLevel(a, b)
       }
-      const sa = pa.sortOrder ?? Number.MAX_SAFE_INTEGER
-      const sb = pb.sortOrder ?? Number.MAX_SAFE_INTEGER
-      return sa - sb || base(a, b)
+      return listed(a, b)
     }
   }, [model, viewSortBy, effectivePropsOf])
   const customViewGroups = useMemo(() => {
@@ -368,12 +358,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     groupState(parent ? `folder:${JSON.stringify([parent, label])}` : `views:${viewGroupBy}:${label}`, visibleViews.length <= 20 || (open.kind === 'view' && items.some((v) => v.id === open.id)))
   const sheetGroup = (label: string, items: readonly Sheet[]) =>
     groupState(`sheets:${label}`, sheets.length <= 20 || (open.kind === 'sheet' && items.some((s) => s.id === open.id)))
-  // Page in exactly the same order as the tree, including grouped drawing sets.
-  const sequence = useMemo(() => sheetGroups?.flatMap(group => group.items) ?? sheets, [sheets, sheetGroups])
-  const position = open.kind === 'sheet' ? sequence.findIndex(sheet => sheet.id === open.id) : -1
-  const current = sequence[position]
-  const previous = sequence[position - 1]
-  const next = sequence[position + 1]
+
   const terms = query.trim().toLowerCase()
   const results = useMemo(() => {
     if (!terms) return null
@@ -483,20 +468,6 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
         </div>
       ) : (
         <>
-          {current && sequence.length > 1 && (
-            <div className="flex items-center gap-1 rounded-lg border bg-(--mutiny-panel) p-1" role="group" aria-label="Browse drawing set">
-              <Button variant="ghost" size="icon-sm" aria-label="Previous sheet" title={previous?.number} disabled={!previous} onClick={() => previous && onOpen({ kind: 'sheet', id: previous.id })}>
-                <ChevronLeft />
-              </Button>
-              <div className="min-w-0 flex-1 truncate text-center text-xs tabular-nums">
-                <strong>{current.number}</strong>
-                <span className="ml-2 text-muted-foreground">{position + 1} of {sequence.length}</span>
-              </div>
-              <Button variant="ghost" size="icon-sm" aria-label="Next sheet" title={next?.number} disabled={!next} onClick={() => next && onOpen({ kind: 'sheet', id: next.id })}>
-                <ChevronRight />
-              </Button>
-            </div>
-          )}
           <Collapsible {...viewsState} data-testid="views-section">
             <div className="flex items-center justify-between gap-1" data-testid="views-browser-controls">
               <CollapsibleTrigger asChild>
@@ -594,7 +565,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
           </Collapsible>
           <Group title="Sheets" count={sheets.length} root {...sheetsState}>
             {sheets.length === 0 ? (
-              <p className="px-2 py-1 text-xs text-muted-foreground">No sheets yet. Use + to make one, then drag views onto it, or have the agent make the set.</p>
+              <p className="px-2 py-1 text-xs text-muted-foreground">No sheets yet.{canEdit && ' Choose + → New sheet, then drag views onto it.'}</p>
             ) : sheetGroups ? (
               <div className="flex flex-col" data-testid="sheet-groups">
                 {sheetGroups.map((g) => (
@@ -606,19 +577,6 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
             ) : (
               sheets.map(renderSheet)
             )}
-            <div className="px-1 pt-1">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="flex">
-                    <Button variant="outline" size="sm" className="h-auto flex-1 py-1.5 whitespace-normal" disabled={!canEdit} onClick={() => onRequest({ kind: 'agent_make' })} data-testid="views-agent-make">
-                      <Sparkles data-icon="inline-start" />
-                      Make with the agent…
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>{canEdit ? 'Opens Cmd+J with a drafted request for sheets, views and schedules. Edit it, send it; nothing changes until you approve.' : blockedReason}</TooltipContent>
-              </Tooltip>
-            </div>
             {sheets.length > 0 && (
               <div className="flex flex-wrap gap-1 px-1 pt-1">
                 <Tooltip>
@@ -646,7 +604,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
               </div>
             )}
           </Group>
-          {(index?.views.length ?? 0) === 0 && (
+          {canEdit && (index?.views.length ?? 0) === 0 && (
             <p className="text-xs text-muted-foreground">Make a floor plan for a level, draw a section in it, then put both on a sheet.</p>
           )}
         </>
@@ -685,11 +643,6 @@ export function viewRowLevelSuffix(viewName: string, levelName: string | null, g
   if (!trimmedLevel) return null
   if (viewName.trim().toLowerCase().includes(trimmedLevel.toLowerCase())) return null
   return trimmedLevel
-}
-
-function byLevelThenName(model: ModelState | null) {
-  return (a: ViewElement, b: ViewElement): number =>
-    (viewLevelLabel(model, a) ?? '').localeCompare(viewLevelLabel(model, b) ?? '', undefined, { numeric: true }) || a.name.localeCompare(b.name, undefined, { numeric: true })
 }
 
 const HEADING_CLASS = 'h-7 min-w-0 flex-1 justify-start gap-1.5 px-1 text-[13px] font-semibold aria-expanded:bg-transparent aria-expanded:hover:bg-muted'
@@ -917,6 +870,7 @@ function SheetRow({
           size="sm"
           className="h-auto min-h-8 min-w-0 flex-1 justify-start gap-2 overflow-hidden px-1 py-1.5 text-xs font-normal hover:bg-transparent"
           aria-current={active ? 'page' : undefined}
+          data-sheet-link=""
           onClick={onOpen}
         >
           <span className={cn('shrink-0 font-mono text-xs font-semibold', active && 'text-(--mutiny-text)')}>{sheet.number}</span>

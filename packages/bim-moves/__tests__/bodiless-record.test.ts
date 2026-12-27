@@ -48,7 +48,10 @@ it("leaves out what an add-on says is never part of the building, and a ceiling 
 
 it("a physical kind with an unreadable body still stops a clear answer", () => {
   const physical = kinds.filter(row => kindNatureOf(row) === "physical").map(row => row.kind);
-  expect(physical.filter(kind => past(kind).state === "clear").sort()).toEqual(DATUMS);
+  // A level is only known to have nothing on it in the way when its height is known.
+  const data = (kind: string): Data => (kind === "level" ? { name: "other", elevationMm: 3000 } : {});
+  expect(physical.filter(kind => past(kind, data(kind)).state === "clear").sort()).toEqual(DATUMS);
+  expect(past("level")).toMatchObject({ state: "not-proven", unresolved: ["other"] });
 });
 
 describe("what a row or record can say that keeps it in the way", () => {

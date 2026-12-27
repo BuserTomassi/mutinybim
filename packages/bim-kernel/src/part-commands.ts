@@ -1,10 +1,12 @@
 import { z } from "zod";
+import { withInstallRecord } from "./construction/install-status";
 import { PARTS_SAVED_SLIDER_FEATURE, savedSliderStatus, sliderPlacementAt, straightSliderAttachmentSchema } from "./straight-slider";
 import { discardBranchChanges, type BranchBase } from "./discard-branch-changes";
 import { packParameterByKey } from "./fields/pack-parameters";
 import { canonicalJson } from "./canonical";
 import { IFC_SET_KIND, sharedKeptSetIds } from "./import/kept-sets";
-import { MESH_FILE_KIND, meshFileIdsOf } from "./part-model/mesh-file";
+import { fileRecordsStillNamed } from "./part-model/brought-files";
+import { MESH_FILE_KIND, meshFileIdsOf, type StoredFileInfo } from "./part-model/mesh-file";
 import { unitSystemOf } from "./display-units";
 import { round, roundVec } from "./geometry";
 import { TrackedReader, openingPosition, requireKind } from "./model";
@@ -15,6 +17,7 @@ import { hasOpeningCut, openingCutOf, openingHoleSpan } from "./hosting/rows";
 import { translatedFlatLine, translatedPlacement } from "./placement/line-face";
 import { draftElements, elementValues, elementsOfKind } from "./store";
 import type { PlannedPlacement } from "./placement/types";
+import { plannedForSpaces, plannedRoomGone, withPlannedSpace } from "./placement/planned-index";
 import { isAttached, type PlacementAnchor } from "./placement/anchor";
 import {
   connectorDispositionSchema,
@@ -56,10 +59,11 @@ import type { Changeset } from "./changeset";
 import type { MergeWrite } from "./branches/merge-types";
 import { RunPropagator, carryConnectedRuns } from "./routing/propagate";
 import { refuseShrunkPieces } from "./routing/shrunk-pieces";
-import { applyRunDelete, expandOrphanedFittings, planRunDelete, runDependents, runsReferencing } from "./routing/delete";
+import { applyRunDelete, expandOrphanedFittings, planRunDelete, runDependents, runsReferencing, type RunCut } from "./routing/delete";
 import { runLabel } from "./routing/validate";
 import { organizationUsers } from "./organization/commands";
 import { applyServiceDelete, planServiceDelete } from "./connections/delete";
+import { openEndsOf, type OpenEnd } from "./connections/open-ends";
 import { withZoneSpaceIds, zoneSpaceIds } from "./spaces/zone-bounds";
 import type { Zone } from "./spaces/types";
 import { serviceDependents } from "./connections/validate";
@@ -81,7 +85,7 @@ import { onMountingPlane } from "./mounting-plane";
 import { PACK_PARAMETER_KEY, resolveConnectors } from "./parts";
 import { topTieOf } from "./placement/top-tie";
 import { hostedIds } from "./qto/hosted";
-import { partTypeFor, retypeParts } from "./part-retype";
+import { leftOutLine, partTypeFor, retypeParts } from "./part-retype";
 import { ELEMENT_ID_MAX_LENGTH } from "./ids";
 
 import { parseContentDigest } from "./authorship/canonical";
@@ -168,6 +172,19 @@ export const partCommandSchemas = [
      * cascade: dependents (tags, hosted parts, a type's parts, records about it) are deleted too, connections cut and zones stop naming it.
      */
     policy: z.enum(["refuse", "disconnect", "cascade"]),
+    /**
+     * What happens to an end the delete leaves open on something that stays:
+     * a run end (a part or a branch removed from a run that stays) or a part
+     * port whose run is removed. Absent: as before (cascade caps run ends,
+     * disconnect leaves them open). refuse: nothing is deleted and each end
+     * it would open is listed, read as checks.openEnds reads them, so a part
+     * port marked open on purpose (parts.setConnectorDisposition) doesn't
+     * count; cap: each run end gets the system's cap; leave: they stay open
+     * on purpose.
+     */
+    openEnds: z.enum(["refuse", "cap", "leave"]).optional(),
+    /** Refuse collateral tag removal when replacing a target without a unique successor. */
+    preserveTags: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("set_parameters"),
@@ -277,6 +294,8 @@ export interface CommandContext {
   readonly mergeLanding?: MergeLanding;
   /** `import_elements` only: one chunk of a linked model's converted records, from the model server's own conversion (import/apply.ts). */
   readonly importLanding?: { readonly records: readonly BimElement[] };
+  /** The files the deciding server has put beside the model for this edit, by digest (`part-model/brought-files.ts`). A client can't send them. */
+  readonly storedFiles?: ReadonlyMap<string, StoredFileInfo>;
   /** Exact determination input read by the host after its human publication approval. */
   readonly privateNotePublication?: { readonly revision: number; readonly privateNote: string; readonly publicNote: string };
   /** Explicit determination ids acknowledged/overridden for this command when `model.settings.strictProvenance` is enabled. */
@@ -325,6 +344,40 @@ function rotateAbout(p: Vec2, about: Vec2, deg: number): Vec2 {
   const dx = p.x - about.x;
   const dy = p.y - about.y;
   return roundVec({ x: about.x + dx * c - dy * s, y: about.y + dx * s + dy * c });
+}
+
+/**
+ * `openEnds: "refuse"`: a delete that would open an end on something that
+ * stays (a run end, or a part port that loses its run) names each one and the
+ * ways to settle it, and deletes nothing. It reads ends the way checks.openEnds
+ * does (`openEndsOf`), so a part port already marked open on purpose with
+ * parts.setConnectorDisposition does not stop the delete, and an end that was
+ * open before the delete is not its doing.
+ */
+function refuseOpenEnds(model: ModelState, working: Readonly<Record<string, BimElement>>, cuts: readonly RunCut[]): void {
+  const ids = [...new Set(cuts.map((c) => c.keep.elementId))].filter((id) => working[id] !== undefined);
+  if (ids.length === 0) return;
+  const key = (e: OpenEnd): string => `${e.elementId}\u0000${e.port}`;
+  const before = new Set(openEndsOf(model.elements, { ids }).map(key));
+  const opened = openEndsOf(working, { ids }).filter((e) => !before.has(key(e)));
+  if (opened.length === 0) return;
+  const runEnds = opened.filter((e) => e.kind === "run_end").length;
+  const partPorts = opened.length - runEnds;
+  const names = opened.slice(0, 5).map((e) => (e.kind === "run_end" ? `${e.elementName} (${e.elementId}) at its ${e.port}` : `${e.elementName} (${e.elementId}) port ${e.label}`));
+  const them = (n: number): string => (n === 1 ? "it" : "them");
+  const ways = [
+    ...(runEnds > 0 ? [`Cap the run ${runEnds === 1 ? "end" : "ends"} (openEnds "cap")`] : []),
+    `connect ${them(opened.length)} to something else first`,
+    `or leave ${them(opened.length)} open on purpose (openEnds "leave")`,
+  ];
+  const partHint = partPorts > 0
+    ? ` To keep a part port open on purpose and off the open-ends list, mark it with parts.setConnectorDisposition (open_as_designed, capped or future) first.`
+    : "";
+  refuse(
+    "has_dependents",
+    `Nothing deleted: this would leave ${plural(opened.length, "open end")}: ${names.join(", ")}${opened.length > 5 ? ", …" : ""}. ${ways.join(", ")}.${partHint} checks.openEnds lists every open end in the model`,
+    [...new Set(opened.map((e) => e.elementId))],
+  );
 }
 
 function label(el: BimElement): string {
@@ -849,7 +902,8 @@ function copyElements(model: ModelState, command: Extract<PartCommand, { type: "
   const working = draftElements(model.elements);
   const idMap = new Map<string, ElementId>(ids.map((id, i) => [id, newIds[i] as ElementId]));
   ids.forEach((id, i) => {
-    const src = reader.get(id);
+    // Installation and inspection belong to the original physical instance.
+    const src = withInstallRecord(reader.get(id), null);
     const newId = newIds[i] ?? refuse("invalid_value", "Missing new id");
     if (reader.find(newId) || idMap.has(newId)) refuse("already_exists", `${newId} already exists; choose a new id for the copy`, [newId]);
     if (src.kind === "beam" || src.kind === "column" || src.kind === "component") {
@@ -984,6 +1038,21 @@ function zonesNaming(model: ModelState, removed: ReadonlySet<ElementId>): Zone[]
   );
 }
 
+/** A marker references a level by id. Losing that level silently removes a
+ * section reference from printed plans. Never cascade into the section. */
+function refuseLostMarkerLevel(model: ModelState, removed: ReadonlySet<ElementId>, undo?: ModelState["elements"]): void {
+  if (![...removed].some((id) => model.elements[id]?.kind === "level")) return;
+  for (const prior of documentIndex(model).views) {
+    // An undo can remove the view or clear its marker in the same revision.
+    const view = undo ? undo[prior.id] : prior;
+    if (view?.kind !== "view" || view.deleted) continue;
+    const level = view.props?.markerLevelId;
+    if (level && removed.has(asElementId(level)) && !removed.has(view.id)) {
+      refuse(undo ? "undo_refused" : "has_dependents", `View "${view.name}" still uses this marker level. Move or clear its marker first.`, [view.id, asElementId(level)]);
+    }
+  }
+}
+
 /**
  * A shared imported IFC set (`ifc_set`) goes only once no element that stays names it: deleting it would take the
  * set off every element that does, and out of their IFC export, without a word. Whatever the policy: cascading to
@@ -1027,6 +1096,7 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
       refuse("invalid_value", `${el.name} is the model's only level, and everything is drawn on a level. Add another level first, then delete this one (or rename it)`, [el.id]);
     }
   }
+  refuseLostMarkerLevel(model, plan.removed);
   refuseNamedKeptSets(model, plan.removed);
   refuseNamedMeshFiles(model, plan.removed);
   let runPlan = planRunDelete(reader, plan.removed);
@@ -1038,9 +1108,17 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
   ];
   // Zones that stay but name something going: the unit serving them, or a member space.
   const zoneRefs = zonesNaming(model, plan.removed);
+  // Parts planned for a room that is going, which stay.
+  const goingSpaces = new Set([...plan.removed].filter((id) => model.elements[id]?.kind === "space"));
+  const plannedRefs: PartInstance[] = [];
+  if (goingSpaces.size > 0) {
+    // A unit may already be a hard dependent of a type being deleted in the same operation.
+    const accounted = new Set([...plan.removed, ...plan.blocking]);
+    for (const part of plannedForSpaces(model.elements, goingSpaces)) if (!accounted.has(part.id)) plannedRefs.push(part);
+  }
   const described = descriptionsOf(descriptions, plan.removed, new Set(ids));
   const recordRefs = described.filter((el) => !plan.removed.has(el.id));
-  if (plan.blocking.length > 0 || (command.policy === "refuse" && (cutsOutside.length > 0 || zoneRefs.length > 0 || recordRefs.length > 0))) {
+  if (plan.blocking.length > 0 || (command.policy === "refuse" && (cutsOutside.length > 0 || zoneRefs.length > 0 || plannedRefs.length > 0 || recordRefs.length > 0))) {
     const what: string[] = [];
     if (plan.blocking.length > 0) {
       const names = plan.blocking.slice(0, 5).map((id) => label(reader.get(id)));
@@ -1051,11 +1129,20 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
       const names = zoneRefs.slice(0, 5).map((z) => z.name);
       what.push(`${plural(zoneRefs.length, "zone")} that ${zoneRefs.length === 1 ? "names" : "name"} it (${names.join(", ")}${zoneRefs.length > 5 ? ", …" : ""})`);
     }
+    if (command.policy === "refuse" && plannedRefs.length > 0) {
+      const names = plannedRefs.slice(0, 5).map((part) => part.mark || part.id);
+      what.push(`${plural(plannedRefs.length, "planned part")} that ${plannedRefs.length === 1 ? "names" : "name"} it (${names.join(", ")}${plannedRefs.length > 5 ? ", …" : ""})`);
+    }
     if (command.policy === "refuse" && recordRefs.length > 0) {
       what.push(`${plural(recordRefs.length, "record")} that ${recordRefs.length === 1 ? "describes" : "describe"} it (${describedRecordList(recordRefs)})`);
     }
-    const options = command.policy === "refuse" ? "Delete them too, or cut the connections and keep the rest" : "Delete them too";
-    const zoneIds = command.policy === "refuse" ? [...zoneRefs, ...recordRefs].map((el) => el.id) : [];
+    let options = command.policy === "refuse" ? "Delete them too, or cut the connections and keep the rest" : "Delete them too";
+    if (command.policy === "refuse" && plannedRefs.length > 0) {
+      options = plan.blocking.length > 0
+        ? "Review the dependent items before using cascade. The room assignment alone never deletes a planned part"
+        : "Use disconnect to keep the planned parts and clear their room assignment";
+    }
+    const zoneIds = command.policy === "refuse" ? [...zoneRefs, ...plannedRefs, ...recordRefs].map((el) => el.id) : [];
     refuse("has_dependents", `Nothing deleted: this would leave ${what.join(" and ")} pointing at nothing. ${options}.`, [...plan.blocking, ...zoneIds, ...ids]);
   }
   const prunedFittings = expandOrphanedFittings(reader, plan.removed, runPlan.cuts);
@@ -1070,6 +1157,16 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
       }
     }
     runPlan = planRunDelete(reader, plan.removed);
+  }
+  // Recheck in the command, including tags added since preview and tags on
+  // fittings pruned by the disconnect. Explicitly requested tags may still go.
+  if (command.preserveTags) {
+    const requested = new Set(ids);
+    const tags = [...plan.removed].filter((id) => {
+      const item = model.elements[id];
+      return item?.kind === "drawing_item" && item.shape === "tag" && !requested.has(id);
+    });
+    if (tags.length) refuse("has_dependents", `Nothing deleted: this would remove ${plural(tags.length, "drawing tag")} (${tags.slice(0, 5).join(", ")}). Reassign or remove the tags before replacing their targets.`, tags);
   }
   const working = draftElements(model.elements);
   for (const id of plan.removed) delete working[id];
@@ -1118,7 +1215,9 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
     viewsUnhidden.push(view.id);
   }
   // Runs: cut links to what stays; cascade caps the run ends it leaves open. Trunks stay whole when a branch goes.
-  const runs = applyRunDelete(working, runPlan, command.policy === "cascade");
+  const runs = applyRunDelete(working, runPlan, command.openEnds === undefined ? command.policy === "cascade" : command.openEnds === "cap");
+  // Read the ends the delete opens on the result, the way checks.openEnds reads them.
+  if (command.openEnds === "refuse") refuseOpenEnds(model, working, runPlan.cuts);
   const served = applyServiceDelete(reader, working, plan.removed, servicePlan);
   // A zone outlives its serving unit and its member spaces: it stops naming them (refuse stopped above).
   const unservedZones: ElementId[] = [];
@@ -1138,6 +1237,15 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
     working[zone.id] = next;
     unservedZones.push(zone.id);
   }
+  // A planned part outlives the room it was meant for: it stays planned, for no room (refuse stopped above).
+  const unplanned: ElementId[] = [];
+  for (const { id } of plannedRefs) {
+    const current = working[id];
+    if (current?.kind !== "part") continue;
+    reader.get(id);
+    working[id] = withPlannedSpace(current);
+    unplanned.push(id);
+  }
   // Parts that stood on a deleted slab or roof stay where they are; their host now names one that is gone.
   const stranded = partsHostedOn(model, plan.removed);
   const recordsGone = described.filter((el) => plan.removed.has(el.id));
@@ -1145,11 +1253,12 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
     ...runs.summary,
     ...(prunedFittings.length > 0 ? [`Pruned ${plural(prunedFittings.length, "orphaned fitting")}`] : []),
     ...(unservedZones.length > 0 ? [`${plural(unservedZones.length, "zone")} no longer ${unservedZones.length === 1 ? "names" : "name"} what was deleted`] : []),
+    ...(unplanned.length > 0 ? [plannedRoomGone(unplanned.length)] : []),
     ...(recordRefs.length > 0 ? [`${plural(recordRefs.length, "record")} still ${recordRefs.length === 1 ? "names" : "name"} what was deleted (${describedRecordList(recordRefs)})`] : []),
     ...(recordsGone.length > 0 ? [`Deleted ${plural(recordsGone.length, "record")} that described it (${describedRecordList(recordsGone)})`] : []),
     ...(stranded.length > 0 ? [`${plural(stranded.length, "part")} stood on it and now ${stranded.length === 1 ? "has" : "have"} nothing under ${stranded.length === 1 ? "it" : "them"}`] : []),
   ];
-  const done = finish(reader, working, [...runs.touched, ...served, ...sheetsTouched, ...viewsUnhidden, ...unservedZones], [], NO_INTENTS, { removedIds: [...plan.removed], removedConnections: plan.connections, ...(summary.length > 0 ? { summary } : {}) });
+  const done = finish(reader, working, [...runs.touched, ...served, ...sheetsTouched, ...viewsUnhidden, ...unservedZones, ...unplanned], [], NO_INTENTS, { removedIds: [...plan.removed], removedConnections: plan.connections, ...(summary.length > 0 ? { summary } : {}) });
   if (!done.ok || runs.leftOpen.length === 0) return done;
   return { ...done, leftOpenEnds: runs.leftOpen };
 }
@@ -1600,7 +1709,7 @@ function undo(model: ModelState, command: Extract<PartCommand, { type: "undo" }>
     refuse("undo_refused", message, overlap);
   }
   const working = draftElements(model.elements);
-  const removed: ElementId[] = [];
+  let removed: ElementId[] = [];
   const restored: ElementId[] = [];
   for (const [rawId, prior] of Object.entries(before)) {
     const id = asElementId(rawId);
@@ -1616,6 +1725,17 @@ function undo(model: ModelState, command: Extract<PartCommand, { type: "undo" }>
     working[id] = prior;
     restored.push(id);
   }
+  for (const id of restored) {
+    const view = working[id];
+    if (view?.kind !== "view" || view.deleted || !view.props?.markerLevelId) continue;
+    const current = model.elements[id];
+    if (current?.kind === "view" && !current.deleted && current.props?.markerLevelId === view.props.markerLevelId) continue;
+    const markerLevel = asElementId(view.props.markerLevelId);
+    if (working[markerLevel]?.kind !== "level") refuse("undo_refused", "The marker level no longer exists. Restore the level first.", [id, markerLevel]);
+  }
+  const stay = new Set(fileRecordsStillNamed(model.elements, working, removed));
+  for (const id of stay) working[id] = reader.get(id);
+  removed = removed.filter((id) => !stay.has(id));
   const placement = placementRefusal(model, { elements: working }, restored);
   if (placement) refuse("undo_refused", placement.message, placement.ids);
   // A type or level this change created may since be used by someone else's part.
@@ -1624,6 +1744,7 @@ function undo(model: ModelState, command: Extract<PartCommand, { type: "undo" }>
     return k === "level" || k === "part_type" || k === "mep_system";
   }));
   if (holders.size > 0) {
+    refuseLostMarkerLevel(model, holders, working);
     // Test the restored model: a part may stop using the type as part of this undo.
     const users = membersOf({ ...model, elements: working }, holders);
     if (users.length > 0) {
@@ -1688,7 +1809,7 @@ function setPartType(model: ModelState, command: Extract<PartCommand, { type: "s
   const changing = retypeParts(reader, working, touch, parts, type);
   if (changing.length === 0) refuse("invalid_value", `${parts.length === 1 ? (parts[0]?.mark || "This part") : "These parts"} already ${parts.length === 1 ? "is" : "are"} ${type.definition.typeName}`);
   const who = changing.length === 1 ? (changing[0]?.mark || "1 part") : `${changing.length} parts`;
-  return finish(reader, working, touched, [], NO_INTENTS, { summary: [`Changed ${who} to ${type.definition.familyName}, ${type.definition.typeName}`] });
+  return finish(reader, working, touched, [], NO_INTENTS, { summary: [`Changed ${who} to ${type.definition.familyName}, ${type.definition.typeName}`, ...leftOutLine(reader, working, changing)] });
 }
 
 /** Track the placement dependencies used to name/resolve an explicit authored layout operation. */

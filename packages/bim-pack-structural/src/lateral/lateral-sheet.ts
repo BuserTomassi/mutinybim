@@ -44,6 +44,8 @@ export function lateralReportSections(read: LateralSystemRead, units: UnitSystem
     if (!had) chordRows.set(c.from, { from: c.from, tension: c.tension, compression: c.compression, dead: c.vertical.dead, first: c });
     else { had.tension = Math.max(had.tension, c.tension); had.compression = Math.max(had.compression, c.compression); }
   }
+  const openingRows = new Map<string, LateralSystemRead["openings"][number]>();
+  for (const o of read.openings) { const k = `${o.diaphragmId}|${o.opening}|${o.dir}`; const had = openingRows.get(k); if (!had || o.shear > had.shear) openingRows.set(k, o); }
   return [
     { title: "Basis (stated, not computed)", headers: ["Item", "Value", "Source"], rows: [
       ["Force basis", read.settings.basis ? read.settings.basis.basis.toUpperCase() : "NOT STATED", read.settings.basis ? printableCalcText(read.settings.basis.source) : "-"],
@@ -56,8 +58,9 @@ export function lateralReportSections(read: LateralSystemRead, units: UnitSystem
     { title: "Diaphragms (geometry and demand)", headers: ["Diaphragm", "Distribution", "Area", "Greatest unit shear", "Greatest chord force (span)"], rows: read.diaphragms.map((d) => {
       const sp = read.spans.filter((s) => s.diaphragmId === d.id).sort((a, b) => b.chord - a.chord)[0];
       const us = maxOf(read.lineResults.filter((r) => read.lines.find((l) => l.id === r.lineId)?.diaphragmId === d.id).map((r) => r.diaphragmShear));
-      return [d.id, d.distribution, quantityText(units, "area", d.areaMm2 / 1e6), v(us), sp ? `${f(sp.chord)} (${sp.from ?? "edge"} to ${sp.to ?? "edge"}, ${sp.caseId})` : "-"];
+      return [d.id, d.distribution === "semi_rigid" ? "semi-rigid (envelope)" : d.distribution, quantityText(units, "area", d.areaMm2 / 1e6), v(us), sp ? `${f(sp.chord)} (${sp.from ?? "edge"} to ${sp.to ?? "edge"}, ${sp.caseId})` : "-"];
     }) },
+    ...(read.openings.length ? [{ title: "Openings through diaphragms (greatest over the cases, by statics)", headers: ["Opening", "Load", "Length", "Sheathing left beside it", "Unit shear beside it", "Tie at its corners", "Case"], rows: [...openingRows.values()].slice(0, ROWS).map((o) => [`${o.diaphragmId} opening ${o.opening}`, o.dir, lengthText(o.lengthMm, units), lengthText(o.netMm, units), v(o.shear), f(o.tie), o.caseId]) }] : []),
     { title: "Shear wall lines (demand by case)", headers: ["Line", "Dir", "Supports", "Stands on", "Counted length", ...caseIds], rows: read.lines.map((l) => [
       l.id, l.dir, l.diaphragmId, l.standsOn.kind === "diaphragm" ? l.standsOn.id : l.standsOn.kind === "foundation" ? "footings" : l.standsOn.kind === "mixed" ? l.standsOn.on.join(" and ") : "NOTHING", lengthText(l.countedLengthMm, units),
       ...caseIds.map((c) => f(Math.abs(read.lineResults.find((r) => r.lineId === l.id && r.caseId === c)?.force ?? 0))),
@@ -116,8 +119,9 @@ function sdpwsSections(read: LateralSystemRead, units: UnitSystem) {
   const inch = (v: number) => v.toFixed(3);
   return [
     { title: "SDPWS Code of Record", headers: ["State"], rows: [[printableCalcText(sdpws?.ok ? `SDPWS ${sdpws.record.edition} recorded (${sdpws.record.source})` : `NOT USED: ${sdpws?.reason ?? ""}`)]] },
-    { title: "Wood structural panel assemblies (as stated)", headers: ["Assembly", "Panel", "Nailing", "Blocked", "Framing", "G", "vn (nominal)", "Source of vn"], rows: [
+    { title: types.some((t) => t.w.gypsum) ? "Sheathing assemblies (as stated)" : "Wood structural panel assemblies (as stated)", headers: ["Assembly", "Panel", "Nailing", "Blocked", "Framing", "G", "vn (nominal)", "Source of vn"], rows: [
       ...types.map(({ id, w }) => [`wall ${id}`, `${w.thicknessIn} in ${w.panel}`, `${w.nail.size} at ${w.nail.edgeIn}/${w.nail.fieldIn} in`, w.blocked ? "yes" : "no", `studs at ${w.studSpacingIn} in, ${w.edgeFramingIn}x at panel edges`, String(w.g.value), `${w.nominal.plf} plf`, printableCalcText(w.nominal.source)]),
+      ...types.flatMap(({ id, w }) => { const o = w.otherFace; return o ? [[`wall ${id}, other face`, `${o.kind === "gypsum_wallboard" ? "" : `${o.thicknessIn} in `}${printableCalcText(o.panel)}`, o.kind === "gypsum_wallboard" ? "as Table 4.3C" : `${o.nail.size} at ${o.nail.edgeIn}/${o.nail.fieldIn} in`, o.blocked ? "yes" : "no", "same framing", "-", `${o.nominal.plf} plf`, printableCalcText(o.nominal.source)]] : []; }),
       ...ds.map(({ id, w }) => [`diaphragm ${id}`, `${w.thicknessIn} in ${w.panel}`, `${w.nail.size} at ${w.nail.edgeIn}/${w.nail.fieldIn} in`, w.blocked ? "yes" : "no", `framing at ${w.framingSpacingIn} in`, String(w.g.value), (["x", "y"] as const).flatMap((k) => (w.nominal[k] ? [`${k}: ${w.nominal[k].plf} plf`] : [])).join(", ") || "not stated", printableCalcText([w.nominal.x?.source, w.nominal.y?.source].filter(Boolean).join("; ") || "-")]),
     ] },
     { title: "How each capacity comes from vn (SDPWS 2021)", headers: ["At", "Case", "Capacity", "Factors"], rows: [...how.values()].slice(0, ROWS).map((c) => [c.subject, c.kind, c.capacity === null ? "not checked" : `${capacityNumber(c.capacity, c.unit)} ${c.unit}`, printableCalcText(feetIn(c.how ?? "-", units))]) },
@@ -138,7 +142,7 @@ function shownSections<S extends { readonly title: string }>(all: readonly S[], 
   // A second column can carry all the code factors, drift and review notes.
   // Split by the capacity section itself so every following section survives,
   // including findings on a system without SDPWS deflections.
-  if (checks >= 0 && show === "governing_capacity") return all.slice(checks, checks + 1);
+  if (checks >= 0 && (show === "capacity" || show === "governing_capacity")) return all.slice(checks, checks + 1);
   if (checks >= 0 && show === "check_details") return all.slice(checks + 1);
   return show === "walls" ? all.slice(0, cut) : show === "reactions" ? all.slice(cut) : show === "forces" ? all.slice(cut, checks) : show === "checks" || show === "governing" ? all.slice(checks) : all;
 }
@@ -162,13 +166,13 @@ export function lateralSheetSpec(model: ModelState, request: CalcSheetBuildReque
     checks: [],
     citations: [
       { section: "Stated forces and capacities", note: "Story forces, eccentricities, allowable unit shears, aspect limits, hold-down and anchorage allowables and factors are the engineer's, each with its source. None is looked up; no load combination is formed." },
-      ...(read.sdpws ? [{ section: "ANSI/AWC SDPWS-2021", note: "4.1.4 (ASD and LRFD factors), 4.1.8, 4.1.10, 4.2.2, 4.2.3 (Eq. 4.2-1, 4.2-2), 4.2.5.1, 4.2.6.1, 4.2.8.1, 4.3.2.2, 4.3.2.3, 4.3.3, 4.3.4 (Eq. 4.3-1), 4.3.5.3, 4.3.5.5.1, 4.3.5.6, 4.3.7.1 and the footnotes of Tables 4.2A, 4.2C and 4.3A. The nominal unit shears and Ga are the engineer's, read from those tables for the stated assembly. Not covered: sheathing on both faces, gypsum and other panels, a diaphragm with an opening or another shape (its deflection), and the deflection of a force transfer wall." }] : []),
+      ...(read.sdpws ? [{ section: "ANSI/AWC SDPWS-2021", note: "4.1.4 (ASD and LRFD factors), 4.1.7.3 (semi-rigid envelope), 4.1.8, 4.1.10, 4.2.2, 4.2.3 (Eq. 4.2-1, 4.2-2), 4.2.5.1, 4.2.6.1, 4.2.8.1, 4.2.8.1.2 (high load), 4.3.2.2, 4.3.2.3, 4.3.3, 4.3.4 (Eq. 4.3-1), 4.3.5.3, 4.3.5.4 (both faces), 4.3.5.5.1, 4.3.5.6, 4.3.6.4.3 (washers), 4.3.7.1, 4.3.7.5 (gypsum board) and the footnotes of Tables 4.2A, 4.2C and 4.3A. The nominal unit shears and Ga are the engineer's, read from those tables for the stated assembly. A force transfer wall deflects by the averaged method of APA T555. Forces round a floor opening are by statics, with points of inflection at the opening's middle: SDPWS gives no method. Not covered: sheathing other than wood structural panels and gypsum wallboard; the deflection of a diaphragm with an opening or another shape." }] : []),
       { section: "Not for construction", note: "A layout of lateral demands, not a design. Check every force, capacity, connection and detail before relying on it." },
     ],
     sections: shownSections([
       { title: "Method", headers: ["Step", "How"], rows: [
         ["Segments", "Full-height pieces of each listed wall between its openings (segmented method); a piece steeper than its type's stated aspect limit, or with none of it under the diaphragm it holds up, is not counted; one partly past the diaphragm's edge is counted whole and reported. A wall stated perforated or force transfer (SDPWS 4.3.5.6, 4.3.2.2) is one segment on its own line, and its force over its effective length is the unit shear checked."],
-        ["Diaphragms", "Flexible: simple spans between each direction's lines, by the lever rule on the net plan area; area past an outer line is an overhang of its end span (that line takes its force and moment, the next line in is relieved, zero moment at the free edge); one line in a direction holds only load centred on it. Rigid: one body on line springs as stiff as their counted length, with torsion from the load's offset and any stated accidental eccentricity, both ways."],
+        ["Diaphragms", "Flexible: simple spans between each direction's lines, by the lever rule on the net plan area; area past an outer line is an overhang of its end span (that line takes its force and moment, the next line in is relieved, zero moment at the free edge); one line in a direction holds only load centred on it. Rigid: one body on line springs as stiff as their counted length, with torsion from the load's offset and any stated accidental eccentricity, both ways. Semi-rigid: every case is solved with it flexible (/f) and rigid (/r), and each check takes the larger (SDPWS 4.1.7.3). Beside an opening: the shear is carried by the sheathing left there, and the edge ties at its corners take that unit shear over half the opening's length."],
         ["Lines", "A line's force is shared by its counted segments by length (in a line of SDPWS walls, in proportion to capacity: SDPWS 4.3.5.5.1, exception 1); a segment standing on a listed floor puts its shear on that floor where the line is, and elsewhere on the footing under it (split by length where it is over both)."],
         ["Overturning", printableCalcText(`About the inset chords (e in from each end, arm d = b − 2e): the factored dead load f·D is shared by the two chords about its centroid, and the overturning adds V·h/d to one and takes it off the other. T is the greatest net uplift and C the greatest net compression, in that one condition: not the greatest compression with full gravity load. D is the stated wall weight and the gravity transfer's dead load leaving the wall within the segment, each load once: one a counted segment above has taken comes down in its chords. Each case is taken as stated and reversed; chords stack down onto segment ends within 150 mm, else need a post and tie, else reach a footing or nothing, and a footing's reaction is the signed sum of every chord on it at once.`)],
         ["Collectors", "The line's force comes in evenly over the diaphragm along it and goes out over its segments; the greatest difference is the collector force (times the stated factor)."],

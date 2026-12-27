@@ -11,6 +11,7 @@ describe("Structural edition resolution", () => {
     expect(STRUCTURAL_CODE_EDITIONS.aisi_s100).toEqual(["2012", "2016", "2024"]);
     expect(STRUCTURAL_CODE_EDITIONS.aisi_s240).toEqual(["2015", "2020"]);
     expect(STRUCTURAL_CODE_EDITIONS.tms402).toEqual(["2013", "2016", "2022"]);
+    expect(STRUCTURAL_CODE_EDITIONS.aisi_s400).toEqual(["2015", "2020"]);
   });
   it("resolves NDS 2018 and 2024 only, by the NDS instrument, and implements no wood rule by recording it", () => {
     const nds2018 = resolveStructuralEdition("nds", { instrument: "NDS", edition: "2018", confirmed: true, sourceReference: "Synthetic project adoption" });

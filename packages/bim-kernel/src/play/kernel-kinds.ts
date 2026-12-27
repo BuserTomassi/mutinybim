@@ -2,17 +2,19 @@ import type { BimElement, MaterialLayer } from "../types";
 import { resolveViewProps, type ViewProps } from "../documents";
 import type { GroupEntry, OrganizationEntry, PhaseEntry, PhaseFilterEntry } from "../organization/model";
 import { modelLevels } from "../levels";
+import { measuredTapDepth } from "../routing/fittings/geometry";
 import { partHostSchema, type PartHost } from "../spatial";
 import type { SiteContextMassing, SiteScatterGroup, SiteScatterInstance } from "../site";
 import type { view3dPropsShape } from "../view3d";
 import { partWithoutPictures } from "../materials/part-materials";
 import { forkLoadOf } from "../part-model/load";
+import { isStudSpaceLayer } from "../elements/material-layers";
 import { layerSetOfEntry, materialDefOfEntry, PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_MATERIAL_ENTRY_TYPE } from "../materials/project";
 import { usablesOf } from "../use/usable";
 import type { KindPlayFace, PlayContext } from "./face";
 import { playGame } from "./game";
 import { picturesLeft, playMaterial } from "./material";
-import { namedOnly, sentOf, type Decided } from "./named";
+import { namedOnly, playDiscipline, sentOf, type Decided } from "./named";
 import { playPartType } from "./part-type";
 import { playSky } from "./sky";
 import { playValues } from "./values";
@@ -35,8 +37,14 @@ function play<K extends Kernel>(
   }];
 }
 
-/** How the view looks. */
-const VIEW_LOOK: readonly (keyof ViewProps)[] = ["projection", "visualStyle", "detailLevel", "phaseId", "phaseFilterId", "groupDisplay", "hiddenCategories", "hiddenElementIds", "categoryOverrides"];
+/** A curved wall's path with only the points and bends that draw it, piece by piece. */
+function curveOnly(placement: KindOf<"wall">["placement"]): Partial<KindOf<"wall">> {
+  if (placement?.kind !== "path") return {};
+  return { placement: { ...placement, segments: placement.segments.map((s) => (s.kind === "arc" ? { kind: s.kind, to: s.to, bulge: s.bulge } : { kind: s.kind, to: s.to })) } };
+}
+
+/** How the view looks. What it hides one by one is gone through (`playView`). */
+const VIEW_LOOK: readonly (keyof ViewProps)[] = ["projection", "visualStyle", "detailLevel", "phaseId", "phaseFilterId", "groupDisplay", "hiddenCategories", "categoryOverrides"];
 /** Where a walk starts and what there is to play in it. Never what it is called, or whose view it is. A game goes word by word (`playGame`). */
 const VIEW_3D: Decided<Pick<ViewProps, keyof typeof view3dPropsShape>> = { camera3d: true, walkProfile: true, walkCourse: true, walkGame: false, cropBox3d: true, workingFor: false };
 const VIEW_PROPS: readonly (keyof ViewProps)[] = [...VIEW_LOOK, ...(Object.keys(VIEW_3D) as (keyof typeof VIEW_3D)[]).filter((key) => VIEW_3D[key])];
@@ -44,7 +52,7 @@ const VIEW_PROPS: readonly (keyof ViewProps)[] = [...VIEW_LOOK, ...(Object.keys(
 function playView(view: KindOf<"view">, ctx: PlayContext): Partial<KindOf<"view">> | null {
   if (!ctx.viewIds.has(view.id)) return null;
   const from = resolveViewProps(ctx.elements, view).props;
-  const { atmosphere, level, walkGame } = from;
+  const { atmosphere, discipline, level, walkGame, hiddenElementIds } = from;
   const props: Record<string, unknown> = {};
   for (const key of VIEW_PROPS) if (from[key] !== undefined) props[key] = from[key];
   // A box that isn't cropping is the host's own, so a guest hears only that nothing is cut off. Left out, the view would be.
@@ -54,9 +62,14 @@ function playView(view: KindOf<"view">, ctx: PlayContext): Partial<KindOf<"view"
   }
   // Nobody arrives in the others, so where they look from stays behind.
   if (view.id !== ctx.startViewId) delete props.camera3d;
+  // What another view shows, or something drawn needs, is hidden here and sent. Of the rest a guest isn't told that it is there.
+  const hidden = hiddenElementIds?.filter((id) => ctx.sent(id)) ?? [];
+  if (hidden.length > 0) props.hiddenElementIds = hidden;
   const game = walkGame && playGame(walkGame);
   if (game) props.walkGame = game;
   if (atmosphere) props.atmosphere = playSky(atmosphere);
+  // What isn't of it is faded.
+  if (discipline) props.discipline = playDiscipline(discipline);
   if (level !== undefined) {
     const own = modelLevels({ elements: ctx.elements }).find((l) => l.id === level || l.name === level);
     if (own) props.level = own.id;
@@ -107,11 +120,12 @@ const markShown = (el: BimElement & { readonly mark?: string }, ctx: PlayContext
 const LAYER: Decided<MaterialLayer> = { materialId: true, thicknessMm: true, function: true, studSpace: true };
 
 /** The project's own finishes, as they look. Every other catalog record stays behind. */
-function playCatalog(stored: object): Readonly<Record<string, unknown>> | null {
+function playCatalog(stored: object, elements: PlayContext["elements"]): Readonly<Record<string, unknown>> | null {
   const entry = stored as Readonly<Record<string, unknown>>;
   if (entry.type === PROJECT_LAYER_SET_ENTRY_TYPE) {
     const set = layerSetOfEntry(entry);
-    return set && { type: entry.type, id: set.id, name: "Layers", layers: set.layers.map((layer) => sentOf(layer, LAYER)) };
+    // Its materials' categories stay behind, and those can be what says a layer is stud space.
+    return set && { type: entry.type, id: set.id, name: "Layers", layers: set.layers.map((layer) => ({ ...sentOf(layer, LAYER), ...(isStudSpaceLayer(elements, layer) ? { studSpace: true } : {}) })) };
   }
   const def = entry.type === PROJECT_MATERIAL_ENTRY_TYPE ? materialDefOfEntry(entry) : null;
   return def && { type: entry.type, ...playMaterial(def) };
@@ -135,7 +149,7 @@ const RUN = ["domain", "systemId", "levelId", "insulation"] as const;
 export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>> = {
   ...Object.fromEntries([
     play("level", ["elevationMm", "buildingStory"], { shape: (level) => ({ name: level.id }) }),
-    play("wall", ["start", "end", "thickness", "height", "endAttachments", "bodyProfile", "placement"], { shape: (wall) => ({ wallType: wordsOnly(wall.wallType, WALL_WORDS) || "Wall" }) }),
+    play("wall", ["start", "end", "thickness", "height", "endAttachments", "bodyProfile", "placement"], { shape: (wall) => ({ wallType: wordsOnly(wall.wallType, WALL_WORDS) || "Wall", ...curveOnly(wall.placement) }) }),
     play("slab", ["outline", "thickness", "edgeThickenings", "placement"]),
     play("column", ["material", "position", "size", "height", "sectionOutline", "sectionHole", "placement"]),
     play("beam", ["start", "end", "widthMm", "depthMm", "sectionOutline", "sectionHole", "placement"], { shape: (beam) => ({ sectionName: beam.sectionName ? SECTION_NAME.exec(beam.sectionName)?.[0] ?? "" : "" }) }),
@@ -162,8 +176,21 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
       blank: { name: "" },
       shape: ({ graphics }) => (graphics?.colour ? { graphics: { colour: graphics.colour } } : {}),
     }),
-    play("run_segment", [...RUN, "start", "end", "size", "links", "branches", "flex", "widthAxis"], { blank: { flow: 0 } }),
-    play("run_fitting", [...RUN, "fittingType", "position", "angleDeg", "ports", "host", "family", "params"], { blank: { label: "" } }),
+    play("run_segment", [...RUN, "start", "end", "size", "links", "branches", "flex"], {
+      blank: { flow: 0 },
+      shape({ widthAxis }) {
+        if (!widthAxis) return {};
+        const { x, y, z } = widthAxis;
+        return [x, y, z].every(Number.isFinite) ? { widthAxis: { x, y, z } } : {};
+      },
+    }),
+    play("run_fitting", [...RUN, "fittingType", "position", "angleDeg", "ports", "host", "family", "params"], {
+      blank: { label: "" },
+      shape(fitting) {
+        const tapDepthMm = measuredTapDepth(fitting);
+        return tapDepthMm === null ? {} : { tapDepthMm };
+      },
+    }),
     play("riser_segment", ["riserId", "service", "position", "profile"]),
     play("organization", [], {
       shape({ entry, deleted }) {
@@ -174,8 +201,8 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
     play("service_catalog", [], {
       blank: { trade: "" },
       picturesLeft: ({ entry }) => picturesLeft(entry),
-      shape: ({ entry }) => {
-        const kept = playCatalog(entry);
+      shape: ({ entry }, { elements }) => {
+        const kept = playCatalog(entry, elements);
         return kept && { entry: kept as KindOf<"service_catalog">["entry"] };
       },
     }),

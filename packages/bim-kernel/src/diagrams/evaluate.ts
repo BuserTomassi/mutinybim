@@ -7,7 +7,9 @@ import {
   oneLineCirclePoints,
   layoutOneLine,
   measureOneLineText,
+  ONE_LINE_MASK_PAD_MM,
   ONE_LINE_TEXT_MM,
+  oneLineMaskWidth,
   oneLineItemsExtent,
   oneLineTextHeight,
   oneLineTextWidth,
@@ -21,6 +23,8 @@ import {
 import type { DiagramDefinition, DiagramHints, DiagramSection } from "./definition";
 import { DIAGRAM_GRAPH_POINT, diagramNodes, type DiagramBuildContext, type DiagramGraph, type DiagramGraphDef, type DiagramNode, type DiagramWarning } from "./graph";
 import type { UnitSystem } from "../display-units";
+import { partGeometryEpoch } from "../part-model/mesh-provider";
+import { geometryAt } from "../math/geometry-index";
 import { activePackSet } from "../packs/scope";
 import { firstPartyStoredOwner } from "../packs/first-party/manifests";
 import { packNotLoadedMessage } from "../packs/set";
@@ -552,7 +556,7 @@ export function applyTextOffsets(
       pt = { x: sx, y: sy };
       if (!g.closed) {
         for (let k = 0; k + 1 < g.points.length; k++) {
-          pushSeg(g.nodeId, g.points[k]!, g.points[k + 1]!);
+          pushSeg(g.nodeId, geometryAt(g.points, k), geometryAt(g.points, k + 1));
         }
       }
     } else if (g.shape === "component") pt = g.at;
@@ -640,11 +644,11 @@ export function applyTextOffsets(
     if (!off || !isMoved) {
       // Unmoved callout that already has a built-in layout leader: expose its elbow & anchor for direct dragging.
       if (builtInPts) {
-        const startPt = builtInPts[0]!;
-        const endPt = builtInPts[builtInPts.length - 1]!;
+        const startPt = geometryAt(builtInPts, 0);
+        const endPt = geometryAt(builtInPts, builtInPts.length - 1);
         const elbowPt =
           builtInPts.length >= 3
-            ? builtInPts[Math.floor(builtInPts.length / 2)]!
+            ? geometryAt(builtInPts, Math.floor(builtInPts.length / 2))
             : round({ x: (startPt.x + endPt.x) / 2, y: (startPt.y + endPt.y) / 2 });
         textEntry.leader = {
           start: startPt,
@@ -684,7 +688,7 @@ export function applyTextOffsets(
       }
     } else if (builtInPts) {
       // Preserve the exact pipe/equipment attachment point from the built-in layout leader.
-      to = round(builtInPts[builtInPts.length - 1]!);
+      to = round(geometryAt(builtInPts, builtInPts.length - 1));
     } else if (hostSegments && hostSegments.length > 0) {
       // Snap cleanly to the nearest point along the host pipe segment!
       to = snapPointToSegments(hostSegments, thereCentre) ?? round(anchorFor(it.nodeId, homeCentre));
@@ -714,10 +718,11 @@ export function applyTextOffsets(
   if (replacedBuiltInLeaderIndices.size > 0) {
     const indexMap = new Map<number, number>();
     let write = 0;
-    for (let read = 0; read < items.length; read++) {
+    // Each item moves to its own index or an earlier one, so the walk never reads a slot it has overwritten.
+    for (const [read, item] of items.entries()) {
       if (replacedBuiltInLeaderIndices.has(read)) continue;
       indexMap.set(read, write);
-      if (write !== read) items[write] = items[read]!;
+      items[write] = item;
       write += 1;
     }
     items.length = write;
@@ -871,9 +876,8 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
       case "text": {
         if (item.mask) {
           const h = oneLineTextHeight(item.lines, item.widthMm, item.textSizeMm);
-          const maxChars = item.lines.reduce((m, l) => Math.max(m, l.text.length), 0);
-          const tightW = Math.min(item.widthMm, Math.max(4, maxChars * (item.textSizeMm ?? ONE_LINE_TEXT_MM) * 0.62));
-          const pad = 0.6;
+          const tightW = oneLineMaskWidth(item.lines, item.widthMm, item.textSizeMm);
+          const pad = ONE_LINE_MASK_PAD_MM;
           const x0 = item.align === "center" ? item.at.x + (item.widthMm - tightW) / 2 - pad : item.at.x - pad;
           const x1 = x0 + tightW + pad * 2;
           const yTop = item.at.y + pad * 0.5;
@@ -984,14 +988,18 @@ export function evaluateDiagram(elements: Elements, view: Pick<ViewElement, "id"
   const def = view.props?.diagram;
   if (!def) return null;
   const set = activePackSet();
-  const cache = set.memo("kernel.diagram_graph#evaluations", () => new WeakMap<Elements, Map<string, DiagramEvaluation>>());
+  // A live diagram may project a part before the geometry engine or its files finish loading.
+  // Replace that drawing when the host is ready, keeping only one entry per view and definition.
+  type Cached = { geometry: string; result: DiagramEvaluation };
+  const cache = set.memo("kernel.diagram_graph#evaluations", () => new WeakMap<Elements, Map<string, Cached>>());
   const byView = cache.get(elements);
   const key = `${units}|${view.id}|${JSON.stringify(def)}`;
+  const geometry = partGeometryEpoch();
   const known = byView?.get(key);
-  if (known) return known;
+  if (known?.geometry === geometry) return known.result;
   const result = evaluateUncached(elements, view.id, def, units);
-  if (byView) byView.set(key, result);
-  else cache.set(elements, new Map([[key, result]]));
+  if (byView) byView.set(key, { geometry, result });
+  else cache.set(elements, new Map([[key, { geometry, result }]]));
   return result;
 }
 
@@ -1015,7 +1023,8 @@ function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefini
   const nodeElement = new Map(all.flatMap((n) => (n.elementId ? [[n.id, n.elementId] as const] : [])));
   const nodeCenters = new Map<string, Vec2>();
   for (const ln of layout.nodes) {
-    const pin = hints.pins?.[ln.id] ?? (nodeElement.get(ln.id) ? hints.pins?.[nodeElement.get(ln.id)!] : undefined);
+    const elementId = nodeElement.get(ln.id);
+    const pin = hints.pins?.[ln.id] ?? (elementId ? hints.pins?.[elementId] : undefined);
     nodeCenters.set(ln.id, pin ? shift(ln.center, { x: pin.dx, y: pin.dy }) : ln.center);
   }
   // After the sections (a moved label doesn't stretch its service box), before the 3D boxes and warnings (they follow the text).

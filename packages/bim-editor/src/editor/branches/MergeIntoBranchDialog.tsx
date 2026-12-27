@@ -4,6 +4,7 @@ import { useId, useState } from 'react'
 import type { BranchRef } from '@permitzip/bim-kernel'
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Field, FieldHint, Label, NativeSelect, Spinner } from '@permitzip/bim-ui'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../ui/dialog'
+import { NotDeletedRecords } from '../merge/NotDeletedRecords'
 import { isOpenBranch, type BranchMergeIntoReply, type MergeIntoExpect } from './useBranches'
 
 export interface MergeIntoBranchDialogProps {
@@ -124,6 +125,7 @@ function MergeSession({ source, branches, onOpenChange, onMerge, onMerged }: Mer
               <Badge variant="secondary">{preview.edits.length} changed</Badge>
               <Badge variant="secondary">{preview.deletes.length} removed</Badge>
               {preview.conflicts.length > 0 ? <Badge variant="destructive">{preview.conflicts.length} conflicts</Badge> : null}
+              {preview.notDeleted?.length ? <Badge variant="outline">{preview.notDeleted.length} not removed</Badge> : null}
             </div>
             <p className="text-(--mutiny-muted)">{preview.message}</p>
             {preview.conflicts.length > 0 ? (
@@ -136,6 +138,7 @@ function MergeSession({ source, branches, onOpenChange, onMerge, onMerged }: Mer
                 {preview.conflicts.length > 5 ? <li>And {preview.conflicts.length - 5} more.</li> : null}
               </ul>
             ) : null}
+            {preview.notDeleted?.length ? <NotDeletedRecords records={preview.notDeleted} testId="merge-into-not-deleted" /> : null}
           </div>
         ) : null}
         {error ? (

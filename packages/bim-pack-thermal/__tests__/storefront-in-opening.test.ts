@@ -92,6 +92,28 @@ describe("a storefront in a hole of the outside wall", () => {
     expect(got.heatingTotalW).toBeCloseTo(same.heatingTotalW, 9);
   });
 
+  it("reports the defaults used by unrated storefronts in the room that receives the glazing", () => {
+    const bare = { "architecture.wall_function": "CURTAIN" };
+    const unrated = model(undefined, HOLE, wall("front", at(1500), at(4500), bare, 2000, 500));
+    for (const [fixture, id] of [[unrated, "front"], [model(bare), "south"]] as const) {
+      const compiled = compileModelToEpJson(fixture);
+      const [pane] = fenestrationOf(fixture);
+      expect(pane?.[1].surface_type).toBe("Window");
+      const construction = (compiled.epJson["Construction"] as Record<string, { outside_layer: string }>)[String(pane?.[1].construction_name)];
+      const glass = compiled.epJson["WindowMaterial:SimpleGlazingSystem"] as Record<string, unknown>;
+      expect(glass[String(construction?.outside_layer)]).toMatchObject({ u_factor: 2.27, solar_heat_gain_coefficient: 0.38 });
+      const scope = (space: string) => extractThermalEnvelopeAndAssumptions(fixture, { spaceIds: new Set([space]) }).compilerNotes;
+      expect(scope("room")).toEqual(expect.arrayContaining([
+        expect.stringContaining(`default window U-factor (no usable value). Element examples: ${id}.`),
+        expect.stringContaining(`default window SHGC (no usable value). Element examples: ${id}.`),
+      ]));
+      expect(scope("other")).toEqual([]);
+    }
+    expect(compileModelToEpJson(inHole).openingDefaults).toEqual([]);
+    const partial = model(undefined, HOLE, wall("front", at(1500), at(4500), { ...bare, "architecture.shgc": 0.25 }, 2000, 500));
+    expect(compileModelToEpJson(partial).openingDefaults).toEqual([expect.objectContaining({ elementId: "front", reason: "window-u" })]);
+  });
+
   it("is one EnergyPlus window on the south wall with its own glazing, the same shape as the window", () => {
     const [[, front], ...more] = fenestrationOf(inHole) as [[string, Record<string, unknown>], ...unknown[]];
     const [[, same]] = fenestrationOf(window) as [[string, Record<string, unknown>]];

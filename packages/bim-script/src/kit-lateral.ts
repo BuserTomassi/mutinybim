@@ -15,7 +15,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
  *
  * The engineer states everything that is not geometry: the basis (ASD or
  * strength), each diaphragm's story force in each direction for wind and
- * seismic, each with its source, the distribution (flexible or rigid) and any
+ * seismic, each with its source, the distribution (flexible, rigid, or semi_rigid: both, and the larger) and any
  * accidental eccentricity; the shear wall lines, each with its walls and their
  * shear wall types; and each type's allowables with their sources. On every
  * read the system is worked out from the model: each wall's full-height

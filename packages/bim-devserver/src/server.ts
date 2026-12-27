@@ -33,10 +33,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WebSocketServer } from "ws";
-import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, parseBranchModelId, PICTURE_LIMITS, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
+import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, isPartialApplySelection, parseBranchModelId, PICTURE_LIMITS, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
-import { InMemoryBranchHost, kernelScheduleEvaluator, type SyncHub } from "@permitzip/bim-sync";
+import { InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, type SyncHub } from "@permitzip/bim-sync";
 import { readRequestBody } from "./request-body";
 import { LocalMerges, proposeLocalBranch } from "./local-merges";
 import { seedShowcaseCopies } from "./showcase-copies";
@@ -55,10 +55,14 @@ import { createElectricalDemoModel } from "./electrical-demo";
 import { createArchOverhaulDemoModel } from "./arch-overhaul-demo";
 import { enlargedPlansDemoModel } from "./enlarged-plans-demo";
 import { createMechanicalDetailsDemoModel } from "./mechanical-details-demo";
+import { createWinterSiteDemoModel } from "./winter-site-demo";
 import type { LocalFirmParts } from "./firm-parts";
 import type { localDrawingSets } from "./drawing-sets";
 import { createLocalLibraryHandler } from "./local-library";
 import { createLocalSiteContextHandler } from "./site-context";
+import { handleSkinFiles } from "./skin-files";
+import { figureFolder, withPeople } from "@permitzip/bim-library/node";
+import { figuresFrom } from "@permitzip/bim-script/offered-figures";
 
 // The kernel carries no trade: gas, plumbing and air systems are first-party add-ons, installed before any model is built.
 installFirstPartyAddOns();
@@ -120,6 +124,8 @@ if (optInAddOns.length) installOptInPacks(optInAddOns);
 const startingModel =
   process.env.BIM_DEV_MODEL === "showcase"
     ? createShowcaseDemoModel("showcase-demo", { optIn: optInAddOns, ...(process.env.BIM_DEV_UNITS === "metric" ? { unitSystem: "metric" as const } : {}) })
+    : process.env.BIM_DEV_MODEL === "winter-site"
+      ? createWinterSiteDemoModel("winter-site-demo")
     : process.env.BIM_DEV_MODEL === "arch-overhaul"
       ? createArchOverhaulDemoModel("arch-overhaul-demo")
       : process.env.BIM_DEV_MODEL === "electrical-plan"
@@ -143,7 +149,16 @@ const startingModel =
 const localMerges = process.env.BIM_DEV_AUTHORITY_URL ? null : new LocalMerges(startingModel.modelId);
 /** The model's mesh files on this computer (`mesh-files.ts`), once the editor is served. */
 let meshFiles: import("./mesh-files").LocalMeshFiles | null = null;
-const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges);
+const ownFigures = process.env.MUTINYBIM_FIGURES_DIR ? figureFolder(process.env.MUTINYBIM_FIGURES_DIR) : null;
+const figures = await figuresFrom(ownFigures, withPeople(ownFigures ?? undefined));
+const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges, {
+  // Somebody placed by name brings a file, kept with this computer's other mesh files.
+  bringFiles: (modelId, digests) => figures.bring(digests, async (files) => {
+    if (!meshFiles) return "This server keeps no files, so nobody can be placed by name. Nothing was changed.";
+    for (const { digest, read } of files) await meshFiles.put(digest, await read(), modelId);
+    return null;
+  }),
+});
 // The Showcase Campus opens with working copies (a private MEP option, a contractor coordination copy, an owner review copy).
 if (process.env.BIM_DEV_MODEL === "showcase" && process.env.BIM_DEV_SHOWCASE_COPIES !== "0") {
   const copies = await seedShowcaseCopies(models);
@@ -375,6 +390,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     return;
   }
   if (meshFiles && (await meshFiles.handle(req, res, url))) return;
+  if (meshFiles && (await handleSkinFiles(req, res, url, { files: meshFiles, openModel: async (id) => (await models.open(id ?? mainModelId))?.sequencer ?? null }))) return;
   if (req.method === "GET" && url.pathname === "/demo-config.json") return demoConfig(res, url, firmParts, drawingSets !== null, linkedModels !== null);
   if (localMerges && url.pathname === "/api/dev/merges" && req.method === "POST") {
     const answer = (status: number, data: unknown) => send(res, status, "application/json", JSON.stringify(data));
@@ -463,12 +479,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
     try {
-      const body = JSON.parse(bytes.toString("utf8")) as Partial<EnqueueProposalInput>;
+      const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+      const body: { readonly [K in keyof EnqueueProposalInput]?: unknown } = typeof parsed === "object" && parsed !== null ? parsed : {};
       if (!body.title || !body.agent || !Array.isArray(body.commands) || body.commands.length === 0) {
         return send(res, 400, "application/json", JSON.stringify({ error: "Provide title, agent, and at least one command." }));
       }
+      const id = body.id || undefined;
+      if (id !== undefined && typeof id !== "string") {
+        return send(res, 400, "application/json", JSON.stringify({ error: "Give the proposal's id as text, or leave it out." }));
+      }
       const created = await proposalQueue.enqueue({
-        ...(body.id ? { id: body.id } : {}),
+        ...(id ? { id } : {}),
         title: String(body.title),
         summary: String(body.summary ?? body.title),
         agent: String(body.agent),
@@ -482,30 +503,41 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       return send(res, 400, "application/json", JSON.stringify({ error: err instanceof Error ? err.message : "Could not enqueue proposal." }));
     }
   }
-  const proposalAction = /^\/api\/dev\/proposals\/([^/]+)\/(approve|rebase|return|decline)$/.exec(url.pathname);
-  if (proposalAction && req.method === "POST") {
+  const [, rawId, action] = /^\/api\/dev\/proposals\/([^/]+)\/(approve|keep|plan|rebase|return|decline)$/.exec(url.pathname) ?? [];
+  if (rawId !== undefined && action !== undefined && req.method === "POST") {
     let id: string;
     try {
-      id = decodeURIComponent(proposalAction[1]!);
+      id = decodeURIComponent(rawId);
     } catch {
       return send(res, 400, "application/json", JSON.stringify({ error: "Invalid proposal id." }));
     }
-    const action = proposalAction[2]!;
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
-    let body: Record<string, unknown> = {};
+    let body: { readonly [K in "reviewVersion" | "actor" | "overrideDeterminationIds" | "note" | "elementId" | "keep"]?: unknown } = {};
     if (bytes.length > 0) {
       try {
-        body = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+        const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+        if (typeof parsed === "object" && parsed !== null) body = parsed;
       } catch {
         return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
       }
     }
-    if (!body || typeof body.reviewVersion !== "string" || !body.reviewVersion) {
+    if (typeof body.reviewVersion !== "string" || !body.reviewVersion) {
       return send(res, 409, "application/json", JSON.stringify({ ok: false, message: "Reload the review queue to get the current proposal version." }));
     }
+    const keep = isPartialApplySelection(body.keep) ? body.keep : null;
+    const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "Reviewer";
+    if (action === "keep" || action === "plan") {
+      if (!keep) return send(res, 400, "application/json", JSON.stringify({ ok: false, message: "List the ids of the changes to keep." }));
+      if (action === "plan") {
+        // A check only: nothing lands, so it doesn't wait for or block a decision.
+        const planned = await proposalQueue.planKept(id, body.reviewVersion, keep);
+        return send(res, planned.ok ? 200 : 409, "application/json", JSON.stringify(planned));
+      }
+    }
     const result = await proposalQueue.decide(id, body.reviewVersion,
-      action === "approve" ? { action, actor: typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "Reviewer" }
+      action === "approve" ? { action, actor }
+      : action === "keep" ? { action, actor, keep: keep ?? [], ...(typeof body.note === "string" ? { note: body.note } : {}) }
       : action === "rebase" ? {
         action, ...(Array.isArray(body.overrideDeterminationIds)
           ? { overrideDeterminationIds: body.overrideDeterminationIds.filter((v): v is string => typeof v === "string" && v.length > 0) } : {}),
@@ -732,8 +764,8 @@ async function main() {
   });
 
   const wss = new WebSocketServer({ server, path: "/sync", maxPayload: 8 * 1024 * 1024 });
-  wss.on("connection", (socket) => {
-    const conn = { id: randomUUID(), send: (data: string) => socket.send(data) };
+  wss.on("connection", (socket, request) => {
+    const conn = { id: randomUUID(), send: presenceSender(socket, request.socket), yieldAfterWalkJoin: true };
     // One address serves Main and every branch (as the model server does): the first hello names the model.
     let joined: SyncHub | null = null;
     let queue: Promise<void> = Promise.resolve();

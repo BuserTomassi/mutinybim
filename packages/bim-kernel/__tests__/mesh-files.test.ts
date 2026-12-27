@@ -252,7 +252,7 @@ describe("faceTriangles: a planar face of loops cut into triangles wound to it",
 
 describe("loading a model's mesh files", () => {
   const info = (): { info: MeshFileInfo; bytes: Uint8Array } => meshFileOf(checked(cube()));
-  const typeOf = (i: MeshFileInfo): PartTypeDefinition => ({ typeName: "Thing", familyName: "Mesh", category: "generic_model", geometry: [], symbol: [], connectors: [], parameters: [], source: { kind: "ifc" }, model: meshFilePartModel(i) } as unknown as PartTypeDefinition);
+  const typeOf = (i: MeshFileInfo): PartTypeDefinition => ({ typeName: "Thing", familyName: "Mesh", category: "generic_model", geometry: [], symbol: [], connectors: [], typeParams: [], typeValues: {}, instanceParams: [], source: { kind: "ifc" }, model: meshFilePartModel(i) } as unknown as PartTypeDefinition);
   const elements = (i: MeshFileInfo): Record<string, BimElement> => {
     const record = meshFileRecord(i);
     return { [record.id]: record };
@@ -274,6 +274,11 @@ describe("loading a model's mesh files", () => {
     // A malformed remote record cannot be used to rule out a nearby obstacle.
     for (const max of [[1000, 1000], [1000, 1000, 0], [1000, Infinity, 1000], [1000, 1000, 1000, 1000]]) {
       const record = { ...meshFileRecord(i), mesh: { ...i, bounds: { ...i.bounds, max } } };
+      expect(unloadedMeshBoundsMm({ ...model, elements: { ...model.elements, [record.id]: record } }, part)).toBeNull();
+    }
+    // Neither can one of a format this version doesn't know, or of the other kind of file.
+    for (const format of ["mbmesh2", "mbskin", undefined]) {
+      const record = { ...meshFileRecord(i), mesh: { ...i, format } } as unknown as BimElement;
       expect(unloadedMeshBoundsMm({ ...model, elements: { ...model.elements, [record.id]: record } }, part)).toBeNull();
     }
     const other = meshFileRecord(meshFileOf(checked(cube(500))).info);

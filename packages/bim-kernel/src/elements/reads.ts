@@ -28,6 +28,10 @@ class Notes implements ProxyHandler<Elements> {
 
   constructor(readonly source: Elements) {}
 
+  snapshot(): ElementReads {
+    return { ids: this.ids ?? NONE, kinds: this.kinds ?? NONE, all: this.all, ...(this.hosts ? { hosts: this.hosts } : {}) };
+  }
+
   private note(key: string | symbol): void {
     if (typeof key === "string" && !this.all) (this.ids ??= new Set()).add(key);
   }
@@ -93,6 +97,40 @@ export function hostIdOf(el: ReadSource | undefined): string | null {
 }
 
 /**
+ * A view of a model that notes every record read through it, for several answers that are kept or dropped together.
+ * `reads` is what they read so far. What a helper keeps by the model it was given is shared among them.
+ */
+export function notingReads(source: Elements): { readonly elements: Elements; readonly reads: () => ElementReads } {
+  const notes = new Notes(source);
+  return {
+    elements: new Proxy(source, notes),
+    reads: () => notes.snapshot(),
+  };
+}
+
+/**
+ * Read related answers in one pass. Helpers keyed by the view build their
+ * kind indexes once. Each call gives only the ids and hosts it asked for,
+ * plus the kinds scanned so far (a cache hit can depend on an earlier scan).
+ * Use for matching direct references within one group, never as independent
+ * invalidation records: for those, use withElementReads.
+ */
+export function directReadsInPass(source: Elements): (work: (elements: Elements) => void) => ElementReads {
+  const notes = new Notes(source);
+  const elements = new Proxy(source, notes);
+  const kinds = new Set<string>();
+  return work => {
+    notes.ids = notes.hosts = notes.kinds = undefined;
+    notes.all = false;
+    work(elements);
+    const read = notes.snapshot();
+    if (read.all) return read;
+    for (const kind of read.kinds) kinds.add(kind);
+    return { ...read, kinds: new Set(kinds) };
+  };
+}
+
+/**
  * Work something out from a model and note every record it read on the way.
  * The answer can be kept until one of those changes (`ReadIndex`). The notes
  * hold ids only, never the model they came from.
@@ -102,9 +140,9 @@ export function hostIdOf(el: ReadSource | undefined): string | null {
  * answer, which would use it without having read it.
  */
 export function withElementReads<T>(source: Elements, work: (elements: Elements) => T): { readonly result: T; readonly reads: ElementReads } {
-  const notes = new Notes(source);
-  const result = work(new Proxy(source, notes));
-  return { result, reads: { ids: notes.ids ?? NONE, kinds: notes.kinds ?? NONE, all: notes.all, ...(notes.hosts ? { hosts: notes.hosts } : {}) } };
+  const { elements, reads } = notingReads(source);
+  const result = work(elements);
+  return { result, reads: reads() };
 }
 
 /** Sets by key, each gone again once it is empty. */

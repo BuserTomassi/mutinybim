@@ -10,6 +10,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { z } from "zod";
 import { ifcOccurrenceKind, type LinkedSurfaceElement, type LinkedSurfaceSource } from "@permitzip/bim-kernel";
 import type { IfcReference } from "@permitzip/bim-script/model-files";
 import type { LinkedPointSample } from "@permitzip/bim-script";
@@ -17,6 +18,14 @@ import type { Column, Probe } from "./elevations";
 
 type Index = { elements: LinkedSurfaceElement[]; skipped: number; columns?: Column[] };
 export type Read = (id: string, bytes: number, adjustment: IfcReference["adjustment"], points?: readonly Probe[]) => Promise<Index>;
+type WorkerElement = Omit<LinkedSurfaceElement, "name" | "kind"> & { name?: string; roof?: 1 };
+const named = (v: unknown): boolean => typeof v === "object" && v !== null && "globalId" in v && typeof v.globalId === "string" && "ifcClass" in v && typeof v.ifcClass === "string" && (!("roof" in v) || v.roof === 1);
+/** What the worker prints. A slice's own schema checks each element's geometry before a script reads it. */
+const workerAnswerSchema = z.object({
+  elements: z.array(z.custom<WorkerElement>(named)),
+  skipped: z.number(),
+  columns: z.array(z.custom<Column>((v) => typeof v === "object" && v !== null && "hits" in v && Array.isArray(v.hits))).optional(),
+});
 const unavailable = { sources: [], note: "Linked IFC geometry unavailable or changed. Linked clashes are unverified." } as const;
 
 /** Where a host keeps each linked version's Fragments file: the hosted app's managed files, or the local demo's folder. */
@@ -49,7 +58,7 @@ export function fragmentReader(files: FragmentFiles): Read {
             timeout: 30000, killSignal: "SIGKILL", maxBuffer: 12 * 1024 ** 2, env: { PATH: process.env.PATH, TMPDIR: folder },
           });
         // Keep the fragment worker independent of the full model runtime.
-        const raw = JSON.parse(stdout) as { elements: (Omit<LinkedSurfaceElement, "name" | "kind"> & { name?: string; roof?: 1 })[]; skipped: number; columns?: Column[] };
+        const raw = workerAnswerSchema.parse(JSON.parse(stdout));
         return {
           skipped: raw.skipped, ...(raw.columns ? { columns: raw.columns } : {}),
           // A file that names an occurrence keeps that name. The class stands in only where it gives none.

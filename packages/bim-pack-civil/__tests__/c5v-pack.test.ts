@@ -118,6 +118,7 @@ describe("civil pack contract", () => {
       "civil.terrain_wall_findings",
       "civil.storm_network",
       "civil.grading_surfaces",
+      "civil.replay_bucket_cuts",
       "civil.site_diagnostics",
       "civil.site_constraints",
       "civil.site_evidence_pins",
@@ -128,6 +129,8 @@ describe("civil pack contract", () => {
       "civil.export_landxml",
       "civil.site_compliance",
       "civil.esc_summary",
+      "civil.clear_vision",
+      "civil.plant_spread",
     ]);
     expect(inside.charts).toEqual(["civil.inlet_capacity_curve"]);
 
@@ -145,12 +148,14 @@ describe("civil pack contract", () => {
     expect(classesIn("arch")).toContain("arch.rafter_insulation");
     expect(classesIn("struct")).toEqual(expect.arrayContaining(["struct.beam_precast", "struct.column_precast"]));
     expect(classesIn("struct")).toEqual(expect.arrayContaining(["struct.pile", "struct.pile_cap"]));
+    // The device rows plus the three explicit profile import homes.
     expect(classesIn("electrical").sort()).toEqual([
+      "electrical.busway_path_elbow", "electrical.busway_path_segment", "electrical.data_tray_segment",
       "electrical.lighting_control", "electrical.receptacle", "electrical.transformer",
     ]);
     expect(classesIn("mechanical")).toEqual(expect.arrayContaining(["mechanical.control_point", "mechanical.sequence_step", "mechanical.sequence_test"]));
     expect(set.contributors(CLASS_POINT)).toEqual([
-      { packId: "electrical", packName: "Electrical", version: "1.0.0", count: 3 },
+      { packId: "electrical", packName: "Electrical", version: "1.0.0", count: 6 },
       { packId: "mechanical", packName: "Mechanical", version: "1.0.0", count: classesIn("mechanical").length },
       { packId: "architecture", packName: "Architecture", version: "1.0.0", count: classesIn("arch").length },
       { packId: "struct", packName: "Structural", version: "0.1.0", count: classesIn("struct").length },

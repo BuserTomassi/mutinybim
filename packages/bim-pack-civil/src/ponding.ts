@@ -42,6 +42,7 @@ export interface PondingOutlet extends PondingPoint {
 export interface PondingPocket {
   id: string;
   lowPoint: PondingPoint;
+  /** One deterministic representative outlet, not a claim that the control is unique. */
   spill: PondingOutlet;
   /** Position of controlling terrain saddle, or inlet at rim if rim controls. */
   spillPoint: PondingPoint;
@@ -356,7 +357,17 @@ function splitInlet(p: PondingPoint[], ts: Tri[], inlet: PondingInlet): number |
   return i;
 }
 
+// Coordinates, never input indices, decide traversal order at an exact tie.
+function compareXY(a: PondingXY, b: PondingXY): number {
+  return a.x - b.x || a.y - b.y;
+}
+
 class MinHeap {
+  private readonly points: readonly PondingPoint[];
+  constructor(points: readonly PondingPoint[]) { this.points = points; }
+  private compare(a: { i: number; h: number }, b: { i: number; h: number }): number {
+    return a.h - b.h || compareXY(at(this.points, a.i), at(this.points, b.i));
+  }
   private a: {
     i: number;
     h: number;
@@ -369,7 +380,7 @@ class MinHeap {
     this.a.push(v);
     while (k) {
       const q = (k - 1) >> 1;
-      if (at(this.a, q).h <= v.h) break;
+      if (this.compare(at(this.a, q), v) <= 0) break;
       this.a[k] = at(this.a, q);
       k = q;
     }
@@ -382,9 +393,9 @@ class MinHeap {
     let k = 0;
     while (k * 2 + 1 < this.a.length) {
       let q = k * 2 + 1;
-      if (q + 1 < this.a.length && at(this.a, q + 1).h < at(this.a, q).h)
+      if (q + 1 < this.a.length && this.compare(at(this.a, q + 1), at(this.a, q)) < 0)
         q++;
-      if (at(this.a, q).h >= last.h) break;
+      if (this.compare(at(this.a, q), last) >= 0) break;
       this.a[k] = at(this.a, q);
       k = q;
     }
@@ -396,7 +407,7 @@ class MinHeap {
 
 function flood(p: PondingPoint[], adj: number[][], seeds: Seed[]) {
   const height = new Float64Array(p.length).fill(Infinity), source = new Int32Array(p.length).fill(-1), saddle = new Int32Array(p.length).fill(-1);
-  const heap = new MinHeap();
+  const heap = new MinHeap(p);
   for (let j = 0; j < seeds.length; j++) {
     const s = at(seeds, j);
     if (s.h < at(height, s.i)) {
@@ -404,6 +415,12 @@ function flood(p: PondingPoint[], adj: number[][], seeds: Seed[]) {
       source[s.i] = j;
       saddle[s.i] = s.i;
       heap.push({ i: s.i, h: s.h });
+    } else if (s.h === at(height, s.i)) {
+      // Multiple exact-level seeds on the same vertex: preserve edge-first
+      // precedence, then use a stable outlet ID, not caller list order.
+      const previous = at(seeds, at(source, s.i)).outlet;
+      if (s.outlet.kind < previous.kind || (s.outlet.kind === previous.kind && s.outlet.id < previous.id))
+        source[s.i] = j;
     }
   }
   while (heap.size) {
@@ -605,7 +622,10 @@ export function analyzePonding(input: PondingInput): PondingResult {
         components.push(a);
       }
     const pockets: PondingPocket[] = components.map((vs, j) => {
-      const low = vs.reduce((a, b) => at(p, b).z < at(p, a).z ? b : a);
+      const low = vs.reduce((a, b) => {
+        const u = at(p, a), v = at(p, b);
+        return v.z < u.z || (v.z === u.z && compareXY(v, u) < 0) ? b : a;
+      });
       const level = at(known.height, low), seed = at(seeds, at(known.source, low)), s = at(p, at(known.saddle, low));
       const unknownReasons: string[] = [];
       if (maybe && at(maybe.height, low) <= level + uncertainBand) {

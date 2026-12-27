@@ -17,7 +17,14 @@ function loopsToContours(loops: readonly Loop[]): Point[][] {
 
 /** manifold's binding converts `p instanceof Array ? {x: p[0], y: p[1]} : p`; its typings list only the array form. */
 function asPolygons(contours: Point[][]): Polygons {
+  // eslint-disable-next-line no-restricted-syntax -- manifold takes objects too; only its typings don't say so
   return contours as unknown as Polygons;
+}
+
+/** One vector as an object, for the same reason. */
+function asVec3(x: number, y: number, z: number): Vec3 {
+  // eslint-disable-next-line no-restricted-syntax -- manifold takes objects too; only its typings don't say so
+  return { x, y, z } as unknown as Vec3;
 }
 
 function frameMatrix(x: Vec3Tuple, y: Vec3Tuple, z: Vec3Tuple, origin: Vec3Tuple): Mat4 {
@@ -402,7 +409,7 @@ function build(wasm: ManifoldToplevel, scope: Scope, step: SolidStep, circularSe
 }
 
 function placed(scope: Scope, solid: Manifold, step: SolidStep): Manifold {
-  return step.transform ? scope.keep(solid.transform(step.transform as unknown as Mat4)) : solid;
+  return step.transform ? scope.keep(solid.transform([...step.transform])) : solid;
 }
 
 /** An open imported body moved to where its step places it (drawn beside the solid, never cut). */
@@ -564,8 +571,7 @@ function farthestPoints({ positions, bounds }: TriangleMesh, count: number): Flo
 /** Slice a solid along one axis into `n` equal slabs between `lo` and `hi`. */
 function slabs(scope: Scope, solid: Manifold, axis: 0 | 1 | 2, lo: number, hi: number, n: number): Manifold[] {
   if (n <= 1) return [solid];
-  // An object, not an array: manifold's binding tells the two apart with `instanceof Array`, which fails across realms.
-  const normal = { x: axis === 0 ? 1 : 0, y: axis === 1 ? 1 : 0, z: axis === 2 ? 1 : 0 } as unknown as Vec3;
+  const normal = asVec3(axis === 0 ? 1 : 0, axis === 1 ? 1 : 0, axis === 2 ? 1 : 0);
   const out: Manifold[] = [];
   let rest = solid;
   for (let k = 1; k < n; k++) {
@@ -599,7 +605,7 @@ export function createManifoldEngine(wasm: ManifoldToplevel): SolidEngine {
       if (program.steps.length === 0) return { pieces: [], cellMm };
       const scope = new Scope();
       const { mostCorners = Infinity } = options;
-      const hullOf = (positions: Float32Array) => scope.keep(wasm.Manifold.hull(Array.from({ length: positions.length / 3 }, (_, i) => ({ x: positions[i * 3] ?? 0, y: positions[i * 3 + 1] ?? 0, z: positions[i * 3 + 2] ?? 0 }) as unknown as Vec3)));
+      const hullOf = (positions: Float32Array) => scope.keep(wasm.Manifold.hull(Array.from({ length: positions.length / 3 }, (_, i) => asVec3(positions[i * 3] ?? 0, positions[i * 3 + 1] ?? 0, positions[i * 3 + 2] ?? 0))));
       const piece = (hull: Manifold) => {
         const whole = toMesh(hull);
         const { positions, indices } = whole.positions.length / 3 > mostCorners ? toMesh(hullOf(farthestPoints(whole, mostCorners))) : whole;

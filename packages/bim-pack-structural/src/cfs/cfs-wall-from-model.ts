@@ -20,6 +20,7 @@ export const CFS_S100_RULE = "struct.cfs_member";
 export const CFS_IMPLEMENTED = [
   { family: "aisi_s100", edition: "2016", rule: CFS_S100_RULE },
   { family: "aisi_s240", edition: "2015", rule: CFS_S100_RULE },
+  { family: "aisi_s400", edition: "2015", rule: CFS_S100_RULE },
 ] as const;
 
 /** Both records a steel wall is designed under. The first that is missing or not implemented is the answer. */
@@ -28,6 +29,13 @@ export function cfsCodeRecord(elements: Readonly<Record<string, BimElement>>): C
   const s240 = codeRecordFor(elements, "aisi_s240", CFS_S100_RULE, CFS_IMPLEMENTED);
   return s100.ok && !s240.ok ? s240 : s100;
 }
+
+/** Why seismic panels can't be checked: S400 needs a record of its own. Null where there is one, or none is needed. */
+const seismicReasonOf = (elements: Elements, settings: CfsWallSettings): string | null => {
+  if (!settings.systems?.panels.some((p) => p.basis === "seismic")) return null;
+  const s400 = codeRecordFor(elements, "aisi_s400", CFS_S100_RULE, CFS_IMPLEMENTED);
+  return s400.ok ? null : s400.reason;
+};
 
 export interface PlacedCfsMember extends CfsWallMember { readonly id: string }
 
@@ -81,13 +89,14 @@ export function cfsWallTrial(elements: Elements, el: BimElement, settings: CfsWa
   return "refused" in trial ? trial : compute(elements, el, units, { settings: trial, problems: [] });
 }
 
-function compute(elements: Elements, el: BimElement, units: UnitSystem | undefined, stored = readCfsWallSettings(el)): CfsWallRead {
-  const { settings, problems } = stored;
+const designs = new WeakMap<BimElement, { readonly digest: string; readonly codeReason: string | null; readonly seismicReason: string | null; readonly designed: ReturnType<typeof designCfsWall> }>();
+function compute(elements: Elements, el: BimElement, units: UnitSystem | undefined, trial?: ReturnType<typeof readCfsWallSettings>): CfsWallRead {
+  const { settings, problems } = trial ?? readCfsWallSettings(el);
   const code = cfsCodeRecord(elements);
   const findings: FramingFinding[] = problems.map((p, i) => ({ code: "bad-setting", severity: "error", subject: String(i), message: `A stored steel framing setting can't be read: ${p}.` }));
   const base = {
     id: el.id, wallId: settings.wallId, settings, code, members: [], design: [], items: [], panels: [], coverage: [], unresolved: ["the wall is not framed"], engineering: "none" as const, choice: "none" as const, despite: null, digest: "", rolling: [], passages: [], bracedMm: 0, studMm: 0, baseMm: 0,
-    toPlan: (u: number, v: number): Vec2 => ({ x: u, y: v }), dependsOn: [...(settings.wallId ? [settings.wallId] : []), ...codeRecordIds(elements, "aisi_s100"), ...codeRecordIds(elements, "aisi_s240")],
+    toPlan: (u: number, v: number): Vec2 => ({ x: u, y: v }), dependsOn: [...(settings.wallId ? [settings.wallId] : []), ...codeRecordIds(elements, "aisi_s100"), ...codeRecordIds(elements, "aisi_s240"), ...codeRecordIds(elements, "aisi_s400")],
   };
   const fail = (why: string, message: string, more: readonly string[] = []): CfsWallRead => {
     const all: FramingFinding[] = [...findings, { code: why, severity: "error", message }];
@@ -127,11 +136,16 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
   const sin = dy / length;
   const members = result.members.map((m) => ({ ...m, id: framingMemberId(el.id, m.key) }));
 
-  const designed = designCfsWall(settings, result.members, openings, result.rowsMm, code.ok ? null : code.reason, { lengthMm: length, heightMm });
+  // Everything the members, their loads and what they stand between are worked out from.
+  const digest = inputDigest([settings.layout, { ...settings.design, acceptedFor: undefined, acceptedDespite: undefined }, settings.products, settings.fasteners, length, heightMm, baseMm, wall.thickness, openings, joins.start, joins.end, joins.tees, code.ok ? code.record.edition : code.state, ...(settings.systems ? [settings.systems] : []), ...(seismicReasonOf(elements, settings) ? ["no S400"] : [])]);
+  // The design is most of the work. With the set and all of that unchanged it is the same design, whatever else in the model was edited.
+  const codeReason = code.ok ? null : code.reason;
+  const seismicReason = seismicReasonOf(elements, settings);
+  const had = trial ? undefined : designs.get(el);
+  const designed = had && had.digest === digest && had.codeReason === codeReason && had.seismicReason === seismicReason ? had.designed : designCfsWall(settings, result.members, openings, result.rowsMm, codeReason, seismicReason, { lengthMm: length, heightMm });
+  if (!trial) designs.set(el, { digest, codeReason, seismicReason, designed });
   const design = designed.rows;
   for (const key of designed.orphans) findings.push({ code: "orphan-member", severity: "warning", subject: key, message: `The steel design names member ${key}, which this wall no longer has.` });
-  // Everything the members, their loads and what they stand between are worked out from.
-  const digest = inputDigest([settings.layout, { ...settings.design, acceptedFor: undefined, acceptedDespite: undefined }, settings.products, settings.fasteners, length, heightMm, baseMm, wall.thickness, openings, joins.start, joins.end, joins.tees, code.ok ? code.record.edition : code.state, ...(settings.systems ? [settings.systems] : [])]);
   const accepted = settings.design?.acceptedFor;
   const choice = !accepted ? "none" : accepted === digest ? "current" : "stale";
   if (choice === "stale") findings.push({ code: "choice-stale", severity: "warning", message: `The steel sizes of wall ${wall.id} were accepted for other loads or geometry. Check them again.` });

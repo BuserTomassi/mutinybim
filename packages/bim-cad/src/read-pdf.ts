@@ -70,6 +70,8 @@ export interface PdfOperatorListLike {
 }
 
 export interface PdfTextItemLike {
+  /** Set on a marked-content item, which has no text. */
+  readonly type?: string;
   readonly str?: string;
   readonly transform?: readonly number[];
   readonly height?: number;
@@ -239,7 +241,7 @@ export function extractPdfVectorsFromOps(
   };
 
   for (let i = 0; i < opList.fnArray.length; i++) {
-    const fn = opList.fnArray[i]!;
+    const fn = opList.fnArray[i];
     const args = opList.argsArray[i];
     if (fn === OPS.save) {
       stack.push({ ctm, strokeColor });
@@ -419,7 +421,7 @@ interface PdfJsLike {
 
 async function loadPdfJs(): Promise<PdfJsLike> {
   if (typeof window !== "undefined") {
-    return (await import("pdfjs-dist")) as unknown as PdfJsLike;
+    return await import("pdfjs-dist");
   }
   const g = globalThis as Record<string, unknown>;
   if (!g.pdfjsWorker) {
@@ -430,7 +432,7 @@ async function loadPdfJs(): Promise<PdfJsLike> {
       // Fall through if worker import is already configured
     }
   }
-  return (await import("pdfjs-dist/legacy/build/pdf.mjs")) as unknown as PdfJsLike;
+  return await import("pdfjs-dist/legacy/build/pdf.mjs");
 }
 
 /**

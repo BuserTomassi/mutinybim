@@ -38,6 +38,7 @@ export const systemRules: readonly RuleDef[] = [
     id: "open-run-end",
     version: 1,
     pack: "systems",
+    constructability: "open end",
     severity: "info",
     title: "An open duct or pipe end that has no modeled terminal",
     scope: "element",

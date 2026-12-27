@@ -1,6 +1,7 @@
 import { WALK_STATE_MAX_BYTES, WALK_STATE_MAX_ENTRIES, walkStateSize } from "./round";
 import { z } from "zod";
 import { isRegistryIdShape } from "../ids";
+import { walkCarriesSchema, walkCarryLoadShape, type WalkCarries, type WalkCarryLoad } from "./carry";
 import { walkHearingSchema, type WalkHearing } from "./hearing";
 import { walkLabelSchema, walkPointSchema, walkRadiusSchema } from "./place";
 import {
@@ -169,8 +170,8 @@ export interface WalkRole {
   readonly away?: boolean;
 }
 
-/** Something people pick up and carry. */
-export interface WalkItem {
+/** Something people pick up and carry. What it weighs and how many hands it takes count only in a game that says how much people carry. */
+export interface WalkItem extends WalkCarryLoad {
   readonly part: string;
   readonly name: string;
   /** Where it is reached from. Default: where it stands. */
@@ -256,6 +257,8 @@ export interface WalkGame {
   /** A role nobody takes is played by an NPC. */
   readonly roles: readonly WalkRole[];
   readonly items?: readonly WalkItem[];
+  /** How much one person carries at once. Absent: one item, whatever it is. */
+  readonly carries?: WalkCarries;
   /** When all are done the game is won. */
   readonly objectives?: readonly WalkGameObjective[];
   readonly penalties?: readonly WalkGamePenalty[];
@@ -363,7 +366,8 @@ const walkGameShape: z.ZodType<WalkGame> = z.looseObject({
     }).optional(),
     away: z.boolean().optional(),
   })).min(1).max(WALK_GAME_MAX_ROLES).readonly(),
-  items: z.array(z.looseObject({ part: name, name: walkLabelSchema, at: name.optional(), team: z.boolean().optional() })).max(32).readonly().optional(),
+  items: z.array(z.looseObject({ part: name, name: walkLabelSchema, at: name.optional(), team: z.boolean().optional(), ...walkCarryLoadShape })).max(32).readonly().optional(),
+  carries: walkCarriesSchema.optional(),
   objectives: z.array(walkGameObjectiveSchema).max(WALK_GAME_MAX_OBJECTIVES).readonly().optional(),
   penalties: z.array(z.looseObject({ id: name, label: walkLabelSchema, points, role: name.optional(), when: whens, if: conditions.optional() })).max(32).readonly().optional(),
   locks: z.array(z.looseObject({ part: name, interaction: walkUseSchema.optional(), if: conditions, say: z.string().trim().min(1).max(200).optional() })).max(32).readonly().optional(),

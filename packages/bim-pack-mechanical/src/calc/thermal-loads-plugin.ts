@@ -520,6 +520,7 @@ export const buildingEnvelopeSummaryCalc = defineCalc({
         spaceAssumptions: report.spaceAssumptions,
         simulationBasis: report.simulationBasis,
         warnings: report.warnings,
+        compilerNotes: report.compilerNotes,
       },
     };
   },

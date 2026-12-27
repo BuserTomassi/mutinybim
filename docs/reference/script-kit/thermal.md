@@ -29,13 +29,13 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 ## thermal.compileEpJson
 
-Check `summary.valid` and `summary.validationErrors` before simulation. A valid document can still omit openings or equipment. Check `warnings` for a partial model and use `reads: { all: true }` on the whole model for building totals. Adjacent vertices less than 10 mm apart can collapse a surface in EnergyPlus. Validation follows EnergyPlus vertex removal order. A surface that cannot retain three distinct vertices fails validation. Other short edges produce warnings. Set infiltrationAch (0–50 air changes per hour) for a trial envelope rate, or omit it to preserve space values. Compile the current working model into a deterministic EnergyPlus 26.1 epJSON document with thermal-mass constructions, True North orientation, optional detailed `AirLoopHVAC`/`PlantLoop` topology (`hvacMode: "auto" | "detailed"`, `hvacOptions`), and offline 8,760-hr EPW RunPeriod synthesis (`annual: true | { weatherRef, beginMonth, beginDay, endMonth, endDay }`). On a cooling design day and in a weather-file run, people, lights and equipment follow the operating schedule of the unit the room's zone names; without one they run all day. Walls, roofs and slabs with a `material.layer_set` compile layer by layer; glass walls compile as windows. `summary.climate` says where the climate zone came from and `summary.defaultDesignDays` whether generic design days were used (both also in `warnings`); `summary.annualWeather` names the station an annual run uses. `summary.digest` (sha256:...) changes with the annual weather and run period. `summary.hvacTopology.equipment` lists every air handler and zone unit with the zones it went to: those it serves (links, `servedBy`, connected diffusers), else, for a zone unit, the room it sits in. A ducted DX unit serving several zones (a split, an RTU) is ONE `AirLoopHVAC` with one `AirLoopHVAC:UnitarySystem` and a constant-volume terminal per zone; a packaged terminal unit (PTAC, VPAK) is `ZoneHVAC:PackagedTerminalHeatPump` only when its data says heat pump, else `ZoneHVAC:PackagedTerminalAirConditioner` with its stated heat. Each row has `systemObject`, `terminals`, `controlZone` (and why), `heating`, and `sizing`: whether capacity, airflow and efficiency are hard-sized from product data (`PartBuilder.hvacRatings`) or autosized. A unit it can't map, or whose heating is unknown, has `unmapped` with why. A window across a room line is written once per room, the part on each room's wall; one reaching past its wall surface (above a ceiling) is cut to fit. Each such part is a row of `summary.openingFits` and a warning: none is dropped. A room split into sub-rooms is written as its sub-rooms' zones only, never as a zone beside them: `summary.splitRooms` lists each with the zones that hold it, and `counts.zones` leaves it out. Each zone's design outdoor air is the governing ventilation result (Voz) when the ventilation calculation has one: `summary.designOutdoorAir` lists the flow and its `source` per zone. `summary.nativeLoadBasis` says what a native run of the document returns: `"coil_with_ventilation"` (a design-day run in `ideal_loads` mode: coil loads with outdoor air and a latent load solved at `indoorRelativeHumidity`, default 0.5) or `"zone"` (the room's sensible load only).
+Check `summary.valid` and `summary.validationErrors` before simulation. A valid document can still omit openings or equipment. Check `warnings` for a partial model and use `reads: { all: true }` on the whole model for building totals. Adjacent vertices less than 10 mm apart can collapse a surface in EnergyPlus. Validation follows EnergyPlus vertex removal order. A surface that cannot retain three distinct vertices fails validation. Other short edges produce warnings. Set infiltrationAch (0–50 air changes per hour) for a trial envelope rate, or omit it to preserve space values. Compile the current working model into a deterministic EnergyPlus 26.1 epJSON document with thermal-mass constructions, True North orientation, optional detailed `AirLoopHVAC`/`PlantLoop` topology (`hvacMode: "auto" | "detailed"`, `hvacOptions`), and offline 8,760-hr EPW RunPeriod synthesis (`annual: true | { weatherRef, beginMonth, beginDay, endMonth, endDay }`). On a cooling design day and in a weather-file run, people, lights and equipment follow the operating schedule of the unit the room's zone names; without one they run all day. Walls, roofs and slabs with a `material.layer_set` compile layer by layer; glass walls compile as windows. `summary.climate` says where the climate zone came from and `summary.defaultDesignDays` whether generic design days were used (both also in `warnings`); `summary.annualWeather` names the station an annual run uses. `summary.digest` (sha256:...) changes with the annual weather and run period. `summary.hvacTopology.equipment` lists every air handler and zone unit with the zones it went to: those it serves (links, `servedBy`, connected diffusers), else, for a zone unit, the room it sits in. A ducted DX unit serving several zones (a split, an RTU) is ONE `AirLoopHVAC` with one `AirLoopHVAC:UnitarySystem` and a constant-volume terminal per zone; a packaged terminal unit (PTAC, VPAK) is `ZoneHVAC:PackagedTerminalHeatPump` only when its data says heat pump, else `ZoneHVAC:PackagedTerminalAirConditioner` with its stated heat. Each row has `systemObject`, `terminals`, `controlZone` (and why), `heating`, and `sizing`: whether capacity, airflow and efficiency are hard-sized from product data (`PartBuilder.hvacRatings`) or autosized. A room on a unit's zone with an exhaust grille, and no supply diffuser while the unit's diffusers are in other rooms, gets no supply air: it is in the row's `exhaustOnlyZoneNames`, not `zoneNames`, keeps its own loads with no thermostat or design load, and a warning names it. Its exhaust and transfer air are not modelled. A unit it can't map, or whose heating is unknown, has `unmapped` with why. A window across a room line is written once per room, the part on each room's wall; one reaching past its wall surface (above a ceiling) is cut to fit. Each such part is a row of `summary.openingFits` and a warning: none is dropped. A room split into sub-rooms is written as its sub-rooms' zones only, never as a zone beside them: `summary.splitRooms` lists each with the zones that hold it, and `counts.zones` leaves it out. Each zone's design outdoor air is the governing ventilation result (Voz) when the ventilation calculation has one: `summary.designOutdoorAir` lists the flow and its `source` per zone. `summary.nativeLoadBasis` says what a native run of the document returns: `"coil_with_ventilation"` (a design-day run in `ideal_loads` mode: coil loads with outdoor air and a latent load solved at `indoorRelativeHumidity`, default 0.5) or `"zone"` (the room's sensible load only).
 
 ```ts
 compileEpJson(ctx: ScriptContext, spec?: CompileEpJsonSpec): CompileEpJsonResult
 ```
 
-Topics: thermal, energyplus, epjson, compile, envelope, hvac, airloop, plantloop, hvacMode, annual, epw, weather, loads, thermal mass, true north, zone mapping, vpak, ptac, pthp, unitary system, air loop, hard-sized, autosize, unmapped equipment, outdoor air, ventilation, voz, loadBasis, indoor humidity
+Topics: thermal, energyplus, epjson, compile, envelope, hvac, airloop, plantloop, hvacMode, annual, epw, weather, loads, thermal mass, true north, zone mapping, vpak, ptac, pthp, unitary system, air loop, hard-sized, autosize, unmapped equipment, exhaust only room, restroom, transfer air, outdoor air, ventilation, voz, loadBasis, indoor humidity
 
 Search phrases: energyplus short edge, coincident vertices, degenerate surface, interzone wall, interzone walls, infiltration, air changes per hour, infiltration ACH, zero infiltration, window larger than wall, window across two rooms, opening too much area for base surface, split room zones, room split into sub-rooms energy model, parent room counted twice, outdoor air in the energy model, DesignSpecification:OutdoorAir
 
@@ -723,7 +723,7 @@ export default defineScript({
 
 ## thermal.stagedRunResult
 
-Read how a packaged unit ran in whole stages, from an EnergyPlus run with `hvacMode: "auto"`, `stagedUnits: [mark or id]` and `writeback: true`. The run follows the unit's operating model (`thermal.unitOperatingModel`): each compressor stage is on or off at its own airflow, with minimum run and off times and the stage-up delay; free cooling comes before compressors; a humid room gets subcooling on a cooling call and hot gas reheat without one; outdoor air stays at its stated minimum. Capacity is read from the published tables, so sensible can be below zero. Each design day has `values` (hours in each mode as `hours_<mode>`, starts per hour, the shortest run and off time, supply air, outdoor air against the need, hours held at a table's edge), `rooms` (least and most temperature and humidity, unmet hours) and `hours` (minutes in each mode). A missing differential, minimum time, stage delay, humidity release or economizer limit refuses the run and is named; other gaps and what the simulation leaves out are in `notes`. A room's furniture and finishes slow its swings, and compressor starts depend on them most: `roomCapacitance` states how much heat and moisture a room holds, as multiples of its air's. Left out, a staged run assumes 3 for heat and 10 for moisture, the least published for furnished rooms, and `notes` say so with the source. Compare two values before relying on starts. Takes a unit with published tables and electric or gas heat, on design days. In one-minute steps a small building takes under a second a day, a large one a few seconds, and the results grow about 0.4 MB a day, so a longer run is refused. Not with `ventilation`. A screening check: compare it with the manufacturer's selection or the unit's trend data.
+Read how a packaged unit ran in whole stages, from an EnergyPlus run with `hvacMode: "auto"`, `stagedUnits: [mark or id]` and `writeback: true`. The run follows the unit's operating model (`thermal.unitOperatingModel`): each compressor stage is on or off at its own airflow, with minimum run and off times and the stage-up delay; free cooling comes before compressors; a humid room gets subcooling on a cooling call and hot gas reheat without one, and a unit whose subcooling table starts at stage 2 runs both stages for it; outdoor air stays at its stated minimum. Capacity is read from the published tables, so sensible can be below zero. Each design day has `values` (hours in each mode as `hours_<mode>`, starts per hour, the shortest run and off time, supply air, outdoor air against the need, hours held at a table's edge), `rooms` (least and most temperature and humidity, unmet hours) and `hours` (minutes in each mode). A missing differential, minimum time, stage delay, humidity release or economizer limit refuses the run and is named; other gaps and what the simulation leaves out are in `notes`. A room's furniture and finishes slow its swings, and compressor starts depend on them most: `roomCapacitance` states how much heat and moisture a room holds, as multiples of its air's. Left out, a staged run assumes 3 for heat and 10 for moisture, the least published for furnished rooms, and `notes` say so with the source. Compare two values before relying on starts. Takes a unit with published tables and electric or gas heat, on design days. In one-minute steps a small building takes under a second a day, a large one a few seconds, and the results grow about 0.4 MB a day, so a longer run is refused. Not with `ventilation`. A screening check: compare it with the manufacturer's selection or the unit's trend data.
 
 ```ts
 stagedRunResult(ctx: ScriptContext, unit: string | { id: string }): SavedStagedRun
@@ -748,12 +748,19 @@ Search phrases: run a rooftop unit in whole stages, does the compressor short cy
  *   off for its minimum times;
  * - free cooling comes first, and the compressors wait for it;
  * - on a cooling call in a humid room the unit runs subcooling. With no cooling
- *   call it dries the room in hot gas reheat, which adds heat;
+ *   call it dries the room in hot gas reheat, which adds heat. A unit that
+ *   publishes subcooling only at stage 2 runs both compressors for it: give
+ *   the tables for the stages it dries with, and no others;
  * - outdoor air stays at its stated minimum at every stage.
  *
  * Everything comes from `thermal.unitOperatingModel`: the unit's data, its
  * published tables and its sequence of operation. A setting nobody states stops
  * the run, and the message names it. Nothing is filled in.
+ *
+ * The restroom is on the unit's zone, but only an exhaust grille is in it. Its
+ * air comes in from the office, so the unit gives it no supply air, no share of
+ * a stage's airflow, and can't be run from it. A warning names it, and says the
+ * exhaust and the transfer air are not in the simulation.
  *
  * A room holds more heat and moisture than its air: furniture, books and
  * finishes store both, and slow its swings. `roomCapacitance` states how much,
@@ -793,7 +800,7 @@ const rows = ({ cfm, btuh }: (typeof STAGES)[number], share = 0) =>
 
 export default defineScript({
   kind: "layout",
-  notes: { publicNote: "A meeting room and an office on one two-stage rooftop unit with reheat, compiled to run in whole stages in EnergyPlus." },
+  notes: { publicNote: "A meeting room, an office and an exhausted restroom on one two-stage rooftop unit with reheat, compiled to run in whole stages in EnergyPlus." },
   reads: { all: true },
   parameters: {
     humidity_setpoint: { type: "number", label: "Room humidity that starts reheat, %", default: 55 },
@@ -833,11 +840,12 @@ export default defineScript({
 
     // 2. Its rooms.
     const level = building.level(ctx, { name: "Staged unit demo", elevation: ft(0) });
-    const outline = [at(0, 0), at(64, 0), at(64, 30), at(0, 30)];
+    const outline = [at(0, 0), at(72, 0), at(72, 30), at(0, 30)];
     building.walls(ctx, { level, points: outline, closed: true, thickness: inch(8), height: ft(12) });
-    building.wall(ctx, { level, from: at(20, 0), to: at(20, 30), thickness: inch(5), height: ft(12) });
+    for (const x of [20, 64]) building.wall(ctx, { level, from: at(x, 0), to: at(x, 30), thickness: inch(5), height: ft(12) });
     const meeting = building.spaceInWalls(ctx, { level, inside: at(10, 15), number: "S101", name: "Meeting room", use: "conference_meeting" });
     const office = building.spaceInWalls(ctx, { level, inside: at(47, 15), number: "S102", name: "Office", use: "office_space" });
+    const restroom = building.spaceInWalls(ctx, { level, inside: at(68, 15), number: "S103", name: "Restroom", use: "toilet_public" });
     building.roof(ctx, { level, points: outline, form: "flat", baseOffset: ft(12) });
     const workday = thermal.upsertSchedule(ctx, {
       id: "staged_workday", name: "Workday", valueType: "fraction",
@@ -848,7 +856,8 @@ export default defineScript({
     const diffusers = ([[6, 500], [15, 500], [34, 450], [52, 450]] as const).map(([x, airflow], i) => equipment.place(ctx, { level, type: "builtin:supply-diffuser-10@1", at: at(x, 6), height: ft(9), mark: `SS-${i + 1}`, values: { airflow } }));
     const main = routes.along(ctx, { id: "rtus1-sa", level, domain: "duct", size: routes.rect(inch(20), inch(14)), system: { id: "rtus1-supply", kind: "supply_air", name: "RTU-S1 supply" }, height: ft(10.5), from: unit.connector("sa"), points: [at(3, 9), at(58, 9)] });
     mechanical.connectDiffusers(ctx, { from: diffusers, into: main.segment(2) });
-    ctx.edit({ type: "create_zone", zoneId: "zone-staged-unit", name: "Rooms S101 and S102", purpose: "thermal", spaceIds: [meeting, office], servedBy: unit.id });
+    equipment.place(ctx, { level, type: "builtin:exhaust-grille-12@1", at: at(68, 15), height: ft(9), mark: "SE-1", values: { airflow: 75 } });
+    ctx.edit({ type: "create_zone", zoneId: "zone-staged-unit", name: "Rooms S101 to S103", purpose: "thermal", spaceIds: [meeting, office, restroom], servedBy: unit.id });
 
     // 3. Its sequence of operation: every time and differential the run needs.
     controls.addPoints(ctx, { device: unit, points: controls.starterPoints(ctx, unit) });
@@ -861,13 +870,15 @@ export default defineScript({
       heat: room_heat, moisture: room_moisture, source: "example values, the least published for furnished rooms",
       rooms: { S102: { heat: room_heat + 2, source: "example value for an office with files" } },
     };
-    const { summary } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, roomCapacitance, includeEpJson: false });
+    const { summary, warnings } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, roomCapacitance, includeEpJson: false });
     const [staged] = summary.stagedUnits?.units ?? [];
     if (!summary.valid || !staged) throw new Error(`RTU-S1 isn't staged in the energy model: ${JSON.stringify(summary.validationErrors)}`);
     ctx.report("Settings used", staged.controls.map((c) => ({ setting: c.label, value: c.text, from: c.from })));
     const held = summary.roomCapacitance;
     if (held) ctx.report("Heat and moisture rooms hold, times their air's", [{ room: "Every other room", heat: held.heat.multiple, moisture: held.moisture.multiple, from: held.heat.from }, ...held.rooms.map((r) => ({ room: r.label, heat: r.heat.multiple, moisture: r.moisture.multiple, from: r.heat.from }))]);
     ctx.report("Not stated, and what the run did", staged.gaps);
+    const [rtuS1] = summary.hvacTopology?.equipment.filter((e) => e.equipmentMark === "RTU-S1") ?? [];
+    ctx.report("Rooms it supplies, and rooms with exhaust alone", { supplied: rtuS1?.zoneNames, exhaustOnly: rtuS1?.exhaustOnlyZoneNames, why: warnings.filter((w) => w.includes("no supply diffuser from RTU-S1")) });
     ctx.report("What the simulation leaves out", staged.limits);
 
     // 5. Runs on a host with an EnergyPlus worker: in whole stages, again with twice the heat in the rooms, and the ordinary way to compare.
@@ -913,12 +924,19 @@ Search phrases: chart hours in each mode, draw how the unit ran over the day
  *   off for its minimum times;
  * - free cooling comes first, and the compressors wait for it;
  * - on a cooling call in a humid room the unit runs subcooling. With no cooling
- *   call it dries the room in hot gas reheat, which adds heat;
+ *   call it dries the room in hot gas reheat, which adds heat. A unit that
+ *   publishes subcooling only at stage 2 runs both compressors for it: give
+ *   the tables for the stages it dries with, and no others;
  * - outdoor air stays at its stated minimum at every stage.
  *
  * Everything comes from `thermal.unitOperatingModel`: the unit's data, its
  * published tables and its sequence of operation. A setting nobody states stops
  * the run, and the message names it. Nothing is filled in.
+ *
+ * The restroom is on the unit's zone, but only an exhaust grille is in it. Its
+ * air comes in from the office, so the unit gives it no supply air, no share of
+ * a stage's airflow, and can't be run from it. A warning names it, and says the
+ * exhaust and the transfer air are not in the simulation.
  *
  * A room holds more heat and moisture than its air: furniture, books and
  * finishes store both, and slow its swings. `roomCapacitance` states how much,
@@ -958,7 +976,7 @@ const rows = ({ cfm, btuh }: (typeof STAGES)[number], share = 0) =>
 
 export default defineScript({
   kind: "layout",
-  notes: { publicNote: "A meeting room and an office on one two-stage rooftop unit with reheat, compiled to run in whole stages in EnergyPlus." },
+  notes: { publicNote: "A meeting room, an office and an exhausted restroom on one two-stage rooftop unit with reheat, compiled to run in whole stages in EnergyPlus." },
   reads: { all: true },
   parameters: {
     humidity_setpoint: { type: "number", label: "Room humidity that starts reheat, %", default: 55 },
@@ -998,11 +1016,12 @@ export default defineScript({
 
     // 2. Its rooms.
     const level = building.level(ctx, { name: "Staged unit demo", elevation: ft(0) });
-    const outline = [at(0, 0), at(64, 0), at(64, 30), at(0, 30)];
+    const outline = [at(0, 0), at(72, 0), at(72, 30), at(0, 30)];
     building.walls(ctx, { level, points: outline, closed: true, thickness: inch(8), height: ft(12) });
-    building.wall(ctx, { level, from: at(20, 0), to: at(20, 30), thickness: inch(5), height: ft(12) });
+    for (const x of [20, 64]) building.wall(ctx, { level, from: at(x, 0), to: at(x, 30), thickness: inch(5), height: ft(12) });
     const meeting = building.spaceInWalls(ctx, { level, inside: at(10, 15), number: "S101", name: "Meeting room", use: "conference_meeting" });
     const office = building.spaceInWalls(ctx, { level, inside: at(47, 15), number: "S102", name: "Office", use: "office_space" });
+    const restroom = building.spaceInWalls(ctx, { level, inside: at(68, 15), number: "S103", name: "Restroom", use: "toilet_public" });
     building.roof(ctx, { level, points: outline, form: "flat", baseOffset: ft(12) });
     const workday = thermal.upsertSchedule(ctx, {
       id: "staged_workday", name: "Workday", valueType: "fraction",
@@ -1013,7 +1032,8 @@ export default defineScript({
     const diffusers = ([[6, 500], [15, 500], [34, 450], [52, 450]] as const).map(([x, airflow], i) => equipment.place(ctx, { level, type: "builtin:supply-diffuser-10@1", at: at(x, 6), height: ft(9), mark: `SS-${i + 1}`, values: { airflow } }));
     const main = routes.along(ctx, { id: "rtus1-sa", level, domain: "duct", size: routes.rect(inch(20), inch(14)), system: { id: "rtus1-supply", kind: "supply_air", name: "RTU-S1 supply" }, height: ft(10.5), from: unit.connector("sa"), points: [at(3, 9), at(58, 9)] });
     mechanical.connectDiffusers(ctx, { from: diffusers, into: main.segment(2) });
-    ctx.edit({ type: "create_zone", zoneId: "zone-staged-unit", name: "Rooms S101 and S102", purpose: "thermal", spaceIds: [meeting, office], servedBy: unit.id });
+    equipment.place(ctx, { level, type: "builtin:exhaust-grille-12@1", at: at(68, 15), height: ft(9), mark: "SE-1", values: { airflow: 75 } });
+    ctx.edit({ type: "create_zone", zoneId: "zone-staged-unit", name: "Rooms S101 to S103", purpose: "thermal", spaceIds: [meeting, office, restroom], servedBy: unit.id });
 
     // 3. Its sequence of operation: every time and differential the run needs.
     controls.addPoints(ctx, { device: unit, points: controls.starterPoints(ctx, unit) });
@@ -1026,13 +1046,15 @@ export default defineScript({
       heat: room_heat, moisture: room_moisture, source: "example values, the least published for furnished rooms",
       rooms: { S102: { heat: room_heat + 2, source: "example value for an office with files" } },
     };
-    const { summary } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, roomCapacitance, includeEpJson: false });
+    const { summary, warnings } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, roomCapacitance, includeEpJson: false });
     const [staged] = summary.stagedUnits?.units ?? [];
     if (!summary.valid || !staged) throw new Error(`RTU-S1 isn't staged in the energy model: ${JSON.stringify(summary.validationErrors)}`);
     ctx.report("Settings used", staged.controls.map((c) => ({ setting: c.label, value: c.text, from: c.from })));
     const held = summary.roomCapacitance;
     if (held) ctx.report("Heat and moisture rooms hold, times their air's", [{ room: "Every other room", heat: held.heat.multiple, moisture: held.moisture.multiple, from: held.heat.from }, ...held.rooms.map((r) => ({ room: r.label, heat: r.heat.multiple, moisture: r.moisture.multiple, from: r.heat.from }))]);
     ctx.report("Not stated, and what the run did", staged.gaps);
+    const [rtuS1] = summary.hvacTopology?.equipment.filter((e) => e.equipmentMark === "RTU-S1") ?? [];
+    ctx.report("Rooms it supplies, and rooms with exhaust alone", { supplied: rtuS1?.zoneNames, exhaustOnly: rtuS1?.exhaustOnlyZoneNames, why: warnings.filter((w) => w.includes("no supply diffuser from RTU-S1")) });
     ctx.report("What the simulation leaves out", staged.limits);
 
     // 5. Runs on a host with an EnergyPlus worker: in whole stages, again with twice the heat in the rooms, and the ordinary way to compare.
@@ -1161,7 +1183,7 @@ export default defineScript({
 
 ## thermal.compareScenarios
 
-Compare the baseline with each `ScenarioOverlay` without changing the model. Read `annualEnergy.source` on each result to distinguish analytical estimates from supplied EnergyPlus reports. Peak loads use the analytical design day. Compare envelope UA/WWR, annual EUI, energy cost savings, quantity deltas and optional simple payback.
+Compare the baseline with each `ScenarioOverlay` without changing the model. Read `annualEnergy.source` on each result to distinguish analytical estimates from supplied EnergyPlus reports. Peak loads use the analytical design day. Compare envelope UA/WWR, annual EUI, energy cost savings, quantity deltas and optional simple payback. Reports with `annualEnergy.incompleteYear` stay visible but unranked. Annual deltas, savings and payback are null if either report covers only part of the year.
 
 ```ts
 compareScenarios(ctx: ScriptContext, scenarios: readonly ScenarioOverlay[], opts?: CompareScenariosOptions): ScenarioComparisonReport

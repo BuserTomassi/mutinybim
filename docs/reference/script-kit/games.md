@@ -10,11 +10,15 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`games.simulate`](#gamessimulate): Plays a saved game through without a viewer, on the model's real parts and what they are wired to, so a door that can't open or has no power, or a rule that never fires is found first.
 - [`games.data`](#gamesdata): A saved game as data: its rules by name, and one table, `bindings`, that says which level, part or place each name stands for.
 - [`games.reuse`](#gamesreuse): Saves a game made somewhere else, with its names filled in for this model: a level, a part or a place for each.
+- [`games.fromFindings`](#gamesfromfindings): Makes a walk game from what the model's own checks find on a level.
+- [`games.finds`](#gamesfinds): What each number of a game made by `games.fromFindings` stands for now: `wrong` is false once the checks no longer find it, or what one of your own is about is gone.
+- [`games.trips`](#gamestrips): The fewest trips one person needs to bring some things, from what each weighs and how many hands it takes, without a walk.
+- [`games.lean`](#gameslean): Whether a long part, such as a ladder, gets someone up to an edge: how far out its foot stands, how far its top comes past the edge, and what is wrong in one sentence with both numbers, in the project's units.
 - [`games.list`](#gameslist): The games saved in the model, with their roles, objectives, rules and any name with nothing behind it.
 
 ## games.save
 
-Saves a game people play while walking through the model in 3D. Rules make any game: when something happens (a part, door or thermostat is used or changes, someone enters a place, a timer, a counter), if something holds, do something (move a part, count, say, make a sound, move a person, end the game). Locks keep a part or a door shut until something holds. `hearing`, on the game or on one of its places, says how far meeting voices and the game's sounds carry. `use.list` gives everything people can use here and each interaction's id and states: a door's is `door`, Closed or Open; a dial's is turned with `to` and waited for with `reading`. A breaker, a wall switch and a thermostat are parts to use too, wherever the model's circuits, switch legs and control links lead from them: "lights out" is a rule that sets that circuit Off, and what it feeds goes off in the walk. Trying a part that has no power counts as `used`, with the state it stays in, and does no objective. Objectives and penalties are the common case written shorter. An NPC plays every role nobody takes, and `does` on a role says what it does with nothing to work on. `chases` makes an NPC go after whoever it sees, `near` is a rule's word for being caught or found, `hides` are places nobody sees into, and `look` changes the light for the play. Each person chooses a gentle game for themselves, so a rule that asks `gentle` may only say, sound, look, or move an NPC that starts away. For a crowd, `many` on a role lets that many people play it; `scoreEach`, and `each` on a counter, give each their own, and `team` on an item lets one person carry it for everybody. (`PartBuilder.behavior` is something else: what a part type is made for in any walk, such as being driven or worn.) Everyone in the walk is in the same round: whoever is there or comes in later gets a free role, and it goes on when someone leaves or when you save the game again or edit the building while they play. It is data: no script runs while someone plays, and playing never edits the model. Returns the 3D view's id; saving to the same id replaces the game. Whoever walks in any 3D view of the model is offered it by its title, guests too. Playing it shows the model as its own view does (what it hides, its crop and its light) until they leave the game.
+Saves a game people play while walking through the model in 3D. Rules make any game: when something happens (a part, door or thermostat is used or changes, someone enters a place, a timer, a counter), if something holds, do something (move a part, count, say, make a sound, move a person, end the game). Locks keep a part or a door shut until something holds. `hearing`, on the game or on one of its places, says how far meeting voices and the game's sounds carry. `use.list` gives everything people can use here and each interaction's id and states: a door's is `door`, Closed or Open; a dial's is turned with `to` and waited for with `reading`. A breaker, a wall switch and a thermostat are parts to use too, wherever the model's circuits, switch legs and control links lead from them: "lights out" is a rule that sets that circuit Off, and what it feeds goes off in the walk. Trying a part that has no power counts as `used`, with the state it stays in, and does no objective. Objectives and penalties are the common case written shorter. An NPC plays every role nobody takes, and `does` on a role says what it does with nothing to work on. `chases` makes an NPC go after whoever it sees, `near` is a rule's word for being caught or found, `hides` are places nobody sees into, and `look` changes the light for the play. Each person chooses a gentle game for themselves, so a rule that asks `gentle` may only say, sound, look, or move an NPC that starts away. For a crowd, `many` on a role lets that many people play it; `scoreEach`, and `each` on a counter, give each their own, and `team` on an item lets one person carry it for everybody. `carries` lets each person hold several items, as far as two hands and 23 kg go or what you say, and the rest takes another trip. (`PartBuilder.behavior` is something else: what a part type is made for in any walk, such as being driven or worn.) Everyone in the walk is in the same round: whoever is there or comes in later gets a free role, and it goes on when someone leaves or when you save the game again or edit the building while they play. It is data: no script runs while someone plays, and playing never edits the model. Returns the 3D view's id; saving to the same id replaces the game. Whoever walks in any 3D view of the model is offered it by its title, guests too. Playing it shows the model as its own view does (what it hides, its crop and its light) until they leave the game.
 
 ```ts
 save(ctx: ScriptContext, spec: GameSpec): string
@@ -150,6 +154,130 @@ export default defineScript({
     const at = (x: number, y: number) => ({ x: units.m(x), y: units.m(y) });
     games.save(ctx, { name: "Lap", level: "L1", places: { end: at(5, 0) }, roles: [{ id: "runner", name: "Runner", start: at(0, 0) }], objectives: [{ id: "end", label: "Reach the end", role: "runner", kind: "reach", at: "end" }] });
     games.reuse(ctx, { name: "Long lap", game: games.data(ctx, "Lap"), places: { end: { ...at(50, 0), level: "L1" } } });
+  },
+});
+```
+
+</details>
+
+## games.fromFindings
+
+Makes a walk game from what the model's own checks find on a level. It puts a stand by each finding a walking person can see and get to, one to a place and different disciplines in turn, and by a few things no finding names. Calling a right one scores and says what is wrong; a wrong call costs points. Run it again with the same name to bring the game up to date: what was fixed drops out, new findings come in, and the rest keep their numbers. It moves and removes only the stands it made for this game: anything else the game names stays where it is, listed in `leftAlone`, and a view with a game made another way is refused. Stands keep out of doors, clearance zones and the only way past, and `leftOut` counts the findings that got none, by why. `own` adds mistakes you saw that no check looks for: what it is `about` (an id or a mark), where it is seen from (`at`), and `why` in one sentence; `ownLeftOut` lists any that got no stand. Findings that are easy to see without looking up come first, the worst of them first. Runs one check, whatever the number of stands. `types`, `disciplines` or `pick` choose the findings, `say` the words, and `stand` another part to call them with. Bodies in linked models are not read, so look at the stands near them.
+
+```ts
+fromFindings(ctx: ScriptContext, spec: FindingGameSpec): FindingGame
+```
+
+Topics: game, clash, clearance, findings, mistakes, coordination, design review, hunt, training, refresh, walk, play
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, games, units } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const game = games.fromFindings(ctx, { name: "Find the mistakes", level: "L1", finds: 8, decoys: 4,
+      own: [{ about: "WH-1", at: { x: units.ft(20), y: units.ft(-6) }, why: "The water heater shows through the storefront window." }] });
+    ctx.report("To find", game.finds.map((f) => [f.number, f.says]));
+    ctx.report("Fixed since last time", game.gone);
+  },
+});
+```
+
+</details>
+
+## games.finds
+
+What each number of a game made by `games.fromFindings` stands for now: `wrong` is false once the checks no longer find it, or what one of your own is about is gone. A round isn't saved, so give a script the numbers people called and it can ask about each: `key` comes from the finding, so an id made with it asks only once. The find-the-mistakes-questions example does that.
+
+```ts
+finds(ctx: ScriptContext, view: string, check?: GameCheckSpec): readonly GameFindStatus[]
+```
+
+Topics: game, findings, question, rfi, called, fixed, clash, status
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, games, units } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const { view } = games.fromFindings(ctx, { name: "Find the mistakes", level: "L1" });
+    if (view) ctx.report("Still wrong", games.finds(ctx, view).filter((f) => f.wrong).map((f) => [f.number, f.says]));
+  },
+});
+```
+
+</details>
+
+## games.trips
+
+The fewest trips one person needs to bring some things, from what each weighs and how many hands it takes, without a walk. A placed part's type may say both. What one person can't carry at all is named with both numbers, in the project's units. `games.save` with `carries` holds whoever plays to the same limits.
+
+```ts
+trips(ctx: ScriptContext, spec: GameTripsSpec): GameTripsAnswer
+```
+
+Topics: carry, trips, weight, tools, lift, two hands, how many trips, service, maintenance
+
+Search phrases: how many trips to carry the tools, is it too heavy for one person, what can one person carry
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, games, units } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    const { trips, never } = games.trips(ctx, { things: [
+      { name: "Tool bag", kg: 8 }, { name: "Spare motor", kg: 12 }, { name: "Folding ladder", hands: 2, kg: 16 }, { name: "Meter", hands: 0, kg: 1 }, { name: "Compressor", hands: 2, kg: 45 },
+    ] });
+    ctx.report("Trips", trips);
+    ctx.report("Needs two people or a hoist", never.map((n) => n.says));
+  },
+});
+```
+
+</details>
+
+## games.lean
+
+Whether a long part, such as a ladder, gets someone up to an edge: how far out its foot stands, how far its top comes past the edge, and what is wrong in one sentence with both numbers, in the project's units. The part's type says that it leans (`PartBuilder.leans`). In a game with that part as an item, people carry it there, look up at the wall to stand it, and climb it.
+
+```ts
+lean(ctx: ScriptContext, spec: GameLeanSpec): GameLeanAnswer
+```
+
+Topics: ladder, climb, roof access, reach, edge, how long a ladder, carry, service, game
+
+Search phrases: does the ladder reach the roof, is the ladder long enough, stand a ladder against a wall
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches, games } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    const ladder = parts.part("Extension ladder", { type: "20 ft", category: "generic" });
+    for (const [i, x] of [-210, 210].entries()) ladder.box({ length: units.mm(30), width: units.mm(75), height: units.ft(20) }, { x: units.mm(x), id: "rail_" + i });
+    ladder.leans({ length: units.ft(20) });
+    ladder.load({ massKg: 18 });
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.ladder-20", definition: ladder.build() }] });
+    const L1 = building.level(ctx, { name: "Yard", elevation: units.ft(0) });
+    const placed = equipment.place(ctx, { level: L1, type: "example.ladder-20", at: { x: units.ft(0), y: units.ft(0) }, mark: "Ladder" });
+    ctx.report("To a 14 ft roof", games.lean(ctx, { part: placed, rise: units.ft(14) }).reaches);
+    ctx.report("To an 18 ft roof", games.lean(ctx, { part: placed, rise: units.ft(18) }).problems.map((p) => p.says));
   },
 });
 ```

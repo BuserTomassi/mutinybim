@@ -4,6 +4,7 @@ import { readSurfacePonding } from "./ponding-model";
 import { civilStationText } from "./stationing";
 import {
   categoryLook,
+  clipSegmentToPolygon,
   displayContextOf,
   displayResolver,
   elementLook,
@@ -11,6 +12,7 @@ import {
   elementsOfKind,
   estimatedTextBox,
   PartLabelIndex,
+  paperLengthText,
   flatSlabTopOffsetMm,
   modelLevels,
   resolveLevelRef,
@@ -26,14 +28,14 @@ import {
   type ViewGraphicsRow,
   type Zone,
 } from "@permitzip/bim-kernel";
-import { buildingSlabs } from "./building-floors";
+import { buildingSlabs, hasCoordinates } from "./building-floors";
 import { readFeatureLines, resolveFeatureLinePoints } from "./feature-lines";
 import { CIVIL_CLASS } from "./ids";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM, standardPlantCategory } from "./site-layout";
 import { evaluateSiteStatistics, isZoneOfCivilClass } from "./site-zoning";
 import { evaluateSweptPath, evaluateTerrainLine } from "./swept-path";
 import { evaluateEscPlan } from "./esc";
-import { siteAreaText, siteDistanceText, siteElevationText } from "./units-text";
+import { plantSizeText, siteAreaText, siteDistanceText, siteElevationText } from "./units-text";
 import { CIVIL_ELEVATION_REFERENCES, civilViewElevationFrame, type CivilElevationFrame, type CivilElevationReference } from "./vertical-datum";
 
 /**
@@ -157,9 +159,9 @@ function clipPolyToRect(pts: readonly Vec2[], minX: number, minY: number, maxX: 
     intersect: (a: Vec2, b: Vec2) => Vec2,
   ): Vec2[] => {
     const out: Vec2[] = [];
-    for (let i = 0; i < poly.length; i++) {
-      const curr = poly[i]!;
-      const prev = poly[(i + poly.length - 1) % poly.length]!;
+    let prev = poly.at(-1);
+    if (!prev) return out;
+    for (const curr of poly) {
       const currIn = inside(curr);
       const prevIn = inside(prev);
       if (currIn) {
@@ -168,6 +170,7 @@ function clipPolyToRect(pts: readonly Vec2[], minX: number, minY: number, maxX: 
       } else if (prevIn) {
         out.push(intersect(prev, curr));
       }
+      prev = curr;
     }
     return out;
   };
@@ -201,9 +204,9 @@ function drawClosedPoly(
   if (opts.fill) {
     prims.push({ kind: "fill", points: paperPts, grey: opts.grey ?? 0.94, color: opts.fill });
   }
-  for (let i = 0; i < paperPts.length; i++) {
-    const a = paperPts[i]!;
-    const b = paperPts[(i + 1) % paperPts.length]!;
+  for (const [i, a] of paperPts.entries()) {
+    const b = paperPts[i + 1] ?? paperPts[0];
+    if (!b) break;
     prims.push({
       kind: "line",
       a,
@@ -264,6 +267,22 @@ function drawHatchInRect(
 
 type SiteTag = Extract<Primitive, { kind: "text" }>;
 
+/** Reserve the actual printed labels, including those already drawn by the plan.
+ * Paper coordinates become model millimetres only at the kernel index. */
+function siteLabelSpace(ctx: ViewGraphicsContext) {
+  const taken = new PartLabelIndex(ctx.scale);
+  const box = (points: readonly Vec2[]) => {
+    const b = polyBounds(points);
+    return { min: { x: (b.minX - 0.4) * ctx.scale, y: (b.minY - 0.4) * ctx.scale }, max: { x: (b.maxX + 0.4) * ctx.scale, y: (b.maxY + 0.4) * ctx.scale } };
+  };
+  const reserve = (points: readonly Vec2[]) => taken.add(box(points));
+  const clear = (points: readonly Vec2[]) => !taken.overlaps(box(points));
+  const fits = (points: readonly Vec2[]) => points.every((p) => insideWindow(p, ctx.window, 1)) && clear(points);
+  return { reserve, clear, fits };
+}
+
+type SiteLabelSpace = ReturnType<typeof siteLabelSpace>;
+
 function drawLabeledPolyline(
   prims: Primitive[],
   ctx: ViewGraphicsContext,
@@ -279,10 +298,9 @@ function drawLabeledPolyline(
   },
 ): void {
   if (pts.length < 2) return;
-  const segCount = closed ? pts.length : pts.length - 1;
-  for (let i = 0; i < segCount; i++) {
-    const aM = pts[i]!;
-    const bM = pts[(i + 1) % pts.length]!;
+  for (const [i, aM] of pts.entries()) {
+    const bM = pts[i + 1] ?? (closed ? pts[0] : undefined);
+    if (!bM) break;
     const a = ctx.toPaper(aM);
     const b = ctx.toPaper(bM);
     prims.push({
@@ -464,7 +482,7 @@ function ffeText(ctx: ViewGraphicsContext, slab: Slab, frame: CivilElevationFram
 }
 
 /** The largest footprint can carry a general title, never an inferred finished floor. */
-function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext, lead: string, ffe?: { readonly frame: CivilElevationFrame; readonly separator: string; readonly slabId?: string | null }): void {
+function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext, lead: string, ffe?: { readonly frame: CivilElevationFrame; readonly separator: string; readonly slabId?: string | null }, space?: SiteLabelSpace): void {
   const slabs = [...elementsOfKind(ctx.model.elements, "slab")] as Slab[];
   const display = displayResolver(ctx.model, displayContextOf(ctx.view));
   const levels = viewLevelNames(ctx.model, ctx.view.props?.level, ctx.view.props?.levelElevationMm);
@@ -474,7 +492,8 @@ function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext,
     if (s.id !== ffe?.slabId && !floors.has(s.id)) return false;
     const lvl = s.partition?.level ?? "";
     if (levels ? !levels.has(lvl) : lvl && lvl !== "L1" && !lvl.toLowerCase().includes("level 1") && !lvl.toLowerCase().includes("ground")) return false;
-    return Array.isArray(s.outline) && s.outline.length >= 3;
+    // One with a damaged corner has no true shape to draw. The label says the area is incomplete.
+    return Array.isArray(s.outline) && s.outline.length >= 3 && s.outline.every(hasCoordinates);
   });
 
   let largestSlab: Slab | null = null;
@@ -496,7 +515,7 @@ function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext,
     const b = polyBounds(largestSlab.outline);
     const c = ctx.toPaper({ x: b.cx, y: b.cy });
     if (insideWindow(c, ctx.window, 4)) {
-      prims.push({
+      const title: SiteTag = {
         kind: "text",
         at: { x: c.x, y: c.y - 1.2 },
         text: "PROPOSED BUILDING",
@@ -505,8 +524,8 @@ function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext,
         bold: true,
         color: "#0f172a",
         mask: true,
-      });
-      prims.push({
+      };
+      const subtitle: SiteTag = {
         kind: "text",
         at: { x: c.x, y: c.y + 1.8 },
         text: titleLine,
@@ -514,7 +533,13 @@ function drawBuildingFootprintMask(prims: Primitive[], ctx: ViewGraphicsContext,
         anchor: "middle",
         color: "#334155",
         mask: true,
-      });
+      };
+      const pair = (dy: number) => [title, subtitle].map((tag) => ({ ...tag, at: { x: tag.at.x, y: tag.at.y + dy } }));
+      // Move both lines together inside the footprint if the centre is occupied.
+      const offset = space && [0, 4, -4, 8, -8, 12, -12].find((dy) =>
+        Math.abs(dy) + 4 <= b.h / (2 * ctx.scale) && space.fits(pair(dy).flatMap(estimatedTextBox)));
+      prims.push(...pair(offset ?? 0));
+      space?.reserve(largestSlab.outline.map((p) => ctx.toPaper(p)));
     }
   }
 }
@@ -664,13 +689,17 @@ function drawCompactLegend(
   ctx: ViewGraphicsContext,
   title: string,
   items: readonly LegendRow[],
+  space?: SiteLabelSpace,
 ): void {
   const rowH = 3.2;
   const boxW = 48;
   const boxH = 5.8 + items.length * rowH;
   if (ctx.window.max.x - ctx.window.min.x < boxW + 14 || ctx.window.max.y - ctx.window.min.y < boxH + 14) return;
   const x = ctx.window.max.x - boxW - 14;
-  const y = ctx.window.min.y + 4;
+  const top = ctx.window.min.y + 4;
+  // Keep the legend on the right, clearing grid heads and plant canopies.
+  const y = space ? Array.from({ length: 12 }, (_, i) => top + i * boxH / 2)
+    .find((v) => space.fits([{ x, y: v }, { x: x + boxW, y: v + boxH }])) ?? top : top;
 
   prims.push({
     kind: "fill",
@@ -687,8 +716,7 @@ function drawCompactLegend(
   prims.push({ kind: "text", at: { x: x + 2, y: y + 3.4 }, text: title, size: 1.6, anchor: "start", bold: true, color: "#0f172a" });
   prims.push({ kind: "line", a: { x, y: y + 4.8 }, b: { x: x + boxW, y: y + 4.8 }, pen: "thin", color: "#94a3b8" });
 
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i]!;
+  for (const [i, it] of items.entries()) {
     const ry = y + 7.4 + i * rowH;
     prims.push({
       kind: "line",
@@ -887,10 +915,10 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
       drawClosedPoly(prims, ctx, outline, { pen: "heavy", color: CIVIL_INK.parcel, dash: [5.0, 1.4, 1.0, 1.4] });
       if (hints.showMetesAndBounds !== false && stats) {
         const pb = polyBounds(outline);
-        for (let idx = 0; idx < stats.metesAndBounds.length && idx < outline.length; idx++) {
-          const leg = stats.metesAndBounds[idx]!;
-          const a = outline[idx]!;
-          const b = outline[(idx + 1) % outline.length]!;
+        for (const [idx, a] of outline.entries()) {
+          const leg = stats.metesAndBounds[idx];
+          const b = outline[idx + 1] ?? outline[0];
+          if (!leg || !b) break;
           const midM = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
           const p = ctx.toPaper(midM);
           const ox = midM.x - pb.cx;
@@ -923,11 +951,12 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
       const spFl = featureLines.find((fl) => fl.role === "swept_path");
       if (spFl) {
         const sp = evaluateSweptPath(ctx.model, { vehicle: "fire_apparatus", featureLineId: spFl.id, checkModelObstacles: false });
-        if (sp.clearanceEnvelopeMm.length >= 3) {
-          drawClosedPoly(prims, ctx, sp.clearanceEnvelopeMm, { pen: "thin", color: "#ef4444", dash: [1.6, 1.2], fill: "#fef2f2", grey: 0.96 });
+        for (const ring of sp.clearanceRingsMm) {
+          // Do not paint over a loop's unswept interior.
+          drawClosedPoly(prims, ctx, ring, { pen: "thin", color: "#ef4444", dash: [1.6, 1.2], ...(sp.clearanceRingsMm.length === 1 ? { fill: "#fef2f2", grey: 0.96 } : {}) });
         }
-        if (sp.bodyEnvelopeMm.length >= 3) {
-          drawClosedPoly(prims, ctx, sp.bodyEnvelopeMm, { pen: "medium", color: "#b91c1c" });
+        for (const ring of sp.bodyRingsMm) {
+          drawClosedPoly(prims, ctx, ring, { pen: "medium", color: "#b91c1c" });
         }
         // Inner & outer wheel tracks
         for (const track of [sp.leftTireTrackMm, sp.rightTireTrackMm]) {
@@ -936,9 +965,9 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
           }
         }
         // Start & end fire-apparatus body silhouettes
-        if (sp.poses.length > 0) {
-          const firstPose = sp.poses[0]!;
-          const lastPose = sp.poses[sp.poses.length - 1]!;
+        const firstPose = sp.poses[0];
+        const lastPose = sp.poses.at(-1);
+        if (firstPose && lastPose) {
           drawClosedPoly(prims, ctx, firstPose.tractorCorners, { pen: "thin", color: "#991b1b", dash: [1.4, 0.9] });
           if (lastPose !== firstPose) {
             drawClosedPoly(prims, ctx, lastPose.tractorCorners, { pen: "thin", color: "#991b1b", dash: [1.4, 0.9] });
@@ -950,7 +979,7 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
           color: CIVIL_INK.fireLane,
           dash: [3.2, 1.4],
         });
-        const spBounds = polyBounds(sp.bodyEnvelopeMm);
+        const spBounds = polyBounds(sp.bodyRingsMm.flat());
         if (spBounds) {
           const mid = ctx.toPaper({ x: spBounds.cx, y: spBounds.cy });
           prims.push({
@@ -969,7 +998,9 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
     // 7. Clean building footprint mask hiding interior walls/rooms/MEP
     if (maskBuilding) {
       const units = unitSystemOf(ctx.model);
-      const gfa = stats ? `${siteAreaText(stats.totalGfaSqFt, units)} GFA` : "COMMERCIAL BUILDING";
+      // A floor that can't be measured is missing from this area, so the sheet must not show it as the whole.
+      const partial = stats?.unmeasured?.some((o) => o.kind === "slab" || o.kind === "space" || o.kind === "room") ? " (INCOMPLETE)" : "";
+      const gfa = stats ? `${siteAreaText(stats.totalGfaSqFt, units)} GFA${partial}` : "COMMERCIAL BUILDING";
       drawBuildingFootprintMask(prims, ctx, gfa, { frame: elevationFrame, slabId: hints.finishedFloorSlabId, separator: "  |  " });
     }
 
@@ -1006,14 +1037,14 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
       if (isZoneOfCivilClass(z, SITE_LAYOUT_CLASS.escSeedingZone)) {
         const vals = (z.values ?? {}) as Record<string, unknown>;
         const kind = vals[SITE_LAYOUT_PARAM.seedingType];
-        const [usual, label] =
+        const [usual, label]: readonly [string, string] =
           kind === "permanent_seeding"
             ? ["PS", `Permanent Seeding (${esc.permanentSeedingAcres.toFixed(2)} ac)`]
             : kind === "mulching" || kind === "erosion_matting"
               ? ["MU", `Mulching / Matting (${esc.mulchingAcres.toFixed(2)} ac)`]
               : ["TS", `Temporary Seeding (${esc.temporarySeedingAcres.toFixed(2)} ac)`];
         const code = String(vals[SITE_LAYOUT_PARAM.escMeasureCode] ?? usual);
-        seeding.set(code, { label: label!, zoneIds: (seeding.get(code)?.zoneIds ?? new Set<string>()).add(z.id) });
+        seeding.set(code, { label, zoneIds: (seeding.get(code)?.zoneIds ?? new Set<string>()).add(z.id) });
         drawClosedPoly(prims, ctx, outline, { pen: "thin", color: "#15803d", dash: [1.5, 1.0], fill: "#dcfce7", grey: 0.94 });
         const b = polyBounds(outline);
         const c = ctx.toPaper({ x: b.cx, y: b.cy });
@@ -1033,15 +1064,12 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
 
     // Reserve printed boxes in the kernel index (model units) and paint tags
     // after the linework, so a coincident fence cannot cross out a limit code.
-    const taken = new PartLabelIndex(ctx.scale);
+    const space = siteLabelSpace(ctx);
     const tags: SiteTag[] = [];
     function placeTag(tag: SiteTag, alternatives: Vec2[]): void {
-      const boxAt = (at: Vec2) => {
-        const b = polyBounds(estimatedTextBox({ ...tag, at }));
-        return { min: { x: (b.minX - 0.4) * ctx.scale, y: (b.minY - 0.4) * ctx.scale }, max: { x: (b.maxX + 0.4) * ctx.scale, y: (b.maxY + 0.4) * ctx.scale } };
-      };
-      const at = [tag.at, ...alternatives].find((q) => insideWindow(q, ctx.window, 2) && !taken.overlaps(boxAt(q))) ?? tag.at;
-      taken.add(boxAt(at));
+      const boxAt = (at: Vec2) => estimatedTextBox({ ...tag, at });
+      const at = [tag.at, ...alternatives].find((q) => insideWindow(q, ctx.window, 2) && space.clear(boxAt(q))) ?? tag.at;
+      space.reserve(boxAt(at));
       tags.push({ ...tag, at });
     }
 
@@ -1182,6 +1210,9 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
   }
 
   if (mode === "landscaping") {
+    const space = siteLabelSpace(ctx);
+    for (const p of prims) if (p.kind === "text") space.reserve(estimatedTextBox(p));
+    const beds: { tag: SiteTag; outline: readonly Vec2[]; top: number; bottom: number }[] = [];
     // 1. Subtle parcel, paving & sidewalk context
     for (const z of styledZones()) {
       const outline = zoneOutlineOf(z);
@@ -1195,17 +1226,14 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
         drawHatchInRect(prims, ctx, outline, 1100, "#86efac", "diag45");
         const b = polyBounds(outline);
         const c = ctx.toPaper({ x: b.cx, y: b.cy });
-        if (insideWindow(c, ctx.window, 2) && b.w > 2400) {
-          prims.push({
-            kind: "text",
-            at: c,
-            text: z.name.toUpperCase(),
-            size: 1.35,
-            anchor: "middle",
-            bold: true,
-            color: "#14532d",
-            mask: true,
-          });
+        if (insideWindow(c, ctx.window, 2) && b.w > 2400 && hints.showZoneLabels !== false) {
+          const paper = outline.map((p) => ctx.toPaper(p));
+          const bounds = polyBounds(paper);
+          const tag: SiteTag = {
+            kind: "text", at: c, text: z.name.toUpperCase(), size: 1.35, anchor: "middle",
+            bold: true, color: zoneInk(ctx.view, z, hints).colour ?? "#14532d", mask: true,
+          };
+          beds.push({ tag, outline: paper, top: bounds.minY, bottom: bounds.maxY });
         }
       }
     }
@@ -1241,8 +1269,10 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
         grey: isEvergreen ? 0.88 : 0.93,
       });
       const cPaper = ctx.toPaper(p.position);
+      const r = rMm / ctx.scale;
+      if (insideWindow(cPaper, ctx.window, -r)) space.reserve([{ x: cPaper.x - r, y: cPaper.y - r }, { x: cPaper.x + r, y: cPaper.y + r }]);
       if (insideWindow(cPaper, ctx.window, 2) && p.mark) {
-        prims.push({
+        const key: SiteTag = {
           kind: "text",
           at: { x: cPaper.x, y: cPaper.y + 0.55 },
           text: p.mark,
@@ -1251,21 +1281,41 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
           bold: true,
           color: "#14532d",
           mask: true,
-        });
+        };
+        space.reserve(estimatedTextBox(key));
+        prims.push(key);
       }
     }
 
     if (maskBuilding) {
-      drawBuildingFootprintMask(prims, ctx, "COMMERCIAL BUILDING");
+      drawBuildingFootprintMask(prims, ctx, "COMMERCIAL BUILDING", undefined, space);
+    }
+
+    // Keep plant marks on their hosts. Move a crowded bed name to a clear edge,
+    // with a short leader back to the bed, after the canopies have been painted.
+    for (const { tag, outline, top, bottom } of beds) {
+      const x = tag.at.x;
+      const candidates = [tag.at.y, ...[3, 7, 11, 15, 19, 23].flatMap((gap) => [top - gap, bottom + gap])];
+      const y = candidates.find((v) => space.fits(estimatedTextBox({ ...tag, at: { x, y: v } }))) ?? tag.at.y;
+      const placed = { ...tag, at: { x, y } };
+      if (y !== tag.at.y) {
+        // The near side of an angled or concave bed may be well inside its box.
+        const b = { x, y: y < top ? y + 0.7 : y - 2 };
+        const edge = clipSegmentToPolygon(b, { x, y: y < top ? bottom : top }, outline)[0]?.[0];
+        if (edge) prims.push({ kind: "line", a: edge, b, pen: "thin", color: tag.color });
+      }
+      space.reserve(estimatedTextBox(placed));
+      prims.push(placed);
     }
 
     if (hints.showLegend !== false) {
+      const units = unitSystemOf(ctx.model);
       drawCompactLegend(prims, ctx, "LANDSCAPE LEGEND", inkedRows(ctx, hints, zones, [
-        { code: "QR", label: "Deciduous Shade Tree (2.5\" caliper)", color: CIVIL_INK.shadeTree },
-        { code: "TO", label: "Evergreen Buffer Tree (8' Ht.)", color: CIVIL_INK.evergreenTree },
+        { code: "QR", label: `Deciduous Shade Tree (${plantSizeText(2.5, null, "", units)})`, color: CIVIL_INK.shadeTree },
+        { code: "TO", label: `Evergreen Buffer Tree (${plantSizeText(null, 8, "", units)})`, color: CIVIL_INK.evergreenTree },
         { code: "IG", label: "Foundation / Island Shrubs (#3)", color: CIVIL_INK.shrub },
-        { code: "BED", label: "Mulched Planting Bed (3\" Bark)", color: CIVIL_INK.plantingBed, classId: SITE_LAYOUT_CLASS.landscapeBed },
-      ], [SITE_LAYOUT_CLASS.parcel, SITE_LAYOUT_CLASS.pavementArea, SITE_LAYOUT_CLASS.parkingBay]));
+        { code: "BED", label: `Mulched Planting Bed (${paperLengthText(convert(3, "in", "mm"), units)} Bark)`, color: CIVIL_INK.plantingBed, classId: SITE_LAYOUT_CLASS.landscapeBed },
+      ], [SITE_LAYOUT_CLASS.parcel, SITE_LAYOUT_CLASS.pavementArea, SITE_LAYOUT_CLASS.parkingBay]), space);
     }
     return;
   }
@@ -1278,10 +1328,11 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
         const checked = evaluateTerrainLine(ctx.model, line);
         if (!checked) continue;
         const { plan, terrain } = checked;
-        const start = plan.centerlineMm[0]!;
+        const [start] = plan.centerlineMm;
+        if (!start) continue;
         const first = terrain.conflicts[0];
         const witness = first ? plan.poses.find(p => p.stationMm === first.stationMm) : plan.poses.at(-1);
-        drawClosedPoly(prims, ctx, plan.bodyEnvelopeMm, { pen: "medium" });
+        for (const ring of plan.bodyRingsMm) drawClosedPoly(prims, ctx, ring, { pen: "medium" });
         if (witness) {
           drawClosedPoly(prims, ctx, witness.tractorCorners, { pen: "wide" });
           const [left, right] = witness.tractorCorners;

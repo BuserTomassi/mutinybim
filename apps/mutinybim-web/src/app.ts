@@ -8,7 +8,7 @@
 import { GuestLinks, guestClosing, type Admission } from "./guest-links";
 import { GUEST_CLOSED, GUEST_LINE, shapeAsked } from "./walk-contract";
 import { byteRange, mediaType, uploadInput } from "./uploads";
-import { GUEST_FILE_READS, hasMeshFile, MESH_FILE_READS, MeshFileReads, namedMeshFile, type ModelMeshFiles } from "./model-mesh-files";
+import { copyMeshFiles, GUEST_FILE_READS, hasMeshFile, MESH_FILE_READS, meshFilesToCopy, MeshFileReads, namedMeshFile, type ModelMeshFiles } from "./model-mesh-files";
 import { showcaseMeshFile } from "@permitzip/bim-first-party/seed";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
@@ -36,7 +36,7 @@ import {
 } from "@permitzip/bim-pack-thermal";
 import { previewPart } from "@permitzip/bim-script-runner";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
-import { principalForAgentKey, readClientMessage, type ClientMessage, type HubConnection } from "@permitzip/bim-sync";
+import { presenceSender, principalForAgentKey, readClientMessage, type ClientMessage, type HubConnection } from "@permitzip/bim-sync";
 import { createEditorDemo, type EditorDemo } from "../../../packages/bim-editor/demo/server";
 import { PlanCutFailure } from "./ifc-plan-backgrounds";
 import { hostedEditorInputs } from "./editor-inputs";
@@ -467,9 +467,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const done = () => { inFlight.delete(work); };
     void work.then(done, done);
   }
-  const { models, creator, files: fileStore, library: libraryAssetStore, uploads, ifc } = storage;
-  // Only the sample's own files so far: the same in every copy, so none is kept per model.
-  const meshFiles: ModelMeshFiles = async (_modelId, digest) => showcaseMeshFile(digest);
+  const { models, creator, files: fileStore, library: libraryAssetStore, uploads, content, ifc, pictures, figures } = storage;
+  // The sample's own files are the same in every copy, so none is kept per model. Any other is this model's own upload.
+  const meshFiles: ModelMeshFiles = async (modelId, digest) => showcaseMeshFile(digest) ?? await content?.read(modelId, digest) ?? null;
   const meshFileAsks = new Throttle(MESH_FILE_READS.perMinute, 60_000), meshFileReads = new MeshFileReads();
   const guestFileAsks = new Throttle(GUEST_FILE_READS.guest.perMinute, 60_000), guestFileReads = new MeshFileReads(GUEST_FILE_READS.guest.atOnce);
   const linkFileAsks = new Throttle(GUEST_FILE_READS.link.perMinute, 60_000), linkFileReads = new MeshFileReads(GUEST_FILE_READS.link.atOnce);
@@ -647,6 +647,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
   const NOT_YOURS = "That model isn't in your account or shared with you. It may have been deleted, or its owner stopped sharing it.";
   // The same words whether the file never existed or its model isn't the person's to see.
+  const FORK_FILES_DONT_FIT = uploads
+    ? "The imported shapes in this model don't fit in your storage, so no copy was made. Settings, Storage shows what is using it."
+    : "This server has no room for the imported shapes in this model, so no copy was made. Ask whoever runs it to free some space.";
+  /** A deleted model stays deleted when what it kept can't be removed. */
+  const freeContent = async (modelId: string) => content?.remove(modelId)
+    .catch((err: unknown) => console.error("[mutinybim-web] a deleted model's imported shapes are still in storage", { modelId, err }));
   const NO_FILE = "That file isn't here. It may have been deleted with its model, or the model is no longer shared with you.";
   /** A model the person owns or that was shared with them. */
   async function copyExportAccess(personId: string, modelId: string) {
@@ -891,8 +897,30 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     return model?.owner_id === user.id && model.is_template ? model : null;
   }
 
-  /** Opens the model a form just made, or says on My models why there is none. */
-  async function madeModel(res: ServerResponse, user: UserRow, result: Awaited<ReturnType<typeof creator.create>>): Promise<void> {
+  /**
+   * Gives a copy the files its records name, then opens it. They come after its record, because they belong to it. By
+   * then the copy is in My models, and another request with the same form may have opened it. So a copy is never removed
+   * here: one that lacks files stays, and sending the form again adds them.
+   */
+  async function openCopy(res: ServerResponse, user: UserRow, sourceId: string, copyId: string): Promise<void> {
+    const row = await db.modelById(copyId);
+    if (!row) throw new Refusal(410, "That copy is gone. Open the original and use a fresh form.");
+    const files = content && row.owner_id === user.id
+      ? meshFilesToCopy(await models.head(copyId), (digest) => showcaseMeshFile(digest) !== null) : [];
+    const copied = !content || files.length === 0 ? "kept"
+      : await copyMeshFiles(content, user.id, sourceId, copyId, files).catch((err: unknown) => {
+        console.error("[mutinybim-web] a copy's imported shapes weren't stored", { modelId: copyId, err });
+        return "failed" as const;
+      });
+    if (copied === "kept") return redirect(res, `/m/${copyId}?view=plan`);
+    if (copied === "busy") throw new Refusal(503, "This copy's imported shapes are still being stored. Submit the same form again in a moment.");
+    const first = copied !== "full" ? "Go back and submit" : uploads ? "Free some storage first, then go back and submit"
+      : "Ask whoever runs this server to free some space, then go back and submit";
+    throw new Refusal(copied === "full" ? 409 : 503, `The copy is in My models, but some of its imported shapes could not be stored. Everything else is there. ${first} the same form to add them.`);
+  }
+
+  /** Opens the model a form just made, or says on My models why there is none. `sourceId` is the model or template it copies. */
+  async function madeModel(res: ServerResponse, user: UserRow, result: Awaited<ReturnType<typeof creator.create>>, sourceId?: string): Promise<void> {
     const refuse = async (status: number, text: string) => {
       const view = await modelsView(user, { kind: "error", text }, status);
       return html(res, view.status, view.body);
@@ -906,6 +934,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       return refuse(503, "Your model is being created. Reopen My models to see it.");
     }
     if (result.state === "abandoned") return refuse(410, "The starter could not be published. Use a fresh form to create the model.");
+    if (sourceId) return openCopy(res, user, sourceId, result.model_id);
     return redirect(res, `/m/${result.model_id}?view=plan`);
   }
 
@@ -1872,7 +1901,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         const result = template
           ? await creator.fromTemplate(user.id, key, name, template, config.modelLimit)
           : await creator.create(user.id, key, name, isStarterKind(start) ? start : DEFAULT_STARTER, config.modelLimit);
-        return madeModel(res, user, result);
+        return madeModel(res, user, result, template?.modelId);
       }
     }
     if (user && method === "GET" && pathname === "/meet") return html(res, 200, meetPage(config, user, await meetRows(user)));
@@ -1902,7 +1931,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       // Asked again after the read, as a fork does: a handover can finish while the model loads.
       if (from) await ownModel(user, from);
       const result = await creator.template(user.id, key, name, source, keeps, config.modelLimit);
-      return madeModel(res, user, result);
+      return madeModel(res, user, result, source?.modelId);
     }
     if (user && method === "POST" && pathname === "/models/creations/cancel") {
       const form = await readForm(req);
@@ -1927,16 +1956,35 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         throw new Refusal(400, "Open the fork form again, name the copy and confirm the source revision.");
       }
       const prior = await creator.forkReceipt(user.id, nonce, source.id, revision);
-      if (prior?.state === "ready" && prior.name === name) return redirect(res, `/m/${prior.model_id}?view=plan`);
+      if (prior?.state === "ready" && prior.name === name) return openCopy(res, user, source.id, prior.model_id);
       const model = await models.head(source.id);
       if (model.revision !== revision) throw new Refusal(409, "The original changed. Open the fork form again to review the saved revision.");
       await ownModel(user, source.id);
+      if (content) {
+        const needed = meshFilesToCopy(model, (digest) => showcaseMeshFile(digest) !== null).reduce((sum, file) => sum + file.bytes, 0);
+        if (needed > 0 && !await content.hasRoom(user.id, needed)) throw new Refusal(409, FORK_FILES_DONT_FIT);
+      }
       const result = await creator.fork(user.id, nonce, name, model, config.modelLimit);
       if (result === "quota") throw new Refusal(409, "Your account has no free model slot for this fork.");
       if (result === "conflict") throw new Refusal(409, "This form already requested a different model. Use a fresh fork form.");
       if (result === "busy") throw new Refusal(503, "This fork is still being created. Reopen My models or submit the same form again.");
       if (result.state === "abandoned") throw new Refusal(410, "The fork could not be saved. Reopen the original and use a fresh form.");
-      return redirect(res, `/m/${result.model_id}?view=plan`);
+      return openCopy(res, user, source.id, result.model_id);
+    }
+    const pictureRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/picture$/);
+    if (user && method === "GET" && pictureRoute?.[1]) {
+      const { model } = await reachableModel(user, pictureRoute[1]);
+      const picture = await pictures?.read(model.id);
+      // Access may have ended while it was read. The browser may keep it, but asks here before every use.
+      if (!await liveFileGrant(req, user, db.accessTo(user.id, model.id))) throw new Refusal(404, NOT_YOURS);
+      if (!picture) return send(res, 404, "text/plain; charset=utf-8", "This model has no picture yet.", { "retry-after": "5" });
+      const headers = { etag: picture.etag, "cache-control": "private, no-cache", vary: "Cookie", "x-content-type-options": "nosniff" };
+      if (req.headers["if-none-match"] === picture.etag) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      return send(res, 200, "image/png", picture.png, headers);
     }
     const modelAction = pathname.match(/^\/models\/([a-z0-9-]+)\/(rename|delete)$/);
     if (user && method === "POST" && modelAction?.[1]) {
@@ -1957,7 +2005,15 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       guestLinks.modelGone(model.id);
       // Before the model's own file is set aside: this never throws, so the files go even if that fails.
       await fileStore.removeStored(model.id, stored);
-      await models.remove(model.id);
+      await freeContent(model.id);
+      try { await models.remove(model.id); }
+      finally {
+        // The row is gone. A cache failure must also leave any model file error intact.
+        try { await pictures?.remove(model.id); }
+        catch (err) {
+          console.error("[mutinybim-web] model picture cleanup failed", { modelId: model.id, code: errorCode(err) });
+        }
+      }
       console.log("[mutinybim-web] model deleted", { modelId: model.id, userId: user.id, files: stored.length });
       return redirect(res, `/models?deleted=${encodeURIComponent(model.name)}`);
     }
@@ -2934,7 +2990,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         if (!admission) return rejectUpgrade(401, "Unauthorized", "This link ended. Ask the host for a new one.");
         if (socket.destroyed || closing) { socket.destroy(); return; }
         socket.off("error", onPreUpgradeError);
-        guestSockets.handleUpgrade(req, socket, head, (ws) => serveGuest(ws, admission));
+        guestSockets.handleUpgrade(req, socket, head, (ws) => serveGuest(ws, req.socket, admission));
         return;
       }
       const key = url.searchParams.get("key");
@@ -2973,7 +3029,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       socket.off("error", onPreUpgradeError);
       const resolvedPerson = person;
       const resolvedAuth = auth;
-      wss.handleUpgrade(req, socket, head, (ws) => serveSocket(ws, resolvedPerson, url.searchParams.get("model"), resolvedAuth));
+      wss.handleUpgrade(req, socket, head, (ws) => serveSocket(ws, req.socket, resolvedPerson, url.searchParams.get("model"), resolvedAuth));
     })().catch((err: unknown) => {
       console.error("[mutinybim-web] model socket upgrade failed", { err });
       socket.destroy();
@@ -3115,7 +3171,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     person: UserRow,
     actorId: string,
     modelFromUrl: string | null,
-    endpoint: ModelEndpoint,
+    endpoint: ModelEndpoint & Pick<HubConnection, "yieldAfterWalkJoin">,
     savedSnapshotReceipts: boolean | undefined,
     auth: ConnectionAuth,
     onJoined?: () => void,
@@ -3132,6 +3188,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         endpoint.send(timedWork("hold back private notes", undefined, () => withoutInternalNotesOnWire(data, seesPrivateNotes())));
       },
       waitingBytes: () => endpoint.waitingBytes?.() ?? 0,
+      yieldAfterWalkJoin: endpoint.yieldAfterWalkJoin,
     };
     let joined: WebModelHub | null = null;
     async function authStillValid(binding: LiveModelConnection): Promise<boolean> {
@@ -3235,6 +3292,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           const verifiedNoteAccountId = requested === base && (resolvedActorId === person.id || parseAgentSubject(resolvedActorId)?.personSubject === person.id) ? person.id : undefined;
           joined.join(conn, {
             actorId: resolvedActorId,
+            fileAccountId: person.id,
             actorKind: resolvedActorKind,
             displayName: person.display_name,
             ...(canonicalActor ? { canonicalActor } : {}),
@@ -3272,7 +3330,10 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     fetchImpl: createThermalWorkerFetch(),
   });
   const assistantTools = createAssistantTools({
-    ...(models.mergesFor ? { mergesFor: (modelId: string) => models.mergesFor!(modelId) } : {}),
+    ...(models.mergesFor ? { mergesFor: (modelId: string) => {
+      if (!models.mergesFor) throw new Error("This model store no longer lists pull requests.");
+      return models.mergesFor(modelId);
+    } } : {}),
     track,
     auth: assistantAuth, db, dataDir: config.dataDir, approvals, landNotePublication: (item, person) => notePublication.land(item, person), attach, scripts: hostedScripts, linked: linkedHosts, clientIp: ipOf,
     canEditCopy: async (personId, modelId, access) => models.copyAdmission(baseModelOf(modelId), modelId, personId, access !== "view"),
@@ -3285,6 +3346,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     ...(ifc ? { ifcPlans: ifc.plans, ifcSurfaces: ifc.surfaces, ifcRegistrationEmpty: ifc.registrationEmpty, ifcRevisions: ifc.revisions } : {}),
     ...(ifc && uploads ? { ifcPlacement: { references: ifc, allow: (user: string) => fileUploads.allow(user) } } : {}),
     runAnalyses: thermalAnalysisRunner,
+    ...(figures ? { figures } : {}),
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
     ...(options.applyAnswerMs !== undefined ? { applyAnswerMs: options.applyAnswerMs } : {}),
   });
@@ -3298,7 +3360,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     return connectPage(config, user, { models: ownModels, keys, assistants, newKey, linkedLabels }, flash);
   }
 
-  function serveSocket(socket: WebSocket, person: UserRow, modelFromUrl: string | null, auth: ConnectionAuth): void {
+  function serveSocket(socket: WebSocket, stream: IncomingMessage["socket"], person: UserRow, modelFromUrl: string | null, auth: ConnectionAuth): void {
     const tracked: TrackedSocket = { ws: socket, userId: person.id, auth };
     liveSockets.add(tracked);
     let helloTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
@@ -3317,7 +3379,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       person,
       person.id,
       modelFromUrl,
-      { send: (data) => socket.send(data), close: (code, reason) => socket.close(code, reason), waitingBytes: () => socket.bufferedAmount },
+      {
+        send: presenceSender(socket, stream),
+        close: (code, reason) => socket.close(code, reason),
+        waitingBytes: () => socket.bufferedAmount,
+        yieldAfterWalkJoin: true,
+      },
       viaAgentKey ? true : undefined,
       auth,
       clearHelloTimer,
@@ -3361,12 +3428,13 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   }
 
   /** One guest's line: no account, no model to name, and only the hub their link is on (guest-links.ts). */
-  function serveGuest(socket: WebSocket, admission: Admission): void {
+  function serveGuest(socket: WebSocket, stream: IncomingMessage["socket"], admission: Admission): void {
+    const send = presenceSender(socket, stream);
     const conn: HubConnection = {
       id: randomUUID(),
       send(data: string) {
         if (socket.bufferedAmount > GUEST_BEHIND_BYTES) return socket.terminate();
-        socket.send(data);
+        send(data);
       },
       waitingBytes: () => socket.bufferedAmount,
     };

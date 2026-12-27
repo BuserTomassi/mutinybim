@@ -18,7 +18,7 @@ import TableProperties from 'lucide-react/icons/table-properties'
 import Wind from 'lucide-react/icons/wind'
 import X from 'lucide-react/icons/x'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
-import { AUTO_TAG_CATEGORIES, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, planAutoTags, planReferenceViews, portInfo, resolveViewProps, runLabel, siteOf, siteOriginFromElement, type CategoryId, type RunFitting, type RunSegment, SYSTEM_KINDS, disciplineLabel, displayContextOf, documentIndex, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf, titleBlocksInUse } from '@permitzip/bim-kernel'
+import { AUTO_TAG_CATEGORIES, CONSTRUCTION_STAGES_FEATURE, ORGANIZATION_ZONE, VIEW_CATEGORY_LABELS, activeCategoryRegistry, elementCategoryChain, elementViewCategory, elementsOfKind, planAutoTags, planReferenceViews, portInfo, resolveViewProps, runLabel, siteOf, siteOriginFromElement, type CategoryId, type RunFitting, type RunSegment, SYSTEM_KINDS, disciplineLabel, displayContextOf, documentIndex, type Aabb3, normalizeLevelName, organizationOf, sheetDependsOn, sheetViewports, type Actor, type DisplayContext, type GroupVisibility, type ModelState, type PartInstance, type PartTypeDefinition, type SectionCut, type Sheet, type Vec2, type ViewCategory, type ViewElement, type ViewPropsPatch, originPointPosition, viewFloorMm, viewModelLevel, canonicalViewLevel, modelLevels, viewRotationDeg, type OriginPoint, diagramKindLabel, type StoredDiagramKind, type ScheduleCategory, type ElementId, type WorkFrame, asElementId, type AuthorRef, type BranchRef, parseBranchModelId, type SubmittalCommand, matchingPlanCrop, projectParametersOf, titleBlocksInUse } from '@permitzip/bim-kernel'
 import { siteContextImportCommand } from './lighting/site-context-import-command'
 import { useModelLamps } from './lighting/use-model-lamps'
 import { useViewLight } from './lighting/use-view-light'
@@ -70,6 +70,8 @@ import { RunEndMeasurement, type RunEndPins } from './RunEndMeasurement'
 import { createModelForIdsSelector, createSurfaceChromeSelector } from './surface-selectors-chrome'
 import { createCatalogSelector, createSystemsSelector, sameCounts, selectAddons, selectModelLevelNames, selectPlannedCounts, selectSite } from './state/surface-selectors'
 import { useModelSelector } from './use-model-selector'
+import { useContributionsVersion } from './contributions/AddonComponent'
+import { useRibbonFocus } from './layout/use-focused-ribbon'
 import { ModelFromStore } from './state/model-from-store'
 import { reloadPage, STALE_CHUNK_RELOAD_ACTION } from './contributions/chunk-error'
 import { useDocumentIndex, useDocumentsModel } from './state/use-canvas-model'
@@ -241,6 +243,7 @@ import { useViewCameraMemoryFrom } from './views-sheets/use-view-camera-memory'
 import { CameraPlacement, cameraMemoryKey, framingSignature, startsGameWalk } from './views-sheets/view-camera-memory'
 import { FREE_3D_KEY } from '../contracts/building-model/view-camera-prefs'
 import { VIEW_TYPE_LABEL, isDrawingOnlyView, newId, sameOpen, type CreatableViewType, type OpenItem, type ProjectHubSection, type SubmitCommand } from './views-sheets/types'
+import { useSheetPager } from './views-sheets/SheetPager'
 import { DocumentTabBar } from './views-sheets/DocumentTabBar'
 import { closeOpenTab, documentTabText, openItemKey, restoredTabSession, retainOpenTabs, sameTabList, tabStillThere, withOpenedTab } from './views-sheets/document-tabs'
 import { useSheetImagesFrom } from '@permitzip/bim-editor/editor/views-sheets/use-sheet-images'
@@ -293,7 +296,6 @@ import { TopDownPlanMemory, openWholeModel } from './open-whole-model'
 import { groupSelectionKeys } from './selection-keys'
 import { deleteKeyTarget } from './delete-key'
 import { heightAfterChoosingPart, type TypedPlaceHeight } from './place-height'
-import { useContributionsVersion } from './contributions/AddonComponent'
 import { sharedValue, useAddonWorkflows } from './contributions/host-slots'
 import type { WorkflowServices } from './contributions/types'
 import { useAutoSize, useRoutePipeTypes } from './plumbing/surface'
@@ -406,6 +408,18 @@ function RibbonTrailing({ targetId, children }: { targetId: string; children: Re
 
 /** The project's black-only printing choice (Sheets › Black only), re-read only when the model changes. */
 const printBlackOnlySelector: ModelSelector<boolean> = (snapshot) => (snapshot.model ? organizationOf(snapshot.model).printBlackOnly : false)
+
+// Resolve the model's disciplines below LayoutPrefsProviderFrom, and only for the mounted
+// controls. A panel width or collapse change need not render the whole model surface.
+function ModelRibbon({ store, ...props }: Omit<ComponentProps<typeof MemoRibbon>, 'focus'> & { store: ModelStore }) {
+  const focus = useRibbonFocus(store)
+  return <MemoRibbon {...props} focus={focus} />
+}
+
+function ModelToolDock({ store, ...props }: Omit<ComponentProps<typeof ToolDock>, 'focus'> & { store: ModelStore }) {
+  const focus = useRibbonFocus(store)
+  return <ToolDock {...props} focus={focus} />
+}
 
 export function BuildingModelSurface({ projectId, projectName, projectNumber, userName, userId, initialView, initialSheetNumber, initialHubSection, workspaceActions, openViewId, sidebarShortcuts, onSignOut, onOpenedNewWindow, onBranchChange, compareMergeItems, publishedReview, onClosePublishedReview, onPublishedReviewDetails, publishedReviewDetailsLabel }: Props) {
   const host = useEditorHost()
@@ -1282,11 +1296,24 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   }, [viewer])
 
   // Live 3D visual style: open view's style (if any), or the user's quick-toggle on the free 3D model tab.
-  const [freeVisualStyle, setFreeVisualStyle] = useState<'shaded_edges' | 'realistic'>('shaded_edges')
-  const liveStyle = openView && !showDrawing ? openView.props?.visualStyle ?? 'shaded_edges' : freeVisualStyle
+  const [freeVisualStyle, setFreeVisualStyle] = useState<'shaded_edges' | 'realistic' | null>(null)
+  const chosenStyle = openView && !showDrawing ? openView.props?.visualStyle : freeVisualStyle
+  const liveStyle = chosenStyle ?? 'shaded_edges'
   useEffect(() => {
     viewer?.setVisualStyle(liveStyle)
   }, [viewer, liveStyle])
+  // A walk looks real unless somebody chose this view's style.
+  useEffect(() => {
+    viewer?.setWalkVisualStyle(chosenStyle ? null : 'realistic')
+  }, [viewer, chosenStyle])
+  const drawnRealistic = (gameWalking ? viewer?.getVisualStyle() : liveStyle) === 'realistic'
+  const toggleRealistic = () => {
+    const next = drawnRealistic ? 'shaded_edges' : 'realistic'
+    if (!openView || showDrawing) setFreeVisualStyle(next)
+    else if (canEdit) submitWithUndo({ type: 'set_view_properties', viewId: openView.id, props: { visualStyle: next } }, `set ${openView.name} visual style to ${next}`)
+    // Now, and not only when the page's own style changes: a walk may be drawn in one the page never set.
+    viewer?.setVisualStyle(next)
+  }
 
   // Nothing the editor had half done stays over a walk.
   useEffect(() => {
@@ -1525,6 +1552,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     view: live3dOpen && openView?.viewType === 'three_d' ? openView : null,
     views: index?.views,
     ready: live3dOpen && model !== null,
+    whenPlaced: useCallback((enter: () => void) => cameraPlacing.current.whenPlaced(enter), []),
     showModel: useCallback(() => openItem({ kind: 'model', mode: '3d' }), [openItem]),
     session: live?.walks ?? null,
     asker: live,
@@ -3093,10 +3121,11 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
         if (!refusal) openItem({ kind: 'view', id })
         return refusal
       }
-      // A level that already has a plan: the same crop, so a ceiling plan lines up with its floor plan on sheets.
-      // Otherwise the new work and a few metres around it, so the view fits a sheet at its scale.
+      // Let create_view match an existing plan or fit the new plan to its visible floor.
+      // Only the viewer knows the extent of linked models.
       const shown = currentModel()
-      const crop = viewType === 'detail' ? undefined : ((shown ? matchingPlanCrop(shown, viewType, input.level) : null) ?? (await viewer?.workRectMm(3)) ?? undefined)
+      const linkedPlan = currentReferences.length > 0 && (viewType === 'floor_plan' || viewType === 'ceiling_plan')
+      const crop = linkedPlan ? ((shown ? matchingPlanCrop(shown, viewType, input.level) : null) ?? (await viewer?.workRectMm(3)) ?? undefined) : undefined
       const levelElevationMm = input.level ? await elevationOf(input.level) : undefined
       const id = newId('view')
       const refusal = submitWithUndo(
@@ -3124,7 +3153,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       openItem({ kind: 'view', id }, display)
       return null
     },
-    [elevationOf, submitWithUndo, openItem, projection, currentModel, viewDisplayPrefs],
+    [elevationOf, submitWithUndo, openItem, projection, currentModel, currentReferences.length, viewDisplayPrefs],
   )
 
   const createSection = useCallback(
@@ -3142,7 +3171,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
           props: {
             section: cut,
             scale: props.scale ?? 48,
-            ...(props.level ? { level: props.level } : {}),
+            // The plan supplies a height datum. Its level filter would hide every other storey.
             ...(props.levelElevationMm !== undefined ? { levelElevationMm: props.levelElevationMm } : levelElevations[props.level ?? ''] !== undefined ? { levelElevationMm: levelElevations[props.level ?? ''] } : {}),
           },
         },
@@ -4311,7 +4340,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     onWidthChange: (px: number) => setRailWidth((width) => (width === px ? width : px)),
   })
 
-  const documentTabs = <DocumentTabBar tabs={tabs.map((item) => ({ item, ...documentTabText(item, index) }))} active={open} onActivate={openItem} onClose={closeTab} />
+  const sheetPager = useSheetPager(index?.sheets, openSheet, openItem)
+  const documentTabs = <>{sheetPager?.controls}<DocumentTabBar tabs={tabs.map((item) => ({ item, ...documentTabText(item, index) }))} active={open} onActivate={openItem} onClose={closeTab} /></>
 
   const documents = showBranches ? (
         <ModelFromStore store={modelStore}>
@@ -4451,7 +4481,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     >
       <div className={partEditor || shapeEditor ? 'hidden' : 'contents'} inert={!!partEditor || !!shapeEditor}>
       {hosted && HostHeaderTrailing ? <HostHeaderTrailing>{headerStatus}</HostHeaderTrailing> : null}
-      {!studio && <MemoRibbon showBrand={presentation === 'standalone'} tabs={ribbonTabs} quick={ribbonQuick} value={ribbonTab} onValueChange={onRibbonTab} trailingSlotId={hosted ? undefined : ribbonTrailingId} />}
+      {!studio && <ModelRibbon store={modelStore} showBrand={presentation === 'standalone'} tabs={ribbonTabs} quick={ribbonQuick} value={ribbonTab} onValueChange={onRibbonTab} trailingSlotId={hosted ? undefined : ribbonTrailingId} />}
       {hosted || studio ? null : (
         <RibbonTrailing targetId={ribbonTrailingId}>
           <div className="flex min-w-0 items-center">
@@ -4474,7 +4504,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
 
       <Workspace className="relative flex min-h-0 flex-1">
         <NewVersionNotice port={host.data.pageBuild} connected={socketLive || status === 'read_only'} sendPaused={() => sessionRef.current?.flushNudge()} waitReason={reloadWait} />
-        {studio && <ToolDock libraryOpen={libraryOpen} openLibrary={() => libraryOpen ? setLibraryOpen(false) : browseLibrary('parts')} tabs={ribbonTabs} value={ribbonTab} onValueChange={id => { setLibraryOpen(false); onRibbonTab(id) }} quick={ribbonQuick} />}
+        {studio && <ModelToolDock store={modelStore} libraryOpen={libraryOpen} openLibrary={() => libraryOpen ? setLibraryOpen(false) : browseLibrary('parts')} tabs={ribbonTabs} value={ribbonTab} onValueChange={id => { setLibraryOpen(false); onRibbonTab(id) }} quick={ribbonQuick} />}
         {libraryOpen && (
           <PartLibrary
             section={librarySection}
@@ -4946,7 +4976,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     variant="outline"
                     className="h-6 px-2 text-xs"
                     onClick={() => {
-                      const back = focusIsolation.returnTo!
+                      const back = focusIsolation.returnTo
+                      if (!back) return
                       setFocusIsolation(null)
                       if (back.kind === 'hub') {
                         setHubFocusRecordId(back.recordId ?? null)
@@ -5008,6 +5039,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 shownModel && (
             <div className="absolute inset-0">
               <DrawingCanvas
+                onSheetKey={sheetPager?.onKey}
                 onCreateSimilar={(id) => runCreateSimilar({ selected: shownModel.elements[id] ?? null, routeLike, placeLike: placeLikePart, onHint: setToolHint })}
                 onAutoMarkTagSimilarChange={(fn) => { autoMarkTagSimilarRef.current = fn }}
                 key={open.kind === 'sheet' ? open.id : openView?.id}
@@ -5854,19 +5886,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 viewer={viewer}
                 lightingPreset={viewLight.value.preset}
                 onLightingPresetChange={viewLight.setPreset}
-                realistic={liveStyle === 'realistic'}
-                onToggleRealistic={() => {
-                  const next = liveStyle === 'realistic' ? 'shaded_edges' : 'realistic'
-                  if (openView && !showDrawing) {
-                    if (canEdit) {
-                      submitWithUndo({ type: 'set_view_properties', viewId: openView.id, props: { visualStyle: next } }, `set ${openView.name} visual style to ${next}`)
-                    } else {
-                      viewer?.setVisualStyle(next)
-                    }
-                  } else {
-                    setFreeVisualStyle(next)
-                  }
-                }}
+                realistic={drawnRealistic}
+                onToggleRealistic={toggleRealistic}
                 is3d={!showDrawing && !planOpen}
                 hide3dRenderControls={!showDrawing && !planOpen}
                 userId={userId}
@@ -5897,19 +5918,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     site={site}
                     align="end"
                     className="bg-background/95 shadow-xs"
-                    realistic={liveStyle === 'realistic'}
-                    onToggleRealistic={() => {
-                      const next = liveStyle === 'realistic' ? 'shaded_edges' : 'realistic'
-                      if (openView && !showDrawing) {
-                        if (canEdit) {
-                          submitWithUndo({ type: 'set_view_properties', viewId: openView.id, props: { visualStyle: next } }, `set ${openView.name} visual style to ${next}`)
-                        } else {
-                          viewer?.setVisualStyle(next)
-                        }
-                      } else {
-                        setFreeVisualStyle(next)
-                      }
-                    }}
+                    realistic={drawnRealistic}
+                    onToggleRealistic={toggleRealistic}
                     renderQuality={renderQuality}
                     onRenderQualityChange={handleRenderQualityChange}
                     onExportGlb={viewer?.exportGlb ? handleExportGlb : undefined}
@@ -6145,9 +6155,14 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
           }}
           channel={syncChannel}
           store={modelStore}
-          {...(selection?.kind === 'authored' && selection.element.kind === 'wall' ? {
-            playback: { wallId: selection.element.id, connected: socketLive, historySupported: syncChannel?.revisionReadsAvailable() ?? false, confirmedHead: readConfirmedHead },
-          } : {})}
+          playback={selectedIds.length > 0 ? {
+            selectedIds,
+            wallId: selection?.kind === 'authored' && selection.element.kind === 'wall' ? selection.element.id : undefined,
+            connected: socketLive,
+            historySupported: syncChannel?.revisionReadsAvailable() ?? false,
+            stagesSupported: sessionRef.current?.serverFeatures()?.includes(CONSTRUCTION_STAGES_FEATURE) ?? false,
+            confirmedHead: readConfirmedHead,
+          } : undefined}
         />
       ) : null}
       {historyDialog === 'responsibilities' && model ? (

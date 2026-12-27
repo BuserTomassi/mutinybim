@@ -181,6 +181,16 @@ describe("hvac_system_schematic port tags", () => {
 });
 
 describe("Showcase M-213", () => {
+  it("places the planned condensate chain on the same sheet at its printed size", () => {
+    const diagram = view(showcase, "view-m213-cd");
+    const vp = viewport(showcase, "vp-m213-cd");
+    expect(vp.size).toEqual(frameForViewport(showcase, vp, diagram).size);
+    const text = diagramItemsOf(showcase.elements, diagram, "imperial")
+      .flatMap((item) => item.note?.paragraphs.flatMap((p) => p.runs.map((r) => r.text)) ?? [])
+      .join(" ").replace(/\s+/g, " ");
+    for (const label of ["PAN-1", "TRAP-1", "IW-1", "CD 1 in", "CD Indirect discharge"]) expect(text).toContain(label);
+  });
+
   it("places two typical-floor schematics from the size they print at, inside the border, with a clean proof", () => {
     for (const [vpId, viewId] of [["vp-m213-unit-a-schematic", "view-m213-unit-a-schematic"], ["vp-m213-unit-b-schematic", "view-m213-unit-b-schematic"]] as const) {
       const vp = viewport(showcase, vpId);

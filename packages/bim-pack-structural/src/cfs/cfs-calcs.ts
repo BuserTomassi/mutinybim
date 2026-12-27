@@ -13,7 +13,7 @@ import { cfsMemberSchema, cfsSelectSchema, checkCfsMember, selectCfsSection, typ
 export const CFS_REVIEW =
   "A design aid, not a finding of compliance. It checks one simply supported lipped C-section to AISI S100-16 (reaffirmed 2020) with Supplement 2 by the Effective Width Method. Compare the loads, material, bracing and results with the project's own calculations before relying on them.";
 export const CFS_NOT_CHECKED =
-  "Not checked: twist together with an axial load or with bending both ways, what stands behind the stated bracing, fire, corrosion, and connections. More spans, built-up members, headers, track, uplift, shear walls and strap-braced walls are their own calculations.";
+  "Not checked: twist together with an axial load or with bending both ways unless twist.combined asks for it, what stands behind the stated bracing, fire, corrosion, and connections. More spans, built-up members, headers, track, uplift, shear walls and strap-braced walls are their own calculations.";
 
 const NOT_CHECKED_ISSUES: CalcIssue[] = [CFS_REVIEW, CFS_NOT_CHECKED].map((message) => ({ severity: "info", message, cite: [] }));
 

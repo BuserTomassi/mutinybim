@@ -5,7 +5,7 @@ import { firstKeptHit } from "./crop-box";
 import { standsAcross, supportAcross } from "./footing";
 import { placeOfHit } from "./solid-batch";
 import type { HandHold } from "./walk-grip";
-import { clearAhead, findHold, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Ledge, type Standing } from "./walk-climb";
+import { clearAhead, findHold, findLeanBeyond, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Leans, type Ledge, type Standing } from "./walk-climb";
 import { WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
 import { GAME_WALK_ACTIONS, isTyping, walkKeyOf, type WalkKey } from "./walk-keys";
 import { wheelMagnification, WheelSourceTracker, WHEEL_STREAM_GAP_MS } from "./wheel-zoom";
@@ -473,6 +473,8 @@ function movementKeyFromCode(code: string): WalkKey | null {
 
 /** How much of a line of sight is tested at once. */
 const LOOK_STRETCH_M = 16;
+/** As far away as a walker can point at something. */
+export const POINT_REACH_M = 200;
 
 /**
  * First-person game-style architectural walkthrough controller.
@@ -512,6 +514,7 @@ export class GameWalkController {
   /** The key that carried a walker over an edge onto a ladder goes on taking them down until it comes up. */
   private climbDown = false;
   private climbable: Climbable | undefined;
+  private readonly nextAt = new THREE.Vector3();
   private onFlight: ((active: boolean) => void) | null = null;
   private draggingLook = false;
   private lastDragX = 0;
@@ -686,14 +689,28 @@ export class GameWalkController {
     return undefined;
   }
 
+  /** The spot the walker's eyes look straight at, as far as pointing reaches. */
+  aimedAt(planes: readonly THREE.Plane[]): THREE.Vector3 | undefined {
+    const { camera } = this;
+    return camera ? this.firstHit(camera.getWorldDirection(new THREE.Vector3()), POINT_REACH_M, { near: camera.near, planes })?.point : undefined;
+  }
+
   /** Changes each time the collider index is built. */
   colliderBuild(): number {
     return this.spatialIndex.builds;
   }
 
+  /** Read more of what stands further off into the index, nearest first, while there is time. What is near is read when it is needed. True once all is in. */
+  readAhead(more: () => boolean): boolean {
+    if (!this.active || !this.camera || this.collidersDirty) return true;
+    return this.spatialIndex.openNearest(this.camera.position.x, this.camera.position.z, more);
+  }
+
   /** Mark static collider geometry stale so the 2D spatial hash rebuilds lazily on the next step. */
   invalidateColliders(): void {
     this.collidersDirty = true;
+    // Pointing can rebuild the index before the next step checks a climber's hold.
+    this.holdChecked = false;
     this.groundSettled = false;
   }
 
@@ -738,13 +755,21 @@ export class GameWalkController {
   /** A scripted part can start or stop moving while a door is in use. */
   setDoorMovers(doors: readonly THREE.Mesh[]): void {
     this.doorMovers = doors;
-    this.spatialIndex.setMovers([...this.partMovers, ...doors]);
+    this.setMovers(this.partMovers);
+  }
+
+  private leaning: readonly THREE.Mesh[] = [];
+  /** What people stood up somewhere in this walk, met and climbed where it leans. */
+  setLeaning(leaning: readonly THREE.Mesh[]): void {
+    this.leaning = leaning;
+    this.setMovers(this.partMovers);
+    this.unsettle();
   }
 
   /** Parts now moving, tested where they are on every probe (`ColliderSpatialIndex.setMovers`). */
   setMovers(movers: readonly THREE.Mesh[]): void {
     this.partMovers = movers;
-    this.spatialIndex.setMovers(this.doorMovers.length ? [...movers, ...this.doorMovers] : movers);
+    this.spatialIndex.setMovers(this.doorMovers.length + this.leaning.length > 0 ? [...movers, ...this.doorMovers, ...this.leaning] : movers);
   }
 
   /** The floor under the walker may have moved: look again, even if they stand still. */
@@ -754,12 +779,21 @@ export class GameWalkController {
 
   /** What a ray from near this point could touch. Targets can stand in for part of a mesh, so read `userData`. */
   collidersNear(x: number, z: number, radius: number): THREE.Object3D[] {
-    // A rider skips advance(), which normally refreshes this index after a model edit.
-    if (this.riding && this.collidersDirty && this.getColliders) {
-      this.spatialIndex.rebuild(this.getColliders());
-      this.collidersDirty = false;
-    }
+    this.refreshRider();
     return this.spatialIndex.query(x, z, radius);
+  }
+
+  /** What stands near this point, as it was drawn (`colliderSource`). Cheaper than `collidersNear`, for who needs no ray. */
+  drawnNear(x: number, z: number, radius: number): ReturnType<ColliderSpatialIndex["drawnNear"]> {
+    this.refreshRider();
+    return this.spatialIndex.drawnNear(x, z, radius);
+  }
+
+  /** A rider skips advance(), which normally refreshes the index after a model edit. */
+  private refreshRider(): void {
+    if (!this.riding || !this.collidersDirty || !this.getColliders) return;
+    this.spatialIndex.rebuild(this.getColliders());
+    this.collidersDirty = false;
   }
 
   /** The height of the floor at most this far under a point, null for none. One short ray at what is near. */
@@ -1306,7 +1340,6 @@ export class GameWalkController {
     if (this.collidersDirty) {
       this.spatialIndex.rebuild(colliders);
       this.collidersDirty = false;
-      this.holdChecked = false;
     }
 
     if (this.modelChanged) this.keepClear(camera.position);
@@ -1465,6 +1498,8 @@ export class GameWalkController {
   /** Pushing forward in the air: a ledge to pull up onto. Pushing forward anywhere: a ladder. Pushing over an edge: a ladder down it. */
   private reachForClimb(position: THREE.Vector3, atEdge: boolean): void {
     const forward = this.heldKeys.has("forward");
+    // They may let go of the key once they are down, and the next push takes them up again.
+    if (!forward) this.climbDown = false;
     if (!forward && !atEdge) return;
     const dir = { x: -Math.sin(this.yaw), z: -Math.cos(this.yaw) };
     if (forward && this.airborne) {
@@ -1485,7 +1520,11 @@ export class GameWalkController {
       return;
     }
     const hold = findHold(this.spatialIndex, this.climber(position, dir), this.climbable);
-    if (!hold) return;
+    if (!hold) {
+      const over = findLeanBeyond(this.spatialIndex, this.climber(position, dir), this.climbable);
+      if (over) this.stepOnto(position, dir, over);
+      return;
+    }
     // Close enough to hold on, never pushed back into whatever is behind.
     const nearer = Math.max(0, hold.distance - HOLD_DISTANCE_M);
     const to = new THREE.Vector3(position.x + dir.x * nearer - dir.z * hold.aside, this.footY, position.z + dir.z * nearer + dir.x * hold.aside);
@@ -1504,6 +1543,20 @@ export class GameWalkController {
     at.set(at.x + dir.x * nearer - dir.z * hold.aside, this.footY - 0.9, at.z + dir.z * nearer + dir.x * hold.aside);
     this.climbDown = this.heldKeys.has("forward");
     this.glide(position, at, 0.6, { hold: { ...hold, distance: hold.distance - nearer }, dir });
+  }
+
+  /** Turn round and step out past the top of something that leans up to this edge, onto it. */
+  private stepOnto(position: THREE.Vector3, out: Facing, { distance, leans }: { readonly distance: number; readonly leans: Leans }): void {
+    const dir = { x: leans.forward.x, z: leans.forward.z };
+    const footY = this.footY - 0.9;
+    const beyond = distance + 0.9;
+    const at = new THREE.Vector3(position.x + out.x * beyond, 0, position.z + out.z * beyond);
+    const hold = findHold(this.spatialIndex, this.climber(at, dir, footY), this.climbable, 1.2);
+    if (!hold) return;
+    const nearer = hold.distance - HOLD_DISTANCE_M;
+    at.set(at.x + dir.x * nearer - dir.z * hold.aside, footY, at.z + dir.z * nearer + dir.x * hold.aside);
+    this.climbDown = this.heldKeys.has("forward");
+    this.glide(position, at, 0.7, { hold: { ...hold, distance: HOLD_DISTANCE_M }, dir });
   }
 
   /** Up over a ledge, going where it goes meanwhile. */
@@ -1552,11 +1605,14 @@ export class GameWalkController {
     const want = Number(forward) * (this.climbDown ? -1 : 1) - Number(this.heldKeys.has("back"));
     if (want === 0) return;
     const travel = this.config.ladderSpeedMps * (this.sprinting ? 1.8 : 1) * Math.min(3, this.speedScale) * dt;
+    const lean = hold.part?.leans?.perM ?? 0;
     if (want > 0) {
-      const ledge = findLedge(this.spatialIndex, this.climber(position, dir), { minY: this.footY + 0.15, maxY: this.footY + this.airReach() });
+      const ledge = findLedge(this.spatialIndex, this.climber(position, dir), { minY: this.footY + 0.15, maxY: this.footY + this.airReach() }, hold.part?.leans);
       if (ledge) return this.pullUp(position, ledge);
       if (this.verticalHit(position, this.footY + this.currentEyeHeight + HEAD_CLEARANCE_M, travel)) return;
-      if (holds(this.spatialIndex, this.climber(position, dir, this.footY + travel), hold, this.climbable)) this.footY += travel;
+      if (!holds(this.spatialIndex, this.climber(this.along(position, dir, travel * lean), dir, this.footY + travel), hold, this.climbable)) return;
+      this.footY += travel;
+      position.copy(this.along(position, dir, travel * lean));
       return;
     }
     const floor = resolveGroundHeight(position, this.footY, colliders, 0.05, this.spatialIndex);
@@ -1566,9 +1622,14 @@ export class GameWalkController {
       return this.land();
     }
     this.footY -= travel;
+    position.copy(this.along(position, dir, -travel * lean));
     // The run ends above the floor: drop the rest.
     if (!holds(this.spatialIndex, this.climber(position, dir, this.footY - 0.8), hold, this.climbable)
       && !holds(this.spatialIndex, this.climber(position, dir), hold, this.climbable)) this.letGo();
+  }
+
+  private along(position: THREE.Vector3, dir: Facing, by: number): THREE.Vector3 {
+    return this.nextAt.set(position.x + dir.x * by, position.y, position.z + dir.z * by);
   }
 
   private land(): void {

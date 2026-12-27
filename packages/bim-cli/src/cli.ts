@@ -50,6 +50,10 @@ export interface MutinyIo {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Asks the person at the terminal (`mutiny agent --approve ask`); "unavailable" when there is no terminal. */
   ask?(question: string): Promise<"yes" | "no" | "unavailable">;
+  /** Loads a listed opt-in add-on for `mutiny doctor --probe-opt-in-addons`; absent: an ordinary import. */
+  importModule?(name: string): Promise<unknown>;
+  /** Whether the folder holding a file takes new files, asked without writing one; absent: `mutiny doctor` doesn't ask. */
+  folderAccess?(file: string): Promise<"permitted" | "denied" | "read_only" | "unknown">;
 }
 
 export const USAGE = `usage: mutiny <command> [options]   (add --json to any command for one JSON answer on stdout)
@@ -73,6 +77,7 @@ export const USAGE = `usage: mutiny <command> [options]   (add --json to any com
 
   new <file> [--example <name>] [--force]       make a model file: one empty level, or what an example script builds
   info <file>                                   what the model holds: levels, sheets, element counts, open issues
+  doctor [<file>] [--probe-opt-in-addons]       why the CLI or a model file won't open; read only, changes nothing
   query <file> [--kind a,b] [--level <name>] [--ids a,b] [--limit n]
                                                 elements with the facts an agent plans an edit from
   federation prepare <plan.json> [--previous <milestone.json>]
@@ -91,7 +96,10 @@ export const USAGE = `usage: mutiny <command> [options]   (add --json to any com
   score import <file.ifc> [--out <score.json>] [--against <before.json>] [--no-shapes]
                                                 how an IFC file comes in, per object: native, redrawn or linked and why, and how
                                                 far each native body is from the original (10 mm, 2%); exit 1 when worse than --against
-  score compare <before.json> <after.json>      exit 1 when a number got worse
+  score round-trip <file.ifc> [--out <score.json>] [--against <before.json>] [--export <new.ifc>] [--no-mesh-files]
+                                                what is left of an IFC file after import and export, per object, by GlobalId;
+                                                exit 1 when worse than --against
+  score compare <before.json> <after.json>      two scores of one kind; exit 1 when a number got worse
   export quantities <file> --sheet <number | id> --schedule <view id> --revision <n>
                                                 --out <file.zip> [--snapshot-sha256 <hash>]
   export quantities <file> --selection <pairs.json> --revision <n> --out <file.zip>
@@ -106,6 +114,7 @@ export const USAGE = `usage: mutiny <command> [options]   (add --json to any com
     --current-dxf <file.dxf> --current-dxf-id <id> --current-pdf <file.pdf> --current-pdf-id <id>
                                                 reopen exact originals and pinned PDF pages without editing or copying any file
   plot-receipt <author.pdf> --expect <review.json> [--out <receipt.json>]
+  pack help                                     make a data pack: init, test, build, key, sign (ML-DSA-87), verify, publish
   template help                                 preview a value-free reference template or scaffold a new workspace
   variants help                                prepare two restricted review PDFs from one retained snapshot
   intake help                                   read the project intake board or preview a discipline brief
@@ -116,6 +125,8 @@ export const USAGE = `usage: mutiny <command> [options]   (add --json to any com
                                                 the environment variable the endpoint file names; ask: you approve each edit
   audience-preflight <request.json> [--receipt <digest> --out <new-local-dir>]
   title-block-review <original.pdf> --expect <review.json>
+  conformance --profile pack|kit|interchange [--target <path>] [--only <name,name>]
+                                                the conformance suite: one result per check, exit 1 on any failure
   examples                                      the example scripts \`new --example\` and \`run\` take`;
 
 /** The command was understood and can't be done as asked: the message says why and what to do. */
@@ -392,21 +403,22 @@ async function cmdCheck(io: MutinyIo, p: Parsed, out: Out): Promise<number> {
 async function cmdSiteClashes(io: MutinyIo, p: Parsed, out: Out): Promise<number> {
   const [first, second] = p.positional;
   const flags = ["first-sha256", "second-sha256", "first-ids", "second-ids", "search-mm"];
-  if (!first || !second || p.positional.length !== 2 || flags.some((key) => !p.named.get(key)) ||
+  const firstIds = p.named.get("first-ids"), secondIds = p.named.get("second-ids");
+  if (!first || !second || !firstIds || !secondIds || p.positional.length !== 2 || flags.some((key) => !p.named.get(key)) ||
     [...p.named.keys()].some((key) => !flags.includes(key) && key !== "section-z-mm") || [...p.on].some((flag) => flag !== "json")) {
     throw new UsageError("Use mutiny site-clashes with two saved models, their source hashes, both sets of element IDs, and a search distance in millimetres.");
   }
   const { payloadDigest } = await import("@permitzip/bim-kernel");
   const { compareSharedSiteClashes } = await import("@permitzip/bim-lint");
   const { parseModelFile } = await import("./model-file");
-  async function reopen(path: string, label: "first" | "second") {
+  async function reopen(path: string, label: "first" | "second", ids: string) {
     const bytes = await io.readFileIfExists(path);
     if (!bytes) throw new Refusal(`The selected ${label} model is unavailable.`);
     const digest = payloadDigest(bytes);
     if (digest !== p.named.get(`${label}-sha256`)) throw new Refusal(`The ${label} model bytes do not match the selected source hash.`);
-    return { digest, model: parseModelFile(decode(bytes), path), ids: p.named.get(`${label}-ids`)!.split(",").map((id) => id.trim()) };
+    return { digest, model: parseModelFile(decode(bytes), path), ids: ids.split(",").map((id) => id.trim()) };
   }
-  const [a, b] = await Promise.all([reopen(first, "first"), reopen(second, "second")]);
+  const [a, b] = await Promise.all([reopen(first, "first", firstIds), reopen(second, "second", secondIds)]);
   try {
     const section = p.named.get("section-z-mm");
     const result = compareSharedSiteClashes(a.model, b.model, a.ids, b.ids, Number(p.named.get("search-mm")),
@@ -426,7 +438,12 @@ async function cmdReview(io: MutinyIo, p: Parsed, out: Out): Promise<number> {
   }
   const flags = ["retained-dxf", "retained-dxf-id", "retained-pdf", "retained-pdf-id", "current-dxf", "current-dxf-id", "current-pdf", "current-pdf-id"];
   for (const flag of p.named.keys()) if (!flags.includes(flag)) throw new UsageError(`--${flag} is not a drawing review option.`);
-  for (const flag of flags) if (!p.named.get(flag)?.trim()) throw new UsageError(`--${flag} is required for drawing review.`);
+  const given = (flag: string): string => {
+    const value = p.named.get(flag);
+    if (!value?.trim()) throw new UsageError(`--${flag} is required for drawing review.`);
+    return value;
+  };
+  for (const flag of flags) given(flag);
   async function bytes(path: string) {
     const data = await io.readFileIfExists(path);
     if (!data) throw new Refusal(`The selected archive file is unavailable: ${path}`);
@@ -434,12 +451,12 @@ async function cmdReview(io: MutinyIo, p: Parsed, out: Out): Promise<number> {
   }
   async function openPair(modelPath: string, label: "retained" | "current") {
     const [modelBytes, dxf, pdf] = await Promise.all([
-      bytes(modelPath), bytes(p.named.get(`${label}-dxf`)!), bytes(p.named.get(`${label}-pdf`)!),
+      bytes(modelPath), bytes(given(`${label}-dxf`)), bytes(given(`${label}-pdf`)),
     ]);
     return {
       modelPath, modelBytes,
-      dxf: { underlayId: p.named.get(`${label}-dxf-id`)!, bytes: dxf },
-      pdf: { underlayId: p.named.get(`${label}-pdf-id`)!, bytes: pdf },
+      dxf: { underlayId: given(`${label}-dxf-id`), bytes: dxf },
+      pdf: { underlayId: given(`${label}-pdf-id`), bytes: pdf },
     };
   }
   const [before, after] = await Promise.all([openPair(retained, "retained"), openPair(current, "current")]);
@@ -466,7 +483,9 @@ async function cmdExport(io: MutinyIo, p: Parsed, out: Out, remote?: ModelState)
     const target = p.named.get("out");
     const revision = p.named.get("revision") ?? "";
     const snapshotSha256 = p.named.get("snapshot-sha256");
-    if (!file || (selection !== undefined ? !selection.trim() || sheet !== undefined || viewId !== undefined : !sheet || !viewId) ||
+    const source = selection === undefined ? (sheet && viewId ? { sheet, viewId } : undefined)
+      : selection.trim() && sheet === undefined && viewId === undefined ? { selection } : undefined;
+    if (!file || !source ||
         !target || !/\.zip$/i.test(target) || !/^\d+$/.test(revision) ||
         !Number.isSafeInteger(Number(revision)) || (snapshotSha256 !== undefined && !/^[0-9a-f]{64}$/.test(snapshotSha256))) {
       throw new UsageError("mutiny export quantities <file> (--sheet <number | id> --schedule <view id> | --selection <pairs.json>) --revision <n> --out <file.zip> [--snapshot-sha256 <hash>]");
@@ -476,13 +495,18 @@ async function cmdExport(io: MutinyIo, p: Parsed, out: Out, remote?: ModelState)
     const model = await readModel(io, file);
     const snapshot = { revision: Number(revision), ...(snapshotSha256 === undefined ? {} : { snapshotSha256 }) };
     const { makeQuantityPackage, makeQuantityPackageSet, readQuantityPackageSelection } = await import("./quantity-package");
-    const picked = selection ? readQuantityPackageSelection(await io.readFile(selection)) : undefined;
-    const packed = picked ? await makeQuantityPackageSet(model, { ...snapshot, selections: picked }) :
-      await makeQuantityPackage(model, { ...snapshot, sheet: sheet!, viewId: viewId! });
+    let packed: Awaited<ReturnType<typeof makeQuantityPackage | typeof makeQuantityPackageSet>>;
+    let contents: string;
+    if (source.selection !== undefined) {
+      const picked = readQuantityPackageSelection(await io.readFile(source.selection));
+      packed = await makeQuantityPackageSet(model, { ...snapshot, selections: picked });
+      contents = `${plural(picked.length, "sheet/schedule pair")} from revision ${model.revision}`;
+    } else {
+      packed = await makeQuantityPackage(model, { ...snapshot, ...source });
+      contents = `quantity workbook, drawing and report for ${source.sheet}, revision ${model.revision}`;
+    }
     if (!await io.writeNewFile(target, packed.bytes)) throw new Refusal(`${target} is already there. Choose another filename.`);
-    out({ status: "written", file: target, receipt: packed.receipt }, picked
-      ? `Wrote ${target}: ${plural(picked.length, "sheet/schedule pair")} from revision ${model.revision}.`
-      : `Wrote ${target}: quantity workbook, drawing and report for ${sheet}, revision ${model.revision}.`);
+    out({ status: "written", file: target, receipt: packed.receipt }, `Wrote ${target}: ${contents}.`);
     return 0;
   }
   if (format !== "ifc") throw new UsageError("mutiny export ifc <file> --out <file.ifc>, or mutiny export quantities.");
@@ -529,7 +553,7 @@ async function cmdRender(io: MutinyIo, p: Parsed, out: Out, remote?: ModelState)
   const sheet = sheets.find((s) => s.id.toLowerCase() === want) ?? sheets.find((s) => s.number.toLowerCase() === want);
   if (!sheet) throw new Refusal(sheets.length > 0 ? `${file} has no sheet ${which ?? "(none named)"}. Its sheets: ${sheets.map((s) => `${s.number} (${s.title})`).join(", ")}.` : `${file} has no sheets yet.`);
   const ext = (target.match(/\.([a-z]+)$/i)?.[1] ?? "").toLowerCase();
-  const scene = () => buildSheetSceneFor(model, sheet.id, { projectName: model.modelId, projectNumber: "", firmName: "" });
+  const scene = () => buildSheetSceneFor(model, sheet.id, { projectName: "" });
   let bytes: Uint8Array;
   if (ext === "svg") bytes = encode(sceneToSvg(scene()));
   else if (ext === "png") {
@@ -600,7 +624,7 @@ async function cmdExamples(out: Out): Promise<number> {
 
 /** Local commands that read or make a model after parsing flags. The two
  * servers install before starting. Remote commands first check the grant. */
-const MODEL_COMMANDS: ReadonlySet<string> = new Set(["check", "export", "federation", "info", "new", "query", "render", "review", "run", "score", "site-clashes"]);
+const MODEL_COMMANDS: ReadonlySet<string> = new Set(["check", "conformance", "export", "federation", "info", "new", "query", "render", "review", "run", "score", "site-clashes"]);
 
 // The kernel carries no trade: install the add-ons before reading any model.
 async function prepareModel(): Promise<void> {
@@ -628,6 +652,18 @@ export async function runModelCommand(argv: readonly string[], io: MutinyIo): Pr
       } catch (err) {
         if (err instanceof AgentUsageError) throw new UsageError(err.message);
         if (err instanceof AgentRefusal) throw new Refusal(err.message);
+        throw err;
+      }
+    }
+    if (command === "pack") {
+      await prepareModel();
+      const { PackRefusal, PackUsageError, runPackCommand } = await import("./pack-sdk");
+      const { PackageFormatError, RegistryError } = await import("@permitzip/bim-library");
+      try {
+        return await runPackCommand(rest, io);
+      } catch (err) {
+        if (err instanceof PackUsageError) throw new UsageError(`${err.message}\n\nRun mutiny pack help for every pack command.`);
+        if (err instanceof PackRefusal || err instanceof RegistryError || err instanceof PackageFormatError) throw new Refusal(err.message);
         throw err;
       }
     }
@@ -714,6 +750,8 @@ export async function runModelCommand(argv: readonly string[], io: MutinyIo): Pr
       }
       case "score":
         return await (await import("./import-score")).runScoreCommand(io, parsed, out);
+      case "conformance":
+        return await (await import("./conformance")).runConformanceCommand(io, parsed, out);
       case "examples":
         return await cmdExamples(out);
       default:

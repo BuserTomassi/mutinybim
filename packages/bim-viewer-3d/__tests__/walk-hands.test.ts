@@ -1,13 +1,17 @@
 /** @mutinybim-bare-kernel Local first-person overlay geometry. */
 import * as THREE from "three";
 import { fingerFrames, graspFor, REST_POSE, thumbFrames, type GripKind, type HandGrip, type HandHold, type HandPose } from "../src/walk-grip";
-import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, handShape, PALM, THUMB, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
+import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, PALM, THUMB, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
+import { madeHands } from "./made-hands";
 import { HandBones } from "../src/walk-hand-rig";
 import { SunCsmController } from "../src/csm-shadows";
 import { ARM_REACH_M, CONTACT_SECONDS, WalkHands } from "../src/walk-hands";
 
 const EYE = 1.65;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+// A walk shows its hands once their shape is made. These tests are about what comes after.
+beforeAll(() => { madeHands(); });
 
 function rig(reduced: boolean | (() => boolean) = false, fov = 45) {
   const scene = new THREE.Scene();
@@ -158,6 +162,14 @@ test("the hand on the free side is the one that goes, or else the nearer", () =>
   expect(goes(v(0.3, 1.05, -0.6))).toBe("right");
   expect(goes(v(-0.3, 1.05, -0.6))).toBe("left");
   expect(goes(v(0, 1.05, -0.6))).toBe("right");
+});
+
+test("a distant grip on a carried part keeps the wrist within 1.45 m of the eye", () => {
+  const { hands, camera, step, bone } = rig();
+  const part = hold("carry", v(0.18, 1.3, -2), { out: v(1, 0, 0), along: v(0, 0, 1) }, Infinity);
+  step(0.4, () => hands.keep([null, part], camera));
+  const wrist = v(0, 0, 0).setFromMatrixPosition(bone(1, FOREARM));
+  expect(wrist.distanceTo(camera.position)).toBeCloseTo(1.45, 3);
 });
 
 test("two hands keep hold of one thing until there is nothing to hold", () => {
@@ -387,6 +399,18 @@ test("a hand lets go of what swings behind the walker or out of reach", () => {
     held.frame.position.copy(gone);
     step(0.6);
     expect(step(0.02)).toBe(false);
+  }
+});
+
+test("a slow first frame releases the current button when reduced motion shortens the press", () => {
+  const { hands, camera, palm, step } = rig(true);
+  for (const x of [0.1, 0.35]) {
+    const button = hold("press", v(x, 1.3, -0.5));
+    hands.take(button, camera);
+    // One viewer frame can outlast the 0.24 s press. Exercise both a fresh and a reused hand.
+    hands.step(camera, 0.25, false);
+    expect(palm(1, button).distanceTo(heldAt(button))).toBeLessThan(0.004);
+    expect(step(0.2)).toBe(false);
   }
 });
 
@@ -625,7 +649,7 @@ test("the sun's cascades light the gloves and leave their shader as it was", () 
 });
 
 test("the grip is on the palm and the fingertips, and off the back of the hand", () => {
-  const { grip, joint, normal, position, zone } = handShape();
+  const { grip, joint, normal, position, zone } = madeHands();
   const share = (of: (i: number) => boolean) => {
     const on = Array.from(zone.keys()).filter((i) => zone[i] === HAND_ZONES.fabric && of(i));
     return on.filter((i) => (grip[i] ?? 0) > 0).length / on.length;
@@ -645,7 +669,7 @@ test("hands take no picks, wear a walker's colours, and leave nothing behind", (
   hands.wear({ hand: new THREE.Color(0, 0, 1), sleeve: new THREE.Color(0, 1, 0) });
   for (let i = 0; i < color.count; i += 97) expect(color.getX(i)).toBe(0);
   hands.wear(null);
-  expect(color.getX(handShape().zone.indexOf(HAND_ZONES.panel))).toBeGreaterThan(0);
+  expect(color.getX(madeHands().zone.indexOf(HAND_ZONES.panel))).toBeGreaterThan(0);
   const release = jest.spyOn(mesh.geometry, "dispose");
   hands.dispose();
   expect(scene.children).toHaveLength(0);
@@ -654,7 +678,7 @@ test("hands take no picks, wear a walker's colours, and leave nothing behind", (
 
 test("the glove keeps its plates, cuff and neon trim in any colours, and each plate rides on one bone", () => {
   const { scene, hands, mesh } = rig();
-  const { zone, skinWeight, skinIndex } = handShape();
+  const { zone, skinWeight, skinIndex } = madeHands();
   const color = mesh.geometry.getAttribute("color");
   const lightest = (on: HandZone) => {
     const out = new THREE.Color(0, 0, 0), c = new THREE.Color();

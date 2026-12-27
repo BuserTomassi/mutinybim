@@ -8,6 +8,7 @@ import {
   type CfsHole, type CfsMaterial, type CfsStrength,
 } from "./cfs-strength";
 
+import { bimomentStrength, twistDemand } from "./cfs-twist-combined";
 import { flangeShear, twistFactor, weakAxisBending, weakSection } from "./cfs-weak-axis";
 
 /**
@@ -86,7 +87,11 @@ export const cfsMemberSchema = z.strictObject({
     fcrdKsi: inches.optional(), servicePlf: z.number().finite().nonnegative().optional(), source: words,
   }).optional(),
   /** Where the uniform load lands on the flange, from the middle of the web, positive toward the lips. It twists the member between the braces against twist. */
-  twist: z.strictObject({ offsetIn: z.number().finite().min(-6).max(6), source: words }).optional(),
+  twist: z.strictObject({
+    offsetIn: z.number().finite().min(-6).max(6), source: words,
+    /** Section H4 stops at bending with twist. With this, twist with compression or with bending both ways is analyzed under Section A1.2(c); `source` says who chose that. */
+    combined: z.strictObject({ source: words }).optional(),
+  }).optional(),
   /** Count the yield strength the bends gain in rolling, S100 A3.3.2, where the section is eligible. */
   coldWork: z.strictObject({ source: words }).optional(),
   /** Sheathing on both flanges as the brace, S240-15 B1.2.2: the same on both, or design for the weaker. */
@@ -172,10 +177,13 @@ export function checkCfsMember(input: CfsMemberParsed): CfsMemberResult | { refu
   const shearStrength = webShear(shape, m, hole);
   const ma = moment > 0 ? add("bending", "Strong-axis bending", "lbf.ft", moment, bending, 1000 / 12) : null;
   const va = shear > 0 ? add("shear", "Shear", "lbf", shear, shearStrength) : null;
+  let twistWithMore: string | null = null;
   if (input.twist && w > 0) {
     const label = "Bending with twist";
     const open = (reason: string): CfsStrength => ({ ok: false, clause: "H4", reason });
-    if (input.weakAxis) add("twist", label, "lbf.ft", moment, open("Section H4 does not cover twist with bending both ways. Load the member through its shear center, or analyze it."), 1000 / 12);
+    const more = input.twist.combined;
+    if (more && axial >= 0 && (axial > 0 || input.weakAxis)) twistWithMore = more.source;
+    else if (input.weakAxis) add("twist", label, "lbf.ft", moment, open("Section H4 does not cover twist with bending both ways. Load the member through its shear center, or analyze it."), 1000 / 12);
     else if (axial !== 0) add("twist", label, "lbf.ft", moment, open("Section H4 does not cover twist with an axial load. Load the member through its shear center, or analyze it."), 1000 / 12);
     else if (!bracedLocal.ok) add("twist", label, "lbf.ft", moment, bracedLocal, 1000 / 12);
     else {
@@ -242,6 +250,27 @@ export function checkCfsMember(input: CfsMemberParsed): CfsMemberResult | { refu
   if (axial === 0 && weak && weak.ma !== null && ma !== null) {
     const ratio = moment / ma + weak.moment / weak.ma;
     checks.push({ key: "both_ways", label: "Bending both ways", status: ratio <= 1 ? "ok" : "over", demand: ratio, capacity: 1, unit: "1", ratio, clause: "H1.2", how: "the sum of the two, with no axial load" });
+  }
+  if (twistWithMore !== null && input.twist) {
+    const label = axial > 0 ? "Compression and bending with twist" : "Bending both ways with twist";
+    const strong = bending.ok ? availableStrength(bending, method) : null;
+    const column = axial > 0 ? axialCompression(shape, forAxial.m, { lxIn: L, lyIn, ltIn }, { hole, kPhi }) : null;
+    // The twist can press either edge, so the weaker way stands.
+    const ways = (["web", "tips"] as const).map((face) => weakAxisBending(shape, m, { side: face, lxIn: L, ltIn, ...(hole ? { hole } : {}), ...(side?.fcrdKsi ? { fcrdKsi: side.fcrdKsi } : {}) }));
+    const warping = bimomentStrength(shape, m, hole);
+    const reason = [bending, column, ...ways, warping].flatMap((x) => (x && !x.ok ? [x.reason] : []))[0];
+    if (reason !== undefined || strong === null || !warping.ok) checks.push({ key: "twist", label, status: "unsupported", demand: null, capacity: null, unit: "1", ratio: null, clause: "A1.2(c)", how: reason ?? "A strength it needs isn't known." });
+    else {
+      const d = twistDemand(shape, { alpha: method === "ASD" ? 1.6 : 1, axial, moment, perIn: w, offsetIn: input.twist.offsetIn, weakMoment: weak?.moment ?? 0, weakSpanIn: side?.spanIn ?? 0, lxIn: L, lyIn, ltIn, ...(hole ? { hole } : {}) });
+      const across = Math.min(...ways.map((x) => (x.ok ? availableStrength(x, method) : 0)));
+      const twisting = method === "ASD" ? warping.nominal / 2 : warping.nominal * 0.8;
+      const parts = d && [column?.ok ? axial / availableStrength(column, method) : 0, d.strong / strong, d.weak / across, d.bimoment / twisting];
+      const ratio = parts ? parts.reduce((a, b) => a + b, 0) : Infinity;
+      checks.push({
+        key: "twist", label, status: ratio <= 1 ? "ok" : "over", demand: ratio, capacity: 1, unit: "1", ratio, clause: "A1.2(c)",
+        how: `a second-order analysis, not a provision of S100: Section H4 stops at bending with twist. Chosen by ${twistWithMore}. ${d && parts ? `Compression ${parts[0]?.toFixed(2)}, strong axis ${parts[1]?.toFixed(2)}, weak axis ${parts[2]?.toFixed(2)}, warping ${parts[3]?.toFixed(2)}. Twist ${((d.twistRad * 180) / Math.PI).toFixed(1)} degrees, grown ${d.grown.toFixed(2)} times` : "The member buckles before it carries this"}`,
+      });
+    }
   }
   if (va !== null && bracedLocal.ok) {
     const mao = availableStrength(bracedLocal, method);
@@ -370,6 +399,8 @@ export const cfsScrewSchema = z.strictObject({
   /** Center to center, and center to the nearest edge or end, as detailed. */
   spacingIn: inches.optional(),
   edgeIn: inches.optional(),
+  /** Center to the end the shear pushes each sheet's screws toward. Left out, `edgeIn`, which is no farther. */
+  endIn: inches.optional(),
   loadSource: words,
   method: z.enum(["ASD", "LRFD"]),
 });
@@ -384,7 +415,7 @@ export interface CfsScrewResult extends CfsCheck {
   readonly passes: boolean;
 }
 
-/** A screwed joint, AISI S100-16 J4: shear, tension, the two together, spacing and edge distance. What has no input is named and left open. */
+/** A screwed joint, AISI S100-16 J4: shear, tearing out at the end, tension, the two together, spacing and edge distance. What has no input is named and left open. */
 export function checkCfsScrews(input: z.output<typeof cfsScrewSchema>): CfsScrewResult {
   const { head, far, screw, count, method } = input;
   const joint: CfsCheck[] = [];
@@ -401,6 +432,13 @@ export function checkCfsScrews(input: z.output<typeof cfsScrewSchema>): CfsScrew
   };
   const v = screwShear(head, far, { diameterIn: screw.diameterIn, nominalShearKip: screw.nominalShearLb / 1000 });
   const shear = add("screws", "Screws in shear", input.shearLb, v);
+  const end = input.endIn ?? input.edgeIn;
+  if (input.shearLb > 0 && end !== undefined) {
+    // Every screw is taken as the last before the end. Two shear planes from each hole, in the weaker sheet.
+    const clear = Math.max(0, end - screw.diameterIn / 2);
+    const nominal = 0.6 * 2 * clear * Math.min(head.thicknessIn * head.fuKsi, far.thicknessIn * far.fuKsi);
+    add("tear_out", "Steel tearing out past the screws", input.shearLb, { ok: true, nominal, safety: 3, phi: 0.5, mode: `shear rupture, ${clear.toFixed(2)} in clear`, clause: "J6.1", notes: [] });
+  }
   const T = input.tensionLb;
   if (T > 0) {
     const pull = screwTension(head, far, { diameterIn: screw.diameterIn, headIn: screw.headIn ?? 0, nominalTensionKip: (screw.nominalTensionLb ?? 0) / 1000 });

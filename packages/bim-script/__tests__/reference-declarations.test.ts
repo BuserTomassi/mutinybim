@@ -7,7 +7,7 @@
 import { runInNewContext } from "node:vm";
 import { API, ModuleKind, ScriptTarget } from "@typescript/native/sync";
 import { kitExampleSource } from "../src/example-source";
-import { DEFAULT_SETTINGS, type BimElement, type ModelState, type Revision } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, PART_HOSTING_MODES, type BimElement, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import * as kit from "@permitzip/bim-script";
 import { PROTOCOL_FEATURES, serverProtocol } from "@permitzip/bim-sync";
 import { typeCheck } from "./support/type-check";
@@ -95,6 +95,39 @@ describe("kit reference declarations and examples", () => {
         const units: string = model.ofKind("vendor.device")[0].units;
         // @ts-expect-error different literal kinds are distinct
         const wrong: "service_link" = model.ofKind("service_catalog")[0].kind;
+      `],
+    ]);
+    expect(typeCheck(files)).toEqual([]);
+  }, 120_000);
+
+  it("declares moves on a part and the values the working door example reads", () => {
+    const files = new Map<string, string>([
+      ["/kit/bim-script.d.ts", kitDeclarations()],
+      ["/ex/work-door-hardware.ts", kitExampleSource("work-door-hardware")],
+      ["/ex/moves.ts", `
+        import type { PartBuilder, UseOutcome } from "@permitzip/bim-script";
+        declare const builder: PartBuilder, result: UseOutcome;
+        builder.interaction({ id: "lever", name: "Lever", trigger: "use", moves: ["leaf"] });
+        const angle: number | string | boolean = result.values["door"]["leaf_turn"];
+        // @ts-expect-error each target is an interaction id
+        builder.interaction({ id: "lever", name: "Lever", trigger: "use", moves: [1] });
+        // @ts-expect-error parameter values are read-only
+        result.values["door"]["leaf_turn"] = 90;
+      `],
+    ]);
+    expect(typeCheck(files)).toEqual([]);
+  }, 120_000);
+
+  it("declares every mounting parts.hosting can answer, and no other", () => {
+    const files = new Map<string, string>([
+      ["/kit/bim-script.d.ts", kitDeclarations()],
+      ["/ex/mountings.ts", `
+        import { parts, type ScriptContext } from "@permitzip/bim-script";
+        declare const ctx: ScriptContext;
+        const mode = parts.hosting(ctx, "type").mode;
+        ${PART_HOSTING_MODES.map((m) => `if (mode === "${m}") ctx.report("mounts", mode);`).join("\n        ")}
+        // @ts-expect-error not a mounting
+        if (mode === "on_a_track") ctx.report("mounts", mode);
       `],
     ]);
     expect(typeCheck(files)).toEqual([]);

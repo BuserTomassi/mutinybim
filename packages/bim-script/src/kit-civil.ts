@@ -9,6 +9,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { levelOf } from "./levels";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 import { onWorking, sliceOf } from "./working";
+import { markSafetyZone, safetyZones, type MarkSafetyZoneSpec, type SafetyZoneSet, type SafetyZonesSpec } from "./kit-site-zones";
 
 /**
  * `civil`: site engineering, grading authoring, earthwork, hydrology,
@@ -204,7 +205,9 @@ export interface CivilGroundcoverSpec {
 const SITE_PLACEMENT_KEYS = { level: true, at: true, rotationDeg: true, onSlab: true, mark: true, id: true } as const;
 const STORM_DEPTH_OPTIONS = knownOptionKeys<NonNullable<CivilDesignStormSpec["depths"]>[number]>({ durationMin: true, depth: true });
 const DESIGN_STORM_OPTIONS = knownOptionKeys<CivilDesignStormSpec>({ durationMin: true, stepMin: true, returnPeriodYr: true, depths: true });
+const PLANT_SPREAD_OPTIONS = knownOptionKeys<CivilPlantSpreadSpec>({ plantIds: true, parcelIds: true });
 const PLANT_OPTIONS = knownOptionKeys<CivilPlantSpec>({ ...SITE_PLACEMENT_KEYS, species: true, trunkHeight: true, frondLength: true, plantHeight: true, length: true, width: true });
+const CLEAR_VISION_OPTIONS = knownOptionKeys<CivilClearVisionSpec>({ corner: true, ends: true, band: true, above: true, basis: true, ignore: true });
 const AMENITY_OPTIONS = knownOptionKeys<CivilAmenitySpec>({ ...SITE_PLACEMENT_KEYS, item: true, open: true });
 const FIGURE_OPTIONS = knownOptionKeys<CivilScaleFigureSpec>({ ...SITE_PLACEMENT_KEYS, pose: true });
 const LIGHT_OPTIONS = knownOptionKeys<CivilSiteLightSpec>({ ...SITE_PLACEMENT_KEYS, item: true, onWall: true, height: true, span: true, hangHeight: true, sag: true });
@@ -261,6 +264,119 @@ function sizeValues(helper: string, pairs: readonly (readonly [string, Measure |
   const out: Record<string, number> = {};
   for (const [param, value, label] of pairs) if (value !== undefined) out[param] = lengthMm(value, `${helper} ${label}`);
   return out;
+}
+
+export interface CivilClearVisionFinding {
+  readonly id: string;
+  readonly kind: string;
+  readonly mark: string | null;
+  /** `intrudes`: its modeled body is in the band inside the triangle. `may_intrude`: a plant's stored size is. */
+  readonly status: "intrudes" | "may_intrude";
+  readonly from: "body" | "plant_size" | "ground";
+  /** The lowest and highest of it found in the band, mm above the ground there. */
+  readonly inBandMm: { readonly bottom: number; readonly top: number };
+  /** True when it also stands partly outside the triangle. */
+  readonly crossesEdge: boolean;
+  /** A place inside the triangle where it is in the band, or the nearest one looked at. */
+  readonly at: { readonly xMm: number; readonly yMm: number };
+  /** A phase in the model takes it out. */
+  readonly demolished: boolean;
+}
+
+export type CivilClearVisionGap =
+  /** Its height isn't modeled or stored. */
+  | "no_height"
+  /** A plant tall enough to reach the band with no stored mature spread. */
+  | "no_spread"
+  /** One element stands for several plants tall enough to reach the band, and where each stands isn't known. */
+  | "several_plants"
+  /** The surface doesn't cover all of the ground under it. */
+  | "no_ground";
+
+export interface CivilClearVisionReview {
+  /** `clear` only when nothing was found in the band and nothing over the triangle was left undecided. */
+  readonly status: "clear" | "intrusions" | "unresolved";
+  readonly basis: string;
+  readonly triangleMm: readonly { readonly xMm: number; readonly yMm: number }[];
+  readonly bandMm: { readonly bottom: number; readonly top: number };
+  readonly findings: readonly CivilClearVisionFinding[];
+  readonly unassessed: readonly { readonly id: string; readonly kind: string; readonly mark: string | null; readonly reason: CivilClearVisionGap }[];
+  /** Elements whose body couldn't be read, wherever they stand. */
+  readonly unread: readonly string[];
+  /** Standard trees and shrubs standing outside the triangle with no stored spread, so whether they reach in isn't known. They don't change the status. */
+  readonly outsideNoSpread: readonly string[];
+  readonly ignored: readonly string[];
+}
+
+export interface CivilClearVisionSpec {
+  /** The corner the triangle is measured from. */
+  readonly corner: PlanPoint;
+  /** The far ends of its two legs. */
+  readonly ends: readonly [PlanPoint, PlanPoint];
+  /** Heights above the ground that must stay clear. */
+  readonly band: { readonly bottom: Measure; readonly top: Measure };
+  /** What heights are measured from: a grading surface's id, or one elevation above project zero. */
+  readonly above: { readonly surface: string } | { readonly elevation: Measure };
+  /** Where the triangle and the band come from: the ordinance section, the standard drawing, the engineer's note. */
+  readonly basis: string;
+  /** Element ids to leave out. They are listed in the result. */
+  readonly ignore?: readonly string[];
+}
+
+export type CivilPlantSpreadGap =
+  /** No "Mature spread" value. */
+  | "no_spread"
+  /** The value isn't a length greater than zero. */
+  | "bad_spread"
+  /** One element stands for several plants, so where each one stands isn't known. */
+  | "several_plants"
+  /** A clipped hedge is a run, not a circle. */
+  | "not_round"
+  /** Its phase takes it out. */
+  | "demolished";
+
+export interface CivilPlantSpreadPair {
+  readonly a: string;
+  readonly b: string;
+  readonly centresMm: number;
+  /** The two radii added. */
+  readonly radiiMm: number;
+  /** How far the spreads run into each other along the line between centres. Zero or slightly either side when touching. */
+  readonly overlapMm: number;
+}
+
+export interface CivilPlantBoundaryCrossing {
+  readonly plantId: string;
+  readonly parcelId: string;
+  /** False when the plant stands outside the parcel and its spread reaches in. */
+  readonly standsInside: boolean;
+  readonly radiusMm: number;
+  /** From the plant's centre to the nearest point of the parcel line. */
+  readonly toBoundaryMm: number;
+  /** How far the spread reaches past the line. */
+  readonly beyondMm: number;
+  /** The parcel's sides it crosses, counted from 1 at the outline's first corner. */
+  readonly sides: readonly number[];
+}
+
+export interface CivilPlantSpreadReview {
+  /** Plants looked at, assessed or not. */
+  readonly plants: number;
+  readonly assessed: readonly { readonly plantId: string; readonly mark: string | null; readonly spreadMm: number }[];
+  readonly unassessed: readonly { readonly plantId: string; readonly mark: string | null; readonly reason: CivilPlantSpreadGap }[];
+  /** Pairs on one level whose spreads overlap by more than `touchMm`, widest overlap first. */
+  readonly overlaps: readonly CivilPlantSpreadPair[];
+  readonly touching: readonly CivilPlantSpreadPair[];
+  /** `no_parcel`: the model has no parcel outline, so no crossing could be looked for. */
+  readonly boundary: { readonly status: "checked" | "no_parcel"; readonly parcelIds: readonly string[]; readonly crossings: readonly CivilPlantBoundaryCrossing[] };
+  readonly touchMm: number;
+}
+
+export interface CivilPlantSpreadSpec {
+  /** Only these plants. Default: every plant. */
+  readonly plantIds?: readonly string[];
+  /** Only these parcels. Default: every parcel with an outline. */
+  readonly parcelIds?: readonly string[];
 }
 
 const PLANT_SPECIES: readonly CivilPlantSpecies[] = ["royal_palm", "sabal_palm", "foxtail_palm", "date_palm", "clipped_hedge", "ornamental_grass", "tropical_shrub"];
@@ -335,7 +451,8 @@ export interface CivilSiteComplianceSpec {
 export interface CivilImportLandXmlSpec {
   readonly landXml: string;
   readonly level?: string;
-  readonly roles?: Readonly<Record<string, "existing" | "proposed" | "unassigned">>;
+  /** A surface's role by its name. Leave one out and its role is read from its name. */
+  readonly roles?: Readonly<Record<string, "existing" | "proposed">>;
 }
 
 export interface CivilFeatureLineVertexSpec {
@@ -414,6 +531,13 @@ export interface CivilSpotElevationSpec {
   readonly level?: string;
 }
 
+export interface CivilBucketReplay {
+  readonly surfaceId: string;
+  /** Length unit for all returned coordinates. Face corners index points from zero. */
+  readonly linearUnit: string;
+  readonly points: readonly { readonly id: string; readonly easting: number; readonly northing: number; readonly elevation: number }[];
+  readonly faces: readonly { readonly a: number; readonly b: number; readonly c: number }[];
+}
 export interface CivilBucketCutSpec {
   /** A grading surface with the role `proposed`. */
   readonly surfaceId: string;
@@ -963,6 +1087,19 @@ function siteConstraintIn(rule: CivilSiteConstraint) {
 }
 
 export const civil = {
+  /**
+   * Site safety zones for a worker or equipment tracking system: every zone, space or slab marked with
+   * `site_safety.zone` (restricted, hazard, muster, level_boundary), with its outlines, its floor range from its levels,
+   * its time window and where it is in the saved survey system. Write them with
+   * `documents.exportModel(ctx, { format: "site-zones-geojson", zones })`.
+   */
+  safetyZones(ctx: ScriptContext, spec: SafetyZonesSpec = {}): SafetyZoneSet {
+    return safetyZones(ctx, spec);
+  },
+  /** Mark zones, spaces or slabs as site safety zones, with an optional time window. A different kind or window already stored is refused unless `replace: true`. */
+  markSafetyZone(ctx: ScriptContext, spec: MarkSafetyZoneSpec): readonly string[] {
+    return markSafetyZone(ctx, spec);
+  },
   /** Lay out straight RCP reaches at surveyed coordinates. Elevations use the model datum, bare lengths are mm. */
   layoutStorm(ctx: ScriptContext, spec: CivilStormLayoutSpec): void {
     assertKnownOptions(spec, STORM_LAYOUT_OPTIONS, "civil.layoutStorm");
@@ -1046,6 +1183,11 @@ export const civil = {
       ...(levelId !== undefined ? { levelId } : {}),
     } as unknown as Command);
     return id;
+  },
+
+  /** Rebuild the terrain from an uncut snapshot and the saved cuts on its current grading surface. */
+  replayBucketCuts(ctx: ScriptContext, original: object): CivilBucketReplay {
+    return ctx.read<CivilBucketReplay>("civil.replay_bucket_cuts", original);
   },
 
   /** Cuts one bucket bite out of a proposed grading surface (`civil.bucket_cut`). Refused over missing ground, a pipe, a pipe fitting or a part that takes a pipe. */
@@ -1542,6 +1684,38 @@ export const civil = {
         ...(options.peripheralTreeSpacingFt !== undefined ? { peripheralTreeSpacingFt: options.peripheralTreeSpacingFt } : {}),
       },
     });
+  },
+
+  /**
+   * What stands in a clear-vision triangle at a corner, in the band of heights that must stay clear. You give the
+   * triangle, the band and where they come from: it knows no ordinance and works out no sight distance. A modeled
+   * body intrudes; a plant's stored height and spread may intrude. What can't be decided is listed, and the result
+   * is `clear` only when nothing is. Declare reads: { all: true }. Changes nothing.
+   */
+  clearVision(ctx: ScriptContext, spec: CivilClearVisionSpec): CivilClearVisionReview {
+    const helper = "civil.clearVision";
+    assertKnownOptions(spec, CLEAR_VISION_OPTIONS, helper);
+    if (!Array.isArray(spec.ends) || spec.ends.length !== 2) throw new ScriptRunError(`${helper} needs ends: the far end of each of the triangle's two legs.`);
+    if (typeof spec.basis !== "string" || spec.basis.trim() === "") throw new ScriptRunError(`${helper} needs basis: where the triangle and the band come from.`);
+    const at = (p: PlanPoint, what: string) => ({ xMm: lengthMm(p.x, `${helper} ${what} x`), yMm: lengthMm(p.y, `${helper} ${what} y`) });
+    return ctx.read<CivilClearVisionReview>("civil.clear_vision", {
+      corner: at(spec.corner, "corner"),
+      ends: spec.ends.map((p, i) => at(p, `end ${i + 1}`)),
+      band: { bottomMm: lengthMm(spec.band.bottom, `${helper} band bottom`), topMm: lengthMm(spec.band.top, `${helper} band top`) },
+      above: "surface" in spec.above ? { surfaceId: spec.above.surface } : { elevationMm: lengthMm(spec.above.elevation, `${helper} elevation`) },
+      basis: spec.basis,
+      ...(spec.ignore ? { ignore: spec.ignore } : {}),
+    });
+  },
+
+  /**
+   * Where plants' stored "Mature spread (ft)" circles overlap each other or cross a parcel line. A plant with no
+   * spread of its own is listed as unassessed, never guessed. It reports what the layout does; whether an overlap
+   * matters is the designer's call. Changes nothing.
+   */
+  plantSpread(ctx: ScriptContext, spec: CivilPlantSpreadSpec = {}): CivilPlantSpreadReview {
+    assertKnownOptions(spec, PLANT_SPREAD_OPTIONS, "civil.plantSpread");
+    return ctx.read<CivilPlantSpreadReview>("civil.plant_spread", spec);
   },
 
   /** Runs kinematic swept-path analysis for a preset or custom vehicle (`civil.swept_path`). */

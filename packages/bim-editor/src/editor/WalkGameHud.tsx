@@ -135,7 +135,7 @@ function Playing({ view, softer, leave, onPlay, onEnd }: { readonly view: WalkGa
         </ul>
         {open.length === 0 && mine.length > 0 && <p>{later > 0 ? 'Waiting for someone else to finish.' : 'All yours are done. Waiting for the others.'}</p>}
         {!quiet && later > 0 && open.length > 0 && <p className="text-xs text-(--mutiny-muted)">{later} more after that</p>}
-        {!quiet && carrying && <p className="text-xs text-(--mutiny-muted)">Carrying: {carrying}. Look down and press E to set it down.</p>}
+        {!quiet && carrying && <p className="text-xs text-(--mutiny-muted)">Carrying: {carrying}. Look down and press E to set down.</p>}
         {/* Always there, so a screen reader hears what is added to it. */}
         <div role="log" aria-label="What people say" className="flex flex-col gap-1">
           {said.map(({ key, text, from }) => <p key={key} className="break-words">{from !== null && <span className="text-(--mutiny-muted)">{from}: </span>}{text}</p>)}

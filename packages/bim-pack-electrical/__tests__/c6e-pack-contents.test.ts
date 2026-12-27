@@ -119,6 +119,7 @@ describe("c6e: the Electrical add-on's contents", () => {
       "builtin:receptacle-nema-6-20r-leviton-5462-w@1",
       "builtin:receptacle-twist-lock-leviton-2320@1",
       "builtin:hardwired-connection-orbit-industries-4sdb-mko-2p@1",
+      "builtin:plumbing-floor-drain-zurn-z415b-nh@1",
       "builtin:rtu-5-ton@1",
       "builtin:rtu-5-ton@2",
       "builtin:vav-8@1",

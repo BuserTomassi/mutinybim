@@ -2,9 +2,8 @@ import { hiddenById } from "../categories/element";
 import { categoryLook } from "../categories/resolve";
 import { activeCategoryRegistry, draftingCategoryId, type CategoryRegistry } from "../categories/registry";
 import { annotationWindow, inAnnotationWindow, type AnnotationWindow } from "../drawing/annotation-window";
-import { elementInCrop } from "../drawing/element-in-crop";
+import { elementsDrawnInView } from "../drawing/element-in-crop";
 import { coveredInSection } from "../drawing/section-covered";
-import { visibleViewLevelElements } from "../drawing/view-visibility";
 import { resolveViewElement, type DrawingItem } from "../documents";
 import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
@@ -89,8 +88,7 @@ export function compareKeynoteKeys(a: string, b: string): number {
 
 /** Carrier visibility is per placed view, even when another view keeps a duplicate key on the sheet. */
 function visibleCarriers(model: ModelState, view: ViewElement, ids: ReadonlySet<string>): BimElement[] {
-  const candidates = visibleViewLevelElements(model, view, ids);
-  return candidates.length ? candidates.filter(elementInCrop(model, view)) : [];
+  return elementsDrawnInView(model, view, ids);
 }
 
 /** A dedicated keynote marker follows the list. Styled and multi-field labels are independent. */

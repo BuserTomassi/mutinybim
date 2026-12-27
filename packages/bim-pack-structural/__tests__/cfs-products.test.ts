@@ -8,6 +8,8 @@
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { canRoll, cfsPunchouts, cfsWallValues, parseCfsDesignation, sectionFor, studTrackMisfit, type CfsProduct, type CfsRollFormer } from "@permitzip/bim-pack-structural";
+import { cfsRollFormerSchema, evidenceOf } from "../src/cfs/cfs-catalog";
+import { CFS_ROLL_FORMERS, rollFormerRecord } from "../src/cfs/cfs-roll-formers";
 import { building, defineScript, runScript, sliceModel, structural, units, type ScriptContext, type SteelWallInfo, type SteelWallSpec } from "@permitzip/bim-script";
 
 installFirstPartyAddOns();
@@ -156,5 +158,24 @@ describe("a machine and a track are matched to the product's own size", () => {
   it("proposes punchouts for the web that is rolled", () => {
     expect(cfsPunchouts("largest", sectionFor([metric(3.504)], "362S162-54"))).toMatchObject({ widthIn: 1.752 });
     expect(cfsPunchouts("largest", "362S162-54")).toMatchObject({ widthIn: 1.8125 });
+  });
+});
+
+describe("what stands behind a record", () => {
+  const base: CfsProduct = { designation: "600S162-54", maker: "TEST", fyKsi: 50, source: "TEST sheet 1", status: "verified", selected: true };
+  it("tells unverified, only said to be, read, and measured apart", () => {
+    expect(evidenceOf({ ...base, status: "unverified" })).toBe("unverified");
+    expect(evidenceOf(base)).toBe("marked verified, no record of how");
+    expect(evidenceOf({ ...base, checked: { how: "document", record: "submittal 12", on: "2026-12-26" } })).toBe("checked against its document 2026-12-26, submittal 12");
+    expect(evidenceOf({ ...base, checked: { how: "measured", record: "gauge log 3", on: "2026-12-26" } })).toMatch(/^measured/);
+  });
+  it("can't be both checked and unverified, for a product or a machine", async () => {
+    const checked = { how: "measured" as const, record: "gauge log 3", on: "2026-12-26" };
+    await expect(framed([product({ status: "unverified", checked })])).rejects.toThrow(/was checked, and is unverified/);
+    expect(cfsRollFormerSchema.safeParse({ machine: "TEST", kinds: ["stud"], source: "TEST", status: "unverified", checked }).success).toBe(false);
+    expect(cfsRollFormerSchema.safeParse({ machine: "TEST", kinds: ["stud"], source: "TEST", status: "verified", checked }).success).toBe(true);
+  });
+  it("ships no machine as verified: a published figure is not a machine someone checked", () => {
+    expect(CFS_ROLL_FORMERS.map((r) => rollFormerRecord(r.id)?.status)).toEqual(CFS_ROLL_FORMERS.map(() => "unverified"));
   });
 });

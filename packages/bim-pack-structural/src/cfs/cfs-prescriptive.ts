@@ -62,7 +62,7 @@ export const cfsPrescriptiveSchema = z.strictObject({
     provided: z.strictObject({ designation: words, fyKsi: plus }).optional(),
   })).max(40).default([]),
   /** Whether the building has steel floors and roof as well as walls. Bearing walls alone unless stated. */
-  scope: z.array(z.enum(["walls", "floors", "roof"])).min(1).default(["walls"]),
+  scope: z.array(z.enum(["walls", "floors", "roof"])).min(1).readonly().default(["walls"]),
   /** Framing the tables assume, each stated with where it is detailed. */
   details: z.partialRecord(z.enum(["stud_bracing", "track", "headers", "head_and_sill", "braced_walls", "hold_downs", "in_line_framing", "floor_to_foundation", "joist_bracing", "bearing_stiffeners", "floor_diaphragm", "wall_anchorage", "rafter_connections", "roof_diaphragm", "uplift_straps"]), words).default({}),
 });

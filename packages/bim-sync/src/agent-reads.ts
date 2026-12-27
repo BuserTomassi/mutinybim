@@ -75,6 +75,7 @@ import {
   elementKindsInForce,
   fieldProviderRegistry,
   storedField,
+  storedFields,
   type FieldDef,
   type FieldValue,
   type Vec2,
@@ -546,7 +547,7 @@ function kindFacts(el: BimElement, model: ModelState): Record<string, string | n
         : { what: el.entry.type.replace(/_/g, " "), name: catalogEntryName(el.entry) };
     default: {
       // Submittal and divergence records sit outside the core BimElement union.
-      const rec = el as unknown as Record<string, unknown>;
+      const rec = storedFields(el);
       if (rec.kind === "submittal" && typeof rec.submittal === "object" && rec.submittal !== null) {
         const sub = rec.submittal as {
           readonly title?: string;

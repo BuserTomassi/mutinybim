@@ -10,7 +10,7 @@ export interface CfsCheck {
   status: CfsCheckStatus;
   demand: number | null;
   capacity: number | null;
-  unit: "lbf" | "lbf.ft" | "lbf/in" | "in" | "1";
+  unit: "lbf" | "lbf.ft" | "lbf/in" | "in" | "psf" | "Hz" | "1";
   ratio: number | null;
   clause: string;
   how: string;

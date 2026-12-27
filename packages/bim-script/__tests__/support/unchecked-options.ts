@@ -13,7 +13,7 @@ export const UNCHECKED_OPTIONS: Readonly<Record<string, string>> = {
     checkout close create discardChanges mergeInto questions rebase rebaseFromMain setApprovals undo`,
   building: `
     alignWall anchor annotateBeam annotateColumn buttFooting ceilingTileCenter columnHeadContact compareMaterialFlowAlternatives
-    compareWallAlternatives createPhase editSpace foundationType groupAssignmentReview hollowRectangle joinFootings layoutSpaceRegion
+    compareWallAlternatives createPhase foundationType groupAssignmentReview hollowRectangle joinFootings layoutSpaceRegion
     levelAreaCoverage levelSyncPlan loadTemplate materialFlow moveWall moveWallEnd passageBottleneckEvidence pathOfTravel placeTemplateLoads
     previewSpaceRejoin readCampusDisciplineHandoff readCampusFootprints redrawSpaceRegion reviewHostedFinish roomAssemblyProvenance scaffoldCampus
     setMullions setPhases setSection setSiteCrs setSiteLocation setSprinklered setWallSupport storeyWallFacePartCopy
@@ -36,7 +36,7 @@ export const UNCHECKED_OPTIONS: Readonly<Record<string, string>> = {
   documents: `
     addCodeReference addQuestion addSubmittal applyDecisionTemplate applyNativeStageDateRebase applyViewTemplate attachEvidence autoDimension autoTag
     callout captureDetailAssembly ceilingView checkUnderlayAlignment codeReferences compareUnderlayLinework componentFootprints detachViewTemplate
-    detailAssemblies detailView diagram dimension drawDesignOptionPair editStaticTable editUnderlay elevationView enlargedPlan exportModel
+    detailAssemblies detailView diagram dimension drawDesignOptionPair editStaticTable editUnderlay elevationView enlargedPlan
     formSchedule gridHeads hideLinkedElements keynoteList keynoteTag linkCad linkRecords mapConstructionActivities moveTag oneLine packSheet
     placeCalcBlock placeChart placeDetailAssembly placeImage placeLegend placePdf placeSpecSheet placeStandardNotes planPicks planView
     previewPublicationMetadata profileView proofSheet readDrawingSchedule readDrawingTags recordDivergence recordIssuedArtifact recordOpeningReview

@@ -15,8 +15,9 @@
  *    length, but its last panel is too far from the corner: the finding names
  *    the clause. Nothing is changed to fix it.
  *
- * It checks what the walls show. It doesn't check nailing, panel connections,
- * uplift or foundations. Compare it with your own reading of the code.
+ * It checks what the walls show, and for line 1A how its panels are joined to
+ * the floor and the foundation, as stated. It doesn't check nailing, uplift or
+ * foundations. Compare it with your own reading of the code.
  *
  * Run it: `npm run example -- residential-wall-bracing`.
  */
@@ -60,6 +61,10 @@ export default defineScript({
     building.door(ctx, { wall: lower.south, along: ft(15), width: ft(3), height: inch(80) });
 
     const line = (id: string, direction: "x" | "y", wall: string, tableFt: number, spacingFt: number): WallBracingSpec["lines"][number] => ({ id, direction, walls: [{ wall, method: "WSP" }], wind: { ft: tableFt, spacingFt, source: SAMPLE }, gypsumInside: true, blocked: true });
+    // How line 1A's panels join the floor over them and the foundation, as the engineer states it (R602.10.8, R602.10.9).
+    const joined = {
+      bottom: { to: "foundation", anchoredByCode: true }, top: { to: "floor", joists: "perpendicular", member: "rim_or_band", platesByTable: true }, support: { on: "foundation" }, source: SAMPLE,
+    } as const;
     const set = structural.wallBracing(ctx, {
       basis: {
         dwelling: { kind: "detached", source: SAMPLE }, wind: { mph: 115, exposure: "B", source: SAMPLE }, seismic: { sdc: "B", source: SAMPLE }, veneer: { kind: "none", source: SAMPLE },
@@ -70,7 +75,7 @@ export default defineScript({
         { level: l2, supports: "roof", heightFt: 9, eaveToRidgeFt: 6, source: SAMPLE },
       ],
       lines: [
-        line("1A", "x", lower.south, 8, 24), line("1B", "x", lower.north, 8, 24), line("1C", "y", lower.west, 10, 30), line("1D", "y", lower.east, 10, 30),
+        { ...line("1A", "x", lower.south, 8, 24), walls: [{ wall: lower.south, method: "WSP", connection: joined }] }, line("1B", "x", lower.north, 8, 24), line("1C", "y", lower.west, 10, 30), line("1D", "y", lower.east, 10, 30),
         line("2A", "x", upper.south, 4.5, 24), line("2B", "x", upper.north, 4.5, 24), line("2C", "y", upper.west, 5.5, 30), line("2D", "y", upper.east, 5.5, 30),
       ],
     });

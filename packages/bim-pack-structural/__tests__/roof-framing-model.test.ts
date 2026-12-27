@@ -12,7 +12,8 @@
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, playCopy, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { building, checks, defineScript, routes, runScript, sliceModel, structural, units, type ScriptContext, type ScriptOutput } from "@permitzip/bim-script";
-import { ROOF_FRAMING_BODY, ROOF_FRAMING_CLASH_RULE_ID, roofFramingOf, roofMemberId, readRoofSettings, ROOF_KEYS, savedRoofPartIds, WOOD_DESIGN_REVIEW_RULE_ID } from "../src";
+import { STRUCTURAL_MATERIAL, ROOF_FRAMING_BODY, ROOF_FRAMING_CLASH_RULE_ID, roofFramingOf, roofFramingSheetSpec, roofMemberId, readRoofSettings, roofCutList, ROOF_KEYS, savedRoofPartIds, WOOD_DESIGN_REVIEW_RULE_ID } from "../src";
+import { roofCutRows } from "../src/wood-roof/roof-framing-sheet";
 
 import { skylightCommand, withSkylights } from "./fixtures/roof-skylight-pack";
 
@@ -197,6 +198,47 @@ describe("roof framing from the model", () => {
     expect(member(m, "R1-f0")?.bearsOn).toEqual(["wLo-1", "wHi-1"]);
   });
 
+  /** A 16 ft x 13 ft shed on two walls, its rafters running straight up it at `rise`. */
+  const shed = async (rise: number) => (await run(empty(), (ctx) => {
+    building.level(ctx, { id: "L1", name: "Level 1", elevation: ft(0) });
+    const dv = 9.25 * Math.sqrt(1 + rise ** 2);
+    const base = 96 + dv - 1.5 - rise * 12;
+    building.wall(ctx, { id: "wLo", level: "L1", from: { x: ft(0), y: inch(1.75) }, to: { x: ft(16), y: inch(1.75) }, thickness: inch(3.5), height: inch(96) });
+    building.wall(ctx, { id: "wHi", level: "L1", from: { x: ft(0), y: inch(144 - 1.75) }, to: { x: ft(16), y: inch(144 - 1.75) }, thickness: inch(3.5), height: inch(base + rise * (144 - 3.5 + 12) - dv + 1.5) });
+    building.roof(ctx, { id: "RF", level: "L1", points: [{ x: ft(0), y: ft(-1) }, { x: ft(16), y: ft(-1) }, { x: ft(16), y: ft(12) }, { x: ft(0), y: ft(12) }], form: "shed", slopeRise: rise, slopeDirectionDeg: 90, thickness: inch(1), baseOffset: inch(base) });
+    structural.frameRoof(ctx, { roof: "RF", rafterSize: "2x10", spacing: inch(16), supports: ["wLo-1", "wHi-1"], id: "RFF" });
+  })).model;
+  const scheduleOf = (m: ModelState, unitSystem: "imperial" | "metric") => {
+    const spec = roofFramingSheetSpec({ ...m, settings: { ...m.settings, unitSystem } }, { subjectId: "RFF" as never, options: {} });
+    if ("refused" in spec) throw new Error(spec.refused);
+    const rows = (title: string) => spec.sections?.find((s) => s.title.startsWith(title))?.rows ?? [];
+    return { planes: rows("Roof planes").map((r) => r[1]), cuts: rows("Cut list") };
+  };
+
+  it.each([
+    [0.25 / 12, "0.25/12", "2.08%"],
+    [0.1666, "2/12", "16.66%"],
+    [2 / 12, "2/12", "9.5°"],
+  ])("gives a plane and the rafters that run up it one pitch, at a rise of %d", async (rise, imperial, metric) => {
+    const m = await shed(rise);
+    for (const [units, pitch] of [["imperial", imperial], ["metric", metric]] as const) {
+      const { planes, cuts } = scheduleOf(m, units);
+      expect(planes).toEqual([pitch]);
+      expect(cuts.filter((r) => r[1] === "rafter").map((r) => r[3])).toEqual([pitch]);
+    }
+  });
+
+  it("lists cuts either side of 2 in 12 apart in a metric model, and as one row where they print the same", async () => {
+    const m = await shed(2 / 12);
+    const set = read(m);
+    const rafters = set.members.filter((x) => x.role === "rafter");
+    const mixed = roofCutList(rafters.map((x, i) => (i === 0 ? { ...x, slope: 0.1666 } : x)));
+    expect(mixed.map((r) => [r.slope, r.count])).toEqual([[0.1666, 1], [0.166667, rafters.length - 1]]);
+    const cells = (unitSystem: "imperial" | "metric") => roofCutRows(mixed, unitSystem).map((r) => r.slice(3));
+    expect(cells("metric")).toEqual([["16.66%", "1"], ["9.5°", String(rafters.length - 1)]]);
+    expect(cells("imperial")).toEqual([["2/12", String(rafters.length)]]);
+  });
+
   it("frames a gable with a skylight drawn in one slope from its two whole planes", async () => {
     // A roof's planes come with its own holes cut out, in pieces: framing still reads two planes and one ridge.
     const hole = [{ x: ft(10), y: ft(4) }, { x: ft(13), y: ft(4) }, { x: ft(13), y: ft(8) }, { x: ft(10), y: ft(8) }];
@@ -233,7 +275,7 @@ describe("roof framing from the model", () => {
         zones: [zone(0, 4000, 180), zone(4000, 8000, 0)] });
       structural.frameRoof(ctx, { roof: "RF", rafterSize: "2x8", spacing: inch(16), supports: ["wS-1"], id: "RFF" });
     })).model;
-    expect(errors(m).join(" ")).toMatch(/slope zones: they meet in valleys, which this release does not frame/);
+    expect(errors(m).join(" ")).toMatch(/slope zones: they meet in valleys, which are not framed here/);
     expect(read(m).members).toHaveLength(0);
   });
 
@@ -267,6 +309,10 @@ describe("roof framing from the model", () => {
 
   it("saves as parts, saves again to the same parts, goes stale when the roof moves, and unsaves", async () => {
     const m = await gable();
+    // Before it is saved: the lumber its saved parts have. Without it, it is drawn nearly black.
+    const live = ROOF_FRAMING_BODY.solids(m.elements.RFF!, { elements: m.elements } as never) ?? [];
+    expect(live.length).toBeGreaterThan(0);
+    expect(new Set(live.map((s) => s.materialId))).toEqual(new Set([STRUCTURAL_MATERIAL.framingLumber]));
     const saved = await run(m, (ctx) => { const s = structural.saveRoofFraming(ctx, "RFF"); ctx.report("saved", s); });
     const s1 = saved.model;
     const parts = savedRoofPartIds(s1.elements, "RFF");
@@ -374,13 +420,13 @@ describe("roof member design (struct.wood_roof_member) from the framing", () => 
     expect(d.values.fc_perp).toBeCloseTo(42.1, 0);
   });
 
-  it("refuses with no Code of Record or under NDS 2024, and for members it does not design", async () => {
+  it("refuses with no Code of Record, runs under NDS 2024, and refuses for members it does not design", async () => {
     const m = await gable();
     const design = async (mm: ModelState, member: string) => (await run(mm, (ctx) => { ctx.report("d", structural.designRoofMember(ctx, { framing: "RFF", member, ...ROOF_LOADS, ...(member.startsWith("R5") ? { bearing_seat_in: 2 } : {}) })); })).output.report?.find((x) => x.label === "d")?.value as { status: string; missing: string[] };
     expect((await design(m, "R5-f0")).status).toBe("incomplete");
     const d24 = await design(recordNds(m, "2024"), "R5-f0");
-    expect(d24.status).toBe("incomplete");
-    expect(d24.missing.join(" ")).toMatch(/NDS 2018 only/);
+    expect(["passes", "fails"]).toContain(d24.status);
+    expect(d24.missing).toEqual([]);
     const board = recordNds(await gable({ ridge: { kind: "board", size: "2x10" } }), "2018");
     expect(await failure(board, (ctx) => { structural.designRoofMember(ctx, { framing: "RFF", member: "R5-f0", ...ROOF_LOADS }); })).toMatch(/ridge board/);
     expect(await failure(m, (ctx) => { structural.designRoofMember(ctx, { framing: "RFF", member: "RB1-post-1", ...ROOF_LOADS }); })).toMatch(/not designed|does not design|post/);

@@ -94,6 +94,23 @@ function tuckCorners(c: Convex): Convex {
   return { ...c, points };
 }
 
+/** Whether A, which only touches B, stays out of it for the first `deg` of a turn. True only when a face of either one
+ * separates them for all of it: turned by t, a corner has moved from the face by sin t (along − radial tan(t/2)). */
+export function turnsAway(a: Convex, b: Convex, pivot: P3, axis: P3, deg: number): boolean {
+  const h = abs(deg) * RAD, way = deg < 0 ? -1 : 1;
+  const shift = (p: P3) => p3(p.x - pivot.x, p.y - pivot.y, p.z - pivot.z);
+  const dot = (u: P3, v: P3) => u.x * v.x + u.y * v.y + u.z * v.z;
+  const ap = a.points.map(shift), bp = b.points.map(shift);
+  return [...a.normals, ...b.normals].flatMap(n => [n, scale(n, -1)]).some(n => {
+    const top = max(...bp.map(p => dot(p, n))), axial = dot(axis, n);
+    return ap.every(p => {
+      const gap = dot(p, n) - top, radial = dot(p, n) - dot(axis, p) * axial;
+      const along = way * dot(p3(axis.y * p.z - axis.z * p.y, axis.z * p.x - axis.x * p.z, axis.x * p.y - axis.y * p.x), n);
+      return gap >= 0 && gap + min(0, along - max(0, radial) * Math.tan(h / 2)) * sin(h) >= 0;
+    });
+  });
+}
+
 /** One convex pair, with A turning about a fixed world-space hinge. Traverse
  * in path order. A later disjoint pose cannot rule out an earlier brief hit.
  * Each discarded interval has a strictly positive lower bound. On a clear

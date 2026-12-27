@@ -12,11 +12,12 @@ import { storyDesign, type StoryDriftRead } from "./lateral-stories";
 import { ftaoGoverning, ftaoWall, perforatedWall, type FtaoWall, type WallOpening } from "./shear-wall-methods";
 import { openingsOf } from "../wood-framing/wall-framing-from-model";
 import { LB_N, PLF_N_PER_MM, PSF_N_PER_MM2, segmentDead, segmentOverturning, type SegmentDead } from "./lateral-demand";
-import { collectorAlong, OUTER_SLACK_MM, solveStoryCase, type DiaphragmSpan, type PointLoad, type StoryLine } from "./lateral-engine";
+import { diaphragmOpenings, type DiaphragmOpeningDemand } from "./diaphragm-openings";
+import { collectorAlong, OUTER_SLACK_MM, solveStoryCase, type DiaphragmSpan, type PointLoad, type StoryCaseInput, type StoryLine } from "./lateral-engine";
 import { lineShares, sdpwsDesign, usesSdpws, type DiaphragmDeflectionRead, type SegmentDeflection } from "./lateral-design";
 import { alongOf, extentAlong, fullHeightPieces, perpOf, perpRange, type DiaphragmShape, type LateralDirection } from "./lateral-geometry";
-import { isLateralSystem, LATERAL_SYSTEM_CLASS, readLateralSettings, type LateralSettings, type LateralWallType } from "./lateral-settings";
-import { SDPWS_RULE, SDPWS_RULES, wallAspectLimit } from "./sdpws";
+import { distributionIn, isLateralSystem, LATERAL_SYSTEM_CLASS, readLateralSettings, type LateralDiaphragmSpec, type LateralSettings, type LateralWallType } from "./lateral-settings";
+import { SDPWS_RULE, SDPWS_RULES, wallAspectOf, wallBlocked } from "./sdpws";
 
 /**
  * A lateral system read from the model: the diaphragms, lines and segments
@@ -91,6 +92,8 @@ export interface LateralCase {
   readonly kind: ForceKind;
   /** +1 or -1 for accidental torsion; 0 for none. */
   readonly torsion: -1 | 0 | 1;
+  /** How this case takes each semi-rigid diaphragm: its id ends /f, /r or one letter for each. */
+  readonly taken?: Readonly<Record<string, "flexible" | "rigid">>;
 }
 
 export interface LateralSegment {
@@ -124,7 +127,7 @@ export interface LateralSegment {
 
 export type WholeWall =
   | { readonly method: "perforated"; readonly openingAreaMm2: number; readonly pieces: readonly { readonly t0: number; readonly t1: number; readonly counts: number }[]; readonly co: number; readonly sumBMm: number }
-  | { readonly method: "ftao"; readonly openingAreaMm2: number; readonly pieces: readonly { readonly t0: number; readonly t1: number; readonly counts: number }[]; readonly governs: string; readonly strapMost: number; readonly straps: FtaoWall["straps"] };
+  | { readonly method: "ftao"; readonly openingAreaMm2: number; readonly pieces: readonly { readonly t0: number; readonly t1: number; readonly counts: number; /** Its unit shear for a unit force on the wall, per foot. */ readonly shearPerUnit?: number }[]; readonly sillMm: number; readonly governs: string; readonly strapMost: number; readonly straps: FtaoWall["straps"] };
 
 export interface SegmentBase {
   readonly share: number;
@@ -150,7 +153,7 @@ export interface LateralDiaphragm {
   readonly kind: "floor" | "roof";
   readonly levelId: string | null;
   readonly z: number;
-  readonly distribution: "flexible" | "rigid";
+  readonly distribution: LateralDiaphragmSpec["distribution"];
   readonly shape: DiaphragmShape;
   readonly areaMm2: number;
   /** A sloped roof: the greatest slope (rise over run) of its edge chords for load in each direction. */
@@ -249,7 +252,7 @@ export interface VerticalEquilibrium {
 
 export interface CapacityCheck {
   readonly what: "unit_shear" | "hold_down" | "sill_anchorage" | "diaphragm" | "aspect" | "chord" | "collector" | "diaphragm_aspect" | "diaphragm_deflection" | "drift"
-    | "plate_uplift" | "opening_strap" | "toe_nail" | "cantilever_aspect" | "cantilever_length" | "torsional_aspect" | "story_strength" | "story_drift";
+    | "plate_uplift" | "opening_strap" | "toe_nail" | "cantilever_aspect" | "cantilever_length" | "torsional_aspect" | "story_strength" | "story_drift" | "diaphragm_opening" | "opening_tie";
   readonly subject: string;
   /** The wall or diaphragm it is about, where the subject is not itself an element. */
   readonly elementId?: string;
@@ -285,6 +288,8 @@ export interface LateralSystemRead {
   readonly demands: readonly SegmentDemand[];
   readonly lineResults: readonly LineCaseResult[];
   readonly spans: readonly (DiaphragmSpan & { readonly diaphragmId: string; readonly caseId: string })[];
+  /** The sheathing beside each opening through a diaphragm, and the tie along its edge, case by case. */
+  readonly openings: readonly (DiaphragmOpeningDemand & { readonly diaphragmId: string; readonly caseId: string })[];
   readonly chords: readonly ChordPath[];
   readonly foundations: readonly FoundationReaction[];
   readonly equilibrium: readonly CaseEquilibrium[];
@@ -341,7 +346,8 @@ export function lateralReviewSignatures(
   const forcesSig = digest(JSON.stringify([standard.status, standard.edition, standard.sourceReference, standard.adoptedAs, settings.basis, settings.diaphragms.map((d) => [d.id, d.forces, d.eccentricity ?? null]), settings.options, segments.map((s) => [r1(s.dead.force), Math.round(s.dead.moment / 1000)])]));
   const capSig = digest(JSON.stringify([settings.wallTypes, segments.map((s) => [s.id, s.typeId]), settings.diaphragms.map((d) => d.allowable ?? null),
     // Only what a system states: a review recorded before these existed keeps its digest.
-    ...(sdpws || settings.diaphragms.some((d) => d.chordCapacity || d.collectorCapacity) ? [settings.diaphragms.map((d) => [d.sdpws ?? null, d.chordCapacity ?? null, d.collectorCapacity ?? null]), sdpws?.ok ? [sdpws.record.edition, sdpws.record.source] : null] : [])]));
+    ...(sdpws || settings.diaphragms.some((d) => d.chordCapacity || d.collectorCapacity) ? [settings.diaphragms.map((d) => [d.sdpws ?? null, d.chordCapacity ?? null, d.collectorCapacity ?? null]), sdpws?.ok ? [sdpws.record.edition, sdpws.record.source] : null] : []),
+    ...(settings.diaphragms.some((d) => d.openingTie) ? [settings.diaphragms.map((d) => d.openingTie ?? null)] : [])]));
   return { geometry, forces: forcesSig, capacities: capSig };
 }
 
@@ -384,7 +390,7 @@ export function lateralSystems(elements: Elements): BimElement[] {
   return elementsOfKind(elements, "component").filter((c) => c.kind === "component" && c.classId === LATERAL_SYSTEM_CLASS).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function diaphragmOf(elements: Elements, id: string, distribution: "flexible" | "rigid"): LateralDiaphragm | string {
+function diaphragmOf(elements: Elements, id: string, distribution: LateralDiaphragmSpec["distribution"]): LateralDiaphragm | string {
   const el = elements[id];
   if (!el) return `diaphragm ${id} is not in the model`;
   const level = levelOf(elements, el);
@@ -508,7 +514,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       for (const o of openings) dependsOn.add(o.id);
       const height = g.topZ - g.baseZ;
       if (method) {
-        const s = wholeWall({ line: spec.id, wallId: wid, type, method, dir, start: w.start, d, length: g.length, baseZ: g.baseZ, topZ: g.topZ, blocked: t?.sdpws?.blocked ?? null, openings: openings.map((o) => ({ u0: o.centerMm - o.widthMm / 2, u1: o.centerMm + o.widthMm / 2, z0: o.sillMm, z1: o.sillMm + o.heightMm })) , levelZ: levelOf(elements, w)?.elevationMm ?? 0 });
+        const s = wholeWall({ line: spec.id, wallId: wid, type, method, dir, start: w.start, d, length: g.length, baseZ: g.baseZ, topZ: g.topZ, blocked: t?.sdpws && !t.sdpws.gypsum ? wallBlocked(t.sdpws) : null, gypsum: !!t?.sdpws?.gypsum, openings: openings.map((o) => ({ u0: o.centerMm - o.widthMm / 2, u1: o.centerMm + o.widthMm / 2, z0: o.sillMm, z1: o.sillMm + o.heightMm })) , levelZ: levelOf(elements, w)?.elevationMm ?? 0 });
         segs.push(s);
         continue;
       }
@@ -517,7 +523,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
         const b = { x: w.start.x + d.x * p.s1, y: w.start.y + d.y * p.s1 };
         const len = p.s1 - p.s0;
         const aspect = height / len;
-        const table = t?.sdpws ? wallAspectLimit(t.sdpws.blocked) : undefined;
+        const table = t?.sdpws ? wallAspectOf(t.sdpws) : undefined;
         const stated = t?.maxAspect?.ratio;
         const limit = table === undefined ? stated : Math.min(table, stated ?? table);
         const counted = limit === undefined || aspect <= limit + 1e-9;
@@ -619,9 +625,16 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
   for (const dir of ["x", "y"] as const) {
     for (const kind of ["wind", "seismic"] as const) {
       if (!settings.diaphragms.some((d) => d.forces[dir]?.[kind])) continue;
-      const torsional = settings.diaphragms.some((d) => d.distribution === "rigid" && d.eccentricity && d.forces[dir]?.[kind]);
-      if (torsional) cases.push({ id: `${dir}-${kind}+e`, dir, kind, torsion: 1 }, { id: `${dir}-${kind}-e`, dir, kind, torsion: -1 });
-      else cases.push({ id: `${dir}-${kind}`, dir, kind, torsion: 0 });
+      // Every mix of the semi-rigid diaphragms, each taken as flexible and as rigid.
+      const semi = settings.diaphragms.filter((d) => d.distribution === "semi_rigid");
+      for (let mix = 0; mix < 2 ** semi.length; mix++) {
+        const taken = Object.fromEntries(semi.map((d, k) => [d.id, (mix >> k) & 1 ? "rigid" as const : "flexible" as const]));
+        const as = semi.length ? { taken } : {};
+        const tag = semi.length ? `/${semi.map((d) => (taken[d.id] === "rigid" ? "r" : "f")).join("")}` : "";
+        const torsional = settings.diaphragms.some((d) => distributionIn(d, as) === "rigid" && d.eccentricity && d.forces[dir]?.[kind]);
+        if (torsional) cases.push({ id: `${dir}-${kind}+e${tag}`, dir, kind, torsion: 1, ...as }, { id: `${dir}-${kind}-e${tag}`, dir, kind, torsion: -1, ...as });
+        else cases.push({ id: `${dir}-${kind}${tag}`, dir, kind, torsion: 0, ...as });
+      }
     }
   }
   if (!cases.length && settings.diaphragms.length) findings.push({ code: "no-forces", severity: "error", ids: [el.id], message: "No story force is stated at any diaphragm: nothing is carried. State each diaphragm's wind and seismic force in each direction, with its source." });
@@ -638,6 +651,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
   const demands: SegmentDemand[] = [];
   const lineResults: LineCaseResult[] = [];
   const spans: (DiaphragmSpan & { diaphragmId: string; caseId: string })[] = [];
+  const besides: (DiaphragmOpeningDemand & { diaphragmId: string; caseId: string })[] = [];
   const chords: ChordPath[] = [];
   const foundationsMap = new Map<string, { id: string; caseId: string; shearX: number; shearY: number; asStated: number; reversed: number; dead: number; from: Set<string> }>();
   const equilibrium: CaseEquilibrium[] = [];
@@ -681,14 +695,17 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       const storyLines: StoryLine[] = own.map((l) => ({ id: l.id, dir: l.dir, position: l.position, stiffness: l.countedLengthMm }));
       const points: PointLoad[] = lines.map((l) => ({ dir: l.dir, position: l.position, force: (lineForce.get(l.id) ?? 0) * shareOn(l, d.id), from: `line ${l.id} above` })).filter((p) => p.force !== 0);
       const [lo, hi] = perpRange(d.shape, c.dir);
-      const accidental = d.distribution === "rigid" && spec?.eccentricity && c.torsion !== 0 ? c.torsion * spec.eccentricity.ratio * (hi - lo) * force * (c.dir === "x" ? -1 : 1) : 0;
-      const r = solveStoryCase({ diaphragmId: d.id, shape: d.shape, distribution: d.distribution, lines: storyLines, stated: force ? { dir: c.dir, force } : null, accidentalMoment: accidental, points });
+      const as = distributionIn(d, c);
+      const accidental = as === "rigid" && spec?.eccentricity && c.torsion !== 0 ? c.torsion * spec.eccentricity.ratio * (hi - lo) * force * (c.dir === "x" ? -1 : 1) : 0;
+      const story: StoryCaseInput = { diaphragmId: d.id, shape: d.shape, distribution: as, lines: storyLines, stated: force ? { dir: c.dir, force } : null, accidentalMoment: accidental, points };
+      const r = solveStoryCase(story);
+      if (d.shape.holes.length && !r.unresolved.length) for (const dir of ["x", "y"] as const) for (const o of diaphragmOpenings(story, r.lineForces, dir)) besides.push({ ...o, diaphragmId: d.id, caseId: c.id });
       for (const f of r.findings) once({ ...f, ids: [el.id, ...f.ids] });
       for (const u of r.unresolved) {
         if (u.dir === c.dir) unresolved += Math.abs(u.force);
         once({ code: "force-unresolved", severity: "error", ids: [el.id, d.id], message: `${u.why}: ${Math.round(Math.abs(u.force) / LB_N)} lb reaches nothing (${c.id}).` });
       }
-      if (d.distribution === "rigid") torsion.push({ diaphragmId: d.id, caseId: c.id, rigidity: r.rigidity, moment: r.applied.moment });
+      if (as === "rigid") torsion.push({ diaphragmId: d.id, caseId: c.id, rigidity: r.rigidity, moment: r.applied.moment });
       for (const s of r.spans) spans.push({ ...s, diaphragmId: d.id, caseId: c.id });
       for (const l of own) {
         const f = r.lineForces.get(l.id) ?? 0;
@@ -841,9 +858,11 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       const v = Math.max(...rs.map((r) => r.diaphragmShear)) / PLF_N_PER_MM;
       const a = d.allowable?.[kind];
       check("diaphragm", d.id, kind, v, a ? { value: a.plf, source: a.source } : undefined, "plf");
+      const beside = besides.filter((o) => o.diaphragmId === d.id && cases.find((c) => c.id === o.caseId)?.kind === kind);
+      for (const n of new Set(beside.map((o) => o.opening))) check("diaphragm_opening", `${d.id} opening ${n}`, kind, Math.max(...beside.filter((o) => o.opening === n).map((o) => o.shear)) / PLF_N_PER_MM, a ? { value: a.plf, source: a.source } : undefined, "plf");
     }
   }
-  const shared = { id: el.id, settings, cases, diaphragms, lines, segments, demands, lineResults, spans, refusal: refused ? "no confirmed ASCE 7 record or basis" : null, sdpwsRefusal: sdpws && !sdpws.ok ? sdpws.reason : null };
+  const shared = { id: el.id, settings, cases, diaphragms, lines, segments, demands, lineResults, spans, openings: besides, refusal: refused ? "no confirmed ASCE 7 record or basis" : null, sdpwsRefusal: sdpws && !sdpws.ok ? sdpws.reason : null };
   const design = sdpwsDesign(shared);
   const stories = storyDesign(shared);
   capacity.push(...design.capacity);
@@ -866,7 +885,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
   return {
     id: el.id, settings, codeOfRecord: { ok: codeOk, text: codeText }, cases,
     diaphragms: diaphragms.map((d) => ({ ...d, areaMm2: Math.round(solveArea(d.shape)) })),
-    lines, segments, demands, lineResults, spans, chords,
+    lines, segments, demands, lineResults, spans, openings: besides, chords,
     foundations: [...foundationsMap.values()].map(({ asStated, reversed, dead, from, ...f }) => ({ ...f, vertical: { asStated, reversed, dead }, uplift: Math.max(0, -asStated, -reversed), compression: Math.max(0, asStated, reversed), from: [...from].sort() })).sort((a, b) => a.id.localeCompare(b.id) || a.caseId.localeCompare(b.caseId)),
     equilibrium, torsion, capacity, sdpws, deflections: design.deflections, diaphragmDeflections: design.diaphragmDeflections, storyDrifts: stories.drifts, findings,
     signatures: { geometry, forces: forcesSig, capacities: capSig },
@@ -887,7 +906,7 @@ const collectedBy = (s: LateralSegment) => (s.whole?.method === "perforated" ? s
 /** A wall with openings taken whole, as the engineer states: one segment, not counted (with the reason) where its method can't be used. */
 function wholeWall(i: {
   readonly line: string; readonly wallId: string; readonly type: string; readonly method: "perforated" | "ftao"; readonly dir: LateralDirection; readonly start: Vec2; readonly d: Vec2;
-  readonly length: number; readonly baseZ: number; readonly topZ: number; readonly levelZ: number; readonly blocked: boolean | null;
+  readonly length: number; readonly baseZ: number; readonly topZ: number; readonly levelZ: number; readonly blocked: boolean | null; readonly gypsum: boolean;
   readonly openings: readonly { readonly u0: number; readonly u1: number; readonly z0: number; readonly z1: number }[];
 }): LateralSegment {
   const FT = 304.8;
@@ -900,7 +919,7 @@ function wholeWall(i: {
   const along = (u0: number, u1: number) => { const [p, q] = [alongOf(i.dir, at(u0 * FT)), alongOf(i.dir, at(u1 * FT))]; return { t0: Math.min(p, q), t1: Math.max(p, q) }; };
   const openingAreaMm2 = openings.reduce((t, o) => t + (o.u1 - o.u0) * (o.head - o.sill), 0) * FT * FT;
   let effectiveMm = i.length;
-  let why: string | null = i.blocked === null ? `type ${i.type} states no SDPWS assembly, which a ${i.method} wall needs` : null;
+  let why: string | null = i.gypsum ? `type ${i.type} is gypsum board, and SDPWS 4.3.2.2 and 4.3.2.3 are for wood structural panels` : i.blocked === null ? `type ${i.type} states no SDPWS assembly, which a ${i.method} wall needs` : null;
   let whole: WholeWall | undefined;
   if (i.blocked !== null && i.method === "perforated") {
     const r = perforatedWall(i.length / FT, height / FT, openings, i.blocked);
@@ -913,7 +932,7 @@ function wholeWall(i: {
     if (r.ok) {
       const g = ftaoGoverning(r);
       effectiveMm = FT / g.shear;
-      whole = { method: "ftao", openingAreaMm2, governs: g.where, straps: r.straps, strapMost: r.straps.reduce((m, s) => Math.max(m, s.force), 0), pieces: r.piers.map((p) => ({ ...along(p.u0, p.u1), counts: (p.u1 - p.u0) * FT })) };
+      whole = { method: "ftao", openingAreaMm2, governs: g.where, straps: r.straps, strapMost: r.straps.reduce((m, s) => Math.max(m, s.force), 0), pieces: r.piers.map((p) => ({ ...along(p.u0, p.u1), counts: (p.u1 - p.u0) * FT, shearPerUnit: p.shear })), sillMm: (openings[0]?.sill ?? 0) * FT };
     } else why = r.why;
   }
   return {

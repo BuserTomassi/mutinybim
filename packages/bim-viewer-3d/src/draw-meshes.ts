@@ -1,5 +1,5 @@
 import { BufferAttribute, BufferGeometry } from "three";
-import { cleanEdgesGeometry } from "./feature-edges";
+import { cleanEdgesGeometry, ownedEdgesGeometry } from "./feature-edges";
 import type { Solid } from "./native-geometry";
 
 type Mesh = NonNullable<Solid["mesh"]>;
@@ -26,6 +26,7 @@ const outlines = new WeakMap<Mesh, BufferAttribute["array"]>();
 export class DrawMeshes {
   private readonly bodies = new Map<number, { mesh: Mesh; laying: string; body: BufferGeometry }>();
   private readonly edges = new Map<BufferGeometry, BufferGeometry>();
+  private readonly none = new BufferGeometry().setAttribute("position", new BufferAttribute(new Float32Array(), 3));
   /** The triangles whose edges this draw had to look for. */
   outlined = 0;
 
@@ -45,10 +46,23 @@ export class DrawMeshes {
     return body;
   }
 
+  /** The outline of a shape that nothing else draws. */
+  linesOf(shape: BufferGeometry): BufferGeometry {
+    this.outlined += (shape.index ?? shape.getAttribute("position")).count / 3;
+    return cleanEdgesGeometry(shape, 30);
+  }
+
+  /** The same for a shape of several owners, and whose each line is. */
+  ownedLinesOf(shape: BufferGeometry, triangleOwner: ArrayLike<number>): ReturnType<typeof ownedEdgesGeometry> {
+    this.outlined += triangleOwner.length;
+    return ownedEdgesGeometry(shape, triangleOwner, 30);
+  }
+
   /** The outline of `mesh`, which this draws as `body`. */
   outline(body: BufferGeometry, mesh: Mesh): BufferGeometry {
     let edge = this.edges.get(body);
     if (!edge) {
+      if (mesh.soft) return this.none;
       const known = outlines.get(mesh);
       if (!known) this.outlined += mesh.indices.length / 3;
       edge = known ? new BufferGeometry().setAttribute("position", new BufferAttribute(known, 3)) : cleanEdgesGeometry(body, 30);

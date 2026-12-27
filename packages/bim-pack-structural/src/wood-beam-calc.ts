@@ -2,6 +2,8 @@
 import { defineCalc, type CalcOutput } from "@permitzip/bim-pack/runtime";
 import { fmt, passes, ratio, round, type CalcIssue, type CalcStep, type CalcValue } from "./aci-concrete";
 import { SIMPLE_BEAM_DEFLECTION_METHOD, SIMPLE_BEAM_METHOD } from "./calc";
+import { citedTo } from "./wood-design/nds-cite";
+import { ndsRuleFor } from "./wood-design/nds-edition";
 import { WOOD_BEAM_CALC_ID, WOOD_BEAM_CALC_VERSION, nds, woodBeam, woodBeamInputSchema, type WoodBeamInput, type WoodBeamParsed, type WoodBeamResult } from "./wood-beam";
 
 /** `struct.wood_beam` on the calc point: every value with its unit and clause, and what was left out in words. */
@@ -36,8 +38,14 @@ const LOADING_WORDS = { uniform: "uniform load over one unbraced span", center_p
 /** What the limits and design values rest on when the engineer states them. */
 const stated = (code: string, clause: string, detail: string): Citation => ({ source: "design_criteria", code, edition: null, clause, detail, text: `${code}: ${detail}` });
 
+/** Said when the input names no edition; the framed member designs that run it under a recorded one leave this line out. */
+export const WOOD_BEAM_EDITION_NOTE = "Written to the 2018 NDS. Check it against the edition the project's building code adopts.";
+
 export function runWoodBeam(i: WoodBeamParsed): CalcOutput<WoodBeamResult> {
   const r = woodBeam(i);
+  // The schema refuses any edition this calc does not implement, so a stated one is 2018 or 2024 here.
+  const rule = i.nds ? ndsRuleFor(i.nds, WOOD_BEAM_CALC_ID) : null;
+  const edition = rule?.ok ? rule.edition : null;
   const f = r.factors;
   const sawn = i.material === "sawn_lumber";
   const glulam = i.material === "glued_laminated_timber";
@@ -102,7 +110,7 @@ export function runWoodBeam(i: WoodBeamParsed): CalcOutput<WoodBeamResult> {
   const issues: CalcIssue[] = [
     info(WOOD_BEAM_NOTICE),
     info(WOOD_BEAM_NOT_CHECKED),
-    info("Written to the 2018 NDS. Check it against the edition the project's building code adopts."),
+    info(edition && i.nds ? `Written to NDS ${edition}, the project's Code of Record (${i.nds.source_reference}). The design values must come from the supplement that goes with it.` : WOOD_BEAM_EDITION_NOTE),
     info("Shear is taken at the support, with no reduction for load within one depth of it. The dead load must already include the member's own weight, and any sustained part of the live load.", [nds("3.4.3.1", "uniform load near the support may be left out of the shear")]),
     ...failed.map((c): CalcIssue => ({ severity: "error", message: `${r.mark}: ${c.label} is over its limit, ${c.words} (${fmt(c.utilisation * 100, 1)}%)`, cite: c.cite })),
   ];
@@ -115,7 +123,8 @@ export function runWoodBeam(i: WoodBeamParsed): CalcOutput<WoodBeamResult> {
     issues.push(warning("Some manufacturers publish an E without shear deflection. If this E is one of those, add the shear deflection by the manufacturer's method: it is not in the deflections here."));
     if (i.wet_service) issues.push(warning("Structural composite lumber may be used in wet service only where its manufacturer permits it.", [nds("8.1.4", "service conditions of structural composite lumber")]));
   }
-  return { values, steps, issues, detail: r };
+  const editionValue = edition && i.nds ? [v("nds_edition", "NDS edition (the project's Code of Record)", edition, null, [stated("NDS Code of Record", "nds", i.nds.source_reference)])] : [];
+  return citedTo(edition ?? "2018", { values: [...values, ...editionValue], steps, issues, detail: r });
 }
 
 /** A two-ply header. The design values are round sample numbers, not those of any species, grade or product. */
@@ -145,9 +154,9 @@ export const WOOD_BEAM_CALC = defineCalc({
   id: WOOD_BEAM_CALC_ID,
   version: WOOD_BEAM_CALC_VERSION,
   domain: "struct",
-  title: "Wood beam (NDS 2018, allowable stress design)",
+  title: "Wood beam (NDS 2018 or 2024, allowable stress design)",
   summary:
-    "A simply supported rectangular wood header, joist, beam or girder, sawn lumber (one or more plies), structural composite lumber or glued laminated timber, by allowable stress design to the 2018 NDS: bending with beam stability, shear, bearing, and live and total deflection against stated limits. The engineer states Fb, Fv, Fc-perp, E and Emin and their source. A design aid.",
+    "A simply supported rectangular wood header, joist, beam or girder, sawn lumber (one or more plies), structural composite lumber or glued laminated timber, by allowable stress design to the NDS, 2018 or the 2024 edition the project records: bending with beam stability, shear, bearing, and live and total deflection against stated limits. The engineer states Fb, Fv, Fc-perp, E and Emin and their source. A design aid.",
   codeFamily: null,
   needsModel: false,
   input: woodBeamInputSchema,

@@ -339,6 +339,7 @@ describe("importIfc: the box is the last resort", () => {
       const path = t.add("IFCPOLYLINE", `(#${t.pt(100, 50, 0)},#${t.pt(100, 50, 3000)})`);
       return t.add("IFCSWEPTDISKSOLID", `#${path},50.,$,$,$`);
     }],
+    ["Tessellation", (t) => faceSet(t, true, ".T.")],
   ])("a Reference representation of %s on the whole keeps the earlier layer linked", (kind, make) => {
     const t = IfcText.start();
     t.storey("Level 1", 0);

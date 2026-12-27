@@ -82,15 +82,16 @@ function checkPolygonPlane(
   let nx = 0;
   let ny = 0;
   let nz = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  let a = at(pts, 0);
+  for (let i = 1; i <= pts.length; i++) {
+    const b = at(pts, i === pts.length ? 0 : i);
     sx += a.x;
     sy += a.y;
     sz += a.z;
     nx += (a.y - b.y) * (a.z + b.z);
     ny += (a.z - b.z) * (a.x + b.x);
     nz += (a.x - b.x) * (a.y + b.y);
+    a = b;
   }
   const length = Math.hypot(nx, ny, nz);
   const area = 0.5 * length;

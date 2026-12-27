@@ -130,7 +130,7 @@ function longestGap(z0: number, z1: number, rows: readonly number[]): number {
 }
 
 export function designCfsWall(
-  s: CfsWallSettings, members: readonly CfsWallMember[], openings: readonly FramingOpeningInput[], rowsMm: readonly number[], codeReason: string | null, size: { readonly lengthMm: number; readonly heightMm: number },
+  s: CfsWallSettings, members: readonly CfsWallMember[], openings: readonly FramingOpeningInput[], rowsMm: readonly number[], codeReason: string | null, seismicReason: string | null, size: { readonly lengthMm: number; readonly heightMm: number },
 ): CfsWallDesignRead {
   const d = s.design;
   const l = s.layout;
@@ -260,7 +260,7 @@ export function designCfsWall(
   const source = (m: CfsWallMember) => (held.get(m.key)?.length ? `bridging: ${bracing?.source ?? ""}`.slice(0, 200) : "none counted: the whole member");
   const braces = (m: CfsWallMember) => ({ lyIn: unbraced(m) / IN, ltIn: unbraced(m) / IN, bracingSource: source(m) });
 
-  const systems = designCfsSystems({ settings: s, design: d, members, openings, ...size, uprights: loaded, unbracedMm: unbraced, codeReason });
+  const systems = designCfsSystems({ settings: s, design: d, members, openings, ...size, uprights: loaded, unbracedMm: unbraced, codeReason, seismicReason });
   // Worked out here beats said to be elsewhere: the numbers are this wall's own.
   items.forEach((x, k) => { const where = systems.worked.get(x.item); if (where) items[k] = { ...x, status: "worked_out", why: where }; });
 

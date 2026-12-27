@@ -6,6 +6,8 @@ Pack-decoupled plumbing & fuel-gas design, sizing, reports, cleanouts, vertical 
 
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
+- [`plumbing.readFixtureSymbols`](#plumbingreadfixturesymbols): Read a calibrated fixture layer for sinks, lockers, water closets, lavatories, showers and floor drains in the fixture-symbols drawing convention.
+- [`plumbing.drainEave`](#plumbingdraineave): Preview a rectangular gutter and a straight gravity downpipe on one native roof eave.
 - [`plumbing.setSystemDesign`](#plumbingsetsystemdesign): Configures design inputs on a pipe system via `set_system_design`: fuel gas (inlet pressure, allowable drop, `longest_length` vs `branch_length`, natural gas/propane, heating value), domestic water (static pressure, WS-1 `flowTest` curve, demand curve, fixed losses), DHWR (`dhwr` loop settings), storm (`rainfallInPerHr`), and drainage slopes/rules.
 - [`plumbing.sizeSystem`](#plumbingsizesystem): Runs `plumbing.gas_system` (for fuel gas) or `plumbing.size_system` (for water, sanitary, vent, storm, DHWR), optionally applies `set_pipe_sizes` (`apply: true`, `allowSmaller`), and returns structured before/after pipe size changes and findings.
 - [`plumbing.placeAccessory`](#plumbingplaceaccessory): Places a typed inline plumbing/gas accessory on a straight pipe segment (`place_run_accessory` for gas regulators with outlet/drop/vent params, shutoff/ball/gate/check/balancing valves, cleanouts, drip legs, P-traps; or inline `insertPartOnRun` for backflow devices `rpz`/`dcva`/`pvb`) using typed length units for `at` or `fromEnd`.
@@ -18,6 +20,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`plumbing.gasPressurePair`](#plumbinggaspressurepair): Check a gauge inlet and allowable pressure drop before running plumbing.size_gas.
 - [`plumbing.gasReport`](#plumbinggasreport): Runs `plumbing.gas_system` (IFGC 402.4 zone-by-zone sizing) on a fuel gas system and returns total MBH, pressure zones, pipe size proposals, and findings.
 - [`plumbing.waterReport`](#plumbingwaterreport): Runs `plumbing.size_system`, `plumbing.pipe_system`, and `plumbing.pressure_report` on a domestic water system, returning WSFU, design GPM, available/allowable friction, critical fixture pressure, proposals, and findings.
+- [`plumbing.previewPipeGrade`](#plumbingpreviewpipegrade): The invert at both ends before and after `routes.slope` grades a pipe, without grading it.
 - [`plumbing.drainFall`](#plumbingdrainfall): Read signed downstream pipe fall using explicit upstream and downstream ends.
 - [`plumbing.outfallReport`](#plumbingoutfallreport): Audits every gravity drainage branch reaching one or all sewer outfalls (`plumbing.outfall_audit`): slope, invert clearance (IPC 712.1), per-branch fixture flood-level rim vs. manhole rim, and IPC 715.1 backwater valve protection (excluding vents and cleanout/VTR terminals).
 - [`plumbing.requiredFixtures`](#plumbingrequiredfixtures): Required plumbing fixtures for an occupant load, from a table the person supplies with its source, against the fixtures modelled.
@@ -25,6 +28,73 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`plumbing.connectCombustionVent`](#plumbingconnectcombustionvent): Routes combustion exhaust (flue) and optional combustion-air intake from a gas-fired water heater, boiler, or furnace to a roof or sidewall termination point.
 - [`plumbing.getCodeRules`](#plumbinggetcoderules): Return the active project/jurisdiction plumbing code rule thresholds (cleanouts, wet/circuit/island/stack venting, trap to vent distance by trap size (IPC Table 909.1), dry vent rise above the flood level rim, air admittance valve limits, water velocities & PRV, drainage slopes).
 - [`plumbing.configureCodeRules`](#plumbingconfigurecoderules): Configure project/jurisdiction plumbing code rule overrides on the `plumbing_settings` catalog entry (non-IPC/UPC or firm standards). venting takes the limits the venting lint rules read: trapToVentMaxFtByTrapIn (IPC Table 909.1; replaces the table whole), trapArmMaxFallDiameters (909.2), backToBackWcMinIn (706.3 exception: back-to-back water closets on a double sanitary tee; 0 for none), fixtureOutletToTrapMaxIn (1002.1), wetVentMaxUpstreamFixtures (912.2.1), dryVentMinRiseAboveFloodRimIn (905.4 / 905.5), aavMinAboveDrainIn, aavStackMinAboveFloodRimIn, aavRequireSameFloor and aavRequireOpenAirVent (918), ventUpsizeOverFt (906.2).
+
+## plumbing.readFixtureSymbols
+
+Read a calibrated fixture layer for sinks, lockers, water closets, lavatories, showers and floor drains in the fixture-symbols drawing convention. Check evidence and unresolved outlines before placing parts.
+
+```ts
+readFixtureSymbols(ctx: ScriptContext, drawingRef: string, spec?: ReadFixtureSymbolsSpec): FixtureSymbolRead
+```
+
+Topics: sink, shower, water closet, lavatory, floor drain, lockers, fixture symbols, pdf, plan read, furniture, import
+
+Search phrases: recognise plumbing fixtures, recognize plumbing fixtures, count lockers, locker bank
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["drawing_underlay", "part_type"] },
+  parameters: {},
+  run(ctx) {
+    const sheet = ctx.model.ofKind("drawing_underlay")[0];
+    if (!sheet) { ctx.report("Symbols", "Link the sheet first."); return; }
+    const read = plumbing.readFixtureSymbols(ctx, sheet.id, { layers: ["A-FIXT"] });
+    for (const s of read.symbols) if (s.kind === "sink") equipment.place(ctx, { level: read.levelId, type: `builtin:plumbing-sink-${s.bowls}@1`, at: s.at, rotationDeg: s.rotationDeg });
+    ctx.report("Symbols", read);
+  },
+});
+```
+
+</details>
+
+## plumbing.drainEave
+
+Preview a rectangular gutter and a straight gravity downpipe on one native roof eave. Give zero-based facetIndex and edgeIndex (outer roof outline), an outlet point on the level low edge, gutter width, depth and wall thickness, and pipe nominal diameter and material. The pipe hangs half the gutter width outside the edge. Choose a free upward-facing storm inlet or matching storm pipe end directly below it with { kind: 'connect', elementId, port }, or { kind: 'open', drop } for an intentionally open end. Returns and reports the gutter, typed outlet, all downpipe pieces, termination, and the eave and designed rim position for a later coverage check. Read levels and selected elements, including load_point for connections. No hydraulic sizing. See eave-drain for a connected example.
+
+```ts
+drainEave(ctx: ScriptContext, spec: EaveDrainSpec): EaveDrainResult
+```
+
+Topics: gutter, downpipe, downspout, eave, roof gutter, rain gutter, roof drainage, drain roof edge, storm outlet, open termination
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["architecture.roof", "part", "part_type", "mep_system", "run_segment", "load_point"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Show one shed eave with an intentionally open downpipe." });
+    const mm = units.mm;
+    const point = (x: number, y: number) => ({ x: mm(x), y: mm(y) });
+    const roof = building.roof(ctx, { level: "L1", form: "shed", slopeRise: 0.2, slopeDirectionDeg: 90, baseOffset: mm(3000), points: [point(0, 0), point(5000, 0), point(5000, 3000), point(0, 3000)] });
+    plumbing.drainEave(ctx, {
+      id: "south", roof, facetIndex: 0, edgeIndex: 0, outlet: point(2000, 0),
+      gutter: { width: mm(180), depth: mm(120), thickness: mm(2) },
+      pipe: { nominal: mm(76.2), material: "pvc" }, systemId: "roof-storm",
+      termination: { kind: "open", drop: mm(2500) },
+    });
+  },
+});
+```
+
+</details>
 
 ## plumbing.setSystemDesign
 
@@ -516,6 +586,66 @@ export default defineScript({
     plumbing.setSystemDesign(ctx, "dcw-1", { demandCurve: "ashrae_d", staticPressurePsi: 60, fixedLossesPsi: 12, minFixturePressurePsi: 15 });
     const report = plumbing.waterReport(ctx, "dcw-1", { plumbingEdition: "2021" });
     ctx.report("Water report", { totalWsfu: report.totalWsfu, designGpm: report.designGpm, availablePsi: report.availablePsi });
+  },
+});
+```
+
+</details>
+
+## plumbing.previewPipeGrade
+
+The invert at both ends before and after `routes.slope` grades a pipe, without grading it. Same options as `routes.slope`; runs the same `set_slope` steps on a copy of the working model. Reports, for the chain and each level piece, centreline and invert elevations at both ends before and after, the signed fall toward the downstream end, the slope, which end held, and every element id that moves. Invert = centreline less half the listed bore; an unlisted bore gives null and a note. Refuses pieces that don't meet end to end, and a fixed end held against another straight pipe. Changes nothing: call `routes.slope` with the same options to grade. Needs `reads: { all: true }`.
+
+```ts
+previewPipeGrade(ctx: ScriptContext, opts: SlopeRunOptions): PipeGradePreview
+```
+
+Topics: pipe grade, invert, invert elevation, fixed end, grade preview, routes.slope preview, pipe slope before after, hold one end, sewer connection invert
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Check the invert at both ends before grading a pipe, then grade it.
+ *
+ * A 2 in. vent header drawn level on its own level, cut into two pieces, has
+ * to drain back by gravity. `plumbing.previewPipeGrade` takes the same options
+ * as `routes.slope` and runs the same grading steps on a copy of the model: it
+ * reports the centreline and invert at both ends of the chain and of each
+ * piece, before and after, which end held, and every element that moves. It
+ * changes nothing. `routes.slope` with the same options then makes the edit,
+ * and the usual preview and approval follow.
+ *
+ * Synthetic pipe, clear of the Showcase building. Not a sizing or code check.
+ * Run it: `npm run example -- pipe-grade-chain`.
+ */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
+const ft = units.ft;
+
+export default defineScript({
+  kind: "route",
+  notes: { publicNote: "Preview the inverts of a level vent header graded at 1/4 in. per ft with its drainage end held, then grade it." },
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { name: "Pipe Grade Example", elevation: units.m(20) });
+    const header = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(units.in(2), "pvc"),
+      system: { id: "grade-example-vent", kind: "vent", name: "Vent (grade example)" }, height: ft(9),
+      points: [{ x: ft(800), y: ft(800) }, { x: ft(812), y: ft(800) }],
+    });
+    // Two pieces: the first 4 ft from the drainage end, the second the remaining 8 ft.
+    ctx.edit({ type: "split_run", idPrefix: "grade-example-cut", segmentId: header.segment(1), atMm: 1219.2 });
+    const grade = { segments: [header.segment(1), "grade-example-cut-s1"], slope: { rise: units.in(0.25), per: ft(1) }, toward: "start", keep: "downstream" } as const;
+
+    const preview = plumbing.previewPipeGrade(ctx, grade);
+    if (preview.status !== "previewed") throw new Error(preview.reason);
+    ctx.report("Invert before and after", preview);
+
+    const graded = routes.slope(ctx, grade);
+    ctx.label(`Graded ${graded.length} pieces; the drainage end held, the far end rose ${Math.round(preview.chain.fall.after.value * 1000)} mm`);
   },
 });
 ```

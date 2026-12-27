@@ -1,4 +1,4 @@
-import { encodeMeshFile, meshFileBodies, meshFileDigestsOf, type ModelState } from "@permitzip/bim-kernel";
+import { meshFileBodies, meshFileDigestsOf, modelEnvelopeSchema, type ModelState } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "../index";
 import { createShowcaseDemoModel } from "./showcase";
 
@@ -12,9 +12,12 @@ let templateFiles: ReadonlyMap<string, Uint8Array> = new Map();
 export interface ShowcaseTemplate {
   /** The model as JSON, without its id. */
   readonly contents: string;
-  /** Each mesh file's digest and bytes (`encodeMeshFile`). */
+  /** Each mesh file's digest and bytes (`MeshFileBodies.file`). */
   readonly meshFiles: ReadonlyArray<readonly [digest: string, bytes: Uint8Array]>;
 }
+
+/** Whether a parsed copy has a model's envelope. The copy itself is returned, with its keys in the order they were built. */
+const isModel = (value: unknown): value is ModelState => modelEnvelopeSchema.safeParse(value).success;
 
 /**
  * A fresh, independent `createShowcaseDemoModel()` under `modelId`. The first
@@ -28,7 +31,10 @@ export interface ShowcaseTemplate {
 export function copyOfShowcase(modelId = "showcase-demo"): ModelState {
   const text = showcaseTemplate();
   if (text === null) return createShowcaseDemoModel(modelId);
-  return { ...(JSON.parse(text) as Omit<ModelState, "modelId">), modelId };
+  const contents: unknown = JSON.parse(text);
+  const copy: unknown = typeof contents === "object" ? { ...contents, modelId } : contents;
+  if (!isModel(copy)) throw new Error("The Showcase template isn't a model. Build it again.");
+  return copy;
 }
 
 /** Build the Showcase that copies are made from, if this process hasn't yet, without making a copy. */
@@ -47,9 +53,9 @@ export function buildShowcaseTemplate(): ShowcaseTemplate {
 /** The mesh files a build loaded for the parts it made. */
 function filesOf(elements: ModelState["elements"]): ShowcaseTemplate["meshFiles"] {
   return meshFileDigestsOf(elements).map((digest) => {
-    const mesh = meshFileBodies.exactMesh(null, digest);
-    if (!mesh) throw new Error(`The Showcase names a mesh file its build didn't load: ${digest}`);
-    return [digest, encodeMeshFile(mesh.positions, mesh.indices)] as const;
+    const bytes = meshFileBodies.file(null, digest);
+    if (!bytes) throw new Error(`The Showcase names a mesh file its build didn't load: ${digest}`);
+    return [digest, bytes] as const;
   });
 }
 

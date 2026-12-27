@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import {
   bindWalkGame,
+  carryRefusalText,
+  leanProblemText,
   DEFAULT_WALKER_BODY,
   DEFAULT_WALK_RADIUS_MM,
   DRIVE_USE_ID,
@@ -16,7 +18,9 @@ import {
   type BimElement,
   type BoundWalkGame,
   type Heard,
+  type ReachedItem,
   type RunPoint,
+  type UnitSystem,
   type UseEvent,
   type ViewAtmosphere,
   type WalkFoot,
@@ -29,7 +33,9 @@ import { kernelToScene, MM, sceneToKernel, sceneToPoint } from "./coords";
 import type { Wardrobe } from "./walk-avatars";
 import { WalkBeacon } from "./walk-beacon";
 import { CarriedPart } from "./walk-carried";
+import type { ClimbedPart } from "./walk-climb";
 import type { Held } from "./walk-grip";
+import { findLean, type LeanSpot } from "./walk-lean";
 import { type WalkPartUse, type WalkPlay, type WalkPlayHost, type WalkPrompt } from "./walk-play";
 import { WalkSign } from "./walk-sign";
 import { WalkSounds } from "./walk-sounds";
@@ -37,6 +43,10 @@ import { avatar, listenerOf, type OtherWalker, type WalkPose } from "./walk-toge
 
 type Place = { readonly x: number; readonly y: number; readonly z: number };
 
+/** Looking up at least this much, someone with a long thing means to stand it up. */
+const LOOKING_UP_RAD = 0.2;
+/** What it could stand against, and where its foot could go. */
+const LEAN_NEAR_M = 7;
 /** How far off what a walker looks at a thing may be, metres. */
 const AIM_M = 0.4;
 /** Looking down at least this far sets down what a walker carries. */
@@ -99,6 +109,12 @@ export interface WalkGameHost {
   steady(on: boolean): void;
   /** Say something of this game to everyone in the walk. `runs`: as the one who plays it for them all. */
   tell?(said: string, runs: boolean): void;
+  /** What stands near here, in the scene. Without it nothing people carry is stood up. */
+  near?(x: number, z: number, radius: number): THREE.Object3D[];
+  /** What leans somewhere now, for walkers to meet and climb. */
+  leaning?(meshes: readonly THREE.Mesh[]): void;
+  /** What the project measures in. Absent: as a new one does. */
+  units?(): UnitSystem;
   /** Everyone else in the walk now. */
   others?(): Iterable<OtherWalker>;
   /** Whether that one came in by a guest link; "" for this walker. */
@@ -155,6 +171,8 @@ export class WalkGameRun {
   private readonly npcs = new Map<string, ReturnType<typeof avatar>>();
   private readonly beacons: WalkBeacon[] = [];
   private readonly carried = new Map<string, CarriedPart>();
+  /** The arm the walker has each thing in, while they have several. */
+  private readonly arms = new Map<string, -1 | 1>();
   private readonly feet = new Map<string, WalkFoot>();
   /** The game changed how the walk is lit. */
   private lit = false;
@@ -373,7 +391,7 @@ export class WalkGameRun {
   }
 
   /** Advance one frame. True while the game draws something that moves. */
-  step(pose: WalkPose | null, camera: THREE.Camera, dt: number): boolean {
+  step(pose: WalkPose | null, camera: THREE.Camera, dt: number, deferFrame = false): boolean {
     this.camera = camera;
     this.pose = pose;
     const was = this.play?.playing() ?? false;
@@ -397,11 +415,17 @@ export class WalkGameRun {
     this.sounds?.follow();
     const talking = this.said.length > 0 || this.signs.length > 0;
     if (this.hush(dt, camera)) this.shownSecond = -1;
-    for (const [id, body] of this.npcs) this.pace(play, id, body, camera, dt);
+    for (const [id, body] of this.npcs) this.pace(play, id, body, camera, dt, deferFrame);
     this.hold(play);
     this.mark(play, dt);
     if (play.revision() !== this.shownRevision || Math.floor(play.secondsPlayed()) !== this.shownSecond) this.show();
     return was || talking;
+  }
+
+  /** Only the drawing changes. What the walker hears and can use still goes by their eyes. */
+  frame(camera: THREE.Camera): void {
+    for (const body of this.npcs.values()) body.frame(camera);
+    for (const { sign } of this.signs) sign.frame(camera);
   }
 
   /** The prompt for a part the walker faces, saying so when a lock keeps it shut. */
@@ -418,19 +442,43 @@ export class WalkGameRun {
     const { play, seat, camera } = this;
     if (!play || seat === null || !camera) return null;
     const holding = play.carriedBy(seat);
-    if (holding) {
-      if (!play.wantedHere(seat) && (this.pose?.pitch ?? 0) > LOOKING_DOWN_RAD) return null;
-      return this.prompt(holding, "Set down", this.thing(holding.partId).center);
-    }
-    const near = play.reachable(seat);
-    if (!near) return null;
+    const stood = this.leanAhead();
+    if (stood) return stood.prompt;
+    const down = holding && (() => this.prompt(holding, "Set down", this.thing(holding.partId).center));
+    if (down && play.wantedHere(seat)) return down();
+    const seen = (item: ReachedItem) => this.aimed(item, camera) !== null;
+    const near = play.reachable(seat, seen);
+    const more = near && this.aimed(near, camera);
+    if (near && more) return this.prompt(near, "Pick up", more);
+    const over = play.tooMuch(seat, seen);
+    const left = over && this.aimed(over, camera);
+    if (over && left) return { ...this.prompt(over, "Pick up", left), text: carryRefusalText(over.name, over.refusal, this.host.units?.()), idle: true };
+    return down && (this.pose?.pitch ?? 0) <= LOOKING_DOWN_RAD ? down() : null;
+  }
+
+  /** Where the long thing the walker has would stand against what they look up at, and what to say of it. */
+  private leanAhead(): { readonly prompt: WalkPrompt; readonly spot: LeanSpot } | null {
+    const { play, seat, pose } = this;
+    if (!play || seat === null || !pose || !this.host.near || pose.pitch < LOOKING_UP_RAD) return null;
+    const held = play.allCarriedBy(seat).find(({ partId }) => this.thing(partId).lean);
+    const lean = held && this.thing(held.partId).lean;
+    const spot = lean && findLean(this.host.near(pose.x, pose.z, LEAN_NEAR_M), pose, pose.yaw, lean);
+    if (!held || !spot) return null;
+    const prompt = this.prompt(held, "Stand up", spot.touches);
+    const [problem] = spot.leaning.problems.filter(({ why }) => !spot.stands || why !== "room");
+    const says = problem ? leanProblemText(held.name, problem, this.host.units?.()) : spot.stands ? null : `There is no floor for ${held.name} to stand on`;
+    // One that is too short still stands. Whoever does it is told first.
+    return { spot, prompt: says === null ? prompt : { ...prompt, text: spot.stands ? `Stand up · ${says}` : says, idle: !spot.stands } };
+  }
+
+  /** The middle of something that lies there, when the walker looks at it. */
+  private aimed(near: { readonly partId: string; readonly at: RunPoint }, camera: THREE.Camera): THREE.Vector3 | null {
     const thing = this.thing(near.partId);
     // One with nothing to see is taken from the spot it lies on.
     const center = thing.drawn() ? thing.center : new THREE.Vector3(...kernelToScene(near.at.x, near.at.y, near.at.z));
     this.toItem.subVectors(center, camera.position);
     const depth = camera.getWorldDirection(this.spare).dot(this.toItem);
-    if (depth <= 0 || this.toItem.addScaledVector(this.spare, -depth).length() > AIM_M) return null;
-    return this.prompt(near, "Pick up", center);
+    return depth <= 0 || this.toItem.addScaledVector(this.spare, -depth).length() > AIM_M ? null : center;
   }
 
   /** Pick up or set down what `facing` says. Null when it says nothing. */
@@ -438,17 +486,41 @@ export class WalkGameRun {
     const { play, seat } = this;
     const prompt = this.facing();
     const at = this.feet.get("");
-    if (!prompt || !play || seat === null || !at) return null;
+    if (!prompt || prompt.idle || !play || seat === null || !at) return null;
     const now = performance.now();
-    return (play.carriedBy(seat) ? this.round.putDown(prompt.partId, at, now) : this.round.pickUp(prompt.partId, at, now)) ? { prompt, state: 0, local: true } : null;
+    const stands = this.leanAhead()?.spot.stands;
+    if (stands) return this.round.leanIt(prompt.partId, at, stands, now) ? { prompt, state: 0, local: true } : null;
+    return (play.allCarriedBy(seat).some(({ partId }) => partId === prompt.partId) ? this.round.putDown(prompt.partId, at, now) : this.round.pickUp(prompt.partId, at, now)) ? { prompt, state: 0, local: true } : null;
   }
 
   /** What the walker's hands hold of what they carry, brought along to where they stand now. Null with nothing in them. */
   holding(pose: WalkPose | null): Held | null {
     const { play, seat } = this;
-    const carried = play && seat !== null ? play.carriedBy(seat) : null;
-    const thing = carried && this.carried.get(carried.partId);
-    return pose && thing?.drawn() ? thing.carry(pose) : null;
+    if (!play || seat === null || !pose) return null;
+    const all = play.allCarriedBy(seat);
+    if (all.length === 0) return null;
+    const arms = this.armsFor(all);
+    let [left, right]: Held = [null, null];
+    for (const { partId, hands } of all) {
+      const thing = this.thing(partId);
+      // Hidden or deleted while in hand: nothing to hold until it is drawn again.
+      if (!thing.drawn()) continue;
+      thing.stow(hands === 0);
+      const [l, r] = thing.carry(pose, arms.get(partId) ?? 0);
+      if (hands === 0) continue;
+      left ??= l;
+      right ??= r;
+    }
+    return [left, right];
+  }
+
+  /** Which arm has each thing. One alone is held as it is made to be; with more, each keeps the arm it began in. */
+  private armsFor(all: readonly { readonly partId: string; readonly hands: number }[]): ReadonlyMap<string, -1 | 1> {
+    const single = all.filter(({ hands }) => hands === 1);
+    for (const id of [...this.arms.keys()]) if (!single.some(({ partId }) => partId === id)) this.arms.delete(id);
+    if (single.length + all.filter(({ hands }) => hands > 1).length < 2) this.arms.clear();
+    else for (const { partId } of single) if (!this.arms.has(partId)) this.arms.set(partId, [...this.arms.values()].includes(1) ? -1 : 1);
+    return this.arms;
   }
 
   /** How far the game says voices carry to someone standing here. Undefined when it doesn't say, or the round is over. */
@@ -469,14 +541,14 @@ export class WalkGameRun {
   redraw(): void {
     // Something the game names was moved, added or deleted.
     if (this.play && standing(bindWalkGame(this.game, this.host.elements())) !== this.stands) {
-      const held = this.seat === null ? null : this.play.carriedBy(this.seat);
+      const held = this.seat === null ? [] : this.play.allCarriedBy(this.seat);
       this.change(this.game);
-      if (held && !this.host.elements()[held.partId]) this.say(`${held.name} is no longer visible in the model.`, null, 4);
+      for (const { partId, name } of held) if (!this.host.elements()[partId]) this.say(`${name} is no longer visible in the model.`, null, 4);
     }
-    const carried = this.seat === null ? null : this.play?.carriedBy(this.seat);
+    const mine = new Map((this.seat === null ? [] : this.play?.allCarriedBy(this.seat) ?? []).map((held) => [held.partId, held.name]));
     for (const [id, before] of this.carried) {
       const away = before.away();
-      const inHand = carried?.partId === id;
+      const name = mine.get(id), inHand = name !== undefined;
       const next = away || inHand ? new CarriedPart(this.drawing, id) : null;
       if (next?.drawn()) {
         if (away) next.follow(before, this.group);
@@ -484,7 +556,7 @@ export class WalkGameRun {
         this.carried.set(id, next);
       } else if (next && inHand) {
         // Keep the round intact. An undo can restore the drawing and its grip on the next redraw.
-        if (away) this.say(`${carried.name} is no longer visible in the model.`, null, 4);
+        if (away) this.say(`${name} is no longer visible in the model.`, null, 4);
         this.carried.set(id, next);
       } else {
         next?.dispose(false);
@@ -492,6 +564,7 @@ export class WalkGameRun {
       }
       before.dispose(false);
     }
+    this.lean();
   }
 
   dispose(): void {
@@ -528,6 +601,7 @@ export class WalkGameRun {
     this.beacons.length = 0;
     for (const thing of this.carried.values()) thing.dispose(true);
     this.carried.clear();
+    this.lean();
   }
 
   private show(): void {
@@ -610,13 +684,19 @@ export class WalkGameRun {
         return;
       case "pick":
         this.thing(effect.partId).lift(this.group, this.yawOf(effect.role));
+        this.lean();
+        if (effect.role === this.seat && this.thing(effect.partId).lean) this.say(`Look up at a wall or an edge to stand ${this.play?.carriedBy(effect.role)?.name ?? "it"} against it.`, null, 6);
         return;
       case "drop": {
         const [x, y, z] = kernelToScene(effect.at.x, effect.at.y, effect.at.z);
         const thing = this.thing(effect.partId);
         // Someone who comes in halfway never saw it picked up.
         if (!thing.away()) thing.lift(this.group, 0);
-        thing.put(x, y, z);
+        thing.stow(false);
+        if (effect.leans) thing.leans(x, y, z, yawOf(effect.leans.turnDeg), effect.leans.tiltDeg);
+        else if (thing.lean) thing.lay(x, y, z, this.yawOf(effect.role));
+        else thing.put(x, y, z);
+        this.lean();
         return;
       }
       case "penalty": {
@@ -626,6 +706,20 @@ export class WalkGameRun {
       }
       default:
     }
+  }
+
+  /** Tell the walk what leans where, when that changed. */
+  private lean(): void {
+    this.host.leaning?.([...this.carried.values()].flatMap((thing) => thing.collider() ?? []));
+  }
+
+  /** How something people stood up is climbed, when that is what a ray hit. */
+  climbable({ object }: THREE.Intersection): ClimbedPart | null {
+    for (const thing of this.carried.values()) {
+      const climbed = thing.climbed(object);
+      if (climbed) return climbed;
+    }
+    return null;
   }
 
   private thing(partId: string): CarriedPart {
@@ -649,7 +743,7 @@ export class WalkGameRun {
     return 0;
   }
 
-  private pace(play: WalkGamePlay, id: string, body: ReturnType<typeof avatar>, camera: THREE.Camera, dt: number): void {
+  private pace(play: WalkGamePlay, id: string, body: ReturnType<typeof avatar>, camera: THREE.Camera, dt: number, deferFrame: boolean): void {
     const npc = play.npc(id);
     if (!npc || !walkIsFor(npc, this.calm)) {
       this.unseen.add(id);
@@ -661,21 +755,32 @@ export class WalkGameRun {
     body.target = { ...body.target, x, y, z, yaw: yawTo(npc.heading) };
     // Back in the game: there at once.
     if (this.unseen.delete(id)) body.root.position.set(x, y, z);
-    body.step(dt, camera);
+    body.step(dt, camera, null, deferFrame);
   }
 
   /** What NPCs and other people hold goes with them. The walker's goes with their hands. */
   private hold(play: WalkGamePlay): void {
-    const holds = ({ position: { x, y, z }, rotation: { y: yaw } }: THREE.Object3D, partId: string | null | undefined) => {
-      if (!partId) return;
-      const thing = this.thing(partId);
-      const ahead = .5 + Math.max(thing.size.x, thing.size.z) / 2;
-      thing.put(x - Math.sin(yaw) * ahead, y + NPC_HOLDS_AT_M, z - Math.cos(yaw) * ahead, yaw);
+    const holds = ({ position: { x, y, z }, rotation: { y: yaw } }: THREE.Object3D, seat: string) => {
+      const all = play.allCarriedBy(seat);
+      const inHand = all.filter(({ hands }) => hands > 0);
+      for (const { partId, hands } of all) {
+        const thing = this.thing(partId);
+        thing.stow(hands === 0);
+        if (thing.lean) {
+          thing.carry({ x, y, z, yaw, eyeHeight: DEFAULT_WALKER_BODY.eyeHeightMm * MM });
+          continue;
+        }
+        const ahead = .5 + Math.max(thing.size.x, thing.size.z) / 2;
+        // Two things go beside each other, further ones over them.
+        const n = inHand.findIndex((one) => one.partId === partId);
+        const side = inHand.length > 1 && n >= 0 ? (n % 2 === 0 ? 1 : -1) * (0.05 + thing.size.x / 2) : 0;
+        thing.put(x - Math.sin(yaw) * ahead + Math.cos(yaw) * side, y + NPC_HOLDS_AT_M + Math.floor(Math.max(0, n) / 2) * 0.3, z - Math.cos(yaw) * ahead - Math.sin(yaw) * side, yaw);
+      }
     };
-    for (const [id, { root }] of this.npcs) holds(root, play.npc(id)?.carrying);
+    for (const [id, { root }] of this.npcs) holds(root, id);
     for (const { connection, root } of this.host.others?.() ?? []) {
       const seat = this.round.seatOf(connection);
-      if (seat !== null) holds(root, play.carriedBy(seat)?.partId);
+      if (seat !== null) holds(root, seat);
     }
     this.holding(this.pose);
   }

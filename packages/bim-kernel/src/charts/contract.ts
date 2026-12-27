@@ -39,6 +39,8 @@ export interface ChartRows {
   readonly columns: readonly ChartColumn[];
   /** The element behind each row, for selecting it from the chart. Absent: none. */
   readonly elementIds?: readonly (string | null)[];
+  /** What the numbers rest on, printed under the chart ("Quick estimate, not EnergyPlus"). */
+  readonly notes?: readonly string[];
 }
 
 /**
@@ -218,4 +220,29 @@ export function defineChartSpace<O = undefined>(space: Omit<ChartSpace, "options
       return parsed.success ? frame(ctx, parsed.data) : { refused: `${space.label}: ${parsed.error.issues[0]?.message ?? "its settings can't be read"}` };
     },
   };
+}
+
+/**
+ * A chart groups by displayed text. Keep unique labels verbatim and give
+ * repeated ones stable numbers, reserving authored names before numbering.
+ * IDs determine the order within a group but never appear on the drawing.
+ */
+export function chartSeriesLabels<K extends string>(names: ReadonlyMap<K, string>): ReadonlyMap<K, string> {
+  const groups = new Map<string, K[]>();
+  for (const [key, label] of names) {
+    const group = groups.get(label);
+    if (group) group.push(key);
+    else groups.set(label, [key]);
+  }
+  const labels = new Map(names);
+  for (const [label, keys] of groups) {
+    if (keys.length < 2) continue;
+    let number = 1;
+    for (const key of keys.sort()) {
+      let candidate = `${label} (${number++})`;
+      while (groups.has(candidate)) candidate = `${label} (${number++})`;
+      labels.set(key, candidate);
+    }
+  }
+  return labels;
 }

@@ -10,7 +10,7 @@ import { treeNetwork, type TreeNetwork, type TreeTotal } from "../../src/tree-ne
  * Each kind has a fixed upstream end and downstream ends; taps hang off their
  * host segment through `hostId` rather than a connection.
  */
-export const DOWNSTREAM_ENDS: Record<BimElement["kind"], readonly ConnectorEnd[]> = {
+export const DOWNSTREAM_ENDS: Record<Exclude<BimElement["kind"], `${string}.${string}`>, readonly ConnectorEnd[]> = {
   equipment: ["out"],
   duct_segment: ["end"],
   tap: ["branch"],

@@ -8,6 +8,7 @@ export const hostedEditorInputs = {
   entry: fileURLToPath(new URL("../client/bootstrap.ts", import.meta.url)),
   cssSources: [
     fileURLToPath(new URL("../client/entry.tsx", import.meta.url)),
+    fileURLToPath(new URL("../client/AskAi.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/GuestWalk.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/ApprovalNotices.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/Reviews.tsx", import.meta.url)),

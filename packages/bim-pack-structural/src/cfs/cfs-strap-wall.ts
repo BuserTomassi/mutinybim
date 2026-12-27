@@ -68,6 +68,11 @@ export const cfsStrapWallSchema = z.strictObject({
     holdDownHeightIn: n.nonnegative().max(60).default(0),
     source: words,
   }).optional(),
+  /**
+   * The wall of the story above, stacked on this one with its chords over these: what its overturning pushes and pulls
+   * them by, before gravity (its result's `overturningLb`). Its gravity load goes in `chord`, with this story's.
+   */
+  above: z.strictObject({ overturningLb: n.nonnegative(), source: words }).optional(),
   /** Drift under the stated shear times `amplify`, against the limit. */
   drift: z.strictObject({ amplify: plus.max(10), limitIn: plus, source: words }).optional(),
 });
@@ -79,6 +84,8 @@ export interface CfsStrapWallResult {
   readonly complete: boolean;
   /** Strap tension the rest of the wall is designed for, all faces, lb. */
   readonly designTensionLb: number;
+  /** What overturning puts on each chord, here and from above, before gravity. The story below takes it as `above`. */
+  readonly overturningLb: number;
   readonly chordCompressionLb: number;
   readonly upliftLb: number;
   readonly deflectionIn: number;
@@ -87,6 +94,11 @@ export interface CfsStrapWallResult {
   /** What this wall still needs that is not worked out here. */
   readonly external: readonly string[];
 }
+
+/** How far the top moves as the chords stretch and shorten under the moment the story above brings, inches: M h^2 / 2EI, with I the chords' own A w^2 / 2. */
+export const chordsFromAbove = (overturningLb: number | undefined, hIn: number, chordAreaIn2: number, wIn: number): number => ((overturningLb ?? 0) / 1000 * hIn ** 2) / (CFS_E * chordAreaIn2 * wIn);
+/** One story is checked at a time. What the rest of the building does to it. */
+export const STORIES = "The other stories: each wall's shear, `above` for the story over this one, the lean that stretching chords below add to its drift, and the diaphragms between. The building's own lateral analysis sets them.";
 
 export function checkCfsStrapWall(i: z.output<typeof cfsStrapWallSchema>): CfsStrapWallResult | { refused: string } {
   const seismic = i.basis === "seismic";
@@ -138,8 +150,9 @@ export function checkCfsStrapWall(i: z.output<typeof cfsStrapWallSchema>): CfsSt
   }
 
   const lift = (T * h) / diagonal;
-  const compression = lift + i.chord.gravityLb;
-  const uplift = Math.max(0, lift - i.chord.leastGravityLb);
+  const turning = lift + (i.above?.overturningLb ?? 0);
+  const compression = turning + i.chord.gravityLb;
+  const uplift = Math.max(0, turning - i.chord.leastGravityLb);
   const frame = i.frame ? strapFrame(i, area, (T * w) / diagonal / 1000) : null;
   if (i.frame && !frame) return { refused: "The frame can move freely as described." };
   // Everything the frame puts on the chord, on two C-sections as two: neither leans on the other.
@@ -166,7 +179,7 @@ export function checkCfsStrapWall(i: z.output<typeof cfsStrapWallSchema>): CfsSt
   const V = i.shearLb / 1000;
   const chordArea = cfsGross(section.shape).areaIn2 * i.chord.count;
   const stretch = i.holdDown ? i.holdDown.stretchIn * (h / w) : 0;
-  const deflectionIn = (V * diagonal ** 3) / (CFS_E * area * w ** 2) + (2 * V * h ** 3) / (CFS_E * chordArea * w ** 2) + stretch;
+  const deflectionIn = (V * diagonal ** 3) / (CFS_E * area * w ** 2) + (2 * V * h ** 3) / (CFS_E * chordArea * w ** 2) + chordsFromAbove(i.above?.overturningLb, h, chordArea, w) + stretch;
   if (i.drift && (i.holdDown || uplift === 0)) check("drift", "Drift", deflectionIn * i.drift.amplify, i.drift.limitIn, "in", seismic ? "S400-15 E3.4.1 commentary" : "S240-15 B5.3", `strap, chord and hold-down, times ${i.drift.amplify}, against ${i.drift.source}`);
   else checks.push({ key: "drift", label: "Drift", status: "not_checked", demand: deflectionIn, capacity: null, unit: "in", ratio: null, clause: "-", how: "State the drift limit, its amplification and the hold-down's stretch." });
   if (frame) checks.push({ key: "frame", label: "Chord moment from frame action", status: "ok", demand: frame.chordMomentLbFt, capacity: null, unit: "lbf.ft", ratio: null, clause: seismic ? "S400-15 E3.4.1" : "S240-15 B5.3", how: `${Math.round(frame.shearLb)} lb of the shear goes into the rigid frame, ${Math.round(frame.baseMomentLbFt)} lb-ft at the base. It is in the chord's weak-axis checks` });
@@ -174,13 +187,14 @@ export function checkCfsStrapWall(i: z.output<typeof cfsStrapWallSchema>): CfsSt
   const external = [
     "The diaphragm, the collectors and the top track that bring the load to this wall.",
     "The foundation under the hold-down and the track.",
+    STORIES,
     "Taut straps: loose ones let the wall move before it resists. Detail how they are tightened.",
     ...(seismic ? ["The system's R, Cd, overstrength factor, height limit and drift limit, from the building code.", "Fastening the strap to studs between its ends, kept clear of the length that yields."] : []),
     ...chord.external,
   ];
   const elsewhere = new Set(chord.checks.filter((c) => c.status === "not_checked" && i.chord.end?.kind === "connector").map((c) => `chord_${c.key}`));
   const complete = checks.every((c) => c.status === "ok" || c.status === "over" || elsewhere.has(c.key));
-  return { checks, complete, passes: complete && checks.every((c) => c.status !== "over"), designTensionLb: T, chordCompressionLb: compression, upliftLb: uplift, deflectionIn, frame, external };
+  return { checks, complete, passes: complete && checks.every((c) => c.status !== "over"), designTensionLb: T, overturningLb: turning, chordCompressionLb: compression, upliftLb: uplift, deflectionIn, frame, external };
 }
 
 /** The strap with the chords and top member as a rigid frame on a fixed base, under `V` kips at the top. */

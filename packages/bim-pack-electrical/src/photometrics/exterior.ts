@@ -1,4 +1,5 @@
 import {
+  storedField,
   areaRingsProblem,
   elementsOfKind,
   outlineAreaMm2,
@@ -172,10 +173,13 @@ function pointInPoly(pt: Vec2, poly: readonly Vec2[]): boolean {
   if (poly.length < 3) return false;
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
+    const a = poly[i];
+    const b = poly[j];
+    if (a === undefined || b === undefined) throw new Error("A site outline is missing a corner.");
+    const xi = a.x;
+    const yi = a.y;
+    const xj = b.x;
+    const yj = b.y;
     const intersect = yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
     if (intersect) inside = !inside;
   }
@@ -314,8 +318,7 @@ function findGradingSurfaceId(model: ModelState): ElementId | null {
   let fallback: ElementId | null = null;
   for (const el of Object.values(model.elements) as BimElement[]) {
     if (String(el.kind) !== "civil.grading_surface") continue;
-    const role = (el as unknown as { readonly role?: string }).role;
-    if (role === "proposed") return el.id;
+    if (storedField(el, "role") === "proposed") return el.id;
     if (!fallback) fallback = el.id;
   }
   return fallback;
@@ -377,8 +380,7 @@ export function evaluateExteriorSitePhotometrics(
   // Ground building outlines (exclude roofs and civil site slabs so paving/turf slabs never mask exterior lighting)
   const buildingOutlines: (readonly Vec2[])[] = [];
   for (const slab of elementsOfKind(model.elements, "slab") as Iterable<Slab>) {
-    const role = (slab as unknown as { readonly role?: string }).role;
-    if (role === "roof") continue;
+    if (storedField(slab, "role") === "roof") continue;
     if (slab.partition?.discipline === "civil") continue;
     if (slab.id.startsWith("site-slab-") || (typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"))) continue;
     if (Array.isArray(slab.outline) && slab.outline.length >= 3) {
@@ -626,8 +628,9 @@ export function evaluateExteriorSitePhotometrics(
   if (propertyLine && !areaRingsProblem(propertyLine)) {
     let stationMm = 0;
     for (let i = 0; i < propertyLine.length; i++) {
-      const a = propertyLine[i]!;
-      const b = propertyLine[(i + 1) % propertyLine.length]!;
+      const a = propertyLine[i];
+      const b = propertyLine[(i + 1) % propertyLine.length];
+      if (!a || !b) throw new Error("The property line is missing a corner.");
       const segLen = Math.hypot(b.x - a.x, b.y - a.y);
       const steps = Math.max(1, Math.ceil(segLen / plStepMm));
       for (let s = 0; s < steps; s++) {

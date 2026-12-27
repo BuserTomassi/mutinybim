@@ -298,6 +298,50 @@ describe("a roof opening in the energy model", () => {
     });
   });
 
+  describe("of another shape", () => {
+    // 2 x 2 m less its 1 x 1 m corner: 3 m². And half of a 2 x 2 m square: 2 m².
+    const L = [{ x: 1000, y: 1000 }, { x: 3000, y: 1000 }, { x: 3000, y: 2000 }, { x: 2000, y: 2000 }, { x: 2000, y: 3000 }, { x: 1000, y: 3000 }];
+    const TRIANGLE = [{ x: 1000, y: 1000 }, { x: 3000, y: 1000 }, { x: 1000, y: 3000 }];
+    const glass = (r: ReturnType<typeof read>) => round2(r.subs.reduce((sum, s) => sum + (s[3] as number), 0));
+    const skylight = part("sk", { x: 2000, y: 2000, w: 2100, values: GLASS });
+    const ceiling = (cut: readonly Vec2[]) => (m: Log): void => { m.ok({ type: "create_ceiling", ceilings: [{ ceilingId: "act", levelId: "L1", outline: ROOM, heightMm: 2400, holes: [[...cut]] }] }); };
+    /** The sun and heat loss of a square skylight this size over the same cut ceiling. */
+    const alone = (areaM2: number, cut: readonly Vec2[] | null) => {
+      const side = Math.sqrt(areaM2) * 1000;
+      const unit = part("sk", { x: 5000 + side / 2, y: 5000 + side / 2, w: side, values: GLASS });
+      const under = rect(5000, 5000, 5000 + side, 5000 + side);
+      return read(building([under], cut ? all(unit, ceiling(under)) : unit));
+    };
+    function expectGlass(r: ReturnType<typeof read>, areaM2: number, cut: readonly Vec2[] | null = null): void {
+      const same = alone(areaM2, cut);
+      expect({ glass: glass(r), written: r.writtenGlassM2, net: r.net }).toEqual({ glass: areaM2, written: areaM2, net: 100 - areaM2 });
+      expect(Math.abs(r.solar - same.solar)).toBeLessThan(1);
+      expect(Math.abs(r.glazingLoss - same.glazingLoss)).toBeLessThan(1);
+    }
+
+    it("gives each patch of an L or a triangle to one of two skylights that overlap", () => {
+      const panels = all(part("a", { x: 1375, y: 2000, w: 850, d: 2100, values: GLASS }), part("b", { x: 2275, y: 2000, w: 1550, d: 2100, values: GLASS }));
+      expectGlass(read(building([L], panels)), 3);
+      expectGlass(read(building([TRIANGLE], panels)), 2);
+    });
+
+    it("counts only what a ceiling leaves open of an L or a triangle", () => {
+      const cut = rect(1500, 1500, 2500, 2500);
+      const l = read(building([L], all(skylight, ceiling(cut))));
+      expect(l.roofed).toEqual([["act", "ceiling", 2.25]]);
+      expectGlass(l, 0.75, cut);
+      const triangle = read(building([TRIANGLE], all(skylight, ceiling(cut))));
+      expect(triangle.roofed).toEqual([["act", "ceiling", 1.5]]);
+      expectGlass(triangle, 0.5, cut);
+    });
+
+    it("counts a square skylight through an L-shaped cut as the L", () => {
+      const r = read(building([HOLE], all(skylight, ceiling(L))));
+      expect(r.roofed).toEqual([["act", "ceiling", 1]]);
+      expectGlass(r, 3, L);
+    });
+  });
+
   describe("what counts as in the opening", () => {
     const roofed = (more: (m: Log) => void) => read(building([HOLE], more)).roofed;
     const EMPTY = [["roof", "empty", 4]];

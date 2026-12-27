@@ -9,11 +9,15 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import { DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
-import { InMemoryCommitStore, Sequencer, SyncHub } from "../src";
-import { checkOutcomeRevisions, countWrongAuthors, digest, generator, names, now, percentiles, phase, schedule, tickMs, validateLoad, type Profile, type Shard } from "./soak-workload";
+import { InMemoryCommitStore, presenceSender, Sequencer, SyncHub } from "../src";
+import { checkOutcomeRevisions, countWrongAuthors, defaultPositionHz, digest, generator, names, now, percentiles, phase, schedule, tickMs, timeline, validateLoad, type Profile, type Shard } from "./soak-workload";
+import { checkSends, mixedGroups } from "./soak-light";
 import { controlLink, hubReady, message, mismatch, type Sample, type Snapshot } from "./soak-link";
 
 async function serve(split?: { port: number; profile: Profile }) {
+  const { SOAK_HUB_REPORT, SOAK_CPU_PROFILE } = process.env;
+  const meter = SOAK_HUB_REPORT || SOAK_CPU_PROFILE
+    ? await (await import("./soak-hub-meter")).createHubMeter(SOAK_HUB_REPORT, SOAK_CPU_PROFILE) : undefined;
   const modelId = "local-soak";
   const initial: ModelState = { modelId, revision: 0 as ModelState["revision"], elements: {}, connections: [], settings: DEFAULT_SETTINGS };
   const sequencer = await Sequencer.start(new InMemoryCommitStore(initial));
@@ -29,11 +33,16 @@ async function serve(split?: { port: number; profile: Profile }) {
       return found(socket);
     }
     if (request.url !== "/sync") return socket.terminate();
-    const conn = { id: String(++next), send: (data: string) => socket.send(data) };
+    const send = presenceSender(socket, request.socket);
+    const conn = {
+      id: String(++next),
+      yieldAfterWalkJoin: true,
+      send: meter ? (data: string) => { meter.poses.sending(data); send(data); } : send,
+    };
     hub.join(conn);
     let queue = Promise.resolve();
     socket.on("message", bytes => {
-      queue = queue.then(() => hub.handle(conn, bytes.toString()));
+      queue = meter ? meter.poses.enqueue(queue, hub, conn, bytes) : queue.then(() => hub.handle(conn, bytes.toString()));
     });
     socket.on("close", () => void queue.then(() => hub.leave(conn)));
   });
@@ -65,6 +74,7 @@ async function serve(split?: { port: number; profile: Profile }) {
     [{ at, profile }] = await once(process, "message") as [{ at: number; profile: Profile }];
   }
   start = at;
+  meter?.arm(at, profile);
   const timers: NodeJS.Timeout[] = [];
   const later = (action: () => void, ms: number) => timers.push(setTimeout(action, ms + at - now()));
   later(() => {
@@ -81,6 +91,7 @@ async function serve(split?: { port: number; profile: Profile }) {
   }, Math.floor(profile.ticks / 8) * tickMs - 25);
   if (!control) await once(process, "message");
   else if (await message(control, profile.ticks * tickMs + 90000) !== "end") throw Error("Expected the end marker.");
+  meter?.stop();
   for (const timer of timers) clearTimeout(timer);
   sample();
   const head = await sequencer.head();
@@ -88,6 +99,7 @@ async function serve(split?: { port: number; profile: Profile }) {
   const keysByRevision = changes.map(cs => cs.idempotencyKey);
   const authorsByRevision = changes.map(cs => cs.actor.id);
   const result = { revision: head.revision, digest: digest(head), memory, keysByRevision, authorsByRevision, peakBufferedBytes };
+  if (meter) await meter.save(profile);
   if (control) {
     control.send(JSON.stringify(result));
     control.close();
@@ -95,12 +107,18 @@ async function serve(split?: { port: number; profile: Profile }) {
   } else process.send!(result);
 }
 
+const useLight = (people?: number): people is number => people !== undefined && process.env.SOAK_LIGHT === "1";
+
 async function worker() {
   const [{ profile, port, ids }] = await once(process, "message") as [{ profile: Profile; port: number; ids: number[] }];
-  const run = await generator(profile, port, ids);
+  const run = await generator(profile, port, ids, useLight(profile.people));
   process.send!("ready");
   const [at] = await once(process, "message");
-  process.send!(await run(at));
+  process.send!(await run(at, async () => {
+    const resume = once(process, "message");
+    process.send!("rejoined");
+    await resume;
+  }));
 }
 
 function receive<T>(child: ChildProcess, timeoutMs = 120000): Promise<T> {
@@ -153,6 +171,18 @@ function report(profile: Profile, shards: Shard[], hub: Snapshot) {
       orderingViolations: sum("orderingViolations"), unexpected: sum("unexpected") };
   }
   const latencyMs = { command: merge("command"), outcome: merge("outcome"), presence: merge("presence") };
+  const { n, p50, p95, p99, max } = latencyMs.presence;
+  const positionHz = profile.positionHz ?? defaultPositionHz;
+  const sends = shards.flatMap(s => s.sendLag);
+  const lateSends = sends.reduce((count, ms) => count + Number(ms > 1000 / positionHz), 0);
+  const timing = useLight(profile.people) ? checkSends(profile.people, timeline(profile).filter(m => m.kind === "position"),
+    shards.flatMap(s => s.sendTrace), sends.length, lateSends) : undefined;
+  const walk = profile.people === undefined ? undefined : {
+    positionHz, clients: shards.flatMap(s => s.traffic).sort((a, b) => a.peer - b.peer),
+    positionAgeMs: { n, p50, p95, p99, max }, sendLagMs: percentiles(sends),
+    lateSends, ...timing, ...(timing ? { registrations: shards.flatMap(s => s.registrations),
+      walkerTransportLeadMs: 250 } : {}),
+  };
   const eventLoopLagMs = percentiles(shards.flatMap(s => s.lag));
   const schedulingLagMs = percentiles(shards.flatMap(s => s.scheduleLag));
   const flagged = shards.some(s => (percentiles(s.lag).p99 ?? Infinity) > 50 || (percentiles(s.scheduleLag).max ?? Infinity) > 250);
@@ -164,7 +194,9 @@ function report(profile: Profile, shards: Shard[], hub: Snapshot) {
     heapDeltaBytes: hub.memory.at(-1)!.heapUsed - hub.memory[0]!.heapUsed,
     limitation: "Finite observations only. Inspect hub.memory and buffered bytes. Unbounded growth cannot be inferred from a finite peak.",
   };
-  const ok = converged && !wrongAuthor && outcomeRevisions.ok && slowConsumer.pauses > 0 && !missing && !duplicates && !mismatches &&
+  const faults = shards.map(s => s.fault).filter(Boolean);
+  if (timing && !timing.complete) faults.push("Scheduled positions do not match actual sends.");
+  const ok = !faults.length && converged && !wrongAuthor && outcomeRevisions.ok && slowConsumer.pauses > 0 && !missing && !duplicates && !mismatches &&
     new Set(catchUp.map(c => c.peer)).size === reconnects && catchUp.length === reconnects &&
     names.every(k => {
       const m = latencyMs[k];
@@ -177,7 +209,8 @@ function report(profile: Profile, shards: Shard[], hub: Snapshot) {
     mix: { tickMs, ...(profile.people === undefined ? { editsPerTick: 1, presencePerActivePeer: 1 }
       : { walkers: profile.people, agents: peers - profile.people, agentsWithCommits: new Set(hub.authorsByRevision).size }),
       wrongAuthor, ...phase(ticks) },
-    latencyMs, outcomeRevisions, scheduleDifferences: differences, schedulingLagMs, eventLoopLagMs, flagged,
+    latencyMs, walk, outcomeRevisions, scheduleDifferences: differences, schedulingLagMs, eventLoopLagMs, flagged, faults,
+    ...(timing ? { generatorMode: "light" } : {}),
     generators: shards.map(s => ({ ids: s.ids, lagMs: percentiles(s.lag), scheduleMs: percentiles(s.scheduleLag) })),
     slowConsumer, storm, converged, hub,
   };
@@ -186,12 +219,13 @@ function report(profile: Profile, shards: Shard[], hub: Snapshot) {
 async function main() {
   const { values } = parseArgs({ options: { peers: { type: "string", default: "8" }, minutes: { type: "string", default: "5" },
     seed: { type: "string", default: "1" }, out: { type: "string", default: "tmp/soak" },
-    "freeze-ms": { type: "string", default: "0" }, people: { type: "string" },
+    "freeze-ms": { type: "string", default: "0" }, people: { type: "string" }, "position-hz": { type: "string" },
     "hub-only": { type: "string" }, "driver-only": { type: "string" } } });
   const peers = Number(values.peers), ticks = Math.round(Number(values.minutes) * 120), seed = Number(values.seed);
   const freezeMs = Number(values["freeze-ms"]);
   const people = values.people === undefined ? undefined : Number(values.people);
-  const profile = { peers, ticks, seed, freezeMs, people };
+  const positionHz = values["position-hz"] === undefined ? (people === undefined ? undefined : defaultPositionHz) : Number(values["position-hz"]);
+  const profile = { peers, ticks, seed, freezeMs, people, positionHz };
   validateLoad(profile);
   const spawn = (role: string) => fork(process.argv[1]!, [role], { serialization: "advanced" });
   const hubOnly = values["hub-only"], driverOnly = values["driver-only"];
@@ -207,19 +241,29 @@ async function main() {
   try {
     const port = host ? await receive<number>(host) : splitPort;
     const count = Math.min(8, Math.max(2, Math.ceil(peers / 8)));
-    await Promise.all(Array.from({ length: count }, async (_, i) => {
+    const groups = useLight(people) ? mixedGroups(peers, people)
+      : Array.from({ length: count }, (_, i) => Array.from({ length: peers }, (_, id) => id).filter(id => id % count === i));
+    await Promise.all(groups.map(async ids => {
       const child = spawn("--generator");
       workers.push(child);
       const ready = receive<string>(child);
-      child.send({ profile, port, ids: Array.from({ length: peers }, (_, id) => id).filter(id => id % count === i) });
+      child.send({ profile, port, ids });
       if (await ready !== "ready") throw Error("Generator not ready");
     }));
     const at = now() + 1000;
     if (link) link.start();
     else host!.send({ profile, at });
+    if (people !== undefined) {
+      const joined = await Promise.all(workers.map(child => {
+        const result = receive<string>(child, ticks * tickMs + 60000);
+        child.send(at);
+        return result;
+      }));
+      if (joined.some(m => m !== "rejoined")) throw Error("Generator did not rejoin");
+    }
     const shards = await Promise.all(workers.map(child => {
       const result = receive<Shard>(child, ticks * tickMs + 60000);
-      child.send(at);
+      child.send(people === undefined ? at : "resume");
       return result;
     }));
     const head = link ? link.finish() : receive<Snapshot>(host!);
@@ -233,6 +277,16 @@ async function main() {
       }),
       "", `${peers} peers, ${r.elapsedMs} ms, seed ${seed}, revision ${r.hub.revision}, converged ${r.converged}.`,
       ...(people === undefined ? [] : [`${people} walkers and ${peers - people} agents. ${new Set(r.hub.authorsByRevision).size} agents committed edits.`]),
+      ...(r.walk ? [
+        `Walk at ${r.walk.positionHz} Hz. ${r.walk.clients.reduce((sum, c) => sum + c.bytes, 0)} payload bytes received. Position age p95 ${r.walk.positionAgeMs.p95} ms.`,
+        `Send lag p95 ${r.walk.sendLagMs.p95} ms. ${r.walk.lateSends} of ${r.walk.sendLagMs.n} sends over one period late. See soak.json for per-client traffic.`,
+      ] : []),
+      ...(r.walk?.plannedSends === undefined ? [] : [
+        `Light driver. ${r.walk.plannedSends} positions scheduled. Fewer than 1% late and every send accounted for: ${r.walk.withinSendBudget}.`,
+        "Walkers offered poses without waiting for registrations. Their WebSocket handshakes started 250 ms before the scheduled hello.",
+        "Each peer checked its own frames and receipts. Identical model streams shared a SyncClient replay after the run.",
+      ]),
+      ...r.faults,
       ...(link ? ["The hub ran in its own process. Machine details describe the driver."] : []),
       `Outcome revisions checked: ${r.outcomeRevisions.checked}. Mismatches: ${r.outcomeRevisions.mismatches}.`,
       `Generator lag p99 ${r.eventLoopLagMs.p99} ms. ${r.flagged ? "HIGH GENERATOR LAG." : "Within lag thresholds."}`,

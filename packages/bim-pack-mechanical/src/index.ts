@@ -42,6 +42,8 @@ export * from "./fields/ventilation-inputs";
 export * from "./routing/duct-design-commands";
 export * from "./routing/duct-sizing";
 export * from "./calc/acoustics";
+export * from "./calc/dwelling-ventilation";
+export * from "./calc/dryer-exhaust";
 export * from "./calc/fabric-duct";
 export { FABRIC_DUCT_PARAM } from "./fields/fabric-duct";
 export * from "./calc/mechanical/plugins";
@@ -54,7 +56,7 @@ export { occupancyBelowTableRule } from "./lint/occupancy";
 export { energyCodeOptionRule } from "./lint/energy-code";
 export * from "./lint/balance";
 export { MECHANICAL_END_TYPES } from "./connections/end-types";
-export { evaluateUnitCoolingLoad, unitsServingSpaces, type UnitCoolingCheck } from "./calc/unit-cooling";
+export { evaluateUnitCoolingLoad, unitsServingSpaces, zoneAirflowsFromRooms, type UnitCoolingCheck } from "./calc/unit-cooling";
 export { mechanicalStarterTypes, supersededMechanicalStarterTypes } from "./library/mechanical";
 // Plain data for host screens (tab ids, labels, slots); a host imports `ADDON_UI` under its own name.
 export { ADDON_UI } from "./ui";
@@ -70,6 +72,7 @@ export * from "./heat-gain/kitchen";
 // Round 14 M14: route checks on the Checklist, kitchen heat on the room, top / bottom taps.
 export * from "./lint/route-crossings";
 export * from "./lint/opposed-takeoffs";
+export { EQUIPMENT_SERVICE_SPACE_RULE_ID, serviceSpaceRule } from "./lint/service-space";
 export * from "./facets/heat-gain-row";
 export * from "./connections/taps-faces";
 export * from "./diagrams/air-schematic";

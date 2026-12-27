@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DEFAULT_WALKER_BODY, groundTouch, type GroundTouch } from "@permitzip/bim-kernel";
+import type { WalkCrowd } from "./walk-crowd";
 import type { Figure, FigureClimb, FigureHold, FigureStep } from "./walk-figure";
 import { reachWith, type Limb } from "./walk-limb";
 
@@ -82,14 +83,16 @@ function joined(pieces: readonly Placed[]): JointShape {
   const merge = (of: readonly Placed[]) => {
     if (of.length === 0) return null;
     const ready = of.map(({ geometry, tone }) => {
-      const flat = geometry.index ? geometry.toNonIndexed() : geometry;
-      flat.deleteAttribute("uv");
+      // The merge needs one index format. Only the rounded boxes lack an index.
+      // Keep their face normals and the shared vertices of every curved piece.
+      geometry.deleteAttribute("uv");
       const color = new THREE.Color(tone === "own" ? 0xffffff : tone);
-      const count = flat.getAttribute("position").count;
+      const count = geometry.getAttribute("position").count;
+      if (!geometry.index) geometry.setIndex(Array.from({ length: count }, (_, i) => i));
       const colors = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) color.toArray(colors, i * 3);
-      flat.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-      return flat;
+      geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      return geometry;
     });
     return mergeGeometries(ready);
   };
@@ -292,6 +295,7 @@ export class PersonFigure implements Figure {
   private readonly limbs: readonly { readonly side: number; readonly upperArm: THREE.Group; readonly foreArm: THREE.Group; readonly thigh: THREE.Group; readonly shin: THREE.Group; readonly foot: THREE.Group; readonly arm: Limb; readonly leg: Limb; readonly hand: Grasp; readonly step: Grasp }[];
   private readonly fixed = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78 });
   private readonly own: THREE.MeshStandardMaterial;
+  private readonly leaveCrowd?: () => void;
   private readonly face: ReturnType<typeof faceOf>;
   private phase = 0;
   private clock = 0;
@@ -312,7 +316,8 @@ export class PersonFigure implements Figure {
   private readonly stood: [number, number] = [NaN, NaN];
   private readonly stands: [Foothold, Foothold] = [{ at: new THREE.Vector3() }, { at: new THREE.Vector3() }];
 
-  constructor({ name, color, picture }: Person) {
+  constructor({ name, color, picture }: Person, crowd?: WalkCrowd) {
+    const pieces: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
     this.own = new THREE.MeshStandardMaterial({ color, vertexColors: true, roughness: 0.55 });
     const from = takeShapes();
     const joint = (parent: THREE.Object3D, shape: Joint, x: number, y: number, z = 0, ownName = "") => {
@@ -324,6 +329,7 @@ export class PersonFigure implements Figure {
         mesh.raycast = () => {};
         if (material === this.own || !from[shape].own) mesh.name = ownName;
         group.add(mesh);
+        pieces.push(mesh);
       }
       parent.add(group);
       return group;
@@ -347,6 +353,7 @@ export class PersonFigure implements Figure {
         hand: new Grasp(), step: new Grasp(),
       };
     });
+    this.leaveCrowd = crowd?.join(pieces, this.own);
     this.step({ seconds: 0, movedM: 0, pitch: 0, eyeHeightM: STANDING_EYE_M, crouched: false, airborne: false, seated: false, reach: 0 });
   }
 
@@ -488,6 +495,7 @@ export class PersonFigure implements Figure {
 
   dispose(): void {
     this.root.removeFromParent();
+    this.leaveCrowd?.();
     this.fixed.dispose();
     this.own.dispose();
     this.face?.geometry.dispose();

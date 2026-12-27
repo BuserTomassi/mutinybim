@@ -257,10 +257,11 @@ export function parseEnergyPlusSummaryOutput(
         if (!isPlainRecord(item)) continue;
         const zNameRaw = typeof item.zoneName === "string" ? item.zoneName : typeof item.zone === "string" ? item.zone : "";
         const directSpaceId = typeof item.spaceId === "string" ? item.spaceId : undefined;
+        const directZoneName = directSpaceId ? compiled.spaceToZoneName.get(directSpaceId as ElementId) : undefined;
         const match =
           (zNameRaw ? zoneByUpper.get(normalizeZoneKey(zNameRaw)) : undefined) ??
-          (directSpaceId && compiled.spaceToZoneName.has(directSpaceId as ElementId)
-            ? { spaceId: directSpaceId as ElementId, zoneName: compiled.spaceToZoneName.get(directSpaceId as ElementId)! }
+          (directSpaceId && directZoneName !== undefined
+            ? { spaceId: directSpaceId as ElementId, zoneName: directZoneName }
             : undefined);
         if (!match) {
           if (zNameRaw) warnings.push(`Solver returned unknown zone "${zNameRaw}" not present in compiled model.`);
@@ -283,9 +284,8 @@ export function parseEnergyPlusSummaryOutput(
                 : 0,
           ),
         );
-        const outdoorAirRaw =
-          numOrNull(item.outdoorAirM3PerS) ??
-          (numOrNull(item.outdoorAirCfm) !== null ? convert(numOrNull(item.outdoorAirCfm)!, "cfm", "m3/s") : null);
+        const outdoorAirCfm = numOrNull(item.outdoorAirCfm);
+        const outdoorAirRaw = numOrNull(item.outdoorAirM3PerS) ?? (outdoorAirCfm !== null ? convert(outdoorAirCfm, "cfm", "m3/s") : null);
         const outdoorAirM3PerS = outdoorAirRaw === null || outdoorAirRaw < 0 ? null : round6(outdoorAirRaw);
         // A solver says what its numbers cover; one that does not is read as the room's own load.
         const complete = coolingLatentW !== null && outdoorAirM3PerS !== null;
@@ -388,7 +388,7 @@ export function parseEnergyPlusSummaryOutput(
     latentReason =
       "The EnergyPlus worker returned no ideal-loads time series (eplusout.eso), so only the room's sensible load was read: no latent load and no outdoor-air load. Update the thermal worker, or raise its time-series size limit.";
   } else {
-    const reading = readIdealLoadsDesignDayPeaks(variablesEso!);
+    const reading = readIdealLoadsDesignDayPeaks(variablesEso);
     warnings.push(...reading.problems);
     let missing = 0;
     for (const [spaceId, base] of resultsBySpace) {
@@ -444,7 +444,11 @@ export function parseEnergyPlusSummaryOutput(
   }
 
   const spaces = [...resultsBySpace.values()].sort((a, b) => (a.spaceId < b.spaceId ? -1 : a.spaceId > b.spaceId ? 1 : 0));
-  const missingZones = [...compiled.zoneNameToSpaceId].filter(([, id]) => !resultsBySpace.has(id));
+  const exhaustOnly = new Set(compiled.hvacTopology?.zoneEquipments.flatMap((z) => (z.equipmentKind === "exhaust_only" ? [z.zoneName] : [])));
+  const withoutResults = [...compiled.zoneNameToSpaceId].filter(([, id]) => !resultsBySpace.has(id));
+  const unsized = withoutResults.filter(([name]) => exhaustOnly.has(name));
+  if (unsized.length) warnings.push(`No design load for ${unsized.map(([name]) => name).join(", ")}: exhausted, with no supply air in the simulation. Totals cover only the reported spaces.`);
+  const missingZones = withoutResults.filter(([name]) => !exhaustOnly.has(name));
   if (missingZones.length) warnings.push(`No sizing results for ${missingZones.map(([name]) => name).join(", ")}. Totals cover only the reported spaces.`);
   const zoneOnly = spaces.filter((s) => s.loadBasis !== "coil_with_ventilation");
   if (zoneOnly.length > 0) {

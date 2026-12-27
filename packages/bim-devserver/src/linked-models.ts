@@ -91,6 +91,40 @@ interface Manifest {
   references: StoredReference[];
 }
 
+const storedVersionSchema: z.ZodType<StoredVersion> = z.looseObject({
+  id: z.string(),
+  number: z.number(),
+  status: z.enum(["awaiting_upload", "queued", "converting", "ready", "failed", "abandoned"]),
+  error: z.string().nullable(),
+  originalFileName: z.string(),
+  declaredBytes: z.number(),
+  bytes: z.number().nullable(),
+  sha256: z.string().nullable(),
+  fragBytes: z.number().nullable(),
+  createdAt: z.string(),
+  readyAt: z.string().nullable(),
+  suppliedBy: z.looseObject({ name: z.string(), organization: z.string().nullable() }),
+});
+/** The kept list as this server writes it. The project id and unlink time are checked more closely where it is read. */
+const manifestSchema: z.ZodType<Manifest> = z.looseObject({
+  version: z.literal(2),
+  references: z.array(z.looseObject({
+    id: z.string(),
+    projectId: z.string(),
+    label: z.string(),
+    disciplines: z.array(z.string()),
+    contributor: z.looseObject({ organization: z.string().nullable(), contact: z.string().nullable() }).nullable(),
+    currentVersionId: z.string().nullable(),
+    versions: z.array(storedVersionSchema),
+    adjustment: z.looseObject({ x: z.number(), y: z.number(), z: z.number(), rotationDeg: z.number() }),
+    adjustedAt: z.string().nullable(),
+    unlinkedAt: z.string().exactOptional(),
+  })),
+});
+
+/** Whether a parsed list is one this server wrote. The list is then used as saved, not as Zod's copy: a link's revision hashes its adjustment, so its fields keep their saved order. */
+const isManifest = (saved: unknown): saved is Manifest => manifestSchema.safeParse(saved).success;
+
 /** Converts `ifcPath` to `fragPath`; stoppable. Swapped out in tests. */
 export type LinkedConverter = (input: { readonly ifcPath: string; readonly fragPath: string }) => {
   readonly result: Promise<{ readonly fragBytes: number }>;
@@ -285,15 +319,19 @@ export class LocalLinkedModels {
     if (!existsSync(this.manifestFile)) return;
     // Treat an unreadable list like an unusable folder. Starting with an empty
     // list would let the next upload overwrite the project's existing links.
-    const raw = JSON.parse(await readFile(this.manifestFile, "utf8")) as Manifest;
-    if (raw?.version !== 2 || !Array.isArray(raw.references)) throw new Error("unknown manifest shape");
+    const saved: unknown = JSON.parse(await readFile(this.manifestFile, "utf8"));
+    if (!isManifest(saved)) {
+      const { error } = manifestSchema.safeParse(saved);
+      throw new Error(`unknown manifest shape in ${this.manifestFile}${error ? `: ${z.prettifyError(error)}` : ""}`);
+    }
+    const raw = saved;
     // Validate before filtering. A bad project id or unlink marker can silently hide a live link.
     for (const ref of raw.references) {
-      if (!projectIdSchema.safeParse(ref?.projectId).success || !ref.projectId.trim()) {
+      if (!projectIdSchema.safeParse(ref.projectId).success || !ref.projectId.trim()) {
         throw new Error("invalid linked model project id");
       }
       const stamp = ref.unlinkedAt;
-      if (stamp !== undefined && (typeof stamp !== "string" || !Number.isFinite(Date.parse(stamp)) || new Date(stamp).toISOString() !== stamp)) {
+      if (stamp !== undefined && (!Number.isFinite(Date.parse(stamp)) || new Date(stamp).toISOString() !== stamp)) {
         throw new Error("invalid linked model unlink time");
       }
     }

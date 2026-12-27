@@ -39,7 +39,7 @@ const DRIFT = { wind: { maxRatio: 0.0025, source: S }, seismic: { maxRatio: 0.02
 let stated: ModelState;
 beforeAll(async () => { stated = apply(await runOn({ modelId: "stories", revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS }, house), [record]); }, 90_000);
 const read = (m: ModelState) => lateralSystemOf(m.elements, lateralSystems(m.elements)[0]!, "imperial")!;
-type Change = { type?: object; wall?: object; upper?: object; method?: Record<string, "perforated" | "ftao">; options?: object; rigid?: boolean; eccentric?: boolean; only?: string; chordCapacity?: object; lines?: (ls: LateralSettings["lines"]) => LateralSettings["lines"] };
+type Change = { type?: object; wall?: object; upper?: object; method?: Record<string, "perforated" | "ftao">; options?: object; rigid?: boolean; semi?: boolean; eccentric?: boolean; only?: string; chordCapacity?: object; lines?: (ls: LateralSettings["lines"]) => LateralSettings["lines"] };
 const restate = (c: Change) => run(stated, (ctx) => {
   const s = read(stated).settings;
   const { unitShear: _u, ...rest } = s.wallTypes.SW1!;
@@ -47,7 +47,7 @@ const restate = (c: Change) => run(stated, (ctx) => {
   const lines = s.lines.filter((l) => !c.only || l.supports === c.only).map((l) => ({ ...l, walls: l.walls.map((w) => ({ ...w, type: c.upper && l.id.startsWith("R") ? "SW2" : "SW1", ...(c.method?.[l.id] ? { method: c.method[l.id] } : {}) })) }));
   structural.lateralSystem(ctx, {
     id: read(stated).id, basis: { basis: "strength", source: S }, lines: c.lines ? c.lines(lines) : lines,
-    diaphragms: s.diaphragms.filter((d) => !c.only || d.id === c.only).map(({ allowable: _a, eccentricity: _e, ...d }) => ({ ...d, distribution: c.rigid ? "rigid" as const : "flexible" as const, ...(c.eccentric ? { eccentricity: { ratio: 0.05, source: S } } : {}), ...(c.chordCapacity ? { chordCapacity: c.chordCapacity } : {}), sdpws: deck })) as never,
+    diaphragms: s.diaphragms.filter((d) => !c.only || d.id === c.only).map(({ allowable: _a, eccentricity: _e, ...d }) => ({ ...d, distribution: c.semi ? "semi_rigid" as const : c.rigid ? "rigid" as const : "flexible" as const, ...(c.eccentric ? { eccentricity: { ratio: 0.05, source: S } } : {}), ...(c.chordCapacity ? { chordCapacity: c.chordCapacity } : {}), sdpws: deck })) as never,
     wallTypes: { SW1: sw, ...(c.upper ? { SW2: { ...sw, sdpws: { ...wall, ...c.upper } } } : {}) } as never,
     options: { ...s.options, seismicDesignCategory: { sdc: "D", source: S }, drift: DRIFT, ...c.options } as never,
   });
@@ -84,20 +84,64 @@ describe("walls with openings taken whole", () => {
     const shared = read(await restate({ method: { RA: "perforated" }, lines: (ls) => ls.filter((l) => l.id !== "RB").map((l) => (l.id === "RA" ? { ...l, walls: [...l.walls, { ...ls.find((x) => x.id === "RB")!.walls[0]! }] } : l)) }));
     expect(shared.findings.some((f) => f.code === "sdpws-whole-shares" && f.severity === "error")).toBe(true);
   });
-  it("force transfer: straps checked, the wall's drift refused for want of an equation", async () => {
+  it("force transfer: straps checked, and the wall's drift by APA T555 once its anchor slip says for what uplift", async () => {
     const r = read(await restate({ method: { RA: "ftao" }, type: { openingStrap: { lb: 50, source: S } } }));
     const strap = checks(r, "opening_strap").find((c) => c.kind === "wind")!;
     const V = r.demands.find((x) => x.segmentId === strap.subject && x.caseId === "x-wind")!.shear / 4.4482216152605;
     // v above and below = (V h / L) / (h - ho) over 4 ft of opening, shared 10 to 13 ft: the 13 ft side has the most.
     expect(strap.demand).toBeCloseTo((((V * 8) / 27 / 4) * 4 * 13) / 23, 3);
     expect(strap.status).toBe("over");
-    expect(checks(r, "drift").filter((c) => c.subject === strap.subject).every((c) => c.status === "refused" && /does not give/.test(c.how ?? ""))).toBe(true);
+    expect(checks(r, "drift").filter((c) => c.subject === strap.subject).every((c) => c.status === "refused" && /atLb/.test(c.how ?? ""))).toBe(true);
     expect(checks(r, "story_drift").filter((c) => c.subject.includes("(x)")).some((c) => c.status === "refused")).toBe(true);
+    const slip = read(await restate({ method: { RA: "ftao" }, type: { openingStrap: { lb: 5000, source: S } }, wall: { anchorSlip: { in: 0.125, atLb: 2000, source: S } } }));
+    const drift = checks(slip, "drift").filter((c) => c.subject === strap.subject);
+    expect(drift.map((c) => c.status)).toEqual(["ok", "ok"]);
+    expect(drift[0]?.how).toMatch(/APA T555/);
   });
   it("a door in a force transfer wall refuses the method: the wall resists nothing until it is restated", async () => {
     const r = read(await restate({ method: { FA: "ftao" } }));
     expect(r.segments.find((s) => s.lineId === "FA")).toMatchObject({ counted: false, why: expect.stringContaining("reaches the floor") });
     expect(r.complete).toBe(false);
+  });
+});
+
+describe("assemblies past the panel tables, read from the model", () => {
+  it("a stair hole in the floor: the shear beside it, and the tie along its edges against what is stated", async () => {
+    const floor = stated.elements[slabId()] as unknown as { placement: { outline: { x: number; y: number }[] } } & Record<string, unknown>;
+    const xs = floor.placement.outline.map((p) => p.x), ys = floor.placement.outline.map((p) => p.y);
+    const [cx, cy] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+    const hole = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: cx + a! * 1000, y: cy + b! * 1000 }));
+    const cut = (m: ModelState): ModelState => ({ ...m, elements: { ...m.elements, [slabId()]: { ...floor, placement: { ...floor.placement, holes: [hole] } } as never } });
+    const open = read(cut(await restate({ only: slabId() })));
+    const beside = checks(open, "diaphragm_opening");
+    expect(beside.length).toBeGreaterThan(0);
+    expect(beside.every((c) => c.demand > 0 && c.capacity !== null)).toBe(true);
+    expect(checks(open, "opening_tie").map((c) => c.status)).toEqual(checks(open, "opening_tie").map(() => "not_stated"));
+    // A 2 m wide opening: its tie is the shear beside it over half that width.
+    const o = open.openings[0]!;
+    expect(o.tie).toBeCloseTo((o.shear * o.lengthMm) / 2, 6);
+    expect(read(await restate({ only: slabId() })).openings).toEqual([]);
+  });
+  it("gypsum board walls alone: refused seismic in SDC E, and in D held to their own aspect ratio", async () => {
+    const gypsum = { panel: "GWB", thicknessIn: 0.5, nail: { size: "5d cooler", edgeIn: 7, fieldIn: 7 }, blocked: true, nominal: { plf: 250, source: S }, gypsum: { endJointsStaggered: true, edgeDistanceIn: 0.375 } };
+    const status = (r: ReturnType<typeof read>, kind: string) => checks(r, "unit_shear").filter((c) => c.kind === kind).map((c) => c.how ?? "");
+    const e = read(await restate({ wall: gypsum, options: { seismicDesignCategory: { sdc: "E", source: S } } }));
+    expect(checks(e, "unit_shear").filter((c) => c.kind === "seismic").every((c) => c.status === "refused")).toBe(true);
+    expect(checks(e, "unit_shear").some((c) => c.kind === "wind" && c.capacity !== null)).toBe(true);
+    const d = read(await restate({ wall: gypsum }));
+    expect(status(d, "seismic").some((h) => /2:1 of Table 4.3.3/.test(h)) || checks(d, "unit_shear").some((c) => c.kind === "seismic" && c.capacity !== null)).toBe(true);
+  });
+});
+
+describe("semi-rigid diaphragms (SDPWS 4.1.7.3)", () => {
+  it("each line takes the larger of the flexible and the rigid answer, and every case still balances", async () => {
+    const most = (r: ReturnType<typeof read>, id: string) => Math.max(...r.lineResults.filter((x) => x.lineId === id).map((x) => Math.abs(x.force)));
+    const [flexible, rigid, both] = [read(await restate({ only: slabId() })), read(await restate({ only: slabId(), rigid: true, eccentric: true })), read(await restate({ only: slabId(), semi: true, eccentric: true }))];
+    for (const l of both.lines) expect(most(both, l.id)).toBeCloseTo(Math.max(most(flexible, l.id), most(rigid, l.id)), 3);
+    // Neither idealization is the larger on every line.
+    expect(both.lines.some((l) => most(rigid, l.id) > most(flexible, l.id) + 1)).toBe(true);
+    expect(both.cases.map((c) => c.id)).toEqual(expect.arrayContaining(["x-wind/f", "x-wind+e/r", "x-wind-e/r"]));
+    for (const e of both.equilibrium) expect(Math.abs(e.residual)).toBeLessThan(0.1);
   });
 });
 

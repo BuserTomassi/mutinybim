@@ -64,7 +64,7 @@ export const LATERAL_SYSTEM_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
       const ink = l.walls.some(own);
       const tone = ink ? {} : { tone: "halftone" as const };
       for (const s of l.segments) {
-        out.push(s.counted ? { form: "line", a: s.a, b: s.b, pen: "wide", ...tone } : { form: "line", a: s.a, b: s.b, pen: "thin", dash: "6 4", ...tone });
+        out.push(s.counted ? { form: "line", a: s.a, b: s.b, pen: "wide", ...tone } : { form: "line", a: s.a, b: s.b, pen: "thin", dash: "dashed", ...tone });
         if (!ink || !s.counted) continue;
         const v = maxBy(read.demands.filter((d) => d.segmentId === s.id), (d) => d.unitShear);
         label({ x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 }, `${s.whole ? (s.whole.method === "ftao" ? "FTAO" : "Perforated") : s.id.split("-").pop()}: ${quantityText(units, "line_load", v * 1000)}`, false, 4.6, upright(s.a, s.b));
@@ -99,7 +99,7 @@ export const LATERAL_SYSTEM_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
         out.push({ form: "line", a: { x: c.at.x - k, y: c.at.y + k }, b: { x: c.at.x + k, y: c.at.y - k }, pen: "wide" });
         label(c.at, "NO CHORD SUPPORT", true, 10);
       } else {
-        out.push({ form: "arc", center: c.at, radiusMm: k, startDeg: 0, sweepDeg: 360, pen: "thin", dash: "4 4" });
+        out.push({ form: "arc", center: c.at, radiusMm: k, startDeg: 0, sweepDeg: 360, pen: "thin", dash: "hidden" });
         label(c.at, "POST+TIE", false, 14);
       }
     }

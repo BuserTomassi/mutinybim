@@ -14,6 +14,7 @@
  */
 import { buildSheetSceneFor, columnVerticalSpan, commandSchema, executeCommand, sceneToSvg, scheduleV2Paper, type ModelState, type ViewElement } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback, SCHEDULE_VARIES_TEXT, type RowSet } from "@permitzip/bim-kernel/schedules";
+import { FEEDBACK_LOG_COLUMNS } from "../src/seed/showcase-finding-trace";
 import { createShowcaseDemoModel } from "../src/seed";
 
 const model = createShowcaseDemoModel("grouped-totals");
@@ -48,6 +49,8 @@ describe("Showcase: grouped schedule rows show the aggregate of their total colu
     const sections = rows.values.get("section");
     expect(sections?.type === "text" && sections.values).toEqual(["W8×31", "W10×33"]);
     const members = rows.rowElementIds ?? [];
+    // The two W8×31s on G-962 support only the isolated clash example.
+    for (const id of FEEDBACK_LOG_COLUMNS) expect(members.flat()).not.toContain(id);
     expect(members.map((ids) => ids.length)).toEqual([14, 34]);
     expect(quantities(rows, "count")).toEqual([14, 34]);
 

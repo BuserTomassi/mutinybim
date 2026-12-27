@@ -82,6 +82,10 @@ it.each(["floor_plan", "ceiling_plan"])("a %s still reads the ground under the p
   expect(read(viewId, spot()).prints).toBe(`EL. -2'-0"`);
 });
 
+it.each(["floor_plan", "ceiling_plan", "detail"])("a %s reads a ceiling at exactly 9'-0\" at its own height, not the ground's", (viewId) => {
+  expect(read(viewId, spot([{ elementId: "nine", anchor: "center" }]))).toEqual({ values: [2743.2], prints: `EL. +9'-0"` });
+});
+
 it("a new spot elevation can still be tied to the ground, and reads its height", () => {
   const ground = Object.values(model.elements).find((el) => "name" in el && el.name === "Finished Grade");
   if (!ground) throw new Error("no ground");

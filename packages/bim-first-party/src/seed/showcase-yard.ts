@@ -58,9 +58,12 @@ export const SHOWCASE_YARD = {
 export type YardPiece = { readonly plan: Box; readonly z: readonly [number, number]; readonly material?: string };
 const COLORS = {
   "part.red": ["Red", "#c8372d"], "part.white": ["White", "#eceae4"], "part.black": ["Black", "#24272b"], "part.yellow": ["Yellow", "#f0ae1d"],
-  "part.green": ["Green", "#1f7a4d"], "part.blue": ["Blue", "#2f5f8f"], "part.rust": ["Rust red", "#9c4a34"],
+  "part.green": ["Green", "#1f7a4d"], "part.blue": ["Blue", "#2f5f8f"], "part.rust": ["Rust red", "#9c4a34"], "part.metal": ["Bare metal", "#c3c7cb"], "part.canvas": ["Canvas", "#8a6a42"],
 } as const;
 type Color = keyof typeof COLORS;
+
+/** For a study that stands on its own: another sheet's trees, streets and buildings stay out of its views. */
+export const ON_ITS_OWN = { siteContext: { imagery: false, massing: false, scatter: false } } as const;
 
 /** Plain boxes, which Moves reads exactly: a hit on one is a proven hit. */
 export function yardPart(typeName: string, solids: readonly YardPiece[], behaviors?: PartTypeDefinition["behaviors"]): PartTypeDefinition {

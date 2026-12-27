@@ -1,6 +1,8 @@
 import { canonicalJson } from "../canonical";
-import { GLAZING_CATEGORY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_GLAZING_ID_KEY, MATERIAL_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_LAYER_SET_KEY, MATERIAL_TOP_ID_KEY } from "../materials/contract";
+import { GLAZING_CATEGORY, MATERIAL_GLAZING_ID_KEY } from "../materials/contract";
+import { partBodyMaterials, renamePartBodyMaterials } from "../materials/part-materials";
 import { PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_LAYER_SET_ID_PREFIX, PROJECT_MATERIAL_ENTRY_TYPE, PROJECT_MATERIAL_ID_PREFIX, projectLayerSetEntrySchema, projectMaterialEntrySchema } from "../materials/project";
+import { LAYER_SET_VALUE_KEYS, MATERIAL_VALUE_KEYS } from "../materials/record-refs";
 import type { PartTypeDefinition } from "../parts";
 import { elementValues } from "../store";
 import type { BimElement } from "../types";
@@ -16,10 +18,6 @@ import { isRecord } from "../stored-record";
  * what names it; saving one under a new id (`replaces`) renames every use in
  * the same edit, so no reference is left pointing at nothing.
  */
-
-/** Value keys naming a material (`material.id`, the per-face keys, the glass and the older `material_id`). */
-const MATERIAL_VALUE_KEYS: readonly string[] = [MATERIAL_ID_KEY, "material_id", MATERIAL_EXTERIOR_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_TOP_ID_KEY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_GLAZING_ID_KEY];
-const LAYER_SET_VALUE_KEYS: readonly string[] = [MATERIAL_LAYER_SET_KEY];
 
 type Values = Readonly<Record<string, unknown>>;
 type Rename = { readonly element: BimElement; readonly authored?: { readonly field: string; readonly value: string } } | null;
@@ -49,11 +47,8 @@ function namedKeys(values: Values | undefined, keys: readonly string[], key: str
   return keys.filter((k) => names(values[k], key));
 }
 
-function bodyNames(def: PartTypeDefinition, key: string): boolean {
-  if (def.geometry.some((g) => names(g.material, key))) return true;
-  const features = def.model && "features" in def.model && Array.isArray(def.model.features) ? (def.model.features as readonly unknown[]) : [];
-  return features.some((f) => isRecord(f) && names(f.material, key));
-}
+/** The edit gate's own reader: solids, modeled features, and the surfaces and spans of skins. */
+const bodyNames = (def: PartTypeDefinition, key: string): boolean => partBodyMaterials(def).some((m) => names(m, key));
 
 function partTypeNames(def: PartTypeDefinition, keys: readonly string[], key: string, body: boolean): boolean {
   return namedKeys(def.typeValues, keys, key).length > 0 || (body && bodyNames(def, key));
@@ -86,15 +81,8 @@ function renamedValues<V extends Values>(values: V, keys: readonly string[], key
 }
 
 function renamedDefinition(def: PartTypeDefinition, keys: readonly string[], key: string, name: string, body: boolean): PartTypeDefinition {
-  let next: PartTypeDefinition = namedKeys(def.typeValues, keys, key).length > 0 ? { ...def, typeValues: renamedValues(def.typeValues, keys, key, name) } : def;
-  if (!body) return next;
-  if (next.geometry.some((g) => names(g.material, key))) next = { ...next, geometry: next.geometry.map((g) => (names(g.material, key) ? { ...g, material: name } : g)) };
-  const model = next.model;
-  if (model && "features" in model && Array.isArray(model.features) && (model.features as readonly unknown[]).some((f) => isRecord(f) && names(f.material, key))) {
-    const features = (model.features as readonly unknown[]).map((f) => (isRecord(f) && names(f.material, key) ? { ...f, material: name } : f));
-    next = { ...next, model: { ...model, features } as typeof model };
-  }
-  return next;
+  const next = namedKeys(def.typeValues, keys, key).length > 0 ? { ...def, typeValues: renamedValues(def.typeValues, keys, key, name) } : def;
+  return body && bodyNames(def, key) ? renamePartBodyMaterials(next, (m) => (names(m, key) ? name : m)) : next;
 }
 
 /** `key` is the old name's catalog key; `name` the new id. */

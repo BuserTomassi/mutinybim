@@ -2,7 +2,7 @@
 import type { Command, PartInteraction, PartTypeDefinition } from "@permitzip/bim-kernel";
 import { PANEL, playable, STEEL, type Mover, type Piece } from "./showcase-playable-parts";
 import { showcaseTable } from "./showcase-table";
-import { yardPart } from "./showcase-yard";
+import { ON_ITS_OWN, yardPart } from "./showcase-yard";
 
 const sheetId = "sheet-g459-service";
 /** Samples, so the building's own schedules leave them out. */
@@ -21,7 +21,7 @@ const SWING = { x: -37, wide: 30 } as const;
 
 /** What the sheet says of each, checked in bim-script's showcase-service test. */
 export const SHOWCASE_SERVICE = {
-  screen: id("screen"), roof: id("roof"), view: "view-g459-walk",
+  screen: id("screen"), roof: id("roof"), view: "view-g459-walk", origin, roofMm: ROOF,
   units: [{ id: id("unit-1"), mark: "RTU-21", x: 2900, gapIn: 40 }, { id: id("unit-2"), mark: "RTU-22", x: 8300, gapIn: 14 }],
   says: {
     panel: ["The access panel needs 30 in. to open. There is room.", "The access panel needs 30 in. to open. There is 14 in. to SCREEN-1."],
@@ -76,7 +76,7 @@ export function showcaseServiceSheet(): Command[] {
       camera: { eye: { ...at(eye[0], eye[1]), z: eye[2] }, target: { ...at(to[0], to[1]), z: to[2] }, up: { x: 0, y: 0, z: 1 }, fovDeg, orthoHeightMm: 9000 },
       cropBox: { center: { ...at(wide / 2, deep / 2), z: 3000 }, halfSize: { x: wide / 2 + by, y: deep / 2 + by, z: 3200 + by / 2 }, rotationDeg: 0 },
     },
-    { type: "set_view_properties", viewId, props: { ...show, visualStyle: "shaded_edges", detailLevel: "fine" } },
+    { type: "set_view_properties", viewId, props: { ...show, visualStyle: "shaded_edges", detailLevel: "fine", atmosphere: ON_ITS_OWN } },
   ];
   const gap = (x: number, gapIn: number): Command => ({
     type: "add_drawing_item", itemId: `g459-gap-${gapIn}`, ownerId: planId, shape: "dimension", points: [at(x, SCREEN.face), at(x, SCREEN.face + gapIn * IN)], dim: { kind: "aligned", offsetMm: 0 },

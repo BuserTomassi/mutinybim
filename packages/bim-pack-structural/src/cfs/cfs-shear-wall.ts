@@ -3,7 +3,7 @@ import { z } from "zod";
 import { CheckList, type CfsCheck } from "./cfs-check";
 import { checkCfsMember, shapeOf } from "./cfs-member";
 import { cfsGross } from "./cfs-section";
-import { cfsStrapWallSchema } from "./cfs-strap-wall";
+import { chordsFromAbove, STORIES, cfsStrapWallSchema } from "./cfs-strap-wall";
 import { CFS_E, CFS_G } from "./cfs-strength";
 
 /**
@@ -61,13 +61,23 @@ export const cfsShearWallSchema = z.strictObject({
   collector: z.strictObject({ share: plus.max(1), availableLb: plus, source: words }).optional(),
   overstrength: strap.overstrength,
   drift: strap.drift,
+  above: strap.above,
+  /**
+   * How far a wall like this moved in a test or an analysis, for the walls the standards give no equation for: gypsum
+   * or fiberboard, unblocked sheathing and Type II. It is used as stated, never scaled, for a shear up to `shearLb`.
+   */
+  measured: z.strictObject({
+    deflectionIn: plus, shearLb: plus, heightFt: plus, lengthFt: plus,
+    /** Whether the movement includes the hold-down's stretch. If not, the stretch is added. */
+    withHoldDown: z.boolean(), source: words,
+  }).optional(),
 });
 export type CfsShearWallInput = z.input<typeof cfsShearWallSchema>;
 
 export interface CfsShearWallResult {
   readonly checks: readonly CfsCheck[]; readonly passes: boolean; readonly complete: boolean;
   readonly nominalLb: number; readonly expectedLb: number | null; /** Shear the chords, hold-downs and collector are designed for. */ readonly designShearLb: number;
-  readonly chordCompressionLb: number; readonly upliftLb: number; readonly unitShearPlf: number; readonly openingFactor: number;
+  /** What overturning puts on each chord, here and from above, before gravity. The story below takes it as `above`. */ readonly overturningLb: number; readonly chordCompressionLb: number; readonly upliftLb: number; readonly unitShearPlf: number; readonly openingFactor: number;
   readonly deflectionIn: number | null; readonly external: readonly string[];
 }
 
@@ -139,8 +149,9 @@ export function checkCfsShearWall(i: z.output<typeof cfsShearWallSchema>): CfsSh
   const rest = chapter(two ? "4.2.2" : "4.1.2", "B5.2.4");
   const unit = V / (ca * sheathed);
   const lift = unit * h;
-  const compression = lift + i.chord.gravityLb;
-  const uplift = Math.max(0, lift - i.chord.leastGravityLb);
+  const turning = lift + (i.above?.overturningLb ?? 0);
+  const compression = turning + i.chord.gravityLb;
+  const uplift = Math.max(0, turning - i.chord.leastGravityLb);
   const c = checkCfsMember({
     designation: i.chord.designation, ...(i.chord.dimensions ? { dimensions: i.chord.dimensions } : {}), count: i.chord.count, fyKsi: i.chord.fyKsi, fuKsi: i.chord.fuKsi, materialSource: i.chord.materialSource, method: i.method, lengthFt: h, lyIn: i.chord.lyIn, ltIn: i.chord.ltIn,
     bracingSource: i.chord.bracingSource, flangeBraced: false, axialLb: compression, uniformPlf: 0, momentLbFt: 0, combination: i.combination, loadSource: i.loadSource, ...(i.chord.hole ? { hole: i.chord.hole } : {}), ...(i.chord.end ? { end: i.chord.end } : {}),
@@ -165,7 +176,20 @@ export function checkCfsShearWall(i: z.output<typeof cfsShearWallSchema>): CfsSh
   const st = b.stiffness;
   const at = chapter("4.1.4", "B5.2.5");
   const no = two ? "The standards give no way to work out how far a Type II wall moves." : board ? "The standards give no equation for this sheathing. State its movement from a test or an analysis." : !b.blocked ? "The standards' equation is for blocked walls." : !st ? "State the sheathing's thickness and shear modulus." : (b.material === "steel") !== (st.panel === "steel") ? "The stiffness is stated for another material." : st.panel !== "steel" && !st.gKsi ? "State the panel's shear modulus." : st.panel === "steel" && !st.fyKsi ? "State the sheet's yield strength." : uplift > 0 && !i.holdDown ? "State the hold-down's stretch." : null;
-  if (no || !st) list.open("drift", "Drift", no ?? "State the sheathing's stiffness.", at, null, "in", two || board ? "unsupported" : "not_checked");
+  const seen = i.measured;
+  if (seen && no && (two || board || !b.blocked)) {
+    // A taller or shorter wall, or more shear, was not what was tested. A lighter load can only move it less.
+    const off = Math.abs(seen.heightFt - h) > 0.01 || Math.abs(seen.lengthFt - i.lengthFt) > 0.01 ? `The movement stated is for a wall ${seen.heightFt} ft by ${seen.lengthFt} ft, and this one is ${h} ft by ${i.lengthFt} ft.`
+      : seen.shearLb < i.shearLb ? `The movement stated is at ${Math.round(seen.shearLb)} lb, and the wall carries ${Math.round(i.shearLb)} lb.`
+        : i.above ? "The movement stated is for a wall of one story, and another stands on this one."
+        : !seen.withHoldDown && uplift > 0 && !i.holdDown ? "The movement stated leaves out the hold-down. State the hold-down's stretch." : null;
+    if (off) list.open("drift", "Drift", `${off} ${no}`, "-", null, "in");
+    else {
+      deflection = seen.deflectionIn + (!seen.withHoldDown && uplift > 0 ? (h / i.lengthFt) * (i.holdDown?.stretchIn ?? 0) : 0);
+      if (i.drift) list.sum("drift", "Drift", deflection * i.drift.amplify, i.drift.limitIn, "-", `not worked out: ${seen.source} gives ${seen.deflectionIn} in at ${Math.round(seen.shearLb)} lb${seen.withHoldDown ? ", hold-down included" : ", with the hold-down's stretch added"}, times ${i.drift.amplify}, against ${i.drift.source}`, "in");
+      else list.open("drift", "Drift", "State the drift limit and its amplification.", "-", deflection, "in");
+    }
+  } else if (no || !st) list.open("drift", "Drift", no ?? "State the sheathing's stiffness.", at, null, "in", two || board ? "unsupported" : "not_checked");
   else {
     const [H, B] = [h * 12, i.lengthFt * 12];
     const v = i.shearLb / B;
@@ -176,18 +200,19 @@ export function checkCfsShearWall(i: z.output<typeof cfsShearWallSchema>): CfsSh
     const rho = metal ? 0.075 * (t / 0.018) : st.panel === "osb" ? 1.05 : 1.85;
     const [w1, w2, w3, w4] = [b.edgeScrewIn / 6, 0.033 / (stud.shape.mils / 1000), Math.sqrt(H / B / 2), metal ? Math.sqrt(33 / (st.fyKsi ?? 33)) : 1];
     const area = cfsGross(chord.shape).areaIn2 * i.chord.count;
-    deflection = (2 * v * H ** 3) / (3 * CFS_E * 1000 * area * B) + (w1 * w2 * face * H) / (rho * (metal ? CFS_G : st.gKsi ?? 0) * 1000 * t) + w1 ** 1.25 * w2 * w3 * w4 * (face / beta) ** 2 + (H / B) * (uplift > 0 ? i.holdDown?.stretchIn ?? 0 : 0);
+    deflection = (2 * v * H ** 3) / (3 * CFS_E * 1000 * area * B) + (w1 * w2 * face * H) / (rho * (metal ? CFS_G : st.gKsi ?? 0) * 1000 * t) + w1 ** 1.25 * w2 * w3 * w4 * (face / beta) ** 2 + chordsFromAbove(i.above?.overturningLb, H, area, B) + (H / B) * (uplift > 0 ? i.holdDown?.stretchIn ?? 0 : 0);
     if (i.drift) list.sum("drift", "Drift", deflection * i.drift.amplify, i.drift.limitIn, at, `chords, sheathing, its screws and the hold-down, times ${i.drift.amplify}, against ${i.drift.source}`, "in");
     else list.open("drift", "Drift", "State the drift limit and its amplification.", at, deflection, "in");
   }
   const external = [
     "The table's own strength, and that its row is the wall that is built. Compare both with the standard.",
     "The diaphragm, and the foundation under the hold-downs and the track.",
+    STORIES,
     ...(seismic ? ["The system's R, Cd, overstrength factor, height limit and drift limit, from the building code.", ...(b.material === "steel" ? ["Stud blocking at the quarter points (S400-15 E2.4.1.1(r))."] : [])] : []),
     ...(segments.length === 1 ? ["Any opening inside this Type I length: force transfer around it is not worked out."] : []),
     ...c.external,
   ];
   const elsewhere = new Set(c.checks.filter((x) => x.status === "not_checked" && i.chord.end?.kind === "connector").map((x) => `chord_${x.key}`));
   const complete = list.checks.every((x) => x.status === "ok" || x.status === "over" || elsewhere.has(x.key));
-  return { checks: list.checks, complete, passes: complete && list.checks.every((x) => x.status !== "over"), nominalLb: nominal, expectedLb: expected, designShearLb: V, chordCompressionLb: compression, upliftLb: uplift, unitShearPlf: unit, openingFactor: ca, deflectionIn: deflection, external };
+  return { checks: list.checks, complete, passes: complete && list.checks.every((x) => x.status !== "over"), nominalLb: nominal, expectedLb: expected, designShearLb: V, overturningLb: turning, chordCompressionLb: compression, upliftLb: uplift, unitShearPlf: unit, openingFactor: ca, deflectionIn: deflection, external };
 }

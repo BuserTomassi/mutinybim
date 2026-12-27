@@ -1,5 +1,5 @@
 import { geometryAt, parseHexColor, type MaterialDef, sweptDiskArcs, sweptDiskBends, validSweptDiskRadii, tiltedZ, type ClassSolidPart, type ResolvedPrimitive, type SweptDiskPath, type Tilt, type Vec2 } from "@permitzip/bim-kernel";
-import { $, bool, en, int, list, real, realExact, stepReal, str, typed, type StepGraph, type StepRef, type StepValue } from "./step";
+import { $, bool, en, int, list, raw, real, stepReal, str, typed, type StepGraph, type StepRef, type StepValue } from "./step";
 import { transparencyFromOpacity } from "./material-opacity";
 
 /**
@@ -32,6 +32,24 @@ export interface Block {
   readonly tilt1?: Tilt;
   /** Holes right through a block whose bottom and top slope alike. */
   readonly holes?: readonly (readonly Vec2[])[];
+}
+
+interface LinearFrame {
+  readonly origin: Vec3;
+  readonly tangent: Vec3;
+  readonly lateral: Vec3;
+  readonly up: Vec3;
+}
+
+function linearVector(frame: LinearFrame, v: Vec3): Vec3 {
+  const along = (axis: Vec3) => v.x * axis.x + v.y * axis.y + v.z * axis.z;
+  return { x: along(frame.tangent), y: along(frame.lateral), z: along(frame.up) };
+}
+
+/** Project a world point into a product's orthonormal linear placement. */
+export function linearPoint(frame: LinearFrame, p: Vec3): Vec3 {
+  const o = frame.origin;
+  return linearVector(frame, { x: p.x - o.x, y: p.y - o.y, z: p.z - o.z });
 }
 
 const EPS = 1e-9;
@@ -106,13 +124,15 @@ export class GeometryWriter {
       const last = vertices.at(-1);
       if (!last || p.x !== last.x || p.y !== last.y || p.z !== last.z) vertices.push(p);
     }
-    if (vertices.length < 2) return null;
-    const first = vertices[0]!;
-    const points = [this.point(first)];
-    for (let i = 1; i < vertices.length; i++) {
-      const p = vertices[i]!;
-      const closes = i === vertices.length - 1 && p.x === first.x && p.y === first.y && p.z === first.z;
-      points.push(closes ? points[0]! : this.point(p));
+    const [first, ...rest] = vertices;
+    if (!first || rest.length === 0) return null;
+    const start = this.point(first);
+    const points = [start];
+    let left = rest.length;
+    for (const p of rest) {
+      left--;
+      const closes = left === 0 && p.x === first.x && p.y === first.y && p.z === first.z;
+      points.push(closes ? start : this.point(p));
     }
     const curve = this.g.add("IFCPOLYLINE", [list(points)]);
     const rep = this.g.add("IFCSHAPEREPRESENTATION", [context, str("Axis"), str("Curve3D"), list([curve])]);
@@ -191,34 +211,40 @@ export class GeometryWriter {
    * no normals are written, so `closed` is the third attribute.
    */
   mesh(positions: ArrayLike<number>, indices: ArrayLike<number>, closed: boolean): StepRef | null {
-    if (indices.length < 3 || positions.length < 9) return null;
-    return this.tessellated(this.faceSet(positions, indices, closed));
+    return this.meshes([{ positions, indices }], closed);
   }
 
-  /**
-   * Several triangle meshes as one Tessellation body with one
-   * `IfcTriangulatedFaceSet` each, in the order given: the rigid pieces of a
-   * part that moves stay separate items, so two that touch are never one
-   * solid marked closed. A mesh with no triangle is left out. Null when none
-   * is left.
-   */
+  /** Keep separate rigid pieces, validating the entire body before adding
+   * STEP entities. A truncated part must not leave a plausible partial solid. */
   meshes(parts: ReadonlyArray<{ readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> }>, closed: boolean, exact = false): StepRef | null {
-    const sets = parts.filter((p) => p.indices.length >= 3 && p.positions.length >= 9).map((p) => this.faceSet(p.positions, p.indices, closed, exact));
-    return sets.length > 0 ? this.tessellated(...sets) : null;
+    if (!parts.length) return null;
+    for (const { positions, indices } of parts) {
+      if (indices.length < 3 || positions.length < 9 || positions.length % 3 || indices.length % 3) return null;
+      for (let i = 0; i < positions.length; i++) {
+        const coordinate = positions[i];
+        if (coordinate === undefined || !Number.isFinite(coordinate * (exact ? 1 : 100))) return null;
+      }
+      for (let i = 0; i < indices.length; i++) {
+        const index = indices[i];
+        if (index === undefined || !Number.isInteger(index) || index < 0 || index >= positions.length / 3) return null;
+      }
+    }
+    return this.tessellated(...parts.map(p => this.faceSet(p.positions, p.indices, closed, exact)));
   }
 
-  /**
-   * One `IfcTriangulatedFaceSet`: corners (local mm, rounded to 0.01 mm) and zero-based triangle indices. `exact`:
-   * corners as given, written in full (a mesh file's own numbers, so an export read back is the same file).
-   */
+  /** One `IfcTriangulatedFaceSet`: corners (local mm, rounded to 0.01 mm unless preserving original file coordinates) and zero-based triangle indices. */
   private faceSet(positions: ArrayLike<number>, indices: ArrayLike<number>, closed: boolean, exact = false): StepRef {
-    const r = exact ? realExact : (n: number) => real(Math.round(n * 100) / 100);
-    const coords: StepValue[] = [];
-    for (let i = 0; i + 2 < positions.length; i += 3) coords.push(list([r(positions[i] ?? 0), r(positions[i + 1] ?? 0), r(positions[i + 2] ?? 0)]));
-    const tris: StepValue[] = [];
-    for (let t = 0; t + 2 < indices.length; t += 3) tris.push(list([int((indices[t] ?? 0) + 1), int((indices[t + 1] ?? 0) + 1), int((indices[t + 2] ?? 0) + 1)]));
-    const pts = this.g.add("IFCCARTESIANPOINTLIST3D", [list(coords), $]);
-    return this.g.add("IFCTRIANGULATEDFACESET", [pts, $, bool(closed), list(tris), $]);
+    const r = (n: number) => exact ? stepReal(n, true) : stepReal(Math.round(n * 100) / 100);
+    const coordParts: string[] = [];
+    for (let i = 0; i + 2 < positions.length; i += 3) {
+      coordParts.push(`(${r(geometryAt(positions, i))},${r(geometryAt(positions, i + 1))},${r(geometryAt(positions, i + 2))})`);
+    }
+    const triParts: string[] = [];
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      triParts.push(`(${(geometryAt(indices, t)) + 1},${(geometryAt(indices, t + 1)) + 1},${(geometryAt(indices, t + 2)) + 1})`);
+    }
+    const pts = this.g.add("IFCCARTESIANPOINTLIST3D", [raw(`(${coordParts.join(",")})`), $]);
+    return this.g.add("IFCTRIANGULATEDFACESET", [pts, $, bool(closed), raw(`(${triParts.join(",")})`), $]);
   }
 
   private tessellated(...faceSets: StepRef[]): StepRef {
@@ -403,15 +429,22 @@ export class GeometryWriter {
       const blocks: readonly Block[] = shape.form === "prism" ? [shape] : shape.blocks;
       if (!blocks.length) return null;
       for (const block of blocks) {
-        const depth = block.z1 - block.z0;
-        if (block.tilt0 || block.tilt1 || !(depth > EPS)) return null;
+        const rise0 = block.tilt0?.rise ?? { x: 0, y: 0 };
+        const rise1 = block.tilt1?.rise ?? { x: 0, y: 0 };
+        // Two faces that slope apart are not one swept prism.
+        if (Math.abs(rise0.x - rise1.x) > EPS || Math.abs(rise0.y - rise1.y) > EPS) return null;
         const ring = this.ring(block.outline.map(({ x, y }) => ({
           x: (x - origin.x) * c + (y - origin.y) * s,
           y: (y - origin.y) * c - (x - origin.x) * s,
         })));
         const first = ring?.[0];
         if (!ring || !first) return null;
-        const item = this.uprightPrism(ring, first, block.z0 - origin.z, depth, { x: 0, y: 0 });
+        // The ring may start at another corner than the outline does, so its height is read where it starts.
+        const start = { x: origin.x + first.x * c - first.y * s, y: origin.y + first.x * s + first.y * c };
+        const base = tiltedZ(block.z0, block.tilt0, start);
+        const depth = tiltedZ(block.z1, block.tilt1, start) - base;
+        if (!(depth > EPS)) return null;
+        const item = this.uprightPrism(ring, first, base - origin.z, depth, { x: rise0.x * c + rise0.y * s, y: rise0.y * c - rise0.x * s });
         if (!item) return null;
         solids.push(item);
       }
@@ -547,7 +580,7 @@ export class GeometryWriter {
     }
   }
 
-  private uprightPrism(ring: readonly Vec2[], first: Vec2, base: number, depth: number, rise: Vec2, holes: readonly (readonly Vec2[])[] = []): StepRef | null {
+  private uprightPrism(ring: readonly Vec2[], first: Vec2, base: number, depth: number, rise: Vec2, holes: readonly (readonly Vec2[])[] = [], linear?: LinearFrame): StepRef | null {
     const profile = (inFace: (point: Vec2) => Vec2) => {
       const curve = this.closedPolyline(ring.map(inFace));
       const voids = holes.flatMap((hole) => {
@@ -558,10 +591,12 @@ export class GeometryWriter {
         ? this.g.add("IFCARBITRARYPROFILEDEFWITHVOIDS", [en("AREA"), $, curve, list(voids)])
         : this.g.add("IFCARBITRARYCLOSEDPROFILEDEF", [en("AREA"), $, curve]);
     };
-    if (Math.abs(rise.x) <= EPS && Math.abs(rise.y) <= EPS) {
+    // Retain the compact world-coordinate encoding for ordinary flat slabs.
+    // A block on a graded alignment still needs its world-up face axes mapped.
+    if (!linear && Math.abs(rise.x) <= EPS && Math.abs(rise.y) <= EPS) {
       return this.extrude(profile((p) => p), this.axis({ x: 0, y: 0, z: base }), depth);
     }
-    // The sloped face's frame at its first corner, with z normal to the plane.
+    // Face frame at the first corner, with z normal to the plane.
     const z = unit({ x: -rise.x, y: -rise.y, z: 1 });
     const x = unit({ x: 1, y: 0, z: rise.x });
     if (!z || !x) return null;
@@ -571,7 +606,11 @@ export class GeometryWriter {
       return { x: d.x * x.x + d.y * x.y + d.z * x.z, y: d.x * y.x + d.y * y.y + d.z * y.z };
     });
     // World vertical expressed in the face frame keeps the sides plumb.
-    return this.extrude(section, this.axis({ x: first.x, y: first.y, z: base }, z, x), depth, { x: x.z, y: y.z, z: z.z });
+    const corner = { x: first.x, y: first.y, z: base };
+    const placement = linear
+      ? this.axis(linearPoint(linear, corner), linearVector(linear, z), linearVector(linear, x))
+      : this.axis(corner, z, x);
+    return this.extrude(section, placement, depth, { x: x.z, y: y.z, z: z.z });
   }
 
   /**
@@ -584,13 +623,13 @@ export class GeometryWriter {
    * is that shape: the body is then a Tessellation instead, each block a closed triangulated face set of its bottom
    * and top faces and upright sides, the same corners the 3D view draws.
    */
-  blocks(blocks: readonly Block[]): StepRef | null {
+  blocks(blocks: readonly Block[], linear?: LinearFrame): StepRef | null {
     const slopesDiffer = (b: Block) => {
       const r0 = b.tilt0?.rise ?? { x: 0, y: 0 };
       const r1 = b.tilt1?.rise ?? { x: 0, y: 0 };
       return Math.abs(r0.x - r1.x) > EPS || Math.abs(r0.y - r1.y) > EPS;
     };
-    if (blocks.some(slopesDiffer)) return this.blockMeshes(blocks);
+    if (blocks.some(slopesDiffer)) return this.blockMeshes(blocks, linear);
     const solids: StepRef[] = [];
     for (const b of blocks) {
       const ring = this.ring(b.outline);
@@ -600,7 +639,7 @@ export class GeometryWriter {
       const base = tiltedZ(b.z0, b.tilt0, first);
       const depth = tiltedZ(b.z1, b.tilt1, first) - base;
       if (!(depth > EPS)) continue;
-      const solid = this.uprightPrism(ring, first, base, depth, rise, b.holes);
+      const solid = this.uprightPrism(ring, first, base, depth, rise, b.holes, linear);
       if (solid) solids.push(solid);
     }
     return solids.length > 0 ? this.shape(...solids) : null;
@@ -611,7 +650,7 @@ export class GeometryWriter {
    * `z0` through `tilt0`), the top face (`z1` through `tilt1`) and one upright quad per side. A block with fewer than
    * three corners, or whose top is not above its bottom at every corner, is left out. Null when none is left.
    */
-  private blockMeshes(blocks: readonly Block[]): StepRef | null {
+  private blockMeshes(blocks: readonly Block[], linear?: LinearFrame): StepRef | null {
     const sets: StepRef[] = [];
     for (const b of blocks) {
       const found = this.ring(b.outline);
@@ -626,8 +665,15 @@ export class GeometryWriter {
       if (cap.length === 0) continue;
       // Corners 0..n-1 the bottom face, n..2n-1 the top face.
       const positions: number[] = [];
-      for (const [i, p] of ring.entries()) positions.push(p.x, p.y, bottom[i] ?? 0);
-      for (const [i, p] of ring.entries()) positions.push(p.x, p.y, top[i] ?? 0);
+      for (const heights of [bottom, top]) {
+        for (const [i, p] of ring.entries()) {
+          const z = geometryAt(heights, i);
+          if (linear) {
+            const local = linearPoint(linear, { x: p.x, y: p.y, z });
+            positions.push(local.x, local.y, local.z);
+          } else positions.push(p.x, p.y, z);
+        }
+      }
       const indices: number[] = [];
       for (let t = 0; t + 2 < cap.length; t += 3) {
         const [a, c, d] = [cap[t] ?? 0, cap[t + 1] ?? 0, cap[t + 2] ?? 0];
@@ -662,7 +708,9 @@ export class GeometryWriter {
     const faces = [face(front), face([...back].reverse())];
     for (let i = 0; i < ring.length; i++) {
       const next = (i + 1) % ring.length;
-      faces.push(face([front[i]!, back[i]!, back[next]!, front[next]!]));
+      const a = front[i], b = back[i], c = back[next], d = front[next];
+      if (!a || !b || !c || !d) throw new Error("An elevation's front and back outlines don't have the same corners.");
+      faces.push(face([a, b, c, d]));
     }
     const shell = this.g.add("IFCCLOSEDSHELL", [list(faces)]);
     const solid = this.g.add("IFCFACETEDBREP", [shell]);

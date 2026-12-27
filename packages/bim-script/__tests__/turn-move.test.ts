@@ -88,7 +88,8 @@ it("checks one synthetic bay leaf against an overhead operator from both ends", 
   brackets(reverse, (Math.atan2(730,360)+Math.asin(20/Math.hypot(730,360)))*180/Math.PI);
   expect(forward.contacts[0]?.atDeg).toBeCloseTo(25.18, 2);
   expect(reverse.contacts[0]?.atDeg).toBeCloseTo(65.16, 2);
-  expect(checkTurnMove(m, { ...turn, fromDeg: 70 }, []).state).toBe("clear");
+  // From 70 degrees on the swing itself is free, but the leaf hangs at 0 and meets the operator on its way there.
+  expect(checkTurnMove(m, { ...turn, fromDeg: 70 }, [])).toMatchObject({ state: "not-proven", contacts: [], unresolvedEvidence: [{ obstacleId: "operator", reason: "way-to-the-start-not-clear" }] });
   expect(checkTurnMove(m, { ...turn, toDeg: 20 }, []).state).toBe("clear");
 });
 

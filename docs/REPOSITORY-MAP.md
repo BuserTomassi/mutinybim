@@ -72,7 +72,7 @@ for details. To change the code, work in this workspace.
 | `packages/bim-formula` | A small, pure formula language over fields with units, for schedule columns, tags and library calculations. |
 | `packages/bim-geometry` | Solid programs (profiles, extrude, revolve, join, cut, intersect) turned into triangle meshes with manifold-3d, with a mesh cache. |
 | `packages/bim-authorship` | Signatures and provenance: canonical JSON bytes, content digests (sha256, sha384, sha512), author references, signature envelopes, identity-provider checks, licence claims and signing-key logs. The kernel re-exports all of it. |
-| `packages/bim-cad` | CAD/DXF geometry, layers, blocks, and 2D drawing import/export helpers. |
+| `packages/bim-cad` | CAD geometry, layers, blocks and drawing import/export helpers. See [DWG and DXF export changes](CAD-EXPORT.md). |
 
 **Kernel**
 
@@ -145,6 +145,7 @@ for details. To change the code, work in this workspace.
 | `packages/bim-mcp` | The core MCP tool server (at most 10 tools: run/check/apply scripts and core reads), a host interface (identity, permissions, approvals, script runner, model server), and the `mutinybim-mcp` command (stdio or HTTP). |
 | `packages/bim-editor` | The Building Model editor: its screens, vendored shadcn/ui primitives, the host provider and a standalone host for this computer. |
 | `packages/bim-editor-host` | The host contract the editor runs on (model server address, identity, storage, optional services) and its conformance check. |
+| `packages/bim-editor-contracts` | The editor's request, response and schema types (change orders, code changes, cost sources, questions, responsibilities, signing, linked models, sheets), so a host or add-on can use them without the editor. Types, zod schemas and small request helpers; imports no editor or host code. `packages/bim-editor` re-exports each one from its old `contracts/` path. |
 | `packages/bim-object-store` | Where a host keeps stored files (sets, exports, pictures): one small `ObjectStore` interface, an in-memory store and a disk store (`/disk`). Bucket backends plug in behind it. No dependencies. |
 | `packages/bim-meetings` | Voice between browsers in a meeting, with screens and direct messages for the standalone app (`./mesh`), the AES-256-GCM encryption on project meeting voice (`./voice-lock`, `./voice-worker`), playing each voice from where that person stands (`./voice-stage`, by `heardFrom` in `packages/bim-kernel/src/walk/hearing.ts`), whether a microphone hears talking (`./talking`), and the short-lived relay access a server hands out (`./ice`). The editor and `apps/mutiny-meetings` share it; each carries the connection notes its own way. Who is in a project's meeting lives in `packages/bim-sync/src/meetings`. |
 | `packages/bim-site-context` | The server half of the editor's site context: one `POST /api/site-context` handler for every host (buildings, terrain and aerial imagery around a site, simulated offline or fetched live) and the `DemSource` interface for choosing where elevations come from. |

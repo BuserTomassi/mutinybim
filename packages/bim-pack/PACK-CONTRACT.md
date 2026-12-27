@@ -1,4 +1,4 @@
-# MutinyBIM pack contract, version 1.39.0
+# MutinyBIM pack contract, version 1.41.0
 
 **Internal, versioned, enforced. Not a public promise** until MutinyBIM is
 open-sourced (product decision, Oct 29 2026). Pack authors import `@permitzip/bim-pack`
@@ -21,6 +21,17 @@ export const STRUCTURAL = definePack(
 `definePack` throws `PackDefinitionError` listing **every** problem.
 `runPackConformance(pack)` returns `{ ok, problems }` and is what a host runs
 before loading a pack.
+
+### Grid lines
+
+A grid line may be a circular arc, up to a full circle.
+`gridCurveOf(grid)` answers the one curve a grid line is, straight or arc, from the arc segments its
+`path` placement could already hold; the flat `start` and `end` are only its two ends, so a pack that
+draws or measures along a grid line asks it instead of joining them. `gridArcOf` answers the arc or
+null. `create_element` takes an `arc` placement (`center`, `radiusMm`, `startAngleDeg`, `sweepDeg`) for
+kind `grid`; every other kind refuses it. The grid's `DatumRow.snapLines` leaves an arc out, because a
+snap line is straight. Sent only to a peer advertising `grids:arc`; an older peer is refused in words.
+Straight grids and stored records do not change.
 
 ### Manifest
 
@@ -56,7 +67,7 @@ Agent tool names can't hold dots: they are `<pack>_<verb>` (`struct_size_beam`).
 | `kernel.class` | `CLASS_POINT` | `PackClass` (an `ObjectClass` without `source`) | Merged into the registry value; `drawsUnder` puts it under a view category, `ifc` maps it for export. |
 | `kernel.service` | `SERVICE_POINT` | `ServiceRow` | What flows. `adapter` names a network adapter id. Unsupported regimes or connectors are listed only. Optional `routeProfile` selects an open or enclosed rectangular path without a load solver, with optional IFC product hints on `ifc.routeProfile`. |
 | `kernel.service_open_end` | `SERVICE_OPEN_END_POINT` | `ServiceOpenEndDef` (`id`, `serviceId`) | Allows intentional open run ends for a registered service. Other services report all unconnected ends. A mark records intent only. Separate checks still evaluate geometry and clearance. |
-| `kernel.network_adapter` | `NETWORK_ADAPTER_POINT` | `{ id, adapter?: TradeAdapter, aggregation?: NetworkAggregation }` | One face or both. `adapter` is the served-from link rules (`source`, `connectors`, `positionsNeeded`, `refusal`, `positionsRefusal`, optional typed `solve(model, ctx)`); its `trade` is the stored link trade its links carry, one of `electrical`, `plumbing`, `mechanical`. `aggregation` is a network the kernel walks and totals for any service: `quantities` (parameter keys that add up), `direction` (`toward_source`, `downstream`, `downward`), `over` (`served_from`, `physical`) and `network(model, { serviceId })` giving roots, children and each node's own quantities; a node id is an element id or `<elementId>@<port>` (a beam's `@start` / `@end`); a child listed under two parents reaches both, and the network's optional `across(child, parent, total)` says what share reaches each (applied after `edgeFactor`; `IncrementalTotals.build` takes several parents per node and honours it). Optional `solve(model, ctx)` gives a looped problem to `solveNetwork` when the item has no link rules. `serviceNetworkTotals(model, serviceId)` totals it (each key summed, `networkTotals`). Adapter ids: the three built-ins, else `<pack>.<name>`; no other bare word is reserved. Built-in adapters are asked first. |
+| `kernel.network_adapter` | `NETWORK_ADAPTER_POINT` | `{ id, adapter?: TradeAdapter, aggregation?: NetworkAggregation, surfaces?: NetworkAdapterItem["surfaces"] }` | One face or both. `adapter` is the served-from link rules (`source`, `connectors`, `positionsNeeded`, `refusal`, `positionsRefusal`, optional typed `solve(model, ctx)`); its `trade` is the stored link trade its links carry, one of `electrical`, `plumbing`, `mechanical`. `aggregation` is a network the kernel walks and totals for any service: `quantities` (parameter keys that add up), `direction` (`toward_source`, `downstream`, `downward`), `over` (`served_from`, `physical`) and `network(model, { serviceId })` giving roots, children and each node's own quantities; a node id is an element id or `<elementId>@<port>` (a beam's `@start` / `@end`); a child listed under two parents reaches both, and the network's optional `across(child, parent, total)` says what share reaches each (applied after `edgeFactor`; `IncrementalTotals.build` takes several parents per node and honours it). Optional `solve(model, ctx)` gives a looped problem to `solveNetwork` when the item has no link rules. `serviceNetworkTotals(model, serviceId)` totals it (each key summed, `networkTotals`). Adapter ids: the three built-ins, else `<pack>.<name>`; no other bare word is reserved. Built-in adapters are asked first. |
 | `kernel.parameter_set` | `PARAMETER_SET_POINT` | `PackParameterSet` (`{ id, label, parameters: PackParameter[] }`) | Every key `<pack>.<name>`; quantities name a bim-units kind and a unit of it. They join the field registry (`fieldProviderRegistry()` in scope) so the Inspector, schedules, agent tools and IFC export (`ifc`) read them; values live in the element's `values[key]` in the parameter's unit, written with `set_element_values`. |
 | `kernel.section_parameter` | `SECTION_PARAMETER_POINT` | `SectionParameterRow` (`key` of a pack parameter, `label`, `resolve({ kind, classId, value, values, name })` → `{ name, widthMm, depthMm }` or words) | 1.14.0, code only. A parameter that names the cross-section a column or beam is drawn with (`struct.section`). `set_element_values` setting it on a column or beam stores the designation `resolve` returns and redraws the member in the same edit: a column's plan size, a beam's width, depth and (where it shows the section) section name; id, placement, mark, phase and stage stay. Words refuse the value. A cleared value and an element type's value redraw nothing. Optional `detailKeys` (1.16.0) name parameters that say what the section is; an edit of one alone asks the row again. |
 | `kernel.derived_zone_rule` | `DERIVED_ZONE_RULE_POINT` | `DerivedZoneRuleDef` | `takes` (from a part's clearances) or `derive` (from any host), with `dependsOn` for caching. |
@@ -790,6 +801,7 @@ own words. Every name is trade-neutral.
 
 - `kernel.class_solids` (lane A15): an add-on gives elements of its classes a 3D body (the
   `KindSolidShape` forms, plus a see-through `glazing` look and `closure` for a leaf, a garage door's section or a curtain), beside `kernel.class_plan_graphics`.
+  A class graphics row can draw interior details over a solid’s cut fill with `cutGraphics` and add overlays beyond the cut with `sectionGraphics`.
 - `connect_into` (kernel command; lane K15 builds it, `routing/connect-into.ts`): `{ from:
   { elementId, port }[] (1–200; a part's connector id, or a run's start / end, as `connect_runs`
   names one), into: <run id> | "nearest", idPrefix }`. `planConnectInto(model, request)` answers
@@ -1245,6 +1257,23 @@ own words. Every name is trade-neutral.
   says which parts are put on an element, and a mover may call the optional `riders` in place of `take`
   to get what goes along piece by piece (`WalkRider`: `mesh`, `ride`). A readout's optional `key` says where the
   use key shows so it doesn't cover the value. `viewer.walk_mover` and `kernel.usable_source` stay v1.
+- 1.41.0, additive. `NetworkAdapterItem.surfaces` optionally supplies the network's
+  default finishes for shaded views, 3D and mesh exports. Register named `groups`
+  with a label, RGB color, roughness, metalness and optional opacity, and with
+  `realistic` for a different look in realistic views. Map `parts`
+  by category, `roles` by shape role, and `runs` by domain to segment and fitting
+  groups and a default material resolver. Systems tint runs unless `useSystemColor`
+  is false. `insulation` maps domains to wrap materials. Use unique group names.
+  Earlier installed mappings take precedence. The adapter extension point stays v1.
+- 1.40.0, additive. The kernel exposes alignment and sectioned solid geometry.
+  An element kind can supply `ifcParameters(el)` for
+  occurrence parameters derived from its own record. Return a map of
+  parameter keys to values in their stored units. The IFC writer uses
+  each key's usual property mapping, falling back to `MutinyBIM_Parameters`.
+  A derived value takes precedence over the same key in `el.values` on
+  export only. Returning `null` or omitting the function keeps the stored
+  values. Parts and load points keep their own exporters.
+
 - 1.39.0, additive. Class solids may use swept disks and a translucent finish.
   An element kind can use `ifcAttributes(el, entity)` to map its own
   fields to IFC occurrence attributes for the resolved entity. For `IfcReinforcingBar`,
@@ -1324,6 +1353,8 @@ own words. Every name is trade-neutral.
 - 1.13.0: round 15.
 - 1.14.0: IFC occurrence subtypes and synthetic-object placement.
 - 1.18.0: joints and IFC pieces of an assembled part.
+- 1.41.0: network surface defaults across print, 3D and export.
+- 1.40.0: linear geometry and derived IFC occurrence parameters.
 - 1.39.0: swept disks, translucent solids and IFC occurrence attributes.
 - 1.38.0: the lamps a 3D view is lit by.
 - 1.37.0: how far apart two people in a game are, and who can see whom.

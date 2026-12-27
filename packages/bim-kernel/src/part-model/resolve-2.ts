@@ -89,14 +89,15 @@ type OpenMat4 = { -readonly [K in keyof Mat4Tuple]: Mat4Tuple[K] };
 
 export const translation = (t: Vec3Tuple): Mat4Tuple => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, t[0], t[1], t[2], 1];
 
+/** Each axis, then the two square to it in right-handed order. */
+const TURN_AXES = [[0, 1, 2], [1, 2, 0], [2, 0, 1]] as const;
+
 /** Turn by `deg` about an axis through `center`. */
 export function rotation(axis: Vec3Tuple, deg: number, center: Vec3Tuple = [0, 0, 0]): Mat4Tuple {
   const k = unit(axis);
   const rad = (deg * Math.PI) / 180;
   // Preserve the invariant coordinate exactly. A point anywhere along this axis defines the same turn.
-  for (const i of [0, 1, 2] as const) {
-    const j = (i + 1) % 3;
-    const h = (i + 2) % 3;
+  for (const [i, j, h] of TURN_AXES) {
     if (Math.abs(k[i]) !== 1 || k[j] !== 0 || k[h] !== 0) continue;
     const c = Math.cos(rad);
     const s = k[i] * Math.sin(rad);
@@ -104,8 +105,8 @@ export function rotation(axis: Vec3Tuple, deg: number, center: Vec3Tuple = [0, 0
     r[5 * j] = r[5 * h] = c;
     r[4 * j + h] = s;
     r[4 * h + j] = -s;
-    const u = center[j]!;
-    const v = center[h]!;
+    const u = center[j];
+    const v = center[h];
     r[12 + j] = u - (c * u - s * v);
     r[12 + h] = v - (s * u + c * v);
     return r;
@@ -572,17 +573,17 @@ export function solidModelIssues(model: SolidProgramModel, sketches: ReadonlyMap
 }
 
 /** Every skin of a model at these dimensions, following `bodies` as drawn. Costs nothing for a skin built before. */
-export function resolveSkins(model: SolidProgramModel, num: (d: Dim, field: string) => number, options: ResolveOptions, bodies: ReadonlyMap<string, SkinBody>, issues: ModelIssue[]): ResolvedSkin[] {
+export function resolveSkins(model: SolidProgramModel, num: (d: Dim, field: string) => number, options: ResolveOptions, bodies: ReadonlyMap<string, SkinBody>, issues: ModelIssue[], unloaded: ModelIssue[]): ResolvedSkin[] {
   const safe = safeNum(num, issues);
   const place = (p: Vec3Tuple) => p.map((v) => lengthText(v, options.units)).join(", ");
-  return model.features.flatMap((f) => (f.kind === "skin" ? resolveSkin(f, { num: safe, bodies, shows: shows(f, options.detail ?? "fine"), place, later: options.later }, issues) ?? [] : []));
+  return model.features.flatMap((f) => (f.kind === "skin" ? resolveSkin(f, { num: safe, bodies, shows: shows(f, options.detail ?? "fine"), place, later: options.later }, issues, unloaded) ?? [] : []));
 }
 
 export function resolvePartModel2(model: PartModel2, num: (d: Dim, field: string) => number, options: ResolveOptions = {}): ResolvedPartModel {
   const { sketches, stepsBy, boundsBy, order, segments, issues, notes, unloaded } = resolveSolidFeatures(model, num, options);
   // A repeated feature's own steps stay; its copies follow it in the program, in feature order.
   const steps = order.flatMap((id) => stepsBy.get(id) ?? []);
-  const skins = resolveSkins(model, num, options, new Map([[GROUND, { name: GROUND, lines: [] }]]), issues);
+  const skins = resolveSkins(model, num, options, new Map([[GROUND, { name: GROUND, lines: [] }]]), issues, unloaded);
   const skinBounds = new Map(skins.map((s) => [s.id, s.boxes.map(({ min, max }) => ({ id: s.id, min, max }))]));
   const featureBounds = order.flatMap((id) => skinBounds.get(id) ?? boundsBy.get(id) ?? []);
   const firstShown = steps[0];

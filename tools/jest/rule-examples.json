@@ -1,4 +1,24 @@
 {
+  "packages/bim-first-party/__tests__/wood-engineering-model.test.ts": [
+    "struct.wood_engineering_review"
+  ],
+  "packages/bim-first-party/__tests__/wood-panels-purchase-model.test.ts": [
+    "struct.wood_panels_open",
+    "struct.wood_purchase_open"
+  ],
+  "packages/bim-first-party/__tests__/lumber-order-model.test.ts": [
+    "struct.lumber_order_open"
+  ],
+  "packages/bim-first-party/__tests__/foundation-depth-model.test.ts": [
+    "struct.foundation_depth_short",
+    "struct.foundation_depth_review"
+  ],
+  "packages/bim-first-party/__tests__/foundation-layout-model.test.ts": [
+    "struct.foundation_moved"
+  ],
+  "packages/bim-first-party/__tests__/foundation-layout-shapes-model.test.ts": [
+    "struct.foundation_check_stale"
+  ],
   "packages/bim-first-party/__tests__/fire-blocking-services.test.ts": [
     "struct.fire_blocking_inputs",
     "struct.fire_blocking_review",
@@ -18,6 +38,9 @@
     "struct.floor_framing_inputs",
     "struct.floor_framing_review"
   ],
+  "packages/bim-first-party/__tests__/showcase-hollow-metal-follow.test.ts": [
+    "architecture.hollow_metal_wall"
+  ],
   "packages/bim-first-party/__tests__/showcase-post-on-beam-s508.test.ts": [
     "struct.column_on_beam"
   ],
@@ -29,6 +52,10 @@
     "struct.roof_framing_clash",
     "struct.roof_framing_inputs",
     "struct.roof_framing_review"
+  ],
+  "packages/bim-first-party/__tests__/showcase-steel-decks-s635.test.ts": [
+    "struct.cfs_deck_inputs",
+    "struct.cfs_deck_review"
   ],
   "packages/bim-first-party/__tests__/showcase-steel-framing-s631.test.ts": [
     "struct.cfs_wall_inputs",
@@ -48,6 +75,9 @@
   "packages/bim-first-party/__tests__/wood-framing-cuts.test.ts": [
     "struct.framing_cut_limits",
     "struct.framing_cut_review"
+  ],
+  "packages/bim-first-party/__tests__/wood-products-model.test.ts": [
+    "struct.wood_member_catalog_review"
   ],
   "packages/bim-lint/__tests__/annotation-lost-anchor.test.ts": [
     "annotation-lost-anchor"
@@ -108,6 +138,9 @@
   ],
   "packages/bim-lint/__tests__/part-sweep-clearance.test.ts": [
     "dedicated-space-intrusion"
+  ],
+  "packages/bim-lint/__tests__/part-solids-on-demand.test.ts": [
+    "clash-outline"
   ],
   "packages/bim-lint/__tests__/penetrations-847.test.ts": [
     "penetration"
@@ -188,6 +221,9 @@
     "architecture.stair_riser_tread",
     "architecture.stair_width"
   ],
+  "packages/bim-pack-architecture/__tests__/continuous-surface-split.test.ts": [
+    "architecture.continuous_surface_split"
+  ],
   "packages/bim-pack-civil/__tests__/c5v-grading-authoring.test.ts": [
     "civil.ada_slope_violation",
     "civil.daylight_outside_parcel",
@@ -246,6 +282,9 @@
   "packages/bim-pack-electrical/__tests__/modeled-fill.test.ts": [
     "conduit-fill"
   ],
+  "packages/bim-pack-electrical/__tests__/photometric-sheet.test.ts": [
+    "photometric-sheet-incomplete"
+  ],
   "packages/bim-pack-electrical/__tests__/photometrics.test.ts": [
     "photometrics-egress-compliance",
     "photometrics-normal-illuminance"
@@ -291,6 +330,9 @@
     "sequence-exhaust-over-outdoor",
     "sequence-step-no-value",
     "sequence-step-reference-gone"
+  ],
+  "packages/bim-pack-mechanical/__tests__/service-space.test.ts": [
+    "equipment-service-space"
   ],
   "packages/bim-pack-mechanical/__tests__/tap-rim.test.ts": [
     "duct-tap-overhang"
@@ -360,6 +402,9 @@
   "packages/bim-pack-structural/__tests__/c5x-two-bay-frame.test.ts": [
     "struct.footing_unsupported"
   ],
+  "packages/bim-pack-structural/__tests__/cfs-floor-framing.test.ts": [
+    "struct.cfs_deck_clash"
+  ],
   "packages/bim-pack-structural/__tests__/cfs-wall-model.test.ts": [
     "struct.cfs_wall_clash"
   ],
@@ -399,6 +444,9 @@
   "packages/bim-script/__tests__/double-tee-clash-section.test.ts": [
     "struct.beam_end_unsupported"
   ],
+  "packages/bim-script/__tests__/footing-step.test.ts": [
+    "struct.footing_step"
+  ],
   "packages/bim-script/__tests__/footings-butt.test.ts": [
     "struct.footing_butt_inactive"
   ],
@@ -420,5 +468,17 @@
   ],
   "packages/bim-script/__tests__/wall-rating-metadata.test.ts": [
     "architecture.wall_rating_metadata"
+  ],
+  "packages/bim-script/__tests__/kit-barriers.test.ts": [
+    "barrier-drawn-other-way",
+    "barrier-edge-no-end",
+    "barrier-gap",
+    "barrier-install-loop",
+    "barrier-lap-not-sealed",
+    "barrier-not-compatible",
+    "barrier-open-edge-uphill",
+    "barrier-piece-missing",
+    "barrier-reversed-lap",
+    "barrier-short-lap"
   ]
 }

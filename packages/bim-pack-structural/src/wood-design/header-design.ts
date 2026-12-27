@@ -3,11 +3,12 @@ import { z } from "zod";
 import { passes } from "../aci-concrete";
 import { woodBeam, woodBeamInputSchema, type WoodBeamParsed, type WoodBeamResult } from "../wood-beam";
 import { sizesOf, sourceLine, woodValueSetSchema, type WoodSize, type WoodValueSet } from "./wood-materials";
+import { citedTo, type NdsEdition } from "./nds-cite";
 import { ndsBasisSchema, ndsRuleFor } from "./nds-edition";
 
 /**
  * Header design and size selection: one header over one opening, simply
- * supported on its jack studs, checked with `struct.wood_beam` (2018 NDS
+ * supported on its jack studs, checked with `struct.wood_beam` (the NDS
  * allowable stress design) at every candidate size the engineer allows, from
  * the shallowest. The first size within every check is selected; every other
  * size is listed with why it was left out or what it failed.
@@ -36,7 +37,7 @@ const pointLoad = z.object({
 
 export const headerDesignInputSchema = z.object({
   mark: z.string().trim().min(1).max(80).optional(),
-  /** The project's NDS Code of Record. The design runs only for an edition it implements (2018). */
+  /** The project's NDS Code of Record. The design runs only for an edition it implements (2018 or 2024). */
   nds: ndsBasisSchema,
   /** The opening's rough width: the header's clear span between its jack studs. */
   clear_span_in: z.number(needed("the clear span between the jack studs, in inches")).finite().positive().max(600),
@@ -124,7 +125,7 @@ export interface HeaderDesignResult {
   readonly skipped: readonly string[];
   readonly sources: readonly string[];
   /** The NDS edition the design ran under, and its Code of Record source. Null when nothing ran. */
-  readonly nds: { readonly edition: string; readonly source: string } | null;
+  readonly nds: { readonly edition: NdsEdition; readonly source: string } | null;
 }
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -206,13 +207,13 @@ export function designHeader(input: unknown): HeaderDesignResult {
     };
   });
   const selected = candidates.find((c) => c.outcome === "passes") ?? null;
-  return {
+  return citedTo(edition.edition, {
     mark: i.mark ?? "Header",
     status: selected ? "selected" : "none_passes",
     selected, candidates, designSpanFt: spanFt, missing: [], skipped,
     sources: i.value_sets.map(sourceLine),
     nds: { edition: edition.edition, source: edition.source },
-  };
+  });
 }
 
 /** The framing's header size label for a selected candidate: "2-2x10" for sawn plies; composite lumber has no framing label yet. */

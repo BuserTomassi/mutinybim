@@ -62,6 +62,12 @@ export interface MergeTargetLock {
   readonly name?: string;
 }
 
+/** A record one side made and deleted that the other still holds. Nothing proves the other got it from there, so a merge leaves it and says so. */
+export interface RecordNotDeleted {
+  readonly elementId: ElementId;
+  readonly name: string;
+}
+
 /** An element both sides changed differently, with both plain words and structured field-level details for agents & UIs. */
 export interface MergeConflict {
   readonly elementId: ElementId;
@@ -122,6 +128,10 @@ export const mergeResolutionInputSchema = z.object({
   choose: z.enum(["ours", "theirs", "custom"]),
   value: z.unknown().optional(),
 }).strict().refine(hasMergeResolutionValue, { path: ["value"], message: "A custom resolution requires an explicit value." });
+
+/** Include lists are exact. Rejecting whitespace and duplicates keeps a mistaken selection visible. */
+export const mergeIncludeIdsSchema = z.array(z.string().min(1).max(200).refine(id => id === id.trim() && id !== MODEL_SETTINGS_MERGE_ID)).min(1).max(5000)
+  .refine(ids => new Set(ids).size === ids.length, "includeIds must name each element once.");
 
 export const mergeResolutionsInputSchema = z.array(mergeResolutionInputSchema).max(MAX_MERGE_RESOLUTIONS);
 

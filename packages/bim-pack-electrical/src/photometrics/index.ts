@@ -14,3 +14,4 @@ export * from "./calcs";
 export * from "./radiance-export";
 export * from "./plan-overlay";
 export * from "./schedules";
+export { LIGHTING_SHEET_CHECK, LIGHTING_SHEET_CHECK_ID, lightingSheetCheckSpec } from "./sheet-check";

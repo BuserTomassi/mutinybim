@@ -2,8 +2,11 @@ import type { CalcDomain, RunRequest, RunResult } from "@permitzip/bim-calc";
 import {
   GRAPH_DETERMINATIONS_FEATURE,
   isReadonlyArray,
+  siteZoneProblems,
+  siteZoneFeatureSchema,
   MAX_STORYBOOK_LIMIT,
   STORYBOOK_CHANGE_NOTE_KEY,
+  bcfTopicPlans,
   acceptGhostsCommand,
   commandIssueMessage,
   commandSchema,
@@ -49,6 +52,7 @@ import {
   type StorybookIndex,
   type StorybookIndexOptions,
 } from "@permitzip/bim-kernel";
+import { exportRecordEvidenceIds } from "@permitzip/bim-kernel/formats";
 import { FIRST_PARTY_PACK_IDS, PACK_READ_POINT, activePackSet, firstPartyPackName, withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import { scriptSourceIssues, type ScriptKind, type ScriptValue } from "@permitzip/bim-library";
 import { activeLintRules, ruleSettingsEntryProblem } from "@permitzip/bim-lint";
@@ -59,7 +63,13 @@ import { deterministicId, seededRandom, type RunSeed } from "./determinism";
 import {
   MAX_SCRIPT_ANALYSES,
   MAX_SCRIPT_EXPORTS,
+  acceptsRecordEvidence,
+  RECORD_EVIDENCE_SCOPE_ERROR,
+  cadZipIssue,
   MAX_SCRIPT_LAYOUT_POINTS,
+  MAX_SCRIPT_SITE_ZONES,
+  scriptSiteZoneCopy,
+  MAX_SCRIPT_BCF_TOPICS,
   pdfExportIssue,
   MAX_SCRIPT_RENDERS,
   MAX_SCRIPT_REPORT_BYTES,
@@ -80,6 +90,7 @@ import {
 import type { WorkNotes } from "./provenance";
 import { markScriptRefusal } from "./refusal";
 import { presentationRenderSchema, renderExportIssue } from "./render-job";
+import { checkBcfRead, checkBcfReferences } from "./bcf-reads";
 import { ScriptReadError, calcReadIssue, scriptCalcs, sliceAsModel, sliceHoldsAll, sliceReader, type ModelSlice, type ScriptAddOn, type SliceReader } from "./slice";
 import { ScriptBuildError, bindWorking, onCompleteWorking, reportKeys } from "./working";
 
@@ -515,6 +526,10 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const seed: RunSeed = { scriptHash: input.scriptHash, values: input.values, revision: input.slice.seedRevision ?? input.slice.revision };
   const random = seededRandom(seed);
   let counter = 0;
+  // A shared-only script never runs on a slice that carries private notes, whichever host built it.
+  if (definition.manifest.reads.sharedOnly === true && input.slice.includePrivateNotes === true) {
+    throw new ScriptRunError("This script drafts from the shared view only (reads: { sharedOnly: true }), but its model slice included private notes. Nothing was run. Run it again where the host leaves private notes out.");
+  }
   const hostAllowsPrivateNotes = input.slice.includePrivateNotes === true;
   const allowPrivate = (requested?: boolean): boolean => hostAllowsPrivateNotes && requested !== false;
   const rawInitialModel: ModelState = sliceAsModel(input.slice);
@@ -898,6 +913,8 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       const render = parsed?.data;
       const issue = renderExportIssue({ target, scope: cleanScope, ...(render ? { render } : {}) }, exportsList.filter((r) => r.render).length);
       if (issue) throw new ScriptRunError(issue);
+      const zipIssue = cadZipIssue({ ...request, target });
+      if (zipIssue) throw new ScriptRunError(zipIssue.message);
       if (request.points !== undefined) {
         const pts = request.points;
         if (!isReadonlyArray(pts) || pts.length === 0 || pts.length > MAX_SCRIPT_LAYOUT_POINTS) {
@@ -907,24 +924,62 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
           throw new ScriptRunError("ctx.export points: each point needs a name, a code and a finite x, y and z in model millimetres.");
         }
       }
+      if (request.zones !== undefined) {
+        const zones = request.zones;
+        if (!isReadonlyArray(zones) || zones.length === 0 || zones.length > MAX_SCRIPT_SITE_ZONES) {
+          throw new ScriptRunError(`ctx.export zones is a list of 1 to ${MAX_SCRIPT_SITE_ZONES} site safety zones (civil.safetyZones).`);
+        }
+        const parsed = siteZoneFeatureSchema.array().safeParse(zones);
+        if (!parsed.success) throw new ScriptRunError(`ctx.export zones: invalid zone at ${parsed.error.issues[0]?.path.join(".")}.`);
+        const problems = siteZoneProblems(parsed.data);
+        if (problems.length) throw new ScriptRunError(`ctx.export zones: ${problems.join(" ")}`);
+      }
       if (request.columns !== undefined && request.columns !== "northing_easting" && request.columns !== "easting_northing") {
         throw new ScriptRunError('ctx.export columns is "northing_easting" or "easting_northing".');
       }
+      if (target === "bcf") {
+        if (scope.kind !== "model") throw new ScriptRunError("BCF exports require model scope.");
+        checkBcfRead(input.slice, "ctx.export (bcf)");
+      }
+      if (request.questions !== undefined) {
+        const qs = request.questions;
+        if (target !== "bcf") throw new ScriptRunError('ctx.export questions is for target "bcf" only.');
+        if (!isReadonlyArray(qs) || qs.length === 0 || qs.length > MAX_SCRIPT_BCF_TOPICS || qs.some((q) => typeof q !== "string" || !q.trim() || q.length > 200)) {
+          throw new ScriptRunError(`ctx.export questions is a list of 1 to ${MAX_SCRIPT_BCF_TOPICS} question ids or numbers; leave it out for every question.`);
+        }
+      }
+      if (target === "bcf" && !input.slice.complete && !input.slice.reads.all) {
+        const plans = bcfTopicPlans(working, request.questions === undefined ? {} : { questions: request.questions });
+        checkBcfReferences(input.slice, working, plans, "ctx.export (bcf)");
+      }
       const cleanLabel = (request.label ?? "").trim().slice(0, 160) || `Export ${target.toUpperCase()}`;
+      let recordEvidenceIds: readonly string[] | undefined;
+      if (request.recordEvidenceIds !== undefined) {
+        if (!acceptsRecordEvidence(target, cleanScope.kind)) throw new ScriptRunError(RECORD_EVIDENCE_SCOPE_ERROR);
+        try {
+          recordEvidenceIds = exportRecordEvidenceIds(request.recordEvidenceIds);
+        } catch {
+          throw new ScriptRunError("IFC record evidence needs 1 to 32 exact record IDs, at most 200 characters each.");
+        }
+      }
       exportsList.push({
         target,
         scope: cleanScope,
         label: cleanLabel,
         ...(request.fileName?.trim() ? { fileName: request.fileName.trim().slice(0, 160) } : {}),
+        ...(recordEvidenceIds ? { recordEvidenceIds } : {}),
         ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.centerAtOrigin !== undefined ? { centerAtOrigin: request.centerAtOrigin } : {}),
         ...(request.unit !== undefined ? { unit: request.unit } : {}),
         ...(request.upAxis !== undefined ? { upAxis: request.upAxis } : {}),
         ...(request.version !== undefined ? { version: request.version } : {}),
         ...(request.mode !== undefined ? { mode: request.mode } : {}),
+        ...(request.zip === true ? { zip: true } : {}),
         ...(request.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: request.indoorRelativeHumidity } : {}),
         ...(request.points !== undefined ? { points: request.points.map(({ name, code, x, y, z }) => ({ name, code, x, y, z })) } : {}),
         ...(request.columns !== undefined ? { columns: request.columns } : {}),
+        ...(request.zones !== undefined ? { zones: request.zones.map(scriptSiteZoneCopy) } : {}),
+        ...(request.questions !== undefined ? { questions: request.questions.map((q) => q.trim()) } : {}),
         ...(render ? { render } : {}),
       });
     },
@@ -964,13 +1019,14 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         fuel_gas: "IFGC",
       });
       const jurisdiction = request.jurisdiction ?? adoptions.jurisdiction ?? undefined;
-      const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) =>
-        a ? { codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) } : undefined;
+      const adoptionOf = (a: (typeof adoptions.byDomain)[string]) =>
+        ({ codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) });
+      const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) => (a ? adoptionOf(a) : undefined);
       const plumbingAdopt = toAdoption(adoptions.byDomain.plumbing);
       const fuelGasAdopt = toAdoption(adoptions.byDomain.fuel_gas);
       const electrical = adoptions.byDomain.electrical;
       const electricalAdopt = electrical
-        ? { ...toAdoption(electrical)!, ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) }
+        ? { ...adoptionOf(electrical), ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) }
         : undefined;
       let modelKey: string | undefined;
       if (readsModel) {
@@ -1145,6 +1201,10 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         const words = (gone: boolean) => about.filter((el) => (working.elements[el.id] === undefined) === gone).map(describedRecordWords);
         ctx.report(`Step ${n} (delete_elements): records about what it deleted`, { deletedToo: words(true), keptWithoutIt: words(false) });
       }
+      // Values the new type doesn't take are gone from the part; name them.
+      if (step.type === "set_part_type" && result.summary && result.summary.length > 1) {
+        ctx.report(`Step ${n} (set_part_type): values left out`, result.summary.join(". "));
+      }
       // A resize stretch whose end was on a tap moved that end clear of it; say where it went.
       const movedOffTap = step.type === "resize_stretch" ? (result.summary ?? []).filter((line) => / of the stretch at .* was on the /.test(line)) : [];
       if (movedOffTap.length > 0) ctx.report(`Step ${n} (resize_stretch): stretch end moved off a tap`, movedOffTap.join(". "));
@@ -1210,7 +1270,8 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         if (steps.length === queuedAt) return;
         const regionMm = crop();
         // If the target disappeared, keep the requested extent instead of exposing the full sheet.
-        if (regionMm) renders[index] = { ...renders[index]!, regionMm };
+        const queued = renders[index];
+        if (regionMm && queued) renders[index] = { ...queued, regionMm };
       });
     },
     recordBranchAction(action) {
@@ -1257,7 +1318,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     const defaultBranchLabel =
       chosen.action === "pull_comment" ? "Post a model pull request comment"
         : chosen.action === "merge_into"
-        ? `Merge ${chosen.source ? `branch "${chosen.source}"` : "the current branch"} into branch "${chosen.target}"${chosen.summary ? `: ${chosen.summary}` : ""}`
+        ? `Merge ${chosen.includeIds ? "selected elements from " : ""}${chosen.source ? `branch "${chosen.source}"` : "the current branch"} into branch "${chosen.target}"${chosen.summary ? `: ${chosen.summary}` : ""}`
         : chosen.action === "rebase"
           ? `Rebase current branch onto ${chosen.onto === "main" ? "Main" : "its parent"}${chosen.summary ? `: ${chosen.summary}` : ""}`
         : chosen.action === "create"

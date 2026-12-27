@@ -8,7 +8,7 @@
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { buildSheetBaseScene, buildViewScene, commandSchema, evaluateDiagram, executeCommand, playCopy, sheetProof, updatePlayCopy, withUpgradePolicy, type BimElement, type Command, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
-import { connectorSetOf, fireBlockingOf, floorFramingOf, framingCutsOf, gravityTransferOf, lateralSheetSpec, lateralSystemOf, roofFramingOf, wallBracingOf, wallFramingOf, woodOrderOf } from "@permitzip/bim-pack-structural";
+import { connectorSetOf, fireBlockingOf, floorFramingOf, framingCutsOf, gravityTransferOf, lateralSheetSpec, lateralSystemOf, roofFramingOf, readWallBracingSettings, wallBracingOf, wallBracingValues, wallFramingOf, woodOrderOf } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed/showcase";
 import { HOUSE_IDS, HOUSE_SHEETS, HOUSE_VIEWS, houseFloorFraming, houseTransfer } from "../src/seed/showcase-residential-house";
 
@@ -45,16 +45,32 @@ describe("Showcase S-615 to S-618: the house", () => {
     expect(floor(model).complete).toBe(true);
     expect(read(model, (e) => roofFramingOf(e, el(model, ids.roofFraming))).complete).toBe(true);
   });
-  it("carries every load to a footing, and says what the gable posts still need under them", () => {
+  it("carries every load to a footing, and says what the gable posts and the upper jambs still need under them", () => {
     const g = gravity(model);
     expect(g.complete).toBe(true);
-    expect(g.findings.filter((f) => f.severity !== "info").map((f) => f.message.slice(0, 10))).toEqual(["RB1-post-1", "RB1-post-5"]);
+    expect(g.findings.filter((f) => f.severity !== "info").map((f) => f.message.split(/[ :]/).slice(0, 2).join(" "))).toEqual(["Wall s615-w2-north", "Wall s615-w2-south", "RB1-post-1 puts", "RB1-post-5 puts"]);
   });
   it("checks one perforated wall and one with force transfer; refuses only the deflections SDPWS gives no equation for", () => {
     const r = lateral(model);
     expect(r.segments.flatMap((s) => (s.whole ? [s.whole.method] : [])).sort()).toEqual(["ftao", "perforated"]);
     expect(r.capacity.filter((c) => c.status === "over")).toEqual([]);
     expect([...new Set(r.capacity.filter((c) => c.status === "refused").map((c) => c.what))].sort()).toEqual(["drift", "story_drift"]);
+  });
+  it("counts a wall in one of the two, bracing by rule or a designed shear wall, unless each is said to carry the whole load", () => {
+    const { settings: s } = readWallBracingSettings(el(model, ids.bracing));
+    const { alsoDesigned: _a, ...basis } = s.basis!;
+    const restated = (lines: typeof s.lines) => {
+      const r = wallBracingValues({ basis, stories: s.stories, lines, constructions: s.constructions });
+      if ("refused" in r) throw new Error(r.refused);
+      return bracing(run(house, { type: "set_element_values", elementIds: [ids.bracing], values: r.values } as Command));
+    };
+    const twice = restated(s.lines);
+    expect(twice.lines.every((l) => l.providedFt === 0)).toBe(true);
+    expect(twice.findings.filter((f) => f.code === "engineered-too").length).toBeGreaterThan(7);
+    // Designed instead: the lateral system has the walls, and the drift it can't work out keeps the line open.
+    const designed = restated(s.lines.map((l) => ({ ...l, designed: { lateral: ids.lateral, source: "test" } })));
+    expect(designed.lines.every((l) => l.status === "engineered")).toBe(true);
+    expect([...new Set(designed.findings.filter((f) => f.severity === "error").map((f) => f.code))]).toEqual(["design-open"]);
   });
   it("braces every line by R602.10, places every connector and closes every concealed space", () => {
     expect(bracing(model).lines.map((l) => l.status)).toEqual(Array(8).fill("ok"));
@@ -75,7 +91,7 @@ describe("Showcase S-615 to S-618: the house", () => {
     expect(pairs("struct.framing_cut_limits")).toEqual([`${ids.floorFraming} + ${ids.runs.duct}-s1`, `${ids.runs.drain}-s1 + ${ids.wallFraming[1]}`]);
     expect(pairs("struct.floor_framing_clash")).toEqual([`${ids.floorFraming} + ${ids.wallFraming[3]}`, `${ids.floorFraming} + ${ids.wallFraming[2]}`].sort());
     expect(pairs("struct.roof_framing_clash")).toEqual([`${ids.roofFraming} + ${ids.wallFraming[7]}`, `${ids.roofFraming} + ${ids.wallFraming[6]}`].sort());
-    // The shared service clash rule also names every run inside the framing, sized right or not.
+    // The shared clash rule no longer lists runs in the framing: what is left of it is two pipes through a wall drawn as one solid.
     expect([...new Set(found.map((f) => f.rule))].sort()).toEqual(["clash-hard", "struct.floor_framing_clash", "struct.framing_cut_limits", "struct.roof_framing_clash"]);
     expect(found.filter((f) => f.rule === "struct.roof_framing_clash").every((f) => f.message.includes("(post, 6x6)"))).toBe(true);
   });
@@ -140,8 +156,11 @@ describe("the sheets", () => {
     expect([...sections("governing_capacity"), ...sections("check_details")]).toEqual(sections("governing"));
     const metric = run(model, { type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" } as Command);
     for (const m of [model, metric]) {
-      const { itemBounds } = buildSheetBaseScene(m, HOUSE_SHEETS.lists, { projectName: "Showcase" });
+      const { itemBounds, textBlocks } = buildSheetBaseScene(m, HOUSE_SHEETS.lists, { projectName: "Showcase" });
       const columns = ["bracing", "lumber", "checks", "details"].map((key) => itemBounds![`calc-s615-${key}`]!);
+      const note = textBlocks!.find(b => b.itemId === "note-s615-lists")!;
+      for (const box of columns.slice(0, 2)) expect(box.y + box.h).toBeLessThan(note.origin.y);
+      expect(sheetProof(m, HOUSE_SHEETS.lists).findings.filter(f => f.ids.includes(note.itemId))).toEqual([]);
       for (const [i, box] of columns.entries()) {
         expect(box.h).toBeGreaterThan(0);
         expect(box.y + box.h).toBeLessThan(597);
@@ -180,7 +199,7 @@ describe("the sheets", () => {
     expect(why("metric")).not.toMatch(/\d in\b(?!, 16 ga)/);
   });
   it("give a guest nothing about loads, products or codes", () => {
-    const guest = playCopy(model).model;
+    const guest = playCopy(model, HOUSE_VIEWS.threeD).model;
     const records = [ids.transfer, ids.lateral, ids.bracing, ids.connectors, ids.fireBlocking, ids.floorFraming, ids.roofFraming, ...ids.wallFraming];
     expect(JSON.stringify(records.map((id) => guest.elements[id]))).not.toMatch(/Synthetic|HU210|IRC|SDPWS/);
   });
@@ -196,12 +215,12 @@ describe("the sheets", () => {
     ];
     const sets = [ids.lateral, ids.connectors, ids.fireBlocking, ids.floorFraming, ids.roofFraming, ids.bracing, ...ids.wallFraming];
     const drawn = (m: ModelState) => Object.fromEntries(sets.map((id) => [id, JSON.stringify(m.elements[id])]));
-    let now = house, copy = playCopy(house);
+    let now = house, copy = playCopy(house, HOUSE_VIEWS.threeD);
     const moved = new Set<string>(), stale: string[] = [];
     for (const [name, edit] of edits) {
       const next = run(now, edit);
       const changed = [...new Set([...Object.keys(now.elements), ...Object.keys(next.elements)])].filter((id) => now.elements[id] !== next.elements[id]);
-      const before = drawn(copy.model), fresh = drawn(playCopy(next).model);
+      const before = drawn(copy.model), fresh = drawn(playCopy(next, HOUSE_VIEWS.threeD).model);
       copy = updatePlayCopy(copy, next, changed)!.copy;
       const after = drawn(copy.model);
       for (const id of sets) { if (before[id] !== fresh[id]) moved.add(id); if (after[id] !== fresh[id]) stale.push(`${name}: ${id}`); }

@@ -6,9 +6,9 @@
  * through a damper, no line on another branch's line, and no words on other words or under a duct.
  */
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { composePartSchematic, emForCapHeight, ONE_LINE_TEXT_MM, textWidth, type DiagramLinkEdge, type ModelState, type OneLineItem, type PartTypeDefinition, type Vec2 } from "@permitzip/bim-kernel";
+import { composePartSchematic, sheetProof, emForCapHeight, ONE_LINE_TEXT_MM, textWidth, type DiagramLinkEdge, type ModelState, type OneLineItem, type PartTypeDefinition, type Vec2 } from "@permitzip/bim-kernel";
 import { hvacSystemSchematicGraph, layoutHvacSystemSchematic } from "../src/diagrams/hvac-system-schematic";
-import { airPathModel, type AirPathSpec } from "./air-path-damper-fixtures";
+import { airPathModel, dualReturnModel, type AirPathSpec } from "./air-path-damper-fixtures";
 
 installFirstPartyAddOns();
 
@@ -126,4 +126,31 @@ describe("ports a part type leaves to the drawing", () => {
     expect(Math.min(...placed.slice(1).map((y, i) => y - (placed[i] ?? 0)))).toBeGreaterThanOrEqual(5.9);
     expect(spots(part())).toEqual([-5.4, 0, 5.4]);
   });
+});
+
+it("prints two routed returns over the air handler on separate clear rows", () => {
+  const m = dualReturnModel();
+  const d = drawn(m);
+  expect(d.lines).toEqual(["D-a → AHU 450 CFM", "D-b → AHU 320 CFM"]);
+  const unit = (graph: typeof d.graph) => graph.roots.find((n) => n.name === "AHU")?.lines.map((line) => line.text);
+  expect(unit(d.graph)).toContain("770 CFM");
+  expect(unit(hvacSystemSchematicGraph(m.elements, { hidden: ["air-a"] }))).toContain("320 CFM");
+  const labels = wordsOf(d.items.filter(i => i.nodeId?.startsWith("piece:")));
+  expect(labels.map(w => w.text).sort()).toEqual(["RA · 320 CFM", "RA · 450 CFM"]);
+  expect({ struck: struck(d), doubled: doubled(d), words: crowdedWords(d) }).toEqual({ struck: [], doubled: [], words: [] });
+  expect(sheetProof(m, "s").findings).toEqual([]);
+});
+
+it("counts shared trunks once and keeps supply and return separate", () => {
+  const d = drawn(airPathModel({ diffusers: 4, returns: 2, link: true }));
+  expect(d.graph.roots.find((r) => r.name === "RTU-1")?.lines.map((l) => l.text)).toContain("1,600 CFM");
+});
+
+it("counts one return load once when a tee feeds two inlets on the same unit", () => {
+  const model = dualReturnModel(true);
+  const d = drawn(model);
+  expect(d.edges).toHaveLength(2);
+  expect(d.edges.map((edge) => edge.load)).toEqual([undefined, undefined]);
+  expect(d.graph.roots.find((r) => r.name === "D-a")?.lines.map((l) => l.text)).toContain("770 CFM");
+  expect(d.graph.roots.find((r) => r.name === "AHU")?.lines.map((l) => l.text)).toContain("770 CFM");
 });

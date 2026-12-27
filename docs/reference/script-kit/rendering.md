@@ -267,7 +267,7 @@ export default defineScript({
 
     // 2. Two assemblies, exterior (or top) layer first. Layers may mix project and add-on materials.
     const wallSet = rendering.defineLayerSet(ctx, {
-      id: "project.stucco_cmu_ci", name: "White stucco, 1.5 in. XPS ci, 8 in. CMU",
+      id: "project.stucco_cmu_ci", name: "White stucco, 38.1 mm XPS ci, 194 mm CMU",
       layers: [
         { material: stucco, thickness: mm(22), function: "finish" },
         { material: xps, thickness: inch(1.5), function: "insulation" },
@@ -278,7 +278,7 @@ export default defineScript({
       provenance: CREDIT,
     });
     const roofSet = rendering.defineLayerSet(ctx, {
-      id: "project.cool_roof_polyiso", name: "Cool roof, 4 in. polyiso, concrete deck",
+      id: "project.cool_roof_polyiso", name: "Cool roof, 101.6 mm polyiso, concrete deck",
       layers: [
         { material: membrane, thickness: mm(1.5), function: "membrane" },
         { material: polyiso, thickness: inch(4), function: "insulation" },
@@ -331,7 +331,7 @@ export default defineScript({
 
 ## rendering.defineLayerSet
 
-Saves (or changes) a layered wall, floor or roof assembly of the model's own, `project.<word>`: layers exterior (or top) first, each a material (an add-on's or a project one: every id must exist), a thickness and a function (structure, substrate, insulation, membrane, air_gap, finish, air_barrier, vapor_retarder or `<pack>.<word>`). `studSpace: true` on a layer says it is studs with open or insulated space between them: the clash checks then let a post, header, pipe or device box that fits stand there, and say by how much one that doesn't sticks out. Left out, only a layer 1 1/2 in. deep or more whose material's category is `"framing"` counts. Boring and notching aren't checked. See wall-stud-space. A built-in set's layers (`rendering.layerSets`) copy straight in. Assign it with `rendering.setLayerSet`; the outer layer is the rendered surface and the layers give R and U. Returns its id.
+Saves (or changes) a layered wall, floor or roof assembly of the model's own, `project.<word>`: layers exterior (or top) first, each a material (an add-on's or a project one: every id must exist), a thickness and a function (structure, substrate, insulation, membrane, air_gap, finish, air_barrier, vapor_retarder or `<pack>.<word>`). `studSpace: true` on a layer says it is studs with open or insulated space between them: the clash checks then let a post, header, pipe or device box that fits stand there, and say by how much one that doesn't sticks out. A drain arm or supply stub may come in square through the boards on one face and end there; a pipe or hose bibb that goes through the wall needs a wall opening (building.wallOpening). Left out, only a layer 1 1/2 in. deep or more whose material's category is `"framing"` counts. Boring and notching aren't checked. See wall-stud-space. A built-in set's layers (`rendering.layerSets`) copy straight in. Assign it with `rendering.setLayerSet`; the outer layer is the rendered surface and the layers give R and U. Returns its id.
 
 ```ts
 defineLayerSet(ctx: ScriptContext, spec: RenderingProjectLayerSetSpec): string
@@ -417,7 +417,7 @@ export default defineScript({
 
     // 2. Two assemblies, exterior (or top) layer first. Layers may mix project and add-on materials.
     const wallSet = rendering.defineLayerSet(ctx, {
-      id: "project.stucco_cmu_ci", name: "White stucco, 1.5 in. XPS ci, 8 in. CMU",
+      id: "project.stucco_cmu_ci", name: "White stucco, 38.1 mm XPS ci, 194 mm CMU",
       layers: [
         { material: stucco, thickness: mm(22), function: "finish" },
         { material: xps, thickness: inch(1.5), function: "insulation" },
@@ -428,7 +428,7 @@ export default defineScript({
       provenance: CREDIT,
     });
     const roofSet = rendering.defineLayerSet(ctx, {
-      id: "project.cool_roof_polyiso", name: "Cool roof, 4 in. polyiso, concrete deck",
+      id: "project.cool_roof_polyiso", name: "Cool roof, 101.6 mm polyiso, concrete deck",
       layers: [
         { material: membrane, thickness: mm(1.5), function: "membrane" },
         { material: polyiso, thickness: inch(4), function: "insulation" },
@@ -597,7 +597,7 @@ export default defineScript({
 
 ## rendering.attachVisualAsset
 
-Attaches a validated glTF/GLB (including Draco/KTX2 compressed) visualAsset mesh to an existing part_type while keeping its parametric fallback geometry, connectors, and params intact.
+Attaches a validated glTF/GLB (including Draco/KTX2 compressed) visualAsset mesh to an existing part_type while keeping its parametric fallback geometry, connectors, and params intact. A glTF material with `extras: { finish: "architecture.walnut_wood" }` wears that material, at its real size, in a Realistic view.
 
 ```ts
 attachVisualAsset(ctx: ScriptContext, partTypeId: string, asset: RenderingVisualAssetSpec): void
@@ -666,13 +666,13 @@ export default defineScript({
 
 ## rendering.walkthroughPreset
 
-Creates a saved realistic eye-level walkthrough 3D view centered inside a room or space (default 1.68 m eye height) ready for first-person Game Walk. Set id to "guest-start" to choose the camera for new hosted guest links. Saving the view grants no access. For Walk together, give each person a separate saved view using opposite startOffset distances [east, north]. Check for obstacles. Each person opts into live avatars in Walk on the same branch. For a checkpoint game, course takes 2 to 32 labeled offsets from the room interior point, a radius (0.2–5 m, default 0.8) and an optional NPC guide (0.1–8 m/s, default 1.4). Check that straight segments are clear. Each player starts fresh on entering Walk. guide.avatar is a part type it wears (PartBuilder.avatar, or a built-in one). Optional walkProfile is the walker's body: probe bands above the floor (samples can miss thin obstacles), maxStep, ledge, radius, walk, sprint, crouch and ladder speeds, jumpSpeed and gravity as distances per second, and abilities (fly, sprint, jump, climb, changeSpeed), each on unless set to false. What it leaves out is a standing adult's.
+Creates a saved realistic eye-level walkthrough 3D view centered inside a room or space (default 1.68 m eye height) ready for first-person Game Walk. Set id to "guest-start" to choose the camera for new hosted guest links. Saving the view grants no access. For Walk together, give each person a separate saved view using opposite startOffset distances [east, north]. Check for obstacles. Each person opts into live avatars in Walk on the same branch. For a checkpoint game, course takes 2 to 32 labeled offsets from the room interior point, a radius (0.2–5 m, default 0.8) and an optional NPC guide (0.1–8 m/s, default 1.4). Check that straight segments are clear. Each player starts fresh on entering Walk. guide.avatar is a part type it wears (PartBuilder.avatar, or a built-in one). Optional walkProfile is the walker's body: probe bands above the floor (samples can miss thin obstacles), maxStep, ledge, radius, walk, sprint, crouch and ladder speeds, jumpSpeed and gravity as distances per second, and abilities (fly, sprint, jump, climb, changeSpeed), each on unless set to false. What it leaves out is a standing adult's. walkProfile.startBehind: true starts the walk seen from behind the walker, false from their eyes. Left out, it starts the way that person last chose. Either way they can switch with 2. On its own it leaves eye height to what each person wears; anything else in walkProfile fixes it. A `discipline` draws the other disciplines see-through, but whoever walks sees all of them solid. To keep some see-through in the walk too, ask for it: `documents.setView(ctx, view, { categoryOverrides: { duct: { halftone: true } } })`.
 
 ```ts
 walkthroughPreset(ctx: ScriptContext, spec: RenderingWalkthroughPresetSpec): string
 ```
 
-Topics: rendering, walkthrough, guest link, guest-start, game walk, walk together, shared walk, multiplayer, avatars, NPC, guide, checkpoint, walk course, game, startOffset, low body, walk profile, probe bands, step height, gravity, speed, sprint, jump, climb, fly, abilities, walker body, walkProfile, maxStep, first-person, camera, interior, realistic
+Topics: rendering, walkthrough, guest link, guest-start, game walk, walk together, shared walk, multiplayer, avatars, NPC, guide, checkpoint, walk course, game, startOffset, low body, walk profile, probe bands, step height, gravity, speed, sprint, jump, climb, fly, abilities, walker body, walkProfile, maxStep, see-through, halftone in a walk, first-person, third-person, see yourself, rear camera, follow camera, startBehind, behind the walker, camera, interior, realistic
 
 <details><summary>Example script</summary>
 
@@ -891,7 +891,7 @@ export default defineScript({
 
 ## rendering.setViewAtmosphere
 
-Persists or clears saved 3D lighting, solar date/time, HDRI environment, exposure offset, emitter dimmer/CCT, and site-context visibility (`ViewAtmosphere`) on an existing saved 3D view. It also sets the mood of a walk: `darkness` (0 to 1, daylight taken away; lamps stay), `fog` ({ visibilityMm, color? }), `flicker` (0 to 1, how far lamps dip; never over three flashes a second, and steady for people who ask for less motion) and `flashlight` ({ on?, beamDeg?, reachMm?, brightness?, color? }, which the walker switches with 1). It replaces the view's whole atmosphere; to change one field, spread `ctx.model.get(viewId).props.atmosphere` first. null for `fog` or `flashlight` takes it away. `renderStill` does not draw darkness, fog, flicker or the flashlight.
+Persists or clears saved 3D lighting, solar date/time, HDRI environment, exposure offset, emitter dimmer/CCT, and site-context visibility (`ViewAtmosphere`) on an existing saved 3D view. It also sets the mood of a walk: `darkness` (0 to 1, daylight taken away; lamps stay), `fog` ({ visibilityMm, color?, sky? }; `sky: true` is low haze under an open sky), `flicker` (0 to 1, how far lamps dip; never over three flashes a second, and steady for people who ask for less motion) and `flashlight` ({ on?, beamDeg?, reachMm?, brightness?, color? }, which the walker switches with 1). It replaces the view's whole atmosphere; to change one field, spread `ctx.model.get(viewId).props.atmosphere` first. null for `fog` or `flashlight` takes it away. `renderStill` does not draw darkness, fog, flicker or the flashlight.
 
 ```ts
 setViewAtmosphere(ctx: ScriptContext, viewId: string, atmosphere: ViewAtmosphere | null): void

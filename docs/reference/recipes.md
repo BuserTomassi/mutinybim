@@ -4,6 +4,18 @@
 
 Worked tasks: which kit functions to call, in which order. Start from the closest one.
 
+## Meet in a project or make a personal meeting lobby
+
+Task: meeting lobby
+
+For a design review, open the project and press Meet. To host a separate gathering, build a lobby in a blank model belonging to the host.
+
+1. A project meeting needs no script. Open the right model and branch and press Meet. The people in the call can walk to the work together.
+2. For a personal lobby, preview the meeting-lobby example in a new blank model. It adds a room and a plan sheet. It never grants access.
+3. After applying the preview, the owner shares that model with the intended participants. Press Meet in it. Each owner's model has its own invitations and meeting.
+
+Uses: `building.floor`, `building.walls`, `building.spaceInWalls`, `documents.planView`
+
 ## Make something people can play with
 
 Task: games and characters
@@ -44,6 +56,18 @@ A body of water is a basin floor with a slab of water over it whose top is the w
 4. Plans: give the view a viewBottom below the basin floor to see it. Realistic: rendering.realisticView. A rectangular pool may add rendering.setMaterialPlanarReflection; not an irregular pond (the reflection covers its bounding rectangle).
 
 Uses: `building.floor`, `building.walls`, `rendering.materials`, `rendering.setMaterial`, `rendering.realisticView`, `documents.planView`
+
+## Choose an elbow for one turn
+
+Task: duct routing
+
+Give a route point a fitting to override the route and system at that turn, including both bends of a rise.
+
+1. Select a family with routes.fittingTypes and set points[i].fitting to { family, params? }.
+2. For a vertical end connector, include its plan point with the choice. A point without a turn is refused.
+3. Preview and review the fitting loss before approving the route.
+
+Uses: `routes.along`, `routes.fittingTypes`
 
 ## Part definition
 
@@ -289,7 +313,8 @@ Close an open end of a duct or pipe run with a cap: `routes.capEnd` on a run alr
 1. A run already in the model that ends open: routes.capEnd(ctx, { at: routes.atRunEnd(segmentId, "end") }) caps it where it is ("top" / "bottom" on a riser). Nothing moves; checks.openEnds stops listing it.
 2. Shorten an open dead leg and cap it in one step: routes.trimExtend({ mode: "axis", primaryId, end: "bottom", toHeight, cap: true }). Trim back to a takeoff and cap at its end clearance: routes.trimExtend({ mode: "axis", primaryId, toFitting, closeWith: "cap" }).
 3. Draw a new run with `capEnd: true`; its last point gets a cap. A branch: routes.branch({ …, capEnd: true }). The caps routes.fittingTypes lists (duct.cap.flat) are what both place.
-4. bim_validation_issues doesn't list open ends. Run checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: "issue" }) for open-run-end and open-part-connector findings, and mark intentionally open part ports with parts.setConnectorDisposition.
+4. A removal that leaves an open end (a fixture or a branch taken off a run that stays, or a run taken off a part): say what happens with `openEnds` on delete_elements, routes.removeBranch or routes.deleteRun. "cap" caps the run ends, "leave" leaves the ends open on purpose, "refuse" stops the script and names each end it would open. Absent: cascade caps, disconnect leaves open. A part port left open on purpose: parts.setConnectorDisposition, so checks.openEnds stops listing it.
+5. bim_validation_issues doesn't list open ends. Run checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: "issue" }) for open-run-end and open-part-connector findings, and mark intentionally open part ports with parts.setConnectorDisposition.
 
 Uses: `routes.capEnd`, `routes.trimExtend`, `routes.along`, `routes.branch`, `routes.drop`, `routes.atRunEnd`, `checks.openEnds`, `checks.clashes`
 
@@ -461,6 +486,20 @@ Build a part type of several solids, each pushed along its own direction: uprigh
 
 Uses: `parts.pieceAlong`, `equipment.place`, `checks.clashes`
 
+## A building-type starter with a rule trace
+
+Task: building type starter
+
+Build a repeated building type (a single-storey warehouse of bays with a dock door each and an office) from a rule table whose every default says where it came from, take the person's values over the rules, and report and stamp which one set each value written.
+
+1. starters.rules([{ id, value, source, cite? }]): firm, code (with the citation building.spaceUses gives) or rule_of_thumb.
+2. starters.begin(ctx, { starter, rules, given }): given values by rule id win; a quantity parameter left at 0 maps to undefined, so the rule answers.
+3. Build with s.value(id) and record each written field with s.set(elementId, field, id). Give stable ids so the same values build the same model.
+4. s.finish() checks each value against the model, stamps each element (architecture.starter_trace) and returns the trace and each rule's use for ctx.report.
+5. Later: starters.read(ctx) (reads: { all: true }) says which traced values someone has changed since; a schedule view with formSchedule kind architecture.starter_trace prints the same live.
+
+Uses: `starters.rules`, `starters.begin`, `building.spaceUses`, `building.wall`, `building.door`, `building.column`, `building.spaceInWalls`, `starters.read`
+
 ## Precast concrete framing and its concrete volume
 
 Task: precast concrete
@@ -493,9 +532,9 @@ Uses: `cost.proForma`, `building.floor`, `building.room`, `schedule.addStage`, `
 
 Task: ifc export
 
-A script exports IFC with `documents.exportModel(ctx, { format: "ifc" })`: the saved model as IFC 4.3 (IFC4X3_ADD2), whole model only. There is no IFC2X3 or IFC4 output.
+A script exports IFC with `documents.exportModel(ctx, { format: "ifc" })`: the saved model as IFC 4.3 (IFC4X3_ADD2), whole model or explicit slab and run segment ids. There is no IFC2X3 or IFC4 output.
 
-1. Call `documents.exportModel(ctx, { format: "ifc" })`. IFC writes the whole model: a level, element, view or sheet scope is refused. It writes IFC 4.3 (IFC4X3_ADD2) only; if the person needs IFC2X3 or IFC4, say it isn't written.
+1. Call `documents.exportModel(ctx, { format: "ifc" })`. IFC writes the whole model, or only chosen slabs and run segments with `scope: { elements: [id1, id2] }` (see the campus-ifc example): the file then holds those products, their storeys and the site. Any other id, a copy inside a repeated group, a piece with no valid level, or a level, view or sheet scope is refused and nothing is written. It writes IFC 4.3 (IFC4X3_ADD2) only; if the person needs IFC2X3 or IFC4, say it isn't written.
 2. An export-only script writes the current saved revision: `bim_run_script` returns the file's download link or path, its counts and its warnings in `exported_files`. Send `Authorization: Bearer` only to a GLB/IFC `download_url` on the tool server's origin when marked `download_auth`.
 3. A script that also changes the model previews an export manifest; the file is built from the saved model after approval, so a preview that wasn't applied isn't in the file.
 4. Where the app has Export IFC set up (the Sheets tab, Issue group), a person can export there too. It writes the same IFC 4.3 of the last saved model.
@@ -552,16 +591,17 @@ Check a simply supported pretensioned precast member (double tee, inverted tee, 
 
 Uses: `ctx.calc`, `building.beam`, `documents.sheet`, `documents.placeCalcBlock`, `ctx.report`
 
-## Wood beam, header or joist check (NDS 2018)
+## Wood beam, header or joist check (NDS 2018 or 2024)
 
 Task: wood beam
 
-Check a simply supported wood header, joist, beam or girder with `struct.wood_beam`: sawn lumber (one or more plies) or structural composite lumber (LVL, PSL, LSL), by allowable stress design to the 2018 NDS. Bending with beam stability, shear, bearing, live and total deflection. There are no built-in species, grade or product values: state Fb, Fv, Fc-perp, E and Emin and their source. A design aid, not a code compliance finding.
+Check a simply supported wood header, joist, beam or girder with `struct.wood_beam`: sawn lumber (one or more plies) or structural composite lumber (LVL, PSL, LSL), by allowable stress design to the 2018 or 2024 NDS. Bending with beam stability, shear, bearing, live and total deflection. There are no built-in species, grade or product values: state Fb, Fv, Fc-perp, E and Emin and their source. A design aid, not a code compliance finding.
 
 1. ctx.calc({ calc: "struct.wood_beam", inputs }) with the actual (dressed) size of one ply (thickness_in, depth_in), plies, span_ft, dead_plf (own weight included), live_plf, point_loads [{ dead_lbf, live_lbf, at_ft }], the design values (fb_psi, fv_psi, fc_perp_psi, e_psi, emin_psi, design_value_source), compression_edge (continuously_braced or unbraced), bearing_length_in, live_deflection_limit and total_deflection_limit (360 for L/360).
-2. Factors: size_factor (CF, lumber under 5 in. nominal) or volume_factor (CV, composite lumber) is needed; load_duration_factor (default 1.0; dead load alone is always checked too, at 0.9), repetitive_member, incised, wet_service with its cm_ values, and sustained_temperature_f when they apply. Several plies buckle one at a time unless plies_buckle_as_one is true.
-3. Read run.values by key (passes, governing, max_utilisation, utilisation_<check>) and run.issues: every check over its limit is an error. Not covered: load combinations, uplift, posts, notches, holes, connections, ply fastening, and sloped, continuous or overhanging members.
-4. On a sheet: documents.placeCalcBlock(ctx, sheet, "struct.wood_beam", at, { subjectId: beamId, options }) reads span, size and mark from the beam. Options are flat, so write one point load as point_dead_lbf, point_live_lbf, point_at_ft and point_label.
+2. State nds: { edition, source_reference }, the project's Code of Record, for 2024: it cites that edition's own clauses. With no nds the 2018 NDS is used and the result says so.
+3. Factors: size_factor (CF, lumber under 5 in. nominal) or volume_factor (CV, composite lumber) is needed; load_duration_factor (default 1.0; dead load alone is always checked too, at 0.9), repetitive_member, incised, wet_service with its cm_ values, and sustained_temperature_f when they apply. Several plies buckle one at a time unless plies_buckle_as_one is true.
+4. Read run.values by key (passes, governing, max_utilisation, utilisation_<check>) and run.issues: every check over its limit is an error. Not covered: load combinations, uplift, posts, notches, holes, connections, ply fastening, and sloped, continuous or overhanging members.
+5. On a sheet: documents.placeCalcBlock(ctx, sheet, "struct.wood_beam", at, { subjectId: beamId, options }) reads span, size and mark from the beam. Options are flat, so write the edition as nds_edition and nds_source, and one point load as point_dead_lbf, point_live_lbf, point_at_ft and point_label.
 
 Uses: `ctx.calc`, `building.beam`, `documents.sheet`, `documents.placeCalcBlock`, `ctx.report`
 
@@ -873,7 +913,7 @@ Task: export
 Export model/view/sheet to GLB/OBJ/STL/IFC/DWG/DXF.
 
 1. Read the elements you want to export (`reads: { levels: true, kinds: ["part", "part_type"] }`, or `reads: { all: true }` for a full-building, view, or sheet export).
-2. Call `documents.exportModel(ctx, { format: "dwg", scope: "model", unit: "in" })` for 3D AutoCAD DWG (or `format: "dxf"`, with optional `version: "AC1018" | "AC1032"`, `mode: "3d" | "2d"`), or `scope: { view: "Level 1 Plan" }` / `scope: { sheet: "A-101" }` for 2D plan/section/sheet CAD drawings.
+2. Call `documents.exportModel(ctx, { format: "dwg", scope: "model", unit: "in" })` for 3D DWG (or `format: "dxf"`, with optional `version: "AC1018" | "AC1032"`, `mode: "3d" | "2d"`), or `scope: { view: "Level 1 Plan" }` / `scope: { sheet: "A-101" }` for 2D plan/section/sheet CAD drawings. A sheet opens as a layout with a viewport to scale for each view (see export-sheet-dwg).
 3. Use `format: "glb"` (default, metres with PBR materials), `format: "obj"` (optional `unit` and `upAxis`), `format: "stl"`, `format: "ifc"`, `format: "dwg"`, or `format: "dxf"`.
 4. Export-only scripts work with no edits: `bim_run_script` executes the export and returns download links or file paths in `exported_files`. Send `Authorization: Bearer` only to a GLB/IFC `download_url` on the tool server's origin when marked `download_auth`; never rebuild the file through `ctx.report`.
 5. If the script also changes the model or saves part types, the preview reports the export manifest and approved files are built only from the saved model or saved library definitions.
@@ -969,9 +1009,9 @@ Uses: `rendering.materials`, `rendering.visualAssets`, `rendering.attachLibraryA
 
 Task: connector end types
 
-Exact connector endType IDs declared by active add-ons — pipe: plumbing_gas.threaded, plumbing_gas.bspp, plumbing_gas.flanged, plumbing_gas.compression, plumbing_gas.hose_thread, plumbing_gas.hose_barb, plumbing_gas.spud, plumbing_gas.bulkhead, plumbing_gas.open_termination, plumbing_gas.sweat, plumbing_gas.press, plumbing_gas.no_hub, plumbing_gas.hub_gasket, plumbing_gas.solvent_weld, plumbing_gas.pex_crimp, plumbing_gas.pex_expansion, plumbing_gas.fusion, plumbing_gas.csst_mechanical, plumbing_gas.flare, mechanical.brazed; duct: mechanical.slip, mechanical.flanged, mechanical.formed_flange, mechanical.threaded_flue, mechanical.atmosphere, mechanical.plenum. Electrical connectors use shape: "none" with no endType.
+Exact connector endType IDs declared by active add-ons — pipe: plumbing_gas.threaded, plumbing_gas.grooved, plumbing_gas.bspp, plumbing_gas.flanged, plumbing_gas.compression, plumbing_gas.hose_thread, plumbing_gas.hose_barb, plumbing_gas.spud, plumbing_gas.bulkhead, plumbing_gas.open_termination, plumbing_gas.sweat, plumbing_gas.press, plumbing_gas.no_hub, plumbing_gas.hub_gasket, plumbing_gas.solvent_weld, plumbing_gas.pex_crimp, plumbing_gas.pex_expansion, plumbing_gas.fusion, plumbing_gas.csst_mechanical, plumbing_gas.flare, mechanical.brazed; duct: mechanical.slip, mechanical.flanged, mechanical.formed_flange, mechanical.threaded_flue, mechanical.atmosphere, mechanical.plenum. Electrical connectors use shape: "none" with no endType.
 
-1. pipe: plumbing_gas.threaded (Threaded (NPT)), plumbing_gas.bspp (BSP parallel thread (G)), plumbing_gas.flanged (Flanged), plumbing_gas.compression (Compression), plumbing_gas.hose_thread (Hose thread), plumbing_gas.hose_barb (Hose barb), plumbing_gas.spud (Flushometer spud coupling), plumbing_gas.bulkhead (Bulkhead fitting), plumbing_gas.open_termination (Open termination to atmosphere), plumbing_gas.sweat (Sweat (soldered)) [via: plumbing_gas.threaded (sweat-to-thread adapter)], plumbing_gas.press (Press) [via: plumbing_gas.threaded (press-to-thread adapter)], plumbing_gas.no_hub (No-hub coupling) [via: plumbing_gas.hub_gasket (no-hub to hub adapter)], plumbing_gas.hub_gasket (Hub and spigot, compression gasket), plumbing_gas.solvent_weld (Solvent weld) [via: plumbing_gas.threaded (threaded adapter)], plumbing_gas.pex_crimp (PEX crimp ring) [via: plumbing_gas.threaded (PEX-to-thread adapter)], plumbing_gas.pex_expansion (PEX expansion) [via: plumbing_gas.threaded (PEX-to-thread adapter)], plumbing_gas.fusion (Socket fusion) [via: plumbing_gas.threaded (transition fitting)], plumbing_gas.csst_mechanical (CSST mechanical fitting) [via: plumbing_gas.threaded (CSST termination fitting)], plumbing_gas.flare (Flare (SAE 45°)) [via: plumbing_gas.threaded (flare-to-thread adapter)], mechanical.brazed (Brazed) [via: plumbing_gas.flare (braze-to-flare adapter), plumbing_gas.threaded (braze-to-thread adapter)].
+1. pipe: plumbing_gas.threaded (Threaded (NPT)), plumbing_gas.grooved (Grooved coupling), plumbing_gas.bspp (BSP parallel thread (G)), plumbing_gas.flanged (Flanged), plumbing_gas.compression (Compression), plumbing_gas.hose_thread (Hose thread), plumbing_gas.hose_barb (Hose barb), plumbing_gas.spud (Flushometer spud coupling), plumbing_gas.bulkhead (Bulkhead fitting), plumbing_gas.open_termination (Open termination to atmosphere), plumbing_gas.sweat (Sweat (soldered)) [via: plumbing_gas.threaded (sweat-to-thread adapter)], plumbing_gas.press (Press) [via: plumbing_gas.threaded (press-to-thread adapter)], plumbing_gas.no_hub (No-hub coupling) [via: plumbing_gas.hub_gasket (no-hub to hub adapter)], plumbing_gas.hub_gasket (Hub and spigot, compression gasket), plumbing_gas.solvent_weld (Solvent weld) [via: plumbing_gas.threaded (threaded adapter)], plumbing_gas.pex_crimp (PEX crimp ring) [via: plumbing_gas.threaded (PEX-to-thread adapter)], plumbing_gas.pex_expansion (PEX expansion) [via: plumbing_gas.threaded (PEX-to-thread adapter)], plumbing_gas.fusion (Socket fusion) [via: plumbing_gas.threaded (transition fitting)], plumbing_gas.csst_mechanical (CSST mechanical fitting) [via: plumbing_gas.threaded (CSST termination fitting)], plumbing_gas.flare (Flare (SAE 45°)) [via: plumbing_gas.threaded (flare-to-thread adapter)], mechanical.brazed (Brazed) [via: plumbing_gas.flare (braze-to-flare adapter), plumbing_gas.threaded (braze-to-thread adapter)].
 2. duct: mechanical.slip (Slip) [via: mechanical.flanged (slip-to-flange adapter), mechanical.formed_flange (slip-to-flange adapter)], mechanical.flanged (Flanged) [via: mechanical.formed_flange (companion flange)], mechanical.formed_flange (Formed flange (TDC / TDF)), mechanical.threaded_flue (Threaded flue (NPT)) [via: mechanical.flanged (threaded flue to flange adapter)], mechanical.atmosphere (Open to atmosphere), mechanical.plenum (Open to a ceiling plenum).
 3. Electrical connectors use domain: "electrical", systemKind: "power", shape: "none" and omit endType.
 4. Unknown or custom endType values are kept with an advisory warning so parts still preview and save, while declared IDs enable joint-compatibility and adapter checks.
@@ -982,10 +1022,10 @@ Uses: `PartBuilder.connector`, `PartBuilder.connectorAt`, `parts.part`
 
 Task: connector system kinds
 
-Exact registered systemKind IDs accepted by connectors, routes, and part checks (duct: 7, pipe: 35, electrical: 10). Call parts.systemKinds(domain?) inside any script to inspect them live; use "other" for unlisted specialty fluids.
+Exact registered systemKind IDs accepted by connectors, routes, and part checks (duct: 7, pipe: 37, electrical: 10). Call parts.systemKinds(domain?) inside any script to inspect them live; use "other" for unlisted specialty fluids.
 
 1. duct: `supply_air` (Supply air), `return_air` (Return air), `exhaust_air` (Exhaust air), `outside_air` (Outside air), `mechanical.flue` (Flue gas), `mechanical.combustion_air` (Combustion air), `mechanical.transfer_air` (Transfer air).
-2. pipe: `domestic_cold_water` (Domestic cold water, CW), `domestic_hot_water` (Domestic hot water, HW), `domestic_hot_water_return` (Domestic hot water return, HWR), `sanitary` (Sanitary, SAN), `vent` (Vent, V), `storm` (Storm, ST), `natural_gas` (Natural gas, G), `hydronic_supply` (Hydronic supply, HWS), `hydronic_return` (Hydronic return, HWR), `condensate` (Condensate, CD), `refrigerant` (Refrigerant, REF), `other` (Other), `grease_waste` (Grease waste, GW), `indirect_waste` (Indirect waste, IW), `fire_protection_wet` (Fire protection, wet, FP), `fire_protection_dry` (Fire protection, dry, FPD), `chilled_water_supply` (Chilled water supply, CWS), `chilled_water_return` (Chilled water return, CWR), `heating_water_supply` (Heating water supply, HWS), `heating_water_return` (Heating water return, HWR), `compressed_air` (Compressed air, CA), `vacuum` (Vacuum, VAC), `process_water` (Process water, PW), `plumbing_gas.force_main` (Sewage force main), `plumbing_gas.sump_discharge` (Pumped stormwater), `plumbing_gas.detergent` (Detergent), `plumbing_gas.rinse_agent` (Rinse agent), `plumbing_gas.diesel_supply` (Diesel supply), `plumbing_gas.diesel_return` (Diesel return), `plumbing_gas.regulator_vent` (Gas regulator vent), `civil.storm` (Storm (site)), `civil.water` (Water (site), W), `civil.fire_water` (Fire water (site), FP), `civil.sanitary` (Sanitary sewer (site), SS), `civil.gas_site` (Gas (site), G).
+2. pipe: `domestic_cold_water` (Domestic cold water, CW), `domestic_hot_water` (Domestic hot water, HW), `domestic_hot_water_return` (Domestic hot water return, HWR), `sanitary` (Sanitary, SAN), `vent` (Vent, V), `storm` (Storm, ST), `natural_gas` (Natural gas, G), `hydronic_supply` (Hydronic supply, HWS), `hydronic_return` (Hydronic return, HWR), `condensate` (Condensate, CD), `refrigerant` (Refrigerant, REF), `other` (Other), `grease_waste` (Grease waste, GW), `indirect_waste` (Indirect waste, IW), `fire_protection_wet` (Fire protection, wet, FP), `fire_protection_dry` (Fire protection, dry, FPD), `chilled_water_supply` (Chilled water supply, CWS), `chilled_water_return` (Chilled water return, CWR), `heating_water_supply` (Heating water supply, HWS), `heating_water_return` (Heating water return, HWR), `compressed_air` (Compressed air, CA), `vacuum` (Vacuum, VAC), `process_water` (Process water, PW), `plumbing_gas.force_main` (Sewage force main), `plumbing_gas.sump_discharge` (Pumped stormwater), `plumbing_gas.detergent` (Detergent), `plumbing_gas.rinse_agent` (Rinse agent), `plumbing_gas.diesel_supply` (Diesel supply), `plumbing_gas.diesel_return` (Diesel return), `plumbing_gas.regulator_vent` (Gas regulator vent), `mechanical.steam_supply` (Steam supply, STM), `mechanical.steam_condensate_return` (Steam condensate return, SCR), `civil.storm` (Storm (site)), `civil.water` (Water (site), W), `civil.fire_water` (Fire water (site), FP), `civil.sanitary` (Sanitary sewer (site), SS), `civil.gas_site` (Gas (site), G).
 3. electrical: `power` (Power), `lighting` (Lighting), `data` (Data), `fire_alarm` (Fire alarm, FA), `electrical.data_tray` (Data cable tray), `electrical.busway_path` (Busway coordination envelope), `electrical.controls` (Control signal), `electrical.battery_dc` (Battery DC bus), `civil.electric_site` (Electric (site), E), `civil.telecom` (Telecom (site), T).
 4. Unregistered systemKind IDs are rejected by PartBuilder.build(), bim_check_output, and bim_save_part_type before a part can be saved to the library.
 5. For a room-to-room transfer duct, use mechanical.transfer_air on both grille necks and the route. See air-terminals-and-wall-caps. The generic other service routes in pipe.

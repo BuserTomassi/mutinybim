@@ -114,6 +114,8 @@ function lintModelEdit(engine: LintEngine, input: LintEditInput, t0: number): Li
   const deadline = t0 + budget;
   const radius = config.scope_radius_ft * MM_PER_FT;
   if (engine.revision !== before.revision) engine.build(before);
+  // What a shape file changed is on both sides of the edit, and is not the edit's doing.
+  else engine.readNewShapes();
   // A changed part_type or element_type moves/resizes its indexed instances as both clearance owners and obstacles.
   const moved = engine.withTypedInstances(changedIds, before, after);
   const obstacleEditBoxes: Aabb[] = [];

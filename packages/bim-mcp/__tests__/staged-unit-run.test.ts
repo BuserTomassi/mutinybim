@@ -17,7 +17,7 @@ import { KIT_EXAMPLE_SOURCES, RUNNER_CONTRACT } from "@permitzip/bim-script";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { runExample } from "../src/examples";
 import { createEnergyPlusAnalysisHandler } from "../src/scripts/analysis-runner";
-import { change, dayOf, STAGED_UNIT, withRoomSensor, withSettings, withType } from "./staged-unit-models";
+import { change, dayOf, driesAtStage2, STAGED_UNIT, withRoomSensor, withSettings, withType } from "./staged-unit-models";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
 type Doc = Record<string, Record<string, Record<string, unknown>>>;
@@ -95,12 +95,19 @@ describe("A unit run in whole stages", () => {
     expect(uneven.limits).toContainEqual("The run keeps times in whole minutes, so compressor minimum run (100 s) is rounded up.");
   });
 
+  it("says a unit with no stage 1 subcooling table dries with both stages", () => {
+    const says = /^Its subcooling table starts at stage 2, so a cooling call in a humid room runs that stage/;
+    expect(staged(driesAtStage2(model)).limits).toContainEqual(expect.stringMatching(says));
+    expect(staged().limits.filter((l) => says.test(l))).toEqual([]);
+  });
+
+  // S103 has no supply, but its contents still store heat and moisture.
   const held = (out: ReturnType<typeof compile>): readonly (readonly [string, unknown, unknown])[] =>
     Object.values((out.epJson as unknown as Doc)["ZoneCapacitanceMultiplier:ResearchSpecial"] ?? {}).map((o) => [String(o.zone_or_zonelist_name).slice(0, 9), o.temperature_capacity_multiplier, o.humidity_capacity_multiplier]);
 
   it("never runs on bare air without saying so: it assumes a published room capacity and names its source", () => {
     const out = compile();
-    expect(held(out)).toEqual([["Zone_S101", 3, 10], ["Zone_S102", 3, 10]]);
+    expect(held(out)).toEqual([["Zone_S101", 3, 10], ["Zone_S102", 3, 10], ["Zone_S103", 3, 10]]);
     // Furniture holds no CO2.
     expect(Object.values((out.epJson as unknown as Doc)["ZoneCapacitanceMultiplier:ResearchSpecial"] ?? {})[0]).toMatchObject({ carbon_dioxide_capacity_multiplier: 1, generic_contaminant_capacity_multiplier: 1 });
     expect(validateEpJsonDocument(out.epJson).errors).toEqual([]);
@@ -113,7 +120,7 @@ describe("A unit run in whole stages", () => {
   it("uses the room capacity a run states, by room where it differs, and warns when it is bare air", () => {
     const [control] = [staged().controlRoom];
     const out = compile(model, { roomCapacitance: { heat: 6, moisture: 12, source: "furniture list", rooms: { S101: { heat: 4 } } } });
-    expect(held(out)).toEqual([["Zone_S101", 4, 12], ["Zone_S102", 6, 12]]);
+    expect(held(out)).toEqual([["Zone_S101", 4, 12], ["Zone_S102", 6, 12], ["Zone_S103", 6, 12]]);
     expect(out.warnings.slice(0, 2)).toEqual([
       "Each room holds 6 times the heat of its air and 12 times the moisture of its air (stated: furniture list).",
       "S101 Meeting room holds 4 times the heat of its air (stated: no source given) and 12 times the moisture of its air (stated: furniture list).",
@@ -129,7 +136,7 @@ describe("A unit run in whole stages", () => {
     const plain = compileModelToEpJson(model, { hvacMode: "auto" });
     expect([held(plain), plain.roomCapacitance, plain.warnings.some((w) => /its air/.test(w))]).toEqual([[], undefined, false]);
     const asked = compileModelToEpJson(model, { hvacMode: "auto", roomCapacitance: { heat: 5, source: "trial" } });
-    expect(held(asked)).toEqual([["Zone_S101", 5, 1], ["Zone_S102", 5, 1]]);
+    expect(held(asked)).toEqual([["Zone_S101", 5, 1], ["Zone_S102", 5, 1], ["Zone_S103", 5, 1]]);
     expect(asked.warnings[0]).toBe("Each room holds 5 times the heat of its air (stated: trial) and the moisture of its air alone (nobody stated it).");
     // Nothing else in the document moves.
     const { "ZoneCapacitanceMultiplier:ResearchSpecial": _added, ...rest } = asked.epJson;
@@ -212,6 +219,39 @@ describe("A unit run in whole stages", () => {
     const [unit] = elementsOfKind(model.elements, "part").filter((p) => p.mark === STAGED_UNIT);
     const both = { ...model, elements: { ...model.elements, "test-second": { ...unit!, id: asElementId("test-second") } } };
     expect(refusal(both)[0]).toMatch(/More than one unit is marked RTU-S1/);
+  });
+
+  it("gives an exhausted restroom on its zone no share of a stage, and says what to do about one with no grille either", () => {
+    const restroom = (e: { readonly zoneNames?: readonly string[] } | undefined) => (e?.zoneNames ?? []).filter((z) => /S103/.test(z));
+    for (const options of [{}, { stagedUnits: undefined as unknown as readonly string[] }]) {
+      const out = compile(model, options);
+      const unit = out.hvacTopology?.equipment.find((e) => e.equipmentMark === STAGED_UNIT);
+      expect(unit?.zoneNames).toHaveLength(2);
+      expect(restroom(unit)).toEqual([]);
+      expect(unit?.exhaustOnlyZoneNames).toEqual([expect.stringMatching(/^Zone_S103/)]);
+      expect(unit?.controlZone).toMatch(/^Zone_S102/);
+      expect(out.warnings.filter((w) => /^S103 Restroom has an exhaust grille and no supply diffuser from RTU-S1/.test(w))).toHaveLength(1);
+      const doc = out.epJson as unknown as Doc;
+      expect(JSON.stringify([doc["AirTerminal:SingleDuct:ConstantVolume:NoReheat"], doc["AirLoopHVAC:ZoneSplitter"], doc["AirLoopHVAC:ZoneMixer"], doc["EnergyManagementSystem:Program"], doc["ZoneControl:Thermostat"]])).not.toContain("S103");
+      expect(Object.keys(doc.Zone ?? {}).filter((z) => /S103/.test(z))).toHaveLength(1);
+    }
+    expect(compile().stagedUnits?.units[0]?.limits.join(" ")).not.toMatch(/Restroom/);
+    // The same with the restroom on another level than the unit's diffusers, in the whole building and on its level alone.
+    const [ground] = elementsOfKind(model.elements, "level").filter((l) => l.name === "Staged unit demo");
+    const upper = asElementId("test-upper");
+    const apart = change(model, (e) => (e.kind === "space" && e.number === "S103" ? ({ ...e, levelId: upper, bounds: { ...e.bounds, levelId: upper } } as typeof e) : e.kind === "part" && e.mark === "SE-1" ? { ...e, levelId: upper } : e));
+    const split = { ...apart, elements: { ...apart.elements, [upper]: { ...ground!, id: upper, name: "Upper", elevationMm: ground!.elevationMm + 4000 } } };
+    const alone = compileModelToEpJson(split, { hvacMode: "auto", levelId: upper });
+    for (const out of [compile(split), alone]) {
+      expect(out.hvacTopology?.zoneEquipments.filter((z) => z.equipmentKind === "exhaust_only").map((z) => z.zoneName)).toEqual([expect.stringMatching(/^Zone_S103/)]);
+      const doc = out.epJson as unknown as Doc;
+      expect(JSON.stringify([doc["AirTerminal:SingleDuct:ConstantVolume:NoReheat"], doc["EnergyManagementSystem:Program"], doc["ZoneHVAC:IdealLoadsAirSystem"]])).not.toContain("S103");
+    }
+    expect(refusal(split, { levelId: upper })).toEqual([expect.stringMatching(/RTU-S1 isn't in the simulation|RTU-S1 isn't a unit in this simulation/)]);
+    // Without the grille the restroom may only be unfinished. Its unit has no airflow left for it.
+    const bare = change(model, (e) => (e.kind === "part" && e.mark === "SE-1" ? null : e));
+    expect(refusal(bare)).toEqual([expect.stringMatching(/^RTU-S1: the airflow to S103 Restroom isn't stated.*reaches no supply diffuser there.*If the room is only exhausted, place its exhaust grille/)]);
+    expect(refusal(bare).join(" ")).not.toMatch(/Give its supply diffusers/);
   });
 
   it("refuses a mode that would bring in more outdoor air than it moves", () => {

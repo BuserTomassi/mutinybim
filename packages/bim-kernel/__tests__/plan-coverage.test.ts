@@ -216,3 +216,16 @@ it("avoids the sweep corner limit for 500 adjacent footprints at a remote origin
   const row = Array.from({ length: 500 }, (_, i) => rectangle(1e9 + i * 4000, 1e9, 4000, 4000));
   expect(planUnionAreaMm2(row)).toBe(8_000_000_000);
 });
+
+it("measures repeated 200-corner floors once across orientations but keeps differences in holes", () => {
+  const outline = Array.from({ length: 200 }, (_, i) => ({
+    x: 5000 * Math.cos(i * Math.PI / 100), y: 5000 * Math.sin(i * Math.PI / 100),
+  }));
+  const rotated = [...outline.slice(73), ...outline.slice(0, 73)].reverse();
+  const area = planUnionAreaMm2([{ outline }]);
+  expect(typeof area).toBe("number");
+  expect(planUnionAreaMm2([{ outline }, { outline: rotated }, { outline }])).toBe(area);
+  const left = { ...square, holes: [rectangle(500, 500, 500, 500).outline] };
+  const right = { ...square, holes: [rectangle(2500, 500, 500, 500).outline] };
+  expect(planUnionAreaMm2([left, right])).toBe(16_000_000);
+});

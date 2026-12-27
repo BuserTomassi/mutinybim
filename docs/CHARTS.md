@@ -74,6 +74,20 @@ The source `mech.unit_air_states` gives the air states of a placed unit, solved
 from the design load saved on it and its type's capacity tables, as its airside
 schematic prints them.
 
+## Cooling load by hour
+
+The source `mech.cooling_hours` gives the rooms' cooling load for each hour
+of a summer design day, worked out again for each drawing. Set `unit` for the
+rooms a unit serves, or `rooms` for a list. `by: "room"` gives each room its own
+rows. Without it the rooms are added at the same hour, so the top of the curve
+is the load they reach together, not the sum of each room's own peak. It gives
+the design day they peak on; set `day` to another day's id, or `all`.
+
+It is the built-in quick estimate, without outdoor air or fan heat, and the
+chart says so. Loads saved from EnergyPlus or typed on a room aren't used, and
+the chart counts those too. See the
+[cooling-load-chart example](../packages/bim-script/examples/cooling-load-chart.ts).
+
 ## Add a source of numbers
 
 A source gives rows. Contribute one from an add-on at `CHART_SOURCE_POINT`
@@ -102,6 +116,8 @@ const PUMP_POINTS = defineChartSource({
   when one of those changes, so a missing entry prints an old chart. Use
   `{ whole: true }` when you can't say.
 - `rowsAre` names the rows in notes ("doors"). Without it they are "rows".
+- `notes` prints under the chart: say what the numbers rest on ("Quick estimate,
+  not EnergyPlus").
 - When there is nothing to draw, return `{ refused, reads }` with a sentence
   that says what to do. It prints in place of the chart.
 - Don't walk every element in `read`. It runs on each print. Use the model's

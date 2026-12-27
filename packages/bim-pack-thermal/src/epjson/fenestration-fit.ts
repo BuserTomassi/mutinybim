@@ -21,14 +21,17 @@ interface UZ {
 /** Lowest top and highest bottom of a wall face over [lo, hi]: where a vertical line meets its outline. */
 function verticalBand(base: readonly UZ[], lo: number, hi: number): { readonly bottom: number; readonly top: number } | null {
   const stations = [lo, hi, ...base.map((p) => p.u).filter((u) => u > lo && u < hi)];
+  const last = base.at(-1);
+  if (!last) return null;
   let bottom = -Infinity;
   let top = Infinity;
   for (const u of stations) {
     let zMin = Infinity;
     let zMax = -Infinity;
-    for (let i = 0; i < base.length; i++) {
-      const p = base[i]!;
-      const q = base[(i + 1) % base.length]!;
+    let previous = last;
+    for (const q of base) {
+      const p = previous;
+      previous = q;
       const uLo = Math.min(p.u, q.u);
       const uHi = Math.max(p.u, q.u);
       if (u < uLo - FIT_TOL_MM / 10 || u > uHi + FIT_TOL_MM / 10) continue;

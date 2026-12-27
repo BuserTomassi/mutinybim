@@ -65,8 +65,11 @@ import { CLASS_POINT } from "@permitzip/bim-pack/runtime";
 import { ELECTRICAL_KEYNOTE_TABLES } from "./keynotes";
 import { LIBRARY_ROWS_POINT, PARAMETER_SET_POINT, type PackParameterSet } from "@permitzip/bim-kernel";
 import { ELECTRICAL_LAMPS, ELECTRICAL_PHOTOMETRICS_PARAMETER_SET, PHOTOMETRIC_GRID_ROW } from "./photometrics";
+import { LIGHTING_SHEET_CHECK } from "./photometrics/sheet-check";
+import { CALC_SHEET_POINT } from "@permitzip/bim-kernel/calc-sheets";
 import { STANDBY_ROLE_PARAMETERS } from "./connections/standby-role";
 import { ELECTRICAL_CONTROL_ZONE_PARAMETER_SET } from "./controls/values";
+import { ELECTRICAL_SUPPLY_PARAMETER_SET } from "./connections/host-supply";
 
 const DISCONNECT_PARAM_CLASSES = [
   "mep.equipment",
@@ -185,7 +188,37 @@ const WALL_FACE_DEVICE_COPY_COMMAND: PackCommandDef = {
 /** The NEC 110.26(E) dedicated equipment space above a panel: a placed part's clearances that keep out foreign systems. */
 const DEDICATED_SPACE: DerivedZoneRuleDef = { id: DEDICATED_SPACE_RULE, label: "Dedicated equipment space", ifcPredefinedType: "RESERVATION", takes: (z) => z.excludes === "foreign_systems" };
 
-const ADAPTER: NetworkAdapterItem = { id: "electrical", adapter: electricalAdapter, sourcesFor: electricalSourcesFor, connect: electricalConnect };
+const SURFACES: NetworkAdapterItem["surfaces"] = {
+  groups: {
+    electrical: { label: "Electrical default", color: 0xd9a21b, roughness: 0.5, metalness: 0.2, realistic: { color: 0xe3e4e1, roughness: 0.42, metalness: 0.05 } },
+  },
+  parts: { electrical_equipment: "electrical", electrical_device: "electrical", lighting_fixture: "electrical" },
+  runs: {
+    profile: {
+      segment: "electrical",
+      material: (el) => {
+        const size = el.kind === "run_segment" ? el.size : el.ports[0]?.size;
+        return size?.shape === "rect" && size.openWallMm !== undefined ? "electrical.cable_tray_aluminum" : "electrical.switchgear_ansi61";
+      },
+    },
+    conduit: {
+      segment: "electrical", useSystemColor: false,
+      material: (el) => {
+        const size = el.kind === "run_segment" ? el.size : el.ports[0]?.size;
+        const values = "values" in el ? el.values : undefined;
+        const spec = String(values?.["conduitType"] ?? values?.["racewayType"] ?? (size?.shape === "conduit" ? size.conduitType : "")).toLowerCase();
+        if (spec.includes("pvc")) return "electrical.pvc_conduit";
+        if (spec.includes("rmc") || spec.includes("imc") || spec.includes("rigid")) return "electrical.rmc_conduit";
+        return "electrical.emt_conduit";
+      },
+    },
+  },
+};
+
+const ADAPTER: NetworkAdapterItem = {
+  surfaces: SURFACES, id: "electrical", adapter: electricalAdapter, sourcesFor: electricalSourcesFor, connect: electricalConnect,
+  assetSupply: { serviceId: "power", basis: "the served-from circuit and feeders that power it" },
+};
 
 const ELECTRICAL_DIAGRAM_UI = {
   treeOrdering: true,
@@ -340,7 +373,7 @@ const PART_TYPES: readonly BuiltinPartTypeRow[] = [
 export const ELECTRICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(DISCIPLINE_POINT, ELECTRICAL_DISCIPLINES),
   contribute(CLASS_POINT, ELECTRICAL_CLASSES),
-  contribute(PARAMETER_SET_POINT, [TRANSFORMER_PARAMETERS, ELECTRICAL_PHOTOMETRICS_PARAMETER_SET, ELECTRICAL_DISCONNECT_PARAMETER_SET, ELECTRICAL_CONTROL_ZONE_PARAMETER_SET, ELECTRICAL_NODE_DEMAND_PARAMETER_SET, STANDBY_ROLE_PARAMETERS]),
+  contribute(PARAMETER_SET_POINT, [TRANSFORMER_PARAMETERS, ELECTRICAL_PHOTOMETRICS_PARAMETER_SET, ELECTRICAL_DISCONNECT_PARAMETER_SET, ELECTRICAL_CONTROL_ZONE_PARAMETER_SET, ELECTRICAL_NODE_DEMAND_PARAMETER_SET, STANDBY_ROLE_PARAMETERS, ELECTRICAL_SUPPLY_PARAMETER_SET]),
   contribute(COMMAND_POINT, [SERVICE_LAYOUT_COMMAND, WALL_FACE_DEVICE_COPY_COMMAND]),
   contribute(NETWORK_ADAPTER_POINT, [ADAPTER]),
   contribute(EFFECT_SOURCE_POINT, [ELECTRICAL_EFFECTS]),
@@ -351,6 +384,7 @@ export const ELECTRICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(CONNECTION_FIELD_POINT, ELECTRICAL_CONNECTION_FIELDS),
   contribute(DIAGRAM_LAYOUT_POINT, [ONE_LINE_LAYOUT_ROW, CONTROLS_DIAGRAM_LAYOUT_ROW]),
   contribute(VIEW_GRAPHICS_POINT, [CIRCUIT_GRAPHICS_ROW, PHOTOMETRIC_GRID_ROW]),
+  contribute(CALC_SHEET_POINT, [LIGHTING_SHEET_CHECK]),
   contribute(LOAD_SECTION_POINT, [ELECTRICAL_LOAD_SECTION]),
   contribute(SERVICE_POINT, [...ELECTRICAL_SERVICE_ROWS, ...ELECTRICAL_PROFILE_SERVICE_ROWS, CONTROL_SERVICE, BATTERY_DC_SERVICE]),
   contribute(FITTING_FAMILY_POINT, [...ELECTRICAL_PROFILE_FITTINGS, ...CONDUIT_FITTINGS]),

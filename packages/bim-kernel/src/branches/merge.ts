@@ -16,7 +16,7 @@
  */
 import { canonicalJson } from "../canonical";
 import { canonicalize, sha256HexOf } from "../authorship/canonical";
-import { finish, withReportingSettings, type ExecuteResult } from "../command-core";
+import { finish, guard, withReportingSettings, type ExecuteResult } from "../command-core";
 import { TrackedReader } from "../model";
 import { mergedPhaseOrderProblem } from "../organization/phase-order";
 import { currentSchemaVersion, schemaSteps, schemaVersionOf } from "../schema-version/registry";
@@ -32,6 +32,8 @@ import type { ElementCoverage } from "../responsibility/types";
 import { danglingReferenceConflicts, mergeElementName, resolvedJointConflicts } from "./merge-refs";
 export { mergeElementName } from "./merge-refs";
 import { identifyMergeConflicts } from "./merge-conflict-summary";
+import { addonsPinnedBy, turnsOnSetup } from "../organization/setup";
+import { withModelStatePacks } from "../packs/scope";
 import { boundedConflict, hasMergeResolutionValue, MODEL_SETTINGS_MERGE_ID, type ConnectionChanges, type ElementAt, type MergeBase, type MergeConflict, type MergeConflictKind, type MergeFieldConflict, type MergePart, type MergeResolution, type MergeSideNames, type MergeWrite, type SettingsMergeResult, type ThreeWayMerge } from "./merge-types";
 import { rebuilt, storedFields, type StoredFields } from "../stored-record";
 
@@ -250,16 +252,26 @@ function mergeObjectThreeWay(
 }
 
 function setFieldAtPath(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
-  const parts = path.split(".");
-  if (parts.length === 1) {
+  const dot = path.indexOf(".");
+  if (dot < 0) {
     const next = { ...obj };
-    if (value === undefined) delete next[parts[0]!];
-    else next[parts[0]!] = value;
+    if (value === undefined) delete next[path];
+    else next[path] = value;
     return next;
   }
-  const [head, ...rest] = parts;
-  const child = isPlainRecord(obj[head!]) ? (obj[head!] as Record<string, unknown>) : {};
-  return { ...obj, [head!]: setFieldAtPath(child, rest.join("."), value) };
+  const head = path.slice(0, dot);
+  const held = obj[head];
+  const child = isPlainRecord(held) ? held : {};
+  return { ...obj, [head]: setFieldAtPath(child, path.slice(dot + 1), value) };
+}
+
+/** Take the matching rows out of `list` itself, keeping the order of the rest. */
+function removeFrom<T>(list: T[], goes: (row: T) => boolean): void {
+  let kept = 0;
+  for (const row of list) {
+    if (!goes(row)) list[kept++] = row;
+  }
+  list.length = kept;
 }
 
 function getFieldAtPath(obj: StoredFields | null, path: string): unknown {
@@ -996,8 +1008,8 @@ export function threeWayMerge(
     if (mixed.length) {
       const blocked = new Set(mixed.map((c) => c.elementId));
       conflicts.push(...mixed);
-      for (let i = writes.length - 1; i >= 0; i--) if (blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-      for (let i = autoMerged.length - 1; i >= 0; i--) if (blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+      removeFrom(writes, (w) => blocked.has(w.elementId));
+      removeFrom(autoMerged, (id) => blocked.has(id));
     }
   }
   // #1402: a removal one side makes must not strand records the other side still uses.
@@ -1010,8 +1022,8 @@ export function threeWayMerge(
       conflicts.push(c);
       blocked.add(c.elementId);
     }
-    for (let i = writes.length - 1; i >= 0; i--) if (blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    for (let i = autoMerged.length - 1; i >= 0; i--) if (blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+    removeFrom(writes, (w) => blocked.has(w.elementId));
+    removeFrom(autoMerged, (id) => blocked.has(id));
   }
   const merged = connections ? mergeConnections(base, main, connections.branch, connections.main, conflicts, sides) : { add: [], remove: [] };
   return {
@@ -1221,17 +1233,15 @@ export function resolveMergeConflicts(
         : " Keeping the branch copy still creates a duplicate. Choose Main or change the branch document first.";
       remainingConflicts.push({ ...c, words: c.words + still });
     }
-    for (let i = writes.length - 1; i >= 0; i--) {
-      if (blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    }
+    removeFrom(writes, (w) => blocked.has(w.elementId));
   }
 
   // A resolution that takes a removal back ("theirs") still can't strand what the receiving side uses (#1402).
   const refs = danglingReferenceConflicts({ base, ours: main, changedOnOurs: changedOnMain, writes, alreadyConflicting: new Set(remainingConflicts.map((c) => c.elementId)), ...(sides ? { sides } : {}) });
   if (refs.conflicts.length > 0) {
     remainingConflicts.push(...refs.conflicts);
-    for (let i = writes.length - 1; i >= 0; i--) if (refs.blocked.has(writes[i]!.elementId)) writes.splice(i, 1);
-    for (let i = autoMerged.length - 1; i >= 0; i--) if (refs.blocked.has(autoMerged[i]!)) autoMerged.splice(i, 1);
+    removeFrom(writes, (w) => refs.blocked.has(w.elementId));
+    removeFrom(autoMerged, (id) => refs.blocked.has(id));
   }
   // A move that looked certain can itself conflict (for example with a
   // legacy table). Compare added schedules against the actual positions
@@ -1486,6 +1496,11 @@ export function settingsDeltaDigest(baseRevision: number, settings: ModelSetting
  * edit gates read them as stored records: a value they already carried
  * round-trips, they are derived like any write, and an issue they already
  * have stays open instead of refusing. They are not read from Main.
+ *
+ * A landing that turns on an add-on or pins a discipline can bring the work
+ * filed under it: refused without the setup, it is read again with it on. Not
+ * the other way round, as an add-on's own checks don't refuse the work a
+ * branch did before turning it on: they report it from the next edit.
  */
 export function landMergePart(
   main: ModelState,
@@ -1493,6 +1508,22 @@ export function landMergePart(
   connections: { readonly add: readonly Connection[]; readonly remove: readonly Connection[] } = { add: [], remove: [] },
   settings?: ModelSettings,
   asStored: readonly ElementId[] = [],
+): ExecuteResult {
+  const land = () => landRecords(main, writes, connections, settings, asStored);
+  const setup = new Set(writes.flatMap((w) => (turnsOnSetup(w.record) ? [w.elementId] : [])));
+  const inSettings = settings !== undefined && addonsPinnedBy(main.settings, settings).length > 0;
+  if (setup.size === writes.length || (setup.size === 0 && !inSettings)) return land();
+  const without = guard(land);
+  if (without.ok) return without;
+  return withModelStatePacks({ ...withStoredRecords(main, writes, setup), ...(settings ? { settings: readModelSettings(settings) } : {}) }, land);
+}
+
+function landRecords(
+  main: ModelState,
+  writes: readonly MergeWrite[],
+  connections: { readonly add: readonly Connection[]; readonly remove: readonly Connection[] },
+  settings: ModelSettings | undefined,
+  asStored: readonly ElementId[],
 ): ExecuteResult {
   const nextSettings = settings !== undefined ? readModelSettings(settings) : undefined;
   const settingsChanged = nextSettings !== undefined && changedSettingsKeys(main.settings, nextSettings).length > 0;

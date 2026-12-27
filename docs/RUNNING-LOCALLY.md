@@ -134,6 +134,7 @@ npm run typecheck  # TypeScript for everything (first run: npm ci --prefix servi
 npm run lint       # ESLint, including the boundary and license rules
 npm run example -- rooftop-unit   # run an example script against a fresh model (packages/bim-script/examples)
 npm run mutinybim-script -- run script.json --slice slice.json   # run a script against a model slice
+npm run mutiny -- doctor [model.json]   # why the CLI or a model file won't open; reads only
 npm run mcp        # the tool server on stdio, for an assistant to start
 npm run mcp:http   # the tool server at http://127.0.0.1:3333/mcp
 npm run perf:bim:ci    # the perf gate at 250k (MUTINYBIM_PERF_BUDGETS=relative on a busy machine)
@@ -169,10 +170,22 @@ commit, arguments, concurrent work and any lag flag. Compare runs with matching 
 
 Add `--people 3` to a run, for example
 `npm run soak -- --peers 8 --people 3 --minutes 0.2`. `--peers` counts everyone. The first
-three peers walk and send their position twice a second. The other five are agents. Once a
+three peers walk and send their position twice a second by default. The other five are agents. Once a
 second up to eight of them each create or edit a view of their own. Everyone disconnects
-halfway through and reconnects two seconds later. Each walker's first position after
-joining is not counted.
+halfway through. The schedule leaves two seconds for the reconnect.
+
+Use `--position-hz` with `--people` to choose a whole number from 1 to 12. For a minute
+with 50 walkers and 450 editing agents at the viewer's maximum rate, run
+`npm run soak -- --peers 500 --people 50 --minutes 1 --position-hz 12 --out tmp/soak-50`.
+The limit of three million planned deliveries includes the chosen rate.
+
+In `soak.json`, `walk.clients` gives each peer's received walk message count and UTF-8
+payload bytes, including first positions. Agents should receive zero. Each walker's first
+position after joining puts them in the walk, so only later positions enter the delivery
+check. `walk.positionAgeMs` measures time from the scheduled send to each checked arrival.
+`walk.sendLagMs` measures time from the same schedule to actual dispatch, including first
+positions. `walk.lateSends` counts sends delayed by more than one position period. A slow
+reconnect can delay dispatch. The original deadlines still apply.
 
 `ok` in `soak.json` is true only if every position and edit reached everyone due to get it,
 once and in order. Each edit also needs one receipt that names its revision in the hub's
@@ -181,7 +194,7 @@ log, and the right author there. The command exits with 1 if `ok` is false.
 ### The hub and the load in separate processes
 
 Use two terminals, or two machines on the same commit. Give both the same `--peers`,
-`--people`, `--minutes` and `--seed`.
+`--people`, `--position-hz`, `--minutes` and `--seed`.
 
 1. Start the hub with `npm run soak -- --hub-only 3941 --peers 8 --people 3 --minutes 0.2`.
 2. On two machines, forward the port privately. For example, run

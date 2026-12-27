@@ -1,10 +1,11 @@
 import { canonicalJson, mountPoint, partBaseMm, partToWorld, sha256HexOf, type ModelState, type Vec3 } from "@permitzip/bim-kernel";
 import { aabbOfPoints, p3, type Convex, type P3 } from "@permitzip/bim-lint";
 import type { MoveLink } from "./linked-bounds";
-import { axisOf, byCodePoint, finite, moveScene, type MoveAnswer, type MovePrefix } from "./moves";
-import { sweepTurn } from "./turn-contact";
+import { axisOf, byCodePoint, finite, moveScene, startsAway, WAY_NOT_CLEAR, type MoveAnswer, type MovePrefix } from "./moves";
+import { sweepTurn, turnsAway } from "./turn-contact";
 
-/** One placed part turning about an axis through a pivot, both given in the part's own frame.
+/** One placed part turning about an axis through a pivot, both given in the part's own frame. Angles count from its parked pose.
+ * As with a slide, a turn that starts away from that pose reads clear only if the way there is clear too.
  * Positive angles turn counterclockwise when the axis points at the viewer. */
 export interface TurnMove {
   partId: string; kind: "turn"; localAxis: Vec3;
@@ -81,6 +82,18 @@ export function checkTurnMove(model: ModelState, spec: TurnMove, links: readonly
   }
   // Nearest first, so a measured gap soon rules out everything farther away.
   nearby.sort((a, b) => a.awayMm - b.awayMm || byCodePoint(a.id, b.id));
+  if (path && startsAway(spec.fromDeg, spec.toDeg)) {
+    const { pivot: about, axis: along } = path, met = new Set<string>();
+    for (const { id, piece, awayMm } of nearby) for (const [i, a] of moving.pieces.entries()) {
+      if (met.has(id) || awayMm + radius - (reaches[i] ?? radius) > 0) continue;
+      const way = sweepTurn(a, piece, about, along, spec.fromDeg, 0, 0);
+      // What the part only touches where it's parked isn't in the way of leaving, if it then turns away from it.
+      if (way.state === "clear" || way.state === "blocked" && way.atDeg === 0 && way.overlapMm === 0 &&
+        turnsAway(a, piece, about, along, Math.sign(spec.fromDeg) * (way.hiDeg - way.loDeg))) continue;
+      met.add(id);
+      doubt(id, WAY_NOT_CLEAR);
+    }
+  }
   // `nearestMm` is the smallest gap found to any shape. One to an enclosing shape can end a search but is never reported as measured.
   let lowerMm = Infinity, nearestMm = Infinity;
   let best: { upperMm: number; atDeg: number; obstacleId: string } | undefined;

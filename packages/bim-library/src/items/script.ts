@@ -57,6 +57,14 @@ export const scriptParameterSchema = z.discriminatedUnion("type", [
 ]);
 export type ScriptParameter = z.infer<typeof scriptParameterSchema>;
 
+const variantId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+const variantPin = z.object({ lineageId: variantId, versionId: variantId, revision: z.number().int().nonnegative().safe() }).strict();
+const orderedVariants = z.object({
+  base: variantPin,
+  order: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(12),
+  selected: z.array(variantId).max(12),
+}).strict();
+
 /**
  * What a script reads of the model. Hosts serialise only this slice; a read
  * beyond it is a plain error naming what to add (bim-script `ScriptReadError`).
@@ -100,6 +108,8 @@ export const scriptReadsSchema = z
      * newest open branches, or the branches to read by id or name ("main" for Main).
      */
     branchQuestions: z.union([z.literal(true), z.array(text(80)).min(1).max(20)]).optional(),
+    /** Only saved pins. The authenticated host supplies the model family. */
+    orderedVariants: orderedVariants.optional(),
     /** Vertical mesh samples at explicit world XY points in mm. The host samples before the script runs. */
     linkedPoints: z.array(z.object({ xMm: z.number().finite(), yMm: z.number().finite() }).strict()).min(1).max(32).optional(),
     /**
@@ -113,6 +123,35 @@ export const scriptReadsSchema = z
      * The host reads it on the script's branch; the slice also holds every element it touched.
      */
     undo: z.union([z.number().int().min(1), z.literal(true)]).optional(),
+    /**
+     * The quantity change between two saved versions of this model (`cost.versionDelta`, #2274): each a
+     * version id or its exact name from the Versions panel, earlier first. The host reads it before the
+     * script runs, from the model's history; quantities only, never a price.
+     */
+    versionDelta: z.object({
+      from: text(100),
+      to: text(100),
+      /** Every measure, not only each class's primary one. */
+      all: z.boolean().optional(),
+      /** Group by this classification system's codes. */
+      system: text(100).optional(),
+    }).strict().optional(),
+    /**
+     * Which construction stage some elements were in at saved revisions of this model (`schedule.stageAt`, #2350):
+     * the element ids (the first 40 are read; the rest are reported as not assessed) and each revision as a saved
+     * version's id or exact name from the Versions panel, or a revision number. The host reads them before the
+     * script runs, from the model's history; it never restores a version.
+     */
+    stageAt: z.object({
+      ids: z.array(text(200)).min(1).max(1000),
+      at: z.array(z.union([text(100), z.number().int().min(0)])).min(1).max(10),
+    }).strict().optional(),
+    /**
+     * Draft from the shared view only: the host leaves every private note out
+     * of what the script reads, as an outside reader would see the model, even
+     * when the person running it may read them.
+     */
+    sharedOnly: z.boolean().optional(),
   })
   .strict();
 export type ScriptReads = z.infer<typeof scriptReadsSchema>;
@@ -306,10 +345,8 @@ function stripCommentsAndStrings(source: string, keepOffsets = false, parts?: { 
       i++;
       previous = i - 1;
     } else {
-      if (templates.length && (c === "{" || c === "}")) {
-        const top = templates.length - 1;
-        templates[top] = templates[top]! + (c === "{" ? 1 : -1);
-      }
+      const depth = templates.at(-1);
+      if (depth !== undefined && (c === "{" || c === "}")) templates[templates.length - 1] = depth + (c === "{" ? 1 : -1);
       if (keepOffsets && c === "/") i = patternEnd(source, i, previous);
       if (i === start) {
         if (keepOffsets && !/\s/.test(c ?? "")) previous = i;

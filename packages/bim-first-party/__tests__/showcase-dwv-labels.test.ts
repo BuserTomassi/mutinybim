@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { buildSheetSceneFor, buildViewScene, executeCommand, modelToPaper, partPlanOutline, planAutoPartMarks, sheetProof } from "@permitzip/bim-kernel";
+import { buildSheetSceneFor, buildViewScene, clipSegment, evaluateDiagram, executeCommand, modelToPaper, partPlanOutline, planAutoPartMarks, sheetProof } from "@permitzip/bim-kernel";
 import { createShowcaseDemoModel } from "../src/seed";
 
 it("prints P-102 room, fixture and stack labels once without collisions and keeps potable water off the DWV plans", () => {
@@ -37,6 +37,28 @@ it("prints P-102 room, fixture and stack labels once without collisions and keep
   // A text-only proof cannot detect a white mask erasing part of a fixture.
   const metric = executeCommand(model, { type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" });
   if (!metric.ok) throw new Error(metric.error.message);
+  // Seen from the northeast a DN50 / 1 DFU backing used to erase 6.5 mm of a pipe.
+  // Check the masks that actually print rather than inferring them from letter counts.
+  const iso = metric.model.elements["view-plumb-iso"];
+  if (iso?.kind !== "view" || !iso.props?.diagram) throw new Error("Missing DWV isometric");
+  const diagram = iso.props.diagram;
+  const drawing = evaluateDiagram(metric.model.elements, {
+    id: iso.id, props: { ...iso.props, diagram: { ...diagram, hints: { ...diagram.hints, azimuth: "ne" } } },
+  }, "metric");
+  if (!drawing) throw new Error("Missing northeast isometric");
+  const masks = drawing.items.filter((i) => i.shape === "region" && i.fill?.masking);
+  const pipes = drawing.items.filter((i) => i.shape === "line" && i.lineStyle?.weight !== "thin");
+  expect(pipes.length).toBeGreaterThan(0);
+  expect(masks.length).toBeGreaterThan(0);
+  expect(drawing.items.some((i) => i.note?.paragraphs.some((p) => p.runs.some((r) => r.text === "DN50")))).toBe(true);
+  const covered = masks.filter((mask) => pipes.some((pipe) => {
+    const [p, q] = pipe.points;
+    const [min, , max] = mask.points;
+    if (!p || !q || !min || !max) throw new Error("Missing pipe or mask geometry");
+    const cut = clipSegment(p, q, min, max);
+    return cut && Math.hypot(cut[0].x - cut[1].x, cut[0].y - cut[1].y) > 0.01;
+  }));
+  expect(covered).toEqual([]);
   for (const study of [model, metric.model]) {
     const { frame, scene } = buildViewScene(study, "view-plumb-dwv-enlarged");
     const tag = scene.tags.find((t) => t.elementId === "vent-l1-east-s2");

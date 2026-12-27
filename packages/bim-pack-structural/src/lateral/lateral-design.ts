@@ -4,7 +4,7 @@ import { LB_N, PLF_N_PER_MM } from "./lateral-demand";
 import { notRectangular, type LateralDirection } from "./lateral-geometry";
 import type { CapacityCheck, ForceKind, LateralFinding, LateralLine, LateralSegment, LateralSystemRead } from "./lateral-from-model";
 import type { LateralDiaphragmSpec, LateralSettings, LateralWallType } from "./lateral-settings";
-import { conditionsRefusal, diaphragmAspectLimit, diaphragmCapacity, diaphragmConditions, diaphragmDeflection, SDPWS_PERFORATED, wallAdjustments, wallCapacity, wallConditions, type SdpwsDiaphragm } from "./sdpws";
+import { anchorConditions, conditionsRefusal, diaphragmAspectLimit, diaphragmCapacity, diaphragmConditions, diaphragmDeflection, SDPWS_PERFORATED, tabulatedNominal, wallAdjustments, wallCapacity, wallConditions, type SdpwsDiaphragm } from "./sdpws";
 
 /**
  * The SDPWS part of a lateral system's read: how a line's force is shared by
@@ -21,11 +21,12 @@ const EDGE_MM = FT;
 export function lineShares(line: Pick<LateralLine, "segments" | "countedLengthMm">, typeOf: (id: string) => LateralWallType | undefined, sdpwsOk: boolean): ReadonlyMap<string, number> {
   const counted = line.segments.filter((s) => s.counted);
   const byLength = new Map(counted.map((s) => [s.id, s.effectiveMm / (line.countedLengthMm || 1)]));
-  if (!sdpwsOk || !counted.length || !counted.every((s) => typeOf(s.typeId)?.sdpws)) return byLength;
+  // That exception is for wood structural panels: like gypsum walls are shared by length, and unlike ones are refused.
+  if (!sdpwsOk || !counted.length || !counted.every((s) => { const w = typeOf(s.typeId)?.sdpws; return w && !w.gypsum; })) return byLength;
   // §4.3.5.5.1 exception 1: in proportion to capacity, a wall over 2:1 reduced by 2b/h.
   const weights = counted.map((s) => {
     const wall = typeOf(s.typeId)?.sdpws;
-    const adj = wall ? wallAdjustments(wall, s.whole ? 1 : s.aspect, counted.length > 1) : null;
+    const adj = wall ? wallAdjustments(wall, s.whole ? 1 : s.aspect, counted.length > 1, { whole: !!s.whole }) : null;
     return adj?.ok ? adj.nominal * s.effectiveMm : null;
   });
   if (weights.some((w) => w === null)) return byLength;
@@ -59,7 +60,7 @@ const climb = (slope: number) => Math.hypot(1, slope);
 const wholeText = (s: LateralSegment): string => (s.whole?.method === "perforated" ? `; perforated wall, demand V/(Co ${s.whole.co.toFixed(2)} x sum of b ${(s.whole.sumBMm / FT).toFixed(2)} ft) (Eq. 4.3-9)` : s.whole ? `; force transfer around openings, demand at ${s.whole.governs}` : "");
 const most = (xs: readonly number[]) => xs.reduce((m, x) => Math.max(m, x), 0);
 
-export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "cases" | "diaphragms" | "lines" | "segments" | "demands" | "lineResults" | "spans"> & {
+export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "cases" | "diaphragms" | "lines" | "segments" | "demands" | "lineResults" | "spans" | "openings"> & {
   /** Null when comparing is allowed; else why every check here is refused. */
   readonly refusal: string | null;
   /** The same for the checks SDPWS makes, when its Code of Record is not confirmed for an implemented edition. */
@@ -74,7 +75,7 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
   const refused = input.refusal !== null || !basis;
   const kindOf = (caseId: string) => cases.find((c) => c.id === caseId)?.kind;
   const push = (c: Omit<CapacityCheck, "ratio" | "status">, why?: string) => {
-    const byStandard = c.what !== "chord" && c.what !== "collector";
+    const byStandard = c.what !== "chord" && c.what !== "collector" && c.what !== "opening_tie";
     const status = refused || why || (byStandard && input.sdpwsRefusal !== null) ? "refused" : c.capacity === null ? "not_stated" : c.demand <= c.capacity * (1 + 1e-9) ? "ok" : "over";
     capacity.push({ ...c, capacity: status === "refused" ? null : c.capacity, ratio: status === "ok" || status === "over" ? c.demand / (c.capacity as number) : null, status, how: why ?? c.how });
   };
@@ -87,6 +88,10 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
     const some = counted.some(wallOf);
     const mixed = some && !counted.every(wallOf);
     if (mixed) find({ code: "sdpws-mixed-line", severity: "error", ids: [input.id, ...l.walls], message: `Line ${l.id} mixes SDPWS walls with walls of a stated allowable: SDPWS 4.3.5.5 shares a line's force only among walls of the same sheathing material. Its walls are not checked.` });
+    // §4.3.5.5.1's exceptions are not for gypsum board: only walls that are alike deflect alike.
+    const gypsum = counted.filter((s) => wallOf(s)?.gypsum);
+    const unlike = gypsum.length > 0 && counted.some((s) => s.typeId !== counted[0]?.typeId || Math.abs(s.lengthMm - (counted[0]?.lengthMm ?? 0)) > 25.4 || Math.abs(s.heightMm - (counted[0]?.heightMm ?? 0)) > 25.4);
+    if (unlike) find({ code: "sdpws-gypsum-shares", severity: "error", ids: [input.id, ...l.walls], message: `Line ${l.id} has a gypsum board wall and a wall unlike it: they share its force by equal deflection (SDPWS 4.3.5.5.1), which is not worked out, and different materials may not share a line (4.3.5.5). Its walls are not checked. Make them alike, or give each a line of its own.` });
     // §4.3.3.4 takes the sharing exceptions of 4.3.5.5.1 away from perforated walls, and nothing says how a force transfer wall shares.
     const whole = counted.find((s) => s.whole);
     const crowded = whole !== undefined && counted.length > 1;
@@ -101,14 +106,21 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
       for (const c of conditions) {
         find({ code: `sdpws-${c.code}`, severity: c.severity, ids: [input.id, s.wallId], message: `Shear wall ${type}: ${c.message} (SDPWS ${c.section}).` });
       }
+      // §4.3.6.4.3, where the wall stands on its foundation.
+      if (s.base.some((x) => x.on.kind === "foundation")) {
+        const bolts = settings.wallTypes[s.typeId]?.anchorBolts;
+        if (!bolts) find({ code: "sdpws-anchor-washer", severity: "info", ids: [input.id, s.wallId], message: `Shear wall ${type}: state anchorBolts to check their washers (SDPWS 4.3.6.4.3).` });
+        else for (const c of anchorConditions(bolts, w, { aspect: s.aspect, segmented: !s.whole })) find({ code: `sdpws-${c.code}`, severity: c.severity, ids: [input.id, s.wallId], message: `Shear wall ${type}: ${c.message} (SDPWS ${c.section}).` });
+      }
       for (const kind of kinds) {
         const v = most(demands.filter((d) => d.segmentId === s.id && kindOf(d.caseId) === kind).map((d) => d.unitShear)) / PLF_N_PER_MM;
-        const cap = wallCapacity(w, { basis: basis ?? "asd", kind, aspect: s.whole ? 1 : s.aspect, sharesLine: counted.length > 1 });
-        const high = s.whole?.method === "perforated" && w.nominal.plf > SDPWS_PERFORATED.maxNominalPlf ? `vn of ${w.nominal.plf} plf is over the ${SDPWS_PERFORATED.maxNominalPlf} plf a perforated wall may use (SDPWS 4.3.2.3(4))` : null;
-        const why = mixed ? "its line mixes SDPWS walls with walls of a stated allowable" : crowded ? "its line shares its force between a wall with openings taken whole and another" : high ?? (cap.ok ? unfit ?? undefined : cap.why);
+        const cap = wallCapacity(w, { basis: basis ?? "asd", kind, aspect: s.whole ? 1 : s.aspect, sharesLine: counted.length > 1, whole: !!s.whole, sdc: settings.options.seismicDesignCategory?.sdc ?? null });
+        const vn = tabulatedNominal(w, kind);
+        const high = s.whole?.method === "perforated" && vn > SDPWS_PERFORATED.maxNominalPlf ? `vn of ${Math.round(vn)} plf is over the ${SDPWS_PERFORATED.maxNominalPlf} plf a perforated wall may use (SDPWS 4.3.2.3(4))` : null;
+        const why = unlike ? "its line shares its force between a gypsum board wall and one unlike it" : mixed ? "its line mixes SDPWS walls with walls of a stated allowable" : crowded ? "its line shares its force between a wall with openings taken whole and another" : high ?? (cap.ok ? unfit ?? undefined : cap.why);
         if (high) find({ code: "sdpws-perforated-vn", severity: "error", ids: [input.id, s.wallId], message: `Shear wall ${type}: ${high}.` });
         if (!cap.ok) find({ code: "sdpws-incomplete", severity: "error", ids: [input.id, s.wallId], message: `Shear wall ${type} is not checked: ${cap.why}.` });
-        push({ what: "unit_shear", subject: s.id, elementId: s.wallId, kind, demand: v, capacity: cap.ok ? cap.plf : null, unit: "plf", source: `SDPWS-2021; vn: ${w.nominal.source}`, how: cap.ok ? `${cap.how}${wholeText(s)}` : null }, why);
+        push({ what: "unit_shear", subject: s.id, elementId: s.wallId, kind, demand: v, capacity: cap.ok ? cap.plf : null, unit: "plf", source: `SDPWS-2021; vn: ${w.nominal.source}${w.otherFace ? `; other face: ${w.otherFace.nominal.source}` : ""}`, how: cap.ok ? `${cap.how}${wholeText(s)}` : null }, why);
         if (s.whole) wholeChecks(s, kind, v, why);
 
         // Deflection (Eq. 4.3-1) and drift.
@@ -131,7 +143,7 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
         const asd = seismic && basis === "asd" ? "seismic drift is worked out from strength-level forces (ASCE 7 12.8.6), and this system's are ASD" : undefined;
         if (missing) find({ code: "deflection-incomplete", severity: "warning", ids: [input.id, s.wallId], message: `Shear wall ${type}: drift is not checked, since ${missing} (SDPWS Eq. 4.3-1).` });
         else if (asd) find({ code: "drift-basis", severity: "warning", ids: [input.id], message: `Drift is not checked for seismic: ${asd}.` });
-        push({ what: "drift", subject: s.id, elementId: s.wallId, kind, demand: d.ok ? d.total * amplify : 0, capacity: limit.maxRatio * heightIn, unit: "in", source: limit.source, how: d.ok ? `Eq. 4.3-1: bending ${d.bending.toFixed(3)} + shear ${d.shear.toFixed(3)} + anchorage ${d.slip.toFixed(3)} in${seismic ? `, x Cd ${seismic.cd} / Ie ${seismic.ie}` : ""}` : null }, missing ?? asd);
+        push({ what: "drift", subject: s.id, elementId: s.wallId, kind, demand: d.ok ? d.total * amplify : 0, capacity: limit.maxRatio * heightIn, unit: "in", source: limit.source, how: d.ok ? `${s.whole?.method === "ftao" ? "APA T555, the average of each pier's Eq. 4.3-1 pushed each way" : "Eq. 4.3-1"}: bending ${d.bending.toFixed(3)} + shear ${d.shear.toFixed(3)} + anchorage ${d.slip.toFixed(3)} in${seismic ? `, x Cd ${seismic.cd} / Ie ${seismic.ie}` : ""}` : null }, missing ?? asd);
       }
     }
   }
@@ -165,6 +177,10 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
         if (forces.length) push({ what, subject: d.id, elementId: d.id, kind, demand: most(forces) / LB_N, capacity: stated.lb, unit: "lb", source: stated.source, how: what === "chord" && slope ? `along the slope: the plan chord force x ${most((["x", "y"] as const).map((k) => climb(slope[k]))).toFixed(3)} at most (1/cos of the edge's slope)` : null });
       }
     }
+    for (const kind of ["wind", "seismic"] as const) {
+      const beside = input.openings.filter((o) => o.diaphragmId === d.id && kindOf(o.caseId) === kind);
+      for (const n of new Set(beside.map((o) => o.opening))) push({ what: "opening_tie", subject: `${d.id} opening ${n}`, elementId: d.id, kind, demand: most(beside.filter((o) => o.opening === n).map((o) => o.tie)) / LB_N, capacity: d.openingTie?.lb ?? null, unit: "lb", source: d.openingTie?.source ?? null, how: "along the opening's edge at a corner, by statics: the unit shear beside it over half its length. Carry the strap and blocking on past the corner to develop it" });
+    }
     if (!spec) return;
     const read = input.diaphragms.find((x) => x.id === d.id);
     if (!read) return;
@@ -180,6 +196,8 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
         const cap = diaphragmCapacity(spec, { basis: basis ?? "asd", kind, dir });
         if (!cap.ok) find({ code: "sdpws-incomplete", severity: "warning", ids: [input.id, d.id], message: `Diaphragm ${d.id} is not checked for load in ${dir}: ${cap.why}.` });
         push({ what: "diaphragm", subject: `${d.id} (${dir})`, elementId: d.id, kind, demand: v, capacity: cap.ok ? cap.plf : null, unit: "plf", source: `SDPWS-2021; vn: ${spec.nominal[dir]?.source ?? "not stated"}`, how: cap.ok ? cap.how : null }, cap.ok ? unfit ?? undefined : cap.why);
+        const beside = input.openings.filter((o) => o.diaphragmId === d.id && o.dir === dir && kindOf(o.caseId) === kind);
+        for (const n of new Set(beside.map((o) => o.opening))) push({ what: "diaphragm_opening", subject: `${d.id} opening ${n} (${dir})`, elementId: d.id, kind, demand: most(beside.filter((o) => o.opening === n).map((o) => o.shear)) / PLF_N_PER_MM, capacity: cap.ok ? cap.plf : null, unit: "plf", source: `SDPWS-2021; vn: ${spec.nominal[dir]?.source ?? "not stated"}`, how: cap.ok ? `the shear on the sheathing left beside the opening, by statics; ${cap.how}` : null }, cap.ok ? unfit ?? undefined : cap.why);
         if (!unfit) deflect(d, spec, dir, kind, v);
         else if (spec.maxDeflection) push({ what: "diaphragm_deflection", subject: `${d.id} (${dir})`, elementId: d.id, kind, demand: 0, capacity: null, unit: "in", source: spec.maxDeflection.source, how: null }, unfit);
       }
@@ -194,13 +212,14 @@ export function sdpwsDesign(input: Pick<LateralSystemRead, "id" | "settings" | "
 
   function deflect(d: LateralDiaphragmSpec, spec: SdpwsDiaphragm, dir: LateralDirection, kind: ForceKind, vPlf: number): void {
     const read = input.diaphragms.find((x) => x.id === d.id);
-    const all = input.spans.filter((s) => s.diaphragmId === d.id && s.dir === dir && kindOf(s.caseId) === kind && s.c1 - s.c0 > EDGE_MM);
+    // The same span turns up once in every case.
+    const all = input.spans.filter((s) => s.diaphragmId === d.id && s.dir === dir && kindOf(s.caseId) === kind && s.c1 - s.c0 > EDGE_MM).filter((s, i, xs) => xs.findIndex((x) => Math.abs(x.c0 - s.c0) < 1 && Math.abs(x.c1 - s.c1) < 1) === i);
     const s = all[0];
     // Eq. 4.2-1 is a uniformly loaded simple span of one width (SDPWS Table 4.2.3). The story force is spread over the
     // diaphragm's area, so it is uniform along the span only where the depth is constant: a rectangle square to the load.
     const shape = read ? notRectangular(read.shape) : "its plan can't be read";
     const loadedAbove = s ? lines.some((l) => l.dir === dir && l.segments.some((x) => x.base.some((b) => b.on.kind === "diaphragm" && b.on.id === d.id))) : false;
-    const why = d.distribution !== "flexible" ? "it is a rigid diaphragm" : shape ? shape : !s || all.length !== 1 || s.from === null || s.to === null ? "it is not one simple span between two lines" : loadedAbove ? "a shear wall line above loads it" : null;
+    const why = d.distribution === "rigid" ? "it is a rigid diaphragm" : shape ? shape : !s || all.length !== 1 || s.from === null || s.to === null ? "it is not one simple span between two lines" : loadedAbove ? "a shear wall line above loads it" : null;
     let result: ReturnType<typeof diaphragmDeflection> | null = null;
     if (!why && s) {
       result = diaphragmDeflection(spec, { dir, vPlf, lFt: (s.c1 - s.c0) / FT, wFt: s.depth / FT });

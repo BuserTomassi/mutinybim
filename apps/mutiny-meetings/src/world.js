@@ -1,5 +1,5 @@
 import * as T from "three";
-import { GameWalkController, WalkTogether } from "@permitzip/bim-viewer-3d/game-runtime";
+import { GameWalkController, WalkTogether, WalkRedraw } from "@permitzip/bim-viewer-3d/game-runtime";
 import { scene, cam, ren, soft, shell, out, ceiling, services } from "./studio.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { pavilion, setBanner } from "./lounge.js";
@@ -59,6 +59,11 @@ export function installBuilding({ root, diagonalM }) {
 const lobby = pavilion();
 scene.add(lobby);
 const canvas = ren.domElement;
+const redraw = ren.getContext().getContextAttributes()?.preserveDrawingBuffer && new WalkRedraw();
+canvas.addEventListener("webglcontextrestored", () => {
+  ren.shadowMap.needsUpdate = true;
+  dirty = true;
+});
 const walk = new GameWalkController({ cursorMode: "visible" });
 let stage = "lobby",
   roster,
@@ -200,7 +205,8 @@ function animate(now) {
   const changed = started && walk.step(dt);
   const peersChanged = roster?.step(walk, cam, dt, now);
   if (changed || peersChanged || dirty) {
-    ren.render(scene, cam);
+    if (redraw && roster) redraw.render(ren, scene, cam, roster.group, !dirty && !changed);
+    else ren.render(scene, cam);
     dirty = false;
   }
 }

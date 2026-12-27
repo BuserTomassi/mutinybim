@@ -300,6 +300,7 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
       expect((legendBlock.block as { table?: { kind?: string; discipline?: string } } | undefined)?.table).toEqual({
         kind: "legend",
         discipline: "plumbing",
+        excludeSystemIds: ["sys-s627-water", "imp.showcase-ifc-pitched-reducer.showcase-ifc-pitched-reducer-sanitary", "sys-p117-sanitary"],
       });
     }
 

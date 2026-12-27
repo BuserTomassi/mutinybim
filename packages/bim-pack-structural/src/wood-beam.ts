@@ -5,13 +5,15 @@ import { z } from "zod";
 import type { Check } from "./aci-concrete";
 import { measure, say } from "./calc-words";
 import { simpleBeamWithShear, type PointLoad } from "./simple-beam";
+import { ndsBasisSchema, ndsRuleFor } from "./wood-design/nds-edition";
 
 /**
  * `struct.wood_beam`: allowable stress design of a simply supported,
  * horizontal, rectangular wood bending member loaded on its narrow face. The
  * member is sawn lumber (one or more plies), structural composite lumber
  * (LVL, PSL, LSL) or glued laminated timber (bent about its x axis). Moment, shear, reactions and deflection come from
- * `simpleBeam`. The 2018 National Design Specification (NDS) checks are:
+ * `simpleBeam`. The National Design Specification (NDS) checks, 2018 unless the
+ * input names the project's 2024 Code of Record, are:
  *
  * - bending, with the beam stability factor (3.3);
  * - shear parallel to grain, on the full shear at the support (3.4.2);
@@ -55,6 +57,8 @@ const pointLoadSchema = z
 export const woodBeamInputSchema = z
   .object({
     mark: z.string().trim().min(1).max(80).optional(),
+    /** The project's NDS Code of Record, 2018 or 2024. Absent: 2018, with a note that no edition was given. */
+    nds: ndsBasisSchema.optional(),
     material: z.enum(["sawn_lumber", "structural_composite_lumber", "glued_laminated_timber"], needed("the material: sawn_lumber, structural_composite_lumber or glued_laminated_timber")),
     /** Actual (dressed) thickness of one ply, not nominal. */
     thickness_in: z.number(needed("the actual thickness of one ply, in inches")).finite().min(0.75).max(24),
@@ -124,6 +128,8 @@ export const woodBeamInputSchema = z
     const bad = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
     const sawn = v.material === "sawn_lumber";
     const timber = sawn && v.thickness_in >= TIMBER_MIN_IN;
+    const rule = v.nds ? ndsRuleFor(v.nds, WOOD_BEAM_CALC_ID) : null;
+    if (rule && !rule.ok) bad("nds", rule.reason);
     if (v.depth_in < v.thickness_in) bad("depth_in", "This check is for loads on the narrow face. A member laid flat needs the flat use factor, which is not covered");
     if (v.emin_psi >= v.e_psi) bad("emin_psi", "Emin must be less than E. Check that they are not swapped");
     if (sawn && !timber && v.size_factor === undefined) bad("size_factor", "State CF from the same table as Fb (1.0 when the table already includes it)");

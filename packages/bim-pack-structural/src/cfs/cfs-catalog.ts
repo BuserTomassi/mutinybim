@@ -15,6 +15,12 @@ const inches = z.number().finite().positive().max(24);
 /** A maker's own geometry, where it differs from the generic designation. */
 export const cfsDimensionsSchema = z.strictObject({ webIn: inches.optional(), flangeIn: inches.optional(), lipIn: inches.optional(), radiusIn: inches.optional(), thicknessIn: inches.optional() });
 
+/**
+ * What stands behind a record marked verified: someone read its maker's current document, or put a gauge on the steel or
+ * the machine itself. `record` says where that is kept. Without this, "verified" is only a word, and is shown as one.
+ */
+const checked = z.strictObject({ how: z.enum(["document", "measured"]), record: words, on: z.iso.date() });
+
 export const cfsProductSchema = z.strictObject({
   designation: z.string().trim().toUpperCase().min(6).max(20),
   maker: words,
@@ -27,9 +33,10 @@ export const cfsProductSchema = z.strictObject({
   status: z.enum(["verified", "unverified"]),
   dimensions: cfsDimensionsSchema.optional(),
   fuKsi: z.number().finite().min(30).max(100).optional(),
+  checked: checked.optional(),
   /** This is the product to be bought: its geometry and strength are what is drawn, checked and weighed. */
   selected: z.boolean().default(false),
-});
+}).refine((p) => !p.checked || p.status === "verified", "says it was checked, and is unverified");
 export type CfsProduct = z.output<typeof cfsProductSchema>;
 
 const range = z.tuple([z.number().finite().nonnegative().max(24), inches]);
@@ -51,7 +58,8 @@ export const cfsRollFormerSchema = z.strictObject({
   source: words,
   revision: words.optional(),
   status: z.enum(["verified", "unverified"]),
-});
+  checked: checked.optional(),
+}).refine((m) => !m.checked || m.status === "verified", "says it was checked, and is unverified");
 export type CfsRollFormer = z.infer<typeof cfsRollFormerSchema>;
 
 /** The product that stands for a designation in this wall, if one was selected. */
@@ -66,6 +74,10 @@ export function twiceSelected(products: readonly CfsProduct[]): string[] {
 
 /** A designation read with the selected product's own dimensions, or the generic ones. */
 export const sectionFor = (products: readonly CfsProduct[], designation: string): CfsParse => parseCfsDesignation(designation, selectedProduct(products, designation)?.dimensions ?? {});
+
+/** How far a product's or machine's record can be relied on, in words for a drawing. */
+export const evidenceOf = (r: Pick<CfsProduct, "status" | "checked">): string =>
+  r.status === "unverified" ? "unverified" : !r.checked ? "marked verified, no record of how" : `${r.checked.how === "measured" ? "measured" : "checked against its document"} ${r.checked.on}, ${r.checked.record}`;
 
 export type CfsRolling = { answer: "can" | "cannot" | "unverified" | "unknown"; reasons: string[] };
 

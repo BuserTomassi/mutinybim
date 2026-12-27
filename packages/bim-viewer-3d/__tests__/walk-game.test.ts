@@ -229,6 +229,51 @@ it("takes over the server: looks at the plate to pick it up, keeps it through a 
   walk.stop();
 });
 
+it("holds a thing in each hand and one on the belt, and says why a fourth stays where it is", () => {
+  const things = ["plate", "cup", "meter", "chest"];
+  const carrying: WalkGame = {
+    ...game, carries: {},
+    bindings: { ...game.bindings, parts: { oven: "oven", ...Object.fromEntries(things.map((id) => [id, id])) } },
+    items: [{ part: "plate", name: "Plate", at: "counter", kg: 2 }, { part: "cup", name: "Cup", at: "counter", kg: 1 }, { part: "meter", name: "Meter", at: "counter", hands: 0 }, { part: "chest", name: "Chest", at: "counter", hands: 2, kg: 40 }],
+  };
+  const { run, stand, tick, last, redrawWith, camera, walk } = walkIn([7, 1.65, 1.8], [7, 1.2, 0], carrying);
+  redrawWith((m) => {
+    const plate = m.elements[asElementId("plate")];
+    return plate?.kind === "part" ? { ...m, elements: { ...m.elements, ...Object.fromEntries(things.slice(1).map((id) => [id, { ...plate, id: asElementId(id), mark: id }])) } } : m;
+  });
+  run.begin("server");
+  const look = () => { stand([7, 1.65, 1.2], [6.9, 1.2, 0]); tick(0.1); };
+  look();
+  for (const name of ["Meter", "Cup", "Plate"]) {
+    expect(run.facing()).toMatchObject({ action: "Pick up", name });
+    expect(run.use()).toMatchObject({ local: true });
+    look();
+  }
+  expect(last().status.carrying).toEqual({ server: "Meter, Cup, Plate" });
+  // It says why, and the key does nothing.
+  expect(run.facing()).toMatchObject({ partId: "chest", text: "Chest weighs 89 lb. You can carry 50 lb", idle: true });
+  expect(run.use()).toBeNull();
+  stand([7, 1.65, 1.2], [7, 1.65, 5]);
+  tick(0.1);
+  const held = run.holding(walk.pose());
+  if (!held) throw new Error("nothing held");
+  expect(held.map((hand) => hand !== null)).toEqual([true, true]);
+  expect(held[0]?.frame).not.toBe(held[1]?.frame);
+  // One on each side, and what is on the belt isn't seen.
+  const shownGroups = run.group.children.filter((c) => c.visible && c.children.some((mesh) => mesh instanceof THREE.Mesh));
+  expect(shownGroups).toEqual(expect.arrayContaining([held[0]?.frame, held[1]?.frame]));
+  const across = (frame: THREE.Object3D | undefined) => (frame ? new THREE.Box3().setFromObject(frame).getCenter(new THREE.Vector3()).x - camera.position.x : 0);
+  // Facing south, the right hand is to the west.
+  expect(across(held[1]?.frame)).toBeLessThan(0);
+  expect(across(held[0]?.frame)).toBeGreaterThan(0);
+  stand([7, 1.65, 1.2], [7, 0, 2]);
+  tick(0.1);
+  expect(run.facing()).toMatchObject({ action: "Set down", name: "Plate" });
+  run.use();
+  tick(0.1);
+  expect(last().status.carrying).toEqual({ server: "Meter, Cup" });
+});
+
 it("releases a deleted plate and takes hold of it again after undo without restarting the round", () => {
   const { run, stand, tick, last, redrawWith, walk, shown } = walkIn([7, 1.65, 1.8], [7, 1.2, 0]);
   run.begin("server");

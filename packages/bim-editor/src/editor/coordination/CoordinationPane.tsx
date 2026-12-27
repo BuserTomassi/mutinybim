@@ -45,6 +45,7 @@ const RULESET_LABEL: Readonly<Record<(typeof RULESETS)[number], string>> = {
   coordination: 'Clashes and placement',
   documents: 'Drawings and sheets',
   issue: 'Before issuing a set',
+  constructability: 'Details that often become RFIs',
 }
 
 const SEVERITY_VARIANT = { error: 'destructive', warning: 'secondary', info: 'outline' } as const
@@ -336,8 +337,10 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
     }
     const current = ++attempt.current
     try {
+      const [subjectId, obstacleId] = finding.elementIds
+      if (!subjectId || !obstacleId) throw new Error('This finding does not name two elements to inspect.')
       const finish = requireAddOns().host.withPinnedPacks(model, () => prepareClashDecision(model, {
-        subjectId: finding.elementIds[0]!, obstacleId: finding.elementIds[1]!, actor: actorName?.trim() || 'Reviewer',
+        subjectId, obstacleId, actor: actorName?.trim() || 'Reviewer',
         commandId: 'coordination/' + finding.id, sequence: 0, config: state.settings,
       }, currentIndex()))
       const shot = await finish()
@@ -356,7 +359,8 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
   }
 
   const errors = state.status === 'ready' ? state.open.filter((f) => f.severity === 'error').length : 0
-  const warnings = state.status === 'ready' ? state.open.length - errors : 0
+  const warnings = state.status === 'ready' ? state.open.filter((f) => f.severity === 'warning').length : 0
+  const info = state.status === 'ready' ? state.open.length - errors - warnings : 0
 
   return (
     <Card className="pointer-events-auto absolute top-3 left-3 z-30 flex max-h-[calc(100%-1.5rem)] w-[26rem] max-w-[calc(100%-1.5rem)] min-w-0 flex-col gap-3 overflow-hidden py-4 shadow-lg" data-testid="coordination-panel" role="region" aria-label={title}>
@@ -376,7 +380,7 @@ export function CoordinationPane({ actorName, onWitness, onPreviewDecision, proj
           )}
         </CardTitle>
         <CardDescription>
-          {state.status === 'ready' ? `${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'} at Rev ${state.revision}: ${scopeText(state.settings, state.linkedCount)}` : 'Clashes with our work and linked models, equipment placement, systems and sheets.'}
+          {state.status === 'ready' ? `${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}${info ? `, ${info} info` : ''} at Rev ${state.revision}: ${scopeText(state.settings, state.linkedCount)}` : 'Clashes with our work and linked models, equipment placement, systems and sheets.'}
         </CardDescription>
         <CardAction>
           <Button variant="ghost" size="icon" aria-label={`Close ${title.toLowerCase()} (Esc)`} onClick={onClose} data-testid="coordination-close">

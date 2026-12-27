@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
-import { MESH_FILE_MAX_BYTES, meshFileNamed, type ModelState } from "@permitzip/bim-kernel";
+import { decodeMeshFile, isSkinFile, MESH_FILE_MAX_BYTES, meshFileNamed, readSkinFile, skinPictureDigests, storedFileInfoOf, type ModelState, type StoredFileInfo } from "@permitzip/bim-kernel";
+import type { ContentKept, ModelContent } from "./model-content";
 
 /**
- * The mesh files a hosted model names (`part-model/mesh-file.ts` in the kernel): an imported object's exact shape.
+ * The mesh files a hosted model names (`part-model/mesh-file.ts` in the kernel): an imported object's exact shape, or a
+ * character's surface with its pictures (`skin-file.ts`). Both are kept, given out, copied and freed by the same rules.
  *
  * A digest is not a permission. A file is given out only when the copy of the model the person may open has a
  * `mesh_file` record for it, and only from what is kept for that same model. The route (app.ts) checks who is asking,
@@ -24,6 +26,37 @@ export async function namedMeshFile(modelId: string, head: ModelState | null, di
     return null;
   }
   return bytes;
+}
+
+/** Stores a mesh file for a model, for whoever is about to add the record naming it. Never adds the record itself. */
+export async function keepMeshFile(content: ModelContent, actor: string, modelId: string, digest: string, bytes: Uint8Array): Promise<ContentKept> {
+  if (bytes.byteLength > MESH_FILE_MAX_BYTES) throw new Error(`a mesh file is at most ${MESH_FILE_MAX_BYTES} bytes`);
+  const read = isSkinFile(bytes) ? readSkinFile(digest, bytes, await skinPictureDigests(bytes)) : decodeMeshFile(bytes);
+  if (typeof read === "string") throw new Error(`the mesh file can't be stored: ${read}`);
+  return content.keep(actor, modelId, [{ digest, size: bytes.byteLength, read: async () => bytes }]);
+}
+
+/** The files a copy of this model has to be given: those its records name, but the sample's, which every host has. */
+export function meshFilesToCopy(head: ModelState, everyHostHas: (digest: string) => boolean): readonly StoredFileInfo[] {
+  return Object.values(head.elements).flatMap((element) => {
+    const info = storedFileInfoOf(element);
+    return info && !everyHostHas(info.digest) ? [info] : [];
+  });
+}
+
+/**
+ * Gives an independent copy its own files, one at a time, and counts them again. Asking twice stores nothing twice, so
+ * a copy that was interrupted can be finished. A file the original has lost is skipped: the copy says so, as it does.
+ * What is in a file was checked when it was first stored, so here only its digest is, whatever format it is.
+ */
+export async function copyMeshFiles(content: ModelContent, actor: string, from: string, to: string, files: readonly StoredFileInfo[]): Promise<ContentKept> {
+  for (const { digest } of files) {
+    const bytes = await content.read(from, digest);
+    if (!bytes) continue;
+    const kept = await content.keep(actor, to, [{ digest, size: bytes.byteLength, read: async () => bytes }]);
+    if (kept !== "kept") return kept;
+  }
+  return "kept";
 }
 
 /** How often, and how many at once, one person may ask. A page asks for one file at a time, so only a program meets these. */

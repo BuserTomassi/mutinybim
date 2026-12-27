@@ -226,6 +226,11 @@ export class AgentSession {
     return model;
   }
 
+  /** True when this session loaded the whole model, false when it loaded only an area (a level or zone). */
+  wholeModel(): boolean {
+    return this.fullModel;
+  }
+
   /** Durable watermark from the connected authority. The visible head can be ahead. */
   savedThrough(): number {
     return this.client.savedThrough();

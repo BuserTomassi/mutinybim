@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  sweptPlanRings,
   elementsOfKind,
   fineLengthText,
   unitSystemOf,
@@ -63,6 +64,16 @@ const CITE_AASHTO_GDHS: Citation = {
   edition: "7th Ed. (2018)",
   clause: "Ch. 2 Design Vehicles & IFC Appendix D Fire Apparatus Access",
   text: "AASHTO Policy on Geometric Design of Highways and Streets (7th Ed.) Ch. 2 & IFC Appendix D — kinematic turning templates and minimum fire apparatus access radii (check against the adopted fire code)",
+};
+
+/** The WB-50's dimensions are the 2001 edition's, not those of the 7th edition cited for the other vehicles. */
+const CITE_WB_50: Citation = {
+  source: "method",
+  code: "AASHTO Green Book (GDHS) / NCHRP Report 505",
+  edition: "2001",
+  clause: "NCHRP Report 505, Tables 19 and 20 (WB-50), pp. 24, 26",
+  detail: "Table 19 gives 8.5 ft width and 55 ft length. The model uses WB1 and WB2 with a centered kingpin, a 2 ft tractor tail, a 3 ft trailer nose and a 34° steering limit. Table 20 lists 45 ft design, 41 ft front axle centerline and 17 ft inside radii. Simulated body clearance can differ.",
+  text: "WB-50 dimensions from the 2001 AASHTO Green Book, NCHRP Report 505, Tables 19 and 20. Verify the vehicle and steering assumptions for this project.",
 };
 
 export const DESIGN_VEHICLE_IDS = ["fire_apparatus", "su_30", "refuse_truck", "wb_50", "wb_67"] as const;
@@ -149,19 +160,23 @@ export const DESIGN_VEHICLES: Readonly<Record<DesignVehicleId, DesignVehicleSpec
     rearOverhangFt: 8.0,
     maxSteerAngleDeg: 35,
   },
+  // 2001 Green Book, NCHRP Report 505, Table 19, US customary (p. 24):
+  // 3.0 front + 14.6 WB1 + 35.4 WB2 + 2.0 rear = 55.0 ft. Use the published
+  // wheelbases for the single-axle model. The separate 37.5 ft typical kingpin
+  // dimension and the tandem rear axle in note e are not additional lengths.
   wb_50: {
     id: "wb_50",
     name: "AASHTO WB-50 Intermediate Semitrailer",
     widthFt: 8.5,
-    wheelbaseFt: 19.5,
+    wheelbaseFt: 14.6,
     frontOverhangFt: 3.0,
     rearOverhangFt: 2.0,
     maxSteerAngleDeg: 34,
     trailer: {
-      kingpinOffsetFt: 1.5,
-      wheelbaseFt: 35.5,
+      kingpinOffsetFt: 0,
+      wheelbaseFt: 35.4,
       frontOverhangFt: 3.0,
-      rearOverhangFt: 4.0,
+      rearOverhangFt: 2.0,
       widthFt: 8.5,
     },
   },
@@ -233,10 +248,14 @@ export interface SweptPathResult {
   readonly steerSaturated: boolean;
   readonly clearanceBufferFt: number;
   readonly poses: readonly SweptPathPose[];
-  /** Closed polygon outlining the combined swept body envelope (left edge forward, right edge reversed). */
+  /** Largest exterior boundary of the sampled tractor and trailer footprints. */
   readonly bodyEnvelopeMm: readonly Vec2[];
   /** Closed polygon outlining body + clearance buffer. */
   readonly clearanceEnvelopeMm: readonly Vec2[];
+  /** All sampled boundaries, including separate pieces and clockwise holes. */
+  readonly bodyRingsMm: readonly (readonly Vec2[])[];
+  readonly clearanceRingsMm: readonly (readonly Vec2[])[];
+  /** Per-station extremes. Joining these alone can miss a swinging corner. */
   readonly leftBodyTrackMm: readonly Vec2[];
   readonly rightBodyTrackMm: readonly Vec2[];
   readonly leftTireTrackMm: readonly Vec2[];
@@ -263,9 +282,10 @@ function resamplePolyline(pts: readonly Vec2[], stepMm: number): (Vec2 & { stati
   const out = [{ x: first.x, y: first.y, stationMm: 0 }];
   let startMm = 0;
   let carry = 0;
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1]!;
-    const b = pts[i]!;
+  let last = first;
+  for (const b of pts.slice(1)) {
+    const a = last;
+    last = b;
     const segLen = Math.hypot(b.x - a.x, b.y - a.y);
     if (segLen < 1e-6) continue;
     let dist = stepMm - carry;
@@ -277,9 +297,8 @@ function resamplePolyline(pts: readonly Vec2[], stepMm: number): (Vec2 & { stati
     carry = segLen - (dist - stepMm);
     startMm += segLen;
   }
-  const last = pts[pts.length - 1]!;
-  const tail = out[out.length - 1]!;
-  if (startMm - tail.stationMm > 1e-6) out.push({ x: last.x, y: last.y, stationMm: startMm });
+  const tail = out.at(-1);
+  if (tail && startMm - tail.stationMm > 1e-6) out.push({ x: last.x, y: last.y, stationMm: startMm });
   return out;
 }
 
@@ -306,19 +325,24 @@ function bodyBoxCorners(
 }
 
 function rectIntersectsPolyline(rect: readonly Vec2[], line: readonly Vec2[]): Vec2 | null {
-  for (let i = 0; i < line.length; i++) {
-    if (pointInPolygon(line[i]!, rect)) return line[i]!;
+  for (const p of line) {
+    if (pointInPolygon(p, rect)) return p;
   }
-  for (let i = 0; i < line.length - 1; i++) {
-    const a1 = line[i]!;
-    const a2 = line[i + 1]!;
-    for (let j = 0; j < rect.length; j++) {
-      const b1 = rect[j]!;
-      const b2 = rect[(j + 1) % rect.length]!;
+  // Runs for every pose against every curb, so it reads the line in place and copies nothing.
+  const lastCorner = rect.at(-1);
+  let a1 = line[0];
+  if (!a1 || !lastCorner) return null;
+  for (let i = 1; i < line.length; i++) {
+    const a2 = line[i];
+    if (!a2) break;
+    let b1 = lastCorner;
+    for (const b2 of rect) {
       if (segmentsIntersectStrict(a1, a2, b1, b2)) {
         return { x: (a1.x + a2.x) * 0.5, y: (a1.y + a2.y) * 0.5 };
       }
+      b1 = b2;
     }
+    a1 = a2;
   }
   return null;
 }
@@ -356,7 +380,8 @@ export function solveVehicleSweptPath(
   const theoreticalMinRadiusFt = vehicle.wheelbaseFt / Math.max(0.05, Math.tan(maxSteerRad));
 
   const samples = resamplePolyline(centerlineMm, stepMm);
-  if (samples.length < 2) {
+  const [start, second] = samples;
+  if (!start || !second) {
     return {
       vehicle,
       centerlineMm,
@@ -370,6 +395,8 @@ export function solveVehicleSweptPath(
       poses: [],
       bodyEnvelopeMm: [],
       clearanceEnvelopeMm: [],
+      bodyRingsMm: [],
+      clearanceRingsMm: [],
       leftBodyTrackMm: [],
       rightBodyTrackMm: [],
       leftTireTrackMm: [],
@@ -381,16 +408,16 @@ export function solveVehicleSweptPath(
   }
 
   // Initial heading from first segment; front axle tracks the centerline, rear axle trails by wheelbase
-  let theta = Math.atan2(samples[1]!.y - samples[0]!.y, samples[1]!.x - samples[0]!.x);
-  let frontPos: Vec2 = { x: samples[0]!.x, y: samples[0]!.y };
+  let theta = Math.atan2(second.y - start.y, second.x - start.x);
+  let frontPos: Vec2 = { x: start.x, y: start.y };
   let rearPos: Vec2 = { x: frontPos.x - wbMm * Math.cos(theta), y: frontPos.y - wbMm * Math.sin(theta) };
   let trailerTheta = theta;
 
   const poses: SweptPathPose[] = [];
   const leftBody: Vec2[] = [];
   const rightBody: Vec2[] = [];
-  const leftClear: Vec2[] = [];
-  const rightClear: Vec2[] = [];
+  const clear: VehicleRect[] = [];
+  const trailerBuffer: VehicleRect[] = [];
   const leftTire: Vec2[] = [];
   const rightTire: Vec2[] = [];
 
@@ -398,13 +425,13 @@ export function solveVehicleSweptPath(
   let steerSaturated = false;
   let minRadiusMm = Infinity;
 
-  for (let i = 0; i < samples.length; i++) {
-    const target = samples[i]!;
+  for (const [i, target] of samples.entries()) {
     let steerDeg = 0;
 
-    if (i > 0) {
+    const before = samples[i - 1];
+    if (before) {
       // Steering follows the chord between samples. At a bend this is shorter than the station interval.
-      const ds = Math.hypot(target.x - samples[i - 1]!.x, target.y - samples[i - 1]!.y);
+      const ds = Math.hypot(target.x - before.x, target.y - before.y);
       if (ds > 1e-3) {
         // Desired steering angle for front axle to pursue the next centerline sample
         const desiredHeading = Math.atan2(target.y - frontPos.y, target.x - frontPos.x);
@@ -495,15 +522,16 @@ export function solveVehicleSweptPath(
     const ty = Math.sin(theta);
     const nx = -ty;
     const ny = tx;
-    const allBodyPts = trailerCorners ? [...tractorCorners, ...trailerCorners] : [...tractorCorners];
-    const allClearPts = trailerClear ? [...tractorClear, ...trailerClear] : [...tractorClear];
+    type Corners = readonly [Vec2, ...Vec2[]];
+    const allBodyPts: Corners = trailerCorners ? [...tractorCorners, ...trailerCorners] : [...tractorCorners];
+    clear.push(tractorClear);
+    if (trailerClear) trailerBuffer.push(trailerClear);
 
-    const pickExtreme = (pts: readonly Vec2[], side: "left" | "right"): Vec2 => {
-      let best = pts[0]!;
+    const pickExtreme = (pts: Corners, side: "left" | "right"): Vec2 => {
+      let best = pts[0];
       let bestLat = (best.x - rearPos.x) * nx + (best.y - rearPos.y) * ny;
       let bestFwd = (best.x - rearPos.x) * tx + (best.y - rearPos.y) * ty;
-      for (let k = 1; k < pts.length; k++) {
-        const pt = pts[k]!;
+      for (const pt of pts) {
         const lat = (pt.x - rearPos.x) * nx + (pt.y - rearPos.y) * ny;
         const fwd = (pt.x - rearPos.x) * tx + (pt.y - rearPos.y) * ty;
         const betterLat = side === "left" ? lat > bestLat + 1.0 : lat < bestLat - 1.0;
@@ -519,23 +547,16 @@ export function solveVehicleSweptPath(
 
     if (i === 0) {
       const rearCorners = trailerCorners ?? tractorCorners;
-      const rearClearCorners = trailerClear ?? tractorClear;
-      leftBody.push(rearCorners[3]!);
-      rightBody.push(rearCorners[2]!);
-      leftClear.push(rearClearCorners[3]!);
-      rightClear.push(rearClearCorners[2]!);
+      leftBody.push(rearCorners[3]);
+      rightBody.push(rearCorners[2]);
     }
 
     leftBody.push(pickExtreme(allBodyPts, "left"));
     rightBody.push(pickExtreme(allBodyPts, "right"));
-    leftClear.push(pickExtreme(allClearPts, "left"));
-    rightClear.push(pickExtreme(allClearPts, "right"));
 
     if (i === samples.length - 1) {
-      leftBody.push(tractorCorners[0]!);
-      rightBody.push(tractorCorners[1]!);
-      leftClear.push(tractorClear[0]!);
-      rightClear.push(tractorClear[1]!);
+      leftBody.push(tractorCorners[0]);
+      rightBody.push(tractorCorners[1]);
     }
 
     // Front-outer & rear-inner tire tracks
@@ -555,8 +576,16 @@ export function solveVehicleSweptPath(
     });
   }
 
-  const bodyEnvelopeMm: Vec2[] = [...leftBody, ...[...rightBody].reverse()];
-  const clearanceEnvelopeMm: Vec2[] = [...leftClear, ...[...rightClear].reverse()];
+  // Union complete footprints, not a pair of lateral extremes. A trailer
+  // side can become the inside boundary anywhere between its two corners.
+  // Pose-only users (terrain and lint) need no polygon clipping.
+  let body: Vec2[][] | undefined;
+  let buffer: Vec2[][] | undefined;
+  const bodyRings = () => body ??= sweptPlanRings([
+    poses.map(p => p.tractorCorners),
+    poses.flatMap(p => p.trailerCorners ? [p.trailerCorners] : []),
+  ]);
+  const clearanceRings = () => clearanceMm === 0 ? bodyRings() : buffer ??= sweptPlanRings([clear, trailerBuffer]);
 
   // Check obstacles if model is supplied
   const conflicts: SweptPathObstacleConflict[] = [];
@@ -597,7 +626,7 @@ export function solveVehicleSweptPath(
             obstacleId: fp.elementId,
             obstacleName: fp.name,
             obstacleKind: "building",
-            contactPointMm: rect[0]!,
+            contactPointMm: rect[0],
             message: `${vehicle.name} swept envelope intersects building footprint "${fp.name}".`,
           });
           break;
@@ -610,9 +639,10 @@ export function solveVehicleSweptPath(
     for (const fl of fls) {
       if (fl.role !== "curb_top" || ignore.has(fl.id) || seenObstacles.has(fl.id)) continue;
       const pts = resolveFeatureLinePoints(fl, options.model.elements).map((p) => ({ x: p.xMm, y: p.yMm }));
-      if (pts.length < 2) continue;
+      const [curbStart] = pts;
+      if (!curbStart || pts.length < 2) continue;
       if (nearPath(pts)) curbLines++;
-      const linePts = fl.closed ? [...pts, pts[0]!] : pts;
+      const linePts = fl.closed ? [...pts, curbStart] : pts;
       for (const rect of checkRects) {
         const hit = rectIntersectsPolyline(rect, linePts);
         if (hit) {
@@ -648,7 +678,7 @@ export function solveVehicleSweptPath(
             obstacleId: z.id,
             obstacleName: z.name || z.id,
             obstacleKind: isIsland ? "island" : "parking_stall",
-            contactPointMm: rect[0]!,
+            contactPointMm: rect[0],
             message: `${vehicle.name} swept envelope encroaches on ${isIsland ? "landscape island" : "parking bay"} "${z.name || z.id}".`,
           });
           break;
@@ -685,7 +715,7 @@ export function solveVehicleSweptPath(
   return {
     vehicle,
     centerlineMm,
-    totalLengthFt: round(samples.at(-1)!.stationMm / MM_PER_FT, 1),
+    totalLengthFt: round((samples.at(-1) ?? second).stationMm / MM_PER_FT, 1),
     hasTurn: Number.isFinite(minRadiusMm),
     minTurningRadiusFt: Number.isFinite(minRadiusMm) ? round(minRadiusMm / MM_PER_FT, 1) : 999,
     theoreticalMinRadiusFt: round(theoreticalMinRadiusFt, 1),
@@ -693,8 +723,10 @@ export function solveVehicleSweptPath(
     steerSaturated,
     clearanceBufferFt,
     poses,
-    bodyEnvelopeMm,
-    clearanceEnvelopeMm,
+    get bodyEnvelopeMm() { return bodyRings()[0] ?? []; },
+    get clearanceEnvelopeMm() { return clearanceRings()[0] ?? []; },
+    get bodyRingsMm() { return bodyRings(); },
+    get clearanceRingsMm() { return clearanceRings(); },
     leftBodyTrackMm: leftBody,
     rightBodyTrackMm: rightBody,
     leftTireTrackMm: leftTire,
@@ -795,19 +827,18 @@ export function sweptPathPrimitives(
   const mapPts = (pts: readonly Vec2[]) => pts.map(toPaper);
   const envColor = result.pass ? "#dc2626" : "#b91c1c";
 
-  // Subtle translucent swept body envelope + outline
-  prims.push({
+  for (const ring of result.bodyRingsMm) prims.push({
     kind: "stroke",
-    points: mapPts(result.bodyEnvelopeMm),
+    points: mapPts(ring),
     closed: true,
     sharp: true,
     widthMm: 0.35,
     color: envColor,
   });
-  if (result.clearanceEnvelopeMm.length >= 3) {
+  for (const ring of result.clearanceRingsMm) {
     prims.push({
       kind: "stroke",
-      points: mapPts(result.clearanceEnvelopeMm),
+      points: mapPts(ring),
       closed: true,
       sharp: true,
       widthMm: 0.2,
@@ -884,7 +915,7 @@ export const sweptPathInput = z
 
 export const SWEPT_PATH_CALC = defineCalc({
   id: "civil.swept_path",
-  version: "1.4.0",
+  version: "1.4.1",
   domain: "civil",
   title: "Vehicle swept-path turning envelope & obstacle clearance (AASHTO / NFPA 1901)",
   summary:
@@ -911,6 +942,7 @@ export const SWEPT_PATH_CALC = defineCalc({
     const vehicle = input.vehicle;
     const custom = typeof vehicle !== "string";
     const spec = custom ? vehicle : DESIGN_VEHICLES[vehicle];
+    const vehicleCite = vehicle === "wb_50" ? CITE_WB_50 : CITE_AASHTO_GDHS;
     const vehicleLabel = custom ? `Custom vehicle: ${spec.name}` : spec.name;
     const { centerlineMm, pathId } = selectedRoute(ctx.model, input);
     if (centerlineMm.length < 2) {
@@ -952,7 +984,7 @@ export const SWEPT_PATH_CALC = defineCalc({
       issues.push({
         severity: "error",
         message: `Path requires tighter turning radius than ${spec.name} lock limit (min radius ${res.theoreticalMinRadiusFt} ft at ${spec.maxSteerAngleDeg}° steer).`,
-        cite: [CITE_AASHTO_GDHS],
+        cite: [vehicleCite],
       });
     }
     for (const c of res.conflicts) {
@@ -960,7 +992,7 @@ export const SWEPT_PATH_CALC = defineCalc({
         severity: "error",
         message: c.message,
         ...(c.obstacleKind === "solid" ? { elementIds: [c.obstacleId] } : {}),
-        cite: [CITE_AASHTO_GDHS],
+        cite: [vehicleCite],
       });
     }
     const { checked } = res;
@@ -971,33 +1003,33 @@ export const SWEPT_PATH_CALC = defineCalc({
         issues.push({
           severity: "warning",
           message: `No curb line was found near the path (a feature line with role "curb_top"), so curbs count only where a modelled solid stands on the path: ${checked.solids.raised} found. A PASS doesn't show that unmodelled curbs are clear.`,
-          cite: [CITE_AASHTO_GDHS],
+          cite: [vehicleCite],
         });
       }
-      issues.push({ severity: checked.solids.unread ? "warning" : "info", message: checkedText ?? "", cite: [CITE_AASHTO_GDHS] });
+      issues.push({ severity: checked.solids.unread ? "warning" : "info", message: checkedText ?? "", cite: [vehicleCite] });
     } else {
-      issues.push({ severity: "warning", message: "Model obstacles were not checked. The status covers the vehicle's turning only.", cite: [CITE_AASHTO_GDHS] });
+      issues.push({ severity: "warning", message: "Model obstacles were not checked. The status covers the vehicle's turning only.", cite: [vehicleCite] });
     }
 
     const steps: CalcStep[] = [
       {
         label: "Design vehicle & kinematic integration",
         detail: `${vehicleLabel} (W=${spec.widthFt}', WB=${spec.wheelbaseFt}', max steer ${spec.maxSteerAngleDeg}°, min R=${res.theoreticalMinRadiusFt}'): ${res.totalLengthFt} LF path, max steer used ${res.maxSteerAngleUsedDeg}°, min achieved R=${res.hasTurn ? `${res.minTurningRadiusFt}'` : "tangent"}.`,
-        cite: [CITE_AASHTO_GDHS],
+        cite: [vehicleCite],
       },
       {
         label: "Obstacle & curb clearance check",
         detail: checkedText === null
           ? "Model obstacles were not checked."
           : `${res.conflicts.length === 0 ? "No conflict found with the vehicle body." : `${res.conflicts.length} conflict(s): ${res.conflicts.map((c) => c.obstacleName).join(", ")}.`} ${checkedText}`,
-        cite: [CITE_AASHTO_GDHS],
+        cite: [vehicleCite],
       },
     ];
 
     issues.push({
       severity: "info",
       message: "Preliminary: check the swept path against the project's vehicle, and fire access with the local fire marshal (IFC Appendix D).",
-      cite: [CITE_AASHTO_GDHS],
+      cite: [vehicleCite],
     });
 
     if (terrain) steps.push({
@@ -1006,20 +1038,20 @@ export const SWEPT_PATH_CALC = defineCalc({
       cite: [TERRAIN_CRITERIA],
     });
     const values: CalcValue[] = [
-      { key: "path_length_ft", label: "Swept path length", value: res.totalLengthFt, unit: "ft", cite: [CITE_AASHTO_GDHS] },
-      { key: "min_turning_radius_ft", label: "Minimum achieved turning radius", value: res.hasTurn ? res.minTurningRadiusFt : 0, unit: "ft", cite: [CITE_AASHTO_GDHS] },
-      { key: "max_steer_angle_deg", label: "Maximum steering angle used", value: res.maxSteerAngleUsedDeg, unit: "deg", cite: [CITE_AASHTO_GDHS] },
-      { key: "conflict_count", label: "Obstacle conflicts", value: res.conflicts.length, unit: "ea", cite: [CITE_AASHTO_GDHS] },
+      { key: "path_length_ft", label: "Swept path length", value: res.totalLengthFt, unit: "ft", cite: [vehicleCite] },
+      { key: "min_turning_radius_ft", label: "Minimum achieved turning radius", value: res.hasTurn ? res.minTurningRadiusFt : 0, unit: "ft", cite: [vehicleCite] },
+      { key: "max_steer_angle_deg", label: "Maximum steering angle used", value: res.maxSteerAngleUsedDeg, unit: "deg", cite: [vehicleCite] },
+      { key: "conflict_count", label: "Obstacle conflicts", value: res.conflicts.length, unit: "ea", cite: [vehicleCite] },
       { key: "status", label: "Swept-path clearance status", value: res.pass ? terrain?.status ?? "PASS" : "CONFLICT",
-        unit: null, cite: terrain ? [CITE_AASHTO_GDHS, TERRAIN_CRITERIA] : [CITE_AASHTO_GDHS] },
+        unit: null, cite: terrain ? [vehicleCite, TERRAIN_CRITERIA] : [vehicleCite] },
     ];
 
     if (checked) values.push(
-      { key: "checked_curb_lines", label: "Curb lines near the path", value: checked.curbLines, unit: "ea", cite: [CITE_AASHTO_GDHS] },
-      { key: "checked_planting_beds", label: "Planting beds near the path", value: checked.plantingBeds, unit: "ea", cite: [CITE_AASHTO_GDHS] },
-      { key: "checked_parking_bays", label: "Parking bays near the path", value: checked.parkingBays, unit: "ea", cite: [CITE_AASHTO_GDHS] },
-      { key: "checked_building_footprints", label: "Building footprints near the path", value: checked.buildingFootprints, unit: "ea", cite: [CITE_AASHTO_GDHS] },
-      { key: "raised_solids", label: "Solids above the pavement on the path", value: checked.solids.raised, unit: "ea", cite: [CITE_AASHTO_GDHS] },
+      { key: "checked_curb_lines", label: "Curb lines near the path", value: checked.curbLines, unit: "ea", cite: [vehicleCite] },
+      { key: "checked_planting_beds", label: "Planting beds near the path", value: checked.plantingBeds, unit: "ea", cite: [vehicleCite] },
+      { key: "checked_parking_bays", label: "Parking bays near the path", value: checked.parkingBays, unit: "ea", cite: [vehicleCite] },
+      { key: "checked_building_footprints", label: "Building footprints near the path", value: checked.buildingFootprints, unit: "ea", cite: [vehicleCite] },
+      { key: "raised_solids", label: "Solids above the pavement on the path", value: checked.solids.raised, unit: "ea", cite: [vehicleCite] },
     );
 
     if (terrain) values.push(
@@ -1043,6 +1075,8 @@ export const SWEPT_PATH_CALC = defineCalc({
         clearanceBufferFt: res.clearanceBufferFt,
         bodyEnvelopeMm: res.bodyEnvelopeMm,
         clearanceEnvelopeMm: res.clearanceEnvelopeMm,
+        ...(res.bodyRingsMm.length > 1 ? { bodyRingsMm: res.bodyRingsMm } : {}),
+        ...(res.clearanceRingsMm.length > 1 ? { clearanceRingsMm: res.clearanceRingsMm } : {}),
         leftTireTrackMm: res.leftTireTrackMm,
         rightTireTrackMm: res.rightTireTrackMm,
         conflicts: res.conflicts,
@@ -1094,7 +1128,8 @@ export const SWEPT_PATH_LINT_RULES: readonly RuleDef[] = [
       if (!decoded.ok || decoded.featureLine.role !== "swept_path") return;
       const fl = decoded.featureLine;
       const pts = sweptCenterline(fl);
-      if (pts.length < 2) return;
+      const middle = pts[Math.floor(pts.length / 2)];
+      if (!middle || pts.length < 2) return;
       const vid = vehicleIdOfFeatureLine(el, fl);
       const res = solveVehicleSweptPath(pts, DESIGN_VEHICLES[vid], {
         model: ctx.model,
@@ -1105,7 +1140,7 @@ export const SWEPT_PATH_LINT_RULES: readonly RuleDef[] = [
       });
       if (res.pass) return;
       const firstConflict = res.conflicts[0];
-      const atPt = firstConflict?.contactPointMm ?? pts[Math.floor(pts.length / 2)]!;
+      const atPt = firstConflict?.contactPointMm ?? middle;
       const detailMsg = firstConflict
         ? firstConflict.message
         : `${res.vehicle.name} turning radius exceeded lock limit (${res.theoreticalMinRadiusFt} ft min).`;
@@ -1141,7 +1176,8 @@ export const SWEPT_PATH_LINT_RULES: readonly RuleDef[] = [
       const { plan, terrain } = checked;
       const causes = terrainSummary(terrain.conflicts);
       for (const c of causes.length ? causes : [null]) {
-        const p = plan.poses.find(pose => pose.stationMm === c?.stationMm)?.frontAxle ?? plan.centerlineMm[0]!;
+        const p = plan.poses.find(pose => pose.stationMm === c?.stationMm)?.frontAxle ?? plan.centerlineMm[0];
+        if (!p) return;
         ctx.emit({
           rule: "civil.swept_path_terrain", severity: "error", elementIds: [el.id, terrain.surfaceId],
           subject: c ? `${c.body}:${c.kind}` : "not_evaluated",

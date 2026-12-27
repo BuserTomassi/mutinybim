@@ -110,6 +110,19 @@ export function quantityDeltaLabel(def: MeasureDef, group: QtoGroup, delta: numb
   return `${sign}${rounded(value)} ${word} of ${existing}${groupWords(group, 2)}${after}`;
 }
 
+/**
+ * A size group's row label: `4" cast iron` + `Pipe` reads `4" cast iron Pipe`. A size
+ * group that already names the group's word (a pack material printing
+ * `15" Reinforced concrete pipe`) is the label on its own, so a change never
+ * says "pipe pipe" (#2656). Case and a plural group word are ignored.
+ */
+export function sizedGroupLabel(sizeGroup: string, groupLabel: string): string {
+  const size = sizeGroup.trim().toLowerCase();
+  const word = groupLabel.trim().toLowerCase();
+  const words = word.endsWith("s") ? [word, word.slice(0, -1)] : [word];
+  return words.some((w) => w !== "" && (size === w || size.endsWith(` ${w}`))) ? sizeGroup : `${sizeGroup} ${groupLabel}`;
+}
+
 interface Acc {
   def: MeasureDef;
   group: QtoGroup;
@@ -119,18 +132,6 @@ interface Acc {
   byElement?: Map<string, { before: number; after: number }>;
   /** The measures each element has in this group and size, shared by the group's rows. */
   measuredBy?: Map<string, Set<string>>;
-}
-
-/**
- * A size group's row label: the size, then the group's word ("4\" cast iron Pipe").
- * A size that already ends with that word (a pack material named "Reinforced
- * concrete pipe") keeps its own words, so the row never reads "pipe pipe" (#2656).
- */
-function sizedGroupLabel(sizeGroup: string, groupLabel: string): string {
-  const size = sizeGroup.trimEnd().toLowerCase();
-  const word = groupLabel.trim().toLowerCase();
-  if (word !== "" && (size === word || size.endsWith(` ${word}`))) return sizeGroup;
-  return `${sizeGroup} ${groupLabel}`;
 }
 
 function addMeasured(acc: Map<string, Acc>, elements: Elements, el: BimElement, sign: 1 | -1, works: readonly ChangeWork[], opts: QuantityDeltaOptions, measuredByGroup: Map<string, Map<string, Set<string>>>): void {

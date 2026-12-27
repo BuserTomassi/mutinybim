@@ -1,6 +1,7 @@
 import { canonicalJson } from "./canonical";
 import { finish, refuse, type ExecuteResult } from "./command-core";
 import { TrackedReader } from "./model";
+import { fileRecordsStillNamed } from "./part-model/brought-files";
 import type { PortRef } from "./routing/types";
 import { draftElements } from "./store";
 import { asElementId, type BimElement, type Connection, type ElementId, type ModelState } from "./types";
@@ -133,7 +134,7 @@ export function discardBranchChanges(model: ModelState, command: DiscardBranchCh
   const rewired = new Set([...removedConnections, ...addedConnections].flatMap((c) => [c.a.elementId, c.b.elementId]));
   const discarded = new Set<string>();
   const restored: ElementId[] = [];
-  const removed: ElementId[] = [];
+  let removed: ElementId[] = [];
   for (const id of ids) {
     if (!(id in base.elements)) refuse("invalid_value", `The model server didn't read ${id} at the branch's start; preview the discard again.`, [id]);
     const was = base.elements[id] ?? null;
@@ -156,6 +157,12 @@ export function discardBranchChanges(model: ModelState, command: DiscardBranchCh
       removed.push(id);
     }
   }
+  const stay = new Set(fileRecordsStillNamed(model.elements, working, removed));
+  for (const id of stay) {
+    working[id] = reader.get(id);
+    discarded.delete(id);
+  }
+  removed = removed.filter((id) => !stay.has(id));
   if (discarded.size === 0) refuse("invalid_value", `${ids.length === 1 ? `${ids[0]} is` : "These elements are"} already as on ${parent} at the branch's start; nothing to discard.`, ids);
 
   const touched = new Set<ElementId>(discarded as Set<ElementId>);
@@ -211,7 +218,9 @@ export function discardBranchChanges(model: ModelState, command: DiscardBranchCh
         touched.add(asElementId(host));
       }
     }
-    for (const fitting of hostedOn(working[id]!)) {
+    const element = working[id];
+    if (!element) refuse("invalid_value", `${id} was not put back, so what sits on it can't be checked.`, [asElementId(id)]);
+    for (const fitting of hostedOn(element)) {
       if (!other(fitting)) refuse("invalid_value", `On ${parent}, ${fitting} sat on ${id}, and it isn't on this branch; discard ${fitting} too, or keep ${id}.`, [asElementId(id), asElementId(fitting)]);
     }
   }

@@ -730,6 +730,14 @@ describe("SheetTableGraphics: Structured calc/tabular blocks", () => {
     expect(valueAt?.kind === "text" ? valueAt.at.x : NaN).toBeLessThan(30 + 175 * 0.47);
   });
 
+  it("keeps a short column's heading whole in a subtable of five columns", () => {
+    const parsed = parseStructuredBlockTable(["Line | Value | Unit | How", "Ratio | 0.7 |  | bending", "Section: Checks", "Check | Worked out | Share of limit | Status | By", "TC1: bending with compression | fc 117 of 487 psi with fb 1,714 of 1,495 psi, magnified | 53% | OK | NDS 3.9.2"].join("\n"), "TRUSS")!;
+    const { primitives, widthMm } = renderStructuredTablePrimitives(parsed, { x: 30, y: 30 }, { itemId: "calc-1", graphics: { maxWidthMm: 84, textSizeMm: 1.8 } });
+    const texts = primitives.flatMap((p) => (p.kind === "text" ? [p.text] : []));
+    expect(texts).toContain("STATUS");
+    expect(widthMm).toBeLessThanOrEqual(84.01);
+  });
+
   it("expandStructuredTableBlocks applies graphicsByItemId and buildSheetSceneFor forwards FieldBlockSpec.graphics", () => {
     const m = run(
       makeEmptyModel("m-calc-graphics"),

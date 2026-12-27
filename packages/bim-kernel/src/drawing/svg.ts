@@ -3,7 +3,7 @@ import { MARKUP_LABEL_COLOR, MARKUP_LABEL_FRAME_MM, smoothStrokeSvgPath } from "
 import { baselineDropMm } from "../annotation/text-layout";
 import { textBlockToSvg } from "../annotation/text-note";
 import { collectConnectedSolidLineChain, detectCircularFill, detectSquareJunctionDot } from "./plan-graphics";
-import { TEXT_TONE_GREY, TONE_GREY, fillGrey, lineWidthMm, type SheetScene, type Tone } from "./sheet";
+import { TEXT_TONE_GREY, TONE_GREY, fillGrey, lineWidthMm, sheetPaintOrder, type SheetScene, type Tone } from "./sheet";
 
 export { collectConnectedSolidLineChain, detectCircularFill, detectSquareJunctionDot };
 
@@ -108,8 +108,15 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
     if (resolved) parts.push(`<g clip-path="url(#clip-${esc(resolved)})">`);
     openClipId = resolved;
   };
-  for (let i = 0; i < scene.primitives.length; i++) {
-    const p = scene.primitives[i]!;
+  const { primitives, notesAt } = sheetPaintOrder(scene);
+  for (let i = 0; i <= primitives.length; i++) {
+    if (i === notesAt) {
+      setClip(undefined);
+      // A note being edited in place is drawn by the editor from its draft instead.
+      for (const block of scene.textBlocks ?? []) if (!opts.hideNoteIds?.has(block.itemId)) parts.push(textBlockToSvg(block));
+    }
+    const p = primitives[i];
+    if (!p) break;
     if (skipHidden(p)) continue;
     if (p.kind === "stroke" && p.markupId) {
       overlayStrokes.push(p);
@@ -119,7 +126,7 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
     if (p.kind === "stroke" && !(Number.isFinite(p.widthMm) && p.widthMm > 0)) continue;
     setClip(p.clipId);
     if (p.kind === "line") {
-      const dot = detectSquareJunctionDot(scene.primitives, i, skipHidden);
+      const dot = detectSquareJunctionDot(primitives, i, skipHidden);
       if (dot) {
         parts.push(
           `<circle cx="${dot.center.x.toFixed(2)}" cy="${dot.center.y.toFixed(2)}" r="${dot.radius.toFixed(2)}" fill="${stroke(p.tone, ink(p.color))}" stroke="none"/>`,
@@ -134,11 +141,12 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
     } else if (p.kind === "fill") {
       const v = Math.round(fillGrey(p.grey, p.tone) * 255).toString(16).padStart(2, "0");
       const fill = p.color && !opts.monochrome ? p.color : `#${v}${v}${v}`;
+      const see = p.opacity !== undefined && p.opacity < 1 ? ` fill-opacity="${Number(p.opacity.toFixed(3))}"` : "";
       const circ = detectCircularFill(p.points);
       if (circ) {
-        parts.push(`<circle cx="${circ.center.x.toFixed(2)}" cy="${circ.center.y.toFixed(2)}" r="${circ.radius.toFixed(3)}" fill="${fill}" stroke="none"/>`);
+        parts.push(`<circle cx="${circ.center.x.toFixed(2)}" cy="${circ.center.y.toFixed(2)}" r="${circ.radius.toFixed(3)}" fill="${fill}"${see} stroke="none"/>`);
       } else {
-        parts.push(`<polygon points="${p.points.map((q) => `${q.x.toFixed(2)},${q.y.toFixed(2)}`).join(" ")}" fill="${fill}" stroke="none"/>`);
+        parts.push(`<polygon points="${p.points.map((q) => `${q.x.toFixed(2)},${q.y.toFixed(2)}`).join(" ")}" fill="${fill}"${see} stroke="none"/>`);
       }
     } else if (p.kind === "rect") {
       parts.push(
@@ -185,8 +193,6 @@ export function sceneToSvg(scene: SheetScene, opts: { readonly hideNoteIds?: Rea
     }
   }
   setClip(undefined);
-  // A note being edited in place is drawn by the editor from its draft instead.
-  for (const block of scene.textBlocks ?? []) if (!opts.hideNoteIds?.has(block.itemId)) parts.push(textBlockToSvg(block));
   // On screen the placed standard detail is a labelled frame; the PDF writer
   // embeds the detail's actual vector page in the same frame.
   for (const d of scene.details) {

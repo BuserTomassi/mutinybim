@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-import { extractSpaceAnalyticalBoundaries, type Command, type ElementId, type ModelState, type PartTypeDefinition, type ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
+import { lengthText, extractSpaceAnalyticalBoundaries, type Command, type ElementId, type ModelState, type PartTypeDefinition, type ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
 import { evaluateAnalyticalDesignDaySpaces } from "@permitzip/bim-pack-thermal";
 import { convert } from "@permitzip/bim-units";
+import { roofEdgeTakeoff } from "@permitzip/bim-pack-architecture";
 
 /**
  * A-1109: openings through a pitched roof. A 40 x 24 ft gable roof on the
- * Roof level, 4 in 12, hosts four openings: a rectangular duct's, a round
- * duct's, a hatch's, and a skylight's that crosses the ridge. Each duct and
- * each curb comes up through its opening from below the roof with 1 in clear,
- * so the clash check is quiet; close an opening and it reports what stood in
- * it. The roof takes its thickness from its roof type, and the roof schedule
+ * Roof level, 4 in 12, hosts five openings: a rectangular duct's, a round
+ * duct's, an L-shaped chase for two more, a hatch's, and a skylight's that
+ * crosses the ridge. Each duct and
+ * each curb comes up through its opening from below the roof with at least
+ * 1 in clear, so the clash check is quiet; close an opening and it reports what stood in
+ * it. A bent flashing, RF-1, runs up the south slope's west rake inside the
+ * roof's thickness: nothing of it is below the underside, so it is no clash
+ * either. The roof takes its thickness from its roof type, and the roof schedule
  * gives the type and the areas less the openings. The skylight's type states
  * an SHGC and the hatch's a U-value, so the energy model reads one as glass and
  * the other as opaque; the note gives the result for a room under the roof.
- * Synthetic, far outside the campus.
+ * A narrow lean-to runs under the west gable end: its slope mark keeps to the
+ * strip of it that shows. Synthetic, far outside the campus.
  */
 const FT = 304.8;
 const IN = 25.4;
@@ -32,11 +37,11 @@ export const ROOF_OPENINGS_VIEWS = {
   body: "view-a1109-3d",
   area: "view-a1109-roof-area",
 } as const;
-export const ROOF_OPENINGS_IDS = { type: "a1109-roof-type", roof: "a1109-roof", hatch: "a1109-hatch-curb", skylight: "a1109-skylight-curb" } as const;
-export const ROOF_OPENINGS_DUCTS = { rect: "a1109-supply", round: "a1109-exhaust" } as const;
+export const ROOF_OPENINGS_IDS = { type: "a1109-roof-type", roof: "a1109-roof", leanTo: "a1109-lean-to", hatch: "a1109-hatch-curb", skylight: "a1109-skylight-curb", flashing: "a1109-rake-flashing" } as const;
+export const ROOF_OPENINGS_DUCTS = { rect: "a1109-supply", round: "a1109-exhaust", chaseEast: "a1109-chase-east", chaseNorth: "a1109-chase-north" } as const;
 const GROUP = "group-a1109-roof-openings";
-const SYSTEMS = { rect: "sys-a1109-supply", round: "sys-a1109-exhaust" } as const;
-/** The two ducts are isolated runs: kept out of the building's air schematics. */
+const SYSTEMS = { rect: "sys-a1109-supply", round: "sys-a1109-exhaust", chaseEast: "sys-a1109-chase-east", chaseNorth: "sys-a1109-chase-north" } as const;
+/** The ducts are isolated runs: kept out of the building's air schematics. */
 export const ROOF_OPENINGS_SYSTEMS: readonly string[] = Object.values(SYSTEMS);
 
 const W = 40;
@@ -52,6 +57,16 @@ export const ROOF_OPENINGS = {
   round: { x: 8, y: 18, widthIn: 14, depthIn: 14 },
   hatch: { x: 32, y: 6, widthIn: 38, depthIn: 32 },
   skylight: { x: 25, y: D / 2, widthIn: 50, depthIn: 50 },
+} as const;
+
+/** The lean-to under the west gable end, ft from the same corner: 5 ft wide, its last 6 in under the main roof. */
+export const ROOF_LEAN_TO = { x0: -4.5, x1: 0.5, y0: 14, y1: 23.5, belowFt: 2.5, risePerRun: 1 / 6 } as const;
+
+/** The L-shaped chase: its corners, ft from the same corner, and the 12 in riser in each leg. */
+export const ROOF_OPENINGS_CHASE = {
+  corners: [[14.5, 4.5], [17.5, 4.5], [17.5, 5.75], [15.75, 5.75], [15.75, 7.5], [14.5, 7.5]],
+  east: { x: 16.75, y: 5.125 },
+  north: { x: 15.125, y: 6.75 },
 } as const;
 
 const ROOF_AREA_SCHEDULE: ScheduleDefinitionV2 = {
@@ -99,7 +114,26 @@ function curbType(typeName: string, opening: { readonly widthIn: number; readonl
   };
 }
 
-/** The roof with its four openings, and the ducts and curbs that pass through them. */
+/** How far below the roof's top the rake flashing lies, under the finish, and how far in it reaches, in. */
+const FLASHING = { downIn: 1, inIn: 8, legIn: 14, gaugeMm: 1 } as const;
+/** A sheet bent over the rake: one leg up the slope in the roof's finish, one down past the roof's edge. From the eave to just short of the ridge. */
+function rakeFlashingType(): PartTypeDefinition {
+  const plumb = 1 / Math.hypot(1, RISE);
+  const run = mm(D / 2) - 100, gauge = FLASHING.gaugeMm;
+  // Drawn along the slope, u to the left of it (out past the west rake) and v square to it.
+  const piece = (profile: [number, number][]) => ({ kind: "oriented_extrusion" as const, axis: [0, plumb, RISE * plumb] as [number, number, number], z: 0, height: Math.round(run / plumb), profile, material: "architecture.charcoal_metal" });
+  return {
+    familyName: "Rake flashing", typeName: "Bent metal sheet", category: "generic", typeParams: [], typeValues: {}, instanceParams: [], connectors: [],
+    geometry: [
+      piece([[-FLASHING.inIn * IN, -gauge], [gauge + 1, -gauge], [gauge + 1, 0], [-FLASHING.inIn * IN, 0]]),
+      piece([[1, -FLASHING.legIn * IN], [gauge + 1, -FLASHING.legIn * IN], [gauge + 1, 0], [1, 0]]),
+    ],
+    symbol: [{ kind: "line", from: [FLASHING.inIn * IN, 0], to: [FLASHING.inIn * IN, run] }],
+    tagFields: ["mark"], source: { kind: "builtin", libraryVersion: "showcase" },
+  };
+}
+
+/** The roof with its five openings, and the ducts and curbs that pass through them. */
 export function showcaseRoofOpenings(): readonly Command[] {
   const { rect: supply, round, hatch, skylight } = ROOF_OPENINGS;
   const curb = (partId: string, typeId: string, partType: PartTypeDefinition, opening: { readonly x: number; readonly y: number }, bottomFt: number, mark: string): Command => ({
@@ -114,14 +148,26 @@ export function showcaseRoofOpenings(): readonly Command[] {
     { type: "create_element_type", typeId: ROOF_OPENINGS_IDS.type, name: "R-1", forKinds: ["architecture.roof"], size: { thicknessMm: Math.round(10 * IN) }, values: { "architecture.assembly_name": "A-1109 roof (gable)" } },
     {
       type: "create_element", kind: "architecture.roof", elementId: ROOF_OPENINGS_IDS.roof, levelId: "ROOF", typeId: ROOF_OPENINGS_IDS.type,
-      placement: { kind: "area", outline: rect(0, 0, W, D), holes: Object.values(ROOF_OPENINGS).map((o) => around(o.x, o.y, o.widthIn, o.depthIn)) },
+      placement: { kind: "area", outline: rect(0, 0, W, D), holes: [...Object.values(ROOF_OPENINGS).map((o) => around(o.x, o.y, o.widthIn, o.depthIn)), ROOF_OPENINGS_CHASE.corners.map(([x, y]) => at(x, y))] },
       values: { "architecture.roof_form": "gable", "architecture.slope_rise": RISE, "architecture.slope_direction_deg": 90 },
+    },
+    {
+      type: "create_element", kind: "architecture.roof", elementId: ROOF_OPENINGS_IDS.leanTo, levelId: "ROOF", typeId: ROOF_OPENINGS_IDS.type,
+      placement: { kind: "area", outline: rect(ROOF_LEAN_TO.x0, ROOF_LEAN_TO.y0, ROOF_LEAN_TO.x1, ROOF_LEAN_TO.y1) },
+      values: { "architecture.roof_form": "shed", "architecture.base_offset_mm": mm(-ROOF_LEAN_TO.belowFt), "architecture.slope_rise": ROOF_LEAN_TO.risePerRun, "architecture.slope_direction_deg": 0 },
     },
     // Rectangular duct sides run with the plan axes: 20 in along x, 14 in along y.
     riser(ROOF_OPENINGS_DUCTS.rect, { id: SYSTEMS.rect, kind: "supply_air", name: "A-1109 supply" }, { shape: "rect", width: Math.round(14 * IN), height: Math.round(20 * IN) }, supply),
     riser(ROOF_OPENINGS_DUCTS.round, { id: SYSTEMS.round, kind: "exhaust_air", name: "A-1109 exhaust" }, { shape: "round", diameter: Math.round(12 * IN) }, round),
+    riser(ROOF_OPENINGS_DUCTS.chaseEast, { id: SYSTEMS.chaseEast, kind: "exhaust_air", name: "A-1109 chase, east" }, { shape: "round", diameter: Math.round(12 * IN) }, ROOF_OPENINGS_CHASE.east),
+    riser(ROOF_OPENINGS_DUCTS.chaseNorth, { id: SYSTEMS.chaseNorth, kind: "exhaust_air", name: "A-1109 chase, north" }, { shape: "round", diameter: Math.round(12 * IN) }, ROOF_OPENINGS_CHASE.north),
     curb(ROOF_OPENINGS_IDS.hatch, "showcase:a1109-hatch-curb@1", curbType("Hatch, 36 x 30 in", hatch, 3, ROOF_OPENINGS_THERMAL.hatch), hatch, underside(hatch.y) - 1, "RH-1"),
     curb(ROOF_OPENINGS_IDS.skylight, "showcase:a1109-skylight-curb@1", curbType("Skylight, 48 x 48 in", skylight, 3.5, ROOF_OPENINGS_THERMAL.skylight), skylight, underside(skylight.y) - 1.5, "SK-1"),
+    {
+      type: "place_part", partId: ROOF_OPENINGS_IDS.flashing, typeId: "showcase:a1109-rake-flashing@1", partType: rakeFlashingType(), levelId: "ROOF",
+      position: at(0, 0), offsetMm: Math.round((10 - FLASHING.downIn) * IN), mark: "RF-1", values: {},
+    },
+    { type: "set_element_class", elementIds: [ROOF_OPENINGS_IDS.flashing], classId: "arch.roof_part" },
   ];
 }
 
@@ -176,13 +222,13 @@ export function showcaseRoofOpeningsSheet(model: ModelState, run: SeedRunner, id
     { type: "assign_elements_to_group", ids: [...ids], groupId: GROUP },
     {
       type: "create_view", viewId: ROOF_OPENINGS_VIEWS.plan, name: "Roof openings plan", viewType: "floor_plan",
-      crop: { min: at(-3, -7), max: at(W + 3, D + 3) }, props: { level: "Roof", discipline: "architecture", scale: 96, showLineCodes: false, groupDisplay: show },
+      crop: { min: at(-6, -7), max: at(W + 3, D + 3) }, props: { level: "Roof", discipline: "architecture", scale: 96, showLineCodes: false, groupDisplay: show },
     },
     section(ROOF_OPENINGS_VIEWS.ducts, "Section through the ducts", ROOF_OPENINGS.rect.x),
     section(ROOF_OPENINGS_VIEWS.ridge, "Section at the ridge skylight", ROOF_OPENINGS.skylight.x + 1.5),
     {
       type: "create_3d_view", viewId: ROOF_OPENINGS_VIEWS.body, name: "Roof openings from the south-west", lookFrom: "south_west", projection: "orthographic", showCropBox: false,
-      cropBox: { center: { ...at(W / 2, D / 2), z: mm(26) }, halfSize: { x: mm(W / 2 + 2), y: mm(D / 2 + 2), z: mm(7) }, rotationDeg: 0 },
+      cropBox: { center: { ...at(W / 2 - 1.5, D / 2), z: mm(26) }, halfSize: { x: mm(W / 2 + 3.5), y: mm(D / 2 + 2), z: mm(7) }, rotationDeg: 0 },
     },
     // No discipline: an architecture one would fade the ducts out of the live view.
     { type: "set_view_properties", viewId: ROOF_OPENINGS_VIEWS.body, props: { detailLevel: "fine", groupDisplay: show } },
@@ -194,10 +240,10 @@ export function showcaseRoofOpeningsSheet(model: ModelState, run: SeedRunner, id
       },
     },
     { type: "create_sheet", sheetId: ROOF_OPENINGS_SHEET, number: "A-1109", name: "ROOF OPENINGS", discipline: "architecture", group: "Architectural", sortOrder: 1109, titleBlock: "ansi_b_mutinybim" },
-    { type: "place_viewport", viewportId: "vp-a1109-plan", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.plan, center: { x: 262, y: 74 } },
+    { type: "place_viewport", viewportId: "vp-a1109-plan", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.plan, center: { x: 257, y: 74 } },
     { type: "place_viewport", viewportId: "vp-a1109-ducts", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.ducts, center: { x: 98, y: 205 } },
     { type: "place_viewport", viewportId: "vp-a1109-ridge", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.ridge, center: { x: 262, y: 205 } },
-    { type: "place_viewport", viewportId: "vp-a1109-3d", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.body, center: { x: 98, y: 112 }, scale: 128 },
+    { type: "place_viewport", viewportId: "vp-a1109-3d", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.body, center: { x: 98, y: 115 }, scale: 128 },
     { type: "place_viewport", viewportId: "vp-a1109-area", sheetId: ROOF_OPENINGS_SHEET, viewId: ROOF_OPENINGS_VIEWS.area, center: { x: 262, y: 163 } },
     {
       type: "create_text_note", itemId: "note-a1109-roof-openings", ownerId: ROOF_OPENINGS_SHEET, at: { x: 19, y: 20 }, width: 160, textSize: 2.5,
@@ -205,12 +251,32 @@ export function showcaseRoofOpeningsSheet(model: ModelState, run: SeedRunner, id
         { runs: [{ text: "SHOWCASE: OPENINGS THROUGH A PITCHED ROOF", bold: true }] },
         { runs: [{ text: "A flat, shed, gable or hip roof hosts openings as a floor slab does. Each opening is cut plumb, and its size is level, as a curb is measured, not along the slope." }] },
         { runs: [{ text: "READ IT ON THE SHEET", bold: true }] },
-        { runs: [{ text: "1. Plan: four openings. The ridge line stops at the skylight and carries on past it." }] },
-        { runs: [{ text: "2. Sections: each duct and curb comes up through its opening with 1 in clear, so the clash check has no finding for it." }] },
+        { runs: [{ text: "1. Plan: five openings, one an L-shaped chase for two ducts. The ridge line stops at the skylight and carries on past it. Slope marks stay clear of edges, and print in degrees in a metric model." }] },
+        { runs: [{ text: "2. Sections: each duct and curb comes up through its opening with at least 1 in clear, so the clash check has no finding for it." }] },
         { runs: [{ text: "3. Schedule: areas less the openings. The roof's type, R-1, gives the 10 in thickness." }] },
         { runs: [{ text: energyWords(model, run) }] },
-        { runs: [{ text: "Script: building.roofOpening. Editor: Architecture, Roof opening. Examples: roof-opening, skylight-energy." }] },
+        { runs: [{ text: "5. 3D: flashing RF-1, up the west rake, stays in the roof's thickness: no clash." }] },
+        { runs: [{ text: "Script: building.roofOpening, building.removeOpening. Editor: Architecture, Roof opening. Examples: roof-opening, skylight-energy, valley-flashing." }] },
       ],
     },
   ];
+}
+
+/**
+ * A-1109's edge lengths, measured from the roof. Run after `showcaseRoofOpeningsSheet`.
+ * A note is authored text and isn't re-measured, so each length is written in both unit systems
+ * and labelled as a snapshot: switching the model to metric or imperial never leaves it wrong.
+ */
+export function showcaseRoofEdgesNote(model: ModelState): Command {
+  const [roof] = roofEdgeTakeoff(model.elements, [ROOF_OPENINGS_IDS.roof]).roofs;
+  if (!roof) throw new Error("A-1109 needs its roof's edges");
+  const text = (mm: number): string => `${lengthText(mm, "imperial")} / ${lengthText(mm, "metric")}`;
+  const cut = roof.edges.reduce((sum, e) => sum + (e.kind === "ridge" ? (e.openingsMm ?? 0) : 0), 0);
+  return {
+    type: "create_text_note", itemId: "note-a1109-roof-edges", ownerId: ROOF_OPENINGS_SHEET, at: { x: 19, y: 251 }, width: 325, textSize: 2.5,
+    paragraphs: [
+      { runs: [{ text: `ROOF EDGES AT SETUP, IN BOTH UNITS: RIDGE ${text(roof.totalsMm.ridge)} (LESS ${text(cut)} AT THE SKYLIGHT), EAVES ${text(roof.totalsMm.eave)}, RAKES ${text(roof.totalsMm.rake)} UP THE SLOPE.`, bold: true }] },
+      { runs: [{ text: "Run roof-edges with showcase = true for the current model, or cost.roofEdges for every roof." }] },
+    ],
+  };
 }

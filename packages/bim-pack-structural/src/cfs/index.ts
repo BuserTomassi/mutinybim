@@ -7,7 +7,8 @@ export { cfsFasteners, type CfsFastenerRow, type CfsFasteners } from "./cfs-fast
 export { type CfsCoverage, type CfsDesignRow, type CfsOpenItem, type CfsSeparateItem } from "./cfs-wall-design";
 export { availableStrength, cfsMemberSchema, cfsScrewSchema, cfsSelectSchema, checkCfsMember, checkCfsScrews, selectCfsSection, type CfsCandidate, type CfsCheck, type CfsMemberInput, type CfsMemberResult, type CfsScrewInput, type CfsScrewResult, type CfsSelectInput } from "./cfs-member";
 export { CFS_MEMBER_CALC, CFS_PRESCRIPTIVE_CALC, CFS_SELECT_CALC, CFS_STRAP_WALL_CALC } from "./cfs-calcs";
-export { CFS_BUILT_UP_COLUMN_CALC, CFS_HEADER_CALC, CFS_SHEAR_WALL_CALC, CFS_SPANS_CALC, CFS_SYSTEM_CALCS, CFS_TRACK_CALC, CFS_UPLIFT_CALC } from "./cfs-system-calcs";
+export { cfsConnectorSchema, checkCfsConnector, type CfsConnectorInput, type CfsConnectorResult } from "./cfs-connector";
+export { CFS_BUILT_UP_COLUMN_CALC, CFS_CONNECTOR_CALC, CFS_HEADER_CALC, CFS_SHEAR_WALL_CALC, CFS_SPANS_CALC, CFS_SYSTEM_CALCS, CFS_TRACK_CALC, CFS_UPLIFT_CALC } from "./cfs-system-calcs";
 export { cfsSpansSchema, checkCfsSpans, type CfsSpansInput, type CfsSpansResult } from "./cfs-spans";
 export { cfsBuiltUpColumnSchema, cfsHeaderSchema, checkBuiltUpColumn, checkCfsHeader, type CfsBuiltUpColumn, type CfsBuiltUpColumnInput, type CfsHeader, type CfsHeaderInput } from "./cfs-built-up";
 export { cfsTrackSchema, cfsUpliftSchema, checkCfsTrack, checkCfsUplift, type CfsTrackInput, type CfsTrackResult, type CfsUplift, type CfsUpliftInput } from "./cfs-track";
@@ -24,3 +25,11 @@ export { cfsCutList, frameCfsWall, type CfsServicePassage, type CfsWallInput, ty
 export { CFS_WALL_CATEGORY, CFS_WALL_CLASS, cfsWallFramingIndex, cfsWallValues, isCfsWall, readCfsWallSettings, type CfsWallSettingsInput } from "./cfs-wall-settings";
 export { cfsSolids, cfsStrapPieces, cfsStrapSolids, cfsWallOf, cfsWallTrial, type CfsWallRead } from "./cfs-wall-from-model";
 export { CFS_SHEET_ID, cfsTakeoff, cfsWallCutList, type CfsTakeoffRow } from "./cfs-wall-views";
+export { CFS_FLOOR_CATEGORY, CFS_FLOOR_CLASS, CFS_ROOF_CATEGORY, CFS_ROOF_CLASS, cfsDeckDesignValues, cfsDeckIndex, cfsDeckKind, cfsDeckValues, isCfsDeck, readCfsDeckSettings, type CfsConnectionKind, type CfsDeckItemKind, type CfsDeckKind, type CfsFloorSettingsInput, type CfsRoofSettingsInput } from "./cfs-deck-settings";
+export { cfsDeckMemberId, cfsDeckOf, type CfsDeckRead } from "./cfs-deck-from-model";
+export { cfsDeckCutList, type CfsDeckCutRow, type CfsDeckMember, type CfsDeckRole, type CfsPiece } from "./cfs-deck-members";
+export { type CfsDeckItem, type CfsDeckRow, type CfsDeckSupportLoad } from "./cfs-deck-design";
+export { cfsDeckFasteners, type CfsDeckFastenerRow } from "./cfs-deck-fasteners";
+export { planCfsDeckSave, planCfsDeckUnsave, savedCfsDeckPartIds } from "./cfs-deck-save";
+export { CFS_DECK_SHEET_ID, cfsDeckTakeoff } from "./cfs-deck-views";
+export { CFS_DECK_FIELD_PROVIDER } from "./cfs-deck-fields";

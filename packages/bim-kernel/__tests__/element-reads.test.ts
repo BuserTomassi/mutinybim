@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import {
-  asElementId, DEFAULT_PARTITION, draftElements, elementsOfKind, freezeElements, hostedIds, ReadIndex, readingKinds, USABLE_SOURCE_POINT, UsableIndex, withElementReads,
+  asElementId, DEFAULT_PARTITION, directReadsInPass, draftElements, elementsOfKind, freezeElements, hostedIds, ReadIndex, readingKinds, USABLE_SOURCE_POINT, UsableIndex, withElementReads,
   type BimElement, type ElementReads, type ModelState, type Usable, type UsableSourceRow,
 } from "../src";
 import { lineLevelId } from "../src/joins/rows";
@@ -196,4 +196,21 @@ describe("an add-on that keeps its own index by the model", () => {
       expect([...index.ids()].sort().map((of) => [of, index.usesOf(of)])).toEqual([...fresh.ids()].sort().map((of) => [of, fresh.usesOf(of)]));
     });
   });
+});
+
+it("shares a kind index while tracking direct ids and host queries separately in a pass", () => {
+  const { nameOf, built } = keptIndex();
+  const read = directReadsInPass(model());
+  const query = (id: string) => read(elements => {
+    nameOf(elements, "L1");
+    expect(elements[id]?.kind).toBe("wall");
+    hostedIds(elements, id);
+  });
+  const first = query("w1"), second = query("w2");
+  expect(built.times).toBe(1);
+  for (const [id, answer] of [["w1", first], ["w2", second]] as const) {
+    expect(answer.ids).toEqual(new Set([id]));
+    expect(answer.hosts).toEqual(new Set([id]));
+    expect(answer.kinds).toEqual(new Set(["level"]));
+  }
 });

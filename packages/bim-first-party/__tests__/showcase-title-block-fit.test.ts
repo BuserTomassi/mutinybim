@@ -32,6 +32,19 @@ describe("Showcase title blocks fit their slots", () => {
     expect(proof.findings.filter((f) => ["title_block_overflow", "viewport_overhang", "viewport_overlap"].includes(f.kind))).toEqual([]);
   });
 
+  it("keeps the full G-935 quantity change title inside the ANSI B strip at nominal size", () => {
+    const scene = buildSheetSceneFor(model, "sheet-g935-version-change", { projectName: PROJECT });
+    const fit = scene.titleBlockFits?.find((f) => f.field === "sheet_title");
+    expect(fit).toMatchObject({
+      fits: true, nominalSize: 2.8, size: 2.8, widthMm: 64,
+      lines: ["QUANTITY CHANGE BETWEEN", "ISSUES"],
+    });
+    for (const line of fit!.lines) {
+      expect(titleBlockTextWidthMm(line, fit!.size, true)).toBeLessThanOrEqual(fit!.widthMm);
+      expect(scene.primitives.some((p) => p.kind === "text" && p.text === line && p.size === fit!.size)).toBe(true);
+    }
+  });
+
   it.each([
     ["sheet-p106", "VENT DEAD LEGS TRIMMED BACK TO THEIR TEES"],
     ["sheet-e153", "BUILDING B — BILL OF MATERIALS & LONG-LEAD ITEMS"],
@@ -104,7 +117,23 @@ describe("Showcase title blocks fit their slots", () => {
     }
     // The long sheet titles that used to run under the border, S-301 among them, and G-025's contract number; A-202's
     // title is long too and is fitted from the start.
-    expect(changed.sort()).toEqual(["A-151 sheet_title", "A-202 sheet_title", "E-152 sheet_title", "E-153 sheet_title", "G-025 contract_number", "M-152 sheet_title", "P-001 sheet_title", "P-105 sheet_title", "P-106 sheet_title", "S-151 sheet_title", "S-301 sheet_title"]);
+    expect(changed.sort()).toEqual([
+      "A-1120 sheet_title",
+      "A-151 sheet_title",
+      "A-202 sheet_title",
+      "E-152 sheet_title",
+      "E-153 sheet_title",
+      "G-025 contract_number",
+      "G-466 sheet_title",
+      "G-935 sheet_title",
+      "G-970 sheet_title",
+      "M-152 sheet_title",
+      "P-001 sheet_title",
+      "P-105 sheet_title",
+      "P-106 sheet_title",
+      "S-151 sheet_title",
+      "S-301 sheet_title",
+    ]);
   });
 
   it("no Showcase sheet has a title block overflow, a viewport past the drawing area, or overlapping viewports", () => {

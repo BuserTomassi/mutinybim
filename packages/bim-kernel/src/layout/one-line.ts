@@ -119,6 +119,15 @@ export interface OneLineLayout {
 
 /** Text cap height on paper; 3/32" is the smallest drafting text. */
 export const ONE_LINE_TEXT_MM = 2.4;
+/** Extra backing on either side of a diagram label, in paper mm. */
+export const ONE_LINE_MASK_PAD_MM = 0.6;
+
+/** Width of the solid backing before padding. Use the same width when placing a label and when drawing it. */
+export function oneLineMaskWidth(lines: readonly OneLineTextLine[], width: number, size = ONE_LINE_TEXT_MM): number {
+  const maxChars = lines.reduce((m, line) => Math.max(m, line.text.length), 0);
+  return Math.min(width, Math.max(4, maxChars * size * 0.62));
+}
+
 const LINE_PITCH = ONE_LINE_TEXT_MM * 1.75;
 /** Conservative average glyph advance, so a label's height covers its wrapping. */
 const CHAR_MM = ONE_LINE_TEXT_MM * 0.8;

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { sha384Digest } from "../authorship/sha384";
 import { isRegistryIdShape } from "../ids";
+import { playSky } from "../play/sky";
 import type { WalkGame } from "./game";
 import { WALK_RULES_MAX_WAITING, walkRuleAsksWhat } from "./rules";
 import type { ViewAtmosphere } from "../view-atmosphere";
@@ -56,7 +57,8 @@ const happening = z.object({
  * The entries there are, by what comes before the first colon:
  * the game is over; an objective (opened, done or -1, late, seconds stayed); a
  * counter, or one person's; an item (who has it, or where it stands and how
- * far it was raised); someone's seat (an NPC's or not, and the watched places
+ * far it was raised), for one that leans, which way and how steeply, and for
+ * one of several in someone's hands, how many they took before it; someone's seat (an NPC's or not, and the watched places
  * they are in); seats given out in a role; an NPC on its way (when and where
  * from, where to and when there) or standing (when, where, which way); how far
  * it is through what it does; an NPC out of the game or back in it, or one only
@@ -71,6 +73,8 @@ export const WALK_STATE_ENTRIES = {
   objective: z.tuple([seconds, z.number().min(-1).max(WALK_GAME_MAX_SECONDS), flag, seconds]),
   counter: z.number().min(-1e9).max(1e9),
   item: z.union([who, z.tuple([whole, whole, whole, whole])]),
+  leans: z.tuple([z.number().min(-720).max(720), z.number().min(0).max(90)]),
+  nth: z.number().int().min(1).max(31),
   seat: z.tuple([flag]).rest(who),
   seated: z.number().int().min(0).max(1e6),
   npc: z.union([z.tuple([seconds, whole, whole, whole, whole]), z.tuple([seconds, whole, whole, whole, whole, whole, whole, z.number().min(0).max(1e6)])]),
@@ -114,6 +118,11 @@ export function readWalkStateKey(key: string): { readonly kind: WalkStateKind; r
 
 const stateSchema = z.record(z.string().min(1).max(WALK_STATE_MAX_KEY_CHARS), z.unknown());
 
+/** Round updates reach guests too. Keep a member's own sky in the local play only. */
+function sharedEntry(key: string, value: WalkStateValue): WalkStateValue {
+  return key.startsWith("look:") ? playSky(value as ViewAtmosphere) : value;
+}
+
 /** A state someone else sent, checked. Null when any entry this reader knows isn't what it should be; one it doesn't know is left out. */
 export function readWalkState(raw: unknown): WalkGameState | null {
   const read = stateSchema.safeParse(raw);
@@ -124,7 +133,7 @@ export function readWalkState(raw: unknown): WalkGameState | null {
     if (!kind) continue;
     const entry = readWalkEntry(kind, value);
     if (entry === null) return null;
-    out[key] = entry as WalkStateValue;
+    out[key] = sharedEntry(key, entry as WalkStateValue);
   }
   return out;
 }
@@ -136,7 +145,8 @@ export class WalkStateSent {
   /** What changed since the last call. */
   changes(state: WalkGameState): WalkStateChange {
     const set: Record<string, WalkStateValue> = {};
-    for (const [key, value] of Object.entries(state)) {
+    for (const [key, local] of Object.entries(state)) {
+      const value = sharedEntry(key, local);
       const text = JSON.stringify(value);
       if (this.told.get(key) === text) continue;
       this.told.set(key, text);
@@ -224,6 +234,8 @@ export function walkStateSize(game: WalkGame): WalkStateSize {
   count("counters everybody shares", "counter", counters(false), amount);
   count("counters and scores each person has (`each`, `scoreEach`)", "counter", counters(true), amount, seats);
   count("items", "item", (game.items ?? []).map((i) => i.part), [far, far, far, far]);
+  count("items", "leans", (game.items ?? []).map((i) => i.part), [-179.9, 75.5]);
+  if (game.carries) count("items", "nth", (game.items ?? []).map((i) => i.part), 31);
   count("people and NPCs", "seat", seats, [1, ...places.slice(0, 4)]);
   count("people and NPCs", "npc", seats, [at, far, far, far, far, far, far, at]);
   count("people and NPCs", "does", seats, [16, 32, at, 1, 2, 3, 4]);

@@ -78,8 +78,8 @@ function readReports(value: unknown) {
 function compare(sources: AcousticReport[], mountValid: boolean, complete: boolean) {
   if (!mountValid) return "Not proven / mount";
   if (!complete) return "Not proven / inputs";
-  if (!sources.length) return "Not proven / no match";
-  const first = sources[0]!;
+  const [first] = sources;
+  if (!first) return "Not proven / no match";
   if (sources.some((s) => s.bands.includes(null))) return "Not proven / bands";
   if (sources.some((s) => s.bands.some((v, i) => v !== first.bands[i]))) return "Not proven / conflict";
   if (sources.some((s) => s.basis === "assumed")) return "Assumed";
@@ -162,12 +162,13 @@ export function installedTreatment(el: BimElement, elements: Elements) {
   const valid = typeof widthMm === "number" && widthMm > 0 && typeof lengthMm === "number" && lengthMm > 0
     && typeof thicknessMm === "number" && thicknessMm > 0 && role.safeParse(treatment).success;
   const basis = compare(matching, !!bounds, valid && !!sources && typeof gap === "number" && typeof backing === "string" && !!backing.trim());
+  const [source] = matching;
   const row = {
     id: String(el.id), mark: el.mark, typeId: String(el.typeId), product: def.typeName,
     role: String(treatment), mountId: face?.elementId ?? el.planeId ?? null,
     gapMm: typeof gap === "number" ? gap : null, backing: typeof backing === "string" ? backing : null,
     cut: valid ? { widthMm, lengthMm, thicknessMm } : null, basis,
-    bands: basis === "Source match" || basis === "Assumed" ? matching[0]!.bands : null,
+    bands: source && (basis === "Source match" || basis === "Assumed") ? source.bands : null,
     reports: sources ?? [],
   };
   return { row, bounds, wall };

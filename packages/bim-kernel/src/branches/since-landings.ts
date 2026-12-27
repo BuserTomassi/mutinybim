@@ -23,6 +23,7 @@ import { undoneRevisions } from "../part-commands";
 import type { BimElement, Connection, ElementId, ModelSettings } from "../types";
 import { agreedRecord, agreedSettings, changedSettingsKeys, landedAgreement, sameMergeContent } from "./merge";
 import type { ConnectionChanges, ElementAt, MergeBase } from "./merge-types";
+import type { ReceivedThrough } from "./received-through";
 
 export interface SinceLandingsInput {
   /** The branch as the landings name it. */
@@ -36,6 +37,8 @@ export interface SinceLandingsInput {
   readonly branchChanges: readonly Changeset[];
   /** What each side made and cut since the base. */
   readonly connections: { readonly branch: ConnectionChanges; readonly main: ConnectionChanges };
+  /** What the target got of the branch's work through other branches. It counts for what no landing of the branch's own touched. */
+  readonly received?: ReceivedThrough;
 }
 
 export interface SinceLandings {
@@ -44,8 +47,13 @@ export interface SinceLandings {
   readonly settings: ModelSettings;
   /** What each side made and cut since they last agreed. */
   readonly connections: { readonly branch: ConnectionChanges; readonly main: ConnectionChanges };
-  /** The target revision a record last landed as, undone since or not: an approval given before that landing never counts again. */
+  /**
+   * The target revision a record last landed as, undone since or not: an approval given before that landing never counts
+   * again. For one that came through another branch, the branch revision that arrived.
+   */
   readonly landedAt: (id: ElementId) => number | undefined;
+  /** Records that came through another branch as the branch still has them. The target holding one otherwise is its own choice. */
+  readonly settled: ReadonlySet<ElementId>;
   readonly settingsLandedAt?: number;
 }
 
@@ -151,10 +159,27 @@ function landedSettings(before: ModelSettings, main: ModelSettings, versions: re
   return later.reduce((source, version) => (differing(version) <= differing(source) ? version : source), first);
 }
 
-/** Moves the comparison's base to where the branch's own landings left it. The input comes back unchanged when nothing landed since the base. */
+/** Moves the comparison's base to where the branch's own landings, and what came through other branches, left it. The input comes back unchanged when neither did since the base. */
 export function sinceLandings(input: SinceLandingsInput): SinceLandings {
   const landings = landingsOf(input);
-  if (landings.length === 0) return { base: input.base, settings: input.baseSettings, connections: input.connections, landedAt: () => undefined };
+  const own = sinceOwnLandings(input, landings);
+  const { received } = input;
+  if (!received || received.records.size + received.connectionRevisions.size === 0) return own;
+  const touched = new Set<ElementId>(landings.flatMap((cs) => [...cs.elements.map((el) => el.id), ...(cs.removedIds ?? [])]));
+  const joined = new Set<string>(landings.flatMap((cs) => [...(cs.addedConnections ?? []), ...(cs.removedConnections ?? [])].map((c) => c.id)));
+  const came = (id: ElementId) => received.records.has(id) && !touched.has(id);
+  const shared: ConnectionChanges = { added: received.connections.added.filter((c) => !joined.has(c.id)), removed: received.connections.removed.filter((c) => !joined.has(c.id)) };
+  return {
+    ...own,
+    base: Object.assign((id: ElementId) => came(id) ? received.records.get(id) ?? null : own.base(id), { uncertainLandings: own.base.uncertainLandings }),
+    connections: { branch: connectionChangesSinceFork(own.connections.branch, shared), main: connectionChangesSinceFork(own.connections.main, shared) },
+    landedAt: (id) => came(id) ? received.revisions.get(id) : own.landedAt(id),
+    settled: new Set([...received.settled].filter(came)),
+  };
+}
+
+function sinceOwnLandings(input: SinceLandingsInput, landings: readonly Changeset[]): SinceLandings {
+  if (landings.length === 0) return { base: input.base, settings: input.baseSettings, connections: input.connections, landedAt: () => undefined, settled: new Set() };
   const branchChanges = [...input.branchChanges].sort((a, b) => a.revision - b.revision);
   const sources = new Map(landings.map((cs) => [cs, sourceOfLanding(cs, branchChanges, input.baseRevision)]));
   const sourceOf = (cs: Changeset): Source => sources.get(cs) ?? { revision: input.baseRevision, recorded: true };
@@ -226,6 +251,7 @@ export function sinceLandings(input: SinceLandingsInput): SinceLandings {
       ? { branch: connectionChangesSinceFork(input.connections.branch, shared), main: connectionChangesSinceFork(input.connections.main, shared) }
       : input.connections,
     landedAt: (id) => landedAt.get(id),
+    settled: new Set(),
     ...(settingsLandedAt === undefined ? {} : { settingsLandedAt }),
   };
 }

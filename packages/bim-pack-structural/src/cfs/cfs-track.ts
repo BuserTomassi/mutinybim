@@ -5,7 +5,7 @@ import { cfsMemberSchema, checkCfsScrews, shapeOf } from "./cfs-member";
 import { cfsGross, type CfsShape } from "./cfs-section";
 import { CFS_E, type CfsMaterial } from "./cfs-strength";
 import { flangeShear, plainShear, plainStrongBending, weakAxisBending, weakSection } from "./cfs-weak-axis";
-import { solveBeam, type BeamResult } from "./plane-frame";
+import { addBeams, solveBeams, type BeamResult } from "./plane-frame";
 
 /**
  * Track in bending, three ways, and the path uplift takes down a wall.
@@ -54,8 +54,8 @@ interface Loading { readonly at: number; readonly load: number; readonly span: n
 /** Each span loaded alone, and all of them: the worst moment under a load and over a support come from different ones. `load` in kips and kips per in. */
 export function trackRuns(breaks: readonly number[], w: readonly number[], points: readonly Loading[]): { readonly runs: readonly BeamResult[]; readonly reaction: number } {
   const n = breaks.length - 1;
-  const cases = [...Array.from({ length: n }, (_, k) => new Set([k])), new Set(Array.from({ length: n }, (_, k) => k))];
-  const runs = cases.map((on) => solveBeam(breaks, breaks, w.map((x, k) => (on.has(k) ? x : 0)), points.filter((p) => on.has(p.span)), 1)).filter((r): r is BeamResult => r !== null);
+  const each = solveBeams(breaks, breaks, Array.from({ length: n }, (_, k) => ({ w: w.map((x, i) => (i === k ? x : 0)), points: points.filter((p) => p.span === k) })), 1) ?? [];
+  const runs = each.length > 1 ? [...each, addBeams(each, breaks)] : each;
   return { runs, reaction: Math.max(0, ...runs.flatMap((r) => r.reactions)) };
 }
 export function envelope(runs: readonly BeamResult[]) {
@@ -165,7 +165,8 @@ export function checkCfsUplift(i: z.output<typeof cfsUpliftSchema>): CfsUplift |
     head: { thicknessIn: track.shape.thicknessIn, fuKsi: i.track.fuKsi }, far: { thicknessIn: stud.shape.thicknessIn, fuKsi: i.stud.fuKsi, fyKsi: i.stud.fyKsi },
     screw: { size: c.size, diameterIn: c.diameterIn, nominalShearLb: c.nominalShearLb, source: c.source }, count: c.count, shearLb: i.upliftLb, tensionLb: 0, edgeIn: c.edgeIn, loadSource: i.loadSource, method: i.method, ...(c.count > 2 ? { spacingIn: c.spacingIn } : { spacingIn: stud.shape.depthIn }),
   });
-  for (const x of joint.joint) list.checks.push({ ...x, key: `screws_${x.key}`, label: `Stud to track: ${x.label.toLowerCase()}` });
+  // Tearing out is below, under its own name.
+  for (const x of joint.joint) if (x.key !== "tear_out") list.checks.push({ ...x, key: `screws_${x.key}`, label: `Stud to track: ${x.label.toLowerCase()}` });
   const clear = Math.max(0, c.edgeIn - c.diameterIn / 2);
   const tear = Math.min(stud.shape.thicknessIn * i.stud.fuKsi, track.shape.thicknessIn * i.track.fuKsi) * 0.6 * 2 * c.count * clear;
   list.strength("tear", "Steel tearing out at the screws", "lbf", T, { ok: true, nominal: tear, safety: 3, phi: 0.5, mode: "shear rupture", clause: "J6.1", notes: [`${clear.toFixed(2)} in clear past each screw`] });

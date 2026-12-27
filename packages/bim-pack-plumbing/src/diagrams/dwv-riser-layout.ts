@@ -1,3 +1,4 @@
+import { riserBandOf } from "./riser-bands";
 import { drainSystemKinds, inchesOfDn, nominalDnText, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
 import type { DiagramEdge, DiagramNode, ElementId, OneLineItem, OneLineTextLine, Pen, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
 import {
@@ -34,18 +35,8 @@ const STACK_LANE = 22;
 const BOX_W = 16;
 const BOX_H = 9.5;
 const WYE_MM = 2.8;
-const TOLERANCE_MM = 1219;
 
 const round = (p: Vec2): Vec2 => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 });
-
-function bandOf(levels: readonly RiserLevel[], z: number | undefined, levelId: string | null): number {
-  if (z === undefined) {
-    const i = levels.findIndex((l) => l.id === levelId);
-    return i >= 0 ? i : levels.length;
-  }
-  for (let i = 0; i < levels.length; i++) if ((levels[i] as RiserLevel).elevationMm <= z + TOLERANCE_MM) return i;
-  return Math.max(0, levels.length - 1);
-}
 
 function parseNum(s: string | undefined): number {
   if (!s) return 0;
@@ -387,7 +378,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
   let pieceNo = 0;
 
   const band = (n: DiagramNode): number => {
-    const b = bandOf(effectiveLevels, n.at?.z, n.levelId);
+    const b = riserBandOf(effectiveLevels, n.at?.z, n.levelId);
     if (b >= effectiveLevels.length) usedUnknown = true;
     return b;
   };
@@ -473,14 +464,15 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
     const h = oneLineTextHeight(textLines, w);
     const baseId = anchorNodeId.startsWith("pipe:") ? anchorNodeId : `pipe:${anchorNodeId}`;
 
-    const candidates: Array<{ readonly x: number; readonly y: number; readonly displaced: boolean }> = [
+    type Spot = { readonly x: number; readonly y: number; readonly displaced: boolean };
+    const candidates: readonly [Spot, ...Spot[]] = [
       { x: at.x, y: at.y, displaced: false },
       { x: at.x, y: at.y - 4.5, displaced: true },
       { x: at.x, y: at.y + 4.5, displaced: true },
       { x: at.x + 8, y: at.y - 4.5, displaced: true },
       { x: at.x - 8, y: at.y - 4.5, displaced: true },
     ];
-    let chosen = candidates[0]!;
+    let chosen = candidates[0];
     let chosenBox: RectBox = { minX: chosen.x, maxX: chosen.x + w, minY: chosen.y - h, maxY: chosen.y };
     for (const c of candidates) {
       const box: RectBox = { minX: c.x, maxX: c.x + w, minY: c.y - h, maxY: c.y };
@@ -526,10 +518,10 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
   }
 
   // Match each sibling vent root to the drainage root(s) whose physical fixtures it shares
-  const drainTermSets = drainRoots.map((dr) => {
-    const s = new Set<string>();
-    collectTermIds(dr, s);
-    return s;
+  const drainTerms = drainRoots.map((root) => {
+    const termIds = new Set<string>();
+    collectTermIds(root, termIds);
+    return { root, termIds };
   });
   const ventsForDrain = new Map<number, DiagramNode[]>();
   const matchedVents = new Set<DiagramNode>();
@@ -537,11 +529,9 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
     const vIds = new Set<string>();
     collectTermIds(vr, vIds);
     let assigned = false;
-    for (let di = 0; di < drainRoots.length; di++) {
-      const dr = drainRoots[di]!;
-      if (dr.service === "storm") continue;
-      const dSet = drainTermSets[di]!;
-      if (Array.from(vIds).some((id) => dSet.has(id))) {
+    for (const [di, { root, termIds }] of drainTerms.entries()) {
+      if (root.service === "storm") continue;
+      if (Array.from(vIds).some((id) => termIds.has(id))) {
         const arr = ventsForDrain.get(di) ?? [];
         arr.push(vr);
         ventsForDrain.set(di, arr);
@@ -564,8 +554,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
   const drawnServices = new Set<string>();
   let anyVentDrawn = false;
 
-  for (let drainIdx = 0; drainIdx < drainRoots.length; drainIdx++) {
-    const drainRoot = drainRoots[drainIdx]!;
+  for (const [drainIdx, drainRoot] of drainRoots.entries()) {
     const dm = drainMetaOf(drainRoot.service);
     drawnServices.add(drainRoot.service);
     const attachedVentRoots: DiagramNode[] = [...(ventsForDrain.get(drainIdx) ?? [])];
@@ -753,6 +742,8 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
     const stackList = isMultiStack
       ? Array.from(distinctUpperStacks).sort((a, b) => (stackOrderMap.get(a) ?? a) - (stackOrderMap.get(b) ?? b))
       : [0];
+    const [firstStack] = stackList;
+    if (firstStack === undefined) throw new Error("A drainage riser needs a stack to draw its fixtures on.");
 
     if (!isMultiStack) {
       Array.from(fixturesByKey.values()).forEach((f) => {
@@ -763,14 +754,13 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       const stackMeanX = new Map<number, number>();
       for (const sIdx of stackList) {
         const xs = Array.from(fixturesByKey.values())
-          .filter((f) => f.stackIndex === sIdx && f.node.at !== undefined)
-          .map((f) => f.node.at!.x);
+          .flatMap((f) => (f.stackIndex === sIdx && f.node.at !== undefined ? [f.node.at.x] : []));
         if (xs.length > 0) stackMeanX.set(sIdx, xs.reduce((a, c) => a + c, 0) / xs.length);
       }
       Array.from(fixturesByKey.values()).forEach((f) => {
         if (f.stackIndex >= 0 && distinctUpperStacks.has(f.stackIndex)) return;
         if (f.node.at !== undefined && stackMeanX.size > 0) {
-          let bestIdx = stackList[0]!;
+          let bestIdx = firstStack;
           let bestDist = Infinity;
           for (const [sIdx, mx] of Array.from(stackMeanX.entries())) {
             const d = Math.abs(f.node.at.x - mx);
@@ -781,7 +771,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
           }
           f.stackIndex = bestIdx;
         } else {
-          f.stackIndex = stackList[0]!;
+          f.stackIndex = firstStack;
         }
       });
     }
@@ -993,15 +983,13 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       readonly firstFixX: number;
       readonly sanStackX: number | null;
       readonly ventStackX: number | null;
-      readonly fixPos: Map<DwvFixture, number>;
     }
     const col = opts.compact ? 16 : COL;
     const stackLane = opts.compact ? 14 : STACK_LANE;
     const wingGap = opts.compact ? 6 : 10;
     const wingCoords: WingCoords[] = [];
 
-    for (let wi = 0; wi < wings.length; wi++) {
-      const wing = wings[wi]!;
+    for (const [wi, wing] of wings.entries()) {
       const firstFixX = cursorX + col / 2;
       cursorX += wing.maxFixtures * col;
 
@@ -1011,11 +999,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       const ventStackX = wing.hasVent ? cursorX + (opts.compact ? 6 : 8) : null;
       if (ventStackX !== null) cursorX += stackLane + (opts.compact ? 2 : 4);
 
-      const fixPos = new Map<DwvFixture, number>();
-      Array.from(wing.fixturesByBand.values()).forEach((list) => {
-        list.forEach((f, i) => fixPos.set(f, firstFixX + i * col));
-      });
-      wingCoords.push({ wing, firstFixX, sanStackX, ventStackX, fixPos });
+      wingCoords.push({ wing, firstFixX, sanStackX, ventStackX });
       if (wi < wings.length - 1) cursorX += wingGap;
     }
 
@@ -1029,26 +1013,33 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
     const sewerExitX = coExitX + 18;
 
     // Pre-compute live pinned positions for every fixture so building drain, upper branches, and branch vents stay seamlessly aligned on drag!
-    const liveFixPos = new Map<DwvFixture, { readonly cx: number; readonly fBotY: number; readonly fTopY: number; readonly pinned: boolean }>();
+    // `cx0` is a fixture's column before its pin moves it.
+    const liveFixPos = new Map<DwvFixture, { readonly cx0: number; readonly cx: number; readonly fBotY: number; readonly fTopY: number; readonly pinned: boolean }>();
     for (const wc of wingCoords) {
       for (const [b, list] of Array.from(wc.wing.fixturesByBand.entries())) {
         const baseBotY = fixtureBotY(b);
-        for (const f of list) {
-          const cx0 = wc.fixPos.get(f)!;
+        for (const [i, f] of list.entries()) {
+          const cx0 = wc.firstFixX + i * col;
           const p = pinOf(f.node);
           const cx = cx0 + p.x;
           const fBotY = baseBotY + p.y;
-          liveFixPos.set(f, { cx, fBotY, fTopY: fBotY + BOX_H, pinned: isPinned(f.node) });
+          liveFixPos.set(f, { cx0, cx, fBotY, fTopY: fBotY + BOX_H, pinned: isPinned(f.node) });
         }
       }
     }
+
+    const livePosOf = (f: DwvFixture) => {
+      const at = liveFixPos.get(f);
+      if (!at) throw new Error(`The drainage riser has no place for ${f.node.name}.`);
+      return at;
+    };
 
     // 1. Draw Building Drain under bottomBand (solid horizontal line flowing RIGHT to outfall!)
     const mainY = sanBranchY(bottomBand);
     const bottomFixXs: number[] = [];
     for (const wc of wingCoords) {
       for (const f of wc.wing.fixturesByBand.get(bottomBand) ?? []) {
-        bottomFixXs.push(liveFixPos.get(f)!.cx);
+        bottomFixXs.push(livePosOf(f).cx);
       }
     }
     const outPin = pinOf(drainRoot);
@@ -1152,9 +1143,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
     const roofY = floorY(roofBand);
     const vtrY = roofY + 2;
 
-    for (let wi = 0; wi < wingCoords.length; wi++) {
-      const wc = wingCoords[wi]!;
-      const { wing, sanStackX, ventStackX, fixPos } = wc;
+    for (const [wi, { wing, sanStackX, ventStackX }] of wingCoords.entries()) {
 
       // Compute live pinned VTR position BEFORE drawing floor branch vent headers so every floor's
       // horizontal dashed branch vent stays seamlessly attached when the VTR node is dragged!
@@ -1174,7 +1163,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
 
         // Upper floor horizontal drainage branch flowing cleanly into this wing's vertical soil stack — dynamically spans moved fixtures!
         if (b !== bottomBand && sanStackX !== null) {
-          const liveXs = list.map((f) => liveFixPos.get(f)!.cx);
+          const liveXs = list.map((f) => livePosOf(f).cx);
           const leftX = Math.min(...liveXs, sanStackX);
           const rightX = Math.max(...liveXs, sanStackX);
           const brSeg = pipeSeg(`${drainRoot.id}:br:${wi}:${b}`, `L${b} ${dm.code} Branch`, sInfo?.edge, { x: leftX, y: sY }, { x: rightX, y: sY }, dm.dashed, dm.weight, dm.code);
@@ -1199,7 +1188,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
         // Horizontal dashed branch vent header (>= 6" above flood rim) running right into this wing's LIVE vertical Vent Stack!
         const ventedOnFloor = list.filter((f) => f.ventNode !== undefined);
         if (ventedOnFloor.length > 0 && liveVentStackX !== null) {
-          const vLiveXs = ventedOnFloor.map((f) => liveFixPos.get(f)!.cx);
+          const vLiveXs = ventedOnFloor.map((f) => livePosOf(f).cx);
           const vLeftX = Math.min(...vLiveXs, liveVentStackX);
           const vRightX = Math.max(...vLiveXs, liveVentStackX);
           const vHdrSeg = pipeSeg(`${drainRoot.id}:vhdr:${wi}:${b}`, `L${b} Branch Vent`, vInfo?.edge, { x: vLeftX, y: vY }, { x: vRightX, y: vY }, true, "medium", "Vent");
@@ -1209,8 +1198,7 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
 
         // Draw each unique physical fixture on floor `b` ONCE
         for (const f of list) {
-          const cx0 = fixPos.get(f)!;
-          const { cx, fBotY, fTopY, pinned } = liveFixPos.get(f)!;
+          const { cx0, cx, fBotY, fTopY, pinned } = livePosOf(f);
           const t0 = items.length;
           entries[f.node.id] = round({ x: cx, y: sY });
 
@@ -1267,8 +1255,8 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       }
 
       // 3. Wing's vertical Soil / Drain Stack connecting upper floor(s) down into Building Drain!
-      if (sanStackX !== null && wing.upperBands.length > 0) {
-        const topSanBand = wing.upperBands[wing.upperBands.length - 1]!;
+      const topSanBand = wing.upperBands.at(-1);
+      if (sanStackX !== null && topSanBand !== undefined) {
         const yTop = sanBranchY(topSanBand);
         const stackEdge = stackBase.get(wing.stackIndex);
         const stackLoad = wing.upperBands.reduce((acc, b) => acc + (wing.sanFloorInfo.get(b)?.loadNum ?? 0), 0);
@@ -1306,7 +1294,8 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
           "STACK",
         ].filter(Boolean);
         labelText(vStackSeg?.nodeId ?? vStackId, vStackLbl, { x: liveVentStackX + 2.0, y: (yLow + liveVtrY) / 2 + 2 }, 34, undefined, { x: liveVentStackX, y: (yLow + liveVtrY) / 2 });
-        if (!nodes.some((n) => n.id === wing.ventRoot!.id)) {
+        const ventRootId = wing.ventRoot.id;
+        if (!nodes.some((n) => n.id === ventRootId)) {
           nodes.push({ id: wing.ventRoot.id, kind: wing.ventRoot.kind, name: wing.ventRoot.name, center: round({ x: ventStackX, y: vtrY }), depth: 0 });
           // Omit range when pinned so evaluate.ts does not double-shift or detach the VTR from its live vertical vent stack!
           if (!vtrIsPinned) ranges[wing.ventRoot.id] = [vStart, items.length];

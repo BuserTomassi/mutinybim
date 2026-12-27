@@ -1,7 +1,7 @@
 import { canonicalJson, isLiveElement, readAuthorRef, validateModel, withTypeInstances, writeAuthorRef, type BimElement, type LinkedSurfaceSource, type ModelState } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { clashComparisonKey, finish, inTurns, LintDeadline, sameForClashChecks, stepsWithin, type Finding, type Severity, type Steps } from "@permitzip/bim-lint";
-import { clashChecksRead, clashSteps, type RawClashReportOptions } from "./kit-checks";
+import { clashChecksRead, clashSteps, type ClashIndexReuse, type RawClashReportOptions } from "./kit-checks";
 import { touchedScopeWarning } from "./touched-scope";
 
 /**
@@ -206,10 +206,10 @@ function modelFindingsOn(model: ModelState, touched: ReadonlySet<string>): Map<s
 }
 
 /** What the touched-scope clash check reports for `ids`. */
-function* clashFindingsOn(model: ModelState, ids: readonly string[], clashes: RawClashReportOptions, linked: readonly LinkedSurfaceSource[] | undefined, limit: Required<LandedTurnOptions> | undefined): Steps<Map<string, LandedFinding>> {
+function* clashFindingsOn(model: ModelState, ids: readonly string[], clashes: RawClashReportOptions, linked: readonly LinkedSurfaceSource[] | undefined, limit: Required<LandedTurnOptions> | undefined, reuse: ClashIndexReuse): Steps<Map<string, LandedFinding>> {
   const present = ids.filter((id) => id in model.elements);
   if (present.length === 0) return new Map();
-  const steps = stepsWithin((run) => withModelStatePacks(model, run), clashSteps(model, clashes, present, undefined, linked));
+  const steps = stepsWithin((run) => withModelStatePacks(model, run), clashSteps(model, clashes, present, undefined, linked, reuse));
   return new Map((yield* limit ? withinTime(steps, limit) : steps).map((f) => [clashComparisonKey(f), clashFinding(f)]));
 }
 
@@ -411,7 +411,8 @@ function* landedSteps(input: VerifyLandedInput, limit?: Required<LandedTurnOptio
         notes.push(`Clashes were not checked: the model has ${records} records and its linked models ${linkedCount} elements, together over the ${LANDED_FINDINGS_MAX_RECORDS} this check reads after a save.`);
       } else {
         const ids = idsForClashCheck(input.before, input.after, diff);
-        clashesUnchecked = !(yield* bothSides("The clash check", (model) => clashFindingsOn(model, ids, clashes, input.linked, limit)));
+        const reuse: ClashIndexReuse = { changedIds: landedSet };
+        clashesUnchecked = !(yield* bothSides("The clash check", (model) => clashFindingsOn(model, ids, clashes, input.linked, limit, reuse)));
       }
       if (clashesUnchecked) notes.push("To check them, run checks.clashes on the changed elements in a read-only script.");
     }

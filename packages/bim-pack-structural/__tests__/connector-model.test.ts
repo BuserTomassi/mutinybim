@@ -5,12 +5,13 @@
  * load transfer and the lateral system. Demands come from their reactions; an
  * edit to the framing, loads, records or library shows on the next read.
  */
+import { anchorageOf } from "../src/connectors/anchorage-side";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { defineScript, runScript, sliceModel, structural, type ConnectorSetSpec, type ScriptContext } from "@permitzip/bim-script";
 import gravityHouse from "../../bim-script/examples/residential-gravity-transfer";
 import lateralHouse from "../../bim-script/examples/residential-lateral-system";
-import { CONNECTOR_BODY, CONNECTOR_PLAN_GRAPHICS, CONNECTOR_PLAY_VALUES, CONNECTOR_SHEET_ID, connectorPoints, connectorSetOf, connectorSets, connectorSheetSpec, forceSum, gravityTransferOf, gravityTransferSets, lateralSystemOf, isLateralSystem, type ConnectorProduct } from "../src";
+import { anchorRead, CONNECTOR_BODY, CONNECTOR_PLAN_GRAPHICS, CONNECTOR_PLAY_VALUES, CONNECTOR_SHEET_ID, connectorPoints, connectorSetOf, connectorSets, connectorSheetSpec, forceSum, gravityTransferOf, gravityTransferSets, lateralSystemOf, isLateralSystem, type ConnectorProduct } from "../src";
 
 installFirstPartyAddOns();
 const FEATURES = [ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text_values", "graph:determinations"];
@@ -166,6 +167,73 @@ describe("gravity connections", () => {
   });
 });
 
+describe("the wood member's side", () => {
+  const nds = { ...asce("2018"), determinationId: "det-nds", key: "code_of_record.structural.nds", title: "NDS", value: "NDS 2018", inputs: [{ key: "instrument", value: "NDS" }, { key: "edition", value: "2018" }, { key: "source_reference", value: "test record" }] } as Command;
+  const member = (over = {}) => ({
+    values: { family: "sawn_lumber" as const, id: "t", species: "test", grade: "test", fb_psi: 900, fv_psi: 150, fc_psi: 1300, fc_perp_psi: 405, e_psi: 1_300_000, emin_psi: 470_000, size_factors: { "2x10": { fb: 1.1 } }, source: { document: "test", edition: "t", table: "t" } },
+    thickness_in: 1.5, depth_in: 9.25, plies: 2, shear: { held_by: "fasteners" as const, effective_depth_in: 8, from_end_in: 2 }, across_grain: "none" as const, ...over,
+  });
+  const chosen = async () => run(apply(house, [nds]), (ctx) => structural.chooseConnector(ctx, setEl(house).id, { connection: "C1", product: "H2" }));
+  const check = (m: ModelState, over = {}) => run(m, (ctx) => { structural.connectionMember(ctx, setEl(m).id, { connection: "C1", direction: "down", member: member(over) }); });
+  const c1 = (m: ModelState) => read(m).connections[0]!;
+  const heavier = (m: ModelState) => run(m, (ctx) => { const t = gravityTransferOf(m.elements, gravityTransferSets(m.elements)[0]!)!; structural.gravityTransfer(ctx, { id: t.id, framing: t.settings.framing, floorLoads: { dead: { psf: 20, source: "test" }, live: { psf: 40, source: "test" } } }); });
+
+  it("is never ok on the product alone", async () => {
+    const m = await chosen();
+    expect(c1(m)).toMatchObject({ status: "ok", overall: "incomplete", memberSides: [] });
+    expect(codes(m)).toContain("member-side-unchecked");
+  });
+  it("sets the connection's own reaction against the wood, beside the product, and takes the worse", async () => {
+    const m = await check(await chosen());
+    const c = c1(m);
+    const dl = Math.max(...c.points.flatMap((p) => p.demands.filter((d) => d.name === "D + L").map((d) => d.lb)));
+    // 2/3 x 150 x 3 x 8 x (8/9.25)^2 = 1,795.2 lb at CD 1.0, against the product's 2,000.
+    expect(c.memberSides[0]).toMatchObject({ status: "passes", state: "current", result: { governs: "member" } });
+    expect(c.memberSides[0]!.result!.member!.utilisation).toBeCloseTo(dl / ((2 / 3) * 150 * 3 * 8 * (8 / 9.25) ** 2), 3);
+    expect(c.memberSides[0]!.result!.fastener!.utilisation).toBeCloseTo(dl / 2000, 3);
+    expect(c.overall).toBe("ok");
+    expect(codes(m)).not.toContain("member-side-unchecked");
+    expect(read(m).dependsOn).toContain("det-nds");
+    const sheet = JSON.stringify(connectorSheetSpec(m, { template: CONNECTOR_SHEET_ID, subjectId: setEl(m).id } as never));
+    expect(sheet).toMatch(/Both sides of each connection.*shear at the connection.*WITHIN/);
+  });
+  it("goes stale with the reaction, the product's value or the code, and comes back when the change is undone", async () => {
+    const m = await check(await chosen());
+    const more = await heavier(m);
+    expect(c1(more)).toMatchObject({ overall: "incomplete", memberSides: [{ state: "stale" }] });
+    expect(codes(more)).toContain("member-stale");
+    expect(read(more).complete).toBe(false);
+    const again = await check(more);
+    expect(c1(again).memberSides[0]!.state).toBe("current");
+    // Rewriting the set without naming the wood member keeps it.
+    const less = await run(m, (ctx) => { const { library, connections, scope } = read(m).settings; structural.connectors(ctx, { library: { ...library, H2: { ...H2, capacities: [{ direction: "down", lb: 1900, duration: 1 }] } }, connections, scope, id: setEl(m).id }); });
+    expect(c1(less).memberSides[0]!.state).toBe("stale");
+    expect(c1(apply(m, [{ type: "delete_elements", ids: ["det-nds"], policy: "disconnect" } as Command])).memberSides[0]).toMatchObject({ status: "incomplete", state: "stale", result: null });
+  });
+  it("fails the connection where the wood is over though the product is not", async () => {
+    const m = await check(await chosen(), { shear: { held_by: "concealed_hanger", effective_depth_in: 2, from_end_in: 0 } });
+    expect(c1(m)).toMatchObject({ status: "ok", overall: "over", memberSides: [{ status: "fails" }] });
+    expect(read(m).findings.find((f) => f.code === "member-over")).toMatchObject({ severity: "error" });
+  });
+  it("is incomplete for a size the framing doesn't have, or a load direction it isn't stated for", async () => {
+    const m = await check(await chosen(), { plies: 1 });
+    expect(c1(m)).toMatchObject({ overall: "incomplete", memberSides: [{ status: "incomplete", result: null }] });
+    expect(codes(m)).toContain("member-incomplete");
+    await run(await chosen(), (ctx) => {
+      expect(() => structural.connectionMember(ctx, setEl(house).id, { connection: "C9", direction: "down", member: member() })).toThrow(/no connection C9/);
+      expect(() => structural.connectionMember(ctx, setEl(house).id, { connection: "C1", direction: "down", member: { ...member(), demands: [] } as never })).toThrow(/leave out demands/);
+      expect(structural.connectionMember(ctx, setEl(house).id, { connection: "C1", direction: "up", member: member() })).toMatchObject({ status: "incomplete", memberRatio: null });
+    });
+  });
+  it("reports a damaged record, and gives a guest none of it", async () => {
+    const m = await check(await chosen());
+    const el = setEl(m);
+    const broken = { ...m, elements: { ...m.elements, [el.id]: { ...el, values: { ...(el as { values: object }).values, "struct.connector_member_sides": "[{\"connection\":" } } } } as unknown as ModelState;
+    expect(read(broken).findings.find((f) => f.code === "unreadable")).toMatchObject({ severity: "error" });
+    expect(Object.keys(CONNECTOR_PLAY_VALUES.forClass!.read(el as never, m.elements) as object).some((k) => k.includes("member_sides"))).toBe(false);
+  });
+});
+
 describe("hold-downs", () => {
   it("takes each chord's tension at the lateral system's own basis, and wants the anchorage's capacity too", async () => {
     let m = await runOn(empty(), lateralHouse);
@@ -182,6 +250,15 @@ describe("hold-downs", () => {
     expect(c.status).toBe("incomplete");
     m = await put(HD, { anchorage: { basis: "asd", up: 9000, source: "test anchorage calculation" } });
     expect(read(m).connections[0]!.status).toBe("ok");
+    // A braced panel's hold-down may lean on that anchorage: only at its own ends, and only while the connection holds.
+    const lean = (from: ModelState, ...ends: { x: number; y: number }[]) => anchorRead(from.elements, { connectors: setEl(from).id, connection: "HD1" }, ends, []);
+    const here = c.points[0]!.at;
+    expect(lean(m, here)).toMatchObject({ lb: 9000, from: "model", text: expect.stringMatching(/test anchorage calculation/) });
+    expect(lean(m, here, { x: here.x + 5000, y: here.y })).toMatchObject({ lb: null, text: expect.stringMatching(/isn't at each hold-down/) });
+    expect(lean(await put(HD), here)).toMatchObject({ lb: null, text: expect.stringMatching(/is incomplete/) });
+    expect(lean(await put(HD, { anchorage: { basis: "asd", up: 1, source: "test anchorage calculation" } }), here).lb).toBeNull();
+    expect(lean(await put({ ...HD, capacities: [{ direction: "up", lb: 1, duration: 1.6 }] }, { anchorage: { basis: "asd", up: 9000, source: "test anchorage calculation" } }), here)).toMatchObject({ lb: null, text: expect.stringMatching(/is overloaded/) });
+    expect(lean(await put(HD, { chosenFor: "old", anchorage: { basis: "asd", up: 9000, source: "test anchorage calculation" } }), here)).toMatchObject({ lb: null, text: expect.stringMatching(/chosen for other loads/) });
     m = await put({ ...HD, basis: "lrfd", capacities: [{ direction: "up", lb: 9000, timeEffect: 1 }] });
     expect(codes(m)).toContain("basis-mismatch");
     // The same house at strength level: wind and seismic combinations have a time effect factor of 1.0 (NDS Table N3).
@@ -191,4 +268,80 @@ describe("hold-downs", () => {
     expect(lrfd.points[0]!.demands.every((d) => d.basis === "lrfd" && d.duration === null && d.timeEffect === 1)).toBe(true);
     expect(lrfd.status).toBe("ok");
   }, 60_000);
+});
+
+describe("the anchors under a connection or a sill", () => {
+  const aci = (edition: string) => ({ ...asce(edition), determinationId: "det-aci", key: "code_of_record.structural.aci318", title: "ACI 318", value: `ACI 318-${edition.slice(2)}`, inputs: [{ key: "instrument", value: "ACI 318" }, { key: "edition", value: edition }, { key: "source_reference", value: "test record" }] }) as Command;
+  const spec = (sdc: "B" | "D" = "B") => ({
+    concrete: { fc_psi: 3000, lambda: 1, cracked: true, thickness_in: 24, edges_in: { along: [24, 120], across: [24, 24] }, cover_in: 1.5, aggregate_in: 0.75, source: "test" },
+    anchors: { type: "cast_in_headed", diameter_in: 1, embedment_in: 14, stress_area_in2: 0.606, bearing_area_in2: 1.5, fya_psi: 36_000, futa_psi: 58_000, ductile: true, torqued: false, in_shear: 1, source: "test" },
+    seismic: { sdc, source: "test" }, concentric: true,
+  }) as const;
+  const LRFD: ConnectorProduct = { origin: "engineer", model: "TEST-HD", source: "test calculation C-2", use: ["hold_down"], basis: "lrfd", capacities: [{ direction: "up", lb: 90_000, timeEffect: 1 }], fasteners: [{ into: "post", type: "1/4 screw", count: 10 }] };
+  let m: ModelState;
+  let sys = "";
+  let sill = "";
+  const basis = (to: "asd" | "strength") => run(m, (ctx) => { const { id, settings: s } = lateralSystemOf(m.elements, m.elements[sys]!)!; structural.lateralSystem(ctx, { id, diaphragms: s.diaphragms, lines: s.lines, wallTypes: s.wallTypes, options: s.options, basis: { basis: to, source: "test" } }); });
+  const anchor = (on: ModelState, over: object) => run(on, (ctx) => { structural.connectorAnchorage(ctx, setEl(on).id, { id: "A1", at: { connection: "HD" }, anchorage: spec(), ...over }); });
+  const a1 = (on: ModelState) => read(on).anchorages[0]!;
+  beforeAll(async () => {
+    m = apply(await runOn(empty(), lateralHouse), [aci("2019")]);
+    sys = Object.values(m.elements).find((e) => isLateralSystem(e))!.id;
+    const lat = lateralSystemOf(m.elements, m.elements[sys]!)!;
+    const chord = [...lat.chords].filter((c) => c.to.kind === "foundation").sort((a, b) => b.tension - a.tension)[0]!;
+    sill = lat.segments.find((s) => s.counted && s.base.some((b) => b.on.kind === "foundation"))!.id;
+    m = await run(m, (ctx) => { structural.connectors(ctx, { scope: { lateralSystem: sys, duration }, library: { HD: LRFD }, connections: [{ id: "HD", product: "HD", at: { lateral: sys, chords: [chord.from] } }] }); });
+  }, 90_000);
+
+  it("won't turn an ASD uplift into a strength one, and takes stated loads instead", async () => {
+    m = await basis("asd");
+    expect(a1(await anchor(m, {}))).toMatchObject({ status: "incomplete", result: null, open: [expect.stringMatching(/ASD.*None is converted/)] });
+    expect(a1(await anchor(m, { demands: [{ name: "0.9D + W", kind: "wind", tension_lb: 9000, source: "test" }, { name: "0.9D + E", kind: "seismic", tension_lb: 9000, source: "test" }] }))).toMatchObject({ status: "passes", state: "current" });
+    // A stated load can't leave out what the model has.
+    expect(a1(await anchor(m, { demands: [{ name: "W", kind: "wind", along_lb: 900, source: "test" }] }))).toMatchObject({ status: "incomplete", result: null, open: [expect.stringMatching(/0 lb of uplift, less than/)] });
+  });
+  it("requires the same simultaneous strength demand and load kind on the stated anchorage", () => {
+    const base = { name: "E", combination: "E", basis: "lrfd", duration: null, source: "test" } as const;
+    const points = [{ id: "HD", to: { kind: "foundation" }, demands: [{ ...base, direction: "up", lb: 1000 }, { ...base, direction: "along", lb: 800 }] }] as const;
+    const both = { name: "E", kind: "seismic", tension_lb: 1000, along_lb: 800, across_lb: 0, source: "test" } as const;
+    const check = (demands: NonNullable<Parameters<typeof anchorageOf>[1]["demands"]>) => anchorageOf(m.elements, { id: "A", at: { connection: "HD" }, anchorage: spec(), kind: "seismic", demands }, points, null);
+    expect(check([{ ...both, along_lb: 0 }, { ...both, tension_lb: 0 }])).toMatchObject({ status: "incomplete", result: null });
+    expect(check([{ ...both, kind: "wind" }])).toMatchObject({ status: "incomplete", result: null });
+    expect(check([{ ...both, tension_lb: 999.9 }])).toMatchObject({ status: "incomplete", result: null });
+    expect(check([both]).input?.demands).toEqual([both]);
+    expect(check([both]).status).toBe("passes");
+  });
+  it("reads the chord's own strength-level uplift, stands for the anchorage, and goes stale with it", async () => {
+    m = await basis("strength");
+    expect(codes(m)).toContain("anchorage-unverified");
+    // The example has seismic cases too: in SDC D their anchors are 17.10's, so it is incomplete.
+    const d = await anchor(m, { anchorage: spec("D") });
+    expect(a1(d)).toMatchObject({ status: "incomplete", open: [expect.stringMatching(/17\.10/)] });
+    expect(codes(d)).toEqual(expect.arrayContaining(["anchorage-incomplete", "anchorage-unverified"]));
+    const ok = await anchor(m, {});
+    const most = Math.max(...read(ok).connections[0]!.points[0]!.demands.map((x) => x.lb));
+    // 0.75 x 0.606 x 58,000 = 26,361 lb of steel.
+    expect(a1(ok).result!.checks.find((c) => c.key === "steel_tension")!.utilisation).toBeCloseTo(most / 26_361, 4);
+    expect(a1(ok)).toMatchObject({ status: "passes", state: "current" });
+    expect(codes(ok)).not.toContain("anchorage-unverified");
+    expect(read(ok).connections[0]!.status).toBe("ok");
+    expect(read(ok).dependsOn).toContain("det-aci");
+    expect(JSON.stringify(connectorSheetSpec(ok, { template: CONNECTOR_SHEET_ID, subjectId: setEl(ok).id } as never))).toMatch(/Anchors in concrete.*WITHIN/);
+    const more = await run(ok, (ctx) => { const { id, settings: s } = lateralSystemOf(ok.elements, ok.elements[sys]!)!; structural.lateralSystem(ctx, { id, diaphragms: s.diaphragms, lines: s.lines, wallTypes: s.wallTypes, options: { ...s.options, deadFactor: { factor: 0.1, source: "test" } }, basis: s.basis! }); });
+    expect(a1(more).state).toBe("stale");
+    expect(codes(more)).toEqual(expect.arrayContaining(["anchorage-stale", "anchorage-unverified"]));
+    // No edition stands in for the project's.
+    expect(a1(apply(ok, [{ type: "delete_elements", ids: ["det-aci"], policy: "disconnect" } as Command, aci("2025")]))).toMatchObject({ status: "incomplete", state: "stale", result: null });
+  });
+  it("reads a sill's shear from its wall, and gives a guest nothing", async () => {
+    const s = await anchor(m, { id: "S1", at: { sill: [sill] } });
+    const lat = lateralSystemOf(s.elements, s.elements[sys]!)!;
+    const v = Math.max(...lat.demands.filter((d) => d.segmentId === sill).map((d) => d.shear)) / LB;
+    const read1 = read(s).anchorages.find((a) => a.id === "S1")!;
+    // 0.65 x 0.6 x 0.606 x 58,000 = 13,708 lb.
+    expect(read1.result!.checks.find((c) => c.key === "steel_shear")!.utilisation).toBeCloseTo(v / 13_707.7, 3);
+    expect(Object.keys(CONNECTOR_PLAY_VALUES.forClass!.read(setEl(s) as never, s.elements) as object).some((k) => k.includes("anchorages"))).toBe(false);
+    const lost = await anchor(m, { id: "S2", at: { sill: ["not-a-segment"] } });
+    expect(read(lost).anchorages.find((a) => a.id === "S2")).toMatchObject({ status: "incomplete", open: [expect.stringMatching(/not a shear wall segment/), expect.anything()] });
+  });
 });

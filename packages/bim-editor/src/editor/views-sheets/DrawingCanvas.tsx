@@ -9,7 +9,7 @@ import type { SheetTitle } from '../../contracts/building-model/sheet-title'
 import { toast } from 'sonner'
 import { escapeLeavesField, leftFieldHint } from '../escape-step'
 import { CircleHelp, Scan, ChevronDown, Eye, EyeOff, KeyRound, Circle, Cloud, Minus, MousePointer2, MoveHorizontal, PaintBucket, PenTool, Printer, Puzzle, Rainbow, Repeat, Spline, Square, SquareDashed, TableProperties, Tag, Trash2, Type, Hexagon, Waves, Waypoints, ZoomIn, ZoomOut } from 'lucide-react'
-import { DEFAULT_ANNOTATION_CROP_OFFSET_MM, viewPlacement, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, dimensionPoints, drawDimension, elementsOfKind, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints,  tagLines,
+import { gridArcOf, viewPlacement, DEFAULT_ANNOTATION_CROP_OFFSET_MM, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, drawDimension, elementsOfKind, geometryAt, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints,  tagLines,
   tagLinkedDetail,
   formatSeeDetailRef, textBlockToSvg, viewportHasTitle, viewportNorthArrow, viewScaleText, viewTitleLook, viewportTitleLayout, viewportTitleShows, cropForWindow, detailItemBounds, documentIndex, orphanedMarkups, markupOwnerWarning, frameForViewport, modelToPaper, organizationOf, paperDeltaToModel, paperWorkingAngleDeg, paperToModel, planReferenceViews, rectangleLines, sceneToSvg, scaleLabel, sheetViewports, viewCrop, viewOnPaper, viewportOnPaper, LOAD_SUMMARY_TEMPLATE, asElementId, blockFieldChoices, cleanSheetTableGraphics, fieldBlockTemplateProblem, gridHeadKey, layoutGridHeads, visibleViewLevelElements, withGridHeadOffset, renderFieldBlock, type AutoPartMarkHit, type FieldBlockSpec, type DrawingItem, type DrawingShape, type ModelState, type NoteLeader, type NoteParagraph, type Primitive, type RunPoint, type TextBlock, type Rect, type Vec2, type ViewElement, type ViewOnPaper, type ViewProps, type ViewFrame, type Viewport, type ViewportTitle, type ViewBackgrounds, type ElementId, type TagSpec, scheduleViewColumns } from '@permitzip/bim-kernel'
 import { distributionEquipment } from '@permitzip/bim-pack-electrical'
@@ -66,6 +66,7 @@ import {
   annotationBox,
   buildGraphicsSnapIndex,
   dimensionFromDrag,
+  movedDimension,
   nearestSnap,
   nudgeEdits,
   nudgePaperStep,
@@ -208,6 +209,8 @@ interface Props {
   readonly onOpenView: (viewId: string) => void
   /** Jump directly to a sheet (e.g. clicking a section marker `1 / A-201` in paper space opens sheet A-201). */
   readonly onOpenSheet?: (sheetId: string) => void
+  /** Offer keys to the drawing set only while the sheet is idle. */
+  readonly onSheetKey?: (event: KeyboardEvent) => boolean
   readonly onEditSheet?: () => void
   /** Right-hand properties for a detail view (scale etc.), rendered under the selection panel. */
   readonly linkedRecords?: React.ReactNode
@@ -376,7 +379,7 @@ interface PlacedFrame {
 }
 
 /** Sheet editor and detail-view drafting canvas: the printed drawing underneath, interaction on top. */
-export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-slice', privatePartPositionPreview, historyChannel = null, onCompareRedline3D, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onEditSheet, linkedRecords, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printBackgrounds, backgroundNotice, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, pdfProject, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer, suppressHint = false, scalarHeatmap = null }: Props) {
+export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-slice', privatePartPositionPreview, historyChannel = null, onCompareRedline3D, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onSheetKey, onEditSheet, linkedRecords, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printBackgrounds, backgroundNotice, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, pdfProject, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer, suppressHint = false, scalarHeatmap = null }: Props) {
   const [printStatus, setPrintStatus] = useState<HTMLDivElement | null>(null)
   const overlayRef = useRef<SVGSVGElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -449,14 +452,16 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
   })
   const blocks = useMemo(() => new Map<string, TextBlock>((drawn.scene?.textBlocks ?? []).map((b) => [b.itemId, b])), [drawn.scene])
   /** The note or dimension drawn live in the overlay (editing, resizing, moving, or dragging a grip) instead of the static base SVG. */
+  const movedId = drag?.kind === 'items-move' && drag.started && drag.ids.length === 1 ? drag.ids[0] : undefined
+  const movedItem = movedId === undefined ? undefined : model.elements[movedId]
   const liveNoteId =
     noteEdit?.itemId ??
     (drag?.kind === 'note-size' || drag?.kind === 'note-move'
       ? drag.id
-      : drag?.kind === 'grip' && (drag.grip.kind === 'leader-tip' || drag.grip.kind === 'leader-elbow' || drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-point')
+      : drag?.kind === 'grip' && (drag.grip.kind === 'leader-tip' || drag.grip.kind === 'leader-elbow' || drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-text' || drag.grip.kind === 'dim-point')
         ? drag.id
-        : drag?.kind === 'items-move' && drag.started && drag.ids.length === 1 && model.elements[drag.ids[0]!]?.kind === 'drawing_item' && Boolean((model.elements[drag.ids[0]!] as DrawingItem).dim)
-          ? drag.ids[0]!
+        : movedId !== undefined && movedItem?.kind === 'drawing_item' && movedItem.dim
+          ? movedId
           : null)
   const previews = usePdfPreviews(drawn.scene?.images)
   const imageHref = sheetImages?.url
@@ -616,8 +621,8 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     if (!drawn.scene) return []
     const out: Array<{ readonly key: string; readonly href: string; readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = []
     for (let idx = 0; idx < drawn.scene.primitives.length; idx++) {
-      const pr = drawn.scene.primitives[idx]!
-      if (pr.kind !== 'text' || !pr.href) continue
+      const pr = drawn.scene.primitives[idx]
+      if (pr?.kind !== 'text' || !pr.href) continue
       const estW = Math.max(8, pr.text.length * pr.size * 0.65)
       const estH = pr.size * 1.6
       const x = pr.anchor === 'middle' ? pr.at.x - estW / 2 : pr.anchor === 'end' ? pr.at.x - estW : pr.at.x
@@ -630,6 +635,14 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
   const toStored = useCallback((p: Vec2) => (drawFrame ? paperToModel(drawFrame, p) : p), [drawFrame])
   /** The view the drawing tools annotate (the one opened on the sheet, or the open drawing); null on the sheet itself. */
   const annotatedView = active ? active.view : openView
+  // Resolve dimension labels once per drawing, outside pointer and hover updates.
+  const dimensionBoxes = useMemo(() => {
+    const boxes = new Map<string, ReturnType<typeof annotationBox>>()
+    for (const item of items) {
+      if (item.dim) boxes.set(item.id, annotationBox(model, annotatedView, item, toPaperPoint, drawFrame?.scale ?? 1))
+    }
+    return boxes
+  }, [items, model, annotatedView, toPaperPoint, drawFrame])
   /** Paper-mm hit-test box for any drawn item, including expanded structured table blocks and live legends (`scene.itemBounds`). */
   const itemHitBox = useCallback(
     (item: DrawingItem): { x: number; y: number; w: number; h: number } | null => {
@@ -641,9 +654,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         const pt = item.points[0] ? toPaperPoint(item.points[0]) : null
         return pt ? { x: pt.x, y: pt.y, w: 152.4, h: 30 } : null
       }
-      return item.dim || item.tag ? annotationBox(model, annotatedView, item, toPaperPoint) : detailBox(item, toPaperPoint, unitSystemOf(model))
+      if (item.dim) return dimensionBoxes.get(item.id) ?? null
+      return item.tag ? annotationBox(model, annotatedView, item, toPaperPoint) : detailBox(item, toPaperPoint, unitSystemOf(model))
     },
-    [drawn.scene, blocks, model, annotatedView, toPaperPoint],
+    [drawn.scene, blocks, model, annotatedView, toPaperPoint, dimensionBoxes],
   )
   /** Ortho and polar steps start from the working angle as it reads on paper (0 on a sheet or a plan turned to it). */
   const trackBaseDeg = useMemo(() => paperWorkingAngleDeg(model, annotatedView ?? null), [model, annotatedView])
@@ -910,7 +924,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         toast(`${lockMessage(lock, selfActorId)}. You can edit it when that's finished.`)
         return
       }
-      const resolved = resolveNote(item)
+      const resolved = resolveNote(item, unitSystemOf(model))
       const block = blocks.get(item.id)
       if (!resolved || !block) return
       setNoteEdit({
@@ -931,7 +945,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       setSelection({ kind: 'item', id: item.id })
       setTool('select')
     },
-    [canEdit, blockedReason, locks, blocks, setTool, selfActorId],
+    [canEdit, blockedReason, locks, blocks, setTool, selfActorId, model],
   )
 
   /** Save the open note: one create, or one edit (plus a resize if its box changed while open). A refusal keeps the editor open with your text. */
@@ -1185,7 +1199,11 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         return
       }
       // New P-line callout: open CalloutViewDialog with the sketched polygon!
-      const paperBounds = polygonBounds(pts)!
+      const paperBounds = polygonBounds(pts)
+      if (!paperBounds) {
+        toast.error('This callout outline could not be measured. Draw it again.')
+        return
+      }
       const head = toStored({ x: paperBounds.min.x - 8, y: paperBounds.min.y - 8 })
       setPlineSketch(null)
       setCalloutDraft({ a: bounds.min, b: bounds.max, head, polygon: storedPts })
@@ -1272,8 +1290,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
             e.preventDefault()
             setTabPreview(null)
             if (next.mode === 'chain') {
-              setSelection({ kind: 'item', id: next.ids[0]! })
-              setAlsoPicked(next.ids.slice(1))
+              const [first, ...others] = next.ids
+              if (first !== undefined) setSelection({ kind: 'item', id: first })
+              setAlsoPicked(others)
               setChainLocked(true)
               toast(`Selected joined chain of ${next.ids.length} items.`)
             } else {
@@ -1299,7 +1318,8 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
             if (overlapping.length > 1) {
               e.preventDefault()
               const idx = overlapping.findIndex((it) => it.id === selection.id)
-              const nextItem = overlapping[(idx + (e.shiftKey ? overlapping.length - 1 : 1)) % overlapping.length]!
+              const nextItem = overlapping[(idx + (e.shiftKey ? overlapping.length - 1 : 1)) % overlapping.length]
+              if (!nextItem) return
               setAlsoPicked([])
               setChainLocked(false)
               setSelection({ kind: 'item', id: nextItem.id })
@@ -1368,6 +1388,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
           }
         }
       }
+      if (
+        target.kind === 'sheet' && tool === 'select' && !active && !selection && !drag && !placing &&
+        !draft.pending && !scheduleCellEdit && !modelEdit?.selectedIds.length && onSheetKey?.(e)
+      ) return
       const step = plainKey && tool === 'select' && selection?.kind === 'item' ? nudgePaperStep(e.key, e.shiftKey) : null
       if (step) {
         e.preventDefault()
@@ -1470,10 +1494,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       window.removeEventListener('keydown', onLengthKey, true)
       window.removeEventListener('keydown', onKey)
     }
-  }, [drag, setDrag, cancelMarkupSession, noteEdit, tool, setTool, selection, canEdit, send, active, finishEditing, items, editNote, draftInput, draft, selectedIds, selectedViewportIds, modelEdit, boundary, finishBoundary, cancelBoundary, plineSketch, finishPlineSketch, cancelPlineSketch, tracing, placing, modelView, startTagLike, activeAutoMark, tagSpecFromAutoMark, blockedReason, toStored, itemHitBox, target.kind, targetViewId, model, onOpenSheet, markupBrush, hoveredItemId, tabPreview, chainLocked, onCreateSimilar])
+  }, [drag, setDrag, cancelMarkupSession, noteEdit, tool, setTool, selection, canEdit, send, active, finishEditing, items, editNote, draftInput, draft, selectedIds, selectedViewportIds, modelEdit, boundary, finishBoundary, cancelBoundary, plineSketch, finishPlineSketch, cancelPlineSketch, tracing, placing, modelView, startTagLike, activeAutoMark, tagSpecFromAutoMark, blockedReason, toStored, itemHitBox, target.kind, targetViewId, model, onOpenSheet, onSheetKey, scheduleCellEdit, markupBrush, hoveredItemId, tabPreview, chainLocked, onCreateSimilar])
 
   /** Paper point under a pointer event on the overlay or anything in it. */
-  const paperOf = (e: React.PointerEvent<SVGElement>): Vec2 | null => {
+  const paperOf = (e: React.MouseEvent<SVGElement>): Vec2 | null => {
     const root = e.currentTarget instanceof SVGSVGElement ? e.currentTarget : e.currentTarget.ownerSVGElement
     const r = root?.getBoundingClientRect()
     if (!r || r.width === 0) return null
@@ -1544,7 +1568,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       }
       e.preventDefault()
       const currentPts = plineSketch?.points ?? []
-      const prevPt = currentPts.length > 0 ? currentPts[currentPts.length - 1]! : null
+      const prevPt = currentPts[currentPts.length - 1] ?? null
       const orthoOn = draft.settings.ortho || e.shiftKey
       const hit = snapToGraphics(graphicsIndex, at, snapReach, {
         alignRefs: currentPts,
@@ -1552,7 +1576,8 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       })
       const pt = hit?.at ?? at
       const closeReach = 4 / Math.max(zoom, 0.25)
-      if (currentPts.length >= 3 && Math.hypot(pt.x - currentPts[0]!.x, pt.y - currentPts[0]!.y) <= closeReach) {
+      const [firstPt] = currentPts
+      if (firstPt && currentPts.length >= 3 && Math.hypot(pt.x - firstPt.x, pt.y - firstPt.y) <= closeReach) {
         finishPlineSketch(currentPts)
         return
       }
@@ -1710,8 +1735,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         const samples = coalesced && coalesced.length > 0 ? coalesced : [native]
         const handle = liveMarkupRef.current
         if (handle) {
-          for (let i = 0; i < samples.length; i++) {
-            const s = samples[i]!
+          for (const s of samples) {
             handle.appendPoint({ x: (s.clientX - rect.left) * invW, y: (s.clientY - rect.top) * invH })
           }
         }
@@ -1719,8 +1743,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       }
       const atMk: Vec2 = { x: (e.clientX - rect.left) * invW, y: (e.clientY - rect.top) * invH }
       const reach = 3 / Math.max(zoom, 0.25)
-      for (let i = 0; i < visibleSheetMarkups.length; i++) {
-        const m = visibleSheetMarkups[i]!
+      for (const m of visibleSheetMarkups) {
         if (mk.erased.has(m.id)) continue
         if (hitTestMarkupStroke(m, atMk, reach)) {
           mk.erased.add(m.id)
@@ -1756,7 +1779,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     } else if (tagHover) setTagHover(null)
     if (!drag && (plineSketch || (tool === 'callout' && calloutMode === 'pline'))) {
       const currentPts = plineSketch?.points ?? []
-      const prevPt = currentPts.length > 0 ? currentPts[currentPts.length - 1]! : null
+      const prevPt = currentPts[currentPts.length - 1] ?? null
       const orthoOn = draft.settings.ortho || e.shiftKey
       const hit = snapToGraphics(graphicsIndex, at, snapReach, {
         alignRefs: currentPts,
@@ -1785,13 +1808,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         if (drag.grip.kind === 'callout-corner' || drag.grip.kind === 'callout-edge' || drag.grip.kind === 'callout-poly-edge' || drag.grip.kind === 'callout-vertex') {
           const item = items.find((i) => i.id === drag.id)
           const polyPaper = item ? (calloutBoundaryPolygon(item)?.map(toPaperPoint) ?? []) : []
-          const alignRefs =
-            drag.grip.kind === 'callout-vertex' && polyPaper.length >= 3
-              ? [
-                  polyPaper[(drag.grip.index - 1 + polyPaper.length) % polyPaper.length]!,
-                  polyPaper[(drag.grip.index + 1) % polyPaper.length]!,
-                ]
-              : []
+          const before = polyPaper[(drag.grip.index - 1 + polyPaper.length) % polyPaper.length]
+          const after = polyPaper[(drag.grip.index + 1) % polyPaper.length]
+          const alignRefs = drag.grip.kind === 'callout-vertex' && polyPaper.length >= 3 && before && after ? [before, after] : []
           const isAxisEdge = drag.grip.kind === 'callout-edge' || drag.grip.kind === 'callout-poly-edge'
           const hit = snapToGraphics(graphicsIndex, at, snapReach, {
             lockAxis: isAxisEdge ? (drag.grip.axis ?? null) : null,
@@ -1810,7 +1829,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
           setActiveSnap(null)
           setDrag({ ...drag, to: at })
         } else {
-          setDrag({ ...drag, to: drag.grip.kind === 'dim-point' ? (nearestSnap(snaps, at, snapReach)?.at ?? at) : drag.grip.kind === 'dim-offset' ? at : draftInput.constrain(at, null).at })
+          setDrag({ ...drag, to: drag.grip.kind === 'dim-point' ? (nearestSnap(snaps, at, snapReach)?.at ?? at) : drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-text' ? at : draftInput.constrain(at, null).at })
         }
         break
       case 'boundary-edge': {
@@ -1914,8 +1933,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       if (mk.mode === 'erase') {
         const ids = [...mk.erased]
         liveMarkupRef.current?.clearErased()
-        if (ids.length === 1) {
-          send({ type: 'delete_drawing_item', itemId: ids[0]! }, 'erase markup')
+        const [only] = ids
+        if (only !== undefined && ids.length === 1) {
+          send({ type: 'delete_drawing_item', itemId: only }, 'erase markup')
         } else if (ids.length > 1) {
           send(
             {
@@ -1966,10 +1986,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     }
     if (d.kind === 'marquee') {
       if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < MIN_DRAG_MM) return
-      const hits = marqueeHits(items, toPaperPoint, d.a, d.b)
-      if (hits.length > 0) {
-        setSelection({ kind: 'item', id: hits[0]! })
-        setAlsoPicked(hits.slice(1))
+      const [first, ...others] = marqueeHits(items, toPaperPoint, d.a, d.b)
+      if (first !== undefined) {
+        setSelection({ kind: 'item', id: first })
+        setAlsoPicked(others)
       } else {
         setSelection(null)
         setAlsoPicked([])
@@ -1989,7 +2009,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       const item = items.find((i) => i.id === d.id)
       if (!item) return
       if (d.grip.kind === 'tag-head' && item.tag) {
-        const moved = tagElbows.moveCommand(item, toStored(d.to))
+        const moved = tagElbows.moveCommand(item, toStored(d.to), e.shiftKey)
         send(moved.command, moved.label)
         return
       }
@@ -2024,8 +2044,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         const n = b.points.length
         const i0 = d.index
         const i1 = (i0 + 1) % n
-        const p0 = b.points[i0]!
-        const p1 = b.points[i1]!
+        const p0 = b.points[i0]
+        const p1 = b.points[i1]
+        if (!p0 || !p1) return b
         const ex = p1.x - p0.x
         const ey = p1.y - p0.y
         const len = Math.hypot(ex, ey)
@@ -2073,17 +2094,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         }
       }
       if (lone && lone.dim) {
-        const spec = lone.dim
-        const paper = dimensionPoints(model, annotatedView, lone).points.map(toPaperPoint)
-        const [p0, p1] = paper
-        if (p0 && p1 && (spec.kind === 'linear' || spec.kind === 'aligned')) {
-          const dx = p1.x - p0.x
-          const dy = p1.y - p0.y
-          const dist = Math.hypot(dx, dy) || 1
-          const axis = spec.kind === 'aligned' ? { x: dx / dist, y: dy / dist } : spec.direction === 'vertical' ? { x: 0, y: 1 } : { x: 1, y: 0 }
-          const n = { x: -axis.y, y: axis.x }
-          const deltaOffset = (d.to.x - d.from.x) * n.x + (d.to.y - d.from.y) * n.y
-          send({ type: 'update_drawing_item', itemId: lone.id, dim: { ...spec, offsetMm: Math.round((spec.offsetMm + deltaOffset) * 10) / 10 } }, 'move the dimension')
+        const dim = movedDimension(model, annotatedView, lone, toPaperPoint, d.from, d.to)
+        if (dim) {
+          send({ type: 'update_drawing_item', itemId: lone.id, dim }, 'move the dimension')
           return
         }
       }
@@ -2133,7 +2146,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < MIN_DRAG_MM) return
       if (d.shape === 'dimension' && annotatedView) {
         // Snapped ends follow what they landed on; a nearly square drag becomes a horizontal or vertical dimension.
-        const made = dimensionFromDrag({ at: d.a, snap: nearestSnap(snaps, d.a, snapReach) }, { at: d.b, snap: nearestSnap(snaps, d.b, snapReach) })
+        const made = dimensionFromDrag({ at: d.a, snap: nearestSnap(snaps, d.a, snapReach) }, { at: d.b, snap: nearestSnap(snaps, d.b, snapReach) }, toStored)
         const id = newId('dim')
         if (send({ type: 'add_drawing_item', itemId: id, ownerId, shape: 'dimension', points: made.paper.map(toStored), dim: made.dim }, 'add a dimension')) setSelection({ kind: 'item', id })
         return
@@ -2224,6 +2237,8 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
 
   const selectedViewport = selection?.kind === 'viewport' ? placed.find((v) => v.viewport.id === selection.id) ?? null : null
   const selectedItem = selection?.kind === 'item' ? items.find((i) => i.id === selection.id) ?? null : null
+  const selectedCallout = selectedItem?.callout
+  const plineTip = plineSketch?.points[plineSketch.points.length - 1]
   const selectedMarkup = selection?.kind === 'item' ? sheetMarkups.find((m) => m.id === selection.id) ?? null : null
   const reviewMarkup = !active && selectedMarkup && visibleSheetMarkups.includes(selectedMarkup) && alsoPicked.length === 0 ? selectedMarkup : null
   const reviewSheetId = target.kind === 'sheet' ? target.sheetId : null
@@ -2273,7 +2288,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     if (all.length === 0) return []
     const out: Primitive[] = []
     for (let i = 0; i < all.length; i++) {
-      const l = all[i]!
+      const l = geometryAt(all, i)
       let toP = toPaperPoint(l.to)
       let elbowP = l.elbow ? toPaperPoint(l.elbow) : undefined
       if (drag?.kind === 'note-move' || drag?.kind === 'note-size') {
@@ -2303,7 +2318,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
 
   /** Live dimension preview while dragging a dimension body, offset grip, or endpoint grip. */
   const liveDimPrims = useMemo<Primitive[]>(() => {
-    if (drag?.kind === 'grip' && (drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-point')) {
+    if (drag?.kind === 'grip' && (drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-text' || drag.grip.kind === 'dim-point')) {
       const item = items.find((i) => i.id === drag.id)
       if (!item?.dim) return []
       const cmd = gripCommand({
@@ -2331,17 +2346,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     if (drag?.kind === 'items-move' && drag.started && drag.ids.length === 1) {
       const item = items.find((i) => i.id === drag.ids[0])
       if (!item?.dim) return []
-      const spec = item.dim
-      const paper = dimensionPoints(model, annotatedView, item).points.map(toPaperPoint)
-      const [p0, p1] = paper
-      if (!p0 || !p1 || (spec.kind !== 'linear' && spec.kind !== 'aligned')) return []
-      const dx = p1.x - p0.x
-      const dy = p1.y - p0.y
-      const dist = Math.hypot(dx, dy) || 1
-      const axis = spec.kind === 'aligned' ? { x: dx / dist, y: dy / dist } : spec.direction === 'vertical' ? { x: 0, y: 1 } : { x: 1, y: 0 }
-      const n = { x: -axis.y, y: axis.x }
-      const deltaOffset = (drag.to.x - drag.from.x) * n.x + (drag.to.y - drag.from.y) * n.y
-      const previewItem: DrawingItem = { ...item, dim: { ...spec, offsetMm: Math.round((spec.offsetMm + deltaOffset) * 10) / 10 } }
+      const dim = movedDimension(model, annotatedView, item, toPaperPoint, drag.from, drag.to)
+      if (!dim) return []
+      const previewItem: DrawingItem = { ...item, dim }
       const prims: Primitive[] = []
       drawDimension({ model, view: annotatedView, toPaper: toPaperPoint, scale: drawFrame ? drawFrame.scale : 1, prims }, previewItem)
       return prims
@@ -2358,8 +2365,9 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     const resolved = resolveDraftItemClick({ itemId, selectedIds, chainLocked, tabPreview })
     if (resolved.committedPreview) {
       setTabPreview(null)
-      setSelection({ kind: 'item', id: resolved.ids[0]! })
-      setAlsoPicked(resolved.ids.slice(1))
+      const [first, ...others] = resolved.ids
+      if (first !== undefined) setSelection({ kind: 'item', id: first })
+      setAlsoPicked(others)
       setChainLocked(true)
     } else if (!resolved.chainLocked && resolved.ids.length === 1) {
       setTabPreview(null)
@@ -2465,9 +2473,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         }
         if (e.shiftKey && selection?.kind === 'viewport') {
           if (entry.viewport.id === selection.id) {
-            if (alsoViewports.length > 0) {
-              setSelection({ kind: 'viewport', id: alsoViewports[0]! })
-              setAlsoViewports(alsoViewports.slice(1))
+            const [first, ...others] = alsoViewports
+            if (first !== undefined) {
+              setSelection({ kind: 'viewport', id: first })
+              setAlsoViewports(others)
             }
           } else {
             setAlsoViewports((cur) => (cur.includes(entry.viewport.id) ? cur.filter((id) => id !== entry.viewport.id) : [...cur, entry.viewport.id]))
@@ -2724,14 +2733,14 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
               if (mode === 'rect' && plineSketch?.itemId === null) cancelPlineSketch()
             }}
             calloutActions={
-              !boundary && !plineSketch && tool === 'select' && selectedItem?.shape === 'callout' && selectedItem.callout && alsoPicked.length === 0
+              !boundary && !plineSketch && tool === 'select' && selectedItem?.shape === 'callout' && selectedCallout && alsoPicked.length === 0
                 ? {
-                    isPolygon: Boolean(selectedItem.callout.boundary && selectedItem.callout.boundary.length >= 3),
+                    isPolygon: Boolean(selectedCallout.boundary && selectedCallout.boundary.length >= 3),
                     canEdit,
                     onEditBoundary: () => startBoundary(selectedItem.id),
                     onSketchNew: () => startCalloutPlineSketch(selectedItem.id),
-                    ...(selectedItem.callout.boundary && selectedItem.callout.boundary.length >= 3 ? { onResetRect: () => resetCalloutRectangle(selectedItem.id) } : {}),
-                    onOpenView: () => onOpenView(selectedItem.callout!.viewId),
+                    ...(selectedCallout.boundary && selectedCallout.boundary.length >= 3 ? { onResetRect: () => resetCalloutRectangle(selectedItem.id) } : {}),
+                    onOpenView: () => onOpenView(selectedCallout.viewId),
                   }
                 : null
             }
@@ -3067,9 +3076,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                           if (e.shiftKey && selection?.kind === 'item') {
                             e.stopPropagation()
                             if (item.id === selection.id) {
-                              if (alsoPicked.length > 0) {
-                                setSelection({ kind: 'item', id: alsoPicked[0]! })
-                                setAlsoPicked(alsoPicked.slice(1))
+                              const [first, ...others] = alsoPicked
+                              if (first !== undefined) {
+                                setSelection({ kind: 'item', id: first })
+                                setAlsoPicked(others)
                               }
                             } else {
                               setAlsoPicked((cur) => (cur.includes(item.id) ? cur.filter((id) => id !== item.id) : [...cur, item.id]))
@@ -3092,16 +3102,18 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                       />
                     )
                   }
-                  if (item.shape === 'callout' && item.callout) {
+                  const { callout } = item
+                  if (item.shape === 'callout' && callout) {
                     if (calloutsLocked) return null
                     const poly = calloutBoundaryPolygon(item)
                     if (!poly || poly.length < 3) return null
                     const paperPoly = poly.map(toPaperPoint)
-                    const headPaper = item.points[2] ? toPaperPoint(item.points[2]) : paperPoly[0]!
+                    const headPaper = item.points[2] ? toPaperPoint(item.points[2]) : paperPoly[0]
+                    if (!headPaper) return null
                     const selected = selectedIds.includes(item.id)
-                    const isPoly = Boolean(item.callout.boundary && item.callout.boundary.length >= 3)
+                    const isPoly = Boolean(callout.boundary && callout.boundary.length >= 3)
                     const hitStrokeW = Math.max(2.6, 4.0 / Math.max(zoom, 0.25))
-                    const headInfo = calloutHead(model, item.callout)
+                    const headInfo = calloutHead(model, callout)
                     return (
                       <g
                         key={item.id}
@@ -3161,7 +3173,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                           onDoubleClick={(e) => {
                             if (tool !== 'select') return
                             e.stopPropagation()
-                            onOpenView(item.callout!.viewId)
+                            onOpenView(callout.viewId)
                           }}
                         >
                           <title>{`${headInfo.top}/${headInfo.bottom} ${headInfo.viewName} — Click to select; double-click bubble to open view`}</title>
@@ -3384,10 +3396,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                     if (drag?.kind === 'boundary-edge' && n >= 3) {
                       edgeI0 = drag.index
                       edgeI1 = (edgeI0 + 1) % n
-                      const ep0 = boundary.points[edgeI0]!
-                      const ep1 = boundary.points[edgeI1]!
-                      const ex = ep1.x - ep0.x
-                      const ey = ep1.y - ep0.y
+                      const ep0 = boundary.points[edgeI0]
+                      const ep1 = boundary.points[edgeI1]
+                      const ex = ep0 && ep1 ? ep1.x - ep0.x : 0
+                      const ey = ep0 && ep1 ? ep1.y - ep0.y : 0
                       const elen = Math.hypot(ex, ey)
                       if (elen > 1e-3) {
                         const nx = -ey / elen
@@ -3600,10 +3612,10 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                       strokeDasharray="3 1.5"
                     />
                   )}
-                  {plineSketch.points.length >= 1 && plineSketch.hover && (
+                  {plineTip && plineSketch.hover && (
                     <line
-                      x1={plineSketch.points[plineSketch.points.length - 1]!.x}
-                      y1={plineSketch.points[plineSketch.points.length - 1]!.y}
+                      x1={plineTip.x}
+                      y1={plineTip.y}
                       x2={plineSketch.hover.x}
                       y2={plineSketch.hover.y}
                       stroke={PRIMARY}
@@ -4312,7 +4324,8 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
     (d: FieldBlockDraft) => renderFieldBlock(model, { template: d.template, ...(d.title ? { title: d.title } : {}), ...(d.subjectId ? { subjectId: asElementId(d.subjectId) } : {}) }),
     [model],
   )
-  if (block.calc) {
+  const { calc } = block
+  if (calc) {
     return (
       <CalcBlockProperties
         item={item}
@@ -4327,7 +4340,7 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
               type: 'edit_field_block',
               itemId: item.id,
               calc: {
-                template: block.calc!.template,
+                template: calc.template,
                 ...(Object.keys(nextOptions).length > 0 ? { options: { ...nextOptions } } : {}),
               },
             },
@@ -4433,6 +4446,7 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
         ...(merged.riseDropDetail !== undefined ? { riseDropDetail: merged.riseDropDetail } : {}),
         ...(merged.includeParts !== undefined ? { includeParts: merged.includeParts } : {}),
         ...(merged.includeCategories && merged.includeCategories.length > 0 ? { includeCategories: [...merged.includeCategories] } : {}),
+        ...(merged.excludeSystemIds && merged.excludeSystemIds.length > 0 ? { excludeSystemIds: [...merged.excludeSystemIds] } : {}),
         ...(merged.excludeCategories && merged.excludeCategories.length > 0 ? { excludeCategories: [...merged.excludeCategories] } : {}),
         ...(merged.showQuantities !== undefined ? { showQuantities: merged.showQuantities } : {}),
         ...(merged.groupBy !== undefined ? { groupBy: merged.groupBy } : {}),
@@ -4620,6 +4634,18 @@ function FieldBlockPanel({ item, block, model, canEdit, blockedReason, send, fre
               placeholder="e.g. fixture, equipment, valve"
               defaultValue={(leg.includeCategories ?? []).join(', ')}
               onBlur={(e) => updateLegend({ includeCategories: parseCsv(e.target.value) }, 'set legend included categories')}
+              className="h-7 text-xs"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="legend-exclude-systems" className="text-xs font-normal text-muted-foreground">Exclude system IDs (CSV)</Label>
+            <Input
+              id="legend-exclude-systems"
+              type="text"
+              disabled={!canEdit}
+              placeholder="e.g. study-water, sample-air"
+              defaultValue={(leg.excludeSystemIds ?? []).join(', ')}
+              onBlur={(e) => updateLegend({ excludeSystemIds: parseCsv(e.target.value) }, 'set legend excluded systems')}
               className="h-7 text-xs"
             />
           </div>
@@ -5321,6 +5347,8 @@ function SectionMarkerLinks({
       const pending: Array<{ readonly g: (typeof allGrids)[number]; readonly geo: NonNullable<ReturnType<typeof gridBubbleEndpoints>>; readonly levelId: string }> = []
       for (const g of allGrids) {
         if (!shown.has(g.id)) continue
+        // These drags write straight ends. An arc is picked and selected like any element, and redrawn from its centre and radius.
+        if (gridArcOf(g)) continue
         const geo = gridBubbleEndpoints(g.start, g.end, frame.scale, bMin, bMax, (pt) => modelToPaper(frame, pt), view.props?.gridHeadOffsetsMm?.[g.id])
         if (!geo) continue
         pending.push({ g, geo, levelId: g.placement?.kind === 'line' ? g.placement.levelId : firstLevel })
@@ -5721,6 +5749,7 @@ function SectionMarkerLinks({
 
       {/* Revit sheet viewport titles: drag title block to move anywhere on sheet, drag right-end blue dot to resize title line, click back-ref bubble to jump back */}
       {viewportTitles.map((vt) => {
+        const { backRef } = vt
         const draggingTitle = drag?.kind === 'vp-title' && drag.id === vt.viewport.id
         const draggingRule = drag?.kind === 'vp-rule' && drag.id === vt.viewport.id
         const draggingNorth = drag?.kind === 'vp-north' && drag.id === vt.viewport.id
@@ -5811,7 +5840,7 @@ function SectionMarkerLinks({
             )}
 
             {/* Back-reference circle (`1 / A-101`): click jumps straight back to referencing sheet; drag moves title */}
-            {vt.backRef && shown.number && (
+            {backRef && shown.number && (
               <circle
                 cx={bubbleCenter.x + dx}
                 cy={bubbleCenter.y + dy}
@@ -5824,8 +5853,8 @@ function SectionMarkerLinks({
                   e.stopPropagation()
                   const pt = paperOf(e)
                   if (!pt || !canEdit) {
-                    if (onOpenSheet) onOpenSheet(vt.backRef!.sheetId)
-                    else onOpenView(vt.backRef!.sourceViewId)
+                    if (onOpenSheet) onOpenSheet(backRef.sheetId)
+                    else onOpenView(backRef.sourceViewId)
                     return
                   }
                   e.currentTarget.setPointerCapture(e.pointerId)
@@ -5846,8 +5875,8 @@ function SectionMarkerLinks({
                   const deltaY = drag.curPaper.y - drag.originPaper.y
                   setDrag(null)
                   if (!wasMoved) {
-                    if (onOpenSheet) onOpenSheet(vt.backRef!.sheetId)
-                    else onOpenView(vt.backRef!.sourceViewId)
+                    if (onOpenSheet) onOpenSheet(backRef.sheetId)
+                    else onOpenView(backRef.sourceViewId)
                     return
                   }
                   const curOff = vt.layout.titleOffsetMm
@@ -6161,7 +6190,8 @@ function SectionMarkerLinks({
                           }
                         })
                         .filter((step): step is NonNullable<typeof step> => step !== null)
-                      if (steps.length === 1) submit(steps[0]!, `Adjust Grid ${g.label}`)
+                      const [only] = steps
+                      if (only && steps.length === 1) submit(only, `Adjust Grid ${g.label}`)
                       else if (steps.length > 1) submit({ type: 'batch_edits', label: `Adjust aligned grids (${g.label})`, commands: steps }, `Adjust aligned grids`)
                     }}
                     onLostPointerCapture={() => setDrag(null)}

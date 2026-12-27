@@ -35,7 +35,7 @@ import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./pro
 import { commandDigest } from "./command-digest";
 import { decideWithUpgrades } from "./upgrade-policy";
 import { SCHEDULE_SERVER_TYPES, type ScheduleClientMessage, type ScheduleServerMessage } from "./schedules/protocol";
-import { BRANCH_SERVER_TYPES, BRANCHES_DISCARD_CHANGES_FEATURE, BRANCHES_MERGE_INTO_FEATURE, BRANCHES_SESSIONS_FEATURE, HISTORY_REVISION_READS_FEATURE, HISTORY_UNDO_READS_FEATURE, type BranchClientMessage, type BranchServerMessage } from "./branches/protocol";
+import { BRANCH_SERVER_TYPES, BRANCHES_DISCARD_CHANGES_FEATURE, BRANCHES_MERGE_INTO_FEATURE, MERGE_SELECTION_FEATURE, BRANCHES_SESSIONS_FEATURE, HISTORY_REVISION_READS_FEATURE, HISTORY_UNDO_READS_FEATURE, type BranchClientMessage, type BranchServerMessage } from "./branches/protocol";
 import { HISTORY_COVERAGE_READ_FEATURE } from "./branches/coverage";
 import { MERGE_FEATURE, type MergeClientMessage, type MergeServerMessage } from "./merge/messages";
 import { QUANTITY_DELTA_FEATURE, type QuantityDeltaRequest, type QuantityDeltaServerMessage } from "./delta/messages";
@@ -202,6 +202,11 @@ function presenceFor(server: Protocol | undefined, activity: Presence["activity"
   if (activity.walk.round && !peerHas(server, PROTOCOL_FEATURES.walkRound)) {
     const { round: _round, ...alone } = activity.walk;
     return presenceFor(server, { ...activity, walk: alone });
+  }
+  if (!peerHas(server, PROTOCOL_FEATURES.walkOrderedUses) && (activity.walk.orderedWalk || activity.walk.history || activity.walk.historyPage || activity.walk.historyRequest || activity.walk.action?.order || activity.walk.states?.some(s => s.ordered))) {
+    const { orderedWalk: _orderedWalk, history: _history, historyPage: _historyPage, historyRequest: _historyRequest, action, states, ...walk } = activity.walk;
+    const legacy = action && (({ order: _order, ...rest }) => rest)(action);
+    return presenceFor(server, { ...activity, walk: { ...walk, ...(legacy ? { action: legacy } : {}), ...(states ? { states: states.map(({ ordered: _ordered, ...state }) => state) } : {}) } });
   }
   const { states, action, ...walk } = activity.walk;
   if (!peerHas(server, PROTOCOL_FEATURES.walkUses)) {
@@ -502,6 +507,9 @@ export class SyncClient implements SyncAdapter {
    * refusal arrives as a `request_refused` answer, not a rejection.
    */
   request(msg: BranchRequest, timeoutMs = BRANCH_REQUEST_TIMEOUT_MS): Promise<BranchServerMessage> {
+    if (msg.type === "branch_merge_into" && msg.includeIds !== undefined && !peerHas(this.serverProtocol, MERGE_SELECTION_FEATURE)) {
+      return Promise.resolve({ type: "request_refused", requestId: "", reason: "This server cannot merge selected elements. Upgrade it before using includeIds." });
+    }
     // Older clients assume every listed branch lands on Main.
     const request = msg.type === "branch_list" && this.mergeIntoAvailable() ? { includeNested: true, ...msg } : msg;
     return this.ask(request, timeoutMs, isBranchAnswer);
@@ -677,10 +685,11 @@ export class SyncClient implements SyncAdapter {
           msg.branch !== undefined &&
           priorWelcomedBase.modelId === msg.branch.modelId &&
           priorWelcomedBase.baseRevision !== msg.branch.baseRevision;
-        if (msg.actor) {
-          this.actor = msg.actor;
-          this.pending = this.pending.map((req) => ({ ...req, actor: msg.actor! }));
-          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor: msg.actor });
+        const { actor } = msg;
+        if (actor) {
+          this.actor = actor;
+          this.pending = this.pending.map((req) => ({ ...req, actor }));
+          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor });
         }
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         const heldRevision = this.confirmed?.revision;
@@ -727,7 +736,10 @@ export class SyncClient implements SyncAdapter {
       case "model_access":
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         if (this.markReceiptOnly(msg.canWrite)) {
-          for (const key of this.receiptOnly) this.readReceipt(this.submitted.get(key)!);
+          for (const key of this.receiptOnly) {
+            const request = this.submitted.get(key);
+            if (request) this.readReceipt(request);
+          }
           this.emitView();
           this.emitSaveState();
         }

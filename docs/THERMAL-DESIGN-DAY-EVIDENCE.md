@@ -132,6 +132,10 @@ thermal.runEnergyPlus(ctx, { hvacMode: "auto", stagedUnits: ["RTU-1"], writeback
   off times. Free cooling comes before compressors. A humid room gets
   subcooling on a cooling call and hot gas reheat without one. Outdoor air stays
   at its stated minimum.
+- Give the subcooling table for the stages the unit dries with. When it starts at
+  stage 2, a cooling call in a humid room runs both compressors at stage 2
+  airflow, and stays in subcooling however warm the room is. When stage 1 has
+  one too, stage 1 dries, and a call for stage 2 cooling ends the drying.
 - Everything comes from `thermal.unitOperatingModel`, and capacity from the
   unit's published tables. A missing differential, minimum time, stage delay,
   humidity setpoint or release, or economizer limit stops the run, and the
@@ -140,6 +144,11 @@ thermal.runEnergyPlus(ctx, { hvacMode: "auto", stagedUnits: ["RTU-1"], writeback
   per hour, room temperature and humidity, unmet hours, outdoor air against the
   need, and hours a table was held at its edge. Its `notes` say what the
   simulation leaves out.
+- A room on the unit's zone with an exhaust grille, and no supply diffuser while
+  the unit's diffusers are in other rooms, gets no supply air here or in an
+  ordinary `hvacMode: "auto"` run. It keeps its own loads, with no thermostat and
+  no design load. The exhaust and the transfer air into it are not modelled, and
+  a warning says so.
 - It runs design days in one-minute steps. A two-room building takes about 0.7 s
   and 0.4 MB of results for each day, and a 21-zone one about 4.5 s. The thermal
   worker stops at 60 s (300 s at most) and returns up to 4 MB, so a weather-file

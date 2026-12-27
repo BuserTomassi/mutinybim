@@ -2,7 +2,8 @@
 import { LB_N, PLF_N_PER_MM } from "./lateral-demand";
 import { alongOf, notRectangular, type LateralDirection } from "./lateral-geometry";
 import type { CapacityCheck, ForceKind, LateralDiaphragm, LateralFinding, LateralLine, LateralSegment, LateralSystemRead } from "./lateral-from-model";
-import { cantileverDeflection, conditionsRefusal, diaphragmConditions, diaphragmDeflection, OPEN_FRONT_EXEMPT_FT, wallCapacity, wallConditions, wallDeflection } from "./sdpws";
+import { distributionIn } from "./lateral-settings";
+import { cantileverDeflection, conditionsRefusal, diaphragmConditions, diaphragmDeflection, ftaoDeflection, OPEN_FRONT_EXEMPT_FT, wallCapacity, wallConditions, wallDeflection } from "./sdpws";
 
 /**
  * What a lateral system's stories are held to beyond wall by wall: SDPWS-2021
@@ -53,7 +54,10 @@ const most = (xs: readonly number[]) => xs.reduce((m, x) => Math.max(m, x), 0);
 
 /** A counted segment's deflection for a unit shear, or why it has none. */
 export function segmentDeflection(s: LateralSegment, wall: Parameters<typeof wallDeflection>[0], vPlf: number): ReturnType<typeof wallDeflection> {
-  if (s.whole?.method === "ftao") return { ok: false, missing: ["an equation SDPWS does not give for force transfer around openings: work it out by rational analysis"] };
+  if (s.whole?.method === "ftao") {
+    const force = (vPlf * s.effectiveMm) / FT;
+    return ftaoDeflection(wall, { hFt: s.heightMm / FT, sillFt: s.whole.sillMm / FT, piers: s.whole.pieces.map((p) => ({ bFt: p.counts / FT, vPlf: force * (p.shearPerUnit ?? 0) })) });
+  }
   // §4.3.4.2: a perforated wall by the same equation, on vmax and the summed lengths of its segments.
   return wallDeflection(wall, { vPlf, hFt: s.heightMm / FT, bFt: (s.whole?.method === "perforated" ? s.whole.sumBMm : s.lengthMm) / FT });
 }
@@ -126,7 +130,7 @@ export function storyDesign(input: Input): { readonly capacity: readonly Capacit
           const over = all.filter((s) => s.from === null || s.to === null);
           const parts: { walls: number; diaphragm: number; where: string }[] = sup.map((l) => ({ walls: at(l), diaphragm: 0, where: `line ${l.id}` }));
           const [e0, e1] = [Math.min(first.position, ...over.map((s) => s.c0)), Math.max(last.position, ...over.map((s) => s.c1))];
-          if (d.distribution === "rigid") {
+          if (distributionIn(d, c) === "rigid") {
             const [a, b] = [carried(e0), carried(e1)];
             if (a + b > 0) ratio = Math.max(a, b) / ((a + b) / 2);
           } else {
@@ -142,7 +146,7 @@ export function storyDesign(input: Input): { readonly capacity: readonly Capacit
             const edge = low ? s.c0 : s.c1;
             const r = cantilever(d, dir, s, c.id);
             if (typeof r === "string") why = r;
-            else parts.push({ walls: d.distribution === "rigid" ? Math.max(0, carried(edge)) : at(low ? first : last), diaphragm: r, where: `the open edge past line ${low ? first.id : last.id}` });
+            else parts.push({ walls: distributionIn(d, c) === "rigid" ? Math.max(0, carried(edge)) : at(low ? first : last), diaphragm: r, where: `the open edge past line ${low ? first.id : last.id}` });
           }
           if (!why) {
             const top = parts.reduce((m, p) => (p.walls + p.diaphragm > m.walls + m.diaphragm ? p : m));
@@ -150,7 +154,7 @@ export function storyDesign(input: Input): { readonly capacity: readonly Capacit
           }
         }
         if (best) drifts.push({ diaphragmId: d.id, caseId: c.id, kind: c.kind, dir, heightIn: height, torsionRatio: ratio, ...best });
-        if (c.kind === "seismic" && d.distribution === "rigid") {
+        if (c.kind === "seismic" && distributionIn(d, c) === "rigid") {
           const k = `${d.id}|${dir}`;
           const was = torsional.get(k);
           const now = why ?? (c.torsion === 0 ? "no accidental eccentricity is stated for this rigid diaphragm (ASCE 7 12.8.4.2)" : ratio !== null && ratio > TORSION + 1e-9 ? "irregular" : "regular");
@@ -280,7 +284,7 @@ export function storyDesign(input: Input): { readonly capacity: readonly Capacit
         const w = wallOf(s);
         if (!w) return `line ${l.id} states an allowable, not an SDPWS assembly`;
         const unfit = conditionsRefusal(wallConditions(w, { heightFt: s.heightMm / FT, sdc }));
-        const cap = wallCapacity(w, { basis: basis ?? "asd", kind: "seismic", aspect: s.whole ? 1 : s.aspect, sharesLine: l.segments.filter((x) => x.counted).length > 1 });
+        const cap = wallCapacity(w, { basis: basis ?? "asd", kind: "seismic", aspect: s.whole ? 1 : s.aspect, sharesLine: l.segments.filter((x) => x.counted).length > 1, whole: !!s.whole, sdc });
         if (unfit || !cap.ok) return `line ${l.id}: ${unfit ?? (cap.ok ? "" : cap.why)}`;
         sum += (cap.plf * s.effectiveMm) / FT;
       }

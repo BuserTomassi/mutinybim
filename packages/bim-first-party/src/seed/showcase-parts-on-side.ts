@@ -23,6 +23,9 @@ import { referenceSurfaceContacts, type Command, type ModelState, type PartTypeD
  * - HB-1: a block on a plinth with an opening cut through it and a pipe running through
  *   the opening, clear all round. The clash checks read the block's solid, so
  *   none is reported; read as its box, the opening would count as solid.
+ * - RP-1: a sloped roof panel, 900 x 1200 x 50 mm, rising 400 mm, with a
+ *   230 mm round hole cut plumb through it for the pipe RP-2. The pipe is
+ *   inside the panel's box and clear of the panel, so no clash is reported.
  * - CP-1, CP-2: one shallow panel type with a wiring space off its top face,
  *   CP-1 on its side and CP-2 turned over. The space turns with the panel: the
  *   plan dashes it beside CP-1, and it is under CP-2. A pipe runs 75 mm over
@@ -61,8 +64,10 @@ export const PARTS_ON_SIDE_PANEL_PIPE = "g909-panel-pipe-s1";
 /** The corner pipe's system: kept off P-101's water riser diagram. */
 export const PARTS_ON_SIDE_SYSTEM = "g909-dcw";
 
+/** The three corners of the L's two inside faces. */
+const L_INNER: readonly [[number, number], [number, number], [number, number]] = [[150, -300], [150, 150], [600, 150]];
 /** The L outline as its type stands: on its side, x is height above its base and y is across. */
-const L_OUTLINE: [number, number][] = [[0, -300], [150, -300], [150, 150], [600, 150], [600, 300], [0, 300]];
+const L_OUTLINE: [number, number][] = [[0, -300], ...L_INNER, [600, 300], [0, 300]];
 /** The sleeper's cross-section, as the importer stores it: x its height above its foot, y across from its middle. */
 const SLEEPER: [number, number][] = [[0, -130], [0, 130], [180, 110], [180, -110]];
 
@@ -171,6 +176,55 @@ function hollowBlock(): PartTypeDefinition {
   };
 }
 
+export const PARTS_ON_SIDE_ROOF_PANEL = "g909-roof-panel";
+/** RP-1's hole: 230 mm round, in the middle of the panel. The pipe in it is 150 mm. */
+export const PARTS_ON_SIDE_HOLE_MM = 230;
+
+const fixedCircle = (id: string, radius: number): Sketch => ({
+  id, name: id, plane: "base",
+  points: [{ id: "center", u: 0, v: 0 }],
+  entities: [{ id: "rim", kind: "circle", center: "center", radius }],
+  constraints: [{ kind: "fix", point: "center", u: 0, v: 0 }],
+});
+
+/** A sloped panel with a hole for a pipe: a loft along y, cut plumb by a circle, as the kit's `loft` and `cut` write it. */
+export function cutSlopedPanel(): PartTypeDefinition {
+  const end = (id: string, plane: string, up: number): Sketch => {
+    const corners: [number, number][] = [[-450, up], [450, up], [450, up + 50], [-450, up + 50]];
+    return {
+      id, name: id, plane,
+      points: corners.map(([u, v], i) => ({ id: `p${i + 1}`, u, v })),
+      entities: corners.map((_, i) => ({ kind: "line", id: `e${i + 1}`, a: `p${i + 1}`, b: `p${((i + 1) % 4) + 1}` })),
+      constraints: corners.map(([u, v], i) => ({ kind: "fix", point: `p${i + 1}`, u, v })),
+    };
+  };
+  return {
+    familyName: "Sloped roof panel", typeName: "900 x 1200, 230 mm hole", category: "generic",
+    typeParams: [], typeValues: {}, instanceParams: [], connectors: [],
+    geometry: [], symbol: [], tagFields: ["mark"], source: { kind: "script", key: "showcase-g909" },
+    model: {
+      schema: 2, id: "cut-sloped-panel", planDisplay: "model", symbols: [], types: [],
+      referencePlanes: [{ id: "low", name: "Low end", axis: "y", offset: -600 }, { id: "high", name: "High end", axis: "y", offset: 600 }],
+      sketches: [end("a", "low", 0), end("b", "high", 400), fixedCircle("hole", PARTS_ON_SIDE_HOLE_MM / 2)],
+      profiles: [...["a", "b"].map((id) => ({ id, name: id, sketch: id, outer: { edges: ["e1", "e2", "e3", "e4"] } })), { id: "hole", name: "Hole", sketch: "hole", outer: { edges: ["rim"] } }],
+      features: [
+        { kind: "loft", id: "panel", name: "Panel", operation: "join", profiles: ["a", "b"] },
+        { kind: "extrude", id: "cut", name: "Pipe hole", operation: "cut", profile: "hole", start: -50, end: 500 },
+      ],
+    },
+  };
+}
+
+/** The 150 mm pipe that stands in RP-1's hole. */
+function pipeInHole(): PartTypeDefinition {
+  return {
+    familyName: "Vent pipe", typeName: "150 mm", category: "generic",
+    typeParams: [], typeValues: {}, instanceParams: [], connectors: [],
+    geometry: [{ kind: "cylinder", center: [0, 0, 400], axis: "z", radius: 75, height: 800 }], symbol: [{ kind: "circle", center: [0, 0], radius: 75 }],
+    tagFields: ["mark"], source: { kind: "script", key: "showcase-g909" },
+  };
+}
+
 /** A shallow panel, drawn lying on its back, with a wiring space off its top face a little longer than its housing. */
 export const PARTS_ON_SIDE_PANEL_TYPE: PartTypeDefinition = {
   familyName: "Sample shallow panel", typeName: "600 x 300 x 80", category: "generic",
@@ -196,7 +250,7 @@ function cappedPipe(idPrefix: string, elevationMm: number, from: Vec2, to: Vec2,
   ];
 }
 
-/** The L unit, the two sleepers, the pipe in the L's open corner, the sloping bar, the transition, the block with a pipe through it and the two turned panels. */
+/** The L unit, the two sleepers, the pipe in the L's open corner, the sloping bar, the transition, the block with a pipe through it, the two turned panels and the cut roof panel with its pipe. */
 export function showcasePartsOnSide(): readonly Command[] {
   return [
     { type: "place_part", partId: "g909-bar", typeId: "g909-bar-type", partType: slopingBar(), levelId: "L1", position: at(500, 600), offsetMm: 160, mark: "B-1" },
@@ -215,15 +269,17 @@ export function showcasePartsOnSide(): readonly Command[] {
     { type: "place_part", partId: PARTS_ON_SIDE_PANELS.turnedOver, typeId: "g909-panel-type", levelId: "L1", position: at(4000, 700), offsetMm: 600, mount: "turned_over", mark: "CP-2" },
     // 155 mm above both points: inside the wiring space of the type as drawn (80 to 230), clear of both as placed.
     ...cappedPipe("g909-panel-pipe", 755, at(4155, -450), at(4155, 1000)),
+    // North of the block: the panel's box is x 3850 to 4750, y 3190 to 4390.
+    { type: "place_part", partId: PARTS_ON_SIDE_ROOF_PANEL, typeId: "g909-roof-panel-type", partType: cutSlopedPanel(), levelId: "L1", position: at(4300, 3790), offsetMm: 200, mark: "RP-1" },
+    { type: "place_part", partId: "g909-roof-pipe", typeId: "g909-roof-pipe-type", partType: pipeInHole(), levelId: "L1", position: at(4300, 3790), mark: "RP-2" },
   ];
 }
 
 /** Check just the two inside faces of LU-1, as if supplied without thickness. */
 function innerFaceCheck() {
   const pt = (x: number, y: number, z: number) => ({ ...at(x, y), z });
-  const faces = [1, 2].flatMap(i => {
-    const [za, ya] = L_OUTLINE[i]!;
-    const [zb, yb] = L_OUTLINE[i + 1]!;
+  const [low, inside, far] = L_INNER;
+  const faces = ([[low, inside], [inside, far]] as const).flatMap(([[za, ya], [zb, yb]]) => {
     const a = pt(0, ya, za), b = pt(2000, ya, za), c = pt(2000, yb, zb), d = pt(0, yb, zb);
     return [[a, b, c], [a, c, d]];
   });
@@ -304,7 +360,8 @@ export function showcasePartsOnSideSheet(model: ModelState): readonly Command[] 
         { runs: [{ text: "7. HB-1: THE PIPE RUNS THROUGH THE OPENING CUT IN THE BLOCK, CLEAR OF IT, SO NO CLASH IS REPORTED. SCRIPTS AND THE CLASH REPORT READ THE SAME SOLID." }] },
         { runs: [{ text: "8. IN 3D A PART HIDES ITS OWN FAR SIDE: LU-1'S UPSTAND HIDES THE FOOT BEHIND IT, AND HB-1'S JAMB HIDES THE FAR END OF ITS OPENING." }] },
         { runs: [{ text: "9. CP-1 IS ON ITS SIDE AND CP-2 TURNED OVER. THE WIRING SPACE DRAWN OFF THEIR TOP FACE (DASHED) TURNED WITH THEM: BESIDE CP-1, UNDER CP-2. THE PIPE OVER BOTH IS CLEAR OF IT." }] },
-        { runs: [{ text: "10. SYNTHETIC DEMONSTRATION PARTS, NOT FOR CONSTRUCTION." }] },
+        { runs: [{ text: "10. RP-1 SLOPES AND HAS A 230 MM HOLE. THE 150 MM PIPE RP-2 STANDS IN THE HOLE, INSIDE THE PANEL'S BOX, SO NO CLASH IS REPORTED. THE SAVED MODEL IS CHECKED AS THE SAME SHAPE AS A PREVIEW." }] },
+        { runs: [{ text: "11. SYNTHETIC DEMONSTRATION PARTS, NOT FOR CONSTRUCTION." }] },
       ],
     },
   ];

@@ -162,3 +162,21 @@ it("refuses an acceptance with a panel's hold-down unstated", async () => {
   const one = await frame({ ...full, panels: [sheathed({ holdDown: undefined })] });
   await expect(run(one.model, (ctx) => structural.acceptSteelWall(ctx, one.set))).rejects.toThrow(/hold-down/i);
 });
+
+it("checks a seismic panel only under a recorded AISI S400-15", async () => {
+  const quake = { ...full, panels: [sheathed({ basis: "seismic" })] };
+  const lrfd = { method: "LRFD" };
+  const record = (model: ModelState, edition: string) => run(model, (ctx) => ctx.edit({
+    type: "record_determination", determinationId: "det-s400", subject: { kind: "model" }, key: "code_of_record.structural.aisi_s400", title: "AISI S400", value: `AISI S400-${edition}`,
+    inputs: [{ key: "instrument", value: "AISI S400" }, { key: "edition", value: edition }, { key: "source_reference", value: "Synthetic test record" }], reasoning: "Synthetic.", decidedBy: "Test", decidedAt: "2026-12-26T00:00:00Z", edition, confidence: "high",
+  }));
+  const bare = await frame(quake, lrfd);
+  expect(row(bare.info, "Sheathed panel")).toMatchObject({ status: "not_checked", checks: [], why: expect.stringMatching(/no AISI S400 Code of Record/) });
+  // Only the panel waits for it: the studs are S100's and S240's.
+  expect(row(bare.info, "Studs").status).not.toBe("not_checked");
+  expect(row(await read(await record(bare.model, "2020"), bare.set), "Sheathed panel").why).toMatch(/S400/);
+  const checked = row(await read(await record(bare.model, "2015"), bare.set), "Sheathed panel");
+  expect(checked.checks.some((c) => c.clause.startsWith("S400-15"))).toBe(true);
+  // A wind panel never asks for it.
+  expect(row((await frame(full)).info, "Sheathed panel").status).toBe("ok");
+});

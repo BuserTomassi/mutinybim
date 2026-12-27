@@ -51,9 +51,10 @@ const SOUTH: NonNullable<CfsWallSettingsInput["systems"]> = {
   uplift: { combination: "0.6D + 0.6W", source: SYN, studLb: 120, headerPlf: 60, offAnchorIn: 4, screws: { size: "No. 10", diameterIn: 0.19, nominalShearLb: 1400, count: 2, edgeIn: 0.6, source: SYN }, opening: { headerTieLb: 500, holdDownLb: 900, kingNetAreaIn2: 0.3, source: SYN } },
   anchors: { spacingMm: 32 * IN, shearLb: 900, tensionLb: 1200, bearingLb: 4000, source: SYN },
   panels: [{
-    kind: "strap", name: "A", fromMm: BAY[0], toMm: BAY[1], shearLb: 300, combination: "0.6D + 0.6W", loadSource: SYN, basis: "other", strap: { widthIn: 2, thicknessIn: 0.0451, fyKsi: 33, fuKsi: 45, faces: 1, source: SYN }, strapEnd: { kind: "welded", availableLb: 2500, source: SYN },
+    kind: "strap", name: "A", fromMm: BAY[0], toMm: BAY[1], shearLb: 200, combination: "0.6D + 0.6W", loadSource: SYN, basis: "other", strap: { widthIn: 2, thicknessIn: 0.0451, fyKsi: 33, fuKsi: 45, faces: 1, source: SYN }, strapEnd: { kind: "welded", availableLb: 2500, source: SYN },
     frame: { topInertiaIn4: 0.05, topAreaIn2: 0.48, holdDownHeightIn: 10, source: SYN }, chord: { count: 1, gravityLb: 500, leastGravityLb: 300, lyIn: 48, ltIn: 48, bracingSource: SYN, end: { kind: "connector", source: SYN } },
     holdDown: { availableLb: 3500, stretchIn: 0.1, source: SYN }, shearAnchorage: { availableLb: 1500, source: SYN }, drift: { amplify: 1, limitIn: 0.54, source: SYN },
+    above: { overturningLb: 200, source: SYN },
   }],
 };
 type Ends = readonly [readonly [number, number], readonly [number, number]];
@@ -139,7 +140,7 @@ export function showcaseSteelFramingSheet(): readonly Command[] {
         "2. STRENGTH IS WORKED OUT BY AISI S100-16 (EFFECTIVE WIDTH METHOD): LOCAL, DISTORTIONAL AND GLOBAL BUCKLING, SHEAR AND BENDING AT PUNCHOUTS, STUD ENDS IN TRACK, AND DEFLECTION. ANOTHER EDITION, OR NONE RECORDED, IS NOT CHECKED.",
         "3. THE WEST WALL IS WOOD. STEEL TRACK AND WOOD PLATES BUTT AT THE CORNERS AND ARE NEVER LAPPED.",
         "4. BRIDGING COUNTS AS BRACING ONLY FOR THE STRENGTH, STIFFNESS AND ANCHORAGE STATED FOR IT.",
-        "5. PASSING MEMBERS DO NOT MAKE A FINISHED DESIGN. THE SOUTH WALL'S TRACK, HEADERS, UPLIFT, ANCHORS AND STRAPPED BAY ARE WORKED OUT FROM THE WALL AS WELL, FROM STATED LOADS AND CONNECTION STRENGTHS. THE OTHER WALLS LEAVE UPLIFT AND THE LATERAL SYSTEM OPEN.",
+        "5. PASSING MEMBERS DO NOT MAKE A FINISHED DESIGN. THE SOUTH WALL'S TRACK, HEADERS, UPLIFT, ANCHORS AND STRAPPED BAY ARE WORKED OUT FROM THE WALL AS WELL, FROM STATED LOADS AND CONNECTION STRENGTHS. ITS CHORDS AND HOLD-DOWN ALSO TAKE WHAT A STATED WALL ABOVE BRINGS. THE OTHER WALLS LEAVE UPLIFT AND THE LATERAL SYSTEM OPEN.",
         "SYNTHETIC LOADS AND STRENGTHS. NOT FOR CONSTRUCTION.",
       ].map((text) => ({ runs: [{ text }] }))],
     } as Command,

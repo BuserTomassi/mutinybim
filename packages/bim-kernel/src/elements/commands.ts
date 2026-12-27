@@ -49,8 +49,10 @@ import { usablesOf } from "../use/usable";
 import { OPENING_CUT_KEYS, OPENING_SHAPE_KEY, OPENING_SILL_KEY, OPENING_VOID_ROW, hasOpeningCut, hostLineOf, openingCutValuesProblem, openingHoleProblem, openingHoleSpan, openingSillMm, openingWallFit, roundOpening } from "../hosting/rows";
 import { hostedIds } from "../qto/hosted";
 import { asElementId, KNOWN_LOCK_STATES, type BimElement, type Component, type ElementId, type ElementTypeElement, type ElementTypeSize, type ModelState, type Opening, type ParamValue, type PartInstance, type SlabEdgeThickening, type Vec2 } from "../types";
+import { GRIDS_ARC_FEATURE } from "./create-feature";
+import { gridArcOf, gridArcOfPath, gridArcProblem } from "../datums/grid-curve";
 import { coreElementName, ELEMENT_CORE_KINDS, ELEMENT_TYPES_FEATURE, elementCoreWritable, elementName, FITTING_FINISH_FEATURE, peerReads, isClassifiedElement, isCoreElement, type ClassifiedElement, type CoreElement, type ElementCoreKind } from "./feature";
-import { checkedKindPlacement, checkSurfaceBindings, createCommandSchemas, executeCreateCommand, isCreateCommand, surfaceBindingSchema, toBinding } from "./create";
+import { ARC_GRID_OLDER_SERVER, checkedKindPlacement, checkSurfaceBindings, createCommandSchemas, executeCreateCommand, isCreateCommand, surfaceBindingSchema, toBinding } from "./create";
 import { withLockChange } from "./lock";
 import { upgradeToElementCore } from "./upgrade";
 import { sectionParameterDetailedBy, sectionParameterFor } from "./section-parameter-point";
@@ -907,6 +909,17 @@ function checkPlacement(reader: TrackedReader, el: CoreElement, p: GeometricPlac
   if ((p.kind === "line" || p.kind === "point") && p.topLevelId !== undefined && reader.find(asElementId(p.topLevelId))?.kind !== "level") refuse("element_not_found", `${name}'s top level ${p.topLevelId} isn't a level in this model`, [el.id]);
   if (p.kind === "line") checkSurfaceBindings(reader, el.kind, name, el.id, p);
   if (p.kind === "line" && sameVec(p.start, p.end)) refuse("invalid_value", `${name} would start and end at the same point`, [el.id]);
+  if (p.kind === "path" && el.kind === "grid") {
+    const arc = gridArcOfPath(p);
+    if (arc) {
+      if (!peerReads(GRIDS_ARC_FEATURE)) refuse("invalid_value", ARC_GRID_OLDER_SERVER, [el.id]);
+      const problem = gridArcProblem({ center: arc.center, radiusMm: arc.radiusMm, startAngleDeg: arc.startAngle * 180 / Math.PI, sweepDeg: arc.sweep * 180 / Math.PI }, unitSystemOf(reader.model));
+      if (problem) refuse("invalid_value", problem, [el.id]);
+    } else {
+      if (p.segments.length !== 1 || p.segments[0]?.kind !== "line") refuse("unsupported_geometry", `${name} can't follow that path: a grid line is one straight line or one circular arc`, [el.id]);
+      if (sameVec(p.start, pathEnd(p))) refuse("invalid_value", `${name} would start and end at the same point`, [el.id]);
+    }
+  }
   if (p.kind === "path" && p.profile) {
     for (let i = 1; i < p.profile.length; i++) {
       const a = p.profile[i - 1];
@@ -1030,6 +1043,11 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
       working[el.id] = next;
       touched.push(el.id);
     };
+    // Values set explicitly, one per key (`values.<key>`): a competing write to the same key conflicts, other keys merge.
+    const valueWrites: AuthoredWrite[] = [];
+    const authorValues = (id: string, changes: Readonly<Record<string, ParamValue | null>>): void => {
+      for (const [k, v] of Object.entries(changes)) valueWrites.push({ elementId: asElementId(id), field: `values.${k}`, value: v });
+    };
     if (command.type === "create_element_type") return createElementType(reader, working, command);
     if (isCreateCommand(command)) return executeCreateCommand(reader, working, command);
     if (isLineEndCommand(command)) return executeLineEndCommand(reader, working, command);
@@ -1074,27 +1092,28 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         const dims = { widthMm: roundDim(spec.widthMm), depthMm: roundDim(spec.depthMm), profile, ...(spec.bottomWidthMm !== undefined ? { bottomWidthMm: roundDim(spec.bottomWidthMm) } : {}) } as const;
         const problem = edgeThickeningDimensionProblem(dims, units);
         if (problem) refuse("invalid_value", `${name}'s edge thickening ${command.thickeningId}: ${problem}`, [slab.id]);
-        let run = at >= 0 ? list[at]!.run : null;
+        let run = list[at]?.run ?? null;
         if (spec.edge !== undefined) {
           const bound = runFromStoredEdges(base.outline, spec.edge, spec.edgeCount ?? 1);
           if (typeof bound === "string") refuse("invalid_value", `${name}'s edge thickening ${command.thickeningId}: ${bound}`, [slab.id]);
           run = bound;
         }
         if (!run) refuse("invalid_value", `${name}'s edge thickening ${command.thickeningId} is new: say which edge it follows with edge`, [slab.id]);
-        next = { id: command.thickeningId, run, ...dims };
+        const changed: SlabEdgeThickening = { id: command.thickeningId, run, ...dims };
+        next = changed;
         if (at >= 0) list[at] = next;
         else if (list.length >= EDGE_THICKENINGS_MAX) refuse("invalid_value", `${name} already has ${EDGE_THICKENINGS_MAX} edge thickenings`, [slab.id]);
         else list.push(next);
         // It must fit: dormant at once means its edge is gone, it is too wide, or it overlaps another band.
         const after = readSlabEdgeThickenings({ ...base, edgeThickenings: list }, units);
-        const bad = after.dormant.find((d) => d.thickening.id === next!.id);
+        const bad = after.dormant.find((d) => d.thickening.id === changed.id);
         if (bad) refuse("invalid_value", `${name}'s edge thickening ${next.id} can't be drawn: ${bad.reason}`, [slab.id]);
       }
       // Whatever worked before still must: an edit may not quietly switch another thickening off.
       const was = readSlabEdgeThickenings(base, units).resolved;
       const now = readSlabEdgeThickenings({ ...base, edgeThickenings: list }, units);
-      const lost = was.find((r) => now.dormant.some((d) => d.thickening.id === r.thickening.id));
-      if (lost) refuse("invalid_value", `${name}'s edge thickening ${lost.thickening.id} would stop fitting after this change: ${now.dormant.find((d) => d.thickening.id === lost.thickening.id)!.reason}`, [slab.id]);
+      const lost = was.map((r) => now.dormant.find((d) => d.thickening.id === r.thickening.id)).find((d) => d !== undefined);
+      if (lost) refuse("invalid_value", `${name}'s edge thickening ${lost.thickening.id} would stop fitting after this change: ${lost.reason}`, [slab.id]);
       if (list.length > 0) write(slab, { ...base, edgeThickenings: list });
       else {
         const { edgeThickenings: _was, ...plain } = base;
@@ -1287,6 +1306,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
               else values[k] = v;
             }
             write(el, { ...el, values });
+            authorValues(el.id, effValues);
             continue;
           }
           if (el.kind === "run_fitting") {
@@ -1315,6 +1335,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
             }
             const next = Object.keys(values).length === 0 ? without(raw as never, "values") : { ...raw, values };
             write(el as never, next as never);
+            authorValues(el.id, effValues);
             continue;
           }
           const base = current(el);
@@ -1357,6 +1378,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
           } else if (next.kind === "element_type" && sill !== undefined && next.values?.[OPENING_SILL_KEY] !== base.values?.[OPENING_SILL_KEY]) {
             changedSillTypes.add(next.id);
           }
+          authorValues(el.id, effValues);
         }
         // Choosing a section on a type chooses it for the members that take it from the type: it replaces their own
         // outlines too, as the same edit on a member does (undo brings them back).
@@ -1448,6 +1470,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         if (!el) refuse("element_not_found", `${command.elementId} doesn't exist`);
         const base = current(el);
         if (command.placement === null) {
+          if (el.kind === "grid" && gridArcOf(el)) refuse("unsupported_geometry", `${coreElementName(el)} is drawn on an arc, and its placement is that arc; place it on another arc or on a line instead`, [el.id]);
           write(el, without(base, "placement"));
           summary = `Cleared the placement of ${coreElementName(el)}`;
           break;
@@ -1523,7 +1546,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         return withLockChange(touched, () => finish(reader, working, touched, [], () => [], { summary: [summary] }));
       }
     }
-    return finish(reader, working, touched, [], () => [], { summary: [summary] });
+    return finish(reader, working, touched, valueWrites, () => [], { summary: [summary] });
   });
 }
 

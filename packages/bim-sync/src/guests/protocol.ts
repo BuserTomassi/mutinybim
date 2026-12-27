@@ -1,5 +1,5 @@
 import { sentOf, type Actor, type BimElement, type Decided, type ModelState } from "@permitzip/bim-kernel";
-import { readClientMessage, type ClientMessage, type Presence, type ServerMessage, type WalkInteraction, type WalkRoundMessage, type WalkState } from "../protocol";
+import { readClientMessage, type ClientMessage, type Presence, type ServerMessage, type WalkInside, type WalkInteraction, type WalkRoundMessage, type WalkState } from "../protocol";
 import type { Protocol } from "../protocol-version";
 import type { MeetingAct } from "../meetings/protocol";
 
@@ -49,11 +49,13 @@ export type GuestRead = { readonly ok: true; readonly message: GuestClientMessag
 
 type Walk = NonNullable<Extract<Presence["activity"], { kind: "idle" }>["walk"]>;
 /** What people walking tell each other, to a guest and from one. A field added to a walk doesn't compile until somebody decides it here. */
-const WALK: Decided<Walk> = { x: true, y: true, z: true, yaw: true, pitch: true, eyeHeight: true, stance: true, avatar: true, action: true, point: true, round: true, climb: true, states: true };
-const ACTION: Decided<WalkInteraction> = { id: true, kind: true, use: true, value: true, seq: true, reached: true };
-const STATE: Decided<WalkState> = { id: true, use: true, value: true, drive: true };
+const WALK: Decided<Walk> = { x: true, y: true, z: true, yaw: true, pitch: true, eyeHeight: true, stance: true, avatar: true, action: true, point: true, round: true, climb: true, inside: true, states: true, orderedWalk: true, history: true, historyPage: true, historyRequest: true };
+const ACTION: Decided<WalkInteraction> = { id: true, kind: true, use: true, value: true, seq: true, reached: true, order: true, elapsedMs: true };
+const STATE: Decided<WalkState> = { id: true, use: true, value: true, drive: true, ordered: true };
 /** The server never reads what is said of a round. Every page checks it as anything else from outside. */
 const ROUND: Decided<WalkRoundMessage> = { id: true, runs: true, said: true };
+/** A spot and a way to look. What stands there each page reads from the copy it has. */
+const INSIDE: Decided<WalkInside> = { x: true, y: true, z: true, dx: true, dy: true, dz: true };
 const states = (from: readonly WalkState[]): WalkState[] => from.map((one) => sentOf(one, STATE));
 
 /** The walk of an idle person, and nothing else they are doing. Null when they are doing something else. */
@@ -66,8 +68,29 @@ export function walkOnly({ activity }: Presence): Presence["activity"] | null {
     if (walk.action.reached) walk.action.reached = states(walk.action.reached);
   }
   if (walk.states) walk.states = states(walk.states);
+  if (walk.history) walk.history = walk.history.map((action) => {
+    const a = sentOf(action, ACTION);
+    if (a.reached) a.reached = states(a.reached);
+    return a;
+  });
   if (walk.round) walk.round = sentOf(walk.round, ROUND);
+  if (walk.inside) walk.inside = sentOf(walk.inside, INSIDE);
   return { kind: "idle", walk };
+}
+
+/** The same walk without a word about things guests don't have: what a member uses may be hidden from them. */
+export function walkAmong(activity: Presence["activity"], has: (id: string) => boolean): Presence["activity"] {
+  if (activity.kind !== "idle" || !activity.walk) return activity;
+  const { action, states: stood, ...walk } = activity.walk;
+  const kept = stood?.filter(({ id }) => has(id));
+  return {
+    kind: "idle",
+    walk: {
+      ...walk,
+      ...(action && has(action.id) ? { action: action.reached ? { ...action, reached: action.reached.filter(({ id }) => has(id)) } : action } : {}),
+      ...(kept?.length ? { states: kept } : {}),
+    },
+  };
 }
 
 /** A guest's own walk, with only so many things said about what they used. */
@@ -116,7 +139,7 @@ export type GuestOut = keyof typeof GUEST_OUT;
 
 /** What the host that lets guests in gives the hub, and hears back from it. */
 export interface GuestLink {
-  /** The view they start in. Null, or one the model doesn't have: the view it keeps for guests. */
+  /** Null requests the saved arrival or default model. An unavailable explicit view fails closed. */
   readonly startViewId: string | null;
   /** The meeting's host took this one out. Nothing is left of them here but their connection. */
   removed(connectionId: string): void;

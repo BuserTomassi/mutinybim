@@ -5,12 +5,12 @@ import type { MeetingEvent, MeetingPerson, MeetingServerMessage } from "../meeti
 import type { Presence, ServerMessage } from "../protocol";
 import type { Protocol } from "../protocol-version";
 import { GuestsClosed, PlayCopies, type PlayCopiesPort } from "./play-copies";
-import { GUEST_NOT_UNDERSTOOD, GUEST_OUT, GUEST_UNAVAILABLE, nameForGuests, readGuestMessage, walkOnly, type GuestAct, type GuestOut, type GuestServerMessage } from "./protocol";
+import { GUEST_NOT_UNDERSTOOD, GUEST_OUT, GUEST_UNAVAILABLE, nameForGuests, readGuestMessage, walkAmong, walkOnly, type GuestAct, type GuestOut, type GuestServerMessage } from "./protocol";
 
 /** What guests share with everyone else on the model: the walk and the meeting. Nothing else of the hub is within reach here. */
 export interface GuestRoomPort extends Pick<PlayCopiesPort, "head"> {
   readonly protocol: Protocol;
-  walk(id: string, presence: Presence): void;
+  walk(id: string, presence: Presence): void | Promise<void>;
   meet(id: string, act: GuestAct): void;
   meetingStatus(): MeetingServerMessage;
   /** How long the link that let them in has left. */
@@ -44,11 +44,11 @@ interface Guest {
 const waiting = ({ conn }: Guest): number => conn.waitingBytes?.() ?? 0;
 
 /** An account's id means nothing to a guest and could be looked up elsewhere. The connection says who is who. */
-function presenceForGuests({ presence, connectionId, guest }: Extract<ServerMessage, { type: "presence" }>): GuestServerMessage | null {
+function presenceForGuests({ presence, connectionId, guest }: Extract<ServerMessage, { type: "presence" }>, has: (id: string) => boolean): GuestServerMessage | null {
   const activity = walkOnly(presence);
   return activity && {
     type: "presence", connectionId, ...(guest ? { guest } : {}),
-    presence: { actor: { id: connectionId, kind: "human", name: nameForGuests(presence.actor.name) }, activity },
+    presence: { actor: { id: connectionId, kind: "human", name: nameForGuests(presence.actor.name) }, activity: walkAmong(activity, has) },
   };
 }
 
@@ -159,7 +159,7 @@ export class GuestRoom {
     this.catchUp(guest, now);
     const read = readGuestMessage(raw);
     if (read.ok && read.message.type === "presence") {
-      if (guest.greeted && guest.spent.poses.take(now)) this.port.walk(conn.id, { ...read.message.presence, actor: guest.actor });
+      if (guest.greeted && guest.spent.poses.take(now)) return this.port.walk(conn.id, { ...read.message.presence, actor: guest.actor });
       return;
     }
     if (!guest.spent.others.take(now)) return;
@@ -223,7 +223,7 @@ export class GuestRoom {
     if (!guest?.greeted) return;
     // The next position says it all again.
     if (message.type === "presence" && waiting(guest) > BEHIND_BYTES) return;
-    const told = message.type === "presence" ? presenceForGuests(message) : message.type === "left" ? { type: message.type, connectionId: message.connectionId } : meetingForGuests(message);
+    const told = message.type === "presence" ? presenceForGuests(message, (one) => this.copies.has(one)) : message.type === "left" ? { type: message.type, connectionId: message.connectionId } : meetingForGuests(message);
     if (told) this.tell(guest, told);
   }
 

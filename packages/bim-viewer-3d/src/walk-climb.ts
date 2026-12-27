@@ -86,25 +86,29 @@ export interface Ledge {
   readonly on: THREE.Object3D;
 }
 
-/** The ledge in front of a climber with room to stand on it, or null. At most 45 rays, and one or two where there is no ledge. */
-export function findLedge(index: ColliderSpatialIndex, body: Climber, { minY, maxY }: LedgeRange): Ledge | null {
+/** The ledge in front of a climber with room to stand on it, or null. At most 45 rays, and one or two where there is no ledge. Off something that leans, they step past its top when there is room to: 15 more. */
+export function findLedge(index: ColliderSpatialIndex, body: Climber, { minY, maxY }: LedgeRange, leans?: Leans): Ledge | null {
   const { x, z, dir, radiusM, eyeHeightM } = body;
-  const near = index.forRays(x, z, radiusM + 1);
-  if (near.length === 0 || maxY <= minY) return null;
+  if (maxY <= minY) return null;
+  const near = index.forRays(x, z, radiusM + (leans ? 2 : 1)).filter((o) => o !== leans?.body);
+  if (near.length === 0) return null;
   const standing = eyeHeightM + HEAD_M;
-  for (const past of LEDGE_REACH_M) {
-    const reach = radiusM + past;
+  const ledgeAt = (reach: number): Ledge | null => {
     const px = x + dir.x * reach;
     const pz = z + dir.z * reach;
     const top = cast(near, px, maxY + 0.01, pz, DOWN, maxY - minY + 0.01)[0];
-    if (!top || !facesUp(top)) continue;
+    if (!top || !facesUp(top)) return null;
     const { y } = top.point;
     // Both feet, then the whole body, then the way up and over.
-    if (!standsAt(near, px, y, pz, eyeHeightM, radiusM)) continue;
-    if (!clear(near, x, body.footY + eyeHeightM * 0.6, z, UP, y + standing - body.footY - eyeHeightM * 0.6)) continue;
+    if (!standsAt(near, px, y, pz, eyeHeightM, radiusM)) return null;
+    if (!clear(near, x, body.footY + eyeHeightM * 0.6, z, UP, y + standing - body.footY - eyeHeightM * 0.6)) return null;
     FACING.set(dir.x, 0, dir.z);
-    if ([0.1, 0.55, 1.06, eyeHeightM].some((up) => !clear(near, x, y + up, z, FACING, reach + SOLE_M))) continue;
+    if ([0.1, 0.55, 1.06, eyeHeightM].some((up) => !clear(near, x, y + up, z, FACING, reach + SOLE_M))) return null;
     return { at: new THREE.Vector3(px, y, pz), on: colliderSource(top.object).object };
+  };
+  for (const further of LEDGE_REACH_M) {
+    const ledge = ledgeAt(radiusM + further);
+    if (ledge) return (leans && ledgeAt(aheadOf(body, leans, ledge.at.y + standing) + radiusM)) ?? ledge;
   }
   return null;
 }
@@ -131,6 +135,20 @@ export function findRoom(near: THREE.Object3D[], spot: THREE.Vector3, from: THRE
 export interface ClimbedPart {
   /** What a hand near this point holds, when the part says. Absent: whatever is in reach there, by its shape. */
   hold?(near: THREE.Vector3): HandHold | null;
+  /** It leans: a climber goes forward as they go up, and holds its sides. */
+  readonly leans?: Leans;
+}
+
+export interface Leans {
+  /** The way they face who climb it, level and one metre long. */
+  readonly forward: Readonly<THREE.Vector3>;
+  /** How far forward it goes for each metre up. */
+  readonly perM: number;
+  /** A point on its middle line. */
+  readonly middle: Readonly<THREE.Vector3>;
+  readonly halfWidth: number;
+  /** What is met of it. Whoever climbs it steps off past this. */
+  readonly body: THREE.Object3D;
 }
 
 /** Further than this and they have lost their place. */
@@ -242,6 +260,22 @@ function roomBeside(near: THREE.Object3D[], body: Climber, aside: number, forwar
   }));
 }
 
+const facesAlong = ({ dir }: Climber, { forward }: Leans) => dir.x * forward.x + dir.z * forward.z;
+/** How far ahead of the climber its middle line is at that height. */
+const aheadOf = ({ x, z, dir }: Climber, { middle, perM }: Leans, y: number) => (middle.x - x) * dir.x + (middle.z - z) * dir.z + (y - middle.y) * perM;
+/** How far to the climber's right its middle line is. */
+const asideOf = ({ x, z, dir }: Climber, { middle }: Leans) => (z - middle.z) * dir.x - (x - middle.x) * dir.z;
+
+/** Something that leans up to the edge in front of someone, from the other side: how far off it is. One ray. */
+export function findLeanBeyond(index: ColliderSpatialIndex, body: Climber, climbable: Climbable | undefined): { readonly distance: number; readonly leans: Leans } | null {
+  const { x, z, dir, footY, radiusM } = body;
+  // Its top leans over them, and stops them that much sooner than its foot would.
+  const far = radiusM + 0.5;
+  const face = cast(index.forRays(x, z, far), x, footY + 0.5, z, FACING.set(dir.x, 0, dir.z), far)[0];
+  const part = face && climbable?.(face, RAY);
+  return face && part && part !== true && part.leans && facesAlong(body, part.leans) < -0.5 ? { distance: face.distance, leans: part.leans } : null;
+}
+
 /** Rungs straight ahead, or a climbable face there or within a hand's breadth of it with room to get in front of it, or null. At most 63 rays, and 27 where nothing is off to one side. */
 export function findHold(index: ColliderSpatialIndex, body: Climber, climbable?: Climbable, far = body.radiusM + 0.2): Hold | null {
   const { x, z, dir, footY } = body;
@@ -251,6 +285,8 @@ export function findHold(index: ColliderSpatialIndex, body: Climber, climbable?:
     const from = beside(body, aside + MIDDLE_M, 0, 0);
     const face = cast(near, from.x, footY + 1, from.z, FACING.set(dir.x, 0, dir.z), far)[0];
     const part = face && climbable(face, RAY);
+    // They go to its middle, wherever they first met it. One whose line is behind their feet, they have climbed.
+    if (part && part !== true && part.leans) return facesAlong(body, part.leans) > 0 && aheadOf(body, part.leans, footY) > 0 ? { distance: face.distance, aside: asideOf(body, part.leans), rungs: false, part } : null;
     if (part && (aside === 0 || roomBeside(near, body, aside, Math.max(0, face.distance - HOLD_DISTANCE_M)))) return { distance: face.distance, aside, rungs: false, ...(part === true ? {} : { part }) };
   }
   // One pitch of the run, scanned finely enough that no rung falls between two rays.
@@ -322,6 +358,11 @@ export function handhold(index: ColliderSpatialIndex, body: Climber, hold: Hold,
     }
     // With nothing of its own to hold after all, a hand feels for its shape.
     if (held) return null;
+  }
+  if (hold.part?.leans) {
+    const { perM, halfWidth } = hold.part.leans;
+    const y = free(want) ? want : level;
+    return take(body, side * halfWidth, hold.distance + (y - body.footY - 1) * perM, 0.05, y - 1, y + 1, y, [side * halfWidth - 0.02, side * halfWidth + 0.02]);
   }
   const near = index.forRays(body.x, body.z, hold.distance + 0.5);
   for (const apart of HANDS_APART_M) {

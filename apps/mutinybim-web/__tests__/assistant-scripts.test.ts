@@ -2313,7 +2313,7 @@ test.each([
       expect(landed?.revision).toBe(branchBefore.revision + 1);
       expect(landed?.elements["approved-level"]).toMatchObject({ kind: "level", name: "Approved Level", elevationMm: 4200 });
       const finished = await fetch(base + approvalUrl, { headers: { cookie: sam } });
-      expect(await finished.text()).toContain("Approved and sent again by your assistant.");
+      expect(await finished.text()).toContain("Approved and applied by your assistant.");
     }
   } finally {
     await retry.close();
@@ -2439,9 +2439,10 @@ async function proposalFixture() {
     return await response.json() as Body;
   };
   const listed = async () => (await merges({ action: "list" })).proposals as Body[];
-  const client = await connect(await signInAssistant(author));
+  const access = await signInAssistant(author);
+  const client = await connect(access);
   const viewerClient = await connect(await signInAssistant(viewer), () => "accept");
-  return { author, principal, baseId, branchId, branch, modelId, merges, listed, client, viewerClient };
+  return { author, principal, baseId, branchId, branch, modelId, merges, listed, client, viewerClient, access };
 }
 
 test("a hosted merge preview shows the editor's findings before submission and distinguishes a repaired branch", async () => {
@@ -2480,6 +2481,123 @@ test("a hosted merge preview shows the editor's findings before submission and d
     expect(await run(client, "propose")).toMatchObject({ status: "previewed", nothing_changed: true,
       proposal: { refreshes: id, check_results: { revision: branchHead + 1, complete: true, total: 0, top: [] } } });
     expect((await merges({ action: "pullGet", id })).pull).toMatchObject({ branchHead });
+  } finally { branch.close(); await Promise.all([client.close(), viewerClient.close()]); }
+}, 180_000);
+
+test("a proposal whose checks outlast the call answers pending, and the same call reads the one run or checks a newer save", async () => {
+  await app?.close();
+  await start(60_000, 1);
+  const { modelId, branch, listed, client, viewerClient } = await proposalFixture();
+  const level = (elevationMm: number, key: string) => branch.edit({ type: "create_level", levelId: key, name: `Level ${key}`, elevationMm }, { idempotencyKey: key });
+  const propose = () => call(client, "bim_run_script", { project_id: HOSTED_PROJECT_ID, model_id: modelId, script: { reads: {}, source:
+    'import { defineScript, branches } from "@permitzip/bim-script"; export default defineScript({ kind: "layout", reads: {}, parameters: {}, run(ctx) { branches.proposeMerge(ctx, { summary: "Ready" }); } });' } });
+  const ended = async () => {
+    for (;;) {
+      const answer = await propose();
+      if (answer.status !== "pending") return answer;
+      await new Promise((later) => setTimeout(later, 200));
+    }
+  };
+  try {
+    expect(await level(3600, "annex-level")).toMatchObject({ status: "saved" });
+    const pending = await propose();
+    expect(pending).toMatchObject({ status: "pending", waiting_for: "branch_checks", run_id: expect.any(String) });
+    expect(pending).not.toHaveProperty("apply_with");
+    expect(await ended()).toMatchObject({ status: "previewed", run_id: pending.run_id, proposal: { check_results: { complete: true } } });
+
+    // Saved after the checks were asked for: the answer is about the newer revision.
+    expect(await propose()).toMatchObject({ status: "pending" });
+    await new Promise((later) => setTimeout(later, 1_000));
+    const saved = await level(7200, "attic-level");
+    if (saved.status !== "saved") throw new Error("Not saved");
+    expect(await ended()).toMatchObject({ status: "previewed", proposal: { branch_head: saved.revision, check_results: { revision: saved.revision, complete: true } } });
+    expect(await listed()).toEqual([]);
+  } finally { branch.close(); await Promise.all([client.close(), viewerClient.close()]); }
+}, 180_000);
+
+test("a reconnected assistant can finish an explicit proposal preview without sharing its other script runs", async () => {
+  await app?.close();
+  await start(60_000, 1);
+  const { author, access, baseId, branchId, branch, listed, client, viewerClient } = await proposalFixture();
+  const target = { project_id: HOSTED_PROJECT_ID, model_id: baseId, branch: branchId };
+  const source = 'import { defineScript, branches } from "@permitzip/bim-script"; export default defineScript({ kind: "layout", reads: {}, parameters: {}, run(ctx) { branches.proposeMerge(ctx, { summary: "New level" }); } });';
+  const again = await connect(access);
+  const otherGrant = await connect(await signInAssistant(author));
+  try {
+    expect(await branch.edit({ type: "create_level", levelId: "upper", name: "Upper", elevationMm: 3600 },
+      { idempotencyKey: "upper-level" })).toMatchObject({ status: "saved" });
+    const checked = await call(client, "bim_check_output", { ...target, script: { source, reads: {} } });
+    expect(checked.script_id).toEqual(expect.any(String));
+    const args = { ...target, script: { id: checked.script_id } };
+    const pending = await call(client, "bim_run_script", args);
+    expect(pending).toMatchObject({ status: "pending", waiting_for: "branch_checks", run_id: expect.any(String) });
+    await client.close();
+    const denied = await call(viewerClient, "bim_run_script", args);
+    expect(denied).not.toHaveProperty("run_id");
+    expect(denied).not.toHaveProperty("proposal");
+    expect(denied).not.toHaveProperty("apply_with");
+    const distinct = await call(otherGrant, "bim_run_script", args);
+    expect(distinct).toMatchObject({ status: "pending", run_id: expect.any(String) });
+    expect(distinct.run_id).not.toEqual(pending.run_id);
+    const alternate = { ...args, clashes: false };
+    const changed = await call(again, "bim_run_script", alternate);
+    expect(changed).toMatchObject({ status: "pending", run_id: expect.any(String) });
+    expect(changed.run_id).not.toEqual(pending.run_id);
+    const next = await call(again, "bim_run_script", args);
+    expect(next.run_id).toBe(pending.run_id);
+    expect(pending).not.toHaveProperty("apply_with");
+    const finish = async (first: Body, input: typeof args) => {
+      let answer = first;
+      while (answer.status === "pending") {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        answer = await call(again, "bim_run_script", input);
+      }
+      return answer;
+    };
+    expect(await finish(next, args)).toMatchObject({ status: "previewed", approval: "ask_every_time", nothing_changed: true, run_id: pending.run_id, proposal: { check_results: { complete: true } } });
+    // A source save since the comparison began needs another comparison, even for the same arguments.
+    const saved = await branch.edit({ type: "create_level", levelId: "roof", name: "Roof", elevationMm: 7200 },
+      { idempotencyKey: "roof-level" });
+    if (saved.status !== "saved") throw new Error("Not saved");
+    const later = await call(again, "bim_run_script", alternate);
+    expect(later.run_id).not.toEqual(changed.run_id);
+    expect(await finish(later, alternate)).toMatchObject({ status: "previewed", proposal: { branch_head: saved.revision,
+      check_results: { revision: saved.revision, complete: true } } });
+    expect(await listed()).toEqual([]);
+  } finally { branch.close(); await Promise.all([client.close(), again.close(), otherGrant.close(), viewerClient.close()]); }
+}, 180_000);
+
+test("a review read by id answers pending while its checks run, and a poll after a newer save gives that revision's findings", async () => {
+  await app?.close();
+  await start(60_000, 1);
+  const { baseId, branchId, branch, merges, client, viewerClient } = await proposalFixture();
+  const level = (elevationMm: number, key: string) => branch.edit({ type: "create_level", levelId: key, name: `Level ${key}`, elevationMm }, { idempotencyKey: key });
+  try {
+    expect(await level(3600, "annex-level")).toMatchObject({ status: "saved" });
+    const { id } = (await merges({ action: "pullCreate", branchId, title: "Add a level", body: "", draft: true, reviewerIds: [],
+      branchHead: (await app!.models.headFor(baseId, branch.model().modelId))!.revision, mainHead: (await app!.models.head(baseId)).revision })).pull as { id: string };
+    const read = () => call(client, "bim_run_script", { project_id: HOSTED_PROJECT_ID, model_id: baseId, script: { source:
+      `import { defineScript, pullRequests } from "@permitzip/bim-script"; export default defineScript({ kind: "layout", reads: { pullRequests: "${id}" }, parameters: {}, run(ctx) {
+        ctx.report("Checked", pullRequests.get(ctx)?.checks?.revision); } });` } });
+    const ended = async () => {
+      for (;;) {
+        const answer = await read();
+        if (answer.status !== "pending") return answer;
+        await new Promise((later) => setTimeout(later, 200));
+      }
+    };
+    let saved = await level(7200, "attic-level");
+    if (saved.status !== "saved") throw new Error("Not saved");
+    const pending = await read();
+    expect(pending).toMatchObject({ status: "pending", waiting_for: "branch_checks", run_id: expect.any(String) });
+    expect(await ended()).toMatchObject({ status: "reported", run_id: pending.run_id, report: [{ value: saved.revision }] });
+
+    expect(await read()).toMatchObject({ status: "pending" });
+    // Long enough for this small branch's run to end unread.
+    await new Promise((later) => setTimeout(later, 5_000));
+    saved = await level(10_800, "roof-level");
+    if (saved.status !== "saved") throw new Error("Not saved");
+    expect(await ended()).toMatchObject({ status: "reported", report: [{ value: saved.revision }] });
   } finally { branch.close(); await Promise.all([client.close(), viewerClient.close()]); }
 }, 180_000);
 

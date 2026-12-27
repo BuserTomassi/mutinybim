@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BimElement } from "@permitzip/bim-kernel";
 import {
-  CFS_WALL_CATEGORY, CFS_WALL_CLASS, cfsWallCutList, cfsMemberSchema, cfsScrewSchema, cfsSelectSchema, cfsTakeoff, cfsWallFramingIndex, cfsWallOf, cfsWallValues, checkCfsMember, checkCfsScrews, isCfsWall, otherWallMaterial, readCfsWallSettings, selectCfsSection,
+  CFS_WALL_CATEGORY, CFS_WALL_CLASS, cfsConnectorSchema, cfsWallCutList, checkCfsConnector, type CfsConnectorInput, type CfsConnectorResult, cfsMemberSchema, cfsScrewSchema, cfsSelectSchema, cfsTakeoff, cfsWallFramingIndex, cfsWallOf, cfsWallValues, checkCfsMember, checkCfsScrews, isCfsWall, otherWallMaterial, readCfsWallSettings, selectCfsSection,
   CFS_ROLL_FORMERS, sectionFor, type CfsProduct, cfsFasteners, cfsGenericSections, cfsPrescriptiveSchema, cfsPunchouts, cfsStrapWallSchema, cfsWallOptions, checkCfsPrescriptive, checkCfsStrapWall, rollFormerRecord,
   cfsBuiltUpColumnSchema, cfsHeaderSchema, cfsShearWallSchema, cfsSpansSchema, cfsTrackSchema, cfsUpliftSchema, checkBuiltUpColumn, checkCfsHeader, checkCfsShearWall, checkCfsSpans, checkCfsTrack, checkCfsUplift,
   type CfsBuiltUpColumn, type CfsBuiltUpColumnInput, type CfsHeader, type CfsHeaderInput, type CfsPanel, type CfsShearWallInput, type CfsShearWallResult, type CfsSpansInput, type CfsSpansResult, type CfsTrackInput, type CfsTrackResult, type CfsUplift, type CfsUpliftInput,
@@ -15,7 +15,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 /**
  * structural.steelWall / steelWallOf / steelWalls / steelWallOptions /
  * acceptSteelWall / steelMember / steelSections / steelScrews / steelStrapWall /
- * steelSpans / steelBuiltUpColumn / steelHeader / steelTrack / steelUplift /
+ * steelSpans / steelBuiltUpColumn / steelHeader / steelTrack / steelUplift / steelConnector /
  * steelShearWall / steelPrescriptive / steelProfiles / steelRollFormers / steelPunchouts:
  * cold-formed steel framing.
  *
@@ -234,6 +234,13 @@ export const steelFraming = {
   steelUplift(input: CfsUpliftInput): CfsUplift {
     const call = "structural.steelUplift";
     const r = checkCfsUplift(parsed(call, cfsUpliftSchema.safeParse(input)));
+    return "refused" in r ? fail(call, r.refused) : r;
+  },
+
+  /** One clip, hanger, strap, bridging connector, hold-down or anchor by its document's strengths and limits, as calc struct.cfs_connector does. */
+  steelConnector(input: CfsConnectorInput): CfsConnectorResult {
+    const call = "structural.steelConnector";
+    const r = checkCfsConnector(parsed(call, cfsConnectorSchema.safeParse(input)));
     return "refused" in r ? fail(call, r.refused) : r;
   },
 

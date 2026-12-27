@@ -1,4 +1,5 @@
 import { asStair, STAIR_KIND } from "@permitzip/bim-pack-architecture";
+import { scriptAddOnsSchema } from "./script-add-ons";
 import { stairArrivalDependencies } from "./stair-reads";
 import { z } from "zod";
 import { scriptPullRequestSchema, type ScriptPullRequest } from "./pull-requests";
@@ -10,6 +11,7 @@ import {
   DEFAULT_PHASE_ID,
   elementLevel,
   elementsOfKind,
+  recordsOfKinds,
   extractLinkedOpenings,
   extractLinkedSpaces,
   extractLinkedWalls,
@@ -35,6 +37,7 @@ import {
   type AudienceWithheld,
   type BimElement,
   type Changeset,
+  type QuantityDeltaEvidence,
   type Connection,
   type Level,
   type LinkedModelSummary,
@@ -66,6 +69,12 @@ import type { MergeProposalChecks } from "@permitzip/bim-lint";
  */
 
 export const SLICE_FORMAT = "mutinybim-slice";
+
+const variantReviewSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("verified_prefix"), purpose: z.literal("review_only") }).strict(),
+  z.object({ state: z.literal("not_reviewed"), reason: z.enum(["selection", "unavailable", "saved_head", "lineage"]) }).strict(),
+]);
+export type SliceVariantReview = z.infer<typeof variantReviewSchema>;
 
 /** Hosted branch metadata carried on a script slice when the model server supports branches. */
 export interface SliceBranchInfo {
@@ -170,6 +179,8 @@ export interface ModelSlice {
   readonly pullRequests?: readonly ScriptPullRequest[];
   /** `reads.branchQuestions`, as far as the caller may read. Absent on a host without branches or without this read. */
   readonly branchQuestions?: SliceBranchQuestions;
+  /** Only the verdict crosses the sandbox. The caller supplied the pins. */
+  readonly orderedVariants?: SliceVariantReview;
   /**
    * Optional revision used to seed deterministic `ctx.id(...)` / `ctx.random()` values.
    * When rebasing a previewed script onto a newer disjoint HEAD, passing the preview's
@@ -189,7 +200,62 @@ export interface ModelSlice {
   readonly pointClouds?: readonly ScanCloud[];
   /** `reads.undo`: the history an undo step is decided on, read by the host on this slice's branch, or why it couldn't be read. */
   readonly undo?: ScriptUndoHistory;
+  /** `reads.versionDelta`: the quantity change between two saved versions, read by the host, or why it couldn't be read (#2274). */
+  readonly versionDelta?: ScriptVersionDelta;
+  /** `reads.stageAt`: the construction stage of the named elements at saved revisions, read by the host, or why it couldn't be read (#2350). */
+  readonly stageAt?: ScriptStageAt;
 }
+
+/** One element's construction stage at one saved revision (`schedule.stageAt`). */
+export type ScriptStageAtRow =
+  | { readonly id: string; readonly state: "absent" | "unread" }
+  | { readonly id: string; readonly state: "unassigned"; readonly kind: string }
+  | {
+      readonly id: string; readonly state: "assigned"; readonly kind: string; readonly stageId: string;
+      readonly stage: { readonly id: string; readonly name: string; readonly order: number; readonly start?: string; readonly finish?: string } | null;
+    };
+
+/**
+ * What `reads.stageAt` gives a run: per revision asked, the revision it
+ * resolved to (and the saved version, when one names it) and one row per
+ * assessed element; the ids past the 40-element limit; or the host's reason,
+ * in words, that it couldn't read them.
+ */
+export type ScriptStageAt =
+  | {
+      readonly modelId: string;
+      readonly head: number;
+      readonly revisions: readonly {
+        readonly at: string | number; readonly revision: number; readonly versionId?: string; readonly name?: string;
+        readonly rows: readonly ScriptStageAtRow[];
+      }[];
+      readonly notAssessed: readonly string[];
+    }
+  | { readonly refused: string };
+
+/** One end of `reads.versionDelta`: the saved version it resolved to. */
+export interface ScriptSavedVersion {
+  readonly versionId: string;
+  readonly name: string;
+  readonly revision: number;
+}
+
+/**
+ * What `reads.versionDelta` gives a run: the saved versions it resolved, how
+ * many elements changed between them, one quantity line per measure and group
+ * (with the elements that account for it) and the lines' digest; or the
+ * host's reason, in words, that it couldn't read them.
+ */
+export type ScriptVersionDelta =
+  | {
+      readonly modelId: string;
+      readonly from: ScriptSavedVersion;
+      readonly to: ScriptSavedVersion;
+      readonly changedCount: number;
+      readonly lines: readonly QuantityDeltaEvidence[];
+      readonly digest: string;
+    }
+  | { readonly refused: string };
 
 /** Most changesets a slice carries for `reads.undo` (the model server's own `undo_history` limit). */
 export const MAX_SLICE_UNDO_CHANGESETS = 300;
@@ -226,6 +292,8 @@ export interface SliceModelOptions {
   readonly pullRequests?: readonly ScriptPullRequest[];
   /** `reads.branchQuestions`: the elements its questions are pinned to that this model has join the slice, so a reply can be pinned to them. */
   readonly branchQuestions?: SliceBranchQuestions;
+  /** Only the verdict crosses the sandbox. The caller supplied the pins. */
+  readonly orderedVariants?: SliceVariantReview;
   /** Optional revision used to seed deterministic IDs during disjoint HEAD rebase. */
   readonly seedRevision?: number;
   /** Linked architectural/IFC surface sources to expose via `ctx.model.linked*` and `ctx.model.snapToLinkedWall`. */
@@ -240,6 +308,10 @@ export interface SliceModelOptions {
    * changesets touched joins the slice, so the undo restores and removes against what stands now.
    */
   readonly undo?: ScriptUndoHistory;
+  /** `reads.versionDelta`: what the host read between the two saved versions (or why it couldn't). */
+  readonly versionDelta?: ScriptVersionDelta;
+  /** `reads.stageAt`: what the host read of the named elements' stages at saved revisions (or why it couldn't). */
+  readonly stageAt?: ScriptStageAt;
 }
 
 /** The calculation registry scripts run (pure: no files, no network). */
@@ -276,12 +348,6 @@ export function modelAddOns(model: ModelState): ScriptAddOn[] {
   });
 }
 
-const scriptAddOnSchema = z.object({
-  id: z.string().min(1).max(200),
-  version: z.string().min(1).max(64),
-  digest: z.string().min(1).max(128).optional(),
-  tier: z.string().min(1).max(40).optional(),
-});
 const sliceBranchInfoSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
@@ -358,6 +424,18 @@ const linkedSurfaceSourceSchema = z.object({
   storeys: z.array(z.object({ name: z.string().max(200), elevationMm: z.number().finite() })).max(500).optional(),
 });
 
+/** Most quantity lines a slice carries for `reads.versionDelta`; the host refuses more in words before it builds the slice. */
+export const MAX_SLICE_VERSION_DELTA_LINES = 5000;
+const stageAtStageSchema = z.object({
+  id: z.string().min(1).max(200), name: z.string().min(1).max(400), order: z.number().int().min(0),
+  start: z.string().max(40).optional(), finish: z.string().max(40).optional(),
+});
+const stageAtRowSchema = z.union([
+  z.object({ id: z.string().min(1).max(200), state: z.enum(["absent", "unread"]) }),
+  z.object({ id: z.string().min(1).max(200), state: z.literal("unassigned"), kind: z.string().min(1).max(200) }),
+  z.object({ id: z.string().min(1).max(200), state: z.literal("assigned"), kind: z.string().min(1).max(200), stageId: z.string().min(1).max(200), stage: stageAtStageSchema.nullable() }),
+]);
+const savedVersionSchema = z.object({ versionId: z.string().min(1).max(200), name: z.string().max(200), revision: z.number().int().min(0) });
 const scanTriple = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
 /** A linked point cloud's sample as a host sends it (`ScanCloud` in the kernel). */
 const scanCloudSchema = z.looseObject({
@@ -398,7 +476,7 @@ export const modelSliceSchema = z.object({
   settings: z.custom<ModelSettings>((v) => typeof v === "object" && v !== null),
   features: z.array(z.string().max(120)).max(MAX_PROTOCOL_FEATURES),
   sheetReads: z.union([z.literal("all"), z.array(z.string())]).optional(),
-  addOns: z.array(scriptAddOnSchema).max(100).optional(),
+  addOns: scriptAddOnsSchema.optional(),
   partLibrary: z
     .record(z.string().min(1).max(200), z.custom<PartTypeDefinition>((v) => typeof v === "object" && v !== null && typeof (v as { typeName?: unknown }).typeName === "string"))
     .refine((r) => Object.keys(r).length <= MAX_SLICE_LIBRARY_PARTS, `A slice carries at most ${MAX_SLICE_LIBRARY_PARTS} library part types`)
@@ -416,6 +494,7 @@ export const modelSliceSchema = z.object({
   branches: z.array(sliceBranchInfoSchema).max(500).optional(),
   pullRequests: z.array(scriptPullRequestSchema).optional(),
   branchQuestions: sliceBranchQuestionsSchema.optional(),
+  orderedVariants: variantReviewSchema.optional(),
   seedRevision: z.number().int().min(0).optional(),
   moveLinkInventoryComplete: z.literal(true).optional(),
   linkedSources: z.array(linkedSurfaceSourceSchema).max(32).optional(),
@@ -425,6 +504,32 @@ export const modelSliceSchema = z.object({
     z.object({
       actorId: z.string().min(1).max(300),
       history: z.array(z.custom<Changeset>((v) => typeof v === "object" && v !== null && typeof (v as { revision?: unknown }).revision === "number")).max(MAX_SLICE_UNDO_CHANGESETS),
+    }),
+    z.object({ refused: z.string().min(1).max(2000) }),
+  ]).optional(),
+  versionDelta: z.union([
+    z.object({
+      modelId: z.string().min(1).max(200),
+      from: savedVersionSchema,
+      to: savedVersionSchema,
+      changedCount: z.number().int().min(0),
+      lines: z.array(z.custom<QuantityDeltaEvidence>((v) => typeof v === "object" && v !== null && typeof (v as { measure?: unknown }).measure === "string" && typeof (v as { delta?: unknown }).delta === "number")).max(MAX_SLICE_VERSION_DELTA_LINES),
+      digest: z.string().min(1).max(200),
+    }),
+    z.object({ refused: z.string().min(1).max(2000) }),
+  ]).optional(),
+  stageAt: z.union([
+    z.object({
+      modelId: z.string().min(1).max(200),
+      head: z.number().int().min(0),
+      revisions: z.array(z.object({
+        at: z.union([z.string().min(1).max(100), z.number().int().min(0)]),
+        revision: z.number().int().min(0),
+        versionId: z.string().min(1).max(200).optional(),
+        name: z.string().max(200).optional(),
+        rows: z.array(stageAtRowSchema).max(40),
+      })).max(10),
+      notAssessed: z.array(z.string().min(1).max(200)).max(1000),
     }),
     z.object({ refused: z.string().min(1).max(2000) }),
   ]).optional(),
@@ -505,7 +610,7 @@ export function calcReadIssue(slice: ModelSlice, calc: Pick<CalcInfo, "id" | "mo
  * org/team-scoped `privateNote` fields are stripped from determinations, rules,
  * and requirement states. Pass `{ includePrivateNotes: true }` only when the
  * host has verified the caller (and agent acting on their behalf) is authorized
- * to read internal notes.
+ * to read internal notes. A shared-only read always narrows that grant, including undo history.
  */
 export function sliceModel(
   model: ModelState,
@@ -526,7 +631,7 @@ function sliceNow(
   library: Readonly<Record<string, PartTypeDefinition>>,
   options: SliceModelOptions,
 ): ModelSlice {
-  const includePrivateNotes = options.includePrivateNotes === true;
+  const includePrivateNotes = reads.sharedOnly !== true && options.includePrivateNotes === true;
   const ids = new Set<string>(reads.ids === "selection" ? selection : (reads.ids ?? []));
   const undo = options.undo;
   if (undo && "history" in undo) for (const cs of undo.history) for (const id of undoTouched(cs)) ids.add(id);
@@ -946,6 +1051,7 @@ function sliceNow(
     ...(sliceWithheld ? { audienceWithheld: sliceWithheld } : {}),
     ...(options.branch !== undefined ? { branch: options.branch } : {}),
     ...(options.pullRequests !== undefined ? { pullRequests: options.pullRequests } : {}),
+    ...(options.orderedVariants ? { orderedVariants: options.orderedVariants } : {}),
     ...(options.branchQuestions !== undefined ? { branchQuestions: options.branchQuestions } : {}),
     ...(options.branches !== undefined ? { branches: [...options.branches] } : {}),
     ...(options.seedRevision !== undefined ? { seedRevision: options.seedRevision } : {}),
@@ -954,6 +1060,8 @@ function sliceNow(
     ...(reads.linkedPoints && options.linkedSamples ? { linkedSamples: options.linkedSamples } : {}),
     ...(reads.pointClouds && options.pointClouds ? { pointClouds: options.pointClouds } : {}),
     ...(undo ? { undo: "history" in undo ? { actorId: undo.actorId, history: undo.history.map((cs) => historyForSlice(cs, includePrivateNotes)) } : undo } : {}),
+    ...(reads.versionDelta && options.versionDelta ? { versionDelta: options.versionDelta } : {}),
+    ...(reads.stageAt && options.stageAt ? { stageAt: options.stageAt } : {}),
   };
 }
 
@@ -962,12 +1070,15 @@ function undoTouched(cs: Changeset): string[] {
   return [...cs.elements.map((el) => el.id), ...(cs.removedIds ?? []), ...Object.keys(cs.before ?? {})];
 }
 
+/** The same changeset with its notes taken out: only that it is still an object with its element list. */
+const projectedChangeset = z.custom<Changeset>((v) => typeof v === "object" && v !== null && "elements" in v && Array.isArray(v.elements));
+
 /** Project one revision at a time so a long history never needs a single large JSON string. */
 function historyForSlice(cs: Changeset, includePrivateNotes: boolean): Changeset {
   if (includePrivateNotes && !cs.privateNoteOrigin) return cs;
   const frame = JSON.stringify(cs);
   const visible = withoutInternalNotesOnWire(frame, includePrivateNotes);
-  return visible === frame ? cs : JSON.parse(visible) as Changeset;
+  return visible === frame ? cs : projectedChangeset.parse(JSON.parse(visible));
 }
 
 /**
@@ -1133,13 +1244,12 @@ function resolveLinkedStoreyUpperMm(
  */
 export function sliceReader(slice: ModelSlice, current: () => ModelState): SliceReader {
   const reads = slice.reads;
-  const all = () => Object.values(current().elements).filter(isLiveElement);
   const sources = (): readonly LinkedSurfaceSource[] => slice.linkedSources ?? [];
   function ofKind<K extends BimElement["kind"]>(kind: K): Extract<BimElement, { kind: K }>[];
   function ofKind(kind: string): BimElement[];
   function ofKind(kind: string): BimElement[] {
     if (!reads.all && !reads.kinds?.includes(kind) && !(kind === "level" && reads.levels)) throw new ScriptReadError(`This script lists every ${kind}, which its reads don't name. Add "${kind}" to reads.kinds.`);
-    return all().filter((e) => e.kind === kind);
+    return recordsOfKinds(current().elements, [kind]).filter(isLiveElement);
   }
   return {
     revision: slice.revision,
@@ -1157,8 +1267,8 @@ export function sliceReader(slice: ModelSlice, current: () => ModelState): Slice
       if (!reads.all && !reads.levels && !reads.kinds?.includes("level")) {
         throw new ScriptReadError('This script reads the levels, which its reads don\'t name. Set reads.levels to true (or include "level" in reads.kinds).');
       }
-      return all()
-        .filter((e): e is Level => e.kind === "level")
+      return elementsOfKind(current().elements, "level")
+        .filter(isLiveElement)
         .map((level) => {
           const rawElevation: unknown = (level as { elevationMm?: unknown }).elevationMm;
           if (typeof rawElevation !== "number" || !Number.isFinite(rawElevation)) {
@@ -1181,7 +1291,7 @@ export function sliceReader(slice: ModelSlice, current: () => ModelState): Slice
     },
     partTypes(pattern = "*") {
       if (!reads.partTypes?.length) throw new ScriptReadError(`This script reads part types, which its reads don't name. Add a pattern such as "${pattern}" to reads.partTypes.`);
-      return all().filter((e) => e.kind === "part_type" && globMatch(pattern, e.id) && (reads.partTypes ?? []).some((p) => globMatch(p, e.id)));
+      return elementsOfKind(current().elements, "part_type").filter((e) => isLiveElement(e) && globMatch(pattern, e.id) && (reads.partTypes ?? []).some((p) => globMatch(p, e.id)));
     },
     linkedModels() {
       return summarizeLinkedModels(sources(), current().elements);

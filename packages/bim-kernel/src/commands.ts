@@ -34,6 +34,7 @@ import { executeOrganizationCommand, isOrganizationCommand, organizationCommandS
 import { executeSiteCommand, isSiteCommand, siteCommandSchemas } from "./commands/site";
 import { storedViewportOverhangs } from "./layout/sheet-layout";
 import { batchCommandSchemas, executeBatchCommand, executeSteps, isBatchCommand, type StepRuns } from "./commands/batch";
+import { withBroughtFiles } from "./part-model/brought-files";
 import { refuseWrittenMeshFiles } from "./part-model/mesh-file";
 import { executePartModelCommand, isPartModelCommand, partModelCommandSchemas } from "./part-model/commands";
 import { executeLevelCommand, isLevelCommand, levelCommandSchemas } from "./commands/levels";
@@ -43,7 +44,8 @@ import { executeServiceBatchCommand, isServiceBatchCommand, serviceBatchCommandS
 import { executeProposeCommand, isProposeCommand, proposeCommandSchemas } from "./propose/commands";
 import { architectureCommandSchemas, executeArchitectureCommand, isArchitectureCommand } from "./commands/architecture";
 import { elementCommandSchemas, executeElementCommand, isElementCommand } from "./elements/commands";
-import { executeSystemGraphicsCommand, isSystemGraphicsCommand, systemGraphicsCommandSchemas } from "./routing/system-graphics";
+import { executeSystemGraphicsCommand } from "./routing/set-system-graphics";
+import { isSystemGraphicsCommand, systemGraphicsCommandSchemas } from "./routing/system-graphics";
 import { executeLoadPointCommand, isLoadPointCommand, loadPointCommandSchemas } from "./load-points/commands";
 import { executeSpatialCommand, isSpatialCommand, spatialCommandSchemas } from "./commands/spatial";
 import { executeSpaceCommand, isSpaceCommand, spaceCommandSchemas } from "./spaces/commands";
@@ -593,7 +595,8 @@ registerConnectIntoExecutor((model, command) => executeCommand(model, command));
 export function executeCommand(model: ModelState, command: Command | PackCommand, context: CommandContext = {}): ExecuteResult {
   const result = executeCommandInternal(model, command, context, true, true);
   const refused = result.ok ? refuseWrittenMeshFiles(model, command.type, result.model, result.changedIds) : null;
-  return refused ? { ok: false, error: { code: "forbidden", message: refused, elementIds: [] } } : result;
+  if (refused) return { ok: false, error: { code: "forbidden", message: refused, elementIds: [] } };
+  return result.ok && context.storedFiles ? withBroughtFiles(result, context.storedFiles) : result;
 }
 
 function executeCommandInternal(

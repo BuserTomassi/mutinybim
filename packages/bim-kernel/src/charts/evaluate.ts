@@ -670,7 +670,7 @@ function evaluate(model: ModelState, def: ChartDefinition): ChartResult {
         ...(frame.region ? { region: frame.region } : {}),
         legend: def.legend !== "none" && drawn.series.length > 1 && drawn.series.some((s) => s.named === undefined || s.named === "legend"),
         statuses,
-        notes: [...(def.note ? [def.note] : []), ...(frame.notes ?? []), ...notes, ...off.notes()],
+        notes: [...(def.note ? [def.note] : []), ...(frame.notes ?? []), ...new Set([...sources.values()].flatMap((s) => s.notes ?? [])), ...notes, ...off.notes()],
       },
       reads: mergeReads(reads),
     };

@@ -7,7 +7,7 @@
  */
 import { buildViewScene, executeCommand, withUpgradePolicy, type BimElement, type Command, type ModelState, type Sheet, type ViewElement, type Viewport } from "@permitzip/bim-kernel";
 import { LintEngine, lintEdit, type Finding } from "../src";
-import { DIFFUSER, FT, IN, linkedBuilding, Model, RETURN, ROOF_ELEVATION, rulesFired, SUPPLY, id, config, engineFor } from "./fixtures";
+import { DIFFUSER, FT, IN, linkedBuilding, Model, RETURN, ROOF_ELEVATION, RTU, rulesFired, SUPPLY, id, config, engineFor } from "./fixtures";
 import { Building, referenceDistribution, TYPES } from "../../bim-kernel/__tests__/fixtures/electrical-building";
 
 const meta = { version: 0, authoredRev: {} };
@@ -201,6 +201,20 @@ describe("placement (bug log #27)", () => {
     expect(fired(m.head, "outside-building", [])).toEqual([]);
   });
 
+  it.each(["suspended", "ceiling_space", "wall_face", "ceiling", "floor"] as const)("downward ducts do not override %s hosting", (hosting) => {
+    if (!RTU) throw new Error("starter library is missing the RTU");
+    const m = new Model();
+    const partType = { ...RTU.definition, familyName: "Test downflow unit", hosting };
+    withUpgradePolicy(() => true, () => {
+      m.ok({ type: "place_part", partId: "above", typeId: "unit", partType, levelId: "lvl-1", position: { x: 20 * FT, y: 20 * FT }, offsetMm: 9 * FT });
+      m.ok({ type: "place_part", partId: "below", typeId: "unit", levelId: "lvl-roof", position: { x: 40 * FT, y: 20 * FT }, offsetMm: -6 * IN });
+    });
+    const hits = engineFor(m.head, [linkedBuilding()]).check({ config: config(), onlyRules: ["floating-equipment", "buried-equipment"] });
+    expect(hits.map((f) => [f.rule, ...f.elementIds]).sort()).toEqual(hosting === "floor"
+      ? [["buried-equipment", "below"], ["floating-equipment", "above"]]
+      : []);
+  });
+
   it("floating-equipment: 2 ft above the roof", () => {
     const m = new Model();
     m.placeRtu("rtu-1", { x: 40 * FT, y: 20 * FT }, 2 * FT);
@@ -274,7 +288,7 @@ describe("placement (bug log #27)", () => {
     expect(gaps(true)).toMatchObject([{
       id: "outside-building:rtu-1|linked:corner", severity: "error",
       message: "RTU-1 is outside the modeled footprint, 1 524 mm past the edge of East (linked)",
-      fix: { hint: "Verify model coverage and alignment on this level before moving the equipment." },
+      fix: { hint: "Verify model coverage and alignment on this level before moving it. If it belongs outdoors (a site light, a downspout), give its type a `site` parameter set to true." },
     }]);
     expect(gaps(false)).toEqual([]);
   });
@@ -480,12 +494,18 @@ describe("documents", () => {
     expect(fired(m.head, "empty-schedule-on-sheet", [])).toEqual(["Schedule v-pipes is on a sheet with no rows (it prints NONE)"]);
   });
 
-  it("title-field-not-printing: the title block prints the model id as the project (#1); a project name clears it", () => {
+  it("title-field-not-printing: warn when the host prints the model id, not when the project is unnamed", () => {
     const m = new Model();
     m.put(sheet("s-1", { props: { fields: { project_number: "7334" } } }));
-    expect(fired(m.head, "title-field-not-printing", [])[0]).toMatch(/prints the model id site-7334/);
+    expect(fired(m.head, "title-field-not-printing", [])).toEqual([]);
     const e = engineFor(m.head);
+    const hits = e.check({ config: config({ ruleset: "documents" }), projectName: m.head.modelId });
+    expect(hits.find(f => f.rule === "title-field-not-printing")?.message).toMatch(/prints the model id site-7334/);
     expect(e.check({ config: config({ ruleset: "documents" }), projectName: "Hilltop Bistro" }).filter((f) => f.rule === "title-field-not-printing")).toEqual([]);
+    const named = withUpgradePolicy(() => true, () => executeCommand(m.head, { type: "set_project_parameters", values: { project_name: "Hilltop Bistro" } }));
+    if (!named.ok) throw new Error(named.error.message);
+    const check = engineFor(named.model).check({ config: config({ ruleset: "documents" }), projectName: m.head.modelId });
+    expect(check.filter(f => f.rule === "title-field-not-printing")).toEqual([]);
   });
 
   it("title-field-not-printing: fields an A4 title block has no room for are named, with a room hint (#716)", () => {

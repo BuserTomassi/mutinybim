@@ -96,10 +96,16 @@ function sizingText(sizing: HvacUnitSizing | undefined): string {
   return [...groups].map(([text, whats]) => `${whats.join(", ")} ${text}`).join("; ");
 }
 
+/** The text up to the first `mark`, or all of it. */
+function textBefore(text: string, mark: string): string {
+  const at = text.indexOf(mark);
+  return at < 0 ? text : text.slice(0, at);
+}
+
 function groupedReasons(unmapped: readonly HvacTopologyEquipmentSummary[]): string[] {
   const byReason = new Map<string, string[]>();
   for (const e of unmapped) {
-    const reason = (e.unmapped ?? "").split(":")[0]!.split(". ")[0]!.trim();
+    const reason = textBefore(textBefore(e.unmapped ?? "", ":"), ". ").trim();
     const list = byReason.get(reason) ?? [];
     list.push(e.equipmentMark || e.equipmentId);
     byReason.set(reason, list);
@@ -114,9 +120,11 @@ function groupedReasons(unmapped: readonly HvacTopologyEquipmentSummary[]): stri
 function openingFitLines(fits: readonly EpJsonOpeningFit[], room: (zone: string) => string): string[] {
   const byOpening = new Map<string, EpJsonOpeningFit[]>();
   for (const f of fits) byOpening.set(f.elementId, [...(byOpening.get(f.elementId) ?? []), f]);
-  return [...byOpening.values()].map((parts) => {
+  return [...byOpening.values()].flatMap((parts) => {
+    const [opening] = parts;
+    if (!opening) return [];
     const pieces = parts.map((f) => `${room(f.zoneName)} ${f.fenestrationName ? `${f.exportedAreaM2.toFixed(2)} m²` : "none"}${f.clipped ? " (cut to fit its wall)" : ""}`);
-    return `${parts[0]!.label} (${parts[0]!.openingAreaM2.toFixed(2)} m²): ${pieces.join("; ")}.`;
+    return [`${opening.label} (${opening.openingAreaM2.toFixed(2)} m²): ${pieces.join("; ")}.`];
   });
 }
 
@@ -140,6 +148,7 @@ export function showcaseHvacZonesSheet(model: ModelState): readonly Command[] {
       const objects = [...new Set(e.terminals.map((t) => t.object))].join(" / ");
       lines.push(`  Terminals (${e.terminals.length}, ${objects}): ${e.terminals.map((t) => `${room(t.zoneName)} ${t.airflow.source === "autosized" ? "autosized" : `${t.airflow.detail.split(",")[0]} ${SOURCE_WORDS[t.airflow.source]}`}`).join("; ")}.`);
     }
+    if (e.exhaustOnlyZoneNames?.length) lines.push(`  No supply air: ${rooms(e.exhaustOnlyZoneNames)}, exhausted with no supply diffuser from this unit. Its own loads stay in the model; the exhaust and the transfer air into it don't.`);
     if (e.controlZone) lines.push(`  Control zone: ${room(e.controlZone)}, ${e.controlZoneDetail ?? e.controlZoneBasis}.`);
     else if (e.controlZoneDetail) lines.push(`  Control: ${e.controlZoneDetail}.`);
     if (e.heating) lines.push(`  Heating: ${e.heating.type.replace(/_/g, " ")} (${e.heating.from}).`);

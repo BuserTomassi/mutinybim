@@ -2,7 +2,7 @@
 import { elementsOfKind, type ClassPlanGraphicsRow, type ClassSolidPart, type ClassSolidsRow, type PlanGraphic, type Vec2 } from "@permitzip/bim-kernel";
 import type { PlayValuesRow } from "@permitzip/bim-pack/runtime";
 import { CONNECTOR_CLASS, CONNECTORS_DRAWN_KEY, readDrawnConnectors } from "./connector-settings";
-import { connectorSetOf, type ConnectorSetRead, type PlacedPoint } from "./connectors-from-model";
+import { connectorPlacements, connectorSetOf, type PlacedPoint } from "./connectors-from-model";
 
 /**
  * What a connector set draws. Plan: each connector on its floor's own level as a
@@ -19,21 +19,20 @@ const MARKER = [3, 3, 3] as const;
 const sizeOf = (d: readonly [number, number, number] | undefined) => (d ?? MARKER).map((v) => v * IN) as [number, number, number];
 
 /** Centre x, y, base z, direction in degrees, length, width and height, mm: what a box needs. */
-function boxes(read: ConnectorSetRead): number[][] {
-  return read.connections.flatMap((c) => (c.product ? c.points.map((p) => {
-    const [l, w, h] = sizeOf(c.product?.drawn);
+function boxes(placements: ReturnType<typeof connectorPlacements>): number[][] {
+  return placements.flatMap((c) => c.points.map((p) => {
+    const [l, w, h] = sizeOf(c.product.drawn);
     // On the carried member, from its end inwards; under a post's top.
     const z = p.kind === "post_top" ? p.z - h : p.z;
     return [p.at.x + (p.dir.x * l) / 2, p.at.y + (p.dir.y * l) / 2, z, (Math.atan2(p.dir.y, p.dir.x) * 180) / Math.PI, l, w, h].map((v) => Math.round(v * 10) / 10);
-  }) : []));
+  }));
 }
 
 export const CONNECTOR_BODY: ClassSolidsRow = {
   classId: CONNECTOR_CLASS, label: "Wood connectors",
   solids(el, ctx) {
     const drawn = readDrawnConnectors(el);
-    const read = drawn ? null : connectorSetOf(ctx.elements, el);
-    return (drawn ?? (read ? boxes(read) : [])).map(([x = 0, y = 0, z = 0, deg = 0, l = 0, w = 0, h = 0]): ClassSolidPart => {
+    return (drawn ?? boxes(connectorPlacements(ctx.elements, el))).map(([x = 0, y = 0, z = 0, deg = 0, l = 0, w = 0, h = 0]): ClassSolidPart => {
       const c = Math.cos((deg * Math.PI) / 180);
       const s = Math.sin((deg * Math.PI) / 180);
       const at = (u: number, v: number): Vec2 => ({ x: x + u * c - v * s, y: y + u * s + v * c });
@@ -70,8 +69,7 @@ export const CONNECTOR_PLAY_VALUES: PlayValuesRow = {
   forClass: {
     classId: CONNECTOR_CLASS, keys: [CONNECTORS_DRAWN_KEY],
     read(el, elements): Record<string, string> {
-      const read = connectorSetOf(elements, el);
-      const at = read ? boxes(read) : [];
+      const at = boxes(connectorPlacements(elements, el));
       return at.length ? { [CONNECTORS_DRAWN_KEY]: JSON.stringify(at) } : {};
     },
   },

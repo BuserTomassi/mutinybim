@@ -121,6 +121,18 @@ beforeAll(async () => {
 }, 60_000);
 const read = (m: ModelState) => wallBracingOf(m.elements, m.elements[id.set!]!, unitSystemOf(m))!;
 const restate = (over: Parameters<typeof spec>[0], m = house) => run(m, (ctx) => { structural.wallBracing(ctx, { ...spec(over), id: id.set! }); });
+describe("panel connections in the model", () => {
+  const joined = (over: object = {}) => ({ walls: [{ wall: id.south!, method: "WSP", connection: { source, bottom: { to: "foundation" as const, anchoredByCode: true }, top: { to: "roof" as const, rafters: "perpendicular" as const, heightIn: 9, blocking: "none" as const, platesByTable: true }, support: { on: "foundation" as const }, ...over } }] });
+  it("stated and met, a panel counts and says so; stated and short, it doesn't count", async () => {
+    const [ok, short] = [read(await restate({ south: joined() })), read(await restate({ south: joined({ bottom: { to: "foundation", anchoredByCode: false } }) }))];
+    const south = (r: typeof ok) => r.lines.find((l) => l.id === "S")!;
+    expect(south(ok).providedFt).toBeGreaterThan(0);
+    expect(south(ok).panels[0]!.standing.notVerified.join()).not.toMatch(/R602.10.8/);
+    expect(south(short).providedFt).toBe(0);
+    expect(short.findings.some((f) => f.code === "panel-details" && /anchorage to the foundation/.test(f.message))).toBe(true);
+    expect(read(house).lines[0]!.panels[0]!.standing.notVerified.join()).toMatch(/R602.10.8.*R602.10.9/);
+  });
+});
 const errors = (m: ModelState) => read(m).findings.filter((f) => f.severity === "error").map((f) => f.code);
 
 describe("a house's braced wall lines", () => {
@@ -171,12 +183,12 @@ describe("a house's braced wall lines", () => {
     expect(errors(await restate({ south: both(12) }, jog))).toEqual([]);
   });
   it("refuses what R602.10 doesn't cover, by name", async () => {
-    for (const [basis, code] of [[{ wind: { mph: 140, exposure: "B", source } }, "wind-scope"], [{ seismic: { sdc: "E", source } }, "sdc-scope"], [{ veneer: { kind: "above", source } }, "veneer-scope"]] as [Partial<WallBracingBasis>, string][]) {
+    for (const [basis, code] of [[{ wind: { mph: 140, exposure: "B", source } }, "wind-scope"], [{ seismic: { sdc: "E", source } }, "sdc-scope"], [{ veneer: { kind: "above", source }, dwelling: { kind: "townhouse", source }, seismic: { sdc: "D1", source } }, "veneer-scope"]] as [Partial<WallBracingBasis>, string][]) {
       const m = await restate({ basis });
       expect(errors(m)).toContain(code);
       expect(read(m).lines.every((l) => l.requiredFt === null)).toBe(true);
     }
-    expect(read(await restate({ south: { walls: [{ wall: id.south!, method: "PFH" }] } })).findings.find((f) => f.code === "method")?.message).toMatch(/PFH turns on hold-downs/);
+    expect(read(await restate({ south: { walls: [{ wall: id.south!, method: "XYZ" }] } })).findings.find((f) => f.code === "method")?.message).toMatch(/XYZ is not a bracing method/);
     expect(errors(await restate({ drop: "N" }))).toEqual(["one-line"]);
   });
   it("runs only under a confirmed IRC 2021", async () => {
@@ -201,5 +213,28 @@ describe("a house's braced wall lines", () => {
     const said = (m: ModelState) => read(m).findings.map((f) => f.message).join();
     expect(said(short)).toMatch(/22.50 ft of bracing, 28.00 ft needed/);
     expect(said(apply(short, [{ type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" } as Command]))).toMatch(/6\D858 mm of bracing, 8\D534 mm needed/);
+  });
+});
+
+describe("corners and hold-downs in SDC D, R602.10.2.2.1", () => {
+  const d = { seismic: { sdc: "D1" as const, source } };
+  const inset = (ends: WallBracingLine["ends"]) => ({ walls: [{ wall: id.south!, method: "WSP", panels: [{ from: 2, to: 6 }, { from: 16.5, to: 30 }] }], seismic: { ft: 12, lineLengthFt: 30, source }, ends });
+  const south = (m: ModelState) => read(m).findings.filter((f) => f.line === "S" && f.severity !== "info").map((f) => `${f.severity}:${f.code}`);
+  it("reads the 24 in panel each side of a corner from the walls", async () => {
+    const m = await restate({ basis: d, south: inset({ as: "panel_each_side", source }) });
+    expect(south(m)).toEqual([]);
+    // A door 1 ft from the corner, round it on the west wall.
+    const door = await run(m, (ctx) => { building.door(ctx, { wall: id.west!, along: ft(2.5), width: ft(3), height: inch(80) }); });
+    expect(south(door)).toEqual(["error:corner-return"]);
+    expect(read(door).findings.find((f) => f.code === "corner-return")?.message).toMatch(/6.0 ft of full-height wall on this side and 1.0 ft round it/);
+  });
+  it("holds a stated hold-down to 1,800 lb", async () => {
+    const held = async (holdDownLb?: number) => south(await restate({ basis: d, south: inset({ as: "hold_down", source, ...(holdDownLb ? { holdDownLb } : {}) }) }));
+    expect([await held(), await held(1799), await held(1800)]).toEqual([["warning:end-hold-down"], ["error:end-hold-down"], []]);
+  });
+  it("points first-story veneer in SDC D at R602.10.6.5", async () => {
+    const codes = async (over: Partial<WallBracingBasis>) => read(await restate({ basis: { ...over, veneer: { kind: "first_story", source } } })).findings.map((f) => f.code);
+    expect(await codes(d)).toContain("veneer-first-story");
+    expect(await codes({})).not.toContain("veneer-first-story");
   });
 });

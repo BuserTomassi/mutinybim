@@ -7,7 +7,7 @@
  */
 import { DEFAULT_SETTINGS, VIEW_WALK_GAME_FEATURE, asRevision, executeCommand, exampleFoldingLeaves, withUpgradePolicy, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { SERVER_FEATURES } from "@permitzip/bim-sync";
-import { defineScript, games, runScript, ScriptRunError, searchReference, sliceModel, units, type GameInfo, type GameSpec, type ScriptContext, type ScriptOutput, type WalkGame, type WalkGameSimulation } from "../src";
+import { defineScript, games, parts, runScript, ScriptRunError, searchReference, sliceModel, units, type GameInfo, type GameSpec, type ScriptContext, type ScriptOutput, type WalkGame, type WalkGameSimulation } from "../src";
 import example from "../examples/walk-game";
 
 const at = (x: number, y: number) => ({ x: units.m(x), y: units.m(y) });
@@ -81,6 +81,38 @@ it("saves a game on a new 3D view that a walk starts from, and saves over it in 
   const moved = apply(first, [{ type: "set_3d_view_camera", viewId: "dinner", camera: { eye: { x: 1, y: 2, z: 3 }, target: { x: 4, y: 5, z: 6 }, up: { x: 0, y: 0, z: 1 }, fovDeg: 50, orthoHeightMm: 3000 }, projection: "perspective" }]);
   const second = applied(moved, await run(moved, (ctx) => { games.save(ctx, { ...spec, name: "Supper", title: "Supper rush" }); }));
   expect(second.elements.dinner).toMatchObject({ name: "Supper", props: { walkGame: { title: "Supper rush" }, camera3d: { eye: { x: 1, y: 2, z: 3 } } } });
+});
+
+it("holds people to what they can carry, with what a type says of itself", async () => {
+  const base = kitchen();
+  const chest = { ...exampleFoldingLeaves(), typeName: "Chest", behaviors: [{ kind: "load", massKg: 30 }] };
+  const model = apply(base, [{ type: "place_part", partId: "chest", typeId: "chest-type", partType: chest, levelId: "L2", position: { x: 0, y: 5000 }, mark: "Chest" }]);
+  const out = await run(model, (ctx) => {
+    games.save(ctx, { ...spec, carries: { kg: 25 }, items: [{ part: "pan", hands: 1, kg: 4 }, { part: "chest" }] });
+    ctx.report("trips", games.trips(ctx, { things: [{ part: "pan", kg: 4 }, { part: "chest" }, { name: "Ladder", hands: 2, kg: 16 }, { name: "Bag", kg: 9 }] }));
+  });
+  const view = applied(model, out).elements.dinner;
+  expect(view?.kind === "view" && view.props?.walkGame).toMatchObject({ carries: { kg: 25 }, items: [{ part: "pan", hands: 1, kg: 4 }, { part: "chest", name: "Chest", kg: 30 }] });
+  expect(out.report?.find((r) => r.label === "trips")?.value).toEqual({ trips: [["Ladder"], ["Pan", "Bag"]], never: [{ name: "Chest", says: "Chest weighs 67 lb. You can carry 50 lb." }], weightUnknown: [] });
+  await expect(run(model, (ctx) => { games.trips(ctx, { things: [{ kg: 3 }] }); })).rejects.toThrow(/things\[0\] needs a name or a part/);
+  await expect(run(model, (ctx) => { games.trips(ctx, { things: [{ name: "Bag", kg: -3 }] }); })).rejects.toThrow(/kg/);
+  await expect(run(model, (ctx) => { games.save(ctx, { ...spec, carries: { hands: 0 } }); })).rejects.toThrow(/hands/);
+});
+
+it("says whether a long part gets someone up to an edge", async () => {
+  const ladder = parts.part("Ladder", { type: "20 ft", category: "generic" });
+  ladder.box({ length: units.in(18), width: units.in(3), height: units.ft(20) });
+  ladder.leans({ length: units.ft(20) });
+  const model = apply(kitchen(), [{ type: "place_part", partId: "long", typeId: "long-type", partType: ladder.build(), levelId: "L2", position: { x: 0, y: 5000 }, mark: "Ladder" }]);
+  const out = await run(model, (ctx) => {
+    ctx.report("low", games.lean(ctx, { part: "long", rise: units.ft(14) }));
+    ctx.report("high", games.lean(ctx, { part: "long", rise: units.ft(18), room: units.ft(2) }));
+  });
+  const value = (label: string) => out.report?.find((r) => r.label === label)?.value;
+  expect(value("low")).toMatchObject({ reaches: true, problems: [] });
+  expect(value("high")).toMatchObject({ reaches: false, problems: [{ why: "short", says: expect.stringMatching(/^Ladder reaches 19'-4.*up\. It has to reach 20'-11/) }, { why: "room", hasMm: 609.6, says: expect.stringContaining(`There is 2'-0"`) }] });
+  await expect(run(model, (ctx) => { games.lean(ctx, { part: "pan", rise: units.ft(14) }); })).rejects.toThrow(/PartBuilder.leans/);
+  await expect(run(model, (ctx) => { games.lean(ctx, { part: "nothing", rise: units.ft(14) }); })).rejects.toThrow(/no placed part/);
 });
 
 it("plays a game it just saved, and lists it with the parts it lost", async () => {

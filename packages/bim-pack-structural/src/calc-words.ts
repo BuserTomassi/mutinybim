@@ -135,9 +135,9 @@ export function say(line: (w: Words, metric: boolean) => string): { readonly wor
 }
 
 /**
- * Calc wording as the sheet font prints it. The drawing font has no Greek
- * letters, no √ and no ℓ (see the kernel's `unsupportedCharacters`), so they
- * are spelled out: "φVc" → "phi Vc", "λn'" → "lambda.n'", "√(A2/A1)" →
+ * Plain notation for calculation text, including standard-font labels.
+ * Rich notes can print √ directly. Keep the existing spelling here.
+ * Examples: "φVc" → "phi Vc", "λn'" → "lambda.n'", "√(A2/A1)" →
  * "sqrt(A2/A1)", "ψc,N" → "psi_c,N". μ, ×, ·, ≤ and ² print as they are.
  */
 export function printableCalcText(text: string): string {

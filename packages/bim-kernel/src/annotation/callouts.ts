@@ -6,12 +6,14 @@ import { DEFAULT_ANNOTATION_CROP_OFFSET_MM, dualScaleLabel, resolveViewElement, 
 import { cleanPolygon, isAxisAlignedRectPolygon, polygonBounds } from "../drawing/polygon-clip";
 import { NORTH_ARROW_RADIUS_MM, drawNorthArrow, viewportNorthArrow } from "../drawing/north";
 import { STANDARD_SHEET_CAP_RATIO, printedTextBox, textMaskReach, usesCourier } from "../drawing/printed-text";
+import { viewportTextAt } from "../drawing/proof-viewports";
 import type { Primitive } from "../drawing/sheet";
-import { normalizeLevelName, viewLevelNames } from "../levels";
+import { modelLevels, normalizeLevelName, viewLevelNamesIn } from "../levels";
 import { resolveTextStyle, type ResolvedTextLook } from "../organization/model";
 import { unitSystemOf } from "../display-units";
 import { paperTextWidth } from "./text-layout";
 import type { ModelState, Vec2, ViewElement } from "../types";
+import { GRID_MARGIN_MM } from "../view-extents";
 
 /**
  * Callouts and view references (G14): a box drawn around part of a plan,
@@ -148,17 +150,19 @@ function drawRoundedRect(min: Vec2, max: Vec2, radius: number, dash: readonly nu
  * between fillets. Returns the corner anchor points for the callout leader.
  */
 function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly number[], prims: Primitive[]): Vec2[] {
-  const n = pts.length;
-  if (n < 3) return [];
+  const [first] = pts;
+  let before = pts[pts.length - 1];
+  if (pts.length < 3) return [];
+  if (!first || !before) throw new Error("A callout's boundary has a corner with no position.");
   const arcSteps = 5;
-  const starts: Vec2[] = [];
-  const ends: Vec2[] = [];
+  // Where each corner's fillet starts and ends, in corner order.
+  const corners: { readonly start: Vec2; readonly end: Vec2 }[] = [];
   const anchors: Vec2[] = [];
 
-  for (let i = 0; i < n; i++) {
-    const prev = pts[(i - 1 + n) % n]!;
-    const curr = pts[i]!;
-    const next = pts[(i + 1) % n]!;
+  for (const [i, curr] of pts.entries()) {
+    const prev = before;
+    const next = pts[i + 1] ?? first;
+    before = curr;
     const vx1 = prev.x - curr.x;
     const vy1 = prev.y - curr.y;
     const vx2 = next.x - curr.x;
@@ -166,8 +170,7 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const len1 = Math.hypot(vx1, vy1);
     const len2 = Math.hypot(vx2, vy2);
     if (len1 < 1e-3 || len2 < 1e-3) {
-      starts.push(curr);
-      ends.push(curr);
+      corners.push({ start: curr, end: curr });
       anchors.push(curr);
       continue;
     }
@@ -177,8 +180,7 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const angle = Math.acos(dot);
     // Nearly collinear or hairpin: keep sharp corner cleanly.
     if (angle < 0.15 || angle > Math.PI - 0.15) {
-      starts.push(curr);
-      ends.push(curr);
+      corners.push({ start: curr, end: curr });
       anchors.push(curr);
       continue;
     }
@@ -188,8 +190,7 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
     const r = trim * halfTan;
     const pIn = { x: curr.x + u1.x * trim, y: curr.y + u1.y * trim };
     const pOut = { x: curr.x + u2.x * trim, y: curr.y + u2.y * trim };
-    starts.push(pIn);
-    ends.push(pOut);
+    corners.push({ start: pIn, end: pOut });
 
     // Bisector points from vertex to fillet center at distance r / sin(angle / 2).
     const bx = u1.x + u2.x;
@@ -218,10 +219,9 @@ function drawRoundedPolygon(pts: readonly Vec2[], radius: number, dash: readonly
   }
 
   // Straight dashed edges between adjacent fillets
-  for (let i = 0; i < n; i++) {
-    const a = ends[i]!;
-    const b = starts[(i + 1) % n]!;
-    if (Math.hypot(b.x - a.x, b.y - a.y) > 0.1) {
+  for (const [i, { end: a }] of corners.entries()) {
+    const b = (corners[i + 1] ?? corners[0])?.start;
+    if (b && Math.hypot(b.x - a.x, b.y - a.y) > 0.1) {
       prims.push({ kind: "line", a, b, pen: "medium", dash });
     }
   }
@@ -300,12 +300,12 @@ export function calloutSyncCommands(
  */
 export function calloutLeaderAnchor(boundary: readonly Vec2[], head: Vec2, cornerAnchors?: readonly Vec2[]): Vec2 | null {
   if (boundary.length === 0) return null;
+  const [first] = boundary;
+  if (!first) throw new Error("A callout's boundary has a corner with no position.");
   let bestPt: Vec2 | null = null;
   let bestDist = Infinity;
-  const n = boundary.length;
-  for (let i = 0; i < n; i++) {
-    const a = boundary[i]!;
-    const b = boundary[(i + 1) % n]!;
+  for (const [i, a] of boundary.entries()) {
+    const b = boundary[i + 1] ?? first;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len2 = dx * dx + dy * dy;
@@ -329,7 +329,7 @@ export function calloutLeaderAnchor(boundary: readonly Vec2[], head: Vec2, corne
       }
     }
   }
-  return bestPt ?? boundary[0]!;
+  return bestPt ?? first;
 }
 
 /** Draw a callout: rounded dashed box or custom P-line polygon, leader from smart edge/corner anchor to the split head bubble, and optional view name. */
@@ -351,8 +351,9 @@ export function drawCallout(model: Pick<ModelState, "elements" | "connections">,
     boundaryPaper = [min, { x: max.x, y: min.y }, max, { x: min.x, y: max.y }];
     anchors = drawRoundedRect(min, max, CALLOUT_CORNER_MM, CALLOUT_DASH, prims);
   }
-  if (anchors.length === 0) return false;
-  const anchorPt = calloutLeaderAnchor(boundaryPaper, head, anchors) ?? anchors[0]!;
+  const [firstAnchor] = anchors;
+  if (!firstAnchor) return false;
+  const anchorPt = calloutLeaderAnchor(boundaryPaper, head, anchors) ?? firstAnchor;
   const d = Math.hypot(anchorPt.x - head.x, anchorPt.y - head.y);
   if (d > HEAD_RADIUS_MM) {
     const t = HEAD_RADIUS_MM / d;
@@ -592,21 +593,66 @@ export function drawElevationMark(
   return true;
 }
 
-function sameViewFloor(model: Pick<ModelState, "elements">, planView: ViewElement, verticalView: ViewElement): boolean {
-  const planLevel = planView.props?.level;
-  const vertLevel = verticalView.props?.level;
-  if (!planLevel || !vertLevel) return true;
-  const planNames = viewLevelNames(model, planLevel, planView.props?.levelElevationMm);
-  const vertNames = viewLevelNames(model, vertLevel, verticalView.props?.levelElevationMm);
-  if (!planNames || !vertNames) return true;
-  for (const n of planNames) {
-    if (vertNames.has(n)) return true;
-  }
-  const planNorm = new Set([...planNames].map(normalizeLevelName));
-  for (const n of vertNames) {
-    if (planNorm.has(normalizeLevelName(n))) return true;
-  }
+/** A view's floor: the plain names of the levels on it, or null when the view shows every level. */
+type ViewFloor = (view: ViewElement) => ReadonlySet<string> | null;
+
+/** Reads the model's levels once, however many views are asked about: comparing plans with sections asks for every pair. */
+function viewFloors(model: Pick<ModelState, "elements" | "connections">): ViewFloor {
+  let levels: ReturnType<typeof modelLevels> | null = null;
+  const held = new Map<string, ReadonlySet<string>>();
+  return (view) => {
+    // A marker may live on one floor while its cut shows the whole building.
+    const markerId = view.props?.markerLevelId;
+    const level = view.props?.level;
+    if (!markerId && !level) return null;
+    const elevationMm = view.props?.levelElevationMm;
+    const key = markerId ? `marker|${markerId}` : `${elevationMm ?? ""}|${level}`;
+    let floor = held.get(key);
+    if (!floor) {
+      levels ??= modelLevels(model);
+      // Resolve by id even if a different floor has that name. A missing id shows no marker.
+      const marker = markerId ? model.elements[markerId] : undefined;
+      const names = marker?.kind === "level"
+        ? viewLevelNamesIn(levels, marker.name, marker.elevationMm)
+        : !markerId && level ? viewLevelNamesIn(levels, level, elevationMm) : [];
+      floor = new Set([...names].map(normalizeLevelName));
+      held.set(key, floor);
+    }
+    return floor;
+  };
+}
+
+function sameViewFloor(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+  if (!a || !b) return true;
+  for (const name of a) if (b.has(name)) return true;
   return false;
+}
+
+/** Whether a plan shows a view's reference mark. Null when `rawPlanView` isn't a plan, so it shows none. */
+function planReferenceTest(model: Pick<ModelState, "elements">, rawPlanView: ViewElement, floorOf: ViewFloor): ((v: ViewElement) => boolean) | null {
+  const planView = resolveViewElement(model.elements, rawPlanView);
+  if (planView.viewType !== "floor_plan" && planView.viewType !== "ceiling_plan") return null;
+  const cropOn = planView.props?.cropView !== false;
+  const bounds: ModelClipBounds = { min: planView.cropMin, max: planView.cropMax };
+  const defaultDisc = BUILDING_VIEW_DISCIPLINE;
+  const planDisc = planView.props?.discipline ?? defaultDisc;
+  const allowedByPlan = planView.props?.showReferenceDisciplines;
+  return (v) => {
+    if (v.deleted || (v.viewType !== "section" && v.viewType !== "elevation")) return false;
+    const cut = v.props?.section;
+    if (!cut) return false;
+    if (!sameViewFloor(floorOf(planView), floorOf(v))) return false;
+    // Discipline reference filtering: a vertical view can scope which plan disciplines show its callout,
+    // and a plan can scope which vertical view disciplines it displays.
+    if (cut.showInDisciplines && cut.showInDisciplines.length > 0 && !disciplineListCovers(cut.showInDisciplines, planDisc)) return false;
+    if (allowedByPlan) {
+      const viewDisc = resolveViewElement(model.elements, v).props?.discipline ?? defaultDisc;
+      if (!disciplineListCovers(allowedByPlan, viewDisc)) return false;
+    }
+    if (!cropOn) return true;
+    if (v.viewType === "elevation") return pointInRect({ x: (cut.start.x + cut.end.x) / 2, y: (cut.start.y + cut.end.y) / 2 }, bounds);
+    return clipSegmentToRect(cut.start, cut.end, bounds) !== null;
+  };
 }
 
 /**
@@ -616,37 +662,8 @@ function sameViewFloor(model: Pick<ModelState, "elements">, planView: ViewElemen
  * two views' lists take in. Printing, picking and the live plan all ask here.
  */
 export function planReferenceViews(model: Pick<ModelState, "elements" | "connections">, rawPlanView: ViewElement): ViewElement[] {
-  const planView = resolveViewElement(model.elements, rawPlanView);
-  if (planView.viewType !== "floor_plan" && planView.viewType !== "ceiling_plan") return [];
-  const cropOn = planView.props?.cropView !== false;
-  const bounds: ModelClipBounds = { min: planView.cropMin, max: planView.cropMax };
-  const defaultDisc = BUILDING_VIEW_DISCIPLINE;
-  const planDisc = planView.props?.discipline ?? defaultDisc;
-  const allowedByPlan = planView.props?.showReferenceDisciplines;
-  const out: ViewElement[] = [];
-  for (const v of documentIndex(model).views) {
-    if (v.deleted || (v.viewType !== "section" && v.viewType !== "elevation")) continue;
-    const cut = v.props?.section;
-    if (!cut) continue;
-    if (!sameViewFloor(model, planView, v)) continue;
-    // Discipline reference filtering: a vertical view can scope which plan disciplines show its callout,
-    // and a plan can scope which vertical view disciplines it displays.
-    if (cut.showInDisciplines && cut.showInDisciplines.length > 0 && !disciplineListCovers(cut.showInDisciplines, planDisc)) continue;
-    if (allowedByPlan) {
-      const viewDisc = resolveViewElement(model.elements, v).props?.discipline ?? defaultDisc;
-      if (!disciplineListCovers(allowedByPlan, viewDisc)) continue;
-    }
-    if (cropOn) {
-      if (v.viewType === "elevation") {
-        const mid = { x: (cut.start.x + cut.end.x) / 2, y: (cut.start.y + cut.end.y) / 2 };
-        if (!pointInRect(mid, bounds)) continue;
-      } else if (!clipSegmentToRect(cut.start, cut.end, bounds)) {
-        continue;
-      }
-    }
-    out.push(v);
-  }
-  return out;
+  const shows = planReferenceTest(model, rawPlanView, viewFloors(model));
+  return shows ? documentIndex(model).views.filter(shows) : [];
 }
 
 export interface ReferencingSheet {
@@ -693,12 +710,15 @@ export function referencingSheet(model: Pick<ModelState, "elements" | "connectio
   }
 
   // 2. Plan reference marks (sections and elevations shown on a placed plan).
-  if (view.viewType === "section" || view.viewType === "elevation") {
+  const shown = view.viewType === "section" || view.viewType === "elevation" ? index.views.find((v) => v.id === view.id) : undefined;
+  if (shown) {
+    // Ask each plan about this one view. Listing every plan's marks here made a sheet cost plans x sections.
+    const floorOf = viewFloors(model);
     for (const candidate of index.views) {
       if (candidate.deleted || (candidate.viewType !== "floor_plan" && candidate.viewType !== "ceiling_plan")) continue;
       const hit = sheetOf(candidate.id);
       if (!hit) continue;
-      if (planReferenceViews(model, candidate).some((v) => v.id === view.id)) {
+      if (planReferenceTest(model, candidate, floorOf)?.(shown)) {
         if (hit.sheetId !== ownSheetId) return hit;
         if (!fallback) fallback = hit;
       }
@@ -763,9 +783,9 @@ const bubbleTextOffsetMm = (look: ViewTitleLook): number => HEAD_RADIUS_MM * 2 +
 /** Whether a title in this look can take more room than the standard one: larger or wider letters, or an opaque background. */
 export const viewTitleNeedsRoom = (look: ViewTitleLook): boolean => look.mask || look.nameSizeMm > STANDARD_VIEW_TITLE.nameSizeMm || usesCourier(look.fontFamily);
 
-/** How far a title's text runs from the left edge of its frame, paper mm; 0 for a look no wider than the standard one. */
+/** How far the printed text runs from the frame's left edge, in paper mm. Even standard titles can outgrow the rule. */
 function viewTitleWidthMm(look: ViewTitleLook, title: ViewportTitle | undefined, viewName: string, hasBackRef: boolean, scaleText: string): number {
-  if (!viewTitleNeedsRoom(look) || !viewportHasTitle(title)) return 0;
+  if (!viewportHasTitle(title)) return 0;
   const shown = viewportTitleShows(title);
   const bubble = hasBackRef && shown.number;
   const measured = (text: string, size: number, bold: boolean) => {
@@ -824,11 +844,11 @@ export function viewportTitleLayout(
   const defaultRuleLen = Math.min(frame.size.x, 120);
   const bubbleCenter = { x: left + HEAD_RADIUS_MM, y: ruleY };
   const textX = bubble ? left + bubbleTextOffsetMm(look) : left;
-  // The rule, the arrow and the pick area clear the text.
+  // Keep standard rule lengths stable. The arrow and pick area must clear even a heading that runs past its rule.
   const textEndX = Math.max(left, left + viewTitleWidthMm(look, viewport.title, viewName, hasBackRef, scaleText));
   const ruleStartX = bubble ? left + HEAD_RADIUS_MM * 2 : left;
   const autoRuleEnd = bubble ? Math.max(left + defaultRuleLen, textX + Math.max(shownName.length * 2.2, 48)) : Math.max(left + defaultRuleLen, left + Math.max((shownName.length + 3) * 2.2, 48));
-  const ruleEndX = viewport.titleRuleMm !== undefined ? ruleStartX + Math.max(20, viewport.titleRuleMm) : Math.max(autoRuleEnd, textEndX);
+  const ruleEndX = viewport.titleRuleMm !== undefined ? ruleStartX + Math.max(20, viewport.titleRuleMm) : viewTitleNeedsRoom(look) ? Math.max(autoRuleEnd, textEndX) : autoRuleEnd;
   const titleEndX = Math.max(ruleEndX, textEndX);
   const mask = look.mask ? textMaskReach(look.nameSizeMm) : undefined;
   const leftPad = bubble ? 1.5 : Math.max(1.5, mask?.side ?? 0);
@@ -920,7 +940,14 @@ export function viewTitleInk(
       return [];
     });
     const box = points.length > 0 ? polygonBounds(points) : null;
-    return box ? [{ part, min: box.min, max: box.max }] : [];
+    if (!box) return [];
+    // Titles occupy individual words, while the entire compass symbol
+    // needs to be clear, even where its N does not reach the note.
+    for (let i = from; i < to; i++) {
+      const p = prims[i];
+      if (p?.kind === "text") viewportTextAt.set(p.at, { viewId: view.id, ...(part === "north arrow" ? { arrow: box } : {}) });
+    }
+    return [{ part, min: box.min, max: box.max }];
   });
 }
 
@@ -965,7 +992,7 @@ export function gridBubbleEndpoints(
   const ux = gdx / glen;
   const uy = gdy / glen;
   const ext = 7 * scale;
-  const pad = 22 * scale;
+  const pad = GRID_MARGIN_MM * scale;
   const gA = { x: start.x - ux * ext, y: start.y - uy * ext };
   const gB = { x: end.x + ux * ext, y: end.y + uy * ext };
   const clipped = clipSegmentToRect(gA, gB, {
@@ -1026,6 +1053,8 @@ export interface EnlargedPlanCommandInput {
   readonly scale?: number;
   /** Optional head label overriding the automatic detail number. */
   readonly label?: string;
+  /** Print the enlarged view name beside the bubble (default true). */
+  readonly showLabel?: boolean;
   /** Optional callout head bubble position in model mm; defaults just outside the upper-left corner. */
   readonly head?: Vec2;
   /** Optional discipline override; defaults to the parent plan's discipline. */
@@ -1072,6 +1101,7 @@ export function enlargedPlanCommands(model: Pick<ModelState, "elements">, input:
     ...(parentProps.viewTopMm !== undefined ? { viewTopMm: parentProps.viewTopMm } : {}),
     ...(parentProps.detailLevel ? { detailLevel: parentProps.detailLevel } : {}),
     ...(parentProps.visualStyle ? { visualStyle: parentProps.visualStyle } : {}),
+    ...(parentProps.surfaceColors ? { surfaceColors: parentProps.surfaceColors } : {}),
     ...(parentProps.showLineCodes !== undefined ? { showLineCodes: parentProps.showLineCodes } : {}),
     ...(parentProps.symbolScale !== undefined ? { symbolScale: parentProps.symbolScale } : {}),
     ...(parentProps.hiddenCategories ? { hiddenCategories: [...parentProps.hiddenCategories] } : {}),
@@ -1103,6 +1133,7 @@ export function enlargedPlanCommands(model: Pick<ModelState, "elements">, input:
       callout: {
         viewId: input.viewId,
         ...(input.label?.trim() ? { label: input.label.trim() } : {}),
+        ...(input.showLabel !== undefined ? { showLabel: input.showLabel } : {}),
         ...(useCustomPoly && cleanedPoly ? { boundary: cleanedPoly } : {}),
       },
     },

@@ -338,6 +338,11 @@ export function findBuiltInWeatherStation(refOrZone: string): BuiltInWeatherStat
   return resolveBuiltInWeatherStation(refOrZone)?.station ?? null;
 }
 
+// Header fields are trimmed before conversion. A blank is not a measured zero.
+function headerNumber(field: string | undefined): number {
+  return field ? Number(field) : Number.NaN;
+}
+
 /**
  * Parses the standard 8-line EnergyPlus EPW header and counts hourly data rows.
  * Tolerates both LF and CRLF line endings and reports structural problems cleanly.
@@ -376,10 +381,10 @@ export function parseEpwHeader(epwText: string): ParsedEpwHeader {
   const country = locFields[3] ?? "";
   const source = locFields[4] ?? "";
   const wmoStation = locFields[5] ?? "";
-  const latitudeDeg = Number(locFields[6]);
-  const longitudeDeg = Number(locFields[7]);
-  const timeZoneOffsetHours = Number(locFields[8]);
-  const elevationM = Number(locFields[9]);
+  const latitudeDeg = headerNumber(locFields[6]);
+  const longitudeDeg = headerNumber(locFields[7]);
+  const timeZoneOffsetHours = headerNumber(locFields[8]);
+  const elevationM = headerNumber(locFields[9]);
 
   if (!Number.isFinite(latitudeDeg) || latitudeDeg < -90 || latitudeDeg > 90) {
     errors.push(`Invalid EPW latitude "${locFields[6] ?? ""}".`);
@@ -398,11 +403,11 @@ export function parseEpwHeader(epwText: string): ParsedEpwHeader {
   let groundTemperaturesC: number[] | undefined;
   const groundFields = (nonEmptyLines[3] ?? "").split(",").map((f) => f.trim());
   if ((groundFields[0] ?? "").toUpperCase() === "GROUND TEMPERATURES") {
-    const depthCount = Number(groundFields[1]);
+    const depthCount = headerNumber(groundFields[1]);
     if (Number.isInteger(depthCount) && depthCount >= 1 && groundFields.length >= 18) {
       const temps: number[] = [];
       for (let m = 0; m < 12; m += 1) {
-        const t = Number(groundFields[6 + m]);
+        const t = headerNumber(groundFields[6 + m]);
         if (Number.isFinite(t)) temps.push(t);
       }
       if (temps.length === 12) groundTemperaturesC = temps;

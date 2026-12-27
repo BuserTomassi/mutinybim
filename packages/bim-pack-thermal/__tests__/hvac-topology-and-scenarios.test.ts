@@ -736,7 +736,7 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     expect(compileModelToEpJson(model).warnings.join(" ")).not.toContain("Ideal loads include");
   });
 
-  it("merges the compiled HVAC topology into the compileModelToEpJson document (auto mode) and keeps every zone equipped", () => {
+  it("merges the compiled HVAC topology into the compileModelToEpJson document (auto mode) and equips every zone but a plenum and a room with exhaust alone", () => {
     const showcase = freshShowcase("hvac-merge-regression");
     const auto = compileModelToEpJson(showcase, { hvacMode: "auto" });
     expect(auto.hvacTopology?.airLoops.length ?? 0).toBeGreaterThanOrEqual(1);
@@ -751,7 +751,9 @@ describe("@permitzip/bim-pack-thermal Track A2: real EnergyPlus 26.1.0 HVAC topo
     const connected = new Set(Object.values(auto.epJson["ZoneHVAC:EquipmentConnections"] ?? {}).map((c) => (c as { zone_name: string }).zone_name));
     // A return plenum has no equipment: its air comes and goes on the unit's return path.
     const plenums = Object.values(auto.epJson["AirLoopHVAC:ReturnPlenum"] ?? {}).map((p) => (p as { zone_name: string }).zone_name);
-    expect(zoneNames.filter((z) => !connected.has(z))).toEqual(plenums);
+    // Break room 219B is on RTU-81's zone with an exhaust grille and no supply diffuser.
+    expect(auto.hvacTopology?.zoneEquipments.filter((z) => z.equipmentKind === "exhaust_only").map((z) => z.zoneName)).toEqual(["Zone_219B_sp-219b"]);
+    expect(zoneNames.filter((z) => !connected.has(z))).toEqual(["Zone_219B_sp-219b", ...plenums]);
     expect(plenums).toEqual(["Zone_PL-1_sp-pl-1"]);
     expect(validateEpJsonDocument(auto.epJson).ok).toBe(true);
     expect(auto.jsonText).toContain("AirLoopHVAC");

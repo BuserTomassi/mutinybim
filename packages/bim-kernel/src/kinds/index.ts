@@ -19,7 +19,7 @@ import { storedField, storedFields, type StoredFields } from "../stored-record";
  * upgrade moves it.
  */
 
-export { storedField };
+export { storedField, storedFields, type StoredFields };
 
 /** `field` on `el` as stored when `el`'s kind row marks that shape field authored (`KindShapeField.authored`); undefined otherwise, so the caller's other fields answer. */
 export function authoredShapeField(el: BimElement, field: string, table: ElementKindTable = elementKindTable()): unknown {

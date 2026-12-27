@@ -154,6 +154,115 @@ describe("design options on the Showcase", () => {
     expect(result.rankedBy.cost).toEqual(["baseline", "rated"]);
   });
 
+  it("cannot replace missing monthly steam with a table of electricity alone", () => {
+    const months = "January February March April May June July August September October November December".split(" ");
+    const meterCsv = [
+      "Date/Time,Electricity:Facility [kWh](Monthly),DistrictHeatingSteam:Facility [kWh](Monthly)",
+      ...months.map((month) => month === "February" ? "February,100," : month + ",100,50"),
+    ].join("\n");
+    const tabularCsv = "Monthly Electricity\n,Month,Electricity [kWh]\n,February,100";
+    const partial = parseAnnualEnergyResults({ meterCsv, tabularCsv }, 100);
+    const energy = {
+      annualReportsByScenarioId: { baseline: parseAnnualEnergyResults({ totalSiteKwh: 1800 }, 100), "heat-pump-b": partial },
+      scenarioCapexUsd: { "heat-pump-b": 14 },
+    };
+    expect(partial.totalSiteKwh).toBe(1750);
+    expect(partial.incompleteYear).toBe(true);
+    expect(partial.endUses.electricityTotalKwh).toBe(1200);
+    const report = compareScenarios(showcase, [heatPump], energy);
+    expect(report.scenarios[0]).toMatchObject({ annualEnergyCostSavingsUsd: null, simplePaybackYears: null });
+    expect(report.rankedByAnnualCost).toEqual(["baseline"]);
+    expect(compareDesignOptions(showcase, { options: [heatPump], metrics: ["energy"], energy }).rankedBy.energy).toEqual(["baseline"]);
+    const measured = parseAnnualEnergyResults({ meterCsv: meterCsv.replace("February,100,\n", "February,100,0\n"), tabularCsv }, 100);
+    expect(measured.totalSiteKwh).toBe(1750);
+    expect(measured.incompleteYear).toBeUndefined();
+    const site = parseAnnualEnergyResults({ meterCsv, tabularCsv, summaryJson: { monthlyKwh: [150, 150] } }, 100);
+    expect(site.totalSiteKwh).toBe(1800);
+    expect(site.incompleteYear).toBeUndefined();
+  });
+
+  it("does not turn a missing fuel into savings when another meter covers all twelve months", () => {
+    // One kW of district water heating and half a kW of steam, reported daily.
+    const days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const rows = days.flatMap((count, month) => Array.from({ length: count }, (_, day) =>
+      `${month + 1}/${day + 1},24,${month === 1 && day === 0 ? "" : 12}`,
+    ));
+    const meterCsv = ["Date/Time,DistrictHeatingWater:Facility [kWh](Daily),DistrictHeatingSteam:Facility [kWh](Daily)", ...rows].join("\n");
+    const partial = parseAnnualEnergyResults({ meterCsv }, 100);
+    const energy = {
+      annualReportsByScenarioId: { baseline: parseAnnualEnergyResults({ totalSiteKwh: 13140 }, 100), "heat-pump-b": partial },
+      scenarioCapexUsd: { "heat-pump-b": 1226.4 },
+    };
+    const report = compareScenarios(showcase, [heatPump], energy);
+    expect(report.scenarios[0]).toMatchObject({
+      annualEnergy: { totalSiteKwh: 8760, incompleteYear: true },
+      annualEnergyCostSavingsUsd: null, simplePaybackYears: null,
+    });
+    expect(report.rankedByAnnualCost).toEqual(["baseline"]);
+    expect(compareDesignOptions(showcase, { options: [heatPump], metrics: ["energy"], energy }).rankedBy.energy).toEqual(["baseline"]);
+    const measured = parseAnnualEnergyResults(meterCsv.replace("2/1,24,\n", "2/1,24,0\n"), 100);
+    expect(measured.totalSiteKwh).toBe(13128);
+    expect(measured.incompleteYear).toBeUndefined();
+  });
+
+  it("keeps a demand-only report out of both comparisons without losing its measured peak", () => {
+    const baseline = parseAnnualEnergyResults({ totalSiteKwh: 1200 }, 100);
+    const demand = parseAnnualEnergyResults([
+      "REPORT:,Demand End Use Components Summary",
+      "FOR:,Entire Facility",
+      "End Uses",
+      ",,Electricity [kW]",
+      ",Total End Uses,12.5",
+    ].join("\n"), 100);
+    const energy = { annualReportsByScenarioId: { baseline, "heat-pump-b": demand }, scenarioCapexUsd: { "heat-pump-b": 336 } };
+    const report = compareScenarios(showcase, [heatPump], energy);
+    // A peak in kW alone cannot establish $168/year in savings or pay back $336 in two years.
+    expect(report.scenarios[0]).toMatchObject({
+      annualEnergy: { peakDemandKw: 12.5, source: "energyplus_csv", incompleteYear: true },
+      annualEnergyCostSavingsUsd: null, simplePaybackYears: null,
+    });
+    expect(report.rankedByAnnualCost).toEqual(["baseline"]);
+    expect(report.rankedByEui).toEqual(["baseline"]);
+    const options = compareDesignOptions(showcase, { options: [heatPump], metrics: ["energy"], energy });
+    expect(options.rankedBy.energy).toEqual(["baseline"]);
+    expect(options.rows[0]?.energy).toBeUndefined();
+  });
+
+  it("keeps a partial year visible without ranking it or treating missing months as savings", () => {
+    const baseline = parseAnnualEnergyResults({ totalSiteKwh: 1200 }, 100);
+    const january = parseAnnualEnergyResults({ meterCsv: "Date/Time,Electricity:Facility [kWh](Monthly)\nJanuary,100" }, 100);
+    const zero = parseAnnualEnergyResults({ monthlyKwh: Array(12).fill(0) }, 100);
+    const result = compareScenarios(showcase, [heatPump, tripleGlazing], {
+      annualReportsByScenarioId: { baseline, "heat-pump-b": january, "triple-glazing": zero },
+      scenarioCapexUsd: { "heat-pump-b": 308, "triple-glazing": 336 },
+    });
+    const [partial, complete] = result.scenarios;
+    // Pricing only January against a full year invents $154 in savings and a two-year payback.
+    expect(partial).toMatchObject({
+      annualEnergy: { totalSiteKwh: 100, source: "energyplus_csv", incompleteYear: true },
+      incrementalCapexUsd: 308, annualSiteKwhDelta: null, siteEuiDeltaKbtuPerFt2Yr: null,
+      annualEnergyCostSavingsUsd: null, simplePaybackYears: null,
+    });
+    expect(result.warnings).toContainEqual(expect.stringMatching(/heat-pump-b.*complete year/i));
+    expect(result.rankedByEui).toEqual(["triple-glazing", "baseline"]);
+    expect(result.rankedByAnnualCost).toEqual(result.rankedByEui);
+    expect(complete).toMatchObject({ annualSiteKwhDelta: -1200, annualEnergyCostSavingsUsd: 168, simplePaybackYears: 2 });
+  });
+
+  it("ranks a full year independently when the baseline covers only January", () => {
+    const baseline = parseAnnualEnergyResults({ monthlyKwh: [100] }, 100);
+    const complete = parseAnnualEnergyResults({ totalSiteKwh: 1200, monthlyKwh: [100] }, 100);
+    const result = compareScenarios(showcase, [heatPump], {
+      annualReportsByScenarioId: new Map([["baseline", baseline], ["heat-pump-b", complete]]),
+    });
+    expect(result.rankedByEui).toEqual(["heat-pump-b"]);
+    expect(result.rankedByAnnualCost).toEqual(result.rankedByEui);
+    expect(result.warnings).toContainEqual(expect.stringMatching(/baseline.*complete year/i));
+    expect(result.scenarios[0]).toMatchObject({
+      annualSiteKwhDelta: null, siteEuiDeltaKbtuPerFt2Yr: null, annualEnergyCostSavingsUsd: null, simplePaybackYears: null,
+    });
+  });
+
   it("identifies the option with incomplete meter data and keeps a single month out of annual rankings", () => {
     const january = parseAnnualEnergyResults({ meterCsv: "Date/Time,Electricity:Facility [kWh](Monthly)\nJanuary,100" }, 100);
     expect(january.totalSiteKwh).toBe(100);
@@ -226,4 +335,20 @@ it("distinguishes a partial monthly profile from a supplied annual total", () =>
   const summaryJson = { monthlyKwh: [100] };
   expect(parseAnnualEnergyResults({ summaryJson }, 100).incompleteYear).toBe(true);
   expect(parseAnnualEnergyResults({ summaryJson: { ...summaryJson, totalSiteKwh: 2500 } }, 100).incompleteYear).toBeUndefined();
+});
+
+it("distinguishes absent energy from a reported annual zero", () => {
+  const site = "Site and Source Energy\n,Total Site Energy,";
+  const uses = "End Uses\n,,Electricity [kWh],Natural Gas [kWh]\n,Total End Uses,";
+  for (const input of [{}, { unmetHeatingHours: 0 }, { totalSiteKwh: null }, site + "N/A", uses + ","]) {
+    expect(parseAnnualEnergyResults(input, 100).incompleteYear).toBe(true);
+  }
+  for (const input of [
+    { totalSiteKwh: 0 }, { totalSiteKbtu: "0" }, { totalSiteEnergyGJ: 0 }, { monthlyKwh: Array(12).fill(0) },
+    site + "0", uses + "0,0", uses + ",0",
+  ]) {
+    const report = parseAnnualEnergyResults(input, 100);
+    expect(report.totalSiteKwh).toBe(0);
+    expect(report.incompleteYear).toBeUndefined();
+  }
 });

@@ -217,8 +217,8 @@ export const requirementRules: readonly RuleDef[] = [
       if (el.kind !== "part") return;
       if (el.planned === undefined && el.values[EQUIPMENT_BASELINE_PARAM] === undefined) return;
       const findings = equipmentFindingsByPart(ctx.model, ctx.params).get(el.id);
-      if (!findings || findings.length === 0) return;
-      const primary = findings.find((f) => f.severity === "error") ?? findings[0]!;
+      const primary = findings?.find((f) => f.severity === "error") ?? findings?.[0];
+      if (!findings || !primary) return;
       const severity = findings.some((f) => f.severity === "error") ? "error" : primary.severity;
       const suffix = findings.length > 1 ? ` (+${findings.length - 1} more requirement drift issue${findings.length === 2 ? "" : "s"})` : "";
       ctx.emit({

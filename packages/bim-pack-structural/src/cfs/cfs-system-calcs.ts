@@ -6,6 +6,7 @@ import { cfsBuiltUpColumnSchema, cfsHeaderSchema, checkBuiltUpColumn, checkCfsHe
 import type { CfsCheck } from "./cfs-check";
 import { citeChecks, FROM_STATED_LOADS } from "../calc-basis";
 import { cite } from "./cfs-cite";
+import { cfsConnectorSchema, checkCfsConnector, type CfsConnectorInput, type CfsConnectorResult } from "./cfs-connector";
 import { cfsShearWallSchema, checkCfsShearWall, type CfsShearWallInput, type CfsShearWallResult } from "./cfs-shear-wall";
 import { cfsSpansSchema, checkCfsSpans, type CfsSpansInput, type CfsSpansResult } from "./cfs-spans";
 import { cfsTrackSchema, cfsUpliftSchema, checkCfsTrack, checkCfsUplift, type CfsTrackInput, type CfsUpliftInput, type CfsTrackResult, type CfsUplift } from "./cfs-track";
@@ -111,4 +112,19 @@ export const CFS_SHEAR_WALL_CALC = defineCalc({
   ]),
 });
 
-export const CFS_SYSTEM_CALCS = [CFS_SPANS_CALC, CFS_BUILT_UP_COLUMN_CALC, CFS_HEADER_CALC, CFS_TRACK_CALC, CFS_UPLIFT_CALC, CFS_SHEAR_WALL_CALC] as const;
+const CONNECTOR_EXAMPLE: CfsConnectorInput = {
+  method: "ASD", combination: "SAMPLE: D + L", loadSource: "SAMPLE: joist reaction", demand: { downLb: 900, alongLb: 100 },
+  product: {
+    kind: "clip", name: "SAMPLE clip, from no maker", document: "SAMPLE: project calculation C-4", evidence: "calculated", method: "ASD", strengths: { downLb: 1800, upLb: 700, alongLb: 500 },
+    limits: { substrate: "steel", memberMils: 54, memberFuKsi: 65, supportMils: 54, memberScrews: { size: "No. 10", count: 4 }, supportScrews: { size: "No. 10", count: 4 }, edgeIn: 0.5, gapIn: 0.125 },
+  },
+  installed: { substrate: "steel", memberMils: 54, memberFuKsi: 65, supportMils: 68, memberScrews: { size: "No. 10", count: 4 }, supportScrews: { size: "No. 10", count: 4 }, edgeIn: 0.6, gapIn: 0.0625, source: "SAMPLE: detail 3/S-900" },
+};
+export const CFS_CONNECTOR_CALC = defineCalc({
+  id: "struct.cfs_connector", version: "1.0.0", domain: "struct", title: "Connector on cold-formed steel, by its document's strengths",
+  summary: "One clip, hanger, strap, bridging connector, hold-down or anchor. Its strengths are typed in with the document they come from and what that document gives them for: what it fastens to, thickness and strength of the steel, screws, edges, spacing, embedment and gap. Each limit is compared with what is built, and past any of them, or with no evidence, no strength is used. Loads two ways are added. No product or strength is supplied.",
+  codeFamily: null, needsModel: false, input: cfsConnectorSchema, example: CONNECTOR_EXAMPLE,
+  run: (input: z.output<typeof cfsConnectorSchema>) => report<CfsConnectorResult>(checkCfsConnector(input), AID, () => []),
+});
+
+export const CFS_SYSTEM_CALCS = [CFS_SPANS_CALC, CFS_BUILT_UP_COLUMN_CALC, CFS_HEADER_CALC, CFS_TRACK_CALC, CFS_UPLIFT_CALC, CFS_SHEAR_WALL_CALC, CFS_CONNECTOR_CALC] as const;

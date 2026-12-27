@@ -1,5 +1,6 @@
 import type { ValidationCoverage, ValidationIssue } from "../validate";
 import type { BimElement, ElementId } from "../types";
+import { SINGLE_DESTINATION_GUIDANCE } from "./links";
 import { serviceHasMember, linksFedFrom, serviceLinkName, tradeAdapter } from "./model";
 import { SERVICE_ROLES, linkAdapterId } from "./types";
 
@@ -64,7 +65,7 @@ function linkIssues(elements: Elements, link: Extract<BimElement, { kind: "servi
     }
   }
   if (link.role === "feeder" && link.members.length > 1) {
-    issues.push({ code: "invalid_value", message: `${name} is a feeder with ${link.members.length} members; a feeder feeds one piece of equipment`, elementIds: [link.id] });
+    issues.push({ code: "invalid_value", message: `${name} is a feeder with ${link.members.length} members. A feeder serves one piece of equipment. ${SINGLE_DESTINATION_GUIDANCE}`, elementIds: [link.id] });
   }
   const assigned = new Set<ElementId>();
   for (const id of link.realizedBy ?? []) {

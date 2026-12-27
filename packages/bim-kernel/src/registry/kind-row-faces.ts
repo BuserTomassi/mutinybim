@@ -153,6 +153,8 @@ export interface SectionGraphicsContext {
   readonly look: Vec2;
   /** Far clip depth beyond the cut plane in model mm. */
   readonly depthMm: number;
+  /** The model's display units, for any lengths printed. */
+  readonly unitSystem?: UnitSystem;
 }
 
 /** Section/elevation graphics for one record in `(u, z)` coordinates, or null to fall back to projected 3D solid geometry. */
@@ -182,7 +184,7 @@ export type KindSolidShape =
    * `convex` (1.14.0, optional): the same body as convex pieces that fill it once, for clash and clearance checks. A mesh without them
    * has no exact body for those checks: a concave mesh's hull would fill its hollows (a double tee's troughs), so a check leaves it to the record's own box.
    */
-  | { readonly form: "mesh"; readonly positionsMm: readonly number[]; readonly indices: readonly number[]; readonly uvs?: readonly number[]; readonly materialId?: string; readonly convex?: readonly ConvexLoft[]; readonly category: ViewCategory; readonly role: KindSolidRole }
+  | { readonly form: "mesh"; readonly positionsMm: ArrayLike<number>; readonly indices: ArrayLike<number>; readonly uvs?: readonly number[]; readonly materialId?: string; readonly convex?: readonly ConvexLoft[]; readonly category: ViewCategory; readonly role: KindSolidRole }
   /** One or more circular-section 3D paths with optional corner fillets, in world millimetres. */
   | { readonly form: "swept_disk"; readonly paths: readonly SweptDiskPath[]; readonly radialSegments?: number; readonly category: ViewCategory; readonly role: KindSolidRole };
 
@@ -351,7 +353,7 @@ export type KindMoveObstacleFace = (el: BimElement, elements: Elements) =>
 const CALLBACK_FACES = [
   "symbol", "tagText", "pickShape", "planGraphics", "sectionGraphics", "solid",
   "displaySupplement", "moveObstacle", "surfaceQuery",
-  "ifcPredefinedType", "ifcAttributes",
+  "ifcPredefinedType", "ifcParameters", "ifcAttributes", "ifcAlignment",
 ] as const;
 
 type UncheckedFaces = { readonly [K in (typeof CALLBACK_FACES)[number] | "create"]?: unknown };
@@ -399,5 +401,8 @@ function createValuesProblems(kind: string, values: unknown): string[] {
 /** The most characters `key`'s text may hold when `create_element` makes a record of a kind with this create face: what the face declares, else `fallback`. */
 export function kindCreateValueMax(face: Pick<KindCreateFace, "values"> | undefined, key: string, fallback: number): number {
   const values = face?.values;
-  return values !== undefined && Object.hasOwn(values, key) ? values[key]!.maxLength : fallback;
+  if (values === undefined || !Object.hasOwn(values, key)) return fallback;
+  const declared = values[key];
+  if (!declared) throw new Error(`create.values["${key}"] must be { maxLength }.`);
+  return declared.maxLength;
 }

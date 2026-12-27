@@ -1,4 +1,5 @@
 import { measureOneLineText, ONE_LINE_TEXT_MM, oneLineItemsExtent, oneLineTextHeight, type OneLineItem, type OneLineLayout, type OneLineTextLine } from "../layout/one-line";
+import { elementsOfKind } from "../store";
 import type { BimElement, Vec2 } from "../types";
 import { diagramContinuationMark } from "./pagination";
 import type { DiagramNode } from "./graph";
@@ -63,7 +64,7 @@ const round = (p: Vec2): Vec2 => ({ x: Math.round(p.x * 100) / 100, y: Math.roun
 /** The model's levels, highest first, plus a row for equipment on no known level. */
 export function riserLevels(elements: Elements): RiserLevel[] {
   const out: RiserLevel[] = [];
-  for (const el of Object.values(elements)) if (el.kind === "level") out.push({ id: el.id, name: el.name, elevationMm: el.elevationMm });
+  for (const el of elementsOfKind(elements, "level")) out.push({ id: el.id, name: el.name, elevationMm: el.elevationMm });
   return out.sort((a, b) => b.elevationMm - a.elevationMm || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 

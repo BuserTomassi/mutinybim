@@ -17,11 +17,11 @@ const NUMBERS = Array.from({ length: 12 }, (_, i) => `g-${i + 1}`);
 const LETTERS = ["g-a", "g-b", "g-c", "g-d"];
 const TOP = 3 * 60 * FT; // grid D
 
-function garage() {
+function garage(workingAngleDeg = 0) {
   const m = twoLevels("garage");
   NUMBERS.forEach((id, i) => m.ok({ type: "create_element", elementId: id, kind: "grid", levelId: "L1", label: String(i + 1), placement: { kind: "line", start: { x: i * BAY, y: -20 * FT }, end: { x: i * BAY, y: TOP + 20 * FT } } }));
   LETTERS.forEach((id, i) => m.ok({ type: "create_element", elementId: id, kind: "grid", levelId: "L1", label: "ABCD"[i], placement: { kind: "line", start: { x: -20 * FT, y: i * 60 * FT }, end: { x: 11 * BAY + 20 * FT, y: i * 60 * FT } } }));
-  m.ok({ type: "create_view", viewId: "plan", name: "Level 1 Framing Plan", viewType: "floor_plan", props: { level: "Level 1", scale: 128 } });
+  m.ok({ type: "create_view", viewId: "plan", name: "Level 1 Framing Plan", viewType: "floor_plan", props: { level: "Level 1", scale: 128, ...(workingAngleDeg ? { orientation: "working_angle", workingAngleDeg } : {}) } });
   return m;
 }
 
@@ -177,6 +177,68 @@ describe("grid-line chains sit inside the bubbles", () => {
     ({ scene, frame } = buildViewScene(moved, "plan"));
     expect(texts(scene.primitives, `32'-0"`)).toHaveLength(1);
     expect(texts(scene.primitives, `30'-0"`)).toHaveLength(10);
+  });
+
+  it.each(["top", "left"] as const)("turns the %s side, through-point and overall strings with the plan", (side) => {
+    const m = garage(30);
+    const horizontal = side === "top";
+    const ids = [...(horizontal ? NUMBERS : LETTERS)].reverse();
+    const at = horizontal ? { x: 0, y: TOP + 8 * FT } : { x: -8 * FT, y: 0 };
+    place(m, ids, { at, direction: horizontal ? "horizontal" : "vertical", overall: true, idPrefix: "point" });
+    const { frame, scene } = buildViewScene(m.head, "plan", [], { traceSources: true });
+    expect(Math.abs(frame.rotationDeg ?? 0)).toBe(30);
+    const guide = modelToPaper(frame, at);
+    const spans = new Set(scene.primitives.map(p => p.source?.dimension));
+    const distances: number[] = [];
+    for (const span of spans) {
+      if (!span || !("axis" in span)) continue;
+      // Signed perpendicular distance to the guide point. Only the overall string sits further out.
+      distances.push((guide.x - span.lineAt.x) * span.axis.y - (guide.y - span.lineAt.y) * span.axis.x);
+    }
+    expect(distances).toHaveLength(ids.length);
+    expect(distances.filter(d => Math.abs(d) < 0.001)).toHaveLength(ids.length - 1);
+    expect(distances).toContainEqual(expect.closeTo(horizontal ? -9.525 : 9.525, 3));
+
+    place(m, ids, { side, overall: true, idPrefix: "side" });
+    const dims = items(m.head);
+    const chain = dims.find(d => d.id === "side-chain");
+    const overall = dims.find(d => d.id === "side-overall");
+    if (!chain?.dim || !overall?.dim) throw new Error("Missing dimension string");
+    expect(chain.dim.refs?.map(r => r?.anchor)).toEqual(ids.map(() => horizontal ? "end" : "start"));
+    expect(overall.dim.refs?.map(r => r?.elementId)).toEqual(horizontal ? ["g-1", "g-12"] : ["g-d", "g-a"]);
+    const outward = horizontal ? -1 : 1;
+    // Grid lines extend 7 mm to the bubble. The outside string sits 6.35 mm back.
+    expect(overall.dim.offsetMm).toBeCloseTo(outward * (7 - 6.35), 3);
+    expect(overall.dim.offsetMm - chain.dim.offsetMm).toBeCloseTo(outward * 9.525, 3);
+  });
+
+  it.each([undefined, 5])("a rerun on a turned plan adds the overall where a straight plan has it (spacing %s)", (overallSpacingMm) => {
+    const rerun = (angle: number) => {
+      const m = garage(angle);
+      place(m, NUMBERS);
+      const again = () => autoDimensionPlan(m.head, "plan", viewOf(m.head), [...NUMBERS].reverse(), {
+        mode: "chain", idPrefix: "more", skipExisting: true, overall: true, ...(overallSpacingMm ? { overallSpacingMm } : {}),
+      });
+      const plan = again();
+      if (typeof plan === "string" || plan.command?.type !== "add_drawing_item") throw new Error("Expected just the overall");
+      m.ok(plan.command);
+      expect(again()).toMatchObject({ command: null });
+      return plan.command.dim;
+    };
+    expect(rerun(30)).toEqual(rerun(0));
+  });
+
+  it("keeps a top string with the same grid ends when true north turns the plan 180°", () => {
+    const m = garage();
+    m.ok({ type: "set_true_north", angleDeg: 180 });
+    m.ok({ type: "set_view_properties", viewId: "plan", props: { orientation: "true_north" } });
+    place(m, NUMBERS, { side: "top" });
+    const { frame, scene } = buildViewScene(m.head, "plan", [], { traceSources: true });
+    expect(Math.abs(frame.rotationDeg ?? 0)).toBe(180);
+    const span = scene.primitives.find(p => p.source?.dimension)?.source?.dimension;
+    if (!span || !("axis" in span)) throw new Error("Missing top string");
+    // The view's top is now at the bottom of the page.
+    expect(span.lineAt.y - modelToPaper(frame, { x: 0, y: TOP + 20 * FT }).y).toBeCloseTo(0.65, 3);
   });
 
   it("refuses in words: both side and at, a side across the direction, a point too far for a dimension to reach", () => {
