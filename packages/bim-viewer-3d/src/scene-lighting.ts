@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { isMesh } from "./scene-objects";
 import { VIEW_LIGHT_ENVIRONMENTS, type Lamp, type PhotometricDistribution } from "@permitzip/bim-kernel";
 import { Eyes, EYES_OPEN, FLICKER_GROUPS, flickerGroup } from "./walk-light";
-import { openUnder, toneCurve } from "./tone-curve";
+import { toneCurve } from "./tone-curve";
 import { MM, kernelToScene } from "./coords";
 import { luminance } from "./adaptive-ink";
 import { buildMoodEnvironment, disposeEnvironmentTexture, environmentLight } from "./procedural-textures";
@@ -1145,7 +1145,7 @@ export class SceneLightingController {
   }
 
   private expose(): void {
-    this.renderer.toneMappingExposure = this.exposure * openUnder(this.renderer.toneMapping, this.eyes.open);
+    this.renderer.toneMappingExposure = this.exposure * this.eyes.open;
   }
 
   /** Whether the picture is meant to look real, which decides how light turns into colors. */

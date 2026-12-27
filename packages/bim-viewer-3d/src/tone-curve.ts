@@ -1,27 +1,34 @@
 import * as THREE from "three";
-import { EYES_OPEN } from "./walk-light";
 
 /**
  * How light turns into the colors on the screen.
  *
  * A picture meant to look real goes through a curve made for picked colors: a
- * plain finish in daylight looks like the color someone chose, and only what
- * is brighter than white is pressed together. Every other view keeps the film
- * curve it has always had, which lightens the middle and fades strong colors.
+ * plain finish looks like the color someone chose, and only what is brighter
+ * than white is pressed together. Every other view keeps the film curve it has
+ * always had, which lightens the middle and fades strong colors.
  */
 export function toneCurve(real: boolean): THREE.ToneMapping {
-  return real ? THREE.NeutralToneMapping : THREE.ACESFilmicToneMapping;
+  return real ? THREE.CustomToneMapping : THREE.ACESFilmicToneMapping;
 }
-
-/** Measured in a dark room: this much more light makes it as bright as under the film curve. */
-const DEEP_DARK = 0.7;
 
 /**
- * How far eyes open under a curve. The curve for picked colors takes more out
- * of the darkest tones, so eyes open further under it, but only deep in the
- * dark: any sooner and a slightly darker room would look brighter.
+ * The curve for picked colors: Khronos' neutral one, with its first step put
+ * right for a room. A surface throws back 4% of the light on it as white, over
+ * its own color, and the curve takes that away. Khronos takes 4% of full
+ * daylight from every pixel. Indoors that is most of a color's weakest part:
+ * oak turned orange, and dark steel black. This takes 4% of the pixel's own
+ * light, so in daylight little changes, and in a room a color stays itself.
  */
-export function openUnder(curve: THREE.ToneMapping, open: number): number {
-  if (curve !== THREE.NeutralToneMapping || open <= 1) return open;
-  return open * (1 + DEEP_DARK * ((open - 1) / EYES_OPEN) ** 3);
+const NEUTRAL_STEP = "float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;";
+const OWN_STEP = "float offset = min( x < 0.08 ? x - 6.25 * x * x : 0.04, 0.04 * min( 1.0, max( color.r, max( color.g, color.b ) ) ) );";
+
+function realCurve(chunk: string): string {
+  const [neutral] = /vec3 NeutralToneMapping\([^]*?\n\}/.exec(chunk) ?? [];
+  const empty = "vec3 CustomToneMapping( vec3 color ) { return color; }";
+  if (!neutral?.includes(NEUTRAL_STEP) || !chunk.includes(empty)) throw new Error("three.js writes its tone curves differently now. Bring tone-curve.ts up to date.");
+  return chunk.replace(empty, neutral.replace("NeutralToneMapping", "CustomToneMapping").replace(NEUTRAL_STEP, OWN_STEP));
 }
+
+// Three.js leaves this curve for the app to write.
+THREE.ShaderChunk.tonemapping_pars_fragment = realCurve(THREE.ShaderChunk.tonemapping_pars_fragment);

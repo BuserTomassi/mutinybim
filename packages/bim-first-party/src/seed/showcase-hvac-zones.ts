@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementsOfKind, type Command, type ElementId, type ModelState } from "@permitzip/bim-kernel";
 import { convert } from "@permitzip/bim-units";
+import { UNIT_DROP_CURB } from "./showcase-unit-drop";
 import { compileModelToEpJson, type EpJsonOpeningFit, type EpJsonSplitRoom, type HvacSizingRow, type HvacSizingSource, type HvacTopologyEquipmentSummary, type HvacUnitSizing } from "@permitzip/bim-pack-thermal";
 
 /**
@@ -26,6 +27,8 @@ export interface ShowcaseHvacZones {
   readonly infiltrationCount: number;
   readonly mapped: readonly HvacTopologyEquipmentSummary[];
   readonly unmapped: readonly HvacTopologyEquipmentSummary[];
+  /** Parts named or filed like a unit whose data doesn't show one. */
+  readonly notUnits: readonly HvacTopologyEquipmentSummary[];
   readonly roomOfZone: ReadonlyMap<string, string>;
   /** Doors and windows written in parts (across a room line) or cut to fit their wall surface. */
   readonly openingFits: readonly EpJsonOpeningFit[];
@@ -61,7 +64,7 @@ export function showcaseHvacZones(model: ModelState): ShowcaseHvacZones {
     elements: new Set(shadingSurfaces.map((s) => s.sourceElementId)).size,
     wallsLeftOut: shadingOmissions.filter((o) => o.reason === "freestanding_wall").length,
   };
-  return { shade, outdoorAir, infiltrationCount, mapped: equipment.filter((e) => e.zoneNames.length > 0), unmapped: equipment.filter((e) => e.zoneNames.length === 0), roomOfZone, openingFits: compiled.openingFits, zoneCount: compiled.counts.zones, splitRooms: compiled.splitRooms };
+  return { shade, outdoorAir, infiltrationCount, mapped: equipment.filter((e) => e.zoneNames.length > 0), unmapped: equipment.filter((e) => e.zoneNames.length === 0 && e.kind !== "other"), notUnits: equipment.filter((e) => e.kind === "other"), roomOfZone, openingFits: compiled.openingFits, zoneCount: compiled.counts.zones, splitRooms: compiled.splitRooms };
 }
 
 const SOURCE_WORDS: Record<HvacSizingSource, string> = {
@@ -135,7 +138,7 @@ function joinWords(items: readonly string[]): string {
 
 /** The M-305 sheet and its note. Run on the finished model. */
 export function showcaseHvacZonesSheet(model: ModelState): readonly Command[] {
-  const { mapped, unmapped, roomOfZone, infiltrationCount, openingFits, zoneCount, splitRooms, outdoorAir, shade } = showcaseHvacZones(model);
+  const { mapped, unmapped, notUnits, roomOfZone, infiltrationCount, openingFits, zoneCount, splitRooms, outdoorAir, shade } = showcaseHvacZones(model);
   const room = (z: string): string => roomOfZone.get(z) ?? z;
   const rooms = (zones: readonly string[]): string => {
     const named = zones.map(room);
@@ -173,6 +176,9 @@ export function showcaseHvacZonesSheet(model: ModelState): readonly Command[] {
         ...unitParagraphs,
         { runs: [{ bold: true, text: `NOT IN THE SIMULATION (${unmapped.length})` }] },
         ...(unmapped.length === 0 ? [{ runs: [{ text: "None." }] }] : groupedReasons(unmapped).map((text) => ({ runs: [{ text }] }))),
+        { runs: [{ bold: true, text: `NOT UNITS (${notUnits.length})` }] },
+        ...groupedReasons(notUnits).map((text) => ({ runs: [{ text }] })),
+        { runs: [{ text: `A part is read from its sections, connections and ratings, not from a name it shares with its unit. The curb ${UNIT_DROP_CURB.mark} on M-218 has none of these. To make a listed part a unit, give its type ratings (PartBuilder.hvacRatings) or set the zone's servedBy.` }] },
         { runs: [{ bold: true, text: `WINDOWS ACROSS ROOM LINES OR PAST A CEILING (${new Set(openingFits.map((f) => f.elementId)).size})` }] },
         { runs: [{ text: "A window that crosses a room line is written once per room, the part on each room's wall; one that reaches past its wall surface (above the ceiling, past the wall's end) is cut to fit. Each part is a warning row in thermal.compileEpJson's summary.openingFits, so none is dropped." }] },
         ...(openingFits.length === 0 ? [{ runs: [{ text: "None." }] }] : openingFitLines(openingFits, room).map((text) => ({ runs: [{ text }] }))),

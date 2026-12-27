@@ -15,11 +15,14 @@ const wood = { "material.id": "wood" };
 
 interface Stud { readonly x: number; readonly short?: number; readonly values?: Readonly<Record<string, unknown>>; readonly gone?: boolean; readonly built?: boolean }
 
+/** 0.1 mm, in inches: what rounding a stored position can move it by. */
+const OFF = 0.1 / IN;
+
 /**
  * A 10 ft rafter at x = 36 in. from a double-plated stud wall at y = 0 to post P, with a 1,000 lb unit 30 in. from the
  * wall: 750 lb to the wall, 250 lb to P. Each stud has its own footing.
  */
-function wall(studs: readonly Stud[], opts: { readonly plate?: Readonly<Record<string, unknown>>; readonly header?: boolean; readonly plateTo?: number; /** The rafter, the plates and every stud but the `built` ones are there from the existing phase on. */ readonly phased?: boolean } = {}): ModelState {
+function wall(studs: readonly Stud[], opts: { readonly plate?: Readonly<Record<string, unknown>>; readonly header?: boolean; /** The plates are drawn from their other end. */ readonly reversed?: boolean; readonly plateTo?: number; /** The rafter, the plates and every stud but the `built` ones are there from the existing phase on. */ readonly phased?: boolean } = {}): ModelState {
   const column = (key: string, x: number, y: number, topIn: number, over: Partial<BimElement> = {}): BimElement[] => [
     {
       ...base, id: id(key), kind: "column", material: "timber", position: at(x, y), size: { x: 1.5 * IN, y: 3.5 * IN }, values: { mark: key, ...wood },
@@ -38,11 +41,13 @@ function wall(studs: readonly Stud[], opts: { readonly plate?: Readonly<Record<s
     ...base, id: id("UNIT-T"), kind: "part_type", name: "Synthetic unit",
     definition: { familyName: "Unit", typeName: "Synthetic", category: "mechanical_equipment", typeParams: [], typeValues: {}, instanceParams: [], connectors: [], geometry: [], symbol: [], tagFields: [], source: { kind: "builtin", libraryVersion: "test" } },
   } as BimElement;
+  const run = [[0, 0], [opts.plateTo ?? 120, 0]] as const;
+  const [plateFrom, plateEnd] = opts.reversed ? [run[1], run[0]] : run;
   const elements: BimElement[] = [
     { ...base, id: id("L"), kind: "level", name: "Level 1", elevationMm: 0 },
     ...studs.flatMap((s) => column(`S${s.x}`, s.x, 0, STUD_TOP - (s.short ?? 0), { ...(s.values ? { values: { ...wood, ...s.values } } : {}), ...(s.gone ? { phaseCreated: "phase-existing", phaseDemolished: "phase-new" } : opts.phased && !s.built ? { phaseCreated: "phase-existing" } : {}) } as Partial<BimElement>)),
     ...column("P", 36, 120, 96),
-    beam("PL-1", [0, 0], [opts.plateTo ?? 120, 0], STUD_TOP + 1.5, 3.5, 1.5), beam("PL-2", [0, 0], [opts.plateTo ?? 120, 0], STUD_TOP + 3, 3.5, 1.5, { ...wood, ...opts.plate }),
+    beam("PL-1", plateFrom, plateEnd, STUD_TOP + 1.5, 3.5, 1.5), beam("PL-2", plateFrom, plateEnd, STUD_TOP + 3, 3.5, 1.5, { ...wood, ...opts.plate }),
     beam("R", [36, 0], [36, 120], STUD_TOP + 3 + 9.25, 1.5, 9.25),
     ...(opts.header ? [beam("HD", [24, 0], [48, 0], STUD_TOP, 3.5, 9.25)] : []),
     type,
@@ -91,6 +96,36 @@ describe("a rafter end on a plate between two studs", () => {
     expect([stud(36), stud(x)]).toEqual([750, 0]);
     // At 3 in centres both 6 in pads touch each stud. Do not choose a pad on a tie.
     expect([footing(36), footing(x)]).toEqual([0, 0]);
+  });
+
+  // Stored positions are rounded, so "right under" is the stud's own body under the end's centre line, not an exact match.
+  it.each([
+    ["0.1 mm left", 36 - OFF, [33, 39]], ["0.1 mm right", 36 + OFF, [33, 39]],
+    ["1/2 in. left", 35.5, [33, 39]], ["1/2 in. right", 36.5, [33, 39]],
+  ] as const)("gives all of it to a stud that covers the end's centre line, %s of it, whichever way the plate runs", (_, under, beside) => {
+    for (const reversed of [false, true]) {
+      for (const others of [[beside[0]], [beside[1]], beside]) {
+        const { rafter, unsupported, problems, stud } = read(wall([{ x: under }, ...others.map((x) => ({ x }))], { reversed }));
+        expect(rafter.startSupport).toEqual({ kind: "column", id: `S${under}` });
+        expect([stud(under), ...others.map(stud)]).toEqual([750, ...others.map(() => 0)]);
+        expect(unsupported).toEqual([]);
+        expect(problems.filter((p) => p.startsWith("R's start"))).toEqual([]);
+      }
+    }
+  });
+
+  it.each([["as drawn", 0], ["0.1 mm left", -OFF], ["0.1 mm right", OFF]])("shares between doubled studs that meet at the end's centre line: %s", (_, off) => {
+    const [a, b] = [35.25 + off, 36.75 + off];
+    const { rafter, stud } = read(wall([{ x: a }, { x: b }]));
+    expect(rafter.startSupport).toMatchObject({ kind: "plate", columns: [{ id: `S${a}` }, { id: `S${b}` }] });
+    expect(Math.abs(stud(a) - 375)).toBeLessThan(2.5);
+    expect(stud(a) + stud(b)).toBeCloseTo(750, 2);
+  });
+
+  it.each([[36.8, 39], [35.2, 33]])("gives all of it to the only stud under the rafter's width, at %d in., not one beside it", (under, beside) => {
+    const { rafter, stud } = read(wall([{ x: under }, { x: beside }]));
+    expect(rafter.startSupport).toEqual({ kind: "column", id: `S${under}` });
+    expect([stud(under), stud(beside)]).toEqual([750, 0]);
   });
 
   it.each([[28, true], [28, false], [36, true], [36, false]] as const)("does not choose between coincident studs at %i in (duplicate first: %s)", (x, first) => {

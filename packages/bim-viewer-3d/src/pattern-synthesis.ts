@@ -195,9 +195,14 @@ export type PatternVariant =
   | "barrel"
   | "leather"
   | "boucle"
+  | "foam"
   | "turf"
   | "asphalt"
   | "mulch";
+
+/** The ways wool's fibers lie, as whole steps along u and v, and each one's seed. */
+const FIBER_WAYS = [[1, 0, 1201], [0, 1, 1213], [1, 1, 1217], [1, -1, 1223], [2, 1, 1229], [1, 2, 1231], [2, -1, 1237], [1, -2, 1249]] as const;
+
 export interface SynthesizedPbrBuffers {
   readonly albedo: Uint8ClampedArray<ArrayBuffer>;
   readonly height: Uint8Array;
@@ -483,30 +488,29 @@ export function synthesizePatternBuffers(
     case "stone": {
       if (variant === "marble") {
         sobelStrength = 0.8;
-        normalScale = 0.35;
+        normalScale = 0.1;
+        // Every noise is read along and across the bed, which runs aslant: both turn over whole tiles, so the slab still repeats without a seam.
         for (let y = 0; y < size; y++) {
           const v = y / size;
           for (let x = 0; x < size; x++) {
             const u = x / size;
-            const warp1 = periodicFbm(u, v, 3, 3, 4, 307);
-            const warp2 = periodicFbm(u + 0.37, v + 0.19, 6, 6, 3, 311);
-            // Flowing diagonal organic primary & secondary veins
-            const diag1 = (u + v * 0.85 + warp1 * 1.15) * Math.PI * 4;
-            const vein1 = Math.pow(1 - Math.abs(Math.sin(diag1)), 12);
-            const diag2 = (u * 1.6 - v * 0.65 + warp2 * 1.35) * Math.PI * 4;
-            const vein2 = Math.pow(1 - Math.abs(Math.sin(diag2)), 16) * 0.55;
-            const vein = clamp01(vein1 + vein2);
-            const cloud = (warp1 - 0.5) * 14;
-
-            const r = br + cloud - vein * 46;
-            const g = bg + cloud - vein * 44;
-            const b = bb + cloud * 0.9 - vein * 38;
-            const h = 152 + cloud * 0.4 - vein * 18;
-            // Smooth honed/polished calcite matrix; veins slightly rougher
-            const rough = 188 + vein * 52 + (warp2 - 0.5) * 18;
-            const occ = 252 - vein * 18;
-
-            setPixel(y * size + x, r, g, b, h, rough, occ);
+            const bend = periodicFbm(u, v, 3, 3, 5, 307) - 0.5, shake = periodicFbm(u, v, 11, 11, 3, 311) - 0.5;
+            const along = u + v + bend * 0.2, across = v - u + bend * 0.42 + shake * 0.07;
+            // A vein lies where a slow noise passes its middle. It has its own width and strength at each place, and mostly none.
+            const vein = (runs: number, beds: number, seed: number, width: number, share: number) => {
+              const here = smoothstep(1 - share, 1.25 - share, periodicFbm(along, across, 3, 4, 2, seed + 13));
+              if (here === 0) return 0;
+              const off = Math.abs(periodicFbm(along, across, runs, beds, 2, seed) - 0.5), swell = periodicFbm(along, across, 5, 5, 2, seed + 7);
+              const w = width * (0.25 + 2.2 * swell * swell);
+              // A fine dark thread in a wide soft stain.
+              return here * (0.62 * Math.exp(-((off / w) ** 2)) + 0.38 * Math.exp(-((off / (w * 5)) ** 2)));
+            };
+            const veins = clamp01(vein(2, 3, 331, 0.011, 0.56) + 0.6 * vein(3, 6, 367, 0.009, 0.5) + 0.3 * vein(5, 13, 401, 0.012, 0.46));
+            const cloud = smoothstep(0.38, 0.72, periodicFbm(along, across, 2, 4, 5, 431)), grain = (hash2(x, y, 443) - 0.5) * 3;
+            // Dark marble has light veins.
+            const dark = br + bg + bb < 260, shade = dark ? veins * 74 + cloud * 10 + grain : -(veins * 62 + cloud * 13) + grain;
+            // A polished face: what differs is how much it shines, hardly how it stands.
+            setPixel(y * size + x, br + shade, bg + shade * 0.97, bb + shade * 0.92, 150 - veins * 10, 196 + veins * 34 + cloud * 10 + grain, 252 - veins * 10);
           }
         }
       } else if (variant === "terrazzo") {
@@ -968,23 +972,37 @@ export function synthesizePatternBuffers(
     }
 
     case "insulation": {
+      if (variant === "foam") {
+        // A foam board: a smooth skin over cells too small to see.
+        sobelStrength = 0.5;
+        normalScale = 0.25;
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            const u = x / size, v = y / size;
+            const shade = (periodicNoise(u, v, 170, 170, 1129) - 0.5) * 5 + (periodicFbm(u, v, 5, 5, 3, 1123) - 0.5) * 7;
+            setPixel(y * size + x, br + shade, bg + shade, bb + shade, 140 + shade * 1.5, 224 + shade, 254);
+          }
+        }
+        break;
+      }
       sobelStrength = 1.1;
-      normalScale = 0.65;
+      normalScale = 0.6;
       for (let y = 0; y < size; y++) {
         const v = y / size;
         for (let x = 0; x < size; x++) {
           const u = x / size;
-          const cloud = (periodicFbm(u, v, 6, 6, 4, 1103) - 0.5) * 20;
-          const strand1 = Math.sin((u * 18 + v * 6 + periodicNoise(u, v, 8, 8, 1109) * 2.2) * Math.PI * 2);
-          const strand2 = Math.sin((v * 20 - u * 8 + periodicNoise(u, v, 10, 10, 1117) * 2.2) * Math.PI * 2);
-          const fibers = (strand1 + strand2) * 0.5;
-
-          const delta = cloud + fibers * 8;
-          const h = 138 + cloud * 1.1 + fibers * 22;
-          const rough = 244 + fibers * 8;
-          const occ = 232 + fibers * 18 + cloud * 0.4;
-
-          setPixel(y * size + x, br + delta, bg + delta * 0.94, bb + delta * 0.8, h, rough, occ);
+          // Wool: short fibers every way, one over another, in soft tufts. Each direction turns over whole tiles, so there is no seam.
+          const su = u + (periodicFbm(u, v, 9, 9, 2, 1103) - 0.5) * 0.05, sv = v + (periodicFbm(u, v, 9, 9, 2, 1109) - 0.5) * 0.05;
+          let fiber = 0;
+          for (const [m, n, seed] of FIBER_WAYS) {
+            const turns = Math.hypot(m, n), strand = periodicNoise(m * su + n * sv, m * sv - n * su, 14 / turns, 250 / turns, seed);
+            if (strand > fiber) fiber = Math.max(fiber, strand * (0.7 + 0.3 * periodicNoise(u, v, 13, 13, seed + 5)));
+          }
+          const tuft = periodicFbm(u, v, 12, 12, 4, 1117) - 0.5, cast = periodicFbm(u, v, 3, 3, 2, 1151) - 0.5;
+          const lit = smoothstep(0.4, 1, fiber);
+          // Light goes into wool and comes out paler: gaps between tufts darken it more than the fibers do.
+          const delta = (lit - 0.5) * 17 + tuft * 78 + cast * 18;
+          setPixel(y * size + x, br + delta, bg + delta, bb + delta * 0.95, 112 + lit * 20 + tuft * 190, 246 + lit * 6, 214 + lit * 28 + tuft * 40);
         }
       }
       break;

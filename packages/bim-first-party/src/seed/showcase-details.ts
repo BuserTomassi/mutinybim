@@ -23,6 +23,7 @@ import { measure, measureIn } from "@permitzip/bim-units";
 
 import { SERVICE_COORDINATION_WATER } from "./showcase-service-coordination";
 import { IFC_PITCHED_REDUCER_SYSTEM_ID } from "./showcase-ifc-pitched-reducer";
+import { VENT_OPEN_ENDS_DRAIN_SYSTEM, VENT_OPEN_ENDS_SYSTEM } from "./showcase-vent-open-ends";
 
 const IN = 25.4;
 const pt = (xIn: number, yIn: number): Vec2 => ({
@@ -748,8 +749,8 @@ export function appendShowcasePlumbingDetails(model: ModelState): ModelState {
           block: {
             template: "Legend",
             title: "PLUMBING LEGEND",
-            // S-627, G-938 and P-117 are separate studies outside the building's plumbing network.
-            table: { kind: "legend", discipline: "plumbing", excludeSystemIds: [...SERVICE_COORDINATION_WATER, IFC_PITCHED_REDUCER_SYSTEM_ID, PIPE_GRADE_SYSTEM] },
+            // S-627, G-938, P-117 and P-119 are separate studies outside the building's plumbing network.
+            table: { kind: "legend", discipline: "plumbing", excludeSystemIds: [...SERVICE_COORDINATION_WATER, IFC_PITCHED_REDUCER_SYSTEM_ID, PIPE_GRADE_SYSTEM, VENT_OPEN_ENDS_SYSTEM, VENT_OPEN_ENDS_DRAIN_SYSTEM] },
           },
         },
       ]

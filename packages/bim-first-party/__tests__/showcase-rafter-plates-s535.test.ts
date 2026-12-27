@@ -65,6 +65,20 @@ it("names the plate and the stud where a stud is short, and the plate where one 
   for (const [end, plate, stud] of [["start", "PL-2", "SL-3"], ["end", "PH-2", "SH-3"]]) expect(said).toContain(`struct.beam_end_unsupported: R-2's ${end} rests on ${plate}, which only ${stud} carries: nothing is under it on the other side within 4'-0\"`);
 });
 
+it("names the phase that leaves an end of R-2 open, in the check and the load path", () => {
+  const changed = Object.fromEntries([...mine].flatMap((id) => {
+    const el = model.elements[id];
+    return el ? [[id, { ...el, phaseCreated: "phase-existing", ...(/^s535-stud-(low|high)-3$/.test(id) ? { phaseDemolished: "phase-new" } : {}) }] as const] : [];
+  }));
+  const phased = { ...model, elements: { ...model.elements, ...changed } } as ModelState;
+  const said = findings(phased);
+  const { problems } = structuralLoadPath(phased);
+  for (const [end, plate, near, far] of [["start", "PL-2", "SL-3", "SL-4"], ["end", "PH-2", "SH-3", "SH-4"]]) {
+    expect(said).toContain(`struct.beam_end_unsupported: R-2's ${end} rests on ${plate}, which only ${near} carries in New construction: nothing is under it on the other side within 4'-0"`);
+    expect(problems).toContain(`R-2's ${end} has no support the load path can read in New construction and 2 more phases, but all of its load is given to ${near} and ${far}`);
+  }
+});
+
 it("prints S-535 with its marks and no layout finding", () => {
   const page = sceneToSvg(buildSheetSceneFor(model, RAFTER_PLATES_SHEET, { projectName: "Showcase" }));
   for (const text of ["R-1", "R-2", "U-1", "SL-2", "SH-2", "PL-2", "PH-2", "SECTION ALONG RAFTER R-1", "R-1 ON THE HIGH PLATES"]) expect(page).toContain(text);

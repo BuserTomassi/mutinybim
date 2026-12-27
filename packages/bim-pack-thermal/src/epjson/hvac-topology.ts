@@ -58,6 +58,7 @@ import {
   type HvacRatingConfiguration,
   type Sourced,
 } from "./hvac-product-data";
+import { equipmentEvidence, namesEquipment, type EquipmentEvidence } from "./equipment-evidence";
 import { carriesAirOrWater, CONTROLS_LINK_ADAPTER, isRoomSensorType, mayCarrySignal, sensorEquipmentReader } from "../room-sensors";
 import {
   DEHUMIDIFICATION_MODES,
@@ -279,8 +280,11 @@ export type HvacControlZoneBasis = "thermostat" | "largest_design_cooling_load" 
 export interface HvacTopologyEquipmentSummary {
   readonly equipmentId: ElementId;
   readonly equipmentMark: string;
-  /** `ptac` / `pthp`: a packaged terminal or ductless unit by its stated heating; `ptu`: one whose heating is not stated; `dehumidifier`: never compiled. */
-  readonly kind: "ahu" | "rtu" | "doas" | "fcu" | "pthp" | "ptac" | "ptu" | "dehumidifier";
+  /**
+   * `ptac` / `pthp`: a packaged terminal or ductless unit by its stated heating; `ptu`: one whose heating is not stated; `dehumidifier`: never compiled.
+   * `other`: named or filed like a unit, but its data doesn't show one. `unmapped` says why, and how to make it one.
+   */
+  readonly kind: "ahu" | "rtu" | "doas" | "fcu" | "pthp" | "ptac" | "ptu" | "dehumidifier" | "other";
   /** Zones it conditions in the document. Empty: it is not in the simulation, and `unmapped` says why. */
   readonly zoneNames: readonly string[];
   readonly mappedBy?: HvacEquipmentMappedBy;
@@ -632,7 +636,39 @@ const DOMESTIC_OR_NON_HVAC_SYSTEMS: ReadonlySet<string> = new Set([
 
 const PACKAGED_TERMINAL = /\bptac\b|\bpthp\b|\bvpak\b|\bvtac\b|\bvertical[ _-]?packaged\b|\bpackaged[ _-]?vertical\b|\bpackaged[ _-]?terminal\b/;
 
-function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition): ClassifiedEquipKind {
+/** What a part is. `leftOut`: it is named or filed like a unit and its data doesn't show one, with why. */
+interface EquipmentClass {
+  readonly kind: ClassifiedEquipKind;
+  readonly leftOut?: string;
+}
+
+const NOT_A_UNIT: Record<Exclude<EquipmentEvidence, "works">, string> = {
+  passes:
+    "it only carries air another unit moves. Nothing in its data heats, cools or moves air. If it is a unit, give its type sections, or ratings with PartBuilder.hvacRatings",
+  exhausts: "it carries only exhaust or relief air, so it supplies no room",
+  none: "nothing in its data says it heats, cools or moves air or water. If it is a unit, give its type ratings with PartBuilder.hvacRatings, or set the zone's servedBy",
+};
+
+/**
+ * Its data decides first: sections, connectors, ratings and curves
+ * (`equipmentEvidence`). Its name and mark only tell apart parts that
+ * condition or move air or water, serve a zone, or are of a type that is
+ * itself named as equipment.
+ */
+function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition, servesZone: boolean): EquipmentClass {
+  const named = equipmentKind(part, def, true);
+  if (named === "other") return { kind: named };
+  const evidence = equipmentEvidence(part, def);
+  if (evidence === "works" || (evidence !== "exhausts" && (servesZone || namesEquipment(def.familyName)))) return { kind: named };
+  const kind = equipmentKind(part, def, false);
+  if (kind !== "other") return { kind };
+  // A hanger or a valve that only shares a unit's name would flood the list.
+  const accessory = def.category === "duct_accessory" || def.category === "pipe_accessory";
+  return evidence === "none" && accessory ? { kind } : { kind, leftOut: NOT_A_UNIT[evidence] };
+}
+
+/** `isEquipment`: whether its name may count. Without it, only its sections and category do. */
+function equipmentKind(part: PartInstance, def: PartTypeDefinition, isEquipment: boolean): ClassifiedEquipKind {
   // Category/trade guard before regex matching so plumbing/domestic/electrical parts are never hijacked.
   const cat = String(def.category ?? "").toLowerCase();
   if (
@@ -661,18 +697,21 @@ function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition): Cla
   const hasAirSideSupply =
     sysKinds.has("supply_air") ||
     def.connectors.some((c) => c.domain === "duct" && String(c.systemKind ?? "").toLowerCase() === "supply_air");
+  const named = (words: RegExp): boolean => isEquipment && words.test(sig);
+  // A unit that supplies air is no plant equipment, whatever room or plant its name mentions.
+  const plantNamed = (words: RegExp): boolean => !hasAirSideSupply && !roles.has("supply_fan") && named(words);
 
-  if (/\bchiller\b/.test(sig) || roles.has("chiller") || (roles.has("evaporator") && !hasAirSideSupply)) {
+  if (plantNamed(/\bchiller\b/) || roles.has("chiller") || (roles.has("evaporator") && !hasAirSideSupply)) {
     return "chiller";
   }
-  if (/\bboiler\b/.test(sig) || roles.has("boiler")) {
+  if (plantNamed(/\bboiler\b/) || roles.has("boiler")) {
     return "boiler";
   }
-  if (/\bcooling[ _-]?tower\b|\bfluid[ _-]?cooler\b|\bcondenser[ _-]?tower\b/.test(sig) || roles.has("cooling_tower")) {
+  if (plantNamed(/\bcooling[ _-]?tower\b|\bfluid[ _-]?cooler\b|\bcondenser[ _-]?tower\b/) || roles.has("cooling_tower")) {
     return "cooling_tower";
   }
   if (
-    /\bbuffer[ _-]?tank\b|\bstorage[ _-]?tank\b|\bthermal[ _-]?storage\b|\bchilled[ _-]?water[ _-]?tank\b/.test(sig) ||
+    plantNamed(/\bbuffer[ _-]?tank\b|\bstorage[ _-]?tank\b|\bthermal[ _-]?storage\b|\bchilled[ _-]?water[ _-]?tank\b/) ||
     roles.has("buffer_tank") ||
     roles.has("storage_tank") ||
     roles.has("thermal_storage")
@@ -680,7 +719,7 @@ function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition): Cla
     return "buffer_tank";
   }
   if (
-    (/\bpump\b/.test(sig) || roles.has("pump")) &&
+    (plantNamed(/\bpump\b/) || roles.has("pump")) &&
     !/\bheat[ _-]?pump\b|\bpthp\b|\bptac\b/.test(sig) &&
     !roles.has("cooling_coil") &&
     !roles.has("heating_coil") &&
@@ -688,29 +727,29 @@ function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition): Cla
   ) {
     return "pump";
   }
-  if (/\bdehumidif/.test(sig)) return "dehumidifier";
-  if (/\bdoas\b|\bdedicated[ _-]?outdoor\b|\berv\b|\bhrv\b|\bmakeup[ _-]?air\b|\bmau\b/.test(sig)) {
+  if (named(/\bdehumidif/)) return "dehumidifier";
+  if (named(/\bdoas\b|\bdedicated[ _-]?outdoor\b|\berv\b|\bhrv\b|\bmakeup[ _-]?air\b|\bmau\b/)) {
     return "doas";
   }
   // "Packaged terminal unit" is more specific than "terminal unit". Its heating comes from its data, not this class.
-  if (PACKAGED_TERMINAL.test(sig)) return "ptu";
-  if (/\bvav\b|\bvariable[ _-]?air[ _-]?volume\b|\bterminal[ _-]?unit\b/.test(sig) && !/\bahu\b|\brtu\b/.test(sig)) {
+  if (named(PACKAGED_TERMINAL)) return "ptu";
+  if (named(/\bvav\b|\bvariable[ _-]?air[ _-]?volume\b|\bterminal[ _-]?unit\b/) && !/\bahu\b|\brtu\b/.test(sig)) {
     return "vav_box";
   }
-  if (/\bfcu\b|\bfan[ _-]?coil\b|\bfour[ _-]?pipe\b/.test(sig)) {
+  if (named(/\bfcu\b|\bfan[ _-]?coil\b|\bfour[ _-]?pipe\b/)) {
     return "fcu";
   }
-  if (/\bheat[ _-]?pump\b|\bmini[ _-]?split\b|\bvrf[ _-]?indoor\b/.test(sig)) {
+  if (named(/\bheat[ _-]?pump\b|\bmini[ _-]?split\b|\bvrf[ _-]?indoor\b/)) {
     // A ducted split (an air handler with a supply duct) is an air system serving every room on its ducts,
     // not a zone unit; a ductless head stays in its zone.
     if (!hasAirSideSupply || /\bductless\b|\bwall[ _-]?mount/.test(sig)) return "pthp";
     return /\brtu\b|\brooftop\b/.test(sig) ? "rtu" : "ahu";
   }
-  if (/\brtu\b|\brooftop\b/.test(sig)) {
+  if (named(/\brtu\b|\brooftop\b/)) {
     return "rtu";
   }
   if (
-    /\bahu\b|\bair[ _-]?handl|\bair[ _-]?unit\b/.test(sig) ||
+    named(/\bahu\b|\bair[ _-]?handl|\bair[ _-]?unit\b/) ||
     roles.has("supply_fan") ||
     roles.has("cooling_coil") ||
     roles.has("dx_cooling_coil")
@@ -721,6 +760,7 @@ function classifyEquipmentPart(part: PartInstance, def: PartTypeDefinition): Cla
     return "air_terminal";
   }
   if (
+    isEquipment &&
     def.category === "mechanical_equipment" &&
     (sysKinds.has("supply_air") || sysKinds.has("outside_air"))
   ) {
@@ -1073,12 +1113,16 @@ export function compileHvacTopologyToEpJson(
   // 1. Inventory all placed mechanical parts and mechanical ServiceLinks
   const resolvedParts = new Map<ElementId, ResolvedPart>();
   const allParts = [...elementsOfKind(model.elements, "part")].sort((a, b) => byLex(a.id, b.id));
+  const servers = new Set([...elementsOfKind(model.elements, "zone")].map((z) => z.servedBy));
+  /** Parts named or filed like a unit whose data doesn't show one, with why. */
+  const leftOutParts: Array<{ readonly part: PartInstance; readonly reason: string }> = [];
   for (const part of allParts) {
     const typeEl = model.elements[part.typeId];
     if (!typeEl || typeEl.kind !== "part_type") continue;
     watchedIds.add(part.id);
     watchedIds.add(typeEl.id);
-    const kind = classifyEquipmentPart(part, typeEl.definition);
+    const { kind, leftOut } = classifyEquipmentPart(part, typeEl.definition, servers.has(part.id));
+    if (leftOut !== undefined) leftOutParts.push({ part, reason: leftOut });
     if (kind === "other") continue;
     resolvedParts.set(part.id, {
       part,
@@ -1559,6 +1603,7 @@ export function compileHvacTopologyToEpJson(
     ptac: "Packaged terminal air conditioner",
     ptu: "Packaged terminal unit",
     dehumidifier: "Dehumidifier",
+    other: "Part",
   };
   // Grouped into one warning per reason after every unit is mapped, so a large model gets a few lines, not one per unit.
   const assumedByLocation: string[] = [];
@@ -1599,7 +1644,7 @@ export function compileHvacTopologyToEpJson(
       assumedByLocation.push(`${rp.part.mark || rp.part.id} (${zoneNames.join(", ")})`);
     }
   };
-  const inScope = (rp: ResolvedPart): boolean =>
+  const inScope = (rp: Pick<ResolvedPart, "part">): boolean =>
     scope.levelId === undefined || rp.part.levelId === undefined || rp.part.levelId === scope.levelId;
   const NO_EXPORTED_TARGET = "its service connections or assigned zones reach no thermal zone in this export. Check missing targets and the selected level";
   const recordUnmapped = (rp: ResolvedPart, kind: HvacTopologyEquipmentSummary["kind"], reason: string, detail: EquipmentDetail = {}): void => {
@@ -1613,6 +1658,12 @@ export function compileHvacTopologyToEpJson(
     list.push(`${unitWords[kind].toLowerCase()} ${rp.part.mark || rp.part.id}`);
     unmappedByReason.set(reason, list);
   };
+  const notUnits = new Map<string, string[]>();
+  for (const { part, reason } of leftOutParts) {
+    if (!inScope({ part })) continue;
+    equipmentSummaries.push({ equipmentId: part.id, equipmentMark: part.mark, kind: "other", zoneNames: [], unmapped: reason });
+    notUnits.set(reason, [...(notUnits.get(reason) ?? []), part.mark || part.id]);
+  }
   const NOT_LINKED =
     "no service link, zone servedBy or connected diffuser reaches a thermal zone. Connect the diffusers (mechanical.connectDiffusers), link what the unit serves (mechanical.linkSystems) or set the zone's servedBy";
 
@@ -4311,6 +4362,9 @@ export function compileHvacTopologyToEpJson(
     items.length <= 8 ? items.join(", ") : `${items.slice(0, 8).join(", ")} and ${items.length - 8} more`;
   for (const [reason, units] of unmappedByReason) {
     warnings.push(`${units.length} HVAC unit${units.length === 1 ? " is" : "s are"} not in the simulation (${listed(units)}): ${reason}.`);
+  }
+  for (const [reason, marks] of notUnits) {
+    warnings.push(`${marks.length} part${marks.length === 1 ? " is" : "s are"} not read as an HVAC unit (${listed(marks)}): ${reason}.`);
   }
   if (splitZoneUnits.length > 0) {
     warnings.push(`${listed(splitZoneUnits)}: one zone unit linked to several zones is represented by independently autosized equipment in each zone; its product data is not applied. Link it to the one room it conditions, or model a ducted unit as an air handler.`);
