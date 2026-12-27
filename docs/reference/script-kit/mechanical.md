@@ -621,7 +621,7 @@ export default defineScript({
 
 ## mechanical.selectUnit
 
-Screens a stated mixed-air scenario against published capacity (`PartBuilder.coolingCapacityTables`). Verify the air route and fan duty separately. `verdict` is `pass`, `fail` or `not_verified`. `checks` compares thermal loads with available capacity. `states` shows design air conditions. Give `fan.stageWatts` at other airflows. For altitude-specific tables give `tablePressure` with the exact published source and range in Pa. Exclude outdoor air, plenum and fan heat from `roomLoad`. Give `plenumHeat` once as a thermal_power measure or Btu/h. `balance` reports room humidity. With reheat tables, `dehumidification` reports hourly mode shares, leaving air, whether both targets hold and `roomDrift` when prioritizing humidity. A relaxed moisture target uses its own operating point. `outdoor` and `heating.outdoorDryBulb` default to site design conditions. `saveToUnit: true` also keeps the cooling conditions and loads on the placed unit (`design_*` values), so an `hvac_system_schematic` draws its numbered air states and airflows, solved again each time it is drawn. `fan.stageWatts` and `tablePressure` are not kept there. A screening check to compare with the manufacturer's selection.
+Screens a stated mixed-air scenario against published capacity (`PartBuilder.coolingCapacityTables`). Verify the air route and fan duty separately. `verdict` is `pass`, `fail` or `not_verified`. `checks` compares thermal loads with available capacity. `states` shows design air conditions. Give `fan.stageWatts` at other airflows. For altitude-specific tables give `tablePressure` with the exact published source and range in Pa. Exclude outdoor air, plenum and fan heat from `roomLoad`. Give `plenumHeat` once as a thermal_power measure or Btu/h. `balance` reports room humidity. With reheat tables, `dehumidification` reports hourly mode shares, leaving air, whether both targets hold and `roomDrift` when prioritizing humidity. A relaxed moisture target uses its own operating point. `outdoor` and `heating.outdoorDryBulb` default to site design conditions. A stage airflow up to 3% outside its table reads the nearest printed one: its margins show, a check on it never passes, and the reason says how far out it is. `room.maxRelativeHumidityPct` is a limit you enter, and `room.maxRelativeHumiditySource` says where it came from. `saveToUnit: true` also keeps the cooling conditions and loads on the placed unit (`design_*` values), so an `hvac_system_schematic` draws its numbered air states and airflows, solved again each time it is drawn. `fan.stageWatts` and `tablePressure` are not kept there. A screening check to compare with the manufacturer's selection.
 
 ```ts
 selectUnit(ctx: ScriptContext, spec: UnitSelectionSpec): UnitSelectionReport
@@ -728,10 +728,10 @@ export default defineScript({
   reads: { all: true, calc: ["mech.thermal_design_day_loads", "mech.unit_selection"] },
   parameters: {
     design_rh: { type: "number", label: "Room design humidity, %", default: 50 },
-    accepted_rh: { type: "number", label: "Highest accepted room humidity, %", default: 60 },
+    rh_limit: { type: "number", label: "Room humidity limit, %", default: 60 },
     reheat_setpoint: { type: "number", label: "Humidity that calls for reheat, %", default: 55 },
   },
-  run(ctx, { design_rh, accepted_rh, reheat_setpoint }) {
+  run(ctx, { design_rh, rh_limit, reheat_setpoint }) {
     // A model with no weather yet gets a synthetic site; one with its own keeps it.
     if (thermal.compileEpJson(ctx).summary.defaultDesignDays) {
       building.setSiteLocation(ctx, {
@@ -784,7 +784,7 @@ export default defineScript({
     // 4. The selection, at the site's design conditions. It passes only when the published tables cover the coil's real entering air.
     const selection = mechanical.selectUnit(ctx, {
       unit: unit.id,
-      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: accepted_rh, humiditySetpointPct: reheat_setpoint },
+      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: rh_limit, maxRelativeHumiditySource: "example value", humiditySetpointPct: reheat_setpoint },
       outdoorAir: 250,
       roomLoad: { sensible, latent },
       fan: { watts: 900, position: "blow_through", stageWatts: [{ stage: 1, watts: 350 }] },

@@ -55,6 +55,8 @@ export type UnitModeCapacity =
       readonly curves: { readonly total: string; readonly sensible: string; readonly power: string | null; readonly fan: string | null };
       /** Gross total capacity at 80/67 °F entering and 95 °F outdoors, when the table covers it. */
       readonly atRating: Measure | null;
+      /** Why `atRating` is null: which condition is outside the table, and by how much. */
+      readonly outside?: string;
       /** What this table holds beyond the maker's published cells, in words. Left out when it is all published. */
       readonly notes?: readonly string[];
     }
@@ -202,6 +204,7 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
   const rated: UnitValue = data.airflowM3s ? stated(airflow(data.airflowM3s.value), "unit", data.airflowM3s.from) : none("not stated");
   const tableCapacity = (t: CoolingModeTable): UnitModeCapacity => {
     const at = coolingCapacityAt(t, { airflowCfm: t.airflowCfm, ...DX_RATING_POINT });
+    const notes = coolingTableNotes(t);
     const key = (quantity: "total_capacity" | "sensible_capacity" | "compressor_power" | "fan_power") => coolingCapacityCurveKey(t.stage, quantity, t.mode);
     return {
       kind: "table",
@@ -209,7 +212,8 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
       basis: t.basis,
       curves: { total: key("total_capacity"), sensible: key("sensible_capacity"), power: t.power ? key("compressor_power") : null, fan: t.fan ? key("fan_power") : null },
       atRating: at.ok ? measure("thermal_power", at.grossTotalBtuh, "Btu/h") : null,
-      ...(t.cells ? { notes: coolingTableNotes(t) } : {}),
+      ...(at.ok ? {} : { outside: at.reason }),
+      ...(t.cells || notes.length > 0 ? { notes } : {}),
     };
   };
 

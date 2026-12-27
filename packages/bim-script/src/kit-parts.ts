@@ -1973,6 +1973,8 @@ export class PartBuilder {
    * factor at each airflow. Each placed unit then takes a
    * `dehumidification_setpoint_rh_pct` value: the room humidity that calls for
    * those modes. It has no default.
+   * A stage that runs up to 3% outside its table's airflows reads the nearest
+   * one printed, and is marked. Farther out, the unit is refused.
    * `thermal.compileEpJson` runs the unit's DX coil from the tables, one speed
    * per stage, and `mechanical.selectUnit` checks loads against them.
    * `coolingTableReport()` says what in them is not the maker's own.
@@ -2012,7 +2014,8 @@ export class PartBuilder {
    * How much of each table given to `coolingCapacityTables` is the maker's own:
    * cells published, cells that can't exist, cells from the maker's dry bulb
    * correction, and every extrapolated cell by its conditions. `notes` says the
-   * same in words, with airflows that repeat each other. Put it in the result:
+   * same in words, with airflows that repeat each other and a stage that runs
+   * outside its table's airflows. Put it in the result:
    * `ctx.report("Capacity tables", unit.coolingTableReport().notes)`.
    */
   coolingTableReport(): CoolingTableReport {

@@ -583,8 +583,10 @@ export interface UnitSelectionSpec {
   readonly room: {
     readonly dryBulb: Measure;
     readonly relativeHumidityPct: number;
-    /** The highest room humidity the design accepts. Without it, too little moisture removal fails. */
+    /** The limit on room humidity. Without it, too little moisture removal fails. */
     readonly maxRelativeHumidityPct?: number;
+    /** Where that limit comes from, printed beside it: "owner's questionnaire", or "assumed". */
+    readonly maxRelativeHumiditySource?: string;
     /** Humidity that calls for the unit's subcooling or hot gas reheat. Default: `maxRelativeHumidityPct`, else `relativeHumidityPct`. */
     readonly humiditySetpointPct?: number;
     /** Change in the room's own sensible load per °F it warms, Btu/h per °F. It only sizes the temperature drift (default 0). */
@@ -662,6 +664,7 @@ export interface UnitSelectionReport {
     readonly availableTotalBtuh: number | null;
     readonly availableSensibleBtuh: number | null;
     readonly availableLatentBtuh: number | null;
+    /** Why a number is null. With every number there: how far the stage's airflow is outside its table, which is held at its nearest airflow and never verified. */
     readonly reason?: string;
   }[];
   readonly balance: { readonly runtimeFraction: number | null; readonly roomRelativeHumidityPct: number | null; readonly note: string } | null;
@@ -2476,6 +2479,7 @@ export const mechanical = {
       room_db_f: degF(spec.room.dryBulb, "room.dryBulb"),
       room_rh_pct: spec.room.relativeHumidityPct,
       ...(spec.room.maxRelativeHumidityPct !== undefined ? { max_room_rh_pct: spec.room.maxRelativeHumidityPct } : {}),
+      ...(spec.room.maxRelativeHumiditySource !== undefined ? { max_room_rh_source: spec.room.maxRelativeHumiditySource } : {}),
       ...(spec.room.uaBtuhPerF !== undefined ? { room_ua_btuh_per_f: spec.room.uaBtuhPerF } : {}),
       outdoor_air_cfm: amount(spec.outdoorAir, "flow_air", "outdoorAir"),
       room_sensible_btuh: amount(spec.roomLoad.sensible, "thermal_power", "roomLoad.sensible"),

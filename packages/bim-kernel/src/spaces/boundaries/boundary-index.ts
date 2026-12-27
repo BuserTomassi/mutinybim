@@ -17,7 +17,8 @@ import { BOUNDING_ELEMENT_POINT, boundingElementRow, boundsRooms, type BoundaryS
  * each one changed: an element's segments are re-asked only when it, its
  * type or a neighbour it joins changed.
  *
- * One grid per lens: the room-bounding lens (elements that bound rooms) and
+ * One grid per lens: the room-bounding lens (elements that bound rooms), the
+ * standing lens (those that are built, whether or not they bound rooms) and
  * one rated lens per rating kind (elements rated of that kind, whether or not
  * they bound rooms, so route checks see a rated wall set not to bound rooms).
  */
@@ -36,6 +37,9 @@ interface Lens {
 }
 
 const BOUNDING_LENS: Lens = { key: "bounds_rooms", admits: boundsRooms };
+
+/** A separation line is only a line: nothing stands there. */
+const STANDING_LENS: Lens = { key: "stands", admits: (el) => el.kind !== "space_separator" };
 
 const ratedLenses = new Map<string, Lens>();
 function ratedLens(ratingKind: string): Lens {
@@ -317,6 +321,11 @@ export function boundarySegmentsOfLevel(elements: Elements, levelId: ElementId):
 /** The room-bounding segments of every element whose cells meet `box` on a level (plus the level's wide ones). */
 export function boundarySegmentsNear(elements: Elements, levelId: ElementId, box: Box): BoundarySegment[] {
   return segmentsNear(levelFor(indexFor(elements), levelId), box);
+}
+
+/** The segments of every element built on a level that can bound a room, whether or not it is set to, whose cells meet `box`. */
+export function standingSegmentsNear(elements: Elements, levelId: ElementId, box: Box): BoundarySegment[] {
+  return segmentsNear(levelFor(indexFor(elements, STANDING_LENS), levelId), box);
 }
 
 /** The segments of every element rated of `ratingKind` (room-bounding or not) whose cells meet `box` on a level. */

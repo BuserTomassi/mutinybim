@@ -3,7 +3,7 @@ import type { ElementId, ModelState } from "@permitzip/bim-kernel";
 import { convert, qty } from "@permitzip/bim-units";
 import { stageControlId, type UnitControlId } from "../unit-controls";
 import { readUnitOperation, unitControl, unitControlNumber, type UnitOperatingMode, type UnitOperation, type UnitValue } from "../unit-operating-model";
-import { coolingModeTables, coolingTableEstimates, stageCapacityGrid, type CoolingMode, type StageCapacityGrid } from "./cooling-capacity-table";
+import { coolingModeTables, airflowPastTable, coolingTableCautions, stageCapacityGrid, type CoolingMode, type StageCapacityGrid } from "./cooling-capacity-table";
 import { BTUH_TO_W } from "./hvac-product-data";
 import type { HvacTopologyAirLoopSummary, HvacTopologyEquipmentSummary, HvacTopologySummary } from "./hvac-topology";
 import { roomCapacitanceOf, type CompiledRoomCapacitance } from "./room-capacitance";
@@ -120,6 +120,8 @@ export interface CompiledStagedUnit {
   readonly humiditySetpointPct: number | null;
   /** Σ of its rooms' design outdoor air, m³/s. Null: a room's isn't known, or the unit brings none in. */
   readonly outdoorAirNeedM3PerS: number | null;
+  /** The stages and modes that run just outside their table's airflows. Every hour of theirs is read at its edge. */
+  readonly airflowHeld: readonly { readonly stage: number; readonly mode: CoolingMode }[];
   /** Object and variable names the run reports for it. */
   readonly series: { readonly state: string; readonly totalW: string; readonly sensibleW: string; readonly supplyNode: string; readonly outdoorNode: string | null };
   /** Settings nobody states that the run could do without, and what it did instead. */
@@ -191,7 +193,7 @@ interface Plan {
   readonly loop: HvacTopologyAirLoopSummary;
   readonly equipment: HvacTopologyEquipmentSummary;
   readonly operation: UnitOperation;
-  readonly grids: readonly { readonly stage: number; readonly mode: CoolingMode; readonly grid: StageCapacityGrid }[];
+  readonly grids: readonly { readonly stage: number; readonly mode: CoolingMode; readonly grid: StageCapacityGrid; /** Its airflow is just outside the table, which is held at its nearest one. */ readonly airflowHeld: boolean }[];
   /** Mass-flow inputs, m³/s of standard air. */
   readonly fanOnly: number;
   readonly fanCycles: boolean;
@@ -302,9 +304,8 @@ function planUnit(doc: Doc, input: StagedUnitExportInput, equipment: HvacTopolog
       say(`its capacity table doesn't cover the airflow the stage runs at: ${grid}.`);
       return [];
     }
-    const estimates = coolingTableEstimates(t);
-    if (estimates) limits.push(`${estimates}.`);
-    return [{ stage: t.stage, mode: t.mode, grid }];
+    limits.push(...coolingTableCautions(t).map((c) => `${c}.`));
+    return [{ stage: t.stage, mode: t.mode, grid, airflowHeld: airflowPastTable(t) !== null }];
   });
   const has = (mode: CoolingMode): boolean => grids.some((g) => g.mode === mode);
   const dries = has("subcooling") || has("hot_gas_reheat");
@@ -728,6 +729,7 @@ function writeUnit(doc: Doc, input: StagedUnitExportInput, plan: Plan, index: nu
     }),
     minimumOnMinutes: plan.minutesOn, minimumOffMinutes: plan.minutesOff, humiditySetpointPct: plan.humidity?.on ?? null,
     outdoorAirNeedM3PerS: controller && needs.every((v) => v !== null) ? round(needs.reduce((a, v) => a + (v ?? 0), 0), 6) : null,
+    airflowHeld: plan.grids.filter((g) => g.airflowHeld).map(({ stage: s, mode: m }) => ({ stage: s, mode: m })),
     series: names, gaps: plan.gaps, limits: [capacitanceLimit(controlRoom, controlHeat), ...plan.limits, ...conflictWarnings(operation.model, plan.used, true)],
   };
 }

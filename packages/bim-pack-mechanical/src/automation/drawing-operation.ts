@@ -25,7 +25,7 @@ function capacityCells(c: UnitModeCapacity | null): [string, string] {
   if (!c) return ["", ""];
   if (c.kind === "missing") return [MISSING, `${c.reason.charAt(0).toUpperCase()}${c.reason.slice(1)}`];
   if (c.kind === "rating") return [mbh(c.total), `One rating (${c.from})`];
-  return [c.atRating ? mbh(c.atRating) : "", c.atRating ? c.source : `${c.source}. Its range stops short of 80/67/95 °F.`];
+  return [c.atRating ? mbh(c.atRating) : "", c.outside ? `${c.source}. ${c.outside.charAt(0).toUpperCase()}${c.outside.slice(1)}` : c.source];
 }
 
 const MODE_COLUMNS = [150, 58, 100, 62, 62, 338];

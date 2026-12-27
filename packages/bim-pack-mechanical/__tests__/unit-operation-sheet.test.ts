@@ -92,6 +92,21 @@ describe("RTU-81 on Showcase", () => {
     for (const g of model.gaps) expect(printed.replace(/\n/g, " ")).toContain(g.message.split(" ").slice(0, 6).join(" "));
   });
 
+  it("says which condition a table stops short of, and by how much", () => {
+    installFirstPartyAddOns();
+    const m = showcase();
+    const unit = m.elements[asElementId("ba201-rtu")] as PartInstance;
+    const type = m.elements[unit.typeId] as PartTypeElement;
+    const typeValues = { ...type.definition.typeValues, cooling_stage_1_airflow_cfm: 600 };
+    const low = { ...m, elements: { ...m.elements, [type.id]: { ...type, definition: { ...type.definition, typeValues } } } } as ModelState;
+    const printed = withModelStatePacks(low, () => {
+      const p = new Drawing("operation");
+      drawOperation(p, unitOperatingModel(low.elements, unit.id)!);
+      return p.items.flatMap((i) => (i.shape === "text" ? i.lines.map((l) => l.text) : [])).join(" ");
+    });
+    expect(printed).toMatch(/Stage 1: airflow 600 cfm is outside the published [\d,]+ to [\d,]+ cfm, [\d.]+% under the lowest/);
+  });
+
   it("leaves reheat out of the EnergyPlus model when the only humidity setpoint has misplaced commas, and runs it when the text is a number", () => {
     installFirstPartyAddOns();
     const m = showcase();

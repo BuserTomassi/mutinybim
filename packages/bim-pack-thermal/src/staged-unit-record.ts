@@ -50,6 +50,7 @@ function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
         ]
       : []),
     day("hours_held_at_table_edge", u.heldAtTableEdge.hours, "h"),
+    ...(u.heldAtTableEdge.airflowHours !== undefined ? [day("hours_held_at_table_airflow", u.heldAtTableEdge.airflowHours, "h")] : []),
     day("hours_saturated", u.hoursSaturated, "h"),
     ...(u.coilPeak ? [day("coil_peak_total", u.coilPeak.totalW, "W"), day("coil_peak_sensible", u.coilPeak.sensibleW, "W")] : []),
     day("coil_energy_total", u.coilEnergyWh.total, "Wh"), day("coil_energy_sensible", u.coilEnergyWh.sensible, "Wh"),
