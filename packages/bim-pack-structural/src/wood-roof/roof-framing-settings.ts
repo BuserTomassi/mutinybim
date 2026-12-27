@@ -2,8 +2,7 @@
 import type { BimElement } from "@permitzip/bim-kernel";
 import type { PackParameterSet } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
-import { lumberOf } from "../wood-framing/wall-framing-members";
-import { sawnStock } from "../wood-floor/floor-framing-settings";
+import { memberStock, sawnStock } from "../wood-floor/floor-framing-settings";
 import type { RoofRafterOverride, RoofStock } from "./roof-framing-members";
 
 /**
@@ -172,15 +171,14 @@ export function readRoofSettings(el: BimElement): ReadRoofSettings {
   const rafterLabel = str(v[ROOF_KEYS.rafterSize]);
   let rafter: RoofStock | null = null;
   if (rafterLabel) {
-    const l = lumberOf(rafterLabel);
-    if (!l) problems.push(`the rafter size "${rafterLabel}" is not a sawn size this framing reads (2x4 to 2x12)`);
-    else rafter = { label: l.label, widthMm: l.thicknessMm, depthMm: l.depthMm, plies: 1, kind: "sawn" };
+    rafter = memberStock(rafterLabel);
+    if (!rafter) problems.push(`the rafter size "${rafterLabel}" is not a sawn size (2x4 to 2x12) or steel C-section (1000S162-54) this framing reads`);
   }
   const built = (key: string, what: string): RoofStock | null => {
     const label = str(v[key]);
     if (!label) return null;
-    const stock = sawnStock(label);
-    if (!stock) problems.push(`the ${what} "${label}" is not a sawn or built-up size this framing reads (2x10, 3-2x12)`);
+    const stock = sawnStock(label) ?? memberStock(label);
+    if (!stock) problems.push(`the ${what} "${label}" is not a sawn, built-up (2x10, 3-2x12) or steel C-section size this framing reads`);
     return stock;
   };
   const spacing = num(v[ROOF_KEYS.spacing]);

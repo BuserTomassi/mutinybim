@@ -5,6 +5,8 @@ import {
   HttpThermalSolver,
   planThermalLoadWriteback,
   thermalLoadBasisOf,
+  StagedUnitRefusal,
+  stagedUnitCommands,
   unitAirStatesCommands,
   ventilationCommands,
   resolveAnnualStarterWeather,
@@ -13,6 +15,7 @@ import {
   type AnnualRunPeriodOptions,
   type EpJsonCompileOptions,
   type HvacTopologyOptions,
+  type StagedUnitRunOptions,
   type VentilationRunOptions,
 } from "@permitzip/bim-pack-thermal";
 import type { ScriptAnalysisRequest } from "@permitzip/bim-script";
@@ -169,6 +172,9 @@ function readVentilation(obj: Readonly<Record<string, unknown>> | undefined): Ve
   return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as VentilationRunOptions) : undefined;
 }
 
+/** The units to run in whole stages, checked where the model is compiled. */
+const readStagedUnits = (obj: Readonly<Record<string, unknown>> | undefined): StagedUnitRunOptions | undefined => obj?.stagedUnits as StagedUnitRunOptions | undefined;
+
 function readHvacOptions(obj: Readonly<Record<string, unknown>> | undefined): HvacTopologyOptions | undefined {
   if (!obj) return undefined;
   const raw = obj.hvacOptions;
@@ -318,6 +324,7 @@ export function createEnergyPlusAnalysisHandler(config: EnergyPlusAnalysisHandle
       const hvacMode = readHvacMode(opts);
       const hvacOptions = readHvacOptions(opts);
       const ventilation = readVentilation(opts);
+      const stagedUnits = readStagedUnits(opts);
       const { annualRequested, annualCompileOptions, resolvedEpwText, syntheticWeatherRef, weatherWarning } = resolveAnnualAndEpw(
         model,
         opts,
@@ -364,6 +371,7 @@ export function createEnergyPlusAnalysisHandler(config: EnergyPlusAnalysisHandle
         ...(hvacOptions !== undefined ? { hvacOptions } : {}),
         ...(annualCompileOptions !== undefined ? { annual: annualCompileOptions } : {}),
         ...(ventilation !== undefined ? { ventilation } : {}),
+        ...(stagedUnits !== undefined ? { stagedUnits } : {}),
       };
 
       const rawNorth = -siteOf(model).trueNorthDeg;
@@ -417,8 +425,18 @@ export function createEnergyPlusAnalysisHandler(config: EnergyPlusAnalysisHandle
       const writebackPlan = planThermalLoadWriteback(model, solved);
       const ranAt = new Date().toISOString();
       // The saved air states go last: they are stamped with the inputs as the batch leaves them.
-      const writebackCommands = [...writebackPlan.commands, ...unitAirStatesCommands(model, solved, { ranAt }), ...ventilationCommands(model, solved, { ranAt })];
       const wantsWriteback = request.writeback === true;
+      let writebackCommands: Command[] = [];
+      let saveProblem: string | undefined;
+      try {
+        writebackCommands = [...writebackPlan.commands, ...unitAirStatesCommands(model, solved, { ranAt }), ...ventilationCommands(model, solved, { ranAt }), ...stagedUnitCommands(model, solved, { ranAt })];
+      } catch (error) {
+        if (!(error instanceof StagedUnitRefusal)) throw error;
+        saveProblem = error.problems.join(" ");
+        if (wantsWriteback) {
+          return { engine: ENERGYPLUS_NATIVE_ENGINE, ...(request.label ? { label: request.label } : {}), status: "failed", error: saveProblem };
+        }
+      }
 
       const summary: Record<string, unknown> = {
         calculationMethod: ENERGYPLUS_NATIVE_ENGINE,
@@ -479,8 +497,11 @@ export function createEnergyPlusAnalysisHandler(config: EnergyPlusAnalysisHandle
               },
             }
           : {}),
+        // How each unit run in whole stages ran. The writeback saves every hour.
+        ...(solved.stagedUnits ? { stagedUnits: { ...solved.stagedUnits, units: solved.stagedUnits.units.map(({ hours: _hours, ...unit }) => unit) } } : {}),
         writebackRequested: wantsWriteback,
         proposedWritebackCommandCount: writebackCommands.length,
+        ...(saveProblem ? { writebackError: saveProblem } : {}),
         writebackSkipped: writebackPlan.skipped,
       };
 

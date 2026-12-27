@@ -83,7 +83,7 @@ Water, drainage, vent and fuel gas networks; fixture units; plumbing and gas siz
 | Drawn-source checks | 1 |
 | Field providers | 2 |
 | Field resolvers | 4 |
-| Fitting families | 61 |
+| Fitting families | 63 |
 | Form schedules | 3 |
 | Gravity outfalls | 1 |
 | Linked model categories in plans | 2 |
@@ -158,7 +158,7 @@ Air and hydronic networks served by equipment; ventilation and pressurization.
 | Schematic role glyphs | 33 |
 | Service inline codes | 8 |
 | Services | 16 |
-| Sheet chart kinds | 1 |
+| Sheet chart kinds | 2 |
 | Space-use rate values | 26 |
 | Space-use rates | 2 |
 | Symbols | 12 |
@@ -224,28 +224,28 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | What it contributes | Items |
 | --- | --- |
 | Add-on library rows | 16 |
-| Block dependencies | 12 |
-| Bodies by class | 17 |
-| Calculation sheets | 14 |
-| Calculations | 17 |
+| Block dependencies | 13 |
+| Bodies by class | 18 |
+| Calculation sheets | 15 |
+| Calculations | 27 |
 | Catalog record types | 1 |
 | Commands | 6 |
 | Derived-zone rules | 1 |
-| Element classes | 29 |
+| Element classes | 30 |
 | Element kinds | 3 |
 | Field providers | 2 |
 | Field resolvers | 3 |
 | IFC relationships | 1 |
 | Linked model categories in plans | 1 |
 | Linked model elements as reference geometry | 2 |
-| Lint rules | 38 |
+| Lint rules | 41 |
 | Materials | 8 |
 | Measure rules | 8 |
 | Network adapters | 1 |
 | Pack reads | 2 |
 | Parameter sets | 1 |
 | Parametric detail components | 17 |
-| Plan graphics by class | 20 |
+| Plan graphics by class | 21 |
 | Section parameters | 1 |
 | Services | 1 |
 | Space uses | 1 |
@@ -254,7 +254,7 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | Surface faces | 1 |
 | Symbols | 17 |
 | Tag style presets | 4 |
-| Values a guest's walk reads | 6 |
+| Values a guest's walk reads | 7 |
 | View graphics | 1 |
 | Zone purposes | 1 |
 

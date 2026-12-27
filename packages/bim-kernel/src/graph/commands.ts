@@ -39,6 +39,7 @@ import {
   type RuleRecord,
 } from "./types";
 import { ELEMENT_ID_MAX_LENGTH } from "../ids";
+import { isRecord, rebuilt, storedField, storedFields } from "../stored-record";
 
 /**
  * Graph edits (contract 1.4.0): record a determination, supersede one with a
@@ -681,16 +682,14 @@ function mutateRecordBody(
   const key = recordPayloadKeyOf(el.kind);
   if (key === null) refuse("wrong_kind", `Record ${el.id} (${el.kind}) does not support unified record metadata.`);
   if (key === "") {
-    const next = updater({ ...(el as unknown as Record<string, unknown>) }) as unknown as BimElement;
-    return { next, field: "metadata" };
+    return { next: rebuilt(el, updater({ ...storedFields(el) })), field: "metadata" };
   }
-  const currentBody = (el as unknown as Record<string, unknown>)[key];
-  if (!currentBody || typeof currentBody !== "object" || Array.isArray(currentBody)) {
+  const currentBody = storedField(el, key);
+  if (!isRecord(currentBody)) {
     refuse("invalid_value", `Record ${el.id} is missing its ${key} body.`);
   }
-  const nextBody = updater({ ...(currentBody as Record<string, unknown>) });
-  const next = { ...(el as unknown as Record<string, unknown>), [key]: nextBody } as unknown as BimElement;
-  return { next, field: key };
+  const nextBody = updater({ ...currentBody });
+  return { next: { ...el, [key]: nextBody }, field: key };
 }
 
 function linkRecords(model: ModelState, c: Extract<GraphCommand, { type: "link_records" }>): ExecuteResult {

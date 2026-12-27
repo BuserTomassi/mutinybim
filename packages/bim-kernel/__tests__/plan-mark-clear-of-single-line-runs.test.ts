@@ -130,6 +130,34 @@ describe("an automatic part mark and the single-line runs on its plan", () => {
     expect(hit?.at.y).toBeCloseTo(moved.at.y - moved.size * 0.35);
   });
 
+  it("keeps the printed mark and its pick target in place when the crossing pipe is outside the view range", () => {
+    const base = apply(plan(), [{ type: "set_view_properties", viewId: "plan", props: {
+      viewBottomMm: 0, viewTopMm: 2000, hiddenCategories: ["run_labels"], showLineCodes: false,
+    } }]);
+    const inspect = (model: ModelState) => {
+      const view = model.elements.plan;
+      if (view?.kind !== "view") throw new Error("missing view");
+      const { frame, scene } = buildViewScene(model, "plan");
+      const hit = planAutoPartMarks(model, view, frame).find(h => h.partId === "mh");
+      if (!hit) throw new Error("missing pick target");
+      return { lines: scene.primitives.filter(p => p.kind === "line"), mark: markOf(model).at, pick: hit.at };
+    };
+    const before = inspect(base);
+    const box = textBox(markOf(base));
+    const { y } = paperToModel(buildViewScene(base, "plan").frame, { x: 0, y: (box.min.y + box.max.y) / 2 });
+    const addPipe = (model: ModelState, elevationMm: number) => apply(model, [{ type: "route_run", idPrefix: "p" + elevationMm,
+      levelId: "L1", domain: "pipe", size: PIPE, elevationMm, system: CW, points: [{ x: -4500, y }, { x: 4500, y }] }]);
+    const inRange = addPipe(base, 300);
+    const visible = inspect(inRange);
+    expect(visible.lines.length).toBeGreaterThan(before.lines.length);
+    expect(visible.mark).not.toEqual(before.mark);
+    expect(visible.pick).not.toEqual(before.pick);
+    expect(inspect(addPipe(base, 4000))).toEqual(before);
+    expect(inspect(addPipe(base, -500))).toEqual(before);
+    // The high pipe must not shift the visible pipe into a displayed stack either.
+    expect(inspect(addPipe(inRange, 4000))).toEqual(visible);
+  });
+
   it("keeps its first spot when the pipe passes clear of it", () => {
     let model = plan();
     const before = markOf(model);

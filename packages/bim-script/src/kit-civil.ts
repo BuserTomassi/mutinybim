@@ -791,7 +791,7 @@ export const civil = {
     return ctx.read("civil.terrain_wall_findings", { id, toleranceMm: lengthMm(tolerance, "Wall contact tolerance") });
   },
 
-  /** Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with optional pad exclusions and surface compositing; returns its element id. An existing-ground surface (`role: "existing"`) is created in the first phase. */
+  /** Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with optional pad exclusions and surface compositing; returns its element id. An existing-ground surface (`role: "existing"`) is created in the first phase. What is built flush with a surface shows over it in 3D views and stills. */
   buildGradingSurface(ctx: ScriptContext, spec: CivilBuildGradingSurfaceSpec): string {
     const id = spec.id ?? slugId("gs", spec.name);
     const levelId = spec.level !== undefined ? levelOf(ctx, spec.level) : undefined;

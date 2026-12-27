@@ -2,6 +2,8 @@
 import { canonicalBytes, derivedId, elementsOfKind, elementTypeValue, lineMeetingsOf, OPENING_SILL_KEY, openingSillMm, sha384Digest, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { frameWall, isComplete, type FramingEnd, type FramingFinding, type FramingMember, type FramingOpeningInput, type FramingResult, type FramingTee } from "./wall-framing-members";
 import { isWallFraming, readFramingSettings, type ReadFramingSettings } from "./wall-framing-settings";
+import { cfsWallFramingIndex } from "../cfs/cfs-wall-settings";
+import { framingSetsByWall, otherWallMaterial } from "../wall-material";
 
 /**
  * A framing set read against the model it sits in: its wall, the wall's
@@ -54,22 +56,6 @@ export function framingMemberId(framingId: string, key: string): string {
   return derivedId(`${framingId}~${key}`);
 }
 
-/** Every framing set in the model by the wall it frames. A wall framed twice keeps both: a finding says so. */
-export function framingSetsByWall(elements: Elements): Map<string, BimElement[]> {
-  const out = new Map<string, BimElement[]>();
-  // The kind index, reused across revisions: a pass over every element on each edit is 50-160 ms at 250k.
-  for (const el of elementsOfKind(elements, "component")) {
-    if (!isWallFraming(el)) continue;
-    const wallId = readFramingSettings(el).wallId;
-    if (!wallId) continue;
-    const list = out.get(wallId);
-    if (list) list.push(el);
-    else out.set(wallId, [el]);
-  }
-  for (const list of out.values()) list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return out;
-}
-
 interface ModelIndex {
   readonly setsByWall: Map<string, BimElement[]>;
   readonly openingsByHost: Map<string, BimElement[]>;
@@ -92,12 +78,15 @@ function indexOf(elements: Elements): ModelIndex {
 }
 const setsByWall = (elements: Elements) => indexOf(elements).setsByWall;
 
-/** The stud depth another wall is framed with, or null when it has no framing set that states one. */
+/** The depth another wall is framed to, in wood or in cold-formed steel, or null when it has no framing set that states one. */
 function framedDepth(elements: Elements, wallId: string): number | null {
   const set = setsByWall(elements).get(wallId)?.[0];
-  if (!set) return null;
+  if (!set) return cfsWallFramingIndex(elements).get(wallId)?.depthMm ?? null;
   return readFramingSettings(set).settings.studSize?.depthMm ?? null;
 }
+
+/** Top plates lap only between two walls framed in wood: steel track is never lapped. */
+const isSteel = (elements: Elements, wallId: string): boolean => !setsByWall(elements).has(wallId) && cfsWallFramingIndex(elements).has(wallId);
 
 const dirOf = (w: BimElement & { kind: "wall" }) => {
   const dx = w.end.x - w.start.x;
@@ -111,8 +100,8 @@ function wallOf(elements: Elements, id: string | null): (BimElement & { kind: "w
   return w?.kind === "wall" ? (w as BimElement & { kind: "wall" }) : null;
 }
 
-/** What each end of `wall` meets, and the tees on its faces, from the kernel's join solve. */
-function joinsOf(elements: Elements, wall: BimElement & { kind: "wall" }): { start: FramingEnd; end: FramingEnd; tees: FramingTee[]; met: string[] } {
+/** What each end of `wall` meets, and the tees on its faces, from the kernel's join solve. Steel wall framing reads the same joins. */
+export function joinsOf(elements: Elements, wall: BimElement & { kind: "wall" }): { start: FramingEnd; end: FramingEnd; tees: FramingTee[]; met: string[] } {
   const meetings = lineMeetingsOf(elements, wall.id);
   const met = [...(meetings?.atEnds ?? []), ...(meetings?.onFace ?? [])].map((m) => m.otherId);
   const ends: Record<"start" | "end", FramingEnd> = { start: { kind: "free" }, end: { kind: "free" } };
@@ -157,7 +146,8 @@ function joinsOf(elements: Elements, wall: BimElement & { kind: "wall" }): { sta
   // A butt end's upper top plate laps over the through wall: trimmed by half the through wall's depth, it runs on by the whole depth.
   for (const which of ["start", "end"] as const) {
     const e = ends[which];
-    if (e.kind === "butt" && e.otherFramed) ends[which] = { ...e, lapMm: e.trimMm * 2 };
+    if (e.kind === "butt" && e.otherFramed) ends[which] = { ...e, lapMm: isSteel(elements, e.otherId) ? 0 : e.trimMm * 2 };
+    else if (e.kind === "through" && isSteel(elements, e.otherId)) ends[which] = { ...e, lapGapMm: 0 };
   }
   const tees: FramingTee[] = [];
   for (const f of meetings?.onFace ?? []) {
@@ -168,7 +158,7 @@ function joinsOf(elements: Elements, wall: BimElement & { kind: "wall" }): { sta
     const otherDepth = framedDepth(elements, other.id);
     const od = dirOf(other);
     const square = od !== null && Math.abs(me.x * od.x + me.y * od.y) <= PERPENDICULAR_COS;
-    tees.push({ otherId: other.id, atMm, otherDepthMm: otherDepth ?? other.thickness, otherFramed: otherDepth !== null, ...(square ? {} : { unsupported: "at an angle other than 90°" }) });
+    tees.push({ otherId: other.id, atMm, otherDepthMm: otherDepth ?? other.thickness, otherFramed: otherDepth !== null, ...(isSteel(elements, other.id) ? { noLap: true as const } : {}), ...(square ? {} : { unsupported: "at an angle other than 90°" }) });
   }
   tees.sort((a, b) => a.atMm - b.atMm);
   return { start: ends.start, end: ends.end, tees, met };
@@ -246,6 +236,8 @@ function computeWallFraming(elements: Elements, el: BimElement, units: UnitSyste
     // The first set by id frames the wall; this one draws, counts and saves nothing, so nothing is doubled.
     return fail("duplicate-set", `Wall ${wall.id} is already framed by ${first.id}. This framing set (${el.id}) is a duplicate and frames nothing: delete it, or move its settings onto ${first.id}.`, [wall.id, first.id]);
   }
+  const conflict = otherWallMaterial(elements, wall.id, "wood");
+  if (conflict) return fail(`framed-in-${conflict.material}`, `Not framed: ${conflict.words}.`, [wall.id, ...conflict.setIds]);
   if (twins.length > 1) findings.push({ code: "framed-twice", severity: "warning", message: `Wall ${wall.id} also has framing set(s) ${twins.slice(1).map((t) => t.id).join(", ")}, which frame nothing. Delete them.` });
   const openings = openingsOf(elements, wall);
   const known = new Set(openings.map((o) => o.id));
@@ -271,7 +263,7 @@ function computeWallFraming(elements: Elements, el: BimElement, units: UnitSyste
   else if (settings.savedDamaged) all.push({ code: "saved-damaged", severity: "warning", message: "The framing's saved-as-parts record can't be read. Save the framing again to replace its parts." });
   else if (stale) all.push({ code: "saved-stale", severity: "warning", message: `The framing was saved as parts, and the wall, its openings, its joins or the framing settings have changed since. The saved parts no longer match: save the framing again to replace them.` });
   const neighbours = joins.met;
-  const neighbourSets = neighbours.flatMap((id) => (setsByWall(elements).get(id) ?? []).map((s) => s.id));
+  const neighbourSets = neighbours.flatMap((id) => [...(setsByWall(elements).get(id) ?? []).map((s) => s.id), ...(cfsWallFramingIndex(elements).get(id)?.setIds ?? [])]);
   const dependsOn = [...new Set([wall.id, ...openings.map((o) => o.id), ...neighbours, ...neighbourSets, ...twins.map((t) => t.id)])].filter((id) => id !== el.id);
   return { ...base, members, findings: all, complete: isComplete(all), duplicateOf: null, stale, dependsOn, signature };
 }

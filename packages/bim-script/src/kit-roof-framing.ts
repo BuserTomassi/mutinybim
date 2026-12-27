@@ -2,7 +2,7 @@
 import type { BimElement, UnitSystem } from "@permitzip/bim-kernel";
 import { surfaceFaceRow } from "@permitzip/bim-kernel";
 import {
-  designRoofMember, isRefused, isRoofFraming, lumberOf, ndsBasisOf, ndsCodeOfRecord, planRoofFramingSave, planRoofFramingUnsave, readRoofSettings, ROOF_FRAMING_CATEGORY, ROOF_FRAMING_CLASS,
+  designRoofMember, isRefused, isRoofFraming, memberStock, ndsBasisOf, ndsCodeOfRecord, planRoofFramingSave, planRoofFramingUnsave, readRoofSettings, ROOF_FRAMING_CATEGORY, ROOF_FRAMING_CLASS,
   ROOF_GEOMETRY_KEYS, roofCutList, roofFramingOf, roofMemberGeometryOf, roofMemberPasses, roofSchedule, runRoofMember, roofSetsByRoof, roofSettingValues, sawnStock, savedRoofPartIds, type RoofRole,
 } from "@permitzip/bim-pack-structural";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
@@ -183,15 +183,15 @@ export const roofFraming = {
       for (const t of spec.trusses ?? []) if (elements[t]?.kind !== "part") fail(call, `truss ${t} is not a placed part. Read parts in the script's reads.`);
     } else {
       if (spec.trusses?.length) fail(call, "trusses are listed only with system \"trusses\".");
-      if (spec.rafterSize === undefined || !lumberOf(spec.rafterSize)) fail(call, `give rafterSize, a sawn size (2x4 to 2x12)${spec.rafterSize ? `: "${spec.rafterSize}" is not one` : ""}.`);
+      if (spec.rafterSize === undefined || !memberStock(spec.rafterSize)) fail(call, `give rafterSize, a sawn size (2x4 to 2x12) or steel C-section (1000S162-54)${spec.rafterSize ? `: "${spec.rafterSize}" is not one` : ""}.`);
       if (spec.spacing === undefined) fail(call, "give the rafter spacing, centre to centre.");
-      if (spec.hipSize !== undefined && !sawnStock(spec.hipSize)) fail(call, `hip size "${spec.hipSize}" is not a sawn or built-up size (2x10, 2-2x10).`);
+      if (spec.hipSize !== undefined && !(sawnStock(spec.hipSize) ?? memberStock(spec.hipSize))) fail(call, `hip size "${spec.hipSize}" is not a sawn, built-up (2x10, 2-2x10) or steel C-section size.`);
     }
     const ridge = spec.ridge;
     if (ridge) {
       assertKnownOptions(ridge, RIDGE_OPTIONS, `${call} ridge`);
       if (ridge.kind !== "board" && ridge.kind !== "beam") fail(call, "ridge.kind is board or beam.");
-      if (!sawnStock(ridge.size)) fail(call, `ridge size "${ridge.size}" is not a sawn or built-up size (2x10, 3-2x12).`);
+      if (!(sawnStock(ridge.size) ?? memberStock(ridge.size))) fail(call, `ridge size "${ridge.size}" is not a sawn, built-up (2x10, 3-2x12) or steel C-section size.`);
       if (ridge.kind === "board" && (ridge.posts?.length || ridge.postSize)) fail(call, "a ridge board takes no posts: make it a beam to carry it on posts.");
       if (ridge.posts?.length && (!ridge.postSize || ridge.postBase === undefined)) fail(call, "ridge posts need postSize (4x4, 6x6) and postBase (the world height of their base).");
     }

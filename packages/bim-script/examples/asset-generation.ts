@@ -46,28 +46,48 @@ const distribution: Basis = {
 
 export default defineScript({
   kind: "layout",
-  reads: { levels: true, kinds: ["grid", "part", "part_type"] },
-  parameters: {},
-  run(ctx) {
-    const level = building.level(ctx, { name: "Asset generation example", elevation: units.mm(0) });
-    const status = [greenhouse, distribution].map((basis) => {
+  reads: { levels: true, kinds: ["grid", "part", "part_type", "organization"] },
+  parameters: {
+    initialOnly: { type: "boolean", label: "Save the initial candidate without regrading it", default: false },
+    regenerateOnly: { type: "boolean", label: "Regrade just one member on the saved candidate", default: false },
+    tryLocked: { type: "boolean", label: "Control: try to move a held frame leg", default: false },
+  },
+  run(ctx, { initialOnly, regenerateOnly, tryLocked }) {
+    if (initialOnly && regenerateOnly) throw new Error("Choose either initial placement or a saved-candidate regeneration.");
+    if (tryLocked && !regenerateOnly) throw new Error("The held-frame control runs only on a saved candidate.");
+    const levelId = "asset-generation-sample-level";
+    const level = regenerateOnly ? levelId : building.level(ctx, { id: levelId, name: "Asset generation example", elevation: units.mm(0) });
+    const status = regenerateOnly ? [] : [greenhouse, distribution].map((basis) => {
       const proof = building.previewAssetBasis(basis);
       const placed = building.placeAssetBasis(ctx, basis, { level, reviewedSha256: proof.sha256 });
       const slope = proof.members[0]?.slope;
       return `${proof.name}: ${proof.grids.length} datum lines, ${placed.placed.length} member bodies, first axis slope ${slope}, ${proof.provisional.length} provisional`;
     });
+    if (!initialOnly) {
+      // Regrade the stated member only. The leg and annex are explicitly held.
+      const regraded: Basis = { ...greenhouse, revision: "basis-regraded", members: greenhouse.members.map((m) =>
+        m.id === "grade" ? { ...m, b: { ...m.b, height: 2.9 } } :
+        tryLocked && m.id === "leg" ? { ...m, b: { ...m.b, height: 3.12 } } : m) };
+      const regenerated = building.placeAssetBasis(ctx, regraded, { level, reviewedSha256: building.previewAssetBasis(regraded).sha256,
+        previous: greenhouse, locked: ["sample-growing-hall-zone-service", "sample-growing-hall-member-leg"] });
+      ctx.report("Native regeneration", { regenerated: regenerated.regenerated, retained: regenerated.retained, locked: regenerated.locked });
+      status.push(`regraded ${regenerated.regenerated.length} member, kept ${regenerated.retained.length} unchanged`);
+    }
     const revised = { ...greenhouse, revision: "basis-two", zones: greenhouse.zones.map((zone) => zone.id === "service" ? { ...zone, top: 3.40 } : zone) };
     const diff = building.compareAssetBases(greenhouse, revised);
     ctx.report("Proposed revision, not applied", diff);
-    // Leave 10 ft around the outermost grid lines for their labels.
-    const corner = (x: number, y: number) => ({ x: units.ft(originFt + x), y: units.ft(originFt + y) });
-    const plan = documents.planView(ctx, {
-      level, name: "Two design bases", scale: 75, viewTop: units.ft(15),
-      crop: { from: corner(-10, -10), to: corner(125, 62) },
-    });
-    const sheet = documents.sheet(ctx, { number: "G-060", name: "Asset generation proof" });
-    documents.place(ctx, sheet, plan, { x: units.mm(370), y: units.mm(310) });
-    ctx.note({ publicNote: "Build the declared datum grids and rectangular member candidates for two synthetic asset bases." });
+    if (!regenerateOnly) {
+      // Leave 10 ft around the outermost grid lines for their labels.
+      const corner = (x: number, y: number) => ({ x: units.ft(originFt + x), y: units.ft(originFt + y) });
+      const plan = documents.planView(ctx, {
+        level, name: "Two design bases", scale: 75, viewTop: units.ft(15),
+        crop: { from: corner(-10, -10), to: corner(125, 62) },
+      });
+      const sheet = documents.sheet(ctx, { number: "G-060", name: "Asset generation proof" });
+      documents.place(ctx, sheet, plan, { x: units.mm(370), y: units.mm(310) });
+    }
+    ctx.note({ publicNote: regenerateOnly ? "Regenerate only the reviewed candidate member. Retain the datum lines, leg and annex." :
+      "Build the declared datum grids and rectangular member candidates for two synthetic asset bases." });
     ctx.label(status.join("; "));
   },
 });

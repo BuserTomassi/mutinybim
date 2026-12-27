@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BimElement } from "../types";
 import type { LinkedSurfaceElement, LinkedSurfaceSource } from "./surfaces-at";
+import { storedFields } from "../stored-record";
 
 export type LinkedOpeningKind = "door" | "window" | "opening";
 
@@ -100,7 +101,7 @@ export function summarizeLinkedModels(
     } else if (el.kind === "view" && el.props?.references) {
       for (const id of Object.keys(el.props.references)) remember(id);
     } else if ((el.kind as string) === "reference_model" || (el.kind as string) === "linked_model") {
-      const rec = el as unknown as Record<string, unknown>;
+      const rec = storedFields(el);
       const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : el.id;
       const fmt = typeof rec.format === "string" && rec.format.toLowerCase() === "ifc" ? "ifc" : "linked";
       const rev = typeof rec.revision === "string" ? rec.revision : typeof rec.revision === "number" ? String(rec.revision) : undefined;

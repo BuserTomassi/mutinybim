@@ -741,13 +741,16 @@ function loftEnvelopes(steps: readonly SolidStep[]): HollowPrism[] | null {
 }
 
 /**
- * Before a mesh provider loads, a single translated loft can be drawn from
+ * Before a mesh provider loads, a translated loft or straight-edged extrusion can be drawn from
  * exactly the rings validated for collision. Other bodies need their Boolean
  * operations resolved. Keep the bounds fallback for incomplete sketches.
  */
-export function singleLoftPrism(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): HollowPrism | null {
+export function singleDrawingPrism(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): HollowPrism | null {
   const features = def.model?.features;
-  if (features?.length !== 1 || features[0]?.kind !== "loft") return null;
+  if (features?.length !== 1) return null;
+  const feature = features[0];
+  if (feature?.kind !== "loft" && !(feature?.kind === "extrude" && !feature.visibility &&
+      def.model?.sketches.every((s) => s.entities.every((edge) => edge.kind === "line")))) return null;
   try {
     const rings = partClashPrisms(def, values);
     return rings?.length === 1 ? rings[0]! : null;

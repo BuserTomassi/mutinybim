@@ -47,6 +47,7 @@ import {
   supersededBuiltinPartTypes,
   ceilingGrid,
   ceilingGridCellCenter,
+  assetDatumCommands,
   compareAssetBases,
   generateAssetBasis,
   connectionTypeOf,
@@ -73,7 +74,7 @@ import {
   isStudSpaceLayer,
   layerSetIn,
   layerSetOf,
-  layerToleranceMm,
+  layerFitOf,
   MATERIAL_EXTERIOR_SIDE_KEY,
   materialIn,
   projectMaterials,
@@ -93,7 +94,6 @@ import {
   previewGroupAssignment,
   previewWallGapRepair,
   querySurfaceElevation,
-  round,
   resolveLoadTemplate,
   reviewNativeSubsystem,
   reviewNativeSubsystemAssembly,
@@ -166,7 +166,7 @@ import { resolveSurfaceThermalAssembly } from "@permitzip/bim-pack-thermal";
 import { emergencyModeOnEnable } from "@permitzip/bim-pack-electrical";
 import { spaceUseCatalog, spaceUseRateTargets } from "@permitzip/bim-library";
 import { convert, measure, measureIn, qty, to as qtyIn, unitAllowed, type Measure, type UnitCode, type UnitFor } from "@permitzip/bim-units";
-import { placeAssetMembers } from "./asset-basis-placement";
+import { placeAssetMembers, regenerateAssetMembers } from "./asset-basis-placement";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { chunkElementIds, editElementValues } from "./output";
 import { glazingMaterialValue } from "./kit-material-spec";
@@ -1881,23 +1881,23 @@ export const building = {
   compareAssetBases(previous: AssetDesignBasis, revised: AssetDesignBasis) {
     return compareAssetBases(previous, revised);
   },
-  /** Author fresh native datum lines and specified 3D member candidates; no overwrite or approval of engineering. */
-  placeAssetBasis(ctx: ScriptContext, basis: AssetDesignBasis, spec: { readonly level: string; readonly reviewedSha256: string }) {
+  /**
+   * Author fresh native datum lines and specified 3D member candidates; no approval of engineering.
+   * With `previous` (the basis placed earlier), regenerate only the changed members in place under their
+   * stable IDs. `locked` IDs, such as a frame or annex, must come through unchanged or nothing is staged.
+   */
+  placeAssetBasis(ctx: ScriptContext, basis: AssetDesignBasis, spec: {
+    readonly level: string; readonly reviewedSha256: string; readonly previous?: AssetDesignBasis; readonly locked?: readonly string[];
+  }) {
     const proof = generateAssetBasis(basis);
     if (proof.sha256 !== spec.reviewedSha256) throw new ScriptRunError("The design basis changed since review. Preview the new revision before placing datum lines.");
-    // The local geometry is deliberately independent of a verified shared-survey transform.
-    // Native datum coordinates are quantized by create_element; never round an authored grid silently.
-    for (const row of proof.grids) {
-      for (const point of [row.a, row.b]) if ([point.x, point.y].some((n) => Math.abs(n - round(n)) > 1e-8)) {
-        throw new ScriptRunError("This native grid requires positions on the model's 0.001 mm placement grid. The exact design basis remains available for review.");
-      }
+    if (spec.previous) {
+      const members = regenerateAssetMembers(ctx, generateAssetBasis(spec.previous), proof, levelOf(ctx, spec.level), spec.locked);
+      return { gridIds: [] as string[], placed: [] as string[], ...members, proof };
     }
     const levelId = levelOf(ctx, spec.level);
-    const grids = proof.grids.map((row): CreateElement => ({
-      type: "create_element", elementId: row.id, levelId, kind: "grid",
-      placement: { kind: "line", start: { x: row.a.x, y: row.a.y }, end: { x: row.b.x, y: row.b.y } }, label: row.label,
-    }));
-    return { gridIds: grids.map((grid) => grid.elementId), ...placeAssetMembers(ctx, proof, levelId, grids), proof };
+    const grids = assetDatumCommands(proof, levelId);
+    return { gridIds: grids.map((grid) => grid.elementId), ...placeAssetMembers(ctx, proof, levelId, grids), regenerated: [] as string[], retained: [] as string[], locked: [] as string[], changed: [] as string[], proof };
   },
   /** Sets the model's display unit system (`"imperial"` or `"metric"`). No-op when the model already uses `unitSystem`; otherwise emits `set_model_unit_system`. */
   setUnitSystem(ctx: ScriptContext, unitSystem: "imperial" | "metric"): void {
@@ -3817,13 +3817,10 @@ export const building = {
         throw new ScriptRunError(`Element "${elementId}" not found in the script slice. Include its kind (and "element_type") in reads.kinds.`);
       }
       const set = layerSetOf(model.elements, el);
-      if (!set) return null;
-      const own = "thickness" in el && typeof el.thickness === "number" ? el.thickness : (el as { readonly thicknessMm?: unknown }).thicknessMm;
-      const thicknessMm = typeof own === "number" && Number.isFinite(own) && own > 0 ? own : null;
-      const sumMm = set.layers.reduce((t, l) => t + l.thicknessMm, 0);
-      const totalMm = Math.round(sumMm * 100) / 100;
+      const fit = layerFitOf(model.elements, el);
+      if (!set || !fit) return null;
+      const totalMm = Math.round(fit.layersMm * 100) / 100;
       const side = elementTypeValue(model.elements, el, MATERIAL_EXTERIOR_SIDE_KEY);
-      const toleranceMm = thicknessMm === null ? null : layerToleranceMm(thicknessMm);
       return {
         layerSet: set.id,
         name: set.name ?? null,
@@ -3833,9 +3830,9 @@ export const building = {
         }),
         exteriorSide: side === "left" || side === "right" ? side : null,
         totalMm,
-        thicknessMm,
-        toleranceMm,
-        fits: thicknessMm === null || toleranceMm === null ? null : Math.abs(sumMm - thicknessMm) <= toleranceMm,
+        thicknessMm: fit.bodyMm,
+        toleranceMm: fit.toleranceMm,
+        fits: fit.fits,
       };
     });
   },

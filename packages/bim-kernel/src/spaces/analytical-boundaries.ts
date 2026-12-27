@@ -70,6 +70,7 @@ export {
   type WallEdgeAdjacency,
   type WallEdgeCategory,
 } from "./boundary-semantics";
+import { storedField } from "../stored-record";
 
 /**
  * Shared 3D analytical space-boundary extractor (permitzip/mutinybim#304).
@@ -1034,7 +1035,7 @@ function wallNominalHeightMm(el: BimElement): number | null {
     }
     if (Number.isFinite(el.height) && el.height > 0) return el.height;
   }
-  const h = (el as unknown as Readonly<Record<string, unknown>>)["height"];
+  const h = storedField(el, "height");
   return typeof h === "number" && Number.isFinite(h) && h > 0 ? h : null;
 }
 

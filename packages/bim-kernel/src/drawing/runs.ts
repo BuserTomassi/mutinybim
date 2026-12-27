@@ -165,6 +165,16 @@ function overlapsWordsInStore(store: PartLabelStore, box: PartLabelBox, segment?
 /** The same box, marked as printed words. */
 const asWords = (box: PartLabelBox): PartLabelBox => ({ min: box.min, max: box.max, words: true });
 
+/** Diagnostic emitted when a part's automatic mark could not be placed on any permitted candidate spot. */
+export interface UnresolvedPartMark {
+  readonly partId: string;
+  readonly text: string;
+  readonly reason: "no_fitting_candidate";
+  readonly candidatesTried: number;
+  readonly rejectedByCrop: number;
+  readonly viewId?: string;
+}
+
 export interface DrawPartSymbolOptions {
   /** A matching plan already resolved for this draw pass when choosing paint order. */
   readonly resolvedPlan?: ReturnType<typeof resolvePartPlan>;
@@ -188,6 +198,8 @@ export interface DrawPartSymbolOptions {
   readonly markFits?: (baseline: Vec2, text: string, sizeMm: number, width: number) => boolean;
   /** Optional sink notified whenever an automatic part mark is placed (used for interactive mark picking/dragging). */
   readonly onMarkPlaced?: (mark: { readonly partId: string; readonly text: string; readonly at: Vec2; readonly sizeMm: number }) => void;
+  /** Optional sink notified when an automatic part mark is omitted because no permitted candidate fit. */
+  readonly onMarkUnresolved?: (mark: UnresolvedPartMark) => void;
   /** Skip per-part clearance rendering when the caller batches and merges clearances across all visible parts. */
   readonly skipClearances?: boolean;
 }
@@ -784,10 +796,17 @@ function placeRunLabel(base: Vec2, text: string, sizeMm: number, scaleMmPerPaper
       return { at: opposite, size: sizeMm };
     }
   }
-  // Crowded on both sides: rather than print across a room's name, go one step further out.
-  if (!fallback && masksName(base)) {
-    for (const [dx, dy] of [[1, -1], [-1, 1], [2, 0], [-2, 0], [0, 2], [0, -2], [1, 2], [-1, 2], [1, -2], [-1, -2]] as const) {
-      const c = { x: base.x + dx * halfW * 1.2, y: base.y + dy * step };
+  // In crowded views, try the outer slots before masking a room name or another label.
+  if (!fallback && (masksName(base) || taken.overlapsWords(boxAt(base)))) {
+    // A long label can skip a narrow clear slot when every horizontal move
+    // scales with its width. Also try one paper step beside each adjacent row.
+    const stride = halfW * 1.2;
+    for (const [dx, dy] of [
+      [stride, -1], [-stride, 1], [2 * stride, 0], [-2 * stride, 0], [0, 2], [0, -2],
+      [stride, 2], [-stride, 2], [stride, -2], [-stride, -2],
+      [-step, 1], [step, 1], [-step, -1], [step, -1],
+    ] as const) {
+      const c = { x: base.x + dx, y: base.y + dy * step };
       const box = boxAt(c);
       if (clip && (box.min.x < clip.min.x || box.max.x > clip.max.x || box.min.y < clip.min.y || box.max.y > clip.max.y)) continue;
       if (taken.overlaps(box) || codes?.overlaps(box) || masksName(c)) continue;
@@ -1695,12 +1714,18 @@ function placePartMark(
   type Candidate = { at: Vec2; baseline: Vec2; head: PartLabelBox; leader?: readonly [Vec2, Vec2] };
   let best: Candidate | undefined;
   let bestCost = Infinity;
+  let candidatesTried = 0;
+  let rejectedByCrop = 0;
   const near = coveringRuns ? MARK_NEAR_RINGS_UNDER_RUNS : MARK_NEAR_RINGS;
   const rings = canCenter ? [0, ...near, ...MARK_LEADER_RINGS] : [...near, ...MARK_LEADER_RINGS];
   search: for (const k of rings) {
     for (const at of k ? ring(k) : [{ x: cx, y: cy }]) {
+      candidatesTried += 1;
       const baseline = { x: at.x, y: at.y - textH * 0.35 };
-      if (fits && !fits(baseline, mark, markSizeMm, width)) continue;
+      if (fits && !fits(baseline, mark, markSizeMm, width)) {
+        rejectedByCrop += 1;
+        continue;
+      }
       const head = { min: { x: at.x - halfW, y: at.y - halfH }, max: { x: at.x + halfW, y: at.y + halfH } };
       // Prefer unobstructed text to a spot under a run, then linework, then words.
       // Even ranks leave a tie-break for a leader that crosses text.
@@ -1725,7 +1750,7 @@ function placePartMark(
     }
   }
   if (best) addLabelBox(taken, asWords(best.head));
-  return best;
+  return { placed: best, candidatesTried, rejectedByCrop };
 }
 
 /** The point of `box` nearest to `p`. */
@@ -1920,7 +1945,8 @@ export function drawPartSymbol(
     const markStyle = resolveTextStyle(model, "part_mark");
     const markText = markStyle?.uppercase ? rawMark.toUpperCase() : rawMark;
     const markSize = markStyle?.textSizeMm ?? MARK_SIZE_MM;
-    const placed = placePartMark(part, markText, symbolBox, viewScale, opts.takenBoxes, hasCenterText, markSize, opts.coveringRuns, opts.markFits, opts.runLines);
+    const attempt = placePartMark(part, markText, symbolBox, viewScale, opts.takenBoxes, hasCenterText, markSize, opts.coveringRuns, opts.markFits, opts.runLines);
+    const placed = attempt.placed;
     if (placed) {
       if (placed.leader) line(...placed.leader, "thin");
       text(
@@ -1939,6 +1965,14 @@ export function drawPartSymbol(
           : undefined,
       );
       opts.onMarkPlaced?.({ partId: part.id, text: markText, at: placed.at, sizeMm: markSize });
+    } else {
+      opts.onMarkUnresolved?.({
+        partId: part.id,
+        text: markText,
+        reason: "no_fitting_candidate",
+        candidatesTried: attempt.candidatesTried,
+        rejectedByCrop: attempt.rejectedByCrop,
+      });
     }
   }
   if (!opts.skipClearances) drawPartClearances(model, part, line, text, viewScale, opts.takenBoxes);

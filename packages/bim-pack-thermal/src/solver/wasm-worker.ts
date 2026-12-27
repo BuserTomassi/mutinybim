@@ -8,13 +8,14 @@ import { validateEpJsonDocument } from "../epjson/schema-check";
 import { resolveWorkerWeather } from "./worker-weather";
 import { readHvacSystemResults, type HvacSystemResult } from "./hvac-readback";
 import { runSeries } from "./eso-series";
+import { readStagedUnitsResult, type StagedUnitsResult } from "./staged-unit-readback";
 import { readVentilationResult, type VentilationResult } from "./ventilation-readback";
 import { readUnitAirStates, type UnitAirStatesResult } from "./unit-air-states";
 import { readIdealLoadsDesignDayPeaks } from "./ideal-loads-eso";
 import {
   ZERO_THERMAL_COMPONENTS,
   computeThermalInputFingerprint,
-  refusedVentilationRun,
+  refusedRun,
   solveCompileOptions,
   sumThermalSpaceLoads,
   type ThermalAnalysisDiagnostic,
@@ -227,7 +228,7 @@ export function parseEnergyPlusSummaryOutput(
   summaryJson: unknown,
   tabularCsv?: string,
   variablesEso?: string,
-): { readonly spaces: readonly ThermalSpaceLoadResult[]; readonly hvacSystems: readonly HvacSystemResult[]; readonly unitAirStates: readonly UnitAirStatesResult[]; readonly ventilation?: VentilationResult; readonly warnings: readonly string[] } {
+): { readonly spaces: readonly ThermalSpaceLoadResult[]; readonly hvacSystems: readonly HvacSystemResult[]; readonly unitAirStates: readonly UnitAirStatesResult[]; readonly ventilation?: VentilationResult; readonly stagedUnits?: StagedUnitsResult; readonly warnings: readonly string[] } {
   const warnings: string[] = [];
   const zoneByUpper = new Map<string, { readonly spaceId: ElementId; readonly zoneName: string }>();
   for (const [zoneName, spaceId] of compiled.zoneNameToSpaceId.entries()) {
@@ -453,7 +454,7 @@ export function parseEnergyPlusSummaryOutput(
     );
   }
   // One read of the file for both: a design-day series can be tens of megabytes.
-  const run = compiled.hvacReport.length > 0 || compiled.ventilation?.reported ? runSeries(variablesEso) : undefined;
+  const run = compiled.hvacReport.length > 0 || compiled.ventilation?.reported || compiled.stagedUnits ? runSeries(variablesEso) : undefined;
   const hvacSystems = readHvacSystemResults(compiled.hvacReport, run);
   const unitAirStates = readUnitAirStates(compiled.hvacReport, run);
   for (const u of unitAirStates) for (const m of u.mismatches) warnings.push(`${u.equipmentMark || u.equipmentId}: ${m.message}`);
@@ -461,7 +462,9 @@ export function parseEnergyPlusSummaryOutput(
     if (s.cooling === null) warnings.push(`${s.equipmentMark || s.airLoopName}: no coil results were read. ${s.unavailable.find((u) => u.field === "all" || u.field.startsWith("cooling"))?.reason ?? ""}`.trim());
   }
   const ventilation = readVentilationResult(compiled.ventilation, run);
-  return { spaces, hvacSystems, unitAirStates, ...(ventilation ? { ventilation } : {}), warnings };
+  const stagedUnits = readStagedUnitsResult(compiled.stagedUnits, run);
+  if (stagedUnits) warnings.push(...stagedUnits.notes);
+  return { spaces, hvacSystems, unitAirStates, ...(ventilation ? { ventilation } : {}), ...(stagedUnits ? { stagedUnits } : {}), warnings };
 }
 
 /**
@@ -497,7 +500,7 @@ export class WasmThermalSolver implements ThermalSolver {
     try {
       compiled = compileModelToEpJson(request.model, solveCompileOptions(request));
     } catch (error) {
-      return refusedVentilationRun(error, { engine: this.engine, engineVersion: this.engineVersion, model: request.model, startMs });
+      return refusedRun(error, { engine: this.engine, engineVersion: this.engineVersion, model: request.model, startMs });
     }
     const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
       engine: this.engine,
@@ -590,6 +593,7 @@ export class WasmThermalSolver implements ThermalSolver {
         ...(parsed.hvacSystems.length > 0 ? { hvacSystems: parsed.hvacSystems } : {}),
         ...(parsed.unitAirStates.length > 0 ? { unitAirStates: parsed.unitAirStates } : {}),
         ...(parsed.ventilation ? { ventilation: parsed.ventilation } : {}),
+        ...(parsed.stagedUnits ? { stagedUnits: parsed.stagedUnits } : {}),
         // What the loads cover comes first: hosts show only the first warnings of a long list.
         warnings: [...parsed.warnings, ...compiled.warnings],
         diagnostics,

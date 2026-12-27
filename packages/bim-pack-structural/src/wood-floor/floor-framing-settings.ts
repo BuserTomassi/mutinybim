@@ -2,6 +2,7 @@
 import type { BimElement } from "@permitzip/bim-kernel";
 import type { PackParameterSet } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
+import { parseCfsDesignation } from "../cfs/cfs-section";
 import { headerOf, lumberOf } from "../wood-framing/wall-framing-members";
 import type { FloorJoistOverride, FloorStock } from "./floor-framing-members";
 
@@ -60,9 +61,9 @@ const count = (key: string, label: string, description: string, property: string
 export function floorFramingParameters(): PackParameterSet["parameters"] {
   return [
     { ...text(FLOOR_KEYS.floor, "Framed floor", "Element id of the floor (slab) this framing frames. Its holes are the framed openings.", "FramedFloor", 80), copyReference: "elementId" },
-    text(FLOOR_KEYS.joistSize, "Joist size", "Nominal sawn joist size as the engineer states it (2x10). Leave empty for an engineered joist and state it in Joist product.", "JoistSize", 20),
+    text(FLOOR_KEYS.joistSize, "Joist size", "Nominal sawn joist size as the engineer states it (2x10), or a cold-formed steel C-section (1000S162-54). Leave empty for an engineered joist and state it in Joist product.", "JoistSize", 20),
     text(FLOOR_KEYS.joistProduct, "Joist product", "An engineered joist as its maker describes it, JSON: kind (i_joist, lvl, lsl, psl, glulam), label, manufacturer, series, width_mm, depth_mm. Geometry only: no capacity is read from it.", "JoistProduct"),
-    text(FLOOR_KEYS.rimSize, "Rim size", "Rim and band joist size. Unset: the joist stock.", "RimSize", 20),
+    text(FLOOR_KEYS.rimSize, "Rim size", "Rim and band joist size, or steel track (1000T125-54). Unset: the joist stock.", "RimSize", 20),
     { key: FLOOR_KEYS.spacing, label: "Joist spacing", classes: CLASSES, valueType: "quantity", kind: "length", unit: "mm", group: GROUP, description: "Joist spacing, centre to centre, as the engineer states it.", ifc: pset("JoistSpacing") },
     { key: FLOOR_KEYS.direction, label: "Joist direction", classes: CLASSES, valueType: "quantity", kind: "dimensionless", unit: "1", group: GROUP, description: "The direction the joists run in plan, degrees counter-clockwise from the model's x axis. Never inferred.", ifc: pset("JoistDirection") },
     { key: FLOOR_KEYS.layoutFrom, label: "Layout from", classes: CLASSES, valueType: "choice", choices: ["min", "max"], group: GROUP, description: "The side the joist layout is counted from: min is the edge to the right looking along the joists. Unset: min.", ifc: pset("LayoutFrom") },
@@ -186,6 +187,18 @@ export function sawnStock(label: string): FloorStock | null {
   return { label: h.label, widthMm: h.lumber.thicknessMm, depthMm: h.lumber.depthMm, plies: h.plies, kind: "sawn" };
 }
 
+/**
+ * One joist or rafter: a sawn size, or a cold-formed steel C-section by its designation (1000S162-54). A steel member is drawn as the box around it.
+ * Steel track (1000T125-54) closes the ends of steel joists.
+ */
+export function memberStock(label: string, kinds: readonly ("stud" | "track")[] = ["stud"]): FloorStock | null {
+  const l = lumberOf(label);
+  if (l) return { label: l.label, widthMm: l.thicknessMm, depthMm: l.depthMm, plies: 1, kind: "sawn" };
+  const c = parseCfsDesignation(label);
+  if (!c.ok || !(kinds as readonly string[]).includes(c.shape.kind)) return null;
+  return { label: c.shape.designation, widthMm: c.shape.flangeIn * 25.4, depthMm: c.shape.webIn * 25.4, plies: 1, kind: "cfs" };
+}
+
 const wholeIn = (v: unknown, lo: number, hi: number): number | null => { const n = num(v); return n !== null && Number.isInteger(n) && n >= lo && n <= hi ? n : null; };
 
 export function readFloorSettings(el: BimElement): ReadFloorSettings {
@@ -197,16 +210,14 @@ export function readFloorSettings(el: BimElement): ReadFloorSettings {
   if (joistLabel && product) problems.push("state the joist size or the joist product, not both");
   else if (product) joist = { label: product.label, widthMm: product.width_mm, depthMm: product.depth_mm, plies: 1, kind: product.kind, manufacturer: product.manufacturer, ...(product.series ? { series: product.series } : {}) };
   else if (joistLabel) {
-    const l = lumberOf(joistLabel);
-    if (!l) problems.push(`the joist size "${joistLabel}" is not a sawn size this framing reads (2x6 to 2x12)`);
-    else joist = { label: l.label, widthMm: l.thicknessMm, depthMm: l.depthMm, plies: 1, kind: "sawn" };
+    joist = memberStock(joistLabel);
+    if (!joist) problems.push(`the joist size "${joistLabel}" is not a sawn size (2x6 to 2x12) or steel C-section (1000S162-54) this framing reads`);
   }
   const rimLabel = str(v[FLOOR_KEYS.rimSize]);
   let rim = joist;
   if (rimLabel) {
-    const l = lumberOf(rimLabel);
-    if (!l) problems.push(`the rim size "${rimLabel}" is not a sawn size this framing reads`);
-    rim = l ? { label: l.label, widthMm: l.thicknessMm, depthMm: l.depthMm, plies: 1, kind: "sawn" } : null;
+    rim = memberStock(rimLabel, ["stud", "track"]);
+    if (!rim) problems.push(`the rim size "${rimLabel}" is not a sawn size or steel section this framing reads`);
   }
   const spacing = num(v[FLOOR_KEYS.spacing]);
   if (spacing !== null && !(spacing >= 100 && spacing <= 1220)) problems.push("the joist spacing must be from 100 to 1220 mm");

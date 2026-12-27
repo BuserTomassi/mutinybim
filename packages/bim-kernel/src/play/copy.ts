@@ -3,6 +3,8 @@ import { elementClass } from "../categories/element";
 import { isRegisteredDiscipline } from "../disciplines/registry";
 import { modelStatePackSet, withPackSet } from "../packs/scope";
 import { avatarOf } from "../part-model/avatar";
+import { parseContentDigest } from "../authorship/canonical";
+import { meshFileDigestsIn, meshFileId, meshFileNamed } from "../part-model/mesh-file";
 import { levelOf, ownLevelId } from "../fields/providers/level-room";
 import { ORGANIZATION_ZONE } from "../organization/model";
 import { GLOBAL_LEVEL } from "../partition";
@@ -37,6 +39,8 @@ export interface PlayCopy {
   readonly model: ModelState;
   readonly startViewId: string | null;
   readonly leftOut: PlayLeftOut;
+  /** The mesh files the part types in this copy are drawn from, by digest: the only ones a guest may ask for. Kept by the edits that follow. */
+  readonly meshFiles: ReadonlySet<string>;
   /** What following the next edit needs, so that it never reads the whole model. For `updatePlayCopy` alone. */
   readonly following: Following;
 }
@@ -51,8 +55,26 @@ interface Following {
   readonly levels: Map<string, string>;
   /** Records that don't say by id which level they are on, so what the levels are called decides it. */
   readonly byLevelName: Set<string>;
+  /** Which part types in the copy are drawn from each mesh file. */
+  readonly files: Files;
   /** What the add-ons say of its lamps, and of what turns off what. */
   readonly answers: PlayAnswers;
+}
+
+/** The mesh files of the part types in a copy. A file stays while any of them is drawn from it. */
+class Files {
+  readonly digests = new Set<string>();
+  private readonly byType = new Map<string, readonly string[]>();
+
+  put(id: string, own: BimElement | null): void {
+    const had = this.byType.get(id) ?? [];
+    const has = own?.kind === "part_type" ? meshFileDigestsIn(own.definition) : [];
+    if (had.length === 0 && has.length === 0) return;
+    if (has.length > 0) this.byType.set(id, has);
+    else this.byType.delete(id);
+    for (const digest of has) this.digests.add(digest);
+    for (const digest of had) if (![...this.byType.values()].some((used) => used.includes(digest))) this.digests.delete(digest);
+  }
 }
 
 interface Left {
@@ -125,14 +147,14 @@ function projected(el: BimElement, face: KindPlayFace, ctx: PlayContext, model: 
   return Object.assign(out, face.blank, extra) as Record<string, unknown> & BimElement;
 }
 
-function leftOf(el: BimElement, face: KindPlayFace | false | undefined, model: ModelState, ctx: Omit<PlayContext, "elements">): Left | null {
+function leftOf(el: BimElement, face: KindPlayFace | false | undefined, model: ModelState, ctx: Omit<PlayContext, "elements">, given: (digest: string) => boolean): Left | null {
   const { startViewId, viewWords } = ctx;
   if (face === undefined) return { kind: el.kind, fileParts: 0, pictures: 0, sounds: 0 };
   if (!face || gone(el)) return null;
   const type = typeOfPlaced(el);
   const def = type === undefined ? undefined : model.elements[asElementId(type)];
   if (def?.kind === "part_type" && def.definition.model && !playPartType(def.definition, viewWords).definition.model) return { kind: el.kind, fileParts: 0, pictures: 0, sounds: 0 };
-  const fileParts = def?.kind === "part_type" && hasOutsideFile(def.definition) ? 1 : 0;
+  const fileParts = def?.kind === "part_type" && hasOutsideFile(def.definition, given) ? 1 : 0;
   const pictures = face.picturesLeft?.(el, ctx) ?? 0;
   const sounds = el.id === startViewId && el.kind === "view" && el.props?.walkGame ? soundsLeft(el.props.walkGame) : 0;
   return fileParts + pictures + sounds > 0 ? { fileParts, pictures, sounds } : null;
@@ -163,7 +185,7 @@ const levelName = (el: BimElement | undefined): string | undefined => (el?.kind 
 const levelNames = (elements: ModelState["elements"]) => new Map(elementsOfKind(elements, "level").flatMap((l) => (gone(l) ? [] : [[l.id as string, l.name] as const])));
 
 /** Makes one record of the copy at a time, noting what each one read on the way. */
-function maker(model: ModelState, startViewId: string | null, { readers, omitted, placed, left, byLevelName }: Following): (id: string) => BimElement | null {
+function maker(model: ModelState, startViewId: string | null, { readers, omitted, placed, left, byLevelName, files }: Following): (id: string) => BimElement | null {
   const view = startViewId === null ? undefined : model.elements[asElementId(startViewId)];
   const viewWords = wordsIn(view?.kind === "view" ? view.props : undefined);
   const usesType = (id: string) => {
@@ -171,10 +193,19 @@ function maker(model: ModelState, startViewId: string | null, { readers, omitted
     return viewWords.has(id) || (placed.get(id) ?? 0) > 0 || (type?.kind === "part_type" && avatarOf(type.definition) !== null);
   };
   const ctx = { startViewId, viewWords, usesType };
-  return (id) => {
+  /** The records of mesh files that decided whether the one being made is drawn whole. */
+  const asked = new Set<string>();
+  /** Whether the model's own record names this mesh file, which is what lets it be given out. */
+  const given = (digest: string) => {
+    if (!parseContentDigest(digest)) return false;
+    asked.add(meshFileId(digest));
+    return meshFileNamed(model.elements, digest) !== null;
+  };
+  const make = (id: string): BimElement | null => {
+    asked.clear();
     const el = model.elements[asElementId(id)];
     const face = el && faceOf(el.kind);
-    const without = el && leftOf(el, face, model, ctx);
+    const without = el && leftOf(el, face, model, ctx, given);
     if (without) left.set(id, without);
     else left.delete(id);
     let own: BimElement | null = null;
@@ -183,6 +214,7 @@ function maker(model: ModelState, startViewId: string | null, { readers, omitted
       const { result, reads } = withElementReads(model.elements, (elements) => {
         // An opening's level comes from its host, read by partitionFor on the original model.
         if (el.kind === "opening") void elements[el.hostId];
+        for (const file of asked) void elements[asElementId(file)];
         return projected(el, face, { ...ctx, elements }, model, byLevelName);
       });
       readers.put(id, reads);
@@ -194,6 +226,11 @@ function maker(model: ModelState, startViewId: string | null, { readers, omitted
     }
     if (el && (!own || el.kind !== own.kind || hostIdOf(el) !== hostIdOf(own))) omitted.set(id, { kind: el.kind, hostId: hostIdOf(el) });
     else omitted.delete(id);
+    return own;
+  };
+  return (id) => {
+    const own = make(id);
+    files.put(id, own);
     return own;
   };
 }
@@ -213,7 +250,7 @@ export function* makePlayCopy(model: ModelState, wantedView?: string | null): Ge
   const elements: Record<string, BimElement> = Object.create(null) as Record<string, BimElement>;
   const packs = modelStatePackSet(model);
   const answers = withPackSet(packs, () => new PlayAnswers());
-  const following: Following = { answers, readers: new ReadIndex(), omitted: new Map(), placed: new Map(), left: new Map(), levels: levelNames(model.elements), byLevelName: new Set() };
+  const following: Following = { answers, readers: new ReadIndex(), omitted: new Map(), placed: new Map(), left: new Map(), levels: levelNames(model.elements), byLevelName: new Set(), files: new Files() };
   for (const part of elementsOfKind(model.elements, "part")) count(following.placed, typeOfPlaced(part), 1);
   const make = maker(model, startViewId, following);
   const all = elementKeys(model.elements);
@@ -244,6 +281,7 @@ export function* makePlayCopy(model: ModelState, wantedView?: string | null): Ge
     model: { modelId: PLAY_MODEL_ID, revision: model.revision, elements, connections: [], settings: playSettings(model.settings) },
     startViewId,
     leftOut: leftOutOf(following),
+    meshFiles: following.files.digests,
     following,
   };
 }

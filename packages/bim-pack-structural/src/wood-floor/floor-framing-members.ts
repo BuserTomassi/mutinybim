@@ -46,7 +46,7 @@ export interface FloorStock {
   readonly depthMm: number;
   readonly plies: number;
   /** sawn: dimension lumber. Otherwise an engineered product: its type, maker and series as stated. No capacity is ever read from it. */
-  readonly kind: "sawn" | "i_joist" | "lvl" | "lsl" | "psl" | "rim_board" | "glulam";
+  readonly kind: "sawn" | "cfs" | "i_joist" | "lvl" | "lsl" | "psl" | "rim_board" | "glulam";
   readonly manufacturer?: string;
   readonly series?: string;
 }

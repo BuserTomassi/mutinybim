@@ -9,8 +9,8 @@ a restriction on IFC tools generally.
 From the repo root after `npm ci`:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/fixture.mts false > wall.ifc
-node --import tsx tools/formal-verification/shacl/export-graph.mts wall.ifc > wall.nt
+node --import tsx packages/bim-formal/ifc/fixture.mts false > wall.ifc
+node --import tsx packages/bim-formal/shacl/export-graph.mts wall.ifc > wall.nt
 ```
 
 The export is N-Triples. Nodes are identified by their source IFC digest plus
@@ -29,7 +29,7 @@ The fixture was run with the Apache-2.0 [pySHACL](https://github.com/RDFLib/pySH
 ```sh
 python -m venv .venv-shacl
 .venv-shacl/bin/python -m pip install pyshacl==0.40.2
-.venv-shacl/bin/python tools/formal-verification/shacl/check-graph.py wall.nt
+.venv-shacl/bin/python packages/bim-formal/shacl/check-graph.py wall.nt
 ```
 
 On Windows use `.venv-shacl\Scripts\python.exe`. The check reads local

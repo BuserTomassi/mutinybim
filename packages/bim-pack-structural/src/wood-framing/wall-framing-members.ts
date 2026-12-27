@@ -127,6 +127,8 @@ export interface FramingTee {
   readonly otherDepthMm: number;
   /** False when the other wall has no framing settings: no backing, a note. */
   readonly otherFramed: boolean;
+  /** Set when the other wall is steel: nothing laps over this wall's plates, so they run through. */
+  readonly noLap?: true;
   /** Set when the other wall meets at something other than a right angle: no backing, the framing is incomplete. */
   readonly unsupported?: string;
 }
@@ -477,7 +479,7 @@ export function frameWall(input: FramingInput): FramingResult {
     const cuts: [number, number, string][] = [];
     if (input.start.kind === "through") cuts.push([uStart, uStart + input.start.lapGapMm, input.start.otherId]);
     if (input.end.kind === "through") cuts.push([uEnd - input.end.lapGapMm, uEnd, input.end.otherId]);
-    for (const tee of input.tees) if (tee.otherFramed && !tee.unsupported && tee.atMm > uStart && tee.atMm < uEnd) cuts.push([tee.atMm - tee.otherDepthMm / 2, tee.atMm + tee.otherDepthMm / 2, tee.otherId]);
+    for (const tee of input.tees) if (tee.otherFramed && !tee.noLap && !tee.unsupported && tee.atMm > uStart && tee.atMm < uEnd) cuts.push([tee.atMm - tee.otherDepthMm / 2, tee.atMm + tee.otherDepthMm / 2, tee.otherId]);
     cuts.sort((x, y) => x[0] - y[0]);
     let after = "start";
     for (const [lo, hi, id] of cuts) {

@@ -71,6 +71,7 @@ import { PartSnap } from './PartSnap'
 import { FeatureLinks } from './FeatureLinks'
 import { PartView3D } from './PartView3D'
 import { PublishPartDialog } from './PublishPartDialog'
+import type { ReadPaintedPicture } from '../../host/project-picture'
 import {
   FACE_FRAMES,
   MM_PER_IN,
@@ -134,6 +135,8 @@ interface Props {
   /** The definition to edit, or null for a new part. */
   initial: PartTypeDefinition | null
   freshCopy?: boolean
+  /** Reads the pictures painted on it, for a library that keeps its own copies. */
+  readPicture?: ReadPaintedPicture
   sketchAction?: CatalogSketchAction
   backLabel?: string
   /** Project row values at open; initial still identifies the library revision for publishing. */
@@ -161,7 +164,7 @@ type EngineState = { status: 'loading' } | { status: 'ready' } | { status: 'fail
  * parameters and sizes, connectors, plan / front / side / 3D views, and a Test
  * tab that flexes every size. Save writes every size to the project library.
  */
-export default function PartEditorWindow({ backLabel, initial, freshCopy, sketchAction, projectDefinition, canEdit, onSave, firmLibrary, onClose, placesAt = null, newCategory }: Props) {
+export default function PartEditorWindow({ backLabel, initial, freshCopy, readPicture, sketchAction, projectDefinition, canEdit, onSave, firmLibrary, onClose, placesAt = null, newCategory }: Props) {
   const studio = useStudioAppearance()
   const [guides, setGuides] = useState(false)
   const [contents, setContents] = useState(() => typeof window === 'undefined' || window.innerWidth >= 960)
@@ -504,6 +507,7 @@ export default function PartEditorWindow({ backLabel, initial, freshCopy, sketch
             baseRevision={baseRevision}
             partName={draft.groupName || 'this part'}
             sizesText={sizesText}
+            readPicture={readPicture}
             alsoSaveForPlacePart={firmLibrary.save}
             onDone={(m) => {
               setBaseRevision(m.revision)

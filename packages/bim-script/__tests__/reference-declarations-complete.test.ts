@@ -135,6 +135,8 @@ const CHECKS: readonly (readonly [string, string])[] = [
   ["mirrorSkin", "Same<Parameters<typeof K.parts.mirrorSkin>[1], Parameters<typeof R.parts.mirrorSkin>[1]>"],
   ["ComponentRatingReview", "Same<K.ComponentRatingReview, ReturnType<typeof R.documents.reviewComponentRatings>>"],
   ["WallGapEnd", "Same<K.WallGapEnd, G.WallGapEnd>"],
+  ["AreaAllowance", "Same<K.AreaAllowance, R.AreaAllowance>"],
+  ["HandoffAreaBasis", "Same<K.HandoffAreaBasis, G.HandoffAreaBasis>"],
   ["RunAngleConstraintsInput", "Same<K.RunAngleConstraintsInput, G.RunAngleConstraintsInput>"],
   ["LegalRunAngles", "Same<K.LegalRunAngles, G.LegalRunAngles>"],
   ["ViewTemplateSummary", "Same<K.ViewTemplateSummary, R.ViewTemplateSummary>"],

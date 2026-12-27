@@ -35,8 +35,10 @@ export function jsonParameters(fields: readonly JsonField<unknown>[], at: { read
 const issuesOf = (e: z.ZodError) => e.issues.slice(0, 2).map((i) => `${i.path.join(".") || "value"} ${i.message}`).join("; ");
 
 /** The stored value, or undefined when none is stored or it can't be read (then said in `problems`). */
-export function readJson<T>(el: BimElement, f: JsonField<T>, problems: string[]): T | undefined {
-  const parts = partKeys(f).map((k) => (el.kind === "component" ? el.values?.[k] : undefined));
+export const readJson = <T>(el: BimElement, f: JsonField<T>, problems: string[]): T | undefined => readJsonValues(el.kind === "component" ? el.values : undefined, f, problems);
+
+export function readJsonValues<T>(values: Readonly<Record<string, unknown>> | undefined, f: JsonField<T>, problems: string[]): T | undefined {
+  const parts = partKeys(f).map((k) => values?.[k]);
   if (parts.every((p) => p === undefined || p === null || p === "")) return undefined;
   if (parts.some((p) => p !== undefined && p !== null && typeof p !== "string")) { problems.push(`${f.label} is not text`); return undefined; }
   let json: unknown;

@@ -607,7 +607,9 @@ test("only what someone can use or lift keeps its mark, and only who someone can
 
 test("the copy says what it leaves out, and has none of the project's paperwork", () => {
   expect(copy.leftOut.kinds).toEqual({});
-  expect(copy.leftOut.fileParts).toBeGreaterThan(0);
+  // Its imported objects are drawn from mesh files, which guests can fetch.
+  expect(copy.meshFiles.size).toBeGreaterThan(0);
+  expect(copy.leftOut.fileParts).toBe(0);
   const strange = { id: "thing", kind: "acme.thing", version: 1, authoredRev: {}, note: "x" } as unknown as ModelState["elements"][string];
   expect(playCopy({ ...model, elements: { ...model.elements, thing: strange } }).leftOut.kinds).toEqual({ "acme.thing": 1 });
   expect(new Set(elementValues(copy.model.elements).filter((el) => el.kind === "view").map((el) => el.id))).toEqual(new Set([copy.startViewId]));

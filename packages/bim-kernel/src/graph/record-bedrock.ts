@@ -12,6 +12,7 @@ import type { BimElement, ElementId, ModelElementBase, ModelState } from "../typ
 import type { Reliance } from "../validity";
 import { CONTENT_DIGEST_RE, documentEvidenceOf, documentEvidenceSchema, type DocumentEvidenceAnchor } from "./document-evidence";
 import { ELEMENT_ID_MAX_LENGTH } from "../ids";
+import { isRecord, rebuilt, storedField, storedFields, type StoredFields } from "../stored-record";
 
 /**
  * Unified Record Bedrock (cross-trade, multi-firm, lineage-safe):
@@ -229,12 +230,12 @@ export function recordPayloadKeyOf(kind: string): string | null {
   }
 }
 
-function payloadOf(el: BimElement): RawRecord | null {
+function payloadOf(el: BimElement): StoredFields | null {
   const key = recordPayloadKeyOf(el.kind);
   if (key === null) return null;
-  if (key === "") return el as unknown as RawRecord;
-  const body = (el as unknown as RawRecord)[key];
-  return body && typeof body === "object" && !Array.isArray(body) ? (body as RawRecord) : null;
+  if (key === "") return storedFields(el);
+  const body = storedField(el, key);
+  return isRecord(body) ? body : null;
 }
 
 /** Compare the stored fields, including legacy notes and party attribution, without projecting the rest of either record. */
@@ -318,8 +319,8 @@ export function filterPrivateNotesFor<T extends BimElement>(el: T, readerPartyId
   if (filteredScoped.length > 0) nextBody.privateNotes = filteredScoped;
   else delete nextBody.privateNotes;
 
-  if (key === "") return nextBody as unknown as T;
-  return { ...(el as unknown as RawRecord), [key]: nextBody } as unknown as T;
+  if (key === "") return rebuilt(el, nextBody);
+  return { ...el, [key]: nextBody };
 }
 
 /** Reads explicit `RecordLink[]` uniformly from any supported record element. */
@@ -367,8 +368,7 @@ export function evidenceOfRecord(el: BimElement): readonly DocumentEvidenceAncho
 /** Reads drawing/sheet references (`QuestionDocumentRef`) when present on a record. */
 export function drawingRefsOfRecord(el: BimElement): readonly QuestionDocumentRef[] {
   if (el.kind === "question") {
-    const anchor = (el as unknown as { readonly anchor?: { readonly documentRefs?: readonly QuestionDocumentRef[] } }).anchor;
-    return anchor?.documentRefs ?? [];
+    return el.anchor?.documentRefs ?? [];
   }
   const body = payloadOf(el);
   if (!body || !Array.isArray(body.drawingRefs)) return [];
@@ -440,7 +440,7 @@ export const issuedArtifactBodySchema = z
   .strict();
 
 export function isIssuedArtifactRecord(el: BimElement): el is IssuedArtifactElement {
-  return el.kind === ISSUED_ARTIFACT_KIND && typeof (el as unknown as RawRecord).artifact === "object" && (el as unknown as RawRecord).artifact !== null;
+  return el.kind === ISSUED_ARTIFACT_KIND && typeof el.artifact === "object" && el.artifact !== null;
 }
 
 export function issuedArtifactsIn(model: ModelState): readonly IssuedArtifactElement[] {

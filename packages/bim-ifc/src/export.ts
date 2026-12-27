@@ -1624,13 +1624,18 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       } else {
       let body: StepRef | null = null;
       if (el.width > 0 && el.height > 0 && depth > 0) {
-        // A pocket door, or a door the model draws with glass, goes out as the parts drawn, whatever its operation.
-        if (el.openingType === "door") {
+        // A window, a pocket door, or a door the model draws with glass goes out as the parts drawn, whatever its operation.
+        if (el.openingType === "door" || el.openingType === "window") {
           const parts = classSolidsOf(el, { elements: els, floorMm: 0 }, registry);
           if (parts && (activePocket(el) || parts.some(p => p.look === "glazing"))) {
             body = geo.openingParts(parts, { ...el.position, z: wallBase + sill }, angle, materialIn(els, parts.find((p) => p.look === "glazing")?.materialId));
           }
+          // Its frame fills the hole, so in one that reaches further past one end its middle is not the middle of its body.
+          const cut = openingCutOf(el, els);
+          if (body && cut.start !== cut.end) bag.set("MutinyBIM_Placement", { kind: "text", name: "Origin", value: "Centre" });
         }
+        // Its body no longer says whether it stands off the wall's middle or simply is as deep as the wall.
+        if (offset !== null) bag.set("MutinyBIM_Placement", { kind: "number", name: "FillOffset", value: offset, unit: "mm" });
         body ??= geo.box({ x: -el.width / 2, y: -fillDepth / 2, z: 0 }, { x: el.width / 2, y: fillDepth / 2, z: el.height });
       }
       const resolveIfcDoorOp = (): Readonly<Record<string, StepValue>> => {

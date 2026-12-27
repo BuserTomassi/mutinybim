@@ -435,6 +435,11 @@ export class SyncHub {
     return this.guests.copies.leftOut();
   }
 
+  /** Whether the building guests have now is drawn from this mesh file, so their page may ask for it. */
+  namedForGuests(digest: string): Promise<boolean> {
+    return this.guests.copies.names(digest);
+  }
+
   /** The link is over: everyone it let in is out of the walk and the meeting, and their copy goes. */
   closeToGuests(why: GuestOut): void {
     this.link = null;

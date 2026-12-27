@@ -9,9 +9,9 @@ door, written by the ordinary MutinyBIM export path.
 Run the standalone read-only check on a local export:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/fixture.mts false > wall.ifc
-node --import tsx tools/formal-verification/ifc/check-integrity.mts wall.ifc
-node --import tsx --test tools/formal-verification/ifc/check-integrity.test.mts
+node --import tsx packages/bim-formal/ifc/fixture.mts false > wall.ifc
+node --import tsx packages/bim-formal/ifc/check-integrity.mts wall.ifc
+node --import tsx --test packages/bim-formal/ifc/check-integrity.test.mts
 ```
 
 The check covers valid, unique GlobalIds on IfcRoot instances and closure of
@@ -41,8 +41,8 @@ After the repo's normal `npm ci`, use local Node 22+ and Python 3.11+ with its
 standard library. Run from the repository root:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/fixture.mts false > wall.ifc
-python tools/formal-verification/ifc/check-ids.py tools/formal-verification/ifc/wall-delivery.ids wall.ifc
+node --import tsx packages/bim-formal/ifc/fixture.mts false > wall.ifc
+python packages/bim-formal/ifc/check-ids.py packages/bim-formal/ifc/wall-delivery.ids wall.ifc
 ```
 
 The version 1.0 [buildingSMART IDS](https://github.com/buildingSMART/IDS)
@@ -76,7 +76,7 @@ The optional checker accepts a JSON report from an import and a separately
 supplied list of expected claims:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/check-fidelity.mts import-report.json expectations.json
+node --import tsx packages/bim-formal/ifc/check-fidelity.mts import-report.json expectations.json
 ```
 
 Each expectation names the occurrence by its source GlobalId, the array
@@ -92,7 +92,7 @@ for this pilot to `ef30e6f76122b6b819eaec52f5db98512cecdc8c`, together with the
 verification changes. Run:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/fidelity-fixtures.mts proof-fidelity
+node --import tsx packages/bim-formal/ifc/fidelity-fixtures.mts proof-fidelity
 ```
 
 The output directory must not exist. Three actual local import proposals
@@ -110,7 +110,7 @@ environment as described in the [SHACL guide](../shacl/README.md). Then pass
 that environment's Python executable:
 
 ```sh
-node --import tsx tools/formal-verification/ifc/interop-fixtures.mts /path/to/venv/bin/python proof-interop
+node --import tsx packages/bim-formal/ifc/interop-fixtures.mts /path/to/venv/bin/python proof-interop
 ```
 
 This runs positive and negative IDS and SHACL fixtures, and exercises the

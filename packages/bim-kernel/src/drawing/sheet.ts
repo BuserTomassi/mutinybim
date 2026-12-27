@@ -11,7 +11,7 @@ import { headlineKindValue, storedField } from "../kinds";
 import { elementKindTable } from "../registry/element-kind-point";
 import type { PlanGraphic } from "../registry/kind-row-faces";
 import { dashOf, fillHexToGrey, graphicSegments, penOf, planGraphicsContext, planGraphicsOf } from "./plan-graphics";
-import { PartLabelIndex, drawPartSymbol, drawRunFitting, drawRunSegment, partPlanOutline } from "./runs";
+import { PartLabelIndex, drawPartSymbol, drawRunFitting, drawRunSegment, partPlanOutline, type UnresolvedPartMark } from "./runs";
 
 /** Paper-space drawing primitives, in millimetres, origin top-left, y down. */
 export type Pen = "thin" | "medium" | "wide" | "heavy";
@@ -270,6 +270,12 @@ export interface SheetScene {
    * writers draw the scene's text as it is; Print Proof reads this.
    */
   readonly titleBlockFits?: readonly TitleBlockFitRecord[];
+  /**
+   * Automatic part marks omitted because no permitted candidate fit the view's
+   * annotation crop (`drawPartSymbol` / `placePartMark`). Absent when every
+   * eligible mark placed cleanly.
+   */
+  readonly unresolvedPartMarks?: readonly UnresolvedPartMark[];
   /** True when 2D plan line crossing breaks have already been applied to this scene (prevents redundant work in PDF export). */
   readonly crossingsBroken?: boolean;
 }

@@ -746,10 +746,14 @@ export class AnalyticalDesignDaySolver implements ThermalSolver {
 
   async solve(request: ThermalSolveRequest): Promise<ThermalSolveResult> {
     const startMs = Date.now();
-    // The quick estimate has no CO2 in it. It says so instead of leaving the question out.
-    const { ventilation, ...compileOptions } = solveCompileOptions(request);
+    // The quick estimate has no CO2 and no unit controls in it. It says so instead of leaving the question out.
+    const { ventilation, stagedUnits, ...compileOptions } = solveCompileOptions(request);
     const compiled = compileModelToEpJson(request.model, compileOptions);
-    const warnings = ventilation ? ["The quick estimate does not simulate CO2 or outdoor airflow control. Run EnergyPlus for them.", ...compiled.warnings] : compiled.warnings;
+    const warnings = [
+      ...(ventilation ? ["The quick estimate does not simulate CO2 or outdoor airflow control. Run EnergyPlus for them."] : []),
+      ...(stagedUnits ? ["The quick estimate does not run units in stages. Run EnergyPlus for that."] : []),
+      ...compiled.warnings,
+    ];
     const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
       engine: this.engine,
       engineVersion: this.engineVersion,

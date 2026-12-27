@@ -153,8 +153,9 @@ export async function buildScriptRunner(outDir: string, repoRoot = process.cwd()
   await build({ ...common, entryPoints: [join(dirname(entries.child), "loader.ts")], outfile: child });
   const bundled = await build({
     ...childCommon, entryPoints: [entries.child], outfile: child + ".bundle", plugins: [optInPlugin(optInAddOns, repoRoot)],
-    // Whitespace and comments count against every run's heap too. Lines stay short enough to read in an error.
-    minifyWhitespace: true, lineLimit: 500, write: false,
+    // Local names and whitespace count against every child's heap. Keep class and function
+    // names via keepNames above, and preserve property names used by scripts and DXF readers.
+    minifyWhitespace: true, minifyIdentifiers: true, lineLimit: 500, write: false,
     banner: { js: "(function(exports, require, module, __filename, __dirname) {" },
     footer: { js: "})" },
   });

@@ -30,6 +30,10 @@
     "struct.roof_framing_inputs",
     "struct.roof_framing_review"
   ],
+  "packages/bim-first-party/__tests__/showcase-steel-framing-s631.test.ts": [
+    "struct.cfs_wall_inputs",
+    "struct.cfs_wall_review"
+  ],
   "packages/bim-first-party/__tests__/showcase-wall-framing-s607.test.ts": [
     "struct.wall_framing_inputs",
     "struct.wall_framing_review"
@@ -341,6 +345,9 @@
   ],
   "packages/bim-pack-structural/__tests__/c5x-two-bay-frame.test.ts": [
     "struct.footing_unsupported"
+  ],
+  "packages/bim-pack-structural/__tests__/cfs-wall-model.test.ts": [
+    "struct.cfs_wall_clash"
   ],
   "packages/bim-pack-structural/__tests__/gravity-transfer-model.test.ts": [
     "struct.gravity_transfer_coordination",

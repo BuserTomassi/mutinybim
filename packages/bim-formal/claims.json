@@ -331,7 +331,7 @@
       "owner": "Verification tooling",
       "scope": "Packet integrity, coverage status, negative controls and exit behavior of the opt-in reporter.",
       "boundary": [
-        "tools/formal-verification/report.mjs"
+        "packages/bim-formal/report.mjs"
       ],
       "assertions": [
         {

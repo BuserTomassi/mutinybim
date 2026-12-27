@@ -14,6 +14,8 @@
  *   estimated from the kernel's glyph widths, not measured from a font, so a
  *   near miss can read as a hit and the other way round. A view where so
  *   many labels collide that its scale can't hold them is `dense`.
+ * - `part_mark_omitted`: every candidate for an automatic part mark fell
+ *   outside the annotation crop. Deliberately hidden marks are excluded.
  * - `label_off_host`: a space's or room's label prints outside its own
  *   outline (#746), unless a leadered tag points back to it.
  * - `value_mismatch`: a printed value disagrees with the model: an authored
@@ -65,7 +67,7 @@ import { estimatedTextBox } from "./printed-text";
 export { estimatedTextBox } from "./printed-text";
 import { buildSheetSceneFor, drawView, sheetViewportOverhangs, sheetViewportOverlaps, frameForViewport, modelToPaper, paperToModel, planAutoPartMarks, sheetViewports, spaceLabelAnchorInView, spaceLabelLines, type SheetDrawOptions, type ViewFrame } from "./views";
 
-export type SheetProofKind = "collision" | "tight" | "label_off_host" | "value_mismatch" | "unit_leak" | "title_block_overflow" | "viewport_overhang" | "viewport_overlap" | "note_overhang";
+export type SheetProofKind = "collision" | "tight" | "label_off_host" | "value_mismatch" | "part_mark_omitted" | "unit_leak" | "title_block_overflow" | "viewport_overhang" | "viewport_overlap" | "note_overhang";
 
 /** Where an imperial string on a metric sheet came from. */
 export type UnitLeakSource = "generated" | "typed" | "nominal";
@@ -79,7 +81,7 @@ export interface SheetProofFinding {
   readonly message: string;
   /** Unit leaks: who wrote the imperial text. */
   readonly source?: UnitLeakSource;
-  /** Collisions and tight pairs: the view both labels print in (absent: across views or sheet notes). */
+  /** The view containing an omitted mark or both colliding labels. */
   readonly viewId?: string;
   /** Collisions and tight pairs inside a dense view (see `SheetProofView.dense`). */
   readonly dense?: boolean;
@@ -352,11 +354,15 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
   // Grid labels are the same for every view on the sheet: read them once, on the first view that needs them.
   let grids: ReadonlyMap<string, string> | undefined;
   const viewIds: string[] = [];
+  // Keep frames only when the real print omitted a mark. Reuse its decisions
+  // for cached and freshly drawn sheets without replaying mark placement.
+  const markFrames = !opts.labelsOnly && scene.unresolvedPartMarks?.length ? new Map<string, ViewFrame>() : undefined;
   let vpIndex = 0;
   for (const { viewport, view: rawView } of sheetViewports(model, sheet)) {
     const vp = vpIndex++;
     const view = resolveViewElement(model.elements, rawView);
     const { frame, texts, tags, blocks } = collected.get(viewport) ?? drawForProof(viewport, rawView);
+    markFrames?.set(view.id, frame);
     for (const t of texts) viewTextKeys.add(key(t.text, t.at));
 
     if (view.viewType === "schedule") {
@@ -441,6 +447,17 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
   }
 
   if (!opts.labelsOnly) {
+    for (const mark of scene.unresolvedPartMarks ?? []) {
+      if (!mark.viewId) continue;
+      const frame = markFrames?.get(mark.viewId);
+      const part = model.elements[mark.partId];
+      if (!frame || part?.kind !== "part") continue;
+      findings.push({
+        kind: "part_mark_omitted", ids: [mark.partId], viewId: mark.viewId,
+        at: round(modelToPaper(frame, part.position)),
+        message: `Part mark "${mark.text}" did not print on sheet ${sheet.number}. None of the ${mark.candidatesTried} positions fit. Widen the annotation crop or place a tag.`,
+      });
+    }
     // Text heights and available slot widths can be smaller than the paper ruler step.
     const units = unitSystemOf(model);
     // The title block's own values: one finding per value that cannot fit its slot even at the legible minimum.
@@ -473,7 +490,7 @@ export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofO
     }
   }
 
-  const counts: Record<SheetProofKind, number> = { collision: 0, tight: 0, label_off_host: 0, value_mismatch: 0, unit_leak: 0, title_block_overflow: 0, viewport_overhang: 0, viewport_overlap: 0, note_overhang: 0 };
+  const counts: Record<SheetProofKind, number> = { collision: 0, tight: 0, label_off_host: 0, value_mismatch: 0, part_mark_omitted: 0, unit_leak: 0, title_block_overflow: 0, viewport_overhang: 0, viewport_overlap: 0, note_overhang: 0 };
   for (const f of findings) counts[f.kind] += 1;
   return { sheetId, sheetNumber: sheet.number, findings, counts, crowdedLabels: crowded.size, views };
 }

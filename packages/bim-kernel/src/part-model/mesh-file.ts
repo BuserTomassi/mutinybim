@@ -1,6 +1,6 @@
 import type { TriangleMesh } from "@permitzip/bim-geometry";
 import { meshBounds } from "./mat4";
-import { parseContentDigest } from "../authorship/canonical";
+import { matchesContentDigest, parseContentDigest } from "../authorship/canonical";
 import { sha384Digest } from "../authorship/sha384";
 import { mergeHolesIntoRing, signedArea2, triangulatePolygon2 } from "../drawing/cap-triangles";
 import { asElementId, type BimElement, type ElementId, type ModelElementBase, type ModelState, type Vec2 } from "../types";
@@ -9,6 +9,7 @@ import { parseBranchModelId } from "../branches/types";
 import { modelInForce } from "../packs/scope";
 import type { PartTypeDefinition } from "../parts";
 import { PART_MODEL_SCHEMA_2, type ImportedBodyRef, type PartModel2 } from "./schema-2";
+import { storedField } from "../stored-record";
 
 /**
  * Mesh files: a part's exact shape as triangles, kept beside the model and named by its content digest, never inline.
@@ -68,7 +69,7 @@ export interface MeshFileInfo {
   readonly areaMm2: number;
 }
 
-/** A mesh file the model names (a record outside the element union, `kinds/records/rows.ts`). */
+/** A mesh file the model names (kept through a kind row, `kinds/records/rows.ts`). */
 export interface MeshFileRecord extends ModelElementBase {
   readonly kind: typeof MESH_FILE_KIND;
   /**
@@ -113,8 +114,21 @@ export function encodeMeshFile(positions: ArrayLike<number>, indices: ArrayLike<
   return out;
 }
 
+/** How many corners or triangles are read before whoever is waiting gets a turn: a few milliseconds' work at most. */
+const SLICE = 4096;
+/** Work that can stop between slices, for a page people are using meanwhile. */
+type Sliced<T> = Generator<undefined, T>;
+/** The same work, all at once. */
+function atOnce<T>(work: Sliced<T>): T {
+  for (let step = work.next(); ; step = work.next()) if (step.done) return step.value;
+}
+
 /** A mesh file read back, or why it can't be one. Every number is checked: a file is data from outside. */
 export function decodeMeshFile(bytes: Uint8Array): MeshFileMesh | string {
+  return atOnce(decodingMeshFile(bytes));
+}
+
+function* decodingMeshFile(bytes: Uint8Array): Sliced<MeshFileMesh | string> {
   if (bytes.length < HEADER_BYTES) return "it is too short to be a mesh file";
   for (let i = 0; i < MAGIC.length; i++) if (bytes[i] !== MAGIC.charCodeAt(i)) return "it isn't a mesh file (MBMESH01)";
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -125,12 +139,14 @@ export function decodeMeshFile(bytes: Uint8Array): MeshFileMesh | string {
   const positions = new Float64Array(v * 3);
   let at = HEADER_BYTES;
   for (let i = 0; i < positions.length; i++, at += 8) {
+    if (i % (3 * SLICE) === 0) yield;
     const n = view.getFloat64(at, true);
     if (!Number.isFinite(n)) return "it has a corner that isn't a number";
     positions[i] = n;
   }
   const indices = new Uint32Array(t * 3);
   for (let i = 0; i < indices.length; i++, at += 4) {
+    if (i % (3 * SLICE) === 0) yield;
     const k = view.getUint32(at, true);
     if (k >= v) return `triangle ${Math.floor(i / 3) + 1} names corner ${k + 1}, which isn't in the file`;
     indices[i] = k;
@@ -166,6 +182,10 @@ export interface CheckedMesh extends MeshFileMesh {
  * 5. Its volume must be more than nothing, and within the limits.
  */
 export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<number>): CheckedMesh | string {
+  return atOnce(checkingMesh(positionsIn, indicesIn));
+}
+
+function* checkingMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<number>): Sliced<CheckedMesh | string> {
   const nIn = Math.floor(positionsIn.length / 3);
   if (indicesIn.length === 0 || indicesIn.length % 3 !== 0) return "it has no triangles";
   if (indicesIn.length / 3 > MESH_FILE_LIMITS.triangles) return `it has ${indicesIn.length / 3} triangles, more than the ${MESH_FILE_LIMITS.triangles} a mesh file holds`;
@@ -174,6 +194,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   const remap = new Uint32Array(nIn);
   const kept: number[] = [];
   for (let i = 0; i < nIn; i++) {
+    if (i % SLICE === 0) yield;
     // `+ 0` makes a −0 corner 0: the same place, and the same bytes however a file wrote it (an export writes no −0).
     const x = (positionsIn[i * 3] ?? NaN) + 0, y = (positionsIn[i * 3 + 1] ?? NaN) + 0, z = (positionsIn[i * 3 + 2] ?? NaN) + 0;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return "it has a corner that isn't a number";
@@ -191,6 +212,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   const tris: number[] = [];
   let collapsed = 0;
   for (let t = 0; t < indicesIn.length; t += 3) {
+    if (t % (3 * SLICE) === 0) yield;
     const raw = [indicesIn[t], indicesIn[t + 1], indicesIn[t + 2]];
     if (raw.some((k) => k === undefined || !Number.isInteger(k) || k < 0 || k >= nIn)) return `triangle ${t / 3 + 1} names a corner that isn't there`;
     const [a, b, c] = raw.map((k) => remap[k as number] as number) as [number, number, number];
@@ -204,6 +226,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   if (tris.length === 0) return "it has no triangles with an area";
   const positionsOut: number[] = [];
   for (let i = 0; i < tris.length; i++) {
+    if (i % (3 * SLICE) === 0) yield;
     const k = tris[i] as number;
     if (used[k] === -1) {
       used[k] = positionsOut.length / 3;
@@ -218,6 +241,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   const edgeKey = (a: number, b: number) => (a < b ? a * nv + b : b * nv + a);
   const byEdge = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) {
+    if (t % SLICE === 0) yield;
     for (let e = 0; e < 3; e++) {
       const k = edgeKey(tris[t * 3 + e] as number, tris[t * 3 + ((e + 1) % 3)] as number);
       const list = byEdge.get(k);
@@ -225,8 +249,9 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
       else byEdge.set(k, [t]);
     }
   }
-  let open = 0, many = 0;
+  let open = 0, many = 0, looked = 0;
   for (const list of byEdge.values()) {
+    if (looked++ % SLICE === 0) yield;
     if (list.length === 1) open++;
     else if (list.length > 2) many++;
   }
@@ -237,6 +262,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   const pieceOf = new Int32Array(nt).fill(-1);
   const pieces: number[] = [];
   const corner = (t: number, e: number) => (flip[t] === -1 ? tris[t * 3 + (2 - e)] : tris[t * 3 + e]) as number;
+  let walked = 0;
   for (let start = 0; start < nt; start++) {
     if (flip[start] !== 0) continue;
     const piece = pieces.length;
@@ -245,6 +271,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
     pieceOf[start] = piece;
     const stack = [start];
     while (stack.length > 0) {
+      if (walked++ % SLICE === 0) yield;
       const t = stack.pop() as number;
       for (let e = 0; e < 3; e++) {
         const a = corner(t, e), b = corner(t, (e + 1) % 3);
@@ -282,6 +309,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   for (let a = 0; a < 3; a++) if (box.max[a]! - box.min[a]! > MESH_FILE_LIMITS.extentMm) return `it is ${Math.round((box.max[a]! - box.min[a]!) / 1000)} m across, more than a part may be (${MESH_FILE_LIMITS.extentMm / 1000} m)`;
   const p = (k: number, a: number) => (positionsOut[k * 3 + a] as number) - mid[a]!;
   for (let t = 0; t < nt; t++) {
+    if (t % SLICE === 0) yield;
     const a = corner(t, 0), b = corner(t, 1), c = corner(t, 2);
     const det = p(a, 0) * (p(b, 1) * p(c, 2) - p(b, 2) * p(c, 1)) - p(a, 1) * (p(b, 0) * p(c, 2) - p(b, 2) * p(c, 0)) + p(a, 2) * (p(b, 0) * p(c, 1) - p(b, 1) * p(c, 0));
     pieces[pieceOf[t] as number]! += det / 6;
@@ -300,6 +328,7 @@ export function checkMesh(positionsIn: ArrayLike<number>, indicesIn: ArrayLike<n
   const indices = new Uint32Array(nt * 3);
   let area = 0;
   for (let t = 0; t < nt; t++) {
+    if (t % SLICE === 0) yield;
     const turn = (flip[t] === -1) !== (outward === -1);
     if (turn) turned++;
     const [a, b, c] = [tris[t * 3] as number, tris[t * 3 + 1] as number, tris[t * 3 + 2] as number];
@@ -399,16 +428,14 @@ export function meshFileOf(mesh: MeshFileMesh): { readonly bytes: Uint8Array; re
 }
 
 /** The record naming a mesh file: the same record for the same file, whoever adds it. */
-export function meshFileRecord(info: MeshFileInfo, partition?: ModelElementBase["partition"]): BimElement {
-  const record: MeshFileRecord = { id: meshFileId(info.digest), kind: MESH_FILE_KIND, version: 0, authoredRev: {}, ...(partition ? { partition } : {}), mesh: info };
-  // A record kind outside the element union (`kinds/records/rows.ts`), stored like the others there.
-  return record as unknown as BimElement;
+export function meshFileRecord(info: MeshFileInfo, partition?: ModelElementBase["partition"]): MeshFileRecord {
+  return { id: meshFileId(info.digest), kind: MESH_FILE_KIND, version: 0, authoredRev: {}, ...(partition ? { partition } : {}), mesh: info };
 }
 
 /** What a `mesh_file` record keeps, when `el` is one. */
-export function meshFileInfoOf(el: BimElement | undefined): MeshFileInfo | null {
-  if (!el || String(el.kind) !== MESH_FILE_KIND) return null;
-  const mesh: unknown = Reflect.get(el, "mesh");
+export function meshFileInfoOf(el: object | undefined): MeshFileInfo | null {
+  if (!el || String(storedField(el, "kind")) !== MESH_FILE_KIND) return null;
+  const mesh = storedField(el, "mesh");
   if (typeof mesh !== "object" || mesh === null) return null;
   const digest: unknown = Reflect.get(mesh, "digest");
   return typeof digest === "string" && parseContentDigest(digest) ? (mesh as MeshFileInfo) : null;
@@ -514,11 +541,38 @@ export class MeshFileBodies {
     if (!modelId) return "it wasn't said which model it is for";
     const why = this.read(digest, bytes);
     if (why) return why;
+    this.hold(modelId, digest);
+    return null;
+  }
+
+  /**
+   * `add` for a page somebody is moving in: the same checks, a slice at a time, with `turn` awaited whenever `sliceMs`
+   * is used up. `wanted` is asked after each: once it says no, nothing is kept.
+   */
+  async addInSlices(modelId: string, digest: string, bytes: Uint8Array, { turn, wanted, sliceMs = 6 }: { readonly turn: () => Promise<void>; readonly wanted: () => boolean; readonly sliceMs?: number }): Promise<string | null> {
+    if (!modelId) return "it wasn't said which model it is for";
+    const same = globalThis.crypto?.subtle ? await matchesContentDigest(bytes, digest) : sha384Digest(bytes) === digest;
+    if (!same) return "the file doesn't match its digest";
+    const work = this.reading(digest, bytes);
+    for (let since = performance.now(); ; ) {
+      if (!wanted()) return "nobody has this model open any more";
+      const step = work.next();
+      if (step.done) {
+        if (step.value) return step.value;
+        this.hold(modelId, digest);
+        return null;
+      }
+      if (performance.now() - since < sliceMs) continue;
+      await turn();
+      since = performance.now();
+    }
+  }
+
+  private hold(modelId: string, digest: string): void {
     const model = heldFor(modelId);
     const held = this.byModel.get(model) ?? new Set<string>();
     this.byModel.set(model, held.add(digest));
     this.changed();
-    return null;
   }
 
   /** Keep a file that ships with the product (the Showcase's), for every model. Never a file a person brought. */
@@ -532,14 +586,20 @@ export class MeshFileBodies {
 
   private read(digest: string, bytes: Uint8Array): string | null {
     if (sha384Digest(bytes) !== digest) return "the file doesn't match its digest";
+    return atOnce(this.reading(digest, bytes));
+  }
+
+  /** The digest is checked already. */
+  private *reading(digest: string, bytes: Uint8Array): Sliced<string | null> {
     if (this.files.has(digest)) return null;
-    const mesh = decodeMeshFile(bytes);
+    const mesh = yield* decodingMeshFile(bytes);
     if (typeof mesh === "string") return mesh;
     // Whoever wrote it, a file is drawn only as an import writes one: one closed solid, every corner once, wound out.
-    const solid = checkMesh(mesh.positions, mesh.indices);
+    const solid = yield* checkingMesh(mesh.positions, mesh.indices);
     if (typeof solid === "string") return `it isn't one closed solid: ${solid}`;
     if (solid.turned + solid.collapsed + solid.merged > 0) return "it isn't written as an import writes one (corners repeated, triangles with no area or wound inwards)";
     const positions = Float32Array.from(mesh.positions);
+    yield;
     this.files.set(digest, { exact: mesh, mesh: { positions, indices: mesh.indices, triangleCount: mesh.indices.length / 3, bounds: meshBounds(positions) } });
     return null;
   }
@@ -680,16 +740,17 @@ export function meshFileDigestsOf(elements: Readonly<Record<string, BimElement>>
   for (const el of Object.values(elements)) {
     const info = meshFileInfoOf(el);
     if (info) out.add(info.digest);
-    else if (el.kind === "part_type") {
-      const model = el.definition.model;
-      if (model && "features" in model) {
-        for (const f of model.features as readonly { kind: string; body?: ImportedBodyRef }[]) {
-          if (f.kind === "imported" && f.body?.format === MESH_FILE_FORMAT && parseContentDigest(f.body.contentHash)) out.add(f.body.contentHash);
-        }
-      }
-    }
+    else if (el.kind === "part_type") for (const digest of meshFileDigestsIn(el.definition)) out.add(digest);
   }
   return [...out];
+}
+
+/** The mesh files one part type is drawn from, by digest. */
+export function meshFileDigestsIn(def: PartTypeDefinition): readonly string[] {
+  const model = def.model;
+  if (!model || !("features" in model)) return [];
+  return (model.features as readonly { kind: string; body?: ImportedBodyRef }[]).flatMap(({ kind, body }) =>
+    kind === "imported" && body?.format === MESH_FILE_FORMAT && parseContentDigest(body.contentHash) ? [body.contentHash] : []);
 }
 
 /** What loading a model's mesh files found: the files now loaded, and each one that couldn't be, with why. */

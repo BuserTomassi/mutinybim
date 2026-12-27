@@ -181,7 +181,7 @@ export default defineScript({
 
 ## civil.buildGradingSurface
 
-Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with breaklines, pad exclusions, and surface compositing; returns its element id. A `role: "existing"` surface is existing ground: it is created in the first phase (Existing), so plans of later phases still draw its contours.
+Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with breaklines, pad exclusions, and surface compositing; returns its element id. A `role: "existing"` surface is existing ground: it is created in the first phase (Existing), so plans of later phases still draw its contours. A slab, walk or pavement whose top is flush with the surface shows over it in 3D views and rendered stills.
 
 ```ts
 buildGradingSurface(ctx: ScriptContext, spec: CivilBuildGradingSurfaceSpec): string
@@ -200,6 +200,8 @@ export default defineScript({
   run(ctx) {
     const pad = civil.featureLine(ctx, { name: "Pad", role: "building_pad", closed: true, level: "L1", vertices: [{ x: units.ft(0), y: units.ft(0), elevation: units.ft(100) }, { x: units.ft(40), y: units.ft(0), elevation: units.ft(100) }, { x: units.ft(40), y: units.ft(30), elevation: units.ft(100) }, { x: units.ft(0), y: units.ft(30), elevation: units.ft(100) }] });
     const fg = civil.buildGradingSurface(ctx, { name: "Proposed Grade", role: "proposed", level: "L1", featureLineIds: [pad] });
+    // A walk with its top at grade shows over the surface.
+    building.floor(ctx, { level: "L1", points: [{ x: units.ft(5), y: units.ft(5) }, { x: units.ft(9), y: units.ft(5) }, { x: units.ft(9), y: units.ft(25) }, { x: units.ft(5), y: units.ft(25) }], thickness: units.in(4), baseOffset: units.ft(100) });
     ctx.report("Proposed TIN", { fg });
   },
 });

@@ -9,6 +9,9 @@ export const GUEST_LINE = "mutinybim-guest";
 /** The line closed for good: the link ended, or this guest was taken out. */
 export const GUEST_CLOSED = 4410;
 
+/** What a guest's page asks for one mesh file with. */
+export const shapeAsked = z.strictObject({ session: walkKey, digest: z.string().max(200) });
+
 export const joined = z.looseObject({ session: walkKey, expires: z.number() });
 export const linkStatus = z.looseObject({
   active: z.looseObject({

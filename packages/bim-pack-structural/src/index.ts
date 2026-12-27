@@ -154,6 +154,8 @@ export * from "./gravity-transfer";
 export * from "./lateral";
 export * from "./connectors";
 export * from "./fire-blocking";
+export * from "./cfs";
+export { otherWallMaterial, type WallMaterial, type WallMaterialConflict } from "./wall-material";
 export * from "./wall-bracing";
 export * from "./framing-cuts";
 export * from "./wood-order";

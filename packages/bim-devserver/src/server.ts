@@ -33,7 +33,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WebSocketServer } from "ws";
-import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, parseBranchModelId, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
+import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, parseBranchModelId, PICTURE_LIMITS, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
 import { InMemoryBranchHost, kernelScheduleEvaluator, type SyncHub } from "@permitzip/bim-sync";
@@ -298,6 +298,7 @@ async function serveFirmParts(req: IncomingMessage, res: ServerResponse, url: UR
     return json(403, { error: "Open the local editor on this computer to use its catalog." });
   }
   if (url.searchParams.get("library") !== catalog.id) return json(412, { error: "The editor is connected to a different parts catalog." });
+  if (url.pathname.endsWith("/pictures")) return serveFirmPictures(req, res, url, catalog);
   if (req.method === "GET") return json(200, catalog.list());
   if (req.method !== "POST") return json(405, { error: "Use GET to list parts or POST to publish." });
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return json(415, { error: "The publish request must be JSON." });
@@ -312,6 +313,23 @@ async function serveFirmParts(req: IncomingMessage, res: ServerResponse, url: UR
     return json(400, { error: "The publish request could not be read as JSON." });
   }
   const result = catalog.publish(request);
+  return json(result.status, result.body);
+}
+
+/** The catalog's own copies of the pictures its parts are painted with. */
+async function serveFirmPictures(req: IncomingMessage, res: ServerResponse, url: URL, catalog: LocalFirmParts) {
+  const json = (status: number, body: unknown) => send(res, status, "application/json", JSON.stringify(body));
+  if (req.method === "GET") {
+    const found = catalog.picture(url.searchParams.get("digest") ?? "");
+    if (!found) return json(404, { error: "This library keeps no such picture." });
+    return send(res, 200, found.mime, found.bytes, { "x-content-type-options": "nosniff" });
+  }
+  if (req.method !== "POST") return json(405, { error: "Use GET to read a picture or POST to keep one." });
+  if (req.headers["content-type"] !== "application/octet-stream") return json(415, { error: "Send the picture's bytes as they are." });
+  const bytes = await readRequestBody(req, PICTURE_LIMITS.bytes);
+  if (bytes === "too large") return json(413, { error: `The picture is over ${PICTURE_LIMITS.bytes / 1024 ** 2} MB.` });
+  if (bytes === "invalid") return json(400, { error: "The picture didn't arrive whole." });
+  const result = catalog.keepPicture(bytes);
   return json(result.status, result.body);
 }
 
@@ -370,7 +388,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       return answer(400, { error: err instanceof Error ? err.message.slice(0, 350) : "Could not review this merge." });
     }
   }
-  if (firmParts && url.pathname === "/api/bim/library/part-types") return serveFirmParts(req, res, url, firmParts);
+  if (firmParts && ["/api/bim/library/part-types", "/api/bim/library/pictures"].includes(url.pathname)) return serveFirmParts(req, res, url, firmParts);
   if (await localLibraryHandler(req, res, url)) return;
   if (await localSiteContextHandler(req, res, url)) return;
   if (drawingSets && await drawingSets(req, res, url)) return;

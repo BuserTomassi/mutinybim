@@ -33,6 +33,7 @@ import { danglingReferenceConflicts, mergeElementName, resolvedJointConflicts } 
 export { mergeElementName } from "./merge-refs";
 import { identifyMergeConflicts } from "./merge-conflict-summary";
 import { boundedConflict, hasMergeResolutionValue, MODEL_SETTINGS_MERGE_ID, type ConnectionChanges, type ElementAt, type MergeBase, type MergeConflict, type MergeConflictKind, type MergeFieldConflict, type MergePart, type MergeResolution, type MergeSideNames, type MergeWrite, type SettingsMergeResult, type ThreeWayMerge } from "./merge-types";
+import { rebuilt, storedFields, type StoredFields } from "../stored-record";
 
 const IGNORED_MERGE_KEYS = new Set(["version", "authoredRev"]);
 
@@ -44,11 +45,11 @@ const IGNORED_MERGE_KEYS = new Set(["version", "authoredRev"]);
  */
 function derivedTotalKeysOf(el: BimElement): ReadonlySet<string> {
   const keys = new Set<string>();
-  const rec = el as unknown as Record<string, unknown>;
+  const rec = storedFields(el);
   for (const total of treeNetwork().totals) {
     const stored = total.stored(el);
     if (stored === undefined) continue;
-    const probe = total.withTotal(el, stored + 1) as unknown as Record<string, unknown>;
+    const probe = storedFields(total.withTotal(el, stored + 1));
     for (const key of Object.keys(probe)) {
       if (probe[key] !== rec[key]) keys.add(key);
     }
@@ -108,9 +109,9 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 function collectGraphCouplingConflictFields(
-  baseObj: Record<string, unknown>,
-  oursObj: Record<string, unknown>,
-  theirsObj: Record<string, unknown>,
+  baseObj: StoredFields,
+  oursObj: StoredFields,
+  theirsObj: StoredFields,
 ): MergeFieldConflict[] {
   let oursChanged = false;
   let theirsChanged = false;
@@ -166,9 +167,9 @@ function mergeById(base: unknown = {}, ours: unknown = {}, theirs: unknown = {})
  * Disjoint edits merge cleanly; conflicting edits on the same leaf path are collected into `conflicts`.
  */
 function mergeObjectThreeWay(
-  baseObj: Record<string, unknown>,
-  oursObj: Record<string, unknown>,
-  theirsObj: Record<string, unknown>,
+  baseObj: StoredFields,
+  oursObj: StoredFields,
+  theirsObj: StoredFields,
   prefix: string,
   conflicts: MergeFieldConflict[],
   skipIgnoredTopLevel: boolean,
@@ -261,7 +262,7 @@ function setFieldAtPath(obj: Record<string, unknown>, path: string, value: unkno
   return { ...obj, [head!]: setFieldAtPath(child, rest.join("."), value) };
 }
 
-function getFieldAtPath(obj: Record<string, unknown> | null, path: string): unknown {
+function getFieldAtPath(obj: StoredFields | null, path: string): unknown {
   if (!obj) return undefined;
   let cur: unknown = obj;
   for (const part of path.split(".")) {
@@ -883,9 +884,9 @@ export function threeWayMerge(
       const cmpBase = sameSchema ? baseEl : (normalizeSchemaForMerge(baseEl) ?? baseEl);
       const cmpOurs = sameSchema ? ours : (normalizeSchemaForMerge(ours) ?? ours);
       const cmpTheirs = sameSchema ? theirs : (normalizeSchemaForMerge(theirs) ?? theirs);
-      const baseRec = cmpBase as unknown as Record<string, unknown>;
-      const oursRec = cmpOurs as unknown as Record<string, unknown>;
-      const theirsRec = cmpTheirs as unknown as Record<string, unknown>;
+      const baseRec = storedFields(cmpBase);
+      const oursRec = storedFields(cmpOurs);
+      const theirsRec = storedFields(cmpTheirs);
       const graphFields = collectGraphCouplingConflictFields(baseRec, oursRec, theirsRec);
       if (graphFields.length > 0) {
         conflicts.push({
@@ -898,7 +899,7 @@ export function threeWayMerge(
       }
       const fieldConflicts: MergeFieldConflict[] = [];
       const derivedKeys = derivedTotalKeysOf(ours);
-      const mergedRecord = mergeObjectThreeWay(
+      const mergedRecord = rebuilt(ours, mergeObjectThreeWay(
         baseRec,
         oursRec,
         theirsRec,
@@ -908,7 +909,7 @@ export function threeWayMerge(
         derivedKeys,
         false,
         reviewReverts,
-      ) as unknown as BimElement;
+      ));
       if (fieldConflicts.length === 0) {
         if (content(mergedRecord) === content(ours)) {
           alreadyOnMain.push(id);
@@ -1080,9 +1081,9 @@ export function resolveMergeConflicts(
     if (baseEl && ours && theirs && conflict.fields && conflict.fields.length > 0) {
       const dummy: MergeFieldConflict[] = [];
       let merged = mergeObjectThreeWay(
-        baseEl as unknown as Record<string, unknown>,
-        ours as unknown as Record<string, unknown>,
-        theirs as unknown as Record<string, unknown>,
+        storedFields(baseEl),
+        storedFields(ours),
+        storedFields(theirs),
         "",
         dummy,
         true,
@@ -1096,9 +1097,9 @@ export function resolveMergeConflicts(
         }
         const chosen =
           match.choose === "ours"
-            ? getFieldAtPath(ours as unknown as Record<string, unknown>, fc.path)
+            ? getFieldAtPath(storedFields(ours), fc.path)
             : match.choose === "theirs"
-              ? getFieldAtPath(theirs as unknown as Record<string, unknown>, fc.path)
+              ? getFieldAtPath(storedFields(theirs), fc.path)
               : match.value;
         merged = setFieldAtPath(merged, fc.path, chosen);
       }
@@ -1111,7 +1112,7 @@ export function resolveMergeConflicts(
           if (merged.kind === "view" && invalidVisibility(merged.props)) continue;
         }
         autoMerged.push(conflict.elementId);
-        writes.push({ elementId: conflict.elementId, record: merged as unknown as BimElement });
+        writes.push({ elementId: conflict.elementId, record: rebuilt(ours, merged) });
       } else {
         remainingConflicts.push({ ...conflict, fields: unresolvedFields });
       }

@@ -443,6 +443,12 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(labels).not.toContain("WC-1");
     expect(run.model.elements["sheet-g059-receiving-hall"]).toEqual(hall);
     expect(ofKind(run.model, "sheet").filter((s) => field(s, "number") === "G-059")).toHaveLength(1);
+    // The same run regrades one saved member natively and keeps the held leg under its ID.
+    const grade = "asset-candidate:sample-growing-hall-member-grade", leg = "asset-candidate:sample-growing-hall-member-leg";
+    expect(run.preview?.report).toEqual(expect.arrayContaining([expect.objectContaining({ label: "Native regeneration",
+      value: expect.objectContaining({ regenerated: [grade], retained: expect.arrayContaining([leg]) }) })]));
+    expect(run.model.elements[grade]).toMatchObject({ kind: "part" });
+    expect(run.model.elements[leg]).toMatchObject({ kind: "part" });
   }, 120_000);
 
   it("standby-sources declares a generic inverter without inventing any connected load", async () => {
@@ -1743,6 +1749,17 @@ describe("examples: every showcase script runs through the core tools", () => {
     const saved = JSON.stringify([...ofKind(result.model, "slab"), ...ofKind(result.model, "room")]);
     expect(saved).not.toMatch(/minor|capRate|USD/);
     expect(ofKind(result.model, "room")).toHaveLength(48);
+  }, 120_000);
+
+  it("renovation-pricing prices new work and demolition apart, and existing walls not at all", async () => {
+    const result = await run("renovation-pricing");
+    // The first lines are the warnings for phases put before New construction. 30 ft new at $180, 20 ft out at $35; two existing walls stay.
+    const existing = ["2 × arch.wall"];
+    expect(result.report?.slice(-3)).toEqual([
+      { label: "Whole job", value: expect.objectContaining({ coverage: "complete", total: { minor: 610_000, currency: "USD" }, noRate: [], existing }) },
+      { label: "Phase 1 only", value: expect.objectContaining({ coverage: "complete", total: { minor: 70_000, currency: "USD" }, existing }) },
+      { label: "Whole job, no demolition rate", value: expect.objectContaining({ coverage: "partial", total: { minor: 540_000, currency: "USD" }, noRate: ["demolition: arch.wall"], existing }) },
+    ]);
   }, 120_000);
 
   it("change-order-pricing prices each party's own book and names the unpriced line, without applying anything", async () => {

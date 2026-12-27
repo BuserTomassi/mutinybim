@@ -108,6 +108,14 @@ export interface EditorFirmLibraryPort {
    * publish. HTTP 409 reports a stale base and 422 a reused ID with different input. These hosts also
    * serve Place part and Review update from partTypes(). */
   publishPartTypeAtRevision?(input: EditorPartPublishRequest): Promise<EditorDataAnswer>
+  /**
+   * Keep the library's own copy of a picture that a part type is painted with. The library names it by its
+   * SHA-384 digest and counts it against its size limit. Sending one it has already changes nothing. Body: `{ contentHash }`
+   * (`sha384:<96 hex>`) or `{ error }`; 413 when there is no room. Absent: pictures stay in their project.
+   */
+  keepPicture?(input: { readonly bytes: Uint8Array }): Promise<EditorDataAnswer>
+  /** The library's copy of a picture, for whoever may read the library, decided every time; 404 when it keeps none by that digest. */
+  picture?(input: { readonly contentHash: string; readonly signal?: AbortSignal | undefined }): Promise<EditorFileAnswer>
   /** Save a part type imported from a Revit parameter export. Body on refusal: `{ error }`. */
   importPartType(input: { readonly definition: unknown }): Promise<EditorDataAnswer>
   /** The firm part library Place part offers. Body: `{ canWrite, parts: [{ definition }] }`; 401/403 when the person has no firm library. The part editor saves to it with `importPartType`. */

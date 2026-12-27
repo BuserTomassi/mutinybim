@@ -144,6 +144,8 @@ export interface HvacTopologyScope {
   readonly indoorRelativeHumidity?: number;
   /** Ceiling return plenums and the rooms under each. */
   readonly returnPlenums?: readonly ReturnPlenumInput[];
+  /** The units run in whole stages, by mark or id. Their own control holds the heating outdoor airflow, so nothing is said of it. */
+  readonly stagedUnits?: readonly string[];
 }
 
 export type AirLoopKind = "ahu" | "rtu" | "doas" | "vav_ahu";
@@ -163,8 +165,8 @@ export interface HvacTopologyAirLoopSummary {
   readonly kind: AirLoopKind;
   readonly servedZoneNames: readonly string[];
   readonly cascadeFromAirLoop?: string;
-  /** `Coil:Cooling:DX` holds a unit whose part type carries published capacity tables, one `CurveFit` speed per stage. */
-  readonly coolingCoilType?: "Coil:Cooling:Water" | "Coil:Cooling:DX" | "Coil:Cooling:DX:TwoSpeed" | "Coil:Cooling:DX:SingleSpeed";
+  /** `Coil:Cooling:DX` holds a unit whose part type carries published capacity tables, one `CurveFit` speed per stage. `Coil:UserDefined` holds one in a staged run (`staged-unit-export.ts`). */
+  readonly coolingCoilType?: "Coil:UserDefined" | "Coil:Cooling:Water" | "Coil:Cooling:DX" | "Coil:Cooling:DX:TwoSpeed" | "Coil:Cooling:DX:SingleSpeed";
   readonly heatingCoilType?: "Coil:Heating:Water" | "Coil:Heating:Electric" | "Coil:Heating:Fuel" | "Coil:Heating:DX:SingleSpeed";
   /** A heat pump's supplemental (strip) heater. */
   readonly supplementalHeatingCoilType?: "Coil:Heating:Electric";
@@ -1952,7 +1954,8 @@ export function compileHvacTopologyToEpJson(
       if (folded) recordUnmapped(folded, "doas", `it feeds ${rp.part.mark || rp.part.id}'s outdoor air, and that unit is not in the simulation`);
       return;
     }
-    warnings.push(...heatingOutdoorAirflowWarnings(operation.model.unitMark, productDataOf(rp).heatingOutdoorAirM3s, oaFlow));
+    const staged = scope.stagedUnits?.some((name) => name === rp.part.id || name === rp.part.mark) ?? false;
+    if (!staged) warnings.push(...heatingOutdoorAirflowWarnings(operation.model.unitMark, productDataOf(rp).heatingOutdoorAirM3s, oaFlow));
     const loopName = makeUnique(`${rp.kind === "rtu" ? "RTU" : "AHU"}_${rp.part.mark || rp.part.id}`, usedNames);
     airLoopNameByPartId.set(rp.part.id, loopName);
     const usName = `${loopName}_UnitarySystem`;

@@ -124,6 +124,8 @@ export type RenderGroup =
   | "wall"
   | "slab"
   | "structure"
+  /** Ground: a kind that answers `surfaceQuery` (graded terrain). What is built flush with it shows. */
+  | "ground"
   | "riser"
   | "furnishing"
   /** The outside face of wrapped duct, drawn see-through over the metal. */
@@ -1233,6 +1235,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       const ctx = model ? { elements: model.elements, floorMm: floor, ...(standing ? { standing } : {}) } : null;
       const shape = ctx ? kind?.solid?.(el, ctx) : null;
       if (!shape) return [];
+      if (kind?.surfaceQuery) return kindShapeSolids(el, shape, "ground");
       if (!ctx || String(el.kind) !== "architecture.stair" || shape.form !== "prisms") return kindShapeSolids(el, shape);
       const supplement = kind?.displaySupplement?.(el, ctx);
       if (supplement?.form !== "prisms") return kindShapeSolids(el, shape);

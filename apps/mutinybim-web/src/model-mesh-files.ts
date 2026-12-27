@@ -29,13 +29,17 @@ export async function namedMeshFile(modelId: string, head: ModelState | null, di
 /** How often, and how many at once, one person may ask. A page asks for one file at a time, so only a program meets these. */
 export const MESH_FILE_READS = { perMinute: 6000, atOnce: 8 } as const;
 
+/** The same for guests, who have no account: for each one, and for everybody on one link together. Their page asks for one at a time too. */
+export const GUEST_FILE_READS = { guest: { perMinute: 1200, atOnce: 2 }, link: { perMinute: 12_000, atOnce: 8 } } as const;
+
 /** Counts the files being sent to each person: every one is held in memory until it is sent. */
 export class MeshFileReads {
   private readonly open = new Map<string, number>();
+  constructor(private readonly atOnce: number = MESH_FILE_READS.atOnce) {}
   /** What ends this read, or null when the person has too many going. */
   start(personId: string): (() => void) | null {
     const now = this.open.get(personId) ?? 0;
-    if (now >= MESH_FILE_READS.atOnce) return null;
+    if (now >= this.atOnce) return null;
     this.open.set(personId, now + 1);
     let ended = false;
     return () => {

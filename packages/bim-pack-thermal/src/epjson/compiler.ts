@@ -90,6 +90,7 @@ import {
 } from "./ideal-loads-report";
 import { hvacReportOutputVariables, type HvacReportSystem } from "./hvac-report";
 import { mergeEpJsonFragments } from "./curves-and-schedules";
+import { applyStagedUnits, stagedUnitWarnings, type CompiledStagedUnits, type StagedUnitRunOptions } from "./staged-unit-export";
 import { applyVentilation, type CompiledVentilation, type VentilationRunOptions } from "./ventilation-export";
 import { plenumGeometry, type ReturnPlenumInput } from "./return-plenum";
 import { glazedWallFenestration, storefrontFenestration, unfilledOpeningWarnings, type GlazedWallFenestration } from "./glazed-wall";
@@ -192,6 +193,13 @@ export interface EpJsonCompileOptions {
    * Omit it and the document is the same as without this option.
    */
   readonly ventilation?: VentilationRunOptions;
+  /**
+   * Packaged units to run the way their controls do, by mark or id: whole
+   * compressor stages in one-minute steps, from their operating model and
+   * published tables (`summary.stagedUnits`). Design-day runs only. A unit
+   * with a control setting missing is refused by name.
+   */
+  readonly stagedUnits?: StagedUnitRunOptions;
 }
 
 export interface EpJsonCompileCounts {
@@ -299,6 +307,8 @@ export interface EpJsonCompileResult {
   readonly hvacReport: readonly HvacReportSystem[];
   /** CO2 and outdoor airflow control, when the run asked for them (`ventilation`). */
   readonly ventilation?: CompiledVentilation;
+  /** The units run in whole stages, when the run asked for them (`stagedUnits`). Their coils, and the standard report of every other unit, are not in `hvacReport`. */
+  readonly stagedUnits?: CompiledStagedUnits;
 }
 
 /** Fallback design days when a site has no authored `designConditions`. */
@@ -1653,6 +1663,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
         ...(opts.levelId !== undefined ? { levelId: opts.levelId } : {}),
         returnPlenums,
         ...(opts.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: opts.indoorRelativeHumidity } : {}),
+        // Anything else is refused by name when the stages are applied.
+        ...(Array.isArray(opts.stagedUnits) ? { stagedUnits: opts.stagedUnits } : {}),
       })
     : undefined;
   if (hvacCompiled) {
@@ -1858,14 +1870,32 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
         model,
         options: opts.ventilation,
         zoneNameToSpaceId,
-        weatherFileRun: opts.annual !== undefined || opts.runWeatherFilePeriod === true,
+        weatherFileRun,
         ...(hvacCompiled ? { topology: hvacCompiled.summary } : {}),
         ...(opts.timestepsPerHour !== undefined ? { timestepsPerHour: opts.timestepsPerHour } : {}),
       })
     : undefined;
   for (const [note, rooms] of assumedPeople) warnings.push(`People in ${rooms.join(", ")}: ${note}`);
   if (ventilation) warnings.push(...ventilation.warnings);
-  const docWithHvac = ventilation?.doc ?? docWithoutVentilation;
+  const staged = opts.stagedUnits !== undefined
+    ? applyStagedUnits({
+        doc: ventilation?.doc ?? docWithoutVentilation,
+        model,
+        options: opts.stagedUnits,
+        rooms: new Map([...zoneNameToSpaceId].map(([zoneName, spaceId]) => {
+          const space = model.elements[spaceId];
+          return [zoneName, { spaceId, label: space?.kind === "space" ? spaceLabel(space) : zoneName, outdoorAirM3PerS: designOutdoorAir.get(spaceId)?.m3PerS ?? null }] as const;
+        })),
+        elevationM: elevM,
+        weatherFileRun,
+        withVentilation: opts.ventilation !== undefined,
+        ...(hvacCompiled ? { topology: hvacCompiled.summary } : {}),
+        ...(opts.timestepsPerHour !== undefined ? { timestepsPerHour: opts.timestepsPerHour } : {}),
+        ...(opts.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: opts.indoorRelativeHumidity } : {}),
+      })
+    : undefined;
+  if (staged) warnings.push(...stagedUnitWarnings(staged.report));
+  const docWithHvac = staged?.doc ?? ventilation?.doc ?? docWithoutVentilation;
 
   let epJson: Record<string, unknown>;
   let jsonText: string;
@@ -1905,7 +1935,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     model,
     sortedSpaces,
     sortedShadings,
-    [...(hvacCompiled?.watchedElementIds ?? []), ...splitRooms.map((r) => r.spaceId), ...roomGains.watchedElementIds, ...(ventilation?.watchedElementIds ?? [])],
+    [...(hvacCompiled?.watchedElementIds ?? []), ...splitRooms.map((r) => r.spaceId), ...roomGains.watchedElementIds, ...(ventilation?.watchedElementIds ?? []), ...(staged?.watchedElementIds ?? [])],
   );
 
   const counts: EpJsonCompileCounts = {
@@ -1937,7 +1967,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     invalidGlazingConstructions: matReg.invalidGlazingConstructions,
     solarDistribution,
     buildingNorthAxisDeg,
-    ...(hvacCompiled ? { hvacTopology: hvacCompiled.summary } : {}),
+    ...(hvacCompiled ? { hvacTopology: staged?.topology ?? hvacCompiled.summary } : {}),
     ...(annualRunPeriod ? { annualRunPeriod } : {}),
     climate,
     defaultDesignDays,
@@ -1945,8 +1975,9 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     designOutdoorAir,
     indoorRelativeHumidity,
     coilLoadReport,
-    hvacReport,
+    hvacReport: staged ? [] : hvacReport,
     ...(ventilation ? { ventilation: ventilation.report } : {}),
+    ...(staged ? { stagedUnits: staged.report } : {}),
   };
 }
 
@@ -1995,6 +2026,8 @@ export function resolveEpJsonCompileOptions(input: ExportTargetInput): EpJsonCom
   // Checked where it is compiled, so a missing input is refused in words.
   const ventilation = typeof opts.ventilation === "object" && opts.ventilation !== null ? (opts.ventilation as VentilationRunOptions) : undefined;
 
+  const stagedUnits = opts.stagedUnits as StagedUnitRunOptions | undefined;
+
   return {
     ...(opts.infiltrationAch !== undefined ? { infiltrationAch: opts.infiltrationAch } : {}),
     ...(opts.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: opts.indoorRelativeHumidity } : {}),
@@ -2009,6 +2042,7 @@ export function resolveEpJsonCompileOptions(input: ExportTargetInput): EpJsonCom
     ...(hvacOptions !== undefined ? { hvacOptions } : {}),
     ...(annual !== undefined ? { annual } : {}),
     ...(ventilation !== undefined ? { ventilation } : {}),
+    ...(stagedUnits !== undefined ? { stagedUnits } : {}),
   };
 }
 

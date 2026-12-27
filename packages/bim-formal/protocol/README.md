@@ -14,7 +14,7 @@ SHA-256 is `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 From the repository root:
 
 ```sh
-node tools/formal-verification/protocol/verify.mjs --tlc /path/to/tla2tools.jar --out /path/to/new-protocol-evidence
+node packages/bim-formal/protocol/verify.mjs --tlc /path/to/tla2tools.jar --out /path/to/new-protocol-evidence
 ```
 
 Omit `--out` to use a new temporary directory. Set `TLA_TOOLS_JAR` instead of
@@ -79,5 +79,5 @@ Related implementation tests can be rerun independently:
 
 ```sh
 npx jest --runInBand --runTestsByPath packages/bim-sync/__tests__/r8-key-reuse.test.ts packages/bim-mcp/__tests__/apply-names-differing-field.test.ts packages/bim-mcp/__tests__/script-sent-once.test.ts packages/bim-mcp/__tests__/oss-local-end-to-end.test.ts
-npx tsc -p tools/formal-verification/protocol/tsconfig.json
+npx tsc -p packages/bim-formal/protocol/tsconfig.json
 ```

@@ -27,7 +27,7 @@ export const FLOOR_FRAMING_PLAY_VALUES: PlayValuesRow = {
       const { joist, rim } = s;
       const out = floorSettingValues({
         floorId, spacingMm: s.spacingMm, directionDeg: s.directionDeg, layoutFrom: s.layoutFrom,
-        ...(joist.kind === "sawn" ? { joistSize: joist.label } : { joistProduct: { kind: joist.kind, label: WITHHELD, manufacturer: WITHHELD, widthMm: joist.widthMm, depthMm: joist.depthMm } }),
+        ...(joist.kind === "sawn" || joist.kind === "cfs" ? { joistSize: joist.label } : { joistProduct: { kind: joist.kind, label: WITHHELD, manufacturer: WITHHELD, widthMm: joist.widthMm, depthMm: joist.depthMm } }),
         rimSize: rim && rim !== joist ? rim.label : null,
         supports: s.supports.map((id) => (["wall", "beam"].includes(elements[id]?.kind ?? "") ? id : WITHHELD)),
         // At most 24 fit in the two fields, so a letter names each.

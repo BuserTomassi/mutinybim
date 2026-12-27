@@ -2,14 +2,16 @@
 
 These are opt-in developer checks. They do not change the editor, add MCP tools, gate a release, grade an agent, or certify a building. Use Station 9 for checks against a known building and MutinyBench for agent evaluations.
 
+This is the bim-formal workspace package. It runs from a MutinyBIM checkout: some checks read the kernel, the editor, the IFC package and the model server's import code from the repository. The old `tools/formal-verification` paths still work through shims. The EnergyPlus and MutinyBench benchmarks stay in [tools/formal-verification/benchmarks](../../tools/formal-verification/benchmarks/README.md).
+
 ## Relational checks (#4 and #9)
 
 Get the standalone [Alloy 6.2.0 release jar](https://github.com/AlloyTools/org.alloytools.alloy/releases/tag/v6.2.0) and Java 17 or newer. The checkout does not install or include either. The runner checks the release jar's SHA-256 and uses its SAT4J solver. No network is needed for a run.
 
 ```text
-node tools/formal-verification/run-alloy.mjs --jar path/to/org.alloytools.alloy.dist.jar --out path/to/new-evidence-directory
-node tools/formal-verification/report.mjs --json path/to/new-evidence-directory/evidence.json
-node --test tools/formal-verification/report.test.mjs
+node packages/bim-formal/run-alloy.mjs --jar path/to/org.alloytools.alloy.dist.jar --out path/to/new-evidence-directory
+node packages/bim-formal/report.mjs --json path/to/new-evidence-directory/evidence.json
+node --test packages/bim-formal/report.test.mjs
 ```
 
 The output directory must not already exist. Each model gets a copy of the exact spec that ran, the raw solver receipts, and any satisfying examples. Checks expecting no counterexample are separate from witnesses of reachable behaviors and tests that deliberately weaken a rule. The tool exits nonzero for an unexpected result or a runner error.

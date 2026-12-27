@@ -7,7 +7,7 @@ This optional, off-path tool measures one flat slab outline against the rooms yo
 From the repository root:
 
 ```sh
-node tools/formal-verification/geometry/check.mjs tools/formal-verification/geometry/example.json
+node packages/bim-formal/geometry/check.mjs packages/bim-formal/geometry/example.json
 ```
 
 The example is a concave slab with a square opening and two rooms, one with a diagonal edge. Its floor area is 38 m², of which 33.5 m² is covered, 4.5 m² is unclaimed, and 18.5 m² is covered by more than one room. Overlap is part of the covered area. A triple overlap counts once. Touching only along an edge has zero overlap. All machine results are tagged **mm2** with an exact number string.
@@ -21,8 +21,8 @@ The reference accepts at most 16 rooms, 128 total edges, and 8,192 cells. Inters
 ## Check the reference and the proof
 
 ```sh
-node --test tools/formal-verification/geometry/room-coverage.test.mjs
-cd tools/formal-verification/geometry
+node --test packages/bim-formal/geometry/room-coverage.test.mjs
+cd packages/bim-formal/geometry
 lean Polygon.lean
 ```
 
@@ -35,7 +35,7 @@ Node 22 or newer and the optional [Lean 4.34.0 toolchain](https://github.com/lea
 From the repository root, use a fresh destination outside the tracked sources:
 
 ```sh
-node tools/formal-verification/geometry/verify.mjs /path/to/geometry-evidence
+node packages/bim-formal/geometry/verify.mjs /path/to/geometry-evidence
 ```
 
 The default command runs the oracle tests, compares actual kernel signed-area and clipping primitives, and checks the Lean theorem. It emits `geometry-evidence.json` with source revision, scopes and output hashes for the parent verification report. It does not need test packages installed. It requires the retained geometry sources to be committed so the packet's revision identifies them.
@@ -54,13 +54,13 @@ For example, `segmentIntersection([0, 0], [3, 3], [0, 3], [3, 0])` returns `{ ki
 Run the reference checks from the repository root:
 
 ```sh
-node --test tools/formal-verification/geometry/segment-reference.test.mjs
+node --test packages/bim-formal/geometry/segment-reference.test.mjs
 ```
 
 With the normal `npm ci` dependencies installed, compare with the kernel's vector cross product and drafting-line intersections:
 
 ```sh
-node --import tsx --test tools/formal-verification/geometry/segment-kernel-conformance.test.mjs
+node --import tsx --test packages/bim-formal/geometry/segment-kernel-conformance.test.mjs
 ```
 
 The comparison checks ordinary crossings and endpoint hits for agreement. It also exposes two boundaries of that agreement: a near-collinear orientation whose floating-point determinant rounds to zero, and cases where drafting intentionally excludes collinear overlap or a very shallow crossing. The reference does not snap, pad, or apply a drafting tolerance. It checks planar input coordinates only, not arcs, 3D geometry, or the physical accuracy of a model. No kernel behavior changes.

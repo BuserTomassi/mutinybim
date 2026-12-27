@@ -3,7 +3,7 @@
 Run the opt-in implementation checks with the repo's dependencies installed.
 
 ```sh
-node --import tsx --test tools/formal-verification/drawings/*.test.mts
+node --import tsx --test packages/bim-formal/drawings/*.test.mts
 ```
 
 - **FVR #90, PDF underlay calibration.** PDF.js reads generated two-axis PDF pages with a nonzero CropBox origin and rotations of 0°, 90°, 180° and 270°. The test checks the displayed page coordinates against a hand-derived table, then runs the actual `calibrate_underlay` commit and editor linework transforms. The independently known horizontal and vertical spans must agree, at both a two-point distance and a 1:50 stated scale. Refusals include coincident points. A wrong-rotation control keeps the exact length but fails the axis check.

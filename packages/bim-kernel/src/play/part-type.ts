@@ -1,4 +1,5 @@
 import { avatarOf, AVATAR_BEHAVIOR, partAvatarSchema, type AvatarPose } from "../part-model/avatar";
+import { MESH_FILE_FORMAT } from "../part-model/mesh-file";
 import { formulaNames, parseFormula } from "../part-model/formula";
 import type { AnyPartModel } from "../part-model/schema-3";
 import { PART_BEHAVIOR_POINT } from "../part-model/behavior-point";
@@ -92,9 +93,13 @@ function playedBehaviors(stored: readonly PartBehavior[]): PartBehavior[] {
   });
 }
 
-/** A mesh drawn over the part that a guest can't fetch yet: only one that travels inside the definition is sent. */
-export function hasOutsideFile(def: PartTypeDefinition): boolean {
-  return (def.visualAsset !== undefined && !travels(def.visualAsset.uri)) || (def.model?.features.some((f) => f.kind === "imported") ?? false);
+/**
+ * Drawn all or partly from a file guests can't have. They get what travels inside the definition, and a mesh file the
+ * model's own record names (`given`), which their page asks for by its digest.
+ */
+export function hasOutsideFile(def: PartTypeDefinition, given: (digest: string) => boolean): boolean {
+  if (def.visualAsset !== undefined && !travels(def.visualAsset.uri)) return true;
+  return def.model?.features.some((f) => f.kind === "imported" && !(f.body.format === MESH_FILE_FORMAT && given(f.body.contentHash))) ?? false;
 }
 
 interface PlayedPartType {
