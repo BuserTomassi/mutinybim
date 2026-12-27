@@ -1914,8 +1914,8 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(result.steps).toBe(0);
     expect(result.model.revision).toBe(0);
     expect(result.report).toEqual([
-      { label: "Owner estimate", value: expect.objectContaining({ coverage: "partial", total: { minor: 21_328_000, currency: "USD" }, noPrice: ["+140 ft of 23 21 13 (CHW header piping)"] }) },
-      { label: "GC bid", value: expect.objectContaining({ coverage: "complete", total: { minor: 23_440_000, currency: "USD" }, noPrice: [] }) },
+      { label: "Owner estimate", value: expect.objectContaining({ coverage: "partial", total: { minor: 21_328_000, currency: "USD" }, noPrice: ["+140 ft of 23 21 13 (CHW header piping)", "+1 ea of 26 24 00 to demolish (old switchboard)"] }) },
+      { label: "GC bid", value: expect.objectContaining({ coverage: "complete", total: { minor: 23_890_000, currency: "USD" }, noPrice: [] }) },
     ]);
   }, 120_000);
 

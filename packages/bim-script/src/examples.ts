@@ -869,8 +869,8 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   {
     name: "change-order-pricing",
     title: "Change order priced with each party's own book",
-    builds: "Prices one change order's shared quantity lines with an owner estimate and a GC bid, each read only by its own party. A line a book has no rate for is named as unpriced, never $0. Report-only; nothing is stored in the model.",
-    topics: ["change order", "cost", "price book", "quantity delta", "owner", "gc", "no price", "5d"],
+    builds: "Prices one change order's shared quantity lines with an owner estimate and a GC bid, each read only by its own party. A line a book has no rate for is named as unpriced, never $0. A line marked work: \"demolition\" takes only demolition rates. Report-only; nothing is stored in the model.",
+    topics: ["change order", "cost", "price book", "quantity delta", "owner", "gc", "no price", "demolition", "5d"],
   },
   {
     name: "renovation-pricing",

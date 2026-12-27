@@ -206,6 +206,7 @@ export const cost = {
   /**
    * Price a change order's quantity lines with one party's private `CostSourceDef`, in memory.
    * A line the book has no general rate for is listed in `noRate`, never priced at $0.
+   * A line marked `work: "demolition"` takes the book's demolition rates only.
    */
   priceDelta(ctx: ScriptContext, deltas: readonly QuantityDelta[], sourceId: string, reader: ReaderParty, options?: PriceTakeoffOptions): PricedDelta {
     if (!Array.isArray(deltas)) {
