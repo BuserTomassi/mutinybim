@@ -114,6 +114,28 @@ describe("schedule filters with several values through the model server", () => 
   });
 });
 
+it("still opens the model for an older page when a column has an alignment, and holds the setting back while one is connected", async () => {
+  const feature = PROTOCOL_FEATURES.schedulesColumnAlign;
+  expect(peerHas(clientProtocol(), feature)).toBe(true);
+  expect(peerHas(serverProtocol(), feature)).toBe(true);
+  const seq = await Sequencer.start(new InMemoryCommitStore(seedModel()));
+  const hub = new SyncHub(seq);
+  const fresh = attach(hub, avery, "fresh");
+  await settle();
+  const align: Command = { type: "edit_schedule", viewId: "sched", steps: [{ op: "align_column", columnId: definition([]).columns[0]?.id ?? "", align: "left" }] };
+  fresh.client.submit(align);
+  await settle();
+  expect(fresh.outcomes[0]?.status).toBe("committed");
+  const older = attach(hub, priya, "older", feature);
+  await settle();
+  expect(older.denials).toEqual([]);
+  fresh.client.submit({ type: "edit_schedule", viewId: "sched", steps: [{ op: "align_column", columnId: definition([]).columns[0]?.id ?? "", align: "right" }] });
+  await settle();
+  expect(fresh.outcomes[1]?.status).toBe("rejected");
+  older.close();
+  fresh.close();
+});
+
 it("keeps older pages from silently restoring an automatic Count column", async () => {
   const feature = PROTOCOL_FEATURES.scheduleAutoCount;
   expect(peerHas(clientProtocol(), feature)).toBe(true);

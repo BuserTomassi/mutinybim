@@ -241,6 +241,7 @@ import { showcaseSchoolVentilationSheet } from "./showcase-school-ventilation";
 import { showcaseIndoorAirQualitySheet } from "./showcase-indoor-air-quality";
 import { roomTrimNote } from "./showcase-room-trim";
 import { showcaseInverseTrigAngleSheet } from "./showcase-inverse-trig";
+import { showcaseDrawingIndex } from "./showcase-drawing-index";
 import { showcaseSheetScripting } from "./showcase-sheet-scripting";
 import { showcaseSharedOnlySheet } from "./showcase-shared-only";
 import { showcaseOpeningSills } from "./showcase-opening-sills";
@@ -5861,6 +5862,7 @@ function buildShowcase(modelId: string): ModelState {
       viewId: "view-plumb-iso",
       name: "Sanitary, Vent & Storm Isometric Diagram",
       viewType: "detail",
+      // KS-1's 2" / 2 DFU drain passes behind the foot of the 3" stack: its size stands nearer the drain, so it can't read as the stack's.
       props: { discipline: "plumbing", diagram: { kind: "plumbing_isometric", hints: { systemKinds: ["sanitary", "vent", "storm"], hidden: dwvExampleSystems } } },
     },
     { type: "create_sheet", sheetId: "sheet-p102", number: "P-102", name: "SANITARY, VENT & STORM PLANS, RISER & ISO", discipline: "plumbing", group: "Plumbing", sortOrder: 602 },
@@ -9020,6 +9022,8 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseSeeInsideSheet());
   // G-061: sheet edits a script makes with the kit: a viewport moved down the sheet, a static table's rows edited, a sheet note on the frame, a custom title block.
   m = runCmds(m, showcaseSheetScripting());
+  // G-063: a live list of the G-0 sheets, its titles on the left.
+  m = runCmds(m, showcaseDrawingIndex());
   // Every view title on the set prints in this text type: edit it once (Annotate › Text styles) and all of them follow.
   m = runCmds(m, [{ type: "create_text_style", styleId: "txt-view-title", name: "View title", textSizeMm: 3.5, bold: true, uppercase: true, background: "transparent", defaultFor: ["view_title"] }]);
   m = runCmds(m, showcaseOpeningSills());

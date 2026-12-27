@@ -23,7 +23,7 @@ import { buildSampleMarketGas, SAMPLE_MARKET_GAS_SYSTEM, SAMPLE_MARKET_GAS_TOTAL
 import { PLUMBING_GAS_PACK, type GasSystemSizing } from "../src";
 
 const GOLDEN_SHA256: Readonly<Record<string, string>> = {
-  "isometric-stack.svg": "e5229e6e7119f8880cd847860fd894db9adf39023275adbd164806bf3ab9c598",
+  "isometric-stack.svg": "6d2af6209bad8193444b0bd7dfe75b5e18cbef99d68b7823e97c1a2b1deccd69",
   "riser-gas-propane.svg": "897cfb0917d8c627c686d993d2461f1e3527b48e196cd48a159e62b5e22a1336",
   "riser-stack-sanitary.svg": "9a3c7a6661006b71da9acb34ea8540000114ce3d86e6e71551478f9ddf0abd27",
   "riser-sample-market-dcw.svg": "bd7a44024f22196be54d93b884122029a8eabecdbc98747caf1647dae568cf1b",

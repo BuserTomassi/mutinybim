@@ -11,6 +11,7 @@ import {
   scheduleEmptyRow,
   sheetPaper,
   sheetProof,
+  tagsWithoutLeaderEnd,
   view3dShows,
   viewLevelNames,
   withSheetFieldValues,
@@ -307,7 +308,7 @@ export const documentRules: readonly RuleDef[] = [
     version: 1,
     pack: "documents",
     severity: "warning",
-    title: "A dimension that stopped following its element, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
+    title: "A dimension that stopped following its element, a tag in a section or elevation that shows none of it, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
     scope: "document",
     kinds: ["view"],
     run: (ctx, el: BimElement) => {
@@ -334,6 +335,18 @@ export const documentRules: readonly RuleDef[] = [
               fix: { tool: "bim_run_script", hint: "check what the dimension should measure, then delete it and add it again on points the elements have" },
             });
           }
+        }
+        for (const item of tagsWithoutLeaderEnd(ctx.model, el)) {
+          const target = item.tag && ctx.model.elements[item.tag.elementId];
+          if (!target) continue;
+          ctx.emit({
+            rule: "annotation-lost-anchor",
+            severity: "warning",
+            elementIds: [item.id, el.id, target.id],
+            at: noAt(),
+            message: clip(`A tag on ${el.name} prints without its leader: the view shows none of ${elementName(ctx.model.elements, target) || target.id}, which it points at`),
+            fix: { tool: "bim_run_script", hint: "widen the view's crop or depth so it shows the element, or delete the tag or turn its leader off" },
+          });
         }
         return;
       }

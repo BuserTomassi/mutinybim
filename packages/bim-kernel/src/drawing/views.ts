@@ -3,11 +3,11 @@ import { keepDrawnFaces } from "./section-covered";
 import { placedTagFilter } from "../annotation/keynotes";
 import { annotationWindow, inAnnotationWindow, type AnnotationWindow } from "./annotation-window";
 import { ceilingInSection, sectionFrame, slabSectionCuts, crossing, sectionGridOffsets } from "./section-cuts";
-import { disciplineTone, viewElementDisplay, organizationDisplay, organizationStanding, levelElements, viewFloor, ownFloor, otherLevelReach, screenedFloorUnderlay, STOREY_REACH_MM, planAutoTopLimit, leftOutOfDisciplineView, visibleViewLevelElements, planViewRangeExcludes, planHeightRangeExcludes, planCutLeavesOut, planCutHeightMm, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
+import { disciplineTone, viewElementDisplay, organizationDisplay, organizationStanding, levelElements, viewFloor, ownFloor, otherLevelReach, otherLevelFloors, drawnOffTheirLevel, screenedFloorUnderlay, STOREY_REACH_MM, planAutoTopLimit, leftOutOfDisciplineView, visibleViewLevelElements, planViewRangeExcludes, planHeightRangeExcludes, planCutLeavesOut, planCutHeightMm, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
 export { disciplineTone, viewElementDisplay, leftOutOfDisciplineView, viewLevelElements, visibleViewLevelElements, planHeightRange, planViewRangeExcludes, planCutLeavesOut, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
 import { elevationText, lengthText, paperSizeText, pitchText, unitSystemOf, type UnitSystem } from "../display-units";
 import { activeCategoryRegistry, isRepetitiveDevicePartCategory, type CategoryRegistry } from "../categories/registry";
-import { activePackSet, modelInForce, withModelInForce, withModelStatePacks } from "../packs/scope";
+import { activePackSet, modelInForce, withDefaultModelStatePacks, withModelInForce, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { registerRevisionCarry } from "../revision-carry";
 import { disciplineCovers, disciplineListCovers } from "../disciplines/registry";
@@ -51,7 +51,7 @@ import { evaluateChart } from "../charts/evaluate";
 import { chartReadsChange, chartViewPrimitives } from "../charts/view";
 import { figureFrame, figurePrimitives, type SheetImage } from "../annotation/figures";
 import { layoutMarkupLabels, markupBounds, markupToPrimitives, type MarkupLabel } from "../annotation/markups";
-import { DOCUMENT_ZONE, partitionOf } from "../partition";
+import { DOCUMENT_ZONE, GLOBAL_LEVEL, partitionOf } from "../partition";
 import { organizationOf, displayContextOf, resolveTextStyle, type DisplayResolver } from "../organization/model";
 import type { PhaseStanding } from "../organization/standing";
 import { clipSegment } from "../reference";
@@ -4270,11 +4270,17 @@ export function sheetViewportOverlaps(model: ModelState, sheetId: string): Viewp
   return out;
 }
 
+/** The elements a tag names and a dimension's points follow. They can stand on a level the view doesn't show. */
+function followedBy(item: DrawingItem): string[] {
+  return [item.tag, ...(item.dim?.refs ?? []), ...(item.dim?.anchors3d ?? [])].flatMap((ref) => ref?.elementId ?? []);
+}
+
 /**
  * What a printed sheet depends on: the sheet, its viewports, its views and
- * their drawing items, and the model elements on the levels its views show
- * (every model element when a placed view has no level, or a project-wide
- * calculation block is on it). Print and issue check
+ * their drawing items, what their tags and dimensions follow, and the model
+ * elements on the levels its views show or can draw work from (every model
+ * element when a placed view has no level, or a project-wide calculation
+ * block is on it). Print and issue check
  * only these for unsaved edits.
  */
 export function sheetDependsOn(
@@ -4292,6 +4298,7 @@ export function sheetDependsOn(
   let allLevels = false;
   let allDisciplines = false;
   let sheetList = false;
+  let offLevel: ((el: BimElement) => boolean) | undefined;
   /** Whether a block on this sheet would read an element it did not list (it was not in the model when it was drawn). */
   const newReads: ((el: BimElement) => boolean)[] = [];
   /** What the blocks on this sheet listed. Something new hosted on one of them (an opening in a framed wall) changes what they read. */
@@ -4308,6 +4315,7 @@ export function sheetDependsOn(
     owned.add(view.id);
     for (const item of index.itemsByOwner.get(view.id) ?? []) {
       owned.add(item.id);
+      for (const id of followedBy(item)) owned.add(id);
       if (item.callout) referenced.add(item.callout.viewId);
     }
     for (const refView of planReferenceViews(model, view)) referenced.add(refView.id);
@@ -4344,6 +4352,8 @@ export function sheetDependsOn(
     }
     if (view.viewType === "floor_plan" || view.viewType === "ceiling_plan") {
       const drawnView = resolveViewElement(model.elements, view);
+      offLevel ??= withDefaultModelStatePacks(model, drawnOffTheirLevel);
+      for (const name of otherLevelFloors(model, view).keys()) levels.add(name);
       if (drawnView.props?.discipline) drawnPlanViews.push(drawnView);
       else allDisciplines = true;
     } else {
@@ -4389,6 +4399,15 @@ export function sheetDependsOn(
   if (includeMarkups) {
     for (const m of index.markupsBySheet.get(sheet.id) ?? []) owned.add(m.id);
   }
+  const levelIds = new Set<string>(modelLevels(model).filter((l) => levels.has(l.name)).map((l) => l.id));
+  const onShownLevel = (el: BimElement): boolean => {
+    const { level } = el.partition ?? DEFAULT_PARTITION;
+    if (levels.has(level) || offLevel?.(el)) return true;
+    // A room is stored under no level and names its own. A zone or a riser names none, so it can be on any.
+    if (level !== GLOBAL_LEVEL) return false;
+    const own = storedField(el, "levelId");
+    return typeof own === "string" ? levelIds.has(own) : levels.size > 0 && kindRowOf(el.kind)?.nature !== "record";
+  };
   return (elementId, el) => {
     if (!includeMarkups && el?.kind === "drawing_item" && el.shape === "markup") return false;
     if (owned.has(elementId) || charts.some((reaches) => reaches(elementId, el))) return true;
@@ -4405,7 +4424,7 @@ export function sheetDependsOn(
     if (el.kind === "site") return true;
     // Materials and layer sets are on every level, so the level test below would leave out an edit still being saved.
     if (cutMaterials && (el.kind === "element_type" || isProjectAssetRecord(el))) return true;
-    if (!(allLevels || levels.has((el.partition ?? DEFAULT_PARTITION).level))) return false;
+    if (!allLevels && !onShownLevel(el)) return false;
     // Another discipline's runs are skipped by `leftOutOfDisciplineView`, so editing them
     // must not invalidate this sheet's cached scene or trigger PrintedPdfLayer rebuilds.
     if (

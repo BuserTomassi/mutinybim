@@ -31,7 +31,11 @@ interface ColumnDefBase {
   readonly total?: boolean;
   readonly hideWhenEmpty?: boolean;
   readonly width?: number;
+  /** Where its cells' text sits on paper. Absent: centered. */
+  readonly align?: ColumnAlign;
 }
+
+export type ColumnAlign = "left" | "center" | "right";
 
 export type ScheduleColumnDef =
   | (ColumnDefBase & { readonly kind: "field"; readonly path: string })
@@ -101,7 +105,9 @@ export type ScheduleColumnStep =
   | { readonly op: "group"; readonly groups: readonly ScheduleGroup[] }
   | { readonly op: "totals"; readonly columnId?: ColumnId; readonly show: boolean }
   /** A column's paper width, mm (dragged where the schedule sits on a sheet); null sizes it to its text again. */
-  | { readonly op: "resize_column"; readonly columnId: ColumnId; readonly widthMm: number | null };
+  | { readonly op: "resize_column"; readonly columnId: ColumnId; readonly widthMm: number | null }
+  /** Where a column's text sits on paper; null centers it again. */
+  | { readonly op: "align_column"; readonly columnId: ColumnId; readonly align: ColumnAlign | null };
 
 // ---------------------------------------------------------------- rows (E, §6)
 

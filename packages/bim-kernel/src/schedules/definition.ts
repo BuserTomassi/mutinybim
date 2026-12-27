@@ -89,6 +89,13 @@ export type ScheduleColumnKind = "field" | "formula" | "aggregate" | "expand" | 
 export type ExpandPaper = "nested" | "summary" | "hidden";
 export type AggregateFn = "sum" | "count" | "min" | "max" | "avg" | "list";
 
+/** Where a column's text sits in its cells on paper. */
+export const SCHEDULE_COLUMN_ALIGNMENTS = ["left", "center", "right"] as const;
+export type StaticScheduleAlign = (typeof SCHEDULE_COLUMN_ALIGNMENTS)[number];
+
+/** Peers that take a column's `align` (`align_column`). A peer without it still draws the schedule, every cell centered. */
+export const SCHEDULES_COLUMN_ALIGN_FEATURE = "schedules:column_align";
+
 /** A conditional highlight: a boolean formula over the row (`{load} > 0.8 * {capacity_a}`) with the reason shown in a tooltip. */
 export interface ColumnHighlight {
   readonly when: string;
@@ -115,6 +122,8 @@ interface ColumnDefBase {
   readonly width?: number;
   /** Paper width, mm. Absent: sized to its longest text. */
   readonly widthMm?: number;
+  /** Where its cells' text sits on paper. Absent: centered (a typed-in table: as its own column says). Headings stay centered. */
+  readonly align?: StaticScheduleAlign;
   readonly highlights?: readonly ColumnHighlight[];
 }
 
@@ -137,7 +146,6 @@ export interface ScheduleScope {
   readonly links?: boolean;
 }
 
-export type StaticScheduleAlign = "left" | "center" | "right";
 /** Preserve a catalogue size as data: a trade designation like DN50 is not a measured length. */
 export type StaticScheduleCellValue = string | number | boolean | LengthLabel | { readonly kind: "run_size"; readonly size: RunSize } | null;
 
@@ -164,7 +172,7 @@ export const staticScheduleColumnSchema = z
   .object({
     key: z.string().trim().min(1).max(80),
     label: z.string().trim().min(1).max(120),
-    align: z.enum(["left", "center", "right"]).optional(),
+    align: z.enum(SCHEDULE_COLUMN_ALIGNMENTS).optional(),
     widthMm: z.number().finite().min(STATIC_TABLE_COLUMN_MIN_MM).max(STATIC_TABLE_COLUMN_MAX_MM).optional(),
   })
   .strict();

@@ -138,7 +138,7 @@ describe("what a part mounts on", () => {
     expect(partHosting("firm:light", mine)).toEqual({ mode: hosting, from: "type" });
     // One that is already there can still be renamed, or given a mounting the older app knows.
     expect(older(s, save({ ...mine, typeName: "Renamed" }))).toBeNull();
-    expect(older(s, save(old(mine)))).toMatch(/can't be saved yet/);
+    expect(older(s, save(old(mine)))).toMatch(/would drop how it is mounted/);
     expect(older(s, save({ ...mine, hosting: "ceiling" }))).toBeNull();
   });
 

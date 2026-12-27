@@ -219,6 +219,7 @@ import {
   type QuestionExchangeResponse,
   type QuestionExchangeSelection,
   type ScheduleColumnDef,
+  type StaticScheduleAlign,
   type ScheduleDefinition,
   type ScheduleDefinitionV2,
   type ScheduleFilter,
@@ -401,8 +402,8 @@ export interface ScheduleSpec {
   readonly name: string;
   /** The element category it lists ("mechanical_equipment", "air_terminal", "plumbing_fixture", "lighting_fixture", "duct", "pipe", "sheet_list"…). */
   readonly category: ScheduleDefinition["category"];
-  /** The fields it shows, in order ("mark", "cfm", "name"…). */
-  readonly columns: readonly string[];
+  /** The fields it shows, in order ("mark", "cfm", "name"…), or a field with its heading and where its text sits on paper (absent: centered). */
+  readonly columns: readonly (string | { readonly field: string; readonly heading?: string; readonly align?: StaticScheduleAlign })[];
   /** The title printed above it; absent: the name. */
   readonly title?: string;
   /** False: combine matching rows into grouped rows with a count column (default true). */
@@ -4383,7 +4384,7 @@ export const documents = {
               if (typeof entry === "string") return { field: entry };
               if (entry && typeof entry === "object" && "field" in entry && typeof (entry as { field?: unknown }).field === "string") {
                 const obj = entry as { field: string; heading?: unknown };
-                return { field: obj.field, ...(typeof obj.heading === "string" ? { label: obj.heading } : {}) };
+                return { field: obj.field, ...(typeof obj.heading === "string" ? { heading: obj.heading } : {}) };
               }
               throw new ScriptRunError(
                 `documents.schedule (category form): columns[${idx}] must be a field-name string (or { field, heading }), or use the classes: [...] form for column objects.`,
@@ -4396,8 +4397,13 @@ export const documents = {
               ...(spec.itemize !== undefined ? { itemize: spec.itemize } : {}),
               ...(spec.graphics ? { graphics: spec.graphics } : {}),
             });
+            const aligned = v1.columns.map((c, i) => {
+              const entry = spec.columns[i];
+              return typeof entry === "object" && entry.align !== undefined ? { ...c, align: entry.align } : c;
+            });
             return {
               ...v1,
+              columns: aligned,
               ...(spec.showAutoCount === false ? { showAutoCount: false } : {}),
               ...(spec.graphics ? { display: { ...v1.display, graphics: spec.graphics } } : {}),
               ...(spec.footerNotes && spec.footerNotes.length > 0 ? { footerNotes: [...spec.footerNotes] } : {}),

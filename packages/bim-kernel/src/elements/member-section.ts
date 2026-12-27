@@ -1,3 +1,4 @@
+import { coverFace } from "../drawing/cap-triangles";
 import { pointInPolygon, triangulateSimplePolygon } from "../drawing/polygon-clip";
 import { geometryAt } from "../math/geometry-index";
 import { areaConvexPieces, signedPolygonArea } from "../placement/area-pieces";
@@ -287,18 +288,24 @@ function capTriangles(points: readonly Vec2[]): (readonly [number, number, numbe
     if (slot.has(k)) return null;
     slot.set(k, i);
   }
-  const out: (readonly [number, number, number])[] = [];
-  let area = 0;
-  for (const [a, b, c] of triangulateSimplePolygon(points.map((q) => ({ x: q.x, y: q.y })))) {
-    const ia = slot.get(key(a));
-    const ib = slot.get(key(b));
-    const ic = slot.get(key(c));
-    if (ia === undefined || ib === undefined || ic === undefined) return null;
-    area += Math.abs(cross(geometryAt(local, ia), geometryAt(local, ib), geometryAt(local, ic))) / 2;
-    out.push([ia, ib, ic]);
-  }
   const want = Math.abs(area2(local)) / 2;
-  return want > 0 && Math.abs(area - want) <= 1e-3 + want * 1e-7 ? out : null;
+  // Triangles from every corner meet the sides edge to edge. An outline with corners to spare (one halfway along a
+  // straight side) may not divide that way, so its cap leaves those out.
+  for (const everyCorner of [true, false]) {
+    const out: (readonly [number, number, number])[] = [];
+    let area = 0;
+    for (const [a, b, c] of triangulateSimplePolygon(points.map((q) => ({ x: q.x, y: q.y })), everyCorner)) {
+      const ia = slot.get(key(a));
+      const ib = slot.get(key(b));
+      const ic = slot.get(key(c));
+      if (ia === undefined || ib === undefined || ic === undefined) return null;
+      area += Math.abs(cross(geometryAt(local, ia), geometryAt(local, ib), geometryAt(local, ic))) / 2;
+      out.push([ia, ib, ic]);
+    }
+    if (everyCorner && out.length !== points.length - 2) continue;
+    if (want > 0 && Math.abs(area - want) <= 1e-3 + want * 1e-7) return out;
+  }
+  return null;
 }
 
 export interface SectionMesh {
@@ -583,28 +590,32 @@ function checkedMemberHole(el: BimElement, outline: readonly SectionPoint[]): Ch
   return hole;
 }
 
-/** Use the same material bands for clash and both mesh caps. Inner walls face
- * the opening. The near cap faces outwards, opposite the direction of sweep. */
+/** Close both ends round the opening. A cap's triangles use the two rings' own corners, so they meet the walls edge to
+ * edge and the body has no gaps. Inner walls face the opening. The near cap faces outwards, opposite the direction of
+ * sweep. Null when clash would have no pieces for the section (`holeConvexSections`), so no check misses a drawn body. */
 function closeHollowSection(outline: readonly SectionPoint[], hole: readonly SectionPoint[],
     positionsMm: number[], indices: number[], start: (q: SectionPoint) => number, end: (q: SectionPoint) => number): SectionMesh | null {
-  const pieces = holeConvexSections(outline, hole);
+  const o = geometryAt(outline, 0);
+  // Triangles are found from the first corner, so a plan far from the origin keeps its precision.
+  const corners = new Map<SectionPoint, SectionPoint>();
+  const local = (ring: readonly SectionPoint[]) => ring.map((q) => {
+    const near = { x: q.x - o.x, y: q.y - o.y };
+    corners.set(near, q);
+    return near;
+  });
+  const cap = holeConvexSections(outline, hole) && coverFace(local(outline), [local(hole)]);
   let a = hole.at(-1);
-  if (!pieces || !a) return null;
+  if (!cap || !a) return null;
   for (const b of hole) {
     const s0 = start(b), s1 = start(a), e1 = end(a), e0 = end(b);
     indices.push(s0, s1, e1, s0, e1, e0);
     a = b;
   }
-  for (const [first, second, ...rest] of pieces) {
-    if (!first || !second || !rest.length) return null;
-    const far0 = end(first), near0 = start(first);
-    let far1 = end(second), near1 = start(second);
-    for (const point of rest) {
-      const far2 = end(point), near2 = start(point);
-      indices.push(far0, far1, far2, near0, near2, near1);
-      far1 = far2;
-      near1 = near2;
-    }
+  const ring = cap.points.map((q) => geometryAt([corners.get(q)], 0));
+  const near = ring.map(start), far = ring.map(end);
+  const at = (ids: readonly number[], t: number) => geometryAt(ids, geometryAt(cap.triangles, t));
+  for (let t = 0; t + 2 < cap.triangles.length; t += 3) {
+    indices.push(at(far, t), at(far, t + 1), at(far, t + 2), at(near, t), at(near, t + 2), at(near, t + 1));
   }
   return { positionsMm, indices };
 }
