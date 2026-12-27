@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { open, type FileHandle } from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import { timedWork } from "@permitzip/bim-kernel";
 
 /**
@@ -177,7 +177,7 @@ class JsonBytes {
 export interface ReadSavedJsonOptions {
   /** Sees each piece as it is read; what it returns takes the piece's place. */
   readonly piece?: (value: unknown) => unknown;
-  /** Waited for between two pieces. Reading ends if it throws. */
+  /** Waited for after each piece, including the last. Reading ends if it throws. */
   readonly between?: () => Promise<void>;
   /** Bytes read at once, for tests. */
   readonly chunkBytes?: number;
@@ -186,17 +186,22 @@ export interface ReadSavedJsonOptions {
 /** What `JSON.parse` makes of the whole file, read piece by piece where `split` says. A file already open is left open. */
 export async function readSavedJson(file: string | FileHandle, split: JsonSplit, { piece = (value) => value, between, chunkBytes = CHUNK }: ReadSavedJsonOptions = {}): Promise<unknown> {
   const named = typeof file === "string";
-  const handle = named ? await open(file, "r") : file;
+  const handle = named ? await fs.open(file, "r") : file;
   try {
     const bytes = new JsonBytes(handle, named ? file : "The saved file", chunkBytes);
+    const readPiece = async (): Promise<unknown> => {
+      const value = piece(await bytes.value());
+      if (between) await between();
+      return value;
+    };
     const read = async (parts: JsonSplit | undefined): Promise<unknown> => {
       const first = parts && await bytes.peek();
       if (first === OPEN_LIST) {
         const list: unknown[] = [];
-        await bytes.items(async () => { list.push(piece(await bytes.value())); await between?.(); });
+        await bytes.items(async () => { list.push(await readPiece()); });
         return list;
       }
-      if (!parts || first !== OPEN_OBJECT) return piece(await bytes.value());
+      if (!parts || first !== OPEN_OBJECT) return readPiece();
       const members: [string, unknown][] = [];
       await bytes.members(async (key) => { members.push([key, await read(Object.hasOwn(parts, key) ? parts[key] : parts["*"])]); });
       return Object.fromEntries(members);
@@ -212,11 +217,12 @@ export async function readSavedJson(file: string | FileHandle, split: JsonSplit,
  * file without the first key is the value itself. Undefined when a later key is missing.
  */
 export async function readInsideSavedJson(file: string, inside: readonly string[], chunkBytes = CHUNK): Promise<unknown> {
-  const handle = await open(file, "r");
+  const handle = await fs.open(file, "r");
   try {
     const bytes = new JsonBytes(handle, file, chunkBytes);
     for (const [i, wanted] of inside.entries()) {
-      if (!await goTo(bytes, wanted)) return i === 0 ? await readSavedJson(file, {}, { chunkBytes }) : undefined;
+      // A save may have replaced the path since we opened it. Rewind the same file for a bare model.
+      if (!await goTo(bytes, wanted)) return i === 0 ? await readSavedJson(handle, {}, { chunkBytes }) : undefined;
     }
     return await bytes.value();
   } finally { await handle.close(); }
