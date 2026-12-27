@@ -5,6 +5,8 @@ export * from "./gain-inputs";
 export * from "./gain-schedules";
 export * from "./epjson/compiler";
 export * from "./epjson/curves-and-schedules";
+export * from "./epjson/run-input-refusal";
+export * from "./epjson/room-capacitance";
 export * from "./epjson/staged-unit-export";
 export * from "./epjson/ventilation-export";
 export * from "./epjson/hvac-topology";

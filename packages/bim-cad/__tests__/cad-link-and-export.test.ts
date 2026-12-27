@@ -620,6 +620,13 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
       expect(Math.min(wall.start.y, wall.end.y) - wall.thickness / 2).toBeGreaterThan(extents.max.y + searchRadiusMm);
       offCampus.push(wall.id);
     }
+    // G-459's roof stands on four walls of its own, farther north still.
+    for (const id of ["south", "east", "north", "west"].map((side) => `showcase-service-wall-${side}`)) {
+      const wall = showcase.elements[id];
+      if (wall?.kind !== "wall") throw new Error(`Missing G-459 wall ${id}`);
+      expect(Math.min(wall.start.y, wall.end.y) - wall.thickness / 2).toBeGreaterThan(extents.max.y + searchRadiusMm);
+      offCampus.push(wall.id);
+    }
     const wallIds = Object.values(showcase.elements)
       .filter((el) => el.kind === "wall" && !("deleted" in el && el.deleted))
       .map((el) => asElementId(el.id));

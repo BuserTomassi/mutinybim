@@ -30,14 +30,14 @@ function connector(from: PartConnector): Record<string, unknown> {
   return out;
 }
 
-/** Every text in some JSON: its words and its keys. */
-export function wordsIn(value: unknown, out: Set<string> = new Set()): Set<string> {
+/** Every text in some JSON: its words and, unless `keys` is false, its keys. */
+export function wordsIn(value: unknown, out: Set<string> = new Set(), keys = true): Set<string> {
   if (typeof value === "string") out.add(value);
-  else if (Array.isArray(value)) for (const v of value) wordsIn(v, out);
+  else if (Array.isArray(value)) for (const v of value) wordsIn(v, out, keys);
   else if (typeof value === "object" && value !== null) {
     for (const [key, v] of Object.entries(value)) {
-      out.add(key);
-      wordsIn(v, out);
+      if (keys) out.add(key);
+      wordsIn(v, out, keys);
     }
   }
   return out;

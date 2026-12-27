@@ -19,6 +19,7 @@ import { EXCLUDE_AVATARS } from "./showcase-avatars";
 import { EXCLUDE_DRIVABLE_PARTS } from "./showcase-drivable-parts";
 import { MOVES_GROUP } from "./showcase-moves";
 import { CARRY_GROUP } from "./showcase-carry";
+import { SERVICE_GROUP } from "./showcase-service";
 import { YARD_GROUP } from "./showcase-yard";
 import { DIGGER_GROUP } from "./showcase-digger";
 import { EXCLUDE_PLAYABLE_PARTS } from "./showcase-playable-parts";
@@ -92,6 +93,7 @@ export const EXCLUDE_SHOWCASE_STUDIES = {
     YARD_GROUP,
     CARRY_GROUP,
     DIGGER_GROUP,
+    SERVICE_GROUP,
   ],
 } as const;
 

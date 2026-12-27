@@ -6094,15 +6094,15 @@ Run it: `npm run example -- native-ceiling-hosts --showcase`, or paste it to an 
 
 ```ts
 // SPDX-License-Identifier: Apache-2.0
-/** Compare Showcase diffusers (M-101) and ceiling sensors (M-101's studio, M-701) with the ceilings on A-104. */
-import { checks, defineScript } from "@permitzip/bim-script";
+/** Compare Showcase diffusers (M-101), ceiling sensors (M-101's studio, M-701) and a recessed light (M-701) with their ceilings. */
+import { checks, defineScript, parts } from "@permitzip/bim-script";
 
 export default defineScript({
   kind: "report", reads: { all: true }, parameters: {},
   run(ctx) {
     const diffusers = ["sd-1", "sd-2", "sd-3", "sd-4"];
-    const sensors = ["os-b1", "m701-os-1"];
-    if (!ctx.model.find("clg-l1-studio") || ![...diffusers, ...sensors].every(id => ctx.model.find(id))) {
+    const sensors = ["os-b1", "m701-os-1"], light = "m701-lt-1";
+    if (!ctx.model.find("clg-l1-studio") || ![...diffusers, ...sensors, light].every(id => ctx.model.find(id))) {
       ctx.report("Open Showcase", "Use the Level 1 diffusers on M-101, the sensors in the studio and on M-701, and the ceiling plan on A-104.");
       return;
     }
@@ -6113,6 +6113,10 @@ export default defineScript({
     ctx.report("M-101 diffusers without a modeled ceiling", hosts(diffusers));
     // Their type's hosting is "ceiling". The studio's sensor is on one; OS-71 on M-701 is on its toilet room's. So neither is found.
     ctx.report("Ceiling sensors without a ceiling", hosts(sensors));
+    // A recessed light from the library is made for a ceiling too. A model that saved a blank copy of it gets the same answer, from "library".
+    const type = ctx.model.find(light);
+    if (type?.kind === "part") ctx.report("LT-71 mounts on", parts.hosting(ctx, type.typeId));
+    ctx.report("Recessed light without a ceiling", hosts([light]));
     // A light or device whose type has no hosting isn't guessed at, only counted.
     const all = checks.clashReport(ctx, { onlyRules: ["no-host"], detail: "summary" });
     // On a model with no ceilings the rule can't run at all. Its 0 findings then aren't a pass, and not_run says why.
@@ -11162,6 +11166,85 @@ export default defineScript({
         clearBeforeMm, unresolvedCount: unresolved.length,
       });
     }
+  },
+});
+```
+
+## Can anyone open the panels behind the screen
+
+Two of the same rooftop unit behind one screen, each with an access panel on hinges and a filter rack that slides out. Tries both where they stand and reports the room each needs, the room there is and what is in the way. One unit opens and the other can't.
+
+Run it: `npm run example -- room-to-open`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/room-to-open.ts`](../../packages/bim-script/examples/room-to-open.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Can anyone open the panels once the screen is up?
+ *
+ * Two of the same rooftop unit stand behind one screen. Each has an access
+ * panel on hinges and a filter rack that pulls out. The script tries both
+ * where they stand and says how much room each needs and how much there is.
+ *
+ * Move the screen, or give the units a hinge on the other side, and run it
+ * again. Run it: `npm run example -- room-to-open`.
+ */
+import { building, checks, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+const { mm } = units, inches = units.in;
+const IN = 25.4;
+
+/** 84 in. long, 48 in. deep, 42 in. high. The panel and the filters are on its long south side. */
+function rooftopUnit() {
+  const unit = parts.part("Rooftop unit", { type: "Side access", category: "mechanical_equipment" });
+  unit.instanceParam("panel", { label: "Access panel angle", kind: "angle", min: 0, max: 120, default: 0 });
+  unit.instanceParam("filters", { label: "Filter rack pulled out", kind: "length", min: 0, max: 22 * IN, default: 0 });
+  unit.box({ length: inches(84), width: inches(47), height: inches(42) }, { y: inches(0.5), id: "case" });
+  unit.box({ length: inches(30), width: inches(1), height: inches(36) }, { x: inches(-22), y: inches(-23.5), base: inches(3), id: "panel" });
+  unit.box({ length: inches(24), width: inches(22), height: inches(20) }, { x: inches(24), y: inches(-13), base: inches(10), id: "rack" });
+  unit.mechanism({
+    bodies: [{ id: "panel", name: "Access panel", features: ["panel"] }, { id: "rack", name: "Filter rack", features: ["rack"] }],
+    joints: [
+      { kind: "revolute", id: "hinge", name: "Panel hinge", parent: "ground", child: "panel", axis: { at: { x: -37 * IN, y: -24 * IN, z: 0 }, along: "z" }, value: { formula: "-panel" } },
+      { kind: "prismatic", id: "rails", name: "Filter rails", parent: "ground", child: "rack", axis: { at: { x: 0, y: 0, z: 0 }, along: "y" }, value: { formula: "-filters" } },
+    ],
+    closures: [],
+  });
+  const between = (param: string, open: number) => [{ name: "Shut", action: "Shut", values: { [param]: 0 } }, { name: "Open", action: "Open", values: { [param]: open } }];
+  unit.interaction({ id: "panel", name: "The access panel", trigger: "use", body: "panel", seconds: 0.8, states: between("panel", 90) });
+  unit.interaction({ id: "filters", name: "The filter rack", trigger: "use", body: "rack", seconds: 0.8, states: between("filters", 22 * IN) });
+  return unit;
+}
+
+export default defineScript({
+  kind: "layout",
+  notes: { publicNote: "Tried the access panel and the filter rack of two rooftop units behind a screen, and measured the room each needs." },
+  // Anything in the model could be in the way.
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const roof = building.level(ctx, { name: "Service roof", elevation: units.ft(60) });
+    const at = (x: number, y: number) => ({ x: inches(x), y: inches(y) });
+    const screen = parts.part("Roof screen", { type: "24 ft x 6 ft", category: "generic" });
+    screen.box({ length: units.ft(24), width: inches(4), height: units.ft(6) });
+    ctx.edit({ type: "save_part_types", types: [{ typeId: "example.service-unit", definition: rooftopUnit().build() }, { typeId: "example.roof-screen", definition: screen.build() }] });
+
+    // The screen's near face is at y = 0. The first unit stands 40 in. off it, the second 14 in.
+    equipment.place(ctx, { level: roof, type: "example.roof-screen", mark: "the screen", at: at(120, -2) });
+    const placed = [["RTU-1", 50, 40], ["RTU-2", 180, 14]].map(([mark, x, gap]) =>
+      equipment.place(ctx, { level: roof, type: "example.service-unit", mark: String(mark), at: at(Number(x), Number(gap) + 24) }));
+
+    // One list, one reading of the model.
+    const answers = await checks.uses(ctx, placed.flatMap((unit) => [{ part: unit, use: "panel" }, { part: unit, use: "filters" }]));
+    for (const { partId, use, state, needsMm, hasMm, inTheWay, notChecked, says } of answers) {
+      ctx.report(`${partId === placed[0]?.id ? "RTU-1" : "RTU-2"} ${use}`, {
+        // "blocked" and "clear" are proven. "not-proven" is neither: notChecked says what couldn't be read.
+        state, says, needsMm: Math.round(needsMm ?? 0), hasMm: hasMm === null ? null : Math.round(hasMm), inTheWay: inTheWay.map((o) => o.obstacleId), notChecked: [...notChecked],
+      });
+    }
+    // Would someone fit between RTU-1 and the screen, and does the panel open onto them?
+    const [person] = await checks.uses(ctx, [{ part: placed[0] ?? "", use: "panel", person: { at: { x: inches(20), y: mm(500) } } }]);
+    ctx.report("Standing at RTU-1", { reaches: person?.person?.reaches ?? null, standsIn: [...person?.person?.standsIn ?? []], opensOntoThemAt: person?.person?.meetsAt ?? null });
+    ctx.label("Room to open two rooftop units behind a screen");
   },
 });
 ```
@@ -22915,6 +22998,70 @@ export default defineScript({
 });
 ```
 
+## Fill a planting bed at a set spacing
+
+An L-shaped groundcover bed with a hole and a palm, a preview of ornamental grass at 3 ft triangular spacing with an 18 in. edge setback and a path kept clear, then the plants themselves with their plant schedule values, and a second run that places nothing.
+
+Run it: `npm run example -- planting-layout`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/planting-layout.ts`](../../packages/bim-script/examples/planting-layout.ts).
+
+```ts
+/**
+ * Fill one planting bed at a set spacing, look at the places first, then plant them.
+ *
+ * `civil.plantingLayout` works on one bed the script names: a landscape bed zone or a slab, here a
+ * `civil.groundcover` area with a hole in it. The spacing, the edge setback and the pattern are the script's own;
+ * the helper knows no planting rule. Without `create: true` it changes nothing and returns every place.
+ *
+ * With `create: true` the plants are ordinary `civil.plant` parts carrying the plant schedule's values, so they
+ * appear in the schedule. Each id comes from the bed, the plant, the row and the column. Running it again places
+ * nothing twice: a place with a plant closer than one spacing reports as taken.
+ *
+ * Run it: `npm run example -- planting-layout`.
+ */
+import { building, civil, defineScript, units } from "@permitzip/bim-script";
+
+const ft = units.ft;
+const at = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {
+    plant: { type: "boolean", default: true, label: "Place the plants (off: preview only)" },
+  },
+  run(ctx, p) {
+    ctx.note({ publicNote: "Lay out ornamental grass in an entry bed around a tree and a path." });
+    const level = building.level(ctx, { name: "Level 1", elevation: ft(0) });
+    // An L-shaped bed with a hole for a utility box.
+    const bed = civil.groundcover(ctx, {
+      level, id: "entry-bed", species: "Asiatic jasmine",
+      points: [at(0, 0), at(30, 0), at(30, 10), at(12, 10), at(12, 24), at(0, 24)],
+      holes: [[at(4, 14), at(8, 14), at(8, 18), at(4, 18)]],
+    });
+    // One tree already stands in the bed, and a 4 ft path crosses its east end.
+    civil.plant(ctx, { species: "foxtail_palm", level, at: at(6, 6), onSlab: bed, id: "entry-palm", mark: "FP-1" });
+    const layout = {
+      bed,
+      plant: { species: "ornamental_grass", plantHeight: ft(3), mark: "MC" },
+      spacing: ft(3),
+      edgeSetback: ft(1.5),
+      pattern: "triangular",
+      exclusions: [[at(22, -1), at(26, -1), at(26, 11), at(22, 11)]],
+      maxPlants: 100,
+      schedule: { container: "#3 Cont." },
+    } as const;
+
+    const preview = civil.plantingLayout(ctx, layout);
+    ctx.report("Preview", { fits: preview.count, open: preview.open, taken: preview.places.filter((q) => q.status === "taken").map((q) => ({ place: q.id, takenBy: q.takenBy })) });
+    if (!p.plant) return;
+
+    const planted = civil.plantingLayout(ctx, { ...layout, create: true });
+    const again = civil.plantingLayout(ctx, { ...layout, create: true });
+    ctx.report("Planted", { placed: planted.created.length, placedByASecondRun: again.created.length, open: again.open });
+  },
+});
+```
+
 ## Pool, fountain and pond with water materials
 
 A pool (a recessed tiled floor under a slab of civil.water_pool at its water line), a raised fountain basin (civil.water_fountain) and a pond (civil.water_pond over a gravel bottom, banked by a lawn), a plan deep enough to show the pool floor and the water symbol, and a realistic view that sees through the pool to its tile.
@@ -23670,6 +23817,61 @@ export default defineScript({
     const plan = documents.planView(ctx, {
       level, name: "Spot elevations relative to project zero", scale: 48, discipline: "civil",
       crop: { from: { x: ft(290), y: ft(-10) }, to: { x: ft(352), y: ft(40) } },
+    });
+    documents.place(ctx, sheet, plan, { x: units.mm(400), y: units.mm(285) });
+  },
+});
+```
+
+## Bucket cuts in a pad, with truck loads
+
+Builds a proposed pad, cuts four bucket bites out of it, totals the in-place and loose volume and the truck loads, and prints the pad's contours on a civil plan (C-112).
+
+Run it: `npm run example -- civil-bucket-cut`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/civil-bucket-cut.ts`](../../packages/bim-script/examples/civil-bucket-cut.ts).
+
+```ts
+/**
+ * Four bucket bites taken out of a proposed pad, with their truck loads.
+ *
+ * Each bite is 6 ft by 9 ft and tapers to 4.5 ft deep at its centre, so it
+ * holds 3 cubic yards in place. The pad's contours show the cuts on sheet
+ * C-112, and the report totals what was hauled. A bite over a pipe, or over
+ * missing ground, stops the script.
+ *
+ * Run it: `npm run example -- civil-bucket-cut`.
+ */
+import { building, civil, defineScript, documents, units } from "@permitzip/bim-script";
+
+const ft = units.ft;
+
+export default defineScript({
+  kind: "layout",
+  // The cut stops at pipes, so the script has to read all of them.
+  reads: { levels: true, kinds: ["civil.grading_surface", "run_segment", "run_fitting", "part"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Cut four bucket bites out of a pad and total the truck loads on C-112." });
+    ctx.label("Cut four bucket bites out of a proposed pad and report the haul");
+    const level = building.level(ctx, { id: "bucket-demo-site", name: "Bucket cut site", elevation: ft(0) });
+
+    // A synthetic pad 400 ft east of the model origin, falling 1 ft to the south.
+    const corner = (x: number, y: number, elevation: number) => ({ x: ft(x), y: ft(y), elevation: ft(elevation) });
+    const pad = civil.buildGradingSurface(ctx, {
+      id: "gs-bucket-demo", name: "Bucket demo pad", role: "proposed", level, featureLineIds: [],
+      spotPoints: [corner(400, 0, 100), corner(440, 0, 100), corner(440, 30, 101), corner(400, 30, 101)],
+    });
+
+    // Made-up site figures. Use your own soil's and your own truck's.
+    const haul = { swellLow: 1.2, swellHigh: 1.35, bankKgPerM3: 1780, payloadKg: 10000, bodyM3: 7.6 };
+    for (const x of [411, 417, 423, 429]) {
+      civil.bucketCut(ctx, { surfaceId: pad, at: { x: ft(x), y: ft(15) }, width: ft(6), length: ft(9), depth: ft(4.5), label: "Footing pad", haul });
+    }
+    ctx.report("Haul", ctx.read("civil.grading_surfaces"));
+
+    const sheet = documents.sheet(ctx, { number: "C-112", name: "Bucket Cuts", discipline: "civil", group: "Civil" });
+    const plan = documents.planView(ctx, {
+      level, name: "Pad after four bucket bites", scale: 48, discipline: "civil",
+      crop: { from: { x: ft(396), y: ft(-4) }, to: { x: ft(444), y: ft(34) } },
     });
     documents.place(ctx, sheet, plan, { x: units.mm(400), y: units.mm(285) });
   },
@@ -35216,6 +35418,58 @@ function report(ctx: ScriptContext): void {
 }
 ```
 
+## Print parts on a floor in a shaded 3D view
+
+Three equipment mats on a 60 x 40 ft floor, on a sheet in a 3D view shaded with edges. Each mat prints whole on the floor, and Print Proof reports no faces_unordered finding.
+
+Run it: `npm run example -- shaded-3d-order`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/shaded-3d-order.ts`](../../packages/bim-script/examples/shaded-3d-order.ts).
+
+```ts
+/**
+ * Mats on a big floor, in a shaded 3D view on a sheet.
+ *
+ * Three equipment mats lie on a 60 x 40 ft floor. The floor reaches both
+ * nearer and farther than each mat, and every mat still prints whole on top
+ * of it: in a filled 3D view, what is nearer covers what is farther wherever
+ * two faces overlap. The script renders the sheet, then proofs it. A
+ * `faces_unordered` finding there would mean too many surfaces pass through
+ * each other to put in order.
+ *
+ * Run it: `npm run example -- shaded-3d-order`, or paste it to an assistant
+ * connected to the MutinyBIM tool server ("run this script").
+ */
+import { building, defineScript, documents, equipment, parts, units } from "@permitzip/bim-script";
+
+const { ft, in: inch } = units;
+// Clear of the Showcase campus.
+const at = (x: number, y: number) => ({ x: ft(1900 + x), y: ft(2100 + y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { name: "Level 1", elevation: ft(0) });
+    const floor = building.floor(ctx, { level, points: [at(0, 0), at(60, 0), at(60, 40), at(0, 40)], thickness: inch(6), id: "mat-floor" });
+    const mat = parts.part("Equipment mat", { type: "20 x 12 ft", category: "generic", hosting: "free" });
+    mat.box({ length: ft(20), width: ft(12), height: inch(2) }, { x: ft(0), y: ft(0), base: ft(0) });
+    ctx.edit({ type: "save_part_types", label: "Equipment mat", types: [{ typeId: "project.equipment-mat", definition: mat.build() }] });
+    const mats = [at(14, 11), at(14, 29), at(44, 20)].map((p, i) =>
+      equipment.place(ctx, { level, type: "project.equipment-mat", at: p, height: ft(0), rotationDeg: i === 2 ? 90 : 0, id: `equipment-mat-${i + 1}`, mark: `MT-${i + 1}` }).id);
+
+    const view = documents.view3d(ctx, { name: "Mats from the south-west", lookFrom: "south_west", projection: "orthographic", showCropBox: false, fitElements: [floor, ...mats] });
+    documents.setView(ctx, view, { visualStyle: "shaded_edges", discipline: "architecture" });
+    const sheet = documents.sheet(ctx, { number: "A-951", name: "Equipment mats", discipline: "architecture" });
+    documents.place(ctx, sheet, view, { x: units.mm(400), y: units.mm(300) }, 64);
+    documents.renderSheet(ctx, sheet, { label: "Mats, shaded with edges", maxPx: 1400 });
+    const proof = documents.proofSheet(ctx, sheet);
+    ctx.report("Shaded view", { view, mats: mats.length, unordered: proof.counts.faces_unordered });
+    ctx.note({ publicNote: "Three equipment mats on a floor, printed in a shaded 3D view with each mat whole." });
+    ctx.label("Shaded 3D view of mats on a floor");
+  },
+});
+```
+
 ## Printed 3D views of floors, roofs and ceilings
 
 Draws a two-storey building with a Level 2 floor that overhangs the walls and has a stair hole and a pipe chase in line with it, a gable roof, a Level 1 ceiling and two partitions, then saves and renders two 3D views: from the south-west, and Level 2 cut 4 ft above its floor from above. The floor, roof and ceiling print as solids: their edges print and they hide what is behind them, so the partition under the floor is hidden and the one under the stair hole shows through it. The floor prints as one body, with no line between its two openings. The Level 2 walls run up to the roof and the south wall has a door and a window: each wall face prints as one, with no line over or under an opening or down from the ridge.
@@ -36877,6 +37131,12 @@ Run it: `npm run example -- staged-unit-run`, or paste it to an assistant connec
  * published tables and its sequence of operation. A setting nobody states stops
  * the run, and the message names it. Nothing is filled in.
  *
+ * A room holds more heat and moisture than its air: furniture, books and
+ * finishes store both, and slow its swings. `roomCapacitance` states how much,
+ * as multiples of what the air alone holds. Left out, a staged run assumes the
+ * least published for furnished rooms and says so. Compressor starts depend on
+ * it most, so this script asks for a second run with more in the rooms.
+ *
  * With `writeback: true`, `thermal.stagedRunResult` reads the run back: hours
  * in each mode, starts per hour, room temperature and humidity, unmet hours,
  * and outdoor air against the need. `thermal.placeStagedRunChart` draws it.
@@ -36914,9 +37174,11 @@ export default defineScript({
   parameters: {
     humidity_setpoint: { type: "number", label: "Room humidity that starts reheat, %", default: 55 },
     minimum_on: { type: "number", label: "Least time a compressor runs, s", default: 240 },
+    room_heat: { type: "number", label: "Heat a room holds, times its air's", default: 3 },
+    room_moisture: { type: "number", label: "Moisture a room holds, times its air's", default: 10 },
     minimum_off: { type: "number", label: "Least time a compressor stays off, s", default: 300 },
   },
-  run(ctx, { humidity_setpoint, minimum_on, minimum_off }) {
+  run(ctx, { humidity_setpoint, minimum_on, minimum_off, room_heat, room_moisture }) {
     // A model with no weather yet gets a made-up site; one with its own keeps it.
     if (thermal.compileEpJson(ctx, { includeEpJson: false }).summary.defaultDesignDays) {
       building.setSiteLocation(ctx, {
@@ -36970,15 +37232,23 @@ export default defineScript({
 
     // 4. The energy model in whole stages. It throws, and says what is missing, if a setting isn't stated.
     const stagedUnits = ["RTU-S1"];
-    const { summary } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, includeEpJson: false });
+    // The meeting room has chairs and a table, the office also has files. Say where your own numbers are from.
+    const roomCapacitance = {
+      heat: room_heat, moisture: room_moisture, source: "example values, the least published for furnished rooms",
+      rooms: { S102: { heat: room_heat + 2, source: "example value for an office with files" } },
+    };
+    const { summary } = thermal.compileEpJson(ctx, { hvacMode: "auto", stagedUnits, roomCapacitance, includeEpJson: false });
     const [staged] = summary.stagedUnits?.units ?? [];
     if (!summary.valid || !staged) throw new Error(`RTU-S1 isn't staged in the energy model: ${JSON.stringify(summary.validationErrors)}`);
     ctx.report("Settings used", staged.controls.map((c) => ({ setting: c.label, value: c.text, from: c.from })));
+    const held = summary.roomCapacitance;
+    if (held) ctx.report("Heat and moisture rooms hold, times their air's", [{ room: "Every other room", heat: held.heat.multiple, moisture: held.moisture.multiple, from: held.heat.from }, ...held.rooms.map((r) => ({ room: r.label, heat: r.heat.multiple, moisture: r.moisture.multiple, from: r.heat.from }))]);
     ctx.report("Not stated, and what the run did", staged.gaps);
     ctx.report("What the simulation leaves out", staged.limits);
 
-    // 5. Runs on a host with an EnergyPlus worker: in whole stages, and the ordinary way to compare.
-    thermal.runEnergyPlus(ctx, { label: "RTU-S1 in whole stages", hvacMode: "auto", stagedUnits, writeback: false });
+    // 5. Runs on a host with an EnergyPlus worker: in whole stages, again with twice the heat in the rooms, and the ordinary way to compare.
+    thermal.runEnergyPlus(ctx, { label: "RTU-S1 in whole stages", hvacMode: "auto", stagedUnits, roomCapacitance, writeback: false });
+    thermal.runEnergyPlus(ctx, { label: "RTU-S1 in whole stages, fuller rooms", hvacMode: "auto", stagedUnits, roomCapacitance: { heat: room_heat * 2, moisture: room_moisture, source: "trial: twice the heat" }, writeback: false });
     thermal.runEnergyPlus(ctx, { label: "RTU-S1, load met exactly", hvacMode: "auto", writeback: false });
 
     // 6. Charts that fill in when a run is saved, and say so until then.
