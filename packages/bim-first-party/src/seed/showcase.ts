@@ -4319,7 +4319,7 @@ function buildShowcase(modelId: string): ModelState {
           const result = reading.s === "minutes" ? reading.minutes + " minutes" : reading.s === "no_unit" ? "no unit" : reading.s;
           return { runs: [{ text: source + " = " + result }] };
         }),
-        { runs: [{ text: "Run fire-rating-durations for the door example." }] },
+        { runs: [{ text: "Run fire-rating-durations to add these four doors. The door schedule prints the first three as 1-hour and keeps 90 as typed." }] },
       ],
     },
     {
