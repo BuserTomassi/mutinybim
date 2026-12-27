@@ -105,5 +105,23 @@ it('says why there is no preview, or that nothing would convert', async () => {
   unmount()
   mount({ progress: { ...finished, report: { ...report, converted: 0, classes: report.classes.slice(2), stayLinked: 2 } } })
   fireEvent.click(await previewButton())
-  expect(await screen.findByText(/Nothing in this linked model would convert/, {}, { timeout: 8000 })).toBeVisible()
+  expect(await screen.findByText('Nothing in this linked model would convert.', {}, { timeout: 8000 })).toBeVisible()
+  expect(screen.queryByText(/Some pipes/)).toBeNull()
+})
+
+it('points to the proposal report when every pipe needs a choice before a branch can be made', async () => {
+  const pipes = {
+    ...report, converted: 0, stayLinked: 1, levelsAdded: [], notes: [], summary: 'One pipe stays linked.',
+    classes: [{ classId: 'pipe', label: 'Pipe', converted: 0, linked: [{ reason: 'choose a size', count: 1 }] }],
+    pipeSizeReview: { total: 1, groups: [{
+      id: 'half', product: 'Copper', nominalMm: 12.7, outsideMm: 15.875, minDrawnMm: 12.7, maxDrawnMm: 12.7,
+      count: 1, planned: 0, reviewed: false, examples: [],
+    }] },
+  }
+  const { start } = mount({ progress: { ...finished, report: pipes } })
+  fireEvent.click(await previewButton())
+  const shown = await screen.findByRole('region', { name: 'Preview of what converts' }, { timeout: 8000 })
+  expect(within(shown).getByText(/Select “Open as my branch” to choose in the report, even if no branch is created/)).toBeVisible()
+  expect(openButton()).toBeEnabled()
+  expect(start).not.toHaveBeenCalled()
 })

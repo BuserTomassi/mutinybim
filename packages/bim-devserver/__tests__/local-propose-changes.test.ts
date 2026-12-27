@@ -237,8 +237,13 @@ describe('Propose changes in the local demo', () => {
       const before = await s.host.main.sequencer.head();
       const agreement = async () => proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
       const agreementVersion = await agreement();
+      const asked = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      const predicted = await finished(s, referenceId, asked.runId);
+      expect(predicted).toMatchObject({ status: 'done', branchId: null, report: { converted: 0 } });
       const { runId } = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'As drawn' })).body);
       const first = await finished(s, referenceId, runId);
+      expect(first).toMatchObject({ status: 'failed', branchId: null, report: { converted: 0 } });
+      expect(first.report?.pipeSizeReview).toEqual(predicted.report?.pipeSizeReview);
       const half = first.report?.pipeSizeReview?.groups.find(g => g.nominalMm === 12.7);
       expect(half).toMatchObject({ outsideMm: 15.875, reviewed: false, planned: 0 });
       if (!half) throw new Error('Missing review group');
@@ -666,13 +671,17 @@ describe('Propose changes in the local demo', () => {
     expect(readerOutcome({ ...none, answer: { ok: false, message: 'Its own reason.' } })).toEqual({ error: 'Its own reason.' });
   });
 
-  /** Walls, a level duct, and six ducts at slopes the model's own rules refuse when they land. */
-  function wallsAndRefusedDucts(): typeof IFC {
+  /** Six ducts refused on landing, optionally with four walls and a level duct that convert. */
+  function refusedDucts(withConvertibleItems = false): typeof IFC {
     const t = IfcText.start('mm');
     t.storey('Level 1', 0);
-    for (let i = 0; i < 4; i++) t.wall('Level 1', `Wall ${i + 1}`, [0, i * 2000], 6000, 200, 3000);
+    if (withConvertibleItems) {
+      for (let i = 0; i < 4; i++) t.wall('Level 1', `Wall ${i + 1}`, [0, i * 2000], 6000, 200, 3000);
+    }
     const system = t.system('Supply Air 1', 'AIRCONDITIONING');
-    const ducts = [0, 0.15, 0.16, 0.17, 0.18, 0.19, 0.2].map((rise, i) => {
+    const slopes = [0.15, 0.16, 0.17, 0.18, 0.19, 0.2];
+    if (withConvertibleItems) slopes.unshift(0);
+    const ducts = slopes.map((rise, i) => {
       const n = Math.hypot(1, rise);
       return t.product('Level 1', 'IFCDUCTSEGMENT', `Duct ${i}`, [i * 4000, 14_000, 2800], t.body([t.extrude(t.circle(100), 3000, t.axis3([0, 0, 0], [1 / n, 0, rise / n], [0, 1, 0]))]), '.FLEXIBLESEGMENT.');
     });
@@ -696,7 +705,7 @@ describe('Propose changes in the local demo', () => {
     const { reader, count } = countedReader();
     const s = await serve(dir, reader, { chunkSize: 3 });
     try {
-      const { referenceId } = await link(s, true, undefined, wallsAndRefusedDucts());
+      const { referenceId } = await link(s, true, undefined, refusedDucts(true));
       await s.linked.linkedModels.update!({ projectId, referenceId, patch: { disciplines: ['architecture', 'mechanical'] } });
       const before = await s.host.main.sequencer.head();
       const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
@@ -723,6 +732,28 @@ describe('Propose changes in the local demo', () => {
       const again = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Shell 2' })).body);
       expect((await finished(s, referenceId, again.runId)).status).toBe('done');
       expect(count.reads).toBe(2);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('previews zero conversions when a proposal makes a branch but every duct is refused on landing', async () => {
+    const s = await serve(dir, inProcessReader, { chunkSize: 3 });
+    try {
+      const { referenceId } = await link(s, true, undefined, refusedDucts());
+      await s.linked.linkedModels.update!({ projectId, referenceId, patch: { disciplines: ['mechanical'] } });
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const asked = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      const predicted = await finished(s, referenceId, asked.runId);
+      expect(predicted).toMatchObject({ status: 'done', branchId: null, report: { converted: 0, stayLinked: 6 } });
+      expect(predicted.report?.classes.flatMap((c) => c.linked)).toContainEqual({ reason: 'the model refused the conversion', count: 6 });
+      expect(await s.host.registry.list(projectId)).toEqual([]);
+
+      const made = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Ducts' })).body);
+      const actual = await finished(s, referenceId, made.runId);
+      expect(actual).toMatchObject({ status: 'done', branchId: expect.any(String), report: { converted: 0, stayLinked: 6 } });
+      expect(actual.report?.classes).toEqual(predicted.report?.classes);
+      expect(await s.host.registry.list(projectId)).toContainEqual(expect.objectContaining({ branchId: actual.branchId }));
     } finally {
       await s.close();
     }

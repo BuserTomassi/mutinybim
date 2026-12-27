@@ -164,7 +164,7 @@ export const PROPOSE_WORDS = {
   previewHint: "See what would become editable, and what would stay linked and why, before you make a branch.",
   previewing: "Reading the linked model. No branch is made.",
   previewNote: "Checked against Main as it is now. No branch was made.",
-  previewNothing: "Nothing in this linked model would convert, so there is no branch to open.",
+  previewNothing: "Nothing in this linked model would convert.",
   converting: "Converting the linked model…",
   landing: (landed: number, total: number) => `Adding to your branch: ${landed.toLocaleString()} of ${total.toLocaleString()}`,
   stop: "Stop",

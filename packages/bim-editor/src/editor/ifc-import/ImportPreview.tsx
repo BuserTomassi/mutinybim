@@ -148,7 +148,7 @@ function PreviewReport({ report }: { readonly report: ImportReportView }) {
         </ScrollArea>
       )}
       {report.levelsAdded.length > 0 && <p className="text-muted-foreground">New levels: {report.levelsAdded.join(', ')}.</p>}
-      {choices && <p className="text-muted-foreground">Some pipes stay linked until you choose their size or material. You can choose in the report once the branch is made.</p>}
+      {choices && <p className="text-muted-foreground">Some pipes need a size or material choice. Select “{PROPOSE_WORDS.start}” to choose in the report, even if no branch is created.</p>}
       {report.notes.length > 0 && (
         <details className="text-xs" open={report.notes.length <= 5}>
           <summary className="cursor-pointer font-medium">{report.notes.length} import {report.notes.length === 1 ? 'note' : 'notes'}</summary>
