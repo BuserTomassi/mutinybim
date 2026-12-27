@@ -11,7 +11,7 @@ import { loadClasses } from "./catalog/load-classes";
 import { NEC_DEMAND_METHODS, demandChoiceProblem, electricalRulesForProfile, necElectricalRules, necRulesFor, profileElectricalRules, type NecDemandMethod } from "./calc/aggregation-rules";
 import { proposeFeederType } from "./calc/feeder-type";
 import { electricalCheck, nodesBelow } from "./connections/check";
-import { ElectricalLoadEngine, hasIncompleteLoad, type ElectricalNodeReport, vaPerAmp } from "./connections/engine";
+import { ElectricalLoadEngine, hasIncompleteLoad, missingLoadText, type ElectricalNodeReport, vaPerAmp } from "./connections/engine";
 import { deviceLoad, distributionEquipment } from "./connections/panel";
 import { connectedLoadFacts } from "./planned-row-facts";
 import { planRebalance } from "./connections/rebalance";
@@ -356,8 +356,9 @@ function loadsRead(model: ModelState, input: unknown) {
   if (!report) return { refused: `${parsed.data.panel} has no load report.` };
   // Retain the recorded breakdown for diagnosis, but never present it as a usable total.
   // Shared upstream capacity can be unknown even when this panel's own demand is complete.
+  const gaps = missingLoadText(report.capacity.missing);
   const partial = hasIncompleteLoad(report)
-    ? `Recorded loads only. ${report.name} has incomplete loads. Check its circuits and downstream feeders before sizing.`
+    ? `Recorded loads only. ${report.name} has incomplete loads. Check its circuits and downstream feeders before sizing.${gaps ? ` ${gaps}.` : ""}`
     : null;
   const outsideNec = own?.used ? modelCodeOutsideNec(model) : null;
   const codeNote = outsideNec
