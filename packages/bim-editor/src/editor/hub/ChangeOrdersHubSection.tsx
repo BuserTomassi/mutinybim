@@ -21,6 +21,7 @@ import {
   FilePlus2,
   Focus,
   Lock,
+  Ruler,
   ShieldCheck,
   XCircle,
 } from 'lucide-react'
@@ -156,6 +157,8 @@ interface HubProps {
   /** How the list stands; `orders` is empty unless it is ready. */
   loadState?: HubLoadState
   onOrdersChanged: () => void
+  /** Open the window that measures a change (since a version, or a branch against Main) and prices it. */
+  onMeasureChange?: () => void
   onShowInModel: (elementIds: readonly string[], label: string) => void
   onFocusRecord: (section: ProjectHubSection, recordId: string) => void
 }
@@ -175,6 +178,7 @@ function ProjectOrders({
   canOpen = false,
   loadState = READY,
   onOrdersChanged,
+  onMeasureChange,
   onShowInModel,
   onFocusRecord,
 }: HubProps) {
@@ -336,6 +340,12 @@ function ProjectOrders({
             <FilePlus2 className="size-3.5" data-icon="inline-start" />
             {composerOpen ? 'Close Form' : 'New PCO / ASR'}
           </Button>
+          {onMeasureChange ? (
+            <Button size="sm" variant="outline" onClick={onMeasureChange} data-testid="co-measure-change">
+              <Ruler className="size-3.5" data-icon="inline-start" />
+              Measure from the model
+            </Button>
+          ) : null}
         </div>
       </div>
 
