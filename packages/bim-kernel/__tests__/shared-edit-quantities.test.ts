@@ -20,6 +20,8 @@ import {
   type ModelState,
   type QuantityDelta,
 } from "../src";
+import { contribute, definePack, PACK_CONTRACT_VERSION, PackSet, withPackSet } from "../src/packs";
+import { RATING_KIND_POINT, type RatingKindRow } from "../src/registry/rating-kind-point";
 import { historyOf, rng, type Step } from "./o8-fixtures";
 import { commit, FT, levelRecord, modelOf, openingRecord, typeRecord, wallRecord } from "./q7-fixtures";
 
@@ -99,10 +101,35 @@ describe("a carried takeoff equals a fresh one", () => {
     expect(rows(quantityDeltasBetween(moved, added, ["L15"], { all: true })).find((r) => r.measure === "qto.length")?.delta).toBe(-3);
   });
 
-  it("when a door is added to a wall that bounds a space", () => {
+  function boundedRoom(): Elements {
     const outline = [{ x: 0, y: 0 }, { x: 10 * FT, y: 0 }, { x: 10 * FT, y: 10 * FT }];
     const space = record({ id: "s", kind: "space", number: "s", name: "s", ceilingHeightMm: 3000, bounds: { kind: "bounded", levelId: "lvl-1", outline, boundary: [{ elementId: "w1", start: outline[0], end: outline[1] }] }, origin: { kind: "manual" } });
-    const start = modelOf([levelRecord(), wallType(100), wall("w1"), space]).elements;
+    return modelOf([levelRecord(), wallType(100), wall("w1"), space]).elements;
+  }
+
+  it("remeasures a bounded space when only the wall type gains or loses a rating", () => {
+    const rating: RatingKindRow = {
+      id: "zztest.resistance", label: "Resistance", unit: "hour", parameterKeys: ["zztest.hours"],
+      read(el, elements) {
+        const type = "typeId" in el && typeof el.typeId === "string" ? elements[el.typeId] : undefined;
+        const hours = type && "values" in type ? (type.values as Record<string, unknown> | undefined)?.["zztest.hours"] : undefined;
+        return typeof hours === "number" ? hours : null;
+      },
+    };
+    const set = PackSet.create([definePack({ id: "zztest", name: "Ratings", version: "1.0.0", kernel: `^${PACK_CONTRACT_VERSION}` }, [contribute(RATING_KIND_POINT, [rating])])]);
+    withPackSet(set, () => {
+      const key = "qto.boundary.rated_length";
+      const start = boundedRoom();
+      const rated = edit(start, { t: typeRecord("t", "Partition", { values: { "qto.unit_mass": 100, "zztest.hours": 1 } }) });
+      expect(total(rated, key)).toBeCloseTo(3.048);
+      const deltas = quantityDeltasBetween(start, rated, ["t"], { all: true });
+      expect(deltas.find((d) => d.measure === key)?.delta).toBeCloseTo(3.048);
+      expect(total(edit(rated, { t: wallType(100) }), key)).toBe(0);
+    });
+  });
+
+  it("when a door is added to a wall that bounds a space", () => {
+    const start = boundedRoom();
     const after = edit(start, { d: openingRecord("d", "w1", "door", 3 * FT, 7 * FT) });
     expect(total(after, "qto.boundary.door_count")).toBe(1);
     expect(lines(after)).toEqual(lines({ ...after }));
