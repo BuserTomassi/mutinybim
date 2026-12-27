@@ -76,7 +76,7 @@ function heldReader() {
   return { reader, calls };
 }
 
-async function serve(dir: string, read: LinkedReader, options: { readonly chunkSize?: number; readonly keepFinishedRuns?: number; readonly afterSubmit?: () => Promise<void> } = {}) {
+async function serve(dir: string, read: LinkedReader, options: { readonly chunkSize?: number; readonly keepFinishedRuns?: number; readonly keepReadingMs?: number; readonly afterSubmit?: () => Promise<void> } = {}) {
   const host = await InMemoryBranchHost.start({ ...hostModel(), modelId: projectId } as ModelState);
   const store = new LocalLinkedModels({ dir, servesProject: (id) => id === projectId, convert: fakeConverter });
   const proposals = new LocalProposals({
@@ -664,6 +664,126 @@ describe('Propose changes in the local demo', () => {
     expect(readerOutcome({ ...none, code: null, signal: 'SIGKILL' })).toEqual({ error: expect.stringMatching(/ran out of memory/) });
     expect(readerOutcome({ ...none, stopped: 'Stopped.', code: null, signal: 'SIGKILL' })).toEqual({ error: 'Stopped.' });
     expect(readerOutcome({ ...none, answer: { ok: false, message: 'Its own reason.' } })).toEqual({ error: 'Its own reason.' });
+  });
+
+  /** Walls, a level duct, and six ducts at slopes the model's own rules refuse when they land. */
+  function wallsAndRefusedDucts(): typeof IFC {
+    const t = IfcText.start('mm');
+    t.storey('Level 1', 0);
+    for (let i = 0; i < 4; i++) t.wall('Level 1', `Wall ${i + 1}`, [0, i * 2000], 6000, 200, 3000);
+    const system = t.system('Supply Air 1', 'AIRCONDITIONING');
+    const ducts = [0, 0.15, 0.16, 0.17, 0.18, 0.19, 0.2].map((rise, i) => {
+      const n = Math.hypot(1, rise);
+      return t.product('Level 1', 'IFCDUCTSEGMENT', `Duct ${i}`, [i * 4000, 14_000, 2800], t.body([t.extrude(t.circle(100), 3000, t.axis3([0, 0, 0], [1 / n, 0, rise / n], [0, 1, 0]))]), '.FLEXIBLESEGMENT.');
+    });
+    t.assign(system, ducts);
+    return Buffer.from(t.text());
+  }
+
+  const preview = async (s: Served, referenceId: string, body: unknown) => {
+    const res = await s.port.preview!({ projectId, referenceId, body });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+
+  /** The in-process reader, counting its reads. */
+  function countedReader() {
+    const count = { reads: 0 };
+    const reader: LinkedReader = (input) => { count.reads += 1; return inProcessReader(input); };
+    return { reader, count };
+  }
+
+  it('previews exactly what the proposal then reports, with the model’s own refusals, makes no branch, and reads the file once', async () => {
+    const { reader, count } = countedReader();
+    const s = await serve(dir, reader, { chunkSize: 3 });
+    try {
+      const { referenceId } = await link(s, true, undefined, wallsAndRefusedDucts());
+      await s.linked.linkedModels.update!({ projectId, referenceId, patch: { disciplines: ['architecture', 'mechanical'] } });
+      const before = await s.host.main.sequencer.head();
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const asked = await preview(s, referenceId, { agreementVersion });
+      expect(asked.status).toBe(202);
+      const { runId } = proposeStartedSchema.parse(asked.body);
+      const previewed = await finished(s, referenceId, runId);
+      expect(previewed).toMatchObject({ status: 'done', branchId: null, error: null });
+      expect(previewed.report).toMatchObject({ converted: 5, stayLinked: 6 });
+      expect(previewed.report?.classes.flatMap((c) => c.linked)).toContainEqual({ reason: 'the model refused the conversion', count: 6 });
+      // It names no records: there is no branch for them to be on.
+      expect(previewed.report?.objectEvidence).toBeUndefined();
+      expect(await s.host.registry.list(projectId)).toEqual([]);
+      expect(await s.host.main.sequencer.head()).toEqual(before);
+
+      const made = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Shell' })).body);
+      const done = await finished(s, referenceId, made.runId);
+      expect(done.status).toBe('done');
+      const { objectEvidence, ...report } = done.report!;
+      expect(objectEvidence?.rows.length).toBeGreaterThan(0);
+      expect(previewed.report).toEqual(report);
+      expect(count.reads).toBe(1);
+      // The kept read is used once.
+      const again = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Shell 2' })).body);
+      expect((await finished(s, referenceId, again.runId)).status).toBe('done');
+      expect(count.reads).toBe(2);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('reads the file again when the link moved, or the preview’s read was let go', async () => {
+    const { reader, count } = countedReader();
+    const s = await serve(dir, reader, { keepReadingMs: 0 });
+    try {
+      const { referenceId } = await link(s);
+      const version = async () => proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const run = async (asked: { status: number; body: unknown }) => finished(s, referenceId, proposeStartedSchema.parse(asked.body).runId);
+      const agreementVersion = await version();
+      expect((await run(await preview(s, referenceId, { agreementVersion }))).status).toBe('done');
+      await new Promise((r) => setTimeout(r, 20));
+      expect((await run(await start(s, referenceId, { agreementVersion, name: 'Later' }))).status).toBe('done');
+      expect(count.reads).toBe(2);
+    } finally {
+      await s.close();
+    }
+    const kept = await serve(dir, reader);
+    try {
+      const { referenceId } = await link(kept);
+      const version = async () => proposeStateSchema.parse((await state(kept, referenceId)).body).agreement.version;
+      const agreementVersion = await version();
+      const first = proposeStartedSchema.parse((await preview(kept, referenceId, { agreementVersion })).body);
+      expect((await finished(kept, referenceId, first.runId)).status).toBe('done');
+      await kept.linked.linkedModels.update!({ projectId, referenceId, patch: { adjustment: { x: 2, y: 0, z: 0, rotationDeg: 0 } } });
+      expect((await start(kept, referenceId, { agreementVersion, name: 'Old place' })).status).toBe(409);
+      expect((await preview(kept, referenceId, { agreementVersion })).status).toBe(409);
+      const moved = proposeStartedSchema.parse((await start(kept, referenceId, { agreementVersion: await version(), name: 'New place' })).body);
+      expect((await finished(kept, referenceId, moved.runId)).status).toBe('done');
+      expect(count.reads).toBe(4);
+    } finally {
+      await kept.close();
+    }
+  });
+
+  it('stops a preview, refuses a second run beside it, and fails one whose link changed while it read', async () => {
+    const held = heldReader();
+    const s = await serve(dir, held.reader);
+    try {
+      const { referenceId } = await link(s);
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      expect((await preview(s, referenceId, {})).status).toBe(400);
+      expect((await preview(s, referenceId, { agreementVersion: 'old' })).status).toBe(409);
+      const first = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      expect((await start(s, referenceId, { agreementVersion, name: 'Beside it' })).status).toBe(409);
+      await s.port.stop({ projectId, referenceId, runId: first.runId });
+      expect(held.calls[0]!.cancelled).toBe(true);
+      expect(await finished(s, referenceId, first.runId)).toMatchObject({ status: 'cancelled', report: null, branchId: null });
+
+      const second = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      await waitFor(async () => held.calls.length, (n) => n === 2);
+      await s.linked.linkedModels.update!({ projectId, referenceId, patch: { adjustment: { x: 1, y: 0, z: 0, rotationDeg: 0 } } });
+      held.calls[1]!.release(readIfcSource(IFC.toString('utf8'), held.calls[1]!.read));
+      expect(await finished(s, referenceId, second.runId)).toMatchObject({ status: 'failed', report: null, error: expect.stringMatching(/linked model changed/) });
+      expect(await s.host.registry.list(projectId)).toEqual([]);
+    } finally {
+      await s.close();
+    }
   });
 
   it('keeps a renamed duplicate within 70 characters, and forgets old finished runs only', async () => {
