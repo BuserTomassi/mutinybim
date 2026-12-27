@@ -26,15 +26,21 @@ describe("marketplace files", () => {
     }
   });
 
-  it("Codex and Cursor install the whole package, from its root plugin.json", () => {
+  it("Codex and Cursor find the same package through their respective manifests", () => {
     const codex: string = json(".agents/plugins/marketplace.json").plugins[0].source.path;
     const cursor: string = json(".cursor-plugin/marketplace.json").plugins[0].source;
-    for (const source of [codex, cursor]) expect(existsSync(join(REPO, source, "plugin.json"))).toBe(true);
+    expect(json(join(codex, "plugin.json")).name).toBe(pluginName);
+    expect(json(join(cursor, ".cursor-plugin/plugin.json")).name).toBe(pluginName);
+    for (const source of [codex, cursor]) expect(json(join(source, "mcp.json"))).toEqual(renderMcpJson());
   });
 
   it("Claude Code installs the core skill alone and connects to the core server", () => {
     // Claude Code does not read the package's root mcp.json, so the entry names the server itself.
     const [entry] = json(".claude-plugin/marketplace.json").plugins;
+    // The source has no plugin manifest or skills/ folder. Claude must use
+    // the entry itself as its manifest and read SKILL.md at the plugin root.
+    expect(entry).not.toHaveProperty("displayName");
+    expect(entry).toMatchObject({ strict: false, skills: ["./"] });
     expect(entry.source).toBe(`./packages/bim-plugin/skills/${coreSkill}`);
     expect(existsSync(join(REPO, entry.source, "SKILL.md"))).toBe(true);
     expect(entry.mcpServers).toEqual({ mutinybim: { type: "http", url: coreServerUrl } });

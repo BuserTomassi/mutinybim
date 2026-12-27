@@ -1,7 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "mutinybim",
-  "description": "Work on MutinyBIM building models from Claude Code.",
+  "metadata": {
+    "description": "Work on MutinyBIM building models from Claude Code."
+  },
   "owner": {
     "name": "PermitZIP",
     "url": "https://permitzip.com"
@@ -9,7 +11,8 @@
   "plugins": [
     {
       "name": "mutinybim",
-      "displayName": "MutinyBIM",
+      "strict": false,
+      "skills": ["./"],
       "source": "./packages/bim-plugin/skills/mutinybim",
       "description": "Read a building model, preview a script that changes it, and apply the change after you approve it. Covers architecture, structure and MEP.",
       "author": {
