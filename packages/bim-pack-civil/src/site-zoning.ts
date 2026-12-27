@@ -308,6 +308,12 @@ export interface BuildingFootprintSummary {
   readonly areaSqFt: number;
 }
 
+/** The level the site stands on: the first one near project zero, else the lowest. */
+export function groundLevelOf(elements: ModelState["elements"]) {
+  const levels = [...elementsOfKind(elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
+  return levels.find((l) => Math.abs(l.elevationMm) < 500) ?? levels[0];
+}
+
 export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, parcel?: readonly Vec2[] | null): {
   readonly floorsWithinParcel: boolean;
   readonly footprintWithinParcel: boolean;
@@ -317,8 +323,7 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
   /** Hard pads on the ground outside the building (door landings, stoops): impervious, but no floor area. */
   readonly padSqFt: number;
 } {
-  const levels = [...elementsOfKind(model.elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
-  const groundLevel = levels.find((l) => Math.abs(l.elevationMm) < 500) ?? levels[0];
+  const groundLevel = groundLevelOf(model.elements);
   const groundLevelId = groundLevel?.id;
 
   const { floors, pads } = buildingSlabs(model);

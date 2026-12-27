@@ -4,6 +4,7 @@ import { convert } from "@permitzip/bim-units";
 import { assemblyThermalSummary, MATERIAL_LAYER_SET_KEY, type AssemblyThermalSummary } from "../elements/material-layers";
 import { cleanPolygon, clipPolygonToConvex, uncoveredPolygonPieces } from "../drawing/polygon-clip";
 import { elementTypeValue } from "../elements/types";
+import { distanceToOutline } from "../geometry";
 import { hostLineOf, OPENING_SILL_KEY } from "../hosting/rows";
 import { hostVoidsOf } from "../hosting/voids";
 import { GLAZING_CATEGORY, MATERIAL_ID_KEY } from "../materials/contract";
@@ -34,9 +35,10 @@ import {
 } from "./boundary-semantics";
 import { childrenOf, leafSpaces } from "./nesting";
 import { CURTAIN_WALL_OPENING_TYPE, openingFills, type OpeningFills } from "./opening-fill";
-import { boxOf, cleanOutline, containsPoint, MM2_PER_M2, outlineAreaMm2, spaceOutlines } from "./space-geometry";
+import { boxOf, cleanOutline, containsPoint, MM2_PER_M2, outlineAreaMm2, selfIntersects, spaceOutlines } from "./space-geometry";
 import { spaceAt, spaceMeasure, spacesOnLevel } from "./space-index";
 import type { BoundaryRef, Space } from "./types";
+import { planPiecesOutside } from "./uncovered-plan";
 
 export {
   BOUNDARY_CONDITION_OVERRIDES,
@@ -108,7 +110,7 @@ const SUB_SURFACE_TOL_MM = 1;
 const COPLANAR_TOL_MM = 1;
 /** Watertight vector-area closure flux tolerance (m²). */
 const WATERTIGHT_FLUX_TOL_M2 = 1e-3;
-/** Minimum roof/slab extension past exterior wall bounds to count as shading overhang (mm). */
+/** Narrowest strip of roof or slab past the rooms that counts as shade (mm). */
 const MIN_OVERHANG_MM = 50;
 /** Minimum shading polygon area (m²). */
 const MIN_SHADING_AREA_M2 = 0.01;
@@ -337,8 +339,20 @@ export interface ModelAnalyticalBoundaries {
   readonly spaces: readonly SpaceAnalyticalBoundaries[];
   readonly bySpaceId: ReadonlyMap<ElementId, SpaceAnalyticalBoundaries>;
   readonly shadingSurfaces: readonly AnalyticalSurface[];
+  /** What stands near enough to shade a room and is not in `shadingSurfaces`. */
+  readonly shadingOmissions: readonly ShadingOmission[];
   readonly verticalVoidLinks: readonly VerticalVoidLink[];
   readonly totals: SpaceBoundarySummary;
+}
+
+/** An element that could shade the building and is left out of the shading surfaces. */
+export interface ShadingOmission {
+  readonly elementId: ElementId;
+  /**
+   * `freestanding_wall`: a wall clear of every room (a fence, an enclosure).
+   * `unreadable_height`: a roof or slab whose height the model does not give.
+   */
+  readonly reason: "freestanding_wall" | "unreadable_height";
 }
 
 export interface AnalyticalBoundaryOptions {
@@ -856,6 +870,11 @@ function median(values: readonly number[]): number | null {
   return sorted.length % 2 === 1 ? (sorted[mid] as number) : ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2;
 }
 
+/** How far a wall's centreline may lie from the edge of a room it bounds (mm). */
+function wallReachMm(widthMm: number): number {
+  return Math.max(widthMm / 2 + 60, 200);
+}
+
 /** Find a wall on `levelId` running along edge `a -> b` (used for drawn-outline / rooms spaces). */
 function matchWallToEdge(
   elements: Elements, wallsOnLevel: readonly Wall[], a: Vec2, b: Vec2, spans?: WallSpan[],
@@ -884,8 +903,7 @@ function matchWallToEdge(
     const midX = (a.x + b.x) / 2;
     const midY = (a.y + b.y) / 2;
     const perpDist = Math.abs((midX - line.start.x) * uy - (midY - line.start.y) * ux);
-    const maxOffset = Math.max(line.widthMm / 2 + 60, 200);
-    if (perpDist > maxOffset) continue;
+    if (perpDist > wallReachMm(line.widthMm)) continue;
     const sa = (a.x - line.start.x) * ux + (a.y - line.start.y) * uy;
     const sb = (b.x - line.start.x) * ux + (b.y - line.start.y) * uy;
     const overlap = Math.min(Math.max(sa, sb), wLen) - Math.max(Math.min(sa, sb), 0);
@@ -2691,33 +2709,112 @@ function clipPolygonHalfPlane(poly: readonly Vec2[], keep: (p: Vec2) => number):
   return cleanOutline(out);
 }
 
-/** Clip an arbitrary simple polygon to an axis-aligned half-plane / strip without self-intersecting bridges. */
-function clipSimpleToStrip(poly: readonly Vec2[], clips: readonly ((p: Vec2) => number)[]): Vec2[][] {
-  const ccw = normalizeCcwOutline(poly);
-  if (ccw.length < 3) return [];
-  const pieces: Array<readonly Vec2[]> = isOutlineConvex(ccw)
-    ? [ccw]
-    : triangulateCcwIndices(ccw).map(([ia, ib, ic]) => [ccw[ia] as Vec2, ccw[ib] as Vec2, ccw[ic] as Vec2]);
-  const results: Vec2[][] = [];
-  for (const piece of pieces) {
-    let cur: Vec2[] = [...piece];
-    for (const fn of clips) {
-      cur = clipPolygonHalfPlane(cur, fn);
-      if (cur.length < 3) break;
+/** A CCW room outline carried out to the centrelines of the walls along it. */
+function outlineToWallCentrelines(elements: Elements, ccw: readonly Vec2[], walls: readonly Wall[], bounding: Set<ElementId>): readonly Vec2[] {
+  const sides = ccw.map((a, i) => {
+    const b = ccw[(i + 1) % ccw.length] ?? a;
+    const spans: WallSpan[] = [];
+    const wall = matchWallToEdge(elements, walls, a, b, spans);
+    for (const s of spans) bounding.add(s.wall.id);
+    const line = wall && hostLineOf(wall, elements);
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const dir = { x: (b.x - a.x) / length, y: (b.y - a.y) / length };
+    const out = { x: dir.y, y: -dir.x };
+    const mid = line ? { x: (line.start.x + line.end.x) / 2 - a.x, y: (line.start.y + line.end.y) / 2 - a.y } : null;
+    const reach = mid ? Math.max(0, mid.x * out.x + mid.y * out.y) : 0;
+    return { a, dir, reach, start: { x: a.x + out.x * reach, y: a.y + out.y * reach } };
+  });
+  if (sides.every((s) => s.reach < LEN_EPS_MM)) return ccw;
+  const grown = sides.flatMap((side, i) => {
+    const before = sides.at(i - 1) ?? side;
+    const cross = before.dir.x * side.dir.y - before.dir.y * side.dir.x;
+    const dx = side.start.x - before.start.x;
+    const dy = side.start.y - before.start.y;
+    // Sides in line with one another step from one wall's centreline to the next.
+    if (Math.abs(cross) < 0.1) {
+      const along = (side.a.x - before.start.x) * before.dir.x + (side.a.y - before.start.y) * before.dir.y;
+      return [{ x: before.start.x + before.dir.x * along, y: before.start.y + before.dir.y * along }, side.start];
     }
-    if (cur.length >= 3 && outlineAreaMm2(cur) / MM2_PER_M2 >= MIN_SHADING_AREA_M2) {
-      results.push(cur);
-    }
-  }
-  return results;
+    const along = (dx * side.dir.y - dy * side.dir.x) / cross;
+    return [{ x: before.start.x + before.dir.x * along, y: before.start.y + before.dir.y * along }];
+  });
+  const cleaned = cleanOutline(grown);
+  return selfIntersects(cleaned) ? ccw : cleaned;
 }
 
 /**
- * Detect overhanging roof/slab regions extending beyond exterior wall/space
- * bounds (or cantilevered exterior shading fins) and return deterministic 3D
- * `AnalyticalSurface` entries with `category: "shading"`.
+ * The plan of the building as its rooms draw it: every room on every storey,
+ * out to its walls. A wall that bounds no room adds nothing, so a fence or an
+ * enclosure on the site never counts as building.
  */
+function roomPlan(elements: Elements): { readonly outlines: ReadonlyArray<readonly Vec2[]>; readonly boundingWallIds: ReadonlySet<ElementId> } {
+  const walls = elementsOfKind(elements, "wall");
+  const wallsByLevel = new Map<ElementId | undefined, readonly Wall[]>();
+  const boundingWallIds = new Set<ElementId>();
+  const outlines = new Map<string, readonly Vec2[]>();
+  for (const space of elementsOfKind(elements, "space")) {
+    const levelId = spaceLevelIdOf(space);
+    let onLevel = wallsByLevel.get(levelId);
+    if (!onLevel) {
+      const levelName = levelOfId(elements, levelId)?.name;
+      onLevel = walls.filter((w) => wallOnLevel(elements, w, levelId, levelName));
+      wallsByLevel.set(levelId, onLevel);
+    }
+    for (const drawn of spaceOutlines(elements, space)) {
+      const ccw = normalizeCcwOutline(drawn);
+      if (ccw.length < 3) continue;
+      const outline = outlineToWallCentrelines(elements, ccw, onLevel, boundingWallIds);
+      // Stacked storeys repeat the same rooms; one copy covers them all.
+      outlines.set(outline.map((p) => `${roundCoord(p.x)},${roundCoord(p.y)}`).join(" "), outline);
+    }
+  }
+  return { outlines: [...outlines.values()], boundingWallIds };
+}
+
+/** Below 5° above the horizon the sun is too weak to matter, so a shadow is followed no farther than this many times its height. */
+const SHADOW_REACH = 1 / Math.tan((5 * Math.PI) / 180);
+
+/**
+ * Whether something this high above the lowest floor stands near enough to a
+ * room to shade it. Measured box to box, so it errs on the side of keeping.
+ */
+function canShadeRooms(outline: readonly Vec2[], topMm: number, roomBoxes: ReadonlyArray<ReturnType<typeof boxOf>>): boolean {
+  const reach = topMm * SHADOW_REACH;
+  const box = boxOf(outline);
+  return roomBoxes.some((r) => Math.hypot(Math.max(0, r.minX - box.maxX, box.minX - r.maxX), Math.max(0, r.minY - box.maxY, box.minY - r.maxY)) <= reach);
+}
+
+/** Walls that bound no room and stand outside every room's plan. */
+function freestandingWalls(elements: Elements, plan: ReturnType<typeof roomPlan>): Wall[] {
+  const boxes = plan.outlines.map((outline) => ({ outline, box: boxOf(outline) }));
+  return elementsOfKind(elements, "wall").filter((wall) => {
+    if (plan.boundingWallIds.has(wall.id)) return false;
+    const line = hostLineOf(wall, elements);
+    if (!line) return false;
+    const mid = { x: (line.start.x + line.end.x) / 2, y: (line.start.y + line.end.y) / 2 };
+    const reach = wallReachMm(line.widthMm);
+    return !boxes.some(({ outline, box }) =>
+      mid.x >= box.minX - reach && mid.x <= box.maxX + reach && mid.y >= box.minY - reach && mid.y <= box.maxY + reach &&
+      (containsPoint(outline, mid) || distanceToOutline(mid, outline) <= reach));
+  });
+}
+
+/** Overhead roofs and slabs past the rooms: see `extractExteriorShading`. */
 export function extractExteriorShadingSurfaces(model: ModelState): readonly AnalyticalSurface[] {
+  return extractExteriorShading(model).surfaces;
+}
+
+/**
+ * The parts of overhead roofs and slabs (eaves, canopies, balconies) that lie
+ * past the rooms in plan, as deterministic 3D `AnalyticalSurface` entries with
+ * `category: "shading"`, and what could shade the building but is left out.
+ *
+ * Past the rooms means outside every room's own outline, so nothing else on
+ * the site changes a building's shade: not a fence, not a second building. A
+ * roof over a notch or a court between rooms is shade too. Anything too far
+ * from every room for its height to shade one is neither shade nor left out.
+ */
+export function extractExteriorShading(model: ModelState): { readonly surfaces: readonly AnalyticalSurface[]; readonly omissions: readonly ShadingOmission[] } {
   const elements = model.elements;
   const allLevels = elementsOfKind(elements, "level");
   const storyLevels = allLevels.filter(isBuildingStoryLevel);
@@ -2726,21 +2823,19 @@ export function extractExteriorShadingSurfaces(model: ModelState): readonly Anal
     allLevels.length > 0 ? Infinity : 0,
   );
 
-  // Collect enclosed building footprint bounds from all spaces and walls.
-  const footprintPts: Vec2[] = [];
-  for (const sp of elementsOfKind(elements, "space")) {
-    for (const o of spaceOutlines(elements, sp)) {
-      for (const p of o) footprintPts.push(p);
-    }
-  }
-  for (const w of elementsOfKind(elements, "wall")) {
-    const line = hostLineOf(w, elements);
-    if (line) {
-      footprintPts.push(line.start, line.end);
-    }
-  }
-  if (footprintPts.length < 2) return [];
-  const enclosedBox = boxOf(footprintPts);
+  const plan = roomPlan(elements);
+  // No room, no window to shade.
+  if (plan.outlines.length === 0) return { surfaces: [], omissions: [] };
+  const roomBoxes = plan.outlines.map(boxOf);
+  const omissions: ShadingOmission[] = freestandingWalls(elements, plan)
+    .filter((w) => {
+      const line = hostLineOf(w, elements);
+      const top = Math.max(w.height, ...(w.bodyProfile ?? []).map((p) => p.topMm));
+      const topMm = wallLevelElevationMm(elements, w, lowestStoryZ) + top - lowestStoryZ;
+      // A height the model doesn't give is no reason to leave the wall off the list.
+      return !line || !Number.isFinite(topMm) || canShadeRooms([line.start, line.end], topMm, roomBoxes);
+    })
+    .map((w) => ({ elementId: w.id, reason: "freestanding_wall" }));
 
   // Scan all surface-face elements whose role is "roof" or "structure" (slabs).
   const candidateKinds = surfaceFaceKinds().filter((k) => {
@@ -2761,65 +2856,55 @@ export function extractExteriorShadingSurfaces(model: ModelState): readonly Anal
     // Must sit strictly above the lowest story floor (ground slabs are not overhead shading).
     const probe = interiorPointOfOutline(ccwFp);
     const probeFace = row.faceAt(el, elements, probe);
-    if (!probeFace || probeFace.underside <= lowestStoryZ + 500) continue;
+    if (probeFace && probeFace.underside <= lowestStoryZ + 500) continue;
+    const heights = ccwFp.map((p) => row.faceAt(el, elements, p)?.underside ?? -Infinity);
+    if (probeFace && !canShadeRooms(ccwFp, Math.max(probeFace.underside, ...heights) - lowestStoryZ, roomBoxes)) continue;
 
-    const fpBox = boxOf(ccwFp);
-    const hasOverhang =
-      fpBox.minY < enclosedBox.minY - MIN_OVERHANG_MM ||
-      fpBox.maxY > enclosedBox.maxY + MIN_OVERHANG_MM ||
-      fpBox.minX < enclosedBox.minX - MIN_OVERHANG_MM ||
-      fpBox.maxX > enclosedBox.maxX + MIN_OVERHANG_MM;
-    if (!hasOverhang) continue;
-
-    // Partition the overhang difference (fp \ enclosedBox) into 4 mutually disjoint strips.
-    const strips: ReadonlyArray<{ readonly side: "south" | "north" | "west" | "east"; readonly clips: readonly ((p: Vec2) => number)[] }> = [
-      { side: "south", clips: [(p) => enclosedBox.minY - p.y] },
-      { side: "north", clips: [(p) => p.y - enclosedBox.maxY] },
-      {
-        side: "west",
-        clips: [(p) => enclosedBox.minX - p.x, (p) => p.y - enclosedBox.minY, (p) => enclosedBox.maxY - p.y],
-      },
-      {
-        side: "east",
-        clips: [(p) => p.x - enclosedBox.maxX, (p) => p.y - enclosedBox.minY, (p) => enclosedBox.maxY - p.y],
-      },
-    ];
-
-    for (const strip of strips) {
-      const clipped = clipSimpleToStrip(ccwFp, strip.clips);
-      for (let idx = 0; idx < clipped.length; idx++) {
-        const poly2 = normalizeCcwOutline(clipped[idx] as readonly Vec2[]);
-        if (poly2.length < 3) continue;
-        const verts3: Vec3[] = [];
-        for (const pt of poly2) {
-          const face = row.faceAt(el, elements, pt);
-          const z = face ? face.underside : probeFace.underside;
-          verts3.push([roundCoord(pt.x), roundCoord(pt.y), roundCoord(z)]);
-        }
-        const cleaned3 = cleanPoly3(verts3);
-        const m = surfaceMetrics(cleaned3);
-        if (m.areaM2 < MIN_SHADING_AREA_M2) continue;
-        const oriented = m.normal[2] < -1e-6 ? [...cleaned3].reverse() : cleaned3;
-        const om = m.normal[2] < -1e-6 ? surfaceMetrics(oriented) : m;
-        const id = clipped.length === 1 ? `shading:${el.id}:${strip.side}` : `shading:${el.id}:${strip.side}:${idx}`;
-        out.push({
-          id,
-          category: "shading",
-          adjacency: { kind: "outside" },
-          verticesMm: oriented,
-          normal: om.normal,
-          grossAreaM2: om.areaM2,
-          netAreaM2: om.areaM2,
-          tiltDeg: om.tiltDeg,
-          azimuthDeg: om.azimuthDeg,
-          sourceElementId: el.id,
-          subSurfaces: [],
-        });
-      }
+    const pieces = planPiecesOutside(ccwFp, plan.outlines).filter((piece) => {
+      const areaMm2 = outlineAreaMm2(piece);
+      const longest = piece.reduce((m, a, i) => {
+        const b = piece[(i + 1) % piece.length] ?? a;
+        return Math.max(m, Math.hypot(b.x - a.x, b.y - a.y));
+      }, 0);
+      return areaMm2 / MM2_PER_M2 >= MIN_SHADING_AREA_M2 && areaMm2 / longest >= MIN_OVERHANG_MM;
+    });
+    if (pieces.length === 0) continue;
+    if (!probeFace) {
+      omissions.push({ elementId: el.id, reason: "unreadable_height" });
+      continue;
     }
+
+    pieces.forEach((piece, idx) => {
+      const poly2 = normalizeCcwOutline(piece);
+      if (poly2.length < 3) return;
+      const verts3: Vec3[] = [];
+      for (const pt of poly2) {
+        const face = row.faceAt(el, elements, pt);
+        const z = face ? face.underside : probeFace.underside;
+        verts3.push([roundCoord(pt.x), roundCoord(pt.y), roundCoord(z)]);
+      }
+      const cleaned3 = cleanPoly3(verts3);
+      const m = surfaceMetrics(cleaned3);
+      if (m.areaM2 < MIN_SHADING_AREA_M2) return;
+      const oriented = m.normal[2] < -1e-6 ? [...cleaned3].reverse() : cleaned3;
+      const om = m.normal[2] < -1e-6 ? surfaceMetrics(oriented) : m;
+      out.push({
+        id: `shading:${el.id}:${idx}`,
+        category: "shading",
+        adjacency: { kind: "outside" },
+        verticesMm: oriented,
+        normal: om.normal,
+        grossAreaM2: om.areaM2,
+        netAreaM2: om.areaM2,
+        tiltDeg: om.tiltDeg,
+        azimuthDeg: om.azimuthDeg,
+        sourceElementId: el.id,
+        subSurfaces: [],
+      });
+    });
   }
 
-  return out;
+  return { surfaces: out, omissions };
 }
 
 // ---------------------------------------------------------------- public entry points & WeakMap cache
@@ -2936,11 +3021,12 @@ export function extractModelAnalyticalBoundaries(
             : 0,
   );
 
-  const shadingSurfaces = extractExteriorShadingSurfaces(model);
+  const shading = extractExteriorShading(model);
   const result: ModelAnalyticalBoundaries = {
     spaces,
     bySpaceId,
-    shadingSurfaces,
+    shadingSurfaces: shading.surfaces,
+    shadingOmissions: shading.omissions,
     verticalVoidLinks,
     totals: {
       spaceCount: spaces.length,

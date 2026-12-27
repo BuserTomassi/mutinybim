@@ -859,7 +859,7 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
     if (hints.showSweptPath !== false) {
       const spFl = featureLines.find((fl) => fl.role === "swept_path");
       if (spFl) {
-        const sp = evaluateSweptPath(ctx.model, { vehicle: "fire_apparatus", featureLineId: spFl.id });
+        const sp = evaluateSweptPath(ctx.model, { vehicle: "fire_apparatus", featureLineId: spFl.id, checkModelObstacles: false });
         if (sp.clearanceEnvelopeMm.length >= 3) {
           drawClosedPoly(prims, ctx, sp.clearanceEnvelopeMm, { pen: "thin", color: "#ef4444", dash: [1.6, 1.2], fill: "#fef2f2", grey: 0.96 });
         }

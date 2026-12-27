@@ -78,7 +78,7 @@ From an add-on.
 | `civil.esc_inlet_protection_missing` | error | 1 | `default`, `issue` | none | Storm inlet inside Limit of Disturbance (LOD) lacks inlet protection (IP) |
 | `civil.esc_perimeter_control_missing` | error | 1 | `default`, `issue` | none | Disturbed area (LOD) exceeds threshold with no perimeter sediment control |
 | `civil.landscape_compliance` | warning | 1 | `default`, `issue` | none | Site parking lot landscaping area or peripheral buffer tree count below ordinance minimum |
-| `civil.swept_path_conflict` | error | 1 | `default`, `issue` | none | Vehicle swept-path envelope clips curb, island, parking bay, or building footprint |
+| `civil.swept_path_conflict` | error | 2 | `default`, `issue` | none | Vehicle swept-path envelope clips a curb, island, parking bay, building footprint or a solid above the pavement |
 | `civil.swept_path_terrain` | error | 2 | `default`, `issue` | none | Vehicle exceeds a terrain limit or lacks ground coverage |
 
 ## clearance
@@ -90,6 +90,7 @@ Built in.
 | `clearance-intrusion` | error | 3 | `default`, `coordination`, `issue` | none | Something inside a part's clearance or an opening's fixed keep-out zone |
 | `dedicated-space-intrusion` | error | 1 | `default`, `coordination`, `issue` | none | A duct, pipe or other foreign system in the dedicated space for electrical equipment (NEC 110.26(E)) |
 | `duct-ceiling-clearance` | warning | 3 | `default`, `coordination`, `issue` | none | A ceiling, soffit or step is too close to a duct or its outer wrap |
+| `equipment-air-clearance-missing` | warning | 1 | `default`, `coordination`, `issue` | none | Standing equipment that takes in outdoor air or rejects heat, with no clearance declared where that air enters or leaves |
 | `typical-copy-intake-near-exhaust` | warning | 1 | `default`, `coordination`, `issue` | none | A typical copy's outdoor-air intake lands within 10 ft of another copy's exhaust or plumbing vent |
 
 ## coordination
@@ -176,6 +177,7 @@ Built in.
 | `no-host` | warning | 3 | `default`, `coordination`, `issue` | none | A device made for a ceiling, or an air terminal, that is above the ceiling or has no ceiling, slab or roof at its height |
 | `slab-opening-invalid` | warning | 1 | `default`, `coordination`, `issue` | none | A slab opening outside the slab, duplicated, overlapping another or crossing itself |
 | `lighting-control-plan-symbol` | warning | 1 | `default`, `coordination`, `issue` | none | A lighting control with no plan symbol at any detail level |
+| `client-layout-drift` | warning | 1 | `default`, `coordination`, `issue` | none | Room layout differs from the client review or cannot be verified |
 
 ## process
 

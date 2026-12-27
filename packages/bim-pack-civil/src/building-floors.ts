@@ -35,12 +35,16 @@ const PAD_SHARE = 0.25;
 /** A wall's centreline this close to a slab's edge is on the edge, mm. */
 const EDGE_MM = 25;
 
+/** Paving, walks, lawns and beds: slabs the site is made of, never a building's floor. */
+export function isSiteSlab(elements: Elements, slab: Slab): boolean {
+  return !isFloorAreaSlab(elements, slab) || slab.partition?.discipline === "civil" || slab.id.startsWith("site-slab-")
+    || (typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"));
+}
+
 /** A slab that could be a building's floor: not a roof, and not the site's own paving, walks, lawns or beds. */
 function isBuildingSlab(elements: Elements, slab: Slab): boolean {
-  if (!isFloorAreaSlab(elements, slab) || !Array.isArray(slab.outline) || slab.outline.length < 3) return false;
-  if ("role" in slab && slab.role === "roof") return false;
-  if (slab.partition?.discipline === "civil") return false;
-  return !slab.id.startsWith("site-slab-") && !(typeof slab.typeId === "string" && slab.typeId.startsWith("type-slab-civil"));
+  if (isSiteSlab(elements, slab) || !Array.isArray(slab.outline) || slab.outline.length < 3) return false;
+  return !("role" in slab && slab.role === "roof");
 }
 
 interface Shape {

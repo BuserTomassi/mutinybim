@@ -482,6 +482,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["calendar", "dates", "business days", "holidays", "pending event", "estimate", "audience", "consultant", "schedules"],
   },
   {
+    name: "reviewed-layout",
+    title: "Compare a room to the client layout",
+    builds: "A draft review for a synthetic print room, with an optional save on Showcase.",
+    topics: ["owner feedback", "client layout", "quantity", "markup", "project history"],
+  },
+  {
     name: "discipline-brief",
     title: "Source-pinned discipline brief",
     builds: "A synthetic incoming-evidence board and portable brief, with an optional notes sheet showing confirmed and missing inputs.",
@@ -650,6 +656,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Preview audience-specific issue blockers",
     builds: "An unissued synthetic sheet with exact blocker locations, without exposing matched text or reading a file.",
     topics: ["sheets", "audience", "issue", "preflight", "workbook", "privacy"],
+  },
+  {
+    name: "duct-dogleg",
+    title: "VAV duct connection on a drawn path",
+    builds: "A VAV box sits 400 mm clear of a supply trunk. Two waypoints steer a 45-degree dogleg into the trunk's side.",
+    topics: ["duct dogleg", "waypoints", "drawn path", "connect into", "VAV inlet", "duct connection", "equipment connection", "route points"],
   },
   {
     name: "typed-detail-lengths",
@@ -1346,6 +1358,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["civil.sweptPath", "vehicle swept path", "ramp grade", "terrain", "C-107", "C-108", "custom vehicle"],
   },
   {
+    name: "civil-swept-solids",
+    title: "Curbs on a vehicle path on C-111",
+    fixture: "showcase",
+    builds: "Checks two fire apparatus paths against everything modelled there. One crosses a curb drawn as a sweep and conflicts, the other crosses the same band set flush and passes. Reports what each was compared with, by kind and count.",
+    topics: ["civil.sweptPath", "vehicle swept path", "curb", "building.sweep", "site wall", "raised walk", "C-111"],
+  },
+  {
     name: "zoning-limit-sources",
     title: "See which zoning limits are set and which are built-in",
     builds: "Draws a lot and a shop, then runs the site statistics twice: first with no limits set, when built-in values stand in and a warning names them, then with two on the parcel and one given for that run.",
@@ -1458,6 +1477,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Wood header size check (NDS 2018)",
     builds: "Tries a two-ply wood header at four depths with struct.wood_beam (bending with beam stability, shear, bearing, live and total deflection by allowable stress design), reports what governs each, draws the shallowest one within its limits and places its live calculation on a new sheet. The loads and design values are sample numbers: replace them with the values for your species and grade.",
     topics: ["structural", "wood", "timber", "lumber", "header", "joist", "beam", "built-up", "plies", "LVL", "NDS", "allowable stress design", "bending", "shear", "bearing", "deflection", "size a beam", "calculation block", "struct.wood_beam"],
+  },
+  {
+    name: "storm-layout",
+    title: "Storm network",
+    builds: "Routes a catch basin through a two-invert manhole to an outfall with a straight off-axis pipe at 0.5% fall.",
+    topics: ["civil", "storm network", "pitched storm", "invert", "manhole", "catch basin"],
   },
   {
     name: "civil-site",
@@ -1642,6 +1667,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["EnergyPlus", "epJSON", "split room", "sub-rooms", "split_space", "thermal zone", "zone count", "splitRooms", "counted twice", "M-305"],
   },
   {
+    name: "canopy-shade-with-site-walls",
+    title: "Canopy shade in the energy model",
+    builds: "An office with a window under a 6 ft canopy, then a walled trash enclosure in the yard. Compiles epJSON before and after and checks the canopy shades the window the same both times, and that the warnings say the enclosure walls are left out. Showcase M-305 counts its own.",
+    topics: ["EnergyPlus", "epJSON", "canopy", "overhang", "shading", "Shading:Building:Detailed", "trash enclosure", "freestanding wall", "site wall", "shadingOmissions", "cooling load", "M-305"],
+  },
+  {
     name: "hvac-zone-map",
     title: "HVAC systems in epJSON",
     builds: "One apartment with a ducted split heat pump air handler serving two rooms, a PTAC with electric heat and a heat-pump VPAK, each type carrying its ratings (PartBuilder.hvacRatings). Compiles epJSON with hvacMode auto and checks the split is one AirLoopHVAC with one UnitarySystem and a terminal per room, the PTAC is a PackagedTerminalAirConditioner and the VPAK a PackagedTerminalHeatPump, and reports what is hard-sized from product data or autosized. A room temperature sensor linked with controls.link picks the split's control zone; a thermostat that runs a radiant panel doesn't.",
@@ -1805,6 +1836,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Wall layers in an enlarged plan and section",
     builds: "A cavity wall corner with a window whose brick, cavity, insulation and block print as separate layers in a 1:20 plan and wall section at fine detail, with the exterior side that says which way the layers run.",
     topics: ["wall layers", "layer lines", "layer joints", "wall assembly drawing", "wall section", "enlarged plan", "detail level", "fine detail", "cavity wall", "exterior side", "rendering.setLayerSet"],
+  },
+  {
+    name: "section-material-fills",
+    title: "Wall section filled by material",
+    builds: "One cut through a stud wall, a slab on grade and a sloped roof, printed in one grey and again with each layer filled by its own material (documents.setView with cutFill), at 1 1/2 in. and 3 in. to the foot.",
+    topics: ["cutFill", "cut fill", "section material", "layer hatch", "wall section", "detail", "poche", "wall layers", "slab layers", "roof layers", "insulation hatch", "concrete hatch"],
   },
   {
     name: "hide-levels",
@@ -2142,6 +2179,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Check straight runs through linked roofs and slabs",
     builds: "Reads the attached IFC and lists roof and slab findings in a hard clash report. A mesh crossing identifies a face. Check linked bounds in section where face data is unavailable or inconclusive.",
     topics: ["linked roof penetration", "linked slab crossing", "vertical duct", "mesh face", "riser", "IFC clash", "checks.clashReport"],
+  },
+  {
+    name: "equipment-air-clearance",
+    title: "Find rooftop equipment with no room kept for its air",
+    builds: "Places a rooftop unit with one service zone inside a closed screen 2 in. off its outdoor air hood. The clearance check has nothing to measure there, so `equipment-air-clearance-missing` names the faces with no zone. Adds `mechanical.airflow` zones to the type and checks again: now the screen is a `clearance-intrusion`.",
+    topics: ["equipment screen", "rooftop screen", "condenser clearance", "condensing unit", "outdoor air hood", "coil airflow", "service access", "serviceable equipment", "missing clearance", "mechanical.airflow", "clearance", "rooftop unit"],
   },
   {
     name: "clashes-near-ids",

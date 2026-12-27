@@ -208,7 +208,8 @@ const RULES_FOR_TYPE: Readonly<Record<ClashType, readonly string[]>> = {
   hard: ["clash-hard"],
   self: ["clash-self"],
   soft: ["clash-soft"],
-  clearance: ["clearance-intrusion"],
+  // The second one, from the Mechanical add-on, reports the zones the first has nothing to measure for.
+  clearance: ["clearance-intrusion", "equipment-air-clearance-missing"],
   dedicated_space: ["dedicated-space-intrusion"],
   ceiling: ["duct-ceiling-clearance"],
   placement: ["outside-building", "floating-equipment", "buried-equipment", "no-host"],
@@ -889,7 +890,7 @@ function rulesNotChecked(model: ModelState, options: RawClashReportOptions, touc
     if ((allowed && !allowed.has(rule.id)) || (options.onlyRules && !options.onlyRules.includes(rule.id))) return [];
     if (unavailable.some((r) => r.rule === rule.id)) return [];
     const skipped = ruleNotChecked(rule, model, asked);
-    return skipped ? [{ type: "placement" as const, ...skipped }] : [];
+    return skipped ? [{ type: rule.pack === "clearance" ? "clearance" as const : "placement" as const, ...skipped }] : [];
   });
 }
 

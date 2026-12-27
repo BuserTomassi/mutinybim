@@ -424,7 +424,7 @@ function modelCalcs(model: ModelState, reads: ScriptReads): CalcInfo[] {
   return withPackSet(modelStatePackSet(model), () =>
     ids.flatMap((id) => {
       const info = scriptCalcs.get(id)?.info;
-      return info?.needsModel ? [info] : [];
+      return info?.needsModel || info?.readsGivenModel ? [info] : [];
     }),
   );
 }

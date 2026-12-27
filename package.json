@@ -58,7 +58,7 @@
     "perf:bim": "node --import tsx scripts/perf/mutinybim/run.ts",
     "perf:bim:ci": "node --import tsx scripts/perf/mutinybim/run.ts --self-test && node --import tsx scripts/perf/mutinybim/run.ts --ci",
     "perf:suites": "node tools/perf/run-perf-suites.cjs",
-    "mutinybench": "node --import tsx tools/mutinybench/cli.ts",
+    "mutinybench": "node --import tsx packages/bim-bench/src/cli.ts",
     "proof-packs": "bash scripts/bim/check-proof-pack-commits.sh",
     "release:version": "node tools/release/set-version.mjs",
     "release:smoke-package": "node tools/release/smoke-package.mjs"

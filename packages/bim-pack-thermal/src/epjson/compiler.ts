@@ -25,6 +25,7 @@ import {
   type ElementId,
   type MaterialLayerSet,
   type ModelAnalyticalBoundaries,
+  type ShadingOmission,
   type ModelState,
   type ParsedThermalValue,
   type SiteDesignCondition,
@@ -875,6 +876,21 @@ function collectWatchedElementIds(
   return [...ids].sort(byLex).map(asElementId);
 }
 
+/** What the document leaves out of the building's shade, one warning per reason. */
+function shadingOmissionWarnings(omissions: readonly ShadingOmission[]): string[] {
+  const named = (reason: ShadingOmission["reason"]): string | null => {
+    const ids = omissions.filter((o) => o.reason === reason).map((o) => o.elementId).sort(byLex);
+    if (ids.length === 0) return null;
+    return `${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ` and ${ids.length - 5} more` : ""}`;
+  };
+  const walls = named("freestanding_wall");
+  const roofs = named("unreadable_height");
+  return [
+    ...(walls ? [`Walls that bound no room are not in this export and cast no shade: ${walls}. Roofs, slabs and canopies past the rooms still shade the building. If one of these walls stands close enough to shade a window, the cooling load here is on the high side.`] : []),
+    ...(roofs ? [`Roofs or slabs whose height can't be read cast no shade in this export: ${roofs}. Put each on a level, then export again.`] : []),
+  ];
+}
+
 /**
  * Compile a MutinyBIM `ModelState` into a deterministic EnergyPlus 26.1 `epJSON`
  * document with full geometry, materials, design days, internal loads, outdoor
@@ -894,6 +910,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     ...(opts.materialLayerSets ? { materialLayerSets: opts.materialLayerSets } : {}),
     ...(opts.linked ? { linked: opts.linked } : {}),
   });
+  // First, so a caller that keeps only the first warnings still shows what the shade leaves out.
+  warnings.push(...shadingOmissionWarnings(rawBoundaries.shadingOmissions));
 
   // A plenum sits on a ceiling level of its own, over the rooms of the level asked for.
   const plenums = plenumGeometry(model, rawBoundaries);

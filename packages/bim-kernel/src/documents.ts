@@ -204,6 +204,10 @@ export type VisualStyle = (typeof VISUAL_STYLES)[number];
 export const CUT_PATTERNS = ["cross", "solid", "hatch"] as const;
 export type CutPattern = (typeof CUT_PATTERNS)[number];
 
+/** Sections and elevations: how cut walls, slabs and roofs are filled. `material`: each layer by its own material. */
+export const CUT_FILLS = ["solid", "material"] as const;
+export type CutFill = (typeof CUT_FILLS)[number];
+
 /** Pen names, thinnest first (the sheet scene's pens). */
 export const LINE_WEIGHTS = ["thin", "medium", "wide", "heavy"] as const;
 export type LineWeight = (typeof LINE_WEIGHTS)[number];
@@ -277,6 +281,9 @@ export const VIEW_SITE_IMAGERY_FEATURE = "views:site_imagery";
 /** Peers that store and draw a plan's grid head settings (`ViewProps.gridHeads`: automatic jogs and hand-placed heads). */
 export const VIEW_GRID_HEADS_FEATURE = "views:grid_heads";
 
+/** Peers that store and draw cut walls, slabs and roofs by material (`ViewProps.cutFill`). */
+export const VIEW_CUT_FILL_FEATURE = "views:cut_fill";
+
 /** Peers whose plans store and draw furniture and casework footprints (`ViewProps.componentFootprints`, an add-on's record). */
 export const VIEW_COMPONENT_FOOTPRINTS_FEATURE = "views:component_footprints";
 
@@ -305,7 +312,7 @@ export const VIEW_TEMPLATES_FEATURE = "views:templates";
  * Property groups a `view_template` can control and lock across all bound views.
  * - `view_range`: `cutHeightMm`, `viewTopMm`, `viewTopRef`, `viewBottomMm`, `viewDepthMm`, `showFloorUnderlay`
  * - `category_overrides`: `categoryOverrides`, `hiddenCategories`, `hiddenDraftingCategories`, `lineWeights`
- * - `detail_level`: `detailLevel`, `scale`, `symbolScale`, `showLineCodes`, `offsetStackedRuns`, `stackedRunSpacingMm`, `stackedRunCallout`, `cutPattern`
+ * - `detail_level`: `detailLevel`, `scale`, `symbolScale`, `showLineCodes`, `offsetStackedRuns`, `stackedRunSpacingMm`, `stackedRunCallout`, `cutPattern`, `cutFill`
  * - `visual_style`: `visualStyle`, `showHiddenLines`, `hiddenLineCategories`, `atmosphere`, `siteImagery`
  * - `discipline`: `discipline`, `browserGroup`, `showReferenceDisciplines`
  * - `annotations`: `hideDeviceMarks`, `showClearanceLabels`
@@ -326,7 +333,7 @@ export type ViewTemplateLockKey = (typeof VIEW_TEMPLATE_LOCK_KEYS)[number];
 export const VIEW_TEMPLATE_LOCK_GROUP_KEYS: Readonly<Record<ViewTemplateLockKey, readonly (keyof ViewProps)[]>> = {
   view_range: ["cutHeightMm", "viewTopMm", "viewTopRef", "viewBottomMm", "viewDepthMm", "showFloorUnderlay"],
   category_overrides: ["categoryOverrides", "hiddenCategories", "hiddenDraftingCategories", "lineWeights"],
-  detail_level: ["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "stackedRunSpacingMm", "stackedRunCallout", "cutPattern"],
+  detail_level: ["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "stackedRunSpacingMm", "stackedRunCallout", "cutPattern", "cutFill"],
   visual_style: ["visualStyle", "showHiddenLines", "hiddenLineCategories", "atmosphere", "siteImagery"],
   discipline: ["discipline", "browserGroup", "showReferenceDisciplines"],
   annotations: ["hideDeviceMarks", "showClearanceLabels", "gridHeads", "gridHeadOffsetsMm"],
@@ -404,6 +411,7 @@ export const KNOWN_VIEW_TEMPLATE_KERNEL_KEYS: ReadonlySet<string> = new Set([
   "lineWeights",
   "categoryOverrides",
   "cutPattern",
+  "cutFill",
   "section",
   "profile",
   "chart",
@@ -688,6 +696,8 @@ export interface ViewProps extends ViewGraphicsHints {
   readonly categoryOverrides?: CategoryOverrides;
   /** Sections: how cut duct and pipe are filled. Absent: cross. */
   readonly cutPattern?: CutPattern;
+  /** Sections and elevations: how cut walls, slabs and roofs are filled, at fine detail and 1:50 or larger (`drawing/cut-materials.ts`). Absent: solid. */
+  readonly cutFill?: CutFill;
   readonly section?: SectionCut;
   /** Profile views only: station-elevation plot definition and differential H:V scales. */
   readonly profile?: ProfileViewSpec;
