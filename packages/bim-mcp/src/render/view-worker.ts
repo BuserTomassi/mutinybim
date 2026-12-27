@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { setPriority } from "node:os";
 import { ensureFirstPartyAddOns } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
 import { buildCategoryRegistry, builtinCategoryRegistry, builtinRegistry, elementsFromRows, meshFileBodies, meshFileDigestsOf, type BimElement, type CategoryRegistry, type LinkedSurfaceElement, type LinkedSurfaceSource, type ModelState, type ObjectClass, type ViewBackgrounds } from "@permitzip/bim-kernel";
@@ -14,6 +13,7 @@ import { installLocalOptInAddOns } from "../local/opt-in";
 import { printPdf, type PdfPrintJob } from "../scripts/print-pdf";
 import { renderScriptRequests } from "../scripts/render-images";
 import { savedDrawingsHere, type DrawnImage, type DrawnPdf, type DrawnSet, type DrawnSheetPdf, type ImageDrawing, type SetDrawing, type SheetDigestsDrawing, type SheetPdfDrawing, type ViewPdfDrawing } from "./saved-drawings";
+import { readInsideSavedJson } from "./saved-json";
 import { solidEngineFor } from "./solid-engine";
 
 /**
@@ -140,10 +140,8 @@ function categoriesOf(classes: readonly ObjectClass[] | undefined): CategoryRegi
 
 /** Reads a saved model as `job` and its pieces would have brought it. */
 async function open({ file, inside }: SavedModelFile, task: RenderTask): Promise<void> {
-  const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-  const [first] = inside;
-  let found = parsed;
-  if (first !== undefined && isRecord(parsed) && first in parsed) for (const key of inside) found = isRecord(found) ? found[key] : undefined;
+  // The history beside the model can be too large to read as one string, and nothing drawn needs it.
+  const found = await readInsideSavedJson(file, inside);
   if (!isModel(found)) throw new Error("The saved file is not a model.");
   const { elements, ...model } = found;
   job = { model, keys: Object.keys(found), task, linked: [], addOns: [], loadsPictures: false };

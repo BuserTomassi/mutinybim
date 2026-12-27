@@ -1453,7 +1453,8 @@ four uploads can be in flight per process. Busy clients receive 429.
 - One machine. Each model is written to disk within a second of each change,
   whole (Main with its history, branches, saved versions), so very long-lived
   models grow their file; a deployment that outgrows that points the editor at
-  a model server with a Postgres commit store.
+  a model server with a Postgres commit store. A file of any size opens again,
+  but the larger it is, the longer opening takes and the more memory a save needs.
 - Sharing is by invitation to an email address on the same server. Someone
   without an account signs up with that address and confirms it before they
   can accept.

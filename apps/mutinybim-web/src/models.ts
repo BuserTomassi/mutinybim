@@ -16,13 +16,14 @@
  */
 import { randomBytes } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Db } from "./db";
 import { HostedMerges, type BranchChecks, type MergeRecords } from "./hosted-merges";
 import { ModelFileBytes, writeParts } from "./model-file-bytes";
+import { readModelFile } from "./model-file-read";
 import { adoptStarterTemplate } from "./starter-template";
-import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, timedWork, type ModelState } from "@permitzip/bim-kernel";
+import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, type ModelState } from "@permitzip/bim-kernel";
 import { lineageChain, lineageModelId, lineageRole, mergeTarget, type Lineage } from "@permitzip/bim-kernel/lineages";
 import { FIRST_PARTY_ADDONS } from "@permitzip/bim-first-party";
 import { copyOfShowcase, prepareShowcaseCopies, SHOWCASE_OUTLINE, starterOutlineOf, type StarterOutline } from "@permitzip/bim-first-party/seed";
@@ -348,8 +349,7 @@ export class ModelStore {
   }
 
   private async load(modelId: string): Promise<{ readonly head: ModelState; readonly host: InMemoryHostSnapshot | null; readonly copyShares: readonly CopyShare[]; readonly records?: MergeRecords }> {
-    const raw = await readFile(this.file(modelId), "utf8");
-    const parsed = timedWork("parse a saved model", undefined, (): unknown => JSON.parse(raw));
+    const parsed = await readModelFile(this.file(modelId));
     if (isModelFile(parsed)) return { head: parsed.host.main.head, host: parsed.host, ...(parsed.mergeRecords ? { records: parsed.mergeRecords } : {}), copyShares: readCopyShares(parsed.privateCopyShares) };
     if (isModelState(parsed)) return { head: parsed, host: null, copyShares: [] };
     throw new Error(`[mutinybim-web] the saved file for model ${modelId} is not a model`);
