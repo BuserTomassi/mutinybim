@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { graspFor, onEdge, openHand, POSE_SIZE, REST_POSE, seat, shapeFor, slantBy, slantedPose, slantFor, type Grasp, type GripNow, type HandHold, type Held, type HandPose, type HandShapeKind } from "./walk-grip";
 import { walkerAccent } from "./walk-colors";
-import { avatarColors, gloveColors, HandMesh, MAX_WRIST_BEND, relaxedForearm, type HandBones, type HandColors } from "./walk-hand-rig";
+import { avatarLook, gloveLook, HandMesh, MAX_WRIST_BEND, relaxedForearm, type HandBones, type HandColors } from "./walk-hand-rig";
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
 const FINGERWARD = new THREE.Vector3(0, 1, 0);
@@ -459,9 +459,9 @@ export class WalkHands {
     this.body.warm(renderer, camera, this.scene, offscreen, done);
   }
 
-  /** Take these colours, an avatar's own. Null: the walker's gloves. */
+  /** Take these, an avatar's own. Null: the walker's gloves. */
   wear(colors: HandColors | null): void {
-    this.body.tint(colors ? avatarColors(colors) : gloveColors(this.actorId === undefined ? undefined : walkerAccent(this.actorId)));
+    this.body.wear(colors ? avatarLook(colors) : gloveLook(this.actorId === undefined ? undefined : walkerAccent(this.actorId)));
   }
 
   /** Take hold of something, with the hand on its free side or else the nearer one. The other hand lets go. */

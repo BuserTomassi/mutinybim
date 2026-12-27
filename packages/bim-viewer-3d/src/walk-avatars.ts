@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, lookFor, builtinPartType, builtinPartTypes, partMaterial, partPoser, type BodyPoints, type GroundTouch, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
+import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, lookFor, builtinPartType, builtinPartTypes, materialOf, partMaterial, partPoser, type AvatarHands, type BodyPoints, type GroundTouch, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
 import { getDeviceBudgets } from "./device-profile";
 import { frameShare, within } from "./frame-time";
 import { DEFAULT_GAME_WALK_CONFIG, type GameWalkController } from "./game-walk";
@@ -38,6 +38,8 @@ export interface OfferedLooks {
   has(typeId: string): boolean | null;
   /** This one once it can be drawn. The first ask has it read. */
   figure(typeId: string): PartTypeDefinition | null;
+  /** The hands whoever is this one sees of themselves, which are known before its figure is. Null: it names none. */
+  hands(typeId: string): AvatarHands | null;
   /** Whether its figure is still being read. */
   awaits(typeId: string): boolean;
   /** The model id its files are held under, null for a type that isn't one of these. */
@@ -133,11 +135,27 @@ export class Wardrobe {
 
   /** The type a walker named, from this model, the built-in library or the host's people, if it is an avatar and can be drawn here. */
   wearable(typeId: string | undefined): PartTypeDefinition | null {
-    if (typeId === undefined) return null;
+    // The plain person is no part type, so nobody is asked for it.
+    if (typeId === undefined || typeId === PLAIN_PERSON) return null;
     const definition = this.host.definition(typeId) ?? builtinPartType(typeId)?.definition;
     if (definition) return avatarOf(definition) ? definition : null;
     // Their files and pictures are more than a machine without a real graphics card has room for.
     return getDeviceBudgets().realPictures ? this.host.offered?.()?.figure(typeId) ?? null : null;
+  }
+
+  /** The hands of someone who wears this. Asks for no figure: a host's people come with what their hands are like. Null for plain gloves, also where this machine draws them plain. */
+  handsOf(typeId: string | undefined): HandColors | null {
+    if (typeId === undefined || typeId === PLAIN_PERSON || this.plainHere(typeId)) return null;
+    const definition = this.host.definition(typeId) ?? builtinPartType(typeId)?.definition;
+    const hands = definition ? avatarOf(definition)?.hands : this.host.offered?.()?.hands(typeId);
+    const color = (ref: string | undefined) => {
+      const of = (definition ? partMaterial(definition, ref) : materialOf(ref))?.color;
+      return of === undefined ? undefined : new THREE.Color(of);
+    };
+    const hand = color(hands?.hand);
+    if (!hands || !hand) return null;
+    const sleeve = color(hands.sleeve);
+    return { hand, ...(sleeve ? { sleeve } : {}), ...(hands.finish === "skin" ? { bare: true } : {}) };
   }
 
   /** Whether there is such an avatar, for others if not here. Null while the host is being asked. */
@@ -453,17 +471,9 @@ export class WalkAvatars {
     this.costume = typeId;
   }
 
-  /** The colours of the hands this person sees in front of them. Null, for someone who chose nobody and an avatar that names none: dark gloves with the colour others see them in as an accent. */
+  /** The hands this person sees in front of them: those of whom others see them as, chosen or given. Null, for the plain person and an avatar that names none: dark gloves with the colour others see them in as an accent. */
   hands(): HandColors | null {
-    const type = this.wardrobe.wearable(this.picked());
-    const hands = type && avatarOf(type)?.hands;
-    if (!hands) return null;
-    const color = (ref: string | undefined) => {
-      const of = partMaterial(type, ref)?.color;
-      return of === undefined ? null : new THREE.Color(of);
-    };
-    const hand = color(hands.hand);
-    return hand && { hand, sleeve: color(hands.sleeve) ?? hand };
+    return this.wardrobe.handsOf(this.worn());
   }
 
   /** See from the eyes of the avatar they put on. Whoever chose nobody sees from where they always did, so nothing jumps when their figure arrives. The body that meets walls and stairs stays the walk's. */

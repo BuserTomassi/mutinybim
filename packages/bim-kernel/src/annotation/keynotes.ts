@@ -190,7 +190,7 @@ function keysShownOn(model: Pick<ModelState, "elements"> & Partial<ModelState>, 
   const carriers = keynoteCarriers(model.elements);
   if (!carriers.size) return [];
   const state: ModelState = { modelId: "", revision: asRevision(0), connections: [], settings: DEFAULT_SETTINGS, ...model };
-  const maybeCovered: { readonly view: ViewElement; readonly els: readonly BimElement[] }[] = [];
+  const maybeCovered: { readonly view: ViewElement; readonly els: readonly BimElement[]; readonly scale: number }[] = [];
   const show = (el: BimElement) => {
     const key = keynoteOf(el);
     if (key) keys.add(key);
@@ -207,12 +207,12 @@ function keysShownOn(model: Pick<ModelState, "elements"> & Partial<ModelState>, 
     }
     const tagged = taggedWithKeynote(state, view, vp.scale);
     els.filter((el) => tagged.has(el.id)).forEach(show);
-    maybeCovered.push({ view, els });
+    maybeCovered.push({ view, els, scale: vp.scale });
   }
   const open = (el: BimElement) => !keys.has(keynoteOf(el) ?? "");
-  for (const { view, els } of maybeCovered) {
+  for (const { view, els, scale } of maybeCovered) {
     const rest = els.filter(open);
-    const covered = coveredInSection(state, view, rest);
+    const covered = coveredInSection(state, view, rest, scale);
     for (const el of rest) if (open(el) && !covered(el)) show(el);
   }
   return [...keys].sort(compareKeynoteKeys);

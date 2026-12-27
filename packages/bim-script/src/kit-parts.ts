@@ -1554,8 +1554,11 @@ export interface PartAvatarSpec {
   readonly look?: string;
   /** An angle parameter that follows how far to the left of its body the wearer looks: the head turns first, and the body after it. */
   readonly turn?: string;
-  /** Colours of the hands the wearer sees in front of them, as materials: `#ffd21f` or one the model has. */
-  readonly hands?: { readonly hand: string; readonly sleeve?: string };
+  /**
+   * The hands the wearer sees in front of them. Colours are materials: `#ffd21f` or one the model has.
+   * `finish: "skin"` is a bare hand with nails and creases, and without a `sleeve` a bare arm. Default: gloves.
+   */
+  readonly hands?: { readonly hand: string; readonly sleeve?: string; readonly finish?: "skin" | "glove" };
   /** What it does, by when. Each is one pose held, or several gone through in order and round again. Absent: it glides. */
   readonly motions?: readonly {
     /** `still`: always, under the others. `walk`, `crouch`, `air` (a jump or a flight), `climb`, `sit` (driving something with a seat). `use`: over them all while the wearer reaches for something, so name only the arm. */

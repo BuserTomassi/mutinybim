@@ -1709,6 +1709,11 @@ export interface ViewChanges {
   readonly viewDepth?: Measure;
   /** Ceiling plans: draw floor-level doors, swings, fixtures, and casework below the cut plane screened for coordination. */
   readonly showFloorUnderlay?: boolean;
+  /**
+   * Sections: also outline embedded steel that runs on past the cut, inside the concrete the cut goes through, as far as the view looks.
+   * Embedded steel the cut itself goes through draws solid either way. Both need medium or fine detail and 1:32 (3/8" = 1'-0") or larger. Default false.
+   */
+  readonly embeddedBeyond?: boolean;
   /** Sections and elevations: fill cut walls, slabs and roofs plain (`"solid"`, the default) or each layer by its own material (`"material"`: its `planCutFill` shade and hatch), at fine detail and 1:50 or larger. */
   readonly cutFill?: CutFill;
   /**
@@ -1769,7 +1774,7 @@ const VIEW_CHANGE_OPTIONS = knownOptionKeys<ViewChanges>({
   level: true, markerLevelId: true,
   gridHeadOffsets: true,
   viewTemplate: true, discipline: true, scale: true, cutHeight: true, viewTop: true, viewTopRef: true, browserGroup: true, sortOrder: true,
-  viewBottom: true, viewDepth: true, showFloorUnderlay: true, cutFill: true, siteImagery: true, detailLevel: true, visualStyle: true, surfaceColors: true, showLineCodes: true,
+  viewBottom: true, viewDepth: true, showFloorUnderlay: true, cutFill: true, embeddedBeyond: true, siteImagery: true, detailLevel: true, visualStyle: true, surfaceColors: true, showLineCodes: true,
   offsetStackedRuns: true, stackedRunSpacingMm: true, stackedRunCallout: true, showReferenceDisciplines: true, symbolScale: true, hide: true,
   hideElements: true, showClearanceLabels: true, hideDeviceMarks: true, hideDrafting: true, categoryOverrides: true, cropPolygon: true,
   diagramHints: true, locked: true, references: true,
@@ -2101,6 +2106,7 @@ export interface ViewTemplateSpec {
   readonly hiddenLineCategories?: ViewProps["hiddenLineCategories"];
   readonly cutPattern?: CutPattern;
   readonly cutFill?: CutFill;
+  readonly embeddedBeyond?: boolean;
   readonly lineWeights?: Readonly<Partial<Record<ViewCategory, CategoryLineWeights>>>;
   readonly showLineCodes?: boolean;
   readonly offsetStackedRuns?: boolean;
@@ -2150,6 +2156,7 @@ function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "descripti
     ...(spec.hiddenLineCategories !== undefined ? { hiddenLineCategories: [...spec.hiddenLineCategories] } : {}),
     ...(spec.cutPattern !== undefined ? { cutPattern: spec.cutPattern } : {}),
     ...(spec.cutFill !== undefined ? { cutFill: spec.cutFill } : {}),
+    ...(spec.embeddedBeyond !== undefined ? { embeddedBeyond: spec.embeddedBeyond } : {}),
     ...(spec.lineWeights !== undefined ? { lineWeights: spec.lineWeights } : {}),
     ...(spec.showLineCodes !== undefined ? { showLineCodes: spec.showLineCodes } : {}),
     ...(spec.offsetStackedRuns !== undefined ? { offsetStackedRuns: spec.offsetStackedRuns } : {}),
@@ -2848,6 +2855,8 @@ export interface ViewSettingsReport {
   readonly visualStyle: VisualStyle | null;
   /** How a section or elevation fills cut walls, slabs and roofs. */
   readonly cutFill: CutFill;
+  /** Whether a section outlines embedded steel past the cut. */
+  readonly embeddedBeyond: boolean;
   /** What a shaded style fills surfaces with. */
   readonly surfaceColors: SurfaceColors;
   readonly offsetStackedRuns: boolean;
@@ -3951,6 +3960,7 @@ export const documents = {
         ...(changes.showFloorUnderlay !== undefined ? { showFloorUnderlay: changes.showFloorUnderlay } : {}),
         ...(changes.siteImagery !== undefined ? { siteImagery: viewSiteImageryPatch(changes.siteImagery) } : {}),
         ...(changes.cutFill !== undefined ? { cutFill: changes.cutFill } : {}),
+        ...(changes.embeddedBeyond !== undefined ? { embeddedBeyond: changes.embeddedBeyond } : {}),
         ...(changes.detailLevel !== undefined ? { detailLevel: changes.detailLevel } : {}),
         ...(changes.visualStyle !== undefined ? { visualStyle: changes.visualStyle } : {}),
         ...(changes.surfaceColors !== undefined ? { surfaceColors: changes.surfaceColors } : {}),
@@ -4170,6 +4180,7 @@ export const documents = {
         detailLevel: props.detailLevel ?? null,
         visualStyle: props.visualStyle ?? null,
         cutFill: props.cutFill ?? "solid",
+        embeddedBeyond: props.embeddedBeyond === true,
         surfaceColors: props.surfaceColors ?? "material",
         offsetStackedRuns: v.viewType === "ceiling_plan" ? props.offsetStackedRuns === true : props.offsetStackedRuns !== false,
         stackedRunSpacingMm: props.stackedRunSpacingMm ?? 1.6,

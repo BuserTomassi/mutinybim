@@ -14,10 +14,11 @@ import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readRiggedGltf } from "@permitzip/bim-geometry";
 import { writeSkinFile } from "@permitzip/bim-kernel";
-import { FIGURE_LIST_FORMAT, figureFileName, figureListSchema, type FigureList } from "@permitzip/bim-library";
+import { FIGURE_LIST_FORMAT, figureFileName, figureListSchema, type FigureList, type OfferedFigure } from "@permitzip/bim-library";
 import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
 import { z } from "zod";
 import { figureToGlb, type FigureMaterial } from "./figure";
+import { handsOf } from "./hands";
 import { covered, greenTurned, readTga, roughnessPicture, shrunk, slopesAgree, writeJpeg, writePng, type Cover } from "./pictures";
 
 const share = z.number().min(0).max(1);
@@ -28,11 +29,15 @@ const recipeSchema = z.strictObject({
   leg: z.array(z.string()).min(2),
   head: z.string(),
   still: z.string(),
+  /** The forearm and the hand on one side, whose colors whoever walks as them sees. */
+  arm: z.tuple([z.string(), z.string()]),
   figures: z.array(z.strictObject({
     id: z.string(), name: z.string(),
     /** The character's folder: an FBX in Export, pictures in Textures. */
     folder: z.string(),
     motions: z.record(z.enum(["still", "walk"]), z.string()),
+    /** They wear gloves. Without it their hands are bare. */
+    gloves: z.boolean().optional(),
     /** Prints, labels and makers' marks to cover, by the surface they are on. */
     cover: z.record(z.string(), z.array(z.strictObject({ at: corner, size: corner, from: corner.optional() }))).optional(),
     /** Longest sides of its pictures that differ from `SIDE`, for a smaller file. */
@@ -80,7 +85,7 @@ const fbx = (bytes: Uint8Array) => {
 };
 
 /** One figure of the recipe as a character file, with what a list says of it. */
-export function convertFigure(recipe: Recipe, figure: Recipe["figures"][number], from: string) {
+export async function convertFigure(recipe: Recipe, figure: Recipe["figures"][number], from: string) {
   const at = (...path: string[]) => join(from, ...path);
   const model = readdirSync(at(figure.folder, "Export")).filter((f) => f === `${basename(figure.folder)}.fbx`)[0];
   if (!model) throw new Error(`There is no ${basename(figure.folder)}.fbx in ${figure.folder}/Export.`);
@@ -96,7 +101,7 @@ export function convertFigure(recipe: Recipe, figure: Recipe["figures"][number],
   const source = { title: figure.name, author, license, url };
   const file = writeSkinFile(readRiggedGltf(glb, { stand: names.still }), source);
   if (typeof file === "string") throw new Error(`${figure.name}: ${file}`);
-  return { file, glb, listed: { id: figure.id, name: figure.name, digest: file.info.digest, bytes: file.bytes.length, source, motions: Object.fromEntries(clips.map(({ name }) => [name === names.still ? "still" : "walk", name])), head: recipe.head } };
+  return { file, glb, listed: { id: figure.id, name: figure.name, digest: file.info.digest, bytes: file.bytes.length, source, motions: Object.fromEntries(clips.map(({ name }) => [name === names.still ? "still" : "walk", name])), head: recipe.head, hands: await handsOf(file, recipe.arm, figure.gloves) } };
 }
 
 export function readRecipe(text: string): Recipe {
@@ -105,27 +110,26 @@ export function readRecipe(text: string): Recipe {
   return read.data;
 }
 
-function main(args: readonly string[]): void {
+async function main(args: readonly string[]): Promise<void> {
   const after = (name: string) => { const i = args.indexOf(name); return i < 0 ? undefined : args[i + 1]; };
   const [recipeFile] = args, from = after("--from"), to = after("--to");
   if (!recipeFile || recipeFile.startsWith("--") || !from || !to) throw new Error("Usage: node --import tsx tools/characters/convert.ts <recipe.json> --from <folder> --to <folder>");
   const recipe = readRecipe(readFileSync(recipeFile, "utf8"));
   mkdirSync(to, { recursive: true });
-  const figures = recipe.figures.map((figure) => {
-    const { file, listed } = convertFigure(recipe, figure, from);
+  const figures: OfferedFigure[] = [];
+  for (const figure of recipe.figures) {
+    const { file, listed } = await convertFigure(recipe, figure, from);
     writeFileSync(join(to, figureFileName(listed.digest)), file.bytes);
     console.log(`${listed.id}: ${(listed.bytes / 1e6).toFixed(2)} MB, ${file.info.triangles} triangles, ${listed.digest}`);
-    return listed;
-  });
+    figures.push(listed);
+  }
   const list: FigureList = figureListSchema.parse({ format: FIGURE_LIST_FORMAT, version: 1, figures });
   writeFileSync(join(to, "figures.json"), `${JSON.stringify(list, null, 2)}\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    main(process.argv.slice(2));
-  } catch (err) {
+  main(process.argv.slice(2)).catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : err);
     process.exitCode = 1;
-  }
+  });
 }

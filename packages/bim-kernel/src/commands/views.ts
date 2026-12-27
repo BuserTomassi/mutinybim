@@ -55,6 +55,7 @@ import {
   SURFACE_COLORS,
   VIEW_3D_ANNOTATIONS_FEATURE,
   VIEW_CUT_FILL_FEATURE,
+  VIEW_EMBEDDED_BEYOND_FEATURE,
   VIEW_GRID_HEADS_FEATURE,
   VIEW_MARKER_LEVEL_FEATURE,
   VIEW_HIDDEN_ELEMENTS_FEATURE,
@@ -478,6 +479,7 @@ const viewPropsPatchObject = z
     categoryOverrides: z.record(categoryIdSchema, categoryOverrideSchema).refine((o) => Object.keys(o).length <= MAX_CATEGORY_OVERRIDES, `A view can set at most ${MAX_CATEGORY_OVERRIDES} categories.`),
     cutPattern: z.enum(CUT_PATTERNS),
     cutFill: z.enum(CUT_FILLS),
+    embeddedBeyond: z.boolean(),
     section: sectionSchema,
     profile: profileViewSpecSchema,
     chart: chartDefinitionSchema,
@@ -561,6 +563,8 @@ function checkGridHeadsPatch(gridHeads: unknown, viewId: string): void {
 
 const CUT_FILL_UNREAD = "Cut fills by material can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
+const EMBEDDED_BEYOND_UNREAD = "Embedded parts past the cut can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
+
 const SURFACE_COLORS_UNREAD = "Color or gray surfaces can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
 const LIST_FILTERS_UNREAD = "Schedule filters with several values can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
@@ -621,6 +625,7 @@ export function documentRestoreRefusal(restored: BimElement, current: BimElement
     if (!existing?.gridHeads || canonicalJson(existing.gridHeads) !== canonicalJson(restored.props.gridHeads)) return GRID_HEADS_UNREAD;
   }
   if (restored.props?.cutFill !== undefined && restored.props.cutFill !== existing?.cutFill && !peersReadStoredFeature(VIEW_CUT_FILL_FEATURE)) return CUT_FILL_UNREAD;
+  if (restored.props?.embeddedBeyond !== undefined && restored.props.embeddedBeyond !== existing?.embeddedBeyond && !peersReadStoredFeature(VIEW_EMBEDDED_BEYOND_FEATURE)) return EMBEDDED_BEYOND_UNREAD;
   if (restored.props?.surfaceColors !== undefined && restored.props.surfaceColors !== existing?.surfaceColors && !peersReadStoredFeature(VIEW_SURFACE_COLORS_FEATURE)) return SURFACE_COLORS_UNREAD;
   if (restored.kind === "view" && restored.viewType === "chart" && !peersReadStoredFeature(VIEW_CHART_FEATURE)) {
     const previous = current?.kind === "view" && !current.deleted ? current.props?.chart : undefined;
@@ -653,6 +658,7 @@ function checkColumnAlign(next: ScheduleDefinitionV2 | null | undefined, stored:
 function checkViewGraphicsPatch(viewType: ViewElement["viewType"], patch: Readonly<Record<string, unknown>> | undefined, viewId: string): void {
   checkGridHeadsPatch(patch?.gridHeads, viewId);
   if (patch?.cutFill !== undefined && !peerReads(VIEW_CUT_FILL_FEATURE)) fail(CUT_FILL_UNREAD, [viewId]);
+  if (patch?.embeddedBeyond !== undefined && !peerReads(VIEW_EMBEDDED_BEYOND_FEATURE)) fail(EMBEDDED_BEYOND_UNREAD, [viewId]);
   if (patch?.surfaceColors !== undefined && !peerReads(VIEW_SURFACE_COLORS_FEATURE)) fail(SURFACE_COLORS_UNREAD, [viewId]);
   for (const [key, value] of Object.entries(patch ?? {})) {
     if (KERNEL_VIEW_PROP_KEYS.has(key) || value === undefined) continue;

@@ -51,7 +51,9 @@ movement for standing and one for walking. Then:
    height, from its upper left corner. `from` lays cloth from somewhere else
    over the mark. Without it, the mark is filled with the color round it.
 2. Convert, and look at the person from the front, the back and close to.
-3. Add its entry from `figures.json` to the list.
+3. Add its entry from `figures.json` to the list. `hands` in it are the colors of
+   the hand and the sleeve, read from the pictures. Say `"gloves": true` in the
+   recipe for someone who wears gloves.
 
 ## What it does to the pictures
 

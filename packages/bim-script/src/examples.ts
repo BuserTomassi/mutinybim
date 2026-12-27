@@ -2313,6 +2313,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["cutFill", "cut fill", "section material", "layer hatch", "wall section", "detail", "poche", "wall layers", "slab layers", "roof layers", "insulation hatch", "concrete hatch"],
   },
   {
+    name: "steel-in-concrete-section",
+    title: "Steel cast in concrete, in a section",
+    builds: "A footing with bars, a tie and a base plate's anchor rods in it, cut at 3/4 in. to the foot: what the cut goes through prints solid over the concrete's fill, embeddedBeyond outlines the rest past the cut, and tags point at both. The same cut at 1/4 in. stays plain.",
+    topics: ["embeddedBeyond", "embedded steel", "struct.cast_in_part", "cast-in", "rebar in section", "anchor rods in footing", "tie", "hairpin", "footing detail", "concrete section", "steel hidden by concrete", "poche"],
+  },
+  {
     name: "hide-levels",
     title: "Hide a level in one elevation",
     builds: "Two elevations of one wall. The first draws every level; the second hides the joist bearing level with documents.setView and hideElements, so its line and head are gone from that view alone.",

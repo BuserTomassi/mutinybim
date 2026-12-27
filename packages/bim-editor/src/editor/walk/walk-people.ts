@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { meshFileBodies, meshFileDigestsIn, partTypeDefinitionSchema, type PartTypeDefinition } from '@permitzip/bim-kernel'
+import { avatarOf, meshFileBodies, meshFileDigestsIn, partTypeDefinitionSchema, type AvatarHands, type PartTypeDefinition } from '@permitzip/bim-kernel'
 import type { EditorWalkPeoplePort } from '@permitzip/bim-editor-host'
 import type { AvatarChoice, OfferedLooks } from '@permitzip/bim-viewer-3d'
 import { readAnswer } from '../../contracts/read-answer'
@@ -11,7 +11,10 @@ const FILES = 'walk-people'
 const MOST_ASKED = 64
 const MOST_BYTES = 32 * 1024 * 1024
 
-const who = z.looseObject({ id: z.string().min(1).max(200), name: z.string() })
+const color = z.string().regex(/^#[0-9a-f]{6}$/i)
+/** Hands this page can't read are plain gloves, and whose they are can still be walked as. */
+const hands = z.looseObject({ hand: color, sleeve: color.optional(), finish: z.string().optional() }).optional().catch(undefined)
+const who = z.looseObject({ id: z.string().min(1).max(200), name: z.string(), hands })
 const peopleAnswer = z.looseObject({ everyday: z.array(z.string()), figures: z.array(who).max(2000) })
 const personAnswer = z.looseObject({ definition: partTypeDefinitionSchema.nullable() })
 
@@ -92,6 +95,14 @@ export class WalkPeople implements OfferedLooks {
       this.last = this.last.then(() => this.load(typeId, person))
     }
     return null
+  }
+
+  hands(typeId: string): AvatarHands | null {
+    const listed = this.list?.figures.find(({ id }) => id === typeId)?.hands
+    if (listed) return listed
+    // One the list doesn't have, whom the walk itself names.
+    const definition = this.known.get(typeId)?.definition
+    return (definition && avatarOf(definition)?.hands) ?? null
   }
 
   awaits(typeId: string): boolean {

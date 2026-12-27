@@ -3,15 +3,17 @@
  *
  * An older app or script server saves a part type as a whole, after its own
  * command schema has dropped the connector fields it doesn't know. Such a save
- * must not take a connector's role, end type, open-as-designed mark or values
- * off the stored type. Fails before: the save was committed and the value was gone.
+ * must not take a connector's role, end type, open-as-designed mark or values,
+ * a support mark or a named datum frame off the stored type. Fails before: the save was committed and the value was gone.
  */
 import {
   CONNECTOR_END_TYPES_FEATURE,
   CONNECTOR_ROLE_FEATURE,
   PARTS_CONNECTOR_DISPOSITIONS_FEATURE,
   PARTS_CONNECTOR_VALUES_FEATURE,
+  PARTS_DATUM_FRAMES_FEATURE,
   PARTS_HUNG_HOSTING_FEATURE,
+  PARTS_SUPPORT_SOLIDS_FEATURE,
   connectorSchema,
   exampleFloorDrain,
   partTypeDefinitionSchema,
@@ -415,5 +417,73 @@ describe("a mounting only newer apps store", () => {
     expect(await current.save((definition) => ({ ...definition, hosting: "ceiling_space" }))).toMatchObject({ status: "rejected", error: { message: expect.stringContaining("can't be saved yet") } });
     expect(await current.save(blank)).toMatchObject({ status: "committed" });
     expect((await storedType(host.main)).hosting).toBeUndefined();
+  });
+});
+
+describe("named datum frames only newer apps store", () => {
+  const frame = (name: string, x: number) => ({ name, originMm: [x, 0, 0] as [number, number, number], yawDeg: 0 });
+  const framed: PartTypeDefinition = { ...plain, datumFrames: [frame("Axis", 0), frame("Outlet", 50)] };
+  const blank = ({ datumFrames: _dropped, ...definition }: PartTypeDefinition): PartTypeDefinition => definition;
+
+  it("are kept when the older app that would drop them left before its save was decided", async () => {
+    const host = await hold(framed);
+    const older = await join(host.main, "older", [PARTS_DATUM_FRAMES_FEATURE]);
+    await join(host.main, "current", []);
+    const release = holdEdits(host.main);
+    await settle();
+    older.submit(older.saveOf((definition) => blank(renamed(definition))));
+    await settle();
+    older.leave();
+    release();
+    await settle();
+    expect(await storedType(host.main)).toEqual(framed);
+  });
+
+  it("an older app is told that it is old and what it would drop, and may save them back as they were", async () => {
+    const host = await hold(framed);
+    const older = await join(host.main, "older", [PARTS_DATUM_FRAMES_FEATURE]);
+    const refused = await older.save(blank);
+    expect(refused).toMatchObject(REFUSED);
+    const message = refused.status === "rejected" ? refused.error.message : "";
+    expect(message).toContain("can't be saved from this older version, because it would drop its named datum frames (Axis, Outlet). Nothing was saved. Update the app or script server you are saving from");
+    expect(message).not.toContain("model server");
+    expect(await older.save(renamed)).toMatchObject({ status: "committed" });
+    expect(await storedType(host.main)).toEqual(renamed(framed));
+  });
+
+  it("an up-to-date app takes them off while an older one is connected, but adds and moves none", async () => {
+    const host = await hold(framed);
+    await join(host.main, "older", [PARTS_DATUM_FRAMES_FEATURE]);
+    const current = await join(host.main, "current", []);
+    const save = (...datumFrames: ReturnType<typeof frame>[]) => current.save((definition) => ({ ...definition, datumFrames }));
+    // Even in a save that also takes one off.
+    for (const frames of [[frame("Outlet", 60)], [frame("Axis", 0), frame("Inlet", 50)], [frame("Outlet", 50), frame("Axis", 0)]]) {
+      expect(await save(...frames)).toMatchObject({ status: "rejected", error: { message: expect.stringContaining("can't be saved yet") } });
+    }
+    expect(await save(frame("Outlet", 50))).toMatchObject({ status: "committed" });
+    expect(await current.save(blank)).toMatchObject({ status: "committed" });
+    expect(await storedType(host.main)).toEqual(plain);
+  });
+});
+
+describe("support marks only newer apps store", () => {
+  // An app that doesn't read the marks can't open a model that holds one, so its save can only meet them in the queue.
+  it("are kept when an older app's save is decided after them, once that app has left", async () => {
+    const { model: _sketched, ...simple } = plain;
+    const hung = (mark: { support?: true }): PartTypeDefinition => ({ ...simple, geometry: [{ kind: "box", center: [0, 0, 0], size: [300, 300, 100] }, { kind: "box", center: [0, 0, 500], size: [10, 10, 900], ...mark }] });
+    const marked = hung({ support: true });
+    const host = await hold(hung({}));
+    const older = await join(host.main, "older", [PARTS_SUPPORT_SOLIDS_FEATURE]);
+    const current = await join(host.main, "current", []);
+    const release = holdEdits(host.main);
+    await settle();
+    current.submit(current.saveOf(() => marked));
+    await settle();
+    older.submit(older.saveOf(renamed));
+    await settle();
+    older.leave();
+    release();
+    await settle();
+    expect(await storedType(host.main)).toEqual(marked);
   });
 });

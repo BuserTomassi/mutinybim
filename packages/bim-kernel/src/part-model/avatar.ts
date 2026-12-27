@@ -56,6 +56,16 @@ const avatarPlantSchema = z.looseObject({
 /** A point of a body that stands on the ground while its wearer passes over it. */
 export type AvatarPlant = z.infer<typeof avatarPlantSchema>;
 
+/** Colours are materials (`#rrggbb` is a plain colour). */
+export const avatarHandsSchema = z.looseObject({
+  hand: z.string().trim().min(1).max(80),
+  /** Absent: the hand's colour goes on up the arm, which is bare when the hand is. */
+  sleeve: z.string().trim().min(1).max(80).optional(),
+  /** What covers them: `skin` is nothing, with nails and creases. Absent, and any other a later version adds: a glove. */
+  finish: z.string().trim().min(1).max(40).optional(),
+});
+export type AvatarHands = z.infer<typeof avatarHandsSchema>;
+
 const avatarHoldSchema = z.looseObject({
   /** Which of its wearer's hands this is. */
   side: z.enum(["left", "right"]),
@@ -104,8 +114,8 @@ export const partAvatarSchema = z.looseObject({
   look: z.string().regex(PARAM_NAME).optional(),
   /** The parameter that follows how far to the left (+) or right (-) of its body the wearer looks, degrees. The body then turns after the look, not with it. */
   turn: z.string().regex(PARAM_NAME).optional(),
-  /** Colours of the hands its wearer sees in front of them, as materials (`#rrggbb` is a plain colour). Absent: plain gloves. */
-  hands: z.looseObject({ hand: z.string().trim().min(1).max(80), sleeve: z.string().trim().min(1).max(80).optional() }).optional(),
+  /** The hands its wearer sees in front of them. Absent: plain gloves. */
+  hands: avatarHandsSchema.optional(),
   /** Absent: it glides. */
   motions: z.array(avatarMotionSchema).max(8).optional(),
   /** Over the motions, each adding to what they do. */

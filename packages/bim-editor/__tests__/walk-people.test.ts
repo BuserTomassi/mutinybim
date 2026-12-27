@@ -5,7 +5,7 @@ const file = meshFileOf({ positions: Float64Array.from([0, 0, 0, 900, 0, 0, 0, 9
 const definition = (typeName: string): PartTypeDefinition => ({
   familyName: typeName, typeName, category: 'generic', typeParams: [], typeValues: {}, instanceParams: [], connectors: [], geometry: [], symbol: [], tagFields: [], source: { kind: 'builtin', libraryVersion: '1' }, model: meshFilePartModel(file.info),
 })
-const list = { everyday: ['ann'], figures: [{ id: 'ann', name: 'Ann' }, { id: 'ben', name: 'Ben' }] }
+const list = { everyday: ['ann'], figures: [{ id: 'ann', name: 'Ann', hands: { hand: '#c48d76', finish: 'skin' } }, { id: 'ben', name: 'Ben', hands: { hand: 'red' } }] }
 const reply = (status: number, { body, bytes }: { readonly body?: unknown; readonly bytes?: Uint8Array } = {}) => ({
   ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body), arrayBuffer: async () => Uint8Array.from(bytes ?? []).buffer,
 })
@@ -39,6 +39,8 @@ test('asks nothing before a walk begins, then who there are, and reads one figur
   await settle(50)
   expect(read).toHaveBeenCalledTimes(1)
   expect([people.everyday(), people.has('ben'), told.mock.calls.length]).toEqual([['ann'], true, 1])
+  // Their hands come with the list, before any figure.
+  expect([people.hands('ann'), people.hands('ben')]).toEqual([{ hand: '#c48d76', finish: 'skin' }, null])
   expect(send).not.toHaveBeenCalled()
   const drawings = importedBodiesEpoch()
   for (let i = 0; i < 5; i++) people.figure('ann')

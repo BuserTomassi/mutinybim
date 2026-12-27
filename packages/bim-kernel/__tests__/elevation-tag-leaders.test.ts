@@ -80,6 +80,7 @@ describe("a tag's leader on a body the section cuts, whose far end is past the v
     ["a channel", { sectionOutline: points(CHANNEL) }],
     ["a channel drawn with a spare corner", { sectionOutline: points(SPARE_CORNER) }],
     ["a tube", TUBE],
+    ["a thin rod", { sectionOutline: Array.from({ length: 48 }, (_, i) => ({ x: 6 * Math.cos((i * Math.PI) / 24), y: -100 + 6 * Math.sin((i * Math.PI) / 24) })) }],
     ["a plain beam", { size: { widthMm: 200, depthMm: 200 } }],
   ])("ends on %s", (_what, section) => {
     const m = cutBeam(section);

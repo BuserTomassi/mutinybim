@@ -1,7 +1,7 @@
 /** @mutinybim-bare-kernel Local first-person overlay geometry. */
 import * as THREE from "three";
 import { fingerFrames, graspFor, REST_POSE, thumbFrames, type GripKind, type HandGrip, type HandHold, type HandPose } from "../src/walk-grip";
-import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, PALM, THUMB, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
+import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, PALM, THUMB, THUMB_BONE, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
 import { madeHands } from "./made-hands";
 import { HandBones } from "../src/walk-hand-rig";
 import { SunCsmController } from "../src/csm-shadows";
@@ -676,6 +676,46 @@ test("hands take no picks, wear a walker's colours, and leave nothing behind", (
   hands.dispose();
   expect(scene.children).toHaveLength(0);
   expect(release).toHaveBeenCalled();
+});
+
+test("a bare hand has nails and skin in place of the glove, with a sleeve or an arm, in the same one draw", () => {
+  const { hands, mesh } = rig();
+  const { zone, parts } = madeHands();
+  const { geometry, material } = mesh, zones = () => {
+    const index = geometry.getIndex(), out = new Set<number>();
+    for (let i = 0; i < geometry.drawRange.count; i++) out.add(zone[(index?.getX(i) ?? 0) % zone.length] ?? -1);
+    return [...out].sort((a, b) => a - b);
+  };
+  const { fabric, sleeve, nail, arm } = HAND_ZONES, weave = () => geometry.getAttribute("finish").getY(zone.indexOf(fabric));
+  const gloved = [zones(), geometry.drawRange.count, weave()];
+  expect(gloved[0]).not.toContain(nail);
+  const hand = new THREE.Color("#8b5841"), program = material.customProgramCacheKey();
+  hands.wear({ hand, sleeve: new THREE.Color("#0f407b"), bare: true });
+  expect(zones()).toEqual([fabric, sleeve, nail]);
+  // No weave of a glove's, and no other shader for it.
+  expect([weave(), mesh.material === material, material.customProgramCacheKey()]).toEqual([4, true, program]);
+  expect(geometry.drawRange.count).toBe(2 * (parts.hand.length + parts.nails.length + parts.cloth.length));
+  hands.wear({ hand, bare: true });
+  expect(zones()).toEqual([fabric, nail, arm]);
+  const color = geometry.getAttribute("color"), wrist = zone.indexOf(arm);
+  expect([color.getX(wrist), color.getY(wrist), color.getZ(wrist)]).toEqual([hand.r, hand.g, hand.b].map((v) => expect.closeTo(v, 5)));
+  // Never more to draw than the glove.
+  expect(geometry.drawRange.count).toBeLessThan(Number(gloved[1]));
+  hands.wear(null);
+  expect([zones(), geometry.drawRange.count, weave()]).toEqual(gloved);
+});
+
+test("each nail lies on the end of its own finger, and a bare arm leaves the wrist without a step", () => {
+  const { zone, position, parts, skinIndex } = madeHands();
+  const at = (i: number) => new THREE.Vector3().fromArray(position, 3 * i);
+  const skin = [...new Set(parts.hand)].map(at);
+  const off = (i: number) => Math.min(...skin.map((p) => p.distanceTo(at(i))));
+  const nails = [...zone.keys()].filter((i) => zone[i] === HAND_ZONES.nail);
+  expect(new Set(nails.map((i) => skinIndex[4 * i]))).toEqual(new Set([THUMB_BONE + 2, ...FINGERS.map((_, i) => fingerBone(i) + 2)]));
+  for (const i of nails.filter((_, n) => n % 9 === 0)) expect(off(i)).toBeLessThan(0.0025);
+  const joins = [...zone.keys()].filter((i) => zone[i] === HAND_ZONES.arm && at(i).y > -0.05);
+  expect(joins.length).toBeGreaterThan(50);
+  for (const i of joins) expect(off(i)).toBeLessThan(0.0025);
 });
 
 test("the glove keeps its plates, cuff and neon trim in any colours, and each plate rides on one bone", () => {
