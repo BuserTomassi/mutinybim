@@ -62,7 +62,7 @@ const S522_SUPPORT_WARNINGS = ["EN-J1", "EN-J2"].map(
 
 /** S-602's conceptual steel states no catalogue section, on purpose. */
 const S602_WEIGHT_WARNINGS = [
-  ...["SG-1", "SG-2", "SB-1", "SB-2"].map((mark) => `${mark}'s section "${mark}" isn't in the catalogue, so its own weight isn't counted`),
+  ...["SG-1", "SG-2", "SB-1", "SB-2", "SB-3", "GT-1"].map((mark) => `${mark}'s section "${mark}" isn't in the catalogue, so its own weight isn't counted`),
   ...["SC-1", "SC-2", "SC-3", "SC-4"].map((mark) => `${mark}'s section "" isn't in the catalogue, so its own weight isn't counted`),
 ];
 

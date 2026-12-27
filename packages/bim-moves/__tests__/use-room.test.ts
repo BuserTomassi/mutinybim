@@ -161,6 +161,24 @@ it("says why it couldn't be checked, and never calls that clear or blocked", () 
   expect(why(back, { use: "tray" })).toBe("a piece goes forward and back on the way");
 });
 
+it("names the use it is about and what it tried to reach, measured or not", () => {
+  const states = [{ name: "Shut", values: { swing: 0 } }, { name: "Ajar", values: { swing: 15 } }, { name: "Open", values: { swing: 90 } }];
+  const only = (more: Partial<PartInteraction> = {}, at: Data = {}) => scene({}, { def: cabinet({ uses: [use("cover", "The cover", "cover", "swing", 90, { states, ...more })] }), at });
+  const about = (model: ModelState, move: Partial<UseMove> = {}) => { const { use: named, to, state } = ask(model, { use: undefined, ...move }); return [named, to, state]; };
+  expect(about(only())).toEqual(["cover", "Open", "clear"]);
+  expect(about(only(), { to: "Ajar" })).toEqual(["cover", "Ajar", "clear"]);
+  expect(about(only({}, { values: { swing: 90 } }))).toEqual(["cover", "Shut", "clear"]);
+  // What only an add-on can move is named the same way.
+  const theirs = { mover: "acme.leaf" };
+  expect(about(only(theirs))).toEqual(["cover", "Open", "not-proven"]);
+  expect(about(only(theirs), { use: "cover", to: "Ajar" })).toEqual(["cover", "Ajar", "not-proven"]);
+  expect(about(only(theirs, { values: { swing: 90 } }))).toEqual(["cover", "Shut", "not-proven"]);
+  // A dial goes to its farther end.
+  expect(about(only({ states: undefined, level: { param: "swing", min: 0, max: 90, step: 5, start: 0 } }))).toEqual(["cover", 90, "clear"]);
+  // One of two: nothing says which.
+  expect(about(scene())).toEqual(["", undefined, "not-proven"]);
+});
+
 it("takes a bare outline for a doubt, not a wall", () => {
   const link = [{ id: "link-1", bound: { min: { x: 40_000, y: -8_000, z: 3000 }, max: { x: 42_000, y: -7_600, z: 6000 } } }];
   const answer = checkUseMove(scene(), { kind: "use", partId: "cabinet", use: "cover" }, link);

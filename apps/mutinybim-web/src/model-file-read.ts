@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { readSavedJson, type JsonSplit } from "@permitzip/bim-mcp/saved-json";
+import type { FileHandle } from "node:fs/promises";
+import { readSavedJson, type ReadSavedJsonOptions, type JsonSplit } from "@permitzip/bim-mcp/saved-json";
 
 /** The records `ModelFileBytes.encode` writes one by one: Main's head, and each changeset of Main and of every copy. */
 const RECORDS: JsonSplit = { host: { main: { history: {} }, copies: { "*": {} } } };
@@ -13,7 +14,7 @@ const RECORDS: JsonSplit = { host: { main: { history: {} }, copies: { "*": {} } 
  * memory it had before the restart. Each record shares with the last one of
  * the same element instead.
  */
-export function readModelFile(file: string, chunkBytes?: number): Promise<unknown> {
+export function readModelFile(file: string | FileHandle, options: Pick<ReadSavedJsonOptions, "between" | "chunkBytes"> = {}): Promise<unknown> {
   const last = new Map<string, unknown>();
   const shared = (id: string, record: unknown): unknown => {
     // Null: the change made this element, so there was nothing before it.
@@ -30,7 +31,7 @@ export function readModelFile(file: string, chunkBytes?: number): Promise<unknow
     }
   };
   return readSavedJson(file, RECORDS, {
-    ...(chunkBytes === undefined ? {} : { chunkBytes }),
+    ...options,
     piece: (value) => {
       if (isObject(value)) {
         // `before` first: it is the state the last change left.

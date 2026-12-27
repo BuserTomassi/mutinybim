@@ -63,6 +63,7 @@ import { createLocalSiteContextHandler } from "./site-context";
 import { handleSkinFiles } from "./skin-files";
 import { figureFolder, withPeople } from "@permitzip/bim-library/node";
 import { figuresFrom } from "@permitzip/bim-script/offered-figures";
+import { sendWalkPeople, WALK_PEOPLE_ROUTE } from "./walk-people";
 
 // The kernel carries no trade: gas, plumbing and air systems are first-party add-ons, installed before any model is built.
 installFirstPartyAddOns();
@@ -390,6 +391,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     return;
   }
   if (meshFiles && (await meshFiles.handle(req, res, url))) return;
+  if (req.method === "GET" && url.pathname === WALK_PEOPLE_ROUTE) return sendWalkPeople(figures, res, url);
   if (meshFiles && (await handleSkinFiles(req, res, url, { files: meshFiles, openModel: async (id) => (await models.open(id ?? mainModelId))?.sequencer ?? null }))) return;
   if (req.method === "GET" && url.pathname === "/demo-config.json") return demoConfig(res, url, firmParts, drawingSets !== null, linkedModels !== null);
   if (localMerges && url.pathname === "/api/dev/merges" && req.method === "POST") {

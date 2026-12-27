@@ -252,7 +252,7 @@ describe('a link the dev server has not converted, and a server without the link
       expect(await link.status()).toBe('converting');
       for (const read of [await link.read(), await link.readCopy()]) {
         expect(read.sources).toEqual([]);
-        expect(read.note).toMatch(/unavailable.*unverified/);
+        expect(read.note).toMatch(/"House" has no converted file to read.*unverified/);
         expect(read).not.toHaveProperty('registrationEmpty');
       }
     } finally {
@@ -269,7 +269,7 @@ describe('a link the dev server has not converted, and a server without the link
     await waitFor(link.status, (s) => s === state);
     for (const read of [await link.read(), await link.readCopy()]) {
       expect(read.sources).toEqual([]);
-      expect(read.note).toMatch(/unavailable.*unverified/);
+      expect(read.note).toMatch(/"House" has no converted file to read.*unverified/);
       expect(read).not.toHaveProperty('registrationEmpty');
     }
   }, 60_000);

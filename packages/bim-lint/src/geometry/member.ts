@@ -1,4 +1,4 @@
-import { loftConvex, p3, penetration, type Convex, type P3 } from "./convex";
+import { loftConvex, p3, penetration, pointsInBand, type Convex, type P3 } from "./convex";
 
 /**
  * A member's oriented box and how far along it another solid engages it.
@@ -159,6 +159,32 @@ export function stationRange(f: MemberFrame, axis: Axis, pieces: readonly Convex
     }
   }
   return [lo, hi];
+}
+
+/**
+ * What of `pieces` lies between two stations on one axis of the frame, cut square to it: the last few inches of a member,
+ * as its real section and not the box round it. A piece that doesn't say how its corners join can't be cut, so one that
+ * runs out of the range is left out.
+ */
+export function piecesBetween(f: MemberFrame, axis: Axis, pieces: readonly Convex[], [from, to]: readonly [number, number]): Convex[] {
+  const along = (f.stationAxes ?? f.axes)[axis];
+  const length = Math.hypot(along.x, along.y, along.z);
+  const plane = p3(along.x / length, along.y / length, along.z / length);
+  const middle = (from + to) / 2, half = (to - from) / 2;
+  const out: Convex[] = [];
+  for (const piece of pieces) {
+    const [lo, hi] = stationRange(f, axis, [piece]);
+    if (lo >= from && hi <= to) { out.push(piece); continue; }
+    if (!piece.topology) continue;
+    const points = pointsInBand(piece, (q) => dot(difference(q, f.origin), along) - middle, half, 0);
+    // The cut adds one face, and an edge where it crosses each face of the piece.
+    if (points.length) out.push({ points, normals: [...piece.normals, plane], edges: [...piece.edges, ...piece.normals.flatMap((n) => {
+      const edge = cross(n, plane);
+      const l = Math.hypot(edge.x, edge.y, edge.z);
+      return l > 1e-9 ? [scale(edge, 1 / l)] : [];
+    })] });
+  }
+  return out;
 }
 
 /** The deepest overlap of one piece with any of `others` (positive: overlapping). */

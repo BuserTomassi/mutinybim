@@ -10,7 +10,7 @@ import { isLiveElement } from "../store";
 import type { BimElement, ModelState, Vec2, ViewElement } from "../types";
 import { reachesPlanBox } from "./plan-bounds";
 import { clipSegmentToPolygon } from "./polygon-clip";
-import { FaceIndex, projectSolid, projectSolidFaces, sectionProjector, splitHidden, type Face, type ProjPoint } from "./projection";
+import { cutShapeFaces, FaceIndex, projectSolid, projectSolidFaces, sectionProjector, splitHidden, type Face, type ProjPoint } from "./projection";
 import { seenCut } from "../section-cut";
 import { drawsCentreline } from "./runs";
 import { ceilingInSection } from "./section-cuts";
@@ -86,6 +86,8 @@ interface ShownInSection {
   covered(el: BimElement): boolean;
   /** The nearest place to `toward` where the element shows (`DrawnTarget`). */
   nearest(el: BimElement, toward: Vec2): Vec2 | null | undefined;
+  /** Whether any of the element is inside the view, behind others or not. Undefined: the view draws no body for it. */
+  inside(el: BimElement): boolean | undefined;
 }
 
 function shownInSection(model: ModelState, view: ViewElement, candidates: readonly BimElement[], drawn?: FaceIndex): ShownInSection | null {
@@ -113,11 +115,17 @@ function shownInSection(model: ModelState, view: ViewElement, candidates: readon
     const detail = look.detailLevel ?? props.detailLevel ?? "medium";
     const solid = elementSolid(model, el, z, "display", standing, detail);
     if (!solid) return null;
-    const faces = props.visualStyle !== "shaded" && drawsCentreline(solid, look, detail) ? [] : projectSolidFaces(solid, projector);
-    if (faces.length > 0 || hidingOnly) return { faces, lines: [], dashed: dashed.has(solid.category) };
+    const asLine = props.visualStyle !== "shaded" && drawsCentreline(solid, look, detail);
+    const faces = asLine ? [] : projectSolidFaces(solid, projector);
+    const body = { faces, lines: [], dashed: dashed.has(solid.category) };
+    if (faces.length > 0 || hidingOnly) return body;
     const seen = projectSolid(solid, projector);
+    if (seen.centerCuts.length > 0) return null;
+    // Cut right through and seen end-on, with its far end past the view: the cut is all there is of it.
+    const cutShape = asLine ? [] : cutShapeFaces(seen);
+    if (cutShape.length > 0) return { ...body, faces: cutShape };
     const lines = seen.centerline.length > 0 ? seen.centerline : seen.edges;
-    return seen.centerCuts.length > 0 ? null : { faces: [], lines: lines.map((e) => [e.a, e.b] as const), dashed: dashed.has(solid.category) };
+    return { ...body, lines: lines.map((e) => [e.a, e.b] as const) };
   };
 
   const { min, max } = effectiveCrop(model, view, viewContentItems(model, view));
@@ -215,8 +223,10 @@ function shownInSection(model: ModelState, view: ViewElement, candidates: readon
     return best;
   };
 
+  let bodies: Map<string, ReturnType<typeof bodyOf>> | undefined;
+  const ownBodies = () => (bodies ??= new Map(candidates.map((el) => [el.id, bodyOf(el)])));
   const read = () => {
-    const own = new Map<string, ReturnType<typeof bodyOf>>(candidates.map((el) => [el.id, bodyOf(el)]));
+    const own = ownBodies();
     if (drawn) return { own, front: hidesNothing ? new FaceIndex() : drawn };
     const front = new FaceIndex();
     let u0 = Infinity;
@@ -263,6 +273,10 @@ function shownInSection(model: ModelState, view: ViewElement, candidates: readon
       if (!body) return undefined;
       // An element wholly behind others still has a place: a tag can point at what a wall hides.
       return nearestOn(body, scene.front, toward) ?? nearestOn(body, new FaceIndex(), toward);
+    },
+    inside(el) {
+      const body = ownBodies().get(el.id);
+      return body ? nearestOn(body, new FaceIndex(), min) !== null : undefined;
     },
   };
 }
@@ -311,6 +325,11 @@ registerDrawnTarget((model, view, elementId, toward) => {
   const el = model.elements[elementId];
   return isLiveElement(el) ? tagTargetsOf(model, view, elementId).shown?.nearest(el, toward) : undefined;
 });
+
+/** Whether a section or elevation shows any of a tagged element, hidden by others or not. Undefined: it draws no body for it. Reads that element alone. */
+export function tagHostInside(model: ModelState, view: ViewElement, el: BimElement): boolean | undefined {
+  return landsOnBody(el) ? tagTargetsOf(model, view, el.id).shown?.inside(el) : undefined;
+}
 
 /** One face in front of the whole of another, however the two slope. Both are convex. */
 function coversWhole(front: Face, face: Face): boolean {

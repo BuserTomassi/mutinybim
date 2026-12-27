@@ -1,4 +1,4 @@
-import { canonicalJson, isLiveElement, readAuthorRef, validateModel, withTypeInstances, writeAuthorRef, type BimElement, type LinkedSurfaceSource, type ModelState } from "@permitzip/bim-kernel";
+import { isLiveElement, readAuthorRef, sameCanonicalJson, validateModel, withTypeInstances, writeAuthorRef, type BimElement, type LinkedSurfaceSource, type ModelState } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { clashComparisonKey, finish, inTurns, LintDeadline, sameForClashChecks, stepsWithin, type Finding, type Severity, type Steps } from "@permitzip/bim-lint";
 import { clashChecksRead, clashSteps, type ClashIndexReuse, type RawClashReportOptions } from "./kit-checks";
@@ -152,7 +152,7 @@ export function landedDiff(before: ModelState, after: ModelState): LandedDiff {
   const diff: Record<keyof LandedDiff, string[]> = { created: [], changed: [], deleted: [], stillDeleted: [] };
   for (const [id, now] of Object.entries(after.elements)) {
     const was = before.elements[id];
-    if (!was || (was !== now && canonicalJson(was) !== canonicalJson(now))) diff[changeOf(was, now)].push(id);
+    if (!was || (was !== now && !sameCanonicalJson(was, now))) diff[changeOf(was, now)].push(id);
   }
   for (const id of Object.keys(before.elements)) if (!(id in after.elements)) diff[changeOf(before.elements[id], undefined)].push(id);
   for (const ids of Object.values(diff)) ids.sort();
@@ -235,7 +235,7 @@ function* withinTime<T>(steps: Steps<T>, limit: Required<LandedTurnOptions>): St
  * Every one of them when a joint or a model setting changed too, since those can decide a clash without the record changing.
  */
 function idsForClashCheck(before: ModelState, after: ModelState, diff: LandedDiff): string[] {
-  const differs = (was: unknown, now: unknown) => was !== now && canonicalJson(was) !== canonicalJson(now);
+  const differs = (was: unknown, now: unknown) => was !== now && !sameCanonicalJson(was, now);
   if (differs(before.connections, after.connections) || differs(before.settings, after.settings)) return differingIds(diff);
   return differingIds(diff).filter((id) => !sameForClashChecks(before.elements[id], after.elements[id], before.elements, after.elements));
 }
@@ -274,7 +274,7 @@ function matchesStampedValue(expected: unknown, alternate: unknown, saved: unkno
       const author = readAuthorRef(saved);
       if (!author.ok) return false;
       try {
-        return canonicalJson(writeAuthorRef(author.value)) === canonicalJson(saved);
+        return sameCanonicalJson(writeAuthorRef(author.value), saved);
       } catch {
         return false;
       }
@@ -339,7 +339,7 @@ function* landedSteps(input: VerifyLandedInput, limit?: Required<LandedTurnOptio
     const { version: _pv, authoredRev: _pa, ...predicted } = expected;
     const { version: _sv, authoredRev: _sa, ...saved } = actual;
     const other = alternate?.elements[id];
-    if (!other) return canonicalJson(predicted) !== canonicalJson(saved);
+    if (!other) return !sameCanonicalJson(predicted, saved);
     const { version: _av, authoredRev: _aa, ...otherPredicted } = other;
     return !matchesStampedValue(predicted, otherPredicted, saved);
   };
@@ -352,8 +352,8 @@ function* landedSteps(input: VerifyLandedInput, limit?: Required<LandedTurnOptio
   if (input.before.modelId !== input.after.modelId || input.preview.base.modelId !== input.before.modelId ||
       input.preview.after.modelId !== input.before.modelId) reasons.push("The models or branches differ");
   if (different.count) reasons.push("Record values differ from preview on " + idsText(different));
-  if (canonicalJson(input.after.settings) !== canonicalJson(input.preview.after.settings)) reasons.push("Model settings differ from preview");
-  if (canonicalJson(input.after.connections) !== canonicalJson(input.preview.after.connections)) reasons.push("Connections differ from preview");
+  if (!sameCanonicalJson(input.after.settings, input.preview.after.settings)) reasons.push("Model settings differ from preview");
+  if (!sameCanonicalJson(input.after.connections, input.preview.after.connections)) reasons.push("Connections differ from preview");
   if (notLanded.count > 0) reasons.push(`${plural(notLanded.count, "record")} the preview changes did not change: ${idsText(notLanded)}`);
   if (notPreviewed.count > 0) {
     reasons.push(`${plural(notPreviewed.count, "record")} outside the preview changed: ${idsText(notPreviewed)}${input.rebased ? " (another change landed first)" : ""}`);

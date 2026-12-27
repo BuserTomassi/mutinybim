@@ -650,6 +650,11 @@ describe("@permitzip/bim-cad: DWG/DXF export, 3D plane CAD/PDF linking, and alig
       expect(Math.min(wall.start.y, wall.end.y) - wall.thickness / 2).toBeGreaterThan(extents.max.y + searchRadiusMm);
       offCampus.push(wall.id);
     }
+    // S-602's girt runs along a wall of its own, on that sheet's strip far east of the building.
+    const girtWall = showcase.elements["st-wall-1"];
+    if (girtWall?.kind !== "wall") throw new Error("Missing S-602 wall W-1");
+    expect(Math.min(girtWall.start.x, girtWall.end.x) - girtWall.thickness / 2).toBeGreaterThan(extents.max.x + searchRadiusMm);
+    offCampus.push(girtWall.id);
     const wallIds = Object.values(showcase.elements)
       .filter((el) => el.kind === "wall" && !("deleted" in el && el.deleted))
       .map((el) => asElementId(el.id));

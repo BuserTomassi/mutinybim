@@ -2,18 +2,18 @@
 
 This tool turns a folder of FBX characters into the files MutinyBIM keeps
 characters in, with the list a host offers them from. `rocketbox.json` is the
-recipe for the four people this project offers by name. They come from
+recipe for the six people this project offers by name. They come from
 [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)
 (MIT, Copyright (c) 2020 Microsoft).
 
-The four files it makes are in `packages/bim-library/figures`. The downloads
+The six files it makes are in `packages/bim-library/figures`. The downloads
 don't go in this repository, and a host keeps files of its own people in its own
 store. See
 [Offer figures by name](../../docs/OFFERED-FIGURES.md).
 
-## Make the four people
+## Make the six people
 
-Get only the folders the recipe names, at the revision it names (about 420 MB
+Get only the folders the recipe names, at the revision it names (about 490 MB
 is fetched):
 
 ```bash
@@ -22,6 +22,7 @@ cd rocketbox
 git sparse-checkout set --no-cone \
   '/Assets/Avatars/Adults/Female_Adult_08/' '/Assets/Avatars/Adults/Male_Adult_08/' '/Assets/Avatars/Adults/Male_Adult_12/' \
   '/Assets/Avatars/Professions/Construction_Female_01/' \
+  '/Assets/Avatars/Professions/Construction_Male_03/' '/Assets/Avatars/Professions/Construction_Male_07/' \
   '/Assets/Animations/all_animations_max_motextr_static/[fm]_idle_breathe_01.max.fbx' \
   '/Assets/Animations/all_animations_max_motextr_xy/[fm]_walk_neutral.max.fbx'
 git checkout 0943055db6ec570bcef9f2c8b41c9e5467c808f9
@@ -34,7 +35,7 @@ Then, from this repository, after `npm ci`:
 node --import tsx tools/characters/convert.ts tools/characters/rocketbox.json --from ../rocketbox --to ../people
 ```
 
-It takes under a minute and writes four files, each named by its digest, and
+It takes under a minute and writes six files, each named by its digest, and
 `figures.json`. The digests must be those in
 `packages/bim-library/src/builtin/people.ts`. If one isn't, something in the
 recipe, the tool or a package it uses has changed: look at the new person in a
@@ -58,6 +59,8 @@ movement for standing and one for walking. Then:
   point falls with the fourth power of roughness, and cheeks are set to 0.55.
 - Colors keep 2048 pixels a side, body bumps 2048, a head's bumps 1024, hair
   1024 and shine 512. The app draws bumps and shine smaller on an ordinary
-  laptop.
+  laptop. A figure's `sides` in the recipe makes its file smaller: the two men in
+  work clothes keep body bumps at 1024, a head's at 512 and shine at 256, which
+  takes a third off.
 - Hair keeps the color under its clear parts, so no pale edge shows.
 - A bump picture with its green the other way up is turned.

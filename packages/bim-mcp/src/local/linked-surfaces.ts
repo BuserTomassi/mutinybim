@@ -5,10 +5,12 @@
  * same loopback address as its model server, so `ctx.model.linkedElements()` and the other linked reads answer
  * locally as they do hosted. Only a model server on this computer is asked; its key, if any, is never sent.
  */
+import { z } from "zod";
 import type { LinkedSurfaceSource } from "@permitzip/bim-kernel";
 import { parseBranchModelId } from "@permitzip/bim-kernel";
 import type { LinkedPointSample } from "@permitzip/bim-script";
 import type { BimToolHost } from "../host";
+import type { UnreadLink } from "../linked-ifc/surfaces";
 
 type LinkedSurfaces = NonNullable<BimToolHost["linkedSurfaces"]>;
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -37,10 +39,12 @@ interface Answer {
   readonly samples?: readonly LinkedPointSample[];
   readonly currentRevisions?: readonly string[];
   readonly registrationEmpty?: true;
+  readonly unread?: readonly UnreadLink[];
   readonly guarded: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const unreadLinkSchema: z.ZodType<UnreadLink> = z.object({ linkId: z.string(), label: z.string(), revision: z.string() });
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every((v) => typeof v === "string");
 
 /** The dev server's answer, checked for shape: anything else reads as no linked models. */
@@ -51,11 +55,14 @@ function answerOf(body: unknown): Answer | null {
   if (sources.length !== body.sources.length) return null;
   if (body.currentRevisions !== undefined && !strings(body.currentRevisions)) return null;
   if (body.samples !== undefined && !Array.isArray(body.samples)) return null;
+  const unread = z.array(unreadLinkSchema).optional().safeParse(body.unread);
+  if (!unread.success) return null;
   return {
     sources, note: body.note, guarded: body.guarded === true,
     ...(Array.isArray(body.samples) ? { samples: body.samples as LinkedPointSample[] } : {}),
     ...(strings(body.currentRevisions) ? { currentRevisions: body.currentRevisions } : {}),
     ...(body.registrationEmpty === true ? { registrationEmpty: true as const } : {}),
+    ...(unread.data ? { unread: unread.data } : {}),
   };
 }
 
@@ -103,7 +110,7 @@ export function devServerLinkedSurfaces(modelServer: string, fetchImpl: Fetch = 
     const { guarded, ...result } = answer;
     if (!copy || !guarded) return result;
     // The links this copy read, checked again after the script and before an approved edit saves.
-    const readRevisions = result.sources.flatMap((s) => (s.revision ? [s.revision] : []));
+    const readRevisions = [...result.sources.flatMap((s) => (s.revision ? [s.revision] : [])), ...(result.unread ?? []).map((l) => l.revision)];
     return {
       ...result,
       verify: async () => {

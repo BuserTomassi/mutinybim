@@ -9,7 +9,7 @@ const TRIES = 3
 const DRAW_AFTER_MS = 10_000
 
 /** Gives the walk a frame. A hidden page draws none, so it doesn't wait long for one. */
-const frame = () => new Promise<void>((resolve) => {
+export const frame = () => new Promise<void>((resolve) => {
   const late = setTimeout(resolve, 50)
   requestAnimationFrame(() => {
     clearTimeout(late)

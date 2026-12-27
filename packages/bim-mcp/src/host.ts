@@ -345,6 +345,8 @@ export interface ScriptToolHost {
      * still loading: a travel check can only answer "clear" on this word.
      */
     readonly registrationEmpty?: true;
+    /** Registered links whose geometry isn't in `sources`: missing, still loading, unreadable or too large. The note names them too. */
+    readonly unread?: readonly { readonly linkId: string; readonly label: string; readonly revision: string }[];
     readonly sources: readonly LinkedSurfaceSource[]; readonly note: string | null; readonly samples?: readonly LinkedPointSample[];
   }>;
   /**

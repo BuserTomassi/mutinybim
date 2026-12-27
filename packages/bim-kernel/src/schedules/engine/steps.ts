@@ -1,6 +1,6 @@
 import { applyKeyedTextPatch, applyTextReplaces, type TextReplaceOp } from "../../annotation/text-patch";
 import { KernelError } from "../../model";
-import type { ScheduleColumnDef, ScheduleDefinition, ScheduleDefinitionV2, ScheduleFilter, ScheduleGroup, ScheduleSort } from "../definition";
+import type { ScheduleColumnDef, ScheduleDefinition, ScheduleDefinitionV2, ScheduleFilter, ScheduleGroup, ScheduleSort, StaticScheduleAlign } from "../definition";
 import type { FormNote, FormScheduleDefinition } from "../forms/types";
 import { scheduleV1ToV2 } from "./v1";
 
@@ -27,7 +27,9 @@ export type ScheduleColumnStep =
   /** A column's total; without `columnId`, the grand totals row. */
   | { readonly op: "totals"; readonly columnId?: string; readonly show: boolean }
   /** Its width on paper, mm (dragged where the schedule sits on a sheet); null: sized to its text again. */
-  | { readonly op: "resize_column"; readonly columnId: string; readonly widthMm: number | null };
+  | { readonly op: "resize_column"; readonly columnId: string; readonly widthMm: number | null }
+  /** Where its cells' text sits on paper; null: centered, as when it was never set. */
+  | { readonly op: "align_column"; readonly columnId: string; readonly align: StaticScheduleAlign | null };
 
 export type ScheduleStep =
   | ScheduleColumnStep
@@ -103,6 +105,11 @@ function withoutTotal(c: ScheduleColumnDef): ScheduleColumnDef {
 
 function withoutWidth(c: ScheduleColumnDef): ScheduleColumnDef {
   const { widthMm: _widthMm, ...rest } = c;
+  return rest;
+}
+
+function withoutAlign(c: ScheduleColumnDef): ScheduleColumnDef {
+  const { align: _align, ...rest } = c;
   return rest;
 }
 
@@ -273,6 +280,12 @@ function applyStep(def: ScheduleDefinitionV2, step: ScheduleStep): ScheduleDefin
       const w = step.widthMm;
       return { ...def, columns: columns.map((c, i) => (i !== at ? c : w === null ? withoutWidth(c) : { ...c, widthMm: w })) };
     }
+    case "align_column": {
+      const at = indexOf(columns, step.columnId);
+      if (at < 0) return `There is no column "${step.columnId}" to align.`;
+      const align = step.align;
+      return { ...def, columns: columns.map((c, i) => (i !== at ? c : align === null ? withoutAlign(c) : { ...c, align })) };
+    }
   }
 }
 
@@ -387,7 +400,7 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function sameExcept(a: ScheduleColumnDef, b: ScheduleColumnDef, keys: readonly ("heading" | "total" | "widthMm")[]): boolean {
+function sameExcept(a: ScheduleColumnDef, b: ScheduleColumnDef, keys: readonly ("heading" | "total" | "widthMm" | "align")[]): boolean {
   const strip = (c: ScheduleColumnDef) => Object.fromEntries(Object.entries(c).filter(([k]) => !(keys as readonly string[]).includes(k)));
   return same(strip(a), strip(b));
 }
@@ -421,7 +434,7 @@ export function scheduleStepsBetween(before: ScheduleDefinitionV2, after: Schedu
       current = [...current.slice(0, at), c, ...current.slice(at)];
       continue;
     }
-    if (!sameExcept(was, c, ["heading", "total", "widthMm"])) return null;
+    if (!sameExcept(was, c, ["heading", "total", "widthMm", "align"])) return null;
   }
   for (let i = 0; i < ac.length; i++) {
     const c = ac[i];
@@ -440,6 +453,7 @@ export function scheduleStepsBetween(before: ScheduleDefinitionV2, after: Schedu
     if (was.heading !== c.heading) steps.push({ op: "rename_column", columnId: c.id, heading: c.heading ?? null });
     if (Boolean(was.total) !== Boolean(c.total)) steps.push({ op: "totals", columnId: c.id, show: Boolean(c.total) });
     if (was.widthMm !== c.widthMm) steps.push({ op: "resize_column", columnId: c.id, widthMm: c.widthMm ?? null });
+    if (was.align !== c.align) steps.push({ op: "align_column", columnId: c.id, align: c.align ?? null });
   }
   if (!same(bf, af)) steps.push({ op: "filter", filters: af });
   if (!same(bs, as)) steps.push({ op: "sort", sort: as });

@@ -116,10 +116,11 @@ function paperColumns(rows: RowSet, def: ScheduleDefinitionV2, profile: DisplayP
     const columnKey = d && "path" in d && d.path ? d.path : column.id;
     const source = staticColumns?.get(columnKey);
     const widthMm = d?.widthMm ?? source?.widthMm;
+    const align = d?.align ?? source?.align;
     const base = {
       columnId: column.id, columnKey, hideWhenEmpty: d?.hideWhenEmpty === true,
       ...(widthMm === undefined ? {} : { widthMm }),
-      ...(source?.align ? { align: source.align } : {}),
+      ...(align ? { align } : {}),
     };
     if (column.kind === "expand") {
       const paper = d?.kind === "expand" ? d.paper : "nested";
@@ -130,7 +131,7 @@ function paperColumns(rows: RowSet, def: ScheduleDefinitionV2, profile: DisplayP
         continue;
       }
       for (const child of column.childColumns ?? []) {
-        out.push({ hideWhenEmpty: base.hideWhenEmpty, heading: `${column.heading} ${child.heading}`, item: () => "", child: { expandId: column.id, column: child } });
+        out.push({ hideWhenEmpty: base.hideWhenEmpty, ...(align ? { align } : {}), heading: `${column.heading} ${child.heading}`, item: () => "", child: { expandId: column.id, column: child } });
       }
       continue;
     }
@@ -242,7 +243,7 @@ export function evaluateScheduleV2(rows: RowSet, def: ScheduleDefinitionV2, unit
     elementIds: ids,
     rowStyles: styles,
     widthsMm: columns.map((c) => c.widthMm),
-    ...(def.source.kind === "static" ? { columnAlignments: columns.map((c) => c.align ?? "center") } : {}),
+    ...(def.source.kind === "static" || columns.some((c) => c.align) ? { columnAlignments: columns.map((c) => c.align ?? "center") } : {}),
     columnIds: columns.map((c) => (c.child ? null : (c.columnId ?? null))),
     columnKeys: columns.map((c) => (c.child ? null : (c.columnKey ?? c.columnId ?? null))),
   };

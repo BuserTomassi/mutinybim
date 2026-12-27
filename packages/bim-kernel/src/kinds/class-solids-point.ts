@@ -22,6 +22,10 @@ import type { BimElement, SectionPoint } from "../types";
  * look: `solid` (shaded as its role), `glazing` (see-through in 3D, cut like
  * any other part in sections) or `closure` (what moves to close an
  * opening, whichever way it goes).
+ *
+ * A row that builds a sloped beam's body multiplies the section's heights by
+ * `beamDepthScale(el)`, or the body disagrees with a beam whose depth is
+ * square to it everywhere else that beam is read.
  */
 
 /** How one part of a class body looks in 3D. Absent: `solid`. */

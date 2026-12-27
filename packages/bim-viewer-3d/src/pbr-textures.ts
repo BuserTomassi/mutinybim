@@ -167,6 +167,11 @@ function resolvePatternVariant(pattern: MaterialPattern, materialId?: string): P
   }
 }
 
+/** Whether a finish is plain wood, which things are cut from board by board. Planks and siding are boards already, laid in the picture, and a painting goes where it was painted. */
+export function cutFromBoards(material: MaterialDef | null | undefined): boolean {
+  return material?.pattern === "wood" && !material.textures?.paint && resolvePatternVariant("wood", material.id) === "veneer";
+}
+
 /** Dispose and evict every cached procedural PBR texture. */
 export function clearPbrTextureCache(): void {
   for (const entry of PBR_CACHE.values()) {

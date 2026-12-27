@@ -14,6 +14,8 @@ import { globMatch } from "./slice";
 /** Where a host keeps the files. Null: it doesn't have that one. */
 export interface FigureFiles {
   get(digest: string): Promise<Uint8Array | null>;
+  /** Whether it has the file, without reading it. Left out: a list of who there is reads each file once. */
+  has?(digest: string): Promise<boolean>;
 }
 
 /** An offered file a model needs. It is read when it is stored. */
@@ -26,6 +28,9 @@ export interface OfferedFile {
 /** What a script's `reads.partTypes` asked for, or why it can't be had, in words for a person. */
 export type OfferedPartTypes = { readonly partTypes: Readonly<Record<string, PartTypeDefinition>> } | { readonly refused: string };
 
+/** How many files are asked about at once. */
+const ASKED_TOGETHER = 8;
+
 const sha384Of = async (bytes: Uint8Array) => `sha384:${Array.from(new Uint8Array(await crypto.subtle.digest("SHA-384", Uint8Array.from(bytes))), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 
 /** A file of the list, checked against it: its size, its digest and all that is in it. The words say what is wrong with it. */
@@ -35,7 +40,19 @@ export async function readOfferedFile({ digest, bytes: size }: Pick<OfferedFigur
   return readSkinFile(digest, bytes, await skinPictureDigests(bytes));
 }
 
+/** Who a host offers to people who walk: their names to choose from, and those for whoever chose nobody. */
+export interface WalkFigures {
+  readonly everyday: readonly string[];
+  readonly figures: readonly { readonly id: string; readonly name: string }[];
+}
+
 export class OfferedFigures {
+  /** Those anyone in a walk may wear. */
+  private readonly walks = new Set<string>();
+  private everyday: readonly string[] = [];
+  private asked: Promise<WalkFigures> | null = null;
+  /** The files found so far. */
+  private readonly here = new Set<string>();
   private readonly byId = new Map<string, OfferedFigure>();
   private readonly byDigest = new Map<string, OfferedFigure>();
   /** Part types made so far. They hold no file. */
@@ -43,7 +60,15 @@ export class OfferedFigures {
 
   /** An id in two lists is the later one's, so an organization can put its own person in the place of one here. */
   constructor(lists: readonly FigureList[], private readonly files: FigureFiles) {
-    for (const { figures } of lists) for (const figure of figures) this.byId.set(figure.id, figure);
+    for (const { figures, everyday } of lists) {
+      for (const figure of figures) {
+        this.byId.set(figure.id, figure);
+        // Another list's figure in its place is that list's to offer.
+        if (everyday) this.walks.add(figure.id);
+        else this.walks.delete(figure.id);
+      }
+      this.everyday = everyday ?? this.everyday;
+    }
     for (const figure of this.byId.values()) this.byDigest.set(figure.digest, figure);
   }
 
@@ -65,6 +90,37 @@ export class OfferedFigures {
       else if (patterns.includes(figure.id)) return { refused: definition };
     }
     return { partTypes };
+  }
+
+  /** Whom people may walk as. One whose file isn't here is left out, so nobody chooses somebody who can't come. */
+  forWalks(): Promise<WalkFigures> {
+    // The first walk asks about each file once, however many people begin one together.
+    return (this.asked ??= this.whoWalks().finally(() => { this.asked = null; }));
+  }
+
+  private async whoWalks(): Promise<WalkFigures> {
+    const asked = [...new Set([...this.walks].flatMap((id) => this.byId.get(id)?.digest ?? []))].filter((digest) => !this.here.has(digest));
+    // That it is there is enough for a list. Whoever is seen has theirs checked in full, on the server and in the browser.
+    const there = async (digest: string) => (this.files.has ? this.files.has(digest) : await this.files.get(digest) !== null);
+    for (let i = 0; i < asked.length; i += ASKED_TOGETHER) {
+      await Promise.all(asked.slice(i, i + ASKED_TOGETHER).map(async (digest) => { if (await there(digest)) this.here.add(digest); }));
+    }
+    const figures = [...this.byId.values()].flatMap(({ id, name, digest }) => (this.walks.has(id) && this.here.has(digest) ? [{ id, name }] : []));
+    return { everyday: this.everyday.filter((id) => figures.some((figure) => figure.id === id)), figures };
+  }
+
+  /** The part type of one figure to walk as. `named`: the walk itself names it. Null for one that isn't offered to everyone who walks, or whose file isn't here. */
+  async lookFor(id: string, named = false): Promise<PartTypeDefinition | null> {
+    const figure = named || this.walks.has(id) ? this.byId.get(id) : undefined;
+    const definition = figure && (this.made.get(id) ?? await this.make(figure));
+    return definition && typeof definition !== "string" ? definition : null;
+  }
+
+  /** That figure's file, under the same rule. */
+  async lookFile(id: string, named = false): Promise<{ readonly digest: string; readonly bytes: Uint8Array } | null> {
+    const figure = named || this.walks.has(id) ? this.byId.get(id) : undefined;
+    const file = figure && await this.file(figure.digest);
+    return file ? { digest: figure.digest, bytes: file.bytes } : null;
   }
 
   /** The file under this digest and what it says of itself. Null for one that isn't offered, or isn't here. */

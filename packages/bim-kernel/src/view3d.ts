@@ -12,7 +12,7 @@ import { elementSlots, elementValues, freezeElements } from "./store";
 import { activePackSet } from "./packs/scope";
 import type { PackSet } from "./packs/set";
 import type { RunPoint } from "./routing/types";
-import { VIEW_WALK_BEHIND_FEATURE, VIEW_WALKER_FEATURE, walkProfileNeedsWalker, walkProfileSchema, type WalkProfile } from "./walk/body";
+import { VIEW_WALK_BEHIND_FEATURE, VIEW_WALK_WEAR_FEATURE, VIEW_WALKER_FEATURE, walkProfileNeedsWalker, walkProfileSchema, type WalkProfile } from "./walk/body";
 import type { ViewProps } from "./documents";
 import { gridArcOf } from "./datums/grid-curve";
 import type { BimElement, ModelState, ViewElement } from "./types";
@@ -123,6 +123,9 @@ export function walkerWriteRefusal(next: { readonly walkProfile?: WalkProfile | 
   if (body !== undefined && body?.startBehind !== before?.walkProfile?.startBehind && !reads(VIEW_WALK_BEHIND_FEATURE)) {
     return "Update the model server and all open pages before changing how this view starts its walk.";
   }
+  if (body !== undefined && canonicalJson(body?.wear ?? null) !== canonicalJson(before?.walkProfile?.wear ?? null) && !reads(VIEW_WALK_WEAR_FEATURE)) {
+    return "Update the model server and all open pages before changing who people look like in this view's walk.";
+  }
   const newBody = body && walkProfileNeedsWalker(body) && canonicalJson(body) !== canonicalJson(before?.walkProfile ?? null);
   const newGuide = course?.guide?.avatar !== undefined && course.guide.avatar !== before?.walkCourse?.guide?.avatar;
   return (newBody || newGuide) && !reads(VIEW_WALKER_FEATURE)
@@ -130,12 +133,20 @@ export function walkerWriteRefusal(next: { readonly walkProfile?: WalkProfile | 
     : null;
 }
 
-/** A page from before startBehind reads the same body and keeps its own camera choice. */
-export function lowerWalkBehindForOlderPeer(el: BimElement): BimElement {
-  if (el.kind !== "view" || el.props?.walkProfile?.startBehind === undefined) return el;
-  const { walkProfile: { startBehind: _startBehind, ...body }, ...props } = el.props;
+/** Everyone a view's walk dresses by name: who people look like, its guide and its game's roles. */
+export function walkLooks({ walkProfile, walkCourse, walkGame }: { readonly walkProfile?: WalkProfile | undefined; readonly walkCourse?: WalkCourse | undefined; readonly walkGame?: { readonly roles: readonly { readonly avatar?: string | undefined }[] } | undefined }): readonly string[] {
+  return [...walkProfile?.wear ?? [], walkCourse?.guide?.avatar, ...walkGame?.roles.map((role) => role.avatar) ?? []].filter((id) => id !== undefined);
+}
+
+function withoutWalkField(el: BimElement, field: "startBehind" | "wear"): BimElement {
+  if (el.kind !== "view" || el.props?.walkProfile?.[field] === undefined) return el;
+  const { walkProfile: { [field]: _left, ...body }, ...props } = el.props;
   return { ...el, props: Object.keys(body).length ? { ...props, walkProfile: body } : props };
 }
+/** A page from before startBehind reads the same body and keeps its own camera choice. */
+export const lowerWalkBehindForOlderPeer = (el: BimElement): BimElement => withoutWalkField(el, "startBehind");
+/** A page from before `wear` reads the same body, and draws its own person for whoever chose none. */
+export const lowerWalkWearForOlderPeer = (el: BimElement): BimElement => withoutWalkField(el, "wear");
 
 /** The saved-3D-view fields a view record carries (restore and undo take them back). */
 export const view3dPropsShape = {

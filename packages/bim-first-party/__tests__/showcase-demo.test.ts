@@ -1455,6 +1455,7 @@ describe("createShowcaseDemoModel", () => {
       "G-058",
       "G-059",
       "G-061",
+      "G-063",
       "G-075",
       "G-439",
       "G-440",
@@ -1481,6 +1482,7 @@ describe("createShowcaseDemoModel", () => {
       "G-461",
       "G-462",
       "G-463",
+      "G-464",
       "G-466",
       "G-700",
       "G-704",
@@ -2448,6 +2450,12 @@ describe("createShowcaseDemoModel", () => {
         // One live table: the site safety zones as the GeoJSON zone file writes them (showcase-site-safety-zones.test.ts).
         expect(scene.primitives.length).toBeGreaterThan(60);
         expect(scene.textBlocks?.some((block) => block.itemId === "note-c120-site-safety-zones")).toBe(true);
+        expect(sheetProof(model, sh.id).findings).toEqual([]);
+      } else if (sh.number === "G-063") {
+        // One live table: the G-0 sheets, its own row among them (showcase-drawing-index-g063.test.ts).
+        expect(scene.primitives.length).toBeGreaterThan(60);
+        expect(scene.primitives.some((p) => p.kind === "text" && p.text === "LIVE DRAWING INDEX" && p.anchor === "start")).toBe(true);
+        expect(scene.textBlocks?.some((block) => block.itemId === "note-g063-drawing-index")).toBe(true);
         expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "E-209") {
         // One live block: the lighting sheet check, drawn from E-203 (showcase-lighting-sheet-check.test.ts).

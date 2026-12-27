@@ -378,6 +378,12 @@ export class InMemoryBranchHost {
     return { head: () => served.store.head(), history: lineageHistory(chain, (id) => readers.get(id)) };
   }
 
+  /** How many pages, agents and guests are on Main and the copies open here. */
+  async connections(): Promise<number> {
+    const copies = await Promise.all([...this.branches.values()].map((opening) => opening.catch(() => null)));
+    return copies.reduce((sum, copy) => sum + (copy?.hub.connectionCount() ?? 0), this.main.hub.connectionCount());
+  }
+
   /** Main, or a copy that is already open here. It opens nothing. */
   async ifOpen(modelId: string): Promise<ServedModel | null> {
     return modelId === (await this.baseModelId()) ? this.main : (await this.branches.get(modelId)) ?? null;

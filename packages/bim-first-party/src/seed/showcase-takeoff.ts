@@ -41,6 +41,7 @@ import { MOVES_GROUP } from "./showcase-moves";
 import { CARRY_GROUP } from "./showcase-carry";
 import { SERVICE_GROUP } from "./showcase-service";
 import { LADDER_GROUP } from "./showcase-ladder";
+import { SERVICE_CALL_GROUP } from "./showcase-service-call";
 import { SHOWCASE_INSIDE } from "./showcase-see-inside";
 import { YARD_GROUP } from "./showcase-yard";
 import { DIGGER_GROUP } from "./showcase-digger";
@@ -176,6 +177,7 @@ export const EXCLUDE_SHOWCASE_STUDIES = {
     DIGGER_GROUP,
     SERVICE_GROUP,
     LADDER_GROUP,
+    SERVICE_CALL_GROUP,
     SHOWCASE_INSIDE.group,
     HOLLOW_METAL_GROUP,
     HOLLOW_METAL_HOLE_GROUP,

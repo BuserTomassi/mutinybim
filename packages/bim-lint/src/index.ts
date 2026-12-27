@@ -17,6 +17,9 @@ export {
   type RuleNotChecked,
   clashComparisonKey,
   findingId,
+  findingIdElementIds,
+  firstOf,
+  type FindingGroup,
   inspectLintRules,
   mergeRuleOverrides,
   resolveRuleConfig,
@@ -47,13 +50,13 @@ export { emitNotChecked, isNotChecked, notCheckedWords } from "./rules/not-check
 export { isSiteSlabName, mountingOf, type Mounting } from "./rules/packs/placement";
 export { isAccessoryOfOpening, solidInWallOpening, type MissedWallOpening, type WallOpeningMatch } from "./rules/packs/coordination";
 export { fitInStudSpace, studOverrunWords, type StudOverrun, type StudSpaceFit } from "./stud-space";
-export { pointsInBand, pointsInHeightBand, measurePair, penetration, closestVector, distance, loftConvex, prismConvex, boxConvex, growAabb, verticalSpan, type Aabb, type Convex, type P3, type PairMeasure } from "./geometry/convex";
+export { pointsInBand, pointsInHeightBand, measurePair, penetration, piecesTouch, closestVector, distance, loftConvex, prismConvex, boxConvex, growAabb, verticalSpan, type Aabb, type Convex, type P3, type PairMeasure } from "./geometry/convex";
 export { convexBoundary, plateSolid, plateSolids, type CutPlate, planarGap, type PlanarPlate, type PlanarGap } from "./geometry/planar-fit";
 export {
   LEVEL_SLOPE, backedSide, edgeFall, edgeTouches, freeEdges, lappedEdges, leadsBehind, openSide, panelOfBody, partOfEdge, sheetLaps, sheetPanel, sideOfPanel, uncoveredStretches,
   type EdgeFall, type LappedEdge, type Sheet, type SheetEdge, type SheetLap, type SheetPanel, type Stretch,
 } from "./geometry/sheet-laps";
-export { memberFrame, stationRange, frameBox, framePoint, frameStations, engagedInterval, engagedEdge, deepestOverlap, type MemberFrame, type Ranges as MemberRanges, type Axis as MemberAxis } from "./geometry/member";
+export { memberFrame, stationRange, frameBox, framePoint, frameStations, engagedInterval, engagedEdge, deepestOverlap, piecesBetween, type MemberFrame, type Ranges as MemberRanges, type Axis as MemberAxis } from "./geometry/member";
 export { wallHeightsAt } from "./shapes";
 export { UniformGrid } from "./spatial/grid";
 export { aabbOfPoints, aabbOverlap, visitConvexEdges } from "./geometry/convex";

@@ -5,13 +5,14 @@
  * shows through its windows and leaves the walls outside dark. Nothing here is
  * worked out while nothing changes.
  */
-import { RoomVolumeReader, type BimElement } from "@permitzip/bim-kernel";
+import { OpenEdgeReader, RoomVolumeReader, type BimElement } from "@permitzip/bim-kernel";
 import { Color, type Vector3 } from "three";
 import { CoverWork } from "./cover-work";
 import type { Solid } from "./native-geometry";
-import { holdBack, lampInRoom, LampSum, type LampGrid, type RoomLamp } from "./room-lamps";
+import { brighter, holdBack, lampInRoom, LampSum, type LampGrid, type RoomLamp } from "./room-lamps";
 import { CELL_M } from "./room-cover";
 import { RoomMap, SIDE, type EvenLight } from "./room-map";
+import { passLight, type Lit } from "./room-passing";
 import { RoomLightGrid } from "./room-shader";
 
 /** What a floor gives a ceiling of the light a lamp throws straight on it, where that lamp isn't drawn as a light. */
@@ -44,6 +45,8 @@ interface LampsOf {
   /** What the room gives back of its lamps, and what those that aren't drawn as lights put on its floor. */
   readonly back: LampSum;
   readonly floor: LampSum;
+  /** What all of them put on its floor, whichever are drawn. */
+  readonly onFloor: LampSum;
 }
 
 export class RoomLight {
@@ -51,19 +54,25 @@ export class RoomLight {
   readonly grid = new RoomLightGrid(this.map);
   private readonly covers = new CoverWork(this.map);
   private readonly reader = new RoomVolumeReader();
+  private readonly edges = new OpenEdgeReader();
+  /** The model whose open edges are still to be read: nobody needs them before lamps are lit. */
+  private unread: Readonly<Record<string, BimElement>> | null = null;
+  /** The light of each room on the map by lamplight, by its number. */
+  private readonly lights: Lit[] = [];
   private lampsOf = new Map<number, LampsOf>();
   private lamps: LampGrid<RoomLamp> | null = null;
   private hung: LampGrid<RoomLamp> | null = null;
   private lit = -1;
-  private readonly sky = new Color();
-  private readonly ground = new Color();
   private readonly back = new Color();
   private readonly floor = new Color();
   private readonly scratch = new Color();
+  private readonly dayAbove = new Color();
+  private readonly dayBelow = new Color();
 
   /** The model as it is drawn now, and what stands in it. */
   setModel(elements: Readonly<Record<string, BimElement>>, solids: readonly Solid[] = []): void {
     this.map.setRooms(this.reader.read(elements));
+    this.unread = elements;
     this.covers.setSolids(solids);
   }
 
@@ -83,8 +92,14 @@ export class RoomLight {
     grid.shown = lit !== null;
     if (!lit) return;
     const moved = map.around(eye.x, eye.y, eye.z);
+    grid.differ = lit.hung !== null;
+    let opened = false;
+    if (this.unread && lit.hung) {
+      opened = map.setEdges(this.edges.read(this.unread, this.reader.read(this.unread)));
+      this.unread = null;
+    }
     if (moved || lit.lamps !== this.lamps || lit.hung !== this.hung) this.findLamps(lit);
-    if (moved || lit.version !== this.lit) this.fill(lit);
+    if (moved || opened || lit.version !== this.lit) this.fill(lit);
     this.lit = lit.version;
     if (whole) this.cover(eye, () => true);
     grid.send();
@@ -107,42 +122,57 @@ export class RoomLight {
       const slot = map.slotAt(lamp.pos[0], lamp.pos[1] - lamp.mountM / 2, lamp.pos[2]), areaMm2 = map.rooms[slot - 1]?.volume.areaMm2;
       if (areaMm2 === undefined) return;
       let room = this.lampsOf.get(slot);
-      if (!room) this.lampsOf.set(slot, room = { slots: [slot], areaM2: areaMm2 / 1e6, lamps: [], back: new LampSum(), floor: new LampSum() });
+      if (!room) this.lampsOf.set(slot, room = { slots: [slot], areaM2: areaMm2 / 1e6, lamps: [], back: new LampSum(), floor: new LampSum(), onFloor: new LampSum() });
       visit(lamp, room);
     });
   }
 
   private fill(lit: RoomsLit): void {
-    const { map, sky, ground, back, floor } = this;
-    const even: EvenLight = { sky, ground };
-    lit.day(sky, ground);
-    const shared = new Set([...this.lampsOf.values()].flatMap(({ slots }) => slots));
-    // By lamplight a room where none hang gets its light from the rooms beside it. That isn't known here, so it keeps the scene's.
-    for (const room of map.rooms) if (!shared.has(room.slot)) map.setLight(room.slot, lit.hung ? null : even);
-    for (const room of this.lampsOf.values()) {
-      room.back.clear();
-      room.floor.clear();
-      for (const lamp of room.lamps) {
-        const light = lampInRoom(lamp, room.areaM2);
-        room.back.add(lamp, light.back);
-        if (!lit.drawn(lamp)) room.floor.add(lamp, light.floor);
-      }
-      lit.day(sky, ground);
-      room.back.light(lit.level, lit.seen, back);
-      room.floor.light(lit.level, lit.seen, floor);
+    const { map, dayAbove, dayBelow } = this;
+    lit.day(dayAbove, dayBelow);
+    if (!lit.hung) {
+      const day: EvenLight = { sky: dayAbove, ground: dayBelow };
+      for (const { slot } of map.rooms) map.setLight(slot, day);
+      return;
+    }
+    const { lights } = this;
+    while (lights.length < map.rooms.length + 1) lights.push({ from: "none", sky: new Color(), ground: new Color(), passed: new Color() });
+    for (const light of lights) light.from = "none";
+    for (const room of this.lampsOf.values()) this.lightOf(room, lit);
+    passLight(map, lights, dayAbove, dayBelow);
+    // One with no lamp and no way in for light keeps the scene's.
+    for (const { slot } of map.rooms) {
+      const light = lights[slot];
+      map.setLight(slot, light && light.from !== "none" ? light : null);
+    }
+  }
+
+  private lightOf(room: LampsOf, lit: RoomsLit): void {
+    const { back, floor, scratch, lights } = this;
+    room.back.clear();
+    room.floor.clear();
+    room.onFloor.clear();
+    for (const lamp of room.lamps) {
+      const light = lampInRoom(lamp, room.areaM2);
+      room.back.add(lamp, light.back);
+      room.onFloor.add(lamp, light.floor);
+      if (!lit.drawn(lamp)) room.floor.add(lamp, light.floor);
+    }
+    room.back.light(lit.level, lit.seen, back);
+    room.floor.light(lit.level, lit.seen, floor);
+    for (const slot of room.slots) {
+      const light = lights[slot];
+      if (!light) continue;
+      light.from = "lamps";
       // Whichever is more, the day or the lamps, as for the light round the camera.
-      brighter(sky, holdBack(this.scratch.copy(back).multiplyScalar(lit.fromAbove).add(floor)));
-      brighter(ground, holdBack(this.scratch.copy(floor).multiplyScalar(OFF_FLOOR).add(back)));
-      for (const slot of room.slots) map.setLight(slot, even);
+      brighter(light.sky.copy(this.dayAbove), holdBack(scratch.copy(back).multiplyScalar(lit.fromAbove).add(floor)));
+      brighter(light.ground.copy(this.dayBelow), holdBack(scratch.copy(floor).multiplyScalar(OFF_FLOOR).add(back)));
+      // All of its lamps count here: which few are drawn as lights goes by where one stands.
+      holdBack(room.onFloor.light(lit.level, lit.seen, light.passed).multiplyScalar(OFF_FLOOR).add(back));
     }
   }
 
   dispose(): void {
     this.grid.dispose();
   }
-}
-
-/** The larger of two lights, color by color, kept in the first. */
-export function brighter(color: Color, than: Color): void {
-  color.setRGB(Math.max(color.r, than.r), Math.max(color.g, than.g), Math.max(color.b, than.b));
 }

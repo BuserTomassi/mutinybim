@@ -17,7 +17,7 @@ import {
   type CoolingModeTable,
 } from "./epjson/cooling-capacity-table";
 import { HVAC_RATING_PARAMS, readHvacProductData, type HvacHeatingType, type HvacProductData, type Sourced } from "./epjson/hvac-product-data";
-import { economizerHighLimit, sectionEconomizer, unitSections, type UnitSections } from "./epjson/unit-sections";
+import { economizerHighLimit, economizerLimitText, sectionEconomizer, unitSections, type EconomizerHighLimit, type UnitSections } from "./epjson/unit-sections";
 import { cfmOfM3PerS, controlNumber, controlProblem, controlText, stageControlId, unitControlDef, type SequenceControlSetting, type UnitControlId } from "./unit-controls";
 import { sequenceControlSettings } from "./ventilation-control";
 
@@ -55,6 +55,8 @@ export type UnitModeCapacity =
       readonly curves: { readonly total: string; readonly sensible: string; readonly power: string | null; readonly fan: string | null };
       /** Gross total capacity at 80/67 °F entering and 95 °F outdoors, when the table covers it. */
       readonly atRating: Measure | null;
+      /** Why `atRating` is null: which condition is outside the table, and by how much. */
+      readonly outside?: string;
       /** What this table holds beyond the maker's published cells, in words. Left out when it is all published. */
       readonly notes?: readonly string[];
     }
@@ -115,6 +117,8 @@ export interface UnitOperatingModel {
   readonly controls: readonly UnitControlValue[];
   readonly gaps: readonly UnitOperatingGap[];
   readonly conflicts: readonly UnitOperatingConflict[];
+  /** Settings that are stated, and that together let the unit do something worth knowing. Left out when there is nothing to say. */
+  readonly cautions?: readonly { readonly id: UnitControlId; readonly message: string }[];
 }
 
 export interface UnitOperatingRunInputs {
@@ -145,6 +149,9 @@ export interface UnitOperationInput {
   readonly deliveredOutdoorAir?: Sourced<number>;
   readonly run?: UnitOperatingRunInputs;
 }
+
+/** What free cooling closes above. The energy export, the operating model and the sequence read these two. */
+export const ECONOMIZER_LIMITS = ["economizer.high_limit", "economizer.high_limit_enthalpy"] as const satisfies readonly UnitControlId[];
 
 const MODE_WORDS: Readonly<Record<UnitModeKind, string>> = {
   fan_only: "Fan only",
@@ -202,6 +209,7 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
   const rated: UnitValue = data.airflowM3s ? stated(airflow(data.airflowM3s.value), "unit", data.airflowM3s.from) : none("not stated");
   const tableCapacity = (t: CoolingModeTable): UnitModeCapacity => {
     const at = coolingCapacityAt(t, { airflowCfm: t.airflowCfm, ...DX_RATING_POINT });
+    const notes = coolingTableNotes(t);
     const key = (quantity: "total_capacity" | "sensible_capacity" | "compressor_power" | "fan_power") => coolingCapacityCurveKey(t.stage, quantity, t.mode);
     return {
       kind: "table",
@@ -209,7 +217,8 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
       basis: t.basis,
       curves: { total: key("total_capacity"), sensible: key("sensible_capacity"), power: t.power ? key("compressor_power") : null, fan: t.fan ? key("fan_power") : null },
       atRating: at.ok ? measure("thermal_power", at.grossTotalBtuh, "Btu/h") : null,
-      ...(t.cells ? { notes: coolingTableNotes(t) } : {}),
+      ...(at.ok ? {} : { outside: at.reason }),
+      ...(t.cells || notes.length > 0 ? { notes } : {}),
     };
   };
 
@@ -278,6 +287,8 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
   for (const s of sequenceControlSettings(elements, unitId)) if (!bySequence.has(s.id)) bySequence.set(s.id, s);
   /** A reader may pass a value on without checking it, so its range is checked here too. */
   const problemOf = (written: SequenceControlSetting | undefined): string | null => written?.problem ?? (written?.value ? controlProblem(written.id, written.value) : null);
+  /** What the sequence states for a setting, when it can be used. */
+  const usable = (id: UnitControlId): SequenceControlSetting | undefined => { const written = bySequence.get(id); return written?.value && problemOf(written) === null ? written : undefined; };
   const controls: UnitControlValue[] = [];
   type Own = { readonly value: Measure; readonly from: string } | { readonly invalid: string; readonly from: string } | null;
   const addControl = (id: UnitControlId, opts: { readonly unit?: Own; readonly run?: { readonly value: Measure; readonly from: string }; readonly alsoSet?: string; readonly optional?: boolean; readonly differs?: (sequence: string, unit: string) => string } = {}): void => {
@@ -356,26 +367,29 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
       const n = "invalid" in limit ? undefined : limit[key];
       return n === undefined ? null : { value: value(n), from: name };
     };
+    const closesAt = (sequence: string, unit: string): string => `closes free cooling above ${sequence} in its sequence, and at ${unit} in its EnergyPlus run`;
     const enthalpy = ofUnit("enthalpyBtuLb", HVAC_RATING_PARAMS.economizerHighLimitBtuLb, (n) => measure("specific_enthalpy", n, "Btu/lb"));
     addControl("economizer.high_limit", {
       unit: ofUnit("dryBulbF", HVAC_RATING_PARAMS.economizerHighLimitF, (n) => measure("temperature", n, "degF")),
       // One limit is enough: a unit that closes on enthalpy need not state a temperature.
-      optional: enthalpy !== null || bad !== null,
+      optional: enthalpy !== null || bad !== null || usable("economizer.high_limit_enthalpy") !== undefined,
       alsoSet: `or set ${HVAC_RATING_PARAMS.economizerHighLimitF} or ${HVAC_RATING_PARAMS.economizerHighLimitBtuLb} on its outdoor air damper section`,
-      differs: (sequence, unit) => `closes free cooling above ${sequence} in its sequence, and at ${unit} in its EnergyPlus run`,
+      differs: closesAt,
     });
-    addControl("economizer.high_limit_enthalpy", { unit: enthalpy, optional: true });
+    addControl("economizer.high_limit_enthalpy", { unit: enthalpy, optional: true, differs: closesAt });
     if (coolingStages > 0) addControl("economizer.compressor_delay");
   }
-  const freeCooling = bySequence.get("economizer.high_limit");
-  if (economizer.present !== true && freeCooling?.value && problemOf(freeCooling) === null) {
+  const freeCooling = ECONOMIZER_LIMITS.map(usable).find((s) => s !== undefined);
+  if (economizer.present !== true && freeCooling?.value) {
     const says = economizer.present === false ? "its data says it has no economizer" : "its data doesn't say it has an economizer";
     conflicts.push({ id: freeCooling.id, unitValue: null, sequenceValue: freeCooling.value, message: `${mark} closes free cooling above ${controlText(freeCooling.id, freeCooling.value)} in its sequence, and ${says}, so its EnergyPlus run has no free cooling`, recordIds: [asElementId(String(freeCooling.recordId))] });
   }
   if (heats) addControl("unit.unoccupied_heating_setpoint");
   if (coolingStages > 0) addControl("unit.unoccupied_cooling_setpoint");
 
-  return { model: { unitId, unitMark: mark, economizer, modes, controls, gaps, conflicts }, ...(tables ? { tables } : {}), tableIssues: read.issues, sections };
+  const model: UnitOperatingModel = { unitId, unitMark: mark, economizer, modes, controls, gaps, conflicts };
+  const damp = dampFreeCooling(model);
+  return { model: damp === null ? model : { ...model, cautions: [damp] }, ...(tables ? { tables } : {}), tableIssues: read.issues, sections };
 }
 
 /** How a placed unit runs, or null when the id isn't a placed unit with a type. */
@@ -389,6 +403,22 @@ export function unitOperatingModel(elements: Elements, unitId: string, run?: Uni
 
 /** One setting of the model, or undefined when it doesn't apply to the unit. */
 export const unitControl = (model: UnitOperatingModel, id: UnitControlId): UnitControlValue | undefined => model.controls.find((c) => c.id === id);
+
+/** The outdoor conditions free cooling closes above, as the run uses them: the unit's own, else its sequence's. */
+export function economizerLimits(model: UnitOperatingModel): EconomizerHighLimit {
+  const [dryBulbF, enthalpyBtuLb] = ECONOMIZER_LIMITS.map((id) => unitControlNumber(model, id));
+  return { ...(dryBulbF !== undefined ? { dryBulbF } : {}), ...(enthalpyBtuLb !== undefined ? { enthalpyBtuLb } : {}) };
+}
+
+/** A dry bulb limit lets in cool air whatever it carries. On a unit that dries its room, that is worth saying. No limit is supplied: the value is the designer's. */
+function dampFreeCooling(model: UnitOperatingModel): { readonly id: UnitControlId; readonly message: string } | null {
+  const limit = economizerLimits(model);
+  if (limit.dryBulbF === undefined || limit.enthalpyBtuLb !== undefined || unitControlNumber(model, "space.humidity_setpoint") === undefined) return null;
+  return {
+    id: "economizer.high_limit_enthalpy",
+    message: `Free cooling closes on outdoor dry bulb alone (${economizerLimitText(limit)}), and the unit holds its room's humidity. Outdoor air that is cool and damp still opens the damper and can be wetter than the room. State an outdoor enthalpy limit too: a control point with the purpose economizer.high_limit_enthalpy in its sequence of operation, or ${HVAC_RATING_PARAMS.economizerHighLimitBtuLb} on its outdoor air damper section.`,
+  };
+}
 
 /** A setting's number in the unit it is written in, or undefined when it is missing or doesn't apply. */
 export function unitControlNumber(model: UnitOperatingModel, id: UnitControlId): number | undefined {

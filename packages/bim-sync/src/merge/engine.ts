@@ -323,6 +323,7 @@ function mergeOf(sides: MergeSides, snapshot: ApprovalSnapshot, held: {
     connectionsOf: topologyConnections(sides.branchHead), targetOf: read(atMain),
     targetSettings: mainSettings,
     addonsInSettings: settingsMerged.nextSettings ? addonsPinnedBy(mainSettings, settingsMerged.nextSettings) : [],
+    conflicted: new Map(conflictIds.map((id) => [id, atBranch[id] ?? null])),
   }));
   const notDeleted = recordsNotDeleted({ base: since.base, target: read(atMain), source: read(atBranch), changedOnSource: onBranch, settled: since.settled });
   const left = new Set(notDeleted.map((r) => r.elementId));

@@ -17,7 +17,7 @@ export interface ImportedBodySource {
   body(ref: ImportedBodyRef, detail: DetailLevel): TriangleMesh | null;
   /** The surface that bends with this digest (`skin-file.ts`), or null when the host hasn't loaded it. */
   skin?(digest: string): SkinFile | null;
-  /** For a source that answers differently from one model to another: a number for what it has for the model being read, different whenever that may differ. */
+  /** For a source that answers differently from one model to another: a number for what it has for the model being read, different whenever that may differ, and 0 while it has nothing for it. */
   readonly heldKey?: () => number;
 }
 
@@ -27,7 +27,12 @@ let epoch = 0;
 /** Changes whenever the bodies a host has loaded change (a source set, a fallback added or gone, a file loaded): a drawing cached before is stale. It also differs between two models that hold different files, so neither is given the other's drawing. */
 export function importedBodiesEpoch(): string {
   let key = String(epoch);
-  for (const f of fallbacks) if (f.heldKey) key += `:${f.heldKey()}`;
+  let at = 0;
+  for (const f of fallbacks) {
+    at++;
+    const held = f.heldKey?.();
+    if (held) key += `:${at}.${held}`;
+  }
   return key;
 }
 
@@ -47,7 +52,8 @@ const fallbacks = new Set<ImportedBodySource>();
 
 export function addImportedBodyFallback(fallback: ImportedBodySource): () => void {
   fallbacks.add(fallback);
-  epoch++;
+  // One that says what it holds is in the key by that: while it has nothing for a model, that model's drawings stay good.
+  if (!fallback.heldKey) epoch++;
   return () => { fallbacks.delete(fallback); epoch++; };
 }
 

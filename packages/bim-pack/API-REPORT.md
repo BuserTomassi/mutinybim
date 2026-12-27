@@ -781,6 +781,8 @@ Contract version: **1.41.0**
 - `type PartSymbol`
 - `penetration`
 - `type PhaseStanding`
+- `piecesBetween`
+- `piecesTouch`
 - `PIPE_MATERIAL_POINT`
 - `PIPE_PRODUCT_POINT`
 - `PIPE_RUN_CHECK_POINT`

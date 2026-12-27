@@ -12,6 +12,7 @@ export {
   unregisterSchemaSteps,
   withUpgradePolicy,
   withoutUpgrades,
+  writerReads,
   type SchemaStep,
   type UpgradePolicy,
 } from "./registry";

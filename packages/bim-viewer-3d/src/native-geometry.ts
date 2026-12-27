@@ -110,6 +110,7 @@ import {
   type Level,
   type Vec2,
   wholePlates,
+  withModelInForce,
 } from "@permitzip/bim-kernel";
 import { activePackSet, withModelPacks } from "@permitzip/bim-kernel/packs";
 import { kernelToScene, MM, planAngleToSceneYaw, type Vec3Tuple } from "./coords";
@@ -162,8 +163,8 @@ export interface Solid {
   readonly partYaw?: number;
   /** Optional high-fidelity visual glTF/GLB asset mounted in 3D shaded/realistic modes instead of the fallback solid. */
   readonly visualAsset?: PartVisualAsset;
-  /** Anchor position (scene metres) & plan yaw (radians) for mounting `visualAsset` at the part's true insertion point. */
-  readonly visualAnchor?: { readonly position: Vec3Tuple; readonly yaw: number };
+  /** Anchor position (scene metres), plan yaw (radians) and how the part sits, for mounting `visualAsset` at the part's true insertion point. */
+  readonly visualAnchor?: { readonly position: Vec3Tuple; readonly yaw: number; readonly mount?: PartInstance["mount"] };
 }
 
 export interface ElevationRules {
@@ -245,14 +246,15 @@ export function partSolids(part: PartInstance, type: PartTypeElement, levelEleva
     const visualAnchor = {
       position: kernelToScene(part.position.x, part.position.y, levelElevationMm + part.offsetMm),
       yaw: (part.rotationDeg * Math.PI) / 180,
+      ...(part.mount ? { mount: part.mount } : {}),
     };
     out[0] = { ...out[0], visualAsset, visualAnchor };
   }
   return out;
 }
 
-/** Whether a modeled part's own solids can be drawn now: the engine and the files it takes its shapes from have loaded. */
-const drawsNow = (def: PartTypeDefinition) => partModelReady(def) && fileShapesLoaded(def.model?.features);
+/** Whether a modeled part's own solids can be drawn now: the engine and the files this model has for its shapes have loaded. */
+const drawsNow = (def: PartTypeDefinition, modelId: ModelState["modelId"]) => partModelReady(def) && withModelInForce(modelId, () => fileShapesLoaded(def.model?.features));
 
 /** What every solid of a part starts from; its finish is the body's, when that names one. */
 interface PartSolidBase {
@@ -426,7 +428,7 @@ export interface PartBodySolid {
  */
 export function partBodySolids(part: PartInstance, rules: ElevationRules, model: ModelState): PartBodySolid[] {
   const type = model.elements[part.typeId];
-  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition)) return [];
+  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition, model.modelId)) return [];
   const floor = floorOf(part, rules, model);
   const base = { elementId: part.id, version: part.version, group: surfaceGroupOfPart(type.definition.category) };
   return withModelPacks(model.modelId, () => partDrawnMeshes(type.definition, part.values, "fine").flatMap(({ bodyId, material, mesh, drawn }) => {
@@ -450,7 +452,7 @@ export function partPlace(part: PartInstance, rules: ElevationRules, model: Mode
 /** A placed part feature by feature, so solids that touch can move apart. Empty for a part no solid model draws. */
 export function partFeatureSolids(part: PartInstance, rules: ElevationRules, model: ModelState): PartBodySolid[] {
   const type = model.elements[part.typeId];
-  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition)) return [];
+  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition, model.modelId)) return [];
   const floor = floorOf(part, rules, model);
   const base = { elementId: part.id, version: part.version, group: surfaceGroupOfPart(type.definition.category) };
   return withModelPacks(model.modelId, () => partFeatureMeshes(type.definition, part.values, "fine").flatMap(({ bodyId, feature, material, mesh, drawn }) => {
@@ -471,7 +473,7 @@ export interface PartTypeMesh {
 
 /** A part type's solids body by body, for a host that draws it where no part stands (its skins: `partTypeSkins`). Empty before the geometry engine or a body's file has loaded. */
 export function partTypeMeshes(definition: PartTypeDefinition, modelId: ModelState["modelId"]): PartTypeMesh[] {
-  if (!definition.model || !drawsNow(definition)) return [];
+  if (!definition.model || !drawsNow(definition, modelId)) return [];
   const group = surfaceGroupOfPart(definition.category);
   const own = definition.typeValues[MATERIAL_ID_KEY] ?? definition.typeValues.material_id;
   return withModelPacks(modelId, () => {
@@ -497,7 +499,7 @@ export interface PartTypeSkin {
 
 /** A part type's skins, for a host that moves them. Solids are in `partTypeMeshes`. */
 export function partTypeSkins(definition: PartTypeDefinition, modelId: ModelState["modelId"], values: PartInstance["values"] = {}): PartTypeSkin[] {
-  if (!partModelHasSkins(definition.model) || !drawsNow(definition)) return [];
+  if (!partModelHasSkins(definition.model) || !drawsNow(definition, modelId)) return [];
   const group = surfaceGroupOfPart(definition.category);
   const own = definition.typeValues[MATERIAL_ID_KEY] ?? definition.typeValues.material_id;
   return withModelPacks(modelId, () => {
@@ -519,7 +521,7 @@ export function partTypeSkins(definition: PartTypeDefinition, modelId: ModelStat
 
 /** What `partTypeSkins` builds, in small steps: after the last, it finds them built. */
 export function* partTypeSkinSteps(definition: PartTypeDefinition, modelId: ModelState["modelId"], values: PartInstance["values"] = {}): Steps<void> {
-  if (!partModelHasSkins(definition.model) || !drawsNow(definition)) return;
+  if (!partModelHasSkins(definition.model) || !drawsNow(definition, modelId)) return;
   const steps = partSkinSteps(definition, values, SKIN_LEVELS);
   while (!withModelPacks(modelId, () => steps.next()).done) yield;
 }

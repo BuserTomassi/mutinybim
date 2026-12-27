@@ -15,8 +15,8 @@ import { FITTING_FINISH_FEATURE, DIAGRAM_OPEN_KINDS_FEATURE, LIBRARY_ADDON_ROWS_
 import { ANNOTATION_LINKED_ANCHORS_FEATURE, DOCUMENTS_SHEET_SETS_FEATURE, ELEMENTS_LINKED_COPY_FEATURE, GEOMETRY_PART_MECHANISM_1_FEATURE, GEOMETRY_PART_SKIN_1_FEATURE,
   GEOMETRY_PART_SKIN_2_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, MATERIALS_PAINT_2_FEATURE, MATERIALS_PAINT_FEATURE, PARTS_BEHAVIORS_FEATURE, PARTS_CLASS_SOLIDS_FEATURE, PARTS_INTERACTIONS_2_FEATURE, PARTS_INTERACTIONS_3_FEATURE, PARTS_INTERACTIONS_FEATURE, PARTS_INTERACTION_GRIPS_FEATURE, PARTS_MATERIALS_FEATURE, PARTS_POSITION_VALUES_FEATURE, PARTS_SCHEMATIC_FEATURE, PARTS_SECTIONS_FEATURE, PROJECT_PARAMETERS_FEATURE, ROUTING_CONNECT_INTO_FEATURE, ROUTING_CONNECT_INTO_POINTS_FEATURE, ROUTING_PLUS_EVERY_RUN_FEATURE, ROUTING_TEE_RUN_ON_FEATURE, SCHEDULES_EDIT_STEPS_FEATURE, SLABS_EDGE_THICKENING_FEATURE, WALLS_END_ATTACHMENT_FEATURE, WALLS_SURFACE_BINDING_FEATURE, WALLS_TOP_CONSTRAINT_FEATURE } from "@permitzip/bim-kernel";
 import { ALIGNMENT_GUIDES_FEATURE, DOCUMENTS_PRINT_BLACK_ONLY_FEATURE, LEVELS_BUILDING_STORY_FEATURE, LEVELS_STARTER_FEATURE } from "@permitzip/bim-kernel";
-import { VIEW_CHART_FEATURE, VIEW_PLACEMENTS_FEATURE, DETAIL_SOURCE_FEATURE, ANNOTATION_TEXT_STYLES_FEATURE, DRAFTING_CAD_STANDARDS_FEATURE, DRAFTING_CALLOUTS_FEATURE, DRAFTING_LINE_COLOUR_FEATURE, DRAFTING_COMPONENT_OPTIONS_FEATURE, SCHEDULES_COLUMN_WIDTHS_FEATURE, SCHEDULES_FOOTER_NOTES_FEATURE, SCHEDULE_AUTO_COUNT_FEATURE, SCHEDULES_LIST_FILTERS_FEATURE, SITE_CRS_FEATURE, TAGS_MASK_LEADER_FEATURE, TAGS_SLOPE_ARROW_FEATURE, TAGS_STRUCTURAL_STYLES_FEATURE, VIEW_PROFILE_FEATURE, VIEW_TITLE_TEXT_STYLE_FEATURE } from "@permitzip/bim-kernel";
-import { ELEMENTS_CREATE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, ELEMENTS_CREATE_POLYLINE_FEATURE, GRIDS_ARC_FEATURE, PIPES_OPEN_SPECS_FEATURE, ROUTING_PROFILE_FEATURE, ROUTING_TAP_FACES_FEATURE, SPACES_BOUNDED_FEATURE, SPACES_NESTED_FEATURE, SPACES_SEPARATORS_FEATURE } from "@permitzip/bim-kernel";
+import { BEAMS_DEPTH_SQUARE_FEATURE, ELEMENTS_CREATE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, ELEMENTS_CREATE_POLYLINE_FEATURE, GRIDS_ARC_FEATURE, PIPES_OPEN_SPECS_FEATURE, ROUTING_PROFILE_FEATURE, ROUTING_TAP_FACES_FEATURE, SPACES_BOUNDED_FEATURE, SPACES_NESTED_FEATURE, SPACES_SEPARATORS_FEATURE } from "@permitzip/bim-kernel";
+import { VIEW_CHART_FEATURE, VIEW_PLACEMENTS_FEATURE, DETAIL_SOURCE_FEATURE, ANNOTATION_TEXT_STYLES_FEATURE, DRAFTING_CAD_STANDARDS_FEATURE, DRAFTING_CALLOUTS_FEATURE, DRAFTING_LINE_COLOUR_FEATURE, DRAFTING_COMPONENT_OPTIONS_FEATURE, SCHEDULES_COLUMN_ALIGN_FEATURE, SCHEDULES_COLUMN_WIDTHS_FEATURE, SCHEDULES_FOOTER_NOTES_FEATURE, SCHEDULE_AUTO_COUNT_FEATURE, SCHEDULES_LIST_FILTERS_FEATURE, SITE_CRS_FEATURE, TAGS_MASK_LEADER_FEATURE, TAGS_SLOPE_ARROW_FEATURE, TAGS_STRUCTURAL_STYLES_FEATURE, VIEW_PROFILE_FEATURE, VIEW_TITLE_TEXT_STYLE_FEATURE } from "@permitzip/bim-kernel";
 import { z } from "zod";
 import { ASKS_FEATURE } from "./meetings/ask-protocol";
 import { MEETINGS_FEATURE } from "./meetings/protocol";
@@ -26,7 +26,7 @@ import { HISTORY_COVERAGE_READ_FEATURE } from "./branches/coverage";
 import { MERGE_FEATURE } from "./merge/messages";
 import { QUANTITY_DELTA_FEATURE } from "./delta/messages";
 import { REFERENCE_MEASUREMENTS_FEATURE, UNDERLAYS_CAD_3D_FEATURE } from "@permitzip/bim-kernel";
-import { VIEW_FLYTHROUGH_FEATURE, VIEW_LINKED_HIDDEN_ELEMENTS_FEATURE, VIEW_WALK_COURSE_FEATURE, VIEW_WALK_GAME_FEATURE, VIEW_WALKER_FEATURE, VIEW_WALK_BEHIND_FEATURE } from "@permitzip/bim-kernel";
+import { VIEW_FLYTHROUGH_FEATURE, VIEW_LINKED_HIDDEN_ELEMENTS_FEATURE, VIEW_WALK_COURSE_FEATURE, VIEW_WALK_GAME_FEATURE, VIEW_WALKER_FEATURE, VIEW_WALK_BEHIND_FEATURE, VIEW_WALK_WEAR_FEATURE } from "@permitzip/bim-kernel";
 import { SHEET_PDF_FEATURE, SHEET_INLINE_IMAGES_FEATURE, TITLE_BLOCK_BORDERS_FEATURE } from "@permitzip/bim-kernel";
 import { DIMENSION_FIXED_UNITS_FEATURE, DIMENSION_TEXT_FEATURE, PLACEMENT_ANCHORS_FEATURE, VIEW_LINK_CORNER_RADIUS_FEATURE, VIEW_LINK_LOAD_LINES_FEATURE } from "@permitzip/bim-kernel";
 
@@ -206,6 +206,8 @@ export const PROTOCOL_FEATURES = {
   elementsCreatePolyline: ELEMENTS_CREATE_POLYLINE_FEATURE,
   /** A grid line on a circular arc (`create_element` with an `arc` placement, or a grid's `path` placement): a peer without it would draw the straight line between its ends, so it is never sent one. */
   gridsArc: GRIDS_ARC_FEATURE,
+  /** A beam's `depthMeasured: "square"`: its stated depth is square to it on a slope. A peer without it would draw the sloped beam too shallow, so it is asked to update instead of being sent one. */
+  beamsDepthSquare: BEAMS_DEPTH_SQUARE_FEATURE,
   /** `create_element` values longer than 400 characters where the add-on kind's create face declares a longer `maxLength` (a section's outline through many corners). */
   elementsCreateLongValues: ELEMENTS_CREATE_LONG_VALUES_FEATURE,
   /** Round 13 lane P13: pipe specs by any add-on's id (`pipes:open_specs`); a peer without it is sent only the names the core listed. */
@@ -300,6 +302,8 @@ export const PROTOCOL_FEATURES = {
   tagsMaskLeader: TAGS_MASK_LEADER_FEATURE,
   /** Batch 16-B: `edit_schedule`'s `resize_column` step (a column's width dragged on a sheet). */
   schedulesColumnWidths: SCHEDULES_COLUMN_WIDTHS_FEATURE,
+  /** A schedule column's `align` (left, center or right in its cells) and the `align_column` step. An older page draws every cell centered, so it still opens the model. Advertised by both peers. */
+  schedulesColumnAlign: SCHEDULES_COLUMN_ALIGN_FEATURE,
   /** Combined schedule rows may omit the automatic Count column. Older pages would add it back. */
   scheduleAutoCount: SCHEDULE_AUTO_COUNT_FEATURE,
   /** Schedule filters holding a list of values (`in`, `not_in`). An older page reads one text there and can't draw the schedule, so writers refuse to store one while it is connected. Advertised by both peers. */
@@ -443,6 +447,8 @@ export const PROTOCOL_FEATURES = {
   viewsWalker: VIEW_WALKER_FEATURE,
   /** A walk starts from its own eyes or from behind; old pages receive the profile without this local preference. */
   viewsWalkBehind: VIEW_WALK_BEHIND_FEATURE,
+  /** Who people look like in a view's walk when they chose nobody (`walkProfile.wear`); old pages receive the profile without it. */
+  viewsWalkWear: VIEW_WALK_WEAR_FEATURE,
   /** Dec 2026: games to play while walking, on 3D views (`ViewProps.walkGame`). Both peers must read the view record. */
   viewsWalkGame: VIEW_WALK_GAME_FEATURE,
   /** Dec 2026: pictures kept in the model as PNG/JPEG `data:` URIs (a sheet figure's `image.uri`, a title block graphic panel's `images`). An older peer's strict schemas refuse them, so writers refuse first. Advertised by both peers. */
@@ -543,6 +549,7 @@ export const CLIENT_FEATURES: readonly string[] = [
   PROTOCOL_FEATURES.schedulesEditSteps,
   PROTOCOL_FEATURES.tagsMaskLeader,
   PROTOCOL_FEATURES.schedulesColumnWidths,
+  PROTOCOL_FEATURES.schedulesColumnAlign,
   PROTOCOL_FEATURES.scheduleAutoCount,
   PROTOCOL_FEATURES.schedulesListFilters,
   PROTOCOL_FEATURES.schedulesFooterNotes,
@@ -631,12 +638,14 @@ export const CLIENT_FEATURES: readonly string[] = [
   PROTOCOL_FEATURES.viewsWalkCourse,
   PROTOCOL_FEATURES.viewsWalker,
   PROTOCOL_FEATURES.viewsWalkBehind,
+  PROTOCOL_FEATURES.viewsWalkWear,
   PROTOCOL_FEATURES.viewsWalkGame,
   PROTOCOL_FEATURES.documentsSheetInlineImages,
   PROTOCOL_FEATURES.documentsSheetPdf,
   PROTOCOL_FEATURES.viewsLinkedHiddenElements,
   PROTOCOL_FEATURES.elementsCreatePolyline,
   PROTOCOL_FEATURES.gridsArc,
+  PROTOCOL_FEATURES.beamsDepthSquare,
   PROTOCOL_FEATURES.elementsCreateLongValues,
   PROTOCOL_FEATURES.slabsEdgeThickening,
   PROTOCOL_FEATURES.tagsStructuralStyles,
@@ -707,6 +716,7 @@ export const SERVER_FEATURES: readonly string[] = [
   PROTOCOL_FEATURES.schedulesEditSteps,
   PROTOCOL_FEATURES.tagsMaskLeader,
   PROTOCOL_FEATURES.schedulesColumnWidths,
+  PROTOCOL_FEATURES.schedulesColumnAlign,
   PROTOCOL_FEATURES.scheduleAutoCount,
   PROTOCOL_FEATURES.schedulesListFilters,
   PROTOCOL_FEATURES.schedulesFooterNotes,
@@ -795,12 +805,14 @@ export const SERVER_FEATURES: readonly string[] = [
   PROTOCOL_FEATURES.viewsWalkCourse,
   PROTOCOL_FEATURES.viewsWalker,
   PROTOCOL_FEATURES.viewsWalkBehind,
+  PROTOCOL_FEATURES.viewsWalkWear,
   PROTOCOL_FEATURES.viewsWalkGame,
   PROTOCOL_FEATURES.documentsSheetInlineImages,
   PROTOCOL_FEATURES.documentsSheetPdf,
   PROTOCOL_FEATURES.viewsLinkedHiddenElements,
   PROTOCOL_FEATURES.elementsCreatePolyline,
   PROTOCOL_FEATURES.gridsArc,
+  PROTOCOL_FEATURES.beamsDepthSquare,
   PROTOCOL_FEATURES.elementsCreateLongValues,
   PROTOCOL_FEATURES.slabsEdgeThickening,
   PROTOCOL_FEATURES.tagsStructuralStyles,

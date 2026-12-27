@@ -18,7 +18,7 @@ const long = { lengthMm: 20 * FT }, short = { lengthMm: 10 * FT };
 
 /** What lies by the truck. */
 export const SHOWCASE_LADDER = {
-  view: "view-g462-walk", riseMm: topMm, long, short, origin, work: WORK,
+  view: "view-g462-walk", riseMm: topMm, long, short, origin, from: TRUCK, work: WORK,
   things: [
     { id: id("long"), name: "Long ladder", hands: 2, kg: 18 }, { id: id("short"), name: "Short ladder", hands: 2, kg: 9 },
     { id: id("bag"), name: "Tool bag", hands: 1, kg: 8 }, { id: id("motor"), name: "Fan motor", hands: 1, kg: 12 }, { id: id("compressor"), name: "Compressor", hands: 2, kg: 45 },
@@ -39,6 +39,8 @@ const bag = () => yardPart("Tool bag", [
 const motor = () => yardPart("Fan motor", [
   { plan: [-130, -90, 130, 90], z: [30, 200], material: "part.blue" }, { plan: [130, -12, 200, 12], z: [103, 127], material: "part.metal" },
   ...[-1, 1].map((s): YardPiece => ({ plan: [s * 80 - 20, -100, s * 80 + 20, 100], z: [0, 30], material: "part.black" })), { plan: [-60, -45, 40, 45], z: [200, 250], material: "part.black" },
+  // A lifting handle, which one hand closes round. Its type says nothing of it.
+  ...[-1, 1].map((s): YardPiece => ({ plan: [s * 105 - 10, -10, s * 105 + 10, 10], z: [200, 300], material: "part.metal" })), { plan: [-115, -13, 115, 13], z: [300, 326], material: "part.metal" },
 ]);
 const compressor = () => yardPart("Compressor", [
   { plan: [-160, -160, 160, 160], z: [40, 480], material: "part.black" }, { plan: [-190, -190, 190, 190], z: [0, 40], material: "part.metal" }, { plan: [-60, 160, 60, 210], z: [220, 340], material: "part.metal" },
@@ -135,7 +137,7 @@ export function showcaseLadderSheet(): Command[] {
       type: "create_text_note", itemId: "note-g462-ladder", ownerId: sheetId, at: { x: 22, y: 206 }, width: 318, textSize: 2.8,
       paragraphs: [
         { runs: [{ text: "TRY IT", bold: true }] },
-        { runs: [{ text: "Open the 3D view Get it on the roof and start a walk. Pick up the long ladder and carry it to the building. Look up at the wall and press E to stand it there, then walk into it to climb. Everyone in the walk sees it and can use it. Go back for the tool bag and the motor: one goes in each hand." }] },
+        { runs: [{ text: "Open the 3D view Get it on the roof and start a walk. Pick up the long ladder and carry it to the building. Look up at the wall and press E to stand it there, then walk into it to climb. Everyone in the walk sees it and can use it. Go back for the tool bag and the motor: one goes in each hand, by its handle." }] },
         { runs: [{ text: "Take the short ladder first and the walk says why it won't do. A ladder takes both hands, so nothing else comes along with it. Nothing here edits the model. Leaving the walk puts everything back." }] },
         { runs: [{ text: "A script asks the same with games.trips and games.lean, and a part type says that it leans with PartBuilder.leans. Weights and sizes are made up, no maker's. Whether a ladder would slip isn't checked." }] },
       ],

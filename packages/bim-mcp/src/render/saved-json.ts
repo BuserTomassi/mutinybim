@@ -79,6 +79,7 @@ class JsonBytes {
   /** Where in the file the chunk after this one starts. */
   private position = 0;
 
+  /** `file` only names it in words. */
   constructor(private readonly handle: FileHandle, private readonly file: string, private readonly chunkBytes: number) {}
 
   /** The next chunk; false at the end of the file. */
@@ -183,20 +184,23 @@ class JsonBytes {
 export interface ReadSavedJsonOptions {
   /** Sees each piece as it is read; what it returns takes the piece's place. */
   readonly piece?: (value: unknown) => unknown;
+  /** Waited for between two pieces. Reading ends if it throws. */
+  readonly between?: () => Promise<void>;
   /** Bytes read at once, for tests. */
   readonly chunkBytes?: number;
 }
 
-/** What `JSON.parse` makes of the whole file, read piece by piece where `split` says. */
-export async function readSavedJson(file: string, split: JsonSplit, { piece = (value) => value, chunkBytes = CHUNK }: ReadSavedJsonOptions = {}): Promise<unknown> {
-  const handle = await open(file, "r");
+/** What `JSON.parse` makes of the whole file, read piece by piece where `split` says. A file already open is left open. */
+export async function readSavedJson(file: string | FileHandle, split: JsonSplit, { piece = (value) => value, between, chunkBytes = CHUNK }: ReadSavedJsonOptions = {}): Promise<unknown> {
+  const named = typeof file === "string";
+  const handle = named ? await open(file, "r") : file;
   try {
-    const bytes = new JsonBytes(handle, file, chunkBytes);
+    const bytes = new JsonBytes(handle, named ? file : "The saved file", chunkBytes);
     const read = async (parts: JsonSplit | undefined): Promise<unknown> => {
       const first = parts && await bytes.peek();
       if (first === OPEN_LIST) {
         const list: unknown[] = [];
-        await bytes.items(async () => { list.push(piece(await bytes.value())); });
+        await bytes.items(async () => { list.push(piece(await bytes.value())); await between?.(); });
         return list;
       }
       if (!parts || first !== OPEN_OBJECT) return piece(await bytes.value());
@@ -207,7 +211,7 @@ export async function readSavedJson(file: string, split: JsonSplit, { piece = (v
     const whole = await read(split);
     await bytes.end();
     return whole;
-  } finally { await handle.close(); }
+  } finally { if (named) await handle.close(); }
 }
 
 /**

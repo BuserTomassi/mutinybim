@@ -75,6 +75,8 @@ export interface GuestInside {
   readonly model: string;
   /** Whether the building guests have now is drawn from this mesh file. */
   names(digest: string): Promise<boolean>;
+  /** Whether a walk of that building dresses somebody as this one of the host's people. */
+  wears(id: string): Promise<boolean>;
 }
 
 export interface OpenLink {
@@ -303,7 +305,7 @@ export class GuestLinks {
     const { link, guest } = found;
     // They may have left, or been taken out, while the database answered.
     if (!guest.line || this.find(session)?.guest !== guest) return null;
-    return { guest: guest.id, base: link.base, model: link.model, names: async (digest) => await link.hub.namedForGuests?.(digest) ?? false };
+    return { guest: guest.id, base: link.base, model: link.model, names: async (digest) => await link.hub.namedForGuests?.(digest) ?? false, wears: async (id) => await link.hub.wornForGuests?.(id) ?? false };
   }
 
   /** Who may use the relay: a guest who has a place in the meeting now. Answers them and their link, to count how often each asks. */

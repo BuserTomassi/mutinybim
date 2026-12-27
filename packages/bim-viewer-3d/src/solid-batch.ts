@@ -60,7 +60,7 @@ export function bySquare<P extends { readonly solid: Pick<Solid, "center"> }>(pi
 /** A shadow narrower than this many dots of its map is lost in the soft edge. */
 const DOTS = 2;
 /** Runs of at least this many copies on average are drawn as instances even where there is multi-draw, which some graphics drivers take apart again. */
-const COPIES = 32;
+export const COPIES = 32;
 
 const REACH = new THREE.Vector3();
 
@@ -126,6 +126,7 @@ class PieceBatch extends THREE.BatchedMesh {
   private readonly next: NextDraw = nextDrawOf(this);
   /** What it was made from, by three's number. Copying a shape back out would cost a walk one copy for each square it stands in. */
   private readonly shapes = new Map<number, THREE.BufferGeometry>();
+  protected readonly covered = new Set<number>();
 
   protected constructor(pieces: readonly Piece[], shapeOf: (piece: Piece) => THREE.BufferGeometry, material: THREE.Material, origin: THREE.Vector3) {
     const shapes = new Set(pieces.map(shapeOf));
@@ -157,6 +158,28 @@ class PieceBatch extends THREE.BatchedMesh {
     // Three marks the matrix texture, but not the visibility list, on a move.
     this.partial = 0;
     return super.setMatrixAt(piece, placement);
+  }
+
+  /**
+   * Leave a piece out of pictures and shadows, or not. It is still shown to
+   * everyone else: a ray meets it and a file gets it. For what is drawn in
+   * another way for a while.
+   */
+  cover(piece: number, covered: boolean): void {
+    if (covered === this.covered.has(piece)) return;
+    if (covered) this.covered.add(piece);
+    else this.covered.delete(piece);
+    this.partial = 0;
+    this.next._visibilityChanged = true;
+  }
+
+  /** Have three list what is drawn without what is covered. Costs what is covered beside the list. */
+  private uncovered(list: () => void): void {
+    const covered = [...this.covered].filter((piece) => this.getVisibleAt(piece));
+    for (const piece of covered) this.setVisibleAt(piece, false);
+    list();
+    for (const piece of covered) this.setVisibleAt(piece, true);
+    if (covered.length > 0) this.next._visibilityChanged = false;
   }
 
   /** Whether all of it is in this camera's view. */
@@ -204,7 +227,9 @@ class PieceBatch extends THREE.BatchedMesh {
     this.whole = whole;
     const again = next._visibilityChanged || whole === 0;
     next._multiDrawCount = this.listed;
-    list();
+    // Without a change three keeps the list it has.
+    if (this.covered.size > 0 && (again || this.sortObjects)) this.uncovered(list);
+    else list();
     this.listed = next._multiDrawCount;
     if (again) this.runs = this.inRuns(renderer, material);
     // three then sets everything up and draws nothing, and `drawRuns` follows.
@@ -356,12 +381,18 @@ export class SolidBatch extends PieceBatch implements Outlined {
     if (![...lines.values()].some((one) => one !== NO_LINES)) return true;
     this.edges = new BatchEdges(pieces, ({ shape }) => lines.get(shape) ?? NO_LINES, this.edgeMaterial, this.position);
     for (const piece of this.hidden) this.edges.setVisibleAt(piece, false);
+    for (const piece of this.covered) this.edges.cover(piece, true);
     this.add(holdStill(this.edges));
     return true;
   }
 
   elementAt(piece: number | undefined): ElementId | null {
     return this.solids[piece ?? -1]?.elementId ?? null;
+  }
+
+  override cover(piece: number, covered: boolean): void {
+    super.cover(piece, covered);
+    this.edges?.cover(piece, covered);
   }
 
   /** Draw a piece or not. Costs the same however many pieces there are. */

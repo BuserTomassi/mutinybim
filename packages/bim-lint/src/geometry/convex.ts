@@ -666,6 +666,23 @@ export function distance(a: Convex, b: Convex): number {
   return Math.sqrt(dot(v, v));
 }
 
+/**
+ * Whether two bodies meet: some piece of one overlaps a piece of the other or is less than `toleranceMm` from it. Every
+ * separating direction is tried before the distance is trusted, since `closestVector` can read zero across a small gap.
+ */
+export function piecesTouch(a: readonly Convex[], b: readonly Convex[], toleranceMm: number): boolean {
+  const boxesA = boxesOf(a), boxesB = boxesOf(b);
+  return a.some((pa, i) => {
+    const boxA = boxesA[i];
+    return b.some((pb, j) => {
+      const boxB = boxesB[j];
+      if (!boxA || !boxB || widestGap(boxA, boxB) > toleranceMm) return false;
+      const overlap = penetration(pa, pb, "intersection", -toleranceMm);
+      return overlap >= 0 || (overlap > -toleranceMm && distance(pa, pb) < toleranceMm);
+    });
+  });
+}
+
 /** `atLeast`: the bodies are proved to be this deep, and may be deeper. */
 export type PairMeasure = { readonly kind: "overlap"; readonly depthMm: number; readonly atLeast?: true } | { readonly kind: "gap"; readonly gapMm: number };
 

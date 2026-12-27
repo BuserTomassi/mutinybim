@@ -3,7 +3,7 @@ import { categoryLook } from "../categories/resolve";
 import { activeCategoryRegistry, draftingCategoryId, type CategoryRegistry } from "../categories/registry";
 import { annotationWindow, inAnnotationWindow, type AnnotationWindow } from "../drawing/annotation-window";
 import { elementsDrawnInView } from "../drawing/element-in-crop";
-import { coveredInSection } from "../drawing/section-covered";
+import { coveredInSection, tagHostInside } from "../drawing/section-covered";
 import { resolveViewElement, type DrawingItem } from "../documents";
 import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
@@ -11,7 +11,7 @@ import { documentIndex, viewContentItems } from "../commands/views";
 import { effectiveCrop } from "../crop";
 import { readonlyElementValues, isLiveElement, recordsOfKinds } from "../store";
 import { asRevision, DEFAULT_SETTINGS, type BimElement, type ElementId, type ModelState, type Sheet, type ViewElement } from "../types";
-import { tagPrintsField, type TagSpec } from "./annotations";
+import { tagHasLeader, tagLeaderTarget, tagPrintsField, type TagSpec } from "./annotations";
 import { categoryOf } from "./detailing";
 import type { RenderedBlock } from "../blocks/types";
 import type { KeynoteBadgeShape, SheetTableGraphics } from "../drawing/table-graphics";
@@ -128,11 +128,30 @@ export function placedTagFilter(model: ModelState, view: ViewElement, window: An
   };
 }
 
+/** The filter for a view drawn at `scale`, on its own crop. */
+function placedTagsAt(model: ModelState, view: ViewElement, scale: number): (item: DrawingItem) => boolean {
+  return placedTagFilter(model, view, annotationWindow(view, effectiveCrop(model, view, viewContentItems(model, view)), scale));
+}
+
+/** The tags a section or elevation prints without the leader they ask for, because it shows nothing of their element for one to end on. */
+export function tagsWithoutLeaderEnd(model: ModelState, stored: ViewElement): DrawingItem[] {
+  if (stored.viewType !== "section" && stored.viewType !== "elevation") return [];
+  const tags = (documentIndex(model).itemsByOwner.get(stored.id) ?? []).filter((item) => item.shape === "tag" && !item.deleted && item.tag && tagHasLeader(model, item.tag));
+  if (tags.length === 0) return [];
+  const view = resolveViewElement(model.elements, stored);
+  const prints = placedTagsAt(model, view, view.props?.scale ?? 48);
+  return tags.filter((item) => {
+    const el = item.tag && model.elements[item.tag.elementId];
+    if (!item.tag || !isLiveElement(el) || !prints(item)) return false;
+    return !(tagHostInside(model, view, el) ?? tagLeaderTarget(model, view, item.tag, item.points[0]));
+  });
+}
+
 /** The elements whose keynote a tag prints in a section or elevation drawn at `scale`. */
 function taggedWithKeynote(model: ModelState, view: ViewElement, scale: number): ReadonlySet<string> {
   const tags = (documentIndex(model).itemsByOwner.get(view.id) ?? []).filter((item) => item.shape === "tag" && item.tag && tagPrintsField(model, item.tag, KEYNOTE_FIELD));
   if (tags.length === 0) return new Set();
-  const prints = placedTagFilter(model, view, annotationWindow(view, effectiveCrop(model, view, viewContentItems(model, view)), scale));
+  const prints = placedTagsAt(model, view, scale);
   return new Set(tags.filter(prints).flatMap((item) => (item.tag ? [item.tag.elementId] : [])));
 }
 

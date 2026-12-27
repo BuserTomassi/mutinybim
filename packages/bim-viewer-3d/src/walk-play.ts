@@ -202,6 +202,8 @@ export interface WalkPlayHost {
   skins?(part: PartInstance): SkinShapes | null;
   /** What other parts draw that goes along with this one, taken from where they are drawn until `restore`. */
   riders?(id: string, restore: (() => void)[]): readonly WalkRider[];
+  /** The part as its 3D file draws it, standing where the model has it. Null for one that is drawn as its plain body. For whoever asks to dispose. */
+  file?(id: string): THREE.InstancedMesh[] | null;
   /** Hide the part's still drawing. Returns what brings it back; empty when nothing of it is showing. */
   hide(id: string): readonly (() => void)[];
   /** Whether shadows are drawn again while things move, and not only once they settle. */
