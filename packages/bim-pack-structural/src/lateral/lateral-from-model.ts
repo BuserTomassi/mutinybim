@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementsOfKind, hostedIds, lengthText, levelOf, planHostHoles, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { resolveStructuralEdition } from "@permitzip/bim-pack/runtime";
+import { codeRecordFor, codeRecordIds, type CodeRecordRead } from "../code-record";
 import { frameSupportsOf, type FrameFooting } from "../frame";
 import { structuralLoadingStandardOfRecord, type StructuralLoadingStandardRead } from "../governing-loading-standard";
 import { gravityTransferOf } from "../gravity-transfer/transfer-from-model";
@@ -10,8 +11,10 @@ import { foundationsUnder } from "../load-path";
 import { openingsOf } from "../wood-framing/wall-framing-from-model";
 import { LB_N, PLF_N_PER_MM, PSF_N_PER_MM2, segmentDead, segmentOverturning, type SegmentDead } from "./lateral-demand";
 import { collectorAlong, OUTER_SLACK_MM, solveStoryCase, type DiaphragmSpan, type PointLoad, type StoryLine } from "./lateral-engine";
+import { lineShares, sdpwsDesign, usesSdpws, type DiaphragmDeflectionRead, type SegmentDeflection } from "./lateral-design";
 import { alongOf, extentAlong, fullHeightPieces, perpOf, perpRange, type DiaphragmShape, type LateralDirection } from "./lateral-geometry";
 import { isLateralSystem, LATERAL_SYSTEM_CLASS, readLateralSettings, type LateralSettings, type LateralWallType } from "./lateral-settings";
+import { SDPWS_RULE, SDPWS_RULES, wallAspectLimit } from "./sdpws";
 
 /**
  * A lateral system read from the model: the diaphragms, lines and segments
@@ -33,7 +36,9 @@ import { isLateralSystem, LATERAL_SYSTEM_CLASS, readLateralSettings, type Latera
  * - A line's walls must run in its direction (within 5°). The line is where
  *   its walls are, weighted by length; a wall off it is treated as on it.
  * - A line's force is shared by its counted segments by length (the same
- *   construction is assumed along a line; a line mixing types is reported).
+ *   construction is assumed along a line; a line mixing types is reported). A
+ *   line whose walls are all SDPWS assemblies is shared in proportion to their
+ *   capacities instead (SDPWS 4.3.5.5.1, exception 1).
  * - A rigid diaphragm's lines are springs as stiff as their counted length:
  *   an assumption the engineer elects with `rigid`.
  * - A segment holds up its line's diaphragm only where it is under it in plan.
@@ -103,6 +108,8 @@ export interface LateralSegment {
   readonly why: string | null;
   /** Its dead load, unfactored: its stated wall weight, and the gravity transfer's dead load no segment above has taken. */
   readonly dead: SegmentDead;
+  /** Its share of its line's force: by length, or by capacity in a line of SDPWS walls. Zero when it is not counted. */
+  readonly share: number;
   /** What its base shear goes to, by share of its length (shares add to 1); empty when it is not counted. */
   readonly base: readonly SegmentBase[];
 }
@@ -227,16 +234,20 @@ export interface VerticalEquilibrium {
 }
 
 export interface CapacityCheck {
-  readonly what: "unit_shear" | "hold_down" | "sill_anchorage" | "diaphragm" | "aspect";
+  readonly what: "unit_shear" | "hold_down" | "sill_anchorage" | "diaphragm" | "aspect" | "chord" | "collector" | "diaphragm_aspect" | "diaphragm_deflection" | "drift";
   readonly subject: string;
+  /** The wall or diaphragm it is about, where the subject is not itself an element. */
+  readonly elementId?: string;
   readonly kind: ForceKind | "any";
   readonly demand: number;
   /** The stated allowable in the same units, or null when not stated. */
   readonly capacity: number | null;
-  readonly unit: "plf" | "lb" | "ratio";
+  readonly unit: "plf" | "lb" | "ratio" | "in";
   readonly ratio: number | null;
   readonly status: "ok" | "over" | "not_stated" | "refused";
   readonly source: string | null;
+  /** How a capacity or a deflection was worked out from what is stated, factor by factor; or why it was not. */
+  readonly how?: string | null;
 }
 
 export interface LateralFinding {
@@ -264,10 +275,14 @@ export interface LateralSystemRead {
   readonly equilibrium: readonly CaseEquilibrium[];
   readonly torsion: readonly { readonly diaphragmId: string; readonly caseId: string; readonly rigidity: { readonly x: number | null; readonly y: number | null } | null; readonly moment: number }[];
   readonly capacity: readonly CapacityCheck[];
+  /** The SDPWS Code of Record, when a wall type or diaphragm is designed by it; null when none is. */
+  readonly sdpws: CodeRecordRead | null;
+  readonly deflections: readonly SegmentDeflection[];
+  readonly diaphragmDeflections: readonly DiaphragmDeflectionRead[];
   readonly findings: readonly LateralFinding[];
   readonly signatures: { readonly geometry: string; readonly forces: string; readonly capacities: string };
   readonly review: { readonly state: "none" | "current" | "stale"; readonly changed: readonly ("geometry" | "forces" | "capacities")[]; readonly by: string | null; readonly date: string | null; readonly source: string | null };
-  /** No error: every force reaches a footing, nothing unreadable, the code of record confirmed. */
+  /** No error and no check refused: every force reaches a footing, nothing unreadable, the code of record confirmed. */
   readonly complete: boolean;
   readonly dependsOn: readonly string[];
 }
@@ -286,6 +301,7 @@ export function lateralReviewSignatures(
   { settings, diaphragms, lines, segments, chords }: Pick<LateralSystemRead, "settings" | "diaphragms" | "lines" | "segments" | "chords">,
   standard: Pick<StructuralLoadingStandardRead, "status" | "edition" | "sourceReference" | "adoptedAs">,
   supports?: { readonly byBase: ReadonlyMap<SegmentBase, readonly FrameFooting[]>; readonly pads: ReadonlyMap<string, FrameFooting> },
+  sdpws?: CodeRecordRead | null,
 ): LateralSystemRead["signatures"] {
   // A footing can move without losing the reaction. Record only receiving pads, independent of labels and model order.
   const point = (p: Vec2) => [r1(p.x), r1(p.y)];
@@ -303,7 +319,9 @@ export function lateralReviewSignatures(
     ...(pads.length ? [pads] : []),
   ]));
   const forcesSig = digest(JSON.stringify([standard.status, standard.edition, standard.sourceReference, standard.adoptedAs, settings.basis, settings.diaphragms.map((d) => [d.id, d.forces, d.eccentricity ?? null]), settings.options, segments.map((s) => [r1(s.dead.force), Math.round(s.dead.moment / 1000)])]));
-  const capSig = digest(JSON.stringify([settings.wallTypes, segments.map((s) => [s.id, s.typeId]), settings.diaphragms.map((d) => d.allowable ?? null)]));
+  const capSig = digest(JSON.stringify([settings.wallTypes, segments.map((s) => [s.id, s.typeId]), settings.diaphragms.map((d) => d.allowable ?? null),
+    // Only what a system states: a review recorded before these existed keeps its digest.
+    ...(sdpws || settings.diaphragms.some((d) => d.chordCapacity || d.collectorCapacity) ? [settings.diaphragms.map((d) => [d.sdpws ?? null, d.chordCapacity ?? null, d.collectorCapacity ?? null]), sdpws?.ok ? [sdpws.record.edition, sdpws.record.source] : null] : [])]));
   return { geometry, forces: forcesSig, capacities: capSig };
 }
 
@@ -372,6 +390,11 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
   const codeOk = resolved?.ok === true;
   const codeText = resolved?.ok ? `ASCE 7-${resolved.edition.slice(2)} recorded (${resolved.source}); the forces are as the engineer states them under it` : (resolved && !resolved.ok ? resolved.reason : std.message);
   if (!codeOk) findings.push({ code: "code-of-record", severity: "error", ids: [el.id], message: `${codeText} Capacities are not compared until the ASCE 7 Code of Record is confirmed.` });
+
+  // The SDPWS edition, only where a wall or a diaphragm is designed by it.
+  const sdpws = usesSdpws(settings) ? codeRecordFor(elements, "sdpws", SDPWS_RULE, SDPWS_RULES) : null;
+  if (sdpws) for (const id of codeRecordIds(elements, "sdpws")) dependsOn.add(id);
+  if (sdpws && !sdpws.ok) findings.push({ code: "sdpws-record", severity: "error", ids: [el.id], message: `${sdpws.reason} The SDPWS shear walls and diaphragms are not checked, and no other edition is used in its place.` });
 
   // Geometry: diaphragms.
   const diaphragms: LateralDiaphragm[] = [];
@@ -447,19 +470,21 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
         const b = { x: w.start.x + d.x * p.s1, y: w.start.y + d.y * p.s1 };
         const len = p.s1 - p.s0;
         const aspect = height / len;
-        const limit = t?.maxAspect?.ratio;
+        const table = t?.sdpws ? wallAspectLimit(t.sdpws.blocked) : undefined;
+        const stated = t?.maxAspect?.ratio;
+        const limit = table === undefined ? stated : Math.min(table, stated ?? table);
         const counted = limit === undefined || aspect <= limit + 1e-9;
         const ta = alongOf(dir, a);
         const tb = alongOf(dir, b);
         segs.push({
           id: `${spec.id}-${wid}-${k + 1}`, lineId: spec.id, wallId: wid, typeId: type, a, b, t0: Math.min(ta, tb), t1: Math.max(ta, tb),
           lengthMm: len, heightMm: height, baseZ: g.baseZ, topZ: g.topZ, aspect, counted,
-          why: counted ? null : `its aspect ratio ${aspect.toFixed(2)} exceeds the ${limit} stated for type ${type} (${t?.maxAspect?.source})`,
-          dead: segmentDead([]), base: [],
+          why: counted ? null : limit === stated ? `its aspect ratio ${aspect.toFixed(2)} exceeds the ${limit} stated for type ${type} (${t?.maxAspect?.source})` : `its aspect ratio ${aspect.toFixed(2)} exceeds ${limit}, the most SDPWS Table 4.3.3 allows ${t?.sdpws?.blocked ? "a blocked" : "an unblocked"} wall (type ${type})`,
+          dead: segmentDead([]), share: 0, base: [],
         });
       });
     }
-    if (types.size > 1) findings.push({ code: "mixed-types", severity: "warning", ids: [el.id, ...walls], message: `Line ${spec.id} mixes shear wall types ${[...types].join(", ")}: its force is shared by length, which assumes one construction. Check the distribution by stiffness.` });
+    if (types.size > 1 && ![...types].every((ty) => typeOf(ty)?.sdpws)) findings.push({ code: "mixed-types", severity: "warning", ids: [el.id, ...walls], message: `Line ${spec.id} mixes shear wall types ${[...types].join(", ")}: its force is shared by length, which assumes one construction. Check the distribution by stiffness.` });
     const position = wsum > 0 ? psum / wsum : 0;
     for (const wid of walls) {
       const w = elements[wid] as BimElement & { kind: "wall" };
@@ -468,7 +493,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
     }
     const counted = segs.filter((s) => s.counted).reduce((t, s) => t + s.lengthMm, 0);
     for (const s of segs) if (!s.counted) findings.push({ code: "segment-not-counted", severity: "warning", ids: [el.id, s.wallId], message: `Segment ${s.id} is not counted: ${s.why}.` });
-    const unlimited = [...types].filter((ty) => !typeOf(ty)?.maxAspect);
+    const unlimited = [...types].filter((ty) => !typeOf(ty)?.maxAspect && !typeOf(ty)?.sdpws);
     if (unlimited.length) findings.push({ code: "aspect-unstated", severity: "info", ids: [el.id], message: `No greatest aspect ratio is stated for type ${unlimited.join(", ")}: every full-height piece of line ${spec.id} is counted, however narrow.` });
     if (walls.length && counted <= 0) findings.push({ code: "line-no-segments", severity: "error", ids: [el.id, ...walls], message: `Line ${spec.id} has no counted full-height segment: it resists nothing, so its share reaches nothing.` });
     if (!byDiaphragm.has(spec.supports)) findings.push({ code: "line-supports-unread", severity: "error", ids: [el.id], message: `Line ${spec.id} supports ${spec.supports}, which is not a readable listed diaphragm.` });
@@ -511,7 +536,8 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
     const standsOn: LateralLine["standsOn"] = held.length === 0 ? { kind: "nothing", why: `line ${l.id} stands on no listed diaphragm and no footing` } : held.length > 1 ? { kind: "mixed", on: held } : only?.kind === "diaphragm" ? { kind: "diaphragm", id: only.id } : { kind: "foundation" };
     if (standsOn.kind === "nothing" && l.walls.length) findings.push({ code: "line-on-nothing", severity: "error", ids: [el.id, ...l.walls], message: `${standsOn.why}: its shear reaches nothing. List the floor it stands on, or put it on footings.` });
     if (standsOn.kind === "mixed") findings.push({ code: "line-base-mixed", severity: "info", ids: [el.id, ...l.walls], message: `Line ${l.id} stands partly on ${standsOn.on.join(" and ")}: each segment's shear goes to what is under it, by length.` });
-    lines[i] = { ...l, standsOn };
+    const shares = lineShares(l, typeOf, sdpws?.ok === true);
+    lines[i] = { ...l, segments: l.segments.map((s) => ({ ...s, share: shares.get(s.id) ?? 0 })), standsOn };
   }
 
   // The segments whose chords are worked out: counted, on a line that holds its diaphragm, with an arm between them.
@@ -621,13 +647,13 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
         const f = r.lineForces.get(l.id) ?? 0;
         lineForce.set(l.id, f);
         const ext = r.extents.get(l.id) ?? [];
-        const col = collectorAlong(Math.abs(f), ext, l.segments.filter((s) => s.counted).map((s) => ({ t0: s.t0, t1: s.t1, share: s.lengthMm / (l.countedLengthMm || 1) })));
+        const col = collectorAlong(Math.abs(f), ext, l.segments.filter((s) => s.counted).map((s) => ({ t0: s.t0, t1: s.t1, share: s.share })));
         if (!col && Math.abs(f) > 0) once({ code: "collector-unread", severity: "warning", ids: [el.id, ...l.walls], message: `Diaphragm ${d.id} crosses line ${l.id} in ${ext.length || "no"} piece${ext.length === 1 ? "" : "s"}: its collector is not worked out. Check the drag struts by hand.` });
         lineResults.push({ lineId: l.id, caseId: c.id, force: f, diaphragmShear: r.unitShear.get(l.id) ?? 0, collector: col ? { force: col.force * collectorFactor, at: col.at } : null });
         // Segments: shear by length, overturning, chords down.
         for (const s of l.segments) {
           if (!s.counted) continue;
-          const v = (Math.abs(f) * s.lengthMm) / (l.countedLengthMm || 1);
+          const v = Math.abs(f) * s.share;
           // The base: shear to the footings under it, where it does not stand on a diaphragm (which takes it as a load above).
           for (const b of s.base) {
             if (b.on.kind === "diaphragm") continue;
@@ -747,7 +773,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       if (!ds.length) continue;
       const v = Math.max(...ds.map((d) => d.unitShear)) / PLF_N_PER_MM;
       const us = t?.unitShear?.[kind];
-      check("unit_shear", s.id, kind, v, us ? { value: us.plf, source: us.source } : undefined, "plf");
+      if (!t?.sdpws) check("unit_shear", s.id, kind, v, us ? { value: us.plf, source: us.source } : undefined, "plf");
       if (s.base.some((b) => b.on.kind === "foundation")) check("sill_anchorage", s.id, kind, v, t?.sillAnchorage ? { value: t.sillAnchorage.plf, source: t.sillAnchorage.source } : undefined, "plf");
     }
     const ts = demands.filter((d) => d.segmentId === s.id);
@@ -758,6 +784,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
     }
   }
   for (const d of settings.diaphragms) {
+    if (d.sdpws) continue;
     for (const kind of ["wind", "seismic"] as const) {
       const rs = lineResults.filter((r) => lines.find((l) => l.id === r.lineId)?.diaphragmId === d.id && cases.find((c) => c.id === r.caseId)?.kind === kind);
       if (!rs.length) continue;
@@ -766,13 +793,16 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       check("diaphragm", d.id, kind, v, a ? { value: a.plf, source: a.source } : undefined, "plf");
     }
   }
+  const design = sdpwsDesign({ id: el.id, settings, cases, diaphragms, lines, segments, demands, lineResults, spans, refusal: refused ? "no confirmed ASCE 7 record or basis" : null, sdpwsRefusal: sdpws && !sdpws.ok ? sdpws.reason : null });
+  capacity.push(...design.capacity);
+  for (const f of design.findings) once(f);
   for (const c of capacity) {
-    if (c.status === "over") findings.push({ code: "over-capacity", severity: "error", ids: [el.id, c.subject], message: `${c.what.replace("_", " ")} at ${c.subject}${c.kind === "any" ? "" : ` (${c.kind})`}: ${Math.round(c.demand)} ${c.unit} exceeds the stated ${c.capacity} ${c.unit} (${c.source}).` });
+    if (c.status === "over") findings.push({ code: "over-capacity", severity: "error", ids: [el.id, c.elementId ?? c.subject], message: `${c.what.replace("_", " ")} at ${c.subject}${c.kind === "any" ? "" : ` (${c.kind})`}: ${capacityNumber(c.demand, c.unit)} ${c.unit} exceeds the ${c.how ? "" : "stated "}${capacityNumber(c.capacity ?? 0, c.unit, !c.how)} ${c.unit} (${c.source}).` });
   }
   if (!refused && capacity.some((c) => c.status === "not_stated")) findings.push({ code: "capacity-unstated", severity: "warning", ids: [el.id], message: `${capacity.filter((c) => c.status === "not_stated").length} demands have no stated capacity to compare: they are not checked.` });
 
   // Review.
-  const { geometry, forces: forcesSig, capacities: capSig } = lateralReviewSignatures({ settings, diaphragms, lines, segments, chords }, std, { byBase, pads: receiving });
+  const { geometry, forces: forcesSig, capacities: capSig } = lateralReviewSignatures({ settings, diaphragms, lines, segments, chords }, std, { byBase, pads: receiving }, sdpws);
   const rv = settings.review;
   const changed = rv ? ([["geometry", rv.geometry !== geometry], ["forces", rv.forces !== forcesSig], ["capacities", rv.capacities !== capSig]] as const).filter(([, x]) => x).map(([k]) => k) : [];
   const state = !rv ? "none" : changed.length ? "stale" : "current";
@@ -785,12 +815,17 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
     diaphragms: diaphragms.map((d) => ({ ...d, areaMm2: Math.round(solveArea(d.shape)) })),
     lines, segments, demands, lineResults, spans, chords,
     foundations: [...foundationsMap.values()].map(({ asStated, reversed, dead, from, ...f }) => ({ ...f, vertical: { asStated, reversed, dead }, uplift: Math.max(0, -asStated, -reversed), compression: Math.max(0, asStated, reversed), from: [...from].sort() })).sort((a, b) => a.id.localeCompare(b.id) || a.caseId.localeCompare(b.caseId)),
-    equilibrium, torsion, capacity, findings,
+    equilibrium, torsion, capacity, sdpws, deflections: design.deflections, diaphragmDeflections: design.diaphragmDeflections, findings,
     signatures: { geometry, forces: forcesSig, capacities: capSig },
     review: { state, changed, by: rv?.by ?? null, date: rv?.date ?? null, source: rv?.source ?? null },
-    complete: !findings.some((f) => f.severity === "error"),
+    complete: !findings.some((f) => f.severity === "error") && !capacity.some((c) => c.status === "refused"),
     dependsOn: [...dependsOn].filter((id) => id !== el.id && elements[id]).sort(),
   };
+}
+
+/** A demand or capacity in words: whole pounds, and enough places for an inch or a ratio. `exact` keeps a stated value as it was typed. */
+export function capacityNumber(v: number, unit: CapacityCheck["unit"], exact = false): string {
+  return exact ? String(v) : unit === "in" ? v.toFixed(3) : unit === "ratio" ? v.toFixed(2) : String(Math.round(v));
 }
 
 const NO_VERTICAL: SignedVertical = { asStated: 0, reversed: 0, dead: 0 };
@@ -842,7 +877,7 @@ function baseOf(line: LateralLine, s: LateralSegment, below: readonly LateralDia
 
 /** The share of a line's force its segments hand to a diaphragm they stand on. */
 function shareOn(line: LateralLine, diaphragmId: string): number {
-  return line.segments.reduce((t, s) => t + s.base.reduce((x, b) => x + (b.on.kind === "diaphragm" && b.on.id === diaphragmId ? b.share : 0), 0) * s.lengthMm, 0) / (line.countedLengthMm || 1);
+  return line.segments.reduce((t, s) => t + s.base.reduce((x, b) => x + (b.on.kind === "diaphragm" && b.on.id === diaphragmId ? b.share : 0), 0) * s.share, 0);
 }
 
 function solveArea(shape: DiaphragmShape): number {

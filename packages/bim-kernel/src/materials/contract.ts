@@ -16,6 +16,12 @@ export const MATERIAL_INTERIOR_ID_KEY = "material.interior_id";
 export const MATERIAL_TOP_ID_KEY = "material.top_id";
 export const MATERIAL_BOTTOM_ID_KEY = "material.bottom_id";
 
+/** The material of an element's glass, beside its frame's `material.id`: every part of its class body with the `glazing` look. */
+export const MATERIAL_GLAZING_ID_KEY = "material.glazing_id";
+
+/** `MaterialDef.category` of glass. */
+export const GLAZING_CATEGORY = "glazing";
+
 /** Per-element/type UV texture mapping override keys (dimensionless repeat/offset, degrees rotation). */
 export const MATERIAL_UV_SCALE_U_KEY = "material.uv_scale_u";
 export const MATERIAL_UV_SCALE_V_KEY = "material.uv_scale_v";
@@ -38,6 +44,7 @@ const KERNEL_MATERIAL_STRING_KEYS: ReadonlySet<string> = new Set([
   MATERIAL_INTERIOR_ID_KEY,
   MATERIAL_TOP_ID_KEY,
   MATERIAL_BOTTOM_ID_KEY,
+  MATERIAL_GLAZING_ID_KEY,
   MATERIAL_EXTERIOR_SIDE_KEY,
 ]);
 

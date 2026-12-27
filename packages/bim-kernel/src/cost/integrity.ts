@@ -383,6 +383,8 @@ export interface PricedElementSnapshot {
  * that a priced estimate, contractor bid, or Schedule of Values relied on.
  */
 export interface PricingBaseline {
+  /** Absent on whole-job estimates, including older baselines. */
+  readonly phaseId?: string;
   readonly schema: "mutiny.pricing-baseline/1";
   readonly modelId: string;
   readonly capturedRevision: number;
@@ -475,7 +477,7 @@ export function capturePricingBaseline(model: ModelState, priced: PricedTakeoff)
   const systems = [...new Set(priced.lines.map((l) => l.system))].sort();
   const sysSet = new Set(systems);
   const elements: Record<string, PricedElementSnapshot> = {};
-  const phaseWorkOf = phaseWorkReader(model);
+  const phaseWorkOf = phaseWorkReader(model, priced.phaseId);
   for (const el of elementValues(model.elements)) {
     const snap = elementSnapshot(model, el, sysSet, phaseWorkOf);
     if (snap) elements[el.id] = snap;
@@ -484,6 +486,7 @@ export function capturePricingBaseline(model: ModelState, priced: PricedTakeoff)
     schema: "mutiny.pricing-baseline/1" as const,
     modelId: model.modelId,
     capturedRevision: Number(model.revision),
+    ...(priced.phaseId !== undefined ? { phaseId: priced.phaseId } : {}),
     sourceId: priced.source.id,
     sourceParty: priced.source.party.id,
     currency: priced.total.currency,
@@ -513,7 +516,12 @@ export function auditPricingIntegrity(
 ): PricingIntegrityAudit {
   const sysSet = new Set(baseline.systems);
   const currentMap = new Map<string, PricedElementSnapshot>();
-  const phaseWorkOf = phaseWorkReader(model);
+  // A wall can move between phases with no change in whole-job cost.
+  // Compare both its standing and the price against the pinned scope.
+  if (options.phaseId !== undefined && options.phaseId !== baseline.phaseId) {
+    throw new Error("A pricing audit must cover the same phase as its baseline. Omit phaseId to use the pinned scope.");
+  }
+  const phaseWorkOf = phaseWorkReader(model, baseline.phaseId);
   for (const el of elementValues(model.elements)) {
     const snap = elementSnapshot(model, el, sysSet, phaseWorkOf);
     if (snap) currentMap.set(el.id, snap);
@@ -596,7 +604,7 @@ export function auditPricingIntegrity(
 
   let repriced: PricingIntegrityAudit["repriced"];
   if (options.reader) {
-    const currentPriced = priceTakeoff(model, options.sourceId ?? baseline.sourceId, options.reader, options);
+    const currentPriced = priceTakeoff(model, options.sourceId ?? baseline.sourceId, options.reader, { ...options, phaseId: baseline.phaseId });
     if (currentPriced.total.currency === baseline.pricedTotal.currency) {
       repriced = {
         previousTotal: baseline.pricedTotal,

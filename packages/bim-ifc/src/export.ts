@@ -1628,7 +1628,7 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
         if (el.openingType === "door") {
           const parts = classSolidsOf(el, { elements: els, floorMm: 0 }, registry);
           if (parts && (activePocket(el) || parts.some(p => p.look === "glazing"))) {
-            body = geo.openingParts(parts, { ...el.position, z: wallBase + sill }, angle);
+            body = geo.openingParts(parts, { ...el.position, z: wallBase + sill }, angle, materialIn(els, parts.find((p) => p.look === "glazing")?.materialId));
           }
         }
         body ??= geo.box({ x: -el.width / 2, y: -fillDepth / 2, z: 0 }, { x: el.width / 2, y: fillDepth / 2, z: el.height });

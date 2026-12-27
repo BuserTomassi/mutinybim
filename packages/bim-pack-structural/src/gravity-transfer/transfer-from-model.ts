@@ -87,6 +87,8 @@ export interface GravityTransferRead {
   readonly loads: readonly TransferLoad[];
   readonly framing: readonly { readonly id: string; readonly kind: "floor" | "roof"; readonly levelId: string | null; readonly members: number; readonly carried: boolean }[];
   readonly result: TransferResult;
+  /** The spanning members and posts the path was worked out from, for what connects to their ends. */
+  readonly nodes: readonly (SpanNode | PostNode)[];
   readonly edges: readonly VerifiedEdge[];
   /** The reader's and the engine's findings together, errors first. */
   readonly findings: readonly TransferReaderFinding[];
@@ -707,6 +709,7 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
       kind: "span", id: g.id, label: g.label, setId: g.setId, role: g.role, a, b, baseZ: g.baseZ, topZ: g.topZ,
       supports: [t0.target, ridgeBoard ? t0.target : t1.target], vias: [t0.via, t1.via], ownLoad: own, ownAt, loadIds: TRANSFER_CASES.some((k) => own[k] > 0) ? loadIds(g.set) : [],
       ...(ridgeBoard ? { allToA: true } : {}), ...(CONCENTRATED_ROLES.has(g.role) ? { concentrated: true } : {}),
+      keys: g.keys, widthMm: g.widthMm,
     });
   }
 
@@ -815,7 +818,7 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
   const rank = (s: TransferReaderFinding["severity"]) => (s === "error" ? 0 : s === "warning" ? 1 : 2);
   findings.sort((a, b) => rank(a.severity) - rank(b.severity));
   return {
-    id: el.id, settings, loads, framing, result, edges, findings,
+    id: el.id, settings, loads, framing, result, nodes: [...spans, ...posts], edges, findings,
     signatures: { geometry, loads: loadSig, supports: supportSig },
     review: { state, changed, by: rv?.by ?? null, date: rv?.date ?? null, source: rv?.source ?? null },
     complete: !findings.some((f) => f.severity === "error"),

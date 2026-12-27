@@ -2694,7 +2694,7 @@
   },
   "packages/bim-pack-thermal/src/epjson/annual-and-scenarios.ts": {
     "@typescript-eslint/no-non-null-assertion": {
-      "count": 8
+      "count": 7
     },
     "no-restricted-syntax": {
       "count": 1

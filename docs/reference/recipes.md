@@ -140,7 +140,7 @@ Task: pipe routing
 
 Sanitary or storm piping that falls along its run, pumped discharge lifted to an overhead gravity main, or many fixtures connected into a main at once.
 
-1. One route script: routes.along with slope { rise, per } (absent: the system's minimum; a vent stays level unless given one); routes.slope grades pipe already drawn; pass pumped: true (or start from a pump discharge connector) to lift pressurized discharge into an overhead gravity main without gravity slope checks; routes.connectInto for many fixtures or pumps at once.
+1. One route script: routes.along with slope { rise, per } (absent: the system's minimum; vents and site drains stay level); routes.slope grades pipe already drawn; pass pumped: true (or start from a pump discharge connector) to lift discharge into an overhead gravity main without slope checks; routes.connectInto for many fixtures or pumps at once.
 
 Uses: `routes.along`, `routes.connectInto`, `routes.pipe`
 
@@ -835,7 +835,7 @@ Use a model input such as measured room area in a project-specific rule, then re
 
 1. Use `bim_script_reference({ command: "add_local_rule" })` for the whole rule shape. The script's `reads` loads model records. The rule's `reads` names input keys such as `space.area`, `space.occupants` and `space.use`. Formulas write these as `{space.area}`; a `delivered` field takes the bare key.
 2. Input keys a rule can name: `space.area`, `space.occupants`, `space.use`, `space.ceiling_height`, `space.name`, `space.number`, a boundary quantity such as `space.qto.boundary.window_area` or `space.qto.boundary.door_count`, or `space.<parameter>`; `ceiling.height_at`, `ceiling.form`, `ceiling.slope`; `zone.name`, `zone.purpose`, `zone.<parameter>`; `class.<classId>` (how many of that class are in the room, in ea); `determination.<key>` and `model.<key>` (a recorded decision's value); `stage.current`. Any other key reads that parameter on the anchored element. In `delivered` only, `class.<classId>:<parameter>` totals the parameter over the room's instances. A key the model can't answer gives no value, and the requirement stays open.
-3. Use `appliesAt.anchors` to name the exact room. Put your own project basis in `citation` and type every quantity in `parameters` or `produces` with its unit.
+3. Use `appliesAt.anchors` to name the exact room, or the exact elements with their class in `applies.classes`. A rule with classes and no anchors checks every element of those classes, in a room or not. `ctx.decisions.why({ kind: "rule", id: ruleId })` lists each check the rule makes, met or not (see element-checks-listed). Put your own project basis in `citation` and type every quantity in `parameters` or `produces` with its unit.
 4. Find the derived requirement's id in `ctx.decisions.why(roomId).requirements.items`. After a named person confirms the check, use `set_requirement_state` with that id, `status: "verified"` and `by`. An override also needs the replacement value and the person's reason.
 
 Uses: `building.space`, `ctx.edit`, `ctx.decisions.why`, `ctx.note`

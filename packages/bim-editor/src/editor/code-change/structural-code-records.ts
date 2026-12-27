@@ -14,6 +14,8 @@ export const STRUCTURAL_CODE_FAMILIES = [
   { id: "aisc360", label: "AISC 360", instrument: "AISC 360", discipline: "structural.aisc360" },
   { id: "aci318", label: "ACI 318", instrument: "ACI 318", discipline: "structural.aci318" },
   { id: "nds", label: "NDS", instrument: "NDS", discipline: "structural.nds" },
+  { id: "sdpws", label: "SDPWS", instrument: "SDPWS", discipline: "structural.sdpws" },
+  { id: "irc", label: "IRC", instrument: "IRC", discipline: "structural.irc" },
 ] as const
 
 export type StructuralCodeFamily = (typeof STRUCTURAL_CODE_FAMILIES)[number]["id"]

@@ -6,6 +6,8 @@ describe("Structural edition resolution", () => {
     expect(STRUCTURAL_CODE_EDITIONS.asce7).toEqual(["2016", "2022"]);
     expect(STRUCTURAL_CODE_EDITIONS.aisc360).toEqual(["2016", "2022"]);
     expect(STRUCTURAL_CODE_EDITIONS.nds).toEqual(["2018", "2024"]);
+    expect(STRUCTURAL_CODE_EDITIONS.sdpws).toEqual(["2015", "2021"]);
+    expect(STRUCTURAL_CODE_EDITIONS.irc).toEqual(["2018", "2021", "2024"]);
   });
   it("resolves NDS 2018 and 2024 only, by the NDS instrument, and implements no wood rule by recording it", () => {
     const nds2018 = resolveStructuralEdition("nds", { instrument: "NDS", edition: "2018", confirmed: true, sourceReference: "Synthetic project adoption" });
@@ -14,6 +16,13 @@ describe("Structural edition resolution", () => {
     expect(resolveStructuralEdition("nds", { instrument: "NDS", edition: "2015", confirmed: true, sourceReference: "test" }).ok).toBe(false);
     expect(resolveStructuralEdition("nds", { instrument: "ACI 318", edition: "2018", confirmed: true, sourceReference: "test" }).ok).toBe(false);
     expect(requireStructuralRule(nds2018, "column_stability").ok).toBe(false);
+  });
+  it("records SDPWS and the IRC by edition, and one edition's rule never stands for another's", () => {
+    const sdpws = (edition: string) => resolveStructuralEdition("sdpws", { instrument: "SDPWS", edition, confirmed: true, sourceReference: "Synthetic project adoption" });
+    expect([sdpws("2015").ok, sdpws("2021").ok, sdpws("2008").ok]).toEqual([true, true, false]);
+    const rule = [{ family: "sdpws", edition: "2021", rule: "shear_wall" }] as const;
+    expect([requireStructuralRule(sdpws("2021"), "shear_wall", rule).ok, requireStructuralRule(sdpws("2015"), "shear_wall", rule).ok]).toEqual([true, false]);
+    expect(resolveStructuralEdition("irc", { instrument: "IBC", edition: "2021", confirmed: true, sourceReference: "Synthetic project adoption" }).ok).toBe(false);
   });
   it("resolves only a confirmed sourced exact edition", () => {
     expect(resolveStructuralEdition("asce7", { instrument: "ASCE 7", edition: "2016", confirmed: true, sourceReference: "Synthetic project adoption" })).toEqual({ ok: true, family: "asce7", edition: "2016", instrument: "ASCE 7", source: "Synthetic project adoption" });

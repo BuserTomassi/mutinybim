@@ -25,7 +25,10 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
  * through the storeys and the base shears and uplifts at the footings.
  * Discontinuities and missing supports are findings, never fixed. Capacities
  * are compared only where stated, and only under a confirmed ASCE 7 Code of
- * Record. No force, coefficient or capacity is computed or looked up:
+ * Record. A wood structural panel wall or diaphragm may state its assembly and
+ * the nominal unit shear of the SDPWS table instead: SDPWS 2021, under its own
+ * Code of Record, then gives the capacity, the aspect ratio limits, the
+ * nailing conditions and the deflection. No force or table value is looked up:
  * compare every result with the project's own calculations.
  */
 
@@ -62,7 +65,13 @@ export interface LateralSystemInfo {
   readonly equilibrium: readonly { readonly case: string; readonly applied: Measure; readonly atFoundations: Measure; readonly unresolved: Measure; readonly residual: Measure; readonly across: Measure;
     /** The counted segments' factored dead load, each load once, found again at the footings or reaching nothing. */
     readonly vertical: { readonly dead: Measure; readonly atFoundations: LateralBothWays; readonly unresolved: LateralBothWays; readonly residual: LateralBothWays } }[];
-  readonly capacity: readonly { readonly check: string; readonly at: string; readonly kind: string; readonly demand: number; readonly capacity: number | null; readonly unit: string; readonly ratio: number | null; readonly status: string; readonly source: string | null }[];
+  readonly capacity: readonly { readonly check: string; readonly at: string; readonly kind: string; readonly demand: number; readonly capacity: number | null; readonly unit: string; readonly ratio: number | null; readonly status: string; readonly source: string | null;
+    /** How SDPWS turned the stated nominal value into this capacity, factor by factor, or why it was not checked. */
+    readonly how: string | null }[];
+  /** The SDPWS Code of Record a wood structural panel design runs under; null when nothing is designed by it. */
+  readonly sdpws: { readonly ok: boolean; readonly text: string } | null;
+  /** SDPWS deflections at the stated forces, by term, not amplified: walls (Eq. 4.3-1) and diaphragms (Eq. 4.2-1). */
+  readonly deflections: readonly { readonly at: string; readonly kind: string; readonly bending: Measure; readonly shear: Measure; readonly slip: Measure; readonly total: Measure }[];
   readonly findings: readonly { readonly severity: "error" | "warning" | "info"; readonly code: string; readonly message: string; readonly ids: readonly string[] }[];
 }
 
@@ -70,6 +79,8 @@ const SPEC_OPTIONS = knownOptionKeys<LateralSystemSpec>({ basis: true, diaphragm
 const fail = (call: string, message: string): never => { throw new ScriptRunError(`${call}: ${message}`); };
 const force = (n: number): Measure => measure("force", Math.round(n * 10) / 10, "N");
 const bothWays = (v: { readonly asStated: number; readonly reversed: number }): LateralBothWays => ({ asStated: force(v.asStated), reversed: force(v.reversed) });
+const inches = (n: number): Measure => measure("length", Math.round(n * 25.4 * 100) / 100, "mm");
+const round = (v: number, unit: string): number => (unit === "in" || unit === "ratio" ? Math.round(v * 1000) / 1000 : Math.round(v * 10) / 10);
 const length = (n: number): Measure => measure("length", Math.round(n), "mm");
 
 function systemElement(ctx: ScriptContext, call: string, id: string): BimElement {
@@ -95,7 +106,12 @@ function info(call: string, elements: Readonly<Record<string, BimElement>>, el: 
     torsion: r.torsion.map((t) => ({ diaphragm: t.diaphragmId, case: t.caseId, rigidityX: t.rigidity?.x != null ? length(t.rigidity.x) : null, rigidityY: t.rigidity?.y != null ? length(t.rigidity.y) : null })),
     foundations: r.foundations.map((f) => ({ id: f.id, case: f.caseId, shearX: force(f.shearX), shearY: force(f.shearY), vertical: { ...bothWays(f.vertical), dead: force(f.vertical.dead) }, uplift: force(f.uplift), compression: force(f.compression), from: f.from })),
     equilibrium: r.equilibrium.map((e) => ({ case: e.caseId, applied: force(e.applied), atFoundations: force(e.atFoundations), unresolved: force(e.unresolved), residual: force(e.residual), across: force(e.across), vertical: { dead: force(e.vertical.dead), atFoundations: bothWays(e.vertical.atFoundations), unresolved: bothWays(e.vertical.unresolved), residual: bothWays(e.vertical.residual) } })),
-    capacity: r.capacity.map((c) => ({ check: c.what, at: c.subject, kind: c.kind, demand: Math.round(c.demand * 10) / 10, capacity: c.capacity, unit: c.unit, ratio: c.ratio === null ? null : Math.round(c.ratio * 1000) / 1000, status: c.status, source: c.source })),
+    capacity: r.capacity.map((c) => ({ check: c.what, at: c.subject, kind: c.kind, demand: round(c.demand, c.unit), capacity: c.how && c.capacity !== null ? round(c.capacity, c.unit) : c.capacity, unit: c.unit, ratio: c.ratio === null ? null : Math.round(c.ratio * 1000) / 1000, status: c.status, source: c.source, how: c.how ?? null })),
+    sdpws: r.sdpws ? { ok: r.sdpws.ok, text: r.sdpws.ok ? `SDPWS ${r.sdpws.record.edition} (${r.sdpws.record.source})` : r.sdpws.reason } : null,
+    deflections: [
+      ...r.deflections.map((d) => ({ at: d.segmentId, kind: d.kind, bending: inches(d.bending), shear: inches(d.shear), slip: inches(d.slip), total: inches(d.total) })),
+      ...r.diaphragmDeflections.map((d) => ({ at: `${d.diaphragmId} (${d.dir})`, kind: d.kind, bending: inches(d.bending), shear: inches(d.shear), slip: inches(d.slip), total: inches(d.total) })),
+    ],
     findings: r.findings.map((f) => ({ severity: f.severity, code: f.code, message: f.message, ids: f.ids })),
   };
 }

@@ -13,6 +13,8 @@ import {
   partitionOpposingFaces,
   parseThermalTextValue,
   payloadDigest,
+  isUnfilledOpening,
+  subSurfaceKey,
   siteBarometricPressurePa,
   siteOf,
   utf8Bytes,
@@ -90,7 +92,7 @@ import { hvacReportOutputVariables, type HvacReportSystem } from "./hvac-report"
 import { mergeEpJsonFragments } from "./curves-and-schedules";
 import { applyVentilation, type CompiledVentilation, type VentilationRunOptions } from "./ventilation-export";
 import { plenumGeometry, type ReturnPlenumInput } from "./return-plenum";
-import { glazedWallFenestration, type GlazedWallFenestration } from "./glazed-wall";
+import { glazedWallFenestration, storefrontFenestration, unfilledOpeningWarnings, type GlazedWallFenestration } from "./glazed-wall";
 import { fitSubSurfaceToBase, type SubSurfaceFit } from "./fenestration-fit";
 import { resolveSiteClimate, type ResolvedSiteClimate } from "../climate";
 
@@ -653,6 +655,13 @@ function resolveSubSurfaceConstruction(
   sub: AnalyticalSubSurface,
   model: ModelState,
 ): string {
+  const storefront = storefrontFenestration(model, sub);
+  if (storefront) {
+    recordLegacyThermalWarning(reg, sub.elementId, sub.id, sub.uValue);
+    recordLegacyThermalWarning(reg, sub.elementId, sub.id, sub.rValue);
+    recordLegacyThermalWarning(reg, sub.elementId, sub.id, sub.shgc);
+    return simpleGlazingConstruction(reg, sub.elementId, storefront);
+  }
   // Also inspect raw opening element values in case an author used an alternate thermal key
   const rawEl = model.elements[sub.elementId];
   const rawValues = rawEl && "values" in rawEl ? (rawEl.values as Readonly<Record<string, unknown>> | undefined) : undefined;
@@ -786,10 +795,10 @@ function partialWall(model: ModelState, a: AnalyticalSurface, b: AnalyticalSurfa
   }
   // An opening crossing the seam cannot be modelled on an adiabatic
   // remainder. Keep the refusal instead of deleting or shrinking any door.
-  const other = new Map(b.subSurfaces.map(s => [s.elementId, s]));
+  const other = new Map(b.subSurfaces.map(s => [subSurfaceKey(s), s]));
   if (other.size !== b.subSurfaces.length) return null;
   for (const sub of a.subSurfaces) {
-    const mate = other.get(sub.elementId);
+    const mate = other.get(subSurfaceKey(sub));
     if (!mate || !sub.withinHostBounds || !mate.withinHostBounds || sub.overlapsSiblingIds.length || mate.overlapsSiblingIds.length ||
         sub.openingType !== mate.openingType || sub.role !== mate.role ||
         fitSubSurfaceToBase(split.first.common, sub.verticesMm).kind !== "inside" ||
@@ -797,7 +806,7 @@ function partialWall(model: ModelState, a: AnalyticalSurface, b: AnalyticalSurfa
     const overlap = opposingFaceOverlap(sub.verticesMm, mate.verticesMm);
     if (!overlap?.coversSmaller || Math.abs(sub.grossAreaM2 - overlap.areaM2) > 1e-7 ||
         Math.abs(mate.grossAreaM2 - overlap.areaM2) > 1e-7) return null;
-    other.delete(sub.elementId);
+    other.delete(subSurfaceKey(sub));
   }
   const valid = (s: AnalyticalSurface, parts: typeof split.first) => {
     const area = parts.remainder.reduce((sum, p) => sum + p.areaM2, split.areaM2);
@@ -836,7 +845,10 @@ function collectWatchedElementIds(
     if (sp.verticalBounds.ceilingElementId) ids.add(sp.verticalBounds.ceilingElementId);
     for (const s of sp.surfaces) {
       if (s.sourceElementId) ids.add(s.sourceElementId);
-      for (const sub of s.subSurfaces) ids.add(sub.elementId);
+      for (const sub of s.subSurfaces) {
+        ids.add(sub.elementId);
+        if (sub.inOpeningId) ids.add(sub.inOpeningId);
+      }
     }
   }
   for (const sh of shadingSurfaces) {
@@ -1370,7 +1382,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
   >();
   let usedAirBoundaryConstruction = false;
   const AIR_BOUNDARY_CONSTRUCTION_NAME = "Const_AirBoundary";
-  // Map `surfaceName::elementId` -> pre-allocated fenestration name for reciprocal interzone pairing.
+  // Map `surfaceName::subSurfaceKey` -> pre-allocated fenestration name for reciprocal interzone pairing.
   const subNameBySurfaceAndElement = new Map<string, string>();
   const pendingSubNames = new Map<string, Map<string, string>>();
   const subFits = new Map<string, SubSurfaceFit>();
@@ -1383,7 +1395,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     const el = model.elements[sub.elementId];
     const mark = el && "mark" in el && typeof el.mark === "string" && el.mark.trim() ? el.mark.trim() : undefined;
     const label = mark ?? sub.elementId;
-    const what = sub.openingType === "door" ? "Door" : sub.openingType === "window" ? "Window" : "Opening";
+    const what = sub.openingType === "door" ? "Door" : sub.openingType === "window" ? "Window" : sub.glazedWall ? "Storefront" : "Opening";
     const openingAreaM2 = roundN(((sub.openingWidthMm ?? sub.widthMm) * sub.heightMm) / 1e6, 4);
     // The export scales both dimensions after fitting the opening to this face.
     const fittedAreaM2 = fit.kind === "outside" ? 0 : fit.kind === "clipped" ? fit.areaM2 : sub.grossAreaM2;
@@ -1490,6 +1502,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     const subMap = new Map<string, string>();
     let coveredM2 = 0;
     for (const sub of sortedSubs) {
+      if (outsideBoundaryCondition === "Outdoors" && isUnfilledOpening(sub)) continue;
       if (sub.verticesMm.length < 3 || sub.grossAreaM2 < 1e-4) continue;
       // EnergyPlus refuses a sub-surface its base surface does not contain.
       const fit = fitSubSurfaceToBase(surface.verticesMm, sub.verticesMm);
@@ -1499,15 +1512,17 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
         continue;
       }
       coveredM2 += fit.kind === "clipped" ? fit.areaM2 : sub.grossAreaM2;
-      const fenName = makeUniqueName(`${ps.name}_${sub.elementId}`, usedFenNames);
+      const fenName = makeUniqueName(`${ps.name}_${subSurfaceKey(sub)}`, usedFenNames);
       subMap.set(sub.id, fenName);
-      if (!subNameBySurfaceAndElement.has(`${ps.name}::${sub.elementId}`)) {
-        subNameBySurfaceAndElement.set(`${ps.name}::${sub.elementId}`, fenName);
+      if (!subNameBySurfaceAndElement.has(`${ps.name}::${subSurfaceKey(sub)}`)) {
+        subNameBySurfaceAndElement.set(`${ps.name}::${subSurfaceKey(sub)}`, fenName);
       }
     }
     pendingSubNames.set(ps.name, subMap);
     if (coveredM2 > MOST_OPENING_SHARE * surface.grossAreaM2) openingScale.set(ps.name, Math.sqrt((MOST_OPENING_SHARE * surface.grossAreaM2) / coveredM2));
   }
+
+  warnings.push(...unfilledOpeningWarnings(model, filteredSpaces));
 
   // Emit BuildingSurface:Detailed and FenestrationSurface:Detailed
   for (const ps of pendingSurfaces) {
@@ -1542,6 +1557,8 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
     const scale = Math.min(openingScale.get(ps.name) ?? 1, openingScale.get(outsideBoundaryConditionObject ?? "") ?? 1);
     let written = 0;
     for (const sub of sortedSubs) {
+      // An empty hole to outdoors is no window. It keeps the wall's construction and is named in a warning.
+      if (outsideBoundaryCondition === "Outdoors" && isUnfilledOpening(sub)) continue;
       if (sub.verticesMm.length < 3 || sub.grossAreaM2 < 1e-4) {
         warnings.push(`Skipped degenerate sub-surface ${sub.id} on surface ${ps.name}.`);
         continue;
@@ -1552,7 +1569,7 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       if (outsideBoundaryCondition === "Surface") {
         // Interzone sub-surfaces MUST reference a reciprocal sub-surface on the partner surface.
         partnerFenName = outsideBoundaryConditionObject
-          ? subNameBySurfaceAndElement.get(`${outsideBoundaryConditionObject}::${sub.elementId}`)
+          ? subNameBySurfaceAndElement.get(`${outsideBoundaryConditionObject}::${subSurfaceKey(sub)}`)
           : undefined;
         if (!partnerFenName) {
           warnings.push(
@@ -1577,9 +1594,6 @@ export function compileModelToEpJson(model: ModelState, opts: EpJsonCompileOptio
       const fitted = scale === 1 ? whole : whole.map((v): Vec3 => [middle[0] + (v[0] - middle[0]) * scale, middle[1] + (v[1] - middle[1]) * scale, middle[2] + (v[2] - middle[2]) * scale]);
       written += 1;
       if (fit) recordOpeningFit(ps, sub, fit, fenName, scale);
-      if (sub.role === "open" && outsideBoundaryCondition === "Outdoors") {
-        warnings.push(`Opening ${sub.elementId} is a hole in exterior wall surface ${ps.name} with no door or window in it, so it is written as glass (${subConstructionName}). If the room goes on past it, draw the room out to the real exterior wall, so the doors and windows there count.`);
-      }
       const maxVerts = Math.min(fitted.length, 4);
       for (let i = 0; i < maxVerts; i++) {
         const v = fitted[i]!;

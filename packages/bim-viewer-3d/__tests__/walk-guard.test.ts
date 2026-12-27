@@ -139,9 +139,9 @@ describe("driving with Moves", () => {
     expect(says()).toBeNull();
     tick(4, "W");
     expect(pose()).toMatchObject({ xMm: 6000, yMm: 0, headingDeg: 0 });
-    expect(says()).toBe("Get off · Carriage meets RAIL-A, 6,000 mm from where it was placed");
+    expect(says()).toBe("Get off · Carriage against RAIL-A, 6,000 mm from where it was placed");
     tick(1);
-    expect(says()).toContain("Carriage meets RAIL-A");
+    expect(says()).toContain("Carriage against RAIL-A");
     tick(0.5, "S");
     expect(says()).toBeNull();
     expect(pose().xMm).toBeLessThan(5900);
@@ -154,7 +154,7 @@ describe("driving with Moves", () => {
     move("rail-a", 0, 5930);
     tick(4, "W");
     expect(pose().xMm).toBeCloseTo(5000, 1);
-    expect(says()).toContain("Carriage meets RAIL-A, 5,000 mm");
+    expect(says()).toContain("Carriage against RAIL-A, 5,000 mm");
     // Taken away while the truck stands against it.
     move("rail-a", 9000, 5930);
     tick(1, "W");
@@ -166,10 +166,10 @@ describe("driving with Moves", () => {
     const { tick, pose, says, move } = yard({ ...G450, ...boxed("AWAY", [9000, 0, 0, 100, 100, 100]) });
     tick(4, "W");
     const stopped = pose();
-    expect(says()).toContain("Carriage meets RAIL-A");
+    expect(says()).toContain("Carriage against RAIL-A");
     move("away", 8000, 0);
     tick(0.5);
-    expect(says()).toContain("Carriage meets RAIL-A");
+    expect(says()).toContain("Carriage against RAIL-A");
     move("rail-a", 0, 7130);
     tick(0.5);
     expect(pose()).toEqual(stopped);
@@ -181,10 +181,10 @@ describe("driving with Moves", () => {
     const { tick, pose, says } = yard(boxed("BAR", [0, 6960, key === "R" ? 480 : 1400, 100, 60, 15]));
     if (key === "F") tick(1, "R");
     tick(4, "W");
-    expect(says()).toContain("Carriage meets BAR");
+    expect(says()).toContain("Carriage against BAR");
     const stopped = pose();
     tick(0.1, key);
-    expect(says()).toContain("Carriage meets BAR");
+    expect(says()).toContain("Carriage against BAR");
     tick(0.9, key);
     expect(pose()).toEqual(stopped);
     expect(says()).toBeNull();
@@ -199,7 +199,7 @@ describe("driving with Moves", () => {
     const { tick, pose, says } = yard(thin);
     tick(4, "W");
     expect(pose().xMm).toBeCloseTo(6000, 1);
-    expect(says()).toContain("Carriage meets THIN");
+    expect(says()).toContain("Carriage against THIN");
   });
 
   it("keeps the tail off what it would swing into, and drives on beside it", () => {
@@ -294,7 +294,7 @@ describe("driving in G-452's yard", () => {
     tick(4.5, "W");
     // The inner rails' face is 845 ahead.
     expect(pose()).toMatchObject({ xMm: 16_155, yMm: 0 });
-    expect(says()).toBe("Get off · Inner rails meets LOWBEAM-1, 16,155 mm from where it was placed");
+    expect(says()).toBe("Get off · Inner rails against LOWBEAM-1, 16,155 mm from where it was placed");
     // From 1,000 to under 380 at 700 a second.
     tick(1, "F");
     tick(1.5, "W");
@@ -307,7 +307,7 @@ describe("driving in G-452's yard", () => {
     tick(4.5, "W");
     // The roll bar's face is 700 behind the dumper's middle.
     expect(pose()).toMatchObject({ xMm: 17_700, yMm: 0 });
-    expect(says()).toBe("Get off · Roll bar meets LOWBEAM-1, 17,700 mm from where it was placed");
+    expect(says()).toBe("Get off · Roll bar against LOWBEAM-1, 17,700 mm from where it was placed");
     tick(1, "R");
     tick(1, "F", "W");
     expect(pose().xMm).toBeCloseTo(17_700, 1);
@@ -323,7 +323,7 @@ describe("driving in G-452's yard", () => {
     tick(6, "S");
     // Its tail meets the face again, `into` ahead of where it was placed.
     expect(pose().xMm).toBeCloseTo(into, 0);
-    expect(says()).toMatch(/meets WALL/);
+    expect(says()).toMatch(/against WALL/);
   });
 
   it("doesn't let a truck out through the walls of a room drawn as one hollow box", () => {
@@ -338,6 +338,6 @@ describe("driving in G-452's yard", () => {
     const { tick, pose, says } = yard({ "BARRIER-2": { at: [0, 11_300], type: typeIn(placed, "BARRIER-1") } }, true, DUMPER);
     tick(3.5, "W");
     expect(pose()).toMatchObject({ xMm: 9350, yMm: 0 });
-    expect(says()).toBe("Get off · Skip meets BARRIER-2, 9,350 mm from where it was placed");
+    expect(says()).toBe("Get off · Skip against BARRIER-2, 9,350 mm from where it was placed");
   });
 });

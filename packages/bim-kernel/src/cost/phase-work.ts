@@ -89,16 +89,16 @@ export function phaseWorkScope(model: Pick<ModelState, "elements">, phaseId?: st
   return { built, demolished, existing, temporary };
 }
 
-/** What a price of the whole job makes of one element's phases, in words; undefined for plain new work. */
-export function phaseWorkReader(model: Pick<ModelState, "elements">): (el: BimElement) => string | undefined {
-  const standing = standingReader(model);
+/** What the selected price makes of one element's phases, in words; undefined for plain new work. */
+export function phaseWorkReader(model: Pick<ModelState, "elements">, phaseId?: string): (el: BimElement) => string | undefined {
+  const standing = standingReader(model, phaseId);
   const words: Readonly<Record<Standing, string | undefined>> = {
     built: undefined,
     existing: "existing, stays",
     demolished: "demolished",
     temporary: "temporary",
     built_then_demolished: "new, then demolished",
-    none: "gone before the job",
+    none: phaseId === undefined ? "gone before the job" : "outside this phase",
   };
   return (el) => (standing ? words[standing(el)] : undefined);
 }

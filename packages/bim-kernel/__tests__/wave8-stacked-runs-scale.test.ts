@@ -172,6 +172,27 @@ function buildWallClusterWorkload(groupCount: number): {
 }
 
 describe("stacked-runs spatial part grid and multi-trade parity (#1068)", () => {
+  it.each(["pipe", "conduit"] as const)("spaces nearly coincident %s lines from the highest run", (domain) => {
+    const size: RunSize = domain === "pipe" ? { shape: "pipe", nominalMm: 20, material: "copper" } : { shape: "conduit", tradeSizeMm: 20, conduitType: "emt" };
+    const run = (id: string, y: number, z: number) => makeRun(id, domain, id, size, 0, y, 3000, y, z);
+    const stack = [run("low", 0, 520), run("middle", 0, 700), run("high", 72, 860)];
+    const draw = (runs: RunSegment[]) => {
+      const input = buildLayoutInput(Object.fromEntries(runs.map(r => [r.id, r])), runs, 48);
+      const layout = computePlanRunLayout({ ...input, stackedRunSpacingMm: 3 });
+      return {
+        positions: runs.map(r => r.start.y + (layout.offsets.get(r.id)?.y ?? 0)),
+        anchor: layout.groups[0]?.calloutAnchor.y,
+      };
+    };
+
+    // One paper step is 144 mm. The high run is within the 85 mm grouping tolerance.
+    expect(draw(stack)).toEqual({ positions: [216, -72, 72], anchor: -72 });
+    expect(draw([...stack].reverse())).toEqual({ positions: [72, -72, 216], anchor: -72 });
+    // The +144 slot would leave only 84 mm to this independent line.
+    expect(draw([...stack, run("neighbor", 300, 800)])).toEqual({ positions: [-216, -72, 72, 300], anchor: -216 });
+    expect(stack.map(r => r.start.y)).toEqual([0, 0, 72]);
+  });
+
   it.each(["pipe", "conduit"] as const)("keeps a third stacked %s clear of an adjacent run", (domain) => {
     const size: RunSize = domain === "pipe" ? { shape: "pipe", nominalMm: 20, material: "copper" } : { shape: "conduit", tradeSizeMm: 20, conduitType: "emt" };
     const stack = [3050, 2800, 2550].map((z, i) => makeRun("stack-" + i, domain, "a", size, 0, 0, 0, 3000, z));

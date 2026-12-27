@@ -18,6 +18,7 @@ import { DEFAULT_ELEVATIONS, modelSolids } from "../src/native-geometry";
 import { solidsTopMm } from "../src/live-view";
 import { ModelViewer3D } from "../src/viewer";
 import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 installFirstPartyAddOns();
 
@@ -59,7 +60,7 @@ function viewer(): ModelViewer3D {
     positionPreview: null,
     nativeEntries: [],
     nativeEntriesByElement: new Map(),
-    piecesByElement: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     lastSolids: [],
     selectedRoot: new THREE.Group(),
     batchedIds: new Set(),

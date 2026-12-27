@@ -61,7 +61,7 @@ export const lateralPathRule = (pack: string): RuleDef => ({
   id: LATERAL_PATH_RULE_ID, version: 1, pack, severity: "error",
   title: "Lateral force that reaches no footing, a shear wall demand over its stated capacity, or a lateral system with no confirmed loading standard",
   scope: "element", kinds: ["component"], reads: LATERAL_READS, dependencyIds,
-  limits: "Statics on the engineer's stated story forces, with the capacities the engineer states. It computes no wind or seismic force, and looks up no capacity, connector or coefficient.",
+  limits: "Statics on the engineer's stated story forces, with the capacities the engineer states, or an SDPWS 2021 capacity worked out from the nominal unit shear the engineer states. It computes no wind or seismic force, and looks up no table value, connector or coefficient.",
   run: runFor("error", LATERAL_PATH_RULE_ID),
 });
 
@@ -69,7 +69,7 @@ export const lateralReviewRule = (pack: string): RuleDef => ({
   id: LATERAL_REVIEW_RULE_ID, version: 1, pack, severity: "warning",
   title: "Lateral load path to review: a chord needing a post and tie, a missing hold-down, an unchecked demand, an uncounted segment or a stale review",
   scope: "element", kinds: ["component"], reads: LATERAL_READS, dependencyIds,
-  limits: "The lateral system's own findings; it states nothing about strength beyond the stated capacities.",
+  limits: "The lateral system's own findings; it states nothing about strength beyond the stated capacities and the SDPWS ones worked out from stated values.",
   run: runFor("warning", LATERAL_REVIEW_RULE_ID),
 });
 

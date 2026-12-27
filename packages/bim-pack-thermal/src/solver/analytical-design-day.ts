@@ -3,6 +3,7 @@
 import { designHumidity } from "../design-air";
 import {
   extractModelAnalyticalBoundaries,
+  isUnfilledOpening,
   planAzimuthToTrueAzimuthDeg,
   saturationVaporPressurePa as saturationPressure,
   siteBarometricPressurePa,
@@ -16,6 +17,7 @@ import {
   type SpaceAnalyticalBoundaries,
 } from "@permitzip/bim-kernel";
 import { DEFAULT_DESIGN_CONDITIONS, compileModelToEpJson, resolveSpaceInternalLoads } from "../epjson/compiler";
+import { glazedWallFenestration, storefrontFenestration } from "../epjson/glazed-wall";
 import { plenumGeometry } from "../epjson/return-plenum";
 import { personSensibleW } from "../gain-inputs";
 import { coolingDayGainHours, roomGainSchedulesByKind, type RoomGainSchedule } from "../gain-schedules";
@@ -245,13 +247,37 @@ function surfaceUValueSi(surface: AnalyticalSurface): number {
   if (surface.rValue?.parsedNumericSi !== undefined && surface.rValue.parsedNumericSi > 0) {
     return 1 / (surface.rValue.parsedNumericSi + 0.17);
   }
-  // A glass wall with no authored value conducts like the default window, not a default opaque wall.
-  if (surface.glazedWall) return DEFAULT_WINDOW_U_SI;
   const layered = surface.assemblyThermal?.uValueWPerM2K;
   if (layered !== null && layered !== undefined && layered > 0) {
     return layered;
   }
   return DEFAULT_U_SI[surface.category] ?? 0.4;
+}
+
+interface GlassArea {
+  readonly areaM2: number;
+  readonly uSi: number;
+  readonly shgc: number;
+}
+
+/** The wall itself when it is glass, over its net area: it conducts and takes in sun like a window. */
+function glassWall(model: ModelState, surface: AnalyticalSurface): GlassArea | null {
+  if (!surface.glazedWall || surface.category !== "exterior_wall") return null;
+  const { uSi, shgc } = glazedWallFenestration(model, surface);
+  return { areaM2: surface.netAreaM2, uSi, shgc };
+}
+
+/** The holes with nothing in them. They conduct like the wall around them and let no sun in, as in the EnergyPlus model. */
+function emptyAreaM2(surface: AnalyticalSurface): number {
+  return surface.subSurfaces.reduce((sum, sub) => sum + (isUnfilledOpening(sub) ? sub.grossAreaM2 : 0), 0);
+}
+
+/** The doors, windows and storefronts in a surface, each with its own ratings. */
+function fenestrationOf(model: ModelState, surface: AnalyticalSurface): readonly (GlassArea & { readonly sub: AnalyticalSubSurface })[] {
+  return surface.subSurfaces.filter((sub) => !isUnfilledOpening(sub)).map((sub) => {
+    const storefront = storefrontFenestration(model, sub);
+    return { sub, areaM2: sub.grossAreaM2, uSi: storefront?.uSi ?? subSurfaceUValueSi(sub), shgc: storefront?.shgc ?? subSurfaceShgc(sub) };
+  });
 }
 
 function subSurfaceUValueSi(sub: AnalyticalSubSurface): number {
@@ -328,6 +354,7 @@ export function coolingHumidityRatioAtTemperature(designW: number, dryBulbC: num
 }
 
 function evaluateSpaceCooling(
+  model: ModelState,
   sp: SpaceAnalyticalBoundaries,
   loads: ReturnType<typeof resolveSpaceInternalLoads>,
   cond: SiteDesignCondition,
@@ -357,6 +384,11 @@ function evaluateSpaceCooling(
   const personW = personSensibleW(people.heatW.value, indoorTempC, people.sensibleFraction.value);
   const equipmentLatent = equipment.latentFraction.value;
   const equipmentSensible = 1 - equipmentLatent - equipment.ventedFraction.value;
+  const exposed = sp.surfaces.map((s) => ({
+    s,
+    glass: s.adjacency.kind === "outside" ? glassWall(model, s) : null,
+    fenestration: s.adjacency.kind === "outside" ? fenestrationOf(model, s) : [],
+  }));
   const hoursToCheck = fullDay ? { first: 0, last: 23 } : COOLING_SOLAR_HOURS;
   let best: CoolingEval | null = null;
   // The room's own sensible peak, which sizes its airflow. It can fall at another hour than the coil's.
@@ -371,22 +403,24 @@ function evaluateSpaceCooling(
     let glazingSolarW = 0;
     let glazingConductionW = 0;
 
-    for (const s of sp.surfaces) {
+    for (const { s, glass, fenestration } of exposed) {
       if (s.adjacency.kind === "outside") {
-        const u = surfaceUValueSi(s);
         const trueAz = planAzimuthToTrueAzimuthDeg(s.azimuthDeg, trueNorthDeg);
         const irr = incidentSolarIrradianceWPerM2(latDeg, month, hour, trueAz, s.tiltDeg, clearness, 1.0);
+        if (glass) {
+          glazingConductionW += glass.uSi * glass.areaM2 * (outdoorT - indoorTempC);
+          glazingSolarW += glass.shgc * glass.areaM2 * irr;
+          envelopeW += glass.uSi * emptyAreaM2(s) * (outdoorT - indoorTempC);
+        }
         const solAirDelta = (SOLAR_ABSORPTANCE_OPAQUE * irr) / H_EXTERIOR_W_PER_M2K - (s.tiltDeg < 45 ? 3.5 : 0);
         const tSolAir = outdoorT + solAirDelta;
-        envelopeW += u * s.netAreaM2 * (tSolAir - indoorTempC);
+        if (!glass) envelopeW += surfaceUValueSi(s) * (s.netAreaM2 + emptyAreaM2(s)) * (tSolAir - indoorTempC);
 
-        for (const sub of s.subSurfaces) {
-          const uSub = subSurfaceUValueSi(sub);
-          const shgc = subSurfaceShgc(sub);
+        for (const { sub, areaM2, uSi, shgc } of fenestration) {
           const shadeFactor = overhangBeamFactor(sub, shadingSurfaces);
           const subIrr = incidentSolarIrradianceWPerM2(latDeg, month, hour, trueAz, s.tiltDeg, clearness, shadeFactor);
-          glazingConductionW += uSub * sub.grossAreaM2 * (outdoorT - indoorTempC);
-          glazingSolarW += shgc * sub.grossAreaM2 * subIrr;
+          glazingConductionW += uSi * areaM2 * (outdoorT - indoorTempC);
+          glazingSolarW += shgc * areaM2 * subIrr;
         }
       } else if (s.adjacency.kind === "ground") {
         // Ground slab slight summer conductive sink (capped)
@@ -449,6 +483,7 @@ function evaluateSpaceCooling(
 }
 
 function evaluateSpaceHeating(
+  model: ModelState,
   sp: SpaceAnalyticalBoundaries,
   loads: ReturnType<typeof resolveSpaceInternalLoads>,
   cond: SiteDesignCondition,
@@ -468,10 +503,10 @@ function evaluateSpaceHeating(
   let groundW = 0;
   for (const s of sp.surfaces) {
     if (s.adjacency.kind === "outside") {
-      envelopeW += surfaceUValueSi(s) * s.netAreaM2 * deltaT;
-      for (const sub of s.subSurfaces) {
-        glazingW += subSurfaceUValueSi(sub) * sub.grossAreaM2 * deltaT;
-      }
+      const glass = glassWall(model, s);
+      if (glass) glazingW += glass.uSi * glass.areaM2 * deltaT;
+      envelopeW += (glass ? glass.uSi * emptyAreaM2(s) : surfaceUValueSi(s) * (s.netAreaM2 + emptyAreaM2(s))) * deltaT;
+      for (const { areaM2, uSi } of fenestrationOf(model, s)) glazingW += uSi * areaM2 * deltaT;
     } else if (s.adjacency.kind === "ground") {
       // Ground slab edge/floor winter loss (soil temperature damped relative to winter air)
       const tGround = Math.min(12.0, Math.max(-5.0, 10.0 + 0.35 * outdoorT));
@@ -614,6 +649,7 @@ export function evaluateAnalyticalDesignDaySpaces(options: EvaluateAnalyticalDes
     const coolingHours: RoomCoolingHour[] = [];
     for (const cond of activeCooling) {
       const evaluated = evaluateSpaceCooling(
+        options.model,
         sp,
         loads,
         cond,
@@ -638,7 +674,7 @@ export function evaluateAnalyticalDesignDaySpaces(options: EvaluateAnalyticalDes
     let peakHeat: { readonly conditionId: string; readonly heatingW: number; readonly components: ThermalHeatingComponents } | null = null;
     let roomHeatingW = 0;
     for (const cond of activeHeating) {
-      const evaluated = evaluateSpaceHeating(sp, loads, cond, barometricPa, spaceHeatC, spaceInfiltrationAch);
+      const evaluated = evaluateSpaceHeating(options.model, sp, loads, cond, barometricPa, spaceHeatC, spaceInfiltrationAch);
       roomHeatingW = Math.max(roomHeatingW, evaluated.roomLossW);
       if (!peakHeat || evaluated.heatingW > peakHeat.heatingW) {
         peakHeat = evaluated;
@@ -706,7 +742,7 @@ export function evaluateAnalyticalDesignDaySpaces(options: EvaluateAnalyticalDes
 export class AnalyticalDesignDaySolver implements ThermalSolver {
   readonly id = "thermal.ashrae_design_day_reference";
   readonly engine = "ashrae_design_day_reference";
-  readonly engineVersion = "1.2.0";
+  readonly engineVersion = "1.3.0";
 
   async solve(request: ThermalSolveRequest): Promise<ThermalSolveResult> {
     const startMs = Date.now();

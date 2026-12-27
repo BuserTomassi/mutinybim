@@ -105,6 +105,28 @@ describe("a job in two phases", () => {
     expect([one.existing?.[0]?.elementCount, two.existing?.[0]?.elementCount]).toEqual([1, 1]);
   });
 
+  it("keeps a pinned single phase scoped when another phase gains its work", () => {
+    const m = phased();
+    const phaseId = "phase-2";
+    const p = price(m, [NEW, DEMO], { phaseId });
+    const baseline = capturePricingBaseline(m, p);
+    const options = { sources: [book([NEW, DEMO])], reader: READER };
+    const moved = commit(m, { type: "set_element_phases", ids: ["two"], phaseCreated: "phase-new" });
+    expect(price(moved, [NEW, DEMO]).total).toEqual(price(m, [NEW, DEMO]).total);
+    const audit = auditPricingIntegrity(moved, baseline, options);
+    expect(audit.status).toBe("stale");
+    expect(audit.visualDiff.modifiedIds).toContain("two");
+    expect(audit.repriced).toEqual({ previousTotal: usd(120_000), currentTotal: usd(20_000), costDelta: usd(-100_000) });
+    expect(auditPricingIntegrity(m, baseline, options).repriced?.costDelta).toEqual(usd(0));
+    expect(() => auditPricingIntegrity(m, baseline, { ...options, phaseId: "phase-new" })).toThrow(/phase/i);
+  });
+
+  it("does not reuse all work when an empty phase is requested after pricing", () => {
+    const m = phased();
+    price(m, [NEW]);
+    expect(() => price(m, [NEW], { phaseId: "" })).toThrow(/no phase/);
+  });
+
   it("says why a phase can't be priced", () => {
     expect(() => price(phased(), [NEW], { phaseId: "phase-existing" })).toThrow('"Existing" is what was there before the job');
     expect(() => price(phased(), [NEW], { phaseId: "nope" })).toThrow('This model has no phase "nope"');

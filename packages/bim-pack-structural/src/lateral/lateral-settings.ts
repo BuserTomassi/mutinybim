@@ -2,6 +2,7 @@
 import type { BimElement } from "@permitzip/bim-kernel";
 import type { PackParameterSet } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
+import { sdpwsDiaphragmSchema, sdpwsWallSchema } from "./sdpws";
 
 /**
  * Where a lateral system's inputs are stored, and how they are read back.
@@ -19,7 +20,9 @@ import { z } from "zod";
  * - each shear wall type's stated values, every one with its source: allowable
  *   unit shear (wind, seismic), the greatest aspect ratio a counted segment may
  *   have, a hold-down's allowable tension, a sill anchorage's allowable unit
- *   shear, the wall's own dead load;
+ *   shear, the wall's own dead load. In place of the allowable unit shear, a
+ *   wood structural panel assembly with its nominal unit shear, which SDPWS
+ *   2021 turns into an allowable (`sdpws.ts`);
  * - options: the dead load factor on resisting dead load, the hold-down offset
  *   from a segment's end, a collector factor, the gravity transfer set the
  *   dead load comes from;
@@ -106,10 +109,10 @@ export function lateralSystemParameters(): PackParameterSet["parameters"] {
   return [
     ...[
     text(LATERAL_KEYS.basis, "Force basis", "JSON { basis: \"asd\" | \"strength\", source }: the level every stated force and capacity in this system is at. Nothing is converted between them.", "ForceBasis"),
-    text(LATERAL_KEYS.diaphragms, "Diaphragms", "JSON list: each { id (a slab or roof), distribution (flexible | rigid), forces: { x?, y? } each { wind?, seismic? } as { lb, source }, eccentricity?: { ratio, source }, allowable?: { wind?, seismic? } as { plf, source } }.", "Diaphragms"),
+    text(LATERAL_KEYS.diaphragms, "Diaphragms", "JSON list: each { id (a slab or roof), distribution (flexible | rigid), forces: { x?, y? } each { wind?, seismic? } as { lb, source }, eccentricity?: { ratio, source }, allowable?: { wind?, seismic? } as { plf, source } or sdpws?: the assembly, with its nominal unit shear by direction from SDPWS; chordCapacity?, collectorCapacity?: { lb, source } }.", "Diaphragms"),
     text(LATERAL_KEYS.lines, "Shear wall lines", "JSON list: each { id, direction (x | y), supports (a diaphragm id), walls: [{ wall, type }] }. Engineer-defined: nothing is inferred.", "ShearWallLines"),
-    text(LATERAL_KEYS.wallTypes, "Shear wall types", "JSON object of types: { unitShear?: { wind?, seismic? } as { plf, source }, maxAspect?: { ratio, source }, holdDown?: { lb, source, product? }, sillAnchorage?: { plf, source }, wallDead?: { psf, source } }. Never looked up.", "ShearWallTypes"),
-    text(LATERAL_KEYS.options, "Lateral options", "JSON: deadFactor?: { factor, source }, holdDownOffsetIn?: { in, source }, collectorFactor?: { factor, source }, gravityTransfer?: an id.", "LateralOptions"),
+    text(LATERAL_KEYS.wallTypes, "Shear wall types", "JSON object of types: { unitShear?: { wind?, seismic? } as { plf, source }, maxAspect?: { ratio, source }, holdDown?: { lb, source, product? }, sillAnchorage?: { plf, source }, wallDead?: { psf, source }, sdpws?: a wood structural panel assembly with its nominal unit shear from SDPWS Table 4.3A, in place of unitShear }. Never looked up.", "ShearWallTypes"),
+    text(LATERAL_KEYS.options, "Lateral options", "JSON: deadFactor?: { factor, source }, holdDownOffsetIn?: { in, source }, collectorFactor?: { factor, source }, gravityTransfer?: an id, seismicDesignCategory?: { sdc, source }, drift?: { wind?: { maxRatio, source }, seismic?: { maxRatio, cd, ie, source } }.", "LateralOptions"),
     text(LATERAL_KEYS.review, "Engineer's review", "Written when an engineer reviews the system, JSON: by, date, source, and digests of the geometry (diaphragm outlines and holes included), forces (with the Code of Record's edition and source) and capacities (with each wall's type) reviewed. A change to any of them makes the review stale.", "Review"),
     text(LATERAL_KEYS.verified, "Verified connections", "The connections (hold-downs, anchorage, collectors, foundations) an engineer verified, as a JSON list of ids from the system's read, or [\"*\"].", "VerifiedConnections"),
     ].flat(),
@@ -120,6 +123,7 @@ const source = z.string().trim().min(3).max(LATERAL_SOURCE_MAX);
 const lb = z.strictObject({ lb: z.number().finite().nonnegative().max(10_000_000), source });
 const plf = z.strictObject({ plf: z.number().finite().positive().max(1_000_000), source });
 const byKind = <T extends z.ZodTypeAny>(t: T) => z.strictObject({ wind: t.optional(), seismic: t.optional() });
+const capacityLb = z.strictObject({ lb: z.number().finite().positive().max(10_000_000), source });
 const ident = z.string().trim().min(1).max(200);
 
 const basis = z.strictObject({ basis: z.enum(["asd", "strength"]), source });
@@ -129,6 +133,11 @@ const diaphragm = z.strictObject({
   forces: z.strictObject({ x: byKind(lb).optional(), y: byKind(lb).optional() }),
   eccentricity: z.strictObject({ ratio: z.number().finite().nonnegative().max(0.25), source }).optional(),
   allowable: byKind(plf).optional(),
+  /** A wood structural panel diaphragm by SDPWS, in place of `allowable`. */
+  sdpws: sdpwsDiaphragmSchema.optional(),
+  /** What its chord and its collectors can carry, as the engineer states it, at the system's basis. */
+  chordCapacity: capacityLb.optional(),
+  collectorCapacity: capacityLb.optional(),
 });
 const line = z.strictObject({
   id: z.string().trim().min(1).max(24),
@@ -142,12 +151,21 @@ const wallType = z.strictObject({
   holdDown: z.strictObject({ lb: z.number().finite().positive().max(1_000_000), source, product: z.string().trim().min(1).max(60).optional() }).optional(),
   sillAnchorage: plf.optional(),
   wallDead: z.strictObject({ psf: z.number().finite().nonnegative().max(500), source }).optional(),
+  /** A wood structural panel wall by SDPWS, in place of `unitShear`. */
+  sdpws: sdpwsWallSchema.optional(),
 });
 const options = z.strictObject({
   deadFactor: z.strictObject({ factor: z.number().finite().nonnegative().max(1.5), source }).optional(),
   holdDownOffsetIn: z.strictObject({ in: z.number().finite().nonnegative().max(24), source }).optional(),
   collectorFactor: z.strictObject({ factor: z.number().finite().min(1).max(5), source }).optional(),
   gravityTransfer: ident.optional(),
+  /** Only used where SDPWS asks for it. */
+  seismicDesignCategory: z.strictObject({ sdc: z.enum(["A", "B", "C", "D", "D0", "D1", "D2", "E", "F"]), source }).optional(),
+  /** The drift each story may have, as a ratio of its height. Seismic drift is Cd·δ/Ie (ASCE 7 §12.8.6), from strength-level forces. */
+  drift: z.strictObject({
+    wind: z.strictObject({ maxRatio: z.number().finite().positive().max(0.1), source }).optional(),
+    seismic: z.strictObject({ maxRatio: z.number().finite().positive().max(0.1), cd: z.number().finite().positive().max(10), ie: z.number().finite().min(1).max(2), source }).optional(),
+  }).optional(),
 });
 const review = z.strictObject({
   by: z.string().trim().min(2).max(80),
@@ -257,6 +275,8 @@ export function lateralSettingValues(s: LateralSystemInput): { readonly values: 
   if (new Set(lineIds).size !== lineIds.length) return { refused: "two lines share an id: give each line its own." };
   const ds = s.diaphragms.map((d) => d.id);
   if (new Set(ds).size !== ds.length) return { refused: "a diaphragm is listed twice: its force would be counted twice." };
+  for (const [id, t] of Object.entries(s.wallTypes)) if (t.unitShear && t.sdpws) return { refused: `wall type ${id} states both unitShear and sdpws: state the allowable or the assembly, not both.` };
+  for (const d of s.diaphragms) if (d.allowable && d.sdpws) return { refused: `diaphragm ${d.id} states both allowable and sdpws: state the allowable or the assembly, not both.` };
   for (const l of s.lines) {
     if (!ds.includes(l.supports)) return { refused: `line ${l.id} supports ${l.supports}, which is not a listed diaphragm.` };
     for (const w of l.walls) if (!s.wallTypes[w.type]) return { refused: `line ${l.id} wall ${w.wall} is type ${w.type}, which is not a stated shear wall type.` };

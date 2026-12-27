@@ -9,6 +9,9 @@ Model settings record the Structural code basis in the existing model-wide
 | ASCE 7 | `code_of_record.structural.asce7` | `structural.asce7` |
 | AISC 360 | `code_of_record.structural.aisc360` | `structural.aisc360` |
 | ACI 318 | `code_of_record.structural.aci318` | `structural.aci318` |
+| NDS | `code_of_record.structural.nds` | `structural.nds` |
+| SDPWS | `code_of_record.structural.sdpws` | `structural.sdpws` |
+| IRC | `code_of_record.structural.irc` | `structural.irc` |
 
 Each record uses the kernel's existing `CodeOfRecord` fields and determination
 history. The source or project reference is saved in the determination's

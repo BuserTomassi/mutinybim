@@ -7,11 +7,13 @@ import {
   assemblyMissingLayerWords,
   assemblyThermalSummary,
   classSolidsOf,
+  GLAZING_CATEGORY,
   instanceMaterial,
   layerSetOf,
   layerSetThicknessMm,
   MATERIAL_BOTTOM_ID_KEY,
   MATERIAL_EXTERIOR_ID_KEY,
+  MATERIAL_GLAZING_ID_KEY,
   MATERIAL_ID_KEY,
   MATERIAL_INTERIOR_ID_KEY,
   MATERIAL_LAYER_SET_KEY,
@@ -35,6 +37,7 @@ import {
   resolveElementMaterial,
   resolveElementMaterialUvTransform,
   type BimElement,
+  type ClassSolidPart,
   type MaterialDef,
   type MaterialLayerSet,
   type ModelState,
@@ -75,7 +78,7 @@ export interface MaterialFinishPanelProps {
 }
 
 interface FaceSpec {
-  readonly id: 'exterior' | 'interior' | 'top' | 'bottom'
+  readonly id: 'exterior' | 'interior' | 'top' | 'bottom' | 'glazing'
   readonly label: string
   readonly key: string
   readonly resolved: MaterialDef | null
@@ -257,13 +260,18 @@ function SwatchChip({ mat, className }: { readonly mat: MaterialDef | null; read
   )
 }
 
+/** The drawn body of an element that can hold glass: an opening or a wall. */
+function glazedBodyParts(model: ModelState, el: BimElement): readonly ClassSolidPart[] {
+  if (el.kind !== 'opening' && el.kind !== 'wall') return []
+  return classSolidsOf(el, { elements: model.elements, floorMm: 0 }, activeClassRegistry()) ?? []
+}
+
 /**
  * The finish an opening's drawn body names for its frame and leaf, such as a storefront's for the doors and windows
  * in it. Null when the opening has its own material, which is drawn instead, or when its body names none.
  */
-function drawnFrameMaterial(model: ModelState, el: BimElement): MaterialDef | null {
+function drawnFrameMaterial(model: ModelState, el: BimElement, parts: readonly ClassSolidPart[]): MaterialDef | null {
   if (el.kind !== 'opening' || instanceMaterial(model, el)) return null
-  const parts = classSolidsOf(el, { elements: model.elements, floorMm: 0 }, activeClassRegistry()) ?? []
   const named = new Set(parts.filter((part) => part.look !== 'glazing').map((part) => part.materialId))
   const [id] = named
   return named.size === 1 && id !== undefined ? materialIn(model.elements, id) : null
@@ -273,7 +281,7 @@ function drawnFrameMaterial(model: ModelState, el: BimElement): MaterialDef | nu
  * Compact, trade-agnostic inspector panel for element finishes:
  * - Primary PBR material swatch picker (with search & category filters)
  * - Layered assembly (`material.layer_set`) selector with layer-stack bar & R-value
- * - Per-face finish overrides (Exterior/Interior for walls, Top/Bottom for slabs/ceilings/roofs)
+ * - Per-face finish overrides (Exterior/Interior for walls, Top/Bottom for slabs/ceilings/roofs, Glass for what has panes)
  * - Optional glTF/GLB visual asset attachment for placed `part` elements (`save_part_types`)
  */
 export function MaterialFinishPanel({
@@ -343,7 +351,8 @@ export function MaterialFinishPanel({
     })
   }, [materials, searchQuery, selectedCategory])
 
-  const frameMaterial = useMemo(() => drawnFrameMaterial(model, el), [el, model])
+  const bodyParts = useMemo(() => glazedBodyParts(model, el), [el, model])
+  const frameMaterial = useMemo(() => drawnFrameMaterial(model, el, bodyParts), [bodyParts, el, model])
   const currentUv = useMemo(() => resolveElementMaterialUvTransform(model, el), [el, model])
 
   if (materials.length === 0 && !partType) return null
@@ -391,7 +400,7 @@ export function MaterialFinishPanel({
     activeLayerSet !== null &&
     activeLayerSet.layers.length > 0 &&
     !(ownPrimaryId !== null && ownLayerSetId === null)
-  const faceSpecs: readonly FaceSpec[] =
+  const surfaceFaces: readonly FaceSpec[] =
     materials.length === 0
       ? []
       : el.kind === 'wall'
@@ -433,6 +442,18 @@ export function MaterialFinishPanel({
               },
             ]
           : []
+  const pane = bodyParts.find((part) => part.look === 'glazing')
+  const glassFace: FaceSpec | null = pane
+    ? {
+        id: 'glazing',
+        label: 'Glass',
+        key: MATERIAL_GLAZING_ID_KEY,
+        resolved: pane.materialId === undefined ? null : materialIn(model.elements, pane.materialId),
+        ownId: stringValue(directValues, MATERIAL_GLAZING_ID_KEY),
+        fromAssembly: false,
+      }
+    : null
+  const faceSpecs = glassFace ? [...surfaceFaces, glassFace] : surfaceFaces
 
   const faceOverrideCount = faceSpecs.filter((f) => f.ownId !== null).length
 
@@ -869,7 +890,11 @@ export function MaterialFinishPanel({
                     ? 'Override'
                     : face.fromAssembly
                       ? 'From assembly'
-                      : 'Primary'
+                      : face.id !== 'glazing'
+                        ? 'Primary'
+                        : face.resolved
+                          ? 'Inherited'
+                          : 'Usual glass'
                 return (
                   <Field key={face.id} className="gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -909,7 +934,7 @@ export function MaterialFinishPanel({
                               : 'Auto (inherit)'}
                           </SelectItem>
                           <SelectSeparator />
-                          {materials.map((m) => (
+                          {(face.id === 'glazing' ? materials.filter((m) => m.category === GLAZING_CATEGORY) : materials).map((m) => (
                             <SelectItem key={m.id} value={m.id}>
                               {m.name}
                             </SelectItem>

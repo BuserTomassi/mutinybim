@@ -21,6 +21,7 @@ import { LATERAL_SYSTEM_CLASS, readDrawnHoldDowns } from "./lateral-settings";
  */
 
 const LABEL_MM = 1.6;
+const LABEL_STEP_MM = 700;
 const HOLD_DOWN_MM = 40;
 const HOLD_DOWN_RISE_MM = 450;
 
@@ -73,11 +74,16 @@ export const LATERAL_SYSTEM_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
       // The storey above's label sits beyond this storey's, so a line over a line reads as two.
       label(mid, `LINE ${l.id}${ink ? `: ${quantityText(units, "force", f)}` : " above"}`, ink, ink ? -4 : -8);
     }
-    for (const h of holdDownsOf(read)) {
+    const downs = holdDownsOf(read);
+    for (const h of downs) {
       const seg = read.segments.find((s) => s.id === h.segmentId);
       if (!seg || !own(seg.wallId)) continue;
       out.push({ form: "rect", center: h.at, size: { x: 120, y: 120 }, pen: "cut" });
-      label(h.at, `HD ${quantityText(units, "force", h.tension)}`, false, 7);
+      // Two walls that share a corner each have one there: each label steps in along its own wall.
+      const [cx, cy] = [(seg.a.x + seg.b.x) / 2 - h.at.x, (seg.a.y + seg.b.y) / 2 - h.at.y];
+      const shared = downs.some((o) => o !== h && Math.hypot(o.at.x - h.at.x, o.at.y - h.at.y) < 200);
+      const step = shared ? LABEL_STEP_MM / (Math.hypot(cx, cy) || 1) : 0;
+      label({ x: h.at.x + cx * step, y: h.at.y + cy * step }, `HD ${quantityText(units, "force", h.tension)}`, false, 7);
     }
     const seen = new Set<string>();
     for (const c of read.chords) {

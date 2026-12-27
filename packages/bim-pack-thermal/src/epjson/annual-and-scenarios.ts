@@ -309,7 +309,8 @@ export function parseAnnualEnergyResults(
   let unmetCoolingHours: number | null = null;
   let peakDemandKw: number | null = null;
   const monthly = new Array<number>(12).fill(0);
-  let hasSummaryMonthly = false;
+  const summaryMonths = new Set<number>();
+  let hasTabularMonthly = false;
 
   let heatingKwh = 0;
   let coolingKwh = 0;
@@ -321,7 +322,7 @@ export function parseAnnualEnergyResults(
   let waterSystemsKwh = 0;
   let otherKwh = 0;
   let electricityTotalKwh: number | undefined;
-  let monthlyElectricityKwh = 0;
+  const tabularElectricity = new Map<number, number>();
   let fuelTotalKwh = 0;
 
   let source: AnnualEnergyReport["source"] = tabularCsv || meterCsv ? "energyplus_csv" : "energyplus_json";
@@ -342,13 +343,12 @@ export function parseAnnualEnergyResults(
     peakDemandKw = reportedPower(summaryJson.peakDemandKw) ?? reportedPower(summaryJson.peakElectricDemandKw);
 
     if (Array.isArray(summaryJson.monthlyKwh)) {
-      let sum = 0;
       for (let i = 0; i < Math.min(12, summaryJson.monthlyKwh.length); i += 1) {
-        const val = finiteNum(summaryJson.monthlyKwh[i], 0);
+        const val = finiteNum(summaryJson.monthlyKwh[i], NaN);
+        if (!Number.isFinite(val)) continue;
         monthly[i] = val;
-        sum += val;
+        summaryMonths.add(i);
       }
-      if (sum > 0) hasSummaryMonthly = true;
     }
 
     const eu = isPlainRecord(summaryJson.endUses) ? summaryJson.endUses : undefined;
@@ -378,11 +378,8 @@ export function parseAnnualEnergyResults(
     const seenMonthlyTableKeys = new Set<string>();
     let systemHeatingHours: number | null = null;
     let systemCoolingHours: number | null = null;
-    const tabularMonthly = new Array<number>(12).fill(0);
-    let hasTabularMonthly = false;
     let monthlyPeakKw: number | null = null;
     let demandReport = false;
-    const electricityMonths = new Set<number>();
     let entireFacility: boolean | undefined;
 
     for (const rawLine of tabularCsv.split(/\r?\n/)) {
@@ -559,7 +556,7 @@ export function parseAnnualEnergyResults(
         if (skipDuplicateMonthlyTable || headers.length === 0) continue;
         const mIdx = parseMonthIndexFromLabel(cells[1] || cells[0] || "");
         if (mIdx !== null && !seenMonthsInTable.has(mIdx)) {
-          let sumMonth = 0;
+          let sumMonth: number | undefined;
           for (let c = 2; c < Math.min(cells.length, headers.length); c += 1) {
             const h = headers[c] ?? "";
             if (isNonEnergyWaterColumn(h)) continue;
@@ -572,15 +569,15 @@ export function parseAnnualEnergyResults(
             const kwh = finiteNum(cells[c], NaN) * unitScaleToKwh(h);
             if (!Number.isFinite(kwh)) continue;
             if (/^electricity(?::facility)?\s*\[(?:J|Joules?|MJ|GJ|kWh|MWh|kBtu)\]$/i.test(h)) {
-              if (electricityMonths.has(mIdx)) continue;
-              electricityMonths.add(mIdx);
-              monthlyElectricityKwh += kwh;
+              if (tabularElectricity.has(mIdx)) continue;
+              tabularElectricity.set(mIdx, kwh);
             }
-            sumMonth += kwh;
+            sumMonth = (sumMonth ?? 0) + kwh;
           }
           seenMonthsInTable.add(mIdx);
-          if (sumMonth > 0) {
-            tabularMonthly[mIdx] = (tabularMonthly[mIdx] ?? 0) + sumMonth;
+          // A summary reading (including zero) takes precedence only for its own month.
+          if (sumMonth !== undefined && sumMonth >= 0 && !summaryMonths.has(mIdx)) {
+            monthly[mIdx] = (monthly[mIdx] ?? 0) + sumMonth;
             hasTabularMonthly = true;
           }
         }
@@ -590,11 +587,6 @@ export function parseAnnualEnergyResults(
     // JSON and the annual comfort summary take precedence in either report order.
     unmetHeatingHours ??= systemHeatingHours;
     unmetCoolingHours ??= systemCoolingHours;
-    if (hasTabularMonthly && !hasSummaryMonthly) {
-      for (let i = 0; i < 12; i += 1) {
-        monthly[i] = tabularMonthly[i]!;
-      }
-    }
     peakDemandKw ??= monthlyPeakKw;
   }
 
@@ -669,13 +661,32 @@ export function parseAnnualEnergyResults(
     const fullMeterYear = meterMonthly.size === 12 && monthlySum > 0;
     totalSiteKwh = fullMeterYear || endUseSum <= 0 ? monthlySum : endUseSum;
   }
-  electricityTotalKwh ??= monthlyElectricityKwh;
+  if (electricityTotalKwh === undefined) {
+    electricityTotalKwh = 0;
+    // Site energy includes other fuels. Keep a smaller electric reading, but
+    // don't price a conflicting one or invent a replacement from the site total.
+    for (const [month, kwh] of tabularElectricity) {
+      // A meter overlay replaces the whole month. At this fallback only
+      // non-electric meters can have supplied it, so its energy is already
+      // attributed. Don't also bill the displaced table's electricity.
+      if (meterMonthly.has(month)) {
+        if (kwh !== 0) warnings.push(`Skipped tabular electricity for month ${month + 1} because only non-electric facility meters supplied the site total. Check the metered fuels before using the cost estimate.`);
+        continue;
+      }
+      const site = monthly[month] ?? 0;
+      if (summaryMonths.has(month) && roundN(kwh, 2) > roundN(site, 2)) {
+        warnings.push(`Skipped tabular electricity for month ${month + 1} because it exceeds site energy. Check the monthly readings before using the cost estimate.`);
+        continue;
+      }
+      electricityTotalKwh += kwh;
+    }
+  }
   if (electricityTotalKwh === 0 && fuelTotalKwh === 0 && totalSiteKwh > 0) {
     // District heat and cooling can account for the whole site. The fallback
     // price below does not identify the energy source.
     warnings.push("The cost estimate uses the electricity rate for all site energy. Check the energy sources and rates before using this estimate.");
   }
-  if (monthlySum <= 0 && totalSiteKwh > 0 && meterMonthly.size === 0) {
+  if (totalSiteKwh > 0 && summaryMonths.size === 0 && !hasTabularMonthly && meterMonthly.size === 0) {
     warnings.push("Monthly energy was estimated by splitting the annual total evenly across 12 months.");
     const avg = totalSiteKwh / 12;
     for (let i = 0; i < 12; i += 1) monthly[i] = avg;

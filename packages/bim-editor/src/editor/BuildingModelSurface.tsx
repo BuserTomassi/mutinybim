@@ -25,7 +25,8 @@ import { useViewLight } from './lighting/use-view-light'
 import { viewAtmosphereFromControls } from './lighting/view-atmosphere-adapter'
 import { useRenderExportController } from './lighting/useRenderExportController'
 import type { ConnectionStatus, Presence, SaveState } from '@permitzip/bim-sync'
-import { AWAITING_WRITE_ACCESS, type ConnectionProblem } from './operator-messages'
+import { editAccess } from './edit-access'
+import type { ConnectionProblem } from './operator-messages'
 import { SHEET_FIRM_NAME, type SheetTitle } from '../contracts/building-model/sheet-title'
 import { BUTTONS_RIGHT, panButtonOf } from '@permitzip/bim-viewer-3d/pan-buttons'
 import type { LoadedReference, ModelViewer3D, Pick as ViewerPick } from '@permitzip/bim-viewer-3d'
@@ -1361,14 +1362,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   }, [referenceLevels, ownLevelNames])
 
   const status: ConnectionStatus | 'read_only' = config && !config.authority ? 'read_only' : connection
-  const nativeBlocked = hostCapabilities.requireWriteGrant ? (live ? sessionChrome.editPaused : AWAITING_WRITE_ACCESS) : null
-  const canEdit = status !== 'read_only' && model !== null && problem?.kind !== 'no_access' && status !== 'denied' && !nativeBlocked
-  const blockedReason =
-    status === 'read_only' || problem?.kind === 'no_model'
-      ? "Live editing isn't connected for this project, so views and sheets can't be made here yet."
-      : problem?.kind === 'no_access' || status === 'denied'
-        ? "You can look, but you don't have editing access to this model. Ask a project lead."
-        : nativeBlocked ?? 'Connecting to the model server…'
+  const { canEdit, blockedReason } = editAccess({ status, model: model !== null, problem, live: live !== null, requireWriteGrant: hostCapabilities.requireWriteGrant === true, editPaused: sessionChrome.editPaused })
 
   // Branches, versions, responsibilities, merges and change orders (round 8b) ride the same model socket.
   const syncChannel = sessionChrome.channel
@@ -1455,6 +1449,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const [approvalsOnMain, setApprovalsOnMain] = useState(false)
   const showBranches = syncChannel !== null && (onBranch !== null || (socketLive && sessionChrome.branchesAvailable))
   const mergeBlocked = !canEdit ? blockedReason
+    : host.data.responsibilities?.unavailable ? host.data.responsibilities.unavailable
     : !connectedBranch ? 'Wait for the branch to finish connecting.'
       : !sessionChrome.mergeAvailable ? 'Merge reviews are unavailable. Ask the model server administrator to connect an approval provider.'
         : save.pending > 0 ? 'Wait for your edits to finish saving before reviewing the merge.' : null

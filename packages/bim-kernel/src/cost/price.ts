@@ -143,6 +143,8 @@ export interface TemporaryWork {
 }
 
 export interface PricedTakeoff {
+  /** When present, the one phase whose work is priced and pinned. */
+  readonly phaseId?: string;
   readonly source: { readonly id: string; readonly party: CostParty; readonly basis: CostBasis; readonly basisLevel?: CostBasisLevel; readonly currency: string; readonly effectiveDate: string };
   readonly lines: readonly PricedLine[];
   readonly unpriced: readonly UnpricedLine[];
@@ -616,16 +618,16 @@ export interface PricingTakeoff {
   existing?: readonly ExistingLine[];
 }
 
-/** Per model record and pack set, by the phase priced ("" for all of them): sorting a large renovation by phase reads every element. */
-const pricingTakeoffs = new WeakMap<ModelState["elements"], WeakMap<PackSet, Map<string, PricingTakeoff>>>();
+/** Per model record and pack set, by the phase priced (undefined for all of them): sorting a large renovation by phase reads every element. */
+const pricingTakeoffs = new WeakMap<ModelState["elements"], WeakMap<PackSet, Map<string | undefined, PricingTakeoff>>>();
 
 export function pricingTakeoff(model: ModelState, options: PriceTakeoffOptions): PricingTakeoff {
   const set = withPackSet(modelPackSet(model.modelId), activePackSet);
   let bySet = pricingTakeoffs.get(model.elements);
-  if (!bySet) pricingTakeoffs.set(model.elements, (bySet = new WeakMap<PackSet, Map<string, PricingTakeoff>>()));
+  if (!bySet) pricingTakeoffs.set(model.elements, (bySet = new WeakMap<PackSet, Map<string | undefined, PricingTakeoff>>()));
   let byPhase = bySet.get(set);
-  if (!byPhase) bySet.set(set, (byPhase = new Map<string, PricingTakeoff>()));
-  const key = options.phaseId ?? "";
+  if (!byPhase) bySet.set(set, (byPhase = new Map<string | undefined, PricingTakeoff>()));
+  const key = options.phaseId;
   let takeoff = byPhase.get(key);
   if (!takeoff) byPhase.set(key, (takeoff = { scope: phaseWorkScope(model, options.phaseId), bySystem: { new: new Map(), demolition: new Map() } }));
   return takeoff;
@@ -691,6 +693,7 @@ export function evaluatePriceTakeoff(
     const existing = scope ? (takeoff.existing ??= existingLines(model, scope.existing)) : [];
     const temporary = (scope?.temporary ?? []).filter((id) => takeoffElementLines(model.elements, id).some((l) => !isSpaceLine({ ...l, elementCount: 1 }))).sort();
     const priced: PricedTakeoff = {
+      ...(options.phaseId !== undefined ? { phaseId: options.phaseId } : {}),
       source: {
         id: source.id,
         party: source.party,

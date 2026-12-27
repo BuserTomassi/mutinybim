@@ -1,4 +1,11 @@
 {
+  "packages/bim-first-party/__tests__/fire-blocking-services.test.ts": [
+    "struct.fire_blocking_inputs",
+    "struct.fire_blocking_review",
+    "struct.fire_blocking_services",
+    "struct.wood_connector_check",
+    "struct.wood_connector_review"
+  ],
   "packages/bim-first-party/__tests__/showcase-anchorage-s521.test.ts": [
     "struct.anchor_assembly_geometry",
     "struct.anchor_assembly_review"

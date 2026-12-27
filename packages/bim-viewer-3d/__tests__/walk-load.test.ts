@@ -7,9 +7,10 @@
  * face 930 ahead, the fork tops 95 up and a pallet's underside 110 up.
  */
 import * as THREE from "three";
+import { showcaseVehicleType } from "@permitzip/bim-first-party/seed";
 import type { PartTypeDefinition } from "@permitzip/bim-kernel";
 import { presenceSchema, type WalkState } from "@permitzip/bim-sync";
-import { boxes, CRATE, DRUM, GAP, ONE, PALLET, POST, setUpYards, typeIn, unread, WIDE, yard, type Key, type Thing } from "./load-yard";
+import { boxes, CRATE, curvedTruck, DRUM, GAP, ONE, PALLET, POST, setUpYards, typeIn, unread, WIDE, yard, type Key, type Thing } from "./load-yard";
 
 setUpYards();
 
@@ -302,7 +303,7 @@ describe("setting one down", () => {
     expect(y.drawn("load-1")).toEqual(down);
     y.tick(4, "W");
     expect(y.pose().xMm).toBeCloseTo(at - 930, 0);
-    expect(y.says()).toContain("Carriage meets LOAD-1");
+    expect(y.says()).toContain("Carriage against LOAD-1");
     // And it can be lifted again.
     y.tick(0.3, "R");
     expect(y.drawn("load-1").z[0]).toBeGreaterThan(100);
@@ -538,7 +539,7 @@ describe("someone else's load", () => {
     y.tick(0.4);
     expect([near(4), near(12)]).toEqual([false, true]);
     y.tick(5, "W");
-    expect(y.says()).toBe("Get off · Carriage meets LOAD-1, 10,570 mm from where it was placed");
+    expect(y.says()).toBe("Get off · Carriage against LOAD-1, 10,570 mm from where it was placed");
   });
 
   it("can be backed away from when they set it down against your truck, which still can't drive on through it", () => {
@@ -602,5 +603,136 @@ describe("someone else's load", () => {
     expect(other.play.driving()).not.toBeNull();
     expect(other.play.said()).toMatchObject({ id: "plain", value: 1 });
     expect(other.play.said()?.drive).not.toHaveProperty("loads");
+  });
+});
+
+describe("a truck with a curved piece, which Moves can't read whole", () => {
+  it("lifts a load and takes it along, since its forks can be read by themselves", () => {
+    const y = yard(ONE, { truck: curvedTruck("roof") });
+    y.to(2350);
+    y.tick(1, "R");
+    expect(y.name()).toContain("with LOAD-1");
+    expect(y.drawn("load-1").z[0]).toBeGreaterThan(400);
+    const from = y.pose().xMm;
+    y.to(500);
+    expect(y.drawn("load-1").y[0]).toBeCloseTo(3500 + y.pose().xMm - from, 0);
+  });
+
+  it("still stops where that piece meets something, with no exact claim about it", () => {
+    // The beam's near face is 2,950 ahead and it hangs over everything but the beacon.
+    const y = yard({ BEAM: { at: [0, 3000], type: boxes("Beam", [[[0, 0, 2350], [4000, 100, 200]]]) } }, { truck: curvedTruck("roof") });
+    y.tick(4, "W");
+    // What only the look around finds may be 20 into it.
+    expect(y.pose().xMm).toBeGreaterThan(2950 + 96 - 80);
+    expect(y.pose().xMm).toBeLessThan(2950 + 96 + 21);
+    expect(y.says()).toBe("Get off · Stopped at BEAM. Moves can't say exactly where they touch");
+  });
+
+  it("lifts nothing with forks it can't read, and says so", () => {
+    const y = yard(ONE, { truck: curvedTruck("forks") });
+    y.to(2350);
+    y.tick(1, "R");
+    expect(y.says()).toBe("Get off · Moves can't read these forks exactly, so they don't lift LOAD-1");
+    expect(y.drawn("load-1").z).toEqual([0, 1010]);
+    // They stop at its underside, 15 above their tops.
+    expect(Number(y.play.said()?.drive?.controls?.lift ?? 0)).toBeLessThan(16);
+  });
+});
+
+describe("a pallet jack, whose front wheels go in under the load", () => {
+  /** G-446's jack facing -x from the origin, whoever has it on foot behind the handle, and its pallet with its near face 590 ahead. */
+  const jackYard = (type = showcaseVehicleType("pallet")) => {
+    const y = yard({ "LOAD-1": { at: [-1200, 0], type } }, { truck: showcaseVehicleType("jack"), ride: false });
+    const from = y.walk.pose();
+    if (!from) throw new Error("someone should be walking");
+    y.walk.adopt({ ...from, x: 2.3, y: 0, z: 0, yaw: Math.PI / 2, pitch: -0.35 });
+    y.tick(0.3);
+    y.use();
+    y.tick(0.6);
+    return y;
+  };
+
+  it("stays level over the pallet's boards, which are no floor, and goes in until the frame meets the load", () => {
+    const y = jackYard();
+    y.tick(4, "W");
+    // The frame starts 1,050 behind where the forks are measured from. What only the look around finds may be 20 into it.
+    expect(y.pose().xMm).toBeGreaterThan(590 + 1050 - 10);
+    expect(y.pose().xMm).toBeLessThan(590 + 1050 + 21);
+    expect(y.play.said()?.drive?.floor).toEqual({ backMm: 0, frontMm: 0 });
+    expect(y.drawn("load-1").z[0]).toBe(0);
+  });
+
+  it("pumps it off the floor, tows it, sets it down and comes back out", () => {
+    const y = jackYard();
+    y.tick(4, "W");
+    y.tick(6, "R");
+    expect(y.name()).toContain("with LOAD-1");
+    const up = y.drawn("load-1");
+    expect(up.z[0]).toBeGreaterThan(50);
+    const from = y.pose().xMm;
+    y.tick(1.5, "S");
+    y.tick(1, "Space");
+    const towed = y.drawn("load-1"), went = from - y.pose().xMm;
+    expect(went).toBeGreaterThan(1000);
+    expect(Number(towed.x[0]) - Number(up.x[0])).toBeCloseTo(went, 0);
+    y.tick(9, "F");
+    expect(y.drawn("load-1")).toEqual({ ...towed, z: [0, 1027] });
+    const down = y.pose().xMm;
+    y.tick(4, "S");
+    // Clear of it: the blades are 1,236 long.
+    expect(down - y.pose().xMm).toBeGreaterThan(2000);
+    expect(y.drawn("load-1").x).toEqual(towed.x);
+    expect(y.play.said()?.drive?.floor).toEqual({ backMm: 0, frontMm: 0 });
+  });
+
+  it("goes in under an empty pallet too, whose deck is low enough to roll onto", () => {
+    const boards = [-562, 0, 562].map((x) => [[x, 0, 8.5], [96, 1016, 17]] as const), deck = [-560, -280, 0, 280, 560].map((x) => [[x, 0, 113], [90, 1016, 14]] as const);
+    const y = jackYard(boxes("Empty pallet", [...boards, ...[-489, 0, 489].map((at) => [[0, at, 61.5], [1220, 38, 89]] as const), ...deck], [{ kind: "load", massKg: 20 }]));
+    y.to(1500);
+    expect(y.pose().xMm).toBeCloseTo(1500, -1);
+    expect(y.play.said()?.drive?.floor).toEqual({ backMm: 0, frontMm: 0 });
+    y.tick(6, "R");
+    expect(y.name()).toContain("with LOAD-1");
+    expect(y.drawn("load-1").z[0]).toBeGreaterThan(50);
+  });
+});
+
+describe("a low load is still a floor to whoever is on top of it", () => {
+  /** An empty pallet, its top `high`, with room for the truck's forks. */
+  const low = (high: number, behaviors: readonly object[] = [{ kind: "load", massKg: 20 }]) => boxes("Empty pallet", [[[-500, 0, (high - 30) / 2], [100, 1000, high - 30]], [[500, 0, (high - 30) / 2], [100, 1000, high - 30]], [[0, 0, high - 15], [1200, 1000, 30]]], behaviors);
+
+  it.each(["on the forks", "set down"])("lets a person step onto it %s", (where) => {
+    const y = yard({ "LOAD-1": { at: [0, 4000], type: low(140) } });
+    y.to(2350);
+    y.tick(0.2, "R");
+    expect(y.name()).toContain("with LOAD-1");
+    if (where === "set down") {
+      y.to(1000);
+      y.tick(1, "F");
+      expect(y.says()).toBe("Get off · LOAD-1 is down");
+    }
+    y.use();
+    expect(y.play.driving()).toBeNull();
+    const { x, y: along, z } = y.drawn("load-1"), from = y.walk.pose();
+    if (!from) throw new Error("someone should be walking");
+    // From 600 to its right, facing it.
+    y.walk.adopt({ ...from, x: Number(x[1]) / 1000 + 0.6, y: 0, z: -(Number(along[0]) + 500) / 1000, yaw: Math.PI / 2, pitch: 0 });
+    y.tick(0.4, "W");
+    y.tick(1);
+    const at = y.walk.pose();
+    expect(Number(at?.x) * 1000).toBeLessThan(Number(x[1]));
+    expect(Number(at?.y) * 1000).toBeCloseTo(Number(z[1]), 0);
+  });
+
+  it.each([100, 140])("is met by a truck with its forks up as anything %d high is", (high) => {
+    const way = (behaviors: readonly object[]) => {
+      const y = yard({ "LOW-1": { at: [0, 4000], type: low(high, behaviors) } });
+      y.tick(1, "R");
+      return Array.from({ length: 40 }, () => { y.tick(0.1, "W"); const drive = y.play.said()?.drive; return [drive?.pose, drive?.floor, y.says()]; });
+    };
+    const over = way([{ kind: "load", massKg: 20 }]);
+    expect(over).toEqual(way([]));
+    // It gets as far as the low one, and rolls up onto what is under 120 high.
+    expect(over.some(([, floor]) => typeof floor === "object" && floor !== null && "frontMm" in floor && floor.frontMm > 50)).toBe(high < 120);
   });
 });

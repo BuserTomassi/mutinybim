@@ -107,7 +107,7 @@ describe("diaphragm chord force where it governs", () => {
 describe("a line holds up only a diaphragm it is under in plan", () => {
   const seg = (t0: number, t1: number): LateralSegment => ({
     id: "s", lineId: "L", wallId: "w", typeId: "T", a: { x: t0, y: 0 }, b: { x: t1, y: 0 }, t0, t1, lengthMm: t1 - t0, heightMm: 2400,
-    baseZ: 0, topZ: 2400, aspect: 2400 / (t1 - t0), counted: true, why: null, dead: { force: 0, moment: 0 }, base: [],
+    baseZ: 0, topZ: 2400, aspect: 2400 / (t1 - t0), counted: true, share: 1, why: null, dead: { force: 0, moment: 0 }, base: [],
   });
   const line = (position: number) => ({ dir: "x" as const, position, segments: [seg(0, 6000)] });
 

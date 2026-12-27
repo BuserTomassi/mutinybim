@@ -1,11 +1,11 @@
 import '@testing-library/jest-dom'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { asElementId, type BimElement, type ModelState } from '@permitzip/bim-kernel'
 import { commit, levelRecord, modelOf, wallRecord } from '../../bim-kernel/__tests__/q7-fixtures'
 import { priceWithBook } from '../src/contracts/bim/cost-source/cost-source'
 import { priceBookRateSchema } from '../src/contracts/bim/cost-source/schemas'
 import type { PriceBookRate, ReadablePriceBook } from '../src/contracts/bim/cost-source/types'
-import { PricedTable } from '../src/editor/schedules/PriceWith'
+import { PriceWith, PricedTable } from '../src/editor/schedules/PriceWith'
 
 /** Price with on a renovation: what comes out is its own row, and what stays is shown without a price. */
 
@@ -51,4 +51,33 @@ describe('Price with: phases', () => {
     expect(priceBookRateSchema.parse(rate(2_000, { work: 'demolition' })).work).toBe('demolition')
     expect(priceBookRateSchema.safeParse({ ...rate(2_000), work: 'salvage' }).success).toBe(false)
   })
+})
+
+const renovationBook = readable([rate(10_000), rate(2_000, { work: 'demolition' })])
+const reply = (value: unknown) => Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+const mockCostSource = {
+  list: () => reply({ companies: [], books: [renovationBook.book], canWrite: false }),
+  read: () => reply(renovationBook),
+}
+jest.mock('@permitzip/bim-editor/host', () => ({ useEditorHost: () => ({ data: { costSource: mockCostSource } }) }))
+
+it('flags a pinned phase when its work moves even though the whole job price stays the same', async () => {
+  HTMLElement.prototype.scrollIntoView ??= () => undefined
+  HTMLElement.prototype.hasPointerCapture ??= () => false
+  const early = commit(renovation(), { type: 'create_phase', phaseId: 'phase-2', name: 'Phase 2' })
+  const later = commit(early, { type: 'set_element_phases', ids: ['new'], phaseCreated: 'phase-2' })
+  const view = (model: ModelState) => <PriceWith projectId="sample" model={model} />
+  const { rerender } = render(view(later))
+  const pick = async (id: string, label: string) => {
+    fireEvent.keyDown(await screen.findByTestId(id), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: label }))
+  }
+  await pick('price-with-select', 'Test book (your company)')
+  expect(await screen.findByTestId('price-with-total')).toHaveTextContent('$1,200.00')
+  await pick('price-with-phase', 'Phase 2 only')
+  expect(screen.getByTestId('price-with-total')).toHaveTextContent('$1,000.00')
+  fireEvent.click(screen.getByTestId('price-with-pin-baseline'))
+  expect(screen.getByTestId('pricing-integrity-banner')).toHaveTextContent('Pricing integrity verified')
+  rerender(view(early))
+  expect(screen.getByTestId('pricing-integrity-banner')).toHaveTextContent('Pricing drift detected')
 })

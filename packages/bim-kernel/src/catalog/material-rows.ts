@@ -1,5 +1,5 @@
 import { canonicalJson } from "../canonical";
-import { MATERIAL_BOTTOM_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_LAYER_SET_KEY, MATERIAL_TOP_ID_KEY } from "../materials/contract";
+import { GLAZING_CATEGORY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_GLAZING_ID_KEY, MATERIAL_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_LAYER_SET_KEY, MATERIAL_TOP_ID_KEY } from "../materials/contract";
 import { PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_LAYER_SET_ID_PREFIX, PROJECT_MATERIAL_ENTRY_TYPE, PROJECT_MATERIAL_ID_PREFIX, projectLayerSetEntrySchema, projectMaterialEntrySchema } from "../materials/project";
 import type { PartTypeDefinition } from "../parts";
 import { elementValues } from "../store";
@@ -16,8 +16,8 @@ import { catalogKey } from "./key";
  * the same edit, so no reference is left pointing at nothing.
  */
 
-/** Value keys naming a material (`material.id`, the per-face keys and the older `material_id`). */
-const MATERIAL_VALUE_KEYS: readonly string[] = [MATERIAL_ID_KEY, "material_id", MATERIAL_EXTERIOR_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_TOP_ID_KEY, MATERIAL_BOTTOM_ID_KEY];
+/** Value keys naming a material (`material.id`, the per-face keys, the glass and the older `material_id`). */
+const MATERIAL_VALUE_KEYS: readonly string[] = [MATERIAL_ID_KEY, "material_id", MATERIAL_EXTERIOR_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_TOP_ID_KEY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_GLAZING_ID_KEY];
 const LAYER_SET_VALUE_KEYS: readonly string[] = [MATERIAL_LAYER_SET_KEY];
 
 type Values = Readonly<Record<string, unknown>>;
@@ -136,6 +136,8 @@ function references(plural: string, keys: readonly string[], body: boolean): Non
   };
 }
 
+const glazingUses = finder([MATERIAL_GLAZING_ID_KEY], false);
+
 export const MATERIAL_CATALOG_ROWS: readonly CatalogEntryTypeRow[] = [
   {
     type: PROJECT_MATERIAL_ENTRY_TYPE,
@@ -144,7 +146,15 @@ export const MATERIAL_CATALOG_ROWS: readonly CatalogEntryTypeRow[] = [
     schema: projectMaterialEntrySchema,
     nameOf: idOf,
     summary: nameAndId,
-    references: references("elements, types, part bodies and layer sets", MATERIAL_VALUE_KEYS, true),
+    references: {
+      ...references("elements, types, part bodies and layer sets", MATERIAL_VALUE_KEYS, true),
+      editConflict(elements, key, prior, next) {
+        if (!("category" in prior) || prior.category !== GLAZING_CATEGORY) return null;
+        if ("category" in next && next.category === GLAZING_CATEGORY) return null;
+        const uses = glazingUses(elements, key);
+        return uses.length ? { uses, reason: `must keep the "${GLAZING_CATEGORY}" category while used as glass by` } : null;
+      },
+    },
   },
   {
     type: PROJECT_LAYER_SET_ENTRY_TYPE,

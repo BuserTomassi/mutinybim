@@ -4,7 +4,7 @@ import { lateralReviewSignatures, type LateralSegment } from "../src/lateral/lat
 function read({ x = 2000, reversed = false, typeId = "A", edition = "2022", sourceReference = "Project record" } = {}) {
   const segment: LateralSegment = {
     id: "s", wallId: "w", lineId: "l", typeId, a: { x: reversed ? 3000 : 0, y: 0 }, b: { x: reversed ? 0 : 3000, y: 0 },
-    t0: 0, t1: 3000, lengthMm: 3000, heightMm: 3000, baseZ: 0, topZ: 3000, aspect: 1, counted: true, why: null, dead: { force: 0, moment: 0 }, base: [],
+    t0: 0, t1: 3000, lengthMm: 3000, heightMm: 3000, baseZ: 0, topZ: 3000, aspect: 1, counted: true, share: 1, why: null, dead: { force: 0, moment: 0 }, base: [],
   };
   const outline = [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 6000 }, { x: 0, y: 6000 }];
   const holes = [[{ x, y: 1000 }, { x: x + 1000, y: 1000 }, { x: x + 1000, y: 2000 }, { x, y: 2000 }]];

@@ -6,6 +6,7 @@ import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
 import { DEFAULT_ELEVATIONS } from "../src/native-geometry";
 import { ModelViewer3D } from "../src/viewer";
 import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 installFirstPartyAddOns();
 
@@ -32,7 +33,7 @@ it("batches a sloped roof without losing instancing, pick ownership, selection o
   const material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     nativeRoot, selectedRoot, groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d",
-    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(),
     material: () => material, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop,

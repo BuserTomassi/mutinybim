@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, levelOf, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { penetration, type Convex, type P3, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { isConnectorSet } from "../connectors/connector-settings";
 import { floorFramingOf, type PlacedFloorMember } from "./floor-framing-from-model";
 import { savedFloorPartIds } from "./floor-framing-save";
 import { isFloorFraming } from "./floor-framing-settings";
@@ -104,7 +105,8 @@ function runClash(ctx: RuleContext, el: BimElement): void {
       const otherId = near.elementId;
       if (!otherId || own.has(otherId) || !CLASH_KINDS.has(near.kind) || reported.has(otherId)) continue;
       const other = ctx.model.elements[otherId];
-      if (!other || !ctx.coexists(el.id, otherId)) continue;
+      // Hardware on a member's end is meant to touch it.
+      if (!other || isConnectorSet(other) || !ctx.coexists(el.id, otherId)) continue;
       // Two floor sets report a meeting once, from the one whose id sorts first.
       if (isFloorFraming(other) && otherId < el.id) continue;
       let depth = -Infinity;

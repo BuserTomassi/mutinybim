@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, quantityText, unitSystemOf, type ModelState, type UnitSystem } from "@permitzip/bim-kernel";
+import { codeRecordKey } from "../code-record";
 import { STRUCTURAL_LOADING_STANDARD_KEY } from "../governing-loading-standard";
 import type { BlockDependencyDef } from "@permitzip/bim-pack/runtime";
 import type { CalcSheetBuildRequest, CalcSheetSpec, CalcSheetTemplateRow } from "@permitzip/bim-kernel/calc-sheets";
 import { printableCalcText } from "../calc-words";
 import { LB_N } from "./lateral-demand";
-import { lateralSystemOf, type ChordPath, type LateralSystemRead } from "./lateral-from-model";
+import { capacityNumber, lateralSystemOf, type ChordPath, type LateralSystemRead } from "./lateral-from-model";
 import { isLateralSystem } from "./lateral-settings";
 
 /**
@@ -34,7 +35,7 @@ export function lateralReportSections(read: LateralSystemRead, units: UnitSystem
   const maxOf = (xs: readonly number[]) => (xs.length ? Math.max(...xs) : 0);
   const demandOf = (segmentId: string, kind: "wind" | "seismic") => read.demands.filter((d) => d.segmentId === segmentId && read.cases.find((c) => c.id === d.caseId)?.kind === kind);
   const cap = (what: string, subject: string, kind: string) => read.capacity.find((c) => c.what === what && c.subject === subject && c.kind === kind);
-  const capText = (c: ReturnType<typeof cap>) => (!c ? "-" : c.status === "refused" ? "not compared" : c.status === "not_stated" ? "not stated" : `${c.capacity} ${c.unit} (${(c.ratio ?? 0).toFixed(2)}${c.status === "over" ? " OVER" : ""})`);
+  const capText = (c: ReturnType<typeof cap>) => (!c ? "-" : c.status === "refused" ? "not compared" : c.status === "not_stated" ? "not stated" : `${capacityNumber(c.capacity ?? 0, c.unit, !c.how)} ${c.unit} (${(c.ratio ?? 0).toFixed(2)}${c.status === "over" ? " OVER" : ""})`);
   // The greatest of each over the cases, and where the chord goes first (every case takes the same path).
   const chordRows = new Map<string, { from: string; tension: number; compression: number; dead: number; first: ChordPath }>();
   for (const c of read.chords) {
@@ -82,16 +83,39 @@ export function lateralReportSections(read: LateralSystemRead, units: UnitSystem
     { title: "Foundation reactions (factored dead load + lateral; simultaneous each way, uplift negative)", headers: ["Footing", "Case", "Shear x, y (as stated)", "Dead load in it", "Vertical as stated", "Vertical reversed", "Envelope uplift", "Envelope compression"], rows: read.foundations.slice(0, ROWS).map((x) => [x.id, x.caseId, `${f(x.shearX)}, ${f(x.shearY)}`, f(x.vertical.dead), f(x.vertical.asStated), f(x.vertical.reversed), f(x.uplift), f(x.compression)]) },
     { title: "Equilibrium (applied = at footings + reaching nothing)", headers: ["Case", "Applied", "At footings", "Reaching nothing", "Residual", "Net across"], rows: read.equilibrium.map((e) => [e.caseId, f(e.applied), f(e.atFoundations), f(e.unresolved), f(e.residual), f(e.across)]) },
     { title: "Vertical equilibrium (segments' factored dead load = at footings + reaching nothing)", headers: ["Case", "Dead load", "At footings as stated", "At footings reversed", "Reaching nothing", "Residual"], rows: read.equilibrium.map(({ caseId, vertical: e }) => [caseId, f(e.dead), f(e.atFoundations.asStated), f(e.atFoundations.reversed), `${f(e.unresolved.asStated)}, ${f(e.unresolved.reversed)}`, `${f(e.residual.asStated)}, ${f(e.residual.reversed)}`]) },
-    { title: "Capacity checks (stated allowables only)", headers: ["Check", "At", "Case", "Demand", "Stated", "Ratio", "Status", "Source"], rows: read.capacity.slice(0, ROWS).map((c) => [c.what.replace("_", " "), c.subject, c.kind, `${Math.round(c.demand)} ${c.unit}`, c.capacity === null ? "-" : `${c.capacity} ${c.unit}`, c.ratio === null ? "-" : c.ratio.toFixed(2), c.status, printableCalcText(c.source ?? "-")]) },
+    { title: "Capacity checks", headers: ["Check", "At", "Case", "Demand", "Stated", "Ratio", "Status", "Source"], rows: read.capacity.slice(0, ROWS).map((c) => [c.what.replace("_", " "), c.subject, c.kind, `${capacityNumber(c.demand, c.unit)} ${c.unit}`, c.capacity === null ? "-" : `${capacityNumber(c.capacity, c.unit, !c.how)} ${c.unit}`, c.ratio === null ? "-" : c.ratio.toFixed(2), c.status, printableCalcText(c.source ?? "-")]) },
+    ...(read.sdpws ? sdpwsSections(read) : []),
     { title: "Review", headers: ["State"], rows: [[read.review.state === "current" ? `reviewed by ${read.review.by} on ${read.review.date} (${read.review.source})` : read.review.state === "stale" ? `review by ${read.review.by} is STALE: ${read.review.changed.join(", ")} changed` : "not reviewed"]] },
     ...(read.findings.length ? [{ title: "Findings", headers: ["Severity", "Finding"], rows: read.findings.slice(0, 40).map((x) => [x.severity, printableCalcText(x.message)]) }] : []),
   ];
 }
 
-/** The report is long: a sheet can place it as two blocks, the walls (method to chord paths) and the reactions (collectors to findings). */
+/** The SDPWS design: the record, each assembly as stated, how each capacity came from vn, and the deflections by term. */
+function sdpwsSections(read: LateralSystemRead) {
+  const { settings, sdpws } = read;
+  const types = Object.entries(settings.wallTypes).flatMap(([id, t]) => (t.sdpws ? [{ id, w: t.sdpws }] : []));
+  const ds = settings.diaphragms.flatMap((d) => (d.sdpws ? [{ id: d.id, w: d.sdpws }] : []));
+  const how = new Map(read.capacity.filter((c) => c.how && (c.what === "unit_shear" || c.what === "diaphragm")).map((c) => [`${c.how}|${c.kind}`, c]));
+  const inch = (v: number) => v.toFixed(3);
+  return [
+    { title: "SDPWS Code of Record", headers: ["State"], rows: [[printableCalcText(sdpws?.ok ? `SDPWS ${sdpws.record.edition} recorded (${sdpws.record.source})` : `NOT USED: ${sdpws?.reason ?? ""}`)]] },
+    { title: "Wood structural panel assemblies (as stated)", headers: ["Assembly", "Panel", "Nailing", "Blocked", "Framing", "G", "vn (nominal)", "Source of vn"], rows: [
+      ...types.map(({ id, w }) => [`wall ${id}`, `${w.thicknessIn} in ${w.panel}`, `${w.nail.size} at ${w.nail.edgeIn}/${w.nail.fieldIn} in`, w.blocked ? "yes" : "no", `studs at ${w.studSpacingIn} in, ${w.edgeFramingIn}x at panel edges`, String(w.g.value), `${w.nominal.plf} plf`, printableCalcText(w.nominal.source)]),
+      ...ds.map(({ id, w }) => [`diaphragm ${id}`, `${w.thicknessIn} in ${w.panel}`, `${w.nail.size} at ${w.nail.edgeIn}/${w.nail.fieldIn} in`, w.blocked ? "yes" : "no", `framing at ${w.framingSpacingIn} in`, String(w.g.value), (["x", "y"] as const).flatMap((k) => (w.nominal[k] ? [`${k}: ${w.nominal[k].plf} plf`] : [])).join(", ") || "not stated", printableCalcText([w.nominal.x?.source, w.nominal.y?.source].filter(Boolean).join("; ") || "-")]),
+    ] },
+    { title: "How each capacity comes from vn (SDPWS 2021)", headers: ["At", "Case", "Capacity", "Factors"], rows: [...how.values()].slice(0, ROWS).map((c) => [c.subject, c.kind, c.capacity === null ? "not checked" : `${capacityNumber(c.capacity, c.unit)} ${c.unit}`, printableCalcText(c.how ?? "-")]) },
+    ...(read.deflections.length || read.diaphragmDeflections.length ? [{ title: `Deflections by term, inches (Eq. 4.3-1 and 4.2-1, at the ${settings.basis?.basis === "strength" ? "strength" : "ASD"} forces, not amplified)`, headers: ["At", "Case", "Bending", "Shear", "Anchorage or splices", "Total"], rows: [
+      ...read.deflections.slice(0, ROWS).map((d) => [d.segmentId, d.kind, inch(d.bending), inch(d.shear), inch(d.slip), inch(d.total)]),
+      ...read.diaphragmDeflections.map((d) => [`${d.diaphragmId} (${d.dir}, ${d.spanFt.toFixed(1)} x ${d.widthFt.toFixed(1)} ft)`, d.kind, inch(d.bending), inch(d.shear), inch(d.slip), inch(d.total)]),
+    ] }] : []),
+  ];
+}
+
+/** The report is long: a sheet can place it as two blocks, the walls (method to chord paths) and the reactions (collectors to findings), or the second as two of its own, the forces and the checks. */
 function shownSections<S extends { readonly title: string }>(all: readonly S[], show: unknown): readonly S[] {
   const cut = all.findIndex((s) => s.title.startsWith("Collectors"));
-  return show === "walls" ? all.slice(0, cut) : show === "reactions" ? all.slice(cut) : all;
+  const checks = all.findIndex((s) => s.title.startsWith("Capacity checks"));
+  return show === "walls" ? all.slice(0, cut) : show === "reactions" ? all.slice(cut) : show === "forces" ? all.slice(cut, checks) : show === "checks" ? all.slice(checks) : all;
 }
 
 export function lateralSheetSpec(model: ModelState, request: CalcSheetBuildRequest): CalcSheetSpec | { readonly refused: string } {
@@ -112,14 +136,15 @@ export function lateralSheetSpec(model: ModelState, request: CalcSheetBuildReque
     steps: [],
     checks: [],
     citations: [
-      { section: "Stated forces and capacities", note: "Story forces, eccentricities, allowable unit shears, aspect limits, hold-down and anchorage allowables and factors are the engineer's, each with its source. None is computed or looked up; no load combination is formed." },
+      { section: "Stated forces and capacities", note: "Story forces, eccentricities, allowable unit shears, aspect limits, hold-down and anchorage allowables and factors are the engineer's, each with its source. None is looked up; no load combination is formed." },
+      ...(read.sdpws ? [{ section: "ANSI/AWC SDPWS-2021", note: "4.1.4 (ASD and LRFD factors), 4.2.2, 4.2.3 (Eq. 4.2-1), 4.2.8.1, 4.3.3, 4.3.4 (Eq. 4.3-1), 4.3.5.3, 4.3.5.5.1, 4.3.7.1 and the footnotes of Tables 4.2A, 4.2C and 4.3A. The nominal unit shears and Ga are the engineer's, read from those tables for the stated assembly. Perforated walls, force transfer around openings, sheathing on both faces and cantilevered diaphragms are not covered." }] : []),
       { section: "Not for construction", note: "A layout of lateral demands, not a design. Check every force, capacity, connection and detail before relying on it." },
     ],
     sections: shownSections([
       { title: "Method", headers: ["Step", "How"], rows: [
         ["Segments", "Full-height pieces of each listed wall between its openings (segmented method); a piece steeper than its type's stated aspect limit, or with none of it under the diaphragm it holds up, is not counted; one partly past the diaphragm's edge is counted whole and reported. Perforated walls and force transfer around openings are not used."],
         ["Diaphragms", "Flexible: simple spans between each direction's lines, by the lever rule on the net plan area; area past an outer line is an overhang of its end span (that line takes its force and moment, the next line in is relieved, zero moment at the free edge); one line in a direction holds only load centred on it. Rigid: one body on line springs as stiff as their counted length, with torsion from the load's offset and any stated accidental eccentricity, both ways."],
-        ["Lines", "A line's force is shared by its counted segments by length; a segment standing on a listed floor puts its shear on that floor where the line is, and elsewhere on the footing under it (split by length where it is over both)."],
+        ["Lines", "A line's force is shared by its counted segments by length (in a line of SDPWS walls, in proportion to capacity: SDPWS 4.3.5.5.1, exception 1); a segment standing on a listed floor puts its shear on that floor where the line is, and elsewhere on the footing under it (split by length where it is over both)."],
         ["Overturning", printableCalcText(`About the inset chords (e in from each end, arm d = b − 2e): the factored dead load f·D is shared by the two chords about its centroid, and the overturning adds V·h/d to one and takes it off the other. T is the greatest net uplift and C the greatest net compression, in that one condition: not the greatest compression with full gravity load. D is the stated wall weight and the gravity transfer's dead load leaving the wall within the segment, each load once: one a counted segment above has taken comes down in its chords. Each case is taken as stated and reversed; chords stack down onto segment ends within 150 mm, else need a post and tie, else reach a footing or nothing, and a footing's reaction is the signed sum of every chord on it at once.`)],
         ["Collectors", "The line's force comes in evenly over the diaphragm along it and goes out over its segments; the greatest difference is the collector force (times the stated factor)."],
       ] },
@@ -151,6 +176,6 @@ export const LATERAL_BLOCK_DEPENDENCY: BlockDependencyDef = {
   couldRead(elements, id, candidate) {
     const el = elements[id];
     if (!el || !isLateralSystem(el)) return false;
-    return candidate.kind === "wall" || candidate.kind === "component" || (candidate.kind === "determination" && candidate.determination.key === STRUCTURAL_LOADING_STANDARD_KEY);
+    return candidate.kind === "wall" || candidate.kind === "component" || (candidate.kind === "determination" && (candidate.determination.key === STRUCTURAL_LOADING_STANDARD_KEY || candidate.determination.key === codeRecordKey("sdpws")));
   },
 };

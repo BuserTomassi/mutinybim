@@ -13,6 +13,7 @@ import { SolidBatch } from "../src/solid-batch";
 import { kernelToScene } from "../src/coords";
 import { ModelViewer3D } from "../src/viewer";
 import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 let model: ModelState;
 let part: PartInstance;
@@ -72,7 +73,7 @@ function viewerStub() {
     positionPreview: null,
     nativeEntries: [...savedObjects.map(object => ({ object, elementId: part.id })), { object: other, elementId: "other" }],
     nativeEntriesByElement: new Map([[part.id, savedObjects.map(object => ({ object, elementId: part.id }))]]),
-    piecesByElement: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     solidsById: new Map([[part.id, originalSolids]]),
     hiddenElements: new Set(),
     hiddenGroups: new Set(),
@@ -128,7 +129,7 @@ function rayViewerStub() {
       ...savedObjects.map((object) => ({ object, elementId: part.id })),
     ],
     nativeEntriesByElement: new Map([[part.id, savedObjects.map((object) => ({ object, elementId: part.id }))]]),
-    piecesByElement: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     hiddenGroups: new Set(),
     hiddenElements: new Set(),
     solidsById: solidById,
@@ -183,7 +184,7 @@ function authoredViewerStub() {
     nativeRoot: new THREE.Group(),
     nativeEntries: [],
     nativeEntriesByElement: new Map(),
-    piecesByElement: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(),
     hiddenGroups: new Set(),
     hiddenElements: new Set(),
     elevations: DEFAULT_ELEVATIONS,

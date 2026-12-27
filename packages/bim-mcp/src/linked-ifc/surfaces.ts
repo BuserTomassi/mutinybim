@@ -67,6 +67,11 @@ export function sourceRevision(model: string, ref: IfcReference): string {
   return createHash("sha256").update(JSON.stringify([model, ref.id, ref.currentVersionId, ref.adjustment])).digest("hex");
 }
 
+/** The revision of every linked file registered on `model`, to pin a read made for one of its copies. */
+export function registeredRevisions(model: string, refs: readonly IfcReference[]): readonly string[] {
+  return refs.map(ref => sourceRevision(model, ref));
+}
+
 /** Match the entire current registration before opening any fragment or plan source. */
 export function matchesRegistration(model: string, refs: readonly IfcReference[], expected: readonly string[]): boolean {
   return expected.length > 0 && expected.length === refs.length && new Set(expected).size === expected.length &&
@@ -99,7 +104,7 @@ export function hostedSurfaces(list: (model: string) => Promise<readonly IfcRefe
       // Access can change during the list. Recheck before returning even a stale pin's replacement revisions.
       if (expected && expected !== "current" && !matchesRegistration(model, refs, expected)) {
         if (!await allowed()) return unavailable;
-        return { ...unavailable, currentRevisions: refs.map(ref => sourceRevision(model, ref)) };
+        return { ...unavailable, currentRevisions: registeredRevisions(model, refs) };
       }
       const verify = async () => {
         try { return await allowed() && snapshot === JSON.stringify(await list(model)) && await allowed(); }

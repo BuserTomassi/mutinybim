@@ -312,6 +312,8 @@ export interface EditorCostSourcePort {
 
 /** Who is responsible for what on a model, and the merges they approve. Bodies carry `{ error }` on refusal. */
 export interface EditorResponsibilitiesPort {
+  /** Why this person gets none of it, in words to show them. Set: the editor asks this port for nothing. */
+  readonly unavailable?: string
   list(input: { readonly projectId: string }, options: EditorRequestOptions): Promise<EditorDataAnswer>
   name(input: { readonly projectId: string; readonly input: unknown }): Promise<EditorDataAnswer>
   take(input: { readonly projectId: string; readonly input: unknown }): Promise<EditorDataAnswer>

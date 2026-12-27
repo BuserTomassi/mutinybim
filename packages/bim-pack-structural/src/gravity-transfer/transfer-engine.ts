@@ -73,6 +73,9 @@ export interface SpanNode {
   readonly allToA?: boolean;
   /** Its end reactions are concentrated loads on what carries them (a girder, a header, a ridge beam). */
   readonly concentrated?: boolean;
+  /** Its plies' framing keys, and their width together, for what connects to it. */
+  readonly keys?: readonly string[];
+  readonly widthMm?: number;
 }
 
 export interface WallNode {

@@ -518,13 +518,13 @@ export default defineScript({
 
 ## equipment.hostOnLinkedWall
 
-Snap existing parts to the nearest wall face in a specific linked IFC instance. Use linkedModelId from ctx.model.linkedWalls(), optional wall globalId, toward for room side, and maxDistance (default 1500 mm). Keeps each ID and height. Stores a linked_wall_face snapshot. Review and rehost after a link update. Check openings and field clearances separately.
+Snap existing parts to the nearest wall face in a specific linked IFC instance. Use linkedModelId from ctx.model.linkedWalls(), optional wall globalId, toward for room side, and maxDistance (default 1500 mm). Keeps each ID and height. Stores a linked_wall_face snapshot. A part seated there is no hard or soft clash with that wall while its body stays between the wall's faces, ends, base and top. A body that comes out of the wall is a hard clash, and so is a recessed one that is off the face or whose wall moved. Review and rehost after a link update. Check openings and field clearances separately. See example linked-wall-receptacle.
 
 ```ts
 hostOnLinkedWall(ctx: ScriptContext, partIds: string | readonly string[], opts: { linkedModelId: string; globalId?: string; toward?: PlanPoint; maxDistance?: Measure }): readonly { partId: string; linkedModelId: string; globalId: string; side: 1 | -1; stationMm: number; distanceMm: number }[]
 ```
 
-Topics: linked wall, IFC wall, snap outlet, rehost, linked wall face, receptacle, switch, mount existing parts, linked_wall_face, hostOnLinkedWall
+Topics: linked wall, IFC wall, snap outlet, rehost, linked wall face, receptacle, switch, mount existing parts, linked_wall_face, hostOnLinkedWall, linked host clash, clash with its own linked wall
 
 <details><summary>Example script</summary>
 

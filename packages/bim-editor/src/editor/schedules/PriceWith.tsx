@@ -49,6 +49,7 @@ type CompareState =
 
 const NOT_PRICED = '__not_priced__'
 const ALL_PHASES = '__all_phases__'
+const phaseOption = (id: string) => `phase:${id}`
 
 function stageName(model: ModelState, stageId: string | null): string {
   if (stageId === null) return 'No stage'
@@ -85,7 +86,7 @@ export function PriceWith({
   const [pickedPhase, setPickedPhase] = useState(ALL_PHASES)
   const phases = useMemo(() => (model ? phasesWithWork(model) : []), [model])
   // A phase deleted while it was picked goes back to all of them.
-  const phaseId = phases.some((p) => p.id === pickedPhase) ? pickedPhase : undefined
+  const phaseId = phases.find((p) => phaseOption(p.id) === pickedPhase)?.id
   const pickPhase = useCallback((id: string) => {
     setPickedPhase(id)
     // A pinned total covers the phase it was pinned for.
@@ -159,11 +160,11 @@ export function PriceWith({
   }, [compare, model, phaseId])
 
   const integrityAudit = useMemo((): PricingIntegrityAudit | null => {
-    if (!baseline || !model) return null
+    if (!baseline || !model || baseline.phaseId !== phaseId) return null
     try {
       if (picked.kind === 'ready') {
         const source = priceBookCostSource(picked.readable)
-        return auditPricingIntegrity(model, baseline, { sources: [source], sourceId: source.id, reader: picked.readable.readerCompany.organizationId, phaseId })
+        return auditPricingIntegrity(model, baseline, { sources: [source], sourceId: source.id, reader: picked.readable.readerCompany.organizationId })
       }
       return auditPricingIntegrity(model, baseline)
     } catch (err) {
@@ -223,7 +224,7 @@ export function PriceWith({
               </SelectContent>
             </Select>
             {phases.length >= 2 && (
-              <Select value={phaseId ?? ALL_PHASES} onValueChange={pickPhase}>
+              <Select value={phaseId === undefined ? ALL_PHASES : pickedPhase} onValueChange={pickPhase}>
                 <SelectTrigger className="w-56" aria-label="Phase to price" data-testid="price-with-phase">
                   <SelectValue />
                 </SelectTrigger>
@@ -231,7 +232,7 @@ export function PriceWith({
                   <SelectGroup>
                     <SelectItem value={ALL_PHASES}>All phases after Existing</SelectItem>
                     {phases.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
+                      <SelectItem key={p.id} value={phaseOption(p.id)}>
                         {p.name} only
                       </SelectItem>
                     ))}
@@ -248,7 +249,7 @@ export function PriceWith({
             {picked.kind === 'ready' && priced?.ok && (
               <Button size="sm" variant="outline" onClick={pinBaseline} data-testid="price-with-pin-baseline">
                 <ShieldCheck className="mr-1.5 size-3.5" aria-hidden />
-                {baseline ? 'Refresh pricing baseline' : 'Pin pricing baseline'}
+                {baseline && baseline.phaseId === phaseId ? 'Refresh pricing baseline' : 'Pin pricing baseline'}
               </Button>
             )}
           </>

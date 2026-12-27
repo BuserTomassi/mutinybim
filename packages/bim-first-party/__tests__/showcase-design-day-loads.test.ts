@@ -48,10 +48,12 @@ describe("Showcase M-301: design-day loads worked from the model", () => {
     // 137 W = 467 Btu/h, over 1.05 × 20 °F = 22 CFM less: 2,222 CFM.
     // Design people, whole and rounded up: 102 and 202 −0.63 each, 103 and 203 +0.76 each, 105 +0.66, 201 +0.10.
     // 0.92 × 70.0 + 0.10 × 68.6 = 71 W = 244 Btu/h, over 21 = 12 CFM more: 2,234 CFM.
-    expect(coil).toContain("RTU-1 Room sum / Scheduled | 2,234 / 2,000 | CFM");
-    // The rooms differ in use and density, so each is a ventilation zone of its own. Vou 303, Xs = 303 / 2,234 = 0.136.
-    // 201 takes 118 of its 617 CFM, 0.191: Ev = 1 + 0.136 − 0.191 = 0.945, and 303 / 0.945 = 321 CFM.
-    expect(coil).toContain("Vot / Scheduled OA | 321 / 400 | CFM");
+    // Including sun through the full exterior curtain glass changes only 103 (net of
+    // its door) and 104 (south and east), adding 850 CFM at their sensible peaks.
+    expect(coil).toContain("RTU-1 Room sum / Scheduled | 3,084 / 2,000 | CFM");
+    // 303 CFM uncorrected outdoor air / 3,084 supply = 0.0983. The critical conference
+    // room takes 118 of 617 CFM, 0.191: Ev = 1 + 0.0983 − 0.191 = 0.907, giving 334 CFM.
+    expect(coil).toContain("Vot / Scheduled OA | 334 / 400 | CFM");
     expect(coil).toContain("room airflow exceeds RTU-1 scheduled supply");
     expect(coil).toContain("HYPOTHETICAL COIL • RETURN + RAW OUTDOOR AIR • NO RECOVERY");
     expect(coil).toContain("400 CFM OA only • Do not add to coil");
