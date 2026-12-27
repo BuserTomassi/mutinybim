@@ -29,17 +29,17 @@ const LEAST_M = 2;
  * allows: a small house is one, a packed plant room several. Pieces keep their
  * order. Grows with the pieces.
  */
-export function bySquare(pieces: readonly Piece[], most = MOST): Piece[][] {
+export function bySquare<P extends { readonly solid: Pick<Solid, "center"> }>(pieces: readonly P[], most = MOST): P[][] {
   let half = LEAST_M;
   for (const { solid: { center } } of pieces) while (half < Math.max(Math.abs(center[0]), Math.abs(center[2]))) half *= 2;
-  const out: Piece[][] = [];
-  const split = (list: Piece[], x: number, z: number, r: number): void => {
+  const out: P[][] = [];
+  const split = (list: P[], x: number, z: number, r: number): void => {
     if (list.length === 0) return;
     if (list.length <= most || r <= LEAST_M / 2) {
       out.push(list);
       return;
     }
-    const quarters: [Piece[], Piece[], Piece[], Piece[]] = [[], [], [], []];
+    const quarters: [P[], P[], P[], P[]] = [[], [], [], []];
     for (const piece of list) quarters[((piece.solid.center[0] < x ? 0 : 1) + (piece.solid.center[2] < z ? 0 : 2)) as 0 | 1 | 2 | 3].push(piece);
     quarters.forEach((quarter, i) => split(quarter, x + (i % 2 ? r : -r) / 2, z + (i > 1 ? r : -r) / 2, r / 2));
   };
@@ -283,6 +283,7 @@ function middleOf(pieces: readonly Piece[]): THREE.Vector3 {
 export class SolidBatch extends PieceBatch {
   readonly solids: readonly Solid[];
   readonly edges: BatchEdges | null;
+  private readonly hidden = new Set<number>();
   /** Leave a solid out of a shadow map in which its shadow would be too thin to see. */
   leaveOutThin = false;
   private readonly breadths: Float32Array;
@@ -311,6 +312,13 @@ export class SolidBatch extends PieceBatch {
   showPiece(piece: number, shown: boolean): void {
     this.setVisibleAt(piece, shown);
     this.edges?.setVisibleAt(piece, shown);
+    if (shown) this.hidden.delete(piece);
+    else this.hidden.add(piece);
+  }
+
+  /** Draw every piece again. Costs what was hidden. */
+  showAll(): void {
+    for (const piece of this.hidden) this.showPiece(piece, true);
   }
 
   override raycast(raycaster: THREE.Raycaster, hits: THREE.Intersection[]): void {

@@ -14,7 +14,7 @@ import { componentHeightRefusal, keepsOwnHeight, roundedComponentHeightMm, store
 import { withPackParameters, yieldingValueRefusal } from "../fields/pack-parameters";
 import { PACK_PARAMETER_KEY, PARAM_TEXT_DEFAULT_MAX, PARAM_TEXT_LONG_MAX, PARTS_LONG_TEXT_VALUES_FEATURE, PARTS_PACK_VALUES_FEATURE } from "../parts";
 import { KEYNOTE_FIELD } from "../annotation/keynotes";
-import { isKernelMaterialValueKey, validateKernelMaterialValue } from "../materials";
+import { glazingMaterialProblem, isKernelMaterialValueKey, validateKernelMaterialValue } from "../materials";
 import { runLabel } from "../routing/run-label";
 import type { RunFitting } from "../routing/types";
 import { applyTextReplaces, textReplaceOpsSchema } from "../annotation/text-patch";
@@ -1013,8 +1013,8 @@ function createElementType(reader: TrackedReader, working: Record<string, BimEle
     const why = classRefusal(command.classId, type);
     if (why) refuse("invalid_value", why);
   }
-  const useWhy = useSettingsProblem(command.values);
-  if (useWhy) refuse("invalid_value", useWhy);
+  const why = useSettingsProblem(command.values) ?? glazingMaterialProblem(reader.model.elements, command.values);
+  if (why) refuse("invalid_value", why);
   working[id] = command.classId !== undefined ? { ...type, classId: command.classId } : type;
   return finish(reader, working, [id], [], () => [], { summary: [`Made the type ${command.name}`] });
 }
@@ -1253,7 +1253,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
             }
             merged[k] = applyTextReplaces(cur, ops, `${el.id}.${k}`, [el.id]);
           }
-          const useWhy = useSettingsRefusal(el, merged, model.elements);
+          const useWhy = useSettingsRefusal(el, merged, model.elements) ?? glazingMaterialProblem(model.elements, merged);
           if (useWhy) refuse("invalid_value", useWhy, [el.id]);
           const why = yieldingValueRefusal(isCoreElement(el) || isClassifiedElement(el) ? elementName(el) : el.id, existingValues, merged);
           if (why) refuse("invalid_value", why, [el.id]);

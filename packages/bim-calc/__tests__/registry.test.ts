@@ -179,6 +179,9 @@ describe("the catalogue", () => {
       "struct.w_beam_strength_model",
       "struct.wall_footing",
       "struct.wood_beam",
+      // Bearing and dowel-type connections, NDS 2018 only.
+      "struct.wood_bearing",
+      "struct.wood_connection",
       // Wood floor members, from the floor framing, NDS 2018 only.
       "struct.wood_floor_member",
       // Wood header selection and stud compression, NDS 2018 only, from the project's NDS Code of Record.

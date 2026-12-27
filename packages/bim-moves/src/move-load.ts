@@ -301,7 +301,7 @@ export function loadReader(model: ModelState, read: ReturnType<typeof bodyReader
   };
 }
 
-/** The forks of a part to drive, as Moves reads them. Null when it has none, or they can't be read exactly. */
+/** The forks of a part to drive, as Moves reads them. Null when it has none, or they can't be read exactly. The rest of the part may be drawn in any way. */
 export function openForks({ model, part, definition, drive, poseMat, solidsOf, loadIn }: {
   readonly model: ModelState; readonly part: PartInstance; readonly definition: PartTypeDefinition; readonly drive: PartDrive;
   /** Carries what stands where the truck was placed to where it is. */
@@ -312,7 +312,7 @@ export function openForks({ model, part, definition, drive, poseMat, solidsOf, l
 }): (DriveForks & { readonly onForks: (values: Values, at: Mat4Tuple) => Mat4Tuple | null }) | null {
   const { forks } = drive;
   const pose = forks && partPoser(definition, "fine", part.values);
-  const held = pose && definition.model ? moveHeldPieces(model, part, definition)?.filter((piece) => piece.body === forks.body) : null;
+  const held = pose && definition.model ? moveHeldPieces(model, part, definition, new Set([forks.body])) : null;
   const now = pose?.(part.values)?.find(({ id }) => id === forks?.body);
   if (!pose || !forks || !held?.length || !now || held.some(({ round }) => round)) return null;
   const place = placeOf(model, part);

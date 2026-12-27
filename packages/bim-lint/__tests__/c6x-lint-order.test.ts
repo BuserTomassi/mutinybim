@@ -22,8 +22,8 @@ const ADDED_STRUCTURE_1226 = ["struct.member_clash", "struct.bearing_length", "s
 
 /** Structural's base plate and anchor rod assembly checks: an error rule and a warning rule under their own ids, unranked, after the column head contact check. */
 const ADDED_ANCHOR_ASSEMBLY = ["struct.anchor_assembly_geometry", "struct.anchor_assembly_review"];
-// Wood framing: the Structural pack's wall, floor and roof framing checks, then its gravity transfer checks, after the anchor assembly ones.
-const ADDED_WALL_FRAMING = ["struct.wall_framing_inputs", "struct.wall_framing_review", "struct.wood_design_review", "struct.floor_framing_inputs", "struct.floor_framing_review", "struct.floor_framing_clash", "struct.roof_framing_inputs", "struct.roof_framing_review", "struct.roof_framing_clash", "struct.gravity_transfer_path", "struct.gravity_transfer_review", "struct.gravity_transfer_coordination", "struct.lateral_load_path", "struct.lateral_review", "struct.lateral_coordination"];
+// Wood framing: the Structural pack's wall, floor and roof framing checks, then its load path, connector and fire blocking checks, after the anchor assembly ones.
+const ADDED_WALL_FRAMING = ["struct.wall_framing_inputs", "struct.wall_framing_review", "struct.wood_design_review", "struct.floor_framing_inputs", "struct.floor_framing_review", "struct.floor_framing_clash", "struct.roof_framing_inputs", "struct.roof_framing_review", "struct.roof_framing_clash", "struct.gravity_transfer_path", "struct.gravity_transfer_review", "struct.gravity_transfer_coordination", "struct.lateral_load_path", "struct.lateral_review", "struct.lateral_coordination", "struct.wood_connector_check", "struct.wood_connector_review", "struct.fire_blocking_inputs", "struct.fire_blocking_review", "struct.fire_blocking_services", "struct.wall_bracing_inputs", "struct.wall_bracing_length", "struct.framing_cut_limits", "struct.framing_cut_review"];
 
 /** Plumbing WS-2 (#206) clear-water, backflow taxonomy and code lint rules (IPC 604.8 / 607.3 / 608 / 803.2 / 903.5 / 1003.3, IFGC 402.4 / 408.4 / 501.2). */
 const ADDED_PLUMBING_WS2 = [
@@ -187,8 +187,8 @@ describe("c6x-lint-order", () => {
     // without changing the historical fixture or relaxing the other fields.
     const expected = WITH_LOST_ANCHOR.map((row): Row => {
       // A framing part through a roof or an exterior wall, any part through a roof, and what stands in a wall's studs.
-      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 7, row[4], row[5]];
-      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 6, row[4], row[5]];
+      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 8, row[4], row[5]];
+      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 7, row[4], row[5]];
       if (row[0] === "clearance-intrusion") return [row[0], row[1], row[2], 3, row[4], "Something inside a part's clearance or an opening's fixed keep-out zone"];
       if (row[0] === "outside-building") return [row[0], row[1], row[2], 6, ["wall", "room", "space"], row[5]];
       if (row[0] === "no-host") return [row[0], row[1], row[2], 3, ["ceiling", "organization"], "A device made for a ceiling, or an air terminal, that is above the ceiling or has no ceiling, slab or roof at its height"];
@@ -287,8 +287,8 @@ describe("c6x-lint-order", () => {
     const rules = activeLintRules();
     const door = rules.filter((r) => ADDED_DOOR_CLEARANCE.includes(r.id));
     expect(door.map((r) => [r.id, r.severity, r.pack, r.version, lintRuleRank(r)])).toEqual([
-      ["architecture.door_clearance", "warning", "architecture", 3, 1296],
-      ["architecture.exterior_door_landing", "error", "architecture", 3, 1296],
+      ["architecture.door_clearance", "warning", "architecture", 4, 1296],
+      ["architecture.exterior_door_landing", "error", "architecture", 4, 1296],
     ]);
     expect(rules.findIndex((r) => r.id === "architecture.stair_arrival")).toBeLessThan(rules.indexOf(door[0]!));
   });

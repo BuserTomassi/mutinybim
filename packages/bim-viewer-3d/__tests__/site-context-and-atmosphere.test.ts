@@ -49,6 +49,7 @@ import {
   SiteContextRenderer,
   isSafeSiteImageryUri,
 } from "../src/site-context";
+import { KeptDraws } from "../src/kept-draws";
 
 function emptyModel(modelId = "site-context-test"): ModelState {
   return { modelId, revision: 0 as ModelState["revision"], elements: {}, connections: [], settings: DEFAULT_SETTINGS };
@@ -396,7 +397,7 @@ describe("SiteContextRenderer", () => {
       palette: { edge: new THREE.LineBasicMaterial() }, references: new Map(), fragments: { update: noop, models: { materials: { list: new Map() } } }, walk: { stop: noop },
       releaseCameraMode: noop, setPlanCategoriesVisible: noop, applyClipping: noop, placeMarkers: noop,
       nativeRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), nativeEntries: [], nativeEntriesByElement: new Map(),
-      piecesByElement: new Map(), authoredLevels: null,
+      piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(), authoredLevels: null,
       markPlanFootprintsStale: noop, drawHighlight: noop, drawOverlay: noop, drawPlanSymbols: noop,
       drawCadUnderlays: noop, invalidateShadows: noop, refreshOrbitFallback: noop,
     });

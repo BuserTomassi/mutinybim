@@ -75,7 +75,7 @@ export interface Drawing extends Pick<WalkPlayHost, "hide" | "partIdOf"> {
   drawnNear(x: number, z: number, reach: number): Iterable<string>;
 }
 /** The forklift at the origin facing +y with someone in it, and things placed round it. */
-export function yard(things: Record<string, Thing>, { guarded = true, ride = true, floorHalf = 40, slopeDeg = 0, among = false, drawnBy }: { guarded?: boolean; ride?: boolean; floorHalf?: number; slopeDeg?: number; /** Others go on, each with a keyboard of their own. */ among?: boolean; drawnBy?: (walk: GameWalkController) => Drawing } = {}) {
+export function yard(things: Record<string, Thing>, { truck = typeIn("TRUCK-1"), guarded = true, ride = true, floorHalf = 40, slopeDeg = 0, among = false, drawnBy }: { /** What is driven instead of TRUCK-1. */ truck?: PartTypeDefinition; guarded?: boolean; ride?: boolean; floorHalf?: number; slopeDeg?: number; /** Others go on, each with a keyboard of their own. */ among?: boolean; drawnBy?: (walk: GameWalkController) => Drawing } = {}) {
   if (!among) stopAll();
   const keyboard = new EventTarget();
   const focus = () => Object.defineProperty(globalThis, "window", { value: keyboard, configurable: true });
@@ -87,7 +87,7 @@ export function yard(things: Record<string, Thing>, { guarded = true, ride = tru
     model = result.model;
   };
   run({ type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 });
-  run({ type: "place_part", partId: "truck", typeId: "truck-type", partType: typeIn("TRUCK-1"), levelId: "L1", position: { x: 0, y: 0 }, mark: "TRUCK-1" });
+  run({ type: "place_part", partId: "truck", typeId: "truck-type", partType: truck, levelId: "L1", position: { x: 0, y: 0 }, mark: "TRUCK-1" });
   for (const [mark, { at: [x, y, z = 0], type, deg = 0 }] of Object.entries(things)) run({ type: "place_part", partId: mark.toLowerCase(), typeId: `${mark}-type`, partType: type, levelId: "L1", position: { x, y }, offsetMm: z, rotationDeg: deg, mark });
 
   const still = new THREE.Group();
@@ -177,5 +177,22 @@ export function yard(things: Record<string, Thing>, { guarded = true, ride = tru
   };
 }
 
+/** TRUCK-1 with a six-sided piece, which Moves can't read: a beacon on its roof from 2,210 to 2,500 high and 96 behind its middle at most, or a boss between its forks. */
+export function curvedTruck(on: "roof" | "forks"): PartTypeDefinition {
+  const type = typeIn("TRUCK-1"), { model } = type;
+  if (model?.schema !== 3) throw new Error("the truck should have bodies");
+  const [middle, radius, start, end] = on === "roof" ? [-200, 120, 2210, 2500] : [1200, 60, 55, 90];
+  const corners = [0, 1, 2, 3, 4, 5].map((i) => ({ id: `hex_${i}`, u: radius * Math.cos((i * Math.PI) / 3), v: middle + radius * Math.sin((i * Math.PI) / 3) }));
+  return {
+    ...type,
+    model: {
+      ...model,
+      sketches: [...model.sketches, { id: "hex", name: "Hex", plane: "base", points: corners, entities: corners.map((_, i) => ({ kind: "line" as const, id: `hex_e${i}`, a: `hex_${i}`, b: `hex_${(i + 1) % 6}` })), constraints: corners.map(({ id, u, v }) => ({ kind: "fix" as const, point: id, u, v })) }],
+      profiles: [...model.profiles, { id: "hex_p", name: "Hex", sketch: "hex", outer: { edges: corners.map((_, i) => `hex_e${i}`) } }],
+      features: [...model.features, { kind: "extrude", id: "hex_s", name: "Hex", operation: "join", profile: "hex_p", start, end }],
+      bodies: model.bodies.map((body) => (on === "forks" && body.id === "forks" ? { ...body, features: [...body.features, "hex_s"] } : body)),
+    },
+  };
+}
 /** One pallet with its near face 3,500 ahead: the forks are 85% through at 2,350, and its face meets the carriage at 2,570. */
 export const ONE = { "LOAD-1": { at: [0, 4000] as const, type: PALLET } };

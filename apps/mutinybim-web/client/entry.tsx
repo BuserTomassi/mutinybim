@@ -8,7 +8,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } 
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
-import { Badge, Button, Card, CardDescription, CardTitle, MutinyThemeProvider, Spinner, Textarea, isMutinyColorScheme, useMutinyPortalContainer, type ColorSchemeAdapter, type MutinyColorScheme } from '@permitzip/bim-ui'
+import { Button, Card, CardDescription, CardTitle, MutinyThemeProvider, Spinner, Textarea, isMutinyColorScheme, useMutinyPortalContainer, type ColorSchemeAdapter, type MutinyColorScheme } from '@permitzip/bim-ui'
 import { Ellipsis, Sparkles } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@permitzip/bim-editor/ui/dropdown-menu'
 import { listDrawingFiles } from './drawing-files'
@@ -19,7 +19,7 @@ import { uploadFile } from './upload'
 import { meetingRelay } from './meeting-relay'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
 import { EditorHostProvider } from '@permitzip/bim-editor/host'
-import { editorIfcExport, meetingVoiceWorker } from '../../../packages/bim-editor/demo/browser-exports'
+import { editorIfcExport, meetingVoiceWorker, paintPatternsBesidePage } from '../../../packages/bim-editor/demo/browser-exports'
 import { createLocalEditorHost, createLocalShellHost } from '@permitzip/bim-editor/host/local'
 import { PortalContainerProvider } from '@permitzip/bim-editor/ui/overlay-boundary'
 import { TooltipProvider } from '@permitzip/bim-editor/ui/tooltip'
@@ -29,6 +29,7 @@ import { pageBuildPort } from '../../../packages/bim-editor/demo/page-build'
 import { registerOptInAddOns } from '../../../packages/bim-editor/demo/opt-in-addons'
 
 registerOptInAddOns()
+paintPatternsBesidePage()
 import { AiError, providerName, readAiSettings } from './ai'
 import { askAboutModel } from './ask-model'
 import { ApprovalNotices } from './ApprovalNotices'
@@ -49,6 +50,8 @@ interface PageData {
   readonly reviewsEnabled?: boolean
   /** owner, edit or view (view: the model server refuses edits). */
   readonly access: 'owner' | 'edit' | 'view'
+  /** They may review merges: that goes by their access to the model, whatever they may do on the copy that is open. */
+  readonly mergeReviews: boolean
   /** Whose model it is, when it was shared with this person. */
   readonly owner: string | null
   readonly colorScheme: MutinyColorScheme
@@ -76,6 +79,7 @@ function readPageData(): PageData {
     uploads: p.uploads === true,
     reviewsEnabled: p.reviewsEnabled === true,
     access,
+    mergeReviews: p.mergeReviews === true,
     owner: typeof p.owner === 'string' ? p.owner : null,
     colorScheme: isMutinyColorScheme(p.colorScheme) ? p.colorScheme : 'system',
   }
@@ -142,8 +146,8 @@ const host = {
     ...(data.access === 'owner' ? { guestLink: hostedGuestLink(data.modelId) } : {}),
     approvals,
     assistantConnected,
-    responsibilities: hostedResponsibilities(data.modelId, data.userId),
-    ...(data.access === 'view' ? {} : { pullRequests: hostedPullRequests(data.modelId, data.userId) }),
+    responsibilities: hostedResponsibilities(data.modelId, data.userId, fetch, data.mergeReviews),
+    ...(!data.mergeReviews ? {} : { pullRequests: hostedPullRequests(data.modelId, data.userId) }),
   },
   shell: createLocalShellHost({ connectAgentHref: '/connect' }),
   capabilities: { ...localHost.capabilities, hostName: 'MutinyBIM' },
@@ -305,7 +309,6 @@ function HostedBar({ activeCopy, onComparison }: { readonly activeCopy: ActiveCo
           {data.quoteLabel && <DropdownMenuItem asChild><a href={`/quote?model=${encodeURIComponent(data.modelId)}`}>{data.quoteLabel}</a></DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {data.access === 'view' && <Badge variant="secondary" title="The owner shared this model to view. Edits are refused.">View only</Badge>}
       {data.reviewsEnabled ? <Reviews onComparison={onComparison} activeCopy={activeCopy} router={host.router} modelId={data.modelId} modelName={data.modelName} userId={data.userId} onOpen={close} /> : null}
       <Button type="button" variant={askOpen ? 'outline' : 'default'} size="sm" onClick={() => setAskOpen((v) => !v)} aria-expanded={askOpen}>
         <Sparkles aria-hidden /> Ask AI

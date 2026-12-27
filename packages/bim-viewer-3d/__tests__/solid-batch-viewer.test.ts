@@ -15,12 +15,13 @@ import { exportThreeSceneToGlb } from "../src/realistic-pipeline";
 import { SolidBatch } from "../src/solid-batch";
 import { ModelViewer3D } from "../src/viewer";
 import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 installFirstPartyAddOns();
 
 const COUNT = 4100;
 
-function building() {
+function building(count = COUNT) {
   const m = twoLevels("many-parts");
   const elements: Record<string, BimElement> = { ...m.head.elements };
   const type = asElementId("bracket");
@@ -32,7 +33,7 @@ function building() {
       geometry: [{ kind: "extrusion", profile, z: 0, height: 90 }], symbol: [], tagFields: ["mark"], source: { kind: "authored" },
     },
   } as unknown as BimElement;
-  for (let i = 0; i < COUNT; i++) {
+  for (let i = 0; i < count; i++) {
     const id = asElementId(`p${i}`);
     elements[id] = { id, version: 1, authoredRev: {}, kind: "part", typeId: type, levelId: "L1", partition: { level: "L1" }, position: { x: (i % 64) * 500, y: Math.floor(i / 64) * 500 }, offsetMm: 0, rotationDeg: 0, mark: "", values: {} } as unknown as BimElement;
   }
@@ -46,7 +47,7 @@ function viewer(options: { groupSolids?: boolean } = {}) {
   const material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     options, nativeRoot, selectedRoot: new THREE.Group(), groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d",
-    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(), materials: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(), materials: new Map(),
     material: () => material, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop, invalidateShadows: noop, refreshOrbitFallback: noop,
@@ -137,6 +138,83 @@ it.each([10, 60])("works out only the edited shape's outline after an edit, with
   } finally {
     worked.mockRestore();
   }
+});
+
+/** Everything the scene shows, in order, as plain values. */
+function picture(root: THREE.Group) {
+  const numbers = (shape: THREE.BufferGeometry) => Object.values(shape.attributes).map((attribute) => Array.from(attribute.array).reduce((sum, value) => Math.imul(sum, 31) + Math.round(value * 1e4), 7));
+  return root.children.map((child) => {
+    const lines = child.children.map((line) => (line instanceof THREE.LineSegments ? numbers(line.geometry as THREE.BufferGeometry) : []));
+    if (child instanceof SolidBatch) return { at: child.matrix.toArray(), lines, pieces: child.solids.map((s, i) => [s.elementId, child.getVisibleAt(i), child.getMatrixAt(i, new THREE.Matrix4()).toArray(), numbers(child.shapeOf(i))]) };
+    return { at: child.matrix.toArray(), lines, id: child.userData.elementId as string, shown: child.visible, shape: child instanceof THREE.Mesh ? numbers(child.geometry as THREE.BufferGeometry) : [] };
+  });
+}
+
+it.each([100, 10_000])("makes only what an edit touches in a model of %i parts, and shows what a fresh page shows", (count) => {
+  const { view, nativeRoot, find } = viewer();
+  const w = twoLevels("walls");
+  w.ok({ type: "create_element", elementId: "wall", kind: "wall", levelId: "L1", placement: { kind: "line", start: { x: 0, y: -4000 }, end: { x: 6000, y: -4000 } } });
+  const start = building(count);
+  const elements: Record<string, BimElement> = { ...start.elements, ...w.head.elements };
+  const show = (next: typeof elements) => {
+    const before = new Set(nativeRoot.children);
+    const freed = jest.fn();
+    for (const child of before) if (child instanceof THREE.Mesh) (child.geometry as THREE.BufferGeometry).addEventListener("dispose", freed);
+    view.setAuthored({ ...start, elements: next });
+    const made = nativeRoot.children.filter((child) => !before.has(child));
+    const after = new Set(nativeRoot.children);
+    const pieces = made.reduce((sum, child) => sum + (child instanceof SolidBatch ? child.solids.length : 1), 0);
+    return { made: made.length, pieces, gone: [...before].filter((child) => !after.has(child)).length, freed: freed.mock.calls.length };
+  };
+  const moved = (id: string, x: number, y: number) => {
+    const part = elements[id];
+    if (part?.kind !== "part") throw new Error("a part should stand there");
+    return { [id]: { ...part, version: part.version + 1, position: { x, y } } };
+  };
+  const whole = show(elements);
+  expect(whole.made).toBe(nativeRoot.children.length);
+  // The wall is worked out again at every edit, and comes out the same.
+  expect(JSON.stringify(picture(nativeRoot))).toContain('"wall"');
+  expect(show({ ...elements })).toEqual({ made: 0, pieces: 0, gone: 0, freed: 0 });
+
+  // From one end of the building to the other: at most the group it leaves and the one it joins, which may be full and split in four.
+  const next = { ...elements, ...moved("p5", 20_000, 700) };
+  find.hidePartForPreview("p6");
+  const edit = show(next);
+  expect(edit.made).toBeLessThanOrEqual(5);
+  expect(edit.pieces).toBeLessThanOrEqual(2 * 257);
+  // Parts drawn alone share their shape, so it stays on the graphics card for the others.
+  // A group says it twice, once for itself.
+  expect(edit.freed).toBe(count === 100 ? 0 : 2 * edit.gone);
+  const { p7: taken, ...fewer } = next;
+  expect(taken).toBeDefined();
+  expect(show(fewer).pieces).toBeLessThanOrEqual(256);
+  // A whole building drawn from nothing looks just like it, with what a preview had hidden back in sight.
+  const fresh = viewer();
+  fresh.view.setAuthored({ ...start, elements: fewer });
+  expect(picture(nativeRoot)).toEqual(picture(fresh.nativeRoot));
+  // Undo.
+  expect(show(next).pieces).toBeLessThanOrEqual(257);
+  expect(show(elements).pieces).toBeLessThanOrEqual(2 * 257);
+});
+
+it("takes a new finish, and an edit that only changes one number of a wall", () => {
+  const { view, nativeRoot } = viewer();
+  const w = twoLevels("wall");
+  w.ok({ type: "create_element", elementId: "wall", kind: "wall", levelId: "L1", placement: { kind: "line", start: { x: 0, y: 0 }, end: { x: 6000, y: 0 } } });
+  view.setAuthored(w.head);
+  const [first] = nativeRoot.children;
+  view.setAuthored({ ...w.head });
+  expect(nativeRoot.children[0]).toBe(first);
+  const blue = new THREE.MeshStandardMaterial({ color: "blue" });
+  Object.assign(view, { material: () => blue });
+  view.setAuthored({ ...w.head });
+  const [painted] = nativeRoot.children;
+  expect(painted instanceof THREE.Mesh && painted.material).toBe(blue);
+  const wall = w.head.elements[asElementId("wall")];
+  if (wall?.kind !== "wall") throw new Error("a wall should be drawn");
+  view.setAuthored({ ...w.head, elements: { ...w.head.elements, wall: { ...wall, end: { x: 6001, y: 0 } } } });
+  expect(nativeRoot.children[0]).not.toBe(painted);
 });
 
 it("draws them one by one where groups are turned off", () => {

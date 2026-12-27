@@ -51,7 +51,8 @@ function truck(drive: PartDrive = HOW): PartTypeDefinition {
   return partDefinition("Test", {
     typeName: "Truck", category: "generic", typeParams: [], typeValues: {}, connectors: [], geometry: [], symbol: [], tagFields: ["mark"],
     instanceParams: [{ name: "lift", label: "Lift", kind: "length", unit: "mm", min: 0, max: 1500, default: 0 },
-      ...(wheels ? [{ name: "rolled", label: "Rolled", kind: "length" as const, unit: "mm" as const, min: 0, max: 1000, default: 0 }, { name: "steer", label: "Steered", kind: "angle" as const, min: -30, max: 30, default: 0 }] : [])],
+      ...(wheels ? [{ name: "rolled", label: "Rolled", kind: "length" as const, unit: "mm" as const, min: 0, max: 1000, default: 0 }, { name: "steer", label: "Steered", kind: "angle" as const, min: -30, max: 30, default: 0 }] : []),
+      ...(drive.controls?.some(({ stroke }) => stroke) ? [{ name: "pump", label: "Pump", kind: "angle" as const, min: 0, max: 360, default: 0 }] : [])],
     source: { kind: "builtin", libraryVersion: "test" }, behaviors: [{ kind: "drive", ...drive }],
     model: {
       schema: 3, id: "truck", referencePlanes: [], symbols: [], planDisplay: "model", types: [], closures: [],
@@ -147,6 +148,9 @@ function yard(obstacles: readonly THREE.Mesh[] = [], place: { readonly drive?: P
     build: (mesh: THREE.Mesh) => { world.push(mesh); },
     remove: () => { model = { ...model, elements: Object.fromEntries(Object.entries(model.elements).filter(([id]) => id !== "truck")) }; } };
 }
+
+/** Towed by someone at its back, their feet half a metre behind it, who pumps the forks up: a stroke for each 250 mm, four a second. */
+const TOWED: PartDrive = { ...HOW, onFoot: true, seat: { x: 0, y: -1500, z: 0 }, controls: [{ name: "Forks", param: "lift", perSecond: 1000, stroke: { param: "pump", per: 250 } }] };
 
 /** A bar beside the driver's middle, 1.1 m up and half a metre ahead of the seat. */
 const side = (x: number) => ({ kind: "bar", at: [x, 300, 1100] as [number, number, number], out: [0, 0, 1] as [number, number, number], along: [0, 1, 0] as [number, number, number], thicknessMm: 28 });
@@ -572,6 +576,113 @@ function driveOf12(): { readonly said: readonly (readonly WalkState[])[]; readon
   ben.use();
   return { ...out, off: wire([ben.play.said()]) };
 }
+
+describe("a part someone walks with", () => {
+  const pump = ({ play }: { readonly play: WalkPlay }) => Number(play.play.valuesOf("truck").pump ?? 0);
+  const taken = (obstacles: readonly THREE.Mesh[] = [], more: object = {}) => {
+    const it = yard(obstacles, { drive: TOWED, ...more });
+    it.use();
+    it.tick(0.5);
+    return it;
+  };
+
+  it("is a part type the model accepts", () => expect(partTypeIssues(truck(TOWED))).toEqual([]));
+
+  it("has them on the floor behind it, and lets go of them where they are", () => {
+    const { play, walk, camera, tick, use } = taken();
+    expect(camera.position.toArray().map((v) => Number(v.toFixed(2)))).toEqual([0, 1.65, 1.5]);
+    tick(1, "W");
+    const there = camera.position.clone();
+    expect(there.z).toBeLessThan(0.5);
+    tick(1, "Space");
+    const stopped = camera.position.clone();
+    use();
+    tick(0.1);
+    expect(play.driving()).toBeNull();
+    expect(walk.isRiding()).toBe(false);
+    expect(camera.position.distanceTo(stopped)).toBeLessThan(0.05);
+  });
+
+  it("stops for a wall behind them, a beam at their head and the end of the floor, which the part would clear", () => {
+    // Their back is 1.8 m behind its middle, and the part's is 1 m.
+    for (const [obstacles, floor] of [[[block([8, 3, 0.1], [0, 1.5, 3])], undefined], [[block([8, 0.2, 0.1], [0, 1.65, 3])], undefined], [[], [40, -17.3]]] as const) {
+      const { camera, tick } = taken(obstacles, floor ? { floor } : {});
+      tick(3, "S");
+      expect(camera.position.z).toBeGreaterThan(2.3);
+      expect(camera.position.z).toBeLessThan(2.72);
+    }
+  });
+
+  it("walks them up onto a slab the part is not on yet", () => {
+    const { camera, tick, where } = taken([block([8, 0.1, 6], [0, 0.05, 5.2])]);
+    tick(0.7, "S");
+    tick(1, "Space");
+    expect(camera.position.z).toBeGreaterThan(2.2);
+    expect(camera.position.y).toBeCloseTo(1.75, 2);
+    expect(where().min.y).toBeLessThan(0.15);
+  });
+
+  it("can't be taken where they would have no room to stand", () => {
+    const { play, walk, use, tick, camera } = yard([block([8, 3, 0.1], [0, 1.5, 1.6])], { drive: TOWED });
+    const before = camera.position.clone();
+    use();
+    tick(0.5);
+    expect(play.driving()).toBeNull();
+    expect(walk.isRiding()).toBe(false);
+    expect(camera.position.distanceTo(before)).toBeLessThan(0.05);
+  });
+
+  it("can't be taken while someone else stands at the handle, and can once they step away", () => {
+    const people = [new THREE.Vector3(0, 0, 1.5)];
+    const { play, walk, use, tick, camera } = yard([], { drive: TOWED, people });
+    const before = camera.position.clone();
+    use();
+    tick(0.5);
+    expect(play.driving()).toBeNull();
+    expect(walk.isRiding()).toBe(false);
+    expect(camera.position.distanceTo(before)).toBeLessThan(0.05);
+    // Beside it is close enough to talk, and out of the way.
+    people[0]?.set(0.8, 0, 1.5);
+    use();
+    tick(0.5);
+    expect(play.driving()).toBe("Truck");
+    expect(walk.isRiding()).toBe(true);
+  });
+
+  it("is pumped while its forks go up, for them and for whoever watches, and says nothing of it", () => {
+    const ana = taken();
+    const said = [wire([ana.play.said()])];
+    const seen: number[] = [];
+    for (let i = 0; i < 12; i++) { ana.tick(0.08, "R"); seen.push(pump(ana)); said.push(wire([ana.play.said()])); }
+    expect(seen.filter((at, i) => at < (seen[i - 1] ?? 0)).length).toBeGreaterThanOrEqual(3);
+    ana.tick(0.5);
+    expect(pump(ana)).toBe(0);
+    for (let i = 0; i < 6; i++) { ana.tick(0.08, "F"); expect(pump(ana)).toBe(0); }
+    expect(JSON.stringify(said)).not.toMatch(/pump/);
+
+    const ben = yard([], { drive: TOWED });
+    let most = 0;
+    for (const states of said) {
+      ben.play.hear(states, { connection: "ana", name: "Ana" });
+      ben.tick(0.08);
+      most = Math.max(most, pump(ben));
+    }
+    expect(most).toBeGreaterThan(90);
+    expect(ben.play.seatOf("ana")).toMatchObject({ standing: true, onFoot: true });
+    ben.tick(1.5);
+    expect(pump(ben)).toBe(0);
+    expect(ben.play.step(0.02, ben.walk, ben.camera)).toBe(false);
+  });
+
+  it("finishes the stroke it is in after they let go of it", () => {
+    const { tick, use, play } = taken();
+    tick(0.1, "R");
+    expect(pump({ play })).toBeGreaterThan(0);
+    use();
+    tick(0.5);
+    expect(pump({ play })).toBe(0);
+  });
+});
 
 describe("a part someone else in the walk drives", () => {
   it("rolls, turns and lifts smoothly to where they have it, with them in the seat", () => {

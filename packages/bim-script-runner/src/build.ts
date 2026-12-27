@@ -65,6 +65,9 @@ type Common = Parameters<typeof build>[0];
  * bundled as `require`.
  */
 export const SCRIPT_CHILD_BUNDLE = {
+  // The whole program shares the lookup heap. Shorten internal bindings
+  // while preserving the observable names the CAD reader relies on.
+  minifyIdentifiers: true,
   keepNames: true,
   loader: { ".wasm": "binary" },
   define: { "import.meta.url": JSON.stringify("file:///script-child.cjs") },

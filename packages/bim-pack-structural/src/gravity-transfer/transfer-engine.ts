@@ -73,6 +73,9 @@ export interface SpanNode {
   readonly allToA?: boolean;
   /** Its end reactions are concentrated loads on what carries them (a girder, a header, a ridge beam). */
   readonly concentrated?: boolean;
+  /** Its plies' framing keys, and their width together, for what connects to it. */
+  readonly keys?: readonly string[];
+  readonly widthMm?: number;
 }
 
 export interface WallNode {
@@ -86,6 +89,8 @@ export interface WallNode {
   readonly baseZ: number;
   readonly topZ: number;
   readonly thicknessMm: number;
+  /** How far its plates run on past `a` and `b`, mm: to the other wall's outside face at a corner. */
+  readonly reach?: readonly [number, number];
   /** Openings along it, mm from `a`, each spanned by a header from jamb to jamb. */
   readonly openings: readonly { readonly id: string; readonly label: string; readonly u0: number; readonly u1: number }[];
 }
@@ -442,7 +447,8 @@ export function solveTransfer(graph: TransferGraph, fmt: TransferFormat): Transf
 
   function landOnWall(n: WallNode, p: Packet) {
     const { s, length } = stationOn(n.a, n.b, p.at);
-    if (s < -WALL_END_SLACK_MM || s > length + WALL_END_SLACK_MM) {
+    const [before, past] = n.reach ?? [0, 0];
+    if (s < -before - WALL_END_SLACK_MM || s > length + past + WALL_END_SLACK_MM) {
       find(`end:${n.id}:${p.from}`, { code: "off-wall-end", severity: "warning", ids: [n.id, p.from], at: p.at, z: p.z, message: `${labelOf(p.from)} lands ${fmt.length(s < 0 ? -s : s - length)} past the end of wall ${n.label}: check that it bears on the wall.` });
     }
     const station = Math.min(Math.max(s, 0), length);

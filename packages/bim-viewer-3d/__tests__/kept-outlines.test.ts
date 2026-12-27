@@ -11,6 +11,7 @@ import * as edges from "../src/feature-edges";
 import { DEFAULT_ELEVATIONS } from "../src/native-geometry";
 import { ModelViewer3D } from "../src/viewer";
 import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 installFirstPartyAddOns();
 
@@ -21,7 +22,7 @@ function viewer() {
   const material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     nativeRoot, selectedRoot: new THREE.Group(), groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d",
-    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(),
+    nativeEntries: [], nativeEntriesByElement: new Map(), piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(),
     material: () => material, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop,
@@ -68,9 +69,9 @@ test.each([10, 60])("after an edit to a building of %i shapes, only what it touc
     };
     // The walls of a level are one shape.
     expect(calls(() => wall("w2", { x: 0, y: -2000 }, { x: 0, y: -6000 }))).toBe(1);
-    // The walls' again, and the floor's that changed.
-    expect(calls(() => { m.ok({ type: "delete_elements", ids: ["f3"], policy: "cascade" }); m.ok({ type: "create_element", elementId: "f3", kind: "slab", levelId: "L1", size: { thicknessMm: 150 }, placement: { kind: "area", outline: [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 0, y: 700 }] } }); })).toBe(2);
-    expect(calls(() => m.ok({ type: "delete_elements", ids: ["f4"], policy: "cascade" }))).toBe(1);
+    // The floor's that changed, and not the walls': they come out as they were.
+    expect(calls(() => { m.ok({ type: "delete_elements", ids: ["f3"], policy: "cascade" }); m.ok({ type: "create_element", elementId: "f3", kind: "slab", levelId: "L1", size: { thicknessMm: 150 }, placement: { kind: "area", outline: [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 0, y: 700 }] } }); })).toBe(1);
+    expect(calls(() => m.ok({ type: "delete_elements", ids: ["f4"], policy: "cascade" }))).toBe(0);
     // Every line is where it would be if it had been worked out now.
     expect(drawn()).toHaveLength(count);
     for (const { body, line } of drawn()) expect(lines(line)).toEqual(lines(real(body, 30)));

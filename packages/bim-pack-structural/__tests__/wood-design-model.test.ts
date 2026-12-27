@@ -292,7 +292,7 @@ describe("the project's NDS Code of Record", () => {
     const model = await framedWall("2024");
     const d = await header(model);
     expect(d.status).toBe("incomplete");
-    expect(d.missing.join(" ")).toMatch(/NDS 2024: struct\.wood_header_design has no verified calculation implementation\. The selected edition is recorded, not automatically calculated\. This release designs wood headers, studs, floor members and sawn roof members to NDS 2018 only/);
+    expect(d.missing.join(" ")).toMatch(/NDS 2024: struct\.wood_header_design has no verified calculation implementation\. The selected edition is recorded, not automatically calculated\. This release designs wood headers, studs, floor members, sawn roof members, connections and bearing to NDS 2018 only/);
     expect((await studs(model)).missing.join(" ")).toMatch(/NDS 2024: struct\.wood_stud has no verified/);
     const full = { ...d.input, nds: { edition: "2024", source_reference: "Test project NDS adoption record" } };
     expect(() => rawSave(model, full)).toThrow(/header design is incomplete, so it is not saved: nds: NDS 2024/);

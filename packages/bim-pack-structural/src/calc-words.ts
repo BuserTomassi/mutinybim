@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { formatter, PROFILE_METRIC_MM, toSI, type DisplayOverride, type Kind, type UnitCode } from "@permitzip/bim-units";
+import { formatter, PROFILE_METRIC_MM, toSI, PROFILE_US_FEET_INCHES, type DisplayOverride, type Kind, type UnitCode } from "@permitzip/bim-units";
 
 /**
  * Check wording in either unit system, for calcs whose equations are written
@@ -43,6 +43,14 @@ interface Metric {
 const decimals = (unit: UnitCode, digits: number): DisplayOverride => ({ unit, precision: { kind: "decimals", digits } });
 // Lengths under 100 mm (welds, holes, edge distances, plate thicknesses) keep a tenth of a millimetre.
 const millimetres = (si: number): DisplayOverride => decimals("mm", Math.abs(si) < 0.1 ? 1 : 0);
+
+/** Keep stock thicknesses, joints and kerfs to a thousandth of a millimetre.
+ * A whole-mm drawing dimension would turn a 1/8-inch saw kerf into 3 mm. */
+const stockMm = formatter("length", PROFILE_METRIC_MM, { ...decimals("mm", 3), trimZeros: true });
+const stockIn = formatter("length", PROFILE_US_FEET_INCHES, { unit: "in", format: "inches_fraction", precision: { kind: "fraction", denominator: 16 } });
+export function stockThickness(mm: number, units: WordSystem): string {
+  return (units === "metric" ? stockMm : stockIn)(toSI(mm, "mm"));
+}
 
 const METRIC: Readonly<Record<WordUnit, Metric>> = {
   in: { kind: "length", from: "in", display: millimetres },

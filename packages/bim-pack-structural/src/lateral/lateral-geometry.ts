@@ -67,6 +67,36 @@ export interface DiaphragmShape {
   readonly holes: readonly (readonly Vec2[])[];
 }
 
+/** How far out of line or square a side of a rectangle may be: drafting, not a shape. */
+const SQUARE_MM = 25.4;
+
+/**
+ * Why a diaphragm's plan is not one solid rectangle with its sides along x and y, or null where it is. Repeated
+ * corners and corners along a straight side don't count.
+ */
+export function notRectangular(shape: DiaphragmShape): string | null {
+  if (shape.holes.length) return "it has an opening through it";
+  let pts = shape.outline.filter((p, i, all) => { const q = all[(i + 1) % all.length] as Vec2; return Math.hypot(q.x - p.x, q.y - p.y) > 1; });
+  for (let i = 0; i < pts.length && pts.length > 3;) {
+    const a = pts[(i + pts.length - 1) % pts.length] as Vec2;
+    const p = pts[i] as Vec2;
+    const b = pts[(i + 1) % pts.length] as Vec2;
+    const off = Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / (Math.hypot(b.x - a.x, b.y - a.y) || 1);
+    if (off <= 1) { pts = pts.filter((_, k) => k !== i); i = 0; } else i++;
+  }
+  if (pts.length !== 4) return `its outline has ${pts.length} corners, not four`;
+  const sides = pts.map((p, i) => { const q = pts[(i + 1) % 4] as Vec2; return { x: q.x - p.x, y: q.y - p.y }; });
+  if (sides.every((s, i) => Math.min(Math.abs(s.x), Math.abs(s.y)) <= SQUARE_MM && (Math.abs(s.x) > Math.abs(s.y)) === (Math.abs((sides[(i + 2) % 4] as Vec2).x) > Math.abs((sides[(i + 2) % 4] as Vec2).y)))) return null;
+  const [a, b, c, d] = sides as [Vec2, Vec2, Vec2, Vec2];
+  // How far the end of the shorter of two sides is from the line of the other's direction.
+  const parallel = (u: Vec2, v: Vec2) => Math.abs(u.x * v.y - u.y * v.x) / Math.max(Math.hypot(u.x, u.y), Math.hypot(v.x, v.y)) <= SQUARE_MM;
+  const both = [parallel(a, c), parallel(b, d)].filter(Boolean).length;
+  if (both === 0) return "its four sides are not parallel in pairs, so its depth changes along the span";
+  if (both === 1) return "it is a trapezoid: its depth changes along the span, and with it the load per foot and the stiffness";
+  const square = Math.abs(a.x * b.x + a.y * b.y) / Math.max(Math.hypot(a.x, a.y), Math.hypot(b.x, b.y)) <= SQUARE_MM;
+  return square ? "it is a rectangle turned from x and y, so the load is not square to its sides" : "it is skewed: its chords are not square to the load and its supports";
+}
+
 /** The net area of a diaphragm between two positions across a direction's lines, and its centroid's position. */
 export function bandArea(shape: DiaphragmShape, dir: LateralDirection, c0: number, c1: number): { readonly area: number; readonly at: number } {
   let area = 0;

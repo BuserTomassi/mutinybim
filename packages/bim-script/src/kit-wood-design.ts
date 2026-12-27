@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   designHeader, floorDesignRecordId, roofDesignRecordId, GEOMETRY_KEYS, headerGeometryOf, isRefused, ndsBasisOf, ndsCodeOfRecord, ndsRuleFor, WOOD_HEADER_DESIGN_CALC_ID, openingOverrideValues, readFramingSettings, saveWoodDesignCommand, studGeometryOf,
-  woodDesignRecordId, woodDesignRecords, woodDesignState, woodStud, type HeaderDesignResult, type OpeningOverride, type WoodStudResult,
+  runWoodBearing, runWoodConnection, woodDesignRecordId, woodDesignRecords, woodDesignState, woodStud, type HeaderDesignResult, type OpeningOverride, type WoodStudResult,
 } from "@permitzip/bim-pack-structural";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { elementsOf, framingElement, unitsOf } from "./kit-wall-framing";
@@ -147,6 +147,33 @@ function studInfo(framing: string, out: ReturnType<typeof woodStud>, input: Reco
   };
 }
 
+/** A connection or bearing check's outcome. */
+export interface WoodCheckInfo {
+  /** incomplete: an input is missing. refused: the connection is one the NDS, or this calc, does not allow. */
+  readonly status: "passes" | "fails" | "incomplete" | "refused";
+  readonly governing: string | null;
+  readonly maxUtilisation: number | null;
+  readonly checks: readonly { readonly label: string; readonly words: string }[];
+  /** Why it is incomplete, refused or over, in words. */
+  readonly problems: readonly string[];
+  readonly values: Readonly<Record<string, string | number | boolean | null>>;
+  readonly input: Readonly<Record<string, unknown>>;
+}
+
+function checkInfo(ctx: ScriptContext, call: string, spec: Readonly<Record<string, unknown>>, run: typeof runWoodConnection | typeof runWoodBearing): WoodCheckInfo {
+  if (spec.nds !== undefined) fail(call, "leave out nds: the project's confirmed NDS Code of Record gives the edition and its source.");
+  const code = ndsOf(ctx);
+  if ("missing" in code) return { status: "incomplete", governing: null, maxUtilisation: null, checks: [], problems: [code.missing], values: {}, input: { ...spec } };
+  const input = { ...spec, nds: code.nds };
+  const out = run(input);
+  const values = Object.fromEntries(out.values.map((v) => [v.key, typeof v.value === "object" ? JSON.stringify(v.value) : v.value]));
+  const status = values.status === "passes" || values.status === "fails" || values.status === "refused" ? values.status : "incomplete";
+  return {
+    status, governing: typeof values.governing === "string" ? values.governing : null, maxUtilisation: typeof values.max_utilisation === "number" ? r3(values.max_utilisation) : null,
+    checks: out.steps.map((s) => ({ label: s.label, words: s.detail })), problems: out.issues.filter((i) => i.severity === "error").map((i) => i.message), values, input,
+  };
+}
+
 /** The project's NDS Code of Record as the wood designs read it. */
 export type NdsCodeOfRecordInfo =
   | { readonly ok: true; readonly edition: string; readonly source: string; readonly determinationId: string; readonly designed: boolean; readonly reason: string | null }
@@ -198,6 +225,25 @@ export const woodDesign = {
     const code = ndsOf(ctx);
     const input = { mark: `${framing.id} studs`, ...engineerInputs(call, spec, GEOMETRY_KEYS.stud), ...g.geometry, ...("nds" in code ? { nds: code.nds } : {}) };
     return studInfo(framing.id, "missing" in code ? { ok: false, missing: [code.missing] } : woodStud(input), input, g.spacingIn);
+  },
+
+  /**
+   * Check one dowel-type wood connection with struct.wood_connection (2018 NDS Chapters 11 and 12, ASD): nails, wood
+   * screws, lag screws or bolts in single or double shear, in the face, end grain or toe-nailed, with withdrawal. Give the
+   * fastener, both members, the layout, the load, CD and the moisture service, each with its source. A spacing or distance
+   * under the NDS's least is refused. The member itself (its net section, splitting) is not checked. Changes nothing.
+   */
+  checkWoodConnection(ctx: ScriptContext, spec: Readonly<Record<string, unknown>>): WoodCheckInfo {
+    return checkInfo(ctx, "structural.checkWoodConnection", spec, runWoodConnection);
+  },
+
+  /**
+   * Check one wood bearing surface with struct.wood_bearing (2018 NDS 3.10, ASD): across the grain with the bearing area
+   * factor, on end grain, or at an angle between. Give the load, the net area, the length along the grain and the design
+   * values with their source. Run it for each member at the joint. Changes nothing.
+   */
+  checkWoodBearing(ctx: ScriptContext, spec: Readonly<Record<string, unknown>>): WoodCheckInfo {
+    return checkInfo(ctx, "structural.checkWoodBearing", spec, runWoodBearing);
   },
 
   /**

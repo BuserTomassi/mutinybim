@@ -137,7 +137,7 @@ function floorSheet(model: ModelState, framing: BimElement, request: CalcSheetBu
   const floor = floorFramingOf(model.elements, framing)?.floorId ?? framingId;
   return {
     template: WOOD_DESIGN_SHEET_ID,
-    title: `Floor ${role} ${key}: ${inUnitSystem(`${d.beam.plies} x ${d.beam.thickness_in} x ${d.beam.depth_in} in.`, unitSystemOf(model))}${stale}`,
+    title: `Floor ${role} ${key}: ${typeof r.input.product === "string" ? `${printableCalcText(r.input.product)}, ` : ""}${inUnitSystem(`${d.beam.plies} x ${d.beam.thickness_in} x ${d.beam.depth_in} in.`, unitSystemOf(model))}${stale}`,
     inputs: [
       typed("span", "Span, bearing centre to centre", "ft", num("span_ft"), `from the framing of ${floor}`),
       typed("bearing", "Bearing length", "in", num("bearing_length_in"), typeof r.input.stated_bearing_at === "string" ? `the shortest; the engineer states it at ${r.input.stated_bearing_at}` : "the shorter seat, from the framing"),
@@ -147,7 +147,7 @@ function floorSheet(model: ModelState, framing: BimElement, request: CalcSheetBu
     ],
     lookups: [], steps: [], checks: [],
     citations: [
-      { section: "NDS 3.3, 3.4, 3.5, 3.10 and Chapter 4 or 8", edition: r.codeOfRecord.edition, note: "allowable stress design, the project's NDS Code of Record" },
+      { section: r.input.product_kind === "i_joist" ? "NDS Chapter 7 and 3.5" : `NDS 3.3, 3.4, 3.5, 3.10 and Chapter ${r.input.material === "glued_laminated_timber" ? "5" : r.input.material === "sawn_lumber" ? "4" : "8"}`, edition: r.codeOfRecord.edition, note: "allowable stress design, the project's NDS Code of Record" },
       { section: "Not for construction", note: WOOD_FLOOR_MEMBER_REVIEW },
       { section: "Engineer's review", note: WOOD_BEAM_NOTICE },
       { section: "Design values", note: printableCalcText(String(r.input.design_value_source ?? "not stated")) },

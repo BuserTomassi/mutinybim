@@ -77,6 +77,31 @@ const read = (m: ModelState) => roofFramingOf(m.elements, m.elements.RFF!)!;
 const member = (m: ModelState, key: string) => read(m).members.find((x) => x.key === key);
 const errors = (m: ModelState) => read(m).findings.filter((f) => f.severity === "error" || f.incomplete).map((f) => f.message);
 
+describe("walls that meet at the corners", () => {
+  const T = 2.75;
+  const house = async (gables: boolean) => (await run(empty(), (ctx) => {
+    building.level(ctx, { id: "L1", name: "Level 1", elevation: ft(0) });
+    const wall = (id: string, a: readonly [number, number], b: readonly [number, number]) => building.wall(ctx, { id, level: "L1", from: { x: inch(a[0]), y: inch(a[1]) }, to: { x: inch(b[0]), y: inch(b[1]) }, thickness: inch(5.5), height: inch(WALL_H) });
+    wall("wS", [T, T], [360 - T, T]);
+    wall("wN", [T, 288 - T], [360 - T, 288 - T]);
+    if (gables) { wall("wW", [T, T], [T, 288 - T]); wall("wE", [360 - T, T], [360 - T, 288 - T]); }
+    gableRoof(ctx);
+    structural.frameRoof(ctx, { roof: "RF", rafterSize: "2x8", spacing: inch(16), supports: ["wS-1", "wN-1"], id: "RFF", ridge: { kind: "beam", size: "3-2x12", posts: [inch(T), ft(15), inch(360 - T)], postSize: "6x6", postBase: ft(0) } });
+  })).model;
+  it("the end rafters bear on the corner, past where the wall centrelines meet, and the framing follows the gable walls too", async () => {
+    const m = await house(true);
+    const r = roofFramingOf(m.elements, m.elements.RFF!)!;
+    expect(r.findings.filter((f) => f.severity === "error")).toEqual([]);
+    expect(r.complete).toBe(true);
+    expect(r.dependsOn).toEqual(expect.arrayContaining(["wW-1", "wE-1"]));
+  });
+  it("with no wall at the corner the wall ends at its end, and the end rafters are refused", async () => {
+    const m = await house(false);
+    const r = roofFramingOf(m.elements, m.elements.RFF!)!;
+    expect(r.findings.some((f) => f.code === "missing-support")).toBe(true);
+  });
+});
+
 describe("roof framing from the model", () => {
   it("frames a gable from the roof's two planes: rafters paired at a ridge beam on posts, seated on the walls", async () => {
     const m = await gable();

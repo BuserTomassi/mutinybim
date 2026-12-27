@@ -196,7 +196,7 @@ export function solveStoryCase(input: StoryCaseInput): StoryCaseResult {
         if (after.area > 0) loads.push({ f: uniform * after.area, at: after.at });
         // An edge within OUTER_SLACK_MM of its line (the wall's own half-thickness, a rim) is the line's edge, not a cantilever.
         for (const [what, a, s, reach] of [["before", before.area, first, first.position - lo], ["past", after.area, last, hi - last.position]] as const) {
-          if (reach > OUTER_SLACK_MM && a > 0.005 * whole.area) findings.push({ code: "diaphragm-cantilever", severity: "warning", ids: [input.diaphragmId, ...s.lines.map((l) => l.id)], message: `Diaphragm ${input.diaphragmId} reaches ${Math.round(a / 92903)} ft² ${what} line ${s.lines.map((l) => l.id).join("/")} in ${dir}: that area is carried as an overhang of the end span, so the line takes its force and its moment and the next line in is relieved. The cantilevered diaphragm itself is not checked.` });
+          if (reach > OUTER_SLACK_MM && a > 0.005 * whole.area) findings.push({ code: "diaphragm-cantilever", severity: "warning", ids: [input.diaphragmId, ...s.lines.map((l) => l.id)], message: `Diaphragm ${input.diaphragmId} reaches ${Math.round(a / 92903)} ft² ${what} line ${s.lines.map((l) => l.id).join("/")} in ${dir}: that area is carried as an overhang of the end span, so the line takes its force and its moment and the next line in is relieved. The overhang's own shear and chord are checked only where the diaphragm states its SDPWS assembly.` });
         }
         for (let i = 0; i + 1 < sup.length; i++) {
           const band = bandArea(input.shape, dir, (sup[i] as Support).position, (sup[i + 1] as Support).position);
@@ -369,22 +369,22 @@ export function diaphragmMoment(input: StoryCaseInput, lineForces: ReadonlyMap<s
 /**
  * A collector along a line: the diaphragm hands the line's force in evenly over its extent along it, and the line's
  * segments take it out over their lengths (each by its share). The force in the collector is the difference so far;
- * its greatest magnitude, and where, is the collector's demand. Returns null where the diaphragm crosses the line in
- * more than one piece (a notch or a hole across it): the collector is not worked out.
+ * its greatest magnitude, and where, is the collector's demand. Where the diaphragm crosses the
+ * line in more than one piece (a notch or a hole across it), the force comes in along the pieces and the collector
+ * carries it across the gap as one strut: the caller says so. Null where the diaphragm does not cross the line.
  */
 export function collectorAlong(
   lineForce: number,
   extent: readonly (readonly [number, number])[],
   segments: readonly { readonly t0: number; readonly t1: number; readonly share: number }[],
 ): { readonly force: number; readonly at: number } | null {
-  if (extent.length !== 1) return null;
-  const [e0, e1] = extent[0] as readonly [number, number];
-  const len = e1 - e0;
+  const e0 = extent[0]?.[0] ?? 0;
+  const len = extent.reduce((t, [a, b]) => t + b - a, 0);
   if (len <= 0) return null;
-  const stations = [...new Set([e0, e1, ...segments.flatMap((s) => [s.t0, s.t1])])].sort((a, b) => a - b);
+  const stations = [...new Set([...extent.flat(), ...segments.flatMap((s) => [s.t0, s.t1])])].sort((a, b) => a - b);
   let best = { force: 0, at: e0 };
   for (const t of stations) {
-    const into = (lineForce * (Math.min(Math.max(t, e0), e1) - e0)) / len;
+    const into = (lineForce * extent.reduce((s, [a, b]) => s + Math.min(Math.max(t, a), b) - a, 0)) / len;
     let taken = 0;
     for (const s of segments) {
       const w = s.t1 - s.t0;

@@ -9,13 +9,14 @@ import { readAnswer } from '@permitzip/bim-editor/contracts/read-answer'
 import GuestWalk from '@permitzip/bim-editor/editor/walk/GuestWalk'
 import { PortalContainerProvider } from '@permitzip/bim-editor/ui/overlay-boundary'
 import { TooltipProvider } from '@permitzip/bim-editor/ui/tooltip'
-import { meetingVoiceWorker } from '../../../packages/bim-editor/demo/browser-exports'
+import { meetingVoiceWorker, paintPatternsBesidePage } from '../../../packages/bim-editor/demo/browser-exports'
 import { registerOptInAddOns } from '../../../packages/bim-editor/demo/opt-in-addons'
 import { mutinyToShadcnVars } from '../../../packages/bim-editor/demo/theme'
 import { GUEST_CLOSED, GUEST_LINE, guestName, joined, walkKey } from '../src/walk-contract'
 import { relayAnswer } from './meeting-relay'
 
 registerOptInAddOns()
+paintPatternsBesidePage()
 
 const invite = walkKey.safeParse(location.hash.slice(1))
 const page = z.looseObject({ direct: z.boolean().catch(false) }).parse(JSON.parse(document.getElementById('mutinybim-page')?.textContent ?? '{}'))

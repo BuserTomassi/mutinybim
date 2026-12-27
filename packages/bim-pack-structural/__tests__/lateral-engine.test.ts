@@ -100,7 +100,9 @@ describe("lateral engine", () => {
     expect(collectorAlong(3000, [[0, 40 * FT]], [{ t0: 0, t1: 10 * FT, share: 1 }])).toEqual({ force: expect.closeTo(2250, 6), at: 10 * FT });
     // Two 10 ft segments at the ends, half each: greatest at 10 ft in (750 - 1500 = -750) and at 30 ft (2250 - 1500 = 750).
     expect(collectorAlong(3000, [[0, 40 * FT]], [{ t0: 0, t1: 10 * FT, share: 0.5 }, { t0: 30 * FT, t1: 40 * FT, share: 0.5 }])?.force).toBeCloseTo(750, 6);
-    expect(collectorAlong(3000, [[0, 10 * FT], [20 * FT, 40 * FT]], [{ t0: 0, t1: 10 * FT, share: 1 }])).toBeNull();
+    expect(collectorAlong(3000, [[0, 10 * FT], [20 * FT, 40 * FT]], [{ t0: 0, t1: 10 * FT, share: 1 }])).toEqual({ force: 2000, at: 10 * FT });
+    // Two pieces with a 10 ft gap: 1,000 comes in along the first, the wall takes 3,000, so the strut brings 2,000 across.
+    expect(collectorAlong(3000, [], [{ t0: 0, t1: 10 * FT, share: 1 }])).toBeNull();
   });
 
   it("works a segment's overturning with the stated dead load factor", () => {

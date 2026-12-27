@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, unitSystemOf, type BimElement, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import { penetration, type Convex, type P3, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { feetIn } from "../feet-text";
 import { lateralSystemOf } from "./lateral-from-model";
 import { isLateralSystem } from "./lateral-settings";
 import { holdDownsOf } from "./lateral-views";
@@ -42,7 +43,7 @@ function runFor(severity: "error" | "warning", rule: string) {
         elementIds: [...new Set(f.ids.filter((id) => ctx.model.elements[id]))],
         subject: `${f.code}:${f.message}`,
         at: atOf(el, f.at ?? positionOf(el), f.z ?? 0),
-        message: f.message.slice(0, 160),
+        message: feetIn(f.message, unitSystemOf(ctx.model)).slice(0, 160),
         fix: { tool: "bim_run_script", hint: "Read the system with structural.lateralSystemOf; fix the walls, footings or lines it names, or restate the forces and capacities" },
       });
     }
@@ -61,7 +62,7 @@ export const lateralPathRule = (pack: string): RuleDef => ({
   id: LATERAL_PATH_RULE_ID, version: 1, pack, severity: "error",
   title: "Lateral force that reaches no footing, a shear wall demand over its stated capacity, or a lateral system with no confirmed loading standard",
   scope: "element", kinds: ["component"], reads: LATERAL_READS, dependencyIds,
-  limits: "Statics on the engineer's stated story forces, with the capacities the engineer states. It computes no wind or seismic force, and looks up no capacity, connector or coefficient.",
+  limits: "Statics on the engineer's stated story forces, with the capacities the engineer states, or an SDPWS 2021 capacity worked out from the nominal unit shear the engineer states. It computes no wind or seismic force, and looks up no table value, connector or coefficient.",
   run: runFor("error", LATERAL_PATH_RULE_ID),
 });
 
@@ -69,7 +70,7 @@ export const lateralReviewRule = (pack: string): RuleDef => ({
   id: LATERAL_REVIEW_RULE_ID, version: 1, pack, severity: "warning",
   title: "Lateral load path to review: a chord needing a post and tie, a missing hold-down, an unchecked demand, an uncounted segment or a stale review",
   scope: "element", kinds: ["component"], reads: LATERAL_READS, dependencyIds,
-  limits: "The lateral system's own findings; it states nothing about strength beyond the stated capacities.",
+  limits: "The lateral system's own findings; it states nothing about strength beyond the stated capacities and the SDPWS ones worked out from stated values.",
   run: runFor("warning", LATERAL_REVIEW_RULE_ID),
 });
 

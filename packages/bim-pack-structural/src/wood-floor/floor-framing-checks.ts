@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, levelOf, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { penetration, type Convex, type P3, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { isConnectorSet } from "../connectors/connector-settings";
+import { FRAMED_WALL_HINT, wallContactOf } from "../wood-framing/wall-contact";
+import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { floorFramingOf, type PlacedFloorMember } from "./floor-framing-from-model";
 import { savedFloorPartIds } from "./floor-framing-save";
 import { isFloorFraming } from "./floor-framing-settings";
@@ -93,6 +96,7 @@ function runClash(ctx: RuleContext, el: BimElement): void {
   const floorMm = levelOf(ctx.model.elements, el)?.elevationMm ?? 0;
   // Its own floor, the supports it bears on and its own saved parts are where it is meant to be.
   const own = new Set<string>([el.id, ...(read.floorId ? [read.floorId] : []), ...read.settings.settings.supports, ...savedFloorPartIds(ctx.model.elements, el.id)]);
+  const contact = wallContactOf(ctx.model.elements, read.settings.settings.supports);
   const reported = new Set<string>();
   for (const m of read.members) {
     const piece = memberConvex(m, floorMm);
@@ -104,9 +108,12 @@ function runClash(ctx: RuleContext, el: BimElement): void {
       const otherId = near.elementId;
       if (!otherId || own.has(otherId) || !CLASH_KINDS.has(near.kind) || reported.has(otherId)) continue;
       const other = ctx.model.elements[otherId];
-      if (!other || !ctx.coexists(el.id, otherId)) continue;
+      // Hardware on a member's end is meant to touch it.
+      if (!other || isConnectorSet(other) || !ctx.coexists(el.id, otherId)) continue;
       // Two floor sets report a meeting once, from the one whose id sorts first.
       if (isFloorFraming(other) && otherId < el.id) continue;
+      // A framed wall is met stud by stud and plate by plate, in its framing set, not as one solid.
+      if (contact.framed(otherId)) continue;
       let depth = -Infinity;
       for (const p of near.pieces()) depth = Math.max(depth, penetration(piece, p));
       if (!(depth > tol)) continue;
@@ -116,7 +123,7 @@ function runClash(ctx: RuleContext, el: BimElement): void {
       ctx.emit({
         rule: FLOOR_FRAMING_CLASH_RULE_ID, severity: "error", elementIds: [el.id, otherId], at: atOf(el, c, (box.min.z + box.max.z) / 2),
         message: `Floor framing member ${m.key} (${m.role.replace("_", " ")}, ${m.size}) overlaps ${ctx.name(otherId)} by ${amount}`.slice(0, 160),
-        fix: { tool: "bim_run_script", hint: `move ${ctx.name(otherId)}, or change the floor framing; nothing is cut automatically`.slice(0, 120) },
+        fix: { tool: "bim_run_script", hint: (isWallFraming(other) ? FRAMED_WALL_HINT : `move ${ctx.name(otherId)}, or change the floor framing; nothing is cut automatically`).slice(0, 120) },
       });
     }
   }

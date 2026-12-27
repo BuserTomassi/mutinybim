@@ -1392,7 +1392,8 @@ export class ModelSession {
         onStatus: (status) => {
           this.status = status
           if (status === 'offline') {
-            this.copyCanWrite = undefined
+            // Someone who can only view still can't edit while the line is down. The next welcome says it again.
+            if (this.copyCanWrite) this.copyCanWrite = undefined
             if (this.copyCanManage !== undefined) this.copyCanManage = null
             // Presence is keyed by server connection ID. A fresh socket receives a fresh roster.
             this.people.clear()
@@ -1507,8 +1508,8 @@ export class ModelSession {
 
   /** Why Move, Place, Route, Split, drags and nudges are off right now; null while the line is up (or before the model first arrives, which `canEdit` covers). */
   editPausedReason(): string | null {
+    if (this.copyCanWrite === false) return MODEL_VIEW_ONLY
     if (this.capabilities?.requireWriteGrant) {
-      if (this.copyCanWrite === false) return MODEL_VIEW_ONLY
       if (!this.copyCanWrite || !this.accepted || (this.status !== 'live' && this.status !== 'degraded')) return AWAITING_WRITE_ACCESS
     }
     const client = this.client
@@ -1876,7 +1877,7 @@ export class ModelSession {
    * when they can't be known (onModel then reports null until the edit is answered).
    */
   private sendToClient(client: SyncClient, command: Command, changed?: readonly ElementId[] | null): ReturnType<SyncClient['submit']> {
-    if (this.capabilities?.requireWriteGrant) {
+    if (this.capabilities?.requireWriteGrant || this.copyCanWrite === false) {
       const reason = this.editPausedReason()
       if (reason) return { ok: false, error: { code: 'forbidden', message: reason, elementIds: [] } }
     }

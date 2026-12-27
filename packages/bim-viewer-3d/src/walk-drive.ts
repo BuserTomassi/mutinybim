@@ -1,11 +1,11 @@
 import * as THREE from "three";
-import type { OBB } from "three/examples/jsm/math/OBB.js";
+import { OBB } from "three/examples/jsm/math/OBB.js";
 import { DEFAULT_DRIVE_FORWARD_DEG, DRIVE_START, driveFollowers, driveHeading, driverEyeMm, driverFootMm, driveSeat, driveSeatMove, easeDrive, travelDrive, type DrivenGrip, type DriveFloor, type DriveFollowers, type DriveInput, type DrivePose, type DriveState, type DriveTravel, type PartDrive, type PartInstance, type PartTypeDefinition, type ResolvedBody } from "@permitzip/bim-kernel";
 import type { HandHold, Held } from "./walk-grip";
 import { handGrip, METRES } from "./walk-hold";
 import type { DriveStop } from "./walk-guard";
 import type { Cargo } from "./walk-load";
-import { comesToTouch, looksAlong, reachOf, type Feet } from "./walk-people";
+import { comesToTouch, looksAlong, reachOf, touches, type Feet } from "./walk-people";
 import { depthIn, hasTriangles, solidRound, trianglesIn, type DrawnTriangle } from "./walk-touch";
 
 const MM = 0.001;
@@ -15,8 +15,13 @@ const STEP_M = 0.2;
 const LOW_M = 0.12;
 /** A body may be this far into what it brushes past, and a thin one a quarter of its own thickness. */
 const TOUCH_M = 0.02;
+/** Someone who walks with it: this far to each side of where they stand, and this much above their eyes. */
+const WALKER_HALF_M = 0.3;
+const CROWN_M = 0.1;
 /** What a control sends up or down stops this far off what it meets, or up to one frame's travel more. */
 const UNDER_M = 0.0005;
+/** A load whose drawing starts this far over the forks, or nearer, has them under it. */
+const OVER_M = 1;
 /** A face this near upright is a wall and no ramp: the sine of its lean. */
 const STEEP = 0.7;
 /** With no way to go at all, it may be this much deeper in what holds it, in all. */
@@ -195,6 +200,8 @@ export class DrivenPart {
   private cargo: Cargo | null = null;
   /** The last place it was found to fit on this frame's way. */
   private last: DrivePose = DRIVE_START;
+  /** The body of a driver who walks with it: one more of its bodies, except that they are never inside anything. */
+  private onFoot: THREE.Box3 | null = null;
   private readonly outline = new THREE.Box3();
   private back = -0.5;
   private front = 0.5;
@@ -203,6 +210,8 @@ export class DrivenPart {
   /** Floor heights under it, front and back, in its frame. Drawn easing toward them. */
   private readonly floor = { front: 0, back: 0 };
   private readonly drawn = { front: 0, back: 0 };
+  /** The floor under the feet of whoever walks with it, in its frame, and how high they are drawn, easing toward it. */
+  private readonly feet = { floor: 0, drawn: 0 };
   /** It was placed over nothing, so it stays level. */
   private floating = false;
   /**
@@ -224,6 +233,8 @@ export class DrivenPart {
   people: readonly THREE.Vector3[] = [];
   /** An exact check of a step, on top of the look around. Null: none. */
   guard: ((from: DrivePose, to: DrivePose, upMm: number) => DriveStop | null) | null = null;
+  /** Which of its pieces are its forks, and the load that something seen belongs to. Null: it has none. */
+  lifts: { readonly pieces: () => readonly boolean[]; readonly loadOf: (hit: THREE.Intersection) => string | null } | null = null;
   /** What it stands against, until it moves again. */
   against: { readonly found: DriveStop } | { readonly hit: THREE.Intersection; /** A control was sending a body up into it, or down onto it. */ readonly side?: "over" | "under" } | null = null;
   /** What this step met first, and on the way from where to where. */
@@ -253,8 +264,9 @@ export class DrivenPart {
   }
 
   /** Go on from where this part had got to, now that it drives another way. */
-  goOnFrom({ state, floor, drawn }: DrivenPart): this {
+  goOnFrom({ state, floor, drawn, feet }: DrivenPart): this {
     this.state = state;
+    Object.assign(this.feet, feet);
     Object.assign(this.floor, floor);
     Object.assign(this.drawn, drawn);
     this.place(state);
@@ -284,6 +296,11 @@ export class DrivenPart {
       this.back = all.min.x + 0.2 * length;
       this.front = all.min.x + 0.6 * length;
       this.standsAs = bodies.definition;
+    }
+    if (this.drive.onFoot) {
+      const { x, y, z } = this.eyeAt;
+      this.onFoot = new THREE.Box3(new THREE.Vector3(x - WALKER_HALF_M, 0, z - WALKER_HALF_M), new THREE.Vector3(x + WALKER_HALF_M, y + CROWN_M, z + WALKER_HALF_M));
+      this.solid = [...this.solid, new OBB().fromBox3(this.onFoot)];
     }
     this.place(this.state);
     return true;
@@ -328,11 +345,17 @@ export class DrivenPart {
     }
   }
 
-  /** Take stock of what is around it before the first move. */
-  start(near: (radius: number) => THREE.Object3D[]): void {
+  /** Take stock of what is around it before the first move. False when whoever walks with it has no room where they would stand, or someone (`people`) is standing there. */
+  start(near: (radius: number) => THREE.Object3D[]): boolean {
     this.state = { ...this.state, speedMmPerSec: 0 };
     this.against = null;
     this.lookRound(near);
+    this.feet.drawn = this.feet.floor;
+    if (!this.onFoot) return true;
+    const place = new OBB().fromBox3(this.onFoot);
+    if (this.people.some((feet) => touches(place, this.fromPose(this.state, this.local(feet))))) return false;
+    const around = near(this.reach());
+    return this.walkerMeets(this.state, this.feetAt(this.state, around), around) === null;
   }
 
   /** What is around it changed while it was driven. It keeps its speed. */
@@ -342,6 +365,7 @@ export class DrivenPart {
     this.floating = front === null || back === null;
     if (front !== null && back !== null) Object.assign(this.floor, { front, back });
     this.stoodIn = this.middlesIn(around);
+    if (this.onFoot) this.feet.floor = this.feetAt(this.state, around) ?? this.heightAt(this.floor, this.eyeAt.x);
   }
 
   /**
@@ -377,7 +401,7 @@ export class DrivenPart {
     let far = 0;
     // On a slope its top leans out over its foot.
     const lean = Math.max(...[this.floor, this.drawn].map(({ front, back }) => Math.abs(front - back))) / (this.front - this.back);
-    for (const { min, max } of this.pieces()) far = Math.max(far, Math.hypot(Math.max(-min.x, max.x) + lean * Math.max(0, max.y), Math.max(-min.z, max.z)));
+    for (const { min, max } of this.onFoot ? [...this.pieces(), this.onFoot] : this.pieces()) far = Math.max(far, Math.hypot(Math.max(-min.x, max.x) + lean * Math.max(0, max.y), Math.max(-min.z, max.z)));
     return far + 0.5 + this.drive.topSpeedMmPerSec * MM * 0.1;
   }
 
@@ -388,7 +412,13 @@ export class DrivenPart {
 
   /** The driver's eyes in the scene. */
   eye(into: THREE.Vector3): THREE.Vector3 {
-    return into.copy(this.eyeAt).applyMatrix4(this.here);
+    return this.onFoot ? this.upright(into, this.eyeAt.y) : into.copy(this.eyeAt).applyMatrix4(this.here);
+  }
+
+  /** `up` above the feet of whoever walks with it. They stay upright on their own floor, whatever slope the part is on. */
+  private upright(into: THREE.Vector3, up: number): THREE.Vector3 {
+    into.set(this.eyeAt.x, 0, this.eyeAt.z).applyMatrix4(this.here).applyMatrix4(this.unframe);
+    return into.setY(this.feet.drawn + up).applyMatrix4(this.frame);
   }
 
   /** The height of its top, in the scene. */
@@ -417,7 +447,7 @@ export class DrivenPart {
 
   /** Where someone who drives it standing has their feet, in the scene. */
   footing(into: THREE.Vector3): THREE.Vector3 {
-    return into.set(this.eyeAt.x, this.footUp, this.eyeAt.z).applyMatrix4(this.here);
+    return this.onFoot ? this.upright(into, 0) : into.set(this.eyeAt.x, this.footUp, this.eyeAt.z).applyMatrix4(this.here);
   }
 
   /** Places beside it and `up` above its floor where a person could stand, nearest the seat first. */
@@ -479,7 +509,9 @@ export class DrivenPart {
       const floor = this.floorFor(met.to, around);
       const from: Stand = { pose: this.last, drawn: { ...this.drawn }, floor: { ...this.floor }, bodies: this.pieces() };
       const still = floor && this.rollsInto(from, { ...from, pose: met.to, floor }, around);
+      const walker = still ? null : this.walkerMeets(met.to, this.onFoot && this.feetAt(met.to, around), around);
       if (still) this.against = { hit: still.hit };
+      else if (walker && walker !== "edge") this.against = { hit: walker };
     }
   }
 
@@ -501,6 +533,7 @@ export class DrivenPart {
     if (moved) this.state = easeDrive(state, to, jump ? 1 : 1 - Math.exp(-seconds * FOLLOW_RATE));
     this.floor.back = backMm * MM;
     this.floor.front = frontMm * MM;
+    this.feet.floor = this.heightAt(this.floor, this.eyeAt.x);
     const settling = this.level(jump ? 1 : 1 - Math.exp(-seconds * LEVEL_RATE));
     if (!moved && !settling) return false;
     this.place(this.state);
@@ -515,6 +548,11 @@ export class DrivenPart {
       if (off === 0) continue;
       settling = true;
       this.drawn[end] = Math.abs(off) < 1e-4 ? this.floor[end] : this.drawn[end] + off * share;
+    }
+    const step = this.feet.floor - this.feet.drawn;
+    if (step !== 0) {
+      settling = true;
+      this.feet.drawn = Math.abs(step) < 1e-4 ? this.feet.floor : this.feet.drawn + step * share;
     }
     return settling;
   }
@@ -559,7 +597,15 @@ export class DrivenPart {
     if (level) met = null;
     if (met) this.stop(this.wayTo(this.last, pose), met.thing);
     if (met) this.met ??= { from: this.last, to: pose, by: { hit: met.hit } };
-    if (met || this.runsInto(pose)) return false;
+    if (met) return false;
+    const feet = this.onFoot && this.feetAt(pose, near);
+    const walker = this.walkerMeets(pose, feet, near);
+    if (walker) {
+      if (walker !== "edge") this.met ??= { from: this.last, to: pose, by: { hit: walker } };
+      return false;
+    }
+    if (this.runsInto(pose)) return false;
+    if (feet !== null) this.feet.floor = feet;
     this.last = pose;
     Object.assign(this.floor, floor);
     if (level) Object.assign(this.drawn, floor);
@@ -626,8 +672,25 @@ export class DrivenPart {
     RAY.near = 0;
     RAY.far = 2 * STEP_M;
     // The end of a ramp is no floor, though it leans enough to be seen from above. Nor is what was put round it.
-    const hit = RAY.intersectObjects(near, false).find(({ face, object }) => !this.putRound.has(object) && (!face || !hasTriangles(object) || Math.abs(ALONG.copy(face.normal).transformDirection(object.matrixWorld).y) >= STEEP));
+    const hit = RAY.intersectObjects(near, false).find((seen) => {
+      const { face, object } = seen;
+      return !this.putRound.has(object) && (!face || !hasTriangles(object) || Math.abs(ALONG.copy(face.normal).transformDirection(object.matrixWorld).y) >= STEEP) && !this.forksUnder(seen, pose, near);
+    });
     return hit ? hit.point.applyMatrix4(this.unframe).y : null;
+  }
+
+  /**
+   * Whether its forks are in under the load this was seen on: some of that is
+   * over them. Wheels that go in with the forks roll between its boards, so it
+   * is no floor. A low load that the forks are above is one, as anything is.
+   */
+  private forksUnder(seen: THREE.Intersection, pose: DrivePose, near: THREE.Object3D[]): boolean {
+    const { lifts } = this;
+    const load = lifts?.loadOf(seen) ?? null;
+    if (!lifts || load === null) return false;
+    const forks = lifts.pieces();
+    const over = this.boxes.flatMap(({ min, max }, i) => (forks[i] ? [new THREE.Box3(new THREE.Vector3(min.x, max.y, min.z), new THREE.Vector3(max.x, max.y + OVER_M, max.z))] : []));
+    return trianglesIn(over, this.sceneTo(pose, this.floor), near).some(({ mesh: object, faceIndex, corners: [point] }) => lifts.loadOf({ distance: 0, point, object, faceIndex }) === load);
   }
 
   /** The floor it would have under it at `pose`. Null over an edge or up a kerb. */
@@ -637,6 +700,34 @@ export class DrivenPart {
     const back = front === null ? null : this.floorAt(pose, this.back, 0, near);
     // Up on something its bodies can't roll over, it could get off it neither way.
     return front === null || back === null || front - this.floor.front > LOW_M || back - this.floor.back > LOW_M ? null : { front, back };
+  }
+
+  /** The floor at `pose` for the feet of whoever walks with it. Null over an edge or up a kerb. */
+  private feetAt(pose: DrivePose, near: THREE.Object3D[]): number | null {
+    if (this.floating) return this.heightAt(this.floor, this.eyeAt.x);
+    const at = this.floorAt(pose, this.eyeAt.x, this.eyeAt.z, near);
+    return at === null || at - this.feet.floor > LOW_M ? null : at;
+  }
+
+  /**
+   * What whoever walks with it would be in at `pose`, on their own floor and
+   * upright. "edge": nothing is there to stand on. Unlike the part, a person is
+   * never in anything to begin with, so nothing lets them stay in it.
+   */
+  private walkerMeets(pose: DrivePose, feet: number | null, near: THREE.Object3D[]): THREE.Intersection | "edge" | null {
+    if (!this.onFoot) return null;
+    if (feet === null) return "edge";
+    const body = this.onFoot.clone().expandByScalar(-TOUCH_M);
+    body.min.y = LOW_M;
+    const toScene = this.hereAt(pose, { front: feet, back: feet }, new THREE.Matrix4());
+    for (const { mesh, faceIndex, corners: [a, b, c] } of trianglesIn([body], toScene.clone().invert(), near)) {
+      return { distance: 0, point: new THREE.Triangle(a, b, c).getMidpoint(new THREE.Vector3()), object: mesh, faceIndex };
+    }
+    for (const object of near) {
+      const met = hasTriangles(object) ? null : raysMeet(body, toScene, object);
+      if (met) return met.hit;
+    }
+    return null;
   }
 
   /** How far ahead of `from` a pose is, in metres. Negative behind it. */

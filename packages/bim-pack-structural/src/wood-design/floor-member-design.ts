@@ -4,6 +4,7 @@ import { defineCalc, type CalcOutput } from "@permitzip/bim-pack/runtime";
 import type { CalcIssue, CalcValue } from "../aci-concrete";
 import { woodBeamInputSchema, type WoodBeamParsed, type WoodBeamResult } from "../wood-beam";
 import { runWoodBeam, WOOD_BEAM_NOT_CHECKED } from "../wood-beam-calc";
+import { iJoistInputSchema, runIJoist, type IJoistResult } from "./i-joist";
 import { ndsBasisSchema, ndsRuleFor } from "./nds-edition";
 
 /**
@@ -19,8 +20,12 @@ import { ndsBasisSchema, ndsRuleFor } from "./nds-edition";
  * defaulted from a code table. The run is refused unless the stated NDS
  * edition is one this calc implements (2018).
  *
- * Not designed: I-joists and other engineered products whose capacities
- * come from their maker, rims and bands, blocking, posts (use a column
+ * An engineered joist runs too, from its maker's values as the engineer
+ * states them: LVL, PSL, LSL and glulam as rectangular beams (NDS chapters 5
+ * and 8), an I-joist by its stated resistances (chapter 7, i-joist.ts). A
+ * value the maker publishes is never looked up or assumed here.
+ *
+ * Not designed: rims and bands, blocking, posts (use a column
  * check), continuous or cantilevered members, hangers and connections,
  * floor vibration.
  */
@@ -30,12 +35,14 @@ export const WOOD_FLOOR_MEMBER_VERSION = "1.0.0";
 export const FLOOR_DESIGN_ROLES = ["joist", "tail_joist", "trimmer", "header", "girder"] as const;
 
 export const WOOD_FLOOR_MEMBER_NOT_CHECKED =
-  "Not checked: I-joists and other proprietary products (their capacities come from the maker's evaluation report), rims, bands and blocking, posts, continuous or cantilevered members, joist hangers and other connections, notches and holes, floor vibration, concentrated loads from walls above unless stated, load combinations beyond dead plus one live load and dead alone.";
+  "Not checked: rims, bands and blocking, posts, continuous or cantilevered members, joist hangers and other connections, notches and holes, floor vibration, concentrated loads from walls above unless stated, load combinations beyond dead plus one live load and dead alone.";
 
-const FLOOR_ONLY = ["nds", "member_key", "role", "load_source", "stated_bearing_at"] as const;
+const FLOOR_ONLY = ["nds", "member_key", "role", "load_source", "stated_bearing_at", "product", "product_kind"] as const;
+
+export const ENGINEERED_KINDS = ["i_joist", "lvl", "lsl", "psl", "glulam"] as const;
 
 /** The geometry fields the floor framing gives: a design must carry the framing's own values. */
-export const FLOOR_GEOMETRY_KEYS = ["span_ft", "plies", "thickness_in", "depth_in", "bearing_length_in", "stated_bearing_at"] as const;
+export const FLOOR_GEOMETRY_KEYS = ["span_ft", "plies", "thickness_in", "depth_in", "bearing_length_in", "stated_bearing_at", "product", "product_kind"] as const;
 
 const head = z.object({
   nds: ndsBasisSchema,
@@ -44,6 +51,9 @@ const head = z.object({
   load_source: z.string({ error: "State load_source: where the dead and live loads come from (the load, tributary width and the document)" }).trim().min(3).max(300),
   /** The ends whose bearing length the framing doesn't give, so the engineer's stated length is used there. */
   stated_bearing_at: z.string().trim().min(1).max(300).optional(),
+  /** An engineered member: its maker and series, and what it is. Both from the framing. */
+  product: z.string().trim().min(1).max(200).optional(),
+  product_kind: z.enum(ENGINEERED_KINDS).optional(),
 });
 
 function splitInput(v: Record<string, unknown>): { readonly head: Record<string, unknown>; readonly beam: Record<string, unknown> } {
@@ -56,17 +66,32 @@ function splitInput(v: Record<string, unknown>): { readonly head: Record<string,
   return { head: h, beam };
 }
 
+/** The beam half of the input, read by what the member is: sawn and composite members and glulam as rectangular beams, an I-joist from its maker's resistances. */
+function memberRead(kind: unknown, beam: Record<string, unknown>) {
+  if (kind === "i_joist") {
+    const r = iJoistInputSchema.safeParse(beam);
+    return r.success ? { ok: true as const, size: r.data, run: (): CalcOutput<WoodBeamResult | IJoistResult> => runIJoist(r.data) } : { ok: false as const, issues: r.error.issues };
+  }
+  const material = kind === undefined ? undefined : kind === "glulam" ? "glued_laminated_timber" : "structural_composite_lumber";
+  const r = woodBeamInputSchema.safeParse({ ...(material ? { material } : {}), ...beam });
+  if (!r.success) return { ok: false as const, issues: r.error.issues };
+  if (material && r.data.material !== material) return { ok: false as const, issues: [{ path: ["material"], message: `The framing's product is a ${String(kind)}: leave material out, or state ${material}` }] };
+  return { ok: true as const, size: r.data, run: (): CalcOutput<WoodBeamResult | IJoistResult> => runWoodBeam(r.data) };
+}
+
 export const floorMemberInputSchema = z.record(z.string(), z.unknown()).superRefine((v, ctx) => {
   const { head: h, beam } = splitInput(v);
   const a = head.safeParse(h);
   if (!a.success) for (const issue of a.error.issues) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
-  const b = woodBeamInputSchema.safeParse(beam);
-  if (!b.success) for (const issue of b.error.issues) ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+  const b = memberRead(h.product_kind, beam);
+  if (!b.ok) for (const issue of b.issues) ctx.addIssue({ code: "custom", path: [...issue.path], message: issue.message });
 });
 export type FloorMemberInput = z.input<typeof floorMemberInputSchema>;
 
+/** The size every member design names, whatever the member is made of. */
+type MemberSize = Pick<WoodBeamParsed, "plies" | "thickness_in" | "depth_in">;
 export type FloorMemberDesign =
-  | { readonly ok: true; readonly role: (typeof FLOOR_DESIGN_ROLES)[number]; readonly memberKey: string; readonly loadSource: string; readonly statedBearingAt: string | null; readonly nds: { readonly edition: string; readonly source: string }; readonly beam: WoodBeamParsed; readonly output: CalcOutput<WoodBeamResult> }
+  | { readonly ok: true; readonly role: (typeof FLOOR_DESIGN_ROLES)[number]; readonly memberKey: string; readonly loadSource: string; readonly statedBearingAt: string | null; readonly product: string | null; readonly nds: { readonly edition: string; readonly source: string }; readonly beam: MemberSize; readonly output: CalcOutput<WoodBeamResult | IJoistResult> }
   | { readonly ok: false; readonly missing: readonly string[] };
 
 /** Run a floor member design on its input; refused in words when anything is missing or the NDS edition is not implemented. */
@@ -74,12 +99,12 @@ export function designFloorMember(raw: unknown): FloorMemberDesign {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, missing: ["The input must be an object."] };
   const { head: h, beam } = splitInput({ ...raw });
   const a = head.safeParse(h);
-  const b = woodBeamInputSchema.safeParse(beam);
-  const missing = [...(a.success ? [] : a.error.issues), ...(b.success ? [] : b.error.issues)].map((i) => `${i.path.join(".") || "input"}: ${i.message}`);
-  if (!a.success || !b.success) return { ok: false, missing };
+  const b = memberRead(h.product_kind, beam);
+  const missing = [...(a.success ? [] : a.error.issues), ...(b.ok ? [] : b.issues)].map((i) => `${i.path.join(".") || "input"}: ${i.message}`);
+  if (!a.success || !b.ok) return { ok: false, missing };
   const rule = ndsRuleFor(a.data.nds, WOOD_FLOOR_MEMBER_CALC_ID);
   if (!rule.ok) return { ok: false, missing: [`nds: ${rule.reason}`] };
-  return { ok: true, role: a.data.role, memberKey: a.data.member_key, loadSource: a.data.load_source, statedBearingAt: a.data.stated_bearing_at ?? null, nds: { edition: rule.edition, source: rule.source }, beam: b.data, output: runWoodBeam(b.data) };
+  return { ok: true, role: a.data.role, memberKey: a.data.member_key, loadSource: a.data.load_source, statedBearingAt: a.data.stated_bearing_at ?? null, product: a.data.product ?? null, nds: { edition: rule.edition, source: rule.source }, beam: b.size, output: b.run() };
 }
 
 /** Whether every check the design lists is within its limit. */
@@ -95,7 +120,7 @@ const stated = (code: string, detail: string): Citation => ({ source: "design_cr
 export const WOOD_FLOOR_MEMBER_REVIEW =
   "A design aid, not a finding of NDS compliance. It checks one floor member as a simply supported beam to the 2018 NDS, and only what it lists: compare the loads, the design values and every result with the project's own calculations before relying on it. It runs only when the input names NDS 2018 as the project's Code of Record, with its source.";
 
-export function runFloorMember(raw: unknown): CalcOutput<WoodBeamResult | null> {
+export function runFloorMember(raw: unknown): CalcOutput<WoodBeamResult | IJoistResult | null> {
   const d = designFloorMember(raw);
   if (!d.ok) {
     return {
@@ -111,6 +136,7 @@ export function runFloorMember(raw: unknown): CalcOutput<WoodBeamResult | null> 
     { key: "status", label: "Design status", value: floorMemberPasses(d) ? "passes" : "fails", unit: null, cite: o.values.find((x) => x.key === "passes")?.cite ?? [ndsCite(d.nds)] },
     { key: "nds_edition", label: "NDS edition (the project's Code of Record)", value: d.nds.edition, unit: null, cite: [ndsCite(d.nds)] },
     { key: "member", label: "Floor framing member", value: `${d.memberKey} (${d.role.replace("_", " ")})`, unit: null, cite: [stated("Floor framing", "geometry from the derived floor framing")] },
+    ...(d.product ? [{ key: "product", label: "Product", value: d.product, unit: null, cite: [stated("Floor framing", "the joist product the framing names")] }] : []),
     { key: "load_source", label: "Load source", value: d.loadSource, unit: null, cite: [stated("Stated loads", d.loadSource)] },
     ...(d.statedBearingAt ? [{ key: "stated_bearing_at", label: "Bearing length stated by the engineer at", value: d.statedBearingAt, unit: null, cite: [stated("Stated bearing", d.statedBearingAt)] }] : []),
   ];

@@ -174,6 +174,10 @@ to change the default ports of 3095 and 3397.
 Find `linked-wall-receptacle` with `bim_script_reference`. Check and preview
 its source on a fresh demo. Expect one duplex at station 533.25 mm on the
 partition west of the building on E-101. The existing R-IFC sits at 1066 mm.
+Preview with `clashes: { scope: "touched", types: ["hard"] }`. A part seated
+on a linked wall face is no clash with that wall while its body stays inside
+it, so expect no finding against the Studio divider. A body that comes out of
+the wall, and any other linked element it meets, is still reported.
 A script calling `ctx.model.snapToLinkedWall` at R-IFC with `cutZMm: 1219.2`
 should return the same wall and station. Requesting 1300 mm should return
 `null`. This fixture supplies script geometry only. The editor's live link
@@ -228,7 +232,9 @@ models, so use the script there.
 
 Every change asks you before it lands. The server asks through your
 assistant (MCP elicitation): you see what will land and approve or decline;
-the assistant cannot answer for you. If your assistant cannot ask (it does
+the assistant cannot answer for you. If the box closes before you answer,
+nothing lands and nothing is declined: ask your assistant to send the same
+request again. If your assistant cannot ask (it does
 not support elicitation), changes are refused in words and nothing lands.
 `--approve auto` lands changes without asking; use it only for a local demo
 on your own computer.

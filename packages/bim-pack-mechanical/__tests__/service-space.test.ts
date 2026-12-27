@@ -27,13 +27,16 @@ class Site {
     return this;
   }
   /** A box standing at `at`: the middle of its underside. */
-  part(id: string, at: P3, sizeFt: P3, over: { category?: PartTypeDefinition["category"]; clearances?: PartTypeDefinition["clearances"]; rotationDeg?: number } = {}): this {
+  part(id: string, at: P3, sizeFt: P3, over: { category?: PartTypeDefinition["category"]; clearances?: PartTypeDefinition["clearances"]; rotationDeg?: number; rodsFt?: number } = {}): this {
     const size: [number, number, number] = [sizeFt[0] * FT, sizeFt[1] * FT, sizeFt[2] * FT];
     return this.do({
       type: "place_part", partId: id, typeId: `type-${id}`, levelId: "L1", position: { x: at[0] * FT, y: at[1] * FT }, offsetMm: at[2] * FT, mark: id, rotationDeg: over.rotationDeg ?? 0,
       partType: {
         familyName: id, typeName: "Test", category: over.category ?? "generic", typeParams: [], typeValues: {}, instanceParams: [], connectors: [], tagFields: ["mark"],
-        geometry: [{ kind: "box", center: [0, 0, size[2] / 2], size }], symbol: [{ kind: "rect", center: [0, 0], size: [size[0], size[1]] }],
+        geometry: [
+          { kind: "box", center: [0, 0, size[2] / 2], size },
+          ...(over.rodsFt ? [{ kind: "box" as const, center: [0, 0, size[2] + (over.rodsFt * FT) / 2] as [number, number, number], size: [10, 10, over.rodsFt * FT] as [number, number, number], support: true }] : []),
+        ], symbol: [{ kind: "rect", center: [0, 0], size: [size[0], size[1]] }],
         ...(over.clearances ? { clearances: over.clearances } : {}), source: { kind: "builtin", libraryVersion: "test" },
       },
     });
@@ -81,6 +84,13 @@ describe("equipment that states no service side", () => {
     expect(check(closet.model)).toEqual([]);
     // Close the last side 24 in. off, and there is nowhere to work.
     expect(check(closet.part("W4", [0, -2.95, 0], [6, 0.4, 8]).model)).toHaveLength(1);
+  });
+
+  it("measures from the housing, not from the rods it hangs on", () => {
+    // Walls 3 ft high shut in the housing. The air round the rods above them is no place to work on it.
+    const pit = new Site().unit([0, 0, 0], { rodsFt: 6 });
+    pit.part("W1", [0, 1, 0], [6, 0.4, 3]).part("W2", [-2.3, 0, 0], [0.4, 6, 3]).part("W3", [2.3, 0, 0], [0.4, 6, 3]).part("W4", [0, -1, 0], [6, 0.4, 3]);
+    expect(check(pit.model)).toHaveLength(1);
   });
 
   it("slides along a long face past a post, and turns with the unit", () => {

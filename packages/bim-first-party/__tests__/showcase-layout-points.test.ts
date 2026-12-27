@@ -38,7 +38,7 @@ describe("G-945 layout points", () => {
   it("lists every Level 1 grid intersection and sleeve with the coordinates the point file writes", () => {
     const rows = rowsOf(model);
     const names = rows.map((r) => r.name);
-    for (const n of ["A-1", "A-4", "C-1", "C-4", "wc-core-1-1", "gas-opening-w-l1-core"]) expect(names).toContain(n);
+    for (const n of ["A-1", "A-4", "C-1", "C-4", "wc-core-1-1", "gas-opening-w-l1-core", "SF-WO-1", "SF-WO-2"]) expect(names).toContain(n);
     expect(new Set(names).size).toBe(names.length);
     // The main building's corner A-1 is the project base point: site 0, 0 at the saved 102 ft NAVD88.
     expect(rows.find((r) => r.name === "A-1")).toMatchObject({ code: "grid", northing: "0.0000", easting: "0.0000", elevation: (102 * 304.8 / (1_200_000 / 3937)).toFixed(4) });

@@ -16,7 +16,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`rendering.libraryEntry`](#renderinglibraryentry): The material library save body for one of the model's own materials: the definition, credit and licence, never the project.
 - [`rendering.removeMaterial`](#renderingremovematerial): Deletes one of the model's own materials.
 - [`rendering.removeLayerSet`](#renderingremovelayerset): Deletes one of the model's own layer sets.
-- [`rendering.setFaceMaterials`](#renderingsetfacematerials): Assigns per-face PBR materials (exterior/interior wall faces, top/bottom slab faces, primary finish, and exteriorSide) on one or more elements.
+- [`rendering.setFaceMaterials`](#renderingsetfacematerials): Assigns per-face PBR materials (exterior/interior wall faces, top/bottom slab faces, primary finish, glass, and exteriorSide) on one or more elements. `glazing` is the glass of a window, a glazed door or a storefront, or of a window, door or wall type: a material of category `glazing` from the add-ons or `rendering.defineMaterial`, drawn in 3D and stills.
 - [`rendering.attachVisualAsset`](#renderingattachvisualasset): Attaches a validated glTF/GLB (including Draco/KTX2 compressed) visualAsset mesh to an existing part_type while keeping its parametric fallback geometry, connectors, and params intact.
 - [`rendering.realisticView`](#renderingrealisticview): Creates a saved perspective 3D view with `visualStyle: "realistic"`, exact eye/target camera coordinates, and optional persisted lighting/atmosphere (lightingPreset, localTimeHours, dayOfYear, exposureOffset, or full ViewAtmosphere).
 - [`rendering.walkthroughPreset`](#renderingwalkthroughpreset): Creates a saved realistic eye-level walkthrough 3D view centered inside a room or space (default 1.68 m eye height) ready for first-person Game Walk.
@@ -565,13 +565,13 @@ export default defineScript({
 
 ## rendering.setFaceMaterials
 
-Assigns per-face PBR materials (exterior/interior wall faces, top/bottom slab faces, primary finish, and exteriorSide) on one or more elements.
+Assigns per-face PBR materials (exterior/interior wall faces, top/bottom slab faces, primary finish, glass, and exteriorSide) on one or more elements. `glazing` is the glass of a window, a glazed door or a storefront, or of a window, door or wall type: a material of category `glazing` from the add-ons or `rendering.defineMaterial`, drawn in 3D and stills. It changes the look only: thermal and solar values stay as authored. Example `window-glass`.
 
 ```ts
 setFaceMaterials(ctx: ScriptContext, elementIds: string | readonly string[], faces: RenderingFaceMaterialsSpec): void
 ```
 
-Topics: rendering, materials, multi-face, exterior, interior, slab, wall, finish
+Topics: rendering, materials, multi-face, exterior, interior, slab, wall, finish, glass material, window glass
 
 <details><summary>Example script</summary>
 

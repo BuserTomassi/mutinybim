@@ -1,7 +1,7 @@
 /** @jest-environment node */
 // A truck with forks and boxes to lift, drawn so every stop is arithmetic. The truck faces +y, and its forks reach 1,000 to 2,000 ahead at 50 to 90 high.
 import { applyMat4, partDefinition, type BimElement, type DrivePose, type LoadPlace, type ModelState } from "@permitzip/bim-kernel";
-import { openDrive, type ForkScene } from "../src";
+import { checkStraightMove, openDrive, type ForkScene } from "../src";
 
 type Triple = readonly [number, number, number];
 const rec = (id: string, kind: string, data: object) => ({ id, kind, version: 1, authoredRev: {}, partition: { level: "floor" }, ...data }) as unknown as BimElement;
@@ -516,4 +516,59 @@ it("checks an excursion at an already sampled sixth, not just dyadic midpoints",
   }
   expect(reach(1/6)).toBeLessThan(49);
   expect(move(49)).toMatchObject({ share: 1, obstacleId: null });
+});
+
+describe("a truck with a curved piece, which Moves can't read whole", () => {
+  /** The same truck with a six-sided piece from 2,000 to 2,300 high, 1,100 ahead at most: on its body, or on the forks. */
+  const curved = (m: ModelState, on: "body" | "forks" | { readonly skin: "ground" | "forks" }): ModelState => {
+    const type = m.elements["truck-type"] as unknown as { definition: { model: { bodies: { id: string; features: string[] }[]; sketches: object[]; profiles: object[]; features: object[] } } };
+    const { model: truck } = type.definition;
+    const corners = [0, 60, 120, 180, 240, 300].map((deg) => [100 * Math.cos((deg * Math.PI) / 180), 1000 + 100 * Math.sin((deg * Math.PI) / 180)] as const);
+    const skin = typeof on === "object";
+    const feature = skin ? { kind: "skin", id: "hex_s", name: "hex", operation: "join", follow: [on.skin], patches: [{ rings: [2000, 2300].map((z) => ({ points: corners.flatMap(([x, y]) => [x, y, z]) })) }] } : { kind: "extrude", id: "hex_s", name: "hex", operation: "join", profile: "hex_p", start: 2000, end: 2300 };
+    const changed = {
+      ...truck,
+      ...(skin ? {} : {
+        sketches: [...truck.sketches, { id: "hex", name: "hex", plane: "base", points: corners.map(([u, v], i) => ({ id: `hex_${i}`, u, v })), entities: corners.map((_, i) => ({ kind: "line", id: `hex_e${i}`, a: `hex_${i}`, b: `hex_${(i + 1) % 6}` })), constraints: corners.map(([u, v], i) => ({ kind: "fix", point: `hex_${i}`, u, v })) }],
+        profiles: [...truck.profiles, { id: "hex_p", name: "hex", sketch: "hex", outer: { edges: corners.map((_, i) => `hex_e${i}`) } }],
+      }),
+      features: [...truck.features, feature],
+      bodies: truck.bodies.map((b) => (b.id === "forks" && on === "forks" ? { ...b, features: [...b.features, "hex_s"] } : b)),
+    };
+    return { ...m, elements: { ...m.elements, "truck-type": { ...type, definition: { ...type.definition, model: changed } } as unknown as BimElement } };
+  };
+
+  it("lifts as the plain one does, since its forks can be read by themselves", () => {
+    const m = model({ crate: crate(0, 6000) }), args = [pose(4500), { lift: 0 }, { lift: 40 }] as const;
+    const plain = driver(m).under(...args), met = driver(curved(m, "body")).under(...args);
+    expect(plain).toMatchObject({ loadId: "crate", refused: null, place: { on: "truck" } });
+    expect(met).toEqual(plain);
+  });
+
+  it("proves nothing of the truck itself, only of its load", () => {
+    const wall: Thing = { at: [0, 9000, 0], boxes: [box([0, 0, 1500], [4000, 100, 3000])] };
+    const m = model({ crate: crate(0, 6000), wall }), d = driver(curved(m, "body"));
+    // Empty, the plain truck's forks meet the wall's face at 8,950, 6,950 on. Of this one nothing is said.
+    const [from, to] = [pose(6900), pose(7000)];
+    expect(driver(m).step(from, to, { lift: 1500 })).toMatchObject({ obstacleId: "wall" });
+    expect(d.step(from, to, { lift: 1500 })).toBeNull();
+    // Its load is still read exactly: its far face is 500 past its middle, so 2,000 ahead of the truck.
+    const values = d.lift(pose(4500), 300);
+    expect(d.step(from, to, values)).toMatchObject({ obstacleId: "wall", loadId: "crate" });
+  });
+
+  it("is never called clear by a check of the truck, even with nothing in its way", () => {
+    const ahead = (m: ModelState) => checkStraightMove(m, { partId: "truck", kind: "slide", localAxis: [0, 1, 0], fromMm: 0, toMm: 1000 }, []);
+    const m = model({ crate: crate(9000, 6000) });
+    expect(ahead(m).state).toBe("clear");
+    const answer = ahead(curved(m, "body"));
+    expect(answer.state).toBe("not-proven");
+    expect(answer.unresolved.length).toBeGreaterThan(0);
+  });
+
+  it("lifts nothing when the curved piece is on its forks, or a surface follows them", () => {
+    const forks = (on: Parameters<typeof curved>[1]) => openDrive(curved(model({ crate: crate(0, 6000) }), on), "truck")?.forks;
+    expect([forks("forks"), forks({ skin: "forks" })]).toEqual([null, null]);
+    expect(forks({ skin: "ground" })?.reads("crate")).toBe(true);
+  });
 });

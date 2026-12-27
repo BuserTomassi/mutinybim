@@ -43,6 +43,8 @@ export interface OverturningInput {
   readonly offsetMm: number;
   readonly dead: SegmentDead;
   readonly deadFactor: number;
+  /** What the overturning is divided by where it is not the arm between the chords: a perforated wall's Co·Σb (SDPWS Eq. 4.3-8). */
+  readonly coupleArmMm?: number;
 }
 
 export type Overturning =
@@ -62,7 +64,7 @@ export function segmentOverturning(i: OverturningInput): Overturning {
   const arm = i.lengthMm - 2 * i.offsetMm;
   if (!(arm > 0)) return { ok: false, why: "the stated hold-down offset, taken in from each end, leaves no arm on this segment" };
   const moment = Math.abs(i.shear) * i.heightMm;
-  const couple = moment / arm;
+  const couple = moment / (i.coupleArmMm ?? arm);
   const end = (i.deadFactor * (i.dead.moment - i.dead.force * i.offsetMm)) / arm;
   const start = i.deadFactor * i.dead.force - end;
   const least = Math.min(start, end);

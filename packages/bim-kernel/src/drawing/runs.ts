@@ -56,10 +56,12 @@ export type TextFn = (at: Vec2, text: string, size: number, anchor?: "start" | "
 export type InlineTextFn = (at: Vec2, text: string, size: number, rotationDeg: number) => boolean;
 export type FillFn = (points: readonly Vec2[], grey: number) => void;
 
+type IndexedObstacle = PartLabelBox & { readonly line?: readonly [Vec2, Vec2] };
+
 /** Spatial hash index for occupied label/symbol boxes — O(1) average lookup so large plans stay linear. */
 export class PartLabelIndex {
   private readonly cellSize: number;
-  private readonly cells = new Map<string, PartLabelBox[]>();
+  private readonly cells = new Map<string, IndexedObstacle[]>();
 
   constructor(viewScale = DEFAULT_SYMBOL_SCALE) {
     this.cellSize = Math.max(20 * viewScale, 500);
@@ -70,7 +72,24 @@ export class PartLabelIndex {
     return [Math.floor(box.min.x / cs), Math.floor(box.max.x / cs), Math.floor(box.min.y / cs), Math.floor(box.max.y / cs)];
   }
 
-  add(box: PartLabelBox): void {
+  /** Store a leg once and test its actual line, rather than filling a diagonal with boxes.
+   * Split long legs only to bound the number of hash cells covered by each piece. */
+  addSegment(a: Vec2, b: Vec2): void {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const count = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / (4 * this.cellSize)));
+    let from = a;
+    for (let i = 1; i <= count; i++) {
+      const to = i === count ? b : { x: a.x + dx * (i / count), y: a.y + dy * (i / count) };
+      this.add({
+        min: { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y) },
+        max: { x: Math.max(from.x, to.x), y: Math.max(from.y, to.y) },
+        line: [from, to],
+      });
+      from = to;
+    }
+  }
+
+  add(box: IndexedObstacle): void {
     const [x0, x1, y0, y1] = this.range(box);
     // Guard against huge boxes (e.g. long perimeter walls) spanning hundreds of cells: clamp cell span.
     const spanX = Math.min(x1 - x0, 64);
@@ -94,7 +113,7 @@ export class PartLabelIndex {
       for (let y = y0; y <= y1; y++) {
         const list = this.cells.get(`${x},${y}`);
         if (!list) continue;
-        for (const other of list) if (boxesOverlap(box, other) && found(other)) return true;
+        for (const other of list) if (boxesOverlap(box, other) && (!other.line || visibleParamRange(...other.line, box) !== null) && found(other)) return true;
       }
     }
     return false;
@@ -163,6 +182,8 @@ export interface DrawPartSymbolOptions {
   readonly takenBoxes?: PartLabelStore;
   /** Runs that print over a mark: a mark takes a spot clear of them when it has one. */
   readonly coveringRuns?: PartLabelIndex;
+  /** Lines of single-line runs on the plan: a mark takes a spot clear of them when it has one, as for `coveringRuns`. */
+  readonly runLines?: Pick<PartLabelIndex, "overlaps">;
   /** Whether a candidate baseline and its printed width fit the view's annotation crop. */
   readonly markFits?: (baseline: Vec2, text: string, sizeMm: number, width: number) => boolean;
   /** Optional sink notified whenever an automatic part mark is placed (used for interactive mark picking/dragging). */
@@ -1610,7 +1631,8 @@ const MARK_LEADER_GAP_MM = 3;
  * Where a part's automatic mark goes (world mm, its centre) and whether it
  * needs a leader back to its part. The first spot beside the symbol clear of
  * every symbol, wall and printed word in `taken` (other marks, placed tags,
- * size labels, room names) and of the runs printed over marks wins. With none,
+ * size labels, room names), of the runs printed over marks and of the lines
+ * of single-line runs wins. With none,
  * the mark moves further off on a leader to the first clear spot there; only
  * then does it settle under a run, and as a last resort it takes the first
  * spot that covers no other words (a symbol or wall line at worst), never
@@ -1628,6 +1650,7 @@ function placePartMark(
   markSizeMm = MARK_SIZE_MM,
   coveringRuns?: PartLabelIndex,
   fits?: DrawPartSymbolOptions["markFits"],
+  runLines?: Pick<PartLabelIndex, "overlaps">,
 ) {
   const textH = markSizeMm * viewScale;
   const textW = Math.max(textH * 0.75, mark.length * markSizeMm * 0.72 * viewScale);
@@ -1683,7 +1706,7 @@ function placePartMark(
       // Even ranks leave a tie-break for a leader that crosses text.
       let cost = 0;
       if (taken && overlapsLabelStore(taken, head)) cost = overlapsWordsInStore(taken, head) ? 6 : 4;
-      else if (coveringRuns?.overlaps(head)) cost = 2;
+      else if (coveringRuns?.overlaps(head) || runLines?.overlaps(head)) cost = 2;
       if (cost >= bestCost) continue;
       const tail = nearestOnBox(own, at);
       const start = nearestOnBox(head, tail);
@@ -1897,7 +1920,7 @@ export function drawPartSymbol(
     const markStyle = resolveTextStyle(model, "part_mark");
     const markText = markStyle?.uppercase ? rawMark.toUpperCase() : rawMark;
     const markSize = markStyle?.textSizeMm ?? MARK_SIZE_MM;
-    const placed = placePartMark(part, markText, symbolBox, viewScale, opts.takenBoxes, hasCenterText, markSize, opts.coveringRuns, opts.markFits);
+    const placed = placePartMark(part, markText, symbolBox, viewScale, opts.takenBoxes, hasCenterText, markSize, opts.coveringRuns, opts.markFits, opts.runLines);
     if (placed) {
       if (placed.leader) line(...placed.leader, "thin");
       text(

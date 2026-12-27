@@ -99,7 +99,7 @@ export {
 } from "./prestressed";
 export { PRESTRESSED_MEMBER_CALC, PRESTRESSED_MEMBER_EXAMPLE, PRESTRESSED_CITES, PRESTRESSED_REVIEW_NOTICE, runPrestressedMember } from "./prestressed-calc";
 export { PRESTRESSED_MEMBER_SHEET, PRESTRESSED_MEMBER_SHEET_ID, prestressedMemberSheetSpec } from "./prestressed-sheet";
-export { woodBeam, woodBeamInputSchema, beamStabilityFactor, effectiveLength, temperatureFactors, WOOD_BEAM_CALC_ID, WOOD_BEAM_CALC_VERSION, type WoodBeamInput, type WoodBeamResult } from "./wood-beam";
+export { glulamVolumeFactor, woodBeam, woodBeamInputSchema, beamStabilityFactor, effectiveLength, temperatureFactors, WOOD_BEAM_CALC_ID, WOOD_BEAM_CALC_VERSION, type WoodBeamInput, type WoodBeamResult } from "./wood-beam";
 export { WOOD_BEAM_CALC, WOOD_BEAM_EXAMPLE, WOOD_BEAM_NOTICE, runWoodBeam } from "./wood-beam-calc";
 export { WOOD_BEAM_SHEET, woodBeamSheetSpec } from "./wood-beam-sheet";
 export { tributaryStrips, carriesDeck, deckPointShares, type DeckSpan, type SpanSupport, type TributaryStrip, type DeckPointShare } from "./tributary";
@@ -147,10 +147,16 @@ export { ANCHOR_FIELD_PROVIDER, GEOMETRY_OK, ANCHOR_ASSEMBLY_MEASURE_RULE, ANCHO
 export { ANCHOR_GEOMETRY_RULE_ID, ANCHOR_REVIEW_RULE_ID } from "./anchorage-lint";
 export * from "./wood-framing";
 export * from "./wood-design";
+export * from "./wood-connection";
 export * from "./wood-floor";
 export * from "./wood-roof";
 export * from "./gravity-transfer";
 export * from "./lateral";
+export * from "./connectors";
+export * from "./fire-blocking";
+export * from "./wall-bracing";
+export * from "./framing-cuts";
+export * from "./wood-order";
 export { ANCHOR_GEOMETRY_RULE, ANCHOR_REVIEW_RULE } from "./pack";
 
 export * from "./plan-symbols";

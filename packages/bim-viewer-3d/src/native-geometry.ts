@@ -78,8 +78,8 @@ import {
   levelOf as kernelLevelOf,
   asCeiling,
   ceilingBody,
+  hostElevation,
   hostSolidBlocks,
-  lineJoinsOf,
   wallBodyProfile,
   hostVoidsOf,
   kindRowOf,
@@ -108,6 +108,7 @@ import { buildProfileRunSolids } from "./cable-tray-geometry";
 import { PART_GROUP } from "./group-style";
 import type { PaintSurface } from "./paint-uvs";
 import { clipHalfPlane2d, prismsSolid, type PrismBlock } from "./prism-mesh";
+import { wallPlateSolid } from "./wall-plate";
 
 export type SolidShape = "box" | "cylinder" | "mesh";
 
@@ -860,54 +861,29 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           }
         }
       }
-      // A wall whose top or base follows a surface is drawn from its body profile (sloped under a pitched roof).
-      const blocks = model ? hostSolidBlocks(model.elements, el, effectiveHeight, profile, standing) : null;
       const faces = model ? resolveElementFaceMaterials(model, el) : null;
       const splitWallFaces = Boolean(faces?.exterior && faces?.interior && faces.exterior.id !== faces.interior.id);
       const singleWallMatId = faces?.exterior?.id ?? faces?.interior?.id ?? faces?.primary?.id;
-      if (blocks) {
-        // A constant-depth elevation can be meshed in one pass. This keeps
-        // hidden station faces from bleeding through around small bores.
-        if (model && !profile?.length && blocks.some((b) => b.tilt0 || b.tilt1)) {
-          const joins = lineJoinsOf(model.elements, el.id, undefined, standing)?.faces;
-          if (joins && joins.startLeft === joins.startRight && joins.endLeft === joins.endRight) {
-            const holes = hostVoidsOf(model.elements, el.id, standing).map((v) => v.profile);
-            const a = joins.startLeft, b = joins.endLeft;
-            if (holes.every((ring) => ring.every(p => p.x > a && p.x < b && p.y > 0 && p.y < effectiveHeight))) {
-              const outline = [{ x: a, y: 0 }, { x: b, y: 0 }, { x: b, y: effectiveHeight }, { x: a, y: effectiveHeight }];
-              const half = el.thickness / 2;
-              const ux = dx / len, uy = dy / len;
-              const wallLayer = (z0: number, z1: number): Solid | null => {
-                const solid = prismsSolid(el.id, el.version, "wall", [{ outline, holes, z0, z1 }]);
-                if (!solid?.mesh) return null;
-                // Local plan X is station, Y is elevation, and Z points to the right.
-                const [station, depth, down] = solid.center;
-                const center: Vec3Tuple = [el.start.x * MM + ux * station + uy * depth,
-                  floor * MM - down, -el.start.y * MM - uy * station + ux * depth];
-                const points = solid.mesh.positions;
-                for (let i = 0; i < points.length; i += 3) {
-                  const x = points[i]!, y = points[i+1]!, z = points[i+2]!;
-                  points[i] = ux * x + uy * y;
-                  points[i+1] = -z;
-                  points[i+2] = -uy * x + ux * y;
-                }
-                const [width, thickness, height] = solid.size;
-                return { ...solid, center, size: [Math.abs(ux)*width + Math.abs(uy)*thickness, height, Math.abs(uy)*width + Math.abs(ux)*thickness] };
-              };
-              if (splitWallFaces && faces?.exterior && faces?.interior) {
-                const left = wallLayer(-half, 0), right = wallLayer(0, half);
-                const exteriorLeft = wallExteriorSideSign(model, el, floor, rules) === 1;
-                if (left && right) return [
-                  { ...left, materialId: exteriorLeft ? faces.exterior.id : faces.interior.id },
-                  { ...right, materialId: exteriorLeft ? faces.interior.id : faces.exterior.id },
-                ];
-              } else {
-                const whole = wallLayer(-half, half);
-                if (whole) return [whole];
-              }
-            }
-          }
+      // A cut wall is one body with holes in it. Its blocks would leave their sides inside the wall where they touch.
+      // One whose top or base follows a surface is drawn from its body profile (sloped under a pitched roof).
+      const elevation = model ? hostElevation(model.elements, el, effectiveHeight, profile, standing) : null;
+      if (model && elevation) {
+        const half = elevation.joins.widthMm / 2;
+        const plate = (d0: number, d1: number) => wallPlateSolid(el.id, el.version, elevation, floor, d0, d1);
+        if (splitWallFaces && faces?.exterior && faces?.interior) {
+          const right = plate(-half, 0), left = plate(0, half);
+          const [exterior, interior] = wallExteriorSideSign(model, el, floor, rules) === 1 ? [left, right] : [right, left];
+          if (exterior && interior) return [
+            { ...exterior, materialId: faces.exterior.id },
+            { ...interior, materialId: faces.interior.id },
+          ];
+        } else {
+          const whole = plate(-half, half);
+          if (whole) return [{ ...whole, ...(singleWallMatId ? { materialId: singleWallMatId } : {}) }];
         }
+      }
+      const blocks = model ? hostSolidBlocks(model.elements, el, effectiveHeight, profile, standing) : null;
+      if (blocks) {
         const prismBlocks: PrismBlock[] = blocks.map((b) => ({
           outline: b.outline,
           z0: floor + b.z0,

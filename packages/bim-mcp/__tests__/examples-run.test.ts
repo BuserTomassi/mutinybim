@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { withShowcaseFixture } from "../../bim-first-party/testing/showcase";
+import { parseCadFile } from "@permitzip/bim-cad";
 import { danglingReferences, entityCounts, exportIfc, importIfc, readStep, type StepToken } from "@permitzip/bim-ifc";
 import { buildSheetSceneFor, buildViewScene, builtinPartType, dimensionLabels, elementsAabb, executeCommand, fieldText, landImport, lengthText, measureElement, partConnector, ringPoint, runNeighbours, sceneToSvg, segmentRings, sheetDrawingArea, withUpgradePolicy, type BimElement, type DrawingItem, type ModelState } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
@@ -237,6 +238,48 @@ describe("examples: every showcase script runs through the core tools", () => {
     }
     const named = ofKind(m, "level").filter((l) => field<string>(l, "name") === "Level 1");
     expect(named.map((l) => l.id)).toEqual(["level-1"]);
+  }, 120_000);
+
+  // #2657: a Showcase sheet note that names an example ("Example: control-points", "Fetch the
+  // action-receipt-review script") sends a reader to run it there. Each one previews on a fresh Showcase,
+  // preview only, with nothing refused as already there. An example on this list is left out, with its reason.
+  const SHOWCASE_SKIPS: Readonly<Record<string, string>> = {
+    // New model only: it builds what the Showcase already has.
+    "rooftop-unit": "New model only: it builds its own rooms 101 and 102 and sheet M-101.",
+    "precast-connection-details": "New model only: its sheet S-505 is a Showcase sheet.",
+    "prestressed-double-tee": "New model only: its sheet S-502 is a Showcase sheet.",
+    "live-charts": "New model only: it builds its own room 101, which the Showcase has.",
+    "pipe-iso-in-context": "New model only: it draws its own grid line 1, which the Showcase has.",
+    "register-crosswalk": "New model only: it names its view \"Door Schedule\", a Showcase view name.",
+    // Follow-ups: no ctx.note yet, so the Showcase's strict provenance stops it before any edit.
+    "resize-door": "No ctx.note yet: refused by the Showcase's strict provenance.",
+    "schematic-sheet-fit": "No ctx.note yet: refused by the Showcase's strict provenance.",
+    "demand-profile": "No ctx.note yet: refused by the Showcase's strict provenance.",
+    "structural-load-path": "No ctx.note yet: refused by the Showcase's strict provenance.",
+    "duct-through-wall-opening": "No ctx.note yet: refused by the Showcase's strict provenance.",
+    "wall-top-structure-gap": "No ctx.note yet: refused by the Showcase's strict provenance.",
+  };
+  /** Examples a Showcase sheet's notes name. One-word names (`phasing`, `avatars`) read as ordinary words there, so only hyphenated names count. */
+  function examplesNamedOnShowcaseSheets(model: ModelState): string[] {
+    const items = Object.values(model.elements);
+    const sheets = new Set(items.filter((e) => e.kind === "sheet").map((e) => e.id));
+    const text = items.filter((e) => e.kind === "drawing_item" && sheets.has(e.ownerId)).map((e) => JSON.stringify(e)).join("\n");
+    return KIT_EXAMPLES.map((x) => x.name).filter((name) => name.includes("-") && new RegExp(`(^|[^a-z0-9-])${name}([^a-z0-9-]|$)`).test(text));
+  }
+  const NAMED_ON_SHOWCASE = examplesNamedOnShowcaseSheets(freshShowcase("named-examples"));
+
+  it("finds the examples the Showcase's sheet notes name, and skips only real examples", () => {
+    expect(NAMED_ON_SHOWCASE).toEqual(expect.arrayContaining(["action-receipt-review", "control-points", "asset-generation"]));
+    const names = new Set(KIT_EXAMPLES.map((x) => x.name));
+    expect(Object.keys(SHOWCASE_SKIPS).filter((name) => !names.has(name))).toEqual([]);
+  });
+
+  it.each(NAMED_ON_SHOWCASE.filter((name) => !(name in SHOWCASE_SKIPS)))("%s, named on a Showcase sheet, previews on the Showcase", async (name) => {
+    const { checked, preview } = await runScriptThroughCoreTools(freshShowcase(), KIT_EXAMPLE_SOURCES[name] ?? "", { repoRoot: REPO_ROOT, apply: false });
+    expect(checked.findings ?? []).toEqual([]);
+    // A report may quote a refusal on purpose (follow-next-step, refusal-repair-hints); the run itself is not refused.
+    expect(preview?.kernel_code).not.toBe("already_exists");
+    expect(["previewed", "reported"]).toContain(preview?.status);
   }, 120_000);
 
   it("persists the W-beam section through the core preview and approved apply transaction", async () => {
@@ -1291,6 +1334,14 @@ describe("examples: every showcase script runs through the core tools", () => {
     } }]);
   }, 120_000);
 
+  it("spot-elevation reports a duct midpoint and diffuser at +22 ft", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["spot-elevation"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    const expected = { kind: "length", value: expect.closeTo(6.7056) };
+    expect(result.report).toEqual([{ label: "Duct midpoint", value: expected }, { label: "Part insertion", value: expected }]);
+  });
+
   it("condensate-stack names CD-1 on a blank model and only lists it on a second run", async () => {
     const fresh = await run("condensate-stack");
     expect(fresh.report?.[0]?.value).toMatchObject([{ number: "CD-1", tag: '1-1/2"//CD//CD-1' }]);
@@ -1435,6 +1486,20 @@ describe("examples: every showcase script runs through the core tools", () => {
       { room: "imp.showcase-ifc-rooms.0rOoMrOuNdReAdInG00003", floorOffsetMm: 0, heightMm: 3000 },
     ]);
     expect(report["Rooms below their level"]).toEqual(["imp.showcase-ifc-rooms.0rOoMsUnKeNlOuNgE00002"]);
+  }, 120_000);
+
+  it("element-checks-listed lists the check on each beam, one met and one not, though neither is in a room", async () => {
+    const result = await run("element-checks-listed");
+    expect(result.report).toEqual([{
+      label: "Checks on the beams",
+      value: {
+        checks: [
+          { mark: "B-1", says: expect.stringContaining("has 0.82, at most 1") },
+          { mark: "B-2", says: expect.stringContaining("has 1.14, at most 1") },
+        ],
+        more: 0,
+      },
+    }]);
   }, 120_000);
 
   it("beam-concrete-volume schedules plain beams' concrete: rectangles, a named section, and a blank for the unsized beam", async () => {
@@ -2502,6 +2567,16 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(label).toMatch(/^Small office/);
   }, 120_000);
 
+  it("finish-schedule-join reconciles a linked specification page with the selected rooms", async () => {
+    const { model: m, report } = await run("finish-schedule-join");
+    const page = ofKind(m, "drawing_underlay")[0]!;
+    expect(report).toEqual([{ label: "Finish schedule against the rooms", value: {
+      page: page.id, summary: expect.stringContaining("3 of 4 rows"),
+      matched: [{ row: 1, room: "101", floor: "Sealed concrete" }, { row: 2, room: "102", floor: "Resilient sheet" }, { row: 3, room: "103", floor: "Carpet tile" }],
+      unmatchedRows: [{ row: 4, mark: "105", reason: "no_element" }], unscheduled: [],
+    } }]);
+  }, 120_000);
+
   it("plumbing-plan-tags: four fixture tags on a linked plan become four placed fixtures with their marks", async () => {
     const { model: m, report } = await run("plumbing-plan-tags");
     expect(ofKind(m, "drawing_underlay")).toHaveLength(2);
@@ -2782,7 +2857,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
   }, 120_000);
 
   it("door-clearance-mep: a drain stack in front of an exterior door is an error; a pipe above the head and a sink beside it are clear", async () => {
-    type Out = { findings?: { severity: string; elements: string[]; message: string }[]; ibc?: string[]; landing60in?: string[]; linkedDoors?: number; parameters?: { name: string; value: unknown }[] };
+    type Out = { findings?: { severity: string; elements: string[]; message: string }[]; irc?: string[]; landing60in?: string[]; linkedDoors?: number; parameters?: { name: string; value: unknown }[] };
     const r = await run("door-clearance-mep");
     const out = (r.report?.find((x) => x.label === "Door clearance")?.value ?? {}) as Out;
     expect(r.label).toMatch(/^Door DC-1: [1-9]\d* clearance finding\(s\) on the drain stack and one on the low beam\. Overhead pipe, sink and the door's own hardware clear$/);
@@ -2795,9 +2870,9 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     for (const f of out.findings ?? []) {
       expect(f).toMatchObject({ severity: "error" });
       expect(f.elements).toContain(door?.id);
-      expect(f.message).toMatch(/Door DC-1 \(exterior\).*landing.*IRC R311\.3\/VRC 36 in\./);
+      expect(f.message).toMatch(/Door DC-1 \(exterior\).*landing.*assumed 2021 IBC 1010\.1\.5\/VCC 44 in\.; set code_basis/);
     }
-    expect(out.ibc?.join(" | ")).toMatch(/2021 IBC 1010\.1\.5\/VCC 44 in\./);
+    expect(out.irc?.join(" | ")).toMatch(/clear floor: IRC R311\.3\/VRC 36 in\./);
     expect(out.landing60in?.join(" | ")).toMatch(/60 in\. set/);
     expect(out.linkedDoors).toBe(0);
     expect(out.parameters?.map((p) => p.name)).toEqual(["code_basis", "landing_depth_in", "width_allowance_in"]);
@@ -3117,6 +3192,25 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(value.unitExternalStaticInWc).toBeGreaterThan(value.inletStaticInWc);
     expect(value.airflow[0]?.last).toBeGreaterThan(value.airflow[0]?.first ?? Infinity);
     expect(value.assumed).toHaveLength(5);
+  }, 120_000);
+
+  it("duct-flat-patterns: a true-size DXF for each mark, the cut list beside them, and the joint with the tap named", async () => {
+    const r = await run("duct-flat-patterns");
+    const value = <T>(label: string) => r.report?.find((x) => x.label === label)?.value as T;
+    const rows = value<{ mark: string; qty: number; blankIn: string }[]>("Cut list");
+    // 24x12 at 56 in.: 72 of wrap and 1.25 of seam, by 56 and two 1.375 connectors.
+    expect(rows[0]).toMatchObject({ mark: "SA1-S1", qty: 3, blankIn: "73.250 x 58.750" });
+    expect(value<{ reason: string }[]>("No blank").map((n) => n.reason).join("\n")).toMatch(/opening for .* isn't laid out yet[\s\S]*Lay this fitting out in the shop/);
+    const [file] = r.exported ?? [];
+    expect(file).toMatchObject({ target: "mechanical.duct_blanks", fileName: "Supply-SA-1-flat-patterns.zip", mime: "application/zip" });
+    const zip = readZip(await readFile(file?.filePath ?? ""));
+    expect([...zip.keys()].sort()).toEqual(["cut-list.csv", "no-blank.csv", "settings.txt", ...rows.map((row) => `${row.mark}.dxf`)].sort());
+    const { cadUnit, vectors } = parseCadFile(zip.get("SA1-S1.dxf") ?? new Uint8Array(), { format: "dxf" });
+    expect({ cadUnit, width: vectors.bounds.maxX - vectors.bounds.minX, length: vectors.bounds.maxY - vectors.bounds.minY }).toEqual({ cadUnit: "in", width: expect.closeTo(73.25, 4), length: expect.closeTo(58.75, 4) });
+    expect(vectors.texts?.[0]?.text).toBe("SA1-S1");
+    // Every cell is quoted, including the numeric columns. Inch marks are escaped as two quotes.
+    const cutList = new TextDecoder().decode(zip.get("cut-list.csv")).split("\r\n");
+    expect(cutList).toContain('"SA1-S1","3","Straight joint","24""x12""","56.0000","24 ga G90","73.2500","58.7500","29.785","89.354","33.567","100.702","SA1-S1.dxf"');
   }, 120_000);
 
   it("lined-return-elbow-sound: each elbow's attenuation, the unit noise in the office and the speech between offices, read from the ducts drawn", async () => {

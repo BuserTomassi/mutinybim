@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  ceilingCovers, ceilingHeightAtPoint, ceilingsOnLevel, ceilingThicknessMm, elementsOfKind, isAnalyticalStandIn, isOpenToStructure, lengthText, localBounds,
+  ceilingCovers, ceilingHeightAtPoint, ceilingsOnLevel, ceilingThicknessMm, clearanceBounds, elementsOfKind, isAnalyticalStandIn, isOpenToStructure, lengthText,
   mountedGeometry, partBaseMm, partClearances, placeClearance, resolveClearances, resolveElementMaterial, resolveGeometry, unitSystemOf,
   type BimElement, type Ceiling, type ClearanceFace, type PartInstance, type PlacedClearance, type Vec2,
 } from "@permitzip/bim-kernel";
@@ -167,7 +167,8 @@ function checkUnstated(ctx: RuleContext, part: PartInstance, unitBox: Aabb): voi
   if (type?.kind !== "part_type") return;
   const tol = ctx.config.tolerance_in * MM_PER_IN;
   const depth = Number(ctx.params.depth_in) * MM_PER_IN, width = Number(ctx.params.width_in) * MM_PER_IN, height = Number(ctx.params.height_in) * MM_PER_IN;
-  const local = localBounds(mountedGeometry(resolveGeometry(type.definition, part.values), part.mount));
+  // The housing, as clearance zones measure it: hanger wires and rods are left out.
+  const local = clearanceBounds(mountedGeometry(resolveGeometry(type.definition, part.values), part.mount));
   const [lx, ly, lz] = [0, 1, 2].map((k) => (local.max[k] ?? 0) - (local.min[k] ?? 0)) as [number, number, number];
   if (!(lx > 0 && ly > 0 && lz > 0)) return;
   const base = partBaseMm(ctx.model, part);

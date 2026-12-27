@@ -9,6 +9,10 @@ export const STRUCTURAL_CODE_EDITIONS = {
   aci318: ["2014", "2019", "2025"],
   /** ANSI/AWC NDS, National Design Specification for Wood Construction. */
   nds: ["2018", "2024"],
+  /** ANSI/AWC SDPWS, Special Design Provisions for Wind and Seismic. */
+  sdpws: ["2015", "2021"],
+  /** The International Residential Code for One- and Two-Family Dwellings. */
+  irc: ["2018", "2021", "2024"],
 } as const;
 
 export type StructuralCodeFamily = keyof typeof STRUCTURAL_CODE_EDITIONS;
@@ -19,6 +23,8 @@ export const STRUCTURAL_CODE_IDENTITIES: Readonly<Record<StructuralCodeFamily, {
   aisc360: { instrument: "AISC 360", discipline: "structural.aisc360", label: "AISC 360" },
   aci318: { instrument: "ACI 318", discipline: "structural.aci318", label: "ACI 318" },
   nds: { instrument: "NDS", discipline: "structural.nds", label: "NDS" },
+  sdpws: { instrument: "SDPWS", discipline: "structural.sdpws", label: "SDPWS" },
+  irc: { instrument: "IRC", discipline: "structural.irc", label: "IRC" },
 };
 
 export type StructuralEditionResolution =

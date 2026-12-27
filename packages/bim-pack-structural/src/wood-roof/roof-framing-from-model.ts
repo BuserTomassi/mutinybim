@@ -2,6 +2,7 @@
 import { areaRingsProblem, derivedId, elementsOfKind, hostVoidsOf, lengthText, levelOf, planHostHoles, signedPolygonArea, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import type { PartTypeDefinition } from "@permitzip/bim-kernel";
 import { isComplete, type FramingFinding } from "../wood-framing/wall-framing-members";
+import { wallCornerReach } from "../wood-framing/wall-corner";
 import { readWoodTruss } from "../wood-truss-part";
 import { frameRoof, isConvex, planeZ, type RoofFacetInput, type RoofFramingInput, type RoofMember, type RoofOpeningInput, type RoofPlane, type RoofSupportInput } from "./roof-framing-members";
 import { isRoofFraming, missingRoofSettings, readRoofSettings, type ReadRoofSettings } from "./roof-framing-settings";
@@ -114,7 +115,7 @@ const rect = (a: Vec2, b: Vec2, width: number): Vec2[] => {
 };
 
 /** A listed wall as a roof support: its footprint and its top along its length; or why it can't be one. */
-function supportOf(elements: Elements, id: string): RoofSupportInput | { readonly error: string } {
+function supportOf(elements: Elements, id: string): (RoofSupportInput & { readonly met: readonly string[] }) | { readonly error: string } {
   const el = elements[id];
   if (!el) return { error: `support ${id} is not in the model` };
   if (el.kind !== "wall") return { error: `support ${id} is a ${el.kind}: only walls carry rafters here (a ridge beam's posts are stated on the framing)` };
@@ -135,7 +136,11 @@ function supportOf(elements: Elements, id: string): RoofSupportInput | { readonl
     const last = prof[prof.length - 1];
     return last ? base + last.topMm : null;
   };
-  return { id, footprint: rect(el.start, el.end, el.thickness), topAt };
+  // At a corner the plates run on to the other wall's outside face, past the point where the two centrelines meet.
+  const corner = wallCornerReach(elements, el);
+  const start = { x: el.start.x - dir.x * corner.start, y: el.start.y - dir.y * corner.start };
+  const end = { x: el.end.x + dir.x * corner.end, y: el.end.y + dir.y * corner.end };
+  return { id, footprint: rect(start, end, el.thickness), topAt, met: corner.met };
 }
 
 /** A facet's underside plane, read from the roof's faces at three points inside it. */
@@ -232,10 +237,11 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
   const missing = missingRoofSettings(s, { openings: holes.length > 0, ridge: needsRidge, hips: needsHips });
   if (missing.length) findings.push({ code: "missing-settings", severity: "error", message: `State ${missing.join("; ")}. Nothing is assumed.`, incomplete: true });
   const supports: RoofSupportInput[] = [];
+  const corners: string[] = [];
   for (const id of s.supports) {
     const r = supportOf(elements, id);
     if ("error" in r) findings.push({ code: "bad-support", severity: "error", message: `Roof framing ${el.id}: ${r.error}.`, incomplete: true });
-    else supports.push(r);
+    else { supports.push(r); corners.push(...r.met); }
   }
   const roofSig = JSON.stringify([footprint, facets, holes]);
   const supportSig = supports.map((x) => [x.id, x.footprint, x.topAt(x.footprint[0] as Vec2), x.topAt(x.footprint[1] as Vec2)]);
@@ -245,7 +251,7 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
     if (settings.savedDamaged) all.push({ code: "saved-damaged", severity: "warning", message: "The roof framing's saved-as-parts record can't be read. Save the framing again to replace its parts." });
     else if (stale) all.push({ code: "saved-stale", severity: "warning", message: "The roof framing was saved as parts, and the roof, its openings, its supports or the settings have changed since. Save the framing again to replace the parts." });
     if (twins.length > 1) all.push({ code: "framed-twice", severity: "warning", message: `Roof ${roof.id} also has roof framing set(s) ${twins.slice(1).map((t) => t.id).join(", ")}, which frame nothing. Delete them.` });
-    const dependsOn = [...new Set([roof.id, ...hosted, ...s.supports, ...s.trusses, ...twins.map((t) => t.id)])].filter((id) => id !== el.id && !!elements[id]);
+    const dependsOn = [...new Set([roof.id, ...hosted, ...s.supports, ...corners, ...s.trusses, ...twins.map((t) => t.id)])].filter((id) => id !== el.id && !!elements[id]);
     return { ...base, facets: facetInfo, members, findings: all, complete: isComplete(all), duplicateOf: null, stale, dependsOn, signature, ...extra };
   };
 

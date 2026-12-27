@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lengthText, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { penetration, type Convex, type P3, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { isConnectorSet } from "../connectors/connector-settings";
+import { FRAMED_WALL_HINT, wallContactOf } from "../wood-framing/wall-contact";
+import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { planeZ } from "./roof-framing-members";
 import { roofFramingOf, type PlacedRoofMember } from "./roof-framing-from-model";
 import { savedRoofPartIds } from "./roof-framing-save";
@@ -97,6 +100,7 @@ function runClash(ctx: RuleContext, el: BimElement): void {
   const tol = ctx.config.tolerance_in * 25.4;
   // Its own roof, the walls it bears on and its own saved parts are where it is meant to be.
   const own = new Set<string>([el.id, ...(read.roofId ? [read.roofId] : []), ...read.settings.settings.supports, ...savedRoofPartIds(ctx.model.elements, el.id)]);
+  const contact = wallContactOf(ctx.model.elements, read.settings.settings.supports);
   const reported = new Set<string>();
   for (const m of read.members) {
     const piece = roofMemberConvex(m);
@@ -108,17 +112,22 @@ function runClash(ctx: RuleContext, el: BimElement): void {
       const otherId = near.elementId;
       if (!otherId || own.has(otherId) || !CLASH_KINDS.has(near.kind) || reported.has(otherId)) continue;
       const other = ctx.model.elements[otherId];
-      if (!other || !ctx.coexists(el.id, otherId)) continue;
+      // Hardware on a member's end is meant to touch it.
+      if (!other || isConnectorSet(other) || !ctx.coexists(el.id, otherId)) continue;
       if (isRoofFraming(other) && otherId < el.id) continue;
+      // A framed wall is met stud by stud and plate by plate, in its framing set, not as one solid.
+      if (contact.framed(otherId)) continue;
+      // The solid here is the uncut rafter; its seat cut takes this much off where it sits on a plate.
+      const allowed = contact.bearings.has(otherId) ? Math.max(tol, m.heelMm ?? 0) : tol;
       let depth = -Infinity;
       for (const p of near.pieces()) depth = Math.max(depth, penetration(piece, p));
-      if (!(depth > tol)) continue;
+      if (!(depth > allowed)) continue;
       reported.add(otherId);
       const c = { x: (box.min.x + box.max.x) / 2, y: (box.min.y + box.max.y) / 2 };
       ctx.emit({
         rule: ROOF_FRAMING_CLASH_RULE_ID, severity: "error", elementIds: [el.id, otherId], at: atOf(el, c, (box.min.z + box.max.z) / 2),
         message: `Roof framing member ${m.key} (${m.role.replace("_", " ")}, ${m.size}) overlaps ${ctx.name(otherId)} by ${lengthText(depth, units)}`.slice(0, 160),
-        fix: { tool: "bim_run_script", hint: `move ${ctx.name(otherId)}, or change the roof framing; nothing is cut automatically`.slice(0, 120) },
+        fix: { tool: "bim_run_script", hint: (isWallFraming(other) ? FRAMED_WALL_HINT : `move ${ctx.name(otherId)}, or change the roof framing; nothing is cut automatically`).slice(0, 120) },
       });
     }
   }

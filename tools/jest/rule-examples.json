@@ -1,4 +1,11 @@
 {
+  "packages/bim-first-party/__tests__/fire-blocking-services.test.ts": [
+    "struct.fire_blocking_inputs",
+    "struct.fire_blocking_review",
+    "struct.fire_blocking_services",
+    "struct.wood_connector_check",
+    "struct.wood_connector_review"
+  ],
   "packages/bim-first-party/__tests__/showcase-anchorage-s521.test.ts": [
     "struct.anchor_assembly_geometry",
     "struct.anchor_assembly_review"
@@ -14,6 +21,10 @@
   "packages/bim-first-party/__tests__/showcase-post-on-beam-s508.test.ts": [
     "struct.column_on_beam"
   ],
+  "packages/bim-first-party/__tests__/showcase-residential-house-s615.test.ts": [
+    "struct.wall_bracing_inputs",
+    "struct.wall_bracing_length"
+  ],
   "packages/bim-first-party/__tests__/showcase-roof-framing-s610.test.ts": [
     "struct.roof_framing_clash",
     "struct.roof_framing_inputs",
@@ -25,6 +36,10 @@
   ],
   "packages/bim-first-party/__tests__/showcase-wood-design-s608.test.ts": [
     "struct.wood_design_review"
+  ],
+  "packages/bim-first-party/__tests__/wood-framing-cuts.test.ts": [
+    "struct.framing_cut_limits",
+    "struct.framing_cut_review"
   ],
   "packages/bim-lint/__tests__/annotation-lost-anchor.test.ts": [
     "annotation-lost-anchor"
