@@ -539,7 +539,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
 
   async function modelsLine(person: UserRow): Promise<string> {
     const [ownRows, sharedRows] = await Promise.all([db.modelsOf(person.id), db.sharedWith(person.id)]);
-    const own = ownRows.map((m) => `${m.name} (model_id ${m.id}, yours)`);
+    const own = ownRows.map((m) => `${m.name} (model_id ${m.id}, yours${m.is_template ? ", a template for new models" : ""})`);
     const shared = sharedRows.map((m) => {
       const via = m.team_names.length > 0 ? `, via ${m.team_names.join(", ")}` : "";
       return `${m.name} (model_id ${m.id}, ${m.role === "view" ? "view only" : "you can edit"}, shared by ${m.owner_name}${via})`;

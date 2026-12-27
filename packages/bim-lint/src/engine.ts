@@ -1,4 +1,4 @@
-import { sizeWidth, segmentOuterDiameterMm, END_INVERT_KEY, START_INVERT_KEY, isMemberPort, documentIndex, elementCount, elementValues, evaluateDiagram, lengthText, levelElevationOf, loadPointPosition, organizationOf, phasesCoexist, recordsOfKinds, timedSteps, timedWork, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { hostState, isPartMount, sizeWidth, segmentOuterDiameterMm, END_INVERT_KEY, START_INVERT_KEY, isMemberPort, documentIndex, elementCount, elementValues, evaluateDiagram, lengthText, levelElevationOf, loadPointPosition, organizationOf, phasesCoexist, recordsOfKinds, timedSteps, timedWork, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { REACH_ZONE_RULES } from "./clearance-reach";
 import { verticalSpan, aabbOverlap, growAabb, p3, unionAabb, type Aabb } from "./geometry/convex";
@@ -785,6 +785,8 @@ export class LintEngine {
   }
 
   private context(model: ModelState, state: IndexState, opts: LintRunOptions, found: Map<string, Finding>, changed: ReadonlySet<string>, pairsFrom: ReadonlySet<string> | null, changedKinds?: ReadonlySet<string>): RuleContext {
+    const seatedOn = (el: BimElement | undefined, id: string): boolean =>
+      el?.kind === "part" && isPartMount(el.host) && el.host.elementId === id && hostState(model, el).status === "seated";
     const elements: Elements = model.elements;
     const neighbourCache = new Map<string, Set<string>>();
     const near = (id: string): Set<string> => {
@@ -864,6 +866,9 @@ export class LintEngine {
       joined: (a, b) => {
         const na = near(a);
         if (na.has(b) || near(b).has(a)) return true;
+        // A mount may be assigned without seating the part. Keep reporting
+        // contact until the part is actually at the requested mount.
+        if (seatedOn(elements[a], b) || seatedOn(elements[b], a)) return true;
         // Both joined to the same run segment or fitting, or across a fitting-to-fitting pair
         // (e.g. an elbow immediately followed by a reducer/transition between two resized legs):
         // they meet by design.

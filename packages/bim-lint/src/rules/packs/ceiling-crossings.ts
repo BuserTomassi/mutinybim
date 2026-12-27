@@ -111,14 +111,20 @@ function meetsBoard(ceiling: Ceiling, ring: readonly Vec2[], tolMm: number): boo
 }
 
 /** Whether a wall that runs up past the board holds the whole section: a pipe drop in its partition. */
-function insideWall(ctx: RuleContext, el: BimElement, outline: readonly Vec2[], under: number, top: number): boolean {
-  const near = aabbOfPoints(outline.flatMap((p) => [p3(p.x, p.y, under), p3(p.x, p.y, top)]));
+function insideWall(ctx: RuleContext, el: BimElement, outline: readonly Vec2[], undersideAt: (p: Vec2) => number, thickness: number): boolean {
+  // Clip against the same sloping faces used to section the crossing. A flat
+  // partition can clear the center while leaving a corner exposed.
+  const edges = outline.map(({ x, y }) => {
+    const under = undersideAt({ x, y });
+    return { x, y, under, top: under + thickness };
+  });
+  const near = aabbOfPoints(edges.flatMap(({ x, y, under, top }) => [p3(x, y, under), p3(x, y, top)]));
   return ctx.obstaclesNear(near).some((b) => {
     const wall = b.elementId === null ? undefined : ctx.model.elements[b.elementId];
     if (b.linkedKind !== "wall" && wall?.kind !== "wall") return false;
     if (wall && !ctx.coexists(el.id, wall.id)) return false;
-    return b.pieces().some((piece) => outline.every((p) => {
-      const span = verticalSpan(piece, p.x, p.y, 1);
+    return b.pieces().some((piece) => edges.every(({ x, y, under, top }) => {
+      const span = verticalSpan(piece, x, y, 1);
       return span !== null && span.lo <= under && span.hi >= top - CONTACT_MM;
     }));
   });
@@ -147,7 +153,7 @@ function crossings(ctx: RuleContext, el: BimElement): void {
       if (length <= cover + CONTACT_MM) continue;
       const at = { x: (Math.min(...outline.map((p) => p.x)) + Math.max(...outline.map((p) => p.x))) / 2, y: (Math.min(...outline.map((p) => p.y)) + Math.max(...outline.map((p) => p.y))) / 2 };
       const under = undersideAt(at);
-      if (insideWall(ctx, el, outline, under, under + thickness)) continue;
+      if (insideWall(ctx, el, outline, undersideAt, thickness)) continue;
       report(ctx, el, ceiling, outline, [length, width], { ...at, z: under }, under - level.elevationMm);
     }
   }

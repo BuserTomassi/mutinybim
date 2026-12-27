@@ -22,7 +22,7 @@ import { mergedPhaseOrderProblem } from "../organization/phase-order";
 import { currentSchemaVersion, schemaSteps, schemaVersionOf } from "../schema-version/registry";
 import { draftElements } from "../store";
 import { treeNetwork } from "../tree-network";
-import { MAX_VIEW_HIDDEN_ELEMENTS, type DrawingItem, type Viewport } from "../documents";
+import { MAX_VIEW_HIDDEN_ELEMENTS, MAY_BE_ON_SEVERAL_SHEETS, type DrawingItem, type Viewport } from "../documents";
 import { viewVisibilitySchema } from "../view-visibility";
 import { noteText } from "../annotation/rich-text";
 import { textBlockFor } from "../annotation/text-note";
@@ -591,7 +591,7 @@ export type DuplicateViewportReason = "same_view" | "duplicate_schedule_on_sheet
 
 /**
  * Find an existing live viewport duplicated or stacked over by `candidate`:
- * - same `viewId` (one view can sit on at most one sheet),
+ * - same `viewId` on the same sheet, or on any sheet when views of its type go on only one,
  * - same `sheetId` + equivalent schedule view,
  * - same `sheetId` + same schedule category/kind with overlapping frames, OR
  * - same `sheetId` + schedule viewports heavily overlapping on paper (>= 25% of smaller frame or centers within 25 mm).
@@ -605,7 +605,7 @@ export function findDuplicateOrOverlappingViewport(
   if (candidate.deleted) return null;
   for (const existing of existingViewports) {
     if (existing.id === candidate.id || existing.deleted) continue;
-    if (existing.viewId === candidate.viewId) {
+    if (existing.viewId === candidate.viewId && (existing.sheetId === candidate.sheetId || !candidateView || !MAY_BE_ON_SEVERAL_SHEETS[candidateView.viewType])) {
       return { viewport: existing, reason: "same_view" };
     }
     if (existing.sheetId !== candidate.sheetId) continue;

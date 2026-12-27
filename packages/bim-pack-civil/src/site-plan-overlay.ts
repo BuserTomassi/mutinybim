@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { convert } from "@permitzip/bim-units";
+import { readSurfacePonding } from "./ponding-model";
 import { civilStationText } from "./stationing";
 import {
   categoryLook,
   displayContextOf,
   displayResolver,
   elementLook,
+  isLiveElement,
   elementsOfKind,
   estimatedTextBox,
   PartLabelIndex,
@@ -61,6 +64,8 @@ export interface CivilSiteViewProps {
   readonly showMetesAndBounds?: boolean;
   /** Show swept paths by default on site plans. On grading plans, opt in to saved terrain checks. */
   readonly showSweptPath?: boolean;
+  /** On a grading plan, draw the live ponding result for this proposed surface (null clears it). */
+  readonly pondingSurfaceId?: string | null;
   /** Filter E&SC overlay to a specific construction stage id. */
   readonly escStageId?: string;
   /** Draw compact on-sheet civil legend box inside top-right corner of the viewport (default true on esc & landscaping). */
@@ -97,6 +102,7 @@ export const civilSiteViewPropsSchema = z
     showParkingStriping: z.boolean().optional(),
     showMetesAndBounds: z.boolean().optional(),
     showSweptPath: z.boolean().optional(),
+    pondingSurfaceId: z.string().trim().min(1).max(256).nullable().optional(),
     escStageId: z.string().max(120).optional(),
     showLegend: z.boolean().optional(),
     elevations: z.enum(CIVIL_ELEVATION_REFERENCES).optional(),
@@ -717,6 +723,63 @@ function drawCompactLegend(
   }
 }
 
+/** A selected proposal's live ponding receipt: the full model still decides overlaps and outlet evidence. */
+function drawPonding(ctx: ViewGraphicsContext, surfaceId: string): void {
+  const raw = ctx.model.elements[surfaceId];
+  const display = displayResolver(ctx.model, displayContextOf(ctx.view));
+  const selected = raw && isLiveElement(raw) && display(raw).visible && elementLook(ctx.model, ctx.view, raw).visible;
+  const row = selected ? readSurfacePonding(ctx.model.elements).find(r => r.surfaceId === surfaceId) : undefined;
+  const result = row?.result;
+  const unknown = result?.pockets.find(p => p.classification === "not-proven");
+  const labels: string[] = [];
+  const metric = unitSystemOf(ctx.model) === "metric";
+  const number = (n: number) => Number(n.toPrecision(5)).toString();
+  const length = (mm: number) => metric ? number(mm / 1000) + " m" : number(convert(mm, "mm", "ft")) + " ft";
+  const area = (mm2: number) => metric ? number(mm2 / 1e6) + " m²" : number(convert(mm2 / 1e6, "m2", "ft2")) + " ft²";
+  const volume = (mm3: number) => metric ? number(mm3 / 1e9) + " m³" : number(convert(mm3 / 1e9, "m3", "yd3")) + " yd³";
+  if (!row || !result || result.status !== "ok" || unknown) {
+    labels.push("NOT PROVEN", result?.reason ?? unknown?.unknownReasons?.[0] ?? "Selected proposed surface unavailable.");
+  } else {
+    const pockets = result.pockets.filter(p => p.classification === "ponding");
+    if (!pockets.length) {
+      labels.push(result.pockets.length ? "NO UNINTENDED POCKET ABOVE LIMIT" : "NO MODELLED POCKET",
+        "Drafting limit: " + length(result.thresholdMm), "Downstream drainage not checked.");
+    } else {
+      const single = pockets.length === 1 ? pockets[0] : undefined;
+      labels.push("PONDING  /  " + pockets.length + (pockets.length === 1 ? " pocket" : " pockets"),
+        "Max depth: " + length(Math.max(...pockets.map(p => p.depthMm))),
+        "Area: " + area(pockets.reduce((sum, p) => sum + p.areaMm2, 0)),
+        "Volume: " + volume(pockets.reduce((sum, p) => sum + p.volumeMm3, 0)),
+        single ? "Spill elevation (project): " + length(single.spillMm) : "Spill points marked where visible.");
+      for (const pocket of pockets) {
+        // Convex non-overlapping pieces are the native solver's footprint, not a second contour approximation.
+        for (const poly of pocket.footprint) {
+          const clipped = clipPolyToRect(poly.map(ctx.toPaper), ctx.window.min.x, ctx.window.min.y, ctx.window.max.x, ctx.window.max.y);
+          if (clipped.length >= 3) ctx.prims.push({ kind: "fill", points: clipped, grey: 0.77, color: "#93cde6" });
+        }
+        const at = ctx.toPaper(pocket.spillPoint);
+        if (insideWindow(at, ctx.window, 4)) {
+          ctx.prims.push({ kind: "circle", at, r: 2.4, pen: "wide", color: "#174b71" },
+            { kind: "line", a: { x: at.x - 3.6, y: at.y }, b: { x: at.x + 3.6, y: at.y }, pen: "wide", color: "#174b71" },
+            { kind: "line", a: { x: at.x, y: at.y - 3.6 }, b: { x: at.x, y: at.y + 3.6 }, pen: "wide", color: "#174b71" });
+        }
+      }
+    }
+  }
+  // Fit receipt text in the selected viewport. Long reasons remain in gradingDiagnostics.
+  const size = 3;
+  const x = ctx.window.min.x + 4;
+  const y0 = Math.max(ctx.window.min.y + 5, ctx.window.max.y - 4 - 5 * (labels.length - 1));
+  for (const [i, label] of labels.entries()) {
+    const tag = { kind: "text" as const, at: { x, y: y0 + 5 * i }, text: label, size, anchor: "start" as const, bold: i === 0, mask: true };
+    if (estimatedTextBox(tag).every(p => insideWindow(p, ctx.window, 0))) ctx.prims.push(tag);
+    else if (i > 0) {
+      const fallback = { ...tag, text: "See grading diagnostics." };
+      if (estimatedTextBox(fallback).every(p => insideWindow(p, ctx.window, 0))) ctx.prims.push(fallback);
+    }
+  }
+}
+
 function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void {
   const hints = (rawHints ?? {}) as CivilSiteViewProps;
   const mode = hints.mode ?? "off";
@@ -1208,6 +1271,7 @@ function drawCivilSiteOverlay(ctx: ViewGraphicsContext, rawHints: unknown): void
   }
 
   if (mode === "grading") {
+    if (hints.pondingSurfaceId) drawPonding(ctx, hints.pondingSurfaceId);
     if (hints.showSweptPath) {
       for (const line of featureLines) {
         if (!line.sweptPathTerrain) continue;

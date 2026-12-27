@@ -429,6 +429,55 @@ const EXTRA_STRUCTURAL_ENTRIES: readonly KitEntry[] = [
     example: kitExampleSource("steel-stud-framing"),
   },
   {
+    name: "structural.masonryWall",
+    summary: "Build a straight wall in reinforced concrete masonry (CMU). layout states the unit (nominalThicknessIn, faceShellIn, webIn, source, status), bearing (bearing or non_bearing: never assumed), grout (solid or partial), and optionally vertical bars, jambCells, bondBeams, lintel, openings by id, supportId (the footing or wall under it), dowels, aboveId and anchors (a framed wall on top), lapIn, longestBarFt, densities and wastePct. vertical: \"preliminary\" lays No. 5 at 48 in, marked as chosen by nobody. A lintel is masonry or precast (product, source, capacityPlf as its maker states it). cornerBars carries bond beams round a corner, beamHooks says shear bars are hooked, junctions says how a wall that meets this one is tied or kept apart. Dowels are laid only over what carries the wall, and anchors only under the wall above. design states strengths and factored loads with sources, strips the width beside an opening that takes its load, and separately where the base, the top, anchors, movement joints and the lateral system are worked out. layout also takes movementJoints, halfHigh courses, bond: \"stack\", jointReinforcement (never counted for strength), steps in the base and a veneer. Curved walls, corners that aren't square and three masonry walls at a point are refused. design works by strength or allowable stress, takes anchors, base and junctions to work out bolts, dowels in the modeled footing and walls that share load, and unreinforced for a wall with no bars. Units, cuts and bars follow the wall and its openings. A wall framed in wood or steel is refused. Returns the set's id.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "concrete masonry unit", "TMS 402", "running bond", "lintel", "bond beam", "grouted cell", "rebar", "shear wall", "foundation", "takeoff", "anchor bolt", "commercial", "residential"],
+    signature: "masonryWall(ctx: ScriptContext, spec: MasonryWallSpec): string",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.masonryWallOf",
+    summary: "Read a masonry wall as the model is now. complete says it could be laid; engineering says how far its design is settled (none, open, over, complete), and unresolved lists what is open. Also every unit, cut piece and bar with a stable key, lintels with their bearing, bond beams, quantities (units by kind, mortar, grout, bars with laps, weight), whether it stands on its declared support, each strength and detailing check under a confirmed TMS 402 Code of Record (2013, 2016 or 2022), whether an acceptance is current or stale, and the findings.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "concrete masonry unit", "TMS 402", "running bond", "lintel", "bond beam", "grouted cell", "rebar", "shear wall", "foundation", "takeoff", "anchor bolt", "commercial", "residential"],
+    signature: "masonryWallOf(ctx: ScriptContext, id: string): MasonryWallInfo",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.masonryWalls",
+    summary: "Every masonry wall set in the model, read as structural.masonryWallOf reads one.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "concrete masonry unit", "TMS 402", "running bond", "lintel", "bond beam", "grouted cell", "rebar", "shear wall", "foundation", "takeoff", "anchor bolt", "commercial", "residential"],
+    signature: "masonryWalls(ctx: ScriptContext): MasonryWallInfo[]",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.tagMasonryLintels",
+    summary: "Tag the lintels of one masonry wall in a section or elevation: mark (L1), depth and width, length, bearing, reinforcement and the sheet the lintel schedule is on, all read from the lintel as laid. State each mark as lintelMark in the wall's openings. Schedule them with documents.schedule template struct:schedule_template:masonry_lintel_schedule, which reads the same fields. A precast lintel's product and strength are never in either.",
+    topics: ["structural", "masonry", "CMU", "lintel", "lintel mark", "lintel schedule", "tag", "elevation", "section", "bearing", "rebar", "precast lintel"],
+    signature: "tagMasonryLintels(ctx: ScriptContext, id: string, options: { readonly view: string; readonly styleId?: string }): string[]",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.acceptMasonryWall",
+    summary: "Record that a masonry wall is accepted for its loads and geometry, and what is under and over it, as they are now. A later change to any of them makes the acceptance stale. Refused while anything in unresolved is open, unless despite gives the engineer's reason, which is kept with the wall.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "concrete masonry unit", "TMS 402", "running bond", "lintel", "bond beam", "grouted cell", "rebar", "shear wall", "foundation", "takeoff", "anchor bolt", "commercial", "residential"],
+    signature: "acceptMasonryWall(ctx: ScriptContext, id: string, options?: { readonly despite?: string }): void",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.masonryModule",
+    summary: "The nearest sizes on the 8 in masonry module, at or under and at or over the one asked for: a wall's height in courses, a length face to face, or an opening between two faces. Sizes on it need no cut unit.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "coursing", "module", "wall height", "opening"],
+    signature: "masonryModule(kind: \"height\" | \"length\" | \"opening\", size: Measure, jointIn?: number): { under: Measure | null; over: Measure; modules: number; onModule: boolean }",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
+    name: "structural.masonryCheck",
+    summary: "Check one part in masonry to TMS 402: wall, shearWall or lintel by strength design; wallAllowable, shearWallAllowable or lintelAllowable by allowable stress design with service loads; plainWall for unreinforced masonry by either method; anchor for a bolt in a grouted top; footingDowels to ACI 318-19; junction for two walls that share load. edition is 2013, 2016 (when left out) or 2022, and what an edition's text doesn't settle here is refused. The same checks as the struct.masonry calcs. Strength and detailing are told apart, and a check with no input is reported as not checked.",
+    topics: ["structural", "masonry", "CMU", "concrete block", "concrete masonry unit", "TMS 402", "running bond", "lintel", "bond beam", "grouted cell", "rebar", "shear wall", "foundation", "takeoff", "anchor bolt", "commercial", "residential"],
+    signature: "masonryCheck(input: MasonryCheckInput): MasonryResult",
+    example: kitExampleSource("reinforced-masonry-walls"),
+  },
+  {
     name: "structural.fireBlocking",
     summary: "Coordinate residential fireblocking from the wall and floor framing, by IRC 2021 R302.11 and R302.12 under a confirmed IRC 2021 Code of Record. State framing (wall and floor framing set ids), dwelling, material (an R302.11.1 item) and local amendments, each with its source. It cuts 2x blocks where a wall's stud spaces run past a floor or ceiling, counts plates that already close a wall, and asks for a decision wherever the model can't settle it (dropped ceilings, parallel rows of studs, stairs, two-family cornices, draftstopping over 1,000 sq ft). Answer with decisions: { at (the place's key), do: block or noted, note, source }, and floors for draftstopping: deciding block at a floor's draftstop place lays the fewest draftstops out beside its joists, in about equal areas of 1,000 sq ft at most. Structural blocking is counted apart, chimneys (item 5) are not covered, and no fire-resistance rating or penetration firestop is claimed. Give id to rewrite a set. Read component, wall, slab, ceiling, architecture.stair, part and determination.",
     topics: ["structural", "wood", "fire blocking", "fireblocking", "fire block", "draftstopping", "draftstop", "concealed space", "stud space", "stud cavity", "balloon framing", "soffit", "stairs", "penetration", "blocking", "cut list", "IRC", "IRC 2021", "R302.11", "R302.12", "residential"],
@@ -3125,6 +3174,100 @@ export interface SteelPrescriptiveInput {
 export interface SteelPrescriptiveResult { readonly verdict: "inside the limits" | "engineered design" | "not settled"; readonly rows: readonly { readonly item: string; readonly status: "inside" | "outside" | "not_stated"; readonly why: string; readonly clause: string }[]; /** What is still to state. */ readonly missing: readonly string[]; readonly picks: readonly { readonly member: string; readonly lightest: string | null; readonly provided: string | null; readonly table: string }[] }
 export interface SteelProfile { readonly designation: string; readonly kind: string; readonly depthIn: number; readonly flangeIn: number; readonly lipIn: number; readonly thicknessIn: number; readonly radiusIn: number; readonly basis: Readonly<Record<string, string>>; readonly areaIn2: number; readonly ixIn4: number; readonly iyIn4: number; readonly weightLbPerFt: number; readonly customaryFyKsi: number }
 export interface SteelRollFormerRow { readonly id: string; readonly maker: string; readonly machine: string; readonly webMm?: readonly [number, number]; readonly websMm?: readonly number[]; readonly flangeMm?: readonly [number, number]; readonly lipMm?: number; readonly thicknessMm?: readonly [number, number]; /** What the thickness measures, where the maker says. */ readonly thicknessBasis?: "base" | "coated"; /** What one machine is set up to make out of those ranges. */ readonly tooling?: string; readonly maxFyKsi?: number; readonly url: string; /** When the row was compared with that page. */ readonly read: string; readonly doubts: readonly string[]; readonly record: SteelRollFormer | null }
+export interface MasonryUnitSpec { readonly nominalThicknessIn: 6 | 8 | 10 | 12; readonly faceShellIn: number; readonly webIn: number; readonly densityPcf?: number; readonly maker?: string; readonly productId?: string; readonly source: string; readonly revision?: string; readonly status: "verified" | "unverified" }
+export type MasonryLintelSpec =
+  | { readonly type?: "masonry"; readonly courses: number; readonly bearingIn: number; readonly bars: { readonly size: number; readonly count: number }; readonly barDepthIn?: number; /** 180 degree hooks on every bar's ends. */ readonly hooked?: boolean; /** One leg each, hooked round the bottom bars and round top bars laid for them. */ readonly stirrups?: { readonly size: number; readonly spacingIn: number; readonly topBars: { readonly size: number; readonly count: number } } }
+  | { readonly type: "precast"; readonly courses: number; readonly bearingIn: number; readonly product: string; readonly source: string; /** Factored, on this span, as its maker states it. */ readonly capacityPlf?: number; readonly weightPlf?: number };
+export interface MasonryMaterial { readonly fmPsi: number; readonly fyPsi: number; /** Modulus of rupture, read from the standard for this unit, mortar and grouting. */ readonly ruptureFrPsi?: number; readonly source: string }
+export interface MasonryWallSpec {
+  readonly wallId: string;
+  readonly layout: {
+    readonly unit: MasonryUnitSpec; readonly jointIn?: number; readonly bond?: "running" | "stack"; /** With stack: where its bond beams come from. */ readonly bondSource?: string; readonly bearing: "bearing" | "non_bearing"; readonly grout: "solid" | "partial";
+    /** "preliminary": No. 5 at 48 in, marked as chosen by nobody. */
+    readonly vertical?: "preliminary" | { readonly size: number; readonly spacingIn: number; readonly coverIn?: number }; readonly jambCells?: number;
+    /** at: "top", or the height of its top over the wall's base. */
+    readonly bondBeams?: readonly { readonly at: "top" | number; readonly bars: { readonly size: number; readonly count: number } }[];
+    readonly lintel?: MasonryLintelSpec; /** By opening id. lintelMark is what the drawings call its lintel (L1): stated, never numbered by itself. */ readonly openings?: Readonly<Record<string, { readonly lintel?: MasonryLintelSpec; readonly lintelMark?: string; readonly skip?: boolean }>>;
+    /** Bond beam bars hooked round the end bars; bent bars round a corner, laid by the wall that owns it. */
+    readonly beamHooks?: boolean; readonly cornerBars?: { readonly legIn: number };
+    /** By the id of a wall that meets this one: at its side, or at a corner whose units or beams don't match. */
+    readonly junctions?: Readonly<Record<string, { readonly how: "tied" | "isolated"; readonly detail: string; /** Tied: bent bars laid from the bond beams of the wall that ends there. A description alone lays nothing. */ readonly bars?: { readonly legIn: number }; /** Isolated: the open joint laid between the two. */ readonly jointIn?: number }>>;
+    readonly supportId?: string; readonly dowels?: { readonly size: number; readonly embedIn: number; readonly projectIn: number; readonly hooked?: boolean };
+    readonly aboveId?: string; readonly anchors?: { readonly diameterIn: number; readonly spacingIn: number; readonly embedIn: number; readonly projectIn: number; readonly endIn: number; readonly source: string; /** For a plate with no wall drawn on it. */ readonly for?: "plate" };
+    readonly lapIn?: number; readonly longestBarFt?: number; readonly groutPcf?: number; readonly wastePct?: { readonly units: number; readonly mortar: number; readonly grout: number; readonly bars: number };
+    /** By position (middles, from the wall's first face) or by a rule for the longest panel. */
+    readonly movementJoints?: { readonly widthIn: number; readonly at?: readonly number[]; readonly rule?: { readonly mostIn?: number; readonly heightRatio?: number }; readonly source: string; readonly beamBars: "cut" | "through"; /** With through. */ readonly sleeveIn?: number; /** Grouted cells with a bar each side. */ readonly cells?: number };
+    /** Half-high courses, by the height of their tops. */
+    readonly halfHigh?: { readonly at: readonly ("top" | number)[] };
+    readonly jointReinforcement?: { readonly product: string; readonly wireIn: number; readonly widthIn: number; readonly everyCourses: number; readonly lengthIn: number; readonly lapIn: number; readonly source: string };
+    /** From atIn on, the base stands riseIn over the wall's lowest base, on its own footing or wall. */
+    readonly steps?: readonly { readonly atIn: number; readonly riseIn: number; readonly supportId?: string }[];
+    /** Laid and counted apart from the wall, and never part of its strength. support says what carries it. */
+    readonly veneer?: { readonly side: "left" | "right"; readonly unit: { readonly thicknessIn: number; readonly highIn: number; readonly lengthIn: number; readonly weightPsf?: number; readonly source: string }; readonly jointIn?: number; readonly cavityIn: number; readonly ties: { readonly product: string; readonly acrossIn: number; readonly upIn: number; readonly attachment: "bed_joint" | "fastened"; readonly adjustIn?: number; readonly source: string }; readonly support: string; readonly overOpenings?: string; readonly flashing?: { readonly detail: string; readonly weepIn: number }; readonly jointsAt?: readonly number[]; readonly jointWidthIn?: number; readonly pastStartIn?: number; readonly pastEndIn?: number };
+  };
+  /** Strength: every load is factored, except under service. Allowable: every load is a service load, and loads says so. */
+  readonly design?: {
+    readonly method: "strength" | "allowable"; readonly loads?: "factored" | "service"; readonly combination: string; readonly loadSource: string; readonly material: MasonryMaterial;
+    readonly wall?: { readonly axialPlf: number; readonly eccentricityIn?: number; readonly wallPsf: number; readonly transversePsf: number; readonly ductilityAxialPlf?: number; readonly service?: { readonly axialPlf: number; readonly wallPsf: number; readonly transversePsf: number }; readonly ends: "pinned" };
+    /** Lengths between openings, from the wall's first face. */
+    readonly segments?: readonly { readonly name: string; readonly fromIn: number; readonly toIn: number; readonly axialLb: number; readonly shearLb: number; readonly momentLbFt: number; readonly ductilityAxialLb?: number; readonly type: "ordinary" | "intermediate" | "special"; readonly frictionMu?: number }[];
+    /** By opening id, or "*" for every opening. */
+    readonly lintels?: Readonly<Record<string, { readonly uniformPlf: number; readonly lateralSupportIn?: number; readonly service?: { readonly uniformPlf: number; readonly spanOver: number } }>>;
+    /** The width beside an opening that takes half of what it sheds. */
+    readonly strips?: { readonly widthIn: number; readonly source: string };
+    /** The plate's loads on each foot, and the bolt's own data. Works out every bolt laid. */
+    readonly anchors?: { readonly type: "headed" | "bent"; readonly fyPsi: number; readonly fuPsi?: number; readonly threadsPerIn?: number; readonly legIn?: number; readonly groutKind?: "fine" | "coarse"; readonly upliftPlf: number; readonly alongPlf: number; readonly acrossPlf: number; readonly source: string };
+    /** The concrete under the dowels. The footing's size and bars are read from the model. The factored loads are for allowable stress design only. */
+    readonly base?: { readonly concrete: "ACI 318-19"; readonly fcPsi: number; readonly lambda?: number; readonly coverIn: number; readonly compression?: boolean; readonly factoredAxialPlf?: number; readonly factoredShearPlf?: number; readonly source: string };
+    /** By the id of a wall that shares load with this one: the bars crossing in their shared bond beams. */
+    readonly junctions?: Readonly<Record<string, { readonly bars: { readonly size: number; readonly count: number }; readonly legIn: number; readonly hooked?: boolean; readonly factoredShearLb: number; readonly source: string }>>;
+    /** A wall with no vertical bars: the tension it may take across its bed joints, and the table it was read from. */
+    readonly unreinforced?: { readonly tensionPsi: number; readonly source: string };
+    /** Where what this can't work out is worked out. */
+    readonly separately?: Readonly<Partial<Record<"base" | "top" | "anchors" | "movement_joints" | "lateral", string>>>;
+  };
+  readonly id?: string;
+}
+export interface MasonryCheck { readonly key: string; readonly label: string; readonly group: "strength" | "service" | "detailing"; readonly status: "ok" | "over" | "not_checked"; readonly demand: number | null; readonly capacity: number | null; readonly unit: "lbf" | "lbf.ft" | "psi" | "in" | "in2" | "1"; readonly ratio: number | null; readonly clause: string; readonly how: string }
+export interface MasonryResult { readonly checks: readonly MasonryCheck[]; readonly values: Readonly<Record<string, number>>; readonly passes: boolean; readonly complete: boolean; readonly worst: number | null }
+export interface MasonryWallInfo {
+  readonly id: string; readonly wallId: string | null; readonly complete: boolean; /** How far the strength work is settled; complete is only that the wall could be laid. */ readonly engineering: "none" | "open" | "over" | "complete"; readonly courses: number; readonly code: string; readonly choice: "none" | "current" | "stale";
+  readonly units: readonly { readonly key: string; readonly kind: string; readonly course: number; readonly fromMm: number; readonly lengthMm: number }[];
+  readonly bars: readonly { readonly key: string; readonly role: string; readonly size: number | null; readonly lengthMm: number; readonly openingId: string | null }[];
+  readonly lintels: readonly { readonly openingId: string; readonly mark: string | null; readonly clearMm: number; readonly depthMm: number; readonly bearingMm: readonly [number, number]; readonly type: "masonry" | "precast"; readonly inBondBeam: boolean }[];
+  readonly bondBeams: readonly { readonly course: number; readonly continuous: boolean; readonly runs: number }[];
+  /** Open joints: their middles from the wall's first face. */
+  readonly joints: readonly { readonly key: string; readonly kind: string; readonly atMm: number; readonly widthMm: number }[];
+  /** Each wall that meets it. laid false: only described, so no bar or joint is there. countedOn: the wall whose set counts the parts. */
+  readonly junctions: readonly { readonly otherId: string; readonly where: "start" | "end" | "face"; readonly how: "interlocked" | "butted" | "tied" | "isolated" | "undecided"; readonly laid: boolean; readonly countedOn: string | null; readonly bars: number; readonly barFt: number; readonly mortarFt3: number; readonly jointFt: number; readonly detail: string }[];
+  readonly veneer: { readonly whole: number; readonly half: number; readonly cut: number; readonly toOrder: number; readonly areaFt2: number; readonly mortarFt3: number; readonly ties: number; readonly flashingFt: number; readonly weeps: number; readonly jointFt: number; readonly weightLb: number | null } | null;
+  readonly quantities: {
+    readonly units: readonly { readonly kind: string; readonly sizeIn: string; readonly pieces: number; readonly toOrder: number }[];
+    readonly bars: readonly { readonly size: number; readonly pieces: number; readonly lengthFt: number; readonly laps: number; readonly lapFt: number; readonly weightLb: number; readonly toOrderFt: number }[];
+    readonly mortarFt3: number; readonly mortarToOrderFt3: number; readonly groutFt3: number; readonly groutToOrderFt3: number; readonly anchors: number; readonly joints: { readonly count: number; readonly lengthFt: number; readonly sleeves: number }; readonly jointReinforcement: { readonly beds: number; readonly pieces: number; readonly lengthFt: number; readonly laps: number; readonly lapFt: number; readonly toOrderFt: number } | null; readonly weightLb: number | null; readonly facePsf: number | null;
+  };
+  /** Geometry only: the strength of what is underneath is that element's own check. */
+  readonly support: { readonly id: string | null; readonly state: "supported" | "not_supported" | "unknown"; readonly why: string };
+  readonly design: readonly { readonly target: string; readonly status: "ok" | "over" | "not_checked"; readonly worst: number | null; readonly why: string; readonly checks: readonly MasonryCheck[] }[];
+  /** worked: every check behind it was made here and passes. */
+  readonly separate: readonly { readonly item: string; readonly label: string; readonly status: "worked" | "stated" | "open"; readonly why: string }[];
+  /** Everything an acceptance has to answer for, and the reason one was given anyway. */
+  readonly unresolved: readonly string[]; readonly despite: string | null;
+  readonly findings: readonly { readonly severity: "error" | "warning" | "info"; readonly code: string; readonly message: string }[];
+}
+interface MasonryLoadWords { /** Left out: 2016. */ readonly edition?: "2013" | "2016" | "2022"; readonly unit: MasonryUnitSpec; readonly material: MasonryMaterial; readonly combination: string; readonly loadSource: string }
+interface MasonryWallCheck extends MasonryLoadWords { readonly grout: "solid" | "partial"; readonly bar: number; readonly spacingIn: number; readonly depthIn?: number; readonly lapIn?: number; readonly heightFt: number; readonly axialPlf: number; readonly eccentricityIn?: number; readonly wallPsf: number; readonly transversePsf: number; readonly ductilityAxialPlf?: number; readonly service?: { readonly axialPlf: number; readonly wallPsf: number; readonly transversePsf: number }; readonly ends: "pinned" }
+interface MasonryShearWallCheck extends MasonryLoadWords { readonly grout: "solid" | "partial"; readonly lengthIn: number; readonly heightFt: number; readonly bars: readonly { readonly atIn: number; readonly size: number }[]; /** spacingIn is the greatest height with no bar, base to top. */ readonly horizontal?: { readonly size: number; readonly count?: number; readonly spacingIn: number; readonly fromTopIn?: number; readonly hooked?: boolean }; readonly axialLb: number; readonly shearLb: number; readonly momentLbFt: number; readonly ductilityAxialLb?: number; readonly type: "ordinary" | "intermediate" | "special"; readonly frictionMu?: number }
+interface MasonryLintelCheck extends MasonryLoadWords { readonly clearSpanIn: number; readonly depthIn: number; readonly barDepthIn: number; readonly bar: number; readonly count: number; readonly bearingIn: number; /** Only where the bottom bars are lapped. */ readonly lapIn?: number; readonly endCoverIn?: number; readonly groutedBearingIn?: number; readonly hooked?: boolean; /** From the support to the first. */ readonly stirrups?: { readonly size: number; readonly spacingIn: number; readonly firstIn: number; readonly topBar: number; readonly topBarDepthIn: number }; readonly uniformPlf: number; readonly lateralSupportIn: number; readonly service?: { readonly uniformPlf: number; readonly spanOver: number } }
+export type MasonryCheckInput =
+  | { readonly wall: MasonryWallCheck } | { readonly shearWall: MasonryShearWallCheck } | { readonly lintel: MasonryLintelCheck }
+  | { readonly wallAllowable: Omit<MasonryWallCheck, "service" | "ductilityAxialPlf"> & { readonly loads: "service" } }
+  | { readonly shearWallAllowable: Omit<MasonryShearWallCheck, "ductilityAxialLb"> & { readonly loads: "service" } }
+  | { readonly lintelAllowable: Omit<MasonryLintelCheck, "stirrups"> & { readonly loads: "service" } }
+  | { readonly plainWall: { readonly edition?: "2013" | "2016" | "2022"; readonly method: "strength" | "allowable"; readonly loads: "factored" | "service"; readonly unit: MasonryUnitSpec; readonly grout: "solid" | "none"; readonly fmPsi: number; /** Across the bed joints, read from the edition's table. */ readonly tensionPsi: number; readonly tensionSource: string; readonly heightFt: number; readonly wall?: { readonly axialPlf: number; readonly eccentricityIn?: number; readonly wallPsf: number; readonly transversePsf: number }; readonly segment?: { readonly lengthIn: number; readonly axialLb: number; readonly shearLb: number; readonly momentLbFt: number }; readonly combination: string; readonly loadSource: string } }
+  | { readonly anchor: { readonly edition?: "2013" | "2016" | "2022"; readonly method: "strength" | "allowable"; readonly loads: "factored" | "service"; readonly fmPsi: number; readonly type: "headed" | "bent"; readonly diameterIn: number; readonly threadsPerIn?: number; readonly fyPsi: number; /** The 2022 edition works from it. */ readonly fuPsi?: number; readonly embedIn: number; readonly legIn?: number; readonly thicknessIn: number; readonly groutWidthIn?: number; readonly groutedDepthIn: number; readonly groutKind?: "fine" | "coarse"; readonly spacingLeftIn?: number; readonly spacingRightIn?: number; readonly endLeftIn: number; readonly endRightIn: number; readonly tensionLb: number; readonly alongLb: number; readonly acrossLb: number; readonly combination: string; readonly loadSource: string } }
+  | { readonly footingDowels: { readonly dowel: number; readonly hooked?: boolean; readonly fyPsi: number; readonly fcPsi: number; readonly lambda?: number; readonly embedIn: number; readonly thicknessIn: number; readonly coverIn: number; readonly spacingIn: number; readonly edgeIn: number; readonly hookRoomIn?: number; readonly compression?: boolean; readonly bearing?: { readonly axialPlf: number; readonly areaIn2: number }; readonly shear?: { readonly shearPlf: number; readonly dowelIn2PerFt: number; readonly areaIn2: number; readonly fmPsi: number }; readonly bars?: { readonly modeled: number; readonly clashes: readonly string[] }; readonly source: string } }
+  | { readonly junction: MasonryLoadWords & { readonly grout: "solid" | "partial"; readonly bond?: "running" | "stack"; readonly heightIn: number; readonly beamsAtIn: readonly number[]; readonly bar: number; readonly count: number; readonly legIn: number; readonly hooked?: boolean; readonly shearLb: number } };
 export interface FireBlockingSpec {
   /** Wall and floor framing sets, by id. */
   readonly framing: readonly string[];
@@ -3494,6 +3637,81 @@ export interface StructuralWallSpec extends Omit<WallSpec, "classId"> {
   readonly mark?: string;
   readonly fc?: Measure;
   readonly reinforcementNotes?: string;
+}
+/** The linear unit a linked point cloud's coordinates are in, as the person linking it stated it. */
+export type ScanUnit = "m" | "mm" | "ft" | "us_ft";
+/** How a linked point cloud sits in the model, as stated: model = turn(file × unit, rotationDeg) + translation. */
+export type ScanBasis = { readonly kind: "file_origin" } | { readonly kind: "stated"; readonly translationMm: { readonly x: number; readonly y: number; readonly z: number }; readonly rotationDeg: number };
+/** Coordinate system records a linked file carries: cited, never interpreted. */
+export interface ScanCrsCitation {
+  readonly records: readonly { readonly where: "vlr" | "evlr"; readonly recordId: number; readonly bytes: number }[];
+  readonly wkt: string | null;
+  readonly interpreted: false;
+}
+export interface ScanLinkRead {
+  readonly link: string;
+  readonly label: string;
+  /** sha384:<hex>, checked by the host before it read the file. */
+  readonly digest: string;
+  readonly format: "las";
+  readonly version: string;
+  readonly units: ScanUnit;
+  readonly basis: ScanBasis;
+  readonly crs: ScanCrsCitation;
+  readonly synthetic: boolean;
+  readonly pointCount: number;
+  readonly samplePoints: number;
+  readonly sampleSpacing: Measure;
+  readonly boundsMm: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] };
+}
+/** A horizontal cut through a linked point cloud. Pass it to building.fitWalls. */
+export interface ScanSlice {
+  readonly link: string;
+  readonly atMm: number;
+  readonly thicknessMm: number;
+  readonly count: number;
+  /** x y pairs in model mm. */
+  readonly xyMm: readonly number[];
+}
+/** A straight wall building.fitWalls proposes: from, to and thickness go straight into building.wall. */
+export interface WallCandidate {
+  readonly from: { readonly x: Measure; readonly y: Measure };
+  readonly to: { readonly x: Measure; readonly y: Measure };
+  /** null: the scan saw one face only; from and to then lie on that face, not the centre line. */
+  readonly thickness: Measure | null;
+  readonly lengthMm: number;
+  readonly faces: 1 | 2;
+  readonly residualMm: number;
+  readonly confidence: number;
+  readonly pointCount: number;
+}
+export interface FitWallsSpec {
+  readonly minLength?: Measure;
+  readonly minThickness?: Measure;
+  readonly maxThickness?: Measure;
+  readonly faceTolerance?: Measure;
+  readonly gap?: Measure;
+}
+export interface ScanDeviationSpec {
+  readonly link: string;
+  readonly walls: readonly string[];
+  readonly tolerance: Measure;
+  readonly search?: Measure;
+}
+export interface WallDeviation {
+  readonly wallId: string;
+  readonly pointCount: number;
+  readonly meanMm: number | null;
+  readonly maxMm: number | null;
+  readonly p95Mm: number | null;
+  readonly beyondTolerance: number;
+  readonly status: "within" | "beyond" | "no_points";
+}
+export interface ScanDeviationReport {
+  readonly link: string;
+  readonly toleranceMm: number;
+  readonly walls: readonly WallDeviation[];
+  readonly beyond: number;
 }
 export interface AlignWallSpec {
   readonly wall: string;
@@ -4765,7 +4983,7 @@ export interface LinkedRef { readonly modelId: string; readonly globalId: string
 export interface Finding { readonly id: string; readonly rule: string; readonly subject?: string; readonly fix?: { readonly tool: string; readonly hint: string }; readonly severity: string; readonly elementIds: readonly string[]; readonly linked?: readonly LinkedRef[]; readonly severityFrom?: "error" | "warning" | "info"; readonly setBy?: readonly ("firm" | "project" | "session")[]; readonly at: { readonly level: string; readonly x_ft: number; readonly y_ft: number; readonly z_ft: number; readonly hasPoint?: boolean }; readonly message: string }
 export interface BimElement { readonly id: string; readonly kind: string; readonly [field: string]: unknown }
 export interface Level extends BimElement { readonly kind: "level"; readonly name: string; readonly elevationMm: number; readonly buildingStory?: boolean }
-export interface ScriptReads { all?: boolean; levels?: boolean; kinds?: string[]; ids?: string[] | "selection"; partTypes?: string[]; fields?: string[]; rows?: string[]; calc?: string[]; footprint?: boolean; linked?: boolean; linkedRevisions?: string[]; pullRequests?: true | string; branchQuestions?: true | string[]; linkedPoints?: { xMm: number; yMm: number }[]; undo?: number | true }
+export interface ScriptReads { all?: boolean; levels?: boolean; kinds?: string[]; ids?: string[] | "selection"; partTypes?: string[]; fields?: string[]; rows?: string[]; calc?: string[]; footprint?: boolean; linked?: boolean; linkedRevisions?: string[]; pullRequests?: true | string; branchQuestions?: true | string[]; linkedPoints?: { xMm: number; yMm: number }[]; pointClouds?: true | string[]; undo?: number | true }
 export interface LinkedPointSample {
   xMm: number; yMm: number;
   status: "hit" | "ambiguous" | "no_hit" | "partial" | "unavailable";
@@ -8461,6 +8679,8 @@ export interface AnalyticalSurface {
   readonly uValue?: ParsedThermalValue;
   readonly rValue?: ParsedThermalValue;
   readonly subSurfaces: readonly AnalyticalSubSurface[];
+  /** Openings in the roof over the room that are counted as roof. Empty: nothing is in it, and the element is the roof. Unstated: what is in it states no SHGC or U-value. Partly: this much is beside the part that does. Ceiling: a ceiling closes the room off from it. */
+  readonly roofedOpenings?: readonly { readonly hostElementId: string; readonly elementId: string; readonly reason: "empty" | "unstated" | "partly" | "ceiling"; readonly areaM2: number }[];
 }
 export interface SpaceAnalyticalBoundaries {
   readonly spaceId: string;
@@ -9928,6 +10148,48 @@ export interface CivilSiteConstraintsReport {
   readonly counts: { readonly meets: number; readonly doesNotMeet: number; readonly unresolved: number };
   /** Canonical checksum of the report without this field, not a signature or approval. */
   readonly sha256: string;
+}
+/** Where a stated control comes from. Only \`verified: true\` counts as checked against the code. */
+export interface CivilYieldSource { readonly source: string; readonly verified?: boolean }
+/** A stated control: its value, or \`none: true\` when the code has no such control. */
+export type CivilYieldControl<T> = (CivilYieldSource & { readonly value: T }) | (CivilYieldSource & { readonly none: true });
+export interface CivilYieldStudySpec {
+  readonly display: "imperial" | "metric";
+  /** Each control is needed; a missing one gives not_checked naming it. */
+  readonly controls?: {
+    readonly maxHeight?: CivilYieldSource & { readonly value: Measure };
+    /** A FAR value, \`{ none: true }\`, or \`{ fromParcel: true }\` for the FAR stored by civil.setZoningRequirements. */
+    readonly maxFar?: CivilYieldControl<number> | (Partial<CivilYieldSource> & { readonly fromParcel: true });
+    /** Lot coverage limit, percent of the parcel area. */
+    readonly maxCoveragePct?: CivilYieldControl<number>;
+  };
+  readonly floorToFloor?: { readonly ground?: Measure; readonly typical?: Measure };
+  /** Net-to-gross, more than 0 and at most 1. */
+  readonly efficiency?: number;
+  /** Average unit size, an area measure. */
+  readonly unitSize?: Measure;
+  /** Optional: without it stalls are null, not zero. */
+  readonly parkingPerUnit?: number;
+  /** The setback zone to use when the parcel holds more than one, or the script doesn't read every zone. */
+  readonly buildableZone?: string;
+  /** Where the floor-to-floor, efficiency, unit size and parking assumptions come from. */
+  readonly basis?: string;
+}
+export type CivilYieldBindingControl = "far" | "height" | "coverage" | "setbacks";
+export interface CivilYieldStudy {
+  readonly schema: "civil-site-yield/1";
+  readonly parcelId: string; readonly parcelName: string | null; readonly buildableZoneId: string | null;
+  /** computed: all inputs given, every control verified. not_checked: an input missing (no figures) or a control unverified (figures shown). blocked: no parcel or buildable footprint. */
+  readonly state: "computed" | "not_checked" | "blocked";
+  readonly reasons: readonly string[]; readonly missing: readonly string[]; readonly unverified: readonly string[];
+  readonly display: "imperial" | "metric";
+  readonly storeys: number | null;
+  readonly parcelArea: Measure | null; readonly buildableFootprint: Measure | null; readonly footprintPerStorey: Measure | null;
+  readonly envelopeGross: Measure | null; readonly farCap: Measure | null; readonly grossArea: Measure | null; readonly netArea: Measure | null;
+  readonly units: number | null; readonly stalls: number | null;
+  readonly binding: readonly CivilYieldBindingControl[] | null; readonly bindingMessage: string | null;
+  readonly controls: readonly { readonly control: "height" | "far" | "coverage"; readonly label: string; readonly value: string; readonly source: string; readonly verified: boolean }[];
+  readonly steps: readonly { readonly label: string; readonly value: string; readonly source: string }[];
 }
 export interface CivilSiteZoneSpec {
   readonly id?: string; readonly name: string; readonly purpose: CivilSiteZonePurpose;

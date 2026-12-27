@@ -49,6 +49,7 @@ import { ifcReferences } from "../src/ifc-references";
 import { managedFiles } from "../src/managed-files";
 import { createUploads, type Upload } from "../src/uploads";
 import { createLocalWebStorage } from "../src/web-storage";
+import { roomyStorage } from "./support/roomy-storage";
 import { hostedPlans } from "../src/ifc-plan-backgrounds";
 import { hostedSurfaces, registeredRevisions } from "@permitzip/bim-mcp/linked-ifc";
 import type { IfcReference } from "@permitzip/bim-script/model-files";
@@ -81,7 +82,7 @@ async function start(approvalWaitMs = 1_500, applyAnswerMs?: number): Promise<vo
     port = address.port;
     await probe.close();
   }
-  app = createApp(config(port), { editor: false, approvalWaitMs, scripts, ...(applyAnswerMs !== undefined ? { applyAnswerMs } : {}) });
+  app = createApp(config(port), { editor: false, approvalWaitMs, scripts, storage: roomyStorage, ...(applyAnswerMs !== undefined ? { applyAnswerMs } : {}) });
   await app.listen();
   base = `http://127.0.0.1:${port}`;
 }

@@ -47,7 +47,7 @@ import { BUILTIN_LIBRARY_VERSION, guard, isDuctDesignCommand, ductDesignCommandS
 import { mechanicalStarterPartTypeRows } from "./library/mechanical";
 import { MECHANICAL_MANIFEST } from "@permitzip/bim-kernel/packs";
 import { CLEARANCE_PURPOSE_POINT, CONNECTOR_FACE_POINT, CONNECTOR_END_TYPE_POINT, DETAIL_ASSEMBLY_POINT, DISCIPLINE_POINT, ELEMENT_KIND_POINT, FITTING_FAMILY_POINT, LIBRARY_ROWS_POINT, LINKED_PLAN_DISPLAY_POINT, LINKED_REFERENCE_POINT, LOAD_SECTION_POINT, MATERIAL_POINT, SERVICE_LINE_CODE_POINT, SERVICE_POINT, SYMBOL_POINT, type ClearancePurposeDef } from "@permitzip/bim-kernel";
-import { CHART_KIND_POINT, FORM_SCHEDULE_POINT, OCCUPANT_DENSITY_SOURCE_POINT } from "@permitzip/bim-kernel";
+import { CHART_KIND_POINT, CHART_SOURCE_POINT, CHART_SPACE_POINT, FORM_SCHEDULE_POINT, OCCUPANT_DENSITY_SOURCE_POINT } from "@permitzip/bim-kernel";
 import { RTU_PROGRAM_FORMS, RTU_FORM, RTU_PROOF_FORM, RTU_SPACES_FORM } from "./automation/schedule";
 import { CONFIGURE_RTU, RTU_CONTROL_KIND } from "./automation/controls";
 import { RTU_GRAPHS, RTU_LAYOUTS } from "./automation/drawings";
@@ -93,6 +93,8 @@ import { ENVELOPE_ASSUMPTIONS_BLOCK_TABLES } from "./blocks/envelope-assumptions
 import { loadReportTableDef } from "./blocks/load-report-table";
 import { THERMAL_BLOCK_TABLES } from "./blocks/thermal-loads-table";
 import { VENTILATION_TABLE_TITLE, renderVentilationTable } from "./blocks/ventilation-table";
+import { PSYCHROMETRIC_CHART_SPACE } from "./charts/psychrometric";
+import { UNIT_AIR_STATES_SOURCE } from "./charts/unit-air-states";
 import { DUCT_ACOUSTIC_CALCS } from "./calc/acoustics";
 import { FABRIC_DUCT_CALCS } from "./calc/fabric-duct";
 import { MECHANICAL_CALCS } from "./calc/mechanical/plugins";
@@ -252,6 +254,8 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(SEQUENCE_VENTILATION_POINT, [SEQUENCE_VENTILATION_READER]),
   contribute(OCCUPANT_DIVERSITY_POINT, [OCCUPANT_DIVERSITY_READER]),
   contribute(CHART_KIND_POINT, [UNIT_VENTILATION_CHART, STAGED_UNIT_CHART]),
+  contribute(CHART_SPACE_POINT, [PSYCHROMETRIC_CHART_SPACE]),
+  contribute(CHART_SOURCE_POINT, [UNIT_AIR_STATES_SOURCE]),
   contribute(LINT_RULE_POINT, withLintRank([...balanceRules, ...routeCrossingRules, ...opposedTakeoffRules, tapRimRule, energyCodeOptionRule, occupancyBelowTableRule, equipmentAirClearanceRule, serviceSpaceRule, ...controlPointRules, ...sequenceRules], BALANCE_LINT_RANK)),
   contribute(AGENT_TOOL_POINT, MECHANICAL_AGENT_TOOLS),
   contribute(PACK_READ_POINT, [...MECHANICAL_PACK_READS, RTU_READ, RTU_SIMULATION, RTU_DRAWINGS]),

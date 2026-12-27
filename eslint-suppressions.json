@@ -2045,11 +2045,6 @@
       "count": 1
     }
   },
-  "packages/bim-pack-civil/src/swept-path-terrain.ts": {
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 5
-    }
-  },
   "packages/bim-pack-civil/src/swept-path.ts": {
     "@typescript-eslint/no-non-null-assertion": {
       "count": 35

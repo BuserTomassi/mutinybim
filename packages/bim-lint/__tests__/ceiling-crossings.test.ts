@@ -154,6 +154,17 @@ describe("a pipe or duct riser through a ceiling", () => {
     expect(m.all().filter((f) => f.severity !== "info")).toEqual([]);
   });
 
+  it("requires a partition to cover the high edge of a sloped ceiling crossing", () => {
+    const m = new Room({ form: "sloped", slope: { directionDeg: 0, pitch: 0.1 }, reference: { x: 0, y: 0 }, thicknessMm: IN });
+    const duct = { shape: "rect", width: 10 * IN, height: 10 * IN };
+    // At x = 10 ft the board top is 10 ft + 1 in, another half inch higher at the far edge.
+    m.wall("center-only", 8, 10 + IN / FT, 14);
+    m.riser("exposed", 10, 8, "duct", duct, 1, 12);
+    m.wall("full", 15, 10 + 2 * IN / FT, 14);
+    m.riser("covered", 10, 15, "duct", duct, 1, 12);
+    expect(m.found().map((f) => f.elementIds.some((id) => id.startsWith("exposed")))).toEqual([true]);
+  });
+
   it("is quiet for one that ends at the ceiling, stays above it, or drops inside a partition", () => {
     const m = new Room();
     const duct = { shape: "rect", width: 10 * IN, height: 10 * IN };

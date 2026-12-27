@@ -23,6 +23,11 @@ import { referenceSurfaceContacts, type Command, type ModelState, type PartTypeD
  * - HB-1: a block on a plinth with an opening cut through it and a pipe running through
  *   the opening, clear all round. The clash checks read the block's solid, so
  *   none is reported; read as its box, the opening would count as solid.
+ * - CP-1, CP-2: one shallow panel type with a wiring space off its top face,
+ *   CP-1 on its side and CP-2 turned over. The space turns with the panel: the
+ *   plan dashes it beside CP-1, and it is under CP-2. A pipe runs 75 mm over
+ *   both as drawn, where the space would be had they not been turned, and
+ *   nothing is reported.
  *
  * Sheet G-909 holds a plan, a section across the L and the sleepers looking
  * along them (each shows its own cross-section), a section along their
@@ -50,6 +55,9 @@ export const PARTS_ON_SIDE_3D_VIEW = "view-g909-3d";
 /** The block with a pipe through its opening. */
 export const PARTS_ON_SIDE_HOLLOW = "g909-hollow";
 const PIPE = "g909-pipe";
+/** A panel whose clearance zone turned with it: on its side, and turned over. */
+export const PARTS_ON_SIDE_PANELS = { onSide: "g909-panel-1", turnedOver: "g909-panel-2" } as const;
+export const PARTS_ON_SIDE_PANEL_PIPE = "g909-panel-pipe-s1";
 /** The corner pipe's system: kept off P-101's water riser diagram. */
 export const PARTS_ON_SIDE_SYSTEM = "g909-dcw";
 
@@ -163,6 +171,16 @@ function hollowBlock(): PartTypeDefinition {
   };
 }
 
+/** A shallow panel, drawn lying on its back, with a wiring space off its top face a little longer than its housing. */
+export const PARTS_ON_SIDE_PANEL_TYPE: PartTypeDefinition = {
+  familyName: "Sample shallow panel", typeName: "600 x 300 x 80", category: "generic",
+  typeParams: [], typeValues: {}, instanceParams: [], connectors: [],
+  geometry: [{ kind: "box", center: [0, 0, 40], size: [600, 300, 80] }],
+  symbol: [{ kind: "rect", center: [0, 0], size: [600, 300] }],
+  tagFields: ["mark"], source: { kind: "script", key: "showcase-g909" },
+  clearances: [{ id: "wiring", name: "Wiring space", purpose: "service_access", face: "top", depth: 150, height: 700 }],
+};
+
 /** Cap both ends of a straight copper pipe or a PEX pipe with a continuous turn. */
 function cappedPipe(idPrefix: string, elevationMm: number, from: Vec2, to: Vec2, pexTurn?: Vec2): Command[] {
   const points = pexTurn ? [from, pexTurn, to] : [from, to];
@@ -178,7 +196,7 @@ function cappedPipe(idPrefix: string, elevationMm: number, from: Vec2, to: Vec2,
   ];
 }
 
-/** The L unit, the two sleepers, the pipe in the L's open corner, the sloping bar, the transition and the block with a pipe through it. */
+/** The L unit, the two sleepers, the pipe in the L's open corner, the sloping bar, the transition, the block with a pipe through it and the two turned panels. */
 export function showcasePartsOnSide(): readonly Command[] {
   return [
     { type: "place_part", partId: "g909-bar", typeId: "g909-bar-type", partType: slopingBar(), levelId: "L1", position: at(500, 600), offsetMm: 160, mark: "B-1" },
@@ -192,6 +210,11 @@ export function showcasePartsOnSide(): readonly Command[] {
     { type: "place_part", partId: PARTS_ON_SIDE_HOLLOW, typeId: "g909-hollow-type", partType: hollowBlock(), levelId: "L1", position: at(4300, 2400), mark: "HB-1" },
     // Through the middle of the block's opening. Past the end of the section along the parts, which would cut the block's top off.
     ...cappedPipe("g909-hollow-pipe", 450, at(3800, 2400), at(4800, 2400)),
+    // East of the L and south of the block, their points 600 mm up. Past the end of the section along the parts too.
+    { type: "place_part", partId: PARTS_ON_SIDE_PANELS.onSide, typeId: "g909-panel-type", partType: PARTS_ON_SIDE_PANEL_TYPE, levelId: "L1", position: at(4000, -250), offsetMm: 600, mount: "on_side", mark: "CP-1" },
+    { type: "place_part", partId: PARTS_ON_SIDE_PANELS.turnedOver, typeId: "g909-panel-type", levelId: "L1", position: at(4000, 700), offsetMm: 600, mount: "turned_over", mark: "CP-2" },
+    // 155 mm above both points: inside the wiring space of the type as drawn (80 to 230), clear of both as placed.
+    ...cappedPipe("g909-panel-pipe", 755, at(4155, -450), at(4155, 1000)),
   ];
 }
 
@@ -280,7 +303,8 @@ export function showcasePartsOnSideSheet(model: ModelState): readonly Command[] 
         { runs: [{ text: "6. TR-1 TAPERS FROM 800 x 100 TO 350 x 250 MM, 150 MM TO ONE SIDE. A LOFT OF TWO RECTANGLES IS JOINED CORNER TO CORNER: EACH OF ITS FOUR SIDES IS ONE FLAT FACE." }] },
         { runs: [{ text: "7. HB-1: THE PIPE RUNS THROUGH THE OPENING CUT IN THE BLOCK, CLEAR OF IT, SO NO CLASH IS REPORTED. SCRIPTS AND THE CLASH REPORT READ THE SAME SOLID." }] },
         { runs: [{ text: "8. IN 3D A PART HIDES ITS OWN FAR SIDE: LU-1'S UPSTAND HIDES THE FOOT BEHIND IT, AND HB-1'S JAMB HIDES THE FAR END OF ITS OPENING." }] },
-        { runs: [{ text: "9. SYNTHETIC DEMONSTRATION PARTS, NOT FOR CONSTRUCTION." }] },
+        { runs: [{ text: "9. CP-1 IS ON ITS SIDE AND CP-2 TURNED OVER. THE WIRING SPACE DRAWN OFF THEIR TOP FACE (DASHED) TURNED WITH THEM: BESIDE CP-1, UNDER CP-2. THE PIPE OVER BOTH IS CLEAR OF IT." }] },
+        { runs: [{ text: "10. SYNTHETIC DEMONSTRATION PARTS, NOT FOR CONSTRUCTION." }] },
       ],
     },
   ];

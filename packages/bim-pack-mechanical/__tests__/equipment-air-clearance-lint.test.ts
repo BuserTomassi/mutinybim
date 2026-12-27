@@ -124,6 +124,20 @@ describe(RULE, () => {
     expect(found({ height: 1800, fromFloor: true }, 600)).toEqual(missing);
   });
 
+  it.each([
+    ["on_side", "top", [0, 0, 1], [0, 0, 30 * IN], "back"],
+    ["turned_over", "left", [0, 1, 0], [0, 15 * IN, 20 * IN], "right"],
+  ] as const)("reads a unit placed %s as it stands: its %s intake and the zone there turn together", (mount, face, direction, position, placedFace) => {
+    const intake = air("oa", "outside_air", "in", { position: [...position], direction: [...direction], width: 10 * IN, height: 10 * IN, openAsDesigned: true, endType: "mechanical.atmosphere" });
+    const unit = (clearances: ClearanceZone[]) => equipment("Outdoor air unit", { geometry: [{ kind: "box", center: [0, 0, 15 * IN], size: [30 * IN, 30 * IN, 30 * IN] }], connectors: [intake], clearances });
+    const placed = (clearances: ClearanceZone[]) => check(run(roof(), place("oau-1", unit(clearances), 0, { mount, rotationDeg: 30, offsetMm: 40 * IN })));
+    expect(placed([zone("intake", face)])).toEqual([]);
+    // Drawn on the side the intake is on once placed, the zone turns away from it.
+    for (const clearances of [[], [zone("elsewhere", placedFace)]]) {
+      expect(placed(clearances)).toEqual([[RULE, "warning", ["oau-1"], `OAU-1 declares no clearance at its outdoor air intake (${placedFace}), so that space isn't checked`]]);
+    }
+  });
+
   it("takes any three clear sides beside the intake for the condenser when none is called airflow", () => {
     const plain = (face: ClearanceZone["face"]) => zone(face, face, 36, "service_access");
     const found = (...faces: ClearanceZone["face"][]) => check(run(roof(), place("cu-1", condensingUnit(faces.map(plain)), 0))).length;

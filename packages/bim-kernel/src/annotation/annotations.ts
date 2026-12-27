@@ -25,6 +25,7 @@ import { fieldProviderRegistry } from "../fields/providers";
 import { directClassesOf } from "../registry/recognition";
 import { fieldPaths, fieldText, isListedFieldPath, isRelationshipField, isResolvableFieldPath } from "../fields/resolver";
 import { fillTemplate, parseFieldTemplate, type TemplatePart } from "../fields/template";
+import { drawnTarget, landsOnBody } from "./drawn-target";
 import { elbowLeaderPath, elbowLeaderSegments } from "./elbow-leader";
 import { kindFieldValue } from "../kinds";
 import { openingBottomOffsetMm } from "../hosting/voids";
@@ -147,7 +148,7 @@ export interface TagSpec {
   readonly elbow?: Vec2 | "auto";
   /** Explicit normalized parameter (0..1) along a linear host segment where the leader dot attaches. */
   readonly anchorT?: number;
-  /** Explicit leader attachment point (view-model mm), snapped onto the host symbol's outer edge for parts. */
+  /** Explicit leader attachment point (view-model mm), snapped onto the host's outer edge: a part's symbol, or an opening in a section or elevation. */
   readonly anchorPoint?: Vec2;
   /** When true, appends "SEE DETAIL <num>/<sheet>" from the host's linked detail view and enables click-to-open. */
   readonly showDetailRef?: boolean;
@@ -537,6 +538,19 @@ export function modelAnchor(model: Pick<ModelState, "elements">, ref: AnchorRef)
     }
   }
   return pointOf(model, el);
+}
+
+/**
+ * Can this end follow that point in principle? Room outlines can be incomplete, and a valid
+ * target can be outside today's view cut. Drawing items use the actual resolver because
+ * center, mid and end ignore the point index while the other anchors require it.
+ */
+export function canFollowAnchor(model: Pick<ModelState, "elements">, ref: AnchorRef): boolean {
+  const el = model.elements[ref.elementId];
+  if (!el || ("deleted" in el && el.deleted)) return false;
+  if (el.kind === "room" || el.kind === "space") return !(BOX_EDGE_ANCHORS as readonly string[]).includes(ref.anchor);
+  if (el.kind === "drawing_item") return anchorInView(model, null, ref) !== null;
+  return modelAnchor(model, ref) !== null;
 }
 
 /** Where a reference sits in a view's drawing frame (plan x/y, section along-cut/elevation, detail model mm). */
@@ -1752,8 +1766,17 @@ function symbolRimPoint(outline: readonly PlanOutline[], from: Vec2, to: Vec2): 
   return best > 0 ? { x: from.x + dx * best, y: from.y + dy * best } : null;
 }
 
-/** The tag's element anchor in the view frame (its centreline middle, or insertion). */
-export function tagTarget(model: Pick<ModelState, "elements">, view: ViewElement | null, spec: TagSpec): Vec2 | null {
+/**
+ * The place a tag points at in the view frame: its element's anchor (its centreline middle, or insertion). In a section
+ * or elevation, for a wall, roof, railing or other body, the place nearest `towardModel` where the view shows it; null
+ * when the view shows none of it.
+ */
+export function tagTarget(model: Pick<ModelState, "elements">, view: ViewElement | null, spec: TagSpec, towardModel?: Vec2): Vec2 | null {
+  const el = model.elements[spec.elementId];
+  if (towardModel && el && landsOnBody(el) && (view?.viewType === "section" || view?.viewType === "elevation")) {
+    const shown = drawnTarget(model as ModelState, view, el.id, towardModel);
+    if (shown !== undefined) return shown;
+  }
   return anchorInView(model, view, { elementId: spec.elementId, anchor: "mid" });
 }
 
@@ -1845,6 +1868,23 @@ export function snapPointToPartRim(model: Pick<ModelState, "elements">, view: Vi
   return symbolRimPoint(outline, center, farTarget) ?? center;
 }
 
+/** The point on an opening's edge nearest one in a section or elevation, or null when its wall is gone. Seen edge on, the opening is a line. */
+function openingEdgeInSection(model: Pick<ModelState, "elements">, view: ViewElement, el: Extract<BimElement, { kind: "opening" }>, near: Vec2): Vec2 | null {
+  const cut = view.props?.section;
+  const host = model.elements[el.hostId];
+  const at = pointOf(model, el);
+  if (!cut || !at || host?.kind !== "wall") return null;
+  const run = Math.hypot(host.end.x - host.start.x, host.end.y - host.start.y) || 1;
+  const x = ((host.end.x - host.start.x) / run) * (el.width / 2), y = ((host.end.y - host.start.y) / run) * (el.width / 2);
+  const { project } = sectionProjector(cut.start, cut.end, cut.direction, cut.depthMm);
+  const a = project({ x: at.x - x, y: at.y - y, z: at.z - el.height / 2 });
+  const b = project({ x: at.x + x, y: at.y + y, z: at.z + el.height / 2 });
+  const [u0, u1, v0, v1] = [Math.min(a.u, b.u), Math.max(a.u, b.u), Math.min(a.v, b.v), Math.max(a.v, b.v)];
+  const p = { x: Math.min(u1, Math.max(u0, near.x)), y: Math.min(v1, Math.max(v0, near.y)) };
+  const edges = [{ x: p.x, y: v1 }, { x: p.x, y: v0 }, { x: u0, y: p.y }, { x: u1, y: p.y }];
+  return edges.reduce((best, q) => (Math.hypot(q.x - p.x, q.y - p.y) < Math.hypot(best.x - p.x, best.y - p.y) ? q : best));
+}
+
 /**
  * Smart leader attachment point in view-model mm:
  * - For a linear run segment: honours explicit `spec.anchorT` (dragged attachment dot), else
@@ -1854,9 +1894,10 @@ export function snapPointToPartRim(model: Pick<ModelState, "elements">, view: Vi
  *   through a symbol down to its wall-face insertion point.
  * - For a part on a section or elevation: snaps to the drawn body's edge facing the tag,
  *   so a cabinet's leader meets the cabinet rather than the floor under it.
+ * - For a wall, roof, railing or other body there: the nearest place that shows (`tagTarget`).
  */
 export function tagLeaderTarget(model: Pick<ModelState, "elements">, view: ViewElement | null, spec: TagSpec, towardModel?: Vec2, offset?: Vec2 | null): Vec2 | null {
-  const origin = tagTarget(model, view, spec);
+  const origin = tagTarget(model, view, spec, towardModel);
   if (!origin) return null;
   const base = offset ? add(origin, offset) : origin;
   const el = model.elements[spec.elementId];
@@ -1934,6 +1975,12 @@ export function tagLeaderTarget(model: Pick<ModelState, "elements">, view: ViewE
       const rim = outlineRim(outline, aim);
       if (rim) return rim;
     }
+  }
+
+  // An opening's leader lands on its own edge nearest the point named, so a lintel's tag keeps to the head when the opening moves. With no point it goes to the middle.
+  if (view && (view.viewType === "section" || view.viewType === "elevation") && el.kind === "opening" && spec.anchorPoint) {
+    const edge = openingEdgeInSection(model, view, el, spec.anchorPoint);
+    if (edge) return edge;
   }
 
   if (!view || (view.viewType !== "floor_plan" && view.viewType !== "ceiling_plan")) return base;

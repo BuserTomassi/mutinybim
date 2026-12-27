@@ -37,7 +37,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`PartBuilder.importBody`](#partbuilderimportbody): A body from a vendor's glTF or OBJ library file, pinned by its content hash (read sanitized and size-capped by the host); at places its origin, turn turns it about z.
 - [`PartBuilder.symbol`](#partbuildersymbol): Plan symbol drawn instead of the solid at chosen detail levels: shapes, lines, texts, optional paper-space scaling (`units: "paper"`), minimum plotted paper floor (`minPaperMm` on model-size symbols so true-scale equipment stays legible when zoomed out), opaque white mask (`mask: true`), solid black fill (`filled: true`), and pen weight.
 - [`PartBuilder.symbolRef`](#partbuildersymbolref): Attach a registered plan symbol from SYMBOL_POINT (e.g. electrical.plan_duplex, electrical.plan_gfci, electrical.plan_switch, electrical.plan_occ_sensor, electrical.plan_downlight_em) at chosen detail levels.
-- [`PartBuilder.clearance`](#partbuilderclearance): Keep space clear at one face.
+- [`PartBuilder.clearance`](#partbuilderclearance): Keep space clear at one face of the part as drawn.
 - [`PartBuilder.connectorAt`](#partbuilderconnectorat): Place a connector at a local point (x forward, y left, z up).
 - [`PartBuilder.instanceParam`](#partbuilderinstanceparam): Declare a value per placement.
 - [`PartBuilder.terminalParams`](#partbuilderterminalparams): Give a drawn air terminal (a grille, register, diffuser, wall cap) the instance parameters the built-in terminals have: `airflow` (CFM, default from `{ airflow }`, 0 to 20,000) and `room` (text).
@@ -1127,13 +1127,13 @@ export default defineScript({
 
 ## PartBuilder.clearance
 
-Keep space clear at one face. The zone starts at the part's body. When a part models its own hanger wires, rods or brackets, give those solids `support: true` (any body option): zones then start at the housing, not at the structure the wires reach, and sections draw them there. Supports still draw and clash. See hung-panel-clearance. Width and height normally follow the face. A signed offset slides the zone. On a top face, fromFloor starts at the floor. Add depthFromFace to measure depth above the part top. Limit upward zones at structure or a suspended ceiling, record a citation and choose whether to exclude all solids or only foreign systems. Purposes include service_access, combustible, economizer_access, working_space, keep_out, dedicated_space and mechanical.airflow (airflow with the mechanical add-on). Give outdoor air intakes and condenser air in and out their own zones: equipment-air-clearance-missing reports a unit without them.
+Keep space clear at one face of the part as drawn. The zone starts at the part's body. When a part models its own hanger wires, rods or brackets, give those solids `support: true` (any body option): zones then start at the housing, not at the structure the wires reach, and sections draw them there. Supports still draw and clash. See hung-panel-clearance. Placed with mount turned_over or on_side, the part takes its zones with it: a top zone is then below or beside it (example turned-part-clearance). A top zone that excludes only foreign_systems (electrical dedicated space) stays over the part as it stands. Width and height normally follow the face. A signed offset slides the zone. On a top face, fromFloor starts at the floor. Add depthFromFace to measure depth above the part top. Limit upward zones at structure or a suspended ceiling, record a citation and choose whether to exclude all solids or only foreign systems. Purposes include service_access, combustible, economizer_access, working_space, keep_out, dedicated_space and mechanical.airflow (airflow with the mechanical add-on). Give outdoor air intakes and condenser air in and out their own zones: equipment-air-clearance-missing reports a unit without them.
 
 ```ts
 clearance(zone: { id: string; name: string; purpose: string; face: Face; depth: Length; width?: Length; height?: Length; offset?: Length; fromFloor?: boolean; depthFromFace?: boolean; excludes?: "solid" | "foreign_systems"; toStructure?: boolean; endsAtSuspendedCeiling?: boolean; cite?: string; basis?: { code: "nec_110_26"; edition: "2020" | "2023"; voltageToGround: number; condition: 1 | 2 | 3; depthMultiplier?: number } }): PartBuilder
 ```
 
-Topics: clearance, service access, working space, keep clear, airflow, support, hanger wire, hanger rod, hung panel, suspended, false clearance finding
+Topics: clearance, service access, working space, keep clear, airflow, support, hanger wire, hanger rod, hung panel, suspended, false clearance finding, turned_over, on_side
 
 <details><summary>Example script</summary>
 

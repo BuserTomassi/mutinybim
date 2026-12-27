@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { clearanceBounds, intakeOf, partBaseMm, partClearances, resolveConnectors, resolveGeometry, type BimElement, type ClearanceFace, type ModelState, type PartInstance, type PartTypeDefinition, type PartTypeElement, type PlacedClearance, type ResolvedConnector } from "@permitzip/bim-kernel";
+import { clearanceBounds, intakeOf, mountBox, mountedConnectors, partBaseMm, partClearances, resolveConnectors, resolveGeometry, type BimElement, type ClearanceFace, type ModelState, type PartInstance, type PartTypeDefinition, type PartTypeElement, type PlacedClearance, type ResolvedConnector } from "@permitzip/bim-kernel";
 import { clip, elementTypeReadIssue, feet, mountingOf, type RuleDef } from "@permitzip/bim-lint";
 import { isHydronicSystemKind } from "../connections/couplings";
 
@@ -101,11 +101,12 @@ function airNeeds(model: ModelState, el: BimElement): AirNeeds | null {
   const type = model.elements[el.typeId];
   if (type?.kind !== "part_type" || type.definition.category !== "mechanical_equipment") return null;
   const def = type.definition;
-  const connectors = resolveConnectors(def, el.values);
+  // As the unit stands: its zones turn with its mount, so its openings and its box must too.
+  const connectors = mountedConnectors(resolveConnectors(def, el.values), el.mount);
   const openings = connectors.map((connector) => ({ connector, open: opensOutdoors(el, connector) }));
   const open = openings.filter((o) => o.open === "yes");
   const rejects = rejectsHeat(def, connectors, open.length > 0);
-  const box = clearanceBounds(resolveGeometry(def, el.values));
+  const box = mountBox(el.mount, clearanceBounds(resolveGeometry(def, el.values)));
   const wall = el.host?.kind === "wall_face" || el.host?.kind === "linked_wall_face";
   return {
     part: el,
