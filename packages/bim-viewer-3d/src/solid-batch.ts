@@ -60,7 +60,7 @@ export function bySquare<P extends { readonly solid: Pick<Solid, "center"> }>(pi
 /** A shadow narrower than this many dots of its map is lost in the soft edge. */
 const DOTS = 2;
 /** Runs of at least this many copies on average are drawn as instances even where there is multi-draw, which some graphics drivers take apart again. */
-const COPIES = 32;
+export const COPIES = 32;
 
 const REACH = new THREE.Vector3();
 

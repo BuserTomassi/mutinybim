@@ -135,6 +135,7 @@ routingTeeRunOn = routing:tee_run_on
 saveReceipts = model:save_receipts
 savedSnapshotReceipts = model:saved_snapshot_receipts
 scheduleAutoCount = schedules:auto_count
+schedulesColumnAlign = schedules:column_align
 schedulesColumnWidths = schedules:column_widths
 schedulesEditSteps = schedules:edit_steps
 schedulesFooterNotes = schedules:footer_notes
@@ -328,6 +329,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes
@@ -511,6 +513,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes

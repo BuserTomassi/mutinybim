@@ -1,5 +1,6 @@
 import type { Actor, BranchRef } from "@permitzip/bim-kernel";
 import type { Sequencer } from "../sequencer";
+import { thisServerReads } from "../upgrade-policy";
 import type { MainLander } from "./engine";
 
 /**
@@ -43,7 +44,7 @@ export function sequencerLander(input: {
             } } : {}),
           },
         },
-        { mergeLanding: { writes, add, remove, ...(settings ? { settings } : {}) }, ...(input.recheck ? { recheck: input.recheck } : {}) },
+        { writerReads: thisServerReads, mergeLanding: { writes, add, remove, ...(settings ? { settings } : {}) }, ...(input.recheck ? { recheck: input.recheck } : {}) },
       );
       return outcome.status === "committed" ? { ok: true, revision: outcome.revision } : { ok: false, message: outcome.error.message };
     },

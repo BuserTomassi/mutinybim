@@ -13,6 +13,9 @@ import { asElementId, type BimElement, type ModelState } from "@permitzip/bim-ke
 import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
 import { ColliderSpatialIndex, interactionHit } from "../src/collider-index";
 import { buildShaders } from "../src/shaders-ahead";
+import { CELL_M } from "../src/room-cover";
+import type { RoomLight } from "../src/room-light";
+import { MAP_WIDTH } from "../src/room-map";
 import { SolidBatch } from "../src/solid-batch";
 import { ModelViewer3D } from "../src/viewer";
 import { coverWith, type Tuft } from "../src/tufts";
@@ -78,6 +81,40 @@ beforeEach(() => {
   lookFrom(0, 1.6, 0);
 });
 afterEach(() => { page.dispose(); });
+
+it("darkens a floor at a wall that isn't made yet, and again when one comes later", () => {
+  const model = building(), elements: Record<string, BimElement> = { ...model.elements };
+  for (let i = 0; i < 3; i++) {
+    const x = i * SPACING_MM, id = asElementId(`space-${i}`), outline = [{ x: x - 4000, y: -4000 }, { x: x + 4000, y: -4000 }, { x: x + 4000, y: 4000 }, { x: x - 4000, y: 4000 }];
+    elements[id] = { id, kind: "space", name: id, number: "", levelId: "L1", version: 1, authoredRev: {}, bounds: { kind: "outline", outline }, ceilingHeightMm: 2700, origin: { kind: "drawn" } } as unknown as BimElement;
+  }
+  // Someone else was looking at the far end, so all that is near here still has to come.
+  lookFrom(((ROOMS - 1) * SPACING_MM) / 1000, 1.6, 0);
+  inside.makeDraws = () => {};
+  page.viewer.setAuthored({ ...model, elements });
+  const { roomLight } = page.viewer as unknown as { roomLight: RoomLight }, { map } = roomLight;
+  /** How open the floor is right beside the wall of a room. */
+  const open = (room: number) => {
+    const at = (Math.floor(-1 / CELL_M) - map.originZ) * MAP_WIDTH + Math.floor((room * SPACING_MM) / 1000 / CELL_M + 2) - map.originX;
+    return (map.data[at * 4 + 2] ?? 0) / 255;
+  };
+  const settle = () => { let n = 0; do page.pass(0.05); while (roomLight.covering && n++ < 500); page.pass(0.05); };
+  // In a dark view rooms have a light of their own.
+  page.viewer.setAtmosphere({ ...page.viewer.getAtmosphere(), darkness: 0.3 });
+  lookFrom(SPACING_MM / 1000 + 2, 1.6, -1);
+  settle();
+  expect(waits("wall-1")).toBe(true);
+  const dark = open(1);
+  expect(dark).toBeLessThan(0.85);
+
+  const { "wall-1": _, ...without } = elements;
+  page.viewer.setAuthored({ ...model, elements: without });
+  settle();
+  expect(open(1)).toBeGreaterThan(0.95);
+  page.viewer.setAuthored({ ...model, elements });
+  settle();
+  expect(open(1)).toBe(dark);
+});
 
 it("draws what is nearest first and all of it in the next frames, in the order it would have", () => {
   const model = building();

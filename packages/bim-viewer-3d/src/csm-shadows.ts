@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CSM, type CSMParameters } from "three/examples/jsm/csm/CSM.js";
+import { readRoomLight } from "./room-shader";
 
 /**
  * Cascaded Shadow Maps (CSM) controller for directional sunlight in realistic
@@ -150,7 +151,11 @@ export class SunCsmController {
   private disposed = false;
 
   constructor(options?: SunCsmControllerOptions) {
-    this.csmFactory = options?.csmFactory ?? ((params) => new CSM(params));
+    this.csmFactory = options?.csmFactory ?? ((params) => {
+      const csm = new CSM(params);
+      readRoomLight();
+      return csm;
+    });
   }
 
   private computeLightDirection(sunDirection: THREE.Vector3): THREE.Vector3 {

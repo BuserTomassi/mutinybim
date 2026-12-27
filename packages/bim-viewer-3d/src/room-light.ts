@@ -7,8 +7,11 @@
  */
 import { RoomVolumeReader, type BimElement } from "@permitzip/bim-kernel";
 import { Color, type Vector3 } from "three";
+import { CoverWork } from "./cover-work";
+import type { Solid } from "./native-geometry";
 import { holdBack, lampInRoom, LampSum, type LampGrid, type RoomLamp } from "./room-lamps";
-import { CELL_M, RoomMap, SIDE, type EvenLight } from "./room-map";
+import { CELL_M } from "./room-cover";
+import { RoomMap, SIDE, type EvenLight } from "./room-map";
 import { RoomLightGrid } from "./room-shader";
 
 /** What a floor gives a ceiling of the light a lamp throws straight on it, where that lamp isn't drawn as a light. */
@@ -46,6 +49,7 @@ interface LampsOf {
 export class RoomLight {
   readonly map = new RoomMap();
   readonly grid = new RoomLightGrid(this.map);
+  private readonly covers = new CoverWork(this.map);
   private readonly reader = new RoomVolumeReader();
   private lampsOf = new Map<number, LampsOf>();
   private lamps: LampGrid<RoomLamp> | null = null;
@@ -57,13 +61,24 @@ export class RoomLight {
   private readonly floor = new Color();
   private readonly scratch = new Color();
 
-  /** The model as it is drawn now. */
-  setModel(elements: Readonly<Record<string, BimElement>>): void {
+  /** The model as it is drawn now, and what stands in it. */
+  setModel(elements: Readonly<Record<string, BimElement>>, solids: readonly Solid[] = []): void {
     this.map.setRooms(this.reader.read(elements));
+    this.covers.setSolids(solids);
   }
 
-  /** Before a picture from `eye` is drawn. Null: rooms have no light of their own. */
-  light(eye: Vector3, lit: RoomsLit | null): void {
+  /** Work out how covered the floors near are, while there is time. True when the picture changes with it. */
+  cover(eye: Vector3, more: () => boolean): boolean {
+    return this.grid.shown && this.covers.work(eye, more);
+  }
+
+  /** Whether floors near are still to be worked out. */
+  get covering(): boolean {
+    return this.covers.busy;
+  }
+
+  /** Before a picture from `eye` is drawn. Null: rooms have no light of their own. `whole`: with every floor worked out, for a picture that is kept. */
+  light(eye: Vector3, lit: RoomsLit | null, whole = false): void {
     const { map, grid } = this;
     grid.shown = lit !== null;
     if (!lit) return;
@@ -71,6 +86,7 @@ export class RoomLight {
     if (moved || lit.lamps !== this.lamps || lit.hung !== this.hung) this.findLamps(lit);
     if (moved || lit.version !== this.lit) this.fill(lit);
     this.lit = lit.version;
+    if (whole) this.cover(eye, () => true);
     grid.send();
   }
 

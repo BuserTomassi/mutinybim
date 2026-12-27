@@ -40,6 +40,7 @@ import type { GuestLink, GuestOut } from "./guests/protocol";
 import { ASKS_FEATURE, AskBook, MEETINGS_FEATURE, MeetingRoom, type MeetingActor } from "./meetings";
 import { messageErrorReply, readClientMessage, type ClientMessage, type Presence, type ServerMessage, type SessionReport } from "./protocol";
 import { peerHas, peerProtocol, PROTOCOL_FEATURES, serverProtocol, type Protocol } from "./protocol-version";
+import { thisServerReads } from "./upgrade-policy";
 import { CellHoldBoard } from "./schedules/cell-holds";
 import type { ScheduleEvaluator } from "./schedules/evaluator";
 import { actorColor, type ActorRef, type ScheduleServerMessage } from "./schedules/protocol";
@@ -887,6 +888,9 @@ export class SyncHub {
         }
         const started = performance.now();
         const key = request.idempotencyKey;
+        // Kept with the edit: this connection may be gone, or say something else, when the edit is decided.
+        const sender = this.peers.get(conn.id);
+        const senderReads = (feature: string): boolean => peerHas(sender, feature);
         this.origin.set(key, conn.id);
         let outcome;
         try {
@@ -898,10 +902,12 @@ export class SyncHub {
           const discard = request.command.type === "discard_branch_changes" ? await this.discardBase(request.command.ids) : {};
           const context = {
             ...restrictions, ...discard,
+            // The records of a discard are Main's, read here: its sender can't have dropped anything from them.
+            writerReads: request.command.type === "discard_branch_changes" ? thisServerReads : senderReads,
             ...(principal.fileAccountId ? { fileAccountId: principal.fileAccountId } : {}),
             ...(readOnlyReason ? { readOnlyReason } : principal.verifiedNoteAccountId ? { verifiedNoteAccountId: principal.verifiedNoteAccountId } : {}),
           };
-          outcome = await this.sequencer.submit(request, Object.keys(context).length ? context : undefined);
+          outcome = await this.sequencer.submit(request, context);
         } catch (err) {
           if (this.origin.get(key) === conn.id) this.origin.delete(key);
           // Not decided, not saved: say so plainly and let the client retry with the same key.

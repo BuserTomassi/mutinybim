@@ -646,6 +646,8 @@ const NOT_A_UNIT: Record<Exclude<EquipmentEvidence, "works">, string> = {
   passes:
     "it only carries air another unit moves. Nothing in its data heats, cools or moves air. If it is a unit, give its type sections, or ratings with PartBuilder.hvacRatings",
   exhausts: "it carries only exhaust or relief air, so it supplies no room",
+  other_curve:
+    "its only performance data is a curve that isn't read as heating or cooling, such as a fan power curve. If it is a unit, give its type ratings with PartBuilder.hvacRatings, or set the zone's servedBy",
   none: "nothing in its data says it heats, cools or moves air or water. If it is a unit, give its type ratings with PartBuilder.hvacRatings, or set the zone's servedBy",
 };
 
