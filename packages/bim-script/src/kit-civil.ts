@@ -1,4 +1,4 @@
-import { type Command, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
+import { type Command, type PackCommand, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
 import { type RunResult } from "@permitzip/bim-calc";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
@@ -6,7 +6,8 @@ import { building, equipment, type PlacedPart, type PlanPoint, type WallMountSpe
 import { documents } from "./kit-documents";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { levelOf } from "./levels";
-import { onWorking } from "./working";
+import { onWorking, sliceOf } from "./working";
+import { sliceHoldsAll } from "./slice";
 
 /**
  * `civil`: site engineering, grading authoring, earthwork, hydrology,
@@ -115,6 +116,7 @@ export interface CivilSiteZoneSpec {
 }
 
 export interface CivilSiteStatisticsSpec {
+  readonly parcelId?: string;
   readonly maxFar?: number;
   readonly maxImperviousPct?: number;
   readonly minOpenSpacePct?: number;
@@ -388,6 +390,7 @@ export interface CivilBuildGradingSurfaceSpec {
   readonly name: string;
   readonly role?: "existing" | "proposed" | "unassigned";
   readonly linearUnit?: "ft" | "m" | "mm" | "in";
+  /** Omit to use all grading lines (read civil.feature_line), or pass [] for none. */
   readonly featureLineIds?: readonly string[];
   readonly spotPoints?: readonly CivilGradingSpotSpec[];
   /** Spot elevations placed with `civil.spotElevation`; each becomes a TIN vertex. */
@@ -474,6 +477,16 @@ export interface CivilInletCapacitySpec {
   readonly curbLength?: Measure | number;
   readonly curbHeight?: Measure | number;
   readonly head?: Measure | number;
+}
+
+export interface CivilDesignStormSpec {
+  readonly durationMin: number;
+  /** Block length in whole minutes. Default 5. */
+  readonly stepMin?: number;
+  /** Reads the pack's synthetic rainfall table. Give this or `depths`. */
+  readonly returnPeriodYr?: number;
+  /** Published depths for one return period, such as NOAA Atlas 14 at the site. A plain number is inches. */
+  readonly depths?: readonly { readonly durationMin: number; readonly depth: Measure | number }[];
 }
 
 export interface CivilDetentionRoutingSpec {
@@ -577,6 +590,31 @@ export interface CivilSiteUtilitiesSpec {
   readonly minVerticalSep?: Measure | number;
 }
 
+export interface CivilStormLayoutSpec {
+  readonly name: string;
+  readonly level?: string;
+  readonly idPrefix?: string;
+  readonly structures: readonly {
+    readonly name: string;
+    readonly kind: "catchBasin" | "manhole" | "tee" | "chamber" | "outfall";
+    readonly x: Measure | number;
+    readonly y: Measure | number;
+    readonly rim: Measure | number;
+    readonly width: Measure | number;
+    readonly length?: Measure | number;
+    readonly sump?: Measure | number;
+    readonly orificeDiameter?: Measure | number;
+  }[];
+  readonly pipes: readonly {
+    readonly name: string;
+    readonly from: string;
+    readonly to: string;
+    readonly diameter: Measure | number;
+    readonly startInvert: Measure | number;
+    readonly endInvert: Measure | number;
+  }[];
+}
+
 export interface CivilImportLandXmlPipeNetworksSpec {
   readonly landXml: string;
   readonly level?: string;
@@ -602,7 +640,11 @@ export interface CivilSitePlanGraphicsSpec {
    * `"photometrics"` (halftoned civil context), or `"off"`. Absent: keeps the view's current mode.
    */
   readonly mode?: CivilSitePlanMode;
-  /** Mask the building interior with a white fill and bold footprint, titled with the selected finished floor when given. Default true. */
+  /**
+   * Mask the building interior with a white fill and bold footprint, titled with the selected finished floor when given. Default true.
+   * On a site plan the title prints the gross floor area, as `civil.site_statistics` counts it: the floors in use, not a roof
+   * deck over them or a pad at a door. A slab with a room, a space or a storey of wall on it is always a floor.
+   */
   readonly maskBuildingInterior?: boolean;
   /** Draw parcel boundary bearing/distance labels (`L1..Ln`) on the plan (site_plan). Default true. */
   readonly showMetesAndBounds?: boolean;
@@ -610,6 +652,8 @@ export interface CivilSitePlanGraphicsSpec {
   readonly showParkingStriping?: boolean;
   /** Show swept paths by default on site plans. On grading plans, opt in to saved terrain checks. */
   readonly showSweptPath?: boolean;
+  /** Grading plan: draw the live ponding result for this proposed surface; null clears it. */
+  readonly pondingSurfaceId?: string | null;
   /** E&SC: show only this construction stage's BMPs (`construction_stage` id). */
   readonly escStageId?: string;
   /** Draw the compact legend (and, on grading, the elevation datum note). Default true. */
@@ -621,9 +665,22 @@ export interface CivilSitePlanGraphicsSpec {
   readonly elevations?: "datum" | "project";
   /** Flat slab whose top is the finished floor. Omit to keep the current selection or pass null to clear it. */
   readonly finishedFloorSlabId?: string | null;
+  /** Draw zone fills and shading. Default true. */
+  readonly showFills?: boolean;
+  /** Draw zone outlines, the parcel boundary included. Default true. */
+  readonly showOutlines?: boolean;
+  /** Draw zone hatching (easements, planting beds, stockpiles). Default true. */
+  readonly showHatching?: boolean;
+  /** Draw the overlay's zone labels and bearings. Default true. */
+  readonly showZoneLabels?: boolean;
+  /**
+   * One zone's own colour (`#rrggbb`) and outline pen, by zone id. Beats the view's category colour and pen for
+   * its class. Replaces the view's whole map; `{}` clears it.
+   */
+  readonly zoneStyles?: Readonly<Record<string, { readonly colour?: string; readonly weight?: "thin" | "medium" | "wide" | "heavy" }>>;
 }
 
-const CIVIL_SITE_PLAN_KEYS = ["mode", "maskBuildingInterior", "showMetesAndBounds", "showParkingStriping", "showSweptPath", "escStageId", "showLegend", "elevations", "finishedFloorSlabId"] as const;
+const CIVIL_SITE_PLAN_KEYS = ["mode", "maskBuildingInterior", "showMetesAndBounds", "showParkingStriping", "showSweptPath", "pondingSurfaceId", "escStageId", "showLegend", "elevations", "finishedFloorSlabId", "showFills", "showOutlines", "showHatching", "showZoneLabels", "zoneStyles"] as const;
 
 /** A hash of the exact native record visible to this script. It does not sign it or assert authorship. */
 export interface CivilSiteEvidencePin { readonly id: string; readonly sha256: string }
@@ -684,6 +741,27 @@ function siteConstraintIn(rule: CivilSiteConstraint) {
 }
 
 export const civil = {
+  /** Lay out straight RCP reaches at surveyed coordinates. Elevations use the model datum, bare lengths are mm. */
+  layoutStorm(ctx: ScriptContext, spec: CivilStormLayoutSpec): void {
+    ctx.edit({
+      type: "civil.layout_storm",
+      name: spec.name,
+      ...(spec.level !== undefined ? { levelId: levelOf(ctx, spec.level) } : {}),
+      ...(spec.idPrefix !== undefined ? { idPrefix: spec.idPrefix } : {}),
+      structures: spec.structures.map(s => ({
+        name: s.name, kind: s.kind, x: lengthMm(s.x, "Easting"), y: lengthMm(s.y, "Northing"),
+        width: lengthMm(s.width, "Structure width"), rim: lengthMm(s.rim, "Rim elevation"),
+        ...(s.length !== undefined ? { length: lengthMm(s.length, "Structure length") } : {}),
+        ...(s.sump !== undefined ? { sump: lengthMm(s.sump, "Sump elevation") } : {}),
+        ...(s.orificeDiameter !== undefined ? { orificeDiameter: lengthMm(s.orificeDiameter, "Orifice diameter") } : {}),
+      })),
+      pipes: spec.pipes.map(p => ({
+        name: p.name, from: p.from, to: p.to, diameter: lengthMm(p.diameter, "Pipe diameter"),
+        startInvert: lengthMm(p.startInvert, "Upstream invert"), endInvert: lengthMm(p.endInvert, "Downstream invert"),
+      })),
+    } as PackCommand);
+  },
+
   /** Imports LandXML 1.2 TIN surfaces into the model as `civil.grading_surface` elements. */
   importLandXml(ctx: ScriptContext, spec: CivilImportLandXmlSpec): void {
     const levelId = spec.level !== undefined ? levelOf(ctx, spec.level) : undefined;
@@ -763,8 +841,15 @@ export const civil = {
     return ctx.read("civil.terrain_wall_findings", { id, toleranceMm: lengthMm(tolerance, "Wall contact tolerance") });
   },
 
-  /** Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with optional pad exclusions and surface compositing; returns its element id. An existing-ground surface (`role: "existing"`) is created in the first phase. */
+  /** Triangulates feature lines and spot elevations into a Constrained Delaunay TIN (`civil.grading_surface`) with optional pad exclusions and surface compositing; returns its element id. An existing-ground surface (`role: "existing"`) is created in the first phase. What is built flush with a surface shows over it in 3D views and stills. */
   buildGradingSurface(ctx: ScriptContext, spec: CivilBuildGradingSurfaceSpec): string {
+    // An implicit selection is repeated against the full model at apply.
+    // A partial read cannot promise that the preview saw the same breaklines.
+    const slice = sliceOf(ctx);
+    if (spec.featureLineIds === undefined && slice && !sliceHoldsAll(slice, "civil.feature_line")) {
+      if (slice.areaOnly) throw new ScriptRunError("To grade from all feature lines, run without a level or zone filter. Otherwise supply featureLineIds, or [] for none.");
+      throw new ScriptRunError('To grade from all feature lines, add "civil.feature_line" to reads.kinds. Otherwise supply featureLineIds, or [] for none.');
+    }
     const id = spec.id ?? slugId("gs", spec.name);
     const levelId = spec.level !== undefined ? levelOf(ctx, spec.level) : undefined;
     const mapPoly = (pts: readonly { readonly x: Measure | number; readonly y: Measure | number }[], label: string) =>
@@ -834,8 +919,9 @@ export const civil = {
    * grading/ADA compliance findings (`civil.grading_diagnostics`). Request `elevations: "datum"` to read
    * spots in a tied vertical datum. Existing reads use project elevations.
    */
-  gradingDiagnostics(ctx: ScriptContext, options: { readonly surfaceId?: string; readonly elevations?: "datum" | "project" } = {}): unknown {
+  gradingDiagnostics(ctx: ScriptContext, options: { readonly surfaceId?: string; readonly elevations?: "datum" | "project"; readonly minPondingDepthMm?: number } = {}): unknown {
     if (options.elevations !== undefined && options.elevations !== "datum" && options.elevations !== "project") throw new ScriptRunError('civil.gradingDiagnostics: elevations must be "datum" or "project".');
+    if (options.minPondingDepthMm !== undefined && (!Number.isFinite(options.minPondingDepthMm) || options.minPondingDepthMm < 0)) throw new ScriptRunError("civil.gradingDiagnostics: minPondingDepthMm must be a finite non-negative number.");
     return ctx.read("civil.grading_diagnostics", options);
   },
 
@@ -907,6 +993,24 @@ export const civil = {
         ...(spec.curbLength !== undefined ? { curb_length_ft: lengthFt(spec.curbLength, "Curb opening length") } : {}),
         ...(spec.curbHeight !== undefined ? { curb_height_ft: lengthFt(spec.curbHeight, "Curb opening height") } : {}),
         ...(spec.head !== undefined ? { head_ft: lengthFt(spec.head, "Ponding head") } : {}),
+      },
+    });
+  },
+
+  /**
+   * Builds an alternating-block design storm from rainfall depths by duration (`civil.design_storm`), so every
+   * shorter duration inside it holds its published depth. `total_depth_in` is the rainfall for `civil.detentionRouting`.
+   */
+  designStorm(ctx: ScriptContext, spec: CivilDesignStormSpec): RunResult {
+    return ctx.calc({
+      calc: "civil.design_storm",
+      inputs: {
+        duration_min: spec.durationMin,
+        ...(spec.stepMin !== undefined ? { step_min: spec.stepMin } : {}),
+        ...(spec.returnPeriodYr !== undefined ? { return_period_yr: spec.returnPeriodYr } : {}),
+        ...(spec.depths !== undefined
+          ? { depths: spec.depths.map((d) => ({ duration_min: d.durationMin, depth_in: lengthIn(d.depth, `${d.durationMin}-minute rainfall depth`) })) }
+          : {}),
       },
     });
   },
@@ -1109,11 +1213,12 @@ export const civil = {
     return zoneId;
   },
 
-  /** Computes live Site Statistics, Zoning Compliance (FAR/impervious/open-space), Metes-and-Bounds, Parking/2010 ADA §208.2, and ITE Trip Generation (`civil.site_statistics`). */
+  /** Computes live Site Statistics, Zoning Compliance (FAR/impervious/open-space), Metes-and-Bounds, Parking/2010 ADA §208.2, and ITE Trip Generation (`civil.site_statistics`). A warning names each zoning limit nobody set, where a built-in value stands in. */
   siteStatistics(ctx: ScriptContext, options: CivilSiteStatisticsSpec = {}): RunResult {
     return ctx.calc({
       calc: "civil.site_statistics",
       inputs: {
+        ...(options.parcelId !== undefined ? { parcelId: options.parcelId } : {}),
         ...(options.maxFar !== undefined ? { maxFar: options.maxFar } : {}),
         ...(options.maxImperviousPct !== undefined ? { maxImperviousPct: options.maxImperviousPct } : {}),
         ...(options.minOpenSpacePct !== undefined ? { minOpenSpacePct: options.minOpenSpacePct } : {}),

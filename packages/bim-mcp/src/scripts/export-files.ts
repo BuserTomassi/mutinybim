@@ -254,6 +254,8 @@ export async function exportScriptRequests(
       ...(req.version !== undefined ? { version: req.version } : {}),
       ...(req.mode !== undefined ? { mode: req.mode } : {}),
       ...(req.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: req.indoorRelativeHumidity } : {}),
+      ...(req.points !== undefined ? { points: req.points } : {}),
+      ...(req.columns !== undefined ? { columns: req.columns } : {}),
     },
   });
   const mayFail = (req: ScriptExportRequest) => req.optional === true && opts.onFailed !== undefined;
