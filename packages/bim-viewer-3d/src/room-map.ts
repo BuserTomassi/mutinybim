@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * Which room every place is in, and each room's light, in one picture the
- * shaders read (`room-shader.ts`). It shows a square of the plan round the
- * camera, once for each storey near it, so it is as big for a tower as for a
- * house.
+ * Which room every place is in, how covered its floor is there, and each
+ * room's light, in one picture the shaders read (`room-shader.ts`). It shows a
+ * square of the plan round the camera, once for each storey near it, so it is
+ * as big for a tower as for a house.
  */
 import type { RoomVolume } from "@permitzip/bim-kernel";
 import { MM } from "./coords";
+import { carried, CELL_M, FOOT_M, HEAD_M, type CellRect, type FloorCover } from "./room-cover";
 
-/** A cell of the plan is this wide, metres. */
-export const CELL_M = 0.125;
 /** Cells along one side of a storey's map. */
 export const SIDE = 512;
 export const MAP_WIDTH = 2048;
@@ -20,7 +19,7 @@ export const STOREYS = 8;
 export const TABLE_ROW = (STOREYS / ACROSS) * SIDE;
 const TABLE_ROWS = 16;
 export const MAP_HEIGHT = TABLE_ROW + TABLE_ROWS;
-/** For a room: its light from above, its light from below, and how high it reaches. */
+/** For a room: its light from above, its light from below, how high it reaches, and its floor. */
 export const ROOM_TEXELS = 4;
 const MOST_ROOMS = (TABLE_ROWS - 1) * (MAP_WIDTH / ROOM_TEXELS) - 1;
 /** Heights are looked up this finely, metres. */
@@ -39,14 +38,6 @@ export interface EvenLight {
   readonly ground: { readonly r: number; readonly g: number; readonly b: number };
 }
 
-/** Cells counted from the scene's origin. */
-interface CellRect {
-  readonly x: number;
-  readonly z: number;
-  readonly w: number;
-  readonly h: number;
-}
-
 export interface MappedRoom {
   readonly volume: RoomVolume;
   /** Its number in the picture, from 1. */
@@ -59,12 +50,20 @@ export interface MappedRoom {
   /** The cells of it that are on the map, and one more all round. */
   readonly rect: CellRect;
   readonly cells: Uint8Array;
+  /** Null until it is worked out. */
+  cover: FloorCover | null;
+  /** Whether that still holds. What was known before shows until it does. */
+  covered: boolean;
 }
 
 /** What `cells` says of a cell: in the room, or right beside it. */
 const IN = 1, BESIDE = 2;
 
+const FOOT_CM = Math.round(FOOT_M * 100);
+
 const NO_LIGHT = { r: 0, g: 0, b: 0 };
+
+export const sameRect = (a: CellRect, b: CellRect): boolean => a.x === b.x && a.z === b.z && a.w === b.w && a.h === b.h;
 
 const cellOf = (m: number): number => Math.floor(m / CELL_M);
 
@@ -115,6 +114,7 @@ export class RoomMap {
   /** The floors of all storeys, and which of them is the first on the map. */
   private floors: readonly number[] = [];
   private firstFloor = 0;
+  private shownFloors: readonly number[] = [];
   /** Where all the rooms are, scene metres. */
   private extent = { x0: 0, x1: 0, z0: 0, z1: 0 };
   private placed = false;
@@ -161,8 +161,9 @@ export class RoomMap {
   /** Lay out every room near, and draw the map anew. A room that stays as it was has its cells already. */
   private lay(): void {
     const { originX, originZ, data } = this;
-    const before = new Map(this.rooms.map((room) => [room.volume, room]));
+    const before = new Map(this.rooms.map((room) => [room.volume.id, room]));
     const floors = this.floors.slice(this.firstFloor, this.firstFloor + STOREYS);
+    this.shownFloors = floors;
     this.baseY = (floors[0] ?? 0) - UNDER_M;
     const rooms: MappedRoom[] = [];
     for (const volume of this.volumes) {
@@ -174,9 +175,9 @@ export class RoomMap {
       const z0 = Math.max(cellOf(-box.maxY * MM) - 1, originZ), z1 = Math.min(cellOf(-box.minY * MM) + 2, originZ + SIDE);
       if (x0 >= x1 || z0 >= z1) continue;
       const rect: CellRect = { x: x0, z: z0, w: x1 - x0, h: z1 - z0 };
-      const was = before.get(volume);
-      const cells = was && was.rect.x === x0 && was.rect.z === z0 && was.rect.w === rect.w && was.rect.h === rect.h ? was.cells : cellsOf(volume, rect);
-      rooms.push({ volume, slot: rooms.length + 1, floorM, topM, shelfM, rect, cells });
+      const was = before.get(volume.id), same = was?.volume === volume && sameRect(was.rect, rect) ? was : null;
+      const cover = same ? same.cover : was?.cover && was.floorM === floorM ? carried(was.cover, was.rect, rect) : null;
+      rooms.push({ volume, slot: rooms.length + 1, floorM, topM, shelfM, rect, cells: same?.cells ?? cellsOf(volume, rect), cover, covered: same?.covered ?? false });
     }
     this.rooms = rooms;
     data.fill(0);
@@ -206,15 +207,46 @@ export class RoomMap {
     }
   }
 
-  private draw({ slot, rect, cells }: MappedRoom, storey: number, what: number): void {
+  private draw({ slot, rect, cells, cover, floorM }: MappedRoom, storey: number, what: number): void {
     const { data } = this;
     const left = (storey % ACROSS) * SIDE + rect.x - this.originX, top = Math.floor(storey / ACROSS) * SIDE + rect.z - this.originZ;
+    const covered = this.standsIn(floorM, storey) ? cover : null;
     for (let row = 0; row < rect.h; row++) for (let col = 0; col < rect.w; col++) {
-      if (cells[row * rect.w + col] !== what) continue;
+      const from = row * rect.w + col;
+      if (cells[from] !== what) continue;
       const at = ((top + row) * MAP_WIDTH + left + col) * 4;
       if (what === BESIDE && (data[at] || data[at + 1])) continue;
       data[at] = slot & 255;
       data[at + 1] = slot >> 8;
+      data[at + 2] = covered?.open[from] ?? 255;
+      data[at + 3] = covered?.reach[from] ?? FOOT_CM;
+    }
+  }
+
+  /** Whether what covers a floor at this height is in a storey of the map: its own, and one that starts a step up. */
+  private standsIn(floorM: number, storey: number): boolean {
+    const over = (this.shownFloors[storey] ?? Infinity) - floorM;
+    return over > -SAME_FLOOR_M && over < HEAD_M;
+  }
+
+  /** How covered a room's floor is has been worked out. Only its own cells change. */
+  setCover(room: MappedRoom, cover: FloorCover): void {
+    const { data, news } = this, { rect, slot } = room;
+    room.cover = cover;
+    room.covered = true;
+    for (const storey of this.shownFloors.keys()) {
+      if (!this.standsIn(room.floorM, storey)) continue;
+      const left = (storey % ACROSS) * SIDE + rect.x - this.originX, top = Math.floor(storey / ACROSS) * SIDE + rect.z - this.originZ;
+      for (let row = 0; row < rect.h; row++) {
+        const first = (top + row) * MAP_WIDTH + left;
+        for (let col = 0; col < rect.w; col++) {
+          const at = (first + col) * 4, from = row * rect.w + col;
+          if (data[at] !== (slot & 255) || data[at + 1] !== slot >> 8) continue;
+          data[at + 2] = cover.open[from] ?? 255;
+          data[at + 3] = cover.reach[from] ?? FOOT_CM;
+        }
+        if (!news.whole) news.runs.push({ first, count: rect.w });
+      }
     }
   }
 
@@ -222,11 +254,11 @@ export class RoomMap {
     return (TABLE_ROW + 1) * MAP_WIDTH + slot * ROOM_TEXELS;
   }
 
-  /** How high a room reaches. */
-  private drawExtent({ slot, topM, shelfM }: MappedRoom): void {
+  /** Where a room's floor is, and how high it reaches. */
+  private drawExtent({ slot, floorM, topM, shelfM }: MappedRoom): void {
     const cm = (m: number) => Math.max(0, Math.min(65535, Math.round((m - this.baseY) * 100)));
-    const shelf = cm(shelfM), top = cm(topM);
-    this.data.set([shelf & 255, shelf >> 8, top & 255, top >> 8], (this.rowOf(slot) + 2) * 4);
+    const shelf = cm(shelfM), top = cm(topM), floor = cm(floorM);
+    this.data.set([shelf & 255, shelf >> 8, top & 255, top >> 8, floor & 255, floor >> 8, 0, 0], (this.rowOf(slot) + 2) * 4);
   }
 
   /** Null: it has no light of its own, and keeps that of the whole scene. */

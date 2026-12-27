@@ -6,6 +6,7 @@
 import { asElementId, type BimElement } from "@permitzip/bim-kernel";
 import * as THREE from "three";
 import { luminance } from "../src/adaptive-ink";
+import { SunCsmController } from "../src/csm-shadows";
 import { RoomLight } from "../src/room-light";
 import { MAP_WIDTH, STOREYS } from "../src/room-map";
 import { readRoomLight } from "../src/room-shader";
@@ -195,4 +196,18 @@ it("teaches three.js once, and takes the place of the even light", () => {
   readRoomLight();
   expect(THREE.ShaderChunk.lights_fragment_maps).toBe(once);
   expect(once.match(/irradiance = mix\( roomBelow/g)).toHaveLength(1);
+});
+
+it("covers the lamps that throw no shadow, also once the sun's shadows have put lines of their own in place", () => {
+  const patched = () => {
+    const { lights_fragment_begin: begin } = THREE.ShaderChunk;
+    return [begin.match(/roomRow = roomAt\(/g)?.length, begin.match(/directLight\.color \*= roomOpen/g)?.length];
+  };
+  readRoomLight();
+  readRoomLight();
+  const before = THREE.ShaderChunk.lights_fragment_begin;
+  expect(patched()).toEqual([1, 1]);
+  new SunCsmController().sync({ scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), sunDirection: new THREE.Vector3(1, 2, 1), sunColorHex: 0xffffff, sunIntensity: 2, cascades: 3, maxFarM: 120, shadowMapSize: 1024, enabled: true });
+  expect(THREE.ShaderChunk.lights_fragment_begin).not.toBe(before);
+  expect(patched()).toEqual([1, 1]);
 });

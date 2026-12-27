@@ -841,6 +841,8 @@ export class ModelViewer3D {
   /** What still has to be made. */
   private readonly waiting = new WaitingDraws();
   private arrivalsShownMs = 0;
+  private readonly coverFrom = new THREE.Vector3();
+  private coverShownMs = 0;
   /** Native objects each id is drawn in, its own or a batch of many (joined walls or sloped beams per level), rebuilt with `nativeEntries` on every authored draw. */
   private readonly nativeEntriesByElement = new Map<ElementId, NativeEntry[]>();
   /** Instance matrices for one id, so private previews never walk unrelated slots. */
@@ -1217,6 +1219,16 @@ export class ModelViewer3D {
     this.renderDirty = dirty || show;
   }
 
+  /** Work out how covered the floors near are, while there is time. */
+  private coverFloors(more: () => boolean): void {
+    if (!this.roomLight?.cover(this.camera().getWorldPosition(this.coverFrom), more)) return;
+    const now = performance.now();
+    // Not a picture for each floor, and always one after the last.
+    if (this.roomLight.covering && now - this.coverShownMs < SHOW_ARRIVALS_MS) return;
+    this.coverShownMs = now;
+    this.renderDirty = true;
+  }
+
   /** For whoever needs the whole drawing now: a still, a video, a file. */
   private finishDrawing(): void {
     this.waiting?.retry();
@@ -1343,6 +1355,7 @@ export class ModelViewer3D {
     this.makeDraws(more);
     this.outlineDraws(more);
     this.walkAhead(more);
+    this.coverFloors(more);
     const realisticFrame = this.mode === "3d" && this.visualStyle === "realistic" && this.activeBackend && this.realisticStyle;
     // A realistic view gets better with every frame, and a new link is toned over several frames. What moves in a walk said so above.
     const changing = this.renderDirty || this.redrawAsked || camMoved || Boolean(realisticFrame) || this.referenceMaterialFrames > 0;
@@ -1957,8 +1970,9 @@ export class ModelViewer3D {
     for (const [id, el] of elementEntries(view.elements)) if (accepted.elements[id] !== el) provisional.add(el.id);
     const tones = this.resolveDisplay(view);
     this.lightingController?.coverAgain();
-    this.roomLight?.setModel(view.elements);
     const skip = (s: Solid) => this.hiddenGroups.has(s.group) || this.hiddenElements.has(s.elementId);
+    // All of it, also what the scene gets later: a floor is as dark under a table that isn't made yet.
+    this.roomLight?.setModel(view.elements, solids.filter((s) => castsShadow(s.group) && !skip(s)));
     const materialFor = (s: Solid) => {
       const tone = tones.get(s.elementId);
       return tone ? this.toneMaterial(s.group, tone, s.tint) : this.material(s.group, s.tint, s, this.waterDepthM(s));
@@ -2917,7 +2931,7 @@ export class ModelViewer3D {
             const cam = this.camera();
             const sz = this.renderer.getSize(new THREE.Vector2());
             const style = this.resolveEffectiveRealisticStyle(this.realisticStyle ?? mod.DEFAULT_REALISTIC_RENDER_STYLE);
-            this.aimLights(cam, true);
+            this.aimLights(cam, true, true);
             this.renderScene(cam, { width: sz.x, height: sz.y, style, quality: "high", dirty: frameOpts?.dirty ?? false });
           },
           getBackendId: () => this.customRenderBackendId,
@@ -3041,7 +3055,7 @@ export class ModelViewer3D {
             const cam = this.camera();
             const sz = this.renderer.getSize(new THREE.Vector2());
             if (this.mode === "3d" && this.visualStyle === "realistic" && this.activeBackend && this.realisticStyle) {
-              this.aimLights(cam, true);
+              this.aimLights(cam, true, true);
               this.renderScene(cam, { width: sz.x, height: sz.y, style: this.resolveEffectiveRealisticStyle(this.realisticStyle), quality: this.renderQuality, dirty: true });
               return;
             }
@@ -3062,9 +3076,10 @@ export class ModelViewer3D {
   /**
    * Bring the lamps and the sun's shadows to this camera, before any picture is
    * drawn from it: a frame, a still or a video. Shadow maps are drawn only when
-   * asked, so this asks when the camera has left what they cover.
+   * asked, so this asks when the camera has left what they cover. `whole`: for
+   * a picture that is kept, with nothing left for later.
    */
-  private aimLights(cam: THREE.Camera, sunCascades: boolean): void {
+  private aimLights(cam: THREE.Camera, sunCascades: boolean, whole = false): void {
     this.dressTufts(cam);
     if (this.mode !== "3d" || !this.lightingController) return this.roomLight?.light(cam.position, null);
     const shaded = sunCascades || this.gameWalkOn;
@@ -3074,7 +3089,7 @@ export class ModelViewer3D {
     const lamps = this.lightingController.updateCameraFocus(cam, this.lightFocusScratch, this.gameWalkOn);
     const sun = sunCascades && this.sunCsm?.isActive() === true && this.sunCsm.update();
     if (lamps || sun) this.renderer.shadowMap.needsUpdate = true;
-    this.roomLight?.light(cam.position, this.lightingController.roomsLit());
+    this.roomLight?.light(cam.position, this.lightingController.roomsLit(), whole);
   }
 
   /** Whether the sun's shadows go with what moves: only where cascades draw them, a few at a time. */
@@ -6715,7 +6730,7 @@ function shownInScene(object: THREE.Object3D): boolean {
 export const READS: ReadonlySet<string> = new Set([
   // The shared walk decides during step whether a received pose changes the picture.
   "updateWalker", "hearWalker",
-  "requestRedraw", "tick", "walkLightInFrame", "peopleInFrame", "waitsForShaders", "backendFrame", "stepBuilt", "outlineDraws", "makeDraws", "finishDrawing", "walkAhead", "aimLights", "dressTufts", "shadowsFollow", "followWithShadows", "renderScene", "nextFrameDelta", "stepWalk", "toneNewReferenceMaterials", "size", "camera", "camera3d", "stats",
+  "requestRedraw", "tick", "walkLightInFrame", "peopleInFrame", "waitsForShaders", "backendFrame", "stepBuilt", "outlineDraws", "makeDraws", "finishDrawing", "walkAhead", "coverFloors", "aimLights", "dressTufts", "shadowsFollow", "followWithShadows", "renderScene", "nextFrameDelta", "stepWalk", "toneNewReferenceMaterials", "size", "camera", "camera3d", "stats",
   "hasReference", "referenceShown", "referenceToneOf", "categoryItems", "referenceProperties", "hiddenElementCount", "hasTravelGhost",
   "authoredScreenBoxes", "elementScreenBox", "getVisualStyle", "getRenderStyle", "progressiveStudio", "renderProgress", "exportGlb",
   "batchedNear", "modelNear", "drawnNow", "looksOf", "canDraw", "wholeDrawing", "layerMaterial", "buildPicture", "aimInside", "hitElementId", "inModel", "markOf", "usablesNow", "rideOn", "batchOf", "planSymbolCount", "cadUnderlaySegmentCount", "getMode", "getProjection", "getFovDeg", "getOrthoHeightMm",
