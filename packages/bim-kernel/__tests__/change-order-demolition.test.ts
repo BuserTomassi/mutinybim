@@ -110,6 +110,42 @@ describe("the change and the model's price", () => {
     expect(modelPrice(b)).toBeLessThan(modelPrice(a));
     expect(priced(a, b).total.minor).toBe(modelPrice(b) - modelPrice(a));
   });
+
+  describe("between two older versions, when a later edit makes each read return its own copy of a wall", () => {
+    const start = edit(edit(phased, wall("two", 9000, { phaseCreated: "phase-2" })), wall("three", 12_000, { phaseCreated: "phase-2" }));
+    const phase = start.elements["phase-2"] as BimElement & { entry: Record<string, unknown> };
+    const moved = edit(start, { ...phase, entry: { ...phase.entry, order: -1e6 } } as unknown as BimElement);
+    const movedAndEdited = longer(moved, "three");
+    /** `two` is lengthened only after the range, so it is read at both ends; every answer is parsed on its own, as from a server. */
+    const fromHistory = async (a: ModelState, b: ModelState) => {
+      const ids = changedIds(a, b);
+      const answer = async (end: "from" | "to", want: readonly string[]) =>
+        JSON.parse(JSON.stringify(Object.fromEntries(want.map((id) => [id, (end === "from" ? a : b).elements[id] ?? null])))) as Record<string, BimElement | null>;
+      const reads = await readForQuantityDelta(ids, answer, { headNow: longer(b, "two").elements, laterChanged: ["two"] });
+      return { ids, reads, rows: quantityDeltaFromReads(reads, ids, OPTIONS) };
+    };
+    const total = (rows: ReturnType<typeof rowsOf>) => priceQuantityDeltas(rows, PackSet.create([]), "book", READER, [book([NEW, DEMO])]).total.minor;
+
+    it.each([
+      ["the phase moves", start, moved],
+      ["the phase moves back", moved, start],
+      ["the phase moves and another wall in it is edited", start, movedAndEdited],
+      ["the phase moves back and that edit is undone", movedAndEdited, start],
+    ])("agree: %s", async (_name, a, b) => {
+      const { ids, reads, rows } = await fromHistory(a, b);
+      expect(ids).not.toContain("two");
+      expect(reads.from.two).toEqual(reads.to.two);
+      expect(reads.from.two).not.toBe(reads.to.two);
+      expect(rows).toEqual(rowsOf(a, b));
+      expect(total(rows)).toBe(modelPrice(b) - modelPrice(a));
+      expect(total(rows)).not.toBe(0);
+    });
+
+    it("add nothing when no phase moved", async () => {
+      const { rows } = await fromHistory(start, edit(start, { ...phase, name: "Phase two" } as BimElement));
+      expect(rows).toEqual([]);
+    });
+  });
 });
 
 describe("what does not change", () => {

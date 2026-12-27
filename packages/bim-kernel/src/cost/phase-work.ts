@@ -113,8 +113,8 @@ export function changeWorkReader(elements: ModelState["elements"]): (el: BimElem
 }
 
 /**
- * Elements whose work changed because the list of phases did (one moved before
- * Existing), though their own records are the same. Usually none: renaming a
+ * Elements whose work changed when the list of phases did (one moved before
+ * Existing), including those whose own records are the same. Usually none: renaming a
  * phase, or adding one nothing was in, moves no element.
  */
 export function idsMovedByPhaseList(before: ModelState["elements"], after: ModelState["elements"]): string[] {
@@ -131,7 +131,11 @@ export function idsMovedByPhaseList(before: ModelState["elements"], after: Model
   const workBefore = changeWorkReader(before);
   const workAfter = changeWorkReader(after);
   const out: string[] = [];
-  for (const el of elementValues(before)) if (after[el.id] === el && workBefore(el) !== workAfter(el)) out.push(el.id);
+  // By id: history reads give each end its own copy of an unchanged element.
+  for (const el of elementValues(before)) {
+    const next = after[el.id];
+    if (next && workBefore(el) !== workAfter(next)) out.push(el.id);
+  }
   return out;
 }
 
