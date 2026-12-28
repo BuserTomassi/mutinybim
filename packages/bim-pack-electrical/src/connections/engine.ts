@@ -592,8 +592,9 @@ export function missingLoadText(missing: readonly MissingLoad[] | undefined): st
 function missingFor(loads: NodeLoads, s: Supply | null, up: ElectricalNodeReport | null): readonly MissingLoad[] {
   const here = loads.links.flatMap((l) => l.missing ?? []);
   const own = here.length === 0 && s && incompleteLoad(loads, true) ? missingBelow({ linkId: s.supply.linkId, name: s.supply.name }, loads.nodeId, loads) : here;
-  const seen = new Set(own.map((m) => m.message));
-  return [...own, ...(up?.capacity.missing ?? []).filter((m) => !seen.has(m.message))];
+  // Each circuit carries its full list of gaps. Sibling panels may share a label and identical device marks.
+  const seen = new Set(own.map((m) => m.linkId));
+  return [...own, ...(up?.capacity.missing ?? []).filter((m) => !seen.has(m.linkId))];
 }
 
 /** A sibling may affect capacity, but its loads are not part of this total. */

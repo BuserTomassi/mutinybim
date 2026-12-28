@@ -264,6 +264,7 @@ import { roomTrimNote } from "./showcase-room-trim";
 import { showcaseTrimStock } from "./showcase-trim-stock";
 import { showcaseExpansionTank } from "./showcase-expansion-tank";
 import { showcaseRoofDrainage } from "./showcase-roof-drainage";
+import { showcaseSteerSlewSheet } from "./showcase-steer-slew";
 import { showcaseInverseTrigAngleSheet } from "./showcase-inverse-trig";
 import { showcaseDrawingIndex } from "./showcase-drawing-index";
 import { showcaseApplianceVent } from "./showcase-appliance-vent";
@@ -9210,6 +9211,8 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcasePlugCheckSheet());
   // G-460: a pressed-steel door frame and its leaf from one set of inputs: the door in its wall, the frame taken apart, and the flat steel to cut.
   m = runCmds(m, showcaseHollowMetalSheet());
+  // G-474: a loader that folds at its hinge where it stands, beside things it clears, hits, or only touches.
+  m = runCmds(m, showcaseSteerSlewSheet());
   // G-459: two of the same rooftop unit behind a screen, one with room to open its panels and one without.
   m = runCmds(m, showcaseServiceSheet());
   // G-462: that same roof, a ladder to fetch, stand against it and climb, and more to bring up than one person carries at once.

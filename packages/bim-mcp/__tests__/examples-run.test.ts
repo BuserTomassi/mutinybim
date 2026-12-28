@@ -1673,6 +1673,12 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]);
   }, 120_000);
 
+  it("check-steer-slew tells the four declared cases apart without saving", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["check-steer-slew"] ?? "", { repoRoot: REPO_ROOT });
+    expect(result.steps).toBe(0);
+    expect(result.report?.map((row) => row.value)).toEqual(["clear", "blocked", "not proven", "clear"]);
+  }, 120_000);
+
   it("check-held-track distinguishes the two declared cases without saving", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["check-held-track"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),

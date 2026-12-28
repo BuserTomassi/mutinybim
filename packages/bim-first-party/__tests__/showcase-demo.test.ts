@@ -1785,6 +1785,7 @@ describe("createShowcaseDemoModel", () => {
       "G-468",
       "G-469",
       "G-473",
+      "G-474",
       "G-477",
       "G-700",
       "G-704",
@@ -2302,6 +2303,10 @@ describe("createShowcaseDemoModel", () => {
         // One opening from its inputs to the flat steel. showcase-hollow-metal.test.ts holds the drawings to the numbers.
         const svg = sceneToSvg(scene).replace(/\u00a0/g, " ");
         for (const text of ["THROAT 128", "BLANK 295.75", "CUT LIST, ONE HM-1 FRAME", "Hinge jamb", "10 mm deeper"]) expect(svg).toContain(text);
+      } else if (sh.number === "G-474") {
+        // bim-script's steer-slew-check test replays these answers.
+        const svg = sceneToSvg(scene).replace(/\u00a0/g, " ");
+        for (const text of ["CLEAR", "BLOCKED", "NOT PROVEN", "The whole way", "21.3° on turn 1", "PLATE PAST THE BUMPER"]) expect(svg).toContain(text);
       } else if (sh.number === "G-463") {
         const walk = model.elements["view-g463-winter-walk"];
         expect(walk).toMatchObject({ kind: "view", props: { atmosphere: { fog: { visibilityMm: 270_000, sky: true } } } });

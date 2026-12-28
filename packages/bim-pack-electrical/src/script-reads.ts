@@ -343,7 +343,9 @@ function inventoryRead(model: ModelState, input: unknown) {
     return { linkId: load.linkId, ...evidence };
   });
   const complete = !hasIncompleteLoad(report) && links.every((row) => row.connected_load_complete);
-  return { nodeId: report.nodeId, recordedVa: report.connectedVa, complete, links };
+  // Include upstream gaps as well. A complete local inventory does not prove spare capacity on its supply.
+  const missing = report.capacity.missing ?? [];
+  return { nodeId: report.nodeId, recordedVa: report.connectedVa, complete, links, missing };
 }
 
 function loadsRead(model: ModelState, input: unknown, scope?: PackReadScope) {

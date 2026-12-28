@@ -74,6 +74,22 @@ describe("missing load evidence upstream of a feeder (#1215)", () => {
     expect(sibling.capacity.reason).toContain("U-1 has no load to count");
   });
 
+  it("keeps both missing loads when two panels have identical labels and device marks", () => {
+    const b = mixedLegs();
+    b.place("p9", "panel208", { panel_name: "L1" });
+    b.ok({ type: "create_service_link", linkId: "f-p9", sourceId: "ds", members: [{ elementId: "p9" }] });
+    for (const sourceId of ["l1", "p9"]) {
+      const elementId = `u-${sourceId}`;
+      b.place(elementId, "receptacle", { voltage: 120 }, "U-1");
+      b.ok({ type: "create_service_link", linkId: `c-${sourceId}`, sourceId, positions: [31], members: [{ elementId }] });
+    }
+    for (const panel of ["mdp", "l1", "p9"]) {
+      const gaps = loads(b, panel).capacity.missing ?? [];
+      expect(gaps.map((m) => m.linkId).sort()).toEqual(["c-l1", "c-p9"]);
+      expect(gaps[0]?.message).toBe(gaps[1]?.message);
+    }
+  });
+
   it("agrees with the row facts on the same feeders", () => {
     const b = mixedLegs();
     const complete = (id: string) => (ELECTRICAL_ELEMENT_ROW_FACTS.run(b.head, { elementId: id }) as { facts: { connected_load_complete: boolean } }).facts.connected_load_complete;
