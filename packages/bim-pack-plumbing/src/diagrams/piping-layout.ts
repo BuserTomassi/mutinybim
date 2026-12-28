@@ -1,10 +1,11 @@
 import { riserBandOf } from "./riser-bands";
-import { drainSystemKinds, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
+import { diagramNodes, drainSystemKinds, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
 import { edgeLengthText } from "./edge-text";
 import type { UnitSystem, BimElement, DiagramEdge, DiagramHints, DiagramNode, ElementId, LinePattern, OneLineItem, OneLineLayout, OneLineTextLine, Pen, PipeLabel, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
 import { getPlumbingNodeMeta } from "./plumbing-topology";
 import { hasMergedDwvRoots, layoutDwvRiser } from "./dwv-riser-layout";
 import { isFuelGasKind, layoutGasRiser } from "./gas-riser-layout";
+import { namedStacksIn, type NamedStack } from "./riser-stacks";
 import { isDomesticWaterKind, layoutWaterRiser } from "./water-riser-layout";
 
 export { isFuelGasKind, layoutGasRiser } from "./gas-riser-layout";
@@ -85,6 +86,8 @@ const ROOT_LEAD = 16;
 /** A system leaving a fixture (hot water from the heater) steps clearly right of the cold water drop before rising to its own header. */
 const HEATER_LEAD = 17;
 const HEATER_OFFSET = 5;
+/** How far above its floor a drain fixture's name and load reach. */
+const FIXTURE_TEXT_TOP = 21;
 const SYMBOL_W = 8;
 const SYMBOL_H = 4.5;
 /** 45° ASPE sanitary wye sweep leg size (paper mm). */
@@ -101,6 +104,11 @@ function deviceCode(name: string): string {
   if (n.includes("regulator") || n === "prv" || n.includes("pressure reducing")) return "PRV";
   if (n.includes("valve") || n.includes("cock")) return "SOV";
   return name.toUpperCase().slice(0, 12);
+}
+
+/** A bare 1 beside a pipe reads as a size, so a plain number says it is a stack's; "B-01" says so itself. */
+function stackText(number: string): string {
+  return /^\d+$/.test(number) ? `STACK ${number}` : number;
 }
 
 /** What a line printed last, so the next piece prints only what changed. */
@@ -318,12 +326,26 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
       return { pa, pb };
     };
 
+    // A stack prints its number once: where it first crosses a floor, or on its first piece when it never does.
+    const stacksOn = (edge: DiagramEdge | undefined) => (opts.elements ? namedStacksIn(opts.elements, edge?.elementIds ?? []) : []);
+    const crossing = new Set(diagramNodes({ roots: [root] }).flatMap((n) => (upStack.get(n) ? stacksOn(n.feed) : [])));
+    const numbered = new Set<NamedStack>();
+    const numbersFor = (edge: DiagramEdge, seg: { pa: Vec2; pb: Vec2 }): string[] => {
+      const low = Math.min(seg.pa.y, seg.pb.y);
+      const high = Math.max(seg.pa.y, seg.pb.y);
+      const crosses = Math.floor(-low / ROW) > Math.floor(-high / ROW);
+      const now = stacksOn(edge).filter((s) => !numbered.has(s) && (crosses || !crossing.has(s)));
+      for (const s of now) numbered.add(s);
+      return now.map((s) => s.number);
+    };
+
     /** The labels of a drawn piece beside it (above a supply line, under a drain, right of a riser): always prints branch sizes so every fixture drop & riser is fully sized. */
     const label = (owner: DiagramNode, edge: DiagramEdge | undefined, seg: { pa: Vec2; pb: Vec2 } | null, printed: Printed, terminal: boolean) => {
       if (!seg || !edge) return;
+      const numbers = numbersFor(edge, seg);
       const out: string[] = [];
       for (const l of labels) {
-        if (l === "size" && edge.label && (everySize || terminal || edge.label !== printed.size)) out.push(edge.label);
+        if (l === "size" && edge.label && (everySize || terminal || numbers.length > 0 || edge.label !== printed.size)) out.push(edge.label);
         // A fixture's own text says its load; its drop prints its size (and length for gas).
         if (l === "load" && edge.load && !terminal && edge.load !== printed.load) out.push(edge.load);
         if (l === "slope" && edge.slope && !terminal && edge.slope !== printed.slope) out.push(edge.slope);
@@ -333,15 +355,18 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
       if (edge.label && !terminal) printed.size = edge.label;
       if (edge.load && !terminal) printed.load = edge.load;
       if (edge.slope) printed.slope = edge.slope;
-      if (out.length === 0) return;
-      const lines: OneLineTextLine[] = out.map((text) => ({ text }));
+      if (numbers.length + out.length === 0) return;
       const id = `pipe:${owner.id}:label`;
       const vertical = Math.abs(seg.pa.x - seg.pb.x) < 0.01;
-      const w = vertical ? COL - 3 : Math.max(COL - 1, Math.abs(seg.pb.x - seg.pa.x) - 1);
+      const w = vertical ? (numbers.length > 0 ? COL : COL - 3) : Math.max(COL - 1, Math.abs(seg.pb.x - seg.pa.x) - 1);
+      const lines: OneLineTextLine[] = [...(numbers.length > 0 ? [{ text: numbers.map(stackText).join(", "), bold: true }] : []), ...out.map((text) => ({ text }))];
       const h = oneLineTextHeight(lines, w);
       if (vertical) {
         const midY = (seg.pa.y + seg.pb.y) / 2;
-        items.push({ shape: "text", at: round({ x: seg.pa.x + 1.0, y: midY + h / 2 }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
+        // A drain's number stands above the names of the fixtures on the floor below it, so neither covers the other.
+        const floor = -Math.ceil(-midY / ROW) * ROW;
+        const clearY = numbers.length > 0 && drain ? Math.min(floor + FIXTURE_TEXT_TOP + h, Math.max(seg.pa.y, seg.pb.y)) : -Infinity;
+        items.push({ shape: "text", at: round({ x: seg.pa.x + 1.0, y: Math.max(midY + h / 2, clearY) }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
       } else {
         const left = Math.min(seg.pa.x, seg.pb.x);
         items.push({ shape: "text", at: round({ x: left + 0.6, y: drain ? seg.pa.y - 1.2 : seg.pa.y + 1.2 + h }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
