@@ -3,11 +3,11 @@
  *
  * Wood framing in the shared-site clash check: the members a framing set
  * works out take part one by one, moved by the two models' saved origins and
- * true north. An I-joist floor and a set saved as parts are said to be less.
+ * true north. So do round runs, fittings, I-joists, saved parts and trusses.
  */
 import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { compareSharedSiteClashes } from "@permitzip/bim-lint";
-import { cutBoxesOf } from "@permitzip/bim-pack-structural";
+import { cutBoxesOf, woodTrussLayout, woodTrussPartType } from "@permitzip/bim-pack-structural";
 import { building, defineScript, routes, runScript, sliceModel, structural, units, type ScriptContext } from "@permitzip/bim-script";
 import { installFirstPartyAddOns } from "../src";
 
@@ -61,7 +61,7 @@ it("compares a floor's own joists with another model's duct, through both site f
   const got = compareSharedSiteClashes(wood, mech, [ids.floor!, ids.ijoist!], [ids.inBay!, ids.across!, ids.round!, ids.far!, "gone"], 200);
   expect(got).toMatchObject({ first: { modelId: "structure", revision: wood.revision }, second: { modelId: "mechanical", revision: mech.revision }, frame: { rotationDeg: 90, secondOriginMm: { x: 1000, y: 500, z: 0 } } });
   expect(Object.fromEntries([...got.first.coverage, ...got.second.coverage].map((c) => [c.id, c.precision]))).toEqual({
-    [ids.floor!]: "native_solids", [ids.ijoist!]: "bounds_only", [ids.inBay!]: "native_solids", [ids.across!]: "native_solids", [ids.round!]: "bounds_only", [ids.far!]: "native_solids", gone: "unavailable",
+    [ids.floor!]: "native_solids", [ids.ijoist!]: "approximate_solids", [ids.inBay!]: "native_solids", [ids.across!]: "native_solids", [ids.round!]: "native_solids", [ids.far!]: "native_solids", gone: "unavailable",
   });
   const of = (a: string, b: string) => got.candidates.find((c) => c.firstId === ids[a] && c.secondId === ids[b]);
   // (14.5 - 4) / 2 = 5.25 in clear on each side.
@@ -69,10 +69,62 @@ it("compares a floor's own joists with another model's duct, through both site f
   expect(gap).toMatchObject({ relation: "gap" });
   expect((gap as { gapMm: number }).gapMm).toBeCloseTo(5.25 * 25.4, 1);
   expect(of("floor", "across")).toMatchObject({ relation: "overlap" });
-  expect(of("floor", "round")).toMatchObject({ relation: "possible_proximity" });
-  expect(of("ijoist", "far")).toMatchObject({ relation: "possible_proximity" });
+  // Round, so by its own outside: 4 in across, through the joists.
+  expect(of("floor", "round")).toMatchObject({ relation: "overlap" });
+  // No flange or web is stated for the I-joists: a solid block round each stands for it, and both the side and the pair say so.
+  expect(got.first.coverage.find((c) => c.id === ids.ijoist)).toMatchObject({ approximation: expect.stringMatching(/block|flange/) });
+  expect(got.pairs.approximate).toBeGreaterThan(0);
+  expect(of("ijoist", "far")).toMatchObject({ relation: "gap", approximate: true });
 
-  // Saved as parts, the set gives no body of its own: it is listed as unavailable, and its parts are what to name.
+  // With its flange and web stated it is an I: a duct beside the web is clear of it, by the flange's overhang less than by the web.
+  const stated = await run(wood, (ctx) => { structural.holeRules(ctx, ids.ijoist!, [{ members: ["SAMPLE I-JOIST"], shape: "round", max: inch(6), fromSupport: inch(12), spacing: inch(8), flange: inch(1.5), web: inch(0.375), source: "SAMPLE hole chart", revision: "A" }]); });
+  const own = cutBoxesOf(wood.elements, wood.elements[ids.ijoist!]!).boxes.filter((b) => b.role === "joist").map((b) => Math.min(b.corner.x, b.corner.x + b.t.x * b.thickness)).sort((a, b) => a - b)[3]!;
+  let tucked = "";
+  // 1 in pipe in the 1.06 in between the web and the flange's edge, at the joist's mid-height.
+  const beside = await run(mech, (ctx) => { const x = own + (2.5 + 0.375) / 2 * 25.4 + 14, level = Object.values(mech.elements).find((e) => e.kind === "level")!.id; tucked = routes.along(ctx, { level, domain: "conduit", size: routes.conduit(inch(0.5), "emt"), system: { id: "s-t", kind: "power", name: "T" }, height: inch(102.75), points: [there(x, 6600), there(x, 8000)] }).segment(1); });
+  const against = (m: ModelState) => compareSharedSiteClashes(m, beside, [ids.ijoist!], [tucked], 200);
+  expect(against(wood).candidates[0]).toMatchObject({ relation: "overlap", approximate: true });
+  const exact = against(stated);
+  expect(exact.first.coverage[0]).toMatchObject({ precision: "native_solids" });
+  expect(exact.candidates[0]).toMatchObject({ relation: "gap" });
+  expect(exact.candidates[0]).not.toHaveProperty("approximate");
+
+  // Saved as parts, the set is measured through its parts, which it names, so asking for the set or for a part says the same.
   const saved = await run(wood, (ctx) => { structural.saveFloorFraming(ctx, ids.floor!); });
-  expect(compareSharedSiteClashes(saved, mech, [ids.floor!], [ids.across!], 200)).toMatchObject({ first: { coverage: [{ precision: "unavailable" }] }, candidates: [], pairs: { unavailable: 1 } });
+  const through = compareSharedSiteClashes(saved, mech, [ids.floor!], [ids.across!], 200), savedParts = through.first.coverage[0]?.savedParts ?? [];
+  expect(through).toMatchObject({ first: { coverage: [{ precision: "native_solids" }] }, candidates: [{ relation: "overlap" }], pairs: { unavailable: 0 } });
+  expect(savedParts.length).toBeGreaterThan(5);
+  expect(savedParts.every((id) => saved.elements[id]?.kind === "part")).toBe(true);
 }, 90_000);
+
+it("measures a bend and a truss by their own solids", async () => {
+  const IN = 25.4, ids: Record<string, string> = {};
+  const layout = woodTrussLayout({ configuration: "king_post", spanMm: 192 * IN, slope: 0.5, heelMm: 9 * IN, overhangLeftMm: 0, overhangRightMm: 0, bottomChordDepthMm: 5.5 * IN });
+  if ("problem" in layout) throw new Error(layout.problem);
+  const made = woodTrussPartType({
+    schema: 1, mark: "T9", configuration: "king_post", plies: 1, plyThicknessMm: 1.5 * IN, spanMm: 192 * IN, pitch: "6/12", slope: 0.5, heelMm: 9 * IN, points: layout.points,
+    chords: layout.chords.map((c) => ({ ...c, size: "2x6", depthMm: 5.5 * IN })), webs: layout.webs.map((w) => ({ ...w, size: "2x4", depthMm: 3.5 * IN })), plates: [],
+    bearings: [{ id: "B1", fromMm: 0, widthMm: 3.5 * IN, elevationMm: 0 }], supplier: { name: "Example Truss Co.", drawing: "T9", revision: "B" },
+  });
+  if (!made.ok) throw new Error(made.problems.join(" "));
+  let level = "";
+  const wood = apply(await run(site("structure", 0, 0, 0), (ctx) => { level = building.level(ctx, { name: "L1", elevation: ft(0) }); }), [
+    { type: "save_part_types", label: "t", types: [{ typeId: "t-t9", definition: made.definition }] } as Command,
+    { type: "place_part", partId: "t9", typeId: "t-t9", levelId: level, position: { x: 0, y: 0 }, rotationDeg: 0, offsetMm: 108 * IN } as Command,
+    { type: "set_element_class", elementIds: ["t9"], classId: "struct.wood_truss" } as unknown as Command,
+  ]);
+  const mech = await run(site("mechanical", 0, 0, 0), (ctx) => {
+    const l = building.level(ctx, { name: "M1", elevation: ft(0) });
+    const pipe = (name: string, x: number, up: number) => routes.along(ctx, { level: l, domain: "pipe", size: routes.pipe(inch(1), "copper"), system: { id: `s-${name}`, kind: "domestic_cold_water", name }, height: inch(up), points: [at(x, -3), at(x, 3)] }).segment(1);
+    // Through the open web a third of the way along, up from the chord; and through the post at the middle.
+    ids.web = pipe("web", 5, 116); ids.post = pipe("post", 8, 125);
+    const bent = routes.along(ctx, { level: l, domain: "duct", size: routes.round(inch(4)), insulation: null, system: { id: "s-b", kind: "supply_air", name: "B" }, height: inch(125), points: [at(8, 3), at(8, 0), at(12, 0)] });
+    ids.bent = bent.segment(1);
+  });
+  const bend = Object.values(mech.elements).find((e) => e.kind === "run_fitting" && e.systemId === "s-b")!.id as string;
+  const got = compareSharedSiteClashes(wood, mech, ["t9"], [ids.web!, ids.post!, bend], 50);
+  const of = (id: string) => got.candidates.find((c) => c.secondId === id)?.relation ?? "clear";
+  expect([of(ids.web!), of(ids.post!), of(bend)]).toEqual([expect.stringMatching(/clear|gap/), "overlap", "overlap"]);
+  expect(got.pairs).toMatchObject({ unavailable: 0 });
+  for (const c of [...got.first.coverage, ...got.second.coverage]) expect(["native_solids", "approximate_solids"]).toContain(c.precision);
+}, 60_000);

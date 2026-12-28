@@ -235,6 +235,10 @@ export interface FieldDef {
    * value once per key, never once per element (#1291).
    */
   readonly sharedBy?: (element: BimElement, ctx: FieldReadContext) => string | null;
+  /** What rows sort by when that isn't the value itself: a discipline goes in set order, not A to Z. Own fields only. */
+  readonly sortBy?: (element: BimElement, ctx: FieldReadContext) => number | null;
+  /** A group is headed by the value alone ("Civil"), and by `none` where there is no value. Absent: "LABEL: value". */
+  readonly groupHeading?: { readonly none: string };
   /** Builder grouping, e.g. "Identity", "Electrical". */
   readonly group?: string;
   readonly description?: string;

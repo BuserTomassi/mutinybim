@@ -1,4 +1,4 @@
-import { branchApprovalsOf, canonicalJson, filesNamedIn, filesToBring, INSTALL_STATUS_FEATURE, managedRecordsChanged, meshFileNamed, privateRecordNotesDiffer, partTypeFeatureRefusal, PARTS_SAVED_SLIDER_FEATURE, planCommit, type BranchWrite, type Changeset, type ManagedRecordChange, type CommandRequest, type CommitDecision, type ModelState, type ServerCommandContext, type StoredFileInfo, type UpgradePolicy } from "@permitzip/bim-kernel";
+import { branchApprovalsOf, canonicalJson, filesNamedIn, filesToBring, INSTALL_STATUS_FEATURE, lookAddressesIn, managedRecordsChanged, meshFileNamed, privateRecordNotesDiffer, partTypeFeatureRefusal, PARTS_SAVED_SLIDER_FEATURE, planCommit, type BranchWrite, type Changeset, type ManagedRecordChange, type CommandRequest, type CommitDecision, type ModelState, type ServerCommandContext, type StoredFileInfo, type UpgradePolicy } from "@permitzip/bim-kernel";
 import { decideWithUpgrades } from "./upgrade-policy";
 import { isPipelinedStore, type DecidedCommit, type PipelinedCommitStore } from "./group-commit";
 import { PipelineBrokenError, StaleLeaseError, keyReusedOutcome, mergeHistory, withoutCommandDigest, type CommitOutcome, type CommitStore, type StoreHeadSnapshot } from "./store";
@@ -34,8 +34,22 @@ export type WriteGate = (write: BranchWrite) => string | null;
 /**
  * Puts the files an edit's part types name, and the model doesn't have, beside the model. Answers what it now keeps, by
  * digest, leaving out any it doesn't offer (the edit then saves as it does without this), or why the edit can't be saved.
+ * `addresses` is where the edit says a detailed look came from (`lookAddressesIn`): a name to look up, never to fetch.
  */
-export type FileBringer = (modelId: string, digests: readonly string[], accountId?: string) => Promise<ReadonlyMap<string, StoredFileInfo> | { readonly refused: string }>;
+export type FileBringer = (modelId: string, digests: readonly string[], accountId?: string, addresses?: ReadonlyMap<string, readonly string[]>) => Promise<ReadonlyMap<string, StoredFileInfo> | { readonly refused: string }>;
+
+/** Several of them as one: each is asked for what those before it don't offer. */
+export const eachInTurn = (...bringers: readonly FileBringer[]): FileBringer => async (modelId, digests, accountId, addresses) => {
+  const kept = new Map<string, StoredFileInfo>();
+  for (const bring of bringers) {
+    const left = digests.filter((digest) => !kept.has(digest));
+    if (left.length === 0) break;
+    const brought = await bring(modelId, left, accountId, addresses);
+    if ("refused" in brought) return brought;
+    for (const [digest, info] of brought) kept.set(digest, info);
+  }
+  return kept;
+};
 /** A socket that already observed a downgrade can only recover an old decision or record a refusal. */
 type SubmissionContext = ServerCommandContext & {
   /** From the host, never the actor the client sent. */
@@ -52,6 +66,8 @@ type SubmissionContext = ServerCommandContext & {
   readonly privateNotesHidden?: true;
   /** Its files weren't fetched, because it was refused when it was tried. Should it be all right by now, it has to be sent again. */
   readonly withoutFiles?: true;
+  /** Why its files can't be kept. It is about the files and not about who may edit, so the app shows these words. */
+  readonly filesRefused?: string;
   /**
    * What the edit's writer reads, taken when the edit arrived: it may have left, and others joined, by the time it is
    * decided. Only used to tell a field left out on purpose from one an older app dropped unread. The hub sets it from
@@ -265,11 +281,11 @@ export class Sequencer {
     if (missing.length === 0 || !this.bringFiles) return { ...server, storedFiles: files };
     // An edit that is refused anyway stores nothing, so it is tried without the files first. The queue gives the reason.
     if (!await this.wouldSave(request, server, head)) return { ...server, storedFiles: files, withoutFiles: true };
-    const brought = await inTime(this.bringFiles(head.modelId, missing, server.fileAccountId), FILE_WAIT_MS).catch((err: unknown) => {
+    const brought = await inTime(this.bringFiles(head.modelId, missing, server.fileAccountId, lookAddressesIn(request.command)), FILE_WAIT_MS).catch((err: unknown) => {
       console.error("[bim-sync] a part's file couldn't be put beside the model", { modelId: head.modelId, missing, err });
       return { refused: "A part's file couldn't be stored just now, so nothing was saved. Try again in a moment." };
     });
-    return "refused" in brought ? { ...server, readOnlyReason: brought.refused } : { ...server, storedFiles: new Map([...files, ...brought]) };
+    return "refused" in brought ? { ...server, filesRefused: brought.refused } : { ...server, storedFiles: new Map([...files, ...brought]) };
   }
 
   private submitWithDigest(request: CommandRequest, digest: string, server: SubmissionContext, joined?: () => void): Promise<CommitOutcome> {
@@ -387,6 +403,7 @@ export class Sequencer {
     return (head: ModelState, sinceBase: readonly Changeset[]): CommitDecision => {
       const refusal = server.readOnlyReason ?? this.writeGate(writeOf(request, server));
       if (refusal !== null) return { ok: false, error: { code: "forbidden", message: refusal, elementIds: [] } };
+      if (server.filesRefused !== undefined) return { ok: false, error: { code: "invalid_value", message: server.filesRefused, elementIds: [] } };
       if (server.privateNotesHidden) {
         // Refuse even a no-op clear. The response must not disclose whether that party has a note.
         const steps = request.command.type === "batch_edits" ? request.command.commands : [request.command];
@@ -438,7 +455,7 @@ export class Sequencer {
         }
       }
       if (decision.ok && server.withoutFiles) {
-        return { ok: false, error: { code: "forbidden", message: "The model changed while this was being saved, so nothing was saved. Try again.", elementIds: [] } };
+        return { ok: false, error: { code: "invalid_value", message: "The model changed while this was being saved, so nothing was saved. Try again.", elementIds: [] } };
       }
       return decision;
     };

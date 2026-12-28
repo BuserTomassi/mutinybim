@@ -47,9 +47,13 @@ function typeOf(framingId: string, m: PlacedMember): { readonly typeId: string; 
   const du = r1(m.u1 - m.u0);
   const dv = r1(m.v1 - m.v0);
   const dz = r1(m.z1 - m.z0);
-  const name = `${m.size} ${du}x${dv}x${dz}`;
+  // A sloped top: the piece's side, seen square to the wall, extruded across it and stood up.
+  const [t0, t1] = m.tops ? [r1(m.tops[0] - m.z0), r1(m.tops[1] - m.z0)] : [dz, dz];
+  const cut = m.tops ? `${t0}-${t1}${m.dropMm !== undefined ? `-${m.dropMm}` : ""}` : null;
+  const under = (t: number) => (m.dropMm === undefined ? 0 : r1(t - m.dropMm));
+  const name = `${m.size} ${du}x${dv}x${dz}${cut ? " sloped" : ""}`;
   return {
-    typeId: derivedId(`${framingId}~type~${m.size}-${du}x${dv}x${dz}`),
+    typeId: derivedId(`${framingId}~type~${m.size}-${du}x${dv}x${dz}${cut ? `~${cut}` : ""}`),
     definition: {
       familyName: "Wall framing member",
       typeName: name,
@@ -61,8 +65,8 @@ function typeOf(framingId: string, m: PlacedMember): { readonly typeId: string; 
       instanceParams: [],
       connectors: [],
       // The part's own x is along the wall, y across it, z up; its point is the member's plan centre at its base.
-      geometry: [{ kind: "extrusion", profile: [[-du / 2, -dv / 2], [du / 2, -dv / 2], [du / 2, dv / 2], [-du / 2, dv / 2]], z: 0, height: dz, material: STRUCTURAL_MATERIAL.framingLumber }],
-      symbol: [{ kind: "rect", pen: "thin", center: [0, 0], size: [du, dv] }],
+      geometry: cut ? [{ kind: "extrusion", profile: [[under(t0), 0], [under(t1), du], [t1, du], [t0, 0]], z: 0, height: dv, material: STRUCTURAL_MATERIAL.framingLumber }] : [{ kind: "extrusion", profile: [[-du / 2, -dv / 2], [du / 2, -dv / 2], [du / 2, dv / 2], [-du / 2, dv / 2]], z: 0, height: dz, material: STRUCTURAL_MATERIAL.framingLumber }],
+      symbol: [cut ? { kind: "rect", pen: "thin", center: [-dv / 2, du / 2], size: [dv, du] } : { kind: "rect", pen: "thin", center: [0, 0], size: [du, dv] }],
       tagFields: [],
       source: { kind: "script" },
     } as PartTypeDefinition,
@@ -92,7 +96,11 @@ export function planWallFramingSave(elements: Elements, framing: BimElement, lev
     const t = typeOf(framing.id, m);
     const first = !types.has(t.typeId) && elements[t.typeId] === undefined;
     types.set(t.typeId, t.definition);
-    const c = m.outline.reduce((a, p) => ({ x: a.x + p.x / 4, y: a.y + p.y / 4 }), { x: 0, y: 0 });
+    const middle = m.outline.reduce((a, p) => ({ x: a.x + p.x / 4, y: a.y + p.y / 4 }), { x: 0, y: 0 });
+    // Stood on its side as a rafter is: local y along the wall from the piece's start, local x from -its depth to 0 across it.
+    const turn = ((deg - 90) * Math.PI) / 180;
+    const along = (deg * Math.PI) / 180;
+    const c = m.tops ? { x: middle.x - (Math.cos(along) * (m.u1 - m.u0)) / 2 + (Math.cos(turn) * (m.v1 - m.v0)) / 2, y: middle.y - (Math.sin(along) * (m.u1 - m.u0)) / 2 + (Math.sin(turn) * (m.v1 - m.v0)) / 2 } : middle;
     commands.push({
       type: "place_part",
       partId: m.id,
@@ -100,7 +108,8 @@ export function planWallFramingSave(elements: Elements, framing: BimElement, lev
       ...(first ? { partType: t.definition } : {}),
       levelId,
       position: { x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10 },
-      rotationDeg: Math.round(deg * 1e6) / 1e6,
+      rotationDeg: Math.round((m.tops ? deg - 90 : deg) * 1e6) / 1e6,
+      ...(m.tops ? { mount: "on_side" } : {}),
       offsetMm: r1(m.zBottom),
       mark: m.key.slice(0, 40),
     } as Command);

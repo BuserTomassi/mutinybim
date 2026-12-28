@@ -2,7 +2,7 @@ import { catalogueSectionOf, incompatibleSection } from "../elements/member-cata
 import { counterClockwise, SECTION_OUTLINE_MAX_POINTS, sectionHoleProblem, sectionOutlineBox, sectionOutlineProblem } from "../elements/member-section";
 import { geometryAt } from "../math/geometry-index";
 import { type Beam, type Column, type SectionPoint, type Vec2 } from "../types";
-import { roundPlan } from "./shape";
+import { roundPlan, seatPosition } from "./shape";
 import { OUTLINE_WITH_HOLES, type ImportExtrusion, type ImportPoint, type ImportProduct } from "./types";
 
 /**
@@ -146,7 +146,7 @@ export function columnOutline(p: ImportProduct, rotationDeg: number): ColumnOutl
   const rad = (rotationDeg * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const position = roundPlan(origin);
+  const position = seatPosition(origin);
   const inFrame = (q: ImportPoint) => {
     const dx = q.x - position.x;
     const dy = q.y - position.y;

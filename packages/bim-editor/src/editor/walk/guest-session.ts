@@ -39,7 +39,7 @@ export interface GuestLine {
   readonly protocols: readonly string[]
   /** The host's own code for "you are out": coming back won't work. */
   readonly closedCode: number
-  /** Fetches an imported object's exact shape. Without it, such objects aren't drawn. */
+  /** Fetches an imported object's exact shape, or a part's detailed look. Without it, the first isn't drawn and the second is plain. */
   readonly meshFile?: GuestMeshFile
   /** The people the host offers to whoever walks. Without it, whoever chose nobody is drawn plain. */
   readonly walkPeople?: EditorWalkPeoplePort
@@ -127,6 +127,9 @@ export class GuestSession {
           return picture
         },
         walkPeople: this.people,
+        // Nobody asked them whether to go to an address in this building, so their page goes to none. They are only told
+        // the digest of a file the model has.
+        visualFiles: { keptOnly: true, has: () => true, read: (digest) => this.shapes?.look(digest) ?? Promise.resolve(null) },
       })
       viewer.setPaused(true)
       this.change({ viewer })

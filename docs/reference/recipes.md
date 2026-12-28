@@ -550,9 +550,10 @@ Task: ifc import
 Bringing an IFC model in is a step the person takes in the app, not a script call: a script can't read a file.
 
 1. Ask the person to use Link a model in the app. An app that doesn't keep linked model files shows Link a model switched off and says why.
-2. Once the model is linked, a script reads and edits around the linked reference.
-3. Imported levels come in at the heights the file places them, which can differ from the heights it states for them (Elevation). When they all differ by one distance, the import report says how far and which way to move the linked model to read the stated heights.
-4. To send the model out as IFC, a script can make the file: search: "ifc export".
+2. Before a linked model is opened as a branch, the person can press Preview what converts in Propose changes, where the app offers it: how many of each kind of item would become editable, how many would stay linked, and why. It makes no branch.
+3. Once the model is linked, a script reads and edits around the linked reference.
+4. Imported levels come in at the heights the file places them, which can differ from the heights it states for them (Elevation). When they all differ by one distance, the import report says how far and which way to move the linked model to read the stated heights.
+5. To send the model out as IFC, a script can make the file: search: "ifc export".
 
 Uses: `ctx.model`, `ctx.report`
 

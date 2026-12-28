@@ -55,6 +55,12 @@ const CAP_RATIO = REGULAR.capHeight / REGULAR.unitsPerEm;
 const ASCENT_RATIO = REGULAR.ascent / REGULAR.unitsPerEm;
 const DESCENT_RATIO = -REGULAR.descent / REGULAR.unitsPerEm;
 
+/** How far a line of text of this cap height rises above its baseline (the cap height) and falls below it (the font's descent), paper mm. */
+export function glyphVerticalExtents(capHeightMm: number): { readonly capMm: number; readonly descentMm: number } {
+  const em = capHeightMm / CAP_RATIO;
+  return { capMm: capHeightMm, descentMm: em * DESCENT_RATIO };
+}
+
 /** The em (font size) in paper mm for a cap height in paper mm. */
 export function emForCapHeight(capHeightMm: number): number {
   return capHeightMm / CAP_RATIO;

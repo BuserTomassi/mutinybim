@@ -1,6 +1,5 @@
 import type { StackedRunLayout } from "../drawing/stacked-runs";
 import { viewSpotElevationOffsetMm } from "../layout/view-graphics-point";
-import { notingReads, type ElementReads } from "../elements/reads";
 import { elementsOfKind } from "../store";
 import { segmentSpansInOutline } from "../geometry";
 import { modelLevels, viewModelLevel } from "../levels";
@@ -1947,22 +1946,6 @@ export function tagItemBox(model: Pick<ModelState, "elements">, view: ViewElemen
   const { w, h } = tagHeadLayout(model, spec);
   const rotation = tagRotationDeg(model, view, spec, toPaper);
   return tagBoxForSize(item.id, w, h, toPaper(head), rotation, tagShape(model, spec));
-}
-
-/**
- * What the words of a view's tags and the ends of its dimensions are worked out from. A tag names one element, but can
- * print what feeds it, the sheet with its detail or the way its run goes on: records that stand anywhere.
- */
-export function annotationReads(model: Pick<ModelState, "elements">, view: ViewElement, items: readonly DrawingItem[]): ElementReads {
-  const { elements, reads } = notingReads(model.elements);
-  const noted = { ...model, elements };
-  for (const item of items) {
-    if (item.tag) tagItemBox(noted, view, item, (p) => p);
-    // Ends in a 3D view are found on solid bodies. The view shows every level, so only the elements matter here.
-    else if (item.dim?.anchors3d) for (const { elementId } of item.dim.anchors3d) void (elementId && elements[elementId]);
-    else if (item.dim) dimensionPoints(noted, view, item);
-  }
-  return reads();
 }
 
 /** Outermost crossing of ray `from -> to` with a part's rendered plan symbol outline (model mm); null when none. */

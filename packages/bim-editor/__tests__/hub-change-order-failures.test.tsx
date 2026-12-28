@@ -52,6 +52,13 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {})
 })
 
+it('opens the window that measures a change from the model', async () => {
+  const onMeasureChange = jest.fn()
+  render(<ChangeOrdersHubSection projectId="demo" model={null} port={localPort()} orders={[]} canOpen onOrdersChanged={() => {}} onMeasureChange={onMeasureChange} onShowInModel={() => {}} onFocusRecord={() => {}} />)
+  await click('Measure from the model')
+  expect(onMeasureChange).toHaveBeenCalledTimes(1)
+})
+
 describe('Project Hub change orders say when an action fails', () => {
   it.each([
     ['offline', offline, OFFLINE],

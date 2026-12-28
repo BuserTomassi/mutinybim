@@ -17,8 +17,8 @@ import { decidingUndo, peerReads } from "../elements/feature";
 import { peersReadStoredFeature } from "../schema-version/registry";
 import { parseLinkedElementKey } from "../reference-geometry/index-geometry";
 import { ANNOTATION_LINKED_ANCHORS_FEATURE } from "../reference-geometry/linked-anchors";
-import { TAGS_MASK_LEADER_FEATURE } from "../organization/model";
-import { DIMENSION_FIXED_UNITS_FEATURE, DIMENSION_TEXT_FEATURE, PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
+import { GRAPHIC_STYLES_FEATURE, TAGS_MASK_LEADER_FEATURE } from "../organization/model";
+import { DIMENSION_FIXED_UNITS_FEATURE, DIMENSION_TEXT_FEATURE, LEADER_ROUTING_FEATURE, NOTE_LEADER_REFS_FEATURE, PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
 import { DIAGRAM_FAULT_CURRENT_FEATURE, DIAGRAM_FILTERS_FEATURE, DIAGRAM_LINK_LOADS_FEATURE, DIAGRAM_PIPING_HINTS_FEATURE, DIAGRAM_SCHEMATIC_HINTS_FEATURE } from "../diagrams/definition";
 import { newViewGraphicsHints, viewGraphicsHintsRefusal, viewGraphicsRowByKey, type ViewGraphicsHints } from "../layout/view-graphics-point";
 import { SCHEDULE_LIST_FILTER_OPS, SCHEDULE_VALUE_FILTER_OPS, normalizeScheduleDefinitionV2, staticScheduleSourceSchema } from "../schedules/definition";
@@ -112,10 +112,11 @@ import type { AuthoredWrite, ExecuteResult } from "../commands";
 import { siteOf } from "../site";
 import { viewRotationDeg } from "../drawing/north";
 import { normalizeWorkingAngleDeg } from "../work-frame";
-import { noteLabel, richTextNoteSchema } from "../annotation/rich-text";
-import { executeTextNoteCommand, isTextNoteCommand, textNoteCommandSchemas } from "../annotation/text-note-commands";
+import { noteLabel, richTextNoteSchema, type NoteLeader } from "../annotation/rich-text";
+import { detachNoteReferences, leadersOf, noteHasRefs, resolveReference } from "../annotation/anchor-resolution";
+import { NOTE_FIELDS, checkLeaderRouting, executeTextNoteCommand, isTextNoteCommand, noteFieldValue, textNoteCommandSchemas } from "../annotation/text-note-commands";
 import { DOCUMENT_FIELDS, documentFieldValue, propValue } from "../document-fields";
-import { ANCHORS, canFollowAnchor, BOX_EDGE_ANCHORS, dimensionPointRange, dimSpecNeedsTextPeers, dimSpecSchema, dimTextMovesProblem, tagSpecNeedsMaskLeaderPeers, tagSpecSchema, tagStyleCategoryOf, type AnchorRef, type DimSpec, type TagSpec } from "../annotation/annotations";
+import { ANCHORS, canFollowAnchor, BOX_EDGE_ANCHORS, dimensionPoints, dimensionPointRange, dimSpecNeedsTextPeers, dimSpecSchema, dimTextMovesProblem, tagSpecNeedsMaskLeaderPeers, tagSpecSchema, tagStyleCategoryOf, type AnchorRef, type DimSpec, type TagSpec } from "../annotation/annotations";
 import { DRAFTING_COMPONENT_OPTIONS_FEATURE, componentFormOf, componentOptionProblems } from "../annotation/component-forms";
 import { DRAFTING_CAD_STANDARDS_FEATURE, DRAFTING_CALLOUTS_FEATURE, DRAFTING_LINE_COLOUR_FEATURE, DRAFTING_CATEGORIES, battSpecSchema, componentPlacementSchema, detailComponent, detailPointRange, lineStyleSchema, regionFillNeedsCadStandards, regionFillSchema } from "../annotation/detailing";
 import { carryOrganization, organizationOf, viewOrganizationProblem } from "../organization/model";
@@ -481,6 +482,8 @@ const viewPropsPatchObject = z
     cutPattern: z.enum(CUT_PATTERNS),
     cutFill: z.enum(CUT_FILLS),
     embeddedBeyond: z.boolean(),
+    /** A graphic style set (organization id) this view opts into; null clears it. Needs peers reading `drafting:graphic_styles`. */
+    graphicStyleSetId: id.nullable(),
     section: sectionSchema,
     profile: profileViewSpecSchema,
     chart: chartDefinitionSchema,
@@ -699,7 +702,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     viewType: z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "schedule", "detail", "profile", "chart"]),
     cropMin: vec2,
     cropMax: vec2,
-    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema, ...view3dPropsShape }).partial().optional(),
+    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), graphicStyleSetId: id, cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema, ...view3dPropsShape }).partial().optional(),
   }),
   z.object({
     ...base,
@@ -708,7 +711,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     description: z.string().max(400).optional(),
     viewTypes: z.array(z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "detail", "schedule", "profile", "chart"])).max(9).optional(),
     locks: z.array(z.enum(VIEW_TEMPLATE_LOCK_KEYS)).max(VIEW_TEMPLATE_LOCK_KEYS.length),
-    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema }).partial(),
+    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), graphicStyleSetId: id, atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema }).partial(),
     sourceLibraryId: z.string().min(1).max(200).optional(),
   }),
   z.object({
@@ -736,6 +739,8 @@ const documentRecord = z.discriminatedUnion("kind", [
     closed: z.boolean().optional(),
     ccw: z.boolean().optional(),
     fill: regionFillSchema.optional(),
+    /** A graphic style (organization id) this item draws with; its own fields still win. */
+    styleRef: id.optional(),
     component: componentPlacementSchema.optional(),
     batt: battSpecSchema.optional(),
     category: z.enum(DRAFTING_CATEGORIES).optional(),
@@ -894,6 +899,8 @@ export const viewCommandSchemas = [
     closed: z.boolean().optional(),
     ccw: z.boolean().optional(),
     fill: regionFillSchema.optional(),
+    /** A graphic style (organization id) this item draws with; its own fields still win. */
+    styleRef: id.optional(),
     component: componentPlacementSchema.optional(),
     batt: battSpecSchema.optional(),
     category: z.enum(DRAFTING_CATEGORIES).optional(),
@@ -920,6 +927,8 @@ export const viewCommandSchemas = [
     closed: z.boolean().optional(),
     ccw: z.boolean().optional(),
     fill: regionFillSchema.optional(),
+    /** Name a graphic style (organization id), or null to take the reference off. */
+    styleRef: id.nullable().optional(),
     component: componentPlacementSchema.optional(),
     batt: battSpecSchema.optional(),
     category: z.enum(DRAFTING_CATEGORIES).optional(),
@@ -939,6 +948,16 @@ export const viewCommandSchemas = [
     offset: vec2.optional(),
     /** New ids are `${idPrefix}-${old id}`. */
     idPrefix: z.string().min(1).max(80),
+    /**
+     * A dimension or note leader that follows something not copied with it would keep following the original (and ignore the offset), so the copy is refused.
+     * True: the copy keeps where each such reference points now, as fixed positions, and follows nothing.
+     */
+    detachReferences: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("detach_drawing_item_references"),
+    /** Dimensions and notes (in one sheet or view) to let go of what they follow. Each keeps where it points now, or where it last pointed when its target is gone. */
+    itemIds: z.array(id).min(1).max(500),
   }),
   z.object({ type: z.literal("delete_drawing_item"), itemId: id }),
   z.object({
@@ -1286,7 +1305,7 @@ function replacedScheduleKinds(current: ViewProps | undefined, patch: z.infer<ty
 
 /** Patch fields replace; `discipline: null` clears the discipline (everything prints in ink). `diagramHints` merges into `diagram.hints`. */
 function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPropsPatch>): ViewProps {
-  const { level, markerLevelId, gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
+  const { level, markerLevelId, gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, graphicStyleSetId, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
   let merged: ViewProps = { ...current, ...rest };
   if (level !== undefined) {
     const { level: _old, ...without } = merged;
@@ -1415,7 +1434,7 @@ function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPr
     const { [key]: _replaced, ...without } = merged;
     merged = without;
   }
-  for (const [key, value] of [["viewBottomMm", viewBottomMm], ["viewTopMm", viewTopMm], ["viewTopRef", viewTopRef], ["viewTemplateId", viewTemplateId], ["browserGroup", browserGroup], ["sortOrder", sortOrder]] as const) {
+  for (const [key, value] of [["viewBottomMm", viewBottomMm], ["viewTopMm", viewTopMm], ["viewTopRef", viewTopRef], ["viewTemplateId", viewTemplateId], ["browserGroup", browserGroup], ["sortOrder", sortOrder], ["graphicStyleSetId", graphicStyleSetId]] as const) {
     if (value === undefined) continue;
     const { [key]: _old, ...without } = merged;
     merged = value === null ? without : { ...without, [key]: key === "viewTemplateId" ? asElementId(String(value)) : value };
@@ -1548,6 +1567,50 @@ function titleBlockSettingsRefusal(next: SheetProps, current?: SheetProps): stri
     return "Update the model server before saving alignment guides.";
   }
   return null;
+}
+
+const GRAPHIC_STYLES_OLD_PEER = "Graphic styles can't be changed yet: a model server or client this model is open on is an older version and can't see them. Try again once it is updated.";
+
+/**
+ * Any change to the graphic style set a view or template names (set, replace or clear) needs every peer to read
+ * styles: a peer that can't see the reference can't know what clearing it throws away. A new value must exist.
+ * Unchanged is always fine, and undo restores stored records without going through here.
+ */
+function checkGraphicStyleSetChange(model: ModelState, before: string | undefined, after: string | null | undefined, ownerId: string): void {
+  const next = after ?? undefined;
+  if (before === next) return;
+  if (!peerReads(GRAPHIC_STYLES_FEATURE)) fail(GRAPHIC_STYLES_OLD_PEER, [ownerId]);
+  if (next !== undefined && !organizationOf(model).graphicStyleSetById.has(next)) fail(`There is no graphic style set "${next}". Create it first.`, [ownerId], "element_not_found");
+}
+
+/** Drawing shapes a graphic style can apply to: the ones with a stroke or a fill. */
+const STYLED_ITEM_SHAPES: ReadonlySet<DrawingItem["shape"]> = new Set(["line", "rect", "circle", "arc", "polyline", "spline", "region"]);
+
+/** A drawing item's own style reference, on write: a shape a style can apply to, a live style, and (for any change, clearing included) peers that read styles. `patch` undefined leaves it alone. */
+function checkGraphicStyleRef(model: ModelState, shape: DrawingItem["shape"], patch: string | null | undefined, before: string | undefined, itemId: string): void {
+  if (patch === undefined) return;
+  const next = patch ?? undefined;
+  if (next === before) return;
+  if (next !== undefined && !STYLED_ITEM_SHAPES.has(shape)) fail(`A ${shape} can't take a graphic style. Styles apply to lines, rectangles, circles, arcs, polylines, splines and regions.`, [itemId], "invalid_value");
+  if (!peerReads(GRAPHIC_STYLES_FEATURE)) fail(GRAPHIC_STYLES_OLD_PEER, [itemId]);
+  if (next !== undefined && !organizationOf(model).graphicStyleById.has(next)) fail(`There is no graphic style "${next}". Create it first.`, [itemId], "element_not_found");
+}
+
+function withoutFromStyle(fill: NonNullable<DrawingItem["fill"]>): NonNullable<DrawingItem["fill"]> {
+  const { fromStyle: _from, ...own } = fill;
+  return own;
+}
+
+/** A fill that takes its kind and pattern from the item's style needs a style to take them from. */
+function checkFillFromStyle(item: { readonly fill?: DrawingItem["fill"]; readonly styleRef?: string | null }, itemId: string): void {
+  if (!item.fill?.fromStyle) return;
+  if (typeof item.styleRef !== "string") fail("Only a region that names a graphic style can take its fill from the style. Name the style, or give the region its own hatch.", [itemId]);
+  if (!peerReads(GRAPHIC_STYLES_FEATURE)) fail(GRAPHIC_STYLES_OLD_PEER, [itemId]);
+}
+
+/** Copying a styled view or item writes a new reference, so it needs the same peers a first write does. */
+function checkStyledCopy(styled: boolean, newId: string): void {
+  if (styled && !peerReads(GRAPHIC_STYLES_FEATURE)) fail(GRAPHIC_STYLES_OLD_PEER, [newId]);
 }
 
 /** A jog moves a straight grid line's bubble square to it. An arc has no one direction, so the setting would do nothing. */
@@ -1871,6 +1934,83 @@ function checkDetail(shape: DrawingItem["shape"], fields: Pick<DrawingItem, "com
   if (fields.component && shape !== "component" && shape !== "repeat") fail("Only a detail component or repeating detail takes a component.", [itemId]);
 }
 
+/** `it` with each reference to an item in `copies` pointed at that item's copy. What it follows in the model, or anywhere else, it still follows. */
+function followingCopies(it: DrawingItem, copies: ReadonlyMap<string, string>): DrawingItem {
+  const moved = <R extends { readonly elementId: string }>(ref: R): R => ({ ...ref, elementId: copies.get(ref.elementId) ?? ref.elementId });
+  const leader = (l: NoteLeader): NoteLeader => (l.ref ? { ...l, ref: moved(l.ref) } : l);
+  return {
+    ...it,
+    ...(it.dim?.refs ? { dim: { ...it.dim, refs: it.dim.refs.map((r) => r && moved(r)) } } : {}),
+    ...(it.note && noteHasRefs(it.note) ? { note: { ...it.note, ...(it.note.leader ? { leader: leader(it.note.leader) } : {}), ...(it.note.leaders ? { leaders: it.note.leaders.map(leader) } : {}) } } : {}),
+  };
+}
+
+/**
+ * A copy of `it` ready to be shifted into `copies`: references to items copied with it follow the copies; any other
+ * reference would keep following the original (and ignore the offset), so it is refused, or, when the author said so
+ * (`detach`), let go of: the copy keeps where the reference points now as a fixed position. The same goes for a note's
+ * leader where the copy is going to (`into`) can't hold its reference: a sheet, or a view that can't place the target.
+ */
+function copyFollowing(
+  reader: TrackedReader,
+  it: DrawingItem,
+  from: ViewElement | null,
+  into: Sheet | ViewElement,
+  copied: ReadonlySet<string>,
+  newId: (old: string) => string,
+  offset: Vec2,
+  detach: boolean,
+): DrawingItem {
+  const moved = offset.x !== 0 || offset.y !== 0;
+  const unsafe = (elementId: string): boolean => {
+    if (copied.has(elementId)) return false;
+    const target = reader.find(asElementId(elementId));
+    return target?.kind === "drawing_item" || moved;
+  };
+  const refuse = (elementId: string): never =>
+    fail(`The copy of this ${it.shape === "text" ? "note" : it.shape} would still follow ${elementId}, not something copied with it. Copy what it follows too, or copy with detachReferences to keep where it points now as fixed positions.`, [it.id, elementId]);
+  let out = it;
+  if (it.dim?.refs?.some((r) => r !== null)) {
+    const now = dimensionPoints(reader.model, from, it).points;
+    let points = it.points;
+    const refs = it.dim.refs.map((r, i) => {
+      if (!r) return r;
+      if (copied.has(r.elementId)) return { ...r, elementId: newId(r.elementId) };
+      if (!unsafe(r.elementId)) return r;
+      if (!detach) return refuse(r.elementId);
+      points = points.map((p, j) => (j === i ? (now[i] ?? p) : p));
+      return null;
+    });
+    out = { ...out, points, dim: { ...it.dim, refs: refs.some((r) => r !== null) ? refs : undefined } };
+    if (out.dim && out.dim.refs === undefined) {
+      const { refs: _gone, ...dim } = out.dim;
+      out = { ...out, dim };
+    }
+  }
+  if (it.note && noteHasRefs(it.note)) {
+    const map = (l: NoteLeader): NoteLeader => {
+      const ref = l.ref;
+      if (!ref) return l;
+      if (into.kind === "sheet") {
+        if (!detach) fail(`This note's leader follows ${ref.elementId}, and a note on a sheet can't follow anything. Copy with detachReferences to keep where it points now as a fixed position.`, [it.id, ref.elementId]);
+      } else if (copied.has(ref.elementId)) {
+        return { ...l, ref: { ...ref, elementId: newId(ref.elementId) } };
+      } else if (!unsafe(ref.elementId)) {
+        const there = resolveReference(reader.model, into, ref);
+        // Copied within its own view, one that is already broken stays as it is and is reported there.
+        if (into.id === from?.id) return l;
+        if (there.state === "ok") return { ...l, to: roundVec(there.at) };
+        if (!detach) fail(`The copy of this note can't follow ${ref.elementId} (${ref.anchor}) in "${into.name}": ${there.state === "orphaned" ? "it no longer exists." : there.reason} Copy with detachReferences to keep where it points now as a fixed position.`, [it.id, ref.elementId]);
+      } else if (!detach) return refuse(ref.elementId);
+      const { ref: _ref, ...rest } = l;
+      const r = resolveReference(reader.model, from, ref);
+      return r.state === "ok" ? { ...rest, to: r.at } : rest;
+    };
+    out = { ...out, note: { ...it.note, ...(it.note.leader ? { leader: map(it.note.leader) } : {}), ...(it.note.leaders ? { leaders: it.note.leaders.map(map) } : {}) } };
+  }
+  return out;
+}
+
 function checkPoints(shape: DrawingItem["shape"], points: readonly Vec2[], text: string | undefined, itemId: string, dim?: DimSpec, tag?: TagSpec): void {
   if (shape === "dimension" && dim) {
     const [lo, hi] = dimensionPointRange(dim);
@@ -1973,8 +2113,9 @@ function checkCallout(reader: TrackedReader, shape: DrawingItem["shape"], spec: 
 }
 
 /** The detailing fields a command sets (only the ones it names). */
-function detailFieldsOf(c: { lineStyle?: DrawingItem["lineStyle"]; closed?: boolean; ccw?: boolean; fill?: DrawingItem["fill"]; component?: DrawingItem["component"]; batt?: DrawingItem["batt"]; category?: DrawingItem["category"]; detailGroup?: string; pinned?: boolean }): Partial<DrawingItem> {
+function detailFieldsOf(c: { styleRef?: string | null; lineStyle?: DrawingItem["lineStyle"]; closed?: boolean; ccw?: boolean; fill?: DrawingItem["fill"]; component?: DrawingItem["component"]; batt?: DrawingItem["batt"]; category?: DrawingItem["category"]; detailGroup?: string; pinned?: boolean }): Partial<DrawingItem> {
   return {
+    ...(typeof c.styleRef === "string" ? { styleRef: c.styleRef } : {}),
     ...(c.lineStyle ? { lineStyle: c.lineStyle } : {}),
     ...(c.closed !== undefined ? { closed: c.closed } : {}),
     ...(c.ccw !== undefined ? { ccw: c.ccw } : {}),
@@ -2068,9 +2209,34 @@ function checkReferences(reader: TrackedReader, ownerId: string, itemId: string,
 
 // ── Executor ─────────────────────────────────────────────────────────────────
 
+/**
+ * A note whose leader follows something, or is routed automatically, is written only when every peer reads that. An older
+ * model server (or an older open copy whose edits a server of its own version stores) rebuilds a leader from the fields it
+ * knows and drops the reference or the routing setting without a word, so no write of such a note may go to one. Deleting
+ * the note, detaching its leaders (the result follows nothing), going back to a placed leader, and undo, which puts back a
+ * stored record exactly, are not refused.
+ */
+function checkFollowedNoteWrites(working: Readonly<Record<string, BimElement>>, touched: readonly ElementId[]): void {
+  if (decidingUndo()) return;
+  const refsRead = peerReads(NOTE_LEADER_REFS_FEATURE);
+  const routesRead = peerReads(LEADER_ROUTING_FEATURE);
+  if (refsRead && routesRead) return;
+  for (const id of touched) {
+    const el = working[id];
+    if (el?.kind !== "drawing_item" || el.deleted || !el.note) continue;
+    if (!refsRead && noteHasRefs(el.note)) {
+      fail("This note's leader follows a drawing item or element, and an open copy or the model server is an older version that would drop what the leader follows when it saves the note. Detach the leader on purpose (detach_drawing_item_references) or edit the note once every copy is updated.", [id]);
+    }
+    if (!routesRead && leadersOf(el.note).some((l) => l.route !== undefined)) {
+      fail("This note's leader is routed automatically, and an open copy or the model server is an older version that would drop that setting when it saves the note. Place the leader by hand (move_text_note with leaders that leave out route) or edit the note once every copy is updated.", [id]);
+    }
+  }
+}
+
 function finishDocs(reader: TrackedReader, working: Record<string, BimElement>, touched: readonly ElementId[], authored: AuthoredWrite[]): ExecuteResult {
   const base = reader.model;
   checkStoredDisciplines(base.elements, working, touched);
+  checkFollowedNoteWrites(working, touched);
   const derived = recomputeDerivedAfter(base, working, touched);
   const changed = [...new Set<ElementId>([...touched, ...derived.changedIds])];
   const check = checkEdit(base, base, derived.model, changed, touched);
@@ -2172,6 +2338,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         mustBeNew(model, command.viewTemplateId);
         checkFlythroughPatch("template", command.props.flythrough, command.viewTemplateId);
         checkCategoryOverridesPatch(command.props, command.viewTemplateId);
+        checkGraphicStyleSetChange(model, undefined, command.props.graphicStyleSetId, command.viewTemplateId);
         refuseUngatedCallouts(command.viewTemplateId, command.props.hiddenDraftingCategories);
         refuseUngatedCallouts(command.viewTemplateId, command.props.hideDrafting);
         for (const vt of command.viewTypes?.length ? command.viewTypes : (["floor_plan"] as const)) {
@@ -2202,6 +2369,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         if (command.props) {
           checkFlythroughPatch("template", command.props.flythrough, tpl.id);
           checkCategoryOverridesPatch(command.props, tpl.id);
+          checkGraphicStyleSetChange(model, tpl.props?.graphicStyleSetId, command.props.graphicStyleSetId === undefined ? tpl.props?.graphicStyleSetId : command.props.graphicStyleSetId, tpl.id);
           refuseUngatedCallouts(tpl.id, command.props.hiddenDraftingCategories);
           refuseUngatedCallouts(tpl.id, command.props.hideDrafting);
           const vts = command.viewTypes === null ? (["floor_plan"] as const) : (command.viewTypes ?? tpl.viewTypes ?? (["floor_plan"] as const));
@@ -2254,6 +2422,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
           if (v.props?.viewTemplateId !== tpl.id) continue;
           const liveV = live(reader, v.id, "view", "The view");
           const nextProps = bakeResolvedTemplateProps(model.elements, liveV);
+          checkGraphicStyleSetChange(model, liveV.props?.graphicStyleSetId, nextProps.graphicStyleSetId, liveV.id);
           const level = nextProps.level ?? liveV.partition?.level;
           const partition = documentPartition(level === PROJECT_DOCUMENT_LEVEL ? undefined : level, nextProps.discipline);
           write({ ...liveV, props: nextProps, partition });
@@ -2282,6 +2451,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         const given = withCanonicalLevel(model, defaultViewProps(command.viewType, command.props));
         const props: ViewProps = { ...given, ...newViewGraphicsHints(command.viewType, resolveViewProps(model.elements, { props: given }).props) };
         checkProps(command.viewType, props, command.viewId, unitSystemOf(model));
+        checkGraphicStyleSetChange(model, undefined, props.graphicStyleSetId, command.viewId);
         refuseArcGridHeads(model, command.props);
         if (props.viewTemplateId) checkProps(command.viewType, bakeResolvedTemplateProps(model.elements, { viewType: command.viewType, props }), command.viewId, unitSystemOf(model));
         uniqueViewName(docs(), command.name, null);
@@ -2318,13 +2488,16 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         checkGridHeadsPatch(view.props?.gridHeads, command.newViewId);
         checkMarkerLevel(reader, view.viewType, { markerLevelId: view.props?.markerLevelId }, command.newViewId);
         checkFlythroughPatch(view.viewType, view.props?.flythrough, command.newViewId);
+        checkStyledCopy(view.props?.graphicStyleSetId !== undefined || (docs().itemsByOwner.get(view.id) ?? []).some((it) => it.styleRef !== undefined), command.newViewId);
         const copy: ViewElement = { ...view, ...NEW_META, id: asElementId(command.newViewId), name: newName, props: withoutWorking(view.props) };
         write(copy);
-        for (const item of docs().itemsByOwner.get(view.id) ?? []) {
-          const itemId = derivedId(`${command.newViewId}~${item.id}`);
+        const items = docs().itemsByOwner.get(view.id) ?? [];
+        const copies = new Map(items.map((item) => [item.id as string, derivedId(`${command.newViewId}~${item.id}`)]));
+        for (const item of items) {
+          const itemId = copies.get(item.id) as string;
           mustBeNew(model, itemId);
           reader.find(item.id);
-          write({ ...item, ...NEW_META, id: asElementId(itemId), ownerId: copy.id });
+          write({ ...followingCopies(item, copies), ...NEW_META, id: asElementId(itemId), ownerId: copy.id });
         }
         break;
       }
@@ -2375,6 +2548,8 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             ? { ...mergedProps, scale: command.props.profile.horizontalScale }
             : mergedProps;
         checkProps(view.viewType, props, view.id, unitSystemOf(model));
+        // Checks the resulting value, so one baked in from a detached template is gated like a typed one.
+        checkGraphicStyleSetChange(model, view.props?.graphicStyleSetId, props.graphicStyleSetId, view.id);
         refuseArcGridHeads(model, command.props);
         if (props.viewTemplateId) checkProps(view.viewType, bakeResolvedTemplateProps(model.elements, { viewType: view.viewType, props }), view.id, unitSystemOf(model));
         // A view that stays locked keeps its picture. Its scale is free: its annotation is paper-sized at any scale.
@@ -2850,6 +3025,8 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         checkPoints(command.shape, points, command.text, command.itemId, command.dim, command.tag);
         checkCallout(reader, command.shape, command.callout, owner.id, command.itemId, points);
         checkDetail(command.shape, command, command.itemId, unitSystemOf(reader.model));
+        checkGraphicStyleRef(reader.model, command.shape, command.styleRef, undefined, command.itemId);
+        checkFillFromStyle(command, command.itemId);
         checkReferences(reader, owner.id, command.itemId, command.dim, command.tag);
         checkTagStored(command.itemId, command.tag);
         checkDimStored(command.itemId, command.dim);
@@ -2919,7 +3096,8 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         refuseUngatedCallouts(item.id, command.category);
         const { detailGroup: _group, ...kept } = item;
         const { pinned: _pin, ...base } = command.detailGroup === null ? kept : item;
-        const merged: DrawingItem = {
+        checkGraphicStyleRef(reader.model, item.shape, command.styleRef, item.styleRef, item.id);
+        const mergedWithRef: DrawingItem = {
           ...(command.pinned === false ? base : command.detailGroup === null ? kept : item),
           points,
           ...(text ? { text } : {}),
@@ -2929,9 +3107,15 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
           ...(command.figure ? { figure: command.figure } : {}),
           ...detailFieldsOf({ ...command, detailGroup: command.detailGroup ?? undefined }),
         };
+        // `styleRef: null` takes the reference off; absent leaves the item's own.
+        const { styleRef: _cleared, ...mergedNoRef } = mergedWithRef;
+        // Without a style, a fill that took its pattern from the style draws the pattern it stores: the mark goes with the reference.
+        const unstyled: DrawingItem = mergedNoRef.fill?.fromStyle ? { ...mergedNoRef, fill: withoutFromStyle(mergedNoRef.fill) } : mergedNoRef;
+        const merged: DrawingItem = command.styleRef === null ? unstyled : mergedWithRef;
+        checkFillFromStyle(merged, item.id);
         checkDetail(item.shape, merged, item.id, unitSystemOf(reader.model));
         write(merged);
-        const detailChanged = [command.lineStyle, command.closed, command.ccw, command.fill, command.component, command.batt, command.category, command.detailGroup, command.pinned].some((v) => v !== undefined);
+        const detailChanged = [command.lineStyle, command.closed, command.ccw, command.fill, command.component, command.batt, command.category, command.detailGroup, command.pinned, command.styleRef].some((v) => v !== undefined);
         if (detailChanged) authored.push({ elementId: item.id, field: F.detail, value: documentFieldValue(merged, F.detail) ?? "" });
         if (command.points) authored.push({ elementId: item.id, field: F.points, value: canonicalJson(points) });
         if (command.text || patchedText !== undefined) authored.push({ elementId: item.id, field: F.text, value: text ?? "" });
@@ -2948,6 +3132,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         if (target.kind !== "sheet" && !intoView) fail("Copy drawing items into a sheet, a detail view, a plan or a section.", [command.toOwnerId], "wrong_kind");
         const sources = command.itemIds.map((itemId) => live(reader, itemId, "drawing_item", "That drawing item"));
         for (const it of sources) refuseUngatedCallouts(it.id, it.category);
+        checkStyledCopy(sources.some((it) => it.styleRef !== undefined), command.toOwnerId);
         const fromOwner = sources[0]?.ownerId;
         if (sources.some((it) => it.ownerId !== fromOwner)) fail("Copy items from one sheet or view at a time.", command.itemIds);
         const fromView = fromOwner ? reader.find(fromOwner) : undefined;
@@ -2967,24 +3152,51 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             if (target.kind !== "sheet") fail("A keynote list reads the views placed on its sheet. Copy it to a sheet.", [it.id], "wrong_kind");
             block = { ...block, table: { ...block.table, sheetId: target.id } };
           }
-          const refs = it.dim?.refs?.map((r) => (r && copied.has(r.elementId) ? { ...r, elementId: newId(r.elementId) } : r));
-          const note = it.note ? { ...it.note, ...(it.note.leader ? { leader: { ...it.note.leader, to: shift(it.note.leader.to), ...(it.note.leader.elbow ? { elbow: shift(it.note.leader.elbow) } : {}) } } : {}), ...(it.note.leaders ? { leaders: it.note.leaders.map((l) => ({ ...l, to: shift(l.to), ...(l.elbow ? { elbow: shift(l.elbow) } : {}) })) } : {}) } : undefined;
+          const base = copyFollowing(reader, it, fromView?.kind === "view" ? fromView : null, target, copied, newId, d, command.detachReferences === true);
+          const note = base.note ? { ...base.note, ...(base.note.leader ? { leader: { ...base.note.leader, to: shift(base.note.leader.to), ...(base.note.leader.elbow ? { elbow: shift(base.note.leader.elbow) } : {}) } } : {}), ...(base.note.leaders ? { leaders: base.note.leaders.map((l) => ({ ...l, to: shift(l.to), ...(l.elbow ? { elbow: shift(l.elbow) } : {}) })) } : {}) } : undefined;
+          if (note) checkLeaderRouting(target, leadersOf(note), it.id);
           const tag = it.tag?.elbow && it.tag.elbow !== "auto" ? { ...it.tag, elbow: shift(it.tag.elbow) } : it.tag;
-          const { detailGroup, ...rest } = it;
+          const { detailGroup, ...rest } = base;
           write({
             ...rest,
             ...NEW_META,
             id: asElementId(nid),
             ownerId: target.id,
-            points: it.points.map(shift),
+            points: base.points.map(shift),
             ...(block ? { block } : {}),
             ...(tag ? { tag } : {}),
-            ...(it.dim ? { dim: { ...it.dim, ...(refs ? { refs } : {}) } } : {}),
+            ...(base.dim ? { dim: base.dim } : {}),
             ...(note ? { note } : {}),
             ...(detailGroup ? { detailGroup: derivedId(`${command.idPrefix}-${detailGroup}`, DETAIL_GROUP_MAX_LENGTH) } : {}),
             partition: target.partition,
           });
         }
+        break;
+      }
+      case "detach_drawing_item_references": {
+        const sources = command.itemIds.map((itemId) => live(reader, itemId, "drawing_item", "That drawing item"));
+        const owner = sources[0]?.ownerId;
+        if (sources.some((it) => it.ownerId !== owner)) fail("Detach references in one sheet or view at a time.", command.itemIds);
+        const ownerEl = owner ? reader.find(owner) : undefined;
+        const view = ownerEl?.kind === "view" ? ownerEl : null;
+        if (view?.viewType === "three_d") fail("Notes and dimensions on a 3D view follow points in the model through their `anchor`s; delete one to let go of it.", command.itemIds);
+        let detached = 0;
+        for (const it of sources) {
+          if (it.pinned) fail(`${describe(it)} is pinned. Unpin it first.`, [it.id], "in_use");
+          if (it.dim?.refs?.some((r) => r !== null)) {
+            const { refs: _refs, ...dim } = it.dim;
+            write({ ...it, points: dimensionPoints(reader.model, view, it).points.map(roundVec), dim });
+            authored.push({ elementId: it.id, field: F.dim, value: canonicalJson(dim) });
+            detached += 1;
+          } else if (it.note && noteHasRefs(it.note)) {
+            const note = detachNoteReferences(reader.model, view, it.note);
+            const next = { ...it, note };
+            write(next);
+            authored.push({ elementId: it.id, field: NOTE_FIELDS.box, value: noteFieldValue(next, NOTE_FIELDS.box) ?? "" });
+            detached += 1;
+          }
+        }
+        if (detached === 0) fail("None of those follows anything, so there is nothing to detach.", command.itemIds);
         break;
       }
       case "delete_drawing_item": {

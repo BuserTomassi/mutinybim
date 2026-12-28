@@ -1443,6 +1443,7 @@ export const CIVIL_SITE_GRAPHICS_ROW: ViewGraphicsRow = {
     const mode = (hints as CivilSiteViewProps | undefined)?.mode;
     return mode === "grading" || mode === "site_plan" ? civilViewElevationFrame(elements, hints).offsetMm : undefined;
   },
+  spotsReadGround: (hints) => ((hints as CivilSiteViewProps).mode ?? "off") !== "off",
   hintsSchema: civilSiteViewPropsSchema,
   hintsRefusal: civilSiteViewRefusal,
 };

@@ -6,9 +6,12 @@
  */
 import { DEFAULT_SETTINGS, planCommit, type ModelState, type Sheet } from "@permitzip/bim-kernel";
 import { ALL_RULES, DEFAULT_LINT_CONFIG, LintEngine, findingIdElementIds, firstOf, type RuleDef } from "@permitzip/bim-lint";
-import { findingIdSubjects } from "../../bim-kernel/src/findings/trace";
+import { dispositionFromLintAcceptance } from "../../bim-kernel/src/findings/lint-acceptance";
+import { dispositionRecord } from "../../bim-kernel/src/findings/record";
+import { findingIdSubjects, findingTrace } from "../../bim-kernel/src/findings/trace";
 import { Model, id } from "../../bim-lint/__tests__/fixtures";
 import { lookupCurrentFinding } from "../src/coordination/lint";
+import { memoryLintStores } from "../src/coordination/local";
 
 /** No time for a whole-model check: only a lookup from the elements the id names can answer. */
 const NO_TIME = 0;
@@ -52,16 +55,60 @@ it("finds a group of 40 by its shortened id, and calls a smaller group's id miss
   expect(lookupCurrentFinding(engine, model, DEFAULT_LINT_CONFIG, smaller?.id ?? "")).toEqual({ status: "missing" });
 });
 
-it("finds a crowded sheet by its id from the sheet alone, whose notes sort before it", () => {
+/** A sheet with notes on top of each other, and the finding about it. */
+function crowded(sheetId: string, noteIds: readonly string[]) {
   const m = new Model();
-  m.put({ id: id("sheet-1"), kind: "sheet", number: "G-1", title: "Notes", viewIds: [], version: 0, authoredRev: {}, partition: { level: "project", zone: "documents", discipline: "architecture" } } as Sheet);
-  for (let i = 0; i < 40; i++) m.ok({ type: "add_drawing_item", itemId: `a-note-with-a-long-id-${i}`, ownerId: "sheet-1", shape: "text", points: [{ x: 60 + i / 10, y: 60 }], text: "VERIFY IN FIELD" });
+  m.put({ id: id(sheetId), kind: "sheet", number: "G-1", title: "Notes", viewIds: [], version: 0, authoredRev: {}, partition: { level: "project", zone: "documents", discipline: "architecture" } } as Sheet);
+  noteIds.forEach((itemId, i) => m.ok({ type: "add_drawing_item", itemId, ownerId: sheetId, shape: "text", points: [{ x: 60 + i / 10, y: 60 }], text: "VERIFY IN FIELD" }));
   const engine = new LintEngine(ALL_RULES);
   engine.build(m.head, []);
   const finding = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" } }).find((f) => f.rule === "labels-collide-on-sheet");
   if (!finding) throw new Error("no finding");
+  return { model: m.head, engine, finding };
+}
+
+it("finds a crowded sheet by its id from the sheet alone, whose notes sort before it", () => {
+  const { model, engine, finding } = crowded("sheet-1", Array.from({ length: 40 }, (_, i) => `a-note-with-a-long-id-${i}`));
   expect(findingIdElementIds(finding.id)[0]).toBe("sheet-1");
-  expect(lookupCurrentFinding(engine, m.head, DEFAULT_LINT_CONFIG, finding.id, NO_TIME)).toMatchObject({ status: "found", finding: { id: finding.id } });
+  expect(lookupCurrentFinding(engine, model, DEFAULT_LINT_CONFIG, finding.id, NO_TIME)).toMatchObject({ status: "found", finding: { id: finding.id } });
   // A stored decision on it still says which sheet it was about.
-  expect(findingIdSubjects(`lint_rule:${finding.id}`, m.head)).toContain("sheet-1");
+  expect(findingIdSubjects(`lint_rule:${finding.id}`, model)).toContain("sheet-1");
+});
+
+describe("a sheet whose id is too long to go in the finding's id", () => {
+  const SHEET = "z".repeat(102);
+  const { model, engine, finding } = crowded(SHEET, [...Array.from({ length: 10 }, (_, i) => `a${i}`), "b0", "b1"]);
+
+  it("the notes that do fit don't pass for what the finding is about, and still lead a lookup to it", () => {
+    expect(finding.id).toMatch(/^labels-collide-on-sheet:\|a0\|a1\|/);
+    expect(finding.id.length).toBeLessThanOrEqual(200);
+    expect(findingIdSubjects(`lint_rule:${finding.id}`, model)).toEqual([]);
+    expect(lookupCurrentFinding(engine, model, DEFAULT_LINT_CONFIG, finding.id, NO_TIME)).toMatchObject({ status: "found", finding: { id: finding.id } });
+  });
+
+  it("recognises a saved pre-marker acceptance only for the original membership", async () => {
+    // The exact key written by #3295 for this sheet and twelve notes.
+    const previous = "labels-collide-on-sheet:a0|a1|a2|a3|a4|a5|a6|a7|a8|a9|b0|b1||||||||||||||||||||||||||||#group:13:6bb66d7b5e5f7defb6a297f0ac5695cfddba63a8a77de4fba53d70f3761456cb";
+    const store = memoryLintStores();
+    await store.accept({}, "p", "m", { findingId: previous, rule: finding.rule, reason: "The notes are to be moved" });
+    const accepted = await store.acceptedIds({}, "p", "m");
+    const reopened = crowded(SHEET, [...Array.from({ length: 10 }, (_, i) => `a${i}`), "b0", "b1"]);
+    const changed = crowded(SHEET, [...Array.from({ length: 10 }, (_, i) => `a${i}`), "b0", "b2"]);
+    const visible = (check: LintEngine) => check.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "issue" }, accepted }).filter((f) => f.rule === finding.rule);
+    expect(visible(reopened.engine)).toEqual([]);
+    expect(visible(changed.engine)).toHaveLength(1);
+    expect(lookupCurrentFinding(reopened.engine, reopened.model, DEFAULT_LINT_CONFIG, previous, NO_TIME)).toMatchObject({ status: "found" });
+    expect(lookupCurrentFinding(changed.engine, changed.model, DEFAULT_LINT_CONFIG, previous)).toEqual({ status: "missing" });
+  });
+
+  it("the stored decision names the sheet from the elements accepted with it", async () => {
+    const row = await memoryLintStores().accept({}, "p", "m", { findingId: finding.id, rule: finding.rule, reason: "The notes are to be moved", elementIds: finding.elementIds });
+    const read = dispositionFromLintAcceptance(row);
+    if (!read.ok) throw new Error(read.reason);
+    const decision = dispositionRecord(read.value);
+    const after = { ...model, elements: { ...model.elements, [decision.id]: decision } } as ModelState;
+    const [entry] = findingTrace(after, { elementIds: [SHEET] }).entries;
+    expect(entry).toMatchObject({ findingId: `lint_rule:${finding.id}`, standing: "accepted_known", decision: { reason: "The notes are to be moved" } });
+    expect(entry?.subjects).toEqual([...finding.elementIds].sort());
+  });
 });

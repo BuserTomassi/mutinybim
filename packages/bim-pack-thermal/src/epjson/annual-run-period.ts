@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { payloadDigest, utf8Bytes, type WeatherAssetData } from "@permitzip/bim-kernel";
-import { NON_GAS_FUELS } from "./annual-fuel-meters";
+import { MONTHLY_END_USE_METERS, NON_GAS_FUELS } from "./annual-fuel-meters";
 import { canonicalizeEpJson } from "./canonicalize";
 import { parseEpwHeader } from "./weather-catalog";
 
@@ -10,13 +10,7 @@ export const DEFAULT_ANNUAL_METERS: readonly string[] = [
   "NaturalGas:Facility",
   "DistrictCooling:Facility",
   "DistrictHeatingWater:Facility",
-  "Cooling:Electricity",
-  "Heating:Electricity",
-  "Heating:NaturalGas",
-  "InteriorLights:Electricity",
-  "InteriorEquipment:Electricity",
-  "Fans:Electricity",
-  "Pumps:Electricity",
+  ...MONTHLY_END_USE_METERS.map(({ name }) => name),
 ];
 
 export const DEFAULT_ANNUAL_SUMMARY_REPORTS: readonly string[] = [

@@ -23,6 +23,7 @@ import {
   referenceSurfaceContacts,
   ROUTING_ZONE_KINDS,
   buildHistoryGraph,
+  changesBetween,
   collapseHistoryRows,
   compareRegisters,
   type CompareRegistersSpec,
@@ -234,7 +235,7 @@ const RULES_FOR_TYPE: Readonly<Record<ClashType, readonly string[]>> = {
   // Add-on rules join by their `coordinationGroup` (the Structural add-on's member clashes, bearing and beam ends on nothing).
   structure: [],
   // Contributed by the Architecture add-on (coordinationGroup "door_clearance"): Beams, MEP and components in a door's swing or landing
-  // (architecture.door_clearance) or an exterior door's landing (architecture.exterior_door_landing).
+  // (architecture.door_clearance) or an exterior door's landing (architecture.exterior_door_landing), or close beside a landing (architecture.door_landing_side).
   door_clearance: [],
   drawings: ["off-linked-drawing"],
 };
@@ -310,7 +311,7 @@ export interface DoorClearanceSpec {
   readonly codeBasis?: DoorLandingBasis;
   /** A landing depth of the project's own, from the wall face in the direction of travel (over the code basis's). */
   readonly landingDepth?: Measure;
-  /** How far the landing reaches past each jamb beyond the door's width (default 3 in.). */
+  /** How far past each jamb, beyond the door's width, to note what stands beside the landing (default 3 in., 0 for none). Never a warning or an error. */
   readonly widthAllowance?: Measure;
   /** "touched" (what this script edited), "level" or "all" (default). */
   readonly scope?: ClashScope;
@@ -703,6 +704,16 @@ export function evaluateClashes(
   return finish(clashSteps(model, options, touchedIds, input, linkedSources));
 }
 
+/** One index for many checks of a model and its trial copies, all with the same options but for `ids`. It follows each copy's own changes. */
+export interface TrialClashIndex {
+  at?: { readonly engine: LintEngine; readonly model: ModelState; readonly linked: readonly LinkedSurfaceSource[] };
+}
+
+/** `evaluateClashes` on one of many trial copies. Only what differs from the copy checked before is indexed again: its own records, and the linked models when they aren't the same ones. */
+export function evaluateTrialClashes(model: ModelState, options: RawClashReportOptions, trials: TrialClashIndex, linkedSources?: readonly LinkedSurfaceSource[]): readonly Finding[] {
+  return finish(scopedClashSteps(model, options, [], undefined, linkedSources, undefined, undefined, undefined, undefined, trials));
+}
+
 /** Lets the check of one state of a model take what it can from the index of the state checked just before it. */
 export interface ClashIndexReuse {
   /** Every record that differs between the two states. */
@@ -724,6 +735,9 @@ export function* clashSteps(
   return yield* scopedClashSteps(model, options, scoped, input, linkedSources, undefined, undefined, undefined, reuse);
 }
 
+/** One empty list, so checks without linked models all name the same one. */
+const NO_LINKED: readonly LinkedSurfaceSource[] = [];
+
 // Re-expanding a bounded scope would add the next page of instances while
 // the report and junction preload still describe only the first page.
 function* scopedClashSteps(
@@ -736,6 +750,7 @@ function* scopedClashSteps(
   belowThreshold?: Set<string>,
   checked?: Set<string>,
   reuse?: ClashIndexReuse,
+  trials?: TrialClashIndex,
 ): Steps<readonly Finding[]> {
   const scope: ClashScope = options.scope ?? "all";
   const ids =
@@ -752,7 +767,7 @@ function* scopedClashSteps(
   const slice = input && "format" in input ? input : undefined;
   const resolvedLinked = linkedSources ?? slice?.linkedSources ?? [];
   const effectiveIncludeLinked = options.includeLinked !== false && resolvedLinked.length > 0;
-  const linkedIndexes = effectiveIncludeLinked ? linkedIndexesFromSources(resolvedLinked) : [];
+  const linkedInForce = effectiveIncludeLinked ? resolvedLinked : NO_LINKED;
 
   const config = readLintConfig({
     ruleset,
@@ -805,13 +820,20 @@ function* scopedClashSteps(
   }
   const reviews = REVIEWS_ON_REQUEST.filter((rule) => rules ? rules.has(rule.id) : only?.includes(rule.id));
   const fixed = reviews.length ? [...activeLintRules().filter((rule) => !rules || rules.has(rule.id)), ...reviews] : null;
-  const engine = new LintEngine(fixed);
+  const standing = trials?.at;
+  const engine = standing?.engine ?? new LintEngine(fixed);
   // Findings of other types are dropped below, so their rules don't run: one of them draws every sheet.
   const running = rules
     ? (fixed ?? withDefaultModelStatePacks(model, activeLintRules)).map((rule) => rule.id).filter((id) => rules.has(id) && (!only || only.includes(id)))
     : only;
   yield;
-  yield* engine.buildSteps(model, linkedIndexes, reuse?.last && { engine: reuse.last, changedIds: reuse.changedIds });
+  if (trials && standing) {
+    // Kept again only once it has moved: one stopped on the way stands on neither model.
+    delete trials.at;
+    if (standing.linked !== linkedInForce) engine.setLinked(linkedIndexesFromSources(linkedInForce));
+    engine.advance(model, changesBetween(standing.model.elements, model.elements).map(({ id }) => id));
+  } else yield* engine.buildSteps(model, linkedIndexesFromSources(linkedInForce), reuse?.last && { engine: reuse.last, changedIds: reuse.changedIds });
+  if (trials) trials.at = { engine, model, linked: linkedInForce };
   if (reuse) reuse.last = engine;
   // A level or zone read can be complete for that area alone. A rule that reads the whole model must not take it for the whole.
   const coverage = { partial: !!options.partialModel || (!!slice && (!slice.complete || slice.areaOnly === true)) };
@@ -1731,8 +1753,8 @@ export const checks = {
    * Beams, pipes, ducts, fittings, accessories, parts and floor-standing components in a door's clear floor: its leaf swing
    * (native doors) and the landing on each side (native and linked IFC doors), below the door head. A component counts
    * where it stands: a footing, its bars or a pile under the floor doesn't, and one that rises through the floor does. The
-   * `architecture.door_clearance` (warning) and `architecture.exterior_door_landing` (error) rules, run alone with these
-   * parameters for this check only.
+   * `architecture.door_clearance` (warning), `architecture.exterior_door_landing` (error) and `architecture.door_landing_side`
+   * (a note: beside the landing, clear of the door's width) rules, run alone with these parameters for this check only.
    */
   doorClearance(ctx: ScriptContext, spec: DoorClearanceSpec = {}): readonly Finding[] {
     const params: Record<string, RuleParamValue> = {

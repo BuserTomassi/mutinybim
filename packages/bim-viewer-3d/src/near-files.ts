@@ -42,6 +42,8 @@ export interface FilePart {
 export interface FileHost {
   /** The meshes of a file, null when it can't be drawn. */
   load(asset: PartVisualAsset): Promise<readonly FileMesh[] | null>;
+  /** Where its file would come from now. It changes when the model gets its own copy. */
+  source(asset: PartVisualAsset): string;
   /** What a mesh is drawn with on this part. */
   look(mesh: FileMesh, part: FilePart): ReturnType<FileMesh["look"]>;
   /** Leave a part's plain body out of the picture, or not. False while it can't be: nothing changes then. */
@@ -57,6 +59,8 @@ export interface FileHost {
 /** One file as some parts wear it. */
 interface FileDraw {
   readonly part: FilePart;
+  /** Where its file comes from. */
+  source: string;
   state: "new" | "loading" | "making" | "ready" | "none";
   from: readonly FileMesh[];
   readonly meshes: THREE.InstancedMesh[];
@@ -141,8 +145,8 @@ export class NearFiles {
     }
     for (const [asset, own] of this.draws) {
       for (const [wears, draw] of own) {
-        // One that couldn't be had is asked for again.
-        if (!worn.get(asset)?.has(wears) || draw.state === "none") this.drop(draw);
+        // One that couldn't be had is asked for again, and so is one that has come to be kept with the model.
+        if (!worn.get(asset)?.has(wears) || draw.state === "none" || draw.source !== this.host.source(asset)) this.drop(draw);
         // A finish may be another one now.
         else draw.meshes.forEach((mesh, i) => { const from = draw.from[i]; if (from) [mesh.geometry, mesh.material] = this.host.look(from, draw.part); });
       }
@@ -235,13 +239,14 @@ export class NearFiles {
     let own = this.draws.get(part.asset);
     if (!own) this.draws.set(part.asset, (own = new Map<string, FileDraw>()));
     let draw = own.get(part.wears ?? "");
-    if (!draw) own.set(part.wears ?? "", (draw = { part, state: "new", from: [], meshes: [], triangles: 0, shown: [], last: 0 }));
+    if (!draw) own.set(part.wears ?? "", (draw = { part, source: this.host.source(part.asset), state: "new", from: [], meshes: [], triangles: 0, shown: [], last: 0 }));
     return draw;
   }
 
   private start(draw: FileDraw): void {
     this.coming = draw;
     draw.state = "loading";
+    draw.source = this.host.source(draw.part.asset);
     void this.host.load(draw.part.asset).catch(() => null).then((from) => {
       if (this.coming !== draw) return;
       draw.triangles = from?.reduce((sum, { triangles }) => sum + triangles, 0) ?? 0;

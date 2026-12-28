@@ -17,12 +17,12 @@ import { CONNECTOR_CLASS, connectorParameters } from "./connectors/connector-set
 import { MEMBER_CATALOG_CLASS, memberCatalogParameters } from "./wood-products/member-catalog";
 import { WALL_BRACING_CLASS, wallBracingParameters } from "./wall-bracing/wall-bracing-settings";
 import { FIRE_BLOCKING_CLASS, fireBlockingParameters } from "./fire-blocking/fire-blocking-settings";
-import { CFS_FLOOR_CLASS, CFS_ROOF_CLASS, cfsDeckParameters } from "./cfs/cfs-deck-settings";
-import { cfsMemberClasses } from "./cfs/cfs-member-classes";
 import { LUMBER_ORDER_CLASS, lumberOrderParameters } from "./lumber-order/lumber-order-settings";
 import { WOOD_PANELS_CLASS, woodPanelsParameters } from "./wood-panels/panel-settings";
 import { WOOD_ENGINEERING_CLASS, woodEngineeringParameters } from "./wood-engineering/engineering-record";
 import { WOOD_PURCHASE_CLASS, woodPurchaseParameters } from "./wood-purchase/purchase-settings";
+import { CFS_FLOOR_CLASS, CFS_ROOF_CLASS, cfsDeckParameters } from "./cfs/cfs-deck-settings";
+import { cfsMemberClasses } from "./cfs/cfs-member-classes";
 import { CFS_WALL_CLASS, cfsWallParameters } from "./cfs/cfs-wall-settings";
 import { foundationParameters } from "./foundation-layout/foundation-parameters";
 import { FOUNDATION_DEPTH_CLASS, foundationDepthParameters } from "./foundation-depth/foundation-depth-settings";

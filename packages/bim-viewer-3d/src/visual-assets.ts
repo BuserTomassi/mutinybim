@@ -2,10 +2,11 @@ import * as THREE from "three";
 import { isMaterial, isMesh, isTexture } from "./scene-objects";
 import { placeAsPart, placeInPart, type VisualAssetPlacement } from "./asset-place";
 import { laidAtRealSize } from "./procedural-textures";
-import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
-import type { PartVisualAsset } from "@permitzip/bim-kernel";
+import { isStoredFile, outsideAddress, readVisualFile, type PartVisualAsset } from "@permitzip/bim-kernel";
+import { keptDigest, lookSource } from "./look-source";
 
 /** Optional decoder base paths for Draco-compressed geometry and KTX2 Basis-Universal textures inside `.glb` assets. */
 export interface VisualAssetDecoderConfig {
@@ -600,6 +601,16 @@ function attachClonedAsset(
   holder.add(inner);
 }
 
+/** Where the files of detailed looks come from, as the host has it. */
+export interface VisualFiles {
+  /** Whether the model has a record of a file with this digest now. Asked often, so it only looks. */
+  has(digest: string): boolean;
+  /** That file, or null when it can't be had here. Checked before it is drawn. */
+  read(digest: string): Promise<Uint8Array | null>;
+  /** Never ask any address for one: only what is kept with the model, or written into it, is drawn. For someone who didn't choose what the model names. */
+  readonly keptOnly?: boolean;
+}
+
 /**
  * Asynchronous glTF / GLB visual asset loader with an LRU scene cache (bounded
  * to 48 entries with full GPU geometry, material, and texture disposal) and
@@ -610,11 +621,14 @@ export class VisualAssetManager {
   private dracoLoader: DRACOLoader | null = null;
   private ktx2Loader: KTX2Loader | null = null;
   private readonly cache = new Map<string, THREE.Group>();
-  private readonly inflight = new Map<string, Promise<THREE.Group | null>>();
+  /** Both by where the file comes from (`lookSource`). */
+  private readonly inflight = new Map<string, Promise<THREE.Group | "failed" | null>>();
   private readonly maxEntries: number;
   private disposed = false;
+  /** Kept files are read one at a time: each may be 15 MB, and a server gives one person only so many at once. */
+  private reading: Promise<unknown> = Promise.resolve();
 
-  constructor(maxEntries = MAX_CACHED_ASSETS, decoderConfig?: VisualAssetDecoderConfig) {
+  constructor(maxEntries = MAX_CACHED_ASSETS, decoderConfig?: VisualAssetDecoderConfig, private readonly files?: VisualFiles) {
     this.maxEntries = Math.max(1, Math.floor(maxEntries));
     this.loader.setCrossOrigin("anonymous");
     if (decoderConfig) {
@@ -694,18 +708,16 @@ export class VisualAssetManager {
     holder.userData.elementId = elementId;
     root.add(holder);
 
-    if (this.disposed || !SAFE_VISUAL_ASSET_URI_RE.test(asset.uri)) {
-      return holder;
-    }
+    if (!this.mayLoad(asset)) return holder;
 
-    const cached = this.getCached(asset.uri);
+    const cached = this.getCached(lookSource(asset, this.files));
     if (cached) {
       attachClonedAsset(holder, cached, elementId, asset, overrideMaterial, finishById);
       onLoaded?.();
       return holder;
     }
 
-    void this.loadAssetScene(asset.uri).then((scene) => {
+    void this.load(asset).then((scene) => {
       if (this.disposed || !scene || holder.parent === null) return;
       attachClonedAsset(holder, scene, elementId, asset, overrideMaterial, finishById);
       onLoaded?.();
@@ -714,11 +726,27 @@ export class VisualAssetManager {
     return holder;
   }
 
-  /** The file at `uri`, loaded once however often it is asked for. Null when it can't be had. */
-  file(uri: string): Promise<THREE.Group | null> {
-    if (this.disposed || !SAFE_VISUAL_ASSET_URI_RE.test(uri)) return Promise.resolve(null);
-    const cached = this.getCached(uri);
-    return cached ? Promise.resolve(cached) : this.loadAssetScene(uri);
+  /** The file of a look, loaded once however often it is asked for. Null when it can't be had. */
+  file(asset: PartVisualAsset): Promise<THREE.Group | null> {
+    if (!this.mayLoad(asset)) return Promise.resolve(null);
+    return this.load(asset);
+  }
+
+  private mayLoad(asset: PartVisualAsset): boolean {
+    return !this.disposed && (keptDigest(asset, this.files) !== null || SAFE_VISUAL_ASSET_URI_RE.test(asset.uri));
+  }
+
+  /** The kept file of a look, known to be the one its digest names and to hold everything it is drawn from. Null when none is kept. */
+  private async keptFile(digest: string): Promise<ArrayBuffer | null> {
+    const { files } = this;
+    if (!files) return null;
+    const read = this.reading.then(() => (this.disposed ? null : files.read(digest)));
+    this.reading = read.catch(() => undefined);
+    const bytes = await read;
+    if (!bytes) return null;
+    const why = await isStoredFile(digest, bytes) ? readVisualFile(digest, bytes) : "it isn't the one its digest names";
+    if (typeof why === "string") throw new Error(`a kept 3D file can't be drawn: ${why}`);
+    return bytes.slice().buffer;
   }
 
   /** Dispose all cached prototype scenes, decoder pools, and their GPU geometries, materials, and textures. */
@@ -765,44 +793,55 @@ export class VisualAssetManager {
     }
   }
 
-  private loadAssetScene(uri: string): Promise<THREE.Group | null> {
-    const existing = this.inflight.get(uri);
-    if (existing) return existing;
-
-    const promise = new Promise<THREE.Group | null>((resolve) => {
-      const handleLoaded = (gltf: GLTF): void => {
-        if (this.disposed) {
-          disposeSceneResources(gltf.scene);
-          resolve(null);
-          return;
-        }
-        this.putCached(uri, gltf.scene);
-        resolve(gltf.scene);
-      };
-
-      const handleError = (): void => {
-        resolve(null);
-      };
-
-      try {
-        if (uri.startsWith(DATA_GLB_PREFIX)) {
-          const payload = decodeBase64ToArrayBuffer(uri.slice(DATA_GLB_PREFIX.length));
-          this.loader.parse(payload, "", handleLoaded, handleError);
-        } else if (uri.startsWith(DATA_GLTF_PREFIX)) {
-          const payload = decodeBase64ToArrayBuffer(uri.slice(DATA_GLTF_PREFIX.length));
-          const jsonText = new TextDecoder().decode(new Uint8Array(payload));
-          this.loader.parse(jsonText, "", handleLoaded, handleError);
-        } else {
-          this.loader.load(uri, handleLoaded, undefined, handleError);
-        }
-      } catch {
-        resolve(null);
-      }
-    }).finally(() => {
-      this.inflight.delete(uri);
+  /** The model's copy, or else what is at the address, for whoever may open it there. Null when neither can be had. */
+  private async load(asset: PartVisualAsset): Promise<THREE.Group | null> {
+    const digest = keptDigest(asset, this.files);
+    const kept = digest === null ? null : await this.once(digest, async () => {
+      const file = await this.keptFile(digest);
+      return file && this.parsed(file);
     });
+    // A copy that is there and can't be drawn is no reason to ask an address.
+    const scene = kept ?? (this.disposed ? null : await this.once(asset.uri, () => this.fromAddress(asset.uri)));
+    return this.disposed || scene === "failed" ? null : scene;
+  }
 
-    this.inflight.set(uri, promise);
+  /** One file from one place, loaded once however many ask. */
+  private once(source: string, read: () => Promise<THREE.Group | null>): Promise<THREE.Group | "failed" | null> {
+    const cached = this.getCached(source);
+    if (cached) return Promise.resolve(cached);
+    const existing = this.inflight.get(source);
+    if (existing) return existing;
+    const promise = read().then((scene) => {
+      if (scene) this.putCached(source, scene);
+      return scene;
+    }).catch((err: unknown) => {
+      console.warn("[visual-assets] a part's 3D file could not be loaded, so its plain body shows", { file: source.slice(0, 160), why: err instanceof Error ? err.message : String(err) });
+      return "failed" as const;
+    }).finally(() => {
+      this.inflight.delete(source);
+    });
+    this.inflight.set(source, promise);
     return promise;
+  }
+
+  private async fromAddress(uri: string): Promise<THREE.Group | null> {
+    const { keptOnly = false } = this.files ?? {};
+    if (uri.startsWith(DATA_GLB_PREFIX)) {
+      const bytes = decodeBase64ToArrayBuffer(uri.slice(DATA_GLB_PREFIX.length));
+      const why = keptOnly ? readVisualFile("", new Uint8Array(bytes)) : null;
+      if (typeof why === "string") throw new Error(why);
+      return this.parsed(bytes);
+    }
+    if (uri.startsWith(DATA_GLTF_PREFIX)) {
+      const text = new TextDecoder().decode(decodeBase64ToArrayBuffer(uri.slice(DATA_GLTF_PREFIX.length)));
+      if (keptOnly && outsideAddress(JSON.parse(text)) !== null) throw new Error("it is drawn from another file");
+      return this.parsed(text);
+    }
+    if (keptOnly || !SAFE_VISUAL_ASSET_URI_RE.test(uri)) return null;
+    return new Promise((resolve, reject) => { this.loader.load(uri, (gltf) => { resolve(gltf.scene); }, undefined, reject); });
+  }
+
+  private parsed(file: ArrayBuffer | string): Promise<THREE.Group> {
+    return new Promise((resolve, reject) => { this.loader.parse(file, "", (gltf) => { resolve(gltf.scene); }, reject); });
   }
 }

@@ -74,15 +74,15 @@ export function lookupCurrentFinding(engine: LintEngine, model: ModelState, base
   const ids = findingIdElementIds(findingId).filter((id) => model.elements[id] !== undefined);
   if (ids.length > 0) {
     for (const config of configs) {
-      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, ids })).find((f) => f.id === findingId);
-      if (hit) return { status: "found", finding: hit };
+      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, ids })).find((f) => f.id === findingId || f.previousGroupId === findingId);
+      if (hit) return { status: "found", finding: hit.id === findingId ? hit : { ...hit, id: findingId } };
     }
   }
   const deadline = performance.now() + budgetMs;
   try {
     for (const config of configs) {
-      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, deadline })).find((f) => f.id === findingId);
-      if (hit) return { status: "found", finding: hit };
+      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, deadline })).find((f) => f.id === findingId || f.previousGroupId === findingId);
+      if (hit) return { status: "found", finding: hit.id === findingId ? hit : { ...hit, id: findingId } };
     }
   } catch (err) {
     if (!(err instanceof LintDeadline)) throw err;
@@ -324,7 +324,7 @@ export function registerBimLintTools(server: McpServer, caller: ResolveBimCaller
         if (args.check_only === true) {
           return text({ status: "checked", message: `${finding.id} is a current finding (${finding.message}); it can be accepted. Nothing saved.` });
         }
-        const saved = await stores.accept(extra, args.project_id, args.model_id, { findingId: finding.id, rule: finding.rule, reason: args.reason });
+        const saved = await stores.accept(extra, args.project_id, args.model_id, { findingId: finding.id, rule: finding.rule, reason: args.reason, elementIds: finding.elementIds });
         return text({ status: "saved", message: `Accepted ${finding.id} (${finding.message}): ${saved.reason}`, acceptance: saved });
       } catch (err) {
         return explain(err, "bim_lint_accept_finding");

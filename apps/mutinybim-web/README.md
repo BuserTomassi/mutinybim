@@ -1041,6 +1041,13 @@ turns out not to fit, reading stops with the same message. The log says when a m
 let go, when memory fills up and when a model is refused, with sizes and counts
 only. The limits are in `src/open-models.ts`.
 
+**Lists of models** don't open them. Each model has a small record beside its
+file, `models/records/<model>.json`: its revision, levels and counts, and which
+file they were made from. It is written a moment after a save. A record that is
+missing, damaged or about another file is never used. A thread of its own then
+validates the saved file one record at a time and rebuilds the summary from Main. Deleting the
+folder is safe: the next lists make it again.
+
 Model creation stages and flushes the starter file before publishing a
 hard link on the same volume. Linux also syncs the staging and model
 directories. For local Windows development, Node cannot sync directory
@@ -1539,6 +1546,7 @@ four uploads can be in flight per process. Busy clients receive 429.
 | `src/assistant-approvals.ts` | Asking the person before a change lands (kept in the database). |
 | `src/script-sandbox.ts` | The sealed script box and its queue. |
 | `src/models.ts` | Serving and saving models (bim-sync's in-memory host, saved whole to one file per model). |
+| `src/model-summary.ts` | The small record lists read instead of a model, kept beside its file. |
 | `src/model-files.ts` | The `model_files` table: one row per stored file of a model (SQLite; the Postgres side is in `db/migrations/`). |
 | `src/model-file-store.ts` | Where printed and issued sets are stored: writes the row when a set lands, lists earlier sets once, removes a deleted model's sets. |
 | `src/oauth.ts` | "Log in with …" (OAuth 2.1 with PKCE, dynamic registration, UserInfo). |

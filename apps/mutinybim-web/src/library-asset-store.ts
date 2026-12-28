@@ -235,6 +235,8 @@ export type LibraryAssetStoreOptions = {
 export interface LibraryAssetStore {
   uploadBlob(input: LibraryBlobUploadInput): Promise<LibraryBlobUploadResult>;
   readBlob(sha256OrKey: string): Promise<LibraryBlobReadResult | null>;
+  /** The 3D file this library gave this address to, for somebody who may open it. Null for any other address: it is only ever read as a name. */
+  ownFile(actor: string, address: string): Promise<Uint8Array | null>;
   listVisualAssets(filter?: LibraryVisualAssetFilter): Promise<readonly StoredLibraryVisualAsset[]>;
   saveVisualAsset(input: SaveLibraryVisualAssetInput): Promise<StoredLibraryVisualAsset>;
   recordVisualAssetDownload(id: string): Promise<number | null>;
@@ -1050,6 +1052,13 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
     };
   }
 
+  async function ownFile(actor: string, address: string): Promise<Uint8Array | null> {
+    const name = address.startsWith(`${blobUrlPrefix}/`) ? address.slice(blobUrlPrefix.length + 1) : "";
+    const hash = /^([0-9a-f]{64})\.glb$/.exec(name)?.[1];
+    if (!hash || (opts.claims && !await opts.claims.ownsBlob(actor, hash))) return null;
+    return (await readBlob(name))?.bytes ?? null;
+  }
+
   async function readBlob(sha256OrKey: string): Promise<LibraryBlobReadResult | null> {
     const trimmed = sha256OrKey.trim();
     if (!trimmed) return null;
@@ -1614,6 +1623,7 @@ export function createLibraryAssetStore(opts: LibraryAssetStoreOptions): Library
   return {
     uploadBlob,
     readBlob,
+    ownFile,
     listVisualAssets,
     saveVisualAsset,
     recordVisualAssetDownload,

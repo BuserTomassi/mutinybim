@@ -86,31 +86,3 @@ drawing: plate placement, heels and bracing aren't looked at.
 | Comparing the anchor clauses with their source; a post-installed anchor nobody has a report for | The licensed ACI 318-19 text, and each anchor's qualification report |
 | Comparing the ASCE 7-22 combinations with their source | An official copy |
 | Any manufacturer's ratings in the box | The maker's permission. The catalog takes the values you enter |
-
-## Compared with the open-source plugins
-
-Read as source on 2026-12-26, for ideas only. No code or table was copied. All
-are under the MIT licence. `kruschdev/pascal-plugin-structural` couldn't be
-reached, so the copy that names it as author was read.
-
-| | [Bones](https://github.com/pascalorg/plugin-bones) at `cdd3dab0` | [Pascal Structural](https://github.com/Juanmaes83/pascal-plugin-structural) at `470f5bea` | Here |
-| --- | --- | --- | --- |
-| What it is | A framing drafter that labels its limits | Beam arithmetic on loads it assumes | Checks on loads and values the engineer states, with their sources |
-| Framing a house in one step | Yes, always worked out from the walls | Yes. Running it again deletes edits | Proposed with reasons, stored when approved; what is framed is kept |
-| Roofs | Valleys, hips, collar ties | Ridge and rafters in 3D | Valleys, hips, jacks, ties and purlins, and their loads |
-| Member design | None. Spans from tables | Bending, shear, deflection and column buckling | NDS 2018 and 2024, several spans, uplift, axial load with bending |
-| Loads to the ground | None | Connections only, with set reactions | Each load case from roof to footing, with equilibrium shown |
-| Wind and seismic | Lists braced panels, and says lengths aren't verified | A percentage with no source; set hold-down forces | Prescriptive bracing on stated table lengths, and SDPWS walls and diaphragms |
-| Connections | Uplift hardware placed | Capacities listed, not compared with demand | Product, wood and anchor each checked against the reaction |
-| Lumber, panels, fasteners, hardware and prices | Stock lengths and waste. Sheets as area over 32 sq ft plus 10%. Nails by the pound from a table | Priced list, with unit costs built in | Stock lengths and panels each cut by a plan, nails counted where they go, and only the prices you enter, with their date |
-| Light-gauge steel, masonry | Yes | No | Outside this wood program |
-
-The same author's plumbing, HVAC and electrical plugins, at `5715b42c`,
-`a9d6d186` and `359ce3b9`, share a routing kernel at `73ee7767`. It keeps runs
-inside stud bays and plenums, and prices the parts of every trade in one list.
-In the parts read, framing bores get sleeves, plates and a note. Here each hole is
-measured against the member it goes through, and an engineered member against
-its maker's rows. **They route whole systems by themselves. Here one straight run at a
-time gets another way round the framing, for a person to approve.** Their
-surfaces plugin (`e0f2deb0`) and catalog (`69125ec6`) hold finishes and
-furnishings and were only listed.

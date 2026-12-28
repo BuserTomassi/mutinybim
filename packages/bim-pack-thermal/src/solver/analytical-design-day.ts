@@ -26,7 +26,7 @@ import { personSensibleW } from "../gain-inputs";
 import { coolingDayGainHours, roomGainSchedulesByKind, type RoomGainSchedule } from "../gain-schedules";
 import type { GainKind } from "../internal-loads";
 import { resolveSpaceDesignOutdoorAir } from "../internal-loads";
-import { validateEpJsonDocument } from "../epjson/schema-check";
+import { validateCompiledEpJson } from "../epjson/schema-check";
 import {
   computeThermalInputFingerprint,
   solveCompileOptions,
@@ -799,12 +799,13 @@ export class AnalyticalDesignDaySolver implements ThermalSolver {
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 
-    const validation = validateEpJsonDocument(compiled.epJson);
+    const validation = validateCompiledEpJson(compiled);
     if (!validation.ok) {
       const diagnostics: ThermalAnalysisDiagnostic[] = validation.errors.map((e) => ({
         code: e.code,
         severity: "error",
         message: `${e.path}: ${e.message}`,
+        ...(e.elementIds ? { elementIds: e.elementIds } : {}),
       }));
       return {
         engine: this.engine,
@@ -817,7 +818,7 @@ export class AnalyticalDesignDaySolver implements ThermalSolver {
         warnings,
         diagnostics,
         durationMs: Math.max(0, Date.now() - startMs),
-        error: `Compiled epJSON failed structural validation (${validation.errors.length} error(s)).`,
+        error: `Compiled epJSON failed structural validation (${validation.errors.length} error(s)): ${validation.errors[0]?.message ?? "invalid document"}`,
       };
     }
 

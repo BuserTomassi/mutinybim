@@ -83,13 +83,14 @@ describe("an imported column or footing keeps its height, turn and height above 
   it("keeps the fractional elevations of a pad, a raised column base and its level-tied top", () => {
     const m = twoLevels("fractional-steel-seat");
     withUpgradePolicy(() => true, () => {
-      const placement = { kind: "point", position: { x: 0, y: 0 } } as const;
+      const position = { x: 1002438.4, y: 961380.45 };
+      const placement = { kind: "point", position } as const;
       m.ok({ type: "create_element", elementId: "steel", levelId: "L1", kind: "column", classId: "struct.column_steel", material: "steel", placement, size: { widthMm: 254, depthMm: 254 }, baseOffsetMm: 5.125, topLevelId: "L2", topOffsetMm: -125.375, values: { "struct.section": "W10x33" } });
       m.ok({ type: "create_element", elementId: "pad", levelId: "L1", kind: "component", category: "footing", classId: "struct.footing_pad", placement, baseOffsetMm: -60.325, size: { widthMm: 1500, depthMm: 1000 }, values: { "struct.footing_thickness_mm": 600 } });
     });
     const { of } = roundTrip(m.head);
-    expect(pointOf(of("steel"))).toMatchObject({ offsetMm: 5.125, topOffsetMm: -125.375 });
-    expect(pointOf(of("pad"))).toMatchObject({ offsetMm: -60.325 });
+    expect(pointOf(of("steel"))).toMatchObject({ position: { x: 1002438.4, y: 961380.45 }, offsetMm: 5.125, topOffsetMm: -125.375 });
+    expect(pointOf(of("pad"))).toMatchObject({ position: { x: 1002438.4, y: 961380.45 }, offsetMm: -60.325 });
   });
 
   it("uses a column's section axes when the profile and product placement turn in opposite directions", () => {

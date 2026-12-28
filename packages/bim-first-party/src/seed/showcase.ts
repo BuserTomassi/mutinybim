@@ -91,9 +91,10 @@ import { showcaseBucketCuts, showcaseBucketCutSheet, showcaseBucketGround } from
 import { showcaseSiteYield } from "./showcase-site-yield";
 import { showcaseFeatureLineExchange } from "./showcase-feature-line-exchange";
 import { showcaseSiteSummary, SITE_SUMMARY_PARCEL } from "./showcase-site-summary";
+import { showcaseDesignMetricsSheet } from "./showcase-design-metrics";
 import { showcaseCivilTypes } from "./showcase-civil-parts";
 import { EXCLUDE_FRAMING_STUDIES, EXCLUDE_SHOWCASE_STUDIES, isShowcaseStudyGroup, SEAM_REVIEW_GROUP, showcaseTakeoffSchedule, WALL_DEVICE_TRIAL_GROUP } from "./showcase-takeoff";
-import { AVATAR_PART_TYPE_ID, sectionalDoorCommands, DOOR_SCHEDULE, encodeGlazingDividers, GLAZING_DIVIDERS_KEY, WALL_TYPES_SCHEDULE, WINDOW_SCHEDULE, evaluateExitWidth, sprinkleredDecision, sprinkleredEvidence } from "@permitzip/bim-pack-architecture";
+import { AVATAR_PART_TYPE_ID, SECTIONAL_TRACK, sectionalDoorCommands, DOOR_SCHEDULE, encodeGlazingDividers, GLAZING_DIVIDERS_KEY, WALL_TYPES_SCHEDULE, WINDOW_SCHEDULE, evaluateExitWidth, sprinkleredDecision, sprinkleredEvidence } from "@permitzip/bim-pack-architecture";
 import {
   BUILD_GRADING_SURFACE,
   CIVIL_CLASS,
@@ -244,9 +245,15 @@ import { showcasePlenumRooftopSheet } from "./showcase-plenum-rooftop";
 import { showcaseSchoolVentilationSheet } from "./showcase-school-ventilation";
 import { showcaseIndoorAirQualitySheet } from "./showcase-indoor-air-quality";
 import { roomTrimNote } from "./showcase-room-trim";
+import { showcaseRoofDrainage } from "./showcase-roof-drainage";
 import { showcaseInverseTrigAngleSheet } from "./showcase-inverse-trig";
 import { showcaseDrawingIndex } from "./showcase-drawing-index";
 import { showcaseSheetScripting } from "./showcase-sheet-scripting";
+import { showcaseStructuralStyles } from "./showcase-structural-styles";
+import { showcaseStructuralReinforcement } from "./showcase-structural-reinforcement";
+import { showcaseLeaderFollows } from "./showcase-leader-follows";
+import { showcaseLeaderRouting } from "./showcase-leader-routing";
+import { showcaseComposition, showcaseCompositionMoves } from "./showcase-composition";
 import { showcaseSharedOnlySheet } from "./showcase-shared-only";
 import { showcaseOpeningSills } from "./showcase-opening-sills";
 import { showcaseCeilingPlanHeaders } from "./showcase-ceiling-plan-headers";
@@ -278,10 +285,12 @@ import { showcaseConcealedSpaces } from "./showcase-concealed-spaces";
 import { showcaseLumberOrder } from "./showcase-lumber-order";
 import { showcaseWoodHouseStatus } from "./showcase-wood-house-status";
 import { showcaseWoodEngineering, showcaseWoodEngineeringChecks, showcaseWoodEngineeringSheets } from "./showcase-wood-engineering";
+import { showcaseComplexFraming, showcaseComplexFramingSheets } from "./showcase-complex-framing";
 import { showcaseWoodPanels, showcaseWoodPanelsSheets } from "./showcase-wood-panels";
 import { showcaseHouseSetup, showcaseHouseSetupFraming, showcaseHouseSetupSheet } from "./showcase-house-setup";
 import { showcaseFloorOpenings } from "./showcase-floor-openings";
 import { showcaseLoadPath, showcaseLoadPathSheet } from "./showcase-load-path";
+import { SERVICE_NETWORKS_AIR, SERVICE_NETWORKS_DRAINS, SERVICE_NETWORKS_WATER, showcaseServiceNetworks, showcaseServiceNetworksSheets } from "./showcase-service-networks";
 import { SERVICE_COORDINATION_AIR, SERVICE_COORDINATION_WATER, showcaseServiceCoordination, showcaseServiceCoordinationSheet } from "./showcase-service-coordination";
 import { showcaseWoodProducts, showcaseWoodProductsDesign, showcaseWoodProductsSheet } from "./showcase-wood-products";
 import { showcasePortalFrames } from "./showcase-portal-frames";
@@ -310,6 +319,7 @@ import { showcaseDeckLoop, showcaseDeckLoopSheet } from "./showcase-deck-loop";
 import { MEDITERRANEAN_DRAIN_SYSTEM, showcaseMediterraneanFacade, showcaseMediterraneanFacadeDrain, showcaseMediterraneanFacadeSheet } from "./showcase-mediterranean-facade";
 import { showcaseWaterFeatures, showcaseWaterFeaturesSheet } from "./showcase-water-features";
 import { showcaseLandscape, showcaseLandscapeSheet } from "./showcase-landscape";
+import { showcaseLayerPackages } from "./showcase-layer-packages";
 import { showcaseProjectMaterials, showcaseProjectMaterialsSheet } from "./showcase-project-materials";
 import { showcaseProFormaMassing, showcaseProFormaSheet } from "./showcase-pro-forma";
 import { showcaseDisciplineLabelsRoom, showcaseDisciplineLabelsSheet } from "./showcase-discipline-plan-labels";
@@ -461,9 +471,12 @@ import { ROOFTOP_FOOTPRINT_IDS, showcaseRooftopFootprint, showcaseRooftopFootpri
 import { ROOF_OPENINGS_SYSTEMS, showcaseRoofEdgesNote, showcaseRoofOpenings, showcaseRoofOpeningsSheet } from "./showcase-roof-openings";
 import { RISK_REPORT_SYSTEMS, showcaseRiskReport, showcaseRiskReportSheet } from "./showcase-risk-report";
 import { FEEDBACK_LOG_SYSTEM, showcaseFindingTrace, showcaseFindingTraceSheet } from "./showcase-finding-trace";
+import { ROUND_CLEARANCE_SYSTEMS, showcaseRoundClearance, showcaseRoundClearanceSheet } from "./showcase-round-clearance";
 import { showcaseBuildingStarter, showcaseBuildingStarterSheet } from "./showcase-building-starter";
 import { showcaseDesignOptionsSheet } from "./showcase-design-options";
 import { showcaseDesignValueSheet } from "./showcase-design-value";
+import { showcaseMeasuredEnergySheet } from "./showcase-measured-energy";
+import { showcaseOptionVsBaseSheet } from "./showcase-option-vs-base";
 import { showcaseWindowTrim, showcaseWindowTrimSheet } from "./showcase-window-trim";
 import { showcaseClearVisionNote } from "./showcase-clear-vision";
 import { showcasePlantSpreadNote } from "./showcase-plant-spread";
@@ -560,6 +573,7 @@ const STANDALONE_AIR_SYSTEMS = [
   AIR_SCHEMATIC_FIT_SYSTEM,
   HOUSE_IDS.air,
   ...SERVICE_COORDINATION_AIR,
+  ...SERVICE_NETWORKS_AIR,
   ...CURB_DROP_SCHEMATIC_HIDDEN,
   SHORT_LEG_OA_SYSTEM,
   SHORT_LEG_SA_SYSTEM,
@@ -574,6 +588,8 @@ const STANDALONE_AIR_SYSTEMS = [
   ...RISK_REPORT_SYSTEMS,
   // G-962's duct through a beam.
   FEEDBACK_LOG_SYSTEM,
+  // G-465's two round return-air ducts near a beam and a supply duct.
+  ...ROUND_CLEARANCE_SYSTEMS,
   ...UNIT_DROP_SCHEMATIC_HIDDEN,
   ...Object.values(SMALL_AIR_TERMINALS_SYSTEMS),
   // S-604's two trial ducts across a frame bay.
@@ -3690,7 +3706,7 @@ function buildShowcase(modelId: string): ModelState {
     DWV_RULES_SYSTEM, DWV_MATERIAL_SYSTEM, ...AAV_SYSTEMS, MOVED_STACK_SYSTEM, DOUBLE_FITTINGS_SYSTEM, CLOSET_BEND_SYSTEM, CLOSET_BEND_VENT_SYSTEM,
     VENT_DEAD_LEG_SYSTEM, VENT_DEAD_LEG_DRAIN_SYSTEM, VENT_OPEN_ENDS_SYSTEM, VENT_OPEN_ENDS_DRAIN_SYSTEM, VENT_HEADER_SLOPE_SYSTEM, VENT_HEADER_SLOPE_DRAIN_SYSTEM,
     VENT_HEADER_SYSTEM, VENT_HEADER_DRAIN_SYSTEM, DOOR_CLEARANCE_SYSTEM, ...CLEANOUT_SYSTEMS, IFC_PIPE_CHOICES_SANITARY_SYSTEM, IFC_PITCHED_REDUCER_SYSTEM_ID, HOUSE_IDS.plumbing.drain,
-    MEDITERRANEAN_DRAIN_SYSTEM, PIPE_GRADE_SYSTEM,
+    MEDITERRANEAN_DRAIN_SYSTEM, PIPE_GRADE_SYSTEM, ...SERVICE_NETWORKS_DRAINS,
   ];
   // Fire-alarm connectivity on Level 1: a control panel, two smoke detectors, a pull station and a horn/strobe,
   // an SLC for the initiating devices and an NAC for the notification appliance. Free-standing in the open
@@ -5763,7 +5779,7 @@ function buildShowcase(modelId: string): ModelState {
       viewId: "view-plumb-riser-water",
       name: "Domestic Water & DHWR Riser Diagram",
       viewType: "detail",
-      props: { discipline: reviewPartition(waterReturn).discipline, browserGroup: "Plumbing / Domestic Water", diagram: { kind: "plumbing_riser", hints: { systemKinds: ["domestic_cold_water", "domestic_hot_water", "domestic_hot_water_return"], showLoads: true, hidden: [SHORT_TAKEOFF_SYSTEM, PARTS_ON_SIDE_SYSTEM, OPEN_ENDS_SYSTEM, SEE_INSIDE_WATER_SYSTEM, IFC_PIPE_CHOICES_WATER_SYSTEM, HOUSE_IDS.plumbing.water, ...SERVICE_COORDINATION_WATER] } } },
+      props: { discipline: reviewPartition(waterReturn).discipline, browserGroup: "Plumbing / Domestic Water", diagram: { kind: "plumbing_riser", hints: { systemKinds: ["domestic_cold_water", "domestic_hot_water", "domestic_hot_water_return"], showLoads: true, hidden: [SHORT_TAKEOFF_SYSTEM, PARTS_ON_SIDE_SYSTEM, OPEN_ENDS_SYSTEM, SEE_INSIDE_WATER_SYSTEM, IFC_PIPE_CHOICES_WATER_SYSTEM, HOUSE_IDS.plumbing.water, ...SERVICE_COORDINATION_WATER, ...SERVICE_NETWORKS_WATER] } } },
     },
     { type: "create_view", viewId: "view-sched-plumb", name: "Plumbing Fixture Schedule", viewType: "schedule", props: { discipline: "plumbing", scheduleV2: plumbingScheduleDef } },
     { type: "create_view", viewId: "view-sched-wh", name: "Water Heater Schedule", viewType: "schedule", props: { discipline: "plumbing", browserGroup: "Plumbing / Domestic Water", scheduleV2: waterHeaterScheduleDef } },
@@ -8994,6 +9010,8 @@ function buildShowcase(modelId: string): ModelState {
   }]);
 
   m = runCmds(m, [roomTrimNote(m)]);
+  // P-131: the east roof's own drain and scupper, checked against the roof.
+  m = runCmds(m, showcaseRoofDrainage());
   m = runCmds(m, showcaseInverseTrigAngleSheet());
   m = runCmds(m, showcaseSavedSliderSheet());
   // G-441: parts people use while walking: a trampoline, a panelboard, and a button that opens a gate.
@@ -9141,6 +9159,12 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseWoodEngineering());
   m = runCmds(m, showcaseWoodEngineeringChecks(m));
   m = runCmds(m, showcaseWoodEngineeringSheets(m));
+  // S-646 to S-648: roofs of two pitches, a curved and a sloped floor, and a raked wall with a dormer on the rafters.
+  m = runCmds(m, showcaseComplexFraming());
+  m = runCmds(m, showcaseComplexFramingSheets(m));
+  // S-649 and S-650: whole services moved past wood framing together, and services measured by their real shape.
+  m = runCmds(m, showcaseServiceNetworks());
+  m = runCmds(m, showcaseServiceNetworksSheets());
   // S-631: a room framed in cold-formed steel, with one wood wall, checked to AISI S100-16 from stated synthetic loads.
   m = runCmds(m, showcaseSteelFraming());
   m = runCmds(m, showcaseSteelFramingSheet());
@@ -9199,6 +9223,8 @@ function buildShowcase(modelId: string): ModelState {
   // A-501: the model's own materials and envelope assemblies (project records), on a sample pavilion.
   m = runCmds(m, showcaseProjectMaterials());
   m = runCmds(m, showcaseProjectMaterialsSheet(m));
+  // A-1135: boards and tile boxes for the A-501 pavilion, as a live block.
+  m = runCmds(m, showcaseLayerPackages());
   // G-908: a schematic development pro forma worked from a two-building massing (cost.proForma).
   m = runCmds(m, showcaseProFormaMassing());
   m = runCmds(m, showcaseProFormaSheet(m));
@@ -9368,6 +9394,19 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcasePadFootingSheet(m));
   // S-531: concrete stem walls on continuous footings: perimeter, face alignment and a fixed wall; plan, section and 3D.
   m = runCmds(m, showcaseStemWalls());
+  // S-540: the same footing and wall in a section and in scripted details, drawn from graphic styles.
+  m = runCmds(m, showcaseStructuralStyles());
+  // S-542: reinforced details (bars, ties, dowels, grade, elevation markers, callouts) from the reinforcement example.
+  m = runCmds(m, showcaseStructuralReinforcement());
+  // S-536: note leaders that follow a named point of a drawn line: after a split, after a move, and detached on purpose.
+  m = runCmds(m, showcaseLeaderFollows());
+  // S-537: note leaders routed automatically: straight, around another note, after the target moved, beside a leader
+  // placed by hand, and one that can't get past a dimension (reported, still prints).
+  m = runCmds(m, showcaseLeaderRouting());
+  // S-538: notes composed across a view: a heap of notes as dropped beside the same detail composed, a mechanical and a
+  // structural detail composed; a note placed by hand stays put and one caged behind a dimension is reported.
+  m = runCmds(m, showcaseComposition());
+  m = runCmds(m, showcaseCompositionMoves(m));
   // S-541: the typical footing step: the detail drawn from the planner and the same step in the model.
   m = appendShowcaseFootingStep(m);
   // G-909: a sloping bar clears the sleeper and the pipe clears the L. Check the two inner faces separately.
@@ -9550,6 +9589,12 @@ function buildShowcase(modelId: string): ModelState {
   // G-962 (#2261): a duct through a beam, the RFI on both, the determination answering it and the clash accepted citing the RFI, printed as live log blocks.
   m = runCmds(m, showcaseFindingTrace());
   m = runCmds(m, showcaseFindingTraceSheet());
+  // G-465 (#2316): two round return-air ducts whose 12 corners clear the clearance and whose real surface doesn't, read live as a range.
+  {
+    const before = m.elements;
+    m = runCmds(m, showcaseRoundClearance());
+    m = runCmds(m, showcaseRoundClearanceSheet(Object.values(m.elements).filter((el) => !before[el.id] && ["beam", "run_segment", "run_fitting"].includes(String(el.kind))).map((el) => el.id)));
+  }
   // A-1120: a four-bay warehouse from the warehouse starter, and the live trace of which rule or given value set each value.
   {
     const before = m.elements;
@@ -9560,6 +9605,10 @@ function buildShowcase(modelId: string): ModelState {
   m = runCmds(m, showcaseDesignOptionsSheet());
   // G-977: a design value report, a live block reading what two recorded decisions changed each time it is drawn.
   m = runCmds(m, showcaseDesignValueSheet());
+  // M-330: two synthetic utility years against the model's analytical estimate, month by month, as live blocks.
+  m = runCmds(m, showcaseMeasuredEnergySheet());
+  // G-978: design options against the base they start from, a live block that works each option on the model as it stands.
+  m = runCmds(m, showcaseOptionVsBaseSheet());
   m = runCmds(m, showcaseCaseworkRun());
   m = runCmds(m, [showcaseCaseworkNote(m)]);
   // A-1101: window surrounds and install kits on a facade's outside face; neither is outside the building, and a kit in a window's opening meets no wall.
@@ -10360,15 +10409,16 @@ function buildShowcase(modelId: string): ModelState {
   }]);
 
   // Synthetic high-lift door example: its headroom zone catches the duct while
-  // the duct clears each fixed horizontal track by 70 mm vertically.
+  // the duct ends 70 mm inside each fixed horizontal track.
   m = runCmds(m, [
     { type: "create_element_type", typeId: "showcase-ohdoor-high-lift", name: "Synthetic 15 in high-lift sectional door", classId: "arch.sectional_door", forKinds: ["opening"], size: { widthMm: 3000, heightMm: 2400 }, values: {
       "architecture.sectional_track_radius_mm": 381,
+      "architecture.sectional_high_lift_mm": 457,
       "architecture.sectional_lift_type": "high_lift",
       "architecture.sectional_section_count": 4,
       "architecture.sectional_operator": "jackshaft",
       "architecture.keep_out_headroom_mm": 900,
-      "architecture.keep_out_backroom_mm": 2400 - 381,
+      "architecture.keep_out_backroom_mm": Math.ceil(SECTIONAL_TRACK.minimumReturnMm(2400, 381)),
       "architecture.keep_out_sideroom_left_mm": 381,
       "architecture.keep_out_sideroom_right_mm": 381,
       "architecture.keep_out_operator_service_mm": 700,
@@ -10379,16 +10429,16 @@ function buildShowcase(modelId: string): ModelState {
     ...sectionalDoorCommands({ type: "create_hosted", elementId: "showcase-ohdoor-control", kind: "opening", openingType: "door", mark: "OH-2", hostId: "showcase-ohdoor-wall", s: 10000, side: 1, typeId: "showcase-ohdoor-high-lift", size: { widthMm: 3000, heightMm: 2400 } }),
     // Edit the shared type after placement, as a designer would in a schedule.
     { type: "set_element_values", elementIds: ["showcase-ohdoor-high-lift"], values: { "architecture.sectional_section_count": 6 } },
-    { type: "route_run", idPrefix: "showcase-ohdoor-duct", levelId: "L1", domain: "duct", size: { shape: "rect", width: 600, height: 400 }, elevationMm: 3300, insulation: null, system: { id: OVERHEAD_DOOR_SUPPLY_SYSTEM, kind: "supply_air", name: "Supply air" }, points: [pt(104300, 51000), pt(107700, 51000)] },
+    { type: "route_run", idPrefix: "showcase-ohdoor-duct", levelId: "L1", domain: "duct", size: { shape: "rect", width: 600, height: 400 }, elevationMm: 3300, insulation: null, system: { id: OVERHEAD_DOOR_SUPPLY_SYSTEM, kind: "supply_air", name: "Supply air" }, points: [pt(104570, 51000), pt(107430, 51000)] },
     // A coordination plan must show the overhead run. The architectural
-    // floor-plan template deliberately hides it. Cut through the right track.
+    // floor-plan template deliberately hides it. Cut through the duct close to the right track.
     { type: "create_view", viewId: "view-ohdoor-high-lift", name: "Overhead duct at door OH-1", viewType: "floor_plan",
       crop: { min: pt(103700, 48100), max: pt(112300, 54300) },
       props: { level: "Level 1", scale: 24, discipline: "mechanical", viewTopMm: 5000, cutHeightMm: 1200, visualStyle: "hidden_line" } },
-    { type: "create_view", viewId: "view-ohdoor-track-section", name: "OH-1 • Section through the track", viewType: "section",
+    { type: "create_view", viewId: "view-ohdoor-track-section", name: "OH-1 • Section near the track", viewType: "section",
       crop: { min: pt(0, -300), max: pt(4000, 4400) },
       props: { scale: 12, discipline: "mechanical",
-        section: { start: pt(107525, 49500), end: pt(107525, 53500), direction: 1, depthMm: 450, referencingViewId: "view-ohdoor-high-lift" } } },
+        section: { start: pt(107400, 49500), end: pt(107400, 53500), direction: 1, depthMm: 450, referencingViewId: "view-ohdoor-high-lift" } } },
     { type: "create_view", viewId: "view-ohdoor-panels", name: "OH-1 and OH-2 after shared type edit", viewType: "elevation",
       crop: { min: pt(0, -150), max: pt(8600, 2850) },
       props: { scale: 32, discipline: "architecture",
@@ -10399,13 +10449,13 @@ function buildShowcase(modelId: string): ModelState {
     { type: "place_viewport", viewportId: "vp-ohdoor-panels", sheetId: "sheet-a109", viewId: "view-ohdoor-panels", center: { x: 207, y: 85 } },
     { type: "create_text_note", itemId: "note-ohdoor-high-lift", ownerId: "sheet-a109", at: { x: 55, y: 488 }, width: 300, textSize: 4, paragraphs: [
       { runs: [{ text: "OH-1   /   SUPPLY DUCT IN THE HEADROOM ZONE", bold: true }] },
-      { runs: [{ text: "The 600 × 400 mm duct clears the track by 70 mm but extends 200 mm into the reserved headroom. Coordinate the route before installation." }] },
-      { runs: [{ text: "Illustrative dimensions. Verify track geometry and required clearances with the selected manufacturer." }] },
+      { runs: [{ text: "The 2860 mm duct ends 70 mm inside each track but intrudes 200 mm into headroom. Moving panels hit the duct." }] },
+      { runs: [{ text: "Try The Garage script with 457 mm illustrative lift. Verify track geometry with the manufacturer." }] },
     ] },
     { type: "create_text_note", itemId: "note-ohdoor-levels", ownerId: "sheet-a109", at: { x: 430, y: 488 }, width: 270, textSize: 4, paragraphs: [
       { runs: [{ text: "OH-1 AND OH-2   /   TYPE EDIT FROM 4 TO 6 PANELS", bold: true }] },
       { runs: [{ text: "Headroom limit   3300 mm     /     Bottom of duct   3100 mm" }] },
-      { runs: [{ text: "Top of track   3030 mm     /     Door head   2400 mm" }] },
+      { runs: [{ text: "Top of track   3275.5 mm     /     Door head   2400 mm" }] },
       { runs: [{ text: "Both doors are 3000 × 2400 mm. OH-1 has 40 mm left, 75 mm right and 90 mm head lining. OH-2 fits its opening without lining." }] },
     ] },
   ]);
@@ -10465,6 +10515,8 @@ function buildShowcase(modelId: string): ModelState {
   // Sheet G-980: the questions as the BCF 3.0 topics the bcf export writes, read from the questions each time it prints.
   m = runCmds(m, showcaseBcfTopicsSheet());
   m = runCmds(m, showcaseCo2Control(m));
+  // G-012: the campus's live design metrics (area by use and level, counts), read from the model each time it prints.
+  m = runCmds(m, showcaseDesignMetricsSheet());
   // G-466 (#2317): a grouped schedule row with one locked marker; editing the row changes the other two.
   m = runCmds(m, showcaseGroupedRowLocksSheet());
   // A-1125 (#2292): Level 1's rooms in a live daylight study, with the rooms it can't study and why.

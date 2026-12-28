@@ -1,4 +1,4 @@
-import { elementsOfKind, meshFileBodies, meshFileDigestsIn, PLAY_MODEL_ID, setOpenModel, type ModelState } from '@permitzip/bim-kernel'
+import { elementsOfKind, meshFileBodies, PLAY_MODEL_ID, setOpenModel, shapeFileDigestsIn, type ModelState } from '@permitzip/bim-kernel'
 
 /** Asks the server for one mesh file, by its digest. */
 export type GuestMeshFile = (digest: string, signal: AbortSignal) => Promise<Response>
@@ -36,7 +36,7 @@ export class GuestShapes {
   /** The building as it is now. It has just been drawn, with every shape that had arrived. */
   building({ elements }: ModelState): void {
     this.undrawnSince = null
-    this.wanted = new Set(elementsOfKind(elements, 'part_type').flatMap((el) => meshFileDigestsIn(el.definition)))
+    this.wanted = new Set(elementsOfKind(elements, 'part_type').flatMap((el) => shapeFileDigestsIn(el.definition)))
     void this.load()
   }
 
@@ -50,6 +50,13 @@ export class GuestShapes {
   again(): void {
     this.tries.clear()
     void this.load()
+  }
+
+  /** A part's detailed look. The viewer asks for one at a time, when they come near. */
+  async look(digest: string): Promise<Uint8Array | null> {
+    const answer = await this.ask(digest, this.closing.signal)
+    if (!answer.ok) throw new Error(`the server answered ${answer.status}`)
+    return new Uint8Array(await answer.arrayBuffer())
   }
 
   dispose(): void {

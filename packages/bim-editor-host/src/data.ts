@@ -184,6 +184,12 @@ export interface EditorIfcExportPort {
 export interface EditorIfcImportPort {
   state(input: { readonly projectId: string; readonly referenceId: string }, options: EditorRequestOptions): Promise<EditorDataAnswer>
   start(input: { readonly projectId: string; readonly referenceId: string; readonly body: unknown }): Promise<EditorDataAnswer>
+  /**
+   * What `start` would convert now and what would stay linked, without making a branch. Body in: `{ agreementVersion }`.
+   * Answers as `start` does; `progress` and `stop` take its run, which ends with a report and no `branchId`.
+   * Absent: this host can't preview, and the editor doesn't offer it.
+   */
+  preview?(input: { readonly projectId: string; readonly referenceId: string; readonly body: unknown }): Promise<EditorDataAnswer>
   progress(input: { readonly projectId: string; readonly referenceId: string; readonly runId: string; readonly jobId: string }): Promise<EditorDataAnswer>
   /** Body: `{ ok }`. */
   stop(input: { readonly projectId: string; readonly referenceId: string; readonly runId: string }): Promise<EditorDataAnswer>

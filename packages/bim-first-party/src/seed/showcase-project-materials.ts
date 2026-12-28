@@ -30,7 +30,7 @@ import {
  * the example saves over them in place.
  */
 const IN = 25.4;
-const GROUP = "group-a501-project-materials";
+export const PAVILION_GROUP = "group-a501-project-materials";
 const VIEW = "view-a501-project-materials-3d";
 const PLAN = "view-a501-project-materials-plan";
 const SHEET = "sheet-a501-project-materials";
@@ -130,7 +130,8 @@ const LAYER_SETS: readonly { id: string; name: string; layers: readonly Layer[] 
 const thickness = (id: string) => Math.round((LAYER_SETS.find((s) => s.id === id)?.layers ?? []).reduce((t, l) => t + l.thicknessMm, 0));
 
 // South of the A-1080 parking deck, clear of the campus and of every other witness.
-const placed = (xM: number, yM: number) => ({ x: Math.round(305_000 + xM * 1000), y: Math.round(-282_000 + yM * 1000) });
+/** Plan metres from the pavilion's south-west corner. */
+export const placed = (xM: number, yM: number) => ({ x: Math.round(305_000 + xM * 1000), y: Math.round(-282_000 + yM * 1000) });
 /** Level 1 to Level 2 (12'-0"): the walls stop under the roof, which sits on Level 2. */
 const WALL_H = Math.round(144 * IN);
 
@@ -148,7 +149,7 @@ export function showcaseProjectMaterials(): readonly Command[] {
   const cmds: Command[] = [
     ...MATERIALS.map((entry): Command => ({ type: "save_catalog_entry", entry: { type: "material", ...entry } })),
     ...LAYER_SETS.map((s): Command => ({ type: "save_catalog_entry", entry: { type: "material_layer_set", ...s, layers: [...s.layers], provenance: CREDIT } })),
-    { type: "create_group", groupId: GROUP, name: "A-501 Material Sample Pavilion", description: "A sample pavilion built from the model's own materials and assemblies, shown only on A-501.", defaultVisibility: "hide" },
+    { type: "create_group", groupId: PAVILION_GROUP, name: "A-501 Material Sample Pavilion", description: "A sample pavilion built from the model's own materials and assemblies, shown only on A-501.", defaultVisibility: "hide" },
   ];
   for (const w of WALLS) {
     ids.push(w.id);
@@ -180,7 +181,7 @@ export function showcaseProjectMaterials(): readonly Command[] {
       size: { thicknessMm: 150 },
       values: { "material.id": "project.pool_plaster", mark: "REFLECTING POOL" },
     },
-    { type: "assign_elements_to_group", groupId: GROUP, ids },
+    { type: "assign_elements_to_group", groupId: PAVILION_GROUP, ids },
     {
       type: "create_3d_view", viewId: VIEW, name: "3D Realistic — A-501 Material Sample Pavilion", projection: "perspective", lookFrom: "south_east", fovDeg: 40,
       // The pavilion, its terrace and the sunken pool: from under the pool's floor to the top of the roof.
@@ -189,13 +190,13 @@ export function showcaseProjectMaterials(): readonly Command[] {
     {
       type: "set_view_properties", viewId: VIEW,
       props: {
-        discipline: "architecture", visualStyle: "realistic", detailLevel: "fine", groupDisplay: { [GROUP]: "show" },
+        discipline: "architecture", visualStyle: "realistic", detailLevel: "fine", groupDisplay: { [PAVILION_GROUP]: "show" },
         atmosphere: { lightingPreset: "afternoon", useSolarTime: true, localTimeHours: 16.5, dayOfYear: 172, hdriMode: "golden_hour", hdriAsBackground: true, exposureOffset: 0.1 },
       },
     },    {
       type: "create_view", viewId: PLAN, name: "A-501 Material Sample Pavilion plan", viewType: "floor_plan",
       crop: { min: placed(-2, -4), max: placed(18, 8) },
-      props: { level: "Level 1", discipline: "architecture", scale: 192, detailLevel: "fine", groupDisplay: { [GROUP]: "show" } },
+      props: { level: "Level 1", discipline: "architecture", scale: 192, detailLevel: "fine", groupDisplay: { [PAVILION_GROUP]: "show" } },
     },
   );
   return cmds;

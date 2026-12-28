@@ -5,8 +5,10 @@
  * 4,000 solids: the viewer draws the file for whoever is near, and everything
  * else about the part stays as it was.
  */
+import { createHash } from "node:crypto";
 import * as THREE from "three";
-import { asElementId, type BimElement, type ModelState, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { asElementId, type BimElement, type ModelState, type PartTypeDefinition, type PartVisualAsset } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { SITE_LAYOUT_PART_TYPES } from "@permitzip/bim-pack-civil";
 import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
@@ -28,9 +30,9 @@ const list = (name: string) => new Float32Array(box.getAttribute(name).array);
 const uri = assets.glbToDataUri(assets.buildProceduralGlb([{ name: "body", positions: list("position"), normals: list("normal"), indices: new Uint32Array(box.index?.array ?? []), material: { name: "paint", baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 1 } }]));
 
 /** Two parts of `definition` by the way in, 3 m apart, and thousands far off. */
-function building(definition: PartTypeDefinition): ModelState {
+function building(definition: PartTypeDefinition, look: PartVisualAsset = { format: "glb", uri }): ModelState {
   const m = twoLevels("files"), core = { version: 1, authoredRev: {} };
-  const type = { ...core, id: "kind", kind: "part_type", definition: { ...definition, visualAsset: { format: "glb", uri } } };
+  const type = { ...core, id: "kind", kind: "part_type", definition: { ...definition, visualAsset: look } };
   const parts = Array.from({ length: 2 + FAR }, (_, i) => ({
     ...core, id: `p${i}`, kind: "part", typeId: "kind", levelId: "L1", partition: { level: "L1" }, offsetMm: 0, rotationDeg: 0, mark: "", values: {},
     position: i < 2 ? { x: i * 3000, y: 0 } : { x: 200_000 + (i % 50) * 2000, y: Math.floor(i / 50) * 2000 },
@@ -38,7 +40,7 @@ function building(definition: PartTypeDefinition): ModelState {
   return { ...m.head, elements: { ...m.head.elements, ...Object.fromEntries([type, ...parts].map((el) => [el.id, el as unknown as BimElement])) } };
 }
 
-function viewer(definition: PartTypeDefinition = bollard, visualStyle = "realistic") {
+function viewer(definition: PartTypeDefinition = bollard, visualStyle = "realistic", kept?: { readonly look: PartVisualAsset; readonly files: assets.VisualFiles }) {
   const view = Object.create(ModelViewer3D.prototype) as ModelViewer3D, nativeRoot = new THREE.Group(), noop = () => undefined, material = new THREE.MeshStandardMaterial();
   Object.assign(view, {
     nativeRoot, selectedRoot: new THREE.Group(), groupRoot: new THREE.Group(), travelGhostRoot: new THREE.Group(), mode: "3d", visualStyle,
@@ -46,11 +48,11 @@ function viewer(definition: PartTypeDefinition = bollard, visualStyle = "realist
     material: () => material, assetFinish: () => undefined, palette: new ViewerPalette(), referencePickRoot: new THREE.Group(), focusSavedMaterials: new Map(),
     elevations: DEFAULT_ELEVATIONS, hiddenGroups: new Set(), hiddenElements: new Set(), fragments: { update: noop },
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop, invalidateShadows: noop, refreshOrbitFallback: noop,
-    fileReady: () => true, visualAssetModulePromise: Promise.resolve(assets), visualAssetManager: new assets.VisualAssetManager(),
+    options: { visualFiles: kept?.files }, fileReady: () => true, visualAssetModulePromise: Promise.resolve(assets), visualAssetManager: new assets.VisualAssetManager(undefined, undefined, kept?.files),
   });
   const files = new NearFiles(view["fileHost"]());
   Object.assign(view, { nearFiles: files });
-  const model = building(definition);
+  const model = building(definition, kept?.look);
   view.setAuthored(model);
   const eye = new THREE.PerspectiveCamera();
   eye.position.set(1, 1.6, 2);
@@ -81,6 +83,34 @@ it("draws the files of what is near, and the plain bodies of the rest, in as few
   eye.position.x = 60;
   await look();
   expect([shown(), plain("p0"), plain("p1")]).toEqual([0, true, true]);
+});
+
+it("asks for a file that is kept with the model only once somebody comes near", async () => {
+  const bytes = new Uint8Array(Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64")), read = jest.fn(async () => bytes);
+  const { look, plain, shown, eye } = viewer(bollard, "realistic", { files: { keptOnly: true, has: () => true, read }, look: { format: "glb", uri: "stored:", digest: `sha384:${createHash("sha384").update(bytes).digest("hex")}` } });
+  eye.position.x = 60;
+  await look();
+  expect([read.mock.calls.length, shown(), plain("p0")]).toEqual([0, 0, true]);
+  eye.position.x = 1;
+  await look();
+  await look();
+  expect([read.mock.calls.length, shown(), plain("p0"), plain("p2")]).toEqual([1, 2, false, true]);
+});
+
+it("shows the model's own copy in an open page once there is one, in place of what is at the address", async () => {
+  const bytes = new Uint8Array(Buffer.from(uri.slice(uri.indexOf(",") + 1), "base64")), look = { format: "glb" as const, uri: "/other.glb", digest: `sha384:${createHash("sha384").update(bytes).digest("hex")}` };
+  const other = new THREE.Group().add(new THREE.Mesh(new THREE.SphereGeometry()));
+  jest.spyOn(GLTFLoader.prototype, "load").mockImplementation((_uri, done) => { (done as (gltf: unknown) => void)({ scene: other }); });
+  let there = false;
+  const { view, model, look: walk, shown, files } = viewer(bollard, "realistic", { look, files: { has: () => there, read: async () => bytes } });
+  const corners = () => files.group.children.map((mesh) => (mesh as THREE.InstancedMesh).geometry.getAttribute("position").count);
+  await walk();
+  expect([shown(), corners()]).toEqual([2, [new THREE.SphereGeometry().getAttribute("position").count]]);
+  there = true;
+  view.setAuthored(model);
+  await walk();
+  await walk();
+  expect([shown(), corners()]).toEqual([2, [24]]);
 });
 
 it("leaves another style and a plant that grows its own leaves as they were", async () => {

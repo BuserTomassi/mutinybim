@@ -117,6 +117,9 @@ describe("a truss analysis", () => {
     const x = (c: "W" | "R", downLb: number) => ({ set: "s", joint: "A", case: c, downLb, rightLb: 0 });
     expect(trussBearingCases({ reactions: [x("W", -100)] }, "s")).toEqual({ A: [{ case: "wind_up", verticalN: -444.8 }] });
     expect(trussBearingCases({ reactions: [x("W", 100)] }, "s")).toEqual({ A: [{ case: "wind_down", verticalN: 444.8 }] });
+    const named = trussBearingCases({ reactions: [{ ...x("W", 100), joint: "__proto__" }] }, "s");
+    expect(Object.getPrototypeOf(named)).toBeNull();
+    expect(named).toHaveProperty(["__proto__"], [{ case: "wind_down", verticalN: 444.8 }]);
     expect(trussBearingCases({ reactions: [x("R", 100)] }, "s")).toHaveProperty("refused");
   });
 });

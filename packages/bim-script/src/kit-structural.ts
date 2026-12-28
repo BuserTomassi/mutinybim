@@ -12,14 +12,15 @@ import { connectors } from "./kit-connectors";
 import { fireBlocking } from "./kit-fire-blocking";
 import { wallBracing } from "./kit-wall-bracing";
 import { framingCuts } from "./kit-framing-cuts";
+import { serviceNetworks } from "./kit-service-networks";
 import { serviceRoutes } from "./kit-service-routes";
 import { woodOrder } from "./kit-wood-order";
+import { foundationDepth } from "./kit-foundation-depth";
+import { foundationLayout } from "./kit-foundation-layout";
 import { lumberOrder } from "./kit-lumber-order";
 import { woodEngineering } from "./kit-wood-engineering";
 import { woodPurchase } from "./kit-wood-purchase";
 import { woodHouse } from "./kit-wood-house";
-import { foundationDepth } from "./kit-foundation-depth";
-import { foundationLayout } from "./kit-foundation-layout";
 import { masonry } from "./kit-masonry";
 import { steelFraming } from "./kit-steel-framing";
 import { steelDecks } from "./kit-steel-deck";
@@ -234,4 +235,4 @@ function equipmentMass(ctx: ScriptContext, partId: string): Measure | null {
 }
 
 /** Structural script kit. Reads are subject to the script's declared model slice. */
-export const structural = Object.freeze({ loadCriteria, simpleBeamFromCriteria, equipmentMass, equipmentWeight, ...padFooting, ...woodHouse, ...woodPurchase, ...woodEngineering, ...wallFraming, ...woodDesign, ...woodMembers, ...woodProducts, ...floorFraming, ...roofFraming, ...gravityTransfer, ...lateralSystem, ...connectors, ...fireBlocking, ...lumberOrder, ...wallBracing, ...framingCuts, ...serviceRoutes, ...woodOrder, ...houseFraming, ...steelFraming, ...steelDecks, ...foundationLayout, ...foundationDepth, ...masonry });
+export const structural = Object.freeze({ loadCriteria, simpleBeamFromCriteria, equipmentMass, equipmentWeight, ...padFooting, ...serviceNetworks, ...woodHouse, ...woodPurchase, ...woodEngineering, ...wallFraming, ...woodDesign, ...woodMembers, ...woodProducts, ...floorFraming, ...roofFraming, ...gravityTransfer, ...lateralSystem, ...connectors, ...fireBlocking, ...lumberOrder, ...wallBracing, ...framingCuts, ...serviceRoutes, ...woodOrder, ...houseFraming, ...steelFraming, ...steelDecks, ...foundationLayout, ...foundationDepth, ...masonry });

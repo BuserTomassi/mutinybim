@@ -46,6 +46,64 @@ export interface Convex {
    * nothing was cut): what an overlap that crosses this piece is measured on.
    */
   readonly uncut?: Convex;
+  /**
+   * How far the real surface can stand outside these points (mm): a round or
+   * oval section is drawn by corners on its curve, so its flat sides fall
+   * short of it. Absent: the points are the surface.
+   */
+  readonly facetMm?: number;
+  /** With `facetMm`: a piece that surely holds the real surface, when one is known. A gap measured on it is the least the real gap can be. */
+  readonly outer?: Convex;
+}
+
+/** The most any piece of a body falls short of its real surface (`Convex.facetMm`). */
+export function facetDepthMm(pieces: readonly Convex[]): number {
+  let most = 0;
+  for (const p of pieces) if (p.facetMm !== undefined && p.facetMm > most) most = p.facetMm;
+  return most;
+}
+
+/**
+ * Two bodies' gap read against a clearance. The pieces of a round or oval
+ * section sit inside its real surface, so a measured gap is only the most it
+ * can be: the real gap is between `leastMm` and `gapMm`. Gaps are measured
+ * out past the clearance by both bodies' facet depth, so a pair just clear on
+ * its corners still gets a least gap.
+ */
+export type ClearanceGap = { readonly kind: "overlap" } | { readonly kind: "gap"; readonly gapMm: number; readonly leastMm: number };
+
+export function clearanceGap(a: readonly Convex[], b: readonly Convex[], clearanceMm: number): ClearanceGap {
+  // The sampled flats can be apart even when the actual barrels meet.
+  const hit = straightRunOverlap(a, b);
+  if (hit?.kind === "overlap") return hit.depthMm > 0 ? { kind: "overlap" } : { kind: "gap", gapMm: 0, leastMm: 0 };
+  const slack = facetDepthMm(a) + facetDepthMm(b);
+  const m = measurePair(a, b, clearanceMm + slack + 1, "intersection", 0);
+  if (m.kind === "overlap") return { kind: "overlap" };
+  return { kind: "gap", gapMm: m.gapMm, leastMm: leastGapMm(a, b, m.gapMm, clearanceMm, slack) };
+}
+
+/** The pieces that surely hold the real surfaces: each piece's `outer`, or the piece itself when it is exact. Null when a curved piece has no `outer`. */
+export function outerPieces(pieces: readonly Convex[]): readonly Convex[] | null {
+  if (pieces.some((p) => (p.facetMm ?? 0) > 0 && !p.outer)) return null;
+  return pieces.some((p) => p.outer) ? pieces.map((p) => p.outer ?? p) : pieces;
+}
+
+/**
+ * The least the real gap can be, given `gapMm` measured on sampled corners
+ * and the bodies' total facet depth `slack`. It only needs to be read
+ * closely where it decides the clearance: there it is measured again on the
+ * pieces that surely hold the real surfaces. `measure` reads such a pair (a
+ * slab with cutouts needs its own reading); it defaults to `measurePair`.
+ */
+export function leastGapMm(a: readonly Convex[], b: readonly Convex[], gapMm: number, clearanceMm: number, slack: number,
+  measure: (a: readonly Convex[], b: readonly Convex[], farMm: number) => PairMeasure = (x, y, far) => measurePair(x, y, far, "intersection", 0)): number {
+  const rough = Math.max(0, gapMm - slack);
+  // A gap a few nanometres short of the clearance is read as at it: callers allow that much for round-off.
+  if (slack <= 0 || rough >= clearanceMm || gapMm < clearanceMm - 1e-6) return rough;
+  const oa = outerPieces(a), ob = outerPieces(b);
+  if (!oa || !ob) return rough;
+  const held = measure(oa, ob, clearanceMm + 1);
+  return held.kind === "overlap" ? rough : Math.max(rough, Math.min(gapMm, held.gapMm));
 }
 
 /** All that clipping a convex piece reads: its corners, and how they join. */
@@ -685,6 +743,14 @@ export function piecesTouch(a: readonly Convex[], b: readonly Convex[], toleranc
 
 /** `atLeast`: the bodies are proved to be this deep, and may be deeper. */
 export type PairMeasure = { readonly kind: "overlap"; readonly depthMm: number; readonly atLeast?: true } | { readonly kind: "gap"; readonly gapMm: number };
+
+/** Shared by clash inspection and clearance readings. A single cylinder must describe each whole body. */
+export function straightRunOverlap(a: readonly Convex[], b: readonly Convex[]): PairMeasure | undefined {
+  if (a.length === 1 && b.length === 1 && a[0]?.cylinder && b[0]?.cylinder) {
+    return cylinderOverlap(a[0].cylinder, b[0].cylinder);
+  }
+  return undefined;
+}
 
 /** Two finite straight cylinders, after any end cuts. Keep using the sampled
  * pieces for positive clearances, skew axes and crossings near both ends. */

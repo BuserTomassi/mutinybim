@@ -113,6 +113,25 @@ describe("routes.suggestConduit", () => {
     expect((await suggest(near, { clearance: mm(50) })).suggestions[0]).toMatchObject({ rank: 1, bends: 0 });
   });
 
+  it("keeps a linked column within the clearance of the conduit's round outside, not of its 12 flat sides", async () => {
+    // The column's nearest edge is (y 110, z 2732): hypot(110, 32) - 1.163 in. x 25.4 / 2 = 99.79 mm from the
+    // conduit's outside. The 12-sided section the gap is measured on stays over 100 mm away.
+    const linkTo = (y: number): LinkedSurfaceSource => ({ modelId: "arch", label: "Architecture", elements: [
+      { globalId: "gC", name: "Column", ifcClass: "IFCCOLUMN", kind: "column", box: [2800, y, 2732, 3200, 500, 3600] },
+    ] });
+    expect(Math.hypot(110, 32) - OD / 2).toBeCloseTo(99.79, 2);
+    const r = await suggest(build([]), { maxBends: 0 }, [linkTo(110)]);
+    expect(r.suggestions).toEqual([]);
+    const near = r.rejected[0]?.near[0];
+    expect(near).toMatchObject({ id: "gC", linkedModelId: "arch" });
+    expect(inMm(near?.gap)).toBeGreaterThan(100);
+    expect(inMm(near?.leastGap)).toBeLessThanOrEqual(99.8);
+    expect(r.rejected[0]?.reasons.join(" ")).toMatch(/may be 3\.9\d*" to 3\.9\d*" from it/);
+    // 1 mm further out the least it can be clears 100 mm, and the direct route is suggested.
+    const clear = await suggest(build([]), { maxBends: 0 }, [linkTo(111)]);
+    expect(clear.suggestions).toMatchObject([{ status: "clear", bends: 0 }]);
+  });
+
   it("never calls a route clear past something it can't measure", async () => {
     const model = build([column("C1", 3000, 0)]);
     const lost = { ...model.elements["C1"], id: "P1", kind: "part", typeId: "gone", levelId: "L1", offsetMm: 0, position: { x: 3000, y: 0 }, rotationDeg: 0, values: {} } as unknown as ModelState["elements"][string];

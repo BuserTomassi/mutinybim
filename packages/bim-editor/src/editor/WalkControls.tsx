@@ -34,7 +34,7 @@ export function WalkControls({ flying, abilities, onPoint, light = 'none', behin
       {!hidden && (
         <>
           <span><strong>{GAME_WALK_HELP.move}</strong> Move</span>
-          <span><strong>Move pointer or swipe</strong> Look</span>
+          <span><strong>{GAME_WALK_HELP.look}, pointer or swipe</strong> Look</span>
           <span><strong>Click</strong> Lock cursor</span>
           <span><strong>Pinch</strong> Zoom</span>
           {changeSpeed && <span><strong>Wheel</strong> Speed</span>}
@@ -46,7 +46,7 @@ export function WalkControls({ flying, abilities, onPoint, light = 'none', behin
               {sprint && <span><strong>{GAME_WALK_HELP.sprint}</strong> Sprint</span>}
             </>
           )}
-          <span><strong>{WALK_LETTERS.up}</strong> Use</span>
+          <span><strong>{WALK_LETTERS.up}</strong> {flying ? 'Use, when offered' : 'Use'}</span>
           <span><strong>{GAME_WALK_HELP.crouch}</strong> Crouch</span>
           <span><strong>{WALK_LETTERS.point}</strong> Point</span>
           {light !== 'none' && <span><strong>{WALK_LIGHT_KEY.label}</strong> Flashlight {light}</span>}

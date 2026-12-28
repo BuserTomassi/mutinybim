@@ -39,6 +39,7 @@ draftingCadStandards = drafting:cad_standards
 draftingCallouts = drafting:callouts
 draftingComponentOptions = drafting:component_options
 draftingDetailSource = drafting:detail_source
+draftingGraphicStyles = drafting:graphic_styles
 draftingLineColour = drafting:line_colour
 elementTypes = elements:types
 elementsCeilings = elements:ceilings
@@ -62,6 +63,7 @@ historyRevisionReads = history:revision_reads
 historyUndoReads = history:undo_reads
 kindsAddonOwned = kinds:addon_owned
 kindsAddonShapes = kinds:addon_shapes
+leaderRouting = annotation:leader_routing
 levelsBuildingStory = levels:building-story
 levelsStarter = levels:starter
 libraryAddonRows = library:addon_rows
@@ -76,6 +78,7 @@ materialsPaint2 = materials:paint_2
 meetings = presence:meetings
 modelPerformanceData = organization:performance_data_1
 modelWriteAccess = model:write_access
+noteLeaderRefs = annotation:leader_refs
 organizationElementLocks = organization:element_locks
 organizationSetup = organization:setup
 packsOutsidePins = packs:outside_pins
@@ -212,6 +215,8 @@ actors:provider
 analysis:results
 annotation:dimension_fixed_units
 annotation:dimension_text
+annotation:leader_refs
+annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
 annotation:tag_slope_arrow
@@ -242,6 +247,7 @@ drafting:cad_standards
 drafting:callouts
 drafting:component_options
 drafting:detail_source
+drafting:graphic_styles
 drafting:line_colour
 elements:ceilings
 elements:core
@@ -394,6 +400,8 @@ actors:provider
 analysis:results
 annotation:dimension_fixed_units
 annotation:dimension_text
+annotation:leader_refs
+annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
 annotation:tag_slope_arrow
@@ -425,6 +433,7 @@ drafting:cad_standards
 drafting:callouts
 drafting:component_options
 drafting:detail_source
+drafting:graphic_styles
 drafting:line_colour
 elements:ceilings
 elements:core

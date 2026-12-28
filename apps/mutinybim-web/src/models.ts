@@ -6,7 +6,8 @@
  * branch with its own edits, and every saved version. It is read back when
  * the model is next opened, so all of it survives a restart. A model nobody
  * uses is let go once its file holds everything, and opened again when asked for
- * (open-models.ts has the limits).
+ * (open-models.ts has the limits). Lists read a small record kept beside the file
+ * (model-summary.ts), never the model.
  *
  * "Saved" means "in that file". Other people see an edit at once; its author
  * is answered, and pages are told its revision is durable, only when the
@@ -24,9 +25,11 @@ import type { Db } from "./db";
 import { HostedMerges, type BranchChecks, type MergeRecords } from "./hosted-merges";
 import { ModelFileBytes, writeParts } from "./model-file-bytes";
 import { largeModelFile, type LargeModelFile } from "./model-file-size";
-import { readModelFile } from "./model-file-read";
+import { FILE_FORMAT, isModelFile, isModelState, readModelFile, type ModelFile } from "./model-file-read";
+import { fileStamp, ModelRecords, sameStamp, summarize, type ModelSummary, type SummaryOfFile } from "./model-summary";
 import { inMiB, ModelsBusy, OPEN_MODEL_LIMITS, type OpenModelLimits } from "./open-models";
 import { adoptStarterTemplate } from "./starter-template";
+import { SummaryReader } from "./summary-reader";
 import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, timedWork, type ModelState } from "@permitzip/bim-kernel";
 import { lineageChain, lineageModelId, lineageRole, mergeTarget, type Lineage } from "@permitzip/bim-kernel/lineages";
 import { FIRST_PARTY_ADDONS } from "@permitzip/bim-first-party";
@@ -121,15 +124,6 @@ export function previewsOfStarters(): readonly StarterPreview[] {
 /** Available in every model on this host. These are not starter-specific model pins. */
 export const HOST_STARTER_ADDONS = FIRST_PARTY_ADDONS.map(({ manifest: { id, name, version } }) => ({ id, name, version }));
 
-/** The file's shape. A bare model (the first files this app wrote) still opens, with no branches or history. */
-const FILE_FORMAT = "mutinybim-web/model@2";
-interface ModelFile {
-  readonly format: typeof FILE_FORMAT;
-  readonly host: InMemoryHostSnapshot;
-  readonly privateCopyShares?: unknown;
-  readonly mergeRecords?: MergeRecords;
-}
-
 export type CopyShareCapability = "read" | "edit";
 
 interface CopyShare extends LineageGrantRecord {
@@ -153,34 +147,6 @@ function readCopyShares(raw: unknown): readonly CopyShare[] {
       || (row.capability !== "read" && row.capability !== "edit")) return [];
     return [{ lineageId: row.lineageId, userId: row.userId, grantedBy: row.grantedBy, capability: row.capability }];
   }) : [];
-}
-
-function isModelFile(value: unknown): value is ModelFile {
-  if (typeof value !== "object" || value === null || !("format" in value) || value.format !== FILE_FORMAT || !("host" in value)) return false;
-  const host = value.host;
-  return typeof host === "object" && host !== null && "main" in host && "registry" in host && "copies" in host && typeof host.main === "object" && host.main !== null && "head" in host.main && isModelState(host.main.head);
-}
-
-function isModelState(value: unknown): value is ModelState {
-  return typeof value === "object" && value !== null && "modelId" in value && typeof value.modelId === "string" && "elements" in value && typeof value.elements === "object" && "revision" in value && typeof value.revision === "number";
-}
-
-export interface ModelSummary {
-  readonly revision: number;
-  readonly elements: number;
-  readonly byKind: Readonly<Record<string, number>>;
-  readonly levels: readonly string[];
-  readonly connections: number;
-}
-
-export function summarize(model: ModelState): ModelSummary {
-  const byKind: Record<string, number> = {};
-  const levels: string[] = [];
-  for (const element of Object.values(model.elements)) {
-    byKind[element.kind] = (byKind[element.kind] ?? 0) + 1;
-    if (element.kind === "level" && "name" in element && typeof element.name === "string") levels.push(element.name);
-  }
-  return { revision: model.revision, elements: Object.keys(model.elements).length, byKind, levels, connections: model.connections.length };
 }
 
 /** Writes a model's file so that a reader has the old file or the new one, never part of one. */
@@ -352,8 +318,11 @@ export class ModelStore {
    * and closing one can't race an edit: it is read from its file again only when nothing can reach it any more.
    */
   private readonly letGo = new Map<string, WeakRef<Open>>();
-  /** What lists ask about models that aren't open, each as its file was when it was let go. */
-  private readonly summaries = new Map<string, { readonly stamp: BigIntStats; readonly summary: ModelSummary }>();
+  /** What lists ask about models that aren't open, each with the file it was made from: here, and beside the models for after a restart. */
+  private readonly summaries = new Map<string, SummaryOfFile>();
+  private readonly records: ModelRecords;
+  private readonly summaryReader = new SummaryReader();
+  private readonly summarizing = new Map<string, Promise<SummaryOfFile>>();
   /** Files are read one at a time, large ones in a line of their own: after a restart everyone is back at once, and the text of all of them doesn't fit. */
   private readonly reading: Record<"large" | "small", Promise<void>> = { large: Promise.resolve(), small: Promise.resolve() };
   private checking: NodeJS.Timeout | undefined;
@@ -375,6 +344,7 @@ export class ModelStore {
     limits: Partial<OpenModelLimits> = {},
   ) {
     this.limits = { ...OPEN_MODEL_LIMITS, ...limits };
+    this.records = new ModelRecords(path.join(dir, "records"));
   }
 
   /** Where the file of somebody placed by name comes from. Without one, nobody's does. */
@@ -487,6 +457,7 @@ export class ModelStore {
       if (requiredRevision !== undefined && (!stamp || !sameFile(stamp, await stat(target, { bigint: true })))) return false;
       if (stamp) opened.written = { revision, stamp };
       opened.stamp = stamp;
+      if (stamp) this.records.later(modelId, fileStamp(stamp), host.main.head);
     }
     if (recordActivity) this.onSaved(modelId);
     return requiredRevision === undefined || (await main.head()).revision === requiredRevision;
@@ -676,7 +647,11 @@ export class ModelStore {
       const head = await opened.host.main.sequencer.head();
       // Nothing is waited for from here on.
       if (this.stopping || opened.removed || kept.uses !== uses || opened.saver.waiting || this.open.get(modelId) !== kept) return;
-      if (opened.stamp) this.summaries.set(modelId, { stamp: opened.stamp, summary: summarize(head) });
+      if (opened.stamp) {
+        const made = { stamp: fileStamp(opened.stamp), summary: summarize(head) };
+        this.summaries.set(modelId, made);
+        void this.records.write(modelId, made);
+      }
       this.open.delete(modelId);
       this.letGo.set(modelId, new WeakRef(opened));
       opened.bytes.release();
@@ -820,14 +795,44 @@ export class ModelStore {
     return (await this.served(modelId)).host.main.sequencer.head();
   }
 
-  /** What Main holds now, for a list or a card. A model that was let go isn't opened for it while its file is as it was left. */
+  /**
+   * What Main holds now, for a list or a card. A model that isn't open isn't opened for it: its record says, while its file
+   * is the one the record was made from, and else a thread of its own reads the file and makes the record.
+   */
   async summaryOf(modelId: string): Promise<ModelSummary> {
-    const known = this.summaries.get(modelId);
-    if (known && !this.open.has(modelId) && !this.removing.has(modelId)) {
-      const now = await stat(this.file(modelId), { bigint: true }).catch(() => null);
-      if (now && sameFile(known.stamp, now) && !this.open.has(modelId)) return known.summary;
+    const isClosed = () => !this.open.has(modelId) && !this.removing.has(modelId);
+    for (let attempt = 0; attempt < 3 && isClosed(); attempt++) {
+      const file = this.file(modelId);
+      const now = await stat(file, { bigint: true }).then(fileStamp, () => null);
+      if (!now || !isClosed()) break;
+      const known = this.summaries.get(modelId);
+      if (known && sameStamp(known.stamp, now)) return known.summary;
+
+      const recorded = await this.records.read(modelId, now);
+      const made = recorded ? { stamp: now, summary: recorded } : await this.readSummary(modelId);
+      if (!made || !isClosed()) break;
+      // A replacement may have landed during either read, including a worker shared with an earlier list.
+      // A completed removal leaves no file to stat and must never recreate a record.
+      const current = fileStamp(await stat(file, { bigint: true }));
+      if (!isClosed()) break;
+      if (!sameStamp(current, made.stamp)) continue;
+      this.summaries.set(modelId, made);
+      if (!recorded) void this.records.write(modelId, made);
+      return made.summary;
     }
     return summarize(await this.head(modelId));
+  }
+
+  /** Null when the file can't be read apart: opening the model then says what is wrong with it. */
+  private async readSummary(modelId: string): Promise<SummaryOfFile | null> {
+    const reading = this.summarizing.get(modelId) ?? this.summaryReader.read(this.file(modelId)).finally(() => this.summarizing.delete(modelId));
+    this.summarizing.set(modelId, reading);
+    try {
+      return await reading;
+    } catch (err) {
+      console.warn("[mutinybim-web] a model's summary couldn't be made apart; the model is opened for it", { modelId, err });
+      return null;
+    }
   }
 
   /** The revision of Main or one of its branches; null when a requested branch does not exist. */
@@ -863,6 +868,9 @@ export class ModelStore {
         await opened.saving;
         opened.bytes.release();
       }
+      // A disposable record must never prevent archiving the model or mask a failure to rename it.
+      try { await this.records.remove(modelId); }
+      catch (err) { console.warn("[mutinybim-web] a deleted model's record couldn't be removed", { modelId, err }); }
       await rename(this.file(modelId), `${this.file(modelId)}.deleted-${Date.now()}`);
     } finally {
       this.removing.delete(modelId);
@@ -903,5 +911,7 @@ export class ModelStore {
       await opened.saver.idle();
       await opened.saving;
     }
+    await this.records.flush();
+    await this.summaryReader.close();
   }
 }

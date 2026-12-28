@@ -2,12 +2,13 @@
 import type { BimElement } from "@permitzip/bim-kernel";
 import {
   asce7EditionOf, chooseStudPack, floorLiveReduction, FRAMING_KEYS, framingSetsByWall, gravityTransferOf, isGravityTransfer, isRefused, loadCombinations, ndsBasisOf, ndsCodeOfRecord,
-  pathMemberGeometry, pathMemberKeys, readFramingSettings, roofLiveReduction, runWoodBeamColumn, runWoodMember, structuralLoadingStandardOfRecord, studPackValue,
+  pathMemberGeometry, pathMemberKeys, readFramingSettings, roofLiveReduction, runWoodBeamColumn, runWoodMember, structuralLoadingStandardOfRecord, studPackValue, runWoodSlopedMember, slopedDesignInput, slopedMemberGeometryOf,
   type DesignMethod, type LoadCombination, type StudPack, type WoodLoadCase as LoadCase,
 } from "@permitzip/bim-pack-structural";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { elementsOf, framingElement, unitsOf } from "./kit-wall-framing";
+import { roofFramingElement } from "./kit-roof-framing";
 
 /**
  * structural.checkWoodMember / checkWoodColumn / designPathMember / proposeStudPacks / setStudPacks /
@@ -47,6 +48,37 @@ export type PathMemberDesignSpec = PathDesignInputs & {
   readonly transfer: string;
   /** "pack:<wall>/<pack>", "jack:<wall>/<opening>/start", "king:<wall>/<opening>/end", "stud:<wall>", "post:<id>" or "beam:<id>"; structural.pathMembers lists them. */
   readonly member: string;
+};
+/** A sloped member, or a rafter pair by its tie, checked with its axial force. */
+export interface SlopedMemberDesignInfo extends WoodMemberCheckInfo {
+  readonly framing: string;
+  readonly memberKey: string;
+  readonly sloped: true;
+  readonly missing: readonly string[];
+  readonly notes: readonly string[];
+}
+/** The engineer's inputs: struct.wood_sloped_member's own, less what the framing and the Codes of Record give. */
+export type SlopedMemberDesignSpec = {
+  /** The roof framing set, or its roof. */
+  readonly framing: string;
+  /** A rafter, jack, hip or valley, or the rafter tie of a pair (structural.roofFraming's keys). */
+  readonly member: string;
+  readonly method: "ASD" | "LRFD";
+  /** The rafter's design values and how it is held; its size comes from the framing. */
+  readonly rafter: Readonly<Record<string, unknown>>;
+  readonly loads: readonly Readonly<Record<string, unknown>>[];
+  readonly load_source: string;
+  /** For a pair: the tie's values, how it is held and its connection. */
+  readonly tie?: Readonly<Record<string, unknown>>;
+  /** For a pair with collar ties: the collar's connection. */
+  readonly collar?: Readonly<Record<string, unknown>>;
+  /** For one member on a ridge beam: which end takes sideways force. */
+  readonly sideways_held_at?: "wall" | "peak";
+  /** For a hip, valley or jack that leans on a ridge board: the push at its top, by case. */
+  readonly push?: readonly { readonly case: string; readonly lb: number }[];
+  readonly push_source?: string;
+  readonly overhang_relief?: "not_counted" | "counted";
+  readonly mark?: string;
 };
 /** The same inputs for every pack: counts are the plies to try. */
 export type StudPackDesignSpec = PathDesignInputs & { readonly counts?: readonly number[] };
@@ -89,7 +121,7 @@ function codesOf(ctx: ScriptContext): { readonly nds: Record<string, unknown>; r
   return { nds: { ...ndsBasisOf(nds.record) }, asce7: { edition, source_reference: std.sourceReference ?? "the project's ASCE 7 Code of Record" } };
 }
 
-function outcome(run: typeof runWoodMember | typeof runWoodBeamColumn, input: Record<string, unknown>): WoodMemberCheckInfo {
+function outcome(run: (raw: unknown) => ReturnType<typeof runWoodMember> | ReturnType<typeof runWoodBeamColumn> | ReturnType<typeof runWoodSlopedMember>, input: Record<string, unknown>): WoodMemberCheckInfo {
   const out = run(input);
   const of = (k: string) => out.values.find((v) => v.key === k)?.value;
   const s = of("status");
@@ -182,6 +214,39 @@ export const woodMembers = {
     }
     const r = "missing" in codes ? stopped(input, codes.missing) : outcome(g.kind === "beam" ? runWoodMember : runWoodBeamColumn, input);
     return { ...r, framing: el.id, memberKey: spec.member, path: true, missing: r.maxUtilisation === null ? r.problems : [], notes: g.notes };
+  },
+
+  /**
+   * Check a sloped roof member with the axial force it carries, or a rafter pair with the tie that holds it, by
+   * struct.wood_sloped_member. The framing gives the runs, rise, overhangs, spacing and sizes, and the tie's and collar
+   * tie's heights; the project's Codes of Record give the editions. State the design values, how each member is held,
+   * the loads by case and the connections' capacities, each with its source. Save it with structural.saveWoodDesign: it
+   * goes stale when the roof, the framing or a Code of Record changes. Changes nothing.
+   */
+  designSlopedMember(ctx: ScriptContext, spec: SlopedMemberDesignSpec): SlopedMemberDesignInfo {
+    const call = "structural.designSlopedMember";
+    const el = roofFramingElement(ctx, call, spec.framing);
+    if (typeof spec.member !== "string") return fail(call, "name the member, or a pair by its rafter tie: a key from structural.roofFraming.");
+    const g = slopedMemberGeometryOf(elementsOf(ctx), el, spec.member);
+    if ("refused" in g) return fail(call, g.refused);
+    const { framing: _f, member: _m, rafter, tie, collar, sideways_held_at, push, push_source, ...mine } = spec;
+    const given = (what: string, v: Readonly<Record<string, unknown>> | undefined, keys: readonly string[]) => { const x = keys.filter((k) => v?.[k] !== undefined); if (x.length) fail(call, `leave out ${x.map((k) => `${what}${k}`).join(", ")}: the framing and the project's Codes of Record give ${x.length > 1 ? "them" : "it"}.`); };
+    given("", mine, ["runs_ft", "rise_in", "overhangs_ft", "spacing_in", "peak", "nds", "asce7"]);
+    given("rafter.", rafter, ["nominal", "plies", "thickness_in", "depth_in"]);
+    given("tie.", tie, ["nominal", "plies", "above_plate_in", "every"]);
+    given("collar.", collar, ["above_plate_in", "every"]);
+    const only = (what: string, v: unknown, when: boolean, why: string) => { if (v !== undefined && !when) fail(call, `leave out ${what}: ${why}.`); };
+    only("tie", tie, g.tie !== null, `${spec.member} is not a rafter tie, so no pair is checked`);
+    only("collar", collar, g.collar !== null, "this framing has no collar tie over that pair");
+    only("sideways_held_at", sideways_held_at, g.peak_kind === "ridge_beam", "only a member held up at its top by a beam or post takes it");
+    only("push", push, g.peak_kind === "stated_push", "only a hip, valley or jack that leans on a ridge board takes it");
+    const codes = codesOf(ctx);
+    const input = { ...slopedDesignInput(g, { ...mine, rafter, tie, collar, sideways_held_at, push, push_source }), ...("missing" in codes ? {} : codes) };
+    const about = { framing: el.id, memberKey: spec.member, sloped: true } as const;
+    if ("missing" in codes) return { ...stopped(input, codes.missing), ...about, missing: codes.missing, notes: [] };
+    const out = runWoodSlopedMember(input);
+    const r = outcome(() => out, input);
+    return { ...r, size: out.detail?.members[0]?.size ?? null, ...about, missing: r.checks.length ? [] : r.problems, notes: out.issues.filter((x) => x.severity === "warning").map((x) => x.message) };
   },
 
   /**

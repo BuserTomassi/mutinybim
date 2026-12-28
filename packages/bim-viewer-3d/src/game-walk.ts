@@ -6,8 +6,8 @@ import { standsAcross, supportAcross } from "./footing";
 import { placeOfHit } from "./solid-batch";
 import type { HandHold } from "./walk-grip";
 import { clearAhead, findHold, findLeanBeyond, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Leans, type Ledge, type Standing } from "./walk-climb";
-import { WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
-import { GAME_WALK_ACTIONS, isTyping, walkKeyOf, type WalkKey } from "./walk-keys";
+import { KEY_TILT_RADPS, KEY_TURN_RADPS, WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
+import { arrowsBelongTo, GAME_WALK_ACTIONS, isTyping, lookKeyOf, walkKeyOf, type LookKey, type WalkKey } from "./walk-keys";
 import { wheelMagnification, WheelSourceTracker, WHEEL_STREAM_GAP_MS } from "./wheel-zoom";
 import type { CameraModeClaim } from "./viewer";
 
@@ -106,6 +106,8 @@ const MAX_PITCH_RAD = THREE.MathUtils.degToRad(82);
 const MAX_STEP_DELTA_SEC = 0.25;
 /** Turning at the screen's edge has no slices to stop in, so a slow frame turns less rather than too far. */
 const MAX_TURN_DELTA_SEC = 0.1;
+/** How quickly the eyes get up to the arrow keys' speed and stop. */
+const KEY_LOOK_RATE = 16;
 /** A resolver that asks for closer looks at the floor gets at most this many more in each tenth of a second. */
 const MAX_SUPPORT_STEPS = 8;
 /** A longer frame is walked in slices no longer than this, so a walk goes the same way at any frame rate. */
@@ -454,23 +456,6 @@ function slideAtHeights(
   return advance.addScaledVector(slideDir, safeSlideDist);
 }
 
-function movementKeyFromCode(code: string): WalkKey | null {
-  const wk = walkKeyOf(code);
-  if (wk && wk !== "up") return wk; // E is reserved for interacting with the model.
-  switch (code) {
-    case "ArrowUp":
-      return "forward";
-    case "ArrowDown":
-      return "back";
-    case "ArrowLeft":
-      return "left";
-    case "ArrowRight":
-      return "right";
-    default:
-      return null;
-  }
-}
-
 /** How much of a line of sight is tested at once. */
 const LOOK_STRETCH_M = 16;
 /** As far away as a walker can point at something. */
@@ -480,8 +465,8 @@ export const POINT_REACH_M = 200;
  * First-person game-style architectural walkthrough controller.
  *
  * Supports pointer-lock mouse look (clicking the canvas engages pointer lock
- * when supported, with drag-to-look fallback when unavailable), WASD/Arrow
- * movement, Shift sprint, C crouch toggle, Escape exit, floor/stair snapping,
+ * when supported, with drag-to-look fallback when unavailable), WASD
+ * movement, arrow keys to look, Shift sprint, C crouch toggle, Escape exit, floor/stair snapping,
  * and smooth wall-sliding collision.
  */
 export class GameWalkController {
@@ -533,6 +518,10 @@ export class GameWalkController {
   /** Placed by `adopt` this frame, so gravity and the floor wait for the next one. */
   private carried = false;
   private readonly edge = new THREE.Vector2();
+  private readonly heldLook = new Set<LookKey>();
+  /** How fast the arrow keys turn (x, left) and tilt (y, up) the eyes now, radians per second. */
+  private readonly keyLook = new THREE.Vector2();
+  private useKeyTaken: (() => boolean) | null = null;
   private footY = 0;
   private supportY = 0;
   private hasSupport = false;
@@ -589,6 +578,11 @@ export class GameWalkController {
     this.config = { ...this.config, eyeHeightM, crouchEyeHeightM };
   }
 
+  /** Ask this before E rises in flight: true while E does something else, and says so on screen. */
+  setUseKeyTaken(taken: () => boolean): void {
+    this.useKeyTaken = taken;
+  }
+
   /** This person is moving themselves: a direction, jump or fly key is down. */
   isSteering(): boolean {
     return this.heldKeys.size > 0 || this.spaceHeld;
@@ -599,6 +593,7 @@ export class GameWalkController {
     const { camera } = this;
     if (!this.active || !camera) return;
     this.edge.set(0, 0);
+    this.stopKeyLook();
     this.resetAir();
     this.crouched = pose.stance === "crouch";
     this.velocity.set(0, 0, 0);
@@ -988,6 +983,7 @@ export class GameWalkController {
     this.sprinting = false;
     this.draggingLook = false;
     this.heldKeys.clear();
+    this.stopKeyLook();
     this.velocity.set(0, 0, 0);
     this.sprintPace = 0;
     this.eyeSpeed = 0;
@@ -1058,11 +1054,22 @@ export class GameWalkController {
     this.airborne = false;
     this.climb = null;
     this.riding = false;
-    this.heldKeys.delete("down");
+    this.dropLift();
     if (this.flying) {
       this.flying = false;
       this.onFlight?.(false);
     }
+  }
+
+  /** The keys that rise and descend only mean that in the air. */
+  private dropLift(): void {
+    this.heldKeys.delete("up");
+    this.heldKeys.delete("down");
+  }
+
+  private stopKeyLook(): void {
+    this.heldLook.clear();
+    this.keyLook.set(0, 0);
   }
 
   private pressSpace(at: number): void {
@@ -1089,7 +1096,7 @@ export class GameWalkController {
     if (toggle) {
       this.jumpSoon = 0;
       this.flying = !this.flying;
-      this.heldKeys.delete("down");
+      this.dropLift();
       this.onFlight?.(this.flying);
     }
     this.verticalSpeed = toggle ? 0 : this.config.jumpSpeedMps;
@@ -1180,6 +1187,7 @@ export class GameWalkController {
     this.resetAir();
     this.onFlight = null;
     this.heldKeys.clear();
+    this.stopKeyLook();
     this.sprinting = false;
     this.draggingLook = false;
     this.velocity.set(0, 0, 0);
@@ -1243,7 +1251,7 @@ export class GameWalkController {
 
   /**
    * Advance walkthrough simulation by `deltaSec` seconds: applies yaw/pitch look,
-   * WASD/arrow velocity with wall-sliding collision, floor/stair snapping, and
+   * WASD velocity with wall-sliding collision, floor/stair snapping, and
    * smooth crouch height interpolation. Returns `true` if the camera changed.
    */
   step(deltaSec: number): boolean {
@@ -1256,6 +1264,7 @@ export class GameWalkController {
 
     const turning = Math.min(dt, MAX_TURN_DELTA_SEC);
     this.applyLookDelta(this.edge.x * turning, this.edge.y * turning);
+    this.lookByKeys(turning);
     if (this.lookDirty) {
       this.scratchEuler.set(this.pitch, this.yaw, 0, "YXZ");
       camera.quaternion.setFromEuler(this.scratchEuler);
@@ -1300,7 +1309,7 @@ export class GameWalkController {
 
     // In flight, forward follows the camera. Strafing stays level, and the
     // vertical keys can override pitch for precise adjustments beside equipment.
-    const lift = this.flying ? Number(this.spaceHeld) - Number(this.heldKeys.has("down")) : 0;
+    const lift = this.flying ? Number(this.spaceHeld || this.heldKeys.has("up")) - Number(this.heldKeys.has("down")) : 0;
     if (this.flying && !lift) this.scratchForward.set(0, 0, -1).applyQuaternion(camera.quaternion);
     else this.scratchForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.scratchRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -1677,6 +1686,23 @@ export class GameWalkController {
     this.stop();
   }
 
+  /** Turn while an arrow key is held. Eased, and the same turn however the time is cut into frames. */
+  private lookByKeys(dt: number): void {
+    const { heldLook, keyLook } = this;
+    if (heldLook.size === 0 && keyLook.lengthSq() === 0) return;
+    const eased = 1 - Math.exp(-KEY_LOOK_RATE * dt);
+    const turn = (axis: "x" | "y", target: number) => {
+      const short = target - keyLook[axis];
+      keyLook[axis] += short * eased;
+      return target * dt - (short * eased) / KEY_LOOK_RATE;
+    };
+    this.yaw += turn("x", KEY_TURN_RADPS * (Number(heldLook.has("left")) - Number(heldLook.has("right"))));
+    const tilt = turn("y", KEY_TILT_RADPS * (Number(heldLook.has("up")) - Number(heldLook.has("down"))));
+    this.pitch = THREE.MathUtils.clamp(this.pitch + tilt, -MAX_PITCH_RAD, MAX_PITCH_RAD);
+    if (heldLook.size === 0 && keyLook.length() < 1e-3) keyLook.set(0, 0);
+    this.lookDirty = true;
+  }
+
   private applyLookDelta(deltaX: number, deltaY: number): void {
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
     if (deltaX === 0 && deltaY === 0) return;
@@ -1724,8 +1750,18 @@ export class GameWalkController {
           if (!this.riding) this.crouched = !this.crouched;
           return;
         }
-        const dir = movementKeyFromCode(e.code);
-        if (dir && (dir !== "down" || this.flying)) {
+        const look = lookKeyOf(e.code);
+        if (look) {
+          if (arrowsBelongTo(e.target)) return;
+          e.preventDefault();
+          this.heldLook.add(look);
+          return;
+        }
+        const dir = walkKeyOf(e.code);
+        if ((dir === "up" || dir === "down") && !this.flying) return;
+        // E rises in flight, unless it is offered for something in reach. Held on after using that, it doesn't start to rise.
+        if (dir === "up" && !this.heldKeys.has("up") && (e.repeat || this.useKeyTaken?.())) return;
+        if (dir) {
           e.preventDefault();
           this.holdDirection(dir, true);
         }
@@ -1738,7 +1774,9 @@ export class GameWalkController {
           this.sprinting = false;
           return;
         }
-        const dir = movementKeyFromCode(e.code);
+        const look = lookKeyOf(e.code);
+        if (look) this.heldLook.delete(look);
+        const dir = walkKeyOf(e.code);
         if (dir) {
           this.holdDirection(dir, false);
         }
@@ -1751,6 +1789,7 @@ export class GameWalkController {
         this.jumpSoon = 0;
         this.lastSpaceAt = -Infinity;
         this.heldKeys.clear();
+        this.stopKeyLook();
         this.sprinting = false;
         this.draggingLook = false;
       };

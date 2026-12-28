@@ -2,6 +2,7 @@ export * from "./types";
 export * from "./fork";
 export * from "./state-at";
 export * from "./saved-wall-comparison";
+export * from "./compare-to-base";
 export * from "./design-options";
 export * from "./merge-types";
 export * from "./merge-conflict-summary";

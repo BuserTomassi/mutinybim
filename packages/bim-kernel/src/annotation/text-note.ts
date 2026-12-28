@@ -247,6 +247,7 @@ export function noteDrawing(
   toPaper: (p: Vec2) => Vec2,
   fits?: (corners: readonly Vec2[]) => boolean,
   units?: UnitSystem,
+  routed?: ReadonlyMap<number, readonly Vec2[]>,
 ): { block: TextBlock; leader: Array<[Vec2, Vec2]>; primitives: Primitive[] } | null {
   const block = textBlockFor(item, toPaper, units);
   if (!block) return null;
@@ -254,7 +255,16 @@ export function noteDrawing(
   const all = [...(item.note?.leader ? [item.note.leader] : []), ...(item.note?.leaders ?? [])];
   const leader: Array<[Vec2, Vec2]> = [];
   const primitives: Primitive[] = [];
-  for (const l of all) {
+  for (const [i, l] of all.entries()) {
+    // A leader routed when drawn (`leader-routing.ts`) prints along the path it was given, paper mm.
+    const path = routed?.get(i);
+    if (path && path.length >= 2) {
+      for (const pr of routedLeaderPrimitives(path, l.arrow)) {
+        primitives.push({ ...pr, noteId: item.id });
+        if (pr.kind === "line") leader.push([pr.a, pr.b]);
+      }
+      continue;
+    }
     const to = toPaper(l.to);
     const elbow = l.elbow ? toPaper(l.elbow) : undefined;
     const start = leaderStart(block, elbow ?? to);
@@ -263,6 +273,16 @@ export function noteDrawing(
     for (const pr of rawPrims) primitives.push({ ...pr, noteId: item.id });
   }
   return { block, leader, primitives };
+}
+
+/** A leader drawn along `path` (paper mm, note to tip), with the leader's own terminator on its last leg. */
+export function routedLeaderPrimitives(path: readonly Vec2[], arrow: NoteLeader["arrow"]): Primitive[] {
+  const out: Primitive[] = [];
+  for (let i = 1; i < path.length - 1; i++) out.push({ kind: "line", a: path[i - 1] as Vec2, b: path[i] as Vec2, pen: "thin" });
+  const from = path[path.length - 2] as Vec2;
+  const to = path[path.length - 1] as Vec2;
+  out.push(...leaderPrimitives(from, to, undefined, arrow));
+  return out;
 }
 
 /** SVG font family names the browser loads from the same files the PDF embeds (see `noteFontFaceCss`). */

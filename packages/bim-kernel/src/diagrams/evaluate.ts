@@ -14,6 +14,7 @@ import {
   oneLineTextHeight,
   oneLineTextWidth,
   ovalOutline,
+  type DiagramFill,
   type OneLineItem,
   type OneLineLayout,
   type OneLineNode,
@@ -788,6 +789,8 @@ function itemId(viewId: string, i: number): ElementId {
 type NodeVisual = Pick<DiagramNode, "tone" | "pattern" | "dashed">;
 const HALFTONE_TEXT_COLOR = "#7f7f7f";
 
+const regionFill = (fill: DiagramFill): NonNullable<DrawingItem["fill"]> => ({ pattern: "solid", ...(fill === "mask" ? { masking: true } : fill === "black" ? { grey: 0 } : {}) });
+
 function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisuals?: ReadonlyMap<string, NodeVisual>): DrawingItem[] {
   const base = (i: number) => ({ id: itemId(viewId, i), version: 0, authoredRev: {}, kind: "drawing_item" as const, ownerId: asElementId(viewId) });
   const note = (i: number, at: Vec2, width: number, size: number, paragraphs: readonly NoteParagraph[]): DrawingItem => ({
@@ -828,7 +831,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
             ...base(n++),
             shape: "region",
             points: [...item.points],
-            fill: { pattern: "solid", ...(item.fill === "mask" ? { masking: true } : {}) },
+            fill: regionFill(item.fill),
           });
         }
         out.push({
@@ -846,7 +849,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
             ...base(n++),
             shape: "region",
             points: pts,
-            fill: { pattern: "solid", ...(item.fill === "mask" ? { masking: true } : {}) },
+            fill: regionFill(item.fill),
           });
         }
         out.push({

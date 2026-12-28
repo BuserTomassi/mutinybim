@@ -60,10 +60,10 @@ test("a file nobody offers gets no record, and one that can't be kept stops the 
   expect(await sequencer.submit(send(place("a", pot)))).toMatchObject({ status: "committed" });
   expect(meshFileNamed((await sequencer.head()).elements, pot.digest)).toBeNull();
   sequencer.setFileBringer(async () => ({ refused: "There is no room for it." }));
-  expect(await sequencer.submit(send(place("b", rock), 1))).toMatchObject({ status: "rejected", error: { message: "There is no room for it." } });
+  expect(await sequencer.submit(send(place("b", rock), 1))).toMatchObject({ status: "rejected", error: { code: "invalid_value", message: "There is no room for it." } });
   const log = jest.spyOn(console, "error").mockImplementation(() => undefined);
   sequencer.setFileBringer(async () => { throw new Error("offline"); });
-  expect(await sequencer.submit(send(place("b", rock), 1))).toMatchObject({ status: "rejected", error: { message: expect.stringMatching(/Try again/) } });
+  expect(await sequencer.submit(send(place("b", rock), 1))).toMatchObject({ status: "rejected", error: { code: "invalid_value", message: expect.stringMatching(/Try again/) } });
   log.mockRestore();
   expect((await sequencer.head()).revision).toBe(1);
 });
@@ -74,6 +74,9 @@ test("an edit that is refused anyway asks for no file, and says why it is refuse
   expect(await sequencer.submit(send(place("L1", rock)))).toMatchObject({ status: "rejected", error: { message: expect.stringMatching(/L1/) } });
   expect(await sequencer.submit(send(batch(place("a", rock), { type: "delete_elements", ids: ["nobody"], policy: "refuse" } as unknown as Command)))).toMatchObject({ status: "rejected", error: { message: expect.stringMatching(/nobody/) } });
   expect(await sequencer.submit(send(place("a", rock)), { recheck: async () => "You can't edit this any more." })).toMatchObject({ status: "rejected", error: { message: "You can't edit this any more." } });
+  // Refused when it was tried, and all right a moment later. The code is one whose words the app shows.
+  const recheck = jest.fn(async (): Promise<string | null> => null).mockResolvedValueOnce("Not now.");
+  expect(await sequencer.submit(send(place("a", rock)), { recheck })).toMatchObject({ status: "rejected", error: { code: "invalid_value", message: expect.stringMatching(/changed while this was being saved/) } });
   expect(asked).toEqual([]);
   expect((await sequencer.head()).revision).toBe(0);
   expect((await sequencer.submit(send(place("a", rock)))).status).toBe("committed");

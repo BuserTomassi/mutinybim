@@ -12,6 +12,8 @@
  */
 import { asElementId, blockFieldChoices, asRevision, DEFAULT_SETTINGS, executeCommand, renderFieldBlock, withUpgradePolicy, type BimElement, type Command, type FindingRef, type ModelState } from "../src";
 import { coordinationTraceWithFindings, decisionReach, findingIdSubjects, findingTrace, namesWord } from "../src/findings/api";
+import { dispositionRecord } from "../src/findings/record";
+import { readSignedDispositions, signedDispositionsSection } from "../src/findings/signed";
 import { RECORD_FIELD_PATHS } from "../src/fields/records";
 
 const actor = { actorId: "k-example", actor: { id: "k-example", name: "K. Example", kind: "human" as const } };
@@ -229,5 +231,59 @@ describe("record links and saved finding identity", () => {
     ]);
     expect(decisionReach(m, { questionId: "q-1" })).toMatchObject({ findings: [], determinations: [] });
     expect(decisionReach(m, { determinationId: "det-1" })?.questions.map((q) => q.id)).toEqual(["q-12"]);
+  });
+});
+
+describe("the elements stored with a decision", () => {
+  const GROUP = `lint_rule:labels-collide-on-sheet:|a0|a1|#group:13:${"0".repeat(64)}`;
+  const decide = (elementIds?: readonly string[]): Command => ({
+    type: "record_finding_disposition", findingId: GROUP, sourceVersion: "1", action: "accepted_known", reason: "The notes are to be moved", ...(elementIds ? { elementIds } : {}),
+  } as Command);
+
+  it("say what it is about when its finding id doesn't", () => {
+    const m = run(base(), [decide(["col-b", "col-a", "col-b", "gone"])]);
+    expect(findingTrace(m, { elementIds: ["col-a"] }).entries).toMatchObject([{ findingId: GROUP, standing: "accepted_known", subjects: ["col-a", "col-b"] }]);
+    // An element that is gone is named only to someone who asks about it.
+    expect(findingTrace(m, { elementIds: ["gone"] }).entries).toMatchObject([{ findingId: GROUP, subjects: ["col-a", "col-b", "gone"] }]);
+  });
+
+  it("are missing from an older decision, which then names nothing rather than part of the group", () => {
+    const m = run(base(), [decide()]);
+    expect(findingTrace(m, { elementIds: ["col-a"] }).entries).toEqual([]);
+    expect(findingTrace(m).entries).toMatchObject([{ findingId: GROUP, subjects: [] }]);
+  });
+
+  it("takes stored subjects only from the decision in force on the requested copy", () => {
+    const original = base();
+    const saved = (lineageId: string, element: string, revision: number) => {
+      const row = dispositionRecord({
+        findingId: GROUP, sourceVersion: "1", action: "accepted_known", reason: "Check the note",
+        by: { provider: "unsigned", subject: "k-example", kind: "person" }, at: "2026-11-04T15:00:00.000Z",
+        scope: { lineageId }, elementIds: [element],
+      });
+      return { ...row, authoredRev: { disposition: revision } };
+    };
+    const other = saved("other", "col-a", 3);
+    const main = saved("main", "col-b", 5);
+    const alone = { ...original, elements: { ...original.elements, [other.id]: other } };
+    const both = { ...alone, elements: { ...alone.elements, [main.id]: main } };
+    const onMain = { sources: [], elementIds: ["col-a"] };
+    expect(findingTrace(alone, onMain).entries).toEqual([]);
+    expect(findingTrace(both, onMain).entries).toEqual([]);
+    expect(findingTrace(both, { sources: [] }).entries).toMatchObject([{ subjects: ["col-b"], decision: { lineageId: "main" } }]);
+    expect(findingTrace(both, { ...onMain, lineage: { lineageId: "other" } }).entries).toMatchObject([{ subjects: ["col-a"] }]);
+    const child = (forkRevision: number) => findingTrace(both, {
+      sources: [], elementIds: ["col-b"], lineage: { lineageId: "child", ancestors: [{ lineageId: "main", forkRevision }] },
+    }).entries;
+    expect(child(4)).toEqual([]);
+    expect(child(5)).toMatchObject([{ subjects: ["col-b"], decision: { inherited: true } }]);
+  });
+
+  it("are signed with it and read back", () => {
+    const by = { provider: "unsigned", subject: "k-example", kind: "person" as const };
+    const d = { findingId: GROUP, sourceVersion: "1", action: "accepted_known", reason: "The notes are to be moved", by, at: "2026-11-04T15:00:00.000Z", scope: { lineageId: "main" }, elementIds: ["col-a", "col-b"] };
+    const signed = signedDispositionsSection([d]);
+    if (!signed.ok) throw new Error(signed.reason);
+    expect(readSignedDispositions(signed.section).dispositions).toEqual([d]);
   });
 });

@@ -30,6 +30,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { z } from "zod";
 import type { Sequencer } from "../sequencer";
+import { InMemoryBranchHost } from "./in-memory";
 import { thisServerReads } from "../upgrade-policy";
 
 /**
@@ -273,6 +274,36 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
   const landing = branchElements && landedRevision !== undefined && input.source.duplicateSourceIds
     ? { modelId: branch.modelId, revision: landedRevision, ambiguous } : undefined;
   return { status: "done", branch, report: withObjectEvidence(plan, report, [dropped, lostLinks, needing], true, branchElements, landing), revisions, landed };
+}
+
+export type ImportPreview =
+  | { readonly status: "done"; readonly report: IfcImportReport }
+  | { readonly status: "cancelled" };
+
+/**
+ * What `landImportOnBranch` would report for the same input, without making a
+ * branch: the same landing on a throwaway copy of `main` in this process, so
+ * what the model's own rules refuse is counted too. Nothing is stored, and the
+ * copy is dropped. The per-object receipt is left out: it names records on a
+ * branch, and there is none. `meshFiles`: whether the host keeps mesh files
+ * (`ImportLandDeps.meshFiles`).
+ */
+export async function previewImport(input: Omit<ImportLandInput, "branchName" | "onProgress"> & { readonly meshFiles: boolean }): Promise<ImportPreview> {
+  const { meshFiles, ...landing } = input;
+  const scratch = await InMemoryBranchHost.start(input.main);
+  const result = await landImportOnBranch({
+    createBranch: (branch) => scratch.registry.create({ baseModelId: input.main.modelId, ...branch }),
+    closeBranch: async (id) => void (await scratch.registry.close(id)),
+    openBranch: async (id) => {
+      const served = await scratch.open(id);
+      if (!served) throw new Error(`[bim-sync/import-land] the preview's copy ${id} didn't open`);
+      return served.sequencer;
+    },
+    ...(meshFiles ? { meshFiles: { put: async () => undefined } } : {}),
+  }, { ...landing, branchName: "Preview" });
+  if (result.status === "cancelled") return { status: "cancelled" };
+  const { objectEvidence: _receipt, ...report } = result.report;
+  return { status: "done", report };
 }
 
 /** Only finished runs have a receipt. A refused record no longer has a native element in the proposal. */

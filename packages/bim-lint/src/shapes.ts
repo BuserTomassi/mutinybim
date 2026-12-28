@@ -11,6 +11,7 @@ import {
   elementViewCategory,
   fittingBody,
   measuredTapDepth,
+  TAP_FITTING,
   insulationEnvelope,
   kindRowOf,
   slabTop,
@@ -20,12 +21,14 @@ import {
   wallBodyProfile,
   wallSpan,
   flexPoints,
+  type LinkedStraightBody,
   flexRings,
   hostVoidsOf,
   planHostHoles,
   inspectPlanRings,
   ringPoint,
   ringBoxRadius,
+  saddleChordErrorMm,
   runOuterSize,
   segmentWidthAxis,
   straightPiece,
@@ -139,14 +142,20 @@ export function placedFloor(elements: Elements, el: { readonly placement?: { rea
   return named === null ? { floorMm: ASSUMED_FLOOR_FALLBACK, layer: name } : { floorMm: named, layer: null };
 }
 
-/** A ring of a run's cross-section at `center`, facing along `along`; `across` is the width axis of one that stands plumb. */
-function ring(center: RunPoint, along: RunPoint, size: RunSize, across: RunPoint = { x: 1, y: 0, z: 0 }): P3[] {
+/** A section's width and height axes, facing along `along`. */
+function sectionAxes(along: RunPoint, across: RunPoint): { readonly w: RunPoint; readonly h: RunPoint } {
   const t = scale3(along, 1 / Math.max(len3(along), 1e-9));
   const w = widthAxisFor(t, across);
   let h = cross3(t, w);
   const hl = len3(h);
   h = scale3(h, 1 / Math.max(hl, 1e-9));
   if (h.z < 0 || (Math.abs(h.z) < 1e-9 && h.y < 0)) h = scale3(h, -1);
+  return { w, h };
+}
+
+/** A ring of a run's cross-section at `center`, facing along `along`; `across` is the width axis of one that stands plumb. */
+function ring(center: RunPoint, along: RunPoint, size: RunSize, across: RunPoint = { x: 1, y: 0, z: 0 }, sides = ROUND_SIDES): P3[] {
+  const { w, h } = sectionAxes(along, across);
   const hw = sizeWidth(size) / 2;
   const hh = sizeHeight(size) / 2;
   if (size.shape === "rect") {
@@ -158,11 +167,156 @@ function ring(center: RunPoint, along: RunPoint, size: RunSize, across: RunPoint
     ];
   }
   const out: P3[] = [];
-  for (let i = 0; i < ROUND_SIDES; i++) {
-    const a = (2 * Math.PI * i) / ROUND_SIDES;
+  for (let i = 0; i < sides; i++) {
+    const a = (2 * Math.PI * i) / sides;
     out.push(add3(center, add3(scale3(w, Math.cos(a) * hw), scale3(h, Math.sin(a) * hh))));
   }
   return out;
+}
+
+/** Sides of `roundRunSolid`, and how far outside the true circle its corners stand, as a share of the radius. */
+const FINE_SIDES = 64;
+export const FINE_ROUND_EXCESS = 1 / Math.cos(Math.PI / FINE_SIDES) - 1;
+/**
+ * A straight round run as one solid whose flats touch the true circle from outside, so a gap read from it is never
+ * too big and is short by at most `FINE_ROUND_EXCESS` of the radius. Null for a flexible run or one with flat sides.
+ */
+export function roundRunSolid(elements: Elements, el: Extract<BimElement, { kind: "run_segment" }>): Convex | null {
+  const outer = clashSize(el.size, el.insulation);
+  if (el.flex || (outer.shape !== "round" && outer.shape !== "pipe")) return null;
+  const z = levelElevation(elements, el.levelId), across = sizeWidth(outer) * (1 + FINE_ROUND_EXCESS);
+  const a = { ...el.start, z: el.start.z + z }, b = { ...el.end, z: el.end.z + z };
+  const along = sub3(b, a), size: RunSize = { shape: "round", diameter: across };
+  return len3(along) < 1e-6 ? null : loftConvex(ring(a, along, size, undefined, FINE_SIDES), ring(b, along, size, undefined, FINE_SIDES));
+}
+
+/** A linked file's straight run as one solid, from the axis and outside size the host fitted to its faces. */
+export function linkedStraightSolid(body: LinkedStraightBody): Convex | null {
+  const at = ([x, y, z]: readonly [number, number, number]) => ({ x, y, z }), a = at(body.from), b = at(body.to), along = sub3(b, a), long = len3(along);
+  if (long < 1e-6) return null;
+  if (body.shape === "round") { const size: RunSize = { shape: "round", diameter: body.widthMm }; return ringLoft(a, b, along, size); }
+  if (!body.side) return null;
+  const side = at(body.side), up = scale3(cross3(along, side), 1 / long);
+  const corners = (p: RunPoint): P3[] => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i = 0, j = 0]) => add3(p, add3(scale3(side, (i * body.widthMm) / 2), scale3(up, (j * body.heightMm) / 2))));
+  return loftConvex(corners(a), corners(b));
+}
+
+/** A round section's corners sit on its circle, so each flat side falls short of it by this share of the radius. */
+const ROUND_FACET = 1 - Math.cos(Math.PI / ROUND_SIDES);
+/** The polygon round a curved section that surely holds it has twice the sides, so it is tangent wherever the corners are. */
+const OUTER_SIDES = 2 * ROUND_SIDES;
+const OUTLINE_SAMPLES = 720;
+
+type Pt2 = { readonly x: number; readonly y: number };
+
+/** A run section's real outline in its own plane, half axes `ha` and `hb`: a circle, or the kernel's flat oval. */
+function outlineAt(shape: "round" | "oval", ha: number, hb: number): (phi: number) => Pt2 {
+  if (shape === "round") return (phi) => ({ x: Math.cos(phi) * ha, y: Math.sin(phi) * hb });
+  const flat: Ring = { center: { x: 0, y: 0, z: 0 }, a: { x: ha, y: 0, z: 0 }, b: { x: 0, y: hb, z: 0 }, shape: "oval" };
+  return (phi) => ringPoint(flat, phi);
+}
+
+/** The furthest the outline stands outside a convex polygon. Read at many points, so it doesn't rest on the polygon being any particular curve's. */
+function standsOutMm(outline: (phi: number) => Pt2, corners: readonly Pt2[]): number {
+  let most = 0;
+  for (let k = 0; k < OUTLINE_SAMPLES; k++) {
+    const q = outline((2 * Math.PI * k) / OUTLINE_SAMPLES);
+    let nearest = Infinity;
+    for (const [i, p0] of corners.entries()) {
+      const p1 = corners[(i + 1) % corners.length] ?? p0;
+      const ex = p1.x - p0.x, ey = p1.y - p0.y;
+      const t = Math.max(0, Math.min(1, ((q.x - p0.x) * ex + (q.y - p0.y) * ey) / Math.max(ex * ex + ey * ey, 1e-12)));
+      nearest = Math.min(nearest, Math.hypot(q.x - p0.x - t * ex, q.y - p0.y - t * ey));
+    }
+    most = Math.max(most, nearest);
+  }
+  // Between two samples the outline can stand a hair further out than either.
+  return most * 1.001 + 1e-6;
+}
+
+/** A convex polygon (anticlockwise) with every side moved out by `d`: it holds everything within `d` of the original. */
+function grown(corners: readonly Pt2[], d: number): Pt2[] {
+  const n = corners.length;
+  const normal = (i: number): Pt2 => {
+    const p0 = corners[i] ?? { x: 0, y: 0 }, p1 = corners[(i + 1) % n] ?? p0;
+    const l = Math.max(Math.hypot(p1.x - p0.x, p1.y - p0.y), 1e-12);
+    return { x: (p1.y - p0.y) / l, y: -(p1.x - p0.x) / l };
+  };
+  return corners.map((p, i) => {
+    const n1 = normal((i + n - 1) % n), n2 = normal(i);
+    const k = d / Math.max(1 + n1.x * n2.x + n1.y * n2.y, 1e-9);
+    return { x: p.x + (n1.x + n2.x) * k, y: p.y + (n1.y + n2.y) * k };
+  });
+}
+
+interface SectionFit {
+  /** How far the real outline stands outside the sampled corners. */
+  readonly facetMm: number;
+  /** A polygon that holds the whole real outline, in the same plane. */
+  readonly outer: readonly Pt2[];
+}
+
+const sectionFits = new Map<string, SectionFit>();
+
+/**
+ * How a curved section's sampled ring sits against its real outline. A gap
+ * measured on the ring is the most the real gap can be; one measured on
+ * `outer` is the least it can be.
+ */
+function sectionFit(shape: "round" | "oval", ha: number, hb: number, corners: readonly Pt2[], key: string): SectionFit {
+  const known = sectionFits.get(key);
+  if (known) return known;
+  const outline = outlineAt(shape, ha, hb);
+  const round = shape === "round" && ha === hb;
+  // Corners half a step round from the ring's: grown out, its sides touch the curve at the ring's corners and mid-sides.
+  const around = Array.from({ length: OUTER_SIDES }, (_, i) => outline(((2 * i + 1) * Math.PI) / OUTER_SIDES));
+  const fit: SectionFit = {
+    facetMm: round ? ha * ROUND_FACET : standsOutMm(outline, corners),
+    outer: grown(around, round ? ha * (1 - Math.cos(Math.PI / OUTER_SIDES)) : standsOutMm(outline, around)),
+  };
+  if (sectionFits.size > 4096) sectionFits.clear();
+  sectionFits.set(key, fit);
+  return fit;
+}
+
+/** The fit of a run section to the ring `ring()` draws for it (an oval as an ellipse, which sits inside the flat oval). Null for a rectangle: it is exact. */
+function straightFit(size: RunSize): SectionFit | null {
+  if (size.shape === "rect") return null;
+  const hw = sizeWidth(size) / 2, hh = sizeHeight(size) / 2;
+  const corners = Array.from({ length: ROUND_SIDES }, (_, i) => {
+    const a = (2 * Math.PI * i) / ROUND_SIDES;
+    return { x: Math.cos(a) * hw, y: Math.sin(a) * hh };
+  });
+  return sectionFit(size.shape === "oval" ? "oval" : "round", hw, hh, corners, `s${size.shape}|${hw}|${hh}`);
+}
+
+/** The fit of a kernel section to the ring `tubePieces` samples from it, mapped back into its plane. Null for a rectangle, and for a saddle, which bends every point. */
+function kernelRingFit(section: Ring): { readonly fit: SectionFit; readonly place: (q: Pt2) => P3 } | null {
+  if (section.shape === "rect") return null;
+  const ha = len3(section.a), hb = len3(section.b);
+  if (!(ha > 0 && hb > 0)) return null;
+  const shape = section.shape === "oval" ? "oval" : "round";
+  const flat: Ring = { center: { x: 0, y: 0, z: 0 }, a: { x: ha, y: 0, z: 0 }, b: { x: 0, y: hb, z: 0 }, shape };
+  const corners = Array.from({ length: ROUND_SIDES }, (_, i) => ringPoint(flat, (2 * Math.PI * i) / ROUND_SIDES));
+  const fit = sectionFit(shape, ha, hb, corners, `k${shape}|${ha}|${hb}`);
+  const place = (q: Pt2): P3 => {
+    const p = add3(section.center, add3(scale3(section.a, q.x / ha), scale3(section.b, q.y / hb)));
+    return p3(p.x, p.y, p.z);
+  };
+  return { fit, place };
+}
+
+/** A straight piece of run between two section centres. A curved one also says how far its real surface stands outside it, and what surely holds it. */
+function ringLoft(a: RunPoint, b: RunPoint, along: RunPoint, size: RunSize, across: RunPoint = { x: 1, y: 0, z: 0 }): Convex {
+  const solid = loftConvex(ring(a, along, size, across), ring(b, along, size, across));
+  const fit = straightFit(size);
+  if (!fit) return solid;
+  const { w, h } = sectionAxes(along, across);
+  const at = (c: RunPoint) => (q: Pt2): P3 => {
+    const p = add3(c, add3(scale3(w, q.x), scale3(h, q.y)));
+    return p3(p.x, p.y, p.z);
+  };
+  return { ...solid, facetMm: fit.facetMm, outer: loftConvex(fit.outer.map(at(a)), fit.outer.map(at(b))) };
 }
 
 /** Loft the same consecutive sections used in the kernel's flex and fitting
@@ -170,17 +324,38 @@ function ring(center: RunPoint, along: RunPoint, size: RunSize, across: RunPoint
  * clash engine's usual sampling count. */
 function tubePieces(rings: readonly Ring[], z: number): Convex[] {
   const pieces: Convex[] = [];
-  let previous: P3[] | undefined;
+  let previous: { readonly corners: P3[]; readonly section: Ring } | undefined;
+  const lift = (p: P3): P3 => p3(p.x, p.y, p.z + z);
   for (const section of rings) {
     const corners = section.shape === "rect";
     const current = Array.from({ length: corners ? 4 : ROUND_SIDES }, (_, i) => {
       const p = ringPoint(section, corners ? (2 * i + 1) * Math.PI / 4 : 2 * Math.PI * i / ROUND_SIDES);
       return p3(p.x, p.y, p.z + z);
     });
-    if (previous) pieces.push(loftConvex(previous, current));
-    previous = current;
+    if (previous) {
+      const solid = loftConvex(previous.corners, current);
+      const before = previous.section.shape === "rect" ? null : kernelRingFit(previous.section);
+      const after = section.shape === "rect" ? null : kernelRingFit(section);
+      const curved = previous.section.shape !== "rect" || section.shape !== "rect";
+      if (!curved) pieces.push(solid);
+      else {
+        // A curved end that can't be fitted (a saddle) still falls short of its curve: say by how much, and hold no outer piece.
+        const facetMm = Math.max(before?.fit.facetMm ?? 0, after?.fit.facetMm ?? 0, curvedRingFacetMm(previous.section), curvedRingFacetMm(section));
+        const outerOf = (s: Ring, f: typeof before, c: P3[]): P3[] | null => s.shape === "rect" ? c : f && !s.saddle ? f.fit.outer.map((q) => lift(f.place(q))) : null;
+        const o0 = outerOf(previous.section, before, previous.corners), o1 = outerOf(section, after, current);
+        pieces.push({ ...solid, facetMm, ...(o0 && o1 && o0.length === o1.length ? { outer: loftConvex(o0, o1) } : {}) });
+      }
+    }
+    previous = { corners: current, section };
   }
   return pieces;
+}
+
+/** Projection onto the host removes the planar error along its normal.
+ * The saddle's own normal error is perpendicular to what remains. */
+function curvedRingFacetMm(section: Ring): number {
+  const planar = section.shape === "rect" ? 0 : Math.max(len3(section.a), len3(section.b)) * ROUND_FACET;
+  return section.saddle ? Math.hypot(planar, saddleChordErrorMm(section, ROUND_SIDES)) : planar;
 }
 
 /** A section with flat sides: turning it about its travel changes what it hits. A round one reads the same either way. */
@@ -252,7 +427,7 @@ export function partPieces(el: PartInstance, prims: readonly ResolvedPrimitive[]
       const c1 = at(cx + axis.x * h, cy + axis.y * h, cz + axis.z * h);
       const along = sub3(c1, c0);
       const round: RunSize = { shape: "round", diameter: prim.radius * 2 };
-      pieces.push(loftConvex(ring(c0, along, round), ring(c1, along, round)));
+      pieces.push(ringLoft(c0, c1, along, round));
     } else if (prim.kind === "lying_extrusion") {
       // Stood on its side: a notched cross-section (an L, a Z) is split into convex pieces too, never more than its box.
       const at = (q: readonly [number, number, number]): P3 => {
@@ -484,7 +659,7 @@ function diskPieces(paths: readonly SweptDiskPath[], out: Convex[], wall?: WallB
         if (wall) runOutsideWall(a, b, size, wall, out);
         else {
           const along = sub3(b, a);
-          out.push(loftConvex(ring(a, along, size), ring(b, along, size)));
+          out.push(ringLoft(a, b, along, size));
         }
       }
       a = b;
@@ -509,7 +684,7 @@ export function classSolidConvexes(parts: readonly ClassSolidPart[]): Convex[] {
     } else if (s.form === "run") {
       // A straight run of one cross-section (a track, a shaft): its section swept from `a` to `b`, as a run segment is.
       const along = sub3(s.b, s.a);
-      if (len3(along) >= 1e-6) out.push(loftConvex(ring(s.a, along, s.size), ring(s.b, along, s.size)));
+      if (len3(along) >= 1e-6) out.push(ringLoft(s.a, s.b, along, s.size));
     } else if (s.form === "prisms") {
       for (const b of s.blocks) {
         if (b.outline.length < 3) continue;
@@ -641,7 +816,7 @@ function runOutsideWall(a: RunPoint, b: RunPoint, size: RunSize, w: WallBody, ou
   }
   const at = (t: number): RunPoint => ({ x: a.x + along.x * t, y: a.y + along.y * t, z: a.z + along.z * t });
   const piece = (from: number, to: number) => {
-    if ((to - from) * length > 1e-3) out.push(loftConvex(ring(at(from), along, size), ring(at(to), along, size)));
+    if ((to - from) * length > 1e-3) out.push(ringLoft(at(from), at(to), along, size));
   };
   if (t0 >= t1) {
     piece(0, 1);
@@ -879,9 +1054,12 @@ export function isSweptElbow(el: RunFitting): boolean {
   return el.fittingType === "elbow" && !!el.family && el.ports.every(port => len3(sub3(el.position, port.position)) < 1);
 }
 
-/** These fittings own part of the straight run. Check their rings and trim the adjoining segment together. */
+/** A hosted accessory can have a real body without an open port. A round
+ * collar's saddle also extends past its connection point. Check both on
+ * their authored rings and trim any adjoining leg at that same body. */
 export function usesFittingRings(el: RunFitting): boolean {
-  return isSweptElbow(el) || measuredTapDepth(el) !== null;
+  return isSweptElbow(el) || measuredTapDepth(el) !== null ||
+    (el.family !== undefined && (el.ports.length === 0 || (el.fittingType === TAP_FITTING && el.ports[0]?.size.shape === "round")));
 }
 
 /**
@@ -909,7 +1087,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
     const size: RunSize = duct.profile.shape === "rect" ? { shape: "rect", width: duct.profile.width, height: duct.profile.height } : { shape: "round", diameter: duct.profile.diameter };
     const along = sub3(b, a);
     if (len3(along) < 1e-6) return null;
-    return { role: "mep", ...layer, box: lineBox(a, b, halfExtent(size)), pieces: () => [loftConvex(ring(a, along, size), ring(b, along, size))] };
+    return { role: "mep", ...layer, box: lineBox(a, b, halfExtent(size)), pieces: () => [ringLoft(a, b, along, size)] };
   }
   const unit = storedEquipment(el);
   if (unit) {
@@ -954,7 +1132,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
           if (piece && (trimStart ? piece.cutStart : 0) + (trimEnd ? piece.cutEnd : 0) >= len3(along) - 1e-6) return [];
           const from = trimStart && piece ? p3(piece.start.x, piece.start.y, piece.start.z + z) : a;
           const to = trimEnd && piece ? p3(piece.end.x, piece.end.y, piece.end.z + z) : b;
-          const solid = loftConvex(ring(from, along, outer, across), ring(to, along, outer, across));
+          const solid = ringLoft(from, to, along, outer, across);
           return [outer.shape === "round" ? { ...solid, cylinder: { from, to, radiusMm: outer.diameter / 2 } } : solid];
         },
       };
@@ -963,7 +1141,6 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
       const z = levelElevation(elements, el.levelId);
       const center = { x: el.position.x, y: el.position.y, z: el.position.z + z };
       const ports = el.ports.map((port) => ({ at: { x: port.position.x, y: port.position.y, z: port.position.z + z }, own: port.position, size: clashSize(port.size, el.insulation) }));
-      if (ports.length === 0) return null;
       // A bend's port legs can have zero length. A measured tap collar extends
       // out from the trunk face, while its port leg points back into the trunk.
       if (usesFittingRings(el)) {
@@ -984,6 +1161,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
           };
         }
       }
+      if (ports.length === 0) return null;
       let box: Aabb | null = null;
       for (const port of ports) {
         const leg = sub3(center, port.at);
@@ -999,7 +1177,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
             if (len3(along) < 1) return [];
             // A leg that stands plumb is turned as the fitting's own body is there, as a riser is.
             const across = hasFlatSides(port.size) && plumbSection(along) ? fittingBodyWidthAt(elements, el, port.own) : undefined;
-            return [loftConvex(ring(port.at, along, port.size, across), ring(center, along, port.size, across))];
+            return [ringLoft(port.at, center, along, port.size, across)];
           }),
       };
     }

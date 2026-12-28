@@ -50,6 +50,10 @@ import {
   type ModelState,
   type SheetScene,
   type Tone,
+  AnnotationReferencePrintError,
+  GraphicStylePrintError,
+  annotationReferencePrintRefusal,
+  graphicStylePrintRefusal,
 } from "@permitzip/bim-kernel";
 import { drawTextBlocks } from "./text/pdf-text";
 import { planFaces } from "./text/plan-faces";
@@ -189,6 +193,10 @@ export async function copySheetPdfPage(bytes: Uint8Array, page: number): Promise
 }
 
 export async function renderSheetPdfWith(scene: SheetScene, meta: Omit<PdfMetadata, "snapshotSha256"> & { readonly snapshotSha256?: string }, details: DetailSource | null, noteFonts: NoteFontSource | null = null, images: SheetImageSource | null = null, print: PdfPrintOptions = {}): Promise<RenderedPdf> {
+  const styleRefusal = graphicStylePrintRefusal(scene.graphicStyleUse);
+  if (styleRefusal) throw new GraphicStylePrintError(styleRefusal);
+  const referenceRefusal = annotationReferencePrintRefusal(scene.annotationRefProblems);
+  if (referenceRefusal) throw new AnnotationReferencePrintError(referenceRefusal);
   const doc = await PDFDocument.create();
   doc.setTitle(meta.title);
   doc.setSubject(meta.subject ?? `Model revision ${meta.modelRevision}`);

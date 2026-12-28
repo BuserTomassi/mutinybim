@@ -382,6 +382,9 @@ export class SyncHub {
           this.pendingSenders.set(revision, sender);
           this.addPending(this.pendingBySender, sender, revision);
         }
+      } else {
+        // A serial commit is saved before this broadcast. Its durable callback runs afterwards.
+        this.durable = Math.max(this.durable, revision);
       }
       // Schedules are evaluated here, on the server: a lost client broadcast (drill) does not skip them.
       this.schedules?.onCommit(changeset);

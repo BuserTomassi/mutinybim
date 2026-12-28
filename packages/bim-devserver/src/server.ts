@@ -36,7 +36,7 @@ import { WebSocketServer } from "ws";
 import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, isPartialApplySelection, parseBranchModelId, PICTURE_LIMITS, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
-import { InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, type SyncHub } from "@permitzip/bim-sync";
+import { eachInTurn, InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, type SyncHub } from "@permitzip/bim-sync";
 import { readRequestBody } from "./request-body";
 import { LocalMerges, proposeLocalBranch } from "./local-merges";
 import { seedShowcaseCopies } from "./showcase-copies";
@@ -48,7 +48,7 @@ import { createShowcaseDemoModel, SHOWCASE_PROPOSED_BRANCH } from "@permitzip/bi
 import { installOptInPacks } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
 import { loadLocalOptInAddOns } from "../../bim-mcp/src/local/opt-in";
 import { starterModel } from "../../bim-mcp/src/local/starter-model";
-import { AnalyticalDesignDaySolver, compileModelToEpJson, extractThermalEnvelopeAndAssumptions, HttpThermalSolver, validateEpJsonDocument } from "../../bim-pack-thermal/src";
+import { AnalyticalDesignDaySolver, compileModelToEpJson, extractThermalEnvelopeAndAssumptions, HttpThermalSolver, validateCompiledEpJson } from "../../bim-pack-thermal/src";
 import { buildSampleMarketGas } from "../../bim-kernel/__tests__/fixtures/sample-market-gas";
 import { createEditorDemo, type EditorDemo } from "../../bim-editor/demo/server";
 import { createElectricalDemoModel } from "./electrical-demo";
@@ -58,7 +58,7 @@ import { createMechanicalDetailsDemoModel } from "./mechanical-details-demo";
 import { createWinterSiteDemoModel } from "./winter-site-demo";
 import type { LocalFirmParts } from "./firm-parts";
 import type { localDrawingSets } from "./drawing-sets";
-import { createLocalLibraryHandler } from "./local-library";
+import { createLocalLibraryHandler, localLookBringer } from "./local-library";
 import { createLocalSiteContextHandler } from "./site-context";
 import { handleSkinFiles } from "./skin-files";
 import { figureFolder, withPeople } from "@permitzip/bim-library/node";
@@ -154,11 +154,11 @@ const ownFigures = process.env.MUTINYBIM_FIGURES_DIR ? figureFolder(process.env.
 const figures = await figuresFrom(ownFigures, withPeople(ownFigures ?? undefined));
 const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges, {
   // Somebody placed by name brings a file, kept with this computer's other mesh files.
-  bringFiles: (modelId, digests) => figures.bring(digests, async (files) => {
+  bringFiles: eachInTurn((modelId, digests) => figures.bring(digests, async (files) => {
     if (!meshFiles) return "This server keeps no files, so nobody can be placed by name. Nothing was changed.";
     for (const { digest, read } of files) await meshFiles.put(digest, await read(), modelId);
     return null;
-  }),
+  }), localLookBringer(LOCAL_LIBRARY_DIR, () => meshFiles)),
 });
 // The Showcase Campus opens with working copies (a private MEP option, a contractor coordination copy, an owner review copy).
 if (process.env.BIM_DEV_MODEL === "showcase" && process.env.BIM_DEV_SHOWCASE_COPIES !== "0") {
@@ -557,7 +557,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     if (!served) return send(res, 404, "application/json", JSON.stringify({ error: "No such model or branch here." }));
     const head = await served.sequencer.head();
     const compiled = compileModelToEpJson(head);
-    const validation = validateEpJsonDocument(compiled.epJson);
+    const validation = validateCompiledEpJson(compiled);
     if (!validation.ok) {
       return send(res, 422, "application/json", JSON.stringify({ ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: compiled.warnings }));
     }

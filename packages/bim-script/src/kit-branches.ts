@@ -1,9 +1,9 @@
 import type { ScriptContext } from "./context";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import type { ScriptBranchMergeIntoResolution, ScriptBranchRebaseResolution } from "./output";
-import { isReadonlyArray, branchApprovalsOf, hasMergeResolutionValue, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, MAX_MERGE_RESOLUTIONS, undoneRevisions, type BranchApprovals } from "@permitzip/bim-kernel";
+import { isReadonlyArray, branchApprovalsOf, type CompareToBaseOption, hasMergeResolutionValue, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, MAX_MERGE_RESOLUTIONS, undoneRevisions, type BranchApprovals } from "@permitzip/bim-kernel";
 import type { SliceBranchQuestions } from "./branch-questions";
-import type { ScriptUndoHistory, SliceBranchInfo, SliceVariantReview } from "./slice";
+import type { ScriptUndoHistory, SliceBranchInfo, SliceCompareToBase, SliceVariantReview } from "./slice";
 import { ScriptBuildError, onWorkingIfAny, recordBranchAction, workingSlice } from "./working";
 
 /**
@@ -137,6 +137,88 @@ export interface BranchRebaseFromMainSpec {
   readonly resolutions?: readonly BranchRebaseResolution[];
 }
 
+/** A requirement the review is held to, listed as given. */
+export interface CompareToBaseRequirement { readonly id: string; readonly statement: string; readonly reference?: string }
+/** Something still to check, listed as given. */
+export interface CompareToBaseAssumption { readonly id: string; readonly statement: string }
+/** Who should look at what. A label only: not a permission and not an approval. */
+export interface CompareToBaseRole { readonly id: string; readonly role: string; readonly forInterfaceIds?: readonly string[] }
+
+/** What a person adds to one option of `reads.compareToBase`, by its id. Nothing here is read from a model. */
+export interface CompareToBaseOptionNote {
+  /** An option id from `reads.compareToBase.options`. */
+  readonly id: string;
+  readonly title?: string;
+  readonly requirements?: readonly CompareToBaseRequirement[];
+  readonly openAssumptions?: readonly CompareToBaseAssumption[];
+  readonly reviewRoles?: readonly CompareToBaseRole[];
+}
+
+export interface CompareToBaseSpec {
+  readonly options?: readonly CompareToBaseOptionNote[];
+}
+
+/** One option as compared (or why not), with the person's notes for it listed as given. */
+export type CompareToBaseOptionReview = CompareToBaseOption & {
+  readonly title?: string;
+  readonly requirements: readonly CompareToBaseRequirement[];
+  readonly openAssumptions: readonly CompareToBaseAssumption[];
+  readonly reviewRoles: readonly CompareToBaseRole[];
+};
+
+export type CompareToBaseReviewResult =
+  | Extract<SliceCompareToBase, { readonly state: "not_reviewed" }>
+  | (Omit<Extract<SliceCompareToBase, { readonly state: "compared" }>, "options"> & { readonly options: readonly CompareToBaseOptionReview[] });
+
+const COMPARE_TO_BASE_OPTIONS = knownOptionKeys<CompareToBaseSpec>({ options: true });
+const COMPARE_TO_BASE_NOTE_KEYS = knownOptionKeys<CompareToBaseOptionNote>({ id: true, title: true, requirements: true, openAssumptions: true, reviewRoles: true });
+const COMPARE_TO_BASE_MAX_NOTES = 20;
+
+function noteList<T>(raw: readonly T[] | undefined, label: string, read: (entry: T, at: string) => T): T[] {
+  if (raw === undefined) return [];
+  if (!isReadonlyArray(raw)) throw new ScriptBuildError(`${label} must be an array.`);
+  if (raw.length > COMPARE_TO_BASE_MAX_NOTES) throw new ScriptBuildError(`${label} takes at most ${COMPARE_TO_BASE_MAX_NOTES} entries (got ${raw.length}).`);
+  const seen = new Set<string>();
+  return raw.map((entry, i) => {
+    const read1 = read(entry, `${label}[${i}]`);
+    const id = (read1 as { readonly id: string }).id;
+    if (seen.has(id)) throw new ScriptBuildError(`${label} names ${id} twice.`);
+    seen.add(id);
+    return read1;
+  });
+}
+
+function compareToBaseNotes(spec: CompareToBaseSpec, declared: ReadonlySet<string>, interfaces: ReadonlySet<string>): Map<string, Omit<CompareToBaseOptionReview, keyof CompareToBaseOption>> {
+  const notes = new Map<string, Omit<CompareToBaseOptionReview, keyof CompareToBaseOption>>();
+  if (spec.options === undefined) return notes;
+  if (!isReadonlyArray(spec.options)) throw new ScriptBuildError("branches.compareToBase options must be an array.");
+  for (const [i, note] of spec.options.entries()) {
+    const at = `branches.compareToBase options[${i}]`;
+    if (!note || typeof note !== "object") throw new ScriptBuildError(`${at} must be an object.`);
+    assertKnownOptions(note, COMPARE_TO_BASE_NOTE_KEYS, at);
+    const id = validateBranchText(note.id, `${at}.id`, 64);
+    if (!declared.has(id)) throw new ScriptBuildError(`${at}.id ${id} isn't an option in reads.compareToBase. Use ${[...declared].join(", ")}.`);
+    if (notes.has(id)) throw new ScriptBuildError(`branches.compareToBase names option ${id} twice.`);
+    const requirements = noteList(note.requirements, `${at}.requirements`, (r, where) => ({
+      id: validateBranchText(r?.id, `${where}.id`, 64), statement: validateBranchText(r?.statement, `${where}.statement`, 600),
+      ...(r?.reference !== undefined ? { reference: validateBranchText(r.reference, `${where}.reference`, 200) } : {}),
+    }));
+    const openAssumptions = noteList(note.openAssumptions, `${at}.openAssumptions`, (a, where) => ({
+      id: validateBranchText(a?.id, `${where}.id`, 64), statement: validateBranchText(a?.statement, `${where}.statement`, 600),
+    }));
+    const reviewRoles = noteList(note.reviewRoles, `${at}.reviewRoles`, (r, where) => {
+      const forInterfaceIds = r?.forInterfaceIds === undefined ? undefined : isReadonlyArray(r.forInterfaceIds) ? r.forInterfaceIds.map((g, j) => {
+        const group = validateBranchText(g, `${where}.forInterfaceIds[${j}]`, 64);
+        if (!interfaces.has(group)) throw new ScriptBuildError(`${where}.forInterfaceIds names ${group}, which isn't an interface group in reads.compareToBase.`);
+        return group;
+      }) : (() => { throw new ScriptBuildError(`${where}.forInterfaceIds must be an array of interface group ids.`); })();
+      return { id: validateBranchText(r?.id, `${where}.id`, 64), role: validateBranchText(r?.role, `${where}.role`, 120), ...(forInterfaceIds ? { forInterfaceIds } : {}) };
+    });
+    notes.set(id, { ...(note.title !== undefined ? { title: validateBranchText(note.title, `${at}.title`, 160) } : {}), requirements, openAssumptions, reviewRoles });
+  }
+  return notes;
+}
+
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -206,6 +288,34 @@ export const branches = {
     const slice = workingSlice(ctx, "branches.orderedVariants");
     if (!slice?.reads.orderedVariants) throw new ScriptBuildError("branches.orderedVariants: declare the base, order and selected ids in reads.orderedVariants.");
     return slice.orderedVariants ?? { state: "not_reviewed", reason: "unavailable" };
+  },
+
+  /**
+   * What each design option changed against the saved base it was branched from (#2353). Declare
+   * `reads.compareToBase` with the base pin (`{ lineageId: "main" | <branch id>, versionId, revision }`), one to six
+   * options (`{ id, saved: <pin on the option's own branch> }`), the element ids to review and optional named
+   * interface groups (`{ id, label, elementIds }`, members among those ids). The host reads each branch as you:
+   * one you can't read is `not_comparable` / `unavailable`. An option is compared only when its branch was made
+   * straight from the base revision (`lineage` otherwise) and its saved version is still the branch's latest
+   * (`saved_head` otherwise: a rebase since could have moved its base).
+   *
+   * Each compared option lists `added`, `removed`, `changed` (with the field groups: geometry, placement, type,
+   * parameters, services, other), `unchanged` and `unresolved` ids (unread, absent on both sides, or another
+   * kind), and each interface group as `changed`, `unchanged` or `unresolved` (any member not compared). Ids and
+   * group names only: no values, and private notes are left out. Pass `options` to list a title, requirements,
+   * open assumptions and reviewer roles per option as given; a role is a label, not a permission or an approval.
+   * Read-only: it creates, merges and publishes nothing, and a script using it can only report.
+   */
+  compareToBase(ctx: ScriptContext, spec: CompareToBaseSpec = {}): CompareToBaseReviewResult {
+    if (!spec || typeof spec !== "object") throw new ScriptBuildError("branches.compareToBase takes { options?: [{ id, title?, requirements?, openAssumptions?, reviewRoles? }] }.");
+    assertKnownOptions(spec, COMPARE_TO_BASE_OPTIONS, "branches.compareToBase");
+    const slice = workingSlice(ctx, "branches.compareToBase");
+    const declared = slice?.reads.compareToBase;
+    if (!declared) throw new ScriptBuildError("branches.compareToBase: declare reads.compareToBase with the base pin, the options, the element ids and any interface groups.");
+    const notes = compareToBaseNotes(spec, new Set(declared.options.map((o) => o.id)), new Set((declared.interfaces ?? []).map((g) => g.id)));
+    const read = slice.compareToBase ?? { state: "not_reviewed" as const, reason: "unavailable" as const, problem: "This host keeps no branches to read." };
+    if (read.state !== "compared") return read;
+    return { ...read, options: read.options.map((option) => ({ ...option, ...(notes.get(option.id) ?? { requirements: [], openAssumptions: [], reviewRoles: [] }) })) };
   },
 
   /**

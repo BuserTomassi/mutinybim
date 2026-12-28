@@ -3,7 +3,7 @@ import { elementClass } from "../categories/element";
 import { modelStatePackSet, withPackSet } from "../packs/scope";
 import { avatarOf } from "../part-model/avatar";
 import { parseContentDigest } from "../authorship/canonical";
-import { meshFileDigestsIn, meshFileId, meshFileNamed } from "../part-model/mesh-file";
+import { meshFileDigestsIn, meshFileId, meshFileNamed, visualFileNamed } from "../part-model/mesh-file";
 import { levelOf, ownLevelId } from "../fields/providers/level-room";
 import { ORGANIZATION_ZONE } from "../organization/model";
 import { GLOBAL_LEVEL } from "../partition";
@@ -15,7 +15,7 @@ import type { BimElement, ModelSettings, ModelState, ParamValue, Partition } fro
 import { answersMarker, Said } from "./answer-record";
 import { PlayAnswers } from "./answers";
 import { soundsLeft } from "./game";
-import { hasOutsideFile, playPartType } from "./part-type";
+import { hasOutsideFile, playPartType, type Given } from "./part-type";
 import type { KindPlayFace, PlayContext } from "./face";
 import { playDiscipline } from "./named";
 import { GuestViewUnavailable, hasGame, sharedPlayView, playShown, playViews, readPlayView, standsSomewhere, type KeptInCrop, type PlayView } from "./shown";
@@ -167,7 +167,7 @@ function projected(el: BimElement, face: KindPlayFace, ctx: PlayContext, model: 
   return Object.assign(out, face.blank, extra) as Record<string, unknown> & BimElement;
 }
 
-function leftOf(el: BimElement, face: KindPlayFace | false | undefined, model: ModelState, ctx: Omit<PlayContext, "elements">, given: (digest: string) => boolean): Left | null {
+function leftOf(el: BimElement, face: KindPlayFace | false | undefined, model: ModelState, ctx: Omit<PlayContext, "elements">, given: Given): Left | null {
   const { viewIds, viewWords } = ctx;
   if (face === undefined) return { kind: el.kind, fileParts: 0, pictures: 0, sounds: 0 };
   if (!face || gone(el)) return null;
@@ -222,10 +222,10 @@ function maker(model: ModelState, startViewId: string | null, { views, kept, hid
   /** The records of mesh files that decided whether the one being made is drawn whole. */
   const asked = new Set<string>();
   /** Whether the model's own record names this mesh file, which is what lets it be given out. */
-  const given = (digest: string) => {
+  const given: Given = (digest, look) => {
     if (!parseContentDigest(digest)) return false;
     asked.add(meshFileId(digest));
-    return meshFileNamed(model.elements, digest) !== null;
+    return (look ? visualFileNamed(model.elements, digest) : meshFileNamed(model.elements, digest)) !== null;
   };
   const sent = (id: string) => {
     const el = model.elements[asElementId(id)];

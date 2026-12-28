@@ -55,7 +55,7 @@ import { DEPTH_FIELD_OPTION, OUTLINE_PROPERTY_OPTION, footingBlock, matchesExtru
 import { LINKED_CURTAIN_WALL, LINKED_HOST, NO_HOST_IN_FILE, NO_WALL_HOLDS_IT, besideWall, openingMeshSpan, placeInWall } from "./host-from-shape";
 import { beamOutline, columnOutline, matchesCatalogueOutline, withNamedSectionChecked } from "./member-outline";
 import { capFace } from "./fitting-kinds";
-import { holedPrism, type HoledPrism, lyingSweep, outlineArea, outlineCentre, rectangleAxis, roundPlan, runSweep, shortPiece, straightPieceAxis, straightSweep, verticalPrism, pieceRun, type PieceRun, type PlanAxis, layerStack } from "./shape";
+import { holedPrism, type HoledPrism, lyingSweep, outlineArea, outlineCentre, rectangleAxis, roundPlan, seatCoordinate, seatPosition, runSweep, shortPiece, straightPieceAxis, straightSweep, verticalPrism, pieceRun, type PieceRun, type PlanAxis, layerStack } from "./shape";
 import { LYING_FRAMING, prismFromEvidence } from "./prism-evidence";
 import { joinedBoxes, solidFromPiece } from "./piece-evidence";
 import { unevenLayers } from "./uneven-layers";
@@ -80,8 +80,7 @@ const typeNameOf = (p: ImportProduct, fallback: string): string => (p.typeName?.
 /** To 0.1 mm; a rounded-away negative reads 0, never -0. */
 const round = (n: number): number => Math.round(n * 10) / 10 + 0;
 
-/** Keep fractional plate and grout seats through a round trip. Remove only frame arithmetic noise. */
-const pointOffset = (z: number, level: Level): number => Math.round((z - level.elevationMm) * 1e6) / 1e6 + 0;
+const pointOffset = (z: number, level: Level): number => seatCoordinate(z - level.elevationMm);
 
 /**
  * To 0.1 mm, steadily: float noise is taken out first (to a millionth of a millimetre), so one length read through
@@ -958,7 +957,7 @@ const column: ImportRuleDef = {
     const section = own ?? turn;
     if (!section) return fail("its section isn't a rectangle");
     const material = p.material?.trim().slice(0, 80);
-    const position = own ? own.position : roundPlan(outlineCentre(prism.outline));
+    const position = own ? own.position : seatPosition(outlineCentre(prism.outline));
     const top = p.topStoreyId ? ctx.levelForStorey?.(p.topStoreyId) : null;
     const record: Column = {
       ...memberBase(ctx, p, level),
@@ -3256,7 +3255,7 @@ function footingRecord(p: ImportProduct, ctx: ImportRuleContext, level: Level, b
       const { origin: o, outline, depthMm, bottomZ, rotationDeg: turned } = drawn.block;
       const xs = outline.map((c) => c.x);
       const ys = outline.map((c) => c.y);
-      const position = roundPlan(o);
+      const position = seatPosition(o);
       // Its corners were checked at the file's exact turn, so that turn is kept, less only the arithmetic's noise.
       const rotation = Math.round(turned * 1e6) / 1e6;
       const field = ctx.options[DEPTH_FIELD_OPTION];
@@ -3283,7 +3282,7 @@ function footingRecord(p: ImportProduct, ctx: ImportRuleContext, level: Level, b
   const found = footingBlock(p, b.max.z - b.min.z, (q) => (q.placement && q.placement.zAxis.z >= UPRIGHT_COS ? (Math.atan2(q.placement.xAxis.y, q.placement.xAxis.x) * 180) / Math.PI : null));
   if ("reason" in found) return fail(found.reason);
   const { origin, size } = found.block;
-  const position = roundPlan(origin);
+  const position = seatPosition(origin);
   const deg = Math.round(found.block.rotationDeg * 1000) / 1000;
   const rotationDeg = ((deg % 360) + 360) % 360;
   const depthField = ctx.options[DEPTH_FIELD_OPTION];

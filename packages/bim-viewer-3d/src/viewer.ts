@@ -55,8 +55,9 @@ import { POINT_REACH_M, gameWalkConfig, GameWalkController, resolveGroundHeight 
 import { renderBackendFactory, type RenderBackend, type RenderBackendFrame, type RenderBackendProgress } from "./render-backend";
 import type { RenderStyleDef } from "./render-style-point";
 import { TuftField, growsTufts } from "./tufts";
+import { lookSource } from "./look-source";
 import { NearFiles, type FileHost, type FilePart } from "./near-files";
-import type { VisualAssetDecoderConfig, VisualAssetManager } from "./visual-assets";
+import type { VisualAssetDecoderConfig, VisualAssetManager, VisualFiles } from "./visual-assets";
 import type { PhysicalSkyController, SunCsmController } from "./realistic-pipeline";
 import { drawAtTrueDepth, roundsCoarsely, tieOffset } from "./depth-ties";
 import { CLOSEST_NEAR_M, drawWithNearLimit } from "./near-limit";
@@ -128,7 +129,7 @@ import { walkerAccent } from "./walk-colors";
 import { WalkMarks } from "./walk-marks";
 import { WalkTogether, type Walker, type WalkPose } from "./walk-together";
 import { WalkCompany, type FollowEnd } from "./walk-company";
-import { walkKeyOf } from "./walk-keys";
+import { lookKeyOf, walkKeyOf } from "./walk-keys";
 import { NORMAL_REFERENCE_TONE, baseMaterials, overlayMaterial, referenceMayWinPick, sameReferenceTone, setReferencePlanFaces, toneMaterial, type ReferenceTone } from "./reference-tone";
 import { NO_REPLACED, replacedGlobalIds, replacedItems, sameReplaced, type ReplacedBySource } from "./reference-replaced";
 import { NO_INSETS, planFit, type FrameInsets } from "./plan-fit";
@@ -233,6 +234,8 @@ export interface ViewerOptions {
   readonly workerUrl: string;
   /** Trusted decoder base URLs for compressed GLB assets, including site scatter. */
   readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig;
+  /** The 3D files kept with the model. Absent, a part's file is only taken from the address its type names. */
+  readonly visualFiles?: VisualFiles;
   readonly elevations?: ElevationRules;
   /** Called after every rendered frame where stats changed meaningfully. */
   readonly onStats?: (stats: ViewerStats) => void;
@@ -3187,12 +3190,13 @@ export class ModelViewer3D {
 
   private fileHost(): FileHost {
     return {
-      load: async ({ uri }) => {
+      load: async (asset) => {
         const mod = await this.loadVisualAssetModule();
         if (this.disposed) return null;
-        const scene = await this.ensureVisualAssetManager(mod).file(uri);
+        const scene = await this.ensureVisualAssetManager(mod).file(asset);
         return scene && mod.meshesOfFile(scene);
       },
+      source: (asset) => lookSource(asset, this.options?.visualFiles),
       look: (mesh, { id, asset, wears }) => {
         const group = this.solidsById.get(id)?.[0]?.group ?? "generic";
         return mesh.look(asset.scale ?? 1, wears === undefined ? undefined : this.assetFinish(group, wears), (finish) => this.assetFinish(group, finish));
@@ -3278,7 +3282,7 @@ export class ModelViewer3D {
 
   private ensureVisualAssetManager(mod: typeof import("./visual-assets")): VisualAssetManager {
     if (!this.visualAssetManager) {
-      this.visualAssetManager = new mod.VisualAssetManager();
+      this.visualAssetManager = new mod.VisualAssetManager(undefined, undefined, this.options.visualFiles);
       this.visualAssetManager.configureDecoders(this.renderer, this.options.visualAssetDecoderConfig);
       this.siteContextRenderer?.setAssetManager(this.visualAssetManager);
     }
@@ -4675,6 +4679,25 @@ export class ModelViewer3D {
     return true;
   }
 
+  /**
+   * An arrow key went down or came up. Held during a walk, it turns and tilts
+   * the view where the eye stands, as a drag does. False without a walk, so
+   * the host may use the key.
+   */
+  lookKey(code: string, down: boolean): boolean {
+    const key = lookKeyOf(code);
+    if (!key) return false;
+    if (!down) return this.walk.look.delete(key);
+    if (!this.walkOn || this.paused || !this.controls.enabled) return false;
+    this.walk.look.add(key);
+    return true;
+  }
+
+  /** Let go of every arrow key held to look around. */
+  releaseLook(): void {
+    this.walk.look.clear();
+  }
+
   /** Hear when a walk starts or stops. Returns an unsubscribe. */
   onWalkChange(listener: (walking: boolean) => void): () => void {
     this.walkListeners.add(listener);
@@ -5412,7 +5435,7 @@ export class ModelViewer3D {
   /**
    * Toggle grounded first-person architectural walkthrough mode (gravity,
    * floor & stair stepping, wall collision slide, pointer-lock mouse look,
-   * WASD/Arrows movement, Shift sprint, C crouch, Esc to release).
+   * WASD movement, arrow keys to look, Shift sprint, C crouch, Esc to release).
    */
   setGameWalk(on: boolean): void {
     const next = on && this.mode === "3d" && !this.paused && !this.disposed;
@@ -5431,6 +5454,7 @@ export class ModelViewer3D {
         }
       }
       this.releaseCameraMode();
+      this.walk.stop();
       this.drawsWalk = true;
       this.styleForWalk();
       this.drawForWalk();
@@ -5446,6 +5470,7 @@ export class ModelViewer3D {
       this.shadersAhead?.expect();
       this.controls.enabled = false;
       this.gameWalk.setSpeedScale(this.walk.speedScale);
+      this.gameWalk.setUseKeyTaken(() => this.walkUse?.offersUse() ?? false);
       this.gameWalk.setClimbable((hit, ray) => this.gameRun?.climbable(hit) ?? this.walkPlay.climbable(hit, ray));
       if (!this.viewSetsEyes()) this.avatars.fitEyes(this.gameWalk);
       this.gameWalk.start(
@@ -5654,8 +5679,16 @@ export class ModelViewer3D {
     this.setGameWalk(true);
   }
 
+  /** One frame of a held arrow key. */
+  private stepLook(delta: number) {
+    if (this.walk.look.size === 0 || !this.controls.enabled || !Number.isFinite(delta) || delta <= 0) return;
+    const { left, up } = this.walk.turn(Math.min(delta, WALK_MAX_FRAME_SECONDS));
+    this.controls.turnBy(left, up);
+  }
+
   /** One frame of a walk, before the controls update: how far the held keys carry the eye and the orbit point together. */
   private stepWalk(delta: number) {
+    this.stepLook(delta);
     // Navigation is off (an overlay is dragging a grip): the eye holds, keys held or not.
     if (!this.controls.enabled || !Number.isFinite(delta) || delta <= 0) return;
     // No walk on and no speed left to ease out.

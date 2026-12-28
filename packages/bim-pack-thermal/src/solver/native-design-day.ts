@@ -3,7 +3,7 @@
 import { canonicalBytes, payloadDigest, siteOf, utf8Bytes, type ModelState } from "@permitzip/bim-kernel";
 import { measure, measureIn, type Kind, type UnitFor } from "@permitzip/bim-units";
 import { compileModelToEpJson, type EpJsonCompileResult } from "../epjson/compiler";
-import { validateEpJsonDocument } from "../epjson/schema-check";
+import { validateCompiledEpJson } from "../epjson/schema-check";
 import { resolveSpaceDesignOutdoorAir, resolveSpaceInternalLoads, type DesignOutdoorAirSource, type LoadAssumptionSource } from "../internal-loads";
 
 export interface ThermalDesignDayBasis {
@@ -105,7 +105,7 @@ export function thermalDesignDayBasis(
       ...(day.wetBulbC !== undefined ? { wetBulb: reading("temperature", day.wetBulbC, "degC") } : {}),
     })),
     compileWarnings: compiled.warnings,
-    schemaErrors: validateEpJsonDocument(compiled.epJson).errors.map((e) => e.path + ": " + e.message),
+    schemaErrors: validateCompiledEpJson(compiled).errors.map((e) => e.path + ": " + e.message),
   };
 }
 

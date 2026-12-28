@@ -11,7 +11,7 @@ import { addImportedBodyFallback, exampleFoldingLeaves, isPartModel3, type PartT
 import { modelInForce, contribute, definePack, PACK_CONTRACT_VERSION, PackSet, setModelStateBinder, withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { finish, lintEdit, LintEngine, mergeProposalChecks, mergeProposalChecksAsync, ProposalCheckReuse, readLintConfig } from "@permitzip/bim-lint";
 import { landedDiff, verifyLanded, verifyLandedInTurns, type VerifyLandedInput } from "../src";
-import { clashSteps, type ClashIndexReuse } from "../src/kit-checks";
+import { clashSteps, evaluateClashes, evaluateTrialClashes, type ClashIndexReuse, type TrialClashIndex } from "../src/kit-checks";
 
 /** Enough for the index to pause at least once. */
 const PARTS = 40;
@@ -242,6 +242,51 @@ describe("an index moved along by an edit", () => {
     expect(drawnAt.slice(1)).not.toContain(0);
     expect(drawnAt).toContain(900);
     expect(answer(engine, wall)).toEqual(answer(built(reread(wall)), wall));
+  });
+});
+
+describe("one index for many trial copies", () => {
+  const options = (model: ModelState) => ({ ids: Object.keys(model.elements), types: ["hard", "clearance", "dedicated_space"] as const, includeLinked: true });
+  const tried = (model: ModelState, trials: TrialClashIndex) => withModelStatePacks(model, () => evaluateTrialClashes(model, options(model), trials));
+  const fresh = (model: ModelState) => withModelStatePacks(model, () => evaluateClashes(model, options(model)));
+
+  it("answers for each copy as a check of its own does, and is built once", () => {
+    // Copies of the model and of one another, as a search makes them. An add-on switched on indexes the model again, so it is left out.
+    const copies = [base, ...EDITS.filter(([name]) => name !== "an add-on switched").flatMap(([, edit]) => [edit(base), base])];
+    const expected = copies.map(fresh);
+    expect(new Set(expected.map((f) => JSON.stringify(f))).size).toBeGreaterThan(3);
+    const built = jest.spyOn(LintEngine.prototype, "buildSteps");
+    const trials: TrialClashIndex = {};
+    copies.forEach((copy, i) => expect(tried(copy, trials)).toEqual(expected[i]));
+    expect(built).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers for the linked models each check was given, and takes a new set of them without building again", () => {
+    const cube = Object.values(base.elements).find((e) => e.id === "p-3");
+    if (cube?.kind !== "part") throw new Error("Expected a cabinet");
+    const linkAt = (dx: number): readonly LinkedSurfaceSource[] => {
+      const x = cube.position.x + dx, y = cube.position.y;
+      return [{ modelId: "linked", label: "Linked", elements: [{ globalId: "G1", name: "Beam", ifcClass: "IFCBEAM", kind: "beam", box: [x - 100, y - 100, 100, x + 100, y + 100, 300] }] }];
+    };
+    const on = linkAt(0), off = linkAt(90_000);
+    const moved = apply(base, { type: "move_elements", ids: ["p-3"], delta: { x: 200, y: 0 } });
+    const expected = ([[base, on], [moved, on], [moved, off], [base, on], [base, undefined]] as const).map(([model, links]) => [model, links, withModelStatePacks(model, () => evaluateClashes(model, options(model), [], undefined, links))] as const);
+    const about = expected.map(([, , found]) => found.filter((f) => f.linked?.length).length > 0);
+    expect(about).toEqual([true, true, false, true, false]);
+    const built = jest.spyOn(LintEngine.prototype, "buildSteps");
+    const trials: TrialClashIndex = {};
+    for (const [model, links, found] of expected) expect(withModelStatePacks(model, () => evaluateTrialClashes(model, options(model), trials, links))).toEqual(found);
+    expect(built).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts over after a check that stopped partway", () => {
+    const trials: TrialClashIndex = {};
+    tried(base, trials);
+    const moved = apply(base, { type: "move_elements", ids: ["p-3"], delta: { x: 200, y: 0 } });
+    jest.spyOn(LintEngine.prototype, "advance").mockImplementationOnce(() => { throw new Error("stopped"); });
+    expect(() => tried(moved, trials)).toThrow("stopped");
+    expect(trials.at).toBeUndefined();
+    expect(tried(moved, trials)).toEqual(fresh(moved));
   });
 });
 

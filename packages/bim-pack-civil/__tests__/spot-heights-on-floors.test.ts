@@ -172,6 +172,16 @@ describe("at grade", () => {
     expect(read("everything", pt(80, 10))).toBe(GRADE);
   });
 
+  it.each(["site", "site-2"])("on a plan that shows the site (%s) reads the ground everywhere, over the pad too", (viewId) => {
+    expect(read(viewId, pt(2, 2))).toBe(GRADE);
+    expect(read(viewId, pt(80, 10))).toBe(GRADE);
+    expect(read(viewId, pt(65, 10), "no-floor")).toBe(GRADE);
+  });
+
+  it("reads the floor where the site drawing is switched off", () => {
+    expect(read("site-off", pt(2, 2))).toBe(L2);
+  });
+
   it("is the lowest level when none is near project zero", () => {
     const high = site([["A", "Lower", 100], ["B", "Upper", 114]], {});
     expect(read("plan-A", pt(80, 10), undefined, high)).toBe(GRADE);

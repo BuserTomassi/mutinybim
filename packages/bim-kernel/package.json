@@ -17,6 +17,7 @@
     "./external-plot": "./src/drawing/external-plot.ts",
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
+    "./work-clock": "./src/work-clock.ts",
     "./geometry": "./src/geometry.ts",
     "./linked-authoring-tool": "./src/linked-authoring-tool.ts",
     "./registry": "./src/registry/index.ts",

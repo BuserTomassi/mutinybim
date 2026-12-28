@@ -1,9 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { ModelState } from "@permitzip/bim-kernel";
+import type { InMemoryHostSnapshot } from "@permitzip/bim-sync";
+import type { MergeRecords } from "./hosted-merges";
 import type { FileHandle } from "node:fs/promises";
 import { readSavedJson, type ReadSavedJsonOptions, type JsonSplit } from "@permitzip/bim-mcp/saved-json";
 
+/** The file's shape. A bare model (the first files this app wrote) still opens, with no branches or history. */
+export const FILE_FORMAT = "mutinybim-web/model@2";
+export interface ModelFile {
+  readonly format: typeof FILE_FORMAT;
+  readonly host: InMemoryHostSnapshot;
+  readonly privateCopyShares?: unknown;
+  readonly mergeRecords?: MergeRecords;
+}
+
+export function isModelFile(value: unknown): value is ModelFile {
+  if (typeof value !== "object" || value === null || !("format" in value) || value.format !== FILE_FORMAT || !("host" in value)) return false;
+  const host = value.host;
+  return typeof host === "object" && host !== null && "main" in host && "registry" in host && "copies" in host && typeof host.main === "object" && host.main !== null && "head" in host.main && isModelState(host.main.head);
+}
+
+export function isModelState(value: unknown): value is ModelState {
+  return typeof value === "object" && value !== null && "modelId" in value && typeof value.modelId === "string" && "elements" in value && typeof value.elements === "object" && "revision" in value && typeof value.revision === "number";
+}
+
 /** The records `ModelFileBytes.encode` writes one by one: Main's head, and each changeset of Main and of every copy. */
-const RECORDS: JsonSplit = { host: { main: { history: {} }, copies: { "*": {} } } };
+export const RECORDS: JsonSplit = { host: { main: { history: {} }, copies: { "*": {} } } };
 
 /**
  * Reads a saved model file of any size, with the same result as parsing it whole.

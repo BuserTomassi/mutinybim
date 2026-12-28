@@ -4,6 +4,7 @@ import type { PartTypeDefinition } from "../parts";
 import { parseContentDigest } from "../authorship/canonical";
 import { draftElements, elementsOfKind } from "../store";
 import { MESH_FILE_KIND, meshFileDigestsIn, meshFileIdsOf, meshFileNamed, meshFileRecord, type StoredFileInfo } from "./mesh-file";
+import { visualFileIn } from "./visual-file";
 
 /**
  * Part types that come with a stored file the model doesn't have yet, such as one from a library. A script can name
@@ -15,8 +16,9 @@ import { MESH_FILE_KIND, meshFileDigestsIn, meshFileIdsOf, meshFileNamed, meshFi
 
 const definitionOf = (value: unknown): PartTypeDefinition | null => {
   if (typeof value !== "object" || value === null) return null;
-  const model: unknown = Reflect.get(value, "model");
-  return typeof model === "object" && model !== null && Array.isArray(Reflect.get(model, "features")) ? (value as PartTypeDefinition) : null;
+  const model: unknown = Reflect.get(value, "model"), look: unknown = Reflect.get(value, "visualAsset");
+  const modeled = typeof model === "object" && model !== null && Array.isArray(Reflect.get(model, "features"));
+  return modeled || (typeof look === "object" && look !== null) ? (value as PartTypeDefinition) : null;
 };
 
 /** The part types an edit carries: the one a placed part comes with, those a list saves, and those of each step of a batch. */
@@ -39,6 +41,23 @@ function* definitionsIn(command: object): Generator<PartTypeDefinition> {
 /** The stored files the part types in an edit are drawn from, by digest, each once. An edit that carries no part type costs next to nothing. */
 export function filesNamedIn(command: object): readonly string[] {
   return [...new Set([...definitionsIn(command)].flatMap((def) => meshFileDigestsIn(def)))];
+}
+
+/**
+ * Where the detailed looks in an edit say they come from, by the digest of the file. Whoever wrote the edit wrote it, so
+ * a server may only take one as a name for something it keeps itself, and never fetch it. Two parts may give one digest
+ * and different addresses, and only one of them be right.
+ */
+export function lookAddressesIn(command: object): ReadonlyMap<string, readonly string[]> {
+  const named = new Map<string, string[]>();
+  for (const def of definitionsIn(command)) {
+    const digest = visualFileIn(def), uri = def.visualAsset?.uri;
+    if (digest === null || uri === undefined) continue;
+    const own = named.get(digest);
+    if (!own) named.set(digest, [uri]);
+    else if (!own.includes(uri)) own.push(uri);
+  }
+  return named;
 }
 
 /** Those of them the model has no record of. */

@@ -7,6 +7,7 @@ import { Checkbox, Input, NativeSelect, NativeSelectOption } from "./components/
 import type { ScheduleColumnDef, ScheduleColumnStep, ScheduleDefinitionV2 } from "./contracts";
 import { alignToStore, ColumnAlignSelect, columnAlignWords, printedAlign } from "./ColumnAlignSelect";
 import { filterWords, isListFilter } from "./filter-ops";
+import { groupOn } from "./group-on";
 import type { CatalogField } from "./ports";
 import { Sheet } from "./ui/overlays";
 
@@ -147,7 +148,7 @@ export function ScheduleColumnsSheet({ open, onOpenChange, definition, fields, o
                   onClick={() => {
                     if (!path) return;
                     const off = groupPath === path;
-                    send({ op: "group", groups: off ? [] : [{ path, header: true, footer: true, totals: true }] }, off ? "Not grouped" : `Grouped by ${label(c)}`);
+                    send({ op: "group", groups: off ? [] : [groupOn(path, fields, columns)] }, off ? "Not grouped" : `Grouped by ${label(c)}`);
                   }}
                 >
                   Group

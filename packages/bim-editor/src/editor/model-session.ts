@@ -584,6 +584,12 @@ function touchedIds(written: readonly ElementId[], change: TouchedRecord): Eleme
 /** A walker standing on a floor can be this much under its level: a slab set down for a finish. */
 const ON_FLOOR_MM = 100
 
+/** Who waits to hear how an edit went: null when it is saved, else why not. `tells`: they show that themselves. */
+interface Hearer {
+  readonly hear: (refused: string | null) => void
+  readonly tells: boolean
+}
+
 export class ModelSession {
   viewer: ModelViewer3D | null = null
   private canvasCovered = false
@@ -658,9 +664,10 @@ export class ModelSession {
   /** Idempotency keys submitted by this session so own edits settle onto the undo stack even across socket reconnects. */
   private readonly sentKeys = new Set<string>()
   /** Who waits to hear how an edit went, by its request key (`submitAndHear`). */
-  private readonly hearing = new Map<string, (refused: string | null) => void>()
+  private readonly hearing = new Map<string, Hearer>()
   /** Who is sending one now, and the answers that come before its key is known. */
-  private hearNext: { readonly hear: (refused: string | null) => void; readonly early: Map<string, string | null> } | null = null
+  private hearNext: { readonly hearer: Hearer; readonly early: Map<string, string | null> } | null = null
+  private opened = Symbol('copy')
   private placement: PlacementSpec | null = null
   private moving: { readonly ids: readonly string[]; readonly levelId: string; readonly from: Vec2; readonly elevationMm: number; host?: PartHost; delta: Vec2 | null } | null = null
   private targets: { readonly view: ModelState; readonly levelId: string; readonly exclude: string; readonly list: SnapTarget[] } | null = null
@@ -933,6 +940,7 @@ export class ModelSession {
         this.events.onActivity(`A picture painted in this model can't be shown (${why}), so the color under it shows instead.`)
       },
       walkPeople: this.walkPeople,
+      visualFiles: { has: (digest) => this.keepsLook(digest), read: (digest) => this.keptLook(digest) },
     })
     if (this.waitingForContent || this.canvasCovered) viewer.setPaused(true)
     return viewer
@@ -1303,6 +1311,15 @@ export class ModelSession {
   }
 
   /**
+   * The copy that is open, as it was opened: another one after every switch, also after a switch back, and after the
+   * server put the model back to an earlier state.
+   * Take it before waiting for something, and compare before editing.
+   */
+  openedCopy(): symbol {
+    return this.opened
+  }
+
+  /**
    * Switch to another branch of this model, or back to Main, keeping the 3D view: the viewer,
    * the linked models, the camera and the level shown stay; only the line to the model server
    * and the model it sends are replaced. The view keeps showing what it showed until the new
@@ -1314,6 +1331,7 @@ export class ModelSession {
     if (this.authority && this.authority.modelId === authority.modelId && this.authority.url === authority.url) return null
     const sync = this.syncModule
     if (!sync) {
+      this.opened = Symbol('copy')
       // Still opening: the line isn't up yet, so the new one is simply the one it opens.
       this.authority = authority
       return null
@@ -1324,6 +1342,7 @@ export class ModelSession {
     this.cancelNudge()
     if (this.runDrag) this.endRunDrag(false)
     this.closeLine()
+    this.opened = Symbol('copy')
     this.switchedFrom = this.preview ?? this.view
     this.accepted = null
     this.view = null
@@ -1475,6 +1494,8 @@ export class ModelSession {
         onModelReset: (info) => {
           // The client dropped every unsaved edit without answering them one by one.
           this.predictedIds.clear()
+          this.opened = Symbol('copy')
+          this.answerAll('The model was reloaded before this was saved. Try again.')
           this.emitted = null
           this.events.onActivity(
             info.droppedEdits > 0
@@ -1872,6 +1893,20 @@ export class ModelSession {
     )
   }
 
+  /** Whether the model has a record of this 3D file, a part's detailed look. */
+  private keepsLook(digest: string): boolean {
+    return this.references?.meshFile !== undefined && this.accepted !== null && this.kernel !== null && this.kernel.visualFileNamed(this.accepted.elements, digest) !== null
+  }
+
+  /** That file. The viewer asks when somebody comes near. */
+  private async keptLook(digest: string): Promise<Uint8Array | null> {
+    const port = this.references?.meshFile
+    if (!port || !this.keepsLook(digest)) return null
+    const answer = await port({ digest })
+    if (!answer.ok) throw new Error(`the server answered ${answer.status}`)
+    return new Uint8Array(await answer.arrayBuffer())
+  }
+
   private readonly meshFilesTried = new Set<string>()
   /** The model this session holds mesh files for, let go when the session ends. */
   private meshFilesOpen: { readonly modelId: string; readonly close: () => void } | null = null
@@ -1971,10 +2006,10 @@ export class ModelSession {
         this.predictedIds.set(res.request.idempotencyKey, ids)
         this.sentKeys.add(res.request.idempotencyKey)
         if (this.hearNext) {
-          const { hear, early } = this.hearNext
+          const { hearer, early } = this.hearNext
           const answer = early.get(res.request.idempotencyKey)
-          if (answer === undefined) this.hearing.set(res.request.idempotencyKey, hear)
-          else hear(answer)
+          if (answer === undefined) this.hearing.set(res.request.idempotencyKey, hearer)
+          else hearer.hear(answer)
         }
       } else if (
         res.error.code === 'forbidden' &&
@@ -3208,8 +3243,15 @@ export class ModelSession {
     })
   }
 
+  /** For when no answer can come any more. */
+  private answerAll(refused: string) {
+    const waiting = [...this.hearing.values()]
+    this.hearing.clear()
+    for (const { hear } of waiting) hear(refused)
+  }
+
   private tellHearer(key: string, refused: string | null) {
-    this.hearing.get(key)?.(refused)
+    this.hearing.get(key)?.hear(refused)
     this.hearing.delete(key)
     this.hearNext?.early.set(key, refused)
   }
@@ -3241,8 +3283,12 @@ export class ModelSession {
         outcome.error.code === 'locked' ||
         (outcome.error.code === 'invalid_value' && outcome.error.message.trim().length > 0)
       const message = notUnderstood || kernelWords ? outcome.error.message : operatorMessage(outcome.error.code)
-      this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
-      this.events.onRefused?.(message)
+      // One that isn't known as sent yet is the one being sent now.
+      const hearer = this.hearing.get(request.idempotencyKey) ?? (sentHere ? undefined : this.hearNext?.hearer)
+      if (!hearer?.tells) {
+        this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
+        this.events.onRefused?.(message)
+      }
       this.emitUndoState()
       this.tellHearer(request.idempotencyKey, message)
       return
@@ -5668,10 +5714,11 @@ export class ModelSession {
   /**
    * `submitCommand` for something that must not be lost: answers once the
    * model server has, null when it is saved, else why it was refused.
+   * `tells`: the caller shows that reason, so it isn't shown here as well.
    */
-  submitAndHear(command: Command, undoLabel?: string): Promise<string | null> {
+  submitAndHear(command: Command, undoLabel?: string, { tells = false }: { readonly tells?: boolean } = {}): Promise<string | null> {
     return new Promise((hear) => {
-      this.hearNext = { hear, early: new Map() }
+      this.hearNext = { hearer: { hear, tells }, early: new Map() }
       const refused = this.submitCommand(command, undoLabel)
       this.hearNext = null
       if (refused !== null) hear(refused)
@@ -5819,8 +5866,7 @@ export class ModelSession {
   dispose() {
     if (this.disposed) return
     this.disposed = true
-    for (const hear of this.hearing.values()) hear('The model was closed before it answered.')
-    this.hearing.clear()
+    this.answerAll('The model was closed before it answered.')
     this.abortInFlightReferences()
     for (const request of this.unplacedReads.values()) request.abort()
     this.unplacedReads.clear()

@@ -39,7 +39,11 @@ beforeAll(() => {
 
 const make = defineScript({
   kind: "layout", notes: { publicNote: "Made the Showcase's game from findings." }, reads: { all: true }, parameters: {},
-  run(ctx) { ctx.report("Game", games.fromFindings(ctx, { id: FINDING_GAME_VIEW, name: "Mistakes at two doors", level: "Level 1", own: [{ about: "P109-C1", why: "This sink cabinet is the first thing anyone sees from the entry." }], apart: units.mm(1500), decoys: 1, timeLimitSeconds: 180 })); },
+  run(ctx) { ctx.report("Game", games.fromFindings(ctx, { id: FINDING_GAME_VIEW, name: "Mistakes at two doors", level: "Level 1",
+    // The stack and its cleanout obstruct the same door. Keep the two
+    // intended subjects stable regardless of the ordering of nearby hits.
+    pick: f => f.elementIds.includes(DOOR_CLEARANCE_IDS.stack) || f.elementIds.includes(DOOR_CLEARANCE_IDS.sinkInSwing),
+    own: [{ about: "P109-C1", why: "This sink cabinet is the first thing anyone sees from the entry." }], apart: units.mm(1500), decoys: 1, timeLimitSeconds: 180 })); },
 });
 
 it("records the game the kit makes at P-109's doors", async () => {
@@ -77,6 +81,8 @@ it("has a stand by both of P-109's findings and the author's own, and adds no fi
   const report = (await run(read, model)).report ?? [];
   const [finds, all] = ["Finds", "All"].map((label) => report.find((r) => r.label === label)?.value as readonly string[]);
   expect(finds).toEqual(expect.arrayContaining([DOOR_CLEARANCE_IDS.stack, DOOR_CLEARANCE_IDS.sinkInSwing, DOOR_CLEARANCE_IDS.sinkBeside]));
+  // Both bodies are still screened, even though the game has one stand by the stack.
+  expect(all).toEqual(expect.arrayContaining([DOOR_CLEARANCE_IDS.stack, "p109-stack-co"]));
   const stands = elementsOfKind(model.elements, "part").filter((p) => p.typeId === "games.call-stand").map((p): string => p.id);
   expect(stands).toHaveLength(4);
   expect((all ?? []).filter((id) => stands.includes(id))).toEqual([]);

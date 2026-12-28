@@ -51,6 +51,18 @@ test.each([
   expect(seen).toEqual([first]);
 });
 
+test("discarded lists retain their keys but still validate every record and the enclosing file", async () => {
+  const saved = { host: { main: { head: model, history: [{ n: 1 }, { n: 2 }] }, copies: { alt: [{ n: 3 }] } } };
+  const options = { chunkBytes: 2, discard: (key: string) => key === "history" || key === "copies" };
+  const text = JSON.stringify(saved);
+  await writeFile(file, text);
+  expect(await readSavedJson(file, split, options)).toStrictEqual({ host: { main: { head: model, history: undefined }, copies: undefined } });
+  for (const broken of [text.slice(0, -1), text.replace('":2}', '":}'), text.replace('":3}', '":}')]) {
+    await writeFile(file, broken);
+    await expect(readSavedJson(file, split, options)).rejects.toThrow(SyntaxError);
+  }
+});
+
 test("refuses a file cut short anywhere, and one with anything wrong in it", async () => {
   const text = texts[0]!;
   const bytes = Buffer.from(text);

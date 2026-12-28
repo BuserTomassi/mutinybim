@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import fs, { type FileHandle } from "node:fs/promises";
-import { timedWork } from "@permitzip/bim-kernel";
+import { timedWork } from "@permitzip/bim-kernel/work-clock";
 
 /**
  * Reads a saved JSON file a piece at a time.
@@ -184,6 +184,8 @@ class JsonBytes {
 export interface ReadSavedJsonOptions {
   /** Sees each piece as it is read; what it returns takes the piece's place. */
   readonly piece?: (value: unknown) => unknown;
+  /** Validate these members but retain only the presence of the key. The root object has depth zero. */
+  readonly discard?: (key: string, depth: number) => boolean;
   /** Waited for after each piece, including the last. Reading ends if it throws. */
   readonly between?: () => Promise<void>;
   /** Bytes read at once, for tests. */
@@ -191,7 +193,7 @@ export interface ReadSavedJsonOptions {
 }
 
 /** What `JSON.parse` makes of the whole file, read piece by piece where `split` says. A file already open is left open. */
-export async function readSavedJson(file: string | FileHandle, split: JsonSplit, { piece = (value) => value, between, chunkBytes = CHUNK }: ReadSavedJsonOptions = {}): Promise<unknown> {
+export async function readSavedJson(file: string | FileHandle, split: JsonSplit, { piece = (value) => value, discard, between, chunkBytes = CHUNK }: ReadSavedJsonOptions = {}): Promise<unknown> {
   const named = typeof file === "string";
   const handle = named ? await fs.open(file, "r") : file;
   try {
@@ -201,16 +203,23 @@ export async function readSavedJson(file: string | FileHandle, split: JsonSplit,
       if (between) await between();
       return value;
     };
-    const read = async (parts: JsonSplit | undefined): Promise<unknown> => {
+    const read = async (parts: JsonSplit | undefined, depth = 0, keep = true): Promise<unknown> => {
       const first = parts && await bytes.peek();
       if (first === OPEN_LIST) {
         const list: unknown[] = [];
-        await bytes.items(async () => { list.push(await readPiece()); });
+        await bytes.items(async () => {
+          const item = await readPiece();
+          if (keep) list.push(item);
+        });
         return list;
       }
       if (!parts || first !== OPEN_OBJECT) return readPiece();
       const members: [string, unknown][] = [];
-      await bytes.members(async (key) => { members.push([key, await read(Object.hasOwn(parts, key) ? parts[key] : parts["*"])]); });
+      await bytes.members(async (key) => {
+        const retain = keep && !discard?.(key, depth);
+        const value = await read(Object.hasOwn(parts, key) ? parts[key] : parts["*"], depth + 1, retain);
+        if (keep) members.push([key, retain ? value : undefined]);
+      });
       return Object.fromEntries(members);
     };
     const whole = await read(split);

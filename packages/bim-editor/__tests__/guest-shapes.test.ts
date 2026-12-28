@@ -74,3 +74,18 @@ test('someone who leaves while a shape is on its way keeps nothing, and nothing 
   await settle(150)
   expect([has(files[0]!), draw.mock.calls.length]).toEqual([false, 0])
 })
+
+test("a part's detailed look isn't loaded with the shapes: the viewer asks for it when somebody comes near", async () => {
+  const digest = `sha384:${'a'.repeat(96)}`, asked: string[] = []
+  shapes = new GuestShapes(async (wanted) => { asked.push(wanted); return wanted === digest ? reply(200, Uint8Array.of(1, 2)) : reply(200, files[0]!.bytes) }, jest.fn())
+  const lamp = { id: 'lamp', kind: 'part_type', definition: { visualAsset: { format: 'glb', uri: 'stored:', digest } } }
+  const { elements } = building(files[0]!)
+  shapes.building({ elements: { ...elements, lamp } } as unknown as ModelState)
+  shapes.begin()
+  await settle()
+  expect(asked).toEqual([files[0]!.info.digest])
+  expect(await shapes.look(digest)).toEqual(Uint8Array.of(1, 2))
+  shapes.dispose()
+  shapes = new GuestShapes(async () => reply(404), jest.fn())
+  await expect(shapes.look(digest)).rejects.toThrow('the server answered 404')
+})

@@ -1053,12 +1053,43 @@ function buildFittingBody(elements: Elements, f: RunFitting): FittingBody {
   }
 }
 
-/** Half-extents of a section before a saddle is projected onto its host.
- * Rectangles and ovals stay in the box enclosing c ± a ± b. An ellipse
- * reaches the hypotenuse of its two projected radius components. */
+/** The host-normal height of the projected rim ranges over these two
+ * values, including any extrema lying between the sampled vertices. */
+function saddleHeights(r: Ring, seat: NonNullable<Ring["saddle"]>) {
+  const reach = ringReach(r, seat.across);
+  const offset = Math.abs(dot3(sub3(r.center, seat.origin), seat.across));
+  const far = offset + reach;
+  const near = Math.max(0, offset - reach);
+  const height = (u: number) => Math.sqrt(Math.max(0, (seat.radius - u) * (seat.radius + u)));
+  return { reach, far, low: height(far), high: height(near) };
+}
+
+/** Extra error along a saddle normal when ringPoint samples are joined
+ * by chords. For a round rim the lateral offset u varies sinusoidally.
+ * h = sqrt(R² - u²), so |h''| <= |u u''|/h + R²(u')²/h³.
+ * Use the full height range where the rim touches the host's equator. */
+export function saddleChordErrorMm(r: Ring, sides: number): number {
+  if (!r.saddle) return 0;
+  const { reach, far, low, high } = saddleHeights(r, r.saddle);
+  if (low === 0 || r.shape !== "round" || !(sides > 0)) return high - low;
+  // |u''| <= reach. Also (u')² <= reach², and <= h² since
+  // |offset| + reach <= R. Linear interpolation errs by at most M Δ²/8.
+  const curvature = (far * reach + r.saddle.radius ** 2 * Math.min(1, (reach / low) ** 2)) / low;
+  return Math.min(high - low, curvature * (2 * Math.PI / sides) ** 2 / 8);
+}
+
+/** Half-extents around the ring centre, including its saddle projection.
+ * A flat oval or rectangle fits c ± a ± b, a circle uses the support
+ * radius. A saddle removes the component along the normal before lifting. */
 export function ringBoxRadius(r: Ring): RunPoint {
   const radius = (k: keyof RunPoint): number => r.shape === "round" ? Math.hypot(r.a[k], r.b[k]) : Math.abs(r.a[k]) + Math.abs(r.b[k]);
-  return { x: radius("x"), y: radius("y"), z: radius("z") };
+  const flat = { x: radius("x"), y: radius("y"), z: radius("z") };
+  if (!r.saddle) return flat;
+  const { normal, origin } = r.saddle;
+  const { low, high } = saddleHeights(r, r.saddle);
+  const centerHeight = dot3(sub3(r.center, origin), normal);
+  const shift = Math.max(Math.abs(low - centerHeight), Math.abs(high - centerHeight)) + ringReach(r, normal);
+  return { x: flat.x + shift * Math.abs(normal.x), y: flat.y + shift * Math.abs(normal.y), z: flat.z + shift * Math.abs(normal.z) };
 }
 
 /** Support radius along a unit axis. A flat oval is a disc swept along its longer axis. */

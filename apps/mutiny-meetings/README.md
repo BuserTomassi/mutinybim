@@ -21,7 +21,7 @@ npm run meetings
 
 1. Open [the local lobby](http://127.0.0.1:3096/). **Edit banner** changes the title, tagline and accent for this room. Type your display name and choose **Start meeting**. The mic starts muted.
 2. **Invite** copies the guest link. Paste it into a fresh tab and join with another name. A loopback address works only on the same computer. See [Hosting](#hosting) to test across devices.
-3. Use **WASD** or the **arrow keys** to walk. Move your mouse to look. Hold it near any edge to keep turning. Double-tap **Space** to fly or land. In flight, hold **Space** to rise, **Q** to descend and **Shift** to boost. On touchscreens, swipe to look and hold the arrows to move.
+3. Use **WASD** to walk. Move your mouse or hold the **arrow keys** to look. Hold the mouse near any edge to keep turning. Double-tap **Space** to fly or land. In flight, hold **E** or **Space** to rise, **Q** to descend and **Shift** to boost. On touchscreens, swipe to look and hold the on-screen arrows to move.
 4. **Try sample** takes everyone into Northline Studio. **Return to lobby** brings them back. **Open model** loads a local Mutiny geometry export. Anyone joining late goes to the group's current space.
 5. Select the people count, then **Go to** beside a name. Only your avatar moves. If the other person is flying or surrounded by obstacles, ask them to stand on an open floor and try again.
 6. **Leave → End for everyone** closes the invite. Keep the host tab open during file sharing. Reloading the host tab restores host controls if session storage is available, but drops the shared file.

@@ -301,7 +301,11 @@ export interface VisualAssetSpec {
   readonly uri: string;
   /** Asset format (`"glb"` or `"gltf"`); inferred from `uri` when omitted (default `"glb"`). */
   readonly format?: "glb" | "gltf";
-  /** Optional content digest (`sha384:<hex>`, `sha512:<hex>`, or `sha256:<hex>`). */
+  /**
+   * Optional content digest (`sha384:<hex>`, `sha512:<hex>`, or `sha256:<hex>`). With the `sha384` of a .glb you put in the
+   * library yourself, and its library address in `uri`, saving keeps a copy with the model, for everyone who can open it.
+   * Any other digest keeps nothing, and gets nobody a file this model has no record of.
+   */
   readonly digest?: string;
   /** Uniform scale multiplier applied after converting glTF metres to model millimetres (default 1). */
   readonly scale?: number;

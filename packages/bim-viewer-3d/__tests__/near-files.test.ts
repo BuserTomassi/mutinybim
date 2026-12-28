@@ -20,7 +20,7 @@ const arrive = async () => { for (let i = 0; i < 6; i++) await Promise.resolve()
 /** A row of parts, each in reach from 6 m: a small thing. */
 function scene(files: Readonly<Record<string, number | null>>, parts: readonly (Partial<FilePart> & { readonly file: string; readonly x: number })[]) {
   const assets = new Map(Object.keys(files).map((name) => [name, fileOf(name)]));
-  const loads: string[] = [], covered = new Set<ElementId>(), open = { ready: true, cover: true };
+  const loads: string[] = [], covered = new Set<ElementId>(), open = { ready: true, cover: true, kept: false };
   const near = new NearFiles({
     load: async ({ uri }) => {
       loads.push(uri.slice(1, -4));
@@ -28,6 +28,7 @@ function scene(files: Readonly<Record<string, number | null>>, parts: readonly (
       if (triangles === null || triangles === undefined) throw new Error("gone");
       return [meshOf(triangles)];
     },
+    source: (asset) => `${open.kept ? "kept" : ""}${asset.uri}`,
     look: (mesh) => mesh.look(1),
     cover: (id, on) => {
       if (on && !open.cover) return false;
@@ -137,6 +138,18 @@ describe("a file", () => {
     near.set(list);
     await settle(at(0));
     expect(loads).toEqual(["gone", "chair", "gone"]);
+  });
+
+  it("is taken anew when the model gets its own copy, and stays when nothing changed", async () => {
+    const { near, loads, open, settle, list, instances } = scene({ lamp: 100 }, [{ file: "lamp", x: 1 }]);
+    await settle(at(0));
+    near.set(list);
+    await settle(at(0));
+    expect(loads).toEqual(["lamp"]);
+    open.kept = true;
+    near.set(list);
+    await settle(at(0));
+    expect([loads, instances()]).toEqual([["lamp", "lamp"], 1]);
   });
 
   it("stays plain while its plain body can't be taken out of the picture", async () => {
@@ -264,7 +277,7 @@ describe("where a file stands", () => {
   ])("is where its part would have it alone: %s", async (_name, more, placement, mirror) => {
     const asset: PartVisualAsset = { ...file, ...more };
     const manager = new VisualAssetManager();
-    const prototype = await manager.file(uri);
+    const prototype = await manager.file(asset);
     if (!prototype) throw new Error("no file");
     if (mirror) prototype.children[0]?.applyMatrix4(mirrored);
     const root = new THREE.Group();
@@ -273,7 +286,7 @@ describe("where a file stands", () => {
     const alone: THREE.Matrix4[] = [];
     root.traverse((object) => { if (object instanceof THREE.Mesh) alone.push(object.matrixWorld); });
 
-    const near = new NearFiles({ load: async () => meshesOfFile(prototype), look: (mesh) => mesh.look(1), cover: () => true, ready: () => true, moved: () => undefined, redraw: () => undefined });
+    const near = new NearFiles({ load: async () => meshesOfFile(prototype), source: ({ uri }) => uri, look: (mesh) => mesh.look(1), cover: () => true, ready: () => true, moved: () => undefined, redraw: () => undefined });
     near.set([{ id: asElementId("thing"), asset, placement, radius: 1 }]);
     for (let i = 0; i < 5; i++) {
       near.look(at(4, 1, 0), () => true);

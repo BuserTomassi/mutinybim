@@ -155,6 +155,8 @@ export class WalkUse {
   private elapsed = 0;
   private cooldown = 0;
   private hint = JSON.stringify(["", false, null]);
+  /** The hint on screen offers the use key. */
+  private offered = false;
   /** A reading or target changed, so the panel in front of the walker did too. */
   private changed = false;
   private previous = new THREE.Vector3();
@@ -296,9 +298,15 @@ export class WalkUse {
     const hint = JSON.stringify([message, usable, driving ?? null]);
     if (hint !== this.hint) {
       this.hint = hint;
+      this.offered = usable;
       if (driving) this.report(message, usable, driving);
       else this.report(message, usable);
     }
+  }
+
+  /** Whether the walker is being told that the use key does something here, so it does nothing else. */
+  offersUse(): boolean {
+    return this.offered;
   }
 
   private key = (event: KeyboardEvent) => {

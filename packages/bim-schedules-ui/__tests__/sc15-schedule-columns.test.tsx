@@ -38,6 +38,8 @@ const DEF: ScheduleDefinitionV2 = {
   display: { textSizeMm: 2.5, emptyText: "NONE" },
 };
 
+const SHEET_FIELDS = ["Discipline", "Set order"].map((label) => ({ path: label.toLowerCase().replace(" ", "_"), label, valueType: "text", editable: false, aggregation: "none" }) as const);
+
 function open(overrides: Partial<Parameters<typeof ScheduleColumnsSheet>[0]> = {}) {
   const steps: ScheduleColumnStep[] = [];
   const onStep = jest.fn((step: ScheduleColumnStep) => {
@@ -87,6 +89,12 @@ describe("sc15 Columns panel: one step per change", () => {
       { op: "align_column", columnId: "mark", align: "left" },
       { op: "align_column", columnId: "level", align: null },
     ]);
+  });
+
+  it("groups a list with nothing to total under headings only", () => {
+    const { steps, panel } = open({ fields: SHEET_FIELDS, definition: { ...DEF, source: { kind: "classes", classes: ["doc.sheet"], includeSubclasses: true }, columns: [{ id: "discipline", kind: "field", path: "discipline" }] } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Group" }));
+    expect(steps).toEqual([{ op: "group", groups: [{ path: "discipline", header: true, footer: false, totals: false }] }]);
   });
 
   it("shows a typed-in table's own alignment, and can center over it", () => {

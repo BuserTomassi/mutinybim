@@ -1,3 +1,5 @@
+import { sha384Digest, utf8Bytes } from "@permitzip/bim-authorship";
+import { canonicalJson } from "../canonical";
 import { addMoney, convert, money, multiplyMoney, unitCandidates, zeroMoney, type MoneyAmount, type UnitCode } from "@permitzip/bim-units";
 import { resolveClassification } from "../classification/resolve";
 import { activePackSet, modelPackSet, withPackSet } from "../packs/scope";
@@ -143,6 +145,8 @@ export interface TemporaryWork {
 }
 
 export interface PricedTakeoff {
+  /** Identity of the exact rate snapshot used here. Absent on historical takeoffs. */
+  readonly rateSnapshot?: string;
   /** When present, the one phase whose work is priced and pinned. */
   readonly phaseId?: string;
   readonly source: { readonly id: string; readonly party: CostParty; readonly basis: CostBasis; readonly basisLevel?: CostBasisLevel; readonly currency: string; readonly effectiveDate: string };
@@ -711,6 +715,9 @@ export function evaluatePriceTakeoff(
     const existing = scope ? (takeoff.existing ??= existingLines(model, scope.existing)) : [];
     const temporary = (scope?.temporary ?? []).filter((id) => takeoffElementLines(model.elements, id).some((l) => !isSpaceLine({ ...l, elementCount: 1 }))).sort();
     const priced: PricedTakeoff = {
+      // Same id and effective date need not mean the same rates. Include unused rates too,
+      // so adding a measured group alone cannot change the reader's pricing basis.
+      rateSnapshot: sha384Digest(utf8Bytes(canonicalJson([source.currency, rates]))),
       ...(options.phaseId !== undefined ? { phaseId: options.phaseId } : {}),
       source: {
         id: source.id,

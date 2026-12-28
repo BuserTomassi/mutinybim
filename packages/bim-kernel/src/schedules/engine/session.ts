@@ -1049,6 +1049,7 @@ class Session implements ScheduleSession {
       }
     }
     const sortKeys = this.sortSpecs.map((s) => {
+      if (s.reader?.sortBy) return s.reader.sortBy(el, this.elements);
       const v = s.reader ? this.readCell(at, s.path, reads) : null;
       return typeof v === "number" ? v : v === null ? null : typeof v === "boolean" ? (v ? "Yes" : "No") : v;
     });
@@ -1326,7 +1327,9 @@ class Session implements ScheduleSession {
       const g = defs[depth];
       if (!g) continue;
       let start = 0;
-      const heading = this.groupReaders[depth]?.type.label ?? g.path.toUpperCase();
+      const reader = this.groupReaders[depth];
+      const heading = reader?.type.label ?? g.path.toUpperCase();
+      const labelOf = (value: string | undefined) => (reader?.groupHeading ? value || reader.groupHeading.none : `${heading}: ${value || "(none)"}`);
       for (let k = 1; k <= this.out.length; k++) {
         const prev = this.out[k - 1];
         const at = this.out[k];
@@ -1335,7 +1338,7 @@ class Session implements ScheduleSession {
         const first = this.out[start];
         if (first) {
           const totals = g.totals ? Object.fromEntries(this.computeTotals(start, k - start)) : undefined;
-          out.push({ key: first.groupKeys.slice(0, depth + 1).join("\u001f"), depth, label: `${heading}: ${first.groupKeys[depth] || "(none)"}`, start, count: k - start, ...(totals ? { totals } : {}) });
+          out.push({ key: first.groupKeys.slice(0, depth + 1).join("\u001f"), depth, label: labelOf(first.groupKeys[depth]), start, count: k - start, ...(totals ? { totals } : {}) });
         }
         start = k;
       }

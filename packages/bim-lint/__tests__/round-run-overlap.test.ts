@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { cylinderOverlap } from "../src/geometry/convex";
-import { inspectClashDecision } from "../src";
+import { clearanceReadings, inspectClashDecision } from "../src";
 import { config, engineFor, Model, RETURN, SUPPLY } from "./fixtures";
 
 function findings(m: Model) {
@@ -35,9 +35,11 @@ it("finds the wrapped end inside the riser in either order, including direct ins
     subjectId: "side-s1", obstacleId: "up-s1", sequence: 0, commandId: "place", actor: "reviewer",
   });
   expect(decision.verdict).toBe("blocked");
+  expect(clearanceReadings(m.head.elements, "side-s1").readings).toMatchObject([{ id: "up-s1", gapMm: 0 }]);
 });
 
 it("does not extend a square end, round it into a capsule or extend the riser", () => {
+  expect(clearanceReadings(byRiser(8).head.elements, "side-s1").readings[0]!.gapMm).toBeGreaterThan(0);
   // hypot(8, 29) > 30 even though the centreline ends are less than 55 mm apart.
   expect(findings(byRiser(8))).toMatchObject([{ rule: "clash-soft" }]);
   expect(findings(byRiser(4, 1960))).toMatchObject([{ rule: "clash-soft" }]);

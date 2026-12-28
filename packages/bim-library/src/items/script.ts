@@ -64,6 +64,12 @@ const orderedVariants = z.object({
   order: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(12),
   selected: z.array(variantId).max(12),
 }).strict();
+const compareToBase = z.object({
+  base: variantPin,
+  options: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(6),
+  elementIds: z.array(text(200)).min(1).max(500),
+  interfaces: z.array(z.object({ id: variantId, label: text(120), elementIds: z.array(text(200)).min(1).max(500) }).strict()).max(12).optional(),
+}).strict();
 
 /**
  * What a script reads of the model. Hosts serialise only this slice; a read
@@ -110,6 +116,12 @@ export const scriptReadsSchema = z
     branchQuestions: z.union([z.literal(true), z.array(text(80)).min(1).max(20)]).optional(),
     /** Only saved pins. The authenticated host supplies the model family. */
     orderedVariants: orderedVariants.optional(),
+    /**
+     * Options against the saved base they were branched from (`branches.compareToBase`, #2353): saved pins
+     * on Main or a branch, the element ids to review and optional named interface groups. The host reads
+     * each branch as the caller; the authenticated host supplies the model family.
+     */
+    compareToBase: compareToBase.optional(),
     /** Vertical mesh samples at explicit world XY points in mm. The host samples before the script runs. */
     linkedPoints: z.array(z.object({ xMm: z.number().finite(), yMm: z.number().finite() }).strict()).min(1).max(32).optional(),
     /**

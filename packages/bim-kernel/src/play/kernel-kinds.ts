@@ -16,7 +16,7 @@ import type { KindPlayFace, PlayContext } from "./face";
 import { playGame } from "./game";
 import { picturesLeft, playMaterial } from "./material";
 import { namedOnly, playDiscipline, sentOf, type Decided } from "./named";
-import { playPartType } from "./part-type";
+import { playPartType, withKeptLook } from "./part-type";
 import { playSky } from "./sky";
 import { playValues } from "./values";
 
@@ -174,7 +174,7 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
         return { ...markShown(part, ctx), values: playValues(part.values, own), ...(host && !("linkedModelId" in host) ? { host: playHost(host) } : {}) };
       },
     }),
-    play("part_type", [], { shape: (type, ctx) => (ctx.usesType(type.id) ? { definition: playPartType(type.definition, ctx.viewWords).definition } : null),
+    play("part_type", [], { shape: (type, ctx) => (ctx.usesType(type.id) ? { definition: withKeptLook(playPartType(type.definition, ctx.viewWords).definition, ctx.elements) } : null),
       picturesLeft: (type, ctx) => (ctx.usesType(type.id) ? partWithoutPictures(type.definition).pictures : 0) }),
     play("element_type", ["forKinds", "size"], { shape: (type) => ({ name: type.id }) }),
     play("mep_system", ["systemKind", "domain"], {

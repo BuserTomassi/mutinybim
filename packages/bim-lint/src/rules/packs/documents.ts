@@ -1,5 +1,6 @@
 import {
   annotation3dState,
+  annotationReferenceProblems,
   buildSheetSceneFor,
   dimensionPoints,
   documentIndex,
@@ -376,6 +377,28 @@ export const documentRules: readonly RuleDef[] = [
           at: noAt(),
           message: clip(`A ${what(item.shape)} on 3D view ${el.name} does not print: ${why}`),
           fix: { tool: "bim_run_script", hint: state.state === "hidden" ? "show the element in the view (it may be hidden, filtered out or outside the crop box), or delete the annotation" : "delete the annotation, or add it again on what replaced the element" },
+        });
+      }
+    },
+  },
+  {
+    id: "annotation-leader-unresolved",
+    version: 1,
+    pack: "documents",
+    severity: "error",
+    title: "A note leader in a plan, section, elevation or detail whose element or drawing item was deleted, or that the view can't place",
+    scope: "document",
+    kinds: ["view"],
+    run: (ctx, el: BimElement) => {
+      if (el.kind !== "view" || el.deleted || el.viewType === "three_d") return;
+      for (const problem of annotationReferenceProblems(ctx.model, el)) {
+        ctx.emit({
+          rule: "annotation-leader-unresolved",
+          severity: "error",
+          elementIds: [problem.itemId, el.id, problem.elementId],
+          at: noAt(),
+          message: clip(`${problem.message} The sheet that shows ${el.name} can't be printed or issued until this is repaired.`),
+          fix: { tool: "bim_run_script", hint: "point the leader at something that exists, detach it on purpose with drafting.detachReferences, or delete the note" },
         });
       }
     },

@@ -882,6 +882,20 @@ export class PostgresCommitStore implements PipelinedCommitStore {
         throw new BranchRefusal(branchClosedMessage(state));
       }
 
+      // A revision number can be reused by this replacement. Retire only
+      // the replaced branch's saved-version pointers and their history pins.
+      await tx`
+        with replaced as (
+          delete from bim.saved_versions
+          where model_id = ${id} and (revision > ${this.branchBaseRevision ?? -1}
+            or not exists (
+              select 1 from bim.models m join bim.models parent on parent.id = m.base_model_id
+              where m.id = ${id} and parent.id = ${parentModelId} and parent.base_model_id is null
+            ))
+          returning version_id
+        )
+        delete from bim.history_pins where model_id = ${id}
+          and pinned_by in (select 'version:' || version_id::text from replaced)`;
       await tx`delete from bim.changesets where model_id = ${id}`;
       await tx`delete from bim.command_outcomes where model_id = ${id}`;
       await tx`delete from bim.elements where model_id = ${id}`;
