@@ -7,7 +7,7 @@
  */
 import { buildViewScene, componentPlanOutline, executeCommand, scheduleV2Paper, validateModel, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine, type Finding } from "@permitzip/bim-lint";
-import { DOOR_CLEARANCE_RULE, DOOR_CLEARANCE_RULES, EXTERIOR_DOOR_LANDING_RULE } from "@permitzip/bim-pack-architecture";
+import { DOOR_CLEARANCE_RULE, DOOR_CLEARANCE_RULES, DOOR_LANDING_SIDE_RULE, EXTERIOR_DOOR_LANDING_RULE } from "@permitzip/bim-pack-architecture";
 import { installFirstPartyAddOns } from "../src";
 import { createShowcaseDemoModel } from "../src/seed";
 import { DOOR_CLEARANCE_ENTRY, DOOR_CLEARANCE_GROUP, DOOR_CLEARANCE_HARDWARE_TYPE, DOOR_CLEARANCE_IDS, DOOR_CLEARANCE_INTERIOR, DOOR_CLEARANCE_SHEET, DOOR_CLEARANCE_CABINET_TYPE, DOOR_CLEARANCE_SYSTEM, DOOR_CLEARANCE_VIEW } from "../src/seed/showcase-door-clearance";
@@ -91,6 +91,16 @@ describe("Showcase P-109: pipes and fixtures in front of doors", () => {
     expect(others.filter((pair) => !known.includes(pair))).toEqual([]);
     // Wall-mounted items allowed as protruding objects (a dimmer beside D201) and a wall light above 80 in. are not among them.
     expect(found.some((f) => f.elementIds.includes("sw-e1") || f.elementIds.includes("lt-dh-ext-3"))).toBe(false);
+  });
+
+  it("only notes the steel channel beside the entry door, until it runs into the door's width", () => {
+    expect(on(DOOR_CLEARANCE_IDS.sill)).toEqual([expect.objectContaining({ rule: DOOR_LANDING_SIDE_RULE, severity: "info", message: expect.stringMatching(/^Door P109-1 \(exterior\): .* stands 0'-2" outside the door's width, beside its landing$/) })]);
+    const sill = m.elements[DOOR_CLEARANCE_IDS.sill];
+    if (sill?.kind !== "part") throw new Error("Missing the P-109 channel");
+    const engine = new LintEngine();
+    engine.build({ ...m, elements: { ...m.elements, [sill.id]: { ...sill, position: { ...sill.position, x: sill.position.x - 152 } } } });
+    const hits = engine.check({ config: { ...DEFAULT_LINT_CONFIG, ruleset: "coordination" }, onlyRules: DOOR_CLEARANCE_RULES }).filter((f) => f.elementIds.includes(sill.id));
+    expect(hits).toEqual([expect.objectContaining({ rule: EXTERIOR_DOOR_LANDING_RULE, severity: "error" })]);
   });
 
   it("leaves the pipe above the head and the sink beside the door alone", () => {

@@ -109,7 +109,7 @@ lightningcss (used unmodified, through Tailwind, to build the editor's styles)
   Source: https://github.com/parcel-bundler/lightningcss
   Installed from npm with its platform binary; not copied or modified here.
 
-Microsoft Rocketbox Avatar Library (four people a host can offer by name,
+Microsoft Rocketbox Avatar Library (six people a host can offer by name,
 listed in packages/bim-library/src/builtin/people.ts, with their files in
 packages/bim-library/figures)
   Copyright (c) 2020 Microsoft. Licensed under the MIT License:

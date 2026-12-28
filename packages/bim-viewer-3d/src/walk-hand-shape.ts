@@ -206,9 +206,12 @@ function* surface(min: THREE.Vector3, max: THREE.Vector3, cell: number, distance
   return { points, faces };
 }
 
-/** What a corner is made of, on the glove and then on the arm. `silver` is the hard plates, `panel` the walker's colour on them, and `light` the lamp at the wrist. */
-export const HAND_ZONES = { fabric: 0, panel: 1, ink: 2, seam: 3, rubber: 4, silver: 5, trim: 6, sleeve: 7, stripe: 8, light: 9 } as const;
+/** What a corner is made of, on the glove and then on the arm. `silver` is the hard plates, `panel` the walker's colour on them, and `light` the lamp at the wrist. The hand itself is `fabric` with a glove on and without one; `nail` and `arm` show only without. */
+export const HAND_ZONES = { fabric: 0, panel: 1, ink: 2, seam: 3, rubber: 4, silver: 5, trim: 6, sleeve: 7, stripe: 8, light: 9, nail: 10, arm: 11 } as const;
 export type HandZone = (typeof HAND_ZONES)[keyof typeof HAND_ZONES];
+
+/** What is over the hand, or bare of it: the glove with its plates and sleeve, the nails, a cloth sleeve with a shirt's cuff, and an arm. */
+export type HandPart = "hand" | "glove" | "nails" | "cloth" | "arm";
 
 export interface HandShape {
   readonly position: Float32Array;
@@ -222,7 +225,8 @@ export interface HandShape {
   readonly joint: Float32Array;
   /** How light each corner is beside its colour. */
   readonly shade: Float32Array;
-  readonly index: Uint32Array;
+  /** The triangles of each part. Only some of them are drawn at a time. */
+  readonly parts: Readonly<Record<HandPart, Uint32Array>>;
 }
 
 const CELL_M = 0.0023;
@@ -267,14 +271,17 @@ class Corners {
   }
 }
 
+/** Which way is straight out from something at a point near it. */
+function slopeAt(result: THREE.Vector3, distance: Distance, { x, y, z }: THREE.Vector3): THREE.Vector3 {
+  const e = 0.0006, d = distance(x, y, z);
+  return result.set(distance(x + e, y, z) - d, distance(x, y + e, z) - d, distance(x, y, z + e) - d).normalize();
+}
+
 /** The glove itself. Fingers fan out here, so each has a surface of its own before the bones bring them together. */
 function* addHand(out: Corners, digits: readonly Chain[], distance: Distance): Steps<void> {
   const { points, faces } = yield* surface(new THREE.Vector3(-0.108, -0.052, -0.066), new THREE.Vector3(0.068, 0.202, 0.026), CELL_M, distance);
   const p = new THREE.Vector3(), n = new THREE.Vector3();
-  const slope = () => {
-    const e = 0.0006, d = distance(p.x, p.y, p.z);
-    return n.set(distance(p.x + e, p.y, p.z) - d, distance(p.x, p.y + e, p.z) - d, distance(p.x, p.y, p.z + e) - d).normalize();
-  };
+  const slope = () => slopeAt(n, distance, p);
   const near = digits.map(() => 0);
   const first = out.zone.length;
   const cover = (i: number) => {
@@ -345,7 +352,7 @@ function* soften(values: number[], faces: readonly number[]): Steps<void> {
 }
 
 type Distance = (x: number, y: number, z: number) => number;
-const { panel, ink, seam, rubber, silver, trim, sleeve, stripe, light: lamp } = HAND_ZONES;
+const { panel, ink, seam, rubber, silver, trim, sleeve, stripe, light: lamp, nail, arm } = HAND_ZONES;
 
 /** A pad lying on a surface: its middle, which way its width and height run, its size, and how far it stands up. */
 interface Plate {
@@ -382,7 +389,8 @@ function addPlate(out: Corners, distance: Distance, { at, x, y, size, rise, zone
       p.set(...at).addScaledVector(x, u * w * (1 - taper * (0.5 - v / 2))).addScaledVector(y, v * h).addScaledVector(z, 0.03);
       // Down onto the surface, and no further than its middle where a plate hangs over an edge.
       for (let step = 0, left = 0.03; step < 24 && left > 0; step++) {
-        const d = Math.min(distance(p.x, p.y, p.z), left);
+        // A flattened digit says it is up to a sixth further than it is.
+        const d = Math.min(distance(p.x, p.y, p.z) * 0.85, left);
         if (Math.abs(d) < 1e-5) break;
         p.addScaledVector(z, -d);
         left -= d;
@@ -441,6 +449,14 @@ function handPlates(digits: readonly Chain[]): readonly Plate[] {
   return out;
 }
 
+/** A nail on each digit, from halfway along its last bone to the end. */
+function nailPlates(digits: readonly Chain[]): readonly Plate[] {
+  return digits.map(({ at, along, across, bones: [a, b, c], radii, bone }) => {
+    const s = a + b + c * 0.92, width = 1.62 * lerp(radii[2], radii[3], 0.75);
+    return { at: [at.x + along.x * s, at.y + along.y * s, at.z + along.z * s], x: across, y: along, size: [width, width * 1.18], rise: 0.0005, zone: nail, bone: bone + 2, taper: 0.06 };
+  });
+}
+
 /** Half the width and half the depth of the cuff. */
 const CUFF = [0.0322, 0.0232] as const;
 const cuffDistance: Distance = (x, _y, z) => (Math.hypot(x / CUFF[0], z / CUFF[1]) - 1) * CUFF[1];
@@ -455,28 +471,58 @@ interface Ring {
   readonly back: number;
   readonly width: number;
   readonly depth: number;
+  /** How flat its broad sides are, as a wrist's: 0 for an oval, and 1 for straight between two half rounds. */
+  readonly flat?: number;
+  /** It lies this far off the hand's own skin, whatever its width and depth, and is lit as that is (m). */
+  readonly on?: number;
   readonly light: number;
   readonly zone: HandZone;
 }
 
-/** The cuff and the sleeve: a slim tapering tube round each arm bone, a neon band round the cuff and a stripe down the arm. Its folds are the material's, so its outline stays clean. */
-function addSleeve(out: Corners): void {
+/** Up the forearm, swelling below the elbow, past it and on to the shoulder. */
+function armRings(from: number, zone: HandZone, first: number, light: number, slimmer = 0): Ring[] {
+  const STEPS = 28, rings: Ring[] = [];
+  for (let i = 0; i <= STEPS; i++) {
+    const t = i / STEPS;
+    const swell = Math.sin(Math.PI * Math.min(1, t * 1.25)) * 0.0025;
+    rings.push({ back: from + t * (FOREARM_M - from + 0.045), width: 0.0295 + 0.005 * t + swell - slimmer, depth: 0.0215 + 0.011 * t + swell - slimmer, light: i === 0 ? first : light, zone });
+  }
+  rings.push({ back: FOREARM_M + UPPER_ARM_M, width: 0.038 - slimmer, depth: 0.036 - slimmer, light: light === 1 ? 1 : 0.9, zone });
+  return rings;
+}
+
+/** The glove's cuff, with a neon band round it, and its sleeve. */
+function gloveRings(): Ring[] {
   const cuff = (back: number, proud: number, light: number, zone: HandZone): Ring => ({ back, width: CUFF[0] + proud, depth: CUFF[1] + proud, light, zone });
   // Two rings at one place where the material changes, so the edge between them is sharp.
-  const rings: Ring[] = [
+  return [
     // Its mouth closes on the wrist inside it.
     { back: 0.012, width: 0.026, depth: 0.0145, light: 0.3, zone: ink }, cuff(0.0065, -0.0045, 0.45, ink), cuff(0.0055, -0.002, 0.8, ink), cuff(0.007, 0, 1.05, ink), cuff(0.034, 0.0006, 1, ink),
     cuff(0.034, 0.0006, 1, trim), cuff(0.0346, 0.0013, 1, trim), cuff(0.0364, 0.0013, 1, trim), cuff(0.037, 0.0006, 0.9, trim),
     cuff(0.037, 0.0008, 0.8, seam), cuff(0.0382, 0.0024, 1, seam), cuff(0.0455, 0.0026, 1, seam), cuff(0.047, 0.001, 0.7, seam), cuff(0.048, -0.0012, 0.5, seam),
+    ...armRings(0.048, sleeve, 0.55, 0.94),
   ];
-  const STEPS = 28, FROM = 0.048;
-  for (let i = 0; i <= STEPS; i++) {
-    const t = i / STEPS;
-    const swell = Math.sin(Math.PI * Math.min(1, t * 1.25)) * 0.0025;
-    rings.push({ back: FROM + t * (FOREARM_M - FROM + 0.045), width: 0.0295 + 0.005 * t + swell, depth: 0.0215 + 0.011 * t + swell, light: i === 0 ? 0.55 : 0.94, zone: sleeve });
-  }
-  // The upper arm carries on past the elbow to the shoulder.
-  rings.push({ back: FOREARM_M + UPPER_ARM_M, width: 0.038, depth: 0.036, light: 0.9, zone: sleeve });
+}
+
+/** A shirt's sleeve over a bare wrist: a band 40 mm deep with a hem at each edge, and the cloth gathered into it. */
+function clothRings(): Ring[] {
+  const band = (back: number, proud: number, light: number): Ring => ({ back, width: 0.0312 + proud, depth: 0.0212 + proud, light: 0.9 * light, zone: sleeve });
+  return [
+    // Its mouth closes on the wrist inside it.
+    { back: 0.041, width: 0.026, depth: 0.0145, light: 0.2, zone: sleeve }, band(0.0345, -0.0012, 0.4), band(0.0338, -0.0002, 0.85), band(0.0345, 0.0008, 1.04), band(0.0375, 0.001, 1.02), band(0.0385, 0.0004, 0.72), band(0.0395, 0.0009, 1),
+    band(0.069, 0.0011, 1), band(0.0702, 0.0005, 0.72), band(0.0712, 0.001, 1.02), band(0.0738, 0.0008, 1.02), band(0.0745, -0.0004, 0.6),
+    ...armRings(0.075, sleeve, 0.65, 0.94),
+  ];
+}
+
+/** A bare arm. It comes out of the wrist at a slant so slight that the two read as one. */
+function bareRings(): Ring[] {
+  const wrist = (back: number, on?: number): Ring => ({ back, width: 0.0288, depth: 0.0163 + 0.03 * Math.max(0, back - 0.05), flat: clamp((0.095 - back) / 0.04, 0, 1), light: 1, zone: arm, ...(on === undefined ? {} : { on }) });
+  return [wrist(0.02, -0.0006), wrist(0.028, -0.0002), wrist(0.034, 0), wrist(0.04, 0.0001), wrist(0.046, 0.0002), wrist(0.051, 0.0002), wrist(0.06), wrist(0.07), wrist(0.08), ...armRings(0.095, arm, 1, 1, 0.0008)];
+}
+
+/** A slim tapering tube round each arm bone. A sleeve of the glove's own has a stripe down it. Its folds are the material's, so its outline stays clean. */
+function addTube(out: Corners, rings: readonly Ring[], stripes: boolean, skin?: Distance): void {
   // Round the arm from the little finger's side over the back, where the walker sees the stripe. Its edges are doubled to keep them sharp.
   const STRIPE = [1.2, 1.32] as const, REST = 26;
   const round: { readonly a: number; readonly striped: boolean }[] = [];
@@ -485,17 +531,25 @@ function addSleeve(out: Corners): void {
   const p = new THREE.Vector3(), n = new THREE.Vector3();
   const first = out.zone.length;
   rings.forEach((ring, r) => {
-    const { back, width, depth, light, zone } = ring;
+    const { back, width, depth, flat = 0, on, light, zone } = ring, half = flat * (width - depth);
     // The slope of the ring's own material, not of the one it meets.
     const before = rings[r - 1]?.zone === zone ? rings[r - 1] ?? ring : ring, after = rings[r + 1]?.zone === zone ? rings[r + 1] ?? ring : ring;
     const flare = (after.width - before.width) / Math.max(1e-4, Math.abs(after.back - before.back));
     for (const { a, striped } of round) {
       const cos = Math.cos(a), sin = Math.sin(a);
-      p.set(cos * width, -back, sin * depth);
-      n.set(cos / width, 0, sin / depth).normalize();
+      p.set(cos * (width - half) + Math.sign(cos) * half, -back, sin * depth);
+      n.set(cos / (width - half), 0, sin / depth).normalize();
       n.y = r === 0 ? 1 : clamp(flare, -1.5, 1.5);
+      if (skin && on !== undefined) {
+        for (let i = 0; i < 12; i++) {
+          const d = skin(p.x, p.y, p.z) - on;
+          p.x -= d * n.x;
+          p.z -= d * n.z;
+        }
+        slopeAt(n, skin, p);
+      }
       const twist = zone === sleeve ? 1 + 0.05 * Math.sin(a * 3 + back * 60) : 1;
-      out.add(p, n.normalize(), striped && zone === sleeve ? stripe : zone, light * twist, (weights) => {
+      out.add(p, n.normalize(), striped && stripes && zone === sleeve ? stripe : zone, light * twist, (weights) => {
         const elbow = smoothstep(back, FOREARM_M - 0.045, FOREARM_M + 0.045);
         weights[FOREARM] = 1 - elbow;
         weights[UPPER_ARM] = elbow;
@@ -514,19 +568,30 @@ function* makeShape(): Steps<HandShape> {
   const out = new Corners();
   const digits = chains();
   const skin: Distance = (x, y, z) => handDistance(digits, x, y, z);
+  /** The triangles made since the last part. */
+  const part = () => Uint32Array.from(out.index.splice(0));
   yield* addHand(out, digits, skin);
+  const hand = part();
   for (const plate of handPlates(digits)) {
     addPlate(out, skin, plate);
     yield;
   }
   for (const plate of CUFF_PLATES) addPlate(out, cuffDistance, plate);
   yield;
-  addSleeve(out);
+  addTube(out, gloveRings(), true);
+  const glove = part();
+  yield;
+  for (const plate of nailPlates(digits)) addPlate(out, skin, plate);
+  const nails = part();
+  yield;
+  addTube(out, clothRings(), false);
+  const cloth = part();
+  addTube(out, bareRings(), false, skin);
   yield;
   return {
     position: Float32Array.from(out.position), normal: Float32Array.from(out.normal),
     skinIndex: Uint16Array.from(out.skinIndex), skinWeight: Float32Array.from(out.skinWeight),
-    zone: Uint8Array.from(out.zone), grip: Float32Array.from(out.grip), joint: Float32Array.from(out.joint), shade: Float32Array.from(out.shade), index: Uint32Array.from(out.index),
+    zone: Uint8Array.from(out.zone), grip: Float32Array.from(out.grip), joint: Float32Array.from(out.joint), shade: Float32Array.from(out.shade), parts: { hand, glove, nails, cloth, arm: part() },
   };
 }
 

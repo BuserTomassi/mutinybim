@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { PartTypeDefinition } from "@permitzip/bim-kernel";
 import { WALK_VIEW_KEY } from "@permitzip/bim-kernel/walk-keys";
 import type { WalkInteraction } from "@permitzip/bim-sync";
 import { POINT_REACH_M, type GameWalkController } from "./game-walk";
@@ -39,7 +40,7 @@ const MAX_LEAN = 0.16;
 const STANDING_MPS = 0.35;
 /** Further than this in one frame is a jump to somewhere else, not a walk. */
 const ELSEWHERE_M = 4;
-const DRESS_AGAIN_SECONDS = 1;
+const DRESS_AGAIN_SECONDS = 0.25;
 /** The frame rests this long after the view and the body last moved, when their arms and legs have settled too. */
 const SETTLE_SECONDS = 1;
 const SHADOW_M = 0.42;
@@ -103,7 +104,9 @@ export class WalkBehind {
   private walking = false;
   private self: WalkSelf = { id: "you", name: "" };
   private figure: Figure | null = null;
-  private wears: unknown = null;
+  private wears: PartTypeDefinition | null = null;
+  /** Gives up what they wear. It is kept for the whole walk, so they are themselves at once each time the view goes behind them. */
+  private release: (() => void) | null = null;
   /** Seconds until what they wear, still loading, is tried again. */
   private again = Infinity;
   private readonly root = new THREE.Group();
@@ -172,6 +175,7 @@ export class WalkBehind {
     this.walking = false;
     if (typeof window !== "undefined") window.removeEventListener("keydown", this.key);
     this.undress();
+    this.keep(null);
     this.show(this.mine);
   }
 
@@ -225,10 +229,18 @@ export class WalkBehind {
     return this.root.visible;
   }
 
+  /** Keep this type made, in place of the one before. */
+  private keep(wears: PartTypeDefinition | null): void {
+    if (wears === this.wears) return;
+    const claim = wears && this.avatars.wardrobe.claim(wears);
+    this.release?.();
+    this.release = claim;
+    this.wears = wears;
+  }
+
   private undress(): void {
     this.figure?.dispose();
     this.figure = null;
-    this.wears = null;
     this.root.visible = this.blob.visible = false;
     this.tellAim(MIDDLE);
   }
@@ -238,13 +250,15 @@ export class WalkBehind {
     const wears = wardrobe.wearable(this.avatars.worn());
     this.again -= seconds;
     if (this.figure && wears === this.wears && this.again > 0) return this.figure;
+    this.keep(wears);
     const worn = wears && wardrobe.figure(wears);
+    this.again = wears && !worn ? DRESS_AGAIN_SECONDS : Infinity;
+    // Until what they put on is made they stay as they were, so they change once.
+    if (this.figure && wears && !worn) return this.figure;
     const next = worn ?? new PersonFigure({ name: this.self.name, color: walkerAccent(this.self.id) });
     this.figure?.dispose();
     this.still = 0;
     this.switched = true;
-    this.wears = wears;
-    this.again = wears && !worn ? DRESS_AGAIN_SECONDS : Infinity;
     this.root.add(next.root);
     return (this.figure = next);
   }

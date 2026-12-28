@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { MAX_WALK_HISTORY, MAX_WALK_STATES, WALKER_GONE_MS, type WalkClimb, type WalkInside, type WalkInteraction, type WalkHistoryPage, type WalkPoint, type WalkRoundMessage, type WalkState } from "@permitzip/bim-sync";
-import { MAX_WALK_ACTIONS, heardFrom, type Heard, type HearingRange, type Point3, type SoundListener } from "@permitzip/bim-kernel";
+import { MAX_WALK_ACTIONS, heardFrom, type Heard, type HearingRange, type PartTypeDefinition, type Point3, type SoundListener } from "@permitzip/bim-kernel";
 import { MM, sceneToKernel } from "./coords";
 import { WalkCrowd } from "./walk-crowd";
 import { walkerAccent } from "./walk-colors";
@@ -106,6 +106,8 @@ export interface OtherWalker {
 const DRESS_AGAIN_SECONDS = 0.25;
 /** Someone climbing says again what they hold this often, so a lost message costs no more than that. */
 const TELL_CLIMB_MS = 1000;
+/** What somebody wore who went quiet, as a page in the background does, stays made this long: they are themselves at once when they come back. */
+const BACK_SOON_MS = 5 * 60_000;
 /** Someone who hasn't said so for this long has let go (s). */
 const CLIMB_GONE_SECONDS = 3;
 
@@ -238,6 +240,8 @@ export function avatar(person: Walker, now: number, wardrobe?: Wardrobe, crowd?:
     target: person.pose,
     seen: now,
     root,
+    /** What they wear, or wait for. */
+    get wears() { return wears; },
     get casting() { return !Number.isNaN(shadowAt.x); },
     /** Stand in the sun as the model does, lit by `lit` (null: no sun follows people). True when the shadow they cast is out of date. */
     cast(eye: THREE.Vector3, lit: ((material: THREE.Material) => void) | null): boolean {
@@ -435,6 +439,8 @@ export class WalkTogether {
   private lastClimb: WalkClimb | null = null;
   private toldHeld = -Infinity;
   private readonly guests = new Set<string>();
+  /** What people wore who went quiet, one for each type however many wore it, and until when it is kept. */
+  private readonly quiet = new Map<PartTypeDefinition, { until: number; readonly release: () => void }>();
 
   /** Said of a round before this walker had a place. */
   private readonly unsaid: WalkRoundMessage[] = [];
@@ -722,13 +728,22 @@ export class WalkTogether {
     const elapsed = (now - (this.stepped ?? now)) / 1000;
     this.stepped = now;
     const peerDelta = Math.max(dt, Math.min(SETTLE_SECONDS, elapsed));
+    for (const [wears, { until, release }] of this.quiet) if (now > until && this.quiet.delete(wears)) release();
     for (const [id, peer] of this.peers) {
-      if (now - peer.seen > WALKER_GONE_MS) this.receive(id, null, now);
-      else if (peer.step(peerDelta, camera, this.driving?.seatOf(id), otherView)) this.redraw = true;
+      if (now - peer.seen > WALKER_GONE_MS) {
+        this.keepMade(peer.wears, now + BACK_SOON_MS);
+        this.receive(id, null, now);
+      } else if (peer.step(peerDelta, camera, this.driving?.seatOf(id), otherView)) this.redraw = true;
     }
     const redraw = this.redraw;
     this.redraw = false;
     return redraw;
+  }
+
+  private keepMade(wears: PartTypeDefinition | null, until: number): void {
+    const kept = wears && this.quiet.get(wears);
+    if (kept) kept.until = until;
+    else if (wears && this.wardrobe) this.quiet.set(wears, { until, release: this.wardrobe.claim(wears) });
   }
 
   /**
@@ -762,6 +777,8 @@ export class WalkTogether {
       this.driving?.left(connection);
     }
     this.peers.clear();
+    for (const { release } of this.quiet.values()) release();
+    this.quiet.clear();
     this.lastReceivedSeq.clear();
     this.lastPointed.clear();
     this.histories.clear();

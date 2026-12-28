@@ -7,6 +7,7 @@ import type { DesignLimitSources } from "../policy/design-limits";
 import { evaluateSheet } from "./evaluate";
 import type { CalcSheetEvaluation, CalcSheetSpec, CalcTableSource } from "./types";
 import { QUANTITY_CHANGE_SHEET } from "./quantity-change";
+import { COMMISSIONING_CHECKLIST_SHEET } from "./commissioning-checklist";
 import { INSTALL_PROGRESS_SHEET } from "./install-progress";
 import { STAGE_MEMBERSHIP_SHEET } from "./stage-membership";
 import { INSTALL_SEQUENCE_SHEET } from "./install-sequence";
@@ -91,6 +92,7 @@ const tableOf = (set: PackSet): ReadonlyMap<string, CalcSheetTemplateRow> => new
 /** The kernel's own templates (every trade's), found without an add-on. Placed by scripts with their options, so not listed in Insert › Calculation. */
 const KERNEL_CALC_SHEETS: ReadonlyMap<string, CalcSheetTemplateRow> = new Map([
   [QUANTITY_CHANGE_SHEET.id, QUANTITY_CHANGE_SHEET],
+  [COMMISSIONING_CHECKLIST_SHEET.id, COMMISSIONING_CHECKLIST_SHEET],
   [INSTALL_PROGRESS_SHEET.id, INSTALL_PROGRESS_SHEET],
   [INSTALL_SEQUENCE_SHEET.id, INSTALL_SEQUENCE_SHEET],
   [STAGE_MEMBERSHIP_SHEET.id, STAGE_MEMBERSHIP_SHEET],

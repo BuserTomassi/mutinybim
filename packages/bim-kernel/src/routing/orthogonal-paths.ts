@@ -73,7 +73,8 @@ const CHORD_CUT = 1 - Math.cos(Math.PI / (4 * ARC_CHORDS));
 const DIRS = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }] as const;
 
 interface Boxed { readonly outline: readonly Vec2[]; readonly joins?: "start" | "end"; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number }
-interface Label { readonly i: number; readonly j: number; readonly dir: number; readonly bends: number; readonly length: number; /** No path through here is shorter than this. */ readonly atLeast: number; /** Length between the first and last bends. */ readonly middle: number; readonly side: readonly number[]; readonly from: Label | null }
+interface Side { readonly counts: readonly number[]; readonly key: string }
+interface Label { readonly i: number; readonly j: number; readonly dir: number; readonly bends: number; readonly length: number; /** No path through here is shorter than this. */ readonly atLeast: number; /** Length between the first and last bends. */ readonly middle: number; readonly side: Side; readonly from: Label | null }
 
 const boxed = (o: OrthogonalPathObstacle): Boxed[] => {
   const bounds = polygonBounds(o.outline);
@@ -195,14 +196,21 @@ export function orthogonalPaths(input: OrthogonalPathInput): OrthogonalPaths {
     return ok;
   };
   /** Which side of each outline the path has passed, counted where it crosses a line drawn up from the outline's middle. */
-  const passed = (side: readonly number[], a: Vec2, b: Vec2): readonly number[] => {
+  // A vertical step or one that crosses no centre line keeps the exact same
+  // state. Share its counts and comparison key across every such candidate.
+  const zeros = obstacles.map(() => 0);
+  const origin: Side = { counts: zeros, key: zeros.join(",") };
+  const passed = (side: Side, a: Vec2, b: Vec2): Side => {
     if (a.y !== b.y) return side;
     const lo = Math.min(a.x, b.x), hi = Math.max(a.x, b.x);
-    return obstacles.map((o, n) => {
+    let counts: number[] | undefined;
+    for (const [n, o] of obstacles.entries()) {
       const cx = (o.x0 + o.x1) / 2;
-      const was = side[n] ?? 0;
-      return a.y > (o.y0 + o.y1) / 2 && cx >= lo && cx < hi ? was + (b.x > a.x ? 1 : -1) : was;
-    });
+      if (a.y <= (o.y0 + o.y1) / 2 || cx < lo || cx >= hi) continue;
+      counts ??= [...side.counts];
+      counts[n] = (side.counts[n] ?? 0) + (b.x > a.x ? 1 : -1);
+    }
+    return counts ? { counts, key: counts.join(",") } : side;
   };
 
   const same = (a: Vec2 | undefined, b: Vec2, sign: 1 | -1) => !a || (Math.abs(a.x - sign * b.x) < 1e-4 && Math.abs(a.y - sign * b.y) < 1e-4);
@@ -237,13 +245,13 @@ export function orthogonalPaths(input: OrthogonalPathInput): OrthogonalPaths {
       if (leg < (from && !atEnd ? midLeg : from || !atEnd ? endLeg : Math.max(minLeg, straight)) - EPS) continue;
       if (atEnd && !same(input.endFaces, d, -1)) continue;
       const length = (from?.length ?? 0) + leg - (from ? saved : 0);
-      queue.push({ i, j, dir, bends: count, length, atLeast: length + Math.abs(end.x - b.x) + Math.abs(end.y - b.y) - left * saved, middle: from ? from.middle + (atEnd ? 0 : leg) : 0, side: passed(from?.side ?? obstacles.map(() => 0), a, b), from });
+      queue.push({ i, j, dir, bends: count, length, atLeast: length + Math.abs(end.x - b.x) + Math.abs(end.y - b.y) - left * saved, middle: from ? from.middle + (atEnd ? 0 : leg) : 0, side: passed(from?.side ?? origin, a, b), from });
     }
   };
   DIRS.forEach((d, dir) => { if (same(input.leave, d, 1)) grow(null, dir); });
 
   for (let label = queue.pop(); label; label = queue.pop()) {
-    const side = label.side.join(",");
+    const side = label.side.key;
     if (label.i === ei && label.j === ej) {
       if ((found.get(side) ?? Infinity) <= label.bends) continue;
       const points: Vec2[] = [];

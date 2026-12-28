@@ -1,7 +1,7 @@
 /** @mutinybim-bare-kernel Local first-person overlay geometry. */
 import * as THREE from "three";
 import { fingerFrames, graspFor, REST_POSE, thumbFrames, type GripKind, type HandGrip, type HandHold, type HandPose } from "../src/walk-grip";
-import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, PALM, THUMB, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
+import { BONES, fingerBone, FINGERS, FOREARM, FOREARM_M, HAND_ZONES, PALM, THUMB, THUMB_BONE, UPPER_ARM, UPPER_ARM_M, type HandZone } from "../src/walk-hand-shape";
 import { madeHands } from "./made-hands";
 import { HandBones } from "../src/walk-hand-rig";
 import { SunCsmController } from "../src/csm-shadows";
@@ -49,6 +49,8 @@ function hold(kind: GripKind, at: THREE.Vector3, more: Partial<HandGrip> = {}, s
   frame.position.copy(at);
   return { grip: { kind, at: v(0, 0, 0), out: v(0, 0, 1), along: v(1, 0, 0), radius: 0.011, ...more }, frame, seconds };
 }
+/** Something that goes along with the walker. */
+const carriedBy = (...given: Parameters<typeof hold>): HandHold => ({ ...hold(...given), seconds: Infinity, carried: true });
 function heldAt({ grip, frame }: HandHold): THREE.Vector3 {
   frame.updateWorldMatrix(true, false);
   return grip.at.clone().applyMatrix4(frame.matrixWorld);
@@ -166,7 +168,7 @@ test("the hand on the free side is the one that goes, or else the nearer", () =>
 
 test("a distant grip on a carried part keeps the wrist within 1.45 m of the eye", () => {
   const { hands, camera, step, bone } = rig();
-  const part = hold("carry", v(0.18, 1.3, -2), { out: v(1, 0, 0), along: v(0, 0, 1) }, Infinity);
+  const part = carriedBy("carry", v(0.18, 1.3, -2), { out: v(1, 0, 0), along: v(0, 0, 1) });
   step(0.4, () => hands.keep([null, part], camera));
   const wrist = v(0, 0, 0).setFromMatrixPosition(bone(1, FOREARM));
   expect(wrist.distanceTo(camera.position)).toBeCloseTo(1.45, 3);
@@ -174,8 +176,8 @@ test("a distant grip on a carried part keeps the wrist within 1.45 m of the eye"
 
 test("two hands keep hold of one thing until there is nothing to hold", () => {
   const { hands, camera, palm, step } = rig();
-  const left = hold("carry", v(-0.18, 1.3, -0.5), { out: v(-1, 0, 0), along: v(0, 0, 1) }, Infinity);
-  const right = hold("carry", v(0.18, 1.3, -0.5), { out: v(1, 0, 0), along: v(0, 0, 1) }, Infinity);
+  const left = carriedBy("carry", v(-0.18, 1.3, -0.5), { out: v(-1, 0, 0), along: v(0, 0, 1) });
+  const right = carriedBy("carry", v(0.18, 1.3, -0.5), { out: v(1, 0, 0), along: v(0, 0, 1) });
   step(4, () => hands.keep([left, right], camera));
   expect(palm(-1, left).distanceTo(heldAt(left))).toBeLessThan(0.004);
   expect(palm(1, right).distanceTo(heldAt(right))).toBeLessThan(0.004);
@@ -676,6 +678,46 @@ test("hands take no picks, wear a walker's colours, and leave nothing behind", (
   expect(release).toHaveBeenCalled();
 });
 
+test("a bare hand has nails and skin in place of the glove, with a sleeve or an arm, in the same one draw", () => {
+  const { hands, mesh } = rig();
+  const { zone, parts } = madeHands();
+  const { geometry, material } = mesh, zones = () => {
+    const index = geometry.getIndex(), out = new Set<number>();
+    for (let i = 0; i < geometry.drawRange.count; i++) out.add(zone[(index?.getX(i) ?? 0) % zone.length] ?? -1);
+    return [...out].sort((a, b) => a - b);
+  };
+  const { fabric, sleeve, nail, arm } = HAND_ZONES, weave = () => geometry.getAttribute("finish").getY(zone.indexOf(fabric));
+  const gloved = [zones(), geometry.drawRange.count, weave()];
+  expect(gloved[0]).not.toContain(nail);
+  const hand = new THREE.Color("#8b5841"), program = material.customProgramCacheKey();
+  hands.wear({ hand, sleeve: new THREE.Color("#0f407b"), bare: true });
+  expect(zones()).toEqual([fabric, sleeve, nail]);
+  // No weave of a glove's, and no other shader for it.
+  expect([weave(), mesh.material === material, material.customProgramCacheKey()]).toEqual([4, true, program]);
+  expect(geometry.drawRange.count).toBe(2 * (parts.hand.length + parts.nails.length + parts.cloth.length));
+  hands.wear({ hand, bare: true });
+  expect(zones()).toEqual([fabric, nail, arm]);
+  const color = geometry.getAttribute("color"), wrist = zone.indexOf(arm);
+  expect([color.getX(wrist), color.getY(wrist), color.getZ(wrist)]).toEqual([hand.r, hand.g, hand.b].map((v) => expect.closeTo(v, 5)));
+  // Never more to draw than the glove.
+  expect(geometry.drawRange.count).toBeLessThan(Number(gloved[1]));
+  hands.wear(null);
+  expect([zones(), geometry.drawRange.count, weave()]).toEqual(gloved);
+});
+
+test("each nail lies on the end of its own finger, and a bare arm leaves the wrist without a step", () => {
+  const { zone, position, parts, skinIndex } = madeHands();
+  const at = (i: number) => new THREE.Vector3().fromArray(position, 3 * i);
+  const skin = [...new Set(parts.hand)].map(at);
+  const off = (i: number) => Math.min(...skin.map((p) => p.distanceTo(at(i))));
+  const nails = [...zone.keys()].filter((i) => zone[i] === HAND_ZONES.nail);
+  expect(new Set(nails.map((i) => skinIndex[4 * i]))).toEqual(new Set([THUMB_BONE + 2, ...FINGERS.map((_, i) => fingerBone(i) + 2)]));
+  for (const i of nails.filter((_, n) => n % 9 === 0)) expect(off(i)).toBeLessThan(0.0025);
+  const joins = [...zone.keys()].filter((i) => zone[i] === HAND_ZONES.arm && at(i).y > -0.05);
+  expect(joins.length).toBeGreaterThan(50);
+  for (const i of joins) expect(off(i)).toBeLessThan(0.0025);
+});
+
 test("the glove keeps its plates, cuff and neon trim in any colours, and each plate rides on one bone", () => {
   const { scene, hands, mesh } = rig();
   const { zone, skinWeight, skinIndex } = madeHands();
@@ -720,6 +762,42 @@ test("the sleeve bends at the elbow and never wrings, whichever way the hand is 
       upper.copy(bones.matrix(UPPER_ARM));
       const bend = column(fore, 1).angleTo(column(upper, 1));
       expect(column(fore, 0).angleTo(column(upper, 0))).toBeLessThanOrEqual(bend + 1e-4);
+    }
+  }
+});
+
+test("a hand has the handle of what it carries wherever the walker looks", () => {
+  const { hands, camera, bone, step } = rig();
+  const bag = carriedBy("bar", v(0.27, 1.3, -0.5), { out: v(0, 1, 0), along: v(0, 0, 1), radius: 0.015, depth: 0.015 });
+  const off = () => { const { centre } = graspFor("bar", 0.015, 0.015); return centre.clone().applyMatrix4(bone(1, PALM)).distanceTo(heldAt(bag)); };
+  for (const down of [20, 75, 0, -70, 30]) {
+    camera.rotation.x = THREE.MathUtils.degToRad(-down);
+    camera.updateMatrixWorld();
+    step(0.6, () => hands.keep([null, bag], camera));
+    expect(off()).toBeLessThan(0.01);
+  }
+  // It comes along down a hall.
+  camera.position.z -= 5;
+  bag.frame.position.z -= 5;
+  step(0.02, () => hands.keep([null, bag], camera));
+  expect(off()).toBeLessThan(0.01);
+});
+
+test.each([["a box", 0.25, 1.2, 0.45, 0], ["a ladder on its side", 0.35, 1.05, 0.4, 0], ["a bag by its handle", 0.2, 0.95, 0.35, 0]])("arms that carry %s stay a believable size, however far down someone looks", (_, aside, height, ahead) => {
+  const here = rig(false, 60);
+  const { hands, camera, step } = here;
+  const holds = ([-1, 1] as const).map((side) => carriedBy("carry", v(side * aside, height, -ahead), { out: v(side, 0, 0), along: v(0, 0, -1) }));
+  const keep = () => hands.keep([holds[0] ?? null, holds[1] ?? null], camera);
+  for (const down of [0, 20, 40, 60, 75]) {
+    camera.rotation.x = THREE.MathUtils.degToRad(-down);
+    camera.updateMatrixWorld();
+    step(0.6, keep);
+    // The shoulders stay on the body: they don't come down to the eyes with the head, which drew a sleeve as thick as a leg.
+    for (const side of [-1, 1]) {
+      const { near, share, elbowUp } = sleeve(here, side);
+      expect(near).toBeGreaterThan(0.33);
+      expect(share).toBeLessThan(0.15);
+      expect(elbowUp).toBeLessThan(0.15);
     }
   }
 });

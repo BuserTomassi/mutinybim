@@ -37,7 +37,7 @@ export interface StatedLoad {
 
 export interface AddedLoadSpec {
   readonly id: string;
-  /** The wall it sits on. */
+  /** The wall it sits on, or the framing set, with `point`. */
   readonly on: string;
   readonly case: TransferCase;
   /** Pounds per foot along the wall. Give this or `lb`. */
@@ -47,6 +47,8 @@ export interface AddedLoadSpec {
   readonly from?: Measure;
   readonly to?: Measure;
   readonly at?: Measure;
+  /** On a floor or roof framing set: where in plan. The member under it takes it, or the two either side share it where there is deck between them. Over an opening nothing carries it, which is an error finding. */
+  readonly point?: { readonly x: Measure; readonly y: Measure };
   readonly source: string;
 }
 
@@ -97,7 +99,7 @@ export interface GravityTransferInfo {
 const SPEC_OPTIONS = knownOptionKeys<GravityTransferSpec>({ framing: true, floorLoads: true, roofLoads: true, addedLoads: true, id: true });
 const FLOOR_OPTIONS = knownOptionKeys<NonNullable<GravityTransferSpec["floorLoads"]>>({ dead: true, live: true });
 const ROOF_OPTIONS = knownOptionKeys<NonNullable<GravityTransferSpec["roofLoads"]>>({ dead: true, roofLive: true, snow: true, windDown: true, windUp: true });
-const ADDED_OPTIONS = knownOptionKeys<AddedLoadSpec>({ id: true, on: true, case: true, plf: true, lb: true, from: true, to: true, at: true, source: true });
+const ADDED_OPTIONS = knownOptionKeys<AddedLoadSpec>({ id: true, on: true, case: true, plf: true, lb: true, from: true, to: true, at: true, point: true, source: true });
 const LOAD_OPTIONS = knownOptionKeys<StatedLoad>({ psf: true, source: true });
 
 const fail = (call: string, message: string): never => { throw new ScriptRunError(`${call}: ${message}`); };
@@ -117,6 +119,12 @@ function stated(call: string, what: string, l: StatedLoad | undefined): StatedLo
 function addedLoad(call: string, i: number, l: AddedLoadSpec, elements: Readonly<Record<string, BimElement>>): StatedAddedLoad {
   const what = `addedLoads[${i}]`;
   assertKnownOptions(l, ADDED_OPTIONS, `${call} ${what}`);
+  if (l.point) {
+    if (elements[l.on]?.kind !== "component") fail(call, `${what}.on is ${l.on}, which is not a framing set in the model.`);
+    if (l.lb === undefined || l.plf !== undefined || l.at || l.from || l.to) fail(call, `${what} is on framing at a point: give it lb, and no plf, at, from or to.`);
+    const plan = (m: Measure) => (m?.kind === "length" ? Math.round(measureIn(m, "mm") * 10) / 10 : fail(call, `${what}.point is two lengths, x and y.`));
+    return { id: l.id, on: l.on, case: l.case, lb: l.lb as number, x_mm: plan(l.point.x), y_mm: plan(l.point.y), source: l.source };
+  }
   if (elements[l.on]?.kind !== "wall") fail(call, `${what}.on is ${l.on}, which is not a wall in the model.`);
   const mm = (k: "from" | "to" | "at") => {
     const m = l[k];

@@ -53,7 +53,7 @@ export function gravityTransferParameters(): PackParameterSet["parameters"] {
     text(TRANSFER_KEYS.framing, "Framing carried", "The floor and roof framing sets whose loads this transfer carries, as a JSON list of element ids. Walls, posts and footings under them are found from the model. Never inferred.", "FramingCarried"),
     text(TRANSFER_KEYS.floorLoads, "Floor loads", "The area loads on the listed floor framing, JSON: dead and floor_live, each { psf, source }. Horizontal projection. An unset case carries nothing.", "FloorLoads"),
     text(TRANSFER_KEYS.roofLoads, "Roof loads", "The area loads on the listed roof framing, JSON: dead, roof_live, snow, wind_down and wind_up, each { psf, source }, on the horizontal projection. wind_up is the size of the lift. An unset case carries nothing. Trusses carry their supplier's reactions instead.", "RoofLoads"),
-    text(TRANSFER_KEYS.added, "Added loads", "Loads on walls that no framing set gives, JSON list: a wall's own weight, a rim, a chimney. Each: id, on (wall id), case, plf from the wall's start or between from_mm and to_mm, or lb at at_mm, and source.", "AddedLoads"),
+    text(TRANSFER_KEYS.added, "Added loads", "Loads on walls that no framing set gives, JSON list: a wall's own weight, a rim, a chimney. Each: id, on (wall id), case, plf from the wall's start or between from_mm and to_mm, or lb at at_mm, and source. On a framing set instead of a wall: lb at x_mm and y_mm in plan.", "AddedLoads"),
     text(TRANSFER_KEYS.added2, "Added loads (2)", "More added loads, as in the first added loads field.", "AddedLoads2"),
     text(TRANSFER_KEYS.review, "Engineer's review", "Written when an engineer reviews the path, JSON: by, date, source, and the digests of the geometry, loads and supports reviewed. A change to any of them makes the review stale.", "Review"),
     text(TRANSFER_KEYS.verified, "Verified bearings", "The supports (walls, posts, footings, members) whose bearing the engineer verified in the review, as a JSON list of element ids, or [\"*\"] for every bearing on the path.", "VerifiedBearings"),
@@ -69,11 +69,14 @@ const addedLoad = z.strictObject({
   id: z.string().trim().min(1).max(24), on: z.string().trim().min(1).max(200), case: z.enum(["dead", "floor_live", "roof_live", "snow", "wind_down", "wind_up"]),
   plf: z.number().finite().positive().max(100_000).optional(), from_mm: along.optional(), to_mm: along.optional(),
   lb: z.number().finite().positive().max(10_000_000).optional(), at_mm: along.optional(),
+  x_mm: z.number().finite().optional(), y_mm: z.number().finite().optional(),
   source: z.string().trim().min(3).max(LOAD_SOURCE_MAX),
 }).superRefine((v, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: "custom", message });
   if ((v.plf === undefined) === (v.lb === undefined)) bad("is a line load (plf) or a point load (lb), one of them");
-  if (v.lb !== undefined && v.at_mm === undefined) bad("a point load needs at_mm");
+  if ((v.x_mm === undefined) !== (v.y_mm === undefined)) bad("a load on framing needs x_mm and y_mm");
+  if (v.x_mm !== undefined && (v.lb === undefined || v.at_mm !== undefined)) bad("a load at x_mm and y_mm is a point load (lb), with no at_mm");
+  if (v.lb !== undefined && v.at_mm === undefined && v.x_mm === undefined) bad("a point load needs at_mm");
   if (v.lb !== undefined && (v.from_mm !== undefined || v.to_mm !== undefined)) bad("a point load has no from_mm or to_mm");
   if (v.plf !== undefined && v.at_mm !== undefined) bad("a line load has no at_mm");
   if (v.from_mm !== undefined && v.to_mm !== undefined && v.to_mm <= v.from_mm) bad("to_mm is past from_mm");

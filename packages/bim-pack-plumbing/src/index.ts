@@ -4,6 +4,7 @@
  * bim-calc for this trade comes from here.
  */
 export * from "./pack";
+export { SHOWCASE_PUMP_CHECKLIST } from "./commissioning-example";
 export { PLUMBING_LINKED_PLAN_DISPLAY } from "./linked-plan-display";
 export * from "./measure";
 export * from "./agent-tools";

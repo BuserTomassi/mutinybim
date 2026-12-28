@@ -85,7 +85,7 @@ it('reuses the initial display but redraws for a changed phase, category view, o
 })
 
 const mockViewer = jest.fn()
-jest.mock('@permitzip/bim-viewer-3d', () => ({ ModelViewer3D: function () { return mockViewer() } }))
+jest.mock('@permitzip/bim-viewer-3d', () => ({ ModelViewer3D: function (...given: unknown[]) { return mockViewer(...given) } }))
 
 async function openCanvas(live = true, linked = false) {
   const viewer = { ...opening().viewer, setPaused: jest.fn(), dispose: jest.fn() }
@@ -150,6 +150,20 @@ it('keeps the starting pause through a branch switch only until the first snapsh
   receive()
   expect(session.reconnect({ modelId: 'main', url: 'ws://localhost' })).toBeNull()
   expect(viewer.setPaused.mock.calls).toEqual([[true], [false]])
+})
+
+it('a detailed look is kept with the model from the moment its record is there, and until it is gone', async () => {
+  const { session, receive } = await openCanvas()
+  const [, { visualFiles: looks }] = mockViewer.mock.lastCall as unknown as [unknown, { visualFiles: { has(digest: string): boolean; read(digest: string): Promise<Uint8Array | null> } }]
+  const meshFile = jest.fn(async () => ({ ok: true, arrayBuffer: async () => Uint8Array.of(7).buffer }))
+  Object.assign(session, { references: { meshFile } })
+  const digest = `sha384:${'a'.repeat(96)}`, record = kernel.meshFileRecord({ digest, format: 'glb', bytes: 9, triangles: 1 })
+  for (const [elements, has] of [[{}, false], [{ [record.id]: record }, true], [{}, false]] as const) {
+    receive({ modelId: 'main', elements })
+    expect([looks.has(digest), await looks.read(digest)]).toEqual([has, has ? Uint8Array.of(7) : null])
+  }
+  expect(meshFile.mock.calls).toEqual([[{ digest }]])
+  session.dispose()
 })
 
 describe('imported shapes across a branch switch', () => {

@@ -5,7 +5,8 @@
  * room something leaves: a clash check with no findings doesn't say that, and
  * it passes over a body it can't read.
  */
-import { componentBaseMm, componentHeightMm, componentPlanOutline, elementValues, faceExtent, isLiveElement, kindBodyBox, kindHasBody, levelOf, modelLevels, normalizeLevelName, reachesPlanBox, surfaceFaceRow, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { elementKindsInForce, surfaceFaceKinds, type ElementKind, componentBaseMm, componentHeightMm, componentPlanOutline, elementValues, faceExtent, isLiveElement, kindBodyBox, kindHasBody, levelOf, modelLevels, normalizeLevelName, reachesPlanBox, surfaceFaceRow, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { aabbOfPoints, aabbOverlap, prismConvex, type Aabb, type Convex } from "./geometry/convex";
 import { convexHull2, elementName, elementShape, isTangentJoint, partShapeBasis } from "./shapes";
 
@@ -32,6 +33,24 @@ export interface NearbyBodies {
 
 /** Kinds that stand somewhere even when no body could be made for them. */
 const SOLID_KINDS: ReadonlySet<string> = new Set(["wall", "column", "beam", "slab", "duct_segment", "equipment"]);
+
+/** Shape readers also depend on records outside the reported class. Resolve
+ * add-on solids in the current model's pack set, never at module import. */
+export function bodyReadKinds(): readonly ElementKind[] {
+  const set = activePackSet();
+  return set.memo("lint.body-read-kinds", () => [...new Set([
+    ...SOLID_KINDS, "component", "opening", "level", "organization", "part_type", "element_type", "mep_system",
+    ...elementKindsInForce(set).filter(kindHasBody),
+    ...surfaceFaceKinds(set).filter(kind => surfaceFaceRow(kind, set)?.role === "roof"),
+  ])] as ElementKind[]);
+}
+
+/** A missing shape for a physical record is uncertainty. A drawing or an
+ * unplaced part, on the other hand, cannot yet obstruct the work. */
+export function expectsBody(el: BimElement): boolean {
+  return !(el.kind === "part" && el.planned !== undefined) &&
+    (SOLID_KINDS.has(el.kind) || el.kind === "component" || kindHasBody(el.kind));
+}
 
 /** `box` is in world millimetres: plan, and height above project zero. */
 export function bodiesNear(model: ModelState, box: Aabb, skip: ReadonlySet<string> = new Set()): NearbyBodies {
@@ -81,7 +100,7 @@ export function bodiesNear(model: ModelState, box: Aabb, skip: ReadonlySet<strin
       missing(`only the faces of this ${face.label.toLowerCase()} are known, not its body`);
     } else if (clearOfBody(model, el, box)) {
       continue;
-    } else if (pieces || SOLID_KINDS.has(el.kind) || el.kind === "component" || kindHasBody(el.kind)) {
+    } else if (pieces || expectsBody(el)) {
       missing("it has no shape that can be measured");
     }
   }

@@ -9,7 +9,11 @@
  * broken cross-object references, or invalid design-day ranges.
  */
 
+import type { ElementId } from "@permitzip/bim-kernel";
+import type { EpJsonCompileResult } from "./compiler";
+
 export interface EpJsonValidationIssue {
+  readonly elementIds?: readonly ElementId[];
   readonly code: string;
   readonly path: string;
   readonly message: string;
@@ -571,4 +575,24 @@ export function validateEpJsonDocument(doc: Record<string, unknown>): EpJsonVali
     errors,
     warnings,
   };
+}
+
+/** Keep standalone document validation independent of the model. Only a compile knows the exact source IDs. */
+export function validateCompiledEpJson(compiled: EpJsonCompileResult): EpJsonValidationResult {
+  const validation = validateEpJsonDocument(compiled.epJson);
+  const trace = (issue: EpJsonValidationIssue): EpJsonValidationIssue => {
+    if (issue.code !== "polygon_short_edge") return issue;
+    const source = compiled.surfaceSources.get(issue.path);
+    if (!source) return issue;
+    const { spaceId, adjacentSpaceId, boundaryId, openingId } = source;
+    const ids = new Set<ElementId>([spaceId]);
+    if (adjacentSpaceId) ids.add(adjacentSpaceId);
+    if (boundaryId) ids.add(boundaryId);
+    if (openingId) ids.add(openingId);
+    const room = adjacentSpaceId ? `Spaces ${spaceId} and ${adjacentSpaceId}` : `Space ${spaceId}`;
+    const boundary = boundaryId ? `, boundary ${boundaryId}` : "";
+    const opening = openingId ? `Opening ${openingId}. ` : "";
+    return { ...issue, elementIds: [...ids], message: `${opening}${room}${boundary}. ${issue.message}` };
+  };
+  return { ok: validation.ok, errors: validation.errors.map(trace), warnings: validation.warnings.map(trace) };
 }

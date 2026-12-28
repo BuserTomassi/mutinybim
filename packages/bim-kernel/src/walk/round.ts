@@ -90,6 +90,8 @@ export const WALK_STATE_ENTRIES = {
   rule: z.tuple([z.number().int().min(0).max(1e9), flag]),
   waits: z.tuple([who, z.number().min(0).max(2 * WALK_GAME_MAX_SECONDS), happening]),
   penalty: z.number().int().min(0).max(1e9),
+  /** When someone found that this can't be done. */
+  stop: seconds,
   part: z.union([z.string().max(WALK_STATE_NAME_MAX_CHARS), z.number().min(-1e9).max(1e9)]),
 } as const;
 type Entries = typeof WALK_STATE_ENTRIES;
@@ -270,6 +272,7 @@ export function walkStateSize(game: WalkGame): WalkStateSize {
   // However rules' lights add up, each setting comes from one of them.
   const lights = rules.flatMap((r) => r.do.flatMap((w) => (isKnownWord("do", w) && w.kind === "look" ? [JSON.stringify(w.atmosphere)] : []))).join("");
   if (lights !== "") count("light a game changes (`look`)", "look", ["bold", "gentle"], lights);
+  count("stops", "stop", (game.stops ?? []).map((s) => s.id), at);
   count("penalties", "penalty", (game.penalties ?? []).map((p) => p.id), 1_000_000);
   for (const [part, uses] of movedUses(game)) count("parts the game moves", "part", [part], state, [...uses]);
 

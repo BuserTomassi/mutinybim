@@ -474,6 +474,43 @@ describe("gravity load transfer from the model", () => {
     });
   });
 
+  it("shares a point load over deck between the members either side, and never across an opening: from a script and from the saved model", async () => {
+    // A floor 16 ft x 12 ft, 2x10 joists at 16 in. and an opening from (60, 48) to (120, 96) in. with doubled trimmers and headers.
+    const bay = await run(empty(), (ctx) => {
+      building.level(ctx, { id: "L1", name: "Level 1", elevation: ft(0) });
+      building.level(ctx, { id: "L2", name: "Level 2", elevation: ft(9) });
+      const walls = [0, 12].map((y, i) => building.wall(ctx, { id: `w${i}`, level: "L1", from: { x: ft(0), y: ft(y) }, to: { x: ft(16), y: ft(y) }, thickness: inch(5.5), height: inch(98) }));
+      building.floor(ctx, { id: "FL", level: "L2", thickness: inch(0.75), points: [{ x: ft(0), y: ft(0) }, { x: ft(16), y: ft(0) }, { x: ft(16), y: ft(12) }, { x: ft(0), y: ft(12) }],
+        holes: [[{ x: inch(60), y: inch(48) }, { x: inch(120), y: inch(48) }, { x: inch(120), y: inch(96) }, { x: inch(60), y: inch(96) }]] });
+      structural.frameFloor(ctx, { id: "FF", floor: "FL", joistSize: "2x10", spacing: inch(16), direction: 90, supports: walls, headerPlies: 2, trimmerPlies: 2 });
+    });
+    const load = async (x: number, y: number) => {
+      let told: ReturnType<typeof structural.gravityTransferOf> | undefined;
+      const { model } = await run(bay.model, (ctx) => {
+        structural.gravityTransfer(ctx, { id: "GT", framing: ["FF"], floorLoads: { dead: { psf: 10, source: "test: stated dead load" } }, addedLoads: [{ id: "unit", on: "FF", case: "dead", lb: 480, point: { x: inch(x), y: inch(y) }, source: "test: stated unit" }] });
+        told = structural.gravityTransferOf(ctx, "GT");
+      });
+      return { read: readOf(model), told: told! };
+    };
+    // The floor's own: 16 x 12 = 192 ft² less the opening's 5 x 4 = 20 ft², at 10 psf.
+    const own = 1_720;
+    const applied = (r: GravityTransferRead) => lb(r.result.equilibrium.applied.dead);
+    const added = (r: GravityTransferRead) => r.findings.filter((f) => f.code === "added-load");
+    // In the middle of the opening, 24 in. and more from what frames it: on nothing.
+    const over = await load(90, 72);
+    expect(applied(over.read)).toBeCloseTo(own, 0);
+    expect(added(over.read)).toEqual([expect.objectContaining({ severity: "error", message: expect.stringMatching(/is on no member of .*, nor on deck between two: it is not carried/) })]);
+    expect(over.read.complete).toBe(false);
+    // The script is told the same before anything is saved.
+    expect(over.told).toMatchObject({ complete: false, findings: expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(/not carried/) })]) });
+    // On the doubled trimmer beside it, and on deck between two joists at the far end: carried, all of it.
+    for (const [x, y] of [[59.25, 72], [24, 72], [168, 72]] as const) {
+      const { read } = await load(x, y);
+      expect(added(read)).toEqual([]);
+      expect(applied(read)).toBeCloseTo(own + 480, 0);
+    }
+  });
+
   it("hands a post to a steel beam only on the beam's top: by its section's width, its height at the post, and its slope", async () => {
     // A 16 ft x 12 ft floor on two walls, girder G1 (3-2x10 at y = 6 ft) on three 4x4 posts whose bases are at Level 1
     // (z = 0). Under the middle post (8 ft, 6 ft), a W-shape stand-in: a 4 in. x 8 in. beam along x, its top at z = 0.

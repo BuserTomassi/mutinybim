@@ -20,6 +20,12 @@ export function modelMeshFiles(modelId: string): NonNullable<EditorReferencesPor
   }
 }
 
+/** The people this app offers to whoever walks. A file is kept here, and the server asked again before it is used. */
+export const walkPeople: NonNullable<EditorReferencesPort['walkPeople']> = {
+  read: ({ id }, { signal }) => fetch(`/api/walk-people${id === undefined ? '' : `?${new URLSearchParams({ id })}`}`, { signal, cache: 'no-cache' }),
+  file: ({ id }, { signal }) => fetch(`/api/walk-people?${new URLSearchParams({ id, file: '1' })}`, { signal, cache: 'no-cache' }),
+}
+
 /** A host with no linked models still draws imported objects. */
 export const noLinkedModels: EditorReferencesPort = {
   bytes: async () => new Response(null, { status: 404 }),

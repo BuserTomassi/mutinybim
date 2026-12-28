@@ -1,3 +1,4 @@
+import type { ModelState } from "@permitzip/bim-kernel";
 import type { JointPathAnswer, JointPathMove, MoveAnswer, StraightMove, TurnMove, TurnMoveAnswer, UseMove, UseMoveAnswer, VehicleMove, VehicleMoveAnswer } from "@permitzip/bim-moves";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import type { ScriptContext } from "./context";
@@ -165,11 +166,18 @@ function useMove(spec: UseCheckSpec): Omit<UseMove, "kind"> {
 }
 
 /** Whether each of these can be opened all the way where it stands, and if not what is in the way and by how much. The model is read once for all of them. */
-export async function uses(ctx: ScriptContext, asks: readonly UseCheckSpec[]): Promise<readonly UseMoveAnswer[]> {
+export function uses(ctx: ScriptContext, asks: readonly UseCheckSpec[]): Promise<readonly UseMoveAnswer[]> {
+  return usesWithout(ctx, asks, () => new Set());
+}
+
+/** The same, as if what `without` names weren't there: what a game put in the model isn't part of the design. */
+export async function usesWithout(ctx: ScriptContext, asks: readonly UseCheckSpec[], without: (model: ModelState) => ReadonlySet<string>): Promise<readonly UseMoveAnswer[]> {
   if (!Array.isArray(asks)) throw new ScriptBuildError('checks.uses takes a list, such as [{ part: "cabinet-1", use: "cover" }].');
   const moves = asks.map((ask: UseCheckSpec) => useMove(ask));
   const { linkedMoveBounds, openUses } = await import("@permitzip/bim-moves");
-  return onCompleteWorking(ctx, "checks.uses", (model) => {
+  return onCompleteWorking(ctx, "checks.uses", (whole) => {
+    const gone = without(whole);
+    const model = gone.size === 0 ? whole : { ...whole, elements: Object.fromEntries(Object.entries(whole.elements).filter(([id]) => !gone.has(id))) };
     const open = openUses(model, onUneditedInput(ctx, "checks.uses", (_, slice) => linkedMoveBounds(slice?.linkedSources ?? [], slice?.moveLinkInventoryComplete)));
     return moves.map((one) => open.check(one));
   });

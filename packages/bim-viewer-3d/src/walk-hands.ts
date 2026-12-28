@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { graspFor, openHand, POSE_SIZE, REST_POSE, seat, shapeFor, slantBy, slantedPose, slantFor, type Grasp, type GripNow, type HandHold, type Held, type HandPose, type HandShapeKind } from "./walk-grip";
+import { graspFor, onEdge, openHand, POSE_SIZE, REST_POSE, seat, shapeFor, slantBy, slantedPose, slantFor, type Grasp, type GripNow, type HandHold, type Held, type HandPose, type HandShapeKind } from "./walk-grip";
 import { walkerAccent } from "./walk-colors";
-import { avatarColors, gloveColors, HandMesh, MAX_WRIST_BEND, relaxedForearm, type HandBones, type HandColors } from "./walk-hand-rig";
+import { avatarLook, gloveLook, HandMesh, MAX_WRIST_BEND, relaxedForearm, type HandBones, type HandColors } from "./walk-hand-rig";
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
 const FINGERWARD = new THREE.Vector3(0, 1, 0);
@@ -23,6 +23,8 @@ const LIFTED_M = 0.45;
 const OUTSTRETCHED = 0.3;
 /** How much further down an outstretched arm starts, which keeps its elbow low (m). */
 const DROP_M = 0.4;
+/** How far behind the eye a shoulder is (m). */
+const BEHIND_EYE_M = 0.08;
 /** An arm's reach: the furthest a wrist goes from its shoulder, with a lean of the body (m). Anything used is held only within it. */
 export const ARM_REACH_M = 1.25;
 /** The highest over the eye a wrist goes for anything used (m). A lean takes an arm further out and no further up. */
@@ -81,6 +83,9 @@ class Hand {
   private hold: HandHold | null = null;
   private shape: HandShapeKind = "push";
   private grasp: Grasp | null = null;
+  /** Which side of a flat bar the palm is on, for as long as it is held. Undefined for a round one: the hand goes round it with the arm. */
+  private edge: boolean | undefined;
+  private section: readonly [along: number, deep: number] = [0, 0];
   private elapsed = 0;
   /** When it lets go. */
   private until = 0;
@@ -138,7 +143,11 @@ class Hand {
     this.locate(hold);
     this.toward();
     this.shape = shapeFor(hold.grip.kind, now, forearm, up);
-    this.grasp = graspFor(this.shape, hold.grip.radius);
+    const { radius, depth } = hold.grip;
+    this.edge = depth === undefined || (this.shape !== "bar" && this.shape !== "lever") ? undefined : onEdge(now, forearm, up, this.side);
+    // Half of what it measures along the hand, and into the palm.
+    this.section = depth === undefined || this.edge === undefined ? [radius, radius] : this.edge ? [depth, radius] : [radius, depth];
+    this.grasp = graspFor(this.shape, ...this.section);
     this.reduced = reduced;
     this.contact = reduced ? REDUCED.contact : hold.contact ?? CONTACT_SECONDS;
     this.elapsed = 0;
@@ -177,7 +186,7 @@ class Hand {
     if (!hold) return this.letGo();
     this.locate(hold);
     // What is carried goes with the walker, wherever they look.
-    if (hold.grip.kind === "carry" || (now.at.z < -0.16 && now.at.length() < LET_GO_M && !turnedAway(-0.1))) this.take(hold, reduced);
+    if (hold.carried || (now.at.z < -0.16 && now.at.length() < LET_GO_M && !turnedAway(-0.1))) this.take(hold, reduced);
   }
 
   /** Closed round something it keeps, and that is where it was before the eye: there is nothing to pose. */
@@ -258,14 +267,14 @@ class Hand {
 
   /** The way the arm comes from the shoulder to the grip. */
   private toward(): void {
-    shoulder.set(this.side * 0.21, -0.33, 0.08);
+    this.shoulderAt(0.21, -0.33);
     forearm.subVectors(now.at, shoulder).normalize();
   }
 
   /** Whether it has gone where a hand would let go: behind the walker, out of reach, or turned away from them. */
   private lost(contact: number): boolean {
-    // What is carried goes with the walker, held by its sides, until it is put down.
-    if (this.shape === "carry") return false;
+    // What is carried goes with the walker, until it is put down.
+    if (this.hold?.carried) return false;
     const distance = now.at.length();
     if (this.elapsed <= contact) this.near = distance;
     if (now.at.z > -0.1) return true;
@@ -285,7 +294,19 @@ class Hand {
     const lifted = this.hold && !this.keeps() ? LIFTED_M * smoothstep(wrist.length(), 0.55, 0.7) : 0;
     const high = this.hold?.hanging ? wrist.y : Math.min(wrist.y, wrist.dot(up) + lifted);
     const out = OUTSTRETCHED * (1 - smoothstep(this.has, 0, 1)) * this.reach;
-    shoulder.set(this.side * lerp(0.21, RAISED_M, Math.max(smoothstep(high, -0.2, 0.1), out)), -0.33 - DROP_M * out, 0.08);
+    this.shoulderAt(lerp(0.21, RAISED_M, Math.max(smoothstep(high, -0.2, 0.1), out)), -0.33 - DROP_M * out);
+  }
+
+  /**
+   * An arm out for one use, at rest or up a ladder goes with the head, so it
+   * comes in from below the picture. One that holds on hangs from the body:
+   * someone who looks down at what they carry has their shoulders beside
+   * their head, not between it and their hands, where a sleeve would fill
+   * the picture.
+   */
+  private shoulderAt(aside: number, height: number): void {
+    const body = this.hold && this.keeps() && !this.hold.hanging ? this.reach : 0;
+    shoulder.set(this.side * aside, lerp(height, up.y * height - up.z * BEHIND_EYE_M, body), lerp(BEHIND_EYE_M, up.z * height + up.y * BEHIND_EYE_M, body));
   }
 
   /** A joint of the closed hand, for the slant it has now. */
@@ -304,7 +325,7 @@ class Hand {
   /** Where the wrist goes to hold it, with the hand a little off it while the fingers are open. */
   private aim({ grip, hanging }: HandHold, grasp: Grasp, side: 1 | -1, left: number, contact: number, release: number, dt: number): void {
     this.toward();
-    seat(goalTurn, this.shape, now, forearm, up, side);
+    seat(goalTurn, this.shape, now, forearm, up, side, this.edge);
     if (!this.keeps()) {
       if (this.away !== Infinity) goalTurn.copy(this.seated.rotateTowards(goalTurn, GO_ROUND * dt));
       this.seated.copy(goalTurn);
@@ -318,7 +339,7 @@ class Hand {
       relaxedForearm(forearm, goal, shoulder, side);
       // Poses are the right hand's, and the left is its mirror.
       this.lean = hanging || !this.keeps() ? 0 : side * slantFor(goalTurn, this.shape, forearm, MAX_WRIST_BEND);
-      this.slanted = this.lean === 0 ? null : slantedPose(this.shape, grip.radius, this.lean);
+      this.slanted = this.lean === 0 ? null : slantedPose(this.shape, this.section[0], this.lean, this.section[1]);
     }
     if (this.slanted) {
       slantBy(goalTurn, side * this.lean);
@@ -438,9 +459,9 @@ export class WalkHands {
     this.body.warm(renderer, camera, this.scene, offscreen, done);
   }
 
-  /** Take these colours, an avatar's own. Null: the walker's gloves. */
+  /** Take these, an avatar's own. Null: the walker's gloves. */
   wear(colors: HandColors | null): void {
-    this.body.tint(colors ? avatarColors(colors) : gloveColors(this.actorId === undefined ? undefined : walkerAccent(this.actorId)));
+    this.body.wear(colors ? avatarLook(colors) : gloveLook(this.actorId === undefined ? undefined : walkerAccent(this.actorId)));
   }
 
   /** Take hold of something, with the hand on its free side or else the nearer one. The other hand lets go. */

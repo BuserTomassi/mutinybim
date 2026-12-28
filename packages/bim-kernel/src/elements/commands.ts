@@ -18,6 +18,8 @@ import { glazingMaterialProblem, isKernelMaterialValueKey, validateKernelMateria
 import { runLabel } from "../routing/run-label";
 import type { RunFitting } from "../routing/types";
 import { applyTextReplaces, textReplaceOpsSchema } from "../annotation/text-patch";
+import { BEAMS_DEPTH_SQUARE_FEATURE, BEAM_DEPTH_MEASURES } from "./beam-depth";
+import { SQUARE_DEPTH_OLDER_PEER } from "./beam-depth-gate";
 import "./discipline-gate";
 import "./class-refresh";
 import "../routing/pipe/materials";
@@ -205,6 +207,15 @@ export const elementCommandSchemas = strictCommands([
     /** Floors (slabs) and walls. A floor's top stays on its level and its underside moves; what runs to that underside follows. */
     elementIds: z.array(idSchema).min(1).max(MAX_IDS),
     thicknessMm: z.number().positive().max(10_000),
+  }),
+  z.object({
+    type: z.literal("set_beam_depth"),
+    /** Beams that keep their id, line, width, mark, type and values. The placement line stays: a beam placed by its top grows down. */
+    elementIds: z.array(idSchema).min(1).max(MAX_IDS),
+    /** How a sloped beam's depth is measured: `square` to the member, as its size is sold, or `vertical`. Absent: unchanged. */
+    measured: z.enum(BEAM_DEPTH_MEASURES).optional(),
+    /** The stated depth, mm, of a rectangular beam. A beam with a catalogue section or an outline takes its depth from that. Absent: unchanged. */
+    depthMm: z.number().positive().max(20_000).optional(),
   }),
   z.object({
     type: z.literal("set_opening_size"),
@@ -1320,6 +1331,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
             }
             const { values: _cleared, ...bare } = el;
             write(el, Object.keys(values).length === 0 ? bare : { ...el, values });
+            authorValues(el.id, effValues);
             continue;
           }
           if (!isCoreElement(el) && !isClassifiedElement(el)) {
@@ -1494,6 +1506,32 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
           else refuse("wrong_kind", `${coreElementName(el)} has no thickness to set; floors and walls do`, [el.id]);
         }
         summary = `Set ${plural(targets.length, "element")} to ${fineLengthText(t, unitSystemOf(model))} thick`;
+        break;
+      }
+      case "set_beam_depth": {
+        const { measured } = command;
+        if (measured === undefined && command.depthMm === undefined) refuse("invalid_value", "Give how the depth is measured, the new depth, or both");
+        if (!peerReads(BEAMS_DEPTH_SQUARE_FEATURE)) refuse("invalid_value", SQUARE_DEPTH_OLDER_PEER);
+        // Kept as given, as when a beam is drawn: a 2x12 is 285.75 mm, not 285.8.
+        const { depthMm } = command;
+        const targets = core();
+        for (const el of targets) {
+          const base = current(el);
+          if (base.kind !== "beam") refuse("wrong_kind", `${coreElementName(el)} isn't a beam; set_beam_depth changes beams only`, [el.id]);
+          if (depthMm !== undefined) {
+            const type = base.typeId === undefined ? undefined : reader.find(base.typeId);
+            const inherited = type?.kind === "element_type" ? type.values : undefined;
+            if (base.sectionOutline !== undefined || memberSectionFields(base).some((field) => (base.values?.[field] ?? inherited?.[field]) !== undefined)) {
+              refuse("invalid_value", `${coreElementName(el)} takes its depth from its section. Change the section instead, and leave the depth out`, [el.id]);
+            }
+          }
+          const { depthMeasured: before, ...rest } = base;
+          const kept = measured === undefined ? before : measured === "square" ? "square" : undefined;
+          write(el, { ...rest, ...(depthMm !== undefined ? { depthMm } : {}), ...(kept !== undefined ? { depthMeasured: kept } : {}) });
+        }
+        const first = targets[0];
+        const what = [depthMm !== undefined ? `${fineLengthText(depthMm, unitSystemOf(model))} deep` : "", measured === "square" ? "measured square to it" : measured === "vertical" ? "measured vertically" : ""].filter(Boolean).join(", ");
+        summary = targets.length === 1 && first ? `${coreElementName(first)}'s depth: ${what}` : `Set the depth of ${plural(targets.length, "beam")}: ${what}`;
         break;
       }
       case "set_opening_size": {

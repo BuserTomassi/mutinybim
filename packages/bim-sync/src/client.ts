@@ -698,6 +698,10 @@ export class SyncClient implements SyncAdapter {
           // Edits we were shown never became durable (or the branch rebased onto a newer Main). The fresh copy
           // replaces them; our own unsaved edits are re-run on it, so send them from its revision.
           this.rebasePending(welcomeRevision);
+        } else if (heldRevision !== undefined && welcomeRevision < heldRevision) {
+          // Below a saved revision, the welcome itself is the fresh copy after a reset.
+          // Drop the old requests before any can be resent on this connection.
+          this.dropForReset(0);
         }
         this.durableRevision = msg.durableRevision ?? welcomeRevision;
         this.serverProtocol = msg.protocol;
@@ -1235,6 +1239,13 @@ export class SyncClient implements SyncAdapter {
    */
   private reloadAfterReset(refusedEdits = 0): void {
     if (this.resetFrom || !this.confirmed) return;
+    this.dropForReset(refusedEdits);
+    this.setStatus("catching_up");
+    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol() });
+  }
+
+  private dropForReset(refusedEdits: number): void {
+    if (!this.confirmed) return;
     // Each refusal already left pending. Count reviewed refusals still awaiting a head check
     // even if an ordinary stale edit confirms the reset before the heartbeat answers.
     for (const check of this.headChecks) refusedEdits += check.refused;
@@ -1249,8 +1260,6 @@ export class SyncClient implements SyncAdapter {
     this.submitted.clear();
     this.receiptOnly.clear();
     this.sentAt.clear();
-    this.setStatus("catching_up");
-    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol() });
   }
 
   /**

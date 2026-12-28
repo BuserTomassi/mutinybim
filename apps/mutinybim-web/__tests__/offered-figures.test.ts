@@ -7,6 +7,7 @@ import path from "node:path";
 import { figureFileName, PEOPLE } from "@permitzip/bim-library";
 import { diskObjectStore } from "@permitzip/bim-object-store/disk";
 import { listOf, offered, smallFigure } from "../../../packages/bim-script/__tests__/support/small-figure";
+import { OfferedFigures } from "@permitzip/bim-script/offered-figures";
 import { managedFiles } from "../src/managed-files";
 import { figureStoreInWords, offeredLists, offerFiles, storedFigures, withOurPeople, type FigureStore } from "../src/offered-figures";
 
@@ -48,6 +49,10 @@ test.each(["disk", "hosted"])("on the app's own %s: adds what isn't there, and d
   expect(add).not.toHaveBeenCalled();
   if (kind === "hosted") expect(hosted.writes()).toBe(2);
   expect(Buffer.from((await store.get(sedge.info.digest))!).equals(Buffer.from(sedge.bytes))).toBe(true);
+  // Which are there is known without reading any.
+  const get = jest.spyOn(store, "get"), ours = { ...listOf(offered("firm.reed", reed), offered("firm.rush", smallFigure(1600))), everyday: ["firm.reed"] };
+  expect((await new OfferedFigures([ours], store).forWalks()).figures.map(({ id }) => id)).toEqual(["firm.reed"]);
+  expect(get).not.toHaveBeenCalled();
 });
 
 test("our own people come with the app: nobody adds them, and an operator's own still can be", async () => {

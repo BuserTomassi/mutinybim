@@ -1,6 +1,6 @@
 import { independentFork } from "./graph/audience-projection";
 import type { OrganizationEntry } from "./organization/model";
-import { MESH_FILE_KIND } from "./part-model/mesh-file";
+import { MESH_FILE_KIND, meshFileIdsOf } from "./part-model/mesh-file";
 import { standardProjectParameter } from "./project-parameters";
 import { elementValues } from "./store";
 import type { BimElement, ModelState, Sheet, ViewElement } from "./types";
@@ -177,7 +177,7 @@ export function drawingSetupOf(source: ModelState, modelId: string): ModelState 
   if (meshes.size > 0) {
     for (const el of [...kept.values()]) {
       if (el.kind !== "part_type") continue;
-      for (const id of idsNamed(el.definition, meshes)) {
+      for (const id of new Set([...idsNamed(el.definition, meshes), ...meshFileIdsOf(el.definition)])) {
         const mesh = meshes.get(id);
         if (mesh) kept.set(id, mesh);
         left.delete(id);

@@ -46,6 +46,7 @@ describe("Showcase title blocks fit their slots", () => {
   });
 
   it.each([
+    ["sheet-m330-measured-energy", "MEASURED AGAINST PREDICTED ENERGY"],
     ["sheet-p106", "VENT DEAD LEGS TRIMMED BACK TO THEIR TEES"],
     ["sheet-e153", "BUILDING B — BILL OF MATERIALS & LONG-LEAD ITEMS"],
   ])("prints the full %s title inside the title strip", (id, title) => {
@@ -123,11 +124,14 @@ describe("Showcase title blocks fit their slots", () => {
       "A-202 sheet_title",
       "E-152 sheet_title",
       "E-153 sheet_title",
+      "E-170 sheet_title",
       "G-025 contract_number",
       "G-466 sheet_title",
       "G-935 sheet_title",
       "G-970 sheet_title",
       "M-152 sheet_title",
+      "M-330 sheet_title",
+      "M-710 sheet_title",
       "P-001 sheet_title",
       "P-105 sheet_title",
       "P-106 sheet_title",

@@ -10,6 +10,7 @@ import type { PlacedPart } from "./kit-building";
 import { onWorking, onWorkingWithTouched, sliceOf } from "./working";
 import { powerScenario } from "./kit-power-scenario";
 import { comparePowerVariants } from "./kit-power-variants";
+import { documents } from "./kit-documents";
 
 export type { DeclaredPowerTransfer, DeclaredPowerVariant, PowerVariantComparisonSpec, PowerVariantComparison } from "./kit-power-variants";
 export type { PowerScenarioDevice, PowerScenarioConnection, PowerScenarioSpec, PowerScenarioReport } from "./kit-power-scenario";
@@ -366,6 +367,67 @@ const BOX_DEVICE_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["devices"]>[numb
 const BOX_GROUND_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["equipmentGrounds"]>[number]>({ size: true, count: true });
 const BOX_BLOCK_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["terminalBlocks"]>[number]>({ label: true, largestConductor: true });
 
+/** One declared simultaneous-load scenario on a panel's circuits (#2323). The assumptions are yours. */
+export interface LoadScenarioSpec {
+  readonly name: string;
+  /** Circuits running together, by id or by name as the panel schedule prints it ("LP-1-1"). */
+  readonly circuits: readonly string[];
+  /** The declared share of their connected load that runs at once, 0 to 1. */
+  readonly coincidence: number;
+  /** A declared extra starting load added on top, in VA (a number) or as a power measure. Absent: none declared. */
+  readonly inrushVa?: number | Measure;
+  /** Where the assumptions come from: a reviewed schedule, an engineer's note. */
+  readonly basis: string;
+}
+
+/** One scenario's totals: null totals and the reasons when it is unresolved. */
+export interface LoadScenarioRowResult {
+  readonly name: string;
+  readonly basis: string;
+  readonly circuits: readonly { readonly linkId: string; readonly name: string; readonly connectedVa: number }[];
+  readonly knownConnectedVa: number;
+  readonly connectedVa: number | null;
+  readonly coincidence: number;
+  readonly inrushVa: number | null;
+  readonly simultaneousVa: number | null;
+  /** Equivalent line current at the panel's voltage: not a phase current or a rating. */
+  readonly simultaneousA: number | null;
+  readonly unresolved: readonly string[];
+}
+
+export interface LoadScenariosResult {
+  readonly purpose: "declared_assumptions";
+  readonly panel: string;
+  readonly panelId: string;
+  readonly system: string;
+  readonly rows: readonly LoadScenarioRowResult[];
+  readonly largest: string | null;
+  readonly largestCandidates: readonly string[];
+  readonly notes: readonly string[];
+  readonly reviewedModel: { readonly id: string; readonly revision: number };
+}
+
+export interface PlaceLoadScenariosOptions {
+  readonly id?: string;
+  readonly title?: string;
+  readonly textSize?: Measure;
+}
+
+const SCENARIO_KEYS = knownOptionKeys<LoadScenarioSpec>({ name: true, circuits: true, coincidence: true, inrushVa: true, basis: true });
+const PLACE_SCENARIO_KEYS = knownOptionKeys<PlaceLoadScenariosOptions>({ id: true, title: true, textSize: true });
+const BLOCK_TEXT_MAX = 400;
+
+function scenarioInput(spec: readonly LoadScenarioSpec[]): readonly Record<string, unknown>[] {
+  if (!isReadonlyArray(spec)) throw new ScriptRunError("Give the scenarios as a list: [{ name, circuits, coincidence, basis }].");
+  return spec.map((s, i) => {
+    if (typeof s !== "object" || s === null) throw new ScriptRunError(`Scenario ${i + 1} is not an object: give { name, circuits, coincidence, basis }.`);
+    assertKnownOptions(s, SCENARIO_KEYS, `electrical.loadScenarios scenario ${i + 1}`);
+    const inrush = s.inrushVa;
+    const inrushVa = inrush === undefined ? undefined : typeof inrush === "number" ? inrush : measureIn(inrush, "VA");
+    return { name: s.name, circuits: s.circuits, coincidence: s.coincidence, ...(inrushVa !== undefined ? { inrush_va: inrushVa } : {}), basis: s.basis };
+  });
+}
+
 export const electrical = {
   /** Checks one box's volume against what NEC 314.16(B) asks for its contents (`nec.box_fill`). Reads nothing from the model and edits nothing. */
   boxFill(ctx: ScriptContext, spec: BoxFillSpec): RunResult {
@@ -477,6 +539,67 @@ export const electrical = {
       values["electrical.demand_facts"] = pairs.length > 0 ? pairs.map(([name, value]) => `${name}=${value}`).join("; ") : null;
     }
     ctx.edit({ type: "set_element_values", elementIds: [id], values });
+  },
+  /**
+   * Totals declared simultaneous-load scenarios on one panel's circuits
+   * (#2323): for each, the connected VA of the circuits named, times the
+   * declared coincidence, plus any declared starting load, and the equivalent
+   * line current at the panel's voltage; then which is largest. A circuit that
+   * is missing, listed twice, ambiguous by name or serving something with no
+   * load to count leaves its scenario unresolved (null totals, with the
+   * reasons). Read only. Needs every part, part_type, service_link,
+   * service_catalog, organization and load_point record in the script's reads. Totals of declared
+   * assumptions, not a code demand calculation: no rating is chosen and no
+   * on-site source is subtracted.
+   */
+  loadScenarios(ctx: ScriptContext, panel: string | PlacedPart, scenarios: readonly LoadScenarioSpec[]): LoadScenariosResult {
+    const key = typeof panel === "string" ? panel : panel?.id;
+    if (typeof key !== "string" || key.trim().length === 0) throw new ScriptRunError("Name the panel: its mark (\"LP-1\") or id, or the placed part.");
+    const answer = ctx.read<{ readonly scenarios?: LoadScenariosResult }>("electrical.loads", { panel: key, scenarios: scenarioInput(scenarios) });
+    if (!answer.scenarios) throw new ScriptRunError("electrical.loads gave no scenario totals: the Electrical add-on on this model is older than this kit.");
+    return answer.scenarios;
+  },
+  /**
+   * Places the same scenarios on a sheet as a live calculation block
+   * (`electrical.load_scenarios`): the panel is the block's subject and the
+   * scenarios are stored on the block. Each time the sheet draws, the totals
+   * are worked out on the model as it stands, so a circuit edit reprints them
+   * and an undo prints them as before. Checks the scenarios first with
+   * `electrical.loadScenarios`; returns the block's id.
+   */
+  placeLoadScenarios(
+    ctx: ScriptContext,
+    sheet: string,
+    panel: string | PlacedPart,
+    scenarios: readonly LoadScenarioSpec[],
+    at: { readonly x: Measure; readonly y: Measure },
+    opts: PlaceLoadScenariosOptions = {},
+  ): string {
+    assertKnownOptions(opts, PLACE_SCENARIO_KEYS, "electrical.placeLoadScenarios");
+    const checked = electrical.loadScenarios(ctx, panel, scenarios);
+    const options: Record<string, string | number> = {};
+    for (const [i, s] of scenarioInput(scenarios).entries()) {
+      const n = i + 1;
+      const circuits = (s.circuits as readonly string[]).map((c) => c.trim());
+      if (circuits.some((c) => c.includes(";"))) throw new ScriptRunError(`Scenario ${n}: a circuit with ";" in its id or name can't be stored on a sheet block. Use its id.`);
+      const text = { name: String(s.name).trim(), circuits: circuits.join("; "), basis: String(s.basis).trim() };
+      for (const [field, value] of Object.entries(text)) {
+        if (value.length > BLOCK_TEXT_MAX) throw new ScriptRunError(`Scenario ${n}'s ${field} is ${value.length} characters; a sheet block stores at most ${BLOCK_TEXT_MAX}.${field === "circuits" ? " Use circuit ids, or fewer circuits." : " Shorten it."}`);
+      }
+      options[`s${n}_name`] = text.name;
+      options[`s${n}_circuits`] = text.circuits;
+      options[`s${n}_coincidence`] = s.coincidence as number;
+      if (s.inrush_va !== undefined) options[`s${n}_inrush_va`] = s.inrush_va as number;
+      options[`s${n}_basis`] = text.basis;
+    }
+    return documents.placeCalcBlock(ctx, sheet, "electrical.load_scenarios", at, {
+      subjectId: checked.panelId,
+      title: opts.title ?? `${checked.panel} DECLARED LOAD SCENARIOS (LIVE)`,
+      caption: "Declared panel load scenarios",
+      options,
+      ...(opts.id !== undefined ? { id: opts.id } : {}),
+      ...(opts.textSize !== undefined ? { textSize: opts.textSize } : {}),
+    });
   },
   /** Apparent power on the first device connector, as shown in Properties and schedules. */
   deviceLoadVa(ctx: ScriptContext, partId: string): Measure | null {

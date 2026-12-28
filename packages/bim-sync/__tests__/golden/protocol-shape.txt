@@ -11,6 +11,7 @@ annotationLinkedAnchors = annotation:linked_anchors
 annotationTextStyles = annotation:text_styles
 annotationViewTitleStyle = annotation:view_title_style
 asks = presence:asks
+beamsDepthSquare = beams:depth_square
 blocksCalc = blocks:calc
 branchesDiscardChanges = branches:discard_changes
 branchesImport = branches:import
@@ -38,6 +39,7 @@ draftingCadStandards = drafting:cad_standards
 draftingCallouts = drafting:callouts
 draftingComponentOptions = drafting:component_options
 draftingDetailSource = drafting:detail_source
+draftingGraphicStyles = drafting:graphic_styles
 draftingLineColour = drafting:line_colour
 elementTypes = elements:types
 elementsCeilings = elements:ceilings
@@ -61,6 +63,7 @@ historyRevisionReads = history:revision_reads
 historyUndoReads = history:undo_reads
 kindsAddonOwned = kinds:addon_owned
 kindsAddonShapes = kinds:addon_shapes
+leaderRouting = annotation:leader_routing
 levelsBuildingStory = levels:building-story
 levelsStarter = levels:starter
 libraryAddonRows = library:addon_rows
@@ -75,6 +78,7 @@ materialsPaint2 = materials:paint_2
 meetings = presence:meetings
 modelPerformanceData = organization:performance_data_1
 modelWriteAccess = model:write_access
+noteLeaderRefs = annotation:leader_refs
 organizationElementLocks = organization:element_locks
 organizationSetup = organization:setup
 packsOutsidePins = packs:outside_pins
@@ -135,6 +139,7 @@ routingTeeRunOn = routing:tee_run_on
 saveReceipts = model:save_receipts
 savedSnapshotReceipts = model:saved_snapshot_receipts
 scheduleAutoCount = schedules:auto_count
+schedulesColumnAlign = schedules:column_align
 schedulesColumnWidths = schedules:column_widths
 schedulesEditSteps = schedules:edit_steps
 schedulesFooterNotes = schedules:footer_notes
@@ -177,6 +182,7 @@ viewportTitle = documents:viewport_title
 viewsAnnotated3d = views:annotated_3d
 viewsComponentFootprints = views:component_footprints
 viewsCutFill = views:cut_fill
+viewsEmbeddedBeyond = views:embedded_beyond
 viewsFloorUnderlay = views:floor_underlay
 viewsFlythrough = views:flythrough
 viewsGridHeads = views:grid_heads
@@ -192,6 +198,7 @@ viewsTypLabels = views:typ_labels
 viewsWalkBehind = views:walk-behind
 viewsWalkCourse = views:walk-course
 viewsWalkGame = views:walk-game_2
+viewsWalkWear = views:walk-wear
 viewsWalker = views:walker
 walkDrive = presence:walk_drive
 walkOrderedUses = presence:walk_ordered_uses
@@ -208,12 +215,15 @@ actors:provider
 analysis:results
 annotation:dimension_fixed_units
 annotation:dimension_text
+annotation:leader_refs
+annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
 annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
 annotation:view_title_style
+beams:depth_square
 blocks:calc
 commands:exact-batch-revision
 construction:install_status
@@ -237,6 +247,7 @@ drafting:cad_standards
 drafting:callouts
 drafting:component_options
 drafting:detail_source
+drafting:graphic_styles
 drafting:line_colour
 elements:ceilings
 elements:core
@@ -328,6 +339,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes
@@ -358,6 +370,7 @@ views:annotated_3d
 views:chart
 views:component_footprints
 views:cut_fill
+views:embedded_beyond
 views:floor_underlay
 views:flythrough
 views:grid_heads
@@ -375,6 +388,7 @@ views:typ_labels
 views:walk-behind
 views:walk-course
 views:walk-game_2
+views:walk-wear
 views:walker
 walls:end_attachment
 walls:surface_binding
@@ -386,12 +400,15 @@ actors:provider
 analysis:results
 annotation:dimension_fixed_units
 annotation:dimension_text
+annotation:leader_refs
+annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
 annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
 annotation:view_title_style
+beams:depth_square
 blocks:calc
 branches:state_broadcast
 commands:exact-batch-revision
@@ -416,6 +433,7 @@ drafting:cad_standards
 drafting:callouts
 drafting:component_options
 drafting:detail_source
+drafting:graphic_styles
 drafting:line_colour
 elements:ceilings
 elements:core
@@ -511,6 +529,7 @@ routing:tap_faces
 routing:tap_offset
 routing:tee_run_on
 schedules:auto_count
+schedules:column_align
 schedules:column_widths
 schedules:edit_steps
 schedules:footer_notes
@@ -540,6 +559,7 @@ views:annotated_3d
 views:chart
 views:component_footprints
 views:cut_fill
+views:embedded_beyond
 views:floor_underlay
 views:flythrough
 views:grid_heads
@@ -557,6 +577,7 @@ views:typ_labels
 views:walk-behind
 views:walk-course
 views:walk-game_2
+views:walk-wear
 views:walker
 walls:end_attachment
 walls:surface_binding

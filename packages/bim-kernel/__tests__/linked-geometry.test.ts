@@ -2,6 +2,7 @@ import {
   extractLinkedOpenings,
   ifcOccurrenceKind,
   linkedIfcKind,
+  linkedServiceKind,
   summarizeLinkedModels,
   linkedPlanFrame,
   extractLinkedSpaces,
@@ -13,6 +14,11 @@ import {
   partHostSchema,
   type LinkedSurfaceSource,
 } from "../src";
+
+test("IFC distribution roles are recognized by occurrence only", () => {
+  const classes = ["IfcFlowSegment", "IFCCABLECARRIERSEGMENT", "IfcFlowFitting", "IfcJunctionBox", "IfcFlowTerminal", "IfcValve", "IfcFlowSegmentType", "IfcValveType"];
+  expect(classes.map(linkedServiceKind)).toEqual(["run", "run", "fitting", "fitting", "device", "device", null, null]);
+});
 
 test("IFC occurrence aliases match the walls and openings extracted from a class-only index", () => {
   const classes = ["IfcWallElementedCase", "IfcDoorStandardCase", "IfcOpeningStandardCase", "IfcWindowStandardCase", "IfcWallType", "IfcSpaceHeater"];

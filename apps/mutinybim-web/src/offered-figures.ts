@@ -36,6 +36,7 @@ export function storedFigures(files: ObjectStore): FigureStore {
   const store = scopedObjectStore(files, valueOrThrow(parseObjectKey(OFFERED_FOLDER)));
   return {
     get: async (digest) => valueOrThrow(await store.getBytes(figureFileName(digest))),
+    has: async (digest) => valueOrThrow(await store.head(figureFileName(digest))) !== null,
     add: async (digest, bytes) => { valueOrThrow(await store.put(figureFileName(digest), bytes, { contentType: "application/octet-stream" })); },
   };
 }

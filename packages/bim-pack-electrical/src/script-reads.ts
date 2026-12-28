@@ -24,7 +24,9 @@ import { disconnectStarter, distributionOf, electricalConnectorIds } from "./con
 import { planCircuitTemplate } from "./connections/templates";
 import { reviewSelectedLuminaireSources } from "./photometrics/parameters";
 import { exportRadianceScene } from "./photometrics/radiance-export";
+import { DaylightStudyError, evaluateDaylightStudy } from "./photometrics/daylight-study";
 import { ELECTRICAL_TOOL_ARGS, type ElectricalPackRead } from "./agent-tools";
+import { loadScenarioScopeProblem, loadScenarios, loadScenariosSchema, scenarioPanelId } from "./load-scenarios";
 import { CONDUIT_MAX_BENDS_DEG, CONDUIT_PRODUCTS, CONDUIT_TRADE_SIZES, conduitInternalAreas, conduitOutsideDiameterMm, racewayBendCodeCitation, racewayMinBendRadiusMm } from "./conduit/products";
 
 /**
@@ -216,7 +218,7 @@ function resolveRules(model: Pick<ModelState, "elements">, nec: (typeof NEC_EDIT
   return { rules: CONNECTED_LOAD_ONLY, edition: null, source: "connected_only", note: null };
 }
 
-const LOADS_INPUT = z.object({ panel: z.string().min(1).max(200), nec_edition: edition, occupancy, method, profile, facts });
+const LOADS_INPUT = z.object({ panel: z.string().min(1).max(200), nec_edition: edition, occupancy, method, profile, facts, scenarios: loadScenariosSchema.optional() });
 const CHECK_INPUT = z.object({ panel: z.string().min(1).max(200).optional().describe("Check only this panel (mark, panel name or id) and everything it feeds; absent: the whole model."), nec_edition: edition, occupancy, method, profile, facts });
 const CATALOG_INPUT = z.object({ kind: z.enum(["all", "connection_types", "feeder_types", "templates", "demand_profiles", "load_classes"]).optional() });
 const REBALANCE_INPUT = z.object({ panel: z.string().min(1).max(200), keep_circuits: z.array(z.string().min(1)).max(200).optional(), max_moves: z.number().int().min(1).max(84).optional() });
@@ -344,11 +346,31 @@ function inventoryRead(model: ModelState, input: unknown) {
   return { nodeId: report.nodeId, recordedVa: report.connectedVa, complete, links };
 }
 
-function loadsRead(model: ModelState, input: unknown) {
+function loadsRead(model: ModelState, input: unknown, scope?: PackReadScope) {
   const parsed = LOADS_INPUT.safeParse(input);
   if (!parsed.success) return issuesIn(parsed.error);
-  const panelId = findPanelId(model.elements, parsed.data.panel);
+  const asked = parsed.data.scenarios;
+  if (asked) {
+    const problem = loadScenarioScopeProblem(scope);
+    if (problem) return { refused: problem };
+  }
+  // Scenarios name a panel exactly: an ambiguous name is refused, not the first match.
+  const target = asked ? scenarioPanelId(model, parsed.data.panel) : null;
+  if (target && "refused" in target) return target;
+  const panelId = target ? target.id : findPanelId(model.elements, parsed.data.panel);
   if (!panelId) return noPanel(model.elements, parsed.data.panel);
+  const scenarios = asked ? loadScenarios(model, panelId, asked) : null;
+  if (scenarios && "refused" in scenarios) return scenarios;
+  const answer = panelLoads(model, panelId, parsed);
+  if (!scenarios) return answer;
+  // A top-level refusal rejects ctx.read entirely. Keep a refused panel
+  // calculation separate from totals for individually evidenced circuits.
+  const panel = "refused" in answer && answer.refused ? { nodeId: panelId, panelRefusal: answer.refused } : answer;
+  return { ...panel, scenarios: { ...scenarios, reviewedModel: { id: model.modelId, revision: model.revision } } };
+}
+
+/** The panel's load report under the asked rules, with any notes and refusal it carries. */
+function panelLoads(model: ModelState, panelId: string, parsed: { readonly data: z.infer<typeof LOADS_INPUT> }) {
   const r = resolveModelElectricalRules(model, parsed.data.nec_edition, demandChoice(parsed.data));
   if ("refused" in r) return r;
   const { report, refused, override: own } = electricalNodeDisplayReport(model, panelId, new ElectricalLoadEngine(r.rules), followNodes(parsed.data));
@@ -488,6 +510,38 @@ function radianceExportRead(model: ModelState, input: unknown) {
     ...(d.gridSpacingFt !== undefined ? { gridSpacingFt: d.gridSpacingFt } : {}),
     ...(d.workplaneHeightIn !== undefined ? { workplaneHeightIn: d.workplaneHeightIn } : {}),
   });
+}
+
+const DAYLIGHT_STUDY_INPUT = z
+  .object({
+    rooms: z.array(z.string().trim().min(1).max(200)).max(500).optional(),
+    level: z.string().trim().min(1).max(120).optional(),
+    sky: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("overcast") }).strict(),
+      z.object({ kind: z.literal("sunny"), at: z.string().min(1).max(40) }).strict(),
+    ]).optional(),
+    workplaneMm: z.number().finite().optional(),
+    gridMm: z.number().finite().optional(),
+    outdoorLux: z.number().finite().optional(),
+    threshold: z.union([
+      z.object({ daylightFactor: z.number().finite().min(0).max(1) }).strict(),
+      z.object({ lux: z.number().finite().min(0) }).strict(),
+    ]).optional(),
+  })
+  .strict();
+
+/** Daylight factor and illuminance per room under an overcast or a site-and-time sunny sky; rooms it can't study are listed with why. */
+function daylightStudyRead(model: ModelState, input: unknown, scope?: PackReadScope) {
+  // Light comes through every wall, window and roof around a room: a slice would read as open sky.
+  if (!scope?.complete) return { refused: "A daylight study reads every wall, window, roof and room around: use reads: { all: true }, without a level or zone." };
+  const parsed = DAYLIGHT_STUDY_INPUT.safeParse(input ?? {});
+  if (!parsed.success) return issuesIn(parsed.error);
+  try {
+    return evaluateDaylightStudy(model, parsed.data);
+  } catch (error) {
+    if (error instanceof DaylightStudyError) return { refused: error.message };
+    throw error;
+  }
 }
 
 const round3 = (v: number | null): number | null => (v === null ? null : Math.round(v * 1000) / 1000);
@@ -674,7 +728,7 @@ export const ELECTRICAL_SCRIPT_READS: readonly ElectricalPackRead[] = [
   { id: "electrical.disconnect_starter", label: "Local disconnect type for the supply voltage and switch rating", run: disconnectStarterRead },
   { id: "electrical.conduit_products", label: "Conduit types, trade sizes, outside diameters, internal areas and bend radii", run: conduitProductsRead },
   { id: "electrical.load_inventory", label: "Recorded panel VA and missing circuit data, without sizing", run: inventoryRead },
-  { id: "electrical.loads", label: "A panel's connected and demand loads, per phase", run: loadsRead },
+  { id: "electrical.loads", label: "A panel's connected and demand loads, per phase, and declared simultaneous-load scenarios", run: loadsRead },
   { id: "electrical.check", label: "The electrical design check", run: checkRead },
   { id: "electrical.catalog", label: "Connection types, feeder types and room templates", run: catalogRead },
   { id: "electrical.rebalance_plan", label: "Phase moves that balance a panel", run: rebalanceRead },
@@ -684,4 +738,5 @@ export const ELECTRICAL_SCRIPT_READS: readonly ElectricalPackRead[] = [
   { id: "electrical.standby", label: "Standby sources (generator, transfer switch, UPS, inverter), what one backs up, and emergency loads no standby source reaches", run: standbyRead },
   { id: "electrical.luminaire_source_evidence", label: "The distribution and aiming used by selected native luminaires", run: luminaireSourceRead },
   { id: "electrical.export_radiance", label: "Export LBNL Radiance .rad, .ies, and .pts scene files from the model", run: radianceExportRead },
+  { id: "electrical.daylight_study", label: "Daylight factor and illuminance per room under an overcast or sunny sky, with the rooms not checked and why", run: daylightStudyRead },
 ];

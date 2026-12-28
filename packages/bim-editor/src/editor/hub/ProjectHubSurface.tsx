@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   BookOpen,
@@ -81,6 +81,8 @@ interface Props extends PullRequestActions {
   readonly onOpenSheet: (sheetId: string, pullId?: string) => void
   readonly onOpenView: (viewId: string) => void
   readonly onOpenDialog: (dialog: HubDialogRequest) => void
+  /** The change order window is open over the hub; the list is read again when it closes. */
+  readonly changeOrdersOpen?: boolean
   /** Live branch/version/history graph wiring for `Versions & Groups`. */
   readonly branchChannel?: BranchChannel | null
   readonly connected?: boolean
@@ -181,6 +183,7 @@ function ProjectRecords({
   onOpenSheet,
   onOpenView,
   onOpenDialog,
+  changeOrdersOpen = false,
   branchChannel = null,
   connected = false,
   branches = [],
@@ -219,6 +222,8 @@ function ProjectRecords({
 
   const { changeOrders: orderPort, responsibilities: responsibilityPort } = host.data
   const orders = useHubRead(useMemo(() => (orderPort ? (signal: AbortSignal) => fetchHubChangeOrders(orderPort, projectId, signal) : null), [orderPort, projectId]))
+  const reloadOrders = orders.reload
+  useEffect(() => (changeOrdersOpen ? reloadOrders : undefined), [changeOrdersOpen, reloadOrders])
   const responsible = useHubRead(
     useMemo(() => (responsibilityPort ? (signal: AbortSignal) => fetchResponsibilitiesFrom(responsibilityPort, projectId, signal) : null), [responsibilityPort, projectId]),
   )
@@ -415,6 +420,7 @@ function ProjectRecords({
             canOpen={orders.data?.canOpen ?? false}
             loadState={orders.state}
             onOrdersChanged={orders.reload}
+            onMeasureChange={() => onOpenDialog('change_orders')}
             onShowInModel={onShowInModel}
             onFocusRecord={handleFocusRecord}
           />

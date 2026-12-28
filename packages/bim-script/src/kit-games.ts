@@ -38,12 +38,14 @@ import {
   type WalkGameSimulation,
   type WalkHearing,
   type WalkPlace,
+  WALK_STOP_MAX_ELEMENTS,
 } from "@permitzip/bim-kernel";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { z } from "zod";
 import { ScriptRunError, type ScriptContext } from "./context";
 import type { PlacedPart } from "./kit-building";
 import { findsOfGame, gameFromFindings, type FindingGame, type FindingGameSpec, type GameCheckSpec, type GameFindStatus } from "./kit-finding-games";
+import { serviceCall, type ServiceCall, type ServiceCallSpec } from "./kit-service-call";
 import { levelOf } from "./levels";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { onWorking } from "./working";
@@ -283,6 +285,30 @@ export interface GameLockSpec {
   /** What someone it refuses reads. Default: Locked. */
   readonly say?: string;
 }
+/** Something the design is known to keep people from doing. Whoever tries it reads `say`, can't do it, and it is listed at the end. */
+export interface GameStopSpec {
+  /** Default: stop-1, stop-2, … */
+  readonly id?: string;
+  readonly part: GamePart;
+  /** What about the part can't be used. Left out: it can't be picked up, or stood where it should. Something light enough to carry stays where it is when objectives names one that brings it. */
+  readonly interaction?: string;
+  /** One sentence, with its measurements. */
+  readonly say: string;
+  /** What is in the way. The game keeps the first 16 by name and counts the others. */
+  readonly elementIds?: readonly string[];
+  readonly needsMm?: number;
+  readonly hasMm?: number;
+  /** Objectives nobody can do because of it, by id. Those after them can't be done either. Another objective that uses the same thing, and that no stop names, still can. Left out: it stops everyone. */
+  readonly objectives?: readonly string[];
+  /** false: nobody could measure it, and `say` says why. It stops no one, and counts neither as passed nor as failed. */
+  readonly checked?: boolean;
+}
+/** One of several ways to win: all of its objectives done is enough. */
+export interface GameWaySpec {
+  readonly id: string;
+  readonly label: string;
+  readonly objectives: readonly string[];
+}
 /** Somewhere nobody outside can see the people in it, while all of `if` hold: a cupboard while its door is shut. */
 export interface GameHideSpec {
   readonly place: GameAt;
@@ -339,6 +365,10 @@ export interface GameSpec {
   readonly carries?: GameCarriesSpec;
   /** When all are done the game is won. */
   readonly objectives?: readonly GameObjectiveSpec[];
+  /** Several ways to win it. The end of the game compares the ones people tried. */
+  readonly ways?: readonly GameWaySpec[];
+  /** What the design is known to keep people from doing, such as what checks.uses says of a cover. The game is lost when every way is stopped and nothing is left to try. */
+  readonly stops?: readonly GameStopSpec[];
   readonly penalties?: readonly GamePenaltySpec[];
   readonly locks?: readonly GameLockSpec[];
   readonly hides?: readonly GameHideSpec[];
@@ -415,7 +445,7 @@ export interface GameInfo {
 
 const GAME_OPTIONS = knownOptionKeys<GameSpec>({
   id: true, name: true, title: true, intro: true, level: true, parts: true, places: true, timeLimitSeconds: true, ordered: true,
-  pointsPerSecondLeft: true, hearing: true, counters: true, scoreEach: true, roles: true, items: true, carries: true, objectives: true, penalties: true, locks: true, hides: true, rules: true, aisles: true,
+  pointsPerSecondLeft: true, hearing: true, counters: true, scoreEach: true, roles: true, items: true, carries: true, objectives: true, ways: true, stops: true, penalties: true, locks: true, hides: true, rules: true, aisles: true,
 });
 const REUSE_OPTIONS = knownOptionKeys<GameReuseSpec>({ id: true, name: true, game: true, levels: true, parts: true, places: true });
 const ROLE_OPTIONS = knownOptionKeys<GameRoleSpec>({ id: true, name: true, start: true, avatar: true, speedPerSecond: true, npc: true, many: true, does: true, chases: true, away: true });
@@ -430,6 +460,8 @@ const PLACE_OPTIONS = knownOptionKeys<GamePlace>({ x: true, y: true, z: true, le
 const HEARING_OPTIONS = knownOptionKeys<GameHearing>({ fullWithin: true, faintFrom: true });
 const PENALTY_OPTIONS = knownOptionKeys<GamePenaltySpec>({ id: true, label: true, points: true, role: true, when: true, if: true });
 const LOCK_OPTIONS = knownOptionKeys<GameLockSpec>({ part: true, interaction: true, if: true, say: true });
+const STOP_OPTIONS = knownOptionKeys<GameStopSpec>({ id: true, part: true, interaction: true, say: true, elementIds: true, needsMm: true, hasMm: true, objectives: true, checked: true });
+const WAY_OPTIONS = knownOptionKeys<GameWaySpec>({ id: true, label: true, objectives: true });
 const COUNTER_OPTIONS = knownOptionKeys<GameCounterSpec>({ id: true, label: true, start: true, each: true });
 const RULE_OPTIONS = knownOptionKeys<GameRuleSpec>({ id: true, when: true, if: true, do: true, afterSeconds: true, times: true });
 const STEP = ["id", "label", "role", "points", "after", "withinSeconds", "latePoints", "kind", "at"];
@@ -726,6 +758,13 @@ class GameReader {
         this.interaction(part, lock.interaction, undefined, what);
         return { ...lock, part, if: this.words("if", lock.if, `${what} if`) };
       }),
+      ways: each("ways", spec.ways, WAY_OPTIONS, (way) => way),
+      stops: each("stops", spec.stops, STOP_OPTIONS, (stop, what, i) => {
+        const part = this.part(stop.part, what);
+        this.interaction(part, stop.interaction, undefined, what);
+        const { elementIds, ...kept } = stop, more = (elementIds?.length ?? 0) - WALK_STOP_MAX_ELEMENTS;
+        return { ...kept, id: stop.id ?? `stop-${i + 1}`, part, ...(elementIds ? { elementIds: elementIds.slice(0, WALK_STOP_MAX_ELEMENTS) } : {}), ...(more > 0 ? { elementsMore: more } : {}) };
+      }),
       hides: each("hides", spec.hides, HIDE_OPTIONS, (hide, what, i) => ({ place: this.place(hide.place, `${what} place`, `hide-${i + 1}`), if: this.words("if", hide.if, `${what} if`) })),
       rules: each("rules", spec.rules, RULE_OPTIONS, (rule, what, i) => ({
         ...rule, id: rule.id ?? `rule-${i + 1}`, when: this.words("when", rule.when, `${what} when`), if: this.words("if", rule.if, `${what} if`), do: this.words("do", rule.do, `${what} do`),
@@ -888,6 +927,14 @@ export const games = {
       const { footMm, pastMm, problems } = leanAgainst(lean, { riseMm, ...(roomMm !== undefined ? { roomMm } : {}) });
       return { reaches: problems.length === 0, footMm, pastMm: pastMm ?? 0, problems: problems.map((p) => ({ ...p, says: `${leanProblemText(el.mark || type.typeName, p, unitSystemOf(model))}.` })) };
     });
+  },
+
+  /**
+   * Make a game of someone coming to work on what is already designed: from their vehicle, with what one person can carry, in as many trips as it takes.
+   * What the design keeps them from doing is measured first and comes back as a list to fix it from. Run it again with the same name to bring the game up to date.
+   */
+  serviceCall(ctx: ScriptContext, spec: ServiceCallSpec): Promise<ServiceCall> {
+    return serviceCall(ctx, spec, games.save);
   },
 
   /** The games saved in the model. */

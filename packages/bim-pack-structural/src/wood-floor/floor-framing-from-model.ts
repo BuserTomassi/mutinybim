@@ -143,6 +143,7 @@ export function floorHoleBox(ring: readonly Vec2[], frame: FloorFrame): { readon
 
 /** Why a floor can't be framed as a flat deck on joists, or null. */
 export function floorNotFramed(slab: Extract<BimElement, { kind: "slab" }>, material: "wood" | "steel"): string | null {
+  if (slabIsSloped(slab) && material === "wood") return `Floor ${slab.id} slopes: its joists would not be level, and every bearing here is read as level. Frame it as a sloped plane with structural.frameRoof, whose rafters are then its joists and carry the floor's loads.`;
   if (slabIsSloped(slab)) return `Floor ${slab.id} slopes: a sloped ${material} floor is not framed here. Frame it by hand.`;
   if (slab.edgeThickenings?.length) return `Floor ${slab.id} has thickened edges, which a ${material} floor does not: not framed.`;
   return null;
@@ -233,16 +234,20 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
     const id = `hole${i + 1}`;
     const ov = s.openings[id] ?? {};
     const { square, ...box } = floorHoleBox(ring, frame);
-    if (!square) findings.push({ code: "opening-squared", severity: "info", openingId: id, message: `Floor opening ${id} is not a rectangle square to the joists: its headers and trimmers frame the smallest one around it, ${lengthText(box.u1 - box.u0, units)} along the joists by ${lengthText(box.v1 - box.v0, units)} across. Framing to the hole's own edges is by hand.` });
+    const pts = ring.map((p) => toFloorFrame(frame, p));
+    // Every corner has to be on the frame round it: a corner inside it would have nothing to hang from.
+    const follows = !square && ov.follow === true && pts.every((p) => Math.abs(p.x - box.u0) < 0.5 || Math.abs(p.x - box.u1) < 0.5 || Math.abs(p.y - box.v0) < 0.5 || Math.abs(p.y - box.v1) < 0.5);
+    if (!square && ov.follow && !follows) findings.push({ code: "opening-not-followed", severity: "error", incomplete: true, openingId: id, message: `Floor opening ${id} has a corner inside the square frame round it, with no header or trimmer there to hang from, so its headers can't follow its edges. Frame it square (leave out follow), or split it.` });
+    if (!square && !ov.follow) findings.push({ code: "opening-squared", severity: "info", openingId: id, message: `Floor opening ${id} is not a rectangle square to the joists: its headers and trimmers frame the smallest one around it, ${lengthText(box.u1 - box.u0, units)} along the joists by ${lengthText(box.v1 - box.v0, units)} across. Framing to the hole's own edges is by hand.` });
     const headerPlies = ov.headerPlies ?? s.headerPlies ?? 2;
     const trimmerPlies = ov.trimmerPlies ?? s.trimmerPlies ?? 2;
-    openings.push({ id, ...box, headerPlies, trimmerPlies });
+    openings.push({ id, ...box, headerPlies, trimmerPlies, ...(follows ? { ring: pts } : {}) });
     framedOpenings.push({ id, headerPlies, trimmerPlies });
   });
   for (const id of Object.keys(s.openings)) if (!/^hole(\d+)$/.test(id) || Number(id.slice(4)) > holes.length) findings.push({ code: "orphan-override", severity: "warning", openingId: id, message: `The override for ${id} names a hole floor ${slab.id} no longer has.` });
   const input: FloorFramingInput = {
     unitSystem: units, outline, joist, rim, spacingMm: s.spacingMm, layoutFrom: s.layoutFrom, supports, girders, openings,
-    blockingAtSupports: s.blockingAtSupports, blockingRows: s.blockingRows, bridgingRows: s.bridgingRows, overrides: s.joists, ...(s.cantilevers ? { cantilevers: s.cantilevers } : {}),
+    blockingAtSupports: s.blockingAtSupports, blockingRows: s.blockingRows, bridgingRows: s.bridgingRows, overrides: s.joists, ...(s.cantilevers ? { cantilevers: s.cantilevers } : {}), ...(s.curvedRim ? { curvedRim: true } : {}),
   };
   const result = frameFloor(input);
   const zOff = joistTop - levelMm(elements, el);

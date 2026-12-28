@@ -10,6 +10,7 @@
  */
 import { withoutPrivateNote } from "./records";
 import type { BimElement, ModelState } from "../types";
+import { isLiveElement } from "../store";
 import { storedFields } from "../stored-record";
 
 export type ElementDiffStatus = "added" | "modified" | "removed";
@@ -67,10 +68,6 @@ const SKIP_KEYS = new Set([
   "privateNotes",
   "deleted",
 ]);
-
-function isLiveElement(el: BimElement | null | undefined): el is BimElement {
-  return el !== undefined && el !== null && !("deleted" in el && (el as { deleted?: boolean }).deleted === true);
-}
 
 function recordLabel(el: BimElement): string {
   const rec = storedFields(el);

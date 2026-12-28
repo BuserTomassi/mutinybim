@@ -749,7 +749,7 @@ export const ROOF_KIND_ROW: ElementKindItem = {
         // Leave the horizontal centreline free for grid lines and the low point.
         const y = c.y + Math.abs(Math.cos(zone.directionDeg * Math.PI / 180)) * Math.min(300, depth / 16);
         const length = Math.min(1200, width / 5, depth / 5);
-        out.push(...slopeArrow({ x: c.x, y }, zone.directionDeg, ctx.unitSystem === "metric" ? pitchText(zone.rise, "metric") : `${Math.round(zone.rise * 10000) / 100}%`, zone.outline, covered, ctx.scale, length));
+        out.push(...slopeArrow({ x: c.x, y }, zone.directionDeg, ctx.unitSystem === "metric" || zone.rise > 0.15 ? pitchText(zone.rise, ctx.unitSystem) : `${Math.round(zone.rise * 10000) / 100}%`, zone.outline, covered, ctx.scale, length));
       }
       return out;
     }
@@ -779,7 +779,7 @@ export const ROOF_KIND_ROW: ElementKindItem = {
     if (r.zones) {
       const blocks = zoneBlocks(r.zones).flatMap((piece) => {
         const tilt = piece.rise.x === 0 && piece.rise.y === 0 ? undefined : { at: piece.low, rise: piece.rise };
-        return roofBlocks(piece.outline, holes).map((outline) => ({ outline, z0, z1: z0 + r.thicknessMm, ...(tilt ? { tilt0: tilt, tilt1: tilt } : {}) }));
+        return roofBlocks(piece.outline, holes).map((outline) => ({ outline, z0: z0 + piece.aboveMm, z1: z0 + piece.aboveMm + r.thicknessMm, ...(tilt ? { tilt0: tilt, tilt1: tilt } : {}) }));
       });
       return { form: "prisms", ...(blocks.length > r.zones.length ? { divided: true } : {}), blocks, category: "structure", role: "architecture" };
     }
@@ -943,6 +943,8 @@ export interface RoofFacet {
   readonly outline: readonly Vec2[];
   readonly low: Vec2;
   readonly rise: Vec2;
+  /** Where the face starts higher than the roof's base: its underside at `low` above that, mm. */
+  readonly aboveMm?: number;
 }
 
 /**
@@ -950,7 +952,7 @@ export interface RoofFacet {
  * hip, or one per slope zone. Each face's underside is `baseOffsetMm` above the level at `low` and rises `rise` per unit run from there.
  */
 export function roofFacets(r: RoofRecord): readonly RoofFacet[] {
-  if (r.zones) return r.zones.map(zone => ({ outline: zone.outline, ...zonePlane(zone) }));
+  if (r.zones) return r.zones.map(zone => ({ outline: zone.outline, ...zonePlane(zone), ...(zone.aboveMm ? { aboveMm: zone.aboveMm } : {}) }));
   const form = roofFormOf(r);
   const gable = form === "gable" ? gableSpec(r) : null;
   if (gable) return [gable.negHalf, gable.posHalf].map((h) => ({ outline: h.poly, low: h.low, rise: h.rise }));

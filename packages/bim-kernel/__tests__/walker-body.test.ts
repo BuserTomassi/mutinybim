@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** @jest-environment node */
 import {
-  bounceSpeedMps, commandSchema, DEFAULT_SETTINGS, DEFAULT_WALKER_BODY, VIEW_WALK_COURSE_FEATURE, VIEW_WALKER_FEATURE, VIEW_WALK_BEHIND_FEATURE, asRevision, planCommit,
+  bounceSpeedMps, commandSchema, DEFAULT_SETTINGS, DEFAULT_WALKER_BODY, VIEW_WALK_COURSE_FEATURE, VIEW_WALKER_FEATURE, VIEW_WALK_BEHIND_FEATURE, VIEW_WALK_WEAR_FEATURE, asRevision, lookFor, planCommit,
   toDocumentRecord, walkerBody, walkProfileNeedsWalker, walkProfileSchema, withUpgradePolicy, type ModelState, type WalkProfile,
 } from "../src";
 import { element, twoLevels } from "./a13a-fixtures";
@@ -97,13 +97,16 @@ it("holds back what a course's guide wears the same way", () => {
   expect(view(save(initial, command("robot"))).props.walkCourse?.guide?.avatar).toBe("robot");
 });
 
-it("gates adding, clearing and restoring the entry camera independently of the body", () => {
+it.each([
+  { feature: VIEW_WALK_BEHIND_FEATURE, says: [{ startBehind: true }, { startBehind: false }] },
+  { feature: VIEW_WALK_WEAR_FEATURE, says: [{ wear: ["people.vest-man", "suit"] }, { wear: [] }] },
+])("gates adding, clearing and restoring $feature independently of the body", ({ feature, says }) => {
   const create = { type: "create_3d_view", viewId: "walk", name: "Walk" };
-  const decide = (head: ModelState, command: unknown, capable: boolean) => withUpgradePolicy((f) => f !== VIEW_WALK_BEHIND_FEATURE || capable, () => planCommit(head, [], {
+  const decide = (head: ModelState, command: unknown, capable: boolean) => withUpgradePolicy((f) => f !== feature || capable, () => planCommit(head, [], {
     actor: { id: "a", name: "Avery", kind: "human" }, idempotencyKey: `behind-${head.revision}`, baseRevision: head.revision, command: commandSchema.parse(command),
   }, () => "2026-12-25T10:00:00.000Z"));
-  for (const startBehind of [true, false]) {
-    const profile = { ...first, startBehind };
+  for (const more of says) {
+    const profile = { ...first, ...more };
     expect(decide(initial, { ...create, walkProfile: profile }, false).ok).toBe(false);
     const kept = decide(initial, { ...create, walkProfile: profile }, true);
     if (!kept.ok) throw new Error(kept.error.message);
@@ -118,4 +121,13 @@ it("gates adding, clearing and restoring the entry camera independently of the b
     expect(decide(cleared.model, restore, false).ok).toBe(false);
     expect(decide(cleared.model, restore, true).ok).toBe(true);
   }
+});
+
+it("gives everyone who chose nobody one look, the same one each time, and shares the looks out", () => {
+  const looks = ["a", "b", "c"];
+  const people = Array.from({ length: 300 }, (_, i) => `guest-${i}`);
+  const given = people.map((id) => lookFor(id, looks));
+  expect(people.map((id) => lookFor(id, looks))).toEqual(given);
+  for (const look of looks) expect(given.filter((g) => g === look).length).toBeGreaterThan(70);
+  expect(lookFor("guest-1", [])).toBeUndefined();
 });

@@ -4,11 +4,12 @@
  * structural.suggestServiceRoutes and useServiceRoute: ways past wood framing
  * for one run, checked on a copy, with nothing else moved.
  */
-import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type Command, type LinkedSurfaceSource, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { woodTrussLayout, woodTrussPartType } from "@permitzip/bim-pack-structural";
 import { building, defineScript, routes, runScript, sliceModel, structural, units, type ScriptContext, type ServiceRouteSuggestions } from "@permitzip/bim-script";
 import { measureIn } from "@permitzip/bim-units";
 import { installFirstPartyAddOns } from "../src";
+import { linkedPipe } from "./fixtures/linked-pipe";
 
 installFirstPartyAddOns();
 const FEATURES = [ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text_values"];
@@ -18,9 +19,9 @@ const apply = (model: ModelState, cmds: readonly Command[]): ModelState => withU
   if (!res.ok) throw new Error(`Command ${cmd.type} failed: ${res.error.message}`);
   return { ...res.model, revision: (cur.revision + 1) as Revision };
 }, model));
-async function run(model: ModelState, body: (ctx: ScriptContext) => void): Promise<ModelState> {
-  const script = defineScript({ kind: "layout", parameters: {}, reads: { all: true }, run: body });
-  const output = await withUpgradePolicy(() => true, () => runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES), values: {}, scriptHash: "sha256:service-routes" }));
+async function run(model: ModelState, body: (ctx: ScriptContext) => void, linkedSources?: readonly LinkedSurfaceSource[]): Promise<ModelState> {
+  const script = defineScript({ kind: "layout", parameters: {}, reads: { all: true, ...(linkedSources ? { linked: true } : {}) }, run: body });
+  const output = await withUpgradePolicy(() => true, () => runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES, {}, linkedSources ? { linkedSources } : {}), values: {}, scriptHash: "sha256:service-routes" }));
   if (output.kind !== "edits" && "reports" in output) return model;
   if (output.kind !== "edits") throw new Error(JSON.stringify(output).slice(0, 900));
   return apply(model, output.batches);
@@ -188,4 +189,35 @@ it("says plainly when there is nothing to solve, or nothing it can do", async ()
   expect(await suggest(m, ids.trunk!)).toMatchObject({ status: "unsupported", message: expect.stringMatching(/branch/) });
   await expect(run(m, (ctx) => { structural.suggestServiceRoutes(ctx, { run: ids.free! } as never); })).rejects.toThrow(/state the clearance/);
   await expect(run(m, (ctx) => { structural.suggestServiceRoutes(ctx, { run: ids.floor!, clearance: inch(1) }); })).rejects.toThrow(/not a pipe, duct or conduit/);
+}, 90_000);
+
+it("keeps clear of a linked model's pipe, by its clash rules and by the clearance stated, and reads it again before using a route", async () => {
+  const m = await run(house, (ctx) => { ids.linked = lay(ctx, "Low", routes.pipe(inch(1), "copper"), 6, 98.5); });
+  const ask = async (links?: readonly LinkedSurfaceSource[]) => {
+    let got: ServiceRouteSuggestions | undefined;
+    await run(m, (ctx) => { got = structural.suggestServiceRoutes(ctx, { run: ids.linked!, clearance: inch(0.5) }); ctx.report("Status", got.status); }, links);
+    return got!;
+  };
+  const shape = (s: ServiceRouteSuggestions["suggestions"][number]) => JSON.stringify(s.points);
+  const free = await ask();
+  const first = free.suggestions[0]!;
+  const mm = (p: (typeof first.points)[number]) => [measureIn(p.x, "mm"), measureIn(p.y, "mm"), measureIn(p.height, "mm")] as const;
+  // Across the middle of the first route's longest level leg.
+  const legs = first.points.slice(1).map((p, i) => [mm(first.points[i]!), mm(p)] as const).sort((a, b) => Math.hypot(b[0][0] - b[1][0], b[0][1] - b[1][1]) - Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]));
+  const [from, to] = legs[0]!;
+  const mid = { x: (from[0] + to[0]) / 2, y: (from[1] + to[1]) / 2, z: (from[2] + to[2]) / 2 };
+  // Clear of it by far: the same answer as with no link at all.
+  expect((await ask([linkedPipe({ ...mid, z: 300 })])).suggestions.map(shape)).toEqual(free.suggestions.map(shape));
+  // Through it, and beside it by less than the clearance stated but not touching (both are 1-1/8 in. outside).
+  for (const [z, why] of [[mid.z, /./], [mid.z - 28.575 - 6, /closer|clear/i]] as const) {
+    const links = [linkedPipe({ ...mid, z })];
+    const blocked = await ask(links);
+    expect(blocked.suggestions.map(shape)).not.toContain(shape(first));
+    const same = blocked.rejected.find((r) => shape(r) === shape(first));
+    if (same) expect(same.reasons.join(" ")).toMatch(why);
+    // Suggested before the link moved there: refused, with nothing changed.
+    await expect(run(m, (ctx) => { structural.useServiceRoute(ctx, free, first); }, links)).rejects.toThrow(/Water main/);
+  }
+  // Where nothing is in its way it still goes in.
+  expect((await run(m, (ctx) => { structural.useServiceRoute(ctx, free, first); }, [linkedPipe({ ...mid, z: 300 })])).elements[ids.linked!]).toBeUndefined();
 }, 90_000);

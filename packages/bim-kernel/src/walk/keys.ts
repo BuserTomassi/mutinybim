@@ -8,7 +8,7 @@ export const WALK_LETTERS = {
   back: "S",
   left: "A",
   right: "D",
-  /** Uses what is in reach, and rises in a walk of the 3D camera. */
+  /** Uses what is in reach, and rises in flight and in a walk of the 3D camera. */
   up: "E",
   down: "Q",
   crouch: "C",

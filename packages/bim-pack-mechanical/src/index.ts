@@ -7,6 +7,7 @@
  * the kernel.
  */
 export * from "./pack";
+export { SHOWCASE_FAN_CHECKLIST } from "./commissioning-example";
 export * from "./automation/controls";
 export * from "./automation/review";
 export * from "./automation/drawing-set";
@@ -35,6 +36,7 @@ export * from "./connections/adapter";
 export * from "./connections/tree";
 export * from "./connections/translate";
 export * from "./fields/mechanical";
+export { CLEARANCE_FIELD_PROVIDER } from "./fields/clearance";
 export * from "./fields/pressurization";
 export * from "./fields/thermal";
 export * from "./fields/ventilation";

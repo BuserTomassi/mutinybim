@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { canonicalBytes, derivedId, elementsOfKind, elementTypeValue, lineMeetingsOf, OPENING_SILL_KEY, openingSillMm, sha384Digest, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { rakeWall } from "./wall-framing-rake";
 import { frameWall, isComplete, type FramingEnd, type FramingFinding, type FramingMember, type FramingOpeningInput, type FramingResult, type FramingTee, type MeetingSides } from "./wall-framing-members";
 import { isWallFraming, readFramingSettings, type ReadFramingSettings } from "./wall-framing-settings";
 import { cfsWallFramingIndex } from "../cfs/cfs-wall-settings";
@@ -22,6 +23,8 @@ export interface PlacedMember extends FramingMember {
   /** Above the level's floor (add the floor elevation for world z). */
   readonly zBottom: number;
   readonly zTop: number;
+  /** A sloped top: its plane, with z above the level's floor at `at`. */
+  readonly slope?: { readonly at: Vec2; readonly z: number; readonly rise: Vec2 };
 }
 
 export interface WallFramingRead {
@@ -55,6 +58,9 @@ const PERPENDICULAR_COS = Math.sin((1 * Math.PI) / 180);
 export function framingMemberId(framingId: string, key: string): string {
   return derivedId(`${framingId}~${key}`);
 }
+
+/** The framing sets of one wall. Worked out once for a model, so asking about every wall is no scan each. */
+export const framingSetsOfWall = (elements: Elements, wallId: string): readonly BimElement[] => indexOf(elements).setsByWall.get(wallId) ?? [];
 
 interface ModelIndex {
   readonly setsByWall: Map<string, BimElement[]>;
@@ -237,11 +243,16 @@ function computeWallFraming(elements: Elements, el: BimElement, units: UnitSyste
   if (placement && placement.kind !== "line") return fail("unsupported-wall", `Wall ${wall.id} is not a straight wall placed on a line: not framed.`);
   const profile = wallBodyProfile(wall);
   const p0 = profile?.[0];
-  if (profile && p0 && profile.some((p) => Math.abs(p.baseMm - p0.baseMm) > 0.5 || Math.abs(p.topMm - p0.topMm) > 0.5)) {
-    return fail("unsupported-profile", `Wall ${wall.id} has a sloped or stepped top or base: not framed yet. Frame it by hand.`);
+  if (profile && p0 && profile.some((p) => Math.abs(p.baseMm - p0.baseMm) > 0.5)) {
+    return fail("unsupported-profile", `Wall ${wall.id} has a sloped or stepped base: not framed. Draw it as walls with level bases, or frame it by hand.`);
   }
   const baseMm = p0 ? p0.baseMm : 0;
-  const heightMm = p0 ? p0.topMm - p0.baseMm : wall.height;
+  // A sloped top is cut to its slope; a step in it is two walls.
+  const raked = profile && p0 && profile.some((p) => Math.abs(p.topMm - p0.topMm) > 0.5) ? profile.map((p) => ({ u: p.atMm, z: p.topMm - baseMm })) : null;
+  if (raked?.some((p, i) => i > 0 && p.u - (raked[i - 1] as { u: number }).u < 1)) {
+    return fail("unsupported-profile", `Wall ${wall.id} has a stepped top: not framed. Draw it as one wall for each height, or frame it by hand.`);
+  }
+  const heightMm = raked ? Math.max(...raked.map((p) => p.z)) : p0 ? p0.topMm - p0.baseMm : wall.height;
   const findings: FramingFinding[] = settings.problemDetails.map(({ subject, message }) => ({ code: "bad-setting", subject, severity: "error" as const, message: `A stored framing setting can't be read: ${message}.` }));
   const twins = setsByWall(elements).get(wall.id) ?? [];
   const first = twins[0];
@@ -261,7 +272,8 @@ function computeWallFraming(elements: Elements, el: BimElement, units: UnitSyste
   // Only when a stated detail reads them, so framing saved before details existed still matches its signature.
   const sides = settings.settings.details ? sidesOf(elements, wall) : null;
   const input = { ...(sides ? { sides } : {}), lengthMm: dir.l, heightMm, thicknessMm: wall.thickness, openings, start: joins.start, end: joins.end, tees: joins.tees, settings: settings.settings, ...(units ? { unitSystem: units } : {}) };
-  const result: FramingResult = frameWall(input);
+  const level: FramingResult = frameWall(input);
+  const result = raked ? rakeWall(level, input, raked) : level;
   const n = { x: -dir.y, y: dir.x };
   const at = (u: number, v: number): Vec2 => ({ x: wall.start.x + dir.x * u + n.x * v, y: wall.start.y + dir.y * u + n.y * v });
   const members: PlacedMember[] = result.members.map((m) => ({
@@ -270,8 +282,9 @@ function computeWallFraming(elements: Elements, el: BimElement, units: UnitSyste
     outline: [at(m.u0, m.v0), at(m.u1, m.v0), at(m.u1, m.v1), at(m.u0, m.v1)],
     zBottom: baseMm + m.z0,
     zTop: baseMm + m.z1,
+    ...(m.tops ? { slope: { at: at(m.u0, 0), z: baseMm + m.tops[0], rise: { x: (dir.x * (m.tops[1] - m.tops[0])) / (m.u1 - m.u0), y: (dir.y * (m.tops[1] - m.tops[0])) / (m.u1 - m.u0) } } } : {}),
   }));
-  const signature = digest([wall.start, wall.end, wall.thickness, heightMm, baseMm, openings, joins.start, joins.end, joins.tees, settings.settings, settings.problems, ...(sides ? [sides] : [])]);
+  const signature = digest([wall.start, wall.end, wall.thickness, heightMm, baseMm, openings, joins.start, joins.end, joins.tees, settings.settings, settings.problems, ...(sides ? [sides] : []), ...(raked ? [raked] : [])]);
   const all = [...findings, ...result.findings];
   const stale = settings.saved !== null && settings.saved.signature !== signature;
   if (settings.saved?.legacy) all.push({ code: "saved-legacy", severity: "warning", message: "The framing was saved as parts with an older record that can't be checked against the wall. Save the framing again to replace its parts and record it as current." });

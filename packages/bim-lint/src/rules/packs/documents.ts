@@ -1,5 +1,6 @@
 import {
   annotation3dState,
+  annotationReferenceProblems,
   buildSheetSceneFor,
   dimensionPoints,
   documentIndex,
@@ -11,6 +12,7 @@ import {
   scheduleEmptyRow,
   sheetPaper,
   sheetProof,
+  tagsWithoutLeaderEnd,
   view3dShows,
   viewLevelNames,
   withSheetFieldValues,
@@ -25,7 +27,7 @@ import { p3 } from "../../geometry/convex";
 import { clip } from "../format";
 import { emitNotChecked } from "../not-checked";
 import { elementName } from "../../shapes";
-import type { RuleDef } from "../registry";
+import { firstOf, type RuleDef } from "../registry";
 
 /**
  * Drawing and sheet checks: what prints must be the project's real data and
@@ -254,11 +256,11 @@ export const documentRules: readonly RuleDef[] = [
       const shown = [...hits.filter((f) => !f.dense), ...hits.filter((f) => f.dense)];
       const dense = proof.views.filter((v) => v.dense).map((v) => v.viewId);
       const first = shown.slice(0, 2).map((f) => `${f.message.replace(/^estimated boxes of /, "").replace(/ collide:.*$/, "")} at ${Math.round(f.at.x)}, ${Math.round(f.at.y)} mm`);
-      const ids = [...new Set([el.id, ...shown.flatMap((f) => f.ids)])].slice(0, 12);
+      const labels = [...new Set(shown.flatMap((f) => f.ids))].filter((id) => id !== el.id);
       ctx.emit({
         rule: "labels-collide-on-sheet",
         severity: "warning",
-        elementIds: ids,
+        ...firstOf(labels, 11, [el.id]),
         at: noAt(),
         message: clip(`Sheet ${el.number}: ${proof.crowdedLabels} labels in ${hits.length} collisions (estimated text boxes)${dense.length > 0 ? `, ${dense.length} dense view${dense.length === 1 ? "" : "s"} (${dense.join(", ")})` : ""}; ${first.join("; ")}`),
         fix: { tool: "bim_run_script", hint: "move the tags apart, or place the view at a larger scale" },
@@ -307,7 +309,7 @@ export const documentRules: readonly RuleDef[] = [
     version: 1,
     pack: "documents",
     severity: "warning",
-    title: "A dimension that stopped following its element, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
+    title: "A dimension that stopped following its element, a tag in a section or elevation that shows none of it, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
     scope: "document",
     kinds: ["view"],
     run: (ctx, el: BimElement) => {
@@ -334,6 +336,18 @@ export const documentRules: readonly RuleDef[] = [
               fix: { tool: "bim_run_script", hint: "check what the dimension should measure, then delete it and add it again on points the elements have" },
             });
           }
+        }
+        for (const item of tagsWithoutLeaderEnd(ctx.model, el)) {
+          const target = item.tag && ctx.model.elements[item.tag.elementId];
+          if (!target) continue;
+          ctx.emit({
+            rule: "annotation-lost-anchor",
+            severity: "warning",
+            elementIds: [item.id, el.id, target.id],
+            at: noAt(),
+            message: clip(`A tag on ${el.name} prints without its leader: the view shows none of ${elementName(ctx.model.elements, target) || target.id}, which it points at`),
+            fix: { tool: "bim_run_script", hint: "widen the view's crop or depth so it shows the element, or delete the tag or turn its leader off" },
+          });
         }
         return;
       }
@@ -363,6 +377,28 @@ export const documentRules: readonly RuleDef[] = [
           at: noAt(),
           message: clip(`A ${what(item.shape)} on 3D view ${el.name} does not print: ${why}`),
           fix: { tool: "bim_run_script", hint: state.state === "hidden" ? "show the element in the view (it may be hidden, filtered out or outside the crop box), or delete the annotation" : "delete the annotation, or add it again on what replaced the element" },
+        });
+      }
+    },
+  },
+  {
+    id: "annotation-leader-unresolved",
+    version: 1,
+    pack: "documents",
+    severity: "error",
+    title: "A note leader in a plan, section, elevation or detail whose element or drawing item was deleted, or that the view can't place",
+    scope: "document",
+    kinds: ["view"],
+    run: (ctx, el: BimElement) => {
+      if (el.kind !== "view" || el.deleted || el.viewType === "three_d") return;
+      for (const problem of annotationReferenceProblems(ctx.model, el)) {
+        ctx.emit({
+          rule: "annotation-leader-unresolved",
+          severity: "error",
+          elementIds: [problem.itemId, el.id, problem.elementId],
+          at: noAt(),
+          message: clip(`${problem.message} The sheet that shows ${el.name} can't be printed or issued until this is repaired.`),
+          fix: { tool: "bim_run_script", hint: "point the leader at something that exists, detach it on purpose with drafting.detachReferences, or delete the note" },
         });
       }
     },

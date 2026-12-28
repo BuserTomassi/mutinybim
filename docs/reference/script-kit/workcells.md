@@ -7,6 +7,7 @@ Inspect a saved slider and check its full travel against the current model.
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
 - [`workcells.inspectSavedSlide`](#workcellsinspectsavedslide): Resolve a saved named slider by its child element ID.
+- [`workcells.checkSectionalDuct`](#workcellschecksectionalduct): Check high-lift door panels against one parallel bare rectangular straight duct piece on the same level, after native fitting cutbacks.
 - [`workcells.checkSavedSlide`](#workcellschecksavedslide): Check the named motion of an aligned saved slider using its child ID only.
 
 ## workcells.inspectSavedSlide
@@ -29,6 +30,33 @@ export default defineScript({
   parameters: {},
   async run(ctx) {
     ctx.report("parked slider", workcells.inspectSavedSlide(ctx, "shuttle"));
+  },
+});
+```
+
+</details>
+
+## workcells.checkSectionalDuct
+
+Check high-lift door panels against one parallel bare rectangular straight duct piece on the same level, after native fitting cutbacks. Fitting bodies are not checked; unresolved fitted ends are not proven. Reads the complete working model. Reports blocked, separated or not proven. Travel is the fraction of top roller travel from closed to open. The modeled backroom must fit the bend and full horizontal return. Separation requires a strict continuous height gap, or a strict axial gap beyond the panel width on a cardinal host. Zero gaps do not prove separation. Optional raiseBy is a nonnegative length for a hypothetical duct rise. Fractional millimetres are supported. Quick search first probes phase midpoints for a contact. Detailed search checks intervals from the start and may take longer. Neither guarantees the first hit. The receipt names the evidence and any unresolved phases. No edits.
+
+```ts
+checkSectionalDuct(ctx: ScriptContext, doorId: string, ductId: string, raiseBy?: Measure, search?: "quick" | "detailed"): Promise<SectionalDuctCheck>
+```
+
+Topics: The Garage, A-109, OH-1, sectional door, overhead door, panel travel, duct collision, high lift, Moves
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches, workcells } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  async run(ctx) {
+    const r = await workcells.checkSectionalDuct(ctx, "showcase-ohdoor-door", "showcase-ohdoor-duct-s1");
+    ctx.report("Garage panel travel", { ...r });
   },
 });
 ```

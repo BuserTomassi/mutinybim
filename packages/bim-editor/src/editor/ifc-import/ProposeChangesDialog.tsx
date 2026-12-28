@@ -19,13 +19,15 @@ import { linkedDisciplinesLabel } from '../../contracts/building-model/linked-co
 import { PROPOSE_WORDS, type ImportReportView, type ProposeProgress, type ProposeState } from '../../contracts/building-model/ifc-import/contract'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { fetchProposalProgressFrom, fetchProposeStateFrom, startProposalFrom, stopProposalFrom } from './propose-api'
+import { ImportPreview } from './ImportPreview'
 import { ImportObjectEvidence } from './ImportObjectEvidence'
 import { PipeMaterialChoices } from './PipeMaterialChoices'
 import type { ProposalObjectFocus } from './proposal-object-focus'
 
 /**
  * Linked models › a model › Propose changes to this model (round 9 I9): the
- * data-use agreement (once), the branch's name, then progress and the report
+ * data-use agreement (once), the branch's name, a preview of what converts
+ * where the host can make one, then progress and the report
  * of what converted and what stays as the linked model, and Open the branch.
  * People only. Any discipline, any company: the words name the model and its
  * disciplines, never who sent it.
@@ -75,6 +77,7 @@ function ProposeFlow({ projectId, reference, set, onClose, onInspectObject }: { 
   const [startError, setStartError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
+  const [previewing, setPreviewing] = useState(false)
 
   const load = useCallback(() => {
     const controller = new AbortController()
@@ -229,7 +232,7 @@ function ProposeFlow({ projectId, reference, set, onClose, onInspectObject }: { 
 
   const alreadyAccepted = state.agreement.acceptedAt !== null
   const nameOk = name.trim().length > 0 && name.trim().length <= 70
-  const why = state.blocked ?? (!accepted ? 'Accept the data-use agreement first.' : !nameOk ? 'Name the branch (up to 70 characters).' : null)
+  const why = state.blocked ?? (!accepted ? 'Accept the data-use agreement first.' : !nameOk ? 'Name the branch (up to 70 characters).' : previewing ? 'Wait for the preview, or stop it.' : null)
   return (
     <>
       <DialogHeader>
@@ -262,6 +265,10 @@ function ProposeFlow({ projectId, reference, set, onClose, onInspectObject }: { 
             <Input id="propose-name" value={name} maxLength={70} onChange={(e) => setName(e.target.value)} />
             <FieldDescription>Only you edit it. Merging any of it into Main needs the approvals the project names for those disciplines.</FieldDescription>
           </Field>
+          {ifcImport?.preview && (
+            <ImportPreview port={ifcImport} projectId={projectId} referenceId={reference.id} agreementVersion={state.agreement.version}
+              disabled={!accepted || phase.kind === 'starting'} onRunning={setPreviewing} />
+          )}
           {startError && (
             <Alert variant="destructive">
               <AlertTitle>It didn&apos;t start</AlertTitle>

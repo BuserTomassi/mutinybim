@@ -1,3 +1,4 @@
+import { readingKinds } from "./elements/reads";
 import { round } from "./geometry";
 import { GLOBAL_LEVEL, hasPartitionLevel, partitionMembers } from "./partition";
 import { elementValues } from "./store";
@@ -36,13 +37,26 @@ const levelsByElements = new WeakMap<object, readonly Level[]>();
  * so the levels are picked out once per elements record.
  */
 export function modelLevels(model: LevelSource): Level[] {
-  let levels = levelsByElements.get(model.elements);
+  const known = levelsByElements.get(model.elements);
+  if (known) return [...known];
+  // Asked of a view that notes what is read: it notes the kind, and the model's own answer serves.
+  const elements = readingKinds(model.elements, ["level"]);
+  let levels = levelsByElements.get(elements);
   if (!levels) {
-    const all = model.connections ? partitionMembers({ elements: model.elements, connections: model.connections }, (p) => p.level === GLOBAL_LEVEL) : elementValues(model.elements);
+    const all = model.connections ? partitionMembers({ elements, connections: model.connections }, (p) => p.level === GLOBAL_LEVEL) : elementValues(elements);
     levels = all.filter((el): el is Level => el.kind === "level");
-    levelsByElements.set(model.elements, levels);
+    levelsByElements.set(elements, levels);
   }
   return [...levels];
+}
+
+/** A level this near project zero can be the one the site stands on, mm. */
+export const SITE_LEVEL_MM = 500;
+
+/** The level the site stands on: the lowest one near project zero, else the lowest of all. */
+export function siteLevelOf(levels: readonly Level[]): Level | undefined {
+  const sorted = [...levels].sort((a, b) => a.elevationMm - b.elevationMm);
+  return sorted.find((l) => Math.abs(l.elevationMm) < SITE_LEVEL_MM) ?? sorted[0];
 }
 
 /** Does a model level name the same floor as a view's level? */

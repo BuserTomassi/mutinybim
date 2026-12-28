@@ -13,6 +13,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`plumbing.placeAccessory`](#plumbingplaceaccessory): Places a typed inline plumbing/gas accessory on a straight pipe segment (`place_run_accessory` for gas regulators with outlet/drop/vent params, shutoff/ball/gate/check/balancing valves, cleanouts, drip legs, P-traps; or inline `insertPartOnRun` for backflow devices `rpz`/`dcva`/`pvb`) using typed length units for `at` or `fromEnd`.
 - [`plumbing.markOpenEnd`](#plumbingmarkopenend): Marks one end of an indirect waste or condensate pipe as open on purpose (an air gap over a floor sink or a condensate receptor), with an optional reason, so the `open-run-end` check and `checks.openEnds` stop listing it with the ends left open by accident (`clear: true` takes the mark off).
 - [`plumbing.reviewIndirectWaste`](#plumbingreviewindirectwaste): Compare an open indirect waste or condensate pipe end with the clear rectangular opening centred on a selected receptor.
+- [`plumbing.reviewRoofDrainage`](#plumbingreviewroofdrainage): Compare one roof's drains with the roof itself.
 - [`plumbing.proposeCleanouts`](#plumbingproposecleanouts): Proposes the cleanouts the project's code asks for on sanitary and grease waste drains, and inserts them in line when `apply: true`.
 - [`plumbing.moveStack`](#plumbingmovestack): Moves a whole sanitary, vent, storm or condensate stack in plan in one undo step, without a delete and re-lay. `stack` is any one of its pipes, a takeoff or stub on it, the route that drew it, or a named stack's id, number or name.
 - [`plumbing.manageStack`](#plumbingmanagestack): Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`; the rooms code `serves` takes up to 60 characters, such as `K/L/B1/B2/MBR/PWD/LAUND`, and `null` goes back to the rooms its branches reach), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`).
@@ -290,6 +291,88 @@ export default defineScript({
       ...outlet, outsideDiameter: units.mm(33.4),
     }));
     ctx.label("Review indirect waste and condensate outlets over floor sinks");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewRoofDrainage
+
+Compare one roof's drains with the roof itself. Storm sizing trusts the roof area typed on each drain; this adds those up and compares them with the area the roof is drawn at, to within 1%. It also looks for an overflow drain or a scupper you name, an overflow piped to the same system as the primary (which storm sizing would count twice), an overflow that would run before the primary, and a drain above the low point of its roof plane. Each drain gets its flow at the design rainfall, to compare with the maker's rating. standsAtDrain and deepest say how deep water stands, at the drain and at the roof's lowest point, when an overflow starts to run. problems lists what doesn't add up. notChecked lists what it never looks at, such as drain and scupper capacity and the roof structure. Read part, part_type, load_point, run_segment, run_fitting and mep_system. The live sheet block plumbing.roof_drainage prints it.
+
+```ts
+reviewRoofDrainage(ctx: ScriptContext, spec: RoofDrainageSpec): RoofDrainageReview
+```
+
+Topics: roof drain, overflow drain, secondary drain, scupper, tributary area, roof area, storm drainage, rainfall, ipc 1106, ipc 1108, ponding, low point, P-131
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- roof-drainage-review
+ * Reviews a roof's drains before and after they are finished, then prints the review on a sheet as a live block.
+ * The rainfall is an example. Use the 100-year, 1-hour rate for your site from approved local weather data.
+ */
+import { building, defineScript, documents, equipment, plumbing, routes, units } from "@permitzip/bim-script";
+
+const { ft, inch, mm } = { ft: units.ft, inch: units.in, mm: units.mm };
+const RAIN_IN_PER_HR = 3;
+const at = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-139", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Build a sample low-slope roof, review its drains against it, and list the result on a new sheet." });
+    const level = building.level(ctx, { name: "Roof drainage study", elevation: ft(300), buildingStory: false });
+    // 40 × 30 ft, falling 1/4 in a foot from every edge to one drain.
+    const [sw, se, ne, nw, low] = [at(0, 0), at(40, 0), at(40, 30), at(0, 30), at(20, 15)] as const;
+    // Every edge is at the same height, so the longer runs fall less.
+    const depth = 15 * (0.25 / 12);
+    const roof = building.roof(ctx, {
+      level, points: [sw, se, ne, nw], thickness: inch(8),
+      zones: [
+        { points: [sw, se, low], slopeRise: depth / 15, slopeDirectionDeg: 270 },
+        { points: [se, ne, low], slopeRise: depth / 20, slopeDirectionDeg: 0 },
+        { points: [ne, nw, low], slopeRise: depth / 15, slopeDirectionDeg: 90 },
+        { points: [nw, sw, low], slopeRise: depth / 20, slopeDirectionDeg: 180 },
+      ],
+    });
+
+    const drain = (mark: string, type: string, x: number, system: { id: string; name: string }, sqft?: number) => {
+      const part = equipment.place(ctx, { level, type, at: at(x, 15), height: inch(8 + Math.abs(x - 20) * depth * 12 / 20), mark, ...(sqft === undefined ? {} : { values: { roof_area_sqft: sqft } }) });
+      routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(inch(4), "pvc"), system: { ...system, kind: "storm" },
+        from: part.connector("out"), height: ft(-2), points: [{ ...at(x, 15), height: ft(-2) }, { ...at(x, 15), height: ft(-8) }],
+      });
+      plumbing.setSystemDesign(ctx, system.id, { rainfallInPerHr: RAIN_IN_PER_HR });
+      return part.id;
+    };
+    const tell = (title: string) => {
+      const r = plumbing.reviewRoofDrainage(ctx, { roof });
+      ctx.report(title, {
+        roofSqFt: Math.round(units.in_(r.area, "ft2")),
+        drains: r.drains.map((d) => ({ mark: d.mark, role: d.role, gpm: d.flow === null ? null : units.in_(d.flow, "gpm") })),
+        waterBeforeOverflowIn: r.overflows.map((o) => (o.standsAtDrain === null ? null : Math.round(units.in_(o.standsAtDrain, "in") * 100) / 100)),
+        problems: r.problems.map((p) => p.problem),
+      });
+    };
+
+    const main = drain("RD-1", "builtin:plumbing-roof-drain@1", 20, { id: "study-storm", name: "Storm" });
+    tell("One drain, no area entered, no overflow");
+
+    // The roof's own area, and an overflow with its own pipe and outlet.
+    ctx.edit({ type: "set_parameters", id: main, scope: "instance", values: { roof_area_sqft: 1200 } });
+    drain("ORD-1", "builtin:plumbing-overflow-roof-drain@1", 23, { id: "study-overflow", name: "Overflow" }, 1200);
+    tell("Area entered and an overflow added");
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "ROOF DRAINAGE" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.roof_drainage", { x: mm(20), y: mm(20) }, { subjectId: roof, title: "ROOF DRAINAGE" });
+    ctx.label("Roof drains reviewed against the roof");
   },
 });
 ```

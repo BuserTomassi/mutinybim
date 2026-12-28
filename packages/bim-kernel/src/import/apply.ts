@@ -6,6 +6,7 @@ import { MESH_FILE_KIND } from "../part-model/mesh-file";
 import { draftElements } from "../store";
 import type { BimElement, ElementId, ModelState } from "../types";
 import { landingRecord, restoreRunEnds } from "./extension-origins";
+import { provenanceOf } from "./source-of";
 import { validateModel } from "../validate";
 import { isProjectAssetRecord } from "../materials/project";
 
@@ -28,24 +29,6 @@ export const IMPORT_CHUNK_SIZE = 2000;
 
 export interface ImportLanding {
   readonly records: readonly BimElement[];
-}
-
-function provenanceOf(el: BimElement): unknown {
-  return Reflect.get(el, "provenance");
-}
-
-/** The live record's exact imported product and any source parts folded into it. */
-export function importSourceOf(el: BimElement): { readonly globalId: string; readonly source: string; readonly referenceId: string | null; readonly partGlobalIds: readonly string[] } | null {
-  if ("deleted" in el && el.deleted) return null;
-  const provenance = provenanceOf(el);
-  if (typeof provenance !== "object" || provenance === null) return null;
-  const globalId: unknown = Reflect.get(provenance, "ifcGlobalId");
-  const source: unknown = Reflect.get(provenance, "source");
-  if (typeof globalId !== "string" || !globalId || typeof source !== "string" || !source) return null;
-  const parts: unknown = Reflect.get(provenance, "ifcPartGlobalIds");
-  const partGlobalIds = Array.isArray(parts) && parts.every((part): part is string => typeof part === "string" && !!part) ? parts : [];
-  const referenceId: unknown = Reflect.get(provenance, "ifcReferenceId");
-  return { globalId, source, referenceId: typeof referenceId === "string" && referenceId ? referenceId : null, partGlobalIds };
 }
 
 /** Records an import shares rather than owns, so they carry no import's provenance: types, levels and mesh files. */

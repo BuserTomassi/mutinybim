@@ -23,6 +23,8 @@ import { adoptShowcaseTemplate } from "@permitzip/bim-first-party/seed";
 import { asElementId, landImport, meshFileId, meshFileOf, meshFilePartModel, meshFileRecord, type Command, type MeshFileInfo } from "@permitzip/bim-kernel";
 import { clientProtocol } from "@permitzip/bim-sync";
 import WebSocket from "ws";
+import { lookPart, smallLook } from "../__fixtures__/small-look";
+import { shareByInvitation } from "../__fixtures__/invitation";
 import { createApp, type App } from "../src/app";
 import type { WebConfig } from "../src/config";
 import { GUEST_FILE_READS } from "../src/model-mesh-files";
@@ -251,3 +253,65 @@ test("one guest has only so many files on their way, a link only so many for eve
   // Room again, for the ones who were told to wait.
   expect((await ask(sessions.at(-1)!)).status).toBe(200);
 }, 60_000);
+
+describe("a part's 3D file from somebody's library", () => {
+  /** Uploaded by the owner, and given to a part. */
+  async function lamp({ digest = true, size = 1 } = {}) {
+    const look = smallLook(size), here = await room();
+    const upload = await fetch(`${base}/api/library/blobs`, { method: "POST", headers: { origin: base, cookie: here.host.cookie, "content-type": "model/gltf-binary" }, body: Uint8Array.from(look.bytes) });
+    expect(await upload.json()).toMatchObject({ url: look.address });
+    const { main } = await app.models.host(here.modelId);
+    const attach = async (more: Parameters<typeof lookPart>[1] = digest ? look : { address: look.address }) => main.sequencer.submit(
+      { actor: { id: here.host.id, name: "Owner", kind: "human" }, idempotencyKey: `lamp-${Math.random()}`, baseRevision: (await main.sequencer.head()).revision, command: lookPart("lamp", more) as unknown as Command }, { fileAccountId: here.host.id });
+    return { ...here, look, attach, main };
+  }
+  const eventually = async (session: string, digest: string) => {
+    for (let i = 0; i < 200 && (await ask(session, digest)).status !== 200; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    return ask(session, digest);
+  };
+
+  test("a guest gets it by its digest, kept nowhere, and it is gone for them once their link ended", async () => {
+    const { join, end, look, attach } = await lamp();
+    expect(await attach()).toMatchObject({ status: "committed" });
+    const session = await join();
+    await line(session);
+    const got = await eventually(session, look.digest);
+    expect(got.headers.get("cache-control")).toBe("no-store");
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(look.bytes);
+    // Neither the library, by any address of it, nor a stranger's session.
+    expect((await fetch(base + look.address)).status).toBe(401);
+    await expectNothing(ask(nobody, look.digest));
+    const other = await room({ start: "blank" }), elsewhere = await other.join();
+    await line(elsewhere);
+    await expectNothing(ask(elsewhere, look.digest));
+    await end();
+    await expectNothing(ask(session, look.digest));
+  }, 60_000);
+
+  test("a colleague gets it who never uploaded it, and nobody else does", async () => {
+    const { host, modelId, look, attach } = await lamp({ size: 2 });
+    expect(await attach()).toMatchObject({ status: "committed" });
+    const colleague = await owner(), stranger = await owner();
+    const account = await app.db.userById(colleague.id);
+    await shareByInvitation(base, dataDir, { owner: host.cookie, recipient: colleague.cookie, modelId, email: account!.email, role: "view" });
+    const get = (cookie: string, headers: Record<string, string> = {}) => fetch(`${base}/api/models/${modelId}/mesh-files/${encodeURIComponent(look.digest)}`, { headers: { cookie, ...headers } });
+    const got = await get(colleague.cookie);
+    expect(got.status).toBe(200);
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(look.bytes);
+    // Asked again, the page keeps what it has, and access is still checked.
+    expect((await get(colleague.cookie, { "if-none-match": `"${look.digest}"` })).status).toBe(304);
+    expect((await get(stranger.cookie, { "if-none-match": `"${look.digest}"` })).status).toBe(404);
+  }, 60_000);
+
+  test("without a record of the model it is nothing to a guest, whatever a part type says", async () => {
+    const { join, look, attach } = await lamp({ size: 3 });
+    const wrong = smallLook(4);
+    // Written by a script: the digest of a file nobody gave the model.
+    expect(await attach({ digest: wrong.digest, address: look.address })).toMatchObject({ status: "committed" });
+    const session = await join();
+    await line(session);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expectNothing(ask(session, wrong.digest));
+    await expectNothing(ask(session, look.digest));
+  }, 60_000);
+});

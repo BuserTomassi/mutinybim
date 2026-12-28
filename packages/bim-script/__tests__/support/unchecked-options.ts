@@ -46,7 +46,7 @@ export const UNCHECKED_OPTIONS: Readonly<Record<string, string>> = {
     showLinkedElements stagePublicationMetadata staticTable structuralAnnotation tag tagStyle takeoffSchedule technicalRoomFit textStyle
     unifiedStorybook updateCalcBlock updateKeynoteList updateLegend updatePlacedDetail updateTag view3d viewTemplate`,
   drafting: `
-    arc arcRadius arcTangent batt breakLine calloutStack chain circle component detailTitle dimension editNote fitCrop group line modify note polygon
+    arc arcRadius arcTangent batt breakLine chain circle component detailTitle dimension editNote fitCrop group line modify note polygon
     rect region repeat spline structuralSymbol view`,
   electrical: `
     applyLibraryDemandProfile comparePowerVariants enablePhotometricOverlay exportRadiance insertDisconnect luminaireSourceEvidence powerScenario

@@ -9,7 +9,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`PartBuilder.mechanism`](#partbuildermechanism): Groups named solid features into rigid bodies and gives them fixed, revolute or prismatic joints.
 - [`PartBuilder.datumFrame`](#partbuilderdatumframe): Adds a unique part-owned point and upright yaw in local axes.
 - [`PartBuilder.position`](#partbuilderposition): Names a parked pose with instance parameter values, or a travel with an instance parameter and its sweep range.
-- [`PartBuilder.interaction`](#partbuilderinteraction): Says what a person can do with the part while walking through the model in 3D: open a door, throw a breaker, press a button, bounce on a trampoline. trigger is use (face it within 2.5 m and press E), stand (feet come down on it), signal (another part's interaction with the same link value, or one of its own part's that moves it), climb (walk into it to climb it: a net, a climbing wall, a pole; ladders with rungs need nothing) or carry (they carry the part in a game: its grip says how a hand holds it, one for one hand and two for both; without it the hands go by its shape). states name 2 to 12 sets of instance parameter values that move the part's joints, so call mechanism first; each use goes to the next one. body limits it to one body, seconds is how long the move takes, returnAfterSeconds sends it back by itself, and bounce throws a person standing on it that high. signal names a text parameter: parts that share its value work together. moves names other interactions of the same part, by id, that it also moves, such as a lever and the leaf it opens; a second part of the type is left alone. level turns a value up and down in place of states, delaySeconds waits before it moves, clear keeps it from going back while a person is that close, and mover hands its drawing to an add-on.
+- [`PartBuilder.interaction`](#partbuilderinteraction): Says what a person can do with the part while walking through the model in 3D: open a door, throw a breaker, press a button, bounce on a trampoline. trigger is use (face it within 2.5 m and press E), stand (feet come down on it), signal (another part's interaction with the same link value, or one of its own part's that moves it), climb (walk into it to climb it: a net, a climbing wall, a pole; ladders with rungs need nothing) or carry (they carry the part in a game: its grip says how a hand holds it, one for one hand and two for both; without it the hands go by its shape: one closes round a handle over its middle, both take the upper rail of something that leans, and anything else is held by its sides).. states name 2 to 12 sets of instance parameter values that move the part's joints, so call mechanism first; each use goes to the next one. body limits it to one body, seconds is how long the move takes, returnAfterSeconds sends it back by itself, and bounce throws a person standing on it that high. signal names a text parameter: parts that share its value work together. moves names other interactions of the same part, by id, that it also moves, such as a lever and the leaf it opens; a second part of the type is left alone. level turns a value up and down in place of states, delaySeconds waits before it moves, clear keeps it from going back while a person is that close, and mover hands its drawing to an add-on.
 - [`PartBuilder.leans`](#partbuilderleans): Lets people stand the part against a wall or an edge and climb it, once they carry it there as an item of a game (`games.save`).
 - [`PartBuilder.load`](#partbuilderload): Lets a forklift pick the part up while people walk the model in 3D.
 - [`PartBuilder.drive`](#partbuilderdrive): Lets a person get on the part and drive it while walking through the model in 3D: a forklift, a scissor lift, a cart, a digger.
@@ -46,7 +46,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`PartBuilder.terminalParams`](#partbuilderterminalparams): Give a drawn air terminal (a grille, register, diffuser, wall cap) the instance parameters the built-in terminals have: `airflow` (CFM, default from `{ airflow }`, 0 to 20,000) and `room` (text).
 - [`PartBuilder.hvacRatings`](#partbuilderhvacratings): Put an HVAC unit's product data on its type, for the energy export: `heating` (`heat_pump`, `electric_resistance`, `gas`, `hot_water` or `none`; required), and any of `coolingBtuh`, `heatingBtuh` (net, AHRI), `supplementalHeatKw`, `airflowCfm`, `outdoorAirCfm`, `heatingOutdoorAirCfm` (when heating has an outdoor airflow of its own), `seer2`, `eer2`, `hspf2`, `eer`, `cop47`, `afue`, `economizer`, `economizerHighLimitF`, `economizerHighLimitBtuLb`.
 - [`PartBuilder.coolingCapacityTables`](#partbuildercoolingcapacitytables): Put a packaged unit's published cooling capacity on its type: `{ basis: "gross" | "net", source, stages }`, one stage per compressor stage, lowest first, each `{ airflowCfm, rows, indoorFanW?, extrapolateMissing?, subcooling?, hotGasReheat? }`.
-- [`PartBuilder.coolingTableReport`](#partbuildercoolingtablereport): What in the unit's published cooling tables isn't the maker's own, after `coolingCapacityTables`. `tables` counts each table's cells: `published`, `impossible` (wet bulb above dry bulb), `corrected` (the maker's dry bulb correction), and lists every `extrapolated` estimate. `notes` says it in words and names two airflows with the same capacity in every row.
+- [`PartBuilder.coolingTableReport`](#partbuildercoolingtablereport): What in the unit's published cooling tables isn't the maker's own, after `coolingCapacityTables`. `tables` counts each table's cells: `published`, `impossible` (wet bulb above dry bulb), `corrected` (the maker's dry bulb correction), and lists every `extrapolated` estimate. `notes` says it in words names two airflows with the same capacity in every row, and says when a stage runs outside its table's airflows.
 - [`PartBuilder.energyCodeData`](#partbuilderenergycodedata): Puts a unit's options, fans, dampers and controls on its type for `mechanical.energyCodeCheck` and the check rule `energy-code-option-missing`: equipment class, IEER, COP at 17 °F, zones served, economizer with its high limit, relief and fault detection, demand control ventilation, energy recovery ratio, damper type and leakage, fan motor and brake horsepower, fan volume control and low speed, automatic start, setback, strip heat lockout, and `exceptions` claimed, as the project's code lists them.
 - [`PartBuilder.ventilationControl`](#partbuilderventilationcontrol): Puts how a unit sets its outdoor airflow on its type, from its controls submittal: `fixed`, `occupancy_schedule`, `return_co2`, `room_co2`, or EnergyPlus's indoor air quality procedure (`iaq_co2`, `iaq_contaminant`).
 - [`PartBuilder.airPressureDrop`](#partbuilderairpressuredrop): Put a part's air pressure drop on its type, for the duct pressure report: `{ inWc, atCfm? }` (inches of water at the airflow it is rated at; leave `atCfm` out when the drop is already at the design airflow) or `{ lossCoefficient }` (C on the velocity pressure at the part's fan-side duct connector).
@@ -199,7 +199,7 @@ export default defineScript({
 
 ## PartBuilder.interaction
 
-Says what a person can do with the part while walking through the model in 3D: open a door, throw a breaker, press a button, bounce on a trampoline. trigger is use (face it within 2.5 m and press E), stand (feet come down on it), signal (another part's interaction with the same link value, or one of its own part's that moves it), climb (walk into it to climb it: a net, a climbing wall, a pole; ladders with rungs need nothing) or carry (they carry the part in a game: its grip says how a hand holds it, one for one hand and two for both; without it the hands go by its shape). states name 2 to 12 sets of instance parameter values that move the part's joints, so call mechanism first; each use goes to the next one. body limits it to one body, seconds is how long the move takes, returnAfterSeconds sends it back by itself, and bounce throws a person standing on it that high. signal names a text parameter: parts that share its value work together. moves names other interactions of the same part, by id, that it also moves, such as a lever and the leaf it opens; a second part of the type is left alone. level turns a value up and down in place of states, delaySeconds waits before it moves, clear keeps it from going back while a person is that close, and mover hands its drawing to an add-on. Bodies stop short of anyone in their way by themselves and go on once they step aside: whoever has a hand on what moves is not in its way, and whoever stands on it goes up with it. To change a door or a placed part, use use.set. The walker's hand takes hold of the body that moves in a way that suits its shape; grip says where and how when that guess is wrong (kind lever, bar, push, knob, press, flick, hook or carry, the point at, the direction out toward the person, and optionally along, free and thickness), and parts.grip shows which one it will use. Climbing hands find what they can reach: they close round a rung or a strand, go over a block, or lie flat on a wall. A climb's own grip replaces that, and they hold it anywhere along its along: a pole, a rail. In a model with circuits, needsSupply keeps a motor still while its circuit is off, and turns makes a drawn breaker or switch work the circuit or switch leg the model gives it. Trigger run goes round the states while the part runs, such as a fan's blades from 0 to 360, and follow stands in the last state while it runs (see use.follow and wired-room). Play never edits the model, and leaving the walk puts every part back. A part with two or more parked positions that set values can be used between them without this. See playable-parts.
+Says what a person can do with the part while walking through the model in 3D: open a door, throw a breaker, press a button, bounce on a trampoline. trigger is use (face it within 2.5 m and press E), stand (feet come down on it), signal (another part's interaction with the same link value, or one of its own part's that moves it), climb (walk into it to climb it: a net, a climbing wall, a pole; ladders with rungs need nothing) or carry (they carry the part in a game: its grip says how a hand holds it, one for one hand and two for both; without it the hands go by its shape: one closes round a handle over its middle, both take the upper rail of something that leans, and anything else is held by its sides).. states name 2 to 12 sets of instance parameter values that move the part's joints, so call mechanism first; each use goes to the next one. body limits it to one body, seconds is how long the move takes, returnAfterSeconds sends it back by itself, and bounce throws a person standing on it that high. signal names a text parameter: parts that share its value work together. moves names other interactions of the same part, by id, that it also moves, such as a lever and the leaf it opens; a second part of the type is left alone. level turns a value up and down in place of states, delaySeconds waits before it moves, clear keeps it from going back while a person is that close, and mover hands its drawing to an add-on. Bodies stop short of anyone in their way by themselves and go on once they step aside: whoever has a hand on what moves is not in its way, and whoever stands on it goes up with it. To change a door or a placed part, use use.set. The walker's hand takes hold of the body that moves in a way that suits its shape; grip says where and how when that guess is wrong (kind lever, bar, push, knob, press, flick, hook or carry, the point at, the direction out toward the person, and optionally along, free, thickness, and depth for a bar that isn't round: how far it goes back from the face out looks from, so the fingers close on its flats), and parts.grip shows which one it will use. Climbing hands find what they can reach: they close round a rung or a strand, go over a block, or lie flat on a wall. A climb's own grip replaces that, and they hold it anywhere along its along: a pole, a rail. In a model with circuits, needsSupply keeps a motor still while its circuit is off, and turns makes a drawn breaker or switch work the circuit or switch leg the model gives it. Trigger run goes round the states while the part runs, such as a fan's blades from 0 to 360, and follow stands in the last state while it runs (see use.follow and wired-room). Play never edits the model, and leaving the walk puts every part back. A part with two or more parked positions that set values can be used between them without this. See playable-parts.
 
 ```ts
 interaction(spec: PartInteractionSpec): PartBuilder
@@ -456,13 +456,13 @@ export default defineScript({
 
 ## PartBuilder.avatar
 
-Makes the part an avatar: anything a person can wear while walking through the model with others, such as a worker, a robot, an animal, a dragon or a mascot. Save the type in the model (save_part_types; nothing needs placing) and it is listed under Avatar during a walk, beside the built-in site worker, robot and dragon. The part faces +x and stands on its base at its origin, 12 m across at most. motions says how it moves: when is still (always, under the others), walk, crouch, air (a jump or a flight), climb, sit (driving something with a seat) or use (over them all while the wearer reaches for a door, a switch or another part, so name only the arm), and poses name values of the instance parameters that turn its joints, so call mechanism first. Several poses are gone through smoothly and round again, once every seconds by the clock or every stride of ground covered (of height gained, for climb). look names an angle that follows the wearer's gaze, up positive, and turn one that follows it to the left, so the head turns first and the body after it. A walk's plants hold points of a body where they land (a heel, the ball of a foot) by altering the angles in with, so feet don't slide. layers add small movements over everything else: a breath without rest, a blink with rest: [2, 6] seconds between. holds name the hand on each side: its palm, the back of the hand and the angles of its arm, so the hands go to the grips of what the wearer drives. hands colours the hands the wearer sees in front of them. A turn about y by a positive angle swings a hanging limb back, so a forward hip is the formula -hip. Without motions it glides. eyeHeight is where the wearer sees from (1650 mm; 2 m at most is used). Plain colours such as material: "#ffd21f" need no material in the model. Other people's screens draw it from the model's own part type, and the default person where they lack it. See avatars.
+Makes the part an avatar: anything a person can wear while walking through the model with others, such as a worker, a robot, an animal, a dragon or a mascot. Save the type in the model (save_part_types; nothing needs placing) and it is listed under Avatar during a walk, beside the built-in site worker, robot and dragon. The part faces +x and stands on its base at its origin, 12 m across at most. motions says how it moves: when is still (always, under the others), walk, crouch, air (a jump or a flight), climb, sit (driving something with a seat) or use (over them all while the wearer reaches for a door, a switch or another part, so name only the arm), and poses name values of the instance parameters that turn its joints, so call mechanism first. Several poses are gone through smoothly and round again, once every seconds by the clock or every stride of ground covered (of height gained, for climb). look names an angle that follows the wearer's gaze, up positive, and turn one that follows it to the left, so the head turns first and the body after it. A walk's plants hold points of a body where they land (a heel, the ball of a foot) by altering the angles in with, so feet don't slide. layers add small movements over everything else: a breath without rest, a blink with rest: [2, 6] seconds between. holds name the hand on each side: its palm, the back of the hand and the angles of its arm, so the hands go to the grips of what the wearer drives. hands says what the hands in front of its wearer are like: the hand's colour, the sleeve's, and finish: gloves, or "skin" for a bare hand with nails and creases (and a bare arm where no sleeve is named). A turn about y by a positive angle swings a hanging limb back, so a forward hip is the formula -hip. Without motions it glides. eyeHeight is where the wearer sees from (1650 mm; 2 m at most is used). Plain colours such as material: "#ffd21f" need no material in the model. Other people's screens draw it from the model's own part type, and the default person where they lack it. See avatars.
 
 ```ts
 avatar(spec?: PartAvatarSpec): PartBuilder
 ```
 
-Topics: avatar, character, person, costume, wear, walk together, multiplayer, game, robot, dragon, animal, mascot, gait, animation, pose, plain colour, side, left hand, right hand
+Topics: avatar, character, person, costume, wear, walk together, multiplayer, game, robot, dragon, animal, mascot, gait, animation, pose, plain colour, side, left hand, right hand, first person, skin, glove, sleeve
 
 <details><summary>Example script</summary>
 
@@ -1055,7 +1055,7 @@ export default defineScript({
 A whole character from a file that has its own movements (parts.skinFiles, file.moves): makes the bodies, joints and angles its bones need, dresses them in its surface and materials, and says which movement it does when: motions: { still: "Idle", walk: "Walk", crouch, air, climb, sit, use }. The body and feet keep the file's own steps; the walk goes by the ground covered, as the file has it unless stride says. head names the bone that then follows where its wearer looks. A part holds so many joints, so the turns that carry the most of it are kept (up to 70 joints) and small ones, often fingers, go with the bone they hang from, as the file stands them (bring it in with stand=Idle, so they rest as a hand does). bones names some to keep whatever they do, for things of your own to hang from. Each angle is a parameter named for its bone (upper_arm_l_by_y), so interactions, positions and layers can use it. It takes the part's one mechanism and its avatar.
 
 ```ts
-skinFigure(file: SkinFileRead, spec?: { motions?: Partial<Record<"still" | "walk" | "crouch" | "air" | "climb" | "sit" | "use", string>>; stride?: Length; head?: string; bones?: readonly string[]; eyeHeight?: Length; hands?: { hand: string; sleeve?: string }; holds?: PartAvatarSpec["holds"]; layers?: PartAvatarSpec["layers"]; materials?: Record<string, string>; bothSides?: boolean; show?: readonly DetailLevel[]; id?: string }): PartBuilder
+skinFigure(file: SkinFileRead, spec?: { motions?: Partial<Record<"still" | "walk" | "crouch" | "air" | "climb" | "sit" | "use", string>>; stride?: Length; head?: string; bones?: readonly string[]; eyeHeight?: Length; hands?: { hand: string; sleeve?: string; finish?: "skin" | "glove" }; holds?: PartAvatarSpec["holds"]; layers?: PartAvatarSpec["layers"]; materials?: Record<string, string>; bothSides?: boolean; show?: readonly DetailLevel[]; id?: string }): PartBuilder
 ```
 
 Topics: glb, gltf, rigged, animation, movement, walk, idle, character, avatar, npc, person, import, blender
@@ -1095,7 +1095,8 @@ function character(file: SkinFileRead) {
       motions: { still: "Rest", walk: "Walk" },
       head: "Head",
       eyeHeight: mm(620),
-      hands: { hand: "#35543f", sleeve: "#2f4d3c" },
+      // Its wearer sees bare hands and arms in its own green. A `sleeve` would cover the arms.
+      hands: { hand: "#35543f", finish: "skin" },
     })
     .build();
 }
@@ -1732,7 +1733,7 @@ export default defineScript({
 
 ## PartBuilder.coolingCapacityTables
 
-Put a packaged unit's published cooling capacity on its type: `{ basis: "gross" | "net", source, stages }`, one stage per compressor stage, lowest first, each `{ airflowCfm, rows, indoorFanW?, extrapolateMissing?, subcooling?, hotGasReheat? }`. A row is `{ airflowCfm, ewbF, edbF, odbF, totalBtuh, sensibleBtuh, compressorKw? }` (entering wet bulb, entering dry bulb, outdoor temperature). Leave out what the maker leaves blank: a wet bulb above the dry bulb can't happen and is never asked for. Any other missing combination is refused, unless that table says `extrapolateMissing: true`: it is then worked out from the published cells and stays marked as an estimate. A net table needs `indoorFanW`, the fan heat it has deducted. `subcooling` and `hotGasReheat` are `{ rows }` published for the unit's reheat coil, evaporator and reheat together; their sensible may be zero or negative. A table printed at one entering dry bulb takes `dryBulbCorrection: { tableDryBulbF, bypassFactors: { [cfm]: factor } }`, and other dry bulbs follow the maker's correction (1.08 × cfm × (1 − bypass factor) × °F). `coolingTableReport()` says what isn't the maker's own. Each placed unit with a reheat table then takes a `dehumidification_setpoint_rh_pct` value (room humidity that calls for them; no default). `mechanical.selectUnit` reads the tables; `thermal.compileEpJson` runs the coil from them as `Coil:Cooling:DX` and gives the fit's error against every published row in `summary.hvacTopology.equipment[].coolingTable`, with `limits`: what the simulation leaves out. Type in the submitted unit's own numbers.
+Put a packaged unit's published cooling capacity on its type: `{ basis: "gross" | "net", source, stages }`, one stage per compressor stage, lowest first, each `{ airflowCfm, rows, indoorFanW?, extrapolateMissing?, subcooling?, hotGasReheat? }`. A row is `{ airflowCfm, ewbF, edbF, odbF, totalBtuh, sensibleBtuh, compressorKw? }` (entering wet bulb, entering dry bulb, outdoor temperature). Leave out what the maker leaves blank: a wet bulb above the dry bulb can't happen and is never asked for. Any other missing combination is refused, unless that table says `extrapolateMissing: true`: it is then worked out from the published cells and stays marked as an estimate. A net table needs `indoorFanW`, the fan heat it has deducted. `subcooling` and `hotGasReheat` are `{ rows }` published for the unit's reheat coil, evaporator and reheat together; their sensible may be zero or negative. A table printed at one entering dry bulb takes `dryBulbCorrection: { tableDryBulbF, bypassFactors: { [cfm]: factor } }`, and other dry bulbs follow the maker's correction (1.08 × cfm × (1 − bypass factor) × °F). A stage airflow up to 3% outside its table (the federal rating test's airflow tolerance) is held at the nearest printed airflow and marked, with how much capacity changes there. Farther out, the unit is refused. `coolingTableReport()` says what isn't the maker's own. Each placed unit with a reheat table then takes a `dehumidification_setpoint_rh_pct` value (room humidity that calls for them; no default). `mechanical.selectUnit` reads the tables; `thermal.compileEpJson` runs the coil from them as `Coil:Cooling:DX` and gives the fit's error against every published row in `summary.hvacTopology.equipment[].coolingTable`, with `limits`: what the simulation leaves out. Type in the submitted unit's own numbers.
 
 ```ts
 coolingCapacityTables(spec: CoolingCapacityTableSpec): PartBuilder
@@ -1839,10 +1840,10 @@ export default defineScript({
   reads: { all: true, calc: ["mech.thermal_design_day_loads", "mech.unit_selection"] },
   parameters: {
     design_rh: { type: "number", label: "Room design humidity, %", default: 50 },
-    accepted_rh: { type: "number", label: "Highest accepted room humidity, %", default: 60 },
+    rh_limit: { type: "number", label: "Room humidity limit, %", default: 60 },
     reheat_setpoint: { type: "number", label: "Humidity that calls for reheat, %", default: 55 },
   },
-  run(ctx, { design_rh, accepted_rh, reheat_setpoint }) {
+  run(ctx, { design_rh, rh_limit, reheat_setpoint }) {
     // A model with no weather yet gets a synthetic site; one with its own keeps it.
     if (thermal.compileEpJson(ctx).summary.defaultDesignDays) {
       building.setSiteLocation(ctx, {
@@ -1895,7 +1896,7 @@ export default defineScript({
     // 4. The selection, at the site's design conditions. It passes only when the published tables cover the coil's real entering air.
     const selection = mechanical.selectUnit(ctx, {
       unit: unit.id,
-      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: accepted_rh, humiditySetpointPct: reheat_setpoint },
+      room: { dryBulb: degF(75), relativeHumidityPct: design_rh, maxRelativeHumidityPct: rh_limit, maxRelativeHumiditySource: "example value", humiditySetpointPct: reheat_setpoint },
       outdoorAir: 250,
       roomLoad: { sensible, latent },
       fan: { watts: 900, position: "blow_through", stageWatts: [{ stage: 1, watts: 350 }] },
@@ -1931,7 +1932,7 @@ export default defineScript({
 
 ## PartBuilder.coolingTableReport
 
-What in the unit's published cooling tables isn't the maker's own, after `coolingCapacityTables`. `tables` counts each table's cells: `published`, `impossible` (wet bulb above dry bulb), `corrected` (the maker's dry bulb correction), and lists every `extrapolated` estimate. `notes` says it in words and names two airflows with the same capacity in every row. Report it: `ctx.report("Capacity tables", unit.coolingTableReport().notes)`. `thermal.compileEpJson` warns with the same sentences.
+What in the unit's published cooling tables isn't the maker's own, after `coolingCapacityTables`. `tables` counts each table's cells: `published`, `impossible` (wet bulb above dry bulb), `corrected` (the maker's dry bulb correction), and lists every `extrapolated` estimate. `notes` says it in words names two airflows with the same capacity in every row, and says when a stage runs outside its table's airflows. Report it: `ctx.report("Capacity tables", unit.coolingTableReport().notes)`. `thermal.compileEpJson` warns with the same sentences.
 
 ```ts
 coolingTableReport(): CoolingTableReport
@@ -1958,6 +1959,11 @@ Topics: blank cell, missing cell, extrapolated, estimate, bypass factor, dry bul
  *   right. It is left out, and `extrapolateMissing` works it out from the rows
  *   beside it. It stays marked as an estimate wherever it is read.
  *
+ * Stage 1 runs at 1,080 cfm, 1.8% under the lowest airflow printed for it. A
+ * table is held at its nearest printed airflow up to 3% outside, never carried
+ * past it, and the result is marked as not verified. Farther out, the unit is
+ * refused until its airflow is corrected or the maker's rows are added.
+ *
  * `coolingTableReport()` says what in the tables isn't the maker's own. So do
  * `mechanical.selectUnit`, the load calculation report, the warnings of
  * `thermal.compileEpJson`, and sheet M-615, which marks the cells.
@@ -1980,11 +1986,11 @@ const at = (x: number, y: number) => ({ x: ft(2600 + x), y: ft(1500 + y) });
 
 const WET_BULB = [62, 67, 72, 77];
 const OUTDOOR = [85, 95, 105];
-/** Two compressor stages. The bypass factor is the share of the air that passes the coil untouched. */
-interface Stage { readonly airflowCfm: number; readonly btuh: number; readonly bypassFactors: Readonly<Record<number, number>> }
+/** Two compressor stages: the middle airflow of each table, and the one the unit runs at. The bypass factor is the share of the air that passes the coil untouched. */
+interface Stage { readonly airflowCfm: number; readonly runsAtCfm: number; readonly btuh: number; readonly bypassFactors: Readonly<Record<number, number>> }
 const STAGES: readonly Stage[] = [
-  { airflowCfm: 1300, btuh: 38_000, bypassFactors: { 1100: 0.05, 1300: 0.06, 1500: 0.08 } },
-  { airflowCfm: 1900, btuh: 60_000, bypassFactors: { 1600: 0.06, 1900: 0.08, 2200: 0.11 } },
+  { airflowCfm: 1300, runsAtCfm: 1080, btuh: 38_000, bypassFactors: { 1100: 0.05, 1300: 0.06, 1500: 0.08 } },
+  { airflowCfm: 1900, runsAtCfm: 1900, btuh: 60_000, bypassFactors: { 1600: 0.06, 1900: 0.08, 2200: 0.11 } },
 ];
 
 /** Made-up rows at the dry bulbs a table is printed at, in hundreds of Btu/h. `share` of the cooling comes back from the reheat coil as heat. */
@@ -2009,7 +2015,7 @@ function rooftopUnit() {
     basis: "gross",
     source: "Made-up catalog table CAT-EXAMPLE, not a manufacturer's data",
     stages: STAGES.map((stage) => ({
-      airflowCfm: stage.airflowCfm,
+      airflowCfm: stage.runsAtCfm,
       rows: printed(stage, [75, 80, 85]),
       subcooling: { rows: printed(stage, [80], 0.25), dryBulbCorrection: { tableDryBulbF: 80, bypassFactors: stage.bypassFactors } },
       hotGasReheat: {
@@ -2097,7 +2103,7 @@ export default defineScript({
 
 ## PartBuilder.energyCodeData
 
-Puts a unit's options, fans, dampers and controls on its type for `mechanical.energyCodeCheck` and the check rule `energy-code-option-missing`: equipment class, IEER, COP at 17 °F, zones served, economizer with its high limit, relief and fault detection, demand control ventilation, energy recovery ratio, damper type and leakage, fan motor and brake horsepower, fan volume control and low speed, automatic start, setback, strip heat lockout, and `exceptions` claimed, as the project's code lists them. Capacity, airflows, heating type, SEER2, EER, HSPF2 and COP47 come from `hvacRatings`. The economizer and its high limits can be in both, with the same answer. A high limit on the outdoor air damper section wins over the unit's own. Give only what the submittal states: a value left out is reported as not stated. Fan horsepower is the total of every fan in the system. `energyRecoveryRatioPct: 0` or `exhaustAirCfm: 0` says the unit has none.
+Puts a unit's options, fans, dampers and controls on its type for `mechanical.energyCodeCheck` and the check rule `energy-code-option-missing`: equipment class, IEER, COP at 17 °F, zones served, economizer with its high limit, relief and fault detection, demand control ventilation, energy recovery ratio, damper type and leakage, fan motor and brake horsepower, fan volume control and low speed, automatic start, setback, strip heat lockout, and `exceptions` claimed, as the project's code lists them. Capacity, airflows, heating type, SEER2, EER, HSPF2 and COP47 come from `hvacRatings`. The economizer and its high limits can be in both, with the same answer. A high limit on the outdoor air damper section wins over the unit's own. A limit can be set in the unit's sequence of operation instead; the check reads both and doesn't settle one they disagree on. Give only what the submittal states: a value left out is reported as not stated. Fan horsepower is the total of every fan in the system. `energyRecoveryRatioPct: 0` or `exhaustAirCfm: 0` says the unit has none.
 
 ```ts
 energyCodeData(data: EnergyCodeData): PartBuilder
@@ -2123,7 +2129,12 @@ Topics: energy code, product data, submittal, economizer, high limit, relief, de
  *    record, and there is no default edition. See energy-code-local-amendment
  *    for another edition or a place's amendments. Each answer is required, not required or unknown, with the section, the input
  *    and whether the product provides it. A missing input is never a pass.
- * 3. The report's tables go on a sheet: provisions by unit, the open items,
+ * 3. An economizer's high limit can be set in the unit's sequence of operation
+ *    instead of on its type. RTU-E3 states its dry bulb limit, and the enthalpy
+ *    limit is a control point, as `sequence.addStarter` writes it. The check
+ *    reads both. If the two places gave one limit different values, the answer
+ *    would be unknown, with both values in the reason.
+ * 4. The report's tables go on a sheet: provisions by unit, the open items,
  *    and the values to type into COMcheck by hand.
  *
  * The 5 ton unit passes 54,000 Btu/h, so it needs an economizer, relief air
@@ -2136,7 +2147,7 @@ Topics: energy code, product data, submittal, economizer, high limit, relief, de
  *
  * Run it: `npm run example -- hvac-energy-code-check`.
  */
-import { building, defineScript, documents, equipment, mechanical, parts, units, type EnergyCodeData, type HvacRatings } from "@permitzip/bim-script";
+import { building, controls, defineScript, documents, equipment, mechanical, parts, units, type EnergyCodeData, type HvacRatings } from "@permitzip/bim-script";
 
 const ft = units.ft;
 const inch = units.in;
@@ -2153,7 +2164,7 @@ const SIZES: readonly Size[] = [
     mark: "RTU-E3", type: "7.5 ton, all options (synthetic)",
     ratings: { heating: "gas", coolingBtuh: 88_000, heatingBtuh: 120_000, airflowCfm: 3_000, outdoorAirCfm: 290, eer: 11.2, afue: 81 },
     code: {
-      ...COMMON, ieer: 15, economizer: "air", economizerHighLimit: "fixed_dry_bulb", economizerHighLimitF: 65, economizerRelief: "barometric", economizerFaultDetection: true, modulatingOutdoorDamper: true, demandControlVentilation: true,
+      ...COMMON, ieer: 15, economizer: "air", economizerHighLimit: "fixed_enthalpy_fixed_dry_bulb", economizerHighLimitF: 75, economizerRelief: "barometric", economizerFaultDetection: true, modulatingOutdoorDamper: true, demandControlVentilation: true,
       exhaustAirCfm: 2_700, exhaustDamperMotorized: false, exhaustDamperLeakage: 20, fanMotorHp: 3, fanVolumeControl: "single_zone_variable", fanLowSpeedPct: 60, fanLowPowerPct: 30,
     },
   },
@@ -2167,8 +2178,9 @@ export default defineScript({
   parameters: {
     climate_zone: { type: "text", label: "Climate zone", default: "4A" },
     stories: { type: "number", label: "Stories above grade", default: 1 },
+    enthalpy_limit: { type: "number", label: "Outdoor enthalpy RTU-E3's free cooling stops above, Btu/lb", default: 28 },
   },
-  run(ctx, { climate_zone, stories }) {
+  run(ctx, { climate_zone, stories, enthalpy_limit }) {
     const level = building.level(ctx, { name: "Energy code roof", elevation: ft(14) });
     const marks = SIZES.map((size, i) => {
       const rtu = parts.part("Packaged rooftop unit", { type: size.type, category: "mechanical_equipment" });
@@ -2181,7 +2193,8 @@ export default defineScript({
       }
       const typeId = `example.energy-code-${size.mark.toLowerCase()}`;
       ctx.edit({ type: "save_part_types", label: `${size.mark} type`, types: [{ typeId, definition: rtu.build() }] });
-      equipment.place(ctx, { level, type: typeId, at: at(i * 14, 0), mark: size.mark });
+      const unit = equipment.place(ctx, { level, type: typeId, at: at(i * 14, 0), mark: size.mark });
+      if (size.code?.economizer === "air") controls.addPoints(ctx, { device: unit, points: [{ purpose: "economizer.high_limit_enthalpy", name: "Economizer high limit, outdoor enthalpy", tag: "ECON-HH", type: "AV", units: "Btu/lb", setpoint: String(enthalpy_limit) }] });
       return size.mark;
     });
 
@@ -2189,6 +2202,7 @@ export default defineScript({
     if (!report.ok || !report.tables) throw new Error(report.issues.map((i) => i.message).join(" "));
     ctx.report("Climate zone", report.climateZoneNote);
     ctx.report("Economizer by unit", report.units.map((u) => { const c = u.checks.find((x) => x.id === "economizer"); return { unit: u.label, requirement: c?.requirement, provided: c?.provided, section: c?.section, reason: c?.reason }; }));
+    ctx.report("Economizer high limits", report.units.flatMap((u) => u.checks.filter((c) => c.id === "economizer_high_limit" && c.requirement === "required").map((c) => ({ unit: u.label, provided: c.provided, input: c.input, reason: c.reason }))));
     ctx.report("Open items", report.openItems.map((o) => `${o.unit}: ${o.provision}, ${o.requirement}`));
     ctx.report("Over all units", report.overall.map((o) => `${o.label}: ${o.provided}. ${o.reason}`));
     ctx.report("Not checked", report.notChecked);

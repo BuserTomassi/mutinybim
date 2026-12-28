@@ -137,6 +137,23 @@ export interface SpecSheetTableSpec {
   readonly graphics?: SheetTableGraphics;
 }
 
+/** Characters of PCF text a stored block may hold (the reader itself takes more). */
+export const PCF_BLOCK_MAX_CHARS = 65_536;
+
+/**
+ * Straight pipes read from a PCF's text (#2388): the reader runs each time the
+ * block draws, through the frame of a calibrated linked drawing when one is
+ * named, so moving or recalibrating that drawing changes the table. The text is
+ * stored on the block as given; nothing is placed in the model.
+ */
+export interface PcfLineworkTableSpec {
+  readonly kind: "pcf_linework";
+  readonly title: string;
+  readonly text: string;
+  /** A calibrated linked drawing whose frame places the pipes. Absent: the file's own coordinates. */
+  readonly underlayId?: ElementId;
+}
+
 export type BlockTableSpec =
   | VentilationTableSpec
   | PressurizationTableSpec
@@ -149,6 +166,7 @@ export type BlockTableSpec =
   | KeynotesTableSpec
   | LegendTableSpec
   | SpecSheetTableSpec
+  | PcfLineworkTableSpec
   | RecordSetTableSpec;
 export type BlockTableKind = BlockTableSpec["kind"];
 
@@ -188,7 +206,7 @@ const scopedTableKind = z.enum([
 ]);
 
 /** Every computed table kind a field block may hold. */
-export const blockTableKindSchema = z.enum([...scopedTableKind.options, "mech.load_report_table", "keynotes", "legend", "spec_sheet", "record_set"]);
+export const blockTableKindSchema = z.enum([...scopedTableKind.options, "mech.load_report_table", "keynotes", "legend", "spec_sheet", "pcf_linework", "record_set"]);
 
 const specSheetSectionSchema = z
   .object({
@@ -208,6 +226,15 @@ export const specSheetTableInputSchema = z
     widthMm: z.number().finite().min(80).max(1200).optional(),
     sections: z.array(specSheetSectionSchema).min(1).max(100).readonly(),
     graphics: sheetTableGraphicsSchema.optional(),
+  })
+  .strict();
+
+export const pcfLineworkTableInputSchema = z
+  .object({
+    kind: z.literal("pcf_linework"),
+    title: z.string().trim().min(1).max(200),
+    text: z.string().min(1).max(PCF_BLOCK_MAX_CHARS),
+    underlayId: id.optional(),
   })
   .strict();
 
@@ -260,6 +287,7 @@ export const blockTableInputSchema = z.union([
     })
     .strict(),
   specSheetTableInputSchema,
+  pcfLineworkTableInputSchema,
   /** A record set check (#2294): a planned or issued record set against how its sheets print now. */
   recordSetTableInputSchema,
 ]);
@@ -326,6 +354,9 @@ export function blockTableSpec(input: BlockTableInput): BlockTableSpec {
       ...(graphics ? { graphics } : {}),
     };
   }
+  if (input.kind === "pcf_linework") {
+    return { kind: "pcf_linework", title: input.title, text: input.text, ...(input.underlayId !== undefined ? { underlayId: asElementId(input.underlayId) } : {}) };
+  }
   const s = input.scope;
   const typed = s.kind === "model" ? ({ kind: "model" } as const) : s.kind === "level" ? ({ kind: "level", levelId: asElementId(s.levelId) } as const) : ({ kind: "zone", zoneId: asElementId(s.zoneId) } as const);
   switch (input.kind) {
@@ -350,13 +381,19 @@ export function blockTableSpec(input: BlockTableInput): BlockTableSpec {
 
 /** The element a table's scope names, if any (a level or a zone). */
 export function blockTableScopeId(table: BlockTableSpec): ElementId | null {
-  if (table.kind === "keynotes" || table.kind === "legend" || table.kind === "spec_sheet" || table.kind === "record_set") return null;
+  if (table.kind === "keynotes" || table.kind === "legend" || table.kind === "spec_sheet" || table.kind === "record_set" || table.kind === "pcf_linework") return null;
   return table.scope.kind === "level" ? table.scope.levelId : table.scope.kind === "zone" ? table.scope.zoneId : null;
 }
 
 /** Why a table can't be placed, in words, or null. */
 export function blockTableProblem(reader: Pick<TrackedReader, "find">, table: BlockTableSpec): string | null {
   if (table.kind === "legend" || table.kind === "spec_sheet" || table.kind === "record_set") return null;
+  if (table.kind === "pcf_linework") {
+    if (table.underlayId === undefined) return null;
+    const drawing = reader.find(table.underlayId);
+    if (!drawing || ("deleted" in drawing && drawing.deleted)) return `Linked drawing ${table.underlayId} no longer exists. Pick another, or list the file's own coordinates.`;
+    return drawing.kind === "drawing_underlay" ? null : `${table.underlayId} is not a linked drawing.`;
+  }
   if (table.kind === "keynotes") {
     const sheet = reader.find(table.sheetId);
     return sheet?.kind === "sheet" && !sheet.deleted ? null : "A keynote list reads the sheet it is placed on. Place it on a sheet.";

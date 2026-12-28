@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { PlayValuesRow } from "@permitzip/bim-pack/runtime";
+import { DRAWN_FLANGE, DRAWN_JOIST, DRAWN_WEB, iJoistOutline, readHoleRules } from "../framing-cuts/hole-rules";
 import { FLOOR_FRAMING_CLASS, FLOOR_KEYS, floorSettingValues, isFloorFraming, readFloorSettings, sawnStock } from "./floor-framing-settings";
 
 /** Stands for stored text a guest doesn't get: read back, it frames what the original did. */
@@ -15,7 +16,7 @@ export const FLOOR_FRAMING_PLAY_VALUES: PlayValuesRow = {
   keys: [],
   forClass: {
     classId: FLOOR_FRAMING_CLASS,
-    keys: Object.values(FLOOR_KEYS),
+    keys: [...Object.values(FLOOR_KEYS), DRAWN_FLANGE, DRAWN_WEB],
     read(el, elements): Record<string, string | number> {
       if (!isFloorFraming(el)) return {};
       const { floorId, settings: s, problems, saved } = readFloorSettings(el);
@@ -33,7 +34,8 @@ export const FLOOR_FRAMING_PLAY_VALUES: PlayValuesRow = {
       }));
       const out = floorSettingValues({
         floorId, spacingMm: s.spacingMm, directionDeg: s.directionDeg, layoutFrom: s.layoutFrom,
-        ...(joist.kind === "sawn" || joist.kind === "cfs" ? { joistSize: joist.label } : { joistProduct: { kind: joist.kind, label: WITHHELD, manufacturer: WITHHELD, widthMm: joist.widthMm, depthMm: joist.depthMm } }),
+        ...(joist.kind === "sawn" || joist.kind === "cfs" ? { joistSize: joist.label } : { joistProduct: { kind: joist.kind, label: DRAWN_JOIST, manufacturer: WITHHELD, widthMm: joist.widthMm, depthMm: joist.depthMm } }),
+        curvedRim: s.curvedRim,
         rimSize: rim && rim !== joist ? rim.label : null,
         supports: s.supports.map((id) => (["wall", "beam"].includes(elements[id]?.kind ?? "") ? id : WITHHELD)),
         // At most 24 fit in the two fields, so a letter names each.
@@ -42,7 +44,9 @@ export const FLOOR_FRAMING_PLAY_VALUES: PlayValuesRow = {
         blockingAtSupports: s.blockingAtSupports, blockingRows: s.blockingRows, bridgingRows: s.bridgingRows, joists: s.joists, cantilevers,
       });
       if ("refused" in out) return named;
-      return Object.fromEntries(Object.entries(out.values).flatMap(([key, value]) => (value === null ? [] : [[key, value] as const])));
+      const values = Object.fromEntries(Object.entries(out.values).flatMap(([key, value]) => (value === null ? [] : [[key, value] as const])));
+      const cut = joist.kind === "i_joist" ? iJoistOutline(joist.label, readHoleRules(el).rules) : null;
+      return cut ? { ...values, [DRAWN_FLANGE]: cut.flangeMm, [DRAWN_WEB]: cut.webMm } : values;
     },
   },
 };

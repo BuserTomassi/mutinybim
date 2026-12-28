@@ -8,7 +8,7 @@ import { elementsOfKind, isLiveElement } from "../store";
 import { resolvePartModel } from "./resolve";
 import { apply, boxCorners } from "./resolve-2";
 import { boundsOf, type ResolvedPartModel } from "./resolve-common";
-import { meshFileBodyOf, meshFileInfoOf, skinFileInfoOf, type StoredFileInfo } from "./mesh-file";
+import { meshFileBodyOf, meshFileInfoOf, skinFileInfoOf, type MeshFileInfo } from "./mesh-file";
 import type { RigidContactObstacle } from "./rigid-contact";
 
 import { enclosurePad, overlaps, travelCopies, type TravelBounds as Bounds, type TravelQuery } from "./travel-instances";
@@ -26,7 +26,7 @@ function placedBox(part: PartInstance, base: number, box: Bounds): Vec3[] {
 }
 
 /** A record can come from anywhere, so a size that can't be one is no size. */
-function isSize(box: StoredFileInfo["bounds"] | undefined): box is Bounds {
+function isSize(box: MeshFileInfo["bounds"] | undefined): box is Bounds {
   if (!box || !Array.isArray(box.min) || !Array.isArray(box.max) || box.min.length !== 3 || box.max.length !== 3) return false;
   return ([0, 1, 2] as const).every((axis) => Number.isFinite(box.min[axis]) && Number.isFinite(box.max[axis]) && box.max[axis] > box.min[axis]);
 }

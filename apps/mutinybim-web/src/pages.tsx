@@ -22,8 +22,9 @@ import { ConsequencesCard } from "./consequences-card";
 import { CONSEQUENCES_HEADING, readConsequenceLines } from "@permitzip/bim-script";
 import type { ActiveSessionRow, AgentKeyRow, AssistantGrantRow, LinkedModelRow, ModelAccess, ModelCreation, ModelRow, SharedModelRow, ShareRow, UserRow } from "./db";
 import type { LinkedProvider, LinkedView } from "./linked-hosts";
-import { DEFAULT_STARTER, HOST_STARTER_ADDONS, previewsOfStarters, TEMPLATE_START, type ModelSummary, type PrivateCopySharing, type StarterPreview } from "./models";
-import { fileGroups, fileKindHint, fileKindLabel, formatBytes, type ModelFile, type ModelFileDetail } from "./model-files";
+import { DEFAULT_STARTER, HOST_STARTER_ADDONS, previewsOfStarters, TEMPLATE_START, type PrivateCopySharing, type StarterPreview } from "./models";
+import type { ModelSummary } from "./model-summary";
+import { fileGroups, fileKindHint, fileKindLabel, formatBytes, laterIssues, type ModelFile, type ModelFileDetail } from "./model-files";
 import { INVITATION_DAYS, type Invitation, type InvitationCard } from "./model-invitations";
 import type { Transfer } from "./model-transfers";
 import type { PublishableNote } from "./note-publication";
@@ -1099,6 +1100,7 @@ export function notePublicationPage(config: WebConfig, user: UserRow, model: Mod
 
 /** A model's stored files (#30): its printed and issued sets, for everyone who can open the model. */
 export function filesPage(config: WebConfig, user: UserRow, model: ModelRow, access: ModelAccess, files: readonly ModelFile[], details: ReadonlyMap<string, ModelFileDetail> = new Map(), copy?: { readonly id: string; readonly name: string }, uploads?: { items: Upload[]; usage: Usage; page: number }): string {
+  const issuedAgain = copy ? new Map<string, never>() : laterIssues(files, details);
   return page(
     <>
       <div className="flex flex-col gap-3">
@@ -1140,6 +1142,7 @@ export function filesPage(config: WebConfig, user: UserRow, model: ModelRow, acc
                     {group.files.map((f) => {
                       const detail = details.get(f.id);
                       const sheets = detail?.sheets ?? [];
+                      const again = issuedAgain.get(f.id);
                       return (
                         <li key={f.id} className="flex flex-col gap-2 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5" data-testid="model-file">
                           <div className="flex flex-wrap items-center gap-3">
@@ -1155,12 +1158,23 @@ export function filesPage(config: WebConfig, user: UserRow, model: ModelRow, acc
                             <Badge variant={f.kind === "issued_set" ? "outline" : "secondary"} className="cursor-help" title={fileKindHint(f)}>
                               {fileKindLabel(f.kind)}
                             </Badge>
+                            {again?.every ? (
+                              <Badge variant="secondary" data-testid="model-file-issued-again-badge" title="Every sheet of this set was issued again in a later set. This set stays as it was issued.">
+                                Issued again
+                              </Badge>
+                            ) : null}
                             <Button asChild size="sm">
                               <a href={copy ? `/models/${model.id}/files/copy/${encodeURIComponent(copy.id)}/${f.id}` : `/files/${f.id}`} download>
                                 Download
                               </a>
                             </Button>
                           </div>
+                          {again ? (
+                            <p className="text-xs text-(--mutiny-muted)" data-testid="model-file-issued-again">
+                              {again.every ? "Every sheet was issued again later: " : "Issued again later: "}
+                              {again.later.map((l) => `${l.sheets.join(", ")} in “${l.file.name}” (${formatWhen(l.file.created_at)})`).join("; ")}. This set stays as it was issued; copies already downloaded are not changed.
+                            </p>
+                          ) : null}
                           {sheets.length > 0 ? (
                             <details className="text-xs text-(--mutiny-muted)" data-testid="model-file-sheets">
                               <summary className="cursor-pointer">

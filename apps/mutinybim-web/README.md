@@ -1024,8 +1024,29 @@ a container platform with volumes), not a serverless host. One process serves
 everything; run one copy per data folder. The script box needs a Linux kernel
 that lets an ordinary user make namespaces (Fly.io machines are expected to; the start-up log says either way. Docker's
 default seccomp profile doesn't, so a plain `docker run` reports scripts off).
-Size the machine for the app (3 GB) plus about 1.2 GB per script running at
+Size the machine for the app (4.5 GB at most) plus about 1.2 GB per script running at
 once: 8 GB for the default two.
+
+**Open models.** A model is read from its file on first use and held in memory
+while a page or an assistant is on it. Five minutes after the last use it is let
+go, once its file holds every change, and read again when next asked for. Above
+60 % of the heap's limit (`NODE_OPTIONS`, 4.5 GB in `fly.toml`), models nobody
+has used for 90 seconds go at once, the one used longest ago first. When a large
+model is waiting for room, or the heap is 90 % full, the 90 seconds don't count.
+Files over 8 MB are read one
+after another. A large one that doesn't fit waits up to 20 seconds, and then the
+page or assistant hears that the server is full. No file is taken to need more
+than half the heap before it is read, so a very large one can still open; if it
+turns out not to fit, reading stops with the same message. The log says when a model is
+let go, when memory fills up and when a model is refused, with sizes and counts
+only. The limits are in `src/open-models.ts`.
+
+**Lists of models** don't open them. Each model has a small record beside its
+file, `models/records/<model>.json`: its revision, levels and counts, and which
+file they were made from. It is written a moment after a save. A record that is
+missing, damaged or about another file is never used. A thread of its own then
+validates the saved file one record at a time and rebuilds the summary from Main. Deleting the
+folder is safe: the next lists make it again.
 
 Model creation stages and flushes the starter file before publishing a
 hard link on the same volume. Linux also syncs the staging and model
@@ -1174,13 +1195,43 @@ memory.
 - **Access** is checked here, in the web process: before linked plans are
   read, and again before each file is stored. A cancelled run stops its
   drawing. An export the person approved carries on.
-- **Memory.** At most 4 GB for drawings beside the web process's own 3 GB
-  heap on the 8 GB machine, and only while two heavy runs draw at once (the
-  whole Showcase campus in 3D takes about 0.9 GB). If the machine still runs
-  short, Linux ends a drawing's process before the web process.
+- **Memory.** Drawings share one [budget](#memory-for-other-processes) with
+  every other process this server starts. A picture takes 1 GB of it to start,
+  a print 1.5 GB, and either can grow to 2 GB (the whole Showcase campus in 3D
+  takes about 0.9 GB). Waiting for that is part of a run's time. If the machine
+  still runs short, Linux ends a drawing's process before the web process.
 - **Between runs** a process stays loaded for two minutes, because loading
-  takes about 3 s. It is given the model for one job and none of the app's
+  takes about 3 s. It keeps at most 1 GB, and ends at once when other work
+  needs that memory. It is given the model for one job and none of the app's
   secrets.
+
+### Memory for other processes
+
+Drawings, linked plans and surfaces, IFC conversions and scripts in this
+machine's own box each run in a process of their own, with a limit of its own.
+Added up, those limits are more than the machine has. So all of them share one
+budget (`packages/bim-mcp/src/child-memory.ts`): what is left of the machine
+after the web process's heap limit and 0.5 GB to spare, 2.25 GB at least.
+
+- **Work takes its share before its process starts**, and gives it back when
+  the process has ended, not when it is told to end. The share grows with the
+  process and counts all it holds, for a script the whole box. Only Linux says
+  how much that is.
+- **Work that doesn't fit waits.** People's requests go first, then background
+  work (the small pictures of models, and a branch's checks), each in the order
+  it came. Background work that keeps someone waiting for 5 s is stopped and
+  runs again later. A run that finds no room in its time is refused: "The
+  server is short of memory for this right now. Try again in a minute."
+- **When processes grow past the budget together**, a loaded process that is
+  doing nothing ends first, then background work, then the request started
+  last, then a script. An IFC conversion can take minutes, so it is stopped
+  only when nothing else is left to stop. Its own size alone never stops it.
+- **Not counted:** the short check at the start that the script box is sealed,
+  the build of the small scripts for a few pages, and presentation renders that
+  run on this machine, which are threads of the web process.
+- **In the log**, each of these is one line that starts with `[mutinybim] short
+  of memory:` and says which it was, how much memory the machine had free and
+  what the processes held. It never names a model or a person.
 
 ### A branch's checks
 
@@ -1193,9 +1244,10 @@ waited 2 to 6 s meanwhile and the longest 8 to 23 s. With the checks apart,
 half of them take 15 ms or less. Comparing the branch with its parent is still
 the web process's own work, and holds it for up to 3 s on a branch that size.
 
-- **Memory.** Checks add nothing to the 4 GB above. They take the place of a
-  print, so one or the other runs, beside one picture at most. That made-up
-  branch takes 0.9 to 1.2 GB. They also give way: they don't start unless the machine has
+- **Memory.** Checks take the place of a print, so one or the other runs,
+  beside one picture at most. That made-up branch takes 0.9 to 1.2 GB. They are
+  background work in the [budget](#memory-for-other-processes). They also give
+  way to the machine: they don't start unless the machine has
   3 GB free (2 GB for them and 1 GB to spare), or 2 GB for a branch that changes
   at most 100 elements and 25 sheets (measured at 0.65 to 0.8 GB). They stop if
   less than 1 GB is left, whatever took it. The answer is then "The server is
@@ -1453,7 +1505,8 @@ four uploads can be in flight per process. Busy clients receive 429.
 - One machine. Each model is written to disk within a second of each change,
   whole (Main with its history, branches, saved versions), so very long-lived
   models grow their file; a deployment that outgrows that points the editor at
-  a model server with a Postgres commit store.
+  a model server with a Postgres commit store. A file of any size opens again,
+  but the larger it is, the longer opening takes and the more memory a save needs.
 - Sharing is by invitation to an email address on the same server. Someone
   without an account signs up with that address and confirms it before they
   can accept.
@@ -1491,6 +1544,7 @@ four uploads can be in flight per process. Busy clients receive 429.
 | `src/assistant-approvals.ts` | Asking the person before a change lands (kept in the database). |
 | `src/script-sandbox.ts` | The sealed script box and its queue. |
 | `src/models.ts` | Serving and saving models (bim-sync's in-memory host, saved whole to one file per model). |
+| `src/model-summary.ts` | The small record lists read instead of a model, kept beside its file. |
 | `src/model-files.ts` | The `model_files` table: one row per stored file of a model (SQLite; the Postgres side is in `db/migrations/`). |
 | `src/model-file-store.ts` | Where printed and issued sets are stored: writes the row when a set lands, lists earlier sets once, removes a deleted model's sets. |
 | `src/oauth.ts` | "Log in with …" (OAuth 2.1 with PKCE, dynamic registration, UserInfo). |

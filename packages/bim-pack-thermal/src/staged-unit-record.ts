@@ -26,6 +26,7 @@ import { thermalResultWatch } from "./unit-air-record";
 export const STAGED_UNIT_ANALYSIS = "thermal.staged_unit";
 
 const NO_SPELL = "It made no whole run, or was never off between two runs, that day.";
+const NOT_OCCUPIED = "The unit's operating schedule doesn't run it that day.";
 
 function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
   const v = (key: string, quantity: string, value: number | null, unit: string, reason = "Not reported."): AnalysisValue => ({ key, mode, quantity, value, unit, ...(value === null ? { reason } : {}) });
@@ -33,6 +34,7 @@ function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
   const oa = u.outdoorAir;
   return [
     ...Object.entries(u.hoursByMode).map(([id, hours]) => day(`hours_${id}`, hours, "h")),
+    day("hours_occupied", u.occupiedHours, "h"),
     day("hours_damper_open", u.freeCoolingHours, "h"),
     ...u.compressors.flatMap((c) => [
       day(`stage_${c.stage}_hours`, c.hours, "h"),
@@ -50,6 +52,7 @@ function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
         ]
       : []),
     day("hours_held_at_table_edge", u.heldAtTableEdge.hours, "h"),
+    ...(u.heldAtTableEdge.airflowHours !== undefined ? [day("hours_held_at_table_airflow", u.heldAtTableEdge.airflowHours, "h")] : []),
     day("hours_saturated", u.hoursSaturated, "h"),
     ...(u.coilPeak ? [day("coil_peak_total", u.coilPeak.totalW, "W"), day("coil_peak_sensible", u.coilPeak.sensibleW, "W")] : []),
     day("coil_energy_total", u.coilEnergyWh.total, "Wh"), day("coil_energy_sensible", u.coilEnergyWh.sensible, "Wh"),
@@ -59,7 +62,8 @@ function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
       if (!key || key.trim() !== key || key.length > 80 || key === SUMMARY_KEY || keyHour(key) !== null) {
         throw new StagedUnitRefusal([`Cannot save staged results for room id "${key}". Use 1 to 80 characters without leading or trailing spaces. The day and hour keys (day, hour_1 and other numbered hours) are reserved.`]);
       }
-      const room = (quantity: string, value: number, unit: string): AnalysisValue => v(key, quantity, value, unit);
+      const room = (quantity: string, value: number | null, unit: string, reason?: string): AnalysisValue => v(key, quantity, value, unit, reason);
+      const occupied = (quantity: string, value: number | null | undefined, unit: string): AnalysisValue => room(`occupied_${quantity}`, value ?? null, unit, NOT_OCCUPIED);
       const holds = roomCapacitanceOf(u.roomCapacitance, r.spaceId);
       return [
         // Multiples of what the room's air alone holds.
@@ -67,6 +71,10 @@ function valuesOf(u: StagedUnitResult, mode: string): readonly AnalysisValue[] {
         room("temperature_least", r.temperatureC.least, "degC"), room("temperature_most", r.temperatureC.most, "degC"),
         room("relative_humidity_least", r.relativeHumidityPct.least, "%"), room("relative_humidity_most", r.relativeHumidityPct.most, "%"),
         ...(r.hoursAboveHumiditySetpoint === null ? [] : [room("hours_above_humidity_setpoint", r.hoursAboveHumiditySetpoint, "h")]),
+        // The same over the hours the unit's own schedule runs it.
+        occupied("temperature_least", r.occupied?.temperatureC.least, "degC"), occupied("temperature_most", r.occupied?.temperatureC.most, "degC"),
+        occupied("relative_humidity_least", r.occupied?.relativeHumidityPct.least, "%"), occupied("relative_humidity_most", r.occupied?.relativeHumidityPct.most, "%"),
+        ...(r.hoursAboveHumiditySetpoint === null ? [] : [occupied("hours_above_humidity_setpoint", r.occupied?.hoursAboveHumiditySetpoint, "h")]),
         room("cooling_unmet", r.coolingUnmetHours, "h"), room("heating_unmet", r.heatingUnmetHours, "h"),
       ];
     }),
@@ -110,9 +118,14 @@ type Values = Readonly<Record<string, number | null>>;
 
 export interface SavedStagedDay {
   readonly designDay: string;
-  /** By quantity, in the units they are saved in: `hours_<mode>`, `stage_1_starts`, `outdoor_air_least` (m³/s), `supply_air_least` (°C) and more. Null: see `reasons`. */
+  /** By quantity, in the units they are saved in: `hours_<mode>`, `stage_1_starts`, `hours_occupied` (the hours its own operating schedule runs it), `outdoor_air_least` (m³/s), `supply_air_least` (°C) and more. Null: see `reasons`. */
   readonly values: Values;
-  /** By room id: temperatures (°C), relative humidity (%), unmet hours, and the heat and moisture it held as multiples of bare air (`heat_capacitance`, `moisture_capacitance`). */
+  /**
+   * By room id. Over the whole day, with the hours the unit is off: `temperature_least` and `_most` (°C),
+   * `relative_humidity_least` and `_most` (%), and `hours_above_humidity_setpoint`. The same with `occupied_` in front
+   * are over the unit's occupied hours alone. A run saved before they were added has none. Also unmet hours, and the
+   * heat and moisture it held as multiples of bare air (`heat_capacitance`, `moisture_capacitance`).
+   */
   readonly rooms: Readonly<Record<string, Values>>;
   /** One row for each hour, by the hour it ends: `minutes_<mode>`, and the control room's `temperature` and `relative_humidity`. */
   readonly hours: readonly (Readonly<Record<string, number>> & { readonly hour: number })[];

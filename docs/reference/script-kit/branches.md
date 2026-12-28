@@ -8,6 +8,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 - [`branches.current`](#branchescurrent): Returns the current hosted branch metadata for this script run (`{ id, name, state, revision, baseRevision, parentId, proposal }`: compare `revision` with `proposal.checks.revision` to spot stale source checks. `parentId` is the branch it was started from, `null` when started from Main; `proposal` is a pending merge, without approval decisions, `null` when none, absent when the host can't tell), or `null` when running on Main.
 - [`branches.list`](#brancheslist): Returns visible branches on this model (`readonly SliceBranchInfo[]`): open, merged and closed, each with its `state`, `parentId` (the branch it was started from, `null` for Main), `baseRevision` on that parent and `proposal`: its pending merge (`{ id, state }`), `null` when none, absent when the host can't tell.
+- [`branches.compareToBase`](#branchescomparetobase): What each design option changed against the saved base it was branched from (#2353).
 - [`branches.orderedVariants`](#branchesorderedvariants): Verify saved options in a tender order.
 - [`branches.questions`](#branchesquestions): Messages between agents on different branches: questions still open on the model's other branches and Main, and replies there to questions asked here.
 - [`branches.create`](#branchescreate): Requests creating a new hosted branch.
@@ -87,6 +88,35 @@ export default defineScript({
 
 </details>
 
+## branches.compareToBase
+
+What each design option changed against the saved base it was branched from (#2353). Declare reads.compareToBase with the base pin ({ lineageId: "main" or a branch id, versionId, revision }), one to six options ({ id, saved: pin on the option's own branch }), the element ids to review and optional interface groups ({ id, label, elementIds }). The host reads each branch as you. Per option: added, removed, changed (field groups geometry, placement, type, parameters, services, other), unchanged and unresolved ids, and each interface group changed, unchanged or unresolved. An option made from another revision is not_comparable (lineage); one you can't read, unavailable; one saved again since, saved_head. Ids and group names only, never values or private notes. Pass options to list titles, requirements, open assumptions and reviewer roles as given (a role is a label, not a permission). Reports only; creates, merges and publishes nothing.
+
+```ts
+compareToBase(ctx: ScriptContext, spec?: CompareToBaseSpec): CompareToBaseReviewResult
+```
+
+Topics: design options, compare to base, branches, saved versions, interface groups, review
+
+Search phrases: compare option branch to base, what did each option change, design option diff, option against saved base, which option touches the route, compare branches to base revision, changed elements by category
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { compareToBase: { base: { lineageId: "main", versionId: "design-base", revision: 14 }, options: [{ id: "west", saved: { lineageId: "west-layout", versionId: "west-review", revision: 20 } }], elementIds: ["room-11", "wall-7", "equipment-2"], interfaces: [{ id: "route", label: "Receiving route", elementIds: ["room-11", "wall-7"] }] } },
+  parameters: {},
+  run(ctx) {
+    const review = branches.compareToBase(ctx, { options: [{ id: "west", title: "West service layout", openAssumptions: [{ id: "A-1", statement: "Door clearances need review" }], reviewRoles: [{ id: "arch", role: "Architecture reviewer", forInterfaceIds: ["route"] }] }] });
+    ctx.report("Options against the saved base", review);
+  },
+});
+```
+
+</details>
+
 ## branches.orderedVariants
 
 Verify saved options in a tender order. Declare reads.orderedVariants with a base pin, order of up to 12 choices and selected ids. Select none or consecutive choices from the start. Give each pin a lineageId, versionId and revision. The host checks each selected copy against its saved head and the previous saved revision. Returns verified_prefix for review only, or not_reviewed with a reason. No pricing, edits or merges. Replace sample pins with saved versions.
@@ -97,7 +127,7 @@ orderedVariants(ctx: ScriptContext): SliceVariantReview
 
 Topics: ordered variants, tender, saved copies, prefix, branches
 
-Search phrases: check saved variant order, verify tender deductions, ordered design options, option sequence
+Search phrases: saved option order, check saved variant order, verify tender deductions, ordered design options, option sequence
 
 <details><summary>Example script</summary>
 

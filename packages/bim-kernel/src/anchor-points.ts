@@ -2,6 +2,7 @@
 import { distanceToOutline, pointInOutline } from "./geometry";
 import { OutlineGrid } from "./outline-grid";
 import { organizationOf, phaseCreatedOf, phaseStatusAt } from "./organization/model";
+import { beamVerticalDepthMm } from "./elements/beam-depth";
 import { beamDimensions } from "./elements/read";
 import { beamTopZ } from "./elements/member-section";
 import { resolveGeometry } from "./parts";
@@ -117,7 +118,7 @@ function beamLines(model: ModelState): BeamLine[] {
     const line = beam.placement?.kind === "line" ? beam.placement : null;
     const { widthMm, depthMm } = beamDimensions(model.elements, beam);
     const floor = storeyElevationMm(model, line?.levelId, beam.partition?.level);
-    return { beam, a: line?.start ?? beam.start, b: line?.end ?? beam.end, halfWidth: widthMm / 2, depth: depthMm, top: beamTopZ(beam, floor, depthMm) };
+    return { beam, a: line?.start ?? beam.start, b: line?.end ?? beam.end, halfWidth: widthMm / 2, depth: beamVerticalDepthMm(beam, depthMm), top: beamTopZ(beam, floor, depthMm) };
   });
 }
 

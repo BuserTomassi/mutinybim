@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { WALL_RATING_KEY } from "../wood-framing/wall-contact";
 import { areaConvexPieces, planHostHoles, unitSystemOf, type BimElement, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import { penetration, type Convex, type P3, type PairMeasure, type RuleContext, type RuleDef } from "@permitzip/bim-pack/runtime";
 import { floorFramingOf } from "../wood-floor/floor-framing-from-model";
@@ -6,16 +7,20 @@ import { fireBlockingOf } from "./fire-blocking-from-model";
 import { chimneyClearance, fireplaceClearance, overlaps, ringOf, stripOutside } from "./concealed-spaces";
 import { assemblyProblems } from "./listed-assemblies";
 import { flightOutline, stairShapeOf, undersideMm } from "./stair-shape";
-import { isFireBlocking } from "./fire-blocking-settings";
+import { FIRE_BLOCK_PART_KEYS, isFireBlocking } from "./fire-blocking-settings";
 
 export const FIRE_BLOCKING_INPUTS_RULE_ID = "struct.fire_blocking_inputs";
 export const FIRE_BLOCKING_REVIEW_RULE_ID = "struct.fire_blocking_review";
 export const FIRE_BLOCKING_SERVICES_RULE_ID = "struct.fire_blocking_services";
 /** A wall's rating as architecture stores it. Read only to tell a rated penetration from a fireblocked one. */
-const WALL_RATING_KEY = "arch.fire_resistance";
 const FT = 304.8;
 const levelIdOf = (el: BimElement) => (el.kind === "component" && el.placement?.kind === "point" ? el.placement.levelId : "");
 const dependencyIds = (model: ModelState, el: BimElement): readonly string[] => fireBlockingOf(model.elements, el)?.dependsOn ?? [];
+/** The set a saved block stands for: it is a solid of its own then, and the set still speaks for it. */
+const savedFrom = (elements: ModelState["elements"], el: BimElement): BimElement | undefined => {
+  const id = el.kind === "part" ? el.values?.[FIRE_BLOCK_PART_KEYS.set] : undefined, set = typeof id === "string" ? elements[id] : undefined;
+  return set && isFireBlocking(set) ? set : undefined;
+};
 const READS = ["wall", "opening", "slab", "ceiling", "architecture.roof", "architecture.stair", "component", "part", "determination", "level"] as const;
 
 const run = (severity: "error" | "warning", rule: string) => (ctx: RuleContext, el: BimElement): void => {
@@ -141,7 +146,8 @@ function runServices(ctx: RuleContext, el: BimElement): void {
 }
 
 /** A service through a block is this rule's to say (or it is noted as sealed), so the shared clash rules leave the pair. */
-function settlesService(ctx: RuleContext, el: BimElement, service: BimElement, measure: PairMeasure): boolean {
+function settlesService(ctx: RuleContext, host: BimElement, service: BimElement, measure: PairMeasure): boolean {
+  const el = savedFrom(ctx.model.elements, host) ?? host;
   const read = measure.kind === "overlap" && isFireBlocking(el) ? fireBlockingOf(ctx.model.elements, el) : null;
   const body = read?.record.ok ? ctx.body(service.id) : undefined;
   if (!body || !SERVICES.has(body.kind) || !ctx.coexists(el.id, service.id)) return false;
@@ -158,7 +164,7 @@ export const fireBlockingReviewRule = (pack: string): RuleDef => ({
   scope: "element", kinds: ["component"], reads: READS, dependencyIds, limits: "Listed framing sets only. A chimney, chase or soffit the model has no element for is checked only once it is stated. No fire-resistance rating is worked out: a listed assembly is compared with what was supplied for it.", run: run("warning", FIRE_BLOCKING_REVIEW_RULE_ID),
 });
 export const fireBlockingServicesRule = (pack: string): RuleDef => ({
-  id: FIRE_BLOCKING_SERVICES_RULE_ID, version: 2, pack, coordinationGroup: "structure", pairsOnly: true, pairObstacles: { kinds: ["part", "component", "run_segment", "run_fitting", "riser_segment"], paddingMm: 0 }, severity: "warning",
+  id: FIRE_BLOCKING_SERVICES_RULE_ID, version: 3, pack, coordinationGroup: "structure", pairsOnly: true, pairObstacles: { kinds: ["part", "component", "run_segment", "run_fitting", "riser_segment"], paddingMm: 0 }, severity: "warning",
   title: "A pipe, duct or conduit through a plate, fire block, framed floor, draftstop or the lining under a stair, or inside a chimney's or a fireplace's clearance, with no statement of how it is dealt with",
-  scope: "element", kinds: ["component"], dependencyIds, limits: "Plates and blocks of the listed walls, blocks between stated stringers, stated linings and chimneys, and the decks of the listed floors. It does not judge a sealant. A listed firestop is compared only with the limits supplied for it: hours, host and its construction, size, material, gap, insulation, sleeve and last day. Nothing is moved.", run: runServices, settles: settlesService,
+  scope: "element", kinds: ["component", "part"], dependencyIds: (model: ModelState, el: BimElement) => { const set = savedFrom(model.elements, el); return set ? [set.id] : dependencyIds(model, el); }, limits: "Plates and blocks of the listed walls, blocks between stated stringers, stated linings and chimneys, and the decks of the listed floors. It does not judge a sealant. A listed firestop is compared only with the limits supplied for it: hours, host and its construction, size, material, gap, insulation, sleeve and last day. Nothing is moved.", run: runServices, settles: settlesService,
 });

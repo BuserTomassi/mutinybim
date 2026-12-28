@@ -353,7 +353,8 @@ function withoutCollinear(ring: readonly ProfilePoint[]): ProfilePoint[] {
 /**
  * A profile swept straight from `start` (top at `zStart`) to `end` (top at
  * `zEnd`) with its blockouts cut out, as one closed mesh, plus the same body
- * as convex pieces for clash and clearance checks. Each plane of the body
+ * as convex pieces for clash and clearance checks. `depthScale` is a sloped
+ * beam's `beamDepthScale`. Each plane of the body
  * (a side face, a blockout's face, an end) shares its own corners, so only
  * its edges draw, never the seams between its triangles.
  */
@@ -365,6 +366,7 @@ export function blockedOutSweep(
   end: Vec2,
   zStart: number,
   zEnd: number,
+  depthScale = 1,
 ): { readonly positionsMm: number[]; readonly indices: number[]; readonly convex: readonly ConvexLoft[] } | null {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
@@ -381,7 +383,7 @@ export function blockedOutSweep(
   const [firstSegment] = segments;
   if (!firstSegment) throw new Error("A blocked-out member has no stretch to draw.");
   const stations = [firstSegment.s0, ...segments.map((s) => s.s1)];
-  const world = (q: ProfilePoint, s: number): readonly [number, number, number] => [start.x + ux * s + nx * q.x, start.y + uy * s + ny * q.x, zStart + ((zEnd - zStart) * s) / len + q.y];
+  const world = (q: ProfilePoint, s: number): readonly [number, number, number] => [start.x + ux * s + nx * q.x, start.y + uy * s + ny * q.x, zStart + ((zEnd - zStart) * s) / len + q.y * depthScale];
 
   const positionsMm: number[] = [];
   const indices: number[] = [];

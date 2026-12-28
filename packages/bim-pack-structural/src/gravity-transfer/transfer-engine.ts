@@ -652,7 +652,7 @@ export function solveTransfer(graph: TransferGraph, fmt: TransferFormat): Transf
       const target = sh.target;
       const below = target.kind === "node" ? byId.get(target.id) : undefined;
       if (n.kind === "wall" && below?.kind === "span") {
-        find(`onspan:${n.id}:${below.setId}`, { code: "wall-on-span", severity: "warning", ids: [n.id, below.id], at, z: n.baseZ, message: `Bearing wall ${n.label} stands on the floor framing between its supports (${below.label} and others carry it as point loads): check those members for the wall's load, or put the wall over a wall or beam.` });
+        find(`onspan:${n.id}:${below.setId}`, { code: "wall-on-span", severity: "warning", ids: [n.id, below.id], at, z: n.baseZ, message: `Bearing wall ${n.label} stands on framing between that framing's supports (${below.label} and others carry it as point loads): check those members for the wall's load, or put the wall over a wall or beam.` });
       }
       if (n.kind === "post" && below?.kind === "span" && Math.min(Math.hypot(at.x - below.a.x, at.y - below.a.y), Math.hypot(at.x - below.b.x, at.y - below.b.y)) > SUPPORT_SLACK_MM) {
         find(`postonspan:${n.id}`, { code: "post-on-span", severity: "warning", ids: [n.id, below.id], at, z: n.baseZ, message: `Post ${n.label} stands on ${below.label} between its supports: a concentrated load on a floor member. Carry the post down to a wall, beam or footing (blocking under it), or design ${below.label} for it.` });

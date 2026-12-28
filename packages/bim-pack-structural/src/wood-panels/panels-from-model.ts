@@ -3,6 +3,7 @@ import { areaConvexPieces, lengthText, levelOf, planHostHoles, signedPolygonArea
 import { floorFramingOf } from "../wood-floor/floor-framing-from-model";
 import { isFloorFraming } from "../wood-floor/floor-framing-settings";
 import { joinsOf, openingsOf, sidesOf, wallFramingOf } from "../wood-framing/wall-framing-from-model";
+import type { FramingMember } from "../wood-framing/wall-framing-members";
 import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
 import { isRoofFraming } from "../wood-roof/roof-framing-settings";
@@ -126,6 +127,13 @@ function wallFaces(elements: Elements, set: BimElement, app: PanelApplication, u
   const z0 = Math.min(...read.members.map((m) => m.z0)), z1 = Math.max(...read.members.map((m) => m.z1));
   const base = wallBodyProfile(wall)?.[0]?.baseMm ?? 0;
   const openings = openingsOf(elements, wall);
+  // A sloped top: the upper plates' top edge, run on to the face's ends.
+  const slopes = read.members.filter((m) => m.role === "top_plate" && m.tops && m.key.startsWith(`top-${read.settings.settings.topPlates ?? 1}-rake-`)).sort((p, q) => p.u0 - q.u0);
+  const rake = slopes.length ? (a: number, b: number): Vec2[] => {
+    const line = (m: FramingMember, x: number) => { const [t0, t1] = m.tops ?? [0, 0]; return { x, y: t0 + ((t1 - t0) * (x - m.u0)) / (m.u1 - m.u0) }; };
+    const [first, last] = [slopes[0] as FramingMember, slopes[slopes.length - 1] as FramingMember];
+    return [line(first, a), ...slopes.slice(1).map((m) => line(m, m.u0)), line(last, b)];
+  } : null;
   return sides.map((side): Bare => {
     // At a corner the face turned away from the other wall runs round to its outside; the face toward it stops at it.
     const round = (which: "start" | "end"): number => {
@@ -141,15 +149,21 @@ function wallFaces(elements: Elements, set: BimElement, app: PanelApplication, u
     const holes = openings.map((o) => { const [p, q, r, s] = [o.centerMm - o.widthMm / 2, o.centerMm + o.widthMm / 2, o.sillMm < 1 && lap.below === 0 ? lo - 1 : z0 + o.sillMm, z0 + o.sillMm + o.heightMm]; return [{ x: p, y: r }, { x: q, y: r }, { x: q, y: s }, { x: p, y: s }]; });
     // A wall that stands against this side parts its panels.
     for (const t of joins.tees) if (turn.tees[t.otherId] === side && t.otherFramed) holes.push([{ x: t.atMm - t.otherDepthMm / 2, y: lo - 1 }, { x: t.atMm + t.otherDepthMm / 2, y: lo - 1 }, { x: t.atMm + t.otherDepthMm / 2, y: hi + 1 }, { x: t.atMm - t.otherDepthMm / 2, y: hi + 1 }]);
-    const supports: FaceSupport[] = read.members.filter((m) => (side > 0 ? m.v1 >= half - 1 : m.v0 <= -half + 1)).map((m) => ({ key: m.key, ring: [{ x: m.u0, y: m.z0 }, { x: m.u1, y: m.z0 }, { x: m.u1, y: m.z1 }, { x: m.u0, y: m.z1 }] }));
+    const supports: FaceSupport[] = read.members.filter((m) => (side > 0 ? m.v1 >= half - 1 : m.v0 <= -half + 1)).map((m) => ({ key: m.key, ring: elevationRing(m) }));
     // Round a corner the face covers the other wall's end: the wide face of its end stud and the ends of its plates.
     if (a < from - 1) supports.push({ key: "corner:start", ring: [{ x: a, y: z0 }, { x: from, y: z0 }, { x: from, y: z1 }, { x: a, y: z1 }] });
     if (b > to + 1) supports.push({ key: "corner:end", ring: [{ x: to, y: z0 }, { x: b, y: z0 }, { x: b, y: z1 }, { x: to, y: z1 }] });
     return {
-      side: side > 0 ? "left" : "right", face: { outline: [{ x: a, y: lo }, { x: b, y: lo }, { x: b, y: hi }, { x: a, y: hi }], holes, supports },
+      side: side > 0 ? "left" : "right", face: { outline: rake ? [{ x: a, y: lo }, { x: b, y: lo }, ...rake(a, b).map((p) => ({ x: p.x, y: p.y + lap.above })).reverse()] : [{ x: a, y: lo }, { x: b, y: lo }, { x: b, y: hi }, { x: a, y: hi }], holes, supports },
       place: (p) => ({ x: wall.start.x + d.x * p.x + n.x * side * half, y: wall.start.y + d.y * p.x + n.y * side * half, z: (level?.elevationMm ?? 0) + base + p.y }),
     };
   });
+}
+/** A wall member seen from the side: a box, or cut to a sloped top. */
+function elevationRing(m: FramingMember): Vec2[] {
+  const [t0, t1] = m.tops ?? [m.z1, m.z1];
+  const drop = m.dropMm;
+  return [{ x: m.u0, y: drop === undefined ? m.z0 : t0 - drop }, { x: m.u1, y: drop === undefined ? m.z0 : t1 - drop }, { x: m.u1, y: t1 }, { x: m.u0, y: t0 }];
 }
 /** Whether this end stops on the other wall's face instead of at its end. */
 function lineTee(elements: Elements, wall: BimElement & { kind: "wall" }, which: "start" | "end"): boolean {

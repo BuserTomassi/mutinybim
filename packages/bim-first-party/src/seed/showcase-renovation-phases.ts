@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { elementValues, priceTakeoff, type Command, type CostRate, type CostSourceDef, type ModelState } from "@permitzip/bim-kernel";
+import { elementValues, priceQuantityDeltas, priceTakeoff, quantityDeltasBetween, type Command, type CostRate, type CostSourceDef, type ModelState } from "@permitzip/bim-kernel";
+import { activePackSet } from "@permitzip/bim-kernel/packs";
 
 const GROUP = "group-a1103-renovation";
 
@@ -107,7 +108,8 @@ export function showcaseRenovationPhases(): readonly Command[] {
 /**
  * The same renovation priced by phase, beside its plans: new work at normal rates, what comes out at demolition rates,
  * and what stays only counted. The door coming out has no demolition rate, so it is named and left out of the total.
- * Made-up rates; they stay in this function and only the printed summary reaches the sheet.
+ * Below the plans, the change order that marks the partition and the door for demolition: nothing is added or removed, so only
+ * its demolition lines show it. Made-up rates; they stay in this function and only the printed summary reaches the sheet.
  */
 export function showcaseRenovationPrice(model: ModelState): readonly Command[] {
   const party = { kind: "gc" as const, id: "showcase-renovation-estimator", label: "Showcase estimator" };
@@ -128,6 +130,10 @@ export function showcaseRenovationPrice(model: ModelState): readonly Command[] {
     .filter((el) => el.kind === "level" || el.kind === "organization" || el.kind === "element_type" || ("groupId" in el && el.groupId === GROUP))
     .map((el) => [el.id, el]));
   const priced = priceTakeoff({ ...model, elements }, source.id, party.id, { sources: [source] });
+  const goes = elementValues(elements).filter((el) => el.phaseDemolished !== undefined);
+  const beforeChange = { ...elements, ...Object.fromEntries(goes.map(({ phaseDemolished: _taken, ...el }) => [el.id, el])) } as typeof elements;
+  const rows = quantityDeltasBetween(beforeChange, elements, goes.map((el) => el.id), { byWork: true });
+  const change = priceQuantityDeltas(rows, activePackSet(), source.id, party.id, [source]);
   const usd = (minor: number) => `$${(minor / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
   const name = (code: string) => (code === "arch.wall" ? "Walls" : code === "arch.door" ? "Doors" : code);
   return [{
@@ -140,6 +146,17 @@ export function showcaseRenovationPrice(model: ModelState): readonly Command[] {
         ...priced.noRate.map((l) => `${l.work ? "Demolition" : "New"} | ${name(l.code)} | ${l.elementCount} ea | No rate`),
         ...(priced.existing ?? []).map((l) => `Existing, stays | ${name(l.code)} | ${l.elementCount} ea | Not work`),
         `Total of priced lines | | | ${usd(priced.total.minor)}`,
+      ].join("\n"),
+    },
+  }, {
+    type: "add_field_block", itemId: "note-a1103-change-order", sheetId: "sheet-a1103-renovation-phases", at: { x: 34, y: 232 }, textSize: 1.9,
+    block: {
+      title: "CHANGE ORDER: TAKE OUT THE PARTITION AND DOOR (MADE-UP RATES)", graphics: { maxWidthMm: 120 },
+      template: [
+        "Change in quantities | Cost",
+        ...change.lines.map((l) => `${l.label} | ${usd(l.amount.minor)}`),
+        ...change.noRate.map((l) => `${l.label} | No rate`),
+        `Total of priced lines | ${usd(change.total.minor)}`,
       ].join("\n"),
     },
   }];

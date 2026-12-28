@@ -5,12 +5,14 @@ import {
   elementCount,
   elementKindTable,
   elementValues,
+  beamDepthScale,
   isListFilter,
   isServerOnlyCommand,
   KINDS_ADDON_OWNED_FEATURE,
   lowerForOlderPeer,
   lowerPipeJointForOlderPeer,
   lowerWalkBehindForOlderPeer,
+  lowerWalkWearForOlderPeer,
   partTypeProtocolFeatures,
   PIPES_ADDON_PRODUCTS_FEATURE,
   serverOnlyCommandRefusal,
@@ -40,6 +42,7 @@ import type { GuestLink, GuestOut } from "./guests/protocol";
 import { ASKS_FEATURE, AskBook, MEETINGS_FEATURE, MeetingRoom, type MeetingActor } from "./meetings";
 import { messageErrorReply, readClientMessage, type ClientMessage, type Presence, type ServerMessage, type SessionReport } from "./protocol";
 import { peerHas, peerProtocol, PROTOCOL_FEATURES, serverProtocol, type Protocol } from "./protocol-version";
+import { thisServerReads } from "./upgrade-policy";
 import { CellHoldBoard } from "./schedules/cell-holds";
 import type { ScheduleEvaluator } from "./schedules/evaluator";
 import { actorColor, type ActorRef, type ScheduleServerMessage } from "./schedules/protocol";
@@ -379,6 +382,9 @@ export class SyncHub {
           this.pendingSenders.set(revision, sender);
           this.addPending(this.pendingBySender, sender, revision);
         }
+      } else {
+        // A serial commit is saved before this broadcast. Its durable callback runs afterwards.
+        this.durable = Math.max(this.durable, revision);
       }
       // Schedules are evaluated here, on the server: a lost client broadcast (drill) does not skip them.
       this.schedules?.onCommit(changeset);
@@ -446,6 +452,11 @@ export class SyncHub {
   /** Whether the building guests have now is drawn from this mesh file, so their page may ask for it. */
   namedForGuests(digest: string): Promise<boolean> {
     return this.guests.copies.names(digest);
+  }
+
+  /** Whether a walk of the building guests have now dresses somebody as this, so their page may ask the host for it. */
+  wornForGuests(typeId: string): Promise<boolean> {
+    return this.guests.copies.wears(typeId);
   }
 
   /** The link is over: everyone it let in is out of the walk and the meeting, and their copy goes. */
@@ -887,6 +898,9 @@ export class SyncHub {
         }
         const started = performance.now();
         const key = request.idempotencyKey;
+        // Kept with the edit: this connection may be gone, or say something else, when the edit is decided.
+        const sender = this.peers.get(conn.id);
+        const senderReads = (feature: string): boolean => peerHas(sender, feature);
         this.origin.set(key, conn.id);
         let outcome;
         try {
@@ -898,10 +912,12 @@ export class SyncHub {
           const discard = request.command.type === "discard_branch_changes" ? await this.discardBase(request.command.ids) : {};
           const context = {
             ...restrictions, ...discard,
+            // The records of a discard are Main's, read here: its sender can't have dropped anything from them.
+            writerReads: request.command.type === "discard_branch_changes" ? thisServerReads : senderReads,
             ...(principal.fileAccountId ? { fileAccountId: principal.fileAccountId } : {}),
             ...(readOnlyReason ? { readOnlyReason } : principal.verifiedNoteAccountId ? { verifiedNoteAccountId: principal.verifiedNoteAccountId } : {}),
           };
-          outcome = await this.sequencer.submit(request, Object.keys(context).length ? context : undefined);
+          outcome = await this.sequencer.submit(request, context);
         } catch (err) {
           if (this.origin.get(key) === conn.id) this.origin.delete(key);
           // Not decided, not saved: say so plainly and let the client retry with the same key.
@@ -1075,6 +1091,7 @@ export class SyncHub {
     const readsFixedUnits = peerHas(peer, PROTOCOL_FEATURES.annotationDimensionFixedUnits);
     const readsCount = peerHas(peer, PROTOCOL_FEATURES.scheduleAutoCount);
     const readsLists = peerHas(peer, PROTOCOL_FEATURES.schedulesListFilters);
+    const readsSquareDepth = peerHas(peer, PROTOCOL_FEATURES.beamsDepthSquare);
     for (const el of elements) {
       if (!readsMarkerLevel && el.kind === "view" && !el.deleted && el.props?.markerLevelId !== undefined) {
         return "This model has a section or elevation with a separate marker level. Reload the page to update the app, then open the model again";
@@ -1087,6 +1104,10 @@ export class SyncHub {
       }
       if (!readsLists && el.kind === "view" && !el.deleted && el.props?.scheduleV2?.filters.some(isListFilter)) {
         return "This model has a schedule with a list filter that this version of the app can't read. Reload the page to update the app, then open the model again";
+      }
+      // A level beam is the same either way, so an older app keeps working in a model with no sloped one.
+      if (!readsSquareDepth && el.kind === "beam" && beamDepthScale(el) !== 1) {
+        return "This model has a sloped beam whose depth is measured square to it. Reload the page to update the app, then open the model again";
       }
       if (!readsBorders && el.kind === "sheet" && !el.deleted && el.props?.titleBlockRow?.definition.borderStyles) {
         return "This model has custom sheet borders. Reload the page to update the app, then open the model again";
@@ -1420,10 +1441,12 @@ export class SyncHub {
   private optionalFieldLowering(connectionId: string): ((el: BimElement) => BimElement) | null {
     const peer = this.peers.get(connectionId);
     const behind = !peerHas(peer, PROTOCOL_FEATURES.viewsWalkBehind);
+    const wear = !peerHas(peer, PROTOCOL_FEATURES.viewsWalkWear);
     const status = !peerHas(peer, PROTOCOL_FEATURES.constructionInstallStatus);
-    if (!behind && !status) return null;
+    if (!behind && !wear && !status) return null;
     return (el) => {
-      const view = behind ? lowerWalkBehindForOlderPeer(el) : el;
+      const own = behind ? lowerWalkBehindForOlderPeer(el) : el;
+      const view = wear ? lowerWalkWearForOlderPeer(own) : own;
       return status ? withInstallRecord(view, null) : view;
     };
   }

@@ -172,7 +172,7 @@ function belowZones(elements: Elements, el: BimElement, other: CutPlate): boolea
   const datum = level.elevationMm + roof.baseOffsetMm;
   const top = Math.max(...other.outline.map(p => tiltedZ(other.z1, other.tilt, p)));
   return roofFacets(roof).every(face => face.outline.every(p => {
-    const bottom = tiltedZ(datum, { at: face.low, rise: face.rise }, p);
+    const bottom = tiltedZ(datum + (face.aboveMm ?? 0), { at: face.low, rise: face.rise }, p);
     return Number.isFinite(bottom) && top <= bottom + EPS_MM;
   }));
 }

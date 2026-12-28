@@ -136,6 +136,12 @@ export interface ObjectClass {
   /** Contract 1.18.0. Its parts are assemblies of separate pieces: sections, elevations and 3D views draw the line where two of a part's solids meet flush. Absent: flush solids read as one body. */
   readonly drawsJoints?: boolean;
   /**
+   * Contract 1.42.0. Its members are set inside other bodies as those are made. Where a section at medium or fine detail
+   * and 1:32 or larger cuts a member inside a body it also cuts, the member draws solid over that body's fill, and a view
+   * can outline the rest of it (`ViewProps.embeddedBeyond`). Subclasses inherit it. Absent: the body it is in hides it.
+   */
+  readonly embedded?: boolean;
+  /**
    * What a plan does with a member whose lowest point is above its cut (`planCutLeavesOut`). Subclasses inherit it.
    * - `true`: it carries the building over the floor (beams, posts, trusses), and a floor plan of another discipline leaves it out.
    * - `"every_plan"`: it covers the floor, as a kind whose row says `hiddenAboveCut` does, and every plan leaves it out.
@@ -229,6 +235,10 @@ export interface FieldDef {
    * value once per key, never once per element (#1291).
    */
   readonly sharedBy?: (element: BimElement, ctx: FieldReadContext) => string | null;
+  /** What rows sort by when that isn't the value itself: a discipline goes in set order, not A to Z. Own fields only. */
+  readonly sortBy?: (element: BimElement, ctx: FieldReadContext) => number | null;
+  /** A group is headed by the value alone ("Civil"), and by `none` where there is no value. Absent: "LABEL: value". */
+  readonly groupHeading?: { readonly none: string };
   /** Builder grouping, e.g. "Identity", "Electrical". */
   readonly group?: string;
   readonly description?: string;

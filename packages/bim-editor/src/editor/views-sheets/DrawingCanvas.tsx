@@ -9,7 +9,7 @@ import type { SheetTitle } from '../../contracts/building-model/sheet-title'
 import { toast } from 'sonner'
 import { escapeLeavesField, leftFieldHint } from '../escape-step'
 import { CircleHelp, Scan, ChevronDown, Eye, EyeOff, KeyRound, Circle, Cloud, Minus, MousePointer2, MoveHorizontal, PaintBucket, PenTool, Printer, Puzzle, Rainbow, Repeat, Spline, Square, SquareDashed, TableProperties, Tag, Trash2, Type, Hexagon, Waves, Waypoints, ZoomIn, ZoomOut } from 'lucide-react'
-import { gridArcOf, viewPlacement, DEFAULT_ANNOTATION_CROP_OFFSET_MM, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, drawDimension, elementsOfKind, geometryAt, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints,  tagLines,
+import { noteHasRefs, noteIn2dView, geometryAt, gridArcOf, viewPlacement, DEFAULT_ANNOTATION_CROP_OFFSET_MM, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, drawDimension, elementsOfKind, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints,  tagLines,
   tagLinkedDetail,
   formatSeeDetailRef, textBlockToSvg, viewportHasTitle, viewportNorthArrow, viewScaleText, viewTitleLook, viewportTitleLayout, viewportTitleShows, cropForWindow, detailItemBounds, documentIndex, orphanedMarkups, markupOwnerWarning, frameForViewport, modelToPaper, organizationOf, paperDeltaToModel, paperWorkingAngleDeg, paperToModel, planReferenceViews, rectangleLines, sceneToSvg, scaleLabel, sheetViewports, viewCrop, viewOnPaper, viewportOnPaper, LOAD_SUMMARY_TEMPLATE, asElementId, blockFieldChoices, cleanSheetTableGraphics, fieldBlockTemplateProblem, gridHeadKey, layoutGridHeads, visibleViewLevelElements, withGridHeadOffset, renderFieldBlock, type AutoPartMarkHit, type FieldBlockSpec, type DrawingItem, type DrawingShape, type ModelState, type NoteLeader, type NoteParagraph, type Primitive, type RunPoint, type TextBlock, type Rect, type Vec2, type ViewElement, type ViewOnPaper, type ViewProps, type ViewFrame, type Viewport, type ViewportTitle, type ViewBackgrounds, type ElementId, type TagSpec, scheduleViewColumns } from '@permitzip/bim-kernel'
 import { distributionEquipment } from '@permitzip/bim-pack-electrical'
@@ -666,13 +666,14 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
   const linkedReference = useLinkedReferenceState()
   const ownDraft = useDraftController()
   const draft = sharedDraft ?? ownDraft
+  const retargeting = drag?.kind === 'grip' && drag.grip.kind === 'leader-tip' && drag.grip.follows
   const draftingSnapActive = isDraftShape(tool) || draft.pending !== null
   const snaps = useMemo<SnapPoint[]>(() => {
-    if (!annotatedView || (tool !== 'dimension' && !dimSelected && !draftingSnapActive)) return []
+    if (!annotatedView || (tool !== 'dimension' && !dimSelected && !retargeting && !draftingSnapActive)) return []
     const own = snapPoints(model, annotatedView, items, toPaperPoint, { serverFeatures: modelEdit?.serverFeatures })
     // A linked model's walls too: dimensions and detail lines snap to linked walls cleanly.
-    return linkedReference.status === 'ready' ? [...own, ...linkedDimensionAnchors(linkedReference.index, model, annotatedView, toPaperPoint)] : own
-  }, [model, annotatedView, items, toPaperPoint, tool, dimSelected, draftingSnapActive, linkedReference, modelEdit?.serverFeatures])
+    return !retargeting && linkedReference.status === 'ready' ? [...own, ...linkedDimensionAnchors(linkedReference.index, model, annotatedView, toPaperPoint)] : own
+  }, [model, annotatedView, items, toPaperPoint, tool, dimSelected, retargeting, draftingSnapActive, linkedReference, modelEdit?.serverFeatures])
   const [hoverSnap, setHoverSnap] = useState<SnapPoint | null>(null)
   const [tagHover, setTagHover] = useState<{ readonly hit: TagTargetHit; readonly head: Vec2; readonly label: string } | null>(null)
   const snapReach = SNAP_REACH_MM / Math.max(zoom, 0.25)
@@ -1829,7 +1830,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
           setActiveSnap(null)
           setDrag({ ...drag, to: at })
         } else {
-          setDrag({ ...drag, to: drag.grip.kind === 'dim-point' ? (nearestSnap(snaps, at, snapReach)?.at ?? at) : drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-text' ? at : draftInput.constrain(at, null).at })
+          setDrag({ ...drag, to: drag.grip.kind === 'dim-point' || retargeting ? (nearestSnap(snaps, at, snapReach)?.at ?? at) : drag.grip.kind === 'dim-offset' || drag.grip.kind === 'dim-text' ? at : draftInput.constrain(at, null).at })
         }
         break
       case 'boundary-edge': {
@@ -2013,7 +2014,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         send(moved.command, moved.label)
         return
       }
-      const command = gripCommand({ model, view: annotatedView, item, grip: d.grip, to: d.to, snap: d.grip.kind === 'dim-point' ? nearestSnap(snaps, d.to, snapReach) : null, toPaper: toPaperPoint, toStored, items, ownerId, idPrefix: newId('grip') })
+      const command = gripCommand({ model, view: annotatedView, item, grip: d.grip, to: d.to, snap: d.grip.kind === 'dim-point' || (d.grip.kind === 'leader-tip' && d.grip.follows) ? nearestSnap(snaps, d.to, snapReach) : null, toPaper: toPaperPoint, toStored, items, ownerId, idPrefix: newId('grip') })
       if (typeof command === 'string') toast(command)
       else if (command)
         send(
@@ -2117,7 +2118,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       if (block && item) {
         const nextOrigin = { x: block.origin.x + dx, y: block.origin.y + dy }
         const movedBlock: TextBlock = { ...block, origin: nextOrigin }
-        const nextLeaders = noteLeadersAfterMove(item, movedBlock, toPaperPoint, toStored)
+        const nextLeaders = noteLeadersAfterMove(noteIn2dView(model, annotatedView, item), movedBlock, toPaperPoint, toStored)
         const hasLeaders = nextLeaders.length > 0
         send(
           {
@@ -2284,13 +2285,14 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     if (!liveBlock) return []
     const item = items.find((i) => i.id === liveBlock.itemId)
     if (!item || item.shape !== 'text') return []
-    const all = [...(item.note?.leader ? [item.note.leader] : []), ...(item.note?.leaders ?? [])]
+    const { note } = noteIn2dView(model, annotatedView, item)
+    const all = [...(note?.leader ? [note.leader] : []), ...(note?.leaders ?? [])]
     if (all.length === 0) return []
     const out: Primitive[] = []
     for (let i = 0; i < all.length; i++) {
       const l = geometryAt(all, i)
       let toP = toPaperPoint(l.to)
-      let elbowP = l.elbow ? toPaperPoint(l.elbow) : undefined
+      let elbowP = l.elbow && !l.route ? toPaperPoint(l.elbow) : undefined
       if (drag?.kind === 'note-move' || drag?.kind === 'note-size') {
         if (elbowP) elbowP = noteAutoShoulderPaper(liveBlock, toP)
       } else if (drag?.kind === 'grip' && drag.id === item.id && drag.grip.index === i) {
@@ -2314,7 +2316,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       out.push(...leaderPrimitives(start, toP, elbowP, l.arrow ?? 'arrow'))
     }
     return out
-  }, [liveBlock, items, toPaperPoint, drag])
+  }, [liveBlock, items, toPaperPoint, drag, model, annotatedView])
 
   /** Live dimension preview while dragging a dimension body, offset grip, or endpoint grip. */
   const liveDimPrims = useMemo<Primitive[]>(() => {
@@ -4068,6 +4070,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
               setTool('select')
               draft.setPending({ kind: 'leader', noteId: selectedItem.id, elbow })
             }}
+            onDetachLeaders={() => send({ type: 'detach_drawing_item_references', itemIds: [selectedItem.id] }, 'detach the note leaders')}
             onLeaders={(leaders) => send({ type: 'move_text_note', itemId: selectedItem.id, leaders }, leaders.length === 0 ? 'remove the leaders' : 'change the leaders')}
             onDelete={() => {
               if (send({ type: 'delete_drawing_item', itemId: selectedItem.id }, 'delete')) setSelection(null)
@@ -4974,10 +4977,12 @@ function ItemProperties({
   onMask,
   onAddLeader,
   onLeaders,
+  onDetachLeaders,
   onDelete,
 }: {
   item: DrawingItem
   onAddLeader: (elbow: boolean) => void
+  onDetachLeaders: () => void
   onLeaders: (leaders: NoteLeader[]) => void
   canEdit: boolean
   blockedReason: string
@@ -5046,6 +5051,11 @@ function ItemProperties({
             <FieldLabel htmlFor="note-mask">Opaque background mask</FieldLabel>
             <Switch id="note-mask" checked={resolved.note.mask === true} disabled={!canEdit} onCheckedChange={onMask} data-testid="note-mask" />
           </Field>
+          {noteHasRefs(item.note) && (
+            <Button variant="outline" size="sm" disabled={!canEdit || Boolean(lockedBy) || editing} onClick={onDetachLeaders}>
+              Detach all leaders from their targets
+            </Button>
+          )}
           <NoteLeaders item={item} canEdit={canEdit} onAdd={onAddLeader} onChange={onLeaders} />
           {fonts === 'fallback' && <span className="text-xs text-warning-800">The note font didn&apos;t load, so the screen uses a look-alike with the same widths. The PDF embeds the real font.</span>}
         </>

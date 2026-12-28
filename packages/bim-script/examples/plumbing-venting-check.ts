@@ -6,7 +6,9 @@
 // (IPC Table 909.1): set `floorDrainArm` past 8 ft and `trap-arm-length` reports it.
 //
 // The lavatory's vent ends open above a small roof. Set `ventTop` below 10 ft and `vent-roof-review`
-// reports a vent pipe that ends open below the roof modeled over it.
+// reports a vent pipe that ends open below the roof modeled over it. A linked model's roof counts too:
+// the check takes the highest roof over the vent. Where only the linked roof's bounds were read, it asks
+// for a look by hand, and it says when linked models were not fully read.
 //
 // `checks.rules` lists the rule ids; `onlyRules` runs those rules and no others, so the check
 // costs what the venting rules cost, on a model of any size.

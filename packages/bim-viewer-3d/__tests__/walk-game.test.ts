@@ -325,6 +325,38 @@ const locked: WalkGame = {
   ],
 };
 
+it("shows what the design keeps shut like anything else, until someone tries it", () => {
+  const { locks: _none, rules: _rules, ...open } = locked;
+  const say = "The door needs 30 in. to open. There is 14 in. to the wall.";
+  const { play, run, tick, last, walk, camera } = walkIn([8, 1.65, 8], [8, 1.65, 0], { ...open, stops: [{ id: "door", part: "oven", interaction: "door", say }] });
+  run.begin("me");
+  tick(0.2);
+  expect(run.prompted(play.current())).toMatchObject({ partId: "oven", action: "Open" });
+  expect(play.use(walk, camera)).toBeNull();
+  tick(0.1);
+  expect(play.play.stateOf("oven", "door")).toBe("Shut");
+  expect(last().said.map(({ text }) => text)).toEqual([say]);
+  expect(last().status.stops).toMatchObject([{ id: "door", foundAtSeconds: expect.any(Number) }]);
+  run.dispose();
+  walk.stop();
+});
+
+it("leaves something light where it is when it can't be brought where it should go, and says why once they try", () => {
+  const say = "The hatch is 20 in. wide. The plate needs 22 in.";
+  const { run, stand, tick, shown, last, walk } = walkIn([7, 1.65, 1.2], [7, 1.65, 5], { ...game, objectives: [{ id: "serve", label: "Serve", role: "server", kind: "bring", at: "table", part: "plate" }, { id: "go", label: "Go", role: "server", kind: "reach", at: "table" }], stops: [{ id: "hatch", part: "plate", say, objectives: ["serve"] }] });
+  run.begin("server");
+  stand([7, 1.65, 1.2], [6.9, 1.2, 0]);
+  tick(0.2);
+  expect(run.facing()).toMatchObject({ partId: "plate", action: "Pick up" });
+  expect(last().said).toEqual([]);
+  expect(run.use()).toBeNull();
+  tick(0.1);
+  expect([shown("plate"), last().status.carrying, last().said.map(({ text }) => text)]).toEqual([true, {}, [say]]);
+  expect(last().status.stops).toMatchObject([{ id: "hatch", foundAtSeconds: expect.any(Number) }]);
+  run.dispose();
+  walk.stop();
+});
+
 it("keeps a locked part shut under the walker's hand, and lets a rule open it and move them", () => {
   const { play, run, tick, last, walk, camera, worn, listeners } = walkIn([8, 1.65, 8], [8, 1.65, 0], locked);
   run.begin("me");

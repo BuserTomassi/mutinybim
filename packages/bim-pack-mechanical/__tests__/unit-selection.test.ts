@@ -42,6 +42,50 @@ const check = (r: UnitSelectionResult, id: SelectionCheck["id"]): SelectionCheck
 const state = (r: UnitSelectionResult, point: string) => r.states.find((s) => s.point === point)!;
 const enthalpy = (r: UnitSelectionResult, point: string): number => enthalpyBtuPerLbFromSI(C(state(r, point).dryBulbF), state(r, point).humidityRatio);
 
+describe("a stage that runs just outside its table's airflows", () => {
+  // Stage 1's table is printed from 1,120 to 1,680 cfm, and stage 2's from 1,600 to 2,400.
+  const runsAt = (first: number, second = 2000) => { const spec = syntheticSpec(); return tablesOf({ ...spec, stages: spec.stages.map((st, i) => ({ ...st, airflowCfm: i === 0 ? first : second })) }); };
+  const at = (first: number, second?: number) => select({ stageFanWatts: [{ stage: 1, watts: 300 }] }, { tables: runsAt(first, second) });
+
+  it("works a low stage with the table's nearest airflow, and says how far out it is", () => {
+    const r = at(1105);
+    const edge = at(1120);
+    const [low] = r.stages;
+    expect(low!.availableTotalBtuh! / edge.stages[0]!.availableTotalBtuh!).toBeCloseTo(1, 2);
+    expect(low!.reason).toBe(
+      "Cooling stage 1: it runs at 1,105 cfm, 1.3% under the lowest airflow in its table. Its capacity is held at the table's 1,120 cfm. That isn't published for its airflow, so it isn't verified. At the change the table prints from there to 1,400 cfm, total would differ by up to 0.2% and sensible by up to 0.2% of total",
+    );
+    expect(r.issues).toContain(`${low!.reason}.`);
+    // The top stage is inside its table, so its checks stand.
+    expect(r.verdict).toBe(edge.verdict);
+    expect(edge.stages[0]).not.toHaveProperty("reason");
+    // Too far out: no capacity, and how far.
+    expect(at(1080).stages[0]).toMatchObject({ availableTotalBtuh: null, reason: "stage 1: airflow 1,080 cfm is outside the published 1,120 to 1,680 cfm, 3.6% under the lowest" });
+  });
+
+  it("never passes a top stage on a held table, and keeps a shortfall a shortfall", () => {
+    expect(at(1400).verdict).toBe("pass");
+    const r = at(1400, 2440);
+    expect(r.verdict).toBe("not_verified");
+    expect(check(r, "cooling_total")).toMatchObject({ status: "not_verified", availableBtuh: expect.any(Number), marginBtuh: expect.any(Number), note: expect.stringContaining("1.7% over the highest airflow in its table") });
+    expect(r.checks.map((c) => c.status)).toEqual(["not_verified", "not_verified", "not_verified"]);
+    const short = select({ roomSensibleBtuh: 90_000 }, { tables: runsAt(1400, 2440) });
+    expect([short.verdict, check(short, "cooling_sensible").status]).toEqual(["fail", "fail"]);
+    expect(short.summary).toContain("held at the table's 2,400 cfm");
+  });
+});
+
+describe("the room humidity limit", () => {
+  it("is called what it is, a number entered, with where it came from", () => {
+    const wet = { roomLatentBtuh: 12_000, maxRoomRelativeHumidity: 0.8 };
+    const note = (over: Partial<UnitSelectionCooling> = {}): string => check(select({ ...wet, ...over }), "cooling_latent").note ?? "";
+    expect(note()).toMatch(/, within the 80% limit entered\.$/);
+    expect(note({ maxRoomRelativeHumiditySource: "owner's questionnaire" })).toMatch(/, within the 80% limit entered, source: owner's questionnaire\.$/);
+    expect(note({ maxRoomRelativeHumidity: 0.505, maxRoomRelativeHumiditySource: "assumed" })).toMatch(/, over the 50\.5% limit entered, source: assumed$/);
+    expect(note()).not.toMatch(/accepted/);
+  });
+});
+
 describe("published reference points", () => {
   it.each([
     [80, { wetBulbC: C(67) }, 67, 0.0112, 31.5],

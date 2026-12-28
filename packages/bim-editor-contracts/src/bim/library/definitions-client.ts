@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { materialRowProblems, visualAssetRowProblems, type MaterialDef, type VisualAssetDef } from "@permitzip/bim-kernel"
+import { contentDigestOf, materialRowProblems, visualAssetRowProblems, type MaterialDef, type PartVisualAsset, type VisualAssetDef } from "@permitzip/bim-kernel"
 import { readAnswer } from "../../read-answer"
 
 /**
@@ -108,4 +108,17 @@ export function uploadLibraryFile(base: string, bytes: Uint8Array, filename: str
 export async function saveLibraryAsset(base: string, scope: string, asset: VisualAssetDef, blobSha256: string): Promise<VisualAssetDef> {
   const saved = await postJson(`${base}/assets`, { scope, blobSha256, asset }, z.looseObject({ asset: assetRow.refine((row) => row.name === asset.name && row.uri === asset.uri) }), "save the asset to the library")
   return saved.asset
+}
+
+/**
+ * A library asset as a part wears it. A file of this library is named by its digest too: the server then keeps a copy
+ * with the model, for everyone who can open it. One this person can't open, or from another address, stays as it is.
+ */
+export async function assetToWear(base: string, { uri, format = "glb" }: Pick<VisualAssetDef, "uri" | "format">): Promise<PartVisualAsset> {
+  const plain = { format, uri }
+  if (format !== "glb" || !uri.startsWith(`${base}/blobs/`) || !globalThis.crypto?.subtle) return plain
+  const answer = await fetch(uri).catch(() => null)
+  if (!answer || answer.status >= 500 || answer.status === 429) throw new Error("Couldn't read this 3D file from the library. Check your connection and try again.")
+  if (!answer.ok) return plain
+  return { ...plain, digest: await contentDigestOf(new Uint8Array(await answer.arrayBuffer()), "sha384") }
 }

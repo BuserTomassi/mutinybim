@@ -5,6 +5,7 @@ import {
   isReadonlyArray,
   outlineAreaMm2,
   segmentWithinOutline,
+  siteLevelOf,
   polygonBounds,
   type BimElement,
   type ModelState,
@@ -345,8 +346,7 @@ export interface BuildingFootprintSummary {
 
 /** The level the site stands on: the first one near project zero, else the lowest. */
 export function groundLevelOf(elements: ModelState["elements"]) {
-  const levels = [...elementsOfKind(elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
-  return levels.find((l) => Math.abs(l.elevationMm) < 500) ?? levels[0];
+  return siteLevelOf([...elementsOfKind(elements, "level")]);
 }
 
 export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, parcel?: readonly Vec2[] | null): {

@@ -13,10 +13,10 @@ const model: ModelState = createShowcaseDemoModel("showcase-s535");
 const mine = new Set<string>(Object.values(RAFTER_PLATES_IDS).flat());
 const [first] = RAFTER_PLATES_IDS.rafters;
 
-const findings = (m: ModelState) => withModelStatePacks(m, () => {
+const findings = (m: ModelState, onlyRules?: readonly string[]) => withModelStatePacks(m, () => {
   const engine = new LintEngine();
   engine.build(m, []);
-  return engine.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.elementIds.some((id) => mine.has(id))).map((f) => `${f.rule}: ${f.message}`);
+  return engine.check({ config: DEFAULT_LINT_CONFIG, ...(onlyRules ? { onlyRules } : {}) }).filter((f) => onlyRules || f.elementIds.some((id) => mine.has(id))).map((f) => `${f.rule}: ${f.message}`);
 });
 
 it("gives each rafter end to the stud the note names", () => {
@@ -75,8 +75,27 @@ it("names the phase that leaves an end of R-2 open, in the check and the load pa
   const { problems } = structuralLoadPath(phased);
   for (const [end, plate, near, far] of [["start", "PL-2", "SL-3", "SL-4"], ["end", "PH-2", "SH-3", "SH-4"]]) {
     expect(said).toContain(`struct.beam_end_unsupported: R-2's ${end} rests on ${plate}, which only ${near} carries in New construction: nothing is under it on the other side within 4'-0"`);
-    expect(problems).toContain(`R-2's ${end} has no support the load path can read in New construction and 2 more phases, but all of its load is given to ${near} and ${far}`);
+    expect(problems).toContain(`R-2's ${end} has no support the load path can read in New construction and 2 more phases, but the only support taken is ${near} and ${far}`);
   }
+});
+
+it("names R-1, not the stud below, for a block nailed to R-1's side, and the stud once the block stands clear", () => {
+  const [rafter, stud] = [model.elements[first], model.elements["s535-stud-low-1"]];
+  if (rafter?.kind !== "beam" || rafter.placement?.kind !== "line" || stud?.kind !== "column" || stud.placement?.kind !== "point") throw new Error("S-535 is not as expected");
+  const IN = 25.4;
+  // A 2x4 along R-1 near midspan, level, and a stud 2 in. short of its start.
+  const block = (clearIn: number) => {
+    const [x, y, topMm] = [rafter.start.x + (1.5 + clearIn) * IN, rafter.start.y + 40 * IN, 112 * IN];
+    const [start, end] = [{ x, y }, { x, y: y + 12 * IN }];
+    const position = { x, y: y + 0.75 * IN };
+    return findings({ ...model, elements: {
+      ...model.elements,
+      "bk-1": { ...rafter, id: "bk-1", start, end, widthMm: 1.5 * IN, depthMm: 3.5 * IN, values: { ...rafter.values, mark: "BK-1" }, placement: { ...rafter.placement, start, end, startOffsetMm: topMm, endOffsetMm: topMm } },
+      "st-9": { ...stud, id: "st-9", position, height: topMm - 5 * IN, values: { ...stud.values, mark: "ST-9" }, placement: { ...stud.placement, position } },
+    } } as unknown as ModelState, ["struct.bearing_length", "struct.beam_end_unsupported"]).filter((f) => f.includes("BK-1") && f.includes("start"));
+  };
+  expect(block(0)).toEqual(['struct.beam_end_unsupported: BK-1 has no verified support at its start. Candidate member R-1 is at its side. The load path takes ST-9, 1.5" away, as its support.']);
+  expect(block(2)).toEqual(['struct.bearing_length: BK-1 is 1.5" above ST-9 at its start: the load path takes it as the support, but nothing carries it']);
 });
 
 it("prints S-535 with its marks and no layout finding", () => {

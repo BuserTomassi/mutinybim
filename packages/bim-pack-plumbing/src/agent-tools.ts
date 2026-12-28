@@ -7,6 +7,7 @@
  * schemas are frozen.
  */
 import { reviewIndirectWaste } from "./drainage/discharge-review";
+import { reviewRoofDrainage } from "./drainage/roof-review";
 import type { PackReadScope } from "@permitzip/bim-kernel/packs";
 import { z } from "zod";
 import { IFGC_EDITIONS, IPC_EDITIONS } from "@permitzip/bim-calc";
@@ -194,6 +195,7 @@ export function plumbingCatalog(model: ModelState) {
 
 export const PLUMBING_PACK_READS: readonly PlumbingPackRead[] = [
   { id: "plumbing.review_indirect_waste", label: "Review indirect waste discharge", run: reviewIndirectWaste },
+  { id: "plumbing.review_roof_drainage", label: "Review a roof's drains and overflow", run: reviewRoofDrainage },
   { id: "bim_plumbing_catalog", label: "Pipe types, pipe systems' looks and sizing", run: (model) => ({ ...plumbingCatalog(model), ...stacksRead(model) }) },
 ];
 

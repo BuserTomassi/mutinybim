@@ -9,6 +9,7 @@ import type { RenderedBlock } from "./types";
 import { renderKeynotesTable } from "../annotation/keynotes";
 import { renderLegendTable } from "../drawing/legend-block";
 import { renderSpecSheetBlock } from "../drawing/spec-sheet";
+import { renderPcfLineworkBlock } from "../coordination/pcf-reference";
 import type { RecordSetTableSpec } from "../drawing/record-set-format";
 
 /**
@@ -59,6 +60,7 @@ export function renderTableBlockWithRecords(renderRecordSetTable: RecordSetRende
   if (table.kind === "keynotes") return renderKeynotesTable(model, table);
   if (table.kind === "legend") return renderLegendTable(model, table);
   if (table.kind === "spec_sheet") return renderSpecSheetBlock(table);
+  if (table.kind === "pcf_linework") return renderPcfLineworkBlock(model, table);
   if (table.kind === "record_set") return renderRecordSetTable(model as Pick<ModelState, "elements" | "connections"> & Partial<ModelState>, table);
   const def = tableDef(table.kind);
   if (def) return def.render(model, table);
@@ -72,6 +74,7 @@ export function blockTableTitle(kind: BlockTableKind): string {
   if (kind === "keynotes") return "KEYNOTES";
   if (kind === "legend") return "LEGEND";
   if (kind === "spec_sheet") return "SPECIFICATIONS";
+  if (kind === "pcf_linework") return "PCF REFERENCE LINEWORK";
   if (kind === "record_set") return "RECORD SET CHECK";
   return tableDef(kind)?.title ?? kind.toUpperCase();
 }

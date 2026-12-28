@@ -12,6 +12,9 @@ export const GUEST_CLOSED = 4410;
 /** What a guest's page asks for one mesh file with. */
 export const shapeAsked = z.strictObject({ session: walkKey, digest: z.string().max(200) });
 
+/** What a guest's page asks for the people to walk as with. Without an id: who there are. With `file`: the file that one is drawn from. */
+export const personAsked = z.strictObject({ session: walkKey, id: z.string().min(1).max(200).optional(), file: z.boolean().optional() });
+
 export const joined = z.looseObject({ session: walkKey, expires: z.number() });
 export const linkStatus = z.looseObject({
   active: z.looseObject({

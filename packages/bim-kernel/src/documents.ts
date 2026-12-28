@@ -311,6 +311,9 @@ export const VIEW_GRID_HEADS_FEATURE = "views:grid_heads";
 /** Peers that store and draw cut walls, slabs and roofs by material (`ViewProps.cutFill`). */
 export const VIEW_CUT_FILL_FEATURE = "views:cut_fill";
 
+/** Peers that store and draw what runs on past a section's cut inside the bodies it cuts (`ViewProps.embeddedBeyond`). */
+export const VIEW_EMBEDDED_BEYOND_FEATURE = "views:embedded_beyond";
+
 /** Peers whose plans store and draw furniture and casework footprints (`ViewProps.componentFootprints`, an add-on's record). */
 export const VIEW_COMPONENT_FOOTPRINTS_FEATURE = "views:component_footprints";
 
@@ -346,7 +349,7 @@ export const VIEW_TEMPLATES_FEATURE = "views:templates";
  * Property groups a `view_template` can control and lock across all bound views.
  * - `view_range`: `cutHeightMm`, `viewTopMm`, `viewTopRef`, `viewBottomMm`, `viewDepthMm`, `showFloorUnderlay`
  * - `category_overrides`: `categoryOverrides`, `hiddenCategories`, `hiddenDraftingCategories`, `lineWeights`
- * - `detail_level`: `detailLevel`, `scale`, `symbolScale`, `showLineCodes`, `offsetStackedRuns`, `stackedRunSpacingMm`, `stackedRunCallout`, `cutPattern`, `cutFill`
+ * - `detail_level`: `detailLevel`, `scale`, `symbolScale`, `showLineCodes`, `offsetStackedRuns`, `stackedRunSpacingMm`, `stackedRunCallout`, `cutPattern`, `cutFill`, `embeddedBeyond`, `graphicStyleSetId`
  * - `visual_style`: `visualStyle`, `surfaceColors`, `showHiddenLines`, `hiddenLineCategories`, `atmosphere`, `siteImagery`
  * - `discipline`: `discipline`, `browserGroup`, `showReferenceDisciplines`
  * - `annotations`: `hideDeviceMarks`, `showClearanceLabels`
@@ -367,7 +370,7 @@ export type ViewTemplateLockKey = (typeof VIEW_TEMPLATE_LOCK_KEYS)[number];
 export const VIEW_TEMPLATE_LOCK_GROUP_KEYS: Readonly<Record<ViewTemplateLockKey, readonly (keyof ViewProps)[]>> = {
   view_range: ["cutHeightMm", "viewTopMm", "viewTopRef", "viewBottomMm", "viewDepthMm", "showFloorUnderlay"],
   category_overrides: ["categoryOverrides", "hiddenCategories", "hiddenDraftingCategories", "lineWeights"],
-  detail_level: ["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "stackedRunSpacingMm", "stackedRunCallout", "cutPattern", "cutFill"],
+  detail_level: ["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "stackedRunSpacingMm", "stackedRunCallout", "cutPattern", "cutFill", "embeddedBeyond", "graphicStyleSetId"],
   visual_style: ["visualStyle", "surfaceColors", "showHiddenLines", "hiddenLineCategories", "atmosphere", "siteImagery"],
   discipline: ["discipline", "browserGroup", "showReferenceDisciplines"],
   annotations: ["hideDeviceMarks", "showClearanceLabels", "gridHeads", "gridHeadOffsetsMm"],
@@ -448,6 +451,8 @@ export const KNOWN_VIEW_TEMPLATE_KERNEL_KEYS: ReadonlySet<string> = new Set([
   "categoryOverrides",
   "cutPattern",
   "cutFill",
+  "embeddedBeyond",
+  "graphicStyleSetId",
   "section",
   "profile",
   "chart",
@@ -542,6 +547,30 @@ export function resolveViewProps(
     }
   }
   return { props: next as ViewProps, template: tpl, lockedGroups: locked };
+}
+
+/** Where a view setting's effective value came from: the bound template, the view's own props, or nowhere (the built-in default). */
+export type ViewPropSource = "template" | "view" | "default";
+
+/**
+ * Says whether a setting was authored, and by whom. `resolveViewProps` returns merged values, so a stored
+ * `cutPattern: "cross"` and a missing one look the same afterward; this keeps them apart. A locked template group
+ * wins only for keys the template actually sets, exactly as `resolveViewProps` copies them.
+ */
+export function viewPropSource(
+  elements: Readonly<Record<string, BimElement>>,
+  view: Pick<ViewElement, "props">,
+  key: keyof ViewProps,
+): ViewPropSource {
+  const { template, lockedGroups } = resolveViewProps(elements, view);
+  if (template) {
+    const tp = template.props as Readonly<Record<string, unknown>>;
+    for (const group of lockedGroups) {
+      if (group === "pack_props") continue;
+      if (VIEW_TEMPLATE_LOCK_GROUP_KEYS[group].includes(key) && tp[key] !== undefined) return "template";
+    }
+  }
+  return (view.props as Readonly<Record<string, unknown>> | undefined)?.[key] !== undefined ? "view" : "default";
 }
 
 /**
@@ -738,6 +767,17 @@ export interface ViewProps extends ViewGraphicsHints {
   readonly cutPattern?: CutPattern;
   /** Sections and elevations: how cut walls, slabs and roofs are filled, at fine detail and 1:50 or larger (`drawing/cut-materials.ts`). Absent: solid. */
   readonly cutFill?: CutFill;
+  /**
+   * Sections: outline what is set inside the bodies the cut goes through (`ObjectClass.embedded`) where it runs on past the
+   * cut, as far as the view looks, at medium or fine detail and 1:32 or larger. What the cut itself goes through draws either way. Absent: off.
+   */
+  readonly embeddedBeyond?: boolean;
+  /**
+   * Opt in to a graphic style set (`graphic_style_set` organization id). Only elements the set's bindings name by
+   * identity are restyled; everything else draws as it always did. Absent: no styles, the existing drawing path.
+   * Carried by view templates in the `detail_level` group, like `cutPattern`.
+   */
+  readonly graphicStyleSetId?: string;
   readonly section?: SectionCut;
   /** Profile views only: station-elevation plot definition and differential H:V scales. */
   readonly profile?: ProfileViewSpec;
@@ -981,6 +1021,8 @@ export interface DrawingItem {
   readonly ccw?: boolean;
   /** Regions: a hatch or solid fill, or a masking region. */
   readonly fill?: RegionFill;
+  /** Organization id of a `graphic_style` this item draws with. Its own fields above still win. Absent: no style. */
+  readonly styleRef?: string;
   /** Detail components (point: insertion) and repeating details (points: start, end). */
   readonly component?: ComponentPlacement;
   /** Insulation batts: thickness (points: start, end). */

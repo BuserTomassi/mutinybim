@@ -164,6 +164,7 @@ describe("Showcase M-305: HVAC systems in the energy model", () => {
     expect(outdoorAir.fromVentilationCalc).toBeLessThanOrEqual(roomOfZone.size);
     expect(outdoorAir.totalCfm).toBeGreaterThan(0);
     const note = JSON.stringify(model.elements[HVAC_ZONES_NOTE]);
+    expect(note).toContain("Compare saved runs in compare-design-day-runs.");
     expect(note).toContain("LOADS FROM A NATIVE ENERGYPLUS RUN");
     expect(note).toContain(`Outdoor air: ${outdoorAir.fromVentilationCalc} of ${roomOfZone.size} room zones take the governing ventilation result (Voz)`);
     expect(note).toContain(`${outdoorAir.totalCfm.toLocaleString("en-US")} cfm in all`);

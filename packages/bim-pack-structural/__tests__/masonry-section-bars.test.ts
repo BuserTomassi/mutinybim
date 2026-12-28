@@ -5,7 +5,7 @@
  * where they are laid. The cut's one fill hid them.
  */
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { buildViewScene, type ModelState, type SectionGraphicsContext } from "@permitzip/bim-kernel";
+import { buildViewPickIndex, buildViewScene, commandSchema, executeCommand, pickAt, withUpgradePolicy, type ModelState, type SectionGraphicsContext, type ViewElement } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { building, documents, structural, units, type MasonryWallSpec } from "@permitzip/bim-script";
 import { masonrySectionBars } from "../src/masonry/masonry-section-bars";
@@ -83,5 +83,30 @@ describe("bars in a section through masonry", () => {
     expect(shapes(askew, [T + 40, -20], [T + 100, 40])).toEqual([]);
     const precast = await cut(...ACROSS, { lintel: { type: "precast", courses: 2, bearingIn: 7.625, product: "Synthetic lintel", source: "Synthetic" } });
     expect(shapes(precast, ...ACROSS).filter((s) => s.z[1] < 110)).toEqual([]);
+  });
+
+  it("prints a bar once where one is also modeled, and a modeled bar of its own where none is laid", async () => {
+    const m = await cut(...ACROSS);
+    const laid = read(m.model, m.set).bars.find((b) => b.role === "lintel");
+    if (!laid) throw new Error("no lintel bar");
+    const [v, z] = [(laid.v0 + laid.v1) / 2, (laid.z0 + laid.z1) / 2];
+    const withBar = (dz: number): Made => {
+      const made = withUpgradePolicy(() => true, () => executeCommand(m.model, commandSchema.parse({ type: "create_element", elementId: "modeled", levelId: Object.values(m.model.elements).find((el) => el.kind === "level")?.id, kind: "component", category: "rebar", classId: "struct.rebar", placement: { kind: "point", position: { x: (T + 70) * 25.4, y: T * 25.4 + v } }, baseOffsetMm: z + dz, size: { widthMm: 600, depthMm: laid.z1 - laid.z0 } })));
+      if (!made.ok) throw new Error(made.error.message);
+      return { ...m, model: made.model };
+    };
+    const { primitives } = withModelStatePacks(m.model, () => buildViewScene(m.model, m.view).scene);
+    const again = withBar(0);
+    expect(withModelStatePacks(again.model, () => buildViewScene(again.model, again.view).scene.primitives)).toEqual(primitives);
+    expect(drawn(withBar(3 * 25.4)).bars).toBeGreaterThan(drawn(m).bars);
+    // A click there finds the wall whose own bar prints, and the modeled bar where that one prints.
+    const hit = (made: Made, dz: number) => withModelStatePacks(made.model, () => {
+      const view = made.model.elements[made.view] as ViewElement;
+      const index = buildViewPickIndex(made.model, view);
+      const { u, v: up } = index.mapping.toDrawing({ x: (T + 70) * 25.4, y: T * 25.4 + v, z: z + dz });
+      return pickAt(index, { x: u, y: up }, 0)[0];
+    });
+    expect(hit(again, 0)).not.toBe("modeled");
+    expect(hit(withBar(3 * 25.4), 3 * 25.4)).toBe("modeled");
   });
 });

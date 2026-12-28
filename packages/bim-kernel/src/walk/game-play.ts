@@ -12,6 +12,7 @@ import { DEFAULT_WALK_CHASE_NEAR_MM, DEFAULT_WALK_LOOK_SECONDS, WalkChaser } fro
 import {
   DEFAULT_NPC_SPEED_MM_PER_SEC, DEFAULT_WALK_FOLLOW_MM, isKnownObjective, isWalkMove, walkOnlyShows,
   type WalkActivity, type WalkChase, type WalkGame, type WalkGameObjective, type WalkGamePenalty, type WalkMove, type WalkRole,
+  type WalkStop,
 } from "./game";
 import { WalkNearWatch } from "./near";
 import { walkCheckpointReached, walkDistanceMm } from "./place";
@@ -113,8 +114,8 @@ export interface WalkGameObjectiveStatus {
   readonly id: string;
   readonly role: string;
   readonly label: string;
-  /** waiting: something before it isn't done. */
-  readonly state: "waiting" | "open" | "done";
+  /** waiting: something before it isn't done. stopped: someone found it can't be, by one of the game's `stops`. */
+  readonly state: "waiting" | "open" | "done" | "stopped";
   readonly late: boolean;
   /** How much of a `stay` is done, 0 to 1. */
   readonly progress: number;
@@ -149,6 +150,10 @@ export interface WalkGameStatus {
   readonly objectives: readonly WalkGameObjectiveStatus[];
   readonly roles: readonly WalkGameRoleReport[];
   readonly penalties: readonly { readonly id: string; readonly label: string; readonly points: number; readonly times: number }[];
+  /** In a game with several ways to win it, how each stands. */
+  readonly ways?: readonly { readonly id: string; readonly label: string; readonly state: "open" | "done" | "stopped" }[];
+  /** What the design is known to keep people from doing, and when someone found it. Null: nobody tried it. */
+  readonly stops?: readonly (Omit<WalkStop, "objectives"> & { readonly foundAtSeconds: number | null })[];
   /** What each person carries, by who they are in the play. */
   readonly carrying: Readonly<Record<string, string>>;
   /** Each person's own score and counters, for a game that keeps them apart. */
@@ -201,6 +206,8 @@ interface Task {
   openedBy?: Press | undefined;
   doneAt: number | null;
   late: boolean;
+  /** Someone found that it can't be done. */
+  stopped: boolean;
   stayed: number;
   /** When someone last added to `stayed`: two people there at once are no faster. */
   stayedAt: number;
@@ -393,6 +400,12 @@ export class WalkGamePlay {
   private elapsed = 0;
   private left: number;
   private lastDoneAt = 0;
+  /** The game's stops someone has found, and when. */
+  private readonly found = new Map<string, number>();
+  /** What each way to win needs, by place in `tasks`. */
+  private readonly ways: readonly (readonly number[])[];
+  /** How it comes out, once nothing more counts. */
+  private outcome: "complete" | "lost" | null = null;
   private version = 0;
   private busy = false;
   private steps = 0;
@@ -456,8 +469,9 @@ export class WalkGamePlay {
     if (this.looks) bound.sight.prepare();
 
     this.left = objectives.length;
-    this.tasks = objectives.map((spec) => ({ spec, ...this.placed(spec), then: [], before: [], waitingFor: 0, openedAt: null, doneAt: null, late: false, stayed: 0, stayedAt: -1 }));
+    this.tasks = objectives.map((spec) => ({ spec, ...this.placed(spec), then: [], before: [], waitingFor: 0, openedAt: null, doneAt: null, late: false, stopped: false, stayed: 0, stayedAt: -1 }));
     const byId = new Map(objectives.map((o, i) => [o.id, i]));
+    this.ways = (game.ways ?? []).map((way) => way.objectives.flatMap((id) => byId.get(id) ?? []));
     const lastOf = new Map<string, number>();
     this.tasks.forEach((task, i) => {
       const { spec } = task;
@@ -710,10 +724,30 @@ export class WalkGamePlay {
     return carryRefusal(this.game.carries, this.loadsOf(role), item);
   }
 
-  /** Whether this goes with what they have. People and the computer's people carry the same. */
+  /** Whether they can take this with what they have. People and the computer's people carry the same. */
   private canCarry(role: Role, part: string): boolean {
     const item = this.items.get(part);
-    return item !== undefined && this.refuses(role, item) === null;
+    return item !== undefined && this.refuses(role, item) === null && this.stopOnTaking(role.id, item.partId) === null;
+  }
+
+  /** What is known to keep them from picking this up, while nobody found it. The computer's people go and try it once, as a person would. */
+  private keptDown(role: Role, part: string): WalkStop | null {
+    const { carries } = this.game, item = this.items.get(part);
+    if (!item) return null;
+    const stop = this.stopOnTaking(role.id, item.partId) ?? (carries && carryRefusal(carries, [], item) ? this.stopOf(item.partId, undefined) : null);
+    return stop && !this.found.has(stop.id) ? stop : null;
+  }
+
+  /** What keeps this from being picked up however little it weighs: nobody can bring it where it should go. Null when they have somewhere else to bring it, now or later. */
+  stopOnTaking(roleId: string, partId: string): WalkStop | null {
+    if (!this.playing()) return null;
+    const brings = (i: number) => { const spec = this.tasks[i]?.spec; return spec && isKnownObjective(spec) && spec.kind === "bring" && this.bound.parts.get(spec.part) === partId ? spec : null; };
+    const stops = (this.game.stops ?? []).filter((stop) => stop.checked !== false && stop.interaction === undefined && this.bound.parts.get(stop.part) === partId &&
+      this.tasks.some((_, i) => stop.objectives?.includes(brings(i)?.id ?? "")));
+    if (stops.length === 0) return null;
+    const cast = this.roles.get(roleId)?.cast.spec.id;
+    if (this.tasks.some(({ spec, stopped, doneAt }, i) => spec.role === cast && !stopped && doneAt === null && brings(i) && !this.keeps(spec.id))) return null;
+    return stops.find(({ id }) => !this.found.has(id)) ?? stops[0] ?? null;
   }
 
   /** The nearest item they reach that is `wanted`, by whether they can take it with what they have. */
@@ -749,16 +783,18 @@ export class WalkGamePlay {
     if (role && !role.npc && at && (role.at === null || walkDistanceMm(role.at, at) <= WALK_GAME_PICK_UP_MM)) role.at = at;
   }
 
-  /** A person picks up the nearest thing they can reach, or `partId` when they can reach that. False when there is none. `at`: where they stood. */
+  /** A person picks up the nearest thing they can reach, or `partId` when they can reach that. False when there is none, or a stop keeps it there, which they find by trying. `at`: where they stood. */
   pickUp(roleId: string, partId?: string, at?: RunPoint): boolean {
     this.goOn();
     const role = this.roles.get(roleId);
     this.stood(role, at);
     const found = this.nearestItem(role, (item) => partId === undefined || item.partId === partId);
     if (!found || !role) return false;
-    this.take(role, found.part, this.elapsed);
+    const stop = this.stopOnTaking(role.id, found.partId);
+    if (stop) this.find(stop);
+    else this.take(role, found.part, this.elapsed);
     this.settle();
-    return true;
+    return !stop;
   }
 
   /** The open objective that what this person carries would do if they set it down here. */
@@ -790,9 +826,72 @@ export class WalkGamePlay {
     return true;
   }
 
+  /** What is known to stop this. `interaction` absent: picking it up, or standing it somewhere. `roleId`: who would do it. Something they are to do with it that nothing stops comes first. */
+  stopOf(partId: string, interaction: string | undefined, roleId?: string): WalkStop | null {
+    if (!this.playing()) return null;
+    const stops = (this.game.stops ?? []).filter((stop) => stop.checked !== false && stop.interaction === interaction && this.bound.parts.get(stop.part) === partId);
+    if (stops.length === 0) return null;
+    const open = [...this.roles.get(roleId ?? "")?.cast.open ?? []].flatMap((i) => this.tasks[i]?.spec ?? []);
+    if (interaction !== undefined && stops.every((stop) => stop.objectives?.length) && open.some((spec) =>
+      isKnownObjective(spec) && spec.kind === "use" && spec.interaction === interaction && this.bound.parts.get(spec.part) === partId && !this.keeps(spec.id))) return null;
+    // Of several, the one they are at, then one nobody has found.
+    const fresh = stops.filter(({ id }) => !this.found.has(id));
+    return fresh.find(({ objectives }) => open.some(({ id }) => objectives?.includes(id))) ?? fresh[0] ?? stops[0] ?? null;
+  }
+
+  /** What is known to keep anyone from doing this objective, found or not. */
+  private keeps(objective: string): WalkStop | undefined {
+    return this.game.stops?.find((stop) => stop.checked !== false && stop.objectives?.includes(objective));
+  }
+
+  /** Someone tried it and couldn't. False: nothing is known to stop it. */
+  tried(partId: string, interaction?: string, roleId?: string): boolean {
+    this.goOn();
+    const stop = this.stopOf(partId, interaction, roleId);
+    if (!stop) return false;
+    this.find(stop);
+    this.settle();
+    return true;
+  }
+
+  private find({ id, objectives = [] }: WalkStop): void {
+    if (this.found.has(id)) return;
+    this.found.set(id, this.elapsed);
+    this.version++;
+    this.stop(objectives);
+    this.comesOut();
+  }
+
+  /** These can't be done, nor anything that waits for them. */
+  private stop(objectives: readonly string[]): void {
+    const next = this.tasks.flatMap(({ spec }, i) => (objectives.includes(spec.id) ? [i] : []));
+    for (let i = next.pop(); i !== undefined; i = next.pop()) {
+      const task = this.tasks[i];
+      if (!task || task.stopped || task.doneAt !== null) continue;
+      task.stopped = true;
+      this.casts.get(task.spec.role)?.open.delete(i);
+      next.push(...task.then);
+    }
+  }
+
+  private wayState(way: readonly number[]): "open" | "done" | "stopped" {
+    if (way.every((i) => this.tasks[i]?.doneAt !== null)) return "done";
+    return way.some((i) => this.tasks[i]?.stopped) ? "stopped" : "open";
+  }
+
+  /** Won once everything on one way is done. Lost once no way can be, and everything that was left to try has been. */
+  private comesOut(): void {
+    const ways = this.ways.length > 0 ? this.ways : [this.tasks.map((_, i) => i)];
+    const states = this.tasks.length === 0 ? [] : ways.map((way) => this.wayState(way));
+    const trying = this.tasks.some(({ openedAt, doneAt, stopped }) => openedAt !== null && doneAt === null && !stopped);
+    this.outcome = states.includes("done") ? "complete" : states.length > 0 && states.every((state) => state === "stopped") && !trying ? "lost" : null;
+  }
+
   /** Why this role can't use a part by hand now, in the game's words; null when they can. Ask before the part moves. */
   refusal(roleId: string, partId: string, interactionId: string): string | null {
     if (!this.playing()) return null;
+    const stop = this.stopOf(partId, interactionId, roleId);
+    if (stop) return stop.say;
     for (const lock of this.game.locks ?? []) {
       if (this.bound.parts.get(lock.part) !== partId || (lock.interaction !== undefined && lock.interaction !== interactionId)) continue;
       if (!walkHolds(lock.if, { kind: "used", role: roleId, part: lock.part, interaction: interactionId }, this.now)) return lock.say ?? WALK_LOCKED;
@@ -900,9 +999,9 @@ export class WalkGamePlay {
       score: this.total(WALK_SCORE),
       elapsedSeconds: this.elapsed,
       secondsLeft: limit === undefined ? null : Math.max(0, limit - this.elapsed),
-      objectives: this.tasks.map(({ spec, openedAt, doneAt, late, stayed, stuck }) => ({
+      objectives: this.tasks.map(({ spec, openedAt, doneAt, late, stopped, stayed, stuck }) => ({
         id: spec.id, role: spec.role, label: spec.label, late,
-        state: doneAt !== null ? "done" : openedAt !== null ? "open" : "waiting",
+        state: doneAt !== null ? "done" : stopped ? "stopped" : openedAt !== null ? "open" : "waiting",
         progress: doneAt !== null ? 1 : isKnownObjective(spec) && spec.kind === "stay" ? stayed / spec.seconds : 0,
         openedAtSeconds: openedAt, doneAtSeconds: doneAt,
         ...(stuck !== null && doneAt === null ? { stuck } : {}),
@@ -911,6 +1010,8 @@ export class WalkGamePlay {
         id: cast.spec.id, name: cast.spec.name, npc: this.seatsOf(cast).every((r) => r.npc),
         walkedMm: cast.walkedMm, walkingSeconds: cast.walking, workingSeconds: cast.working, waitingSeconds: cast.waiting, done: cast.done, objectives: cast.total,
       })),
+      ...(this.game.ways ? { ways: this.game.ways.map(({ id, label }, i) => ({ id, label, state: this.wayState(this.ways[i] ?? []) })) } : {}),
+      ...(this.game.stops ? { stops: this.game.stops.map(({ objectives: _keeps, ...stop }) => ({ ...stop, foundAtSeconds: this.found.get(stop.id) ?? null })) } : {}),
       penalties: this.penalties.map(({ id, label, points }, i) => ({ id, label, points, times: this.penaltyTimes[i] ?? 0 })),
       carrying: Object.fromEntries([...this.roles.values()].flatMap((r) => (r.npc || r.carrying.length === 0 ? [] : [[r.id, this.loadsOf(r).map(({ name }) => name).join(", ")]]))),
       counters: (this.game.counters ?? []).map(({ id, label }) => ({ id, ...(label !== undefined ? { label } : {}), value: this.total(id) })),
@@ -960,6 +1061,7 @@ export class WalkGamePlay {
       const { at: spot, ...set } = event;
       say([rule, hundredths(at), { ...set, ...(spot ? { x: Math.round(spot.x), y: Math.round(spot.y), z: Math.round(spot.z) } : {}) }], "waits", String(n));
     }
+    for (const [id, at] of this.found) say(hundredths(at), "stop", id);
     this.penalties.forEach(({ id }, i) => { if (this.penaltyTimes[i]) say(this.penaltyTimes[i] ?? 0, "penalty", id); });
     for (const [part, interaction] of this.sentParts.values()) {
       const is = this.toSend.get(`${part}:${interaction}`) ?? this.now.reading(part, interaction) ?? this.now.state(part, interaction);
@@ -1076,17 +1178,20 @@ export class WalkGamePlay {
       cast.done = 0;
     }
     this.lastDoneAt = 0;
+    for (const task of this.tasks) task.stopped = false;
+    this.stop((this.game.stops ?? []).flatMap(({ id, checked, objectives = [] }) => (checked !== false && this.found.has(id) ? objectives : [])));
     this.tasks.forEach((task, i) => {
       const cast = this.casts.get(task.spec.role);
       task.waitingFor = task.before.filter((n) => this.tasks[n]?.doneAt === null).length;
       if (task.doneAt === null) {
         this.left++;
-        if (task.openedAt !== null) cast?.open.add(i);
+        if (task.openedAt !== null && !task.stopped) cast?.open.add(i);
       } else {
         if (cast) cast.done++;
         this.lastDoneAt = Math.max(this.lastDoneAt, task.doneAt);
       }
     });
+    this.comesOut();
   }
 
   /** Stand one entry where it is told, or as the game starts it when it is gone. */
@@ -1109,6 +1214,12 @@ export class WalkGamePlay {
         const done = is !== null && is[1] >= 0;
         if (done && task.doneAt === null) this.effects.push({ type: "done", role: task.spec.role, objectiveId: name, points: 0, late: is[2] === 1 });
         Object.assign(task, { openedAt: is ? is[0] : null, doneAt: done ? is[1] : null, late: is?.[2] === 1, stayed: is?.[3] ?? 0, stayedAt: -1, openedBy: undefined });
+        return;
+      }
+      case "stop": {
+        const at = read("stop");
+        if (at === null || !this.game.stops?.some(({ id, checked }) => id === name && checked !== false)) this.found.delete(name);
+        else this.found.set(name, at);
         return;
       }
       case "counter": {
@@ -1411,9 +1522,9 @@ export class WalkGamePlay {
     }
   }
 
-  /** Every objective is done, so nothing more counts but what that sets off. */
+  /** Every objective is done or can't be, so nothing more counts but what that sets off. */
   private over(): boolean {
-    return !this.playing() || (this.left === 0 && this.tasks.length > 0);
+    return !this.playing() || this.outcome !== null || (this.left === 0 && this.tasks.length > 0);
   }
 
   private drain(): void {
@@ -1439,7 +1550,9 @@ export class WalkGamePlay {
       }
     }
     this.queue.length = 0;
-    if (this.playing() && this.over()) this.win(this.lastDoneAt);
+    if (!this.playing() || !this.over()) return;
+    if (this.outcome === "lost") this.end("lost");
+    else this.win(this.lastDoneAt);
   }
 
   /** Do one thing a rule or an NPC's list says. A name with nothing behind it does nothing. */
@@ -1606,7 +1719,7 @@ export class WalkGamePlay {
   private open(i: number, at: number, press?: Press): void {
     const task = this.tasks[i];
     const cast = task && this.casts.get(task.spec.role);
-    if (!task || !cast) return;
+    if (!task || !cast || task.stopped) return;
     task.openedAt = at;
     task.openedBy = press;
     cast.open.add(i);
@@ -1614,7 +1727,7 @@ export class WalkGamePlay {
     const { spec } = task;
     // A person who got ahead (the door already open, the thing already there) isn't asked to undo it and do it again.
     if (!isKnownObjective(spec) || this.seatsOf(cast).every((r) => r.npc)) return;
-    if (spec.kind === "use" && spec.state !== undefined && this.now.state(spec.part, spec.interaction) === spec.state) this.finish(i, at);
+    if (spec.kind === "use" && spec.state !== undefined && !this.keeps(spec.id) && this.now.state(spec.part, spec.interaction) === spec.state) this.finish(i, at);
     else if (spec.kind === "bring") {
       const there = this.itemAt(spec.part);
       if (there && task.area && inArea(task.area, there)) this.finish(i, at);
@@ -1625,7 +1738,7 @@ export class WalkGamePlay {
   private finish(i: number, at: number, press?: Press, by?: string): void {
     const task = this.tasks[i];
     const cast = task && this.casts.get(task.spec.role);
-    if (!task || !cast || task.doneAt !== null || task.openedAt === null) return;
+    if (!task || !cast || task.doneAt !== null || task.openedAt === null || task.stopped) return;
     const { spec } = task;
     task.doneAt = at;
     task.late = spec.withinSeconds !== undefined && at - task.openedAt > spec.withinSeconds;
@@ -1643,6 +1756,7 @@ export class WalkGamePlay {
       const waiting = this.tasks[next];
       if (waiting && --waiting.waitingFor === 0) this.open(next, at, press);
     }
+    if (this.ways.length > 0 || this.found.size > 0) this.comesOut();
   }
 
   private win(at: number): void {
@@ -1673,20 +1787,22 @@ export class WalkGamePlay {
     if (role.npc || !worked) return;
     const i = [...role.cast.open].sort((a, b) => a - b).find((n) => {
       const spec = this.tasks[n]?.spec;
-      return spec && isKnownObjective(spec) && spec.kind === "use" && spec.interaction === interactionId && names.includes(spec.part) && (spec.state === undefined || spec.state === state);
+      return spec && isKnownObjective(spec) && spec.kind === "use" && spec.interaction === interactionId && names.includes(spec.part) && (spec.state === undefined || spec.state === state) && !this.keeps(spec.id);
     });
     if (i !== undefined) this.finish(i, at, press, role.id);
   }
 
-  /** Someone the game walks uses a part by hand. Null when it moved, otherwise why not. */
-  private useByHand(role: Role, use: { readonly part: string; readonly interaction: string; readonly state?: string }, at: number): string | null {
+  /** Someone the game walks uses a part by hand, for `objective` when that is what they came to do. Null when it moved, otherwise why not. */
+  private useByHand(role: Role, use: { readonly part: string; readonly interaction: string; readonly state?: string }, at: number, objective?: string): string | null {
     const partId = this.bound.parts.get(use.part);
     if (partId === undefined) return `this model has nothing for "${use.part}"`;
     const press: Press = { element: partId, use: use.interaction };
     this.pressing = press;
     this.sentParts.set(`${use.part}:${use.interaction}`, [use.part, use.interaction]);
     this.toSend.delete(`${use.part}:${use.interaction}`);
-    const refused = this.refusal(role.id, partId, use.interaction) ?? this.parts.send(partId, use.interaction, use.state, true);
+    const stop = (objective === undefined ? undefined : this.keeps(objective)) ?? this.stopOf(partId, use.interaction, role.id);
+    if (stop) this.find(stop);
+    const refused = stop?.say ?? this.refusal(role.id, partId, use.interaction) ?? this.parts.send(partId, use.interaction, use.state, true);
     this.pressing = null;
     if (refused === null) this.useCounts(role, press, use.state ?? this.parts.stateOf(partId, use.interaction), at);
     return refused;
@@ -1766,7 +1882,7 @@ export class WalkGamePlay {
       // Hands full: that thing goes where it was fetched for before anything else.
       if (role.carrying.length > 0 && (spec.kind !== "bring" || !role.carrying.includes(spec.part))) continue;
       if (spec.kind !== "bring" || role.carrying.includes(spec.part)) return this.goalAt(role.at, i, area.at, false, spec.kind === "use" || spec.kind === "bring");
-      const at = this.canCarry(role, spec.part) ? this.itemAt(spec.part) : null;
+      const at = this.canCarry(role, spec.part) || this.keptDown(role, spec.part) ? this.itemAt(spec.part) : null;
       if (at) return this.goalAt(role.at, i, at, true, true);
     }
     return null;
@@ -1890,7 +2006,11 @@ export class WalkGamePlay {
     if (goal.fetching) {
       const at = spec.kind === "bring" ? this.itemAt(spec.part) : null;
       // Someone moved it on the way: go after it.
-      if (spec.kind === "bring" && at && walkDistanceMm(at, goal.target) < 1 && this.canCarry(role, spec.part)) this.take(role, spec.part, now);
+      if (spec.kind === "bring" && at && walkDistanceMm(at, goal.target) < 1) {
+        const stop = this.keptDown(role, spec.part);
+        if (stop) this.find(stop);
+        else if (this.canCarry(role, spec.part)) this.take(role, spec.part, now);
+      }
       return 0;
     }
     if (spec.kind === "stay") {
@@ -1905,7 +2025,7 @@ export class WalkGamePlay {
       return worked;
     }
     if (spec.kind === "use") {
-      const refused = this.useByHand(role, spec, now);
+      const refused = this.useByHand(role, spec, now, spec.id);
       if (refused !== task.stuck) this.version++;
       task.stuck = refused;
       if (refused !== null) {

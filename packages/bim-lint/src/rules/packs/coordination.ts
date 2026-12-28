@@ -1,5 +1,5 @@
 import { faceHoldsUp, forEachRingEdge, inspectPlanRings, planHostHoles, pointInOutline, portInfo, surfaceFaceRow, type PortRef, lineLikeOf, linkedCopyLine, wallRecessOf, pipeRow, tradeSizeEnvelope, wallBodyProfile, wallSpan, elementsOfKind, fineLengthText, hostVoidsOf, hostState, isAnalyticalStandIn, isOpeningAccessory, openingWrapOf, partFootprint, partToWorld, organizationOf, phaseCoversOverlap, lengthText, sizeHeight, sizeWidth, unitSystemOf, SEATED_TOLERANCE_MM, type BimElement, type ModelState, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
-import { growAabb, pointsInBand, sharedCentre, type Aabb, type Convex, type ConvexCorners, type P3, type PairMeasure } from "../../geometry/convex";
+import { facetDepthMm, growAabb, leastGapMm, pointsInBand, sharedCentre, type Aabb, type Convex, type ConvexCorners, type P3, type PairMeasure } from "../../geometry/convex";
 import { linkedFaceCrossing } from "../../geometry/linked-faces";
 import { footprintArea, sharedFootprintArea, type Footprint } from "../../geometry/footprint-overlap";
 import { measureSlabPair, slabOpeningPieces, standsInOpening } from "../../geometry/slab-overlap";
@@ -102,6 +102,11 @@ interface PairResult {
   readonly other: BodyRecord;
   readonly measure: PairMeasure;
   readonly clearanceMm: number;
+  /**
+   * Set when `measure` clears the clearance but the real solids may not: round and oval sections are measured on
+   * corners that sit on their curves (`Convex.facetMm`), so the real gap is between this and the measured one.
+   */
+  readonly leastMm?: number;
   readonly isStructure: boolean;
   /** Point on a measured linked face, null for a miss, absent when only bounds can be used. */
   readonly linkedFace?: P3 | null;
@@ -227,6 +232,14 @@ function measureNeighbor(ctx: RuleContext, body: BodyRecord, other: BodyRecord, 
     return measureSlabPair(body.pieces(), other.pieces(), element, other.box, far, enough);
   }
   return measureBodyPair(ctx.model, body, other, far, enough);
+}
+
+/** The least the real gap of a measured pair can be (`leastGapMm`), read on the slab's own terms when it has cutouts. */
+function leastNeighborGap(ctx: RuleContext, body: BodyRecord, other: BodyRecord, gapMm: number, clearanceMm: number, slack: number): number {
+  const element = other.elementId !== null ? ctx.model.elements[other.elementId] : undefined;
+  const slab = element?.kind === "slab" && other.pieces().length > 1 ? element : undefined;
+  return leastGapMm(body.pieces(), other.pieces(), gapMm, clearanceMm, slack,
+    slab ? (a, b, far) => measureSlabPair(a, b, slab, other.box, far, 0) : undefined);
 }
 
 /** Whether a body stands in an opening of the slab or roof it is near, whatever clearance the opening leaves it. */
@@ -713,25 +726,30 @@ function* pairSteps(ctx: RuleContext, el: BimElement): Steps<PairResult[]> {
     // Boxes farther apart than the clearance can't hold solids closer than it (overlapping boxes have gap 0 and must still be tested when clearance is 0).
     const gap = boxGap(body.box, other.box);
     if (gap > 0 && (gap >= clearanceMm || linkedContact(el, other))) continue;
-    const kept = ctx.measured(body.key, other.key, far);
+    yield;
+    const ownFacet = facetDepthMm(body.pieces());
+    yield;
+    // A round or oval section is measured on corners that sit on its curve, so the real solids can be nearer by
+    // both facet depths. Measure that much past the clearance, and keep a pair whose least possible gap is inside it.
+    const facetMm = ownFacet + facetDepthMm(other.pieces());
+    yield;
+    const reach = far + facetMm;
+    const kept = ctx.measured(body.key, other.key, reach);
     // A bound proved for a smaller tolerance doesn't settle a larger one.
     const known = kept?.kind === "overlap" && kept.atLeast && kept.depthMm < enoughDepthMm(ctx.config.tolerance_in) ? undefined : kept;
-    if (!known) {
-      yield;
-      body.pieces();
-      yield;
-      other.pieces();
-      yield;
-    }
     // The native slab must be the second body so its cutouts are respected.
-    const measure = known ?? (checkDeck ? measureNeighbor(ctx, other, body, far) : measureNeighbor(ctx, body, other, far));
-    if (!known) ctx.remember(body.key, other.key, far, measure);
+    const measure = known ?? (checkDeck ? measureNeighbor(ctx, other, body, reach) : measureNeighbor(ctx, body, other, reach));
+    if (!known) ctx.remember(body.key, other.key, reach, measure);
     // A surface can have zero thickness. Clip it against the inset run before
     // the solids-only depth and clearance tests discard a flat or thin deck.
     const linkedFace = gap === 0 && other.trianglesMm && linkedDeckRun(el, other)
       ? linkedFaceCrossing(body.pieces(), other.box, other.trianglesMm, ctx.config.tolerance_in * MM_PER_IN)
       : undefined;
-    if (!linkedFace && measure.kind === "gap" && measure.gapMm >= clearanceMm) continue;
+    let leastMm: number | undefined;
+    if (!linkedFace && measure.kind === "gap" && measure.gapMm >= clearanceMm) {
+      leastMm = checkDeck ? leastNeighborGap(ctx, other, body, measure.gapMm, clearanceMm, facetMm) : leastNeighborGap(ctx, body, other, measure.gapMm, clearanceMm, facetMm);
+      if (leastMm >= clearanceMm) continue;
+    }
     // Keep what stands on the roof, and a flashing in the thickness, clear. An offset leg can still cross a sloped roof on its own.
     if (isPart && other.kind === "roof" && obstacle) {
       const spans = spansAtCenter(ctx, body, obstacle) || isHollowPart(ctx.model.elements, el);
@@ -782,6 +800,7 @@ function* pairSteps(ctx: RuleContext, el: BimElement): Steps<PairResult[]> {
     if (obstacle && ctx.settled(obstacle, el, measure)) continue;
     out.push({
       other, measure, clearanceMm, isStructure,
+      ...(leastMm !== undefined ? { leastMm } : {}),
       ...(linkedFace !== undefined ? { linkedFace } : {}),
       ...(studs ? ("over" in studs ? { studs: studs.over } : { studExit: studs.leaves }) : {}),
       ...(pocket ? { pocket } : {}),
@@ -1305,7 +1324,7 @@ export const coordinationRules: readonly RuleDef[] = [
   },
   {
     id: "clash-soft",
-    version: 11,
+    version: 12,
     pack: "coordination",
     pairsOnly: true,
     severity: "warning",
@@ -1323,6 +1342,13 @@ export const coordinationRules: readonly RuleDef[] = [
         const a = ctx.name(el.id);
         const b = otherName(ctx, p.other);
         const clearance = lengthText(p.clearanceMm, units);
+        if (p.measure.kind === "gap" && p.leastMm !== undefined) {
+          // Clear on the sampled corners only: the real gap is somewhere between the two figures, and may be inside the clearance.
+          const gap = p.measure.gapMm, least = p.leastMm;
+          const message = `${a} may be too close to ${b}: ${fineLengthText(least, units)} to ${fineLengthText(gap, units)} (clearance ${clearance}; round sections measured as 12-sided)`;
+          emitPair(ctx, "clash-soft", "warning", el, p, message, `check the real gap, or give ${a} up to ${lengthText(p.clearanceMm - least, units, { round: "up" })} more room`, moveTool(el));
+          continue;
+        }
         const sectionHint = compoundSectionHint(p);
         if (sectionHint) {
           const relation = p.measure.kind === "gap" ? `is ${fineLengthText(p.measure.gapMm, units)} from` : p.measure.depthMm > SERVICE_OVERLAP_EPS_MM ? "overlaps" : "touches";

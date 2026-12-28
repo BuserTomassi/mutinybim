@@ -70,6 +70,10 @@ export interface DesignOptionEnergy {
   readonly siteEuiKbtuPerFt2Yr: number;
   readonly siteEuiKwhPerM2Yr: number;
   readonly annualSiteKwh: number;
+  /** The electricity part of the annual site energy (`annualEnergy.endUses.electricityTotalKwh`). */
+  readonly electricityKwh: number;
+  /** The fuel part (gas, oil) of the annual site energy (`annualEnergy.endUses.fuelTotalKwh`). */
+  readonly fuelKwh: number;
   readonly annualEnergyCostUsd: number;
   readonly peakCoolingW: number;
   readonly peakHeatingW: number;
@@ -167,6 +171,8 @@ function energyOf(entry: ScenarioEvaluationEntry): DesignOptionEnergy {
     siteEuiKbtuPerFt2Yr: entry.annualEnergy.siteEuiKbtuPerFt2Yr,
     siteEuiKwhPerM2Yr: entry.annualEnergy.siteEuiKwhPerM2Yr,
     annualSiteKwh: entry.annualEnergy.totalSiteKwh,
+    electricityKwh: entry.annualEnergy.endUses.electricityTotalKwh,
+    fuelKwh: entry.annualEnergy.endUses.fuelTotalKwh,
     annualEnergyCostUsd: entry.annualEnergy.estimatedAnnualEnergyCostUsd,
     peakCoolingW: entry.peakCoolingW,
     peakHeatingW: entry.peakHeatingW,
@@ -215,6 +221,74 @@ function priceSide(model: ModelState, input: DesignOptionCostInput, ids: Readonl
   } catch (err) {
     return { reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** Price the chosen baseline and its alternatives with the same coverage checks for the ledger and option report. */
+export function priceDesignOptions(
+  model: ModelState,
+  applied: readonly AppliedScenario[],
+  book: DesignOptionCostInput | undefined,
+  skip: (id: string, reason: string) => void,
+  missingReason = COST_NOT_GIVEN,
+): Map<string, DesignOptionCost> {
+  const cost = new Map<string, DesignOptionCost>();
+  const skipAll = (reason: string) => {
+    skip(BASELINE_OPTION_ID, reason);
+    for (const a of applied) skip(a.scenario.id, reason);
+  };
+  if (!book) {
+    skipAll(missingReason);
+    return cost;
+  }
+  const touched = new Set<string>();
+  for (const a of applied) {
+    for (const id of affectedTakeoffIds(model.elements, a.afterElements, a.changedIds)) touched.add(id);
+  }
+  const base = priceSide(model, book, touched);
+  if (!base.priced) skipAll(base.reason ?? "The price book could not be read.");
+  else if (base.priced.coverage.status === "unpriced" || base.priced.lines.length === 0) skipAll(`The price book "${book.source.id}" has no rate for anything this model measures.`);
+  else {
+    const baseUnpriced = unpricedLines(base.priced);
+    const baseCounts = pricedCounts(base.priced);
+    const row = (priced: PricedTakeoff, unpriced: Map<string, string>): DesignOptionCost => ({
+      sourceId: priced.source.id,
+      currency: priced.total.currency,
+      totalMinor: priced.total.minor,
+      deltaMinor: priced.total.minor - (base.priced?.total.minor ?? 0),
+      unpriced: [...unpriced.values()].sort(),
+    });
+    cost.set(BASELINE_OPTION_ID, row(base.priced, baseUnpriced));
+    for (const a of applied) {
+      const side = priceSide(a.after, book, touched);
+      if (!side.priced) {
+        skip(a.scenario.id, side.reason ?? "The price book could not be read.");
+        continue;
+      }
+      const mine = unpricedLines(side.priced);
+      const changed = [...new Set([...mine.keys(), ...baseUnpriced.keys()])].filter((k) => mine.has(k) !== baseUnpriced.has(k)).map((k) => mine.get(k) ?? baseUnpriced.get(k) ?? k);
+      if (changed.length > 0) {
+        skip(a.scenario.id, `The option changes lines the price book can't price: ${[...new Set(changed)].sort().join("; ")}.`);
+        continue;
+      }
+      // A book priced by type or class can drop an element silently (no "no rate" line): count what each side prices.
+      const moved = countsDiffer(baseCounts, pricedCounts(side.priced));
+      if (moved.length > 0) {
+        skip(a.scenario.id, `The option moves elements in or out of what the price book prices (${moved.join("; ")}). Give the book a rate for the option's types.`);
+        continue;
+      }
+      // Equal totals can price different elements, or conceal a replacement
+      // between two types that the book does not price at all.
+      const before = base.scope ?? new Map<string, string>();
+      const after = side.scope ?? new Map<string, string>();
+      const different = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id));
+      if (different.length) {
+        skip(a.scenario.id, `The option changes which elements are priced by each measure or changes unpriced work (${different.length} affected). Supply rates for both sides.`);
+        continue;
+      }
+      cost.set(a.scenario.id, row(side.priced, mine));
+    }
+  }
+  return cost;
 }
 
 /**
@@ -275,62 +349,9 @@ export function compareDesignOptions(model: ModelState, input: CompareDesignOpti
     for (const a of applied) quantities.set(a.scenario.id, quantityDeltasBetween(model.elements, a.afterElements, a.changedIds, { display }));
   }
 
-  // Cost: the caller's book on the baseline and on each forked model.
-  const cost = new Map<string, DesignOptionCost>();
-  if (want.has("cost")) {
-    if (!input.cost) {
-      skipAll("cost", input.costNotGivenReason ?? COST_NOT_GIVEN);
-    } else {
-      const touched = new Set<string>();
-      for (const a of applied) {
-        for (const id of affectedTakeoffIds(model.elements, a.afterElements, a.changedIds)) touched.add(id);
-      }
-      const base = priceSide(model, input.cost, touched);
-      if (!base.priced) skipAll("cost", base.reason ?? "The price book could not be read.");
-      else if (base.priced.coverage.status === "unpriced" || base.priced.lines.length === 0) skipAll("cost", `The price book "${input.cost.source.id}" has no rate for anything this model measures.`);
-      else {
-        const baseUnpriced = unpricedLines(base.priced);
-        const baseCounts = pricedCounts(base.priced);
-        const row = (priced: PricedTakeoff, unpriced: Map<string, string>): DesignOptionCost => ({
-          sourceId: priced.source.id,
-          currency: priced.total.currency,
-          totalMinor: priced.total.minor,
-          deltaMinor: priced.total.minor - (base.priced?.total.minor ?? 0),
-          unpriced: [...unpriced.values()].sort(),
-        });
-        cost.set(BASELINE_OPTION_ID, row(base.priced, baseUnpriced));
-        for (const a of applied) {
-          const side = priceSide(a.after, input.cost, touched);
-          if (!side.priced) {
-            skip(a.scenario.id, "cost", side.reason ?? "The price book could not be read.");
-            continue;
-          }
-          const mine = unpricedLines(side.priced);
-          const changed = [...new Set([...mine.keys(), ...baseUnpriced.keys()])].filter((k) => mine.has(k) !== baseUnpriced.has(k)).map((k) => mine.get(k) ?? baseUnpriced.get(k) ?? k);
-          if (changed.length > 0) {
-            skip(a.scenario.id, "cost", `The option changes lines the price book can't price: ${[...new Set(changed)].sort().join("; ")}.`);
-            continue;
-          }
-          // A book priced by type or class can drop an element silently (no "no rate" line): count what each side prices.
-          const moved = countsDiffer(baseCounts, pricedCounts(side.priced));
-          if (moved.length > 0) {
-            skip(a.scenario.id, "cost", `The option moves elements in or out of what the price book prices (${moved.join("; ")}). Give the book a rate for the option's types.`);
-            continue;
-          }
-          // Equal totals can price different elements, or conceal a replacement
-          // between two types that the book does not price at all.
-          const before = base.scope ?? new Map<string, string>();
-          const after = side.scope ?? new Map<string, string>();
-          const different = [...new Set([...before.keys(), ...after.keys()])].filter((id) => before.get(id) !== after.get(id));
-          if (different.length) {
-            skip(a.scenario.id, "cost", `The option changes which elements are priced by each measure or changes unpriced work (${different.length} affected). Supply rates for both sides.`);
-            continue;
-          }
-          cost.set(a.scenario.id, row(side.priced, mine));
-        }
-      }
-    }
-  }
+  const cost = want.has("cost")
+    ? priceDesignOptions(model, applied, input.cost, (id, reason) => skip(id, "cost", reason), input.costNotGivenReason)
+    : new Map<string, DesignOptionCost>();
 
   if (want.has("carbon")) skipAll("carbon", CARBON_REASON);
   if (want.has("maintenance")) skipAll("maintenance", MAINTENANCE_REASON);

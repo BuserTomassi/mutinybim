@@ -38,6 +38,10 @@ import {
   organizationOf,
   phaseCreatedOf,
   phaseDemolishedOf,
+  GRAPHIC_FILL_MODES,
+  GRAPHIC_STYLES_FEATURE,
+  type GraphicStyleEntry,
+  type GraphicStyleSetEntry,
   type GroupEntry,
   type Organization,
   type OrganizationElementRecord,
@@ -55,6 +59,8 @@ import {
 } from "./model";
 import { MAX_TYPICAL_COPIES, arrayCopies } from "./typicals";
 import { ORG_FIELDS, organizationFieldValue } from "./fields";
+import { DRAFTING_CAD_STANDARDS_FEATURE } from "../annotation/detailing";
+import { GRAPHIC_PEN_NAMES, GRAPHIC_TONES, HATCH_PATTERNS, LINE_PATTERNS, graphicStyleBindingProblem, graphicStyleNeedsCadStandards, graphicStyleProblem, referencesToGraphicStyle, referencesToGraphicStyleSet } from "./graphic-style-rules";
 import { keepFallbackLine, unresolvableTagStyleFields } from "../annotation/tag-types";
 import { DOCUMENTS_PRINT_BLACK_ONLY_FEATURE, ORGANIZATION_ELEMENT_LOCKS_FEATURE, TAGS_MASK_LEADER_FEATURE, TAGS_SLOPE_ARROW_FEATURE, TAGS_STRUCTURAL_STYLES_FEATURE, TAG_STYLE_ARROWS, TAG_STYLE_CATEGORIES_B16, TAG_STYLE_CATEGORIES_STRUCTURAL, TYPICALS_MIRROR_FEATURE, VIEW_TITLE_TEXT_STYLE_FEATURE, type TypicalCopy, type TypicalSpec } from "./model";
 import { ORGANIZATION_SETUP_FEATURE, addonSetupId, disciplineSetupId, modelSetupHostPacks, setupProblems, setupWithFirm, setupWithSwitch } from "./setup";
@@ -294,6 +300,39 @@ export const organizationCommandSchemas = [
     defaultFor: textStyleDefaults.optional(),
   }),
   z.object({ type: z.literal("delete_text_style"), styleId: id }),
+  /** A reusable graphical appearance. Immutable once written: a change is a new style id. Every setting is optional; an absent one inherits. */
+  z.object({
+    type: z.literal("create_graphic_style"),
+    styleId: id,
+    name,
+    fill: z.enum(GRAPHIC_FILL_MODES).optional(),
+    hatch: z.enum(HATCH_PATTERNS).optional(),
+    hatchSpacingMm: z.number().finite().min(0.3).max(50).optional(),
+    tone: z.enum(GRAPHIC_TONES).optional(),
+    grey: z.number().finite().min(0).max(1).optional(),
+    cutPen: z.enum(GRAPHIC_PEN_NAMES).optional(),
+    projectionPen: z.enum(GRAPHIC_PEN_NAMES).optional(),
+    linePattern: z.enum(LINE_PATTERNS).optional(),
+  }).strict(),
+  /** An immutable, versioned list of bindings from element identity to a style. Version 1 has no `supersedes`; a later version supersedes the one before it. */
+  z.object({
+    type: z.literal("create_graphic_style_set"),
+    setId: id,
+    name,
+    version: z.number().int().min(1).max(10000),
+    supersedes: id.optional(),
+    bindings: z.array(z.object({
+      match: z.object({
+        classIds: z.array(z.string().trim().min(1).max(120)).max(64).optional(),
+        elementCategories: z.array(z.string().trim().min(1).max(120)).max(64).optional(),
+      }).strict(),
+      styleId: id,
+    }).strict()).min(1).max(256),
+  }).strict(),
+  /** Refused while a style set binds the style or a drawing item names it. */
+  z.object({ type: z.literal("delete_graphic_style"), styleId: id }).strict(),
+  /** Refused while a view or view template names the set, or a newer version supersedes it. */
+  z.object({ type: z.literal("delete_graphic_style_set"), setId: id }).strict(),
   /** Make a group a typical (unit 001 repeated): copies listed, or laid out with `array`. Fields left out keep their value. */
   z.object({
     type: z.literal("set_group_typical"),
@@ -402,6 +441,8 @@ function uniqueName<E extends OrganizationEntry & { name: string }>(list: readon
   const clash = list.find((x) => x.id !== self && sameName(x.entry.name, wanted));
   if (clash) refuse("already_exists", `There is already a ${what} named "${clash.entry.name}". Pick another name.`, [asElementId(clash.id)]);
 }
+
+const GRAPHIC_STYLES_UNREAD = "Graphic styles can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.";
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -940,6 +981,63 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
         if (org.textStyles.length <= 1) refuse("invalid_value", "Keep at least one text style in the model.", [asElementId(s.id)]);
         const tagUsers = org.tagStyles.filter((ts) => ts.entry.textStyleId === s.id).length;
         if (tagUsers > 0) refuse("in_use", `${plural(tagUsers, "tag style")} ${tagUsers === 1 ? "uses" : "use"} "${s.entry.name}". Switch them first.`, [asElementId(s.id)]);
+        edit.putEntry(s.id, s.entry, true);
+        return edit.done();
+      }
+      case "create_graphic_style": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        mustBeNewId(edit, command.styleId);
+        const { type: _t, styleId: _s, ...fields } = command;
+        const entry: GraphicStyleEntry = { type: "graphic_style", ...fields };
+        const problem = graphicStyleProblem(entry);
+        if (problem) refuse("invalid_value", problem, [asElementId(command.styleId)]);
+        if (graphicStyleNeedsCadStandards(entry) && !peerReads(DRAFTING_CAD_STANDARDS_FEATURE)) {
+          refuse("invalid_value", "Extended hatch patterns and tones can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [asElementId(command.styleId)]);
+        }
+        edit.putEntry(command.styleId, entry);
+        return edit.done();
+      }
+      case "create_graphic_style_set": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        mustBeNewId(edit, command.setId);
+        if (command.version === 1) {
+          if (command.supersedes !== undefined) refuse("invalid_value", "Version 1 of a style set supersedes nothing.", [asElementId(command.setId)]);
+        } else {
+          if (command.supersedes === undefined) refuse("invalid_value", `Version ${command.version} must say which version it supersedes. A first version is 1.`, [asElementId(command.setId)]);
+          const prior = org.graphicStyleSetById.get(command.supersedes);
+          if (!prior) refuse("element_not_found", `There is no style set "${command.supersedes}" to supersede.`, [asElementId(command.supersedes)]);
+          if (command.version !== prior.entry.version + 1) refuse("invalid_value", `A new version must follow "${prior.entry.name}" v${prior.entry.version} directly: it has to be version ${prior.entry.version + 1}, not ${command.version}.`, [asElementId(command.setId)]);
+          const sibling = [...org.graphicStyleSetById.values()].find((o) => o.entry.supersedes === prior.id);
+          if (sibling) refuse("invalid_value", `"${prior.entry.name}" v${prior.entry.version} is already superseded by ${sibling.id}. Supersede the latest version instead of branching.`, [asElementId(command.setId)]);
+        }
+        command.bindings.forEach((b, i) => {
+          const problem = graphicStyleBindingProblem(b, (sid) => org.graphicStyleById.has(sid));
+          if (problem) refuse("invalid_value", `Binding ${i + 1}: ${problem}`, [asElementId(command.setId)]);
+        });
+        edit.putEntry(command.setId, {
+          type: "graphic_style_set",
+          name: command.name,
+          version: command.version,
+          ...(command.supersedes !== undefined ? { supersedes: command.supersedes } : {}),
+          bindings: command.bindings.map((b) => ({ match: { ...(b.match.classIds ? { classIds: [...b.match.classIds] } : {}), ...(b.match.elementCategories ? { elementCategories: [...b.match.elementCategories] } : {}) }, styleId: b.styleId })),
+        } satisfies GraphicStyleSetEntry);
+        return edit.done();
+      }
+      case "delete_graphic_style": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        const s = org.graphicStyleById.get(command.styleId);
+        if (!s) refuse("element_not_found", `There is no graphic style "${command.styleId}". It may have been deleted.`, [asElementId(command.styleId)]);
+        const users = referencesToGraphicStyle(model, s.id);
+        if (users.length > 0) refuse("in_use", `"${s.entry.name}" is still used by ${users.slice(0, 5).join(", ")}${users.length > 5 ? ` and ${users.length - 5} more` : ""}. Remove those first.`, [asElementId(s.id)]);
+        edit.putEntry(s.id, s.entry, true);
+        return edit.done();
+      }
+      case "delete_graphic_style_set": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        const s = org.graphicStyleSetById.get(command.setId);
+        if (!s) refuse("element_not_found", `There is no graphic style set "${command.setId}". It may have been deleted.`, [asElementId(command.setId)]);
+        const users = referencesToGraphicStyleSet(model, s.id);
+        if (users.length > 0) refuse("in_use", `"${s.entry.name}" is still used by ${users.slice(0, 5).join(", ")}${users.length > 5 ? ` and ${users.length - 5} more` : ""}. Remove those first.`, [asElementId(s.id)]);
         edit.putEntry(s.id, s.entry, true);
         return edit.done();
       }

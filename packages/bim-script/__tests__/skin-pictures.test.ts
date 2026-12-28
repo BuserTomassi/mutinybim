@@ -1,7 +1,7 @@
 /** @jest-environment node */
 // SPDX-License-Identifier: Apache-2.0
-import { landImport, meshFileRecord, writeSkinFile, type Command } from "@permitzip/bim-kernel";
-import { defineScript, parts } from "../src";
+import { landImport, meshFileOf, meshFilePartModel, meshFileRecord, writeSkinFile, type BimElement, type Command } from "@permitzip/bim-kernel";
+import { defineScript, ifc, parts, units } from "../src";
 import { commandsOf, EMPTY } from "./support/record-part";
 
 /** The first bytes of a PNG: enough to say it is one, and how large. */
@@ -26,4 +26,23 @@ it("draws a character's pictures as large as a part can hold, giving up what shi
   const [save] = (await commandsOf(example, landImport(EMPTY, [meshFileRecord(file.info)]).model)).filter((c): c is Extract<Command, { type: "save_part_types" }> => c.type === "save_part_types");
   const sizes = save?.types[0]?.definition.materials?.map((m) => [m.name, ...(["color", "normal", "shine"] as const).map((layer) => m.textures?.paint?.[layer]?.width)]);
   expect(sizes).toEqual([["Head", 2048, 1024, 1024], ["Body", 2048, 1024, 1024], ["Cloth", 1024, 1024, 1024], ["Hair", 1024, undefined, undefined]]);
+});
+
+it("reads a stored file it doesn't know the format of, and a part's detailed look, as neither a character nor a solid", async () => {
+  const { info } = meshFileOf({ positions: Float64Array.from([0, 0, 0, 900, 0, 0, 0, 900, 0, 0, 0, 900]), indices: Uint32Array.from([0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2]) });
+  const digest = `sha384:${"b".repeat(96)}`, look = meshFileRecord({ digest, format: "glb", bytes: 900, triangles: 12 });
+  const unknown = { ...meshFileRecord(info), mesh: { ...info, format: "mbcloth" } } as unknown as BimElement;
+  const stone = { id: "stone", kind: "part_type", version: 1, authoredRev: {}, definition: { ...parts.part("Stone", { type: "File", category: "generic" }).box({ length: units.mm(100), width: units.mm(100), height: units.mm(100) }).build(), model: meshFilePartModel(info) } } as unknown as BimElement;
+  const type = { id: "lamp", kind: "part_type", version: 1, authoredRev: {}, definition: { ...parts.part("Lamp", { type: "File", category: "generic", visualAsset: { format: "glb", uri: "/lamp.glb", digest } }).box({ length: units.mm(100), width: units.mm(100), height: units.mm(100) }).build() } } as unknown as BimElement;
+  const readIn = async (elements: readonly BimElement[]) => {
+    let read: unknown;
+    await commandsOf(defineScript({
+      kind: "layout", reads: { all: true }, parameters: {},
+      run(ctx) { read = [parts.skinFiles(ctx), ifc.mesh(ctx, "lamp"), ifc.mesh(ctx, "stone")]; ctx.report("Read", {}); },
+    }), { ...EMPTY, elements: Object.fromEntries(elements.map((el) => [el.id, el])) });
+    return read;
+  };
+  expect(await readIn([unknown, look, type, stone])).toEqual([[], null, null]);
+  // The same file in the format it is in is read.
+  expect(await readIn([meshFileRecord(info), look, type, stone])).toEqual([[], null, expect.objectContaining({ digest: info.digest })]);
 });
