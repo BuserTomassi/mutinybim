@@ -3,10 +3,11 @@ import { isRegistryIdShape } from "../ids";
 import { openingPosition } from "../model";
 import { geometricPlacementKind, type GeometricPlacement, type LinePlacement } from "../placement/geometric";
 import { pathEnd } from "../placement/geometric-math";
+import { carriedGridPath, gridArcOf } from "../datums/grid-curve";
 import { faceOf } from "../placement/line-face";
 import { elementsOfKind } from "../store";
 import { asElementId, DEFAULT_BEAM_DEPTH_MM, DEFAULT_BEAM_WIDTH_MM, KNOWN_COLUMN_MATERIALS, KNOWN_COMPONENT_CATEGORIES, KNOWN_LOCK_STATES, KNOWN_OPENING_TYPES, type Beam, type BimElement, type ElementCore, type ElementId, type LockState, type ParamValue, type Vec2 } from "../types";
-import { CLASSIFIED_KINDS, ELEMENT_CORE_KINDS, isClassifiedElement, isCoreElement, type ClassifiedElement, type ClassifiedKind, type CoreElement, type ElementCoreKind } from "./feature";
+import { CLASSIFIED_KINDS, ELEMENT_CORE_KINDS, isClassifiedElement, isCoreElement, isValuedElement, type ClassifiedElement, type ClassifiedKind, type CoreElement, type ElementCoreKind } from "./feature";
 
 /**
  * Tolerant readers for the building and structure kinds: every field this
@@ -64,14 +65,20 @@ const core = {
 const endAttachment = z.looseObject({ wallId: z.string().min(1), part: z.string().min(1) });
 const endAttachments = z.looseObject({ start: endAttachment.optional(), end: endAttachment.optional() });
 
+const edgeRun = z.looseObject({ from: vec2, to: vec2, ordinal: z.number(), edgeCount: z.number(), vertexCount: z.number() });
+const edgeThickening = z.looseObject({ id: z.string().min(1), run: edgeRun, widthMm: z.number(), depthMm: z.number(), profile: z.string(), bottomWidthMm: z.number().optional() });
+
+/** Any kind of cut is kept. Whether a recess fits is `wallCutsOf`'s to say, not a reason to lose the wall. */
+const wallCut = z.looseObject({ id: z.string().min(1), kind: z.string().min(1) });
+
 const SCHEMAS: Readonly<Record<ElementCoreKind, z.ZodType>> = {
-  wall: z.looseObject({ ...base, ...core, kind: z.literal("wall"), start: vec2, end: vec2, thickness: z.number(), height: z.number(), wallType: z.string(), endAttachments: endAttachments.optional() }),
-  slab: z.looseObject({ ...base, ...core, kind: z.literal("slab"), outline: z.array(vec2), thickness: z.number() }),
+  wall: z.looseObject({ ...base, ...core, kind: z.literal("wall"), start: vec2, end: vec2, thickness: z.number(), height: z.number(), wallType: z.string(), endAttachments: endAttachments.optional(), cuts: z.array(wallCut).optional() }),
+  slab: z.looseObject({ ...base, ...core, kind: z.literal("slab"), outline: z.array(vec2), thickness: z.number(), edgeThickenings: z.array(edgeThickening).optional() }),
   opening: z.looseObject({ ...base, ...core, kind: z.literal("opening"), openingType: z.string().min(1), mark: z.string(), hostId: z.string(), offset: z.number(), width: z.number(), height: z.number(), position: vec2 }),
-  room: z.looseObject({ ...base, ...core, kind: z.literal("room"), number: z.string(), name: z.string(), outline: z.array(vec2), areaSqM: z.number() }),
+  room: z.looseObject({ ...base, ...core, kind: z.literal("room"), number: z.string(), name: z.string(), outline: z.array(vec2), areaSqM: z.number(), heightMm: z.number().positive().optional() }),
   grid: z.looseObject({ ...base, ...core, kind: z.literal("grid"), label: z.string(), start: vec2, end: vec2 }),
-  column: z.looseObject({ ...base, ...core, kind: z.literal("column"), material: z.string().min(1), position: vec2, size: vec2 }),
-  beam: z.looseObject({ ...base, ...core, kind: z.literal("beam"), sectionName: z.string(), start: vec2, end: vec2, widthMm: z.number().positive().optional(), depthMm: z.number().positive().optional() }),
+  column: z.looseObject({ ...base, ...core, kind: z.literal("column"), material: z.string().min(1), position: vec2, size: vec2, sectionOutline: z.array(vec2).optional(), sectionHole: z.array(vec2).optional() }),
+  beam: z.looseObject({ ...base, ...core, kind: z.literal("beam"), sectionName: z.string(), start: vec2, end: vec2, widthMm: z.number().positive().optional(), depthMm: z.number().positive().optional(), depthMeasured: z.string().optional(), sectionOutline: z.array(vec2).optional(), sectionHole: z.array(vec2).optional() }),
   component: z.looseObject({ ...base, ...core, kind: z.literal("component"), category: z.string().min(1), typeName: z.string(), position: vec2, size: vec2, rotationDeg: z.number() }),
 };
 
@@ -178,6 +185,7 @@ export function elementCoreOf(el: BimElement): ElementCore {
     if (el.kind !== "part" && el.values !== undefined) out.values = el.values;
     return out;
   }
+  if (el.kind === "run_fitting") return el.values === undefined ? {} : { values: el.values };
   if (!isCoreElement(el)) return {};
   const out: { -readonly [K in keyof ElementCore]: ElementCore[K] } = {};
   if (el.classId !== undefined) out.classId = el.classId;
@@ -191,8 +199,7 @@ export function elementCoreOf(el: BimElement): ElementCore {
 
 /** An element's element-core value by parameter key (a part's are read through its type, `paramValue`). */
 export function elementValue(el: BimElement, key: string): ParamValue | undefined {
-  if (isCoreElement(el)) return el.values?.[key];
-  return isClassifiedElement(el) && el.kind !== "part" ? el.values?.[key] : undefined;
+  return isCoreElement(el) || isValuedElement(el) ? el.values?.[key] : undefined;
 }
 
 type Elements = Readonly<Record<string, BimElement>>;
@@ -263,8 +270,10 @@ export function elementPlacementOf(elements: Elements, el: BimElement): Placemen
       return view(r.placement, r.agrees);
     }
     case "grid": {
+      // An arc an older writer moved by its ends is still an arc.
+      const carried = stored?.kind === "path" && gridArcOf(el) ? carriedGridPath(el) : null;
       const r = lineFrom(levelId, el.start, el.end, 0, "center", stored);
-      return view(r.placement, r.agrees);
+      return carried && !r.agrees ? view(carried, false) : view(r.placement, r.agrees);
     }
     case "slab":
     case "room": {
@@ -288,11 +297,35 @@ export function elementPlacementOf(elements: Elements, el: BimElement): Placemen
     }
     case "opening": {
       const host = elements[el.hostId];
-      const position = host?.kind === "wall" ? openingPosition(host, el.offset) : el.position;
+      const position = host?.kind === "wall" ? openingPosition(host, el.offset, el) : el.position;
       const rotationDeg = host?.kind === "wall" ? (Math.atan2(host.end.y - host.start.y, host.end.x - host.start.x) * 180) / Math.PI : 0;
       return view({ kind: "point", levelId, position, offsetMm: stored?.kind === "point" ? stored.offsetMm : 0, rotationDeg }, false);
     }
   }
+}
+
+/** Resolve each dimension once. Only drawing code may supply a fallback. */
+export function beamSizeComponents(elements: Readonly<Record<string, BimElement>>, beam: Beam) {
+  const type = beam.typeId !== undefined ? elements[beam.typeId] : undefined;
+  const typeSize = type?.kind === "element_type" ? type.size : undefined;
+  const widthMm = beam.widthMm ?? typeSize?.widthMm;
+  const depthMm = beam.depthMm ?? typeSize?.depthMm;
+  const positive = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v) && v > 0;
+  return { widthMm: positive(widthMm) ? widthMm : undefined, depthMm: positive(depthMm) ? depthMm : undefined };
+}
+
+/**
+ * A plain beam's stated rectangle, mm: its own `widthMm`/`depthMm`, else its
+ * `element_type.size`, read as `beamDimensions` reads them. Null when either
+ * is unstated or isn't a positive number: the 200 × 400 mm drawing default is
+ * a placeholder, never a quantity.
+ */
+export function statedBeamDimensions(
+  elements: Readonly<Record<string, BimElement>>,
+  beam: Beam,
+): { readonly widthMm: number; readonly depthMm: number } | null {
+  const { widthMm, depthMm } = beamSizeComponents(elements, beam);
+  return widthMm !== undefined && depthMm !== undefined ? { widthMm, depthMm } : null;
 }
 
 /**
@@ -304,12 +337,6 @@ export function beamDimensions(
   elements: Readonly<Record<string, BimElement>>,
   beam: Beam,
 ): { readonly widthMm: number; readonly depthMm: number } {
-  const type = beam.typeId !== undefined ? elements[beam.typeId] : undefined;
-  const typeSize = type?.kind === "element_type" ? type.size : undefined;
-  const widthMm = beam.widthMm ?? typeSize?.widthMm ?? DEFAULT_BEAM_WIDTH_MM;
-  const depthMm = beam.depthMm ?? typeSize?.depthMm ?? DEFAULT_BEAM_DEPTH_MM;
-  return {
-    widthMm: Number.isFinite(widthMm) && widthMm > 0 ? widthMm : DEFAULT_BEAM_WIDTH_MM,
-    depthMm: Number.isFinite(depthMm) && depthMm > 0 ? depthMm : DEFAULT_BEAM_DEPTH_MM,
-  };
+  const { widthMm, depthMm } = beamSizeComponents(elements, beam);
+  return { widthMm: widthMm ?? DEFAULT_BEAM_WIDTH_MM, depthMm: depthMm ?? DEFAULT_BEAM_DEPTH_MM };
 }

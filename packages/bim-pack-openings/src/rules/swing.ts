@@ -8,11 +8,13 @@
  *
  * Not assessed, so never flagged: doors that slide, fold, lift, roll or revolve (no sweep), a pair whose leaves swing
  * opposite ways (which leaf goes which way isn't stored), and an operation that doesn't read or doesn't say how the
- * door moves. Only furniture and casework count: a run, a part or a wall in the sweep is the clash rules' business.
+ * door moves. Only furniture and casework count: a run or a part in the sweep or the landing is the Architecture
+ * add-on's door clearance rule's business (`architecture.door_clearance`, which reads the sweep from the drawing this
+ * one mirrors), and a wall is the clash rules'.
  */
-import { hostLineOf, type BimElement, type Component, type Vec2 } from "@permitzip/bim-kernel";
-import type { RuleDef } from "@permitzip/bim-pack/runtime";
-import { doorHanding, doorName, doorOf, doorOperation, type Door } from "../door-facts";
+import { componentPlanOutline, hostLineOf, type BimElement, type Component, type Vec2 } from "@permitzip/bim-kernel";
+import { emitNotChecked, type RuleDef } from "@permitzip/bim-pack/runtime";
+import { doorName, doorOf, doorOperation, readHanding, type Door } from "../door-facts";
 import { doorSwing } from "../exit";
 import { LAYOUT_RULE_IDS, PACK_ID } from "../ids";
 import { clip, quoted } from "../text";
@@ -37,8 +39,8 @@ const sub = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x - b.x, y: a.y - b.y });
 const mul = (a: Vec2, k: number): Vec2 => ({ x: a.x * k, y: a.y * k });
 const dot = (a: Vec2, b: Vec2): number => a.x * b.x + a.y * b.y;
 
-/** The leaves' sweeps the plan draws for the door, or null when the door doesn't swing or its swing can't be read. */
-export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door: Door, only?: Component): readonly Sweep[] | null {
+/** The leaves' sweeps the plan draws for the door, null when the door doesn't swing or its swing can't be read, or "unread" when the handing that picks its hinge fails. */
+export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door: Door, only?: Component): readonly Sweep[] | "unread" | null {
   const host = elements[door.hostId];
   const line = host ? hostLineOf(host, elements) : null;
   if (!line) return null;
@@ -62,7 +64,10 @@ export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door:
   const innerA = add(door.position, mul(u, -door.width / 2 + jamb));
   const innerB = add(door.position, mul(u, door.width / 2 - jamb));
   const negU = mul(u, -1);
-  const right = op !== null ? op.endsWith("RIGHT") : (doorHanding(elements, door) ?? "").startsWith("R");
+  // With no operation the handing says which jamb it hangs on. Unread, either jamb would be a guess.
+  const handing = op === null ? readHanding(elements, door) : null;
+  if (handing?.s === "error") return "unread";
+  const right = op !== null ? op.endsWith("RIGHT") : handing?.s === "ok" && handing.handing.startsWith("R");
   const pair = op !== null && op.startsWith("DOUBLE_DOOR");
   const active = op === "SWING_FIXED_LEFT" || op === "SWING_FIXED_RIGHT" ? clear * 0.6 : clear;
   const out: Sweep[] = [];
@@ -80,26 +85,24 @@ export function doorSweeps(elements: Readonly<Record<string, BimElement>>, door:
   return out;
 }
 
-/** A component's plan outline: its size about its position, turned by its rotation. */
-function outlineOf(c: Component): readonly Vec2[] {
-  const a = (c.rotationDeg * Math.PI) / 180;
-  const ax = { x: Math.cos(a), y: Math.sin(a) };
-  const ay = { x: -ax.y, y: ax.x };
-  const hx = c.size.x / 2;
-  const hy = c.size.y / 2;
-  return [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(([i, j]) => add(c.position, add(mul(ax, i!), mul(ay, j!))));
-}
-
 /** The polygon's part on the kept side of the line through `p` with inward normal `n` (Sutherland-Hodgman). */
 function clip1(poly: readonly Vec2[], p: Vec2, n: Vec2): Vec2[] {
   const out: Vec2[] = [];
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
-    const da = dot(sub(a, p), n);
+  const count = poly.length;
+  if (count === 0) return out;
+  const first = poly[0];
+  if (first === undefined) throw new Error("Corner 1 of an outline by a door is missing.");
+  // Each edge starts where the last one ended, so its start and distance carry over.
+  let a = first;
+  let da = dot(sub(a, p), n);
+  for (let i = 1; i <= count; i++) {
+    const b = i === count ? first : poly[i];
+    if (b === undefined) throw new Error(`Corner ${i + 1} of an outline by a door is missing.`);
     const db = dot(sub(b, p), n);
     if (da >= 0) out.push(a);
     if ((da >= 0) !== (db >= 0)) out.push(add(a, mul(sub(b, a), da / (da - db))));
+    a = b;
+    da = db;
   }
   return out;
 }
@@ -117,7 +120,12 @@ export function blocksSweep(outline: readonly Vec2[], s: Sweep): boolean {
   if (inQuadrant.length < 3) return false;
   // The hinge is outside that part (it sits on the quadrant's corner), so the part's nearest point is on an edge.
   let near = Infinity;
-  for (let i = 0; i < inQuadrant.length; i++) near = Math.min(near, distToSegment(s.hinge, inQuadrant[i]!, inQuadrant[(i + 1) % inQuadrant.length]!));
+  for (let i = 0; i < inQuadrant.length; i++) {
+    const a = inQuadrant[i];
+    const b = inQuadrant[(i + 1) % inQuadrant.length];
+    if (a === undefined || b === undefined) throw new Error("A corner of an outline inside a door's swing is missing.");
+    near = Math.min(near, distToSegment(s.hinge, a, b));
+  }
   return near < s.r - TOUCH_MM;
 }
 
@@ -144,6 +152,9 @@ const doorSwingPlanOverlap: RuleDef = {
     }
     const sweeps = doorSweeps(ctx.model.elements, door, candidate);
     if (!sweeps || sweeps.length === 0) return;
+    if (sweeps === "unread") {
+      return emitNotChecked(ctx, LAYOUT_RULE_IDS.swingPlanOverlap, door.id, `${doorName(ctx, door)}'s leaf swing not checked`, "its handing couldn't be read");
+    }
     const level = ctx.levelNameOf(door);
     const reach = Math.max(...sweeps.map((sw) => Math.hypot(sw.hinge.x - door.position.x, sw.hinge.y - door.position.y) + sw.r));
     const hits = new Map<string, Component>();
@@ -155,7 +166,7 @@ const doorSwingPlanOverlap: RuleDef = {
       if (Math.hypot(c.position.x - door.position.x, c.position.y - door.position.y) > reach + Math.hypot(c.size.x, c.size.y) / 2) continue;
       if (ctx.levelNameOf(c) !== level) continue;
       // A component keeps no height or base offset, so an overhead piece overlaps in plan like a floor one (see the message).
-      const outline = outlineOf(c);
+      const outline = componentPlanOutline(c);
       if (sweeps.some((s) => blocksSweep(outline, s))) hits.set(c.id, c);
     }
     for (const c of hits.values()) {

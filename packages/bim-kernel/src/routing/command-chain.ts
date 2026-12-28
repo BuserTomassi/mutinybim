@@ -1,4 +1,5 @@
-import { refuse, type AuthoredWrite, type CommandError, type ExecuteOk, type ExecuteResult, type IntentPredicate } from "../command-core";
+import { QUERY_READ, storyReadOn, type StoryRead } from "../story-reads";
+import { directEdits, directTouchedIdsOf, refuse, type AuthoredWrite, type CommandError, type ExecuteOk, type ExecuteResult, type IntentPredicate } from "../command-core";
 import type { KernelErrorCode } from "../model";
 import type { Connection, ElementId, ModelState } from "../types";
 import type { Command } from "../commands";
@@ -15,9 +16,11 @@ const intentKey = (i: IntentPredicate) => (i.kind === "tap_at" ? `tap_at:${i.tap
 export class Chain {
   current: ModelState;
   private readonly changed = new Set<ElementId>();
+  private readonly direct = new Set<ElementId>();
   private readonly removed = new Set<ElementId>();
   private readonly removedConnections = new Map<string, Connection>();
   private readonly addedConnections = new Map<string, Connection>();
+  private readonly resolvedStoreys: StoryRead[] = [];
   private readonly readSet: Record<string, number> = {};
   private readonly authored = new Map<string, AuthoredWrite>();
   private readonly intents = new Map<string, IntentPredicate>();
@@ -56,12 +59,15 @@ export class Chain {
     this.current = r.model;
     this.openIssues = r.openIssues;
     for (const id of r.changedIds) this.changed.add(id);
+    for (const id of directTouchedIdsOf(r)) this.direct.add(id);
     for (const id of r.removedIds) this.removed.add(id);
     for (const c of r.removedConnections) this.removedConnections.set(connectionKey(c), c);
     for (const c of r.addedConnections) this.addedConnections.set(connectionKey(c), c);
+    if (r.resolvedStoreys) this.resolvedStoreys.push(...r.resolvedStoreys);
     for (const [id, version] of Object.entries(r.readSet)) {
       const before = this.start.elements[id];
-      if (before && this.readSet[id] === undefined) this.readSet[id] = Math.min(before.version, version);
+      if (version === QUERY_READ) this.readSet[storyReadOn(this.start, id) ?? id] = version;
+      else if (before && this.readSet[id] === undefined) this.readSet[id] = Math.min(before.version, version);
     }
     for (const a of r.authored) this.authored.set(`${a.elementId}\u0000${a.field}`, a);
     for (const p of r.intents) this.intents.set(intentKey(p), p);
@@ -77,8 +83,10 @@ export class Chain {
       removedConnections: [...this.removedConnections.values()],
       addedConnections: [...this.addedConnections.values()],
       readSet: this.readSet,
+      ...(this.resolvedStoreys.length ? { resolvedStoreys: this.resolvedStoreys } : {}),
       authored: [...this.authored.values()],
       intents: [...this.intents.values()],
+      [directEdits]: [...this.direct].filter((id) => elements[id] !== undefined || this.start.elements[id] !== undefined),
       summary: [summary],
       ...(this.openIssues && this.openIssues.length > 0 ? { openIssues: this.openIssues } : {}),
     };

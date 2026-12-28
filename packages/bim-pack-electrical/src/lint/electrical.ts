@@ -1,11 +1,11 @@
 import { NEC_IGNITABLE_MATERIAL } from "@permitzip/bim-calc";
-import { faultCurrentAt } from "../calc/fault-current";
+import { faultCurrentAt, faultCurrentKA } from "../calc/fault-current";
 import { fedFromTextMismatch, fedFromTextUnlinked } from "../connections/fed-from";
 import { electricalEngineForNode, electricalNodeDisplayReport, NODE_DEMAND_PROFILE_KEY } from "../fields/rules-registry";
 import { distributionOf } from "../connections/systems";
 import { electricalDiagramGraph } from "../diagrams/electrical-graph";
-import { containsPoint, evaluateDiagram, lengthText, linkServing, pinnedUse, spaceLabel, spaceOutlines, spacesOnLevel, unitSystemOf, type BimElement, type PartInstance, type Space } from "@permitzip/bim-kernel";
-import { clip, feet, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
+import { containsPoint, elementsOfKind, evaluateDiagram, hasPartPlanSymbol, lengthText, paramValue, linkAdapterId, linkServing, pinnedUse, spaceLabel, spaceOutlines, spacesOnLevel, unitSystemOf, type BimElement, type PartInstance, type Space } from "@permitzip/bim-kernel";
+import { clip, emitNotChecked, feet, firstOf, type RuleContext, type RuleDef } from "@permitzip/bim-lint";
 
 /**
  * Electrical distribution: equipment nothing feeds, a one-line drawing a
@@ -23,6 +23,32 @@ export function atOf(ctx: RuleContext, id: string) {
   const el = ctx.model.elements[id];
   return { level: el ? ctx.levelNameOf(el) : "", x_ft: b ? feet((b.box.min.x + b.box.max.x) / 2) : 0, y_ft: b ? feet((b.box.min.y + b.box.max.y) / 2) : 0, z_ft: b ? feet(b.box.min.z) : 0 };
 }
+
+/** The generic solid check permits model-only parts. Lighting controls also need
+ * a symbol for plans. Run at placement so previews and merge checks agree. */
+const controlPlanSymbol: RuleDef = {
+  id: "lighting-control-plan-symbol",
+  version: 1,
+  pack: "placement",
+  severity: "warning",
+  title: "A lighting control with no plan symbol at any detail level",
+  scope: "element",
+  kinds: ["part"],
+  previewOnPlacement: true,
+  dependencyIds: (_, el) => el.kind === "part" ? [el.typeId] : [],
+  run(ctx, el) {
+    if (el.kind !== "part" || el.planned !== undefined) return;
+    const type = ctx.model.elements[el.typeId];
+    if (type?.kind !== "part_type" || type.definition.category !== "electrical_device") return;
+    if (paramValue(type.definition, el.values, "device_role") !== "lighting_control" || hasPartPlanSymbol(ctx.model, el)) return;
+    const name = clip(el.mark || type.definition.typeName, 34);
+    ctx.emit({
+      rule: "lighting-control-plan-symbol", severity: "warning", elementIds: [el.id], at: atOf(ctx, el.id),
+      message: `${name} has no plan symbol. Use a matching built-in switch, dimmer or sensor, or add a plan symbol to the custom control.`,
+      fix: { tool: "bim_run_script", hint: "Find a matching control with parts.starterTypes or give the custom type a plan symbol. Keep the control wiring and switch leg." },
+    });
+  },
+};
 
 const distributionRules: readonly RuleDef[] = [
   {
@@ -80,7 +106,7 @@ const distributionRules: readonly RuleDef[] = [
       let expected = 0;
       const unfed: string[] = [];
       try {
-        const evaluation = evaluateDiagram(ctx.model.elements, el);
+        const evaluation = evaluateDiagram(ctx.model.elements, el, unitSystemOf(ctx.model));
         if (!evaluation) return;
         const textOf = (i: (typeof evaluation.items)[number]) => i.text ?? (i.note?.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join("")).join("\n");
         drawn = evaluation.items.filter((i) => i.shape === "text" && /^UTILITY( \(|\n|$)/.test(textOf(i).trim())).length;
@@ -93,13 +119,14 @@ const distributionRules: readonly RuleDef[] = [
         }
       } catch (err) {
         console.error("[bim-lint] a one-line could not be evaluated", { viewId: el.id, err });
+        emitNotChecked(ctx, "phantom-utility", el.id, `One-line ${clip(el.name || el.id, 60)} not checked for utilities`, err);
         return;
       }
       if (drawn <= expected || unfed.length === 0) return;
       ctx.emit({
         rule: "phantom-utility",
         severity: "error",
-        elementIds: [el.id, ...unfed.slice(0, 4)],
+        ...firstOf(unfed, 4, [el.id]),
         at: { level: "", x_ft: 0, y_ft: 0, z_ft: 0 },
         message: clip(`One-line ${el.name} draws a utility above ${unfed.map((id) => ctx.name(id)).slice(0, 3).join(", ")}, which nothing feeds`),
         fix: { tool: "bim_feed_panel", hint: "feed it, or turn the utility hint off for this diagram" },
@@ -242,7 +269,7 @@ const faultCurrentRules: readonly RuleDef[] = [
         severity: "error",
         elementIds: [el.id],
         at: atOf(ctx, el.id),
-        message: clip(`${node.name}: ${Math.round(node.ratingA / 100) / 10} kAIC is below the ${Math.round(node.availableA).toLocaleString("en-US")} A available (NEC 110.9): ${node.chain.join(" → ")}`),
+        message: clip(`${node.name}: ${faultCurrentKA(node.ratingA)} kAIC is below the ${Math.round(node.availableA).toLocaleString("en-US")} A available (NEC 110.9): ${node.chain.join(" → ")}`),
         fix: { tool: "bim_set_parameters", hint: clip(`raise ${node.name}'s interrupting rating (aic) to at least ${Math.ceil(node.availableA / 1000)} kA, or add impedance upstream`, 120) },
       });
     },
@@ -254,7 +281,7 @@ const IN_SIGHT_LIMIT_MM = 50 * 304.8; // NEC 440.14 / 430.102(B): "within sight"
 const disconnectRules: readonly RuleDef[] = [
   {
     id: "equipment-missing-disconnect",
-    version: 1,
+    version: 2,
     pack: "electrical",
     severity: "warning",
     title: "Remote HVAC / motor equipment fed without a local disconnect within sight (NEC 440.14 / 430.102)",
@@ -275,10 +302,8 @@ const disconnectRules: readonly RuleDef[] = [
         el.values.disconnect_required === false ||
         el.values.local_disconnect === "not_required"
       ) return;
-      const link = Object.values(ctx.model.elements).find(
-        (cand) =>
-          cand.kind === "service_link" &&
-          cand.members.some((m) => m.elementId === el.id),
+      const link = elementsOfKind(ctx.model.elements, "service_link").find(
+        (cand) => linkAdapterId(cand) === "electrical" && cand.members.some((m) => m.elementId === el.id),
       );
       if (!link || link.kind !== "service_link") return;
       const sourceId = typeof link.source === "string" ? link.source : "elementId" in link.source ? link.source.elementId : null;
@@ -329,7 +354,7 @@ const loadEvidenceReview: RuleDef = {
       if (!link.incomplete) continue;
       if (link.feeds && engine.loads(ctx.model, link.feeds)?.links.some((child) => child.incomplete)) continue;
       const unknown = link.members.filter((m) => !m.demolished && m.from === "none");
-      const reason = link.role === "feeder" ? "verify the downstream load or assign an estimate" : "record the missing device VA or a verified zero";
+      const reason = link.feeds ? "verify the downstream load or assign an estimate" : "record the missing device VA or a verified zero";
       ctx.emit({
         rule: "electrical.load_evidence",
         severity: "warning",
@@ -342,7 +367,7 @@ const loadEvidenceReview: RuleDef = {
 };
 
 /** A schedule can choose a method even if the panel itself has no override.
- * Report each scope once and leave the area policy to the licensed reviewer. */
+ * Report each scope once and leave the area policy to the person using it. */
 const demandAreaReview: RuleDef = {
   id: "electrical.demand_area_review",
   version: 1,
@@ -374,7 +399,7 @@ const demandAreaReview: RuleDef = {
 };
 
 /** Distribution, then NEC 240.24(D), then fault current, then local equipment disconnects (the order the Coordination panel groups them). */
-export const electricalRules: readonly RuleDef[] = [...distributionRules, ...ignitableMaterialRules, ...faultCurrentRules, ...disconnectRules, demandAreaReview, loadEvidenceReview];
+export const electricalRules: readonly RuleDef[] = [...distributionRules, ...ignitableMaterialRules, ...faultCurrentRules, ...disconnectRules, demandAreaReview, loadEvidenceReview, controlPlanSymbol];
 
 export const processRules: readonly RuleDef[] = [
   {

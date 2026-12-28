@@ -9,9 +9,33 @@ import type { ServiceLink } from "./types";
 
 type Elements = Readonly<Record<string, BimElement>>;
 
+/** Shared by link commands and structural validation. A tap must come from the design. */
+export const SINGLE_DESTINATION_GUIDANCE = "Use a separate link for each destination. If the design shows a shared tap, link the source to the tap first, then link the tap to each destination separately.";
+
 export function partOf(elements: Elements, id: string): PartInstance | null {
   const el = elements[id];
   return el?.kind === "part" ? el : null;
+}
+
+// Kernel edits replace the immutable members array. Reuse its exact endpoint
+// index for large service links instead of scanning every member for each lookup.
+const memberIndex = new WeakMap<ServiceLink["members"], Map<string, Set<string>>>();
+
+/** Does the service link list the part, optionally at this exact connector? */
+export function serviceHasMember(link: ServiceLink, partId: string, connector?: string): boolean {
+  const { members } = link;
+  if (members.length < 16) return members.some((end) => end.elementId === partId && (connector === undefined || end.connector === connector));
+  let index = memberIndex.get(members);
+  if (!index) {
+    index = new Map<string, Set<string>>();
+    for (const end of members) {
+      const ports = index.get(end.elementId) ?? new Set<string>();
+      ports.add(end.connector);
+      index.set(end.elementId, ports);
+    }
+    memberIndex.set(members, index);
+  }
+  return connector === undefined ? index.has(partId) : index.get(partId)?.has(connector) === true;
 }
 
 /** Links this element is the source of, in the order they were made. */

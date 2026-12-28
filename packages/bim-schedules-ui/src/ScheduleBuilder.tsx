@@ -3,7 +3,10 @@
 import { Button } from "@permitzip/bim-ui";
 import { useId, useMemo, useState } from "react";
 import { Checkbox, Input, NativeSelect, NativeSelectOption, Textarea } from "./components/ui/fields";
-import type { ExpandPaper, FilterOp, ScheduleColumnDef, ScheduleDefinitionV2, ScheduleFilter } from "./contracts";
+import { alignToStore, ColumnAlignSelect, printedAlign, withAlign } from "./ColumnAlignSelect";
+import type { ExpandPaper, ScheduleColumnDef, ScheduleDefinitionV2, ScheduleFilter } from "./contracts";
+import { FILTER_OPS, isListFilter, tidyFilter, withFilterOp } from "./filter-ops";
+import { groupOn } from "./group-on";
 import { LibraryBrowser } from "./LibraryBrowser";
 import type { CatalogField, FormulaEnginePort, FormulaError, FormulaSchema, FormulaType, LibraryProviderPort, ScheduleCatalog } from "./ports";
 import { SaveToLibraryDialog } from "./SaveToLibrary";
@@ -16,16 +19,6 @@ function disciplineWords(id: string): string {
   const words = id.replace(/^[a-z]+:/, "").replace(/[_-]+/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : id;
 }
-
-const FILTER_OPS: readonly { readonly value: FilterOp; readonly label: string; readonly needsValue: boolean }[] = [
-  { value: "equals", label: "is", needsValue: true },
-  { value: "not_equals", label: "is not", needsValue: true },
-  { value: "contains", label: "contains", needsValue: true },
-  { value: "greater_than", label: "is more than", needsValue: true },
-  { value: "less_than", label: "is less than", needsValue: true },
-  { value: "present", label: "has a value", needsValue: false },
-  { value: "absent", label: "is empty", needsValue: false },
-];
 
 export function emptyDefinition(name = "New schedule"): ScheduleDefinitionV2 {
   return {
@@ -173,7 +166,16 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
   };
 
   const addFormulaBlocked = !expression.trim() ? "Type a formula first." : firstError ? "Fix the formula first." : null;
-  const saveBlocked = classes.length === 0 ? "Choose at least one kind of item to list." : draft.columns.length === 0 ? "Add at least one column." : draft.name.trim() === "" ? "Give the schedule a name." : null;
+  const filters = draft.filters.map(tidyFilter);
+  let listError: string | null = null;
+  for (const [index, filter] of filters.entries()) {
+    if (!isListFilter(filter)) continue;
+    if (!filter.value.length) listError = `Give filter ${index + 1} at least one value.`;
+    else if (filter.value.length > 100) listError = `Use at most 100 values in filter ${index + 1}.`;
+    else if (filter.value.some((value) => value.length > 120)) listError = `Keep each value in filter ${index + 1} to 120 characters or fewer.`;
+    if (listError) break;
+  }
+  const saveBlocked = classes.length === 0 ? "Choose at least one kind of item to list." : draft.columns.length === 0 ? "Add at least one column." : draft.name.trim() === "" ? "Give the schedule a name." : listError;
   const hasExpand = draft.columns.some((c) => c.kind === "expand");
   const expandCol = draft.columns.find((c): c is Extract<ScheduleColumnDef, { kind: "expand" }> => c.kind === "expand");
 
@@ -182,7 +184,9 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave(draft);
+      // The default travels without a new field so older peers can still open it.
+      const { showAutoCount, ...definition } = draft;
+      await onSave({ ...definition, filters, ...(!draft.itemize && showAutoCount === false ? { showAutoCount: false } : {}) });
       onOpenChange(false);
     } catch (err) {
       console.error("[ScheduleBuilder] save failed", err);
@@ -192,7 +196,7 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
     }
   };
 
-  const setFilter = (i: number, patch: Partial<ScheduleFilter>) => update({ filters: draft.filters.map((f, k) => (k === i ? { ...f, ...patch } : f)) });
+  const setFilter = (i: number, next: ScheduleFilter) => update({ filters: draft.filters.map((f, k) => (k === i ? next : f)) });
 
   return (
     <>
@@ -269,6 +273,11 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
                     />
                     Total
                   </label>
+                  <ColumnAlignSelect
+                    column={heading}
+                    value={printedAlign(draft.source, c)}
+                    onChange={(align) => update({ columns: draft.columns.map((x) => (x.id === c.id ? withAlign(x, alignToStore(draft.source, x, align)) : x)) })}
+                  />
                   {refusal ? (
                     <span id={`${ids}-total-${c.id}`} className="mutiny-sched-help mutiny-sched-list-note">
                       {refusal}
@@ -409,7 +418,7 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
             const op = FILTER_OPS.find((o) => o.value === f.op);
             return (
               <div key={i} className="mutiny-sched-row" role="group" aria-label={`Filter ${i + 1}`}>
-                <NativeSelect aria-label="Field" value={f.path} onChange={(e) => setFilter(i, { path: e.target.value })}>
+                <NativeSelect aria-label="Field" value={f.path} onChange={(e) => setFilter(i, { ...f, path: e.target.value })}>
                   {fields.map((x) => (
                     <NativeSelectOption key={x.path} value={x.path}>
                       {x.label}
@@ -422,7 +431,7 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
                   value={f.op}
                   onChange={(e) => {
                     const next = FILTER_OPS.find((o) => o.value === e.target.value);
-                    if (next) setFilter(i, { op: next.value });
+                    if (next) setFilter(i, withFilterOp(f, next.value));
                   }}
                 >
                   {FILTER_OPS.map((o) => (
@@ -431,7 +440,11 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
-                {op?.needsValue ? <Input aria-label="Value" value={f.value ?? ""} onChange={(e) => setFilter(i, { value: e.target.value })} /> : null}
+                {isListFilter(f) ? (
+                  <Textarea aria-label="Values, one per line" placeholder="One value per line" rows={3} value={f.value.join("\n")} onChange={(e) => setFilter(i, { ...f, value: e.target.value.split("\n") })} />
+                ) : op?.takes === "one" ? (
+                  <Input aria-label="Value" value={f.value ?? ""} onChange={(e) => setFilter(i, { ...f, value: e.target.value })} />
+                ) : null}
                 <Button variant="ghost" size="icon-sm" aria-label={`Remove filter ${i + 1}`} onClick={() => update({ filters: draft.filters.filter((_, k) => k !== i) })}>
                   ×
                 </Button>
@@ -488,7 +501,7 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
                 id={`${ids}-group`}
                
                 value={draft.groups[0]?.path ?? ""}
-                onChange={(e) => update({ groups: e.target.value ? [{ path: e.target.value, header: true, footer: true, totals: draft.groups[0]?.totals ?? true }] : [] })}
+                onChange={(e) => update({ groups: e.target.value ? [groupOn(e.target.value, fields, draft.columns, draft.groups[0]?.totals)] : [] })}
               >
                 <NativeSelectOption value="">No groups</NativeSelectOption>
                 {fields
@@ -502,8 +515,18 @@ export function ScheduleBuilder({ open, onOpenChange, catalog, formulaEngine, li
             </div>
           </div>
           <label className="mutiny-sched-row">
-            <Checkbox checked={draft.groups[0]?.totals ?? false} disabled={!draft.groups[0]} onChange={(e) => update({ groups: draft.groups.map((g, k) => (k === 0 ? { ...g, totals: e.target.checked } : g)) })} /> Totals for each group
+            <Checkbox checked={draft.groups[0]?.totals ?? false} disabled={!draft.groups[0]} onChange={(e) => update({ groups: draft.groups.map((g, k) => (k === 0 ? { ...g, totals: e.target.checked, footer: g.footer || e.target.checked } : g)) })} /> Totals for each group
           </label>
+          {draft.presentation.kind === "list" && (
+            <label className="mutiny-sched-row">
+              <Checkbox checked={!draft.itemize} onChange={(e) => update({ itemize: !e.target.checked })} /> Combine rows
+            </label>
+          )}
+          {draft.presentation.kind === "list" && !draft.itemize && !usedPaths.has("count") && (
+            <label className="mutiny-sched-row">
+              <Checkbox checked={draft.showAutoCount !== false} onChange={(e) => update({ showAutoCount: e.target.checked })} /> Show automatic Count column
+            </label>
+          )}
           <label className="mutiny-sched-row">
             <Checkbox checked={draft.grandTotals} onChange={(e) => update({ grandTotals: e.target.checked })} /> Grand totals at the bottom
           </label>

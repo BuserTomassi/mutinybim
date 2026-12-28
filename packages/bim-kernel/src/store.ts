@@ -1,4 +1,5 @@
 import type { BimElement } from "./types";
+import { readingKinds } from "./elements/reads";
 import { shareElementKind } from "./kind-share";
 
 /**
@@ -448,7 +449,7 @@ const storeOfPlain = new WeakMap<object, ElementStore>();
 const IMMUTABLE = "Committed element records are immutable; build changes with draftElements()";
 
 const storeHandler: ProxyHandler<Elements> = {
-  get(target, key) {
+  get(target, key): unknown {
     if (typeof key === "string") {
       const v = storeOfTarget.get(target)?.get(key);
       if (v !== undefined) return v;
@@ -479,7 +480,7 @@ const storeHandler: ProxyHandler<Elements> = {
 };
 
 const draftHandler: ProxyHandler<Elements> = {
-  get(target, key) {
+  get(target, key): unknown {
     if (typeof key === "string") {
       const v = draftOfTarget.get(target)?.get(key);
       if (v !== undefined) return v;
@@ -610,6 +611,55 @@ export interface ElementSlots {
 
 export function elementSlots(record: Readonly<Elements>): ElementSlots {
   return storeOf(record);
+}
+
+/** One element that differs between two records: what it was, what it is, or both. */
+export interface ElementChange {
+  readonly id: string;
+  readonly was: BimElement | undefined;
+  readonly is: BimElement | undefined;
+}
+
+/**
+ * The elements that differ between two records, by identity. Two revisions of
+ * one model share every chunk no edit wrote, so this looks at the chunks that
+ * were written and at nothing else: an index kept across edits can follow the
+ * edit, however large the model is and whoever made the edit. Records that
+ * share nothing are compared in full.
+ */
+export function changesBetween(before: Readonly<Elements>, after: Readonly<Elements>): ElementChange[] {
+  if (before === after) return [];
+  const ids = new Set<string>();
+  const written = (record: Readonly<Elements>): ElementStore => {
+    const draft = draftOfRecord.get(record);
+    if (!draft) return storeOf(record);
+    for (const id of draft.overlay.keys()) ids.add(id);
+    for (const id of draft.removed) ids.add(id);
+    return draft.base;
+  };
+  const [a, b] = [written(before), written(after)];
+  const at = (store: ElementStore, slot: number) => (slot < store.size ? store.at(slot) : undefined);
+  const size = Math.max(a.size, b.size);
+  for (let from = 0; a !== b && from < size; from += CHUNK) {
+    const whole = from + CHUNK <= Math.min(a.size, b.size);
+    if ((whole || a.size === b.size) && a.chunks[from >> CHUNK_BITS] === b.chunks[from >> CHUNK_BITS]) continue;
+    for (let slot = from; slot < Math.min(size, from + CHUNK); slot++) {
+      const [was, is] = [at(a, slot), at(b, slot)];
+      if (was === is) continue;
+      // By its own table's key: a table that forked may give one slot to another id.
+      for (const [store, el] of [[a, was], [b, is]] as const) {
+        const id = el && store.table.keys[slot];
+        if (id !== undefined) ids.add(id);
+      }
+    }
+  }
+  const [readBefore, readAfter] = [elementReader(before), elementReader(after)];
+  const out: ElementChange[] = [];
+  for (const id of ids) {
+    const [was, is] = [readBefore(id), readAfter(id)];
+    if (was !== is) out.push({ id, was, is });
+  }
+  return out;
 }
 
 /** What `connectionEndSlots` reads of a connection. */
@@ -761,6 +811,39 @@ function draftValues(draft: Draft): BimElement[] | null {
   return out;
 }
 
+/**
+ * The selected elements in record order, including tombstones. A committed
+ * revision already has a slot for each id. Read only those slots, ignoring
+ * holes and keys from other revisions. Preserve plain and draft key order
+ * without sealing the draft or caching a mutable record.
+ */
+export function elementsById(record: Readonly<Elements>, ids: ReadonlySet<string>): BimElement[] {
+  if (!ids.size) return [];
+  const store = iterableStore(record);
+  const out: BimElement[] = [];
+  if (!store) {
+    // A fresh snapshot has no index. One id needs no ordering. For more,
+    // walk the keys in order without loading any unrelated elements.
+    for (const key of ids.size === 1 ? ids : elementKeys(record)) {
+      if (!ids.has(key) || !Object.prototype.propertyIsEnumerable.call(record, key)) continue;
+      const el = record[key];
+      if (el !== undefined) out.push(el);
+    }
+    return out;
+  }
+  const slots: number[] = [];
+  for (const id of ids) {
+    const slot = store.slot(id);
+    if (slot !== undefined) slots.push(slot);
+  }
+  slots.sort((a, b) => a - b);
+  for (const slot of slots) {
+    const el = store.at(slot);
+    if (el !== undefined) out.push(el);
+  }
+  return out;
+}
+
 /** The record's values in key order; identical to `Object.values(record)`, without per-key proxy traps. */
 export function elementValues(record: Readonly<Elements>): BimElement[] {
   const asStore = iterableStore(record);
@@ -846,6 +929,8 @@ export function recordsOfKinds(record: Readonly<Elements>, kinds: readonly strin
 }
 
 function matchingRecords<T extends BimElement>(record: Readonly<Elements>, kinds: readonly string[], isKind: (el: BimElement) => el is T): T[] {
+  const model = readingKinds(record, kinds);
+  if (model !== record) return matchingRecords(model, kinds, isKind);
   const out: T[] = [];
   const draft = draftOfRecord.get(record);
   // A prediction: its base's index, with the few elements the command wrote or removed applied.
@@ -903,8 +988,8 @@ export function elementEntries(record: Readonly<Elements>): Array<[string, BimEl
 }
 
 /** True when `el` is present and has not been soft-deleted (`deleted: true`). */
-export function isLiveElement(el: BimElement | undefined): el is BimElement {
-  return el !== undefined && !("deleted" in el && (el as { deleted?: boolean }).deleted === true);
+export function isLiveElement(el: BimElement | null | undefined): el is BimElement {
+  return el !== undefined && el !== null && !("deleted" in el && (el as { deleted?: boolean }).deleted === true);
 }
 
 /** A real plain-object copy, for code that must hold its own mutable record. */

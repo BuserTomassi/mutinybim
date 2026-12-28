@@ -14,7 +14,7 @@ export function useLinkedReferenceState(): LinkedReferenceState {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 
 function isElement(v: unknown): v is LinkedReferenceElement {
-  return isObject(v) && typeof v.globalId === 'string' && typeof v.name === 'string' && typeof v.ifcClass === 'string' && Array.isArray(v.box) && v.box.length === 6 && v.box.every((n) => typeof n === 'number') && (v.hull === undefined || (Array.isArray(v.hull) && v.hull.every((n) => typeof n === 'number')))
+  return isObject(v) && typeof v.globalId === 'string' && typeof v.name === 'string' && typeof v.ifcClass === 'string' && (v.kind === undefined || typeof v.kind === 'string') && Array.isArray(v.box) && v.box.length === 6 && v.box.every((n) => typeof n === 'number') && (v.hull === undefined || (Array.isArray(v.hull) && v.hull.every((n) => typeof n === 'number')))
 }
 
 /** The linked models in the coordination answer (`linked`), shape-checked. */
@@ -55,6 +55,7 @@ export function useLinkedReferenceLoader({ port, projectId, modelId, model, link
     }
     let cancelled = false
     setLinkedReferenceLoading()
+    const request = linkedReferenceState()
     port
       .read({ projectId, modelId })
       .then(async (res) => {
@@ -68,14 +69,14 @@ export function useLinkedReferenceLoader({ port, projectId, modelId, model, link
         return models
       })
       .then((models) => {
-        if (cancelled) return
+        if (cancelled || linkedReferenceState() !== request) return
         const current = model
         const rules = current ? requireAddOns().host.withPinnedPacks(current, () => linkedReferenceRules()) : undefined
-        setLinkedReferenceModels(models, rules)
+        setLinkedReferenceModels(models, rules, current?.modelId)
       })
       .catch((err: unknown) => {
         console.error('[linked-reference] loading the linked models as reference geometry failed', { projectId, modelId, err })
-        if (!cancelled) setLinkedReferenceError(err instanceof Error ? err.message : String(err))
+        if (!cancelled && linkedReferenceState() === request) setLinkedReferenceError(err instanceof Error ? err.message : String(err))
       })
     return () => {
       cancelled = true

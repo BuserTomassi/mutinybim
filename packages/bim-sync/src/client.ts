@@ -1,17 +1,21 @@
+import { z } from "zod";
 import {
   RevisionGapError,
   applyChangeset,
   asRevision,
   commandIssueMessage,
+  commandRequestSchema,
   commandSchema,
   draftElements,
   executeCommand,
   parseBranchModelId,
   readModelSettings,
+  sha256HexOf,
   sliceChangeset,
   sliceModel,
   type Actor,
   type BranchRef,
+  type BranchBase,
   type Changeset,
   type Command,
   type CommandError,
@@ -20,15 +24,19 @@ import {
   type Interest,
   type ModelState,
   pointReadsPending,
+  timedWork,
 } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { PointReadsBuilder } from "./point-reads-idle";
-import type { ClientMessage, Presence, ServerMessage } from "./protocol";
+import { ASK_SERVER_TYPES, type AskApproval, type AskClientMessage, type AskReport, type AskServerMessage, type HeardAsks } from "./meetings/ask-agent";
+import { ASKS_FEATURE } from "./meetings/ask-protocol";
+import { MEETINGS_FEATURE, meetingServerMessageSchema, type MeetingAct, type MeetingServerMessage } from "./meetings/protocol";
+import { presenceSchema, type ClientMessage, type Presence, type ServerMessage } from "./protocol";
 import { clientProtocol, peerHas, PROTOCOL_FEATURES, type Protocol } from "./protocol-version";
 import { commandDigest } from "./command-digest";
 import { decideWithUpgrades } from "./upgrade-policy";
 import { SCHEDULE_SERVER_TYPES, type ScheduleClientMessage, type ScheduleServerMessage } from "./schedules/protocol";
-import { BRANCH_SERVER_TYPES, BRANCHES_SESSIONS_FEATURE, HISTORY_REVISION_READS_FEATURE, type BranchClientMessage, type BranchServerMessage } from "./branches/protocol";
+import { BRANCH_SERVER_TYPES, BRANCHES_DISCARD_CHANGES_FEATURE, BRANCHES_MERGE_INTO_FEATURE, MERGE_SELECTION_FEATURE, BRANCHES_SESSIONS_FEATURE, HISTORY_REVISION_READS_FEATURE, HISTORY_UNDO_READS_FEATURE, type BranchClientMessage, type BranchServerMessage } from "./branches/protocol";
 import { HISTORY_COVERAGE_READ_FEATURE } from "./branches/coverage";
 import { MERGE_FEATURE, type MergeClientMessage, type MergeServerMessage } from "./merge/messages";
 import { QUANTITY_DELTA_FEATURE, type QuantityDeltaRequest, type QuantityDeltaServerMessage } from "./delta/messages";
@@ -81,14 +89,14 @@ let sessionIdCounter = 0;
 
 function randomSessionId(): string {
   const cryptoObj: unknown = Reflect.get(globalThis, "crypto");
-  const uuid = typeof cryptoObj === "object" && cryptoObj !== null ? Reflect.get(cryptoObj, "randomUUID") : undefined;
+  const uuid: unknown = typeof cryptoObj === "object" && cryptoObj !== null ? Reflect.get(cryptoObj, "randomUUID") : undefined;
   if (typeof uuid === "function") {
     const value: unknown = Reflect.apply(uuid, cryptoObj, []);
     if (typeof value === "string") return `s-${value}`;
   }
   // Secure fallback for runtimes without randomUUID — session ids must not
   // be guessable, so derive from getRandomValues (never Math.random()).
-  const getRandomValues =
+  const getRandomValues: unknown =
     typeof cryptoObj === "object" && cryptoObj !== null ? Reflect.get(cryptoObj, "getRandomValues") : undefined;
   if (typeof getRandomValues === "function") {
     const bytes = new Uint8Array(16);
@@ -134,10 +142,15 @@ export interface SaveState {
 export interface SyncClientEvents {
   /** Whether this person may edit the copy, and (when the host says) whether they hold the manager role. */
   onWriteAccess?(canWrite: boolean | undefined, canManage?: boolean): void;
+  /** Another part of a large model arrived: how much of it is here, up to 1. */
+  onModelArriving?(share: number): void;
   /** Fired whenever the view changes: confirmed head + local predictions. */
   onView?(view: ModelState, info: { confirmedRevision: number; pending: number }): void;
   onOutcome?(request: CommandRequest, outcome: CommitOutcome, recovered?: boolean): void;
-  onPresence?(connectionId: string, presence: Presence | null): void;
+  /** `guest`: let in by a link under a name nobody checked. */
+  onPresence?(connectionId: string, presence: Presence | null, guest?: boolean): void;
+  /** The meeting on this model: how many are in, and (once joined) what happens in it. */
+  onMeeting?(message: MeetingServerMessage): void;
   onStatus?(status: ConnectionStatus): void;
   onRemoteChange?(revision: number, actor: Actor): void;
   onDenied?(reason: string): void;
@@ -182,11 +195,34 @@ export interface SubmitOptions {
 const MERGE_SERVER_TYPES: readonly MergeServerMessage["type"][] = ["merge_preview_result", "merge_apply_result", "merge_refused"];
 const QUANTITY_DELTA_SERVER_TYPES: readonly QuantityDeltaServerMessage["type"][] = ["quantity_delta_result", "quantity_delta_refused"];
 
-const SERVER_TYPES = new Set<string>(["welcome", "model_access", "changeset", "outcome", "save_receipt", "head", "advance", "area", "presence", "left", "error", "denied", "unsaved", "unavailable", "branch_state", ...SCHEDULE_SERVER_TYPES, ...BRANCH_SERVER_TYPES, ...MERGE_SERVER_TYPES, ...QUANTITY_DELTA_SERVER_TYPES, ...LINEAGE_SERVER_TYPES]);
+const SERVER_TYPES = new Set<string>(["welcome", "welcome_part", "model_access", "changeset", "outcome", "save_receipt", "head", "advance", "area", "presence", "left", "error", "denied", "unsaved", "unavailable", "branch_state", "meeting", "meeting_status", ...SCHEDULE_SERVER_TYPES, ...BRANCH_SERVER_TYPES, ...MERGE_SERVER_TYPES, ...QUANTITY_DELTA_SERVER_TYPES, ...LINEAGE_SERVER_TYPES, ...ASK_SERVER_TYPES]);
+
+/** What this server can pass on. An older one refuses a whole message over an action it can't read, and the walker would vanish. */
+function presenceFor(server: Protocol | undefined, activity: Presence["activity"]): Presence["activity"] {
+  if (activity.kind !== "idle" || !activity.walk) return activity;
+  if (activity.walk.round && !peerHas(server, PROTOCOL_FEATURES.walkRound)) {
+    const { round: _round, ...alone } = activity.walk;
+    return presenceFor(server, { ...activity, walk: alone });
+  }
+  if (!peerHas(server, PROTOCOL_FEATURES.walkOrderedUses) && (activity.walk.orderedWalk || activity.walk.history || activity.walk.historyPage || activity.walk.historyRequest || activity.walk.action?.order || activity.walk.states?.some(s => s.ordered))) {
+    const { orderedWalk: _orderedWalk, history: _history, historyPage: _historyPage, historyRequest: _historyRequest, action, states, ...walk } = activity.walk;
+    const legacy = action && (({ order: _order, ...rest }) => rest)(action);
+    return presenceFor(server, { ...activity, walk: { ...walk, ...(legacy ? { action: legacy } : {}), ...(states ? { states: states.map(({ ordered: _ordered, ...state }) => state) } : {}) } });
+  }
+  const { states, action, ...walk } = activity.walk;
+  if (!peerHas(server, PROTOCOL_FEATURES.walkUses)) {
+    if (action?.kind === undefined) return { ...activity, walk };
+    const { reached: _reached, ...said } = action;
+    return { ...activity, walk: { ...walk, action: said } };
+  }
+  if (!states || peerHas(server, PROTOCOL_FEATURES.walkDrive)) return activity;
+  const still = states.filter((state) => !state.drive);
+  return { ...activity, walk: { ...walk, ...(action ? { action } : {}), ...(still.length > 0 ? { states: still } : {}) } };
+}
 
 /** Every answer that carries the requestId of the request it answers. */
-type RequestAnswer = BranchServerMessage | MergeServerMessage | QuantityDeltaServerMessage | LineageServerMessage;
-type RequestMessage = BranchClientMessage | MergeClientMessage | QuantityDeltaRequest | LineageClientMessage;
+type RequestAnswer = BranchServerMessage | MergeServerMessage | QuantityDeltaServerMessage | LineageServerMessage | AskServerMessage;
+type RequestMessage = BranchClientMessage | MergeClientMessage | QuantityDeltaRequest | LineageClientMessage | AskClientMessage;
 type WithoutRequestId<M> = M extends { readonly requestId: string } ? Omit<M, "requestId"> : never;
 
 function isBranchAnswer(msg: RequestAnswer): msg is BranchServerMessage {
@@ -249,10 +285,13 @@ function withReadableSettings(model: ModelState): ModelState {
   }
 }
 
+const welcomeIdentity = z.object({ copyGeneration: z.string().uuid().optional() });
+
 function isServerMessage(value: unknown): value is ServerMessage {
   if (typeof value !== "object" || value === null || !("type" in value)) return false;
   const type = value.type;
-  return typeof type === "string" && SERVER_TYPES.has(type);
+  return typeof type === "string" && SERVER_TYPES.has(type)
+    && (type !== "welcome" || welcomeIdentity.safeParse(value).success);
 }
 
 function samePending(a: readonly CommandRequest[], b: readonly CommandRequest[]): boolean {
@@ -266,7 +305,7 @@ function newKey(actorId: string): string {
   // Operation keys must not be guessable: prefer Web Crypto entropy over
   // Math.random(). Uniqueness is already guaranteed by the counter.
   const cryptoObj: unknown = Reflect.get(globalThis, "crypto");
-  const getRandomValues =
+  const getRandomValues: unknown =
     typeof cryptoObj === "object" && cryptoObj !== null ? Reflect.get(cryptoObj, "getRandomValues") : undefined;
   let rand: string;
   if (typeof getRandomValues === "function") {
@@ -277,12 +316,18 @@ function newKey(actorId: string): string {
     keyEntropyCounter += 1;
     rand = keyEntropyCounter.toString(36);
   }
-  return `${actorId}-${Date.now().toString(36)}-${keyCounter}-${rand}`;
+  // A valid actor ID may be longer than a whole save key. Compact just its
+  // prefix, preserving the nonce and the full actor on the command itself.
+  const suffix = `-${Date.now().toString(36)}-${keyCounter}-${rand}`;
+  const limit = commandRequestSchema.shape.idempotencyKey.maxLength;
+  const prefix = limit !== null && actorId.length + suffix.length > limit ? sha256HexOf(actorId) : actorId;
+  return prefix + suffix;
 }
 
 export class SyncClient implements SyncAdapter {
   readonly backend: string = "dev-sequencer";
   private confirmed: ModelState | null = null;
+  private copyGeneration: string | undefined;
   private pending: CommandRequest[] = [];
   /** Requests awaiting an outcome, independent of whether their changeset already arrived. */
   private readonly submitted = new Map<string, CommandRequest>();
@@ -290,7 +335,7 @@ export class SyncClient implements SyncAdapter {
   private readonly receiptOnly = new Set<string>();
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   /** Confirmed revision at each unanswered head check: an answer may be older than newer live updates. */
-  private headCheckBases: number[] = [];
+  private headChecks: { revision: number; refused: number }[] = [];
   private status: ConnectionStatus = "connecting";
   /** Set while reloading after the server's model went backwards; reported on the next welcome. */
   private resetFrom: { readonly revision: number; readonly droppedEdits: number } | null = null;
@@ -300,6 +345,8 @@ export class SyncClient implements SyncAdapter {
   private pendingArea: AreaMessage | null = null;
   /** Predictions for one confirmed head + pending list; re-running them per call is O(edits × model). */
   private viewCache: { readonly confirmed: ModelState; readonly pending: readonly CommandRequest[]; readonly view: ModelState } | null = null;
+  /** What `onView` was last given. */
+  private told: { readonly view: ModelState; readonly confirmed: ModelState | null; readonly pending: number } | null = null;
   /** After an edit, the point index its first check skipped is built from an idle callback (on the confirmed head, else the view). */
   private readonly pointReads = new PointReadsBuilder(() => {
     const confirmed = this.confirmed;
@@ -314,6 +361,8 @@ export class SyncClient implements SyncAdapter {
   private readonly meter: SessionMeter | null;
   /** When each unanswered edit was first sent (monotonic ms), for commit latency. */
   private readonly sentAt = new Map<string, number>();
+  /** The parts of a large welcome received so far on this connection. */
+  private welcomeParts: { count: number; chunks: string[] } | null = null;
   private helloAt: number | null = null;
   private welcomed = false;
   private reportTimer: ReturnType<typeof setInterval> | null = null;
@@ -397,7 +446,9 @@ export class SyncClient implements SyncAdapter {
 
   /** Call when the transport opens (first connect or reconnect). */
   opened(): void {
-    this.headCheckBases = [];
+    this.copyGeneration = undefined;
+    this.welcomeParts = null;
+    this.headChecks = [];
     // Status first: some transports answer hello synchronously (from a local cache).
     this.setStatus(this.confirmed ? "catching_up" : "connecting");
     this.helloAt = now();
@@ -417,6 +468,8 @@ export class SyncClient implements SyncAdapter {
   }
 
   closed(): void {
+    this.copyGeneration = undefined;
+    this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
     this.helloAt = null;
@@ -435,9 +488,19 @@ export class SyncClient implements SyncAdapter {
     return peerHas(this.serverProtocol, BRANCHES_SESSIONS_FEATURE);
   }
 
+  /** #1339: the server forks named branches and merges a branch into another branch (its welcome advertised `branches:merge_into`). */
+  mergeIntoAvailable(): boolean {
+    return peerHas(this.serverProtocol, BRANCHES_MERGE_INTO_FEATURE);
+  }
+
   /** The server answers `state_at` and `changed_between` reads. */
   revisionReadsAvailable(): boolean {
     return peerHas(this.serverProtocol, HISTORY_REVISION_READS_FEATURE);
+  }
+
+  /** The server answers `undo_history` (its welcome advertised `history:undo_reads`). */
+  undoHistoryAvailable(): boolean {
+    return peerHas(this.serverProtocol, HISTORY_UNDO_READS_FEATURE);
   }
 
   /** The server answers `coverage_check` from its own history (its welcome advertised `history:coverage_read`). */
@@ -451,7 +514,39 @@ export class SyncClient implements SyncAdapter {
    * refusal arrives as a `request_refused` answer, not a rejection.
    */
   request(msg: BranchRequest, timeoutMs = BRANCH_REQUEST_TIMEOUT_MS): Promise<BranchServerMessage> {
-    return this.ask(msg, timeoutMs, isBranchAnswer);
+    if (msg.type === "branch_merge_into" && msg.includeIds !== undefined && !peerHas(this.serverProtocol, MERGE_SELECTION_FEATURE)) {
+      return Promise.resolve({ type: "request_refused", requestId: "", reason: "This server cannot merge selected elements. Upgrade it before using includeIds." });
+    }
+    // Older clients assume every listed branch lands on Main.
+    const request = msg.type === "branch_list" && this.mergeIntoAvailable() ? { includeNested: true, ...msg } : msg;
+    return this.ask(request, timeoutMs, isBranchAnswer);
+  }
+
+  /** People in a meeting on this server can ask their assistant for a change. */
+  servesAsks(): boolean {
+    return peerHas(this.serverProtocol, ASKS_FEATURE);
+  }
+
+  /** For an assistant: what its person asked for, as soon as there is something or after `waitMs`. */
+  async listenForAsks(waitMs: number): Promise<HeardAsks> {
+    const answer = await this.ask({ type: "asks_listen", waitMs }, waitMs + BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "asks_heard" | "request_refused" }> => a.type === "asks_heard" || a.type === "request_refused");
+    if (answer.type === "request_refused") throw new BranchRequestError(answer.reason);
+    return { asks: answer.asks, replaced: answer.replaced === true };
+  }
+
+  /** For an assistant: how the change its person asked for is going. False when they no longer want it. */
+  reportAsk(id: string | null, report: AskReport): Promise<boolean> {
+    return this.tellAsk({ type: "ask_report", ...(id === null ? {} : { id }), ...report });
+  }
+
+  /** For an assistant: where the app waits for its person to approve what it brought. False when no open request matches. */
+  reportApproval(approval: AskApproval): Promise<boolean> {
+    return this.tellAsk({ type: "ask_approval", ...approval });
+  }
+
+  private async tellAsk(msg: WithoutRequestId<Extract<AskClientMessage, { type: "ask_report" | "ask_approval" }>>): Promise<boolean> {
+    const answer = await this.ask(msg, BRANCH_REQUEST_TIMEOUT_MS, (a): a is Extract<RequestAnswer, { type: "ask_reported" | "request_refused" }> => a.type === "ask_reported" || a.type === "request_refused");
+    return answer.type === "ask_reported" && answer.open;
   }
 
   /** The server previews and lands merges of this branch into Main (its welcome advertised `branches:merge`). */
@@ -515,26 +610,68 @@ export class SyncClient implements SyncAdapter {
   }
 
   checkHead(): void {
+    this.requestHead(0);
+  }
+
+  private requestHead(refused: number): void {
     // A reconnect keeps the old view until its welcome. Don't compare this socket's head with that old view.
     if (!this.confirmed || this.helloAt !== null) return;
-    this.headCheckBases.push(this.confirmed.revision);
-    if (this.headCheckBases.length > 32) this.headCheckBases.shift();
+    this.headChecks.push({ revision: this.confirmed.revision, refused });
+    if (this.headChecks.length > 32) this.headChecks.shift();
     this.send({ type: "heartbeat", lastRevision: this.confirmed.revision, sentAt: Date.now() });
   }
 
-  receive(raw: string): void {
+  /** A partially delivered model still needs an answer even though the socket has been active. */
+  get awaitingModel(): boolean {
+    return this.helloAt !== null || this.welcomeParts !== null;
+  }
+
+  private readFrame(raw: string): Exclude<ServerMessage, { type: "welcome_part" }> | null {
+    const pending = this.welcomeParts;
+    this.welcomeParts = null;
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
       console.error("[bim-sync] server sent invalid JSON", err);
-      return;
+      return null;
     }
     if (!isServerMessage(parsed)) {
-      console.error("[bim-sync] server sent an unknown message", parsed);
-      return;
+      console.error("[bim-sync] server sent an unknown or invalid message");
+      return null;
     }
-    const msg = parsed;
+    if (parsed.type !== "welcome_part") return parsed;
+    const { count, index, text } = parsed;
+    // Only consecutive parts of the same transfer can complete a welcome.
+    const transfer = index === 0 ? { count, chunks: [] as string[] } : pending;
+    if (!transfer || !Number.isSafeInteger(count) || count < 2 || count !== transfer.count ||
+        index !== transfer.chunks.length || typeof text !== "string" || !text.length) return null;
+    transfer.chunks.push(text);
+    if (transfer.chunks.length < count) {
+      this.welcomeParts = transfer;
+      this.events.onModelArriving?.(transfer.chunks.length / count);
+      return null;
+    }
+    // A fragment envelope may only carry a welcome. Never dispatch another envelope recursively.
+    let whole: unknown;
+    try {
+      whole = timedWork("parse a whole model", undefined, () => JSON.parse(transfer.chunks.join("")) as unknown);
+    } catch (err) {
+      console.error("[bim-sync] the model transfer could not be read", err);
+      return null;
+    }
+    if (!isServerMessage(whole) || whole.type !== "welcome" || !whole.model) return null;
+    this.events.onModelArriving?.(1);
+    return whole;
+  }
+
+  receive(raw: string): void {
+    timedWork("read a model server message", undefined, () => this.take(raw));
+  }
+
+  private take(raw: string): void {
+    const msg = this.readFrame(raw);
+    if (!msg) return;
     switch (msg.type) {
       case "welcome": {
         // Asked for a branch: never show another model's data under its name (an older server serves Main for any id).
@@ -555,10 +692,11 @@ export class SyncClient implements SyncAdapter {
           msg.branch !== undefined &&
           priorWelcomedBase.modelId === msg.branch.modelId &&
           priorWelcomedBase.baseRevision !== msg.branch.baseRevision;
-        if (msg.actor) {
-          this.actor = msg.actor;
-          this.pending = this.pending.map((req) => ({ ...req, actor: msg.actor! }));
-          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor: msg.actor });
+        const { actor } = msg;
+        if (actor) {
+          this.actor = actor;
+          this.pending = this.pending.map((req) => ({ ...req, actor }));
+          for (const [k, req] of this.submitted) this.submitted.set(k, { ...req, actor });
         }
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         const heldRevision = this.confirmed?.revision;
@@ -567,11 +705,16 @@ export class SyncClient implements SyncAdapter {
           // Edits we were shown never became durable (or the branch rebased onto a newer Main). The fresh copy
           // replaces them; our own unsaved edits are re-run on it, so send them from its revision.
           this.rebasePending(welcomeRevision);
+        } else if (heldRevision !== undefined && welcomeRevision < heldRevision) {
+          // Below a saved revision, the welcome itself is the fresh copy after a reset.
+          // Drop the old requests before any can be resent on this connection.
+          this.dropForReset(0);
         }
         this.durableRevision = msg.durableRevision ?? welcomeRevision;
         this.serverProtocol = msg.protocol;
         this.markReceiptOnly(msg.canWrite);
         this.confirmed = sliceModel(withReadableSettings(msg.model), this.interest);
+        this.copyGeneration = peerHas(msg.protocol, PROTOCOL_FEATURES.exactBatchCopyGeneration) ? msg.copyGeneration : undefined;
         // A fresh copy: earlier changesets stay true unless the model went backwards or the branch rebased.
         this.history = rebasedBranch ? [] : this.history.filter((cs) => cs.revision <= msg.model.revision);
         this.pendingArea = null;
@@ -605,7 +748,10 @@ export class SyncClient implements SyncAdapter {
       case "model_access":
         this.events.onWriteAccess?.(msg.canWrite, msg.canManage);
         if (this.markReceiptOnly(msg.canWrite)) {
-          for (const key of this.receiptOnly) this.readReceipt(this.submitted.get(key)!);
+          for (const key of this.receiptOnly) {
+            const request = this.submitted.get(key);
+            if (request) this.readReceipt(request);
+          }
           this.emitView();
           this.emitSaveState();
         }
@@ -711,9 +857,12 @@ export class SyncClient implements SyncAdapter {
           else this.events.onOutcome?.(req, outcome);
           for (const channel of this.scheduleChannels) channel.outcome(req, outcome);
         }
-        // "Base is ahead of the model": the server's model went backwards under us.
-        // Only for an edit we still track: a repeated delivery after the reload is ignored.
-        if (req && outcome.status === "rejected" && outcome.error.code === "stale_base") this.reloadAfterReset(1);
+        if (req && outcome.status === "rejected" && outcome.error.code === "stale_base") {
+          // A reviewed batch also gets stale_base when another edit advances the head.
+          // Check the actual head: catch up on forward progress, reload on a real reset.
+          if (req.command.type === "batch_edits" && req.command.expectedHeadRevision !== undefined) this.requestHead(1);
+          else this.reloadAfterReset(1);
+        }
         this.emitSaveState();
         return;
       }
@@ -737,12 +886,12 @@ export class SyncClient implements SyncAdapter {
         if (msg.serverTime !== undefined && msg.sentAt !== undefined) this.meter?.recordClockSample(msg.sentAt, Date.now(), msg.serverTime);
         // A server never goes backwards except when the model is reset, so compare with
         // what we held when we asked: an answer that is only older than later live updates is not a reset.
-        const askedAt = this.headCheckBases.length > 0 ? Math.min(...this.headCheckBases) : (this.confirmed?.revision ?? -1);
-        this.headCheckBases.shift();
+        const askedAt = this.headChecks.length > 0 ? Math.min(...this.headChecks.map(check => check.revision)) : (this.confirmed?.revision ?? -1);
         if (this.confirmed && msg.revision < askedAt) {
           this.reloadAfterReset();
           return;
         }
+        this.headChecks.shift();
         if (this.confirmed && msg.revision > this.confirmed.revision) {
           this.setStatus("catching_up");
           this.send({ type: "sync", fromRevision: this.confirmed.revision });
@@ -754,9 +903,18 @@ export class SyncClient implements SyncAdapter {
         }
         return;
       }
-      case "presence":
-        this.events.onPresence?.(msg.connectionId, msg.presence);
+      case "presence": {
+        const parsed = presenceSchema.safeParse(msg.presence);
+        if (parsed.success && typeof msg.connectionId === "string") this.events.onPresence?.(msg.connectionId, parsed.data, msg.guest === true);
         return;
+      }
+      case "meeting":
+      case "meeting_status": {
+        const parsed = meetingServerMessageSchema.safeParse(msg);
+        // A newer server may send an event this page doesn't know. It is news, not state we depend on.
+        if (parsed.success) this.events.onMeeting?.(parsed.data);
+        return;
+      }
       case "left":
         this.events.onPresence?.(msg.connectionId, null);
         for (const channel of this.scheduleChannels) channel.left(msg.connectionId);
@@ -771,11 +929,14 @@ export class SyncClient implements SyncAdapter {
       case "branches":
       case "branch_saved":
       case "branch_rebase_result":
+      case "branch_merge_into_result":
       case "versions":
       case "version_saved":
       case "version_deleted":
       case "state_at_result":
       case "changed_between_result":
+      case "undo_history_result":
+      case "branch_base_result":
       case "history_log_result":
       case "coverage_result":
       case "request_refused":
@@ -788,7 +949,9 @@ export class SyncClient implements SyncAdapter {
       case "lineage_saved":
       case "lineage_compare_result":
       case "lineage_act_recorded":
-      case "lineage_delta_result": {
+      case "lineage_delta_result":
+      case "asks_heard":
+      case "ask_reported": {
         const pending = this.requests.get(msg.requestId);
         if (!pending) {
           console.error("[bim-sync] answer to a request this client is not waiting for", { type: msg.type, requestId: msg.requestId });
@@ -798,6 +961,7 @@ export class SyncClient implements SyncAdapter {
         this.requests.delete(msg.requestId);
         if (msg.type === "branch_saved" && this.branchRef?.modelId === msg.branch.modelId) this.branchRef = msg.branch;
         if (msg.type === "branch_rebase_result" && msg.status === "rebased" && this.branchRef?.modelId === msg.branch.modelId) this.branchRef = msg.branch;
+        if (msg.type === "branch_merge_into_result" && msg.sourceClosed && this.branchRef?.modelId === msg.source.modelId) this.branchRef = msg.source;
         pending.resolve(msg);
         return;
       }
@@ -835,6 +999,11 @@ export class SyncClient implements SyncAdapter {
     return model;
   }
 
+  /** Highest revision the authority has confirmed as durable on this connection. */
+  savedThrough(): number {
+    return this.durableRevision;
+  }
+
   confirmedRevision(): number {
     return this.confirmed?.revision ?? -1;
   }
@@ -844,8 +1013,38 @@ export class SyncClient implements SyncAdapter {
     return this.history.find((cs) => cs.revision === revision) ?? null;
   }
 
-  private commandContext(): { history: readonly Changeset[]; actorId: string } {
-    return { history: this.history, actorId: this.actor.id };
+  /**
+   * Keep committed changesets read from the server (`undo_history`), so an undo
+   * of a change this client didn't see is predicted as the server decides it.
+   * Only revisions already applied here; ones this client holds stay as they are.
+   */
+  rememberHistory(changesets: readonly Changeset[]): void {
+    const head = this.confirmedRevision();
+    const known = new Set(this.history.map((cs) => cs.revision));
+    const added = changesets.filter((cs) => cs.revision <= head && !known.has(cs.revision));
+    if (added.length === 0) return;
+    this.history = [...this.history, ...added].sort((a, b) => a.revision - b.revision);
+  }
+
+  private commandContext(): { history: readonly Changeset[]; actorId: string; branchBase?: BranchBase } {
+    return { history: this.history, actorId: this.actor.id, ...(this.branchBase ? { branchBase: this.branchBase } : {}) };
+  }
+
+  /** What this client decides an undo or a discard on (its kept history, actor and last branch base read), so a wrapper predicts it as `submit` does. */
+  predictionContext(): { readonly history: readonly Changeset[]; readonly actorId: string; readonly branchBase?: BranchBase } {
+    return this.commandContext();
+  }
+
+  private branchBase: BranchBase | null = null;
+
+  /** Keep Main's base the server read for a discard (`branch_base`), so the discard is predicted as the server decides it. */
+  rememberBranchBase(base: BranchBase): void {
+    this.branchBase = base;
+  }
+
+  /** The server answers `branch_base` and decides `discard_branch_changes` (its welcome advertised `branches:discard_changes`). */
+  discardChangesAvailable(): boolean {
+    return peerHas(this.serverProtocol, BRANCHES_DISCARD_CHANGES_FEATURE);
   }
 
   /** What the server advertised in its welcome (undefined: a server from before round 5). */
@@ -862,7 +1061,17 @@ export class SyncClient implements SyncAdapter {
    */
   private predict(model: ModelState, command: Command) {
     const server = this.serverProtocol;
+    if (command.type === "batch_edits" && command.exactCopy !== undefined &&
+        (!peerHas(server, PROTOCOL_FEATURES.exactBatchCopyGeneration) || !this.copyGeneration ||
+         command.exactCopy.generation !== this.copyGeneration || command.expectedRevision === undefined)) {
+      return { ok: false as const, error: { code: "conflict" as const, message: "This edit was previewed on another copy or its copy identity is missing. Preview it again before applying.", elementIds: [] } };
+    }
     return decideWithUpgrades(command, (feature) => peerHas(server, feature), () => executeCommand(model, command, this.commandContext()));
+  }
+
+  /** From the same welcome as the confirmed model. Ordinary changesets retain this copy identity. */
+  confirmedCopyGeneration(): string | undefined {
+    return this.confirmed ? this.copyGeneration : undefined;
   }
 
   /** Committed state only (no local predictions). Sheets and exports render from this. */
@@ -877,11 +1086,15 @@ export class SyncClient implements SyncAdapter {
   saveState(): SaveState {
     const waiting = this.retrying.size > 0 || this.status === "degraded";
     const explicitReceipts = peerHas(this.serverProtocol, PROTOCOL_FEATURES.saveReceipts) || peerHas(this.serverProtocol, PROTOCOL_FEATURES.savedSnapshotReceipts);
-    const pending = explicitReceipts ? Math.max(this.pendingCount(), this.submitted.size) : this.pendingCount();
+    // A downgrade cannot safely resend a strong exact-copy request: the old peer might drop its new field.
+    const blockedCopy = (!peerHas(this.serverProtocol, PROTOCOL_FEATURES.exactBatchCopyGeneration) || !this.copyGeneration)
+      && [...this.submitted.values()].some(req => req.command.type === "batch_edits" && req.command.exactCopy !== undefined);
+    const pending = explicitReceipts || blockedCopy ? Math.max(this.pendingCount(), this.submitted.size) : this.pendingCount();
     const offline = this.status === "offline" && pending > 0 && explicitReceipts;
     const message = offline ? "Connection lost. Your save is unconfirmed. Keep this tab open."
+      : blockedCopy ? "An exact-copy save is unconfirmed. Reconnect to a model server that supports it."
       : this.receiptOnly.size > 0 ? "Checking your earlier save. Keep this tab open." : waiting ? this.storageMessage : null;
-    return { pending, retrying: this.retrying.size, message, ...(offline || this.receiptOnly.size ? { unconfirmed: true } : {}) };
+    return { pending, retrying: this.retrying.size, message, ...(offline || blockedCopy || this.receiptOnly.size ? { unconfirmed: true } : {}) };
   }
 
   submit(command: Command, opts: SubmitOptions = {}): { ok: true; request: CommandRequest } | { ok: false; error: CommandError } {
@@ -963,11 +1176,24 @@ export class SyncClient implements SyncAdapter {
     }
   }
 
+  /** This server holds meetings (older ones don't, and would answer that they can't read the message). */
+  servesMeetings(): boolean {
+    return peerHas(this.serverProtocol, MEETINGS_FEATURE);
+  }
+
+  /** Say something in this model's meeting. False when there is nobody to say it to. */
+  meet(act: MeetingAct): boolean {
+    if (!this.servesMeetings() || !this.scheduleReady()) return false;
+    this.send({ type: "meeting", act });
+    return true;
+  }
+
   publishPresence(activity: Presence["activity"]): void {
-    this.send({ type: "presence", presence: { actor: this.actor, activity } });
+    this.send({ type: "presence", presence: { actor: this.actor, activity: presenceFor(this.serverProtocol, activity) } });
   }
 
   dispose(): void {
+    this.welcomeParts = null;
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.reportTimer) clearInterval(this.reportTimer);
     this.reportTimer = null;
@@ -1034,11 +1260,21 @@ export class SyncClient implements SyncAdapter {
    * built on: drop confirmed state and unsaved edits and ask for a fresh copy.
    */
   private reloadAfterReset(refusedEdits = 0): void {
-    this.headCheckBases = [];
     if (this.resetFrom || !this.confirmed) return;
-    // The refused edit already left `pending`; it was not saved either.
+    this.dropForReset(refusedEdits);
+    this.setStatus("catching_up");
+    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol() });
+  }
+
+  private dropForReset(refusedEdits: number): void {
+    if (!this.confirmed) return;
+    // Each refusal already left pending. Count reviewed refusals still awaiting a head check
+    // even if an ordinary stale edit confirms the reset before the heartbeat answers.
+    for (const check of this.headChecks) refusedEdits += check.refused;
+    this.headChecks = [];
     this.resetFrom = { revision: this.confirmed.revision, droppedEdits: this.pending.length + refusedEdits };
     this.confirmed = null;
+    this.copyGeneration = undefined;
     this.history = [];
     this.pending = [];
     this.clearRetryTimers();
@@ -1047,8 +1283,6 @@ export class SyncClient implements SyncAdapter {
     this.submitted.clear();
     this.receiptOnly.clear();
     this.sentAt.clear();
-    this.setStatus("catching_up");
-    this.send({ type: "hello", actor: this.actor, lastRevision: -1, token: this.token, modelId: this.auth.modelId, interest: this.interest, protocol: clientProtocol() });
   }
 
   /**
@@ -1071,6 +1305,9 @@ export class SyncClient implements SyncAdapter {
   }
 
   private send(msg: ClientMessage): void {
+    // In particular, don't let an old authority silently strip an unknown exactCopy field on resend.
+    if (msg.type === "command" && msg.request.command.type === "batch_edits" && msg.request.command.exactCopy !== undefined &&
+        (!peerHas(this.serverProtocol, PROTOCOL_FEATURES.exactBatchCopyGeneration) || !this.copyGeneration)) return;
     this.transport.send(JSON.stringify(msg));
   }
 
@@ -1086,7 +1323,13 @@ export class SyncClient implements SyncAdapter {
     const onView = this.events.onView;
     if (onView) {
       const view = this.view();
-      if (view) onView(view, { confirmedRevision: this.confirmedRevision(), pending: this.pending.length });
+      // The answer that an edit is saved comes after the edit itself. It changes neither model,
+      // and a listener draws the whole building.
+      const { confirmed, told } = this;
+      if (view && !(told && told.view === view && told.confirmed === confirmed && told.pending === this.pending.length)) {
+        this.told = { view, confirmed, pending: this.pending.length };
+        onView(view, { confirmedRevision: this.confirmedRevision(), pending: this.pending.length });
+      }
     }
     this.emitSaveState();
   }

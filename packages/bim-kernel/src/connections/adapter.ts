@@ -8,6 +8,8 @@ type Elements = Readonly<Record<string, BimElement>>;
 /** What a part offers as a source of a trade's links. */
 export interface SourceInfo {
   readonly name: string;
+  /** Registry role for identifying a directed inline feed. Logical links alone need no role. */
+  readonly sourceRole?: string;
   /** The output links leave from. */
   readonly port: string;
   /** How many numbered positions it has; null: numbered without a known limit; "none": no positions at all. */
@@ -16,6 +18,13 @@ export interface SourceInfo {
   readonly input: string | null;
   /** Other connectors a feeder may land on (a transfer switch's emergency side). */
   readonly alternateInputs?: readonly string[];
+}
+
+/** Member choices for a named outlet carrying its own service. */
+export interface SourcePortRules {
+  readonly service: string;
+  readonly refusal?: string;
+  connectors(member: PartInstance): readonly string[];
 }
 
 /** A member connector being served, as the adapter judges it. */
@@ -35,6 +44,11 @@ export interface TradeAdapter {
   source(elements: Elements, part: PartInstance): SourceInfo | null;
   /** Connectors of a part this trade can serve, for choosing one when the sender didn't. */
   connectors(elements: Elements, part: PartInstance): string[];
+  /** A named outlet can serve a different service than the source's default.
+   * Return null for ordinary ports. Only the returned member connectors are eligible. */
+  sourcePort?(elements: Elements, source: PartInstance, port: string, design?: unknown): SourcePortRules | null;
+  /** Choose one of several member ports only when the source makes it unambiguous. Explicit choices take precedence. */
+  inferMemberConnector?(elements: Elements, source: PartInstance, member: PartInstance): string | undefined;
   /** Positions a member takes at a numbered source (poles), or null when it does not say. */
   positionsNeeded(elements: Elements, member: MemberCandidate, role: ServiceRole): number | null;
   /** Why the source can't serve this member through `positions`, in plain words; null when it can. */
@@ -47,6 +61,13 @@ export interface TradeAdapter {
    * (electrical returns `{ electrical }`; a pack returns its own adapter id).
    */
   defaultDesign?(elements: Elements, members: readonly MemberCandidate[], role: ServiceRole, positions: readonly number[]): { readonly electrical?: ElectricalLinkDesign } & Readonly<Record<string, unknown>>;
+  /**
+   * How people name a part in this trade when it is not (or no longer) a
+   * source here: the name its schedules print (a panel name), or null to
+   * fall back to its mark. Absent: the mark. Used so a link from a part whose
+   * source data is incomplete still reads "MS-2-1,3", not its element id.
+   */
+  displayName?(elements: Elements, part: PartInstance): string | null;
   /** Roles a link of this adapter can take. Absent: `["branch", "feeder"]`. */
   readonly roles?: readonly string[];
   /** Validates `ServiceLink.design[adapterId]` for this adapter (a zod schema or anything with `safeParse`). */

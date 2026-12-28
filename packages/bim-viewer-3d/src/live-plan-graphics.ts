@@ -8,8 +8,9 @@
  * whose class adds no symbol are left to the cut. Pure, no three.js: plan
  * model millimetres in, segments and texts out.
  */
-import { activeClassRegistry, classPlanGraphicsFace, drawViewGraphics, elementValues, graphicSegments, kindRowOf, planGraphicsContext, planGraphicsOf, type BimElement, type ElementId, type ModelState, type PartInstance, type PlanGraphic, type PlanPen, type Primitive, type Vec2, type ViewElement } from "@permitzip/bim-kernel";
+import { taggedInView, viewModelLevel, activeClassRegistry, classPlanGraphicsFace, drawViewGraphics, elementValues, graphicSegments, kindRowOf, graphicsForPlan, planGraphicsContext, planGraphicsOf, planGeneratedLabels, planKeyOf, type BimElement, type ElementId, type ModelState, type PartInstance, type PlanGraphic, type PlanPen, type Primitive, type Vec2, type ViewElement } from "@permitzip/bim-kernel";
 import { kernelToScene } from "./coords";
+import type { CategoryView } from "./live-display";
 
 export interface LivePlanSegment {
   readonly a: Vec2;
@@ -51,7 +52,7 @@ export interface LivePlanOptions {
    * Absent: a plain plan of `levelId`. The view graphics rows in force (an
    * add-on's lines between the things a network connects) draw from it.
    */
-  readonly view?: Pick<ViewElement, "props">;
+  readonly view?: CategoryView;
 }
 
 /** Owner of the lines and texts the view graphics rows draw (they belong to the view, not to one record). */
@@ -76,13 +77,14 @@ function drawsSymbols(el: BimElement, model: ModelState, opts: LivePlanOptions):
   return !opts.hasBody(el.id) && kindRowOf(el.kind)?.planGraphics !== undefined;
 }
 
-function take(g: PlanGraphic, owner: string, segments: LivePlanSegment[], texts: LivePlanText[]): void {
+function take(g: PlanGraphic, owner: string, segments: LivePlanSegment[], texts: LivePlanText[], labelHidden = false): void {
   if (g.form === "text") {
     texts.push({ at: g.at, text: g.text, heightMm: g.heightMm, rotationDeg: g.rotationDeg, owner });
     return;
   }
   if (g.form === "tag_place") {
-    if (g.text !== undefined && g.text.trim().length > 0) texts.push({ at: g.at, text: g.text, heightMm: g.heightMm ?? 2.5, rotationDeg: g.rotationDeg, owner });
+    // The printed plan's rule: another discipline's members print without their labels unless the view asks.
+    if (!labelHidden && g.text !== undefined && g.text.trim().length > 0) texts.push({ at: g.at, text: g.text, heightMm: g.heightMm ?? 2.5, rotationDeg: g.rotationDeg, owner });
     return;
   }
   if (g.pen === "none") return;
@@ -94,18 +96,26 @@ function take(g: PlanGraphic, owner: string, segments: LivePlanSegment[], texts:
 
 /** The plan symbols the live plan draws over its cut, for the records on its levels. */
 export function livePlanSymbols(model: ModelState, opts: LivePlanOptions): LivePlanSymbols {
-  const ctx = planGraphicsContext(model, { scale: opts.scale, levelId: opts.levelId, detail: opts.detail, drawing: "view", ...(opts.lookingUp !== undefined ? { lookingUp: opts.lookingUp } : {}) });
+  const lookingUp = opts.lookingUp ?? opts.view?.viewType === "ceiling_plan";
+  const plan = opts.view && graphicsForPlan(model, { ...opts.view, viewType: lookingUp ? "ceiling_plan" : "floor_plan" },
+    opts.scale, opts.detail, viewModelLevel(model, opts.levelId, opts.view.props?.levelElevationMm)?.id ?? opts.levelId, opts.hidden);
+  const props = plan?.viewHints;
+  const generated = props && planGeneratedLabels(model, { props }, opts.view?.id ? taggedInView(model, opts.view.id) : new Set());
+  const ctx = plan ?? planGraphicsContext(model, { scale: opts.scale, levelId: opts.levelId, detail: opts.detail, drawing: "view", lookingUp });
   const segments: LivePlanSegment[] = [];
   const texts: LivePlanText[] = [];
   for (const el of elementValues(model.elements)) {
     if (opts.levels && !opts.levels.has(levelOf(el))) continue;
     if (opts.hidden?.(el.id)) continue;
+    const labelHidden = generated !== undefined && !generated.label(el);
+    // The printed plan's rule for a key: with its label, leader and box together.
+    if (generated === undefined || generated.key(el)) for (const g of planKeyOf(el, ctx) ?? []) take(g, el.id, segments, texts);
     if (!drawsSymbols(el, model, opts)) continue;
     const graphics = planGraphicsOf(el, ctx);
     if (!graphics) continue;
-    for (const g of graphics) take(g, el.id, segments, texts);
+    for (const g of graphics) take(g, el.id, segments, texts, labelHidden);
   }
-  liveViewGraphics(model, opts, segments, texts);
+  liveViewGraphics(model, props ? { ...opts, lookingUp, view: { ...opts.view, props } } : opts, segments, texts);
   return segments.length === 0 && texts.length === 0 ? EMPTY : { segments, texts };
 }
 
@@ -123,7 +133,8 @@ function liveViewGraphics(model: ModelState, opts: LivePlanOptions, segments: Li
     if (opts.hidden?.(el.id)) continue;
     shown.set(el.id, el);
   }
-  if (shown.size === 0) return;
+  // Plan overlays can be driven by site or analytical records even on a plan with no parts.
+  if (shown.size === 0 && !opts.view?.props) return;
   const scale = opts.scale;
   const view: ViewElement = { id: "live-plan" as ElementId, kind: "view", version: 0, authoredRev: {}, name: "Live plan", viewType: opts.lookingUp ? "ceiling_plan" : "floor_plan", cropMin: { x: -NO_EDGE_MM, y: -NO_EDGE_MM }, cropMax: { x: NO_EDGE_MM, y: NO_EDGE_MM }, props: { level: opts.levelId, scale, ...(opts.view?.props ?? {}) } };
   const prims: Primitive[] = [];

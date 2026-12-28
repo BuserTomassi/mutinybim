@@ -34,6 +34,8 @@ const LIST: readonly KindDefinition[] = [
   kind("stress", "Stress", dim({ M: 1, L: -1, T: -2 }), intensive, ["structural"]),
   kind("pressure", "Pressure", dim({ M: 1, L: -1, T: -2 }), intensive, ["mechanical", "plumbing", "fire_protection", "civil"]),
   kind("area_load", "Area load", dim({ M: 1, L: -1, T: -2 }), optional, ["structural"]),
+  kind("angular_stiffness", "Angular stiffness", dim({ M: 1, L: 2, T: -2, A: -1 }), optional, ALL_TRADES),
+  kind("linear_stiffness", "Linear stiffness", dim({ M: 1, T: -2 }), optional, ALL_TRADES),
   kind("line_load", "Line load", dim({ M: 1, T: -2 }), optional, ["structural"]),
   kind("density", "Density", dim({ M: 1, L: -3 }), intensive, ["structural", "civil", "mechanical"]),
   kind("velocity", "Velocity", dim({ L: 1, T: -1 }), intensive, ["mechanical", "plumbing", "civil", "fire_protection"]),
@@ -76,6 +78,8 @@ const LIST: readonly KindDefinition[] = [
   kind("section_modulus", "Section modulus", dim({ L: 3 }), intensive, ["structural"]),
   /** Second moment of area I (AISC Manual Part 1 lists Ix, Iy in in⁴). */
   kind("second_moment_of_area", "Moment of inertia", dim({ L: 4 }), intensive, ["structural"]),
+  /** Warping constant Cw (AISC Manual Part 1 lists Cw in in⁶). Length to the sixth. */
+  kind("warping_constant", "Warping constant", dim({ L: 6 }), intensive, ["structural"]),
   kind("thermal_resistance", "Thermal resistance", dim({ M: -1, L: -2, T: 3, Th: 1 }), optional, ["mechanical", "architecture"]),
   kind("thermal_resistance_area", "Thermal insulance (R-value)", dim({ M: -1, T: 3, Th: 1 }), optional, ["mechanical", "architecture"]),
   kind("specific_heat", "Specific heat capacity", dim({ L: 2, T: -2, Th: -1 }), intensive, ["mechanical", "architecture"]),

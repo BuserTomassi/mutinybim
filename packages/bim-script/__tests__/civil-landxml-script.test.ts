@@ -228,3 +228,77 @@ test("a touched wall does not require the missing terrain of an unrelated contac
   const out = await runScript(script, { slice, packs: set, values: {}, scriptHash: "terrain-partial" });
   expect(out.report?.[0]?.value).toEqual([]);
 });
+
+test("civil.sweptPath and saved terrain lint use the same selected TIN and supplied limits", async () => {
+  const modelId = "script-swept-ramp";
+  const set = PackSet.create([CIVIL_PACK]);
+  bindModelPacks(modelId, set);
+  const base: ModelState = { modelId, revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS };
+  const features = Object.values(PROTOCOL_FEATURES);
+  const script = defineScript({
+    kind: "layout", parameters: {},
+    reads: { kinds: ["civil.feature_line", "civil.grading_surface"], calc: ["civil.swept_path"] },
+    run(ctx) {
+      // Only the east edge of Proposed drops 1 ft over 80 ft. Existing stays flat.
+      const landXml = DEMO_LANDXML.replaceAll("80 101.25", "80 100.25");
+      civil.importLandXml(ctx, { landXml });
+      const terrain = { surfaceId: "gs-proposed", maxGradePct: 1, maxCrossSlopePct: 2,
+        groundClearanceMm: 200, approachAngleDeg: 5, departureAngleDeg: 6 };
+      const featureLineId = civil.featureLine(ctx, {
+        name: "SU-30", role: "swept_path", sweptPathTerrain: terrain,
+        vertices: [30, 40].map(x => ({ x: units.ft(x), y: units.ft(20), relativeToSurfaceId: terrain.surfaceId })),
+      });
+      for (const surfaceId of ["gs-proposed", "gs-existing", "absent"]) {
+        const r = civil.sweptPath(ctx, { vehicle: "su_30", featureLineId, stepFt: 0.5, terrain: { ...terrain, surfaceId } });
+        if (!r.ok) throw new Error(r.reason);
+        ctx.report(surfaceId, r.run.values.find(v => v.key === "status")?.value);
+      }
+    },
+  });
+  const slice = sliceModel(base, script.manifest.reads, [], features);
+  const out = await runScript(script, { slice, packs: set, values: {}, scriptHash: modelId });
+  expect(out.report?.map(row => row.value)).toEqual(["CONFLICT", "PASS", "NOT_EVALUATED"]);
+  let lint: string[] = [];
+  const checked = withPackSet(set, () => checkScriptOutput(base, out, {
+    features,
+    onAfterEdits(model) {
+      lint = runPackLint(model, set).filter(f => f.rule === "civil.swept_path_terrain").map(f => f.message);
+    },
+  }));
+  expect(checked.ok).toBe(true);
+  expect(lint).toEqual([expect.stringContaining("grade_exceeded")]);
+});
+
+test("a grading preview cannot silently add unread breaklines at apply", async () => {
+  const set = PackSet.create([CIVIL_PACK]);
+  const log = twoLevels("unread-breaklines");
+  bindModelPacks(log.head.modelId, set);
+  withPackSet(set, () => log.ok({
+    type: "civil.create_feature_line", id: "ridge", name: "Ridge", role: "breakline",
+    vertices: [{ xMm: 200, yMm: 100, elevationMm: 100 }, { xMm: 200, yMm: 500, elevationMm: 100 }],
+  }));
+  const features = Object.values(PROTOCOL_FEATURES);
+  const run = async (includeLines: boolean, featureLineIds?: string[], areaOnly = false) => {
+    const script = defineScript({
+      kind: "layout", reads: { levels: true, kinds: includeLines ? ["civil.feature_line"] : [] }, parameters: {},
+      run(ctx) {
+        civil.buildGradingSurface(ctx, {
+          name: "Yard", level: "L1", ...(featureLineIds ? { featureLineIds } : {}),
+          spotPoints: [{ x: 0, y: 0, elevation: 0 }, { x: 1000, y: 0, elevation: 0 }, { x: 0, y: 1000, elevation: 0 }],
+        });
+      },
+    });
+    const slice = sliceModel(log.head, script.manifest.reads, [], features, {}, { areaOnly });
+    const out = await runScript(script, { slice, packs: set, values: {}, scriptHash: "unread-breaklines" });
+    let points = 0;
+    const checked = withPackSet(set, () => checkScriptOutput(log.head, out, {
+      features, onAfterEdits(model) { points = readGradingSurfaces(model.elements).surfaces[0]?.points.length ?? 0; },
+    }));
+    expect(checked.ok).toBe(true);
+    return points;
+  };
+  await expect(run(false)).rejects.toThrow(/civil.feature_line.*featureLineIds/);
+  await expect(run(true, undefined, true)).rejects.toThrow(/without a level or zone/);
+  expect(await run(false, [])).toBe(3);
+  expect(await run(true)).toBe(5);
+});

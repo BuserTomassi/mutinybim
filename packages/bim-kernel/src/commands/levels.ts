@@ -9,6 +9,8 @@ import { lengthText, unitSystemOf, type UnitSystem } from "../display-units";
 import { tiedHeightMm, tiedToAny, topTieOf, withTiedHeight } from "../placement/top-tie";
 import { finish, guard, refuse, type AuthoredWrite, type ExecuteResult, type IntentPredicate } from "../command-core";
 import { peerReads } from "../elements/feature";
+import { ELEMENT_ID_MAX_LENGTH } from "../ids";
+import { hostedCuts, keptQuantitiesHold, keptSetsFingerprint, withoutGroupPhasesAndStage } from "../import/kept-sets";
 
 /** How a refusal names an element: its kind and id (wall arch-wall-3). */
 const elementLabel = (el: BimElement): string => `${el.kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())} ${el.id}`;
@@ -44,7 +46,7 @@ const SAME_FLOOR_MM = 5;
 /** Changes smaller than this are not moves (a storey's elevation is rounded to its export's unit). */
 const MOVE_EPS_MM = 0.5;
 
-const idSchema = z.string().min(1).max(200);
+const idSchema = z.string().min(1).max(ELEMENT_ID_MAX_LENGTH);
 const nameSchema = z.string().trim().min(1).max(40);
 const elevationSchema = z.number().finite().min(-1_000_000).max(1_000_000);
 
@@ -112,10 +114,11 @@ export function needsStarterLevel(model: Pick<ModelState, "elements"> & Partial<
   return modelLevels(model).length === 0;
 }
 
-/** Whether a level is a starter nobody has put anything on (nothing stands on it or sits in its partition; views and sheets don't count). */
+/** A starter with work or a marker bound to its ID is in use. Plans keyed by name can follow a replacement. */
 export function isEmptyStarterLevel(model: Pick<ModelState, "elements">, level: Level): boolean {
   if (!level.starter) return false;
   for (const el of elementValues(model.elements)) {
+    if (el.kind === "view" && !el.deleted && el.props?.markerLevelId === level.id) return false;
     if (el.id === level.id || el.kind === "level" || el.kind === "view" || el.kind === "sheet") continue;
     if ("levelId" in el && el.levelId === level.id) return false;
     if (el.partition && el.partition !== GLOBAL_PARTITION && el.partition.level === level.name) return false;
@@ -262,11 +265,13 @@ function uniqueName(name: string, taken: ReadonlySet<string>): string {
  * are still part of the change, so every view redraws them where they now are.
  */
 function standsOn(el: BimElement, levelId: ElementId): boolean {
+  // A point placement also supplies the base of any parts mounted on this component.
+  if (el.kind === "component" && el.placement?.kind === "point") return el.placement.levelId === levelId;
   return (el.kind === "part" || el.kind === "run_segment" || el.kind === "run_fitting") && el.levelId === levelId;
 }
 
 /** A copy of an element that named the level by `from`, naming it `to` instead; null when it doesn't name it. */
-function renamedOn(el: BimElement, from: string, to: string): BimElement | null {
+export function renameLevelReferences(el: BimElement, from: string, to: string): BimElement | null {
   let next: BimElement | null = null;
   if (el.partition && el.partition.level === from && el.partition !== GLOBAL_PARTITION) next = { ...el, partition: { ...el.partition, level: to } };
   if (el.kind === "view" && el.props) {
@@ -279,6 +284,18 @@ function renamedOn(el: BimElement, from: string, to: string): BimElement | null 
     }
   }
   return next;
+}
+
+/**
+ * `next`, which is `current` with its level's new name in it, stamped as still what it was when it landed if `current`
+ * was: a renamed level is no edit of an imported element, so the quantities it kept from its file still describe it.
+ * The stamp leaves out its group, phases and construction stage, as the import's does, so the strict check still sees those.
+ * One that was edited keeps its old stamp and stays edited. The openings it hosts are read from `before`, the model as
+ * it was before the command, so the order the records are written in doesn't matter.
+ */
+function withKeptSetsRenewed(current: BimElement, next: BimElement, before: ModelState["elements"]): BimElement {
+  if (!("provenance" in next) || !next.provenance || !keptQuantitiesHold(current, before)) return next;
+  return { ...next, provenance: { ...next.provenance, ifcSetsOf: keptSetsFingerprint(withoutGroupPhasesAndStage(next), hostedCuts(before, next.id)) } };
 }
 
 interface LevelChange {
@@ -355,10 +372,10 @@ function applyLevelChanges(reader: TrackedReader, working: Record<string, BimEle
       for (const el of all) {
         if (el.id === c.level.id) continue;
         const current = working[el.id] ?? el;
-        const next = renamedOn(current, from, c.name);
+        const next = renameLevelReferences(current, from, c.name);
         if (!next) continue;
         reader.get(el.id);
-        working[el.id] = next;
+        working[el.id] = withKeptSetsRenewed(current, next, reader.model.elements);
         touched.push(el.id);
       }
     }

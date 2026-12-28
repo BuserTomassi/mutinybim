@@ -1,6 +1,7 @@
 import { asElementId, type BimElement } from "../../types";
-import { add3, dir3, dot3, hostedPoints, len3, p3, portInfo, scale3, segmentAxis, sub3, unit3 } from "../geometry";
-import type { RunFitting, RunPoint, RunSegment, RunSize } from "../types";
+import { add3, dir3, dot3, flatOvalSection, hostedPoints, len3, p3, partConnector, portInfo, scale3, segmentAxis, segmentAxisLengthMm, sub3, unit3, worldConnector } from "../geometry";
+import { isBranchTakeoff } from "../topology";
+import { AIR_RUN_DOMAIN, TAP_FITTING, type PortRef, type RunFitting, type RunPoint, type RunSegment, type RunSize } from "../types";
 import { activePackSet } from "../../packs/scope";
 import { firstPartyBaseRevision, packSetReadsRecorded, type PackSet } from "../../packs/set";
 import { drawnWidth, pipeFittingBody } from "../pipe/geometry";
@@ -30,6 +31,8 @@ export interface Ring {
   readonly a: RunPoint;
   readonly b: RunPoint;
   readonly shape: RingShape;
+  /** Intersect the nominal opening with the host along the branch normal. */
+  readonly saddle?: { radius: number; normal: RunPoint; across: RunPoint; origin: RunPoint };
 }
 
 export interface Tube {
@@ -96,11 +99,14 @@ const isPlumb = (t: RunPoint): boolean => Math.abs(unit3(t).z) >= 0.999;
 export const RISER_DEFAULT_WIDTH_AXIS: RunPoint = p3(0, 1, 0);
 
 /**
- * Width axis of a routed segment. Level and sloped duct carry the width level
- * and square to travel. A riser has no level of its own: it takes the width
- * that what joins its start leaves it with (the elbow turning up into it, the
- * riser it continues), else what joins its end, so it lines up with the
- * fittings at both ends. Null when nothing it joins decides.
+ * Width axis of a routed segment, from the runs and fittings it joins. Level
+ * and sloped duct carry the width level and square to travel. A riser has no
+ * level of its own: it takes the width that what joins its start leaves it
+ * with (the elbow turning up into it, the riser it continues), else what joins
+ * its end, so it lines up with the fittings at both ends. Null when no run or
+ * fitting it joins decides: `segmentWidthAxis` then asks the part openings it
+ * reaches. The route planner and the elbows read this one, because an elbow
+ * out of a riser nothing routed has turned decides the riser's width itself.
  */
 export function riserWidthAxis(elements: Elements, seg: RunSegment, seen: Set<string> = new Set()): RunPoint | null {
   const u = unit3(sub3(seg.end, seg.start));
@@ -121,9 +127,101 @@ export function riserWidthAxis(elements: Elements, seg: RunSegment, seen: Set<st
   return null;
 }
 
-/** Width axis of a routed segment (see `riserWidthAxis`); a riser joined to nothing that decides takes `RISER_DEFAULT_WIDTH_AXIS`. */
+/**
+ * Width axis of a routed segment: what the runs and fittings it joins leave it
+ * (`riserWidthAxis`); else, for a riser, the width of the part opening it
+ * reaches (a drop straight out of a unit into the piece below it takes the
+ * openings' width); else `RISER_DEFAULT_WIDTH_AXIS`. Every drawing of a run
+ * (3D and clash solids, plan, exports) reads this one.
+ */
 export function segmentWidthAxis(elements: Elements, seg: RunSegment): RunPoint {
-  return riserWidthAxis(elements, seg) ?? RISER_DEFAULT_WIDTH_AXIS;
+  return joinedWidthAxis(elements, seg) ?? RISER_DEFAULT_WIDTH_AXIS;
+}
+
+/** `segmentWidthAxis` before its default: null when neither a run, a fitting nor a part opening decides. */
+function joinedWidthAxis(elements: Elements, seg: RunSegment): RunPoint | null {
+  return riserWidthAxis(elements, seg) ?? openingWidthAxis(elements, seg, new Set());
+}
+
+/** Fittings that carry a run's width straight through, from one port to the other. */
+const carriesWidth = (f: RunFitting): boolean => f.fittingType === "transition" || f.fittingType === "offset" || f.fittingType === "accessory";
+
+/** Two sizes that read as the same dimension (the tolerance `connectorAccepts` uses). */
+const sameDim = (a: number | undefined, b: number): boolean => a !== undefined && Math.abs(a - b) < 0.5;
+
+/**
+ * The level direction a part's rectangular opening leaves the width of a run
+ * of `size` joined to it: the opening's declared width direction as the part
+ * is mounted and turned in plan. A run sized the other way round (its width is
+ * the opening's height) lies a quarter turn from that, so its section still
+ * covers the opening. Null for an opening that is not rectangular, declares no
+ * width direction, or whose width stands plumb.
+ */
+function connectorWidthAxis(elements: Elements, ref: PortRef, size: RunSize): RunPoint | null {
+  const part = elements[ref.elementId];
+  const type = part?.kind === "part" ? elements[part.typeId] : undefined;
+  if (part?.kind !== "part" || type?.kind !== "part_type") return null;
+  const declared = type.definition.connectors.find((c) => c.id === ref.port)?.widthAxis;
+  const world = declared ? partConnector(part, type, ref.port) : null;
+  if (!declared || !world || world.connector.shape !== "rect") return null;
+  const across = worldConnector(part, { ...world.connector, direction: declared }).direction;
+  const level = Math.hypot(across.x, across.y);
+  if (level < 1e-6) return null;
+  const w = p3(across.x / level, across.y / level, 0);
+  const c = world.connector;
+  const otherWayRound = (size.shape === "rect" || size.shape === "oval") && sameDim(c.height, size.width) && sameDim(c.width, size.height) && !sameDim(c.width, size.width);
+  return dir3(otherWayRound ? cross3(Z, w) : w);
+}
+
+/**
+ * The width a part opening leaves a riser no run or fitting has turned: the
+ * opening at its start (straight on it, or through the transitions and plumb
+ * pieces between), else the one at its end. Null off plumb, or when it reaches
+ * no rectangular opening that declares its width.
+ */
+function openingWidthAxis(elements: Elements, seg: RunSegment, seen: Set<string>): RunPoint | null {
+  if (seen.has(seg.id) || !isPlumb(sub3(seg.end, seg.start))) return null;
+  seen.add(seg.id);
+  for (const port of ["start", "end"] as const) {
+    const link = seg.links[port];
+    const w = link ? openingWidthVia(elements, link, seg.size, seen) : null;
+    if (w) return w;
+  }
+  return null;
+}
+
+/** `openingWidthAxis` across one joint: `link` is what a port of `size` meets. */
+function openingWidthVia(elements: Elements, link: PortRef, size: RunSize, seen: Set<string>): RunPoint | null {
+  if (seen.has(link.elementId)) return null;
+  const other = elements[link.elementId];
+  if (other?.kind === "part") return connectorWidthAxis(elements, link, size);
+  if (other?.kind === "run_segment") return openingWidthAxis(elements, other, seen);
+  if (other?.kind !== "run_fitting") return null;
+  seen.add(other.id);
+  if (!carriesWidth(other)) return null;
+  for (const p of other.ports) {
+    const w = p.id !== link.port && p.link ? openingWidthVia(elements, p.link, p.size, seen) : null;
+    if (w) return w;
+  }
+  return null;
+}
+
+/**
+ * For a fitting's plumb port that no run or fitting has turned: the width the
+ * riser it joins is drawn with, so the two share one section; with no riser,
+ * the width of the part opening the fitting sits on.
+ */
+function unturnedWidthAxisOf(elements: Elements, f: Pick<RunFitting, "id" | "ports">): RunPoint | null {
+  for (const p of f.ports) {
+    const el = p.link ? elements[p.link.elementId] : undefined;
+    const w = el?.kind === "run_segment" && isPlumb(sub3(el.end, el.start)) ? joinedWidthAxis(elements, el) : null;
+    if (w) return w;
+  }
+  for (const p of f.ports) {
+    const w = p.link ? openingWidthVia(elements, p.link, p.size, new Set([f.id])) : null;
+    if (w) return w;
+  }
+  return null;
 }
 
 /** The width axis a fitting leaves at one of its ports, from its other side. An elbow from a level or sloped leg into a riser keeps the level leg's width. */
@@ -134,7 +232,7 @@ function fittingWidthAt(elements: Elements, f: RunFitting, portId: string, seen:
     const other = others[0];
     return other && !isPlumb(other.direction) ? unit3(cross3(Z, unit3(other.direction))) : null;
   }
-  if (f.fittingType !== "transition" && f.fittingType !== "offset" && f.fittingType !== "accessory") return null;
+  if (!carriesWidth(f)) return null;
   for (const p of others) {
     if (!p.link || seen.has(p.link.elementId)) continue;
     const el = elements[p.link.elementId];
@@ -144,7 +242,7 @@ function fittingWidthAt(elements: Elements, f: RunFitting, portId: string, seen:
   return null;
 }
 
-/** Width axis of the duct at a run's port (a segment end or a fitting's port); null when nothing decides, or for a part. */
+/** Width axis the runs and fittings leave the duct at a run's port (a segment end or a fitting's port); null when none decides, or for a part. */
 export function portWidthAxis(elements: Elements, ref: { readonly elementId: string; readonly port: string }): RunPoint | null {
   const el = elements[ref.elementId];
   if (el?.kind === "run_segment") return riserWidthAxis(elements, el);
@@ -168,7 +266,9 @@ export function routeJoinFace(elements: Elements, join: RouteJoin): { ring: Ring
   if (join.kind === "run_end") {
     const info = portInfo(elements, { elementId: asElementId(join.elementId), port: join.port });
     if (!info?.size) return null;
-    const w = widthAxisFor(info.direction, portWidthAxis(elements, join) ?? RISER_DEFAULT_WIDTH_AXIS);
+    const el = elements[join.elementId];
+    const unturned = el?.kind === "run_segment" ? openingWidthAxis(elements, el, new Set()) : el?.kind === "run_fitting" && carriesWidth(el) ? unturnedWidthAxisOf(elements, el) : null;
+    const w = widthAxisFor(info.direction, portWidthAxis(elements, join) ?? unturned ?? RISER_DEFAULT_WIDTH_AXIS);
     return { ring: ring(info.position, info.direction, w, info.size), normal: unit3(info.direction) };
   }
   const host = elements[join.segmentId];
@@ -335,6 +435,14 @@ function elbowBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fitt
   return { family: rf.family, tubes: [{ rings, faceted: false }], plates: [], faces, takeoffs, radiusMm: radius };
 }
 
+/** Both the fine plan and the mesh follow the sheet profile. For a double
+ * wall, close the arc with its chord as a schematic back. This assumes no
+ * fabrication thickness, second radius or additional vane stations. */
+function vaneSheet(points: RunPoint[], extrude: RunPoint, rf: ResolvedFitting): Plate {
+  if (rf.params.vanes === "double" && points[0]) points.push(points[0]);
+  return { kind: "sheet", points, extrude };
+}
+
 /** Turning vanes across the mitre diagonal, each an arc turning with the elbow, full duct depth. */
 function vanes(frame: ElbowFrame, rf: ResolvedFitting, C: RunPoint): Plate[] {
   const rv = num(rf.params, "vane_radius_mm", 50.8);
@@ -354,7 +462,7 @@ function vanes(frame: ElbowFrame, rf: ResolvedFitting, C: RunPoint): Plate[] {
     const points: RunPoint[] = [];
     const steps = 8;
     for (let s = 0; s <= steps; s++) points.push(sub3(add3(centre, scale3(rotate(startRadial, k, (turn * s) / steps), rv)), scale3(k, frame.depthDim / 2)));
-    plates.push({ kind: "sheet", points, extrude: scale3(k, frame.depthDim) });
+    plates.push(vaneSheet(points, scale3(k, frame.depthDim), rf));
   }
   return plates;
 }
@@ -368,6 +476,31 @@ export interface TransitionShape {
   /** Where the far ring's centre sits off the near ring's, along (width, height). */
   readonly shiftW: number;
   readonly shiftH: number;
+  /** The side that stays flat (an eccentric transition), else null. */
+  readonly flat: TransitionFlat | null;
+  /**
+   * Largest angle between two opposite walls, degrees: twice the wall angle
+   * where both walls slope, the wall angle alone where one of them is the
+   * flat side. What a loss coefficient is looked up by.
+   */
+  readonly includedAngleDeg: number;
+}
+
+export const TRANSITION_FLATS = ["top", "bottom", "left", "right"] as const;
+export type TransitionFlat = (typeof TRANSITION_FLATS)[number];
+
+/**
+ * The side a transition keeps flat: a transition family with a `flat` choice
+ * (an eccentric transition), else null. Read looking along the fitting from
+ * its near end to its far end, the way its body grows (`transitionSides`):
+ * `left` and `right` are the sides across the width, `top` and `bottom` the
+ * sides across the height. On a level run that is up and down; on a riser the
+ * four are the faces of the riser's own section (`riserWidthAxis`).
+ */
+export function transitionFlat(rf: ResolvedFitting): TransitionFlat | null {
+  if (rf.family.geometry !== "transition" || !rf.family.params.some((p) => p.key === "flat")) return null;
+  const flat = String(rf.params.flat ?? "top");
+  return (TRANSITION_FLATS as readonly string[]).includes(flat) ? (flat as TransitionFlat) : "top";
 }
 
 /** Length and centre shift of a transition from `from` to `to`: largest side change over tan(wall angle). */
@@ -375,7 +508,7 @@ export function transitionShape(from: RunSize, to: RunSize, rf: ResolvedFitting)
   const a = dims(from);
   const b = dims(to);
   const wall = Math.max(5, Math.min(45, num(rf.params, "wall_angle_deg", 30)));
-  const flat = rf.family.id === "duct.transition.eccentric" ? String(rf.params.flat ?? "top") : null;
+  const flat = transitionFlat(rf);
   const dW = (a.w - b.w) / 2;
   const dH = (a.h - b.h) / 2;
   let shiftW = 0;
@@ -391,7 +524,24 @@ export function transitionShape(from: RunSize, to: RunSize, rf: ResolvedFitting)
   }
   const change = Math.max(sideW, sideH);
   const lengthMm = change < 0.5 ? 0 : Math.max(50, change / Math.tan(rad(wall)));
-  return { lengthMm: Math.round(lengthMm * 10) / 10, wallAngleDeg: wall, shiftW, shiftH };
+  // Across the flat pair one wall takes the whole change and the other none; across the other pair both walls slope alike.
+  // The minimum body length can make the actual slope shallower than the requested angle.
+  const slopeDeg = (side: number): number => (Math.atan2(side, lengthMm) * 180) / Math.PI;
+  const includedAngleDeg =
+    flat === null || change < 0.5
+      ? 2 * wall
+      : Math.max(flat === "left" || flat === "right" ? slopeDeg(sideW) : 2 * slopeDeg(sideW), flat === "top" || flat === "bottom" ? slopeDeg(sideH) : 2 * slopeDeg(sideH));
+  return { lengthMm: Math.round(lengthMm * 10) / 10, wallAngleDeg: wall, shiftW, shiftH, flat, includedAngleDeg: Math.round(includedAngleDeg * 1000) / 1000 };
+}
+
+/**
+ * A transition's centre shift as a model vector: how far the far end's
+ * centreline sits off the near end's, for travel `t` (near to far) and width
+ * axis `w`. Square to `t`; zero for a concentric transition.
+ */
+export function transitionShiftVector(shape: Pick<TransitionShape, "shiftW" | "shiftH">, t: RunPoint, w: RunPoint): RunPoint {
+  const h = unit3(cross3(t, w));
+  return add3(scale3(unit3(w), shape.shiftW), scale3(h, shape.shiftH));
 }
 
 /** Which port of a transition its body grows from (the anchor side) and which it grows towards (the run). */
@@ -403,23 +553,88 @@ function transitionSides(elements: Elements, f: RunFitting): { near: RunFitting[
   return { near: pb, far: pa };
 }
 
+/** Reach at the anchor of a transition. Adjacent transitions can share their
+ * zero-reach faces. Walk through any preceding far faces without recursively
+ * building their bodies, even on incomplete or cyclic imported runs. */
+function transitionReach(elements: Elements, link: PortRef | undefined): number {
+  let reach = 0;
+  let seen: Set<string> | undefined;
+  while (link) {
+    const other = elements[link.elementId];
+    if (other?.kind !== "run_fitting") break;
+    if (other.fittingType !== "transition") return reach + (fittingBody(elements, other).takeoffs[link.port] ?? 0);
+    const sides = transitionSides(elements, other);
+    if (!sides || sides.far.id !== link.port) break;
+    if (seen?.has(other.id)) return 0;
+    (seen ??= new Set()).add(other.id);
+    const rf = resolveFitting(systemOf(elements, other), other);
+    if (!rf) break;
+    if (rf.family.geometry === "pipe_fitting") return reach + (fittingBody(elements, other).takeoffs[link.port] ?? 0);
+    reach += transitionShape(sides.near.size, sides.far.size, rf).lengthMm;
+    link = sides.near.link;
+  }
+  return reach;
+}
+
+/** The travel and width axes of a transition: along it from its near end to its far end, and across its width. */
+function transitionFrame(elements: Elements, f: RunFitting, sides: { near: RunFitting["ports"][number]; far: RunFitting["ports"][number] }): { t: RunPoint; w: RunPoint } {
+  const t = unit3(sides.far.direction);
+  const w = widthAxisFor(t, linkedWidthAxisOf(elements, f, sides.far) ?? linkedWidthAxisOf(elements, f, sides.near) ?? unturnedWidthAxisOf(elements, f) ?? RISER_DEFAULT_WIDTH_AXIS);
+  return { t, w };
+}
+
+/** Where a transition's far end belongs, and how far off it sits. */
+export interface TransitionSeat {
+  /** The end the body grows from, and the end it grows towards (the one the centre shift moves). */
+  readonly near: RunFitting["ports"][number];
+  readonly far: RunFitting["ports"][number];
+  readonly flat: TransitionFlat | null;
+  /** Where the far end's centreline belongs off the near end's (square to the run; zero when concentric). */
+  readonly shift: RunPoint;
+  /** What would put the far end there from where it is now (square to the run; zero when it is on its centre). */
+  readonly offBy: RunPoint;
+}
+
+/**
+ * The seat of a transition: the centre shift its type asks for (an
+ * eccentric transition keeps one side flat, so its far end sits off the near
+ * end's centreline) against where its far port is. Null for anything that is
+ * not an in-line transition with a lofted body (a pipe reducer, a takeoff).
+ */
+export function transitionSeat(elements: Elements, f: RunFitting): TransitionSeat | null {
+  if (f.fittingType !== "transition" || f.host || f.ports.length !== 2) return null;
+  const rf = resolveFitting(systemOf(elements, f), f);
+  if (!rf || rf.family.geometry !== "transition") return null;
+  const sides = transitionSides(elements, f);
+  if (!sides) return null;
+  const { t, w } = transitionFrame(elements, f, sides);
+  const shape = transitionShape(sides.near.size, sides.far.size, rf);
+  const shift = transitionShiftVector(shape, t, w);
+  const apart = sub3(sides.far.position, sides.near.position);
+  const across = sub3(apart, scale3(t, dot3(apart, t)));
+  return { near: sides.near, far: sides.far, flat: shape.flat, shift, offBy: sub3(shift, across) };
+}
+
 function transitionBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): FittingBody {
   const sides = transitionSides(elements, f);
   if (!sides) return emptyBody(f, rf.family);
   const { near, far } = sides;
   const shape = transitionShape(near.size, far.size, rf);
-  const t = unit3(far.direction);
-  const w = widthAxisFor(t, linkedWidthAxisOf(elements, f, far) ?? linkedWidthAxisOf(elements, f, near) ?? RISER_DEFAULT_WIDTH_AXIS);
-  const h = unit3(cross3(t, w));
-  const start = near.position;
-  const end = add3(add3(add3(start, scale3(t, shape.lengthMm)), scale3(w, shape.shiftW)), scale3(h, shape.shiftH));
+  const { t, w } = transitionFrame(elements, f, sides);
+  // What it joins may reach past the shared node: an elbow's take-off does. The body starts at
+  // that face, so neither body is drawn inside the other, and the far side carries the reach so
+  // the piece behind the transition is cut back by both.
+  const reach = transitionReach(elements, near.link);
+  const start = reach > 0 ? add3(near.position, scale3(t, reach)) : near.position;
+  // An eccentric transition's far end sits off the near centreline by its shift; the run beyond it is routed there (`transitionSeat`).
+  const end = add3(add3(start, scale3(t, shape.lengthMm)), transitionShiftVector(shape, t, w));
   const rings = [ring(start, t, w, near.size), ring(end, t, w, far.size)];
   return {
     family: rf.family,
     tubes: [{ rings, faceted: true }],
     plates: [],
     faces: { [near.id]: { center: start, normal: near.direction, size: near.size }, [far.id]: { center: end, normal: far.direction, size: far.size } },
-    takeoffs: { [near.id]: 0, [far.id]: shape.lengthMm },
+    takeoffs: { [near.id]: 0, [far.id]: shape.lengthMm + reach },
     lengthMm: shape.lengthMm,
   };
 }
@@ -526,9 +741,62 @@ function teeVanePlates(
     for (let s = 0; s <= steps; s++) {
       points.push(sub3(add3(centre, scale3(rotate(startRadial, k, (turn * s) / steps), rv)), scale3(k, depthDim / 2)));
     }
-    plates.push({ kind: "sheet", points, extrude: scale3(k, depthDim) });
+    plates.push(vaneSheet(points, scale3(k, depthDim), rf));
   }
   return plates;
+}
+
+/** A symmetric throat turns toward both ends of the header. Keep each
+ * quarter bend inside its own half of the collar. Successive arcs step
+ * away from both axes so the double-wall chords stay apart too. As for
+ * other takeoffs, this is a fitted drawing profile, not a shop layout. */
+function bullheadVanes(
+  face: RunPoint,
+  n: RunPoint,
+  trunk: RunPoint,
+  half: number,
+  depth: number,
+  length: number,
+  rf: ResolvedFitting,
+): Plate[] {
+  const axis = cross3(trunk, n);
+  if (len3(axis) < 1e-6) return [];
+  const extrude = scale3(unit3(axis), depth);
+  const base = sub3(face, scale3(extrude, 0.5));
+  const radius = Math.min(num(rf.params, "vane_radius_mm", 50.8), Math.min(half, length) * 0.65);
+  const count = Math.max(1, Math.min(3, Math.floor(half / (radius * 1.4))));
+  const plates: Plate[] = [];
+  for (let i = 1; i <= count; i++) {
+    const t = i / (count + 1);
+    const left: RunPoint[] = [];
+    const right: RunPoint[] = [];
+    for (let j = 0; j <= 6; j++) {
+      const angle = j * Math.PI / 12;
+      const along = t * (half - radius) + radius * (1 - Math.sin(angle));
+      const out = t * (length - radius) + radius * (1 - Math.cos(angle));
+      const mid = add3(base, scale3(n, out));
+      const offset = scale3(trunk, along);
+      left.push(sub3(mid, offset));
+      right.push(add3(mid, offset));
+    }
+    plates.push(vaneSheet(left, extrude, rf), vaneSheet(right, extrude, rf));
+  }
+  return plates;
+}
+
+/** Keep the mouth at the tangent plane for a flared tap and extend its
+ * skirt to the cylinder. A straight collar needs only the curved edge.
+ * Never clamp a rim which overhangs the host into an apparently valid fit. */
+function seatedRim(host: RunSegment, rim: Ring, normal: RunPoint, flared: boolean): Ring[] {
+  if (host.size.shape !== "round" || rim.shape !== "round") return [rim];
+  const axis = segmentAxis(host);
+  if (Math.abs(dot3(axis, normal)) > 1e-7) return [rim];
+  const across = unit3(cross3(axis, normal));
+  const radius = host.size.diameter / 2;
+  const offset = dot3(sub3(rim.center, host.start), across);
+  if (Math.abs(offset) + len3(rim.a) > radius + 1e-7) return [rim];
+  const seat = { ...rim, saddle: { radius, normal, across, origin: host.start } };
+  return flared ? [seat, rim] : [seat];
 }
 
 function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): FittingBody {
@@ -538,7 +806,8 @@ function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fittin
   const n = unit3(port.direction);
   const trunk = unit3(sub3(host.end, host.start));
   const w = widthAxisFor(n, linkedWidthAxisOf(elements, f, port) ?? trunk);
-  const L = takeoffDepth(rf, port.size);
+  const measured = measuredTapDepth(f);
+  const L = measured ?? takeoffDepth(rf, port.size);
   const face = port.position;
   const out = add3(face, scale3(n, L));
   const d = dims(port.size);
@@ -546,6 +815,11 @@ function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fittin
   const faces = { [port.id]: { center: out, normal: n, size: port.size } };
   const takeoffs = { [port.id]: L };
   const base = { family: rf.family, plates: [] as Plate[], faces, takeoffs };
+  if (measured !== null) {
+    // Only the length and the branch section are known. No inferred flare, family or product.
+    const rings = [ring(face, n, w, port.size), ring(out, n, w, port.size)];
+    return { ...base, family: null, tubes: [{ rings, faceted: true }] };
+  }
   // Width runs along the trunk for a branch leaving sideways; `along` stretches the opening up the trunk.
   const alongIsA = Math.abs(dot3(w, trunk)) > 0.5;
   const opening = (extra: number, shiftUp: number, size: RunSize, shape?: RingShape): Ring => {
@@ -575,8 +849,9 @@ function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fittin
       };
     }
     case "bullhead_tee": {
-      const e = Math.min(L * 0.8, (alongIsA ? d.w : d.h) * 0.45);
-      const plates = wantsVanes ? teeVanePlates(face, n, trunk, alongIsA, L, d, rf) : [];
+      const span = alongIsA ? d.w : d.h;
+      const e = Math.min(L * 0.8, span * 0.45);
+      const plates = wantsVanes ? bullheadVanes(face, n, trunk, span / 2, alongIsA ? d.h : d.w, L, rf) : [];
       return {
         ...base,
         plates,
@@ -613,9 +888,11 @@ function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fittin
       const e = d.w * (1 / Math.sin(rad(45)) - 1);
       return { ...base, tubes: [{ rings: [opening(e, -e / 2, port.size), ring(out, n, w, port.size)], faceted: false }] };
     }
+    case "collar_tap":
+      return { ...base, tubes: [{ rings: [...seatedRim(host, ring(face, n, w, port.size), n, false), ring(out, n, w, port.size)], faceted: true }] };
     case "conical_tap": {
       const flare = 50.8;
-      return { ...base, tubes: [{ rings: [ring(face, n, w, grownRound(port.size, flare)), ring(add3(face, scale3(n, L * 0.7)), n, w, port.size), ring(out, n, w, port.size)], faceted: true }] };
+      return { ...base, tubes: [{ rings: [...seatedRim(host, ring(face, n, w, grownRound(port.size, flare)), n, true), ring(add3(face, scale3(n, L * 0.7)), n, w, port.size), ring(out, n, w, port.size)], faceted: true }] };
     }
     case "bellmouth_tap": {
       const rb = L;
@@ -623,8 +900,9 @@ function tapBody(elements: Elements, f: RunFitting, rf: ResolvedFitting): Fittin
       const steps = 5;
       for (let i = 0; i <= steps; i++) {
         const x = (rb * i) / steps;
-        const grow = rb - Math.sqrt(Math.max(0, rb * rb - (rb - x) * (rb - x)));
-        rings.push(ring(add3(face, scale3(n, x)), n, w, grownRound(port.size, 2 * (rb - grow))));
+        // The entry has one extra radius per side. The last ring must meet the branch face.
+        const flare = rb - Math.sqrt(Math.max(0, rb * rb - (rb - x) * (rb - x)));
+        rings.push(ring(add3(face, scale3(n, x)), n, w, grownRound(port.size, 2 * flare)));
       }
       return { ...base, tubes: [{ rings, faceted: false }] };
     }
@@ -639,18 +917,26 @@ function grownRound(size: RunSize, by: number): RunSize {
 
 // ------------------------------------------------------------------ caps and pipe
 
+/** The closing plate has a measured position separate from the connected run end. */
+export function hasCapDepth(f: RunFitting): boolean {
+  const [port] = f.ports;
+  return f.fittingType === "cap" && !f.family && !!port && len3(sub3(f.position, port.position)) > 1e-6;
+}
+
 function capBody(elements: Elements, f: RunFitting, rf: ResolvedFitting | null): FittingBody {
   const port = f.ports[0];
   if (!port) return emptyBody(f, rf?.family ?? null);
   const into = unit3(port.direction);
-  const w = widthAxisFor(into, linkedWidthAxisOf(elements, f, port) ?? RISER_DEFAULT_WIDTH_AXIS);
-  const sleeve = 25.4;
-  const face = ring(f.position, into, w, port.size, 1.02, 1.02);
+  const w = widthAxisFor(into, linkedWidthAxisOf(elements, f, port) ?? unturnedWidthAxisOf(elements, f) ?? RISER_DEFAULT_WIDTH_AXIS);
+  const finite = hasCapDepth(f);
+  const factor = finite ? 1 : 1.02;
+  const joint = finite ? port.position : add3(f.position, scale3(into, 25.4));
+  const face = ring(f.position, into, w, port.size, factor, factor);
   return {
     family: rf?.family ?? null,
-    tubes: [{ rings: [face, ring(add3(f.position, scale3(into, sleeve)), into, w, port.size, 1.02, 1.02)], faceted: true }],
+    tubes: [{ rings: [face, ring(joint, into, w, port.size, factor, factor)], faceted: true }],
     plates: [{ kind: "disc", ring: face }],
-    faces: { [port.id]: { center: f.position, normal: port.direction, size: port.size } },
+    faces: { [port.id]: { center: port.position, normal: port.direction, size: port.size } },
     takeoffs: { [port.id]: 0 },
   };
 }
@@ -678,6 +964,39 @@ interface BodyMemo {
   readonly body: FittingBody;
 }
 const bodyMemo = new WeakMap<RunFitting, BodyMemo>();
+
+/** A measured takeoff is superseded by an explicit choice of fitting. */
+export function measuredTapDepth(f: Pick<RunFitting, "family" | "fittingType" | "tapDepthMm">): number | null {
+  const d = f.tapDepthMm;
+  return !f.family && f.fittingType === TAP_FITTING && d !== undefined && Number.isFinite(d) && d > 0 ? d : null;
+}
+
+/** Straight material only at measured tap ends. Other ends keep their existing
+ * full-axis convention in schedules and IFC, including unauthored defaults. */
+export function measuredRunPiece(elements: Elements, seg: RunSegment): Pick<RunSegment, "start" | "end"> {
+  if (seg.domain !== AIR_RUN_DOMAIN || seg.flex) return seg;
+  const measured = (link: PortRef | undefined) => {
+    const f = link && elements[link.elementId];
+    return f?.kind === "run_fitting" && measuredTapDepth(f) !== null ? link : undefined;
+  };
+  const start = measured(seg.links.start);
+  const end = measured(seg.links.end);
+  return start || end ? straightPiece(elements, { ...seg, links: { ...(start && { start }), ...(end && { end }) } }) : seg;
+}
+
+/** A family or a physical collar cuts back a straight end. A bare plate does not. */
+export function cutsStraightEnd(f: Pick<RunFitting, "family" | "fittingType" | "tapDepthMm">): boolean {
+  return f.family !== undefined || measuredTapDepth(f) !== null;
+}
+
+/**
+ * Whether views draw this fitting with its library body. One with no family is drawn as a leg from each opening to its
+ * centre, except a measured tap or a cap: its one opening is at its centre, so a leg has no length and it would draw nothing. A cap is
+ * drawn with its system's default shape, and its record still names no family.
+ */
+export function drawsLibraryBody(f: Pick<RunFitting, "family" | "fittingType" | "tapDepthMm">): boolean {
+  return cutsStraightEnd(f) || f.fittingType === "cap";
+}
 
 /**
  * The body of a routed fitting: its family (authored, or its system's default) built at its ports.
@@ -710,6 +1029,7 @@ export function fittingBody(elements: Elements, f: RunFitting): FittingBody {
 function buildFittingBody(elements: Elements, f: RunFitting): FittingBody {
   const rf = resolveFitting(systemOf(elements, f), f);
   if (!rf) return emptyBody(f, null);
+  if (hasCapDepth(f)) return capBody(elements, f, rf);
   if (rf.family.geometry === "pipe_fitting") return pipeFittingBody(elements, f, rf);
   switch (f.fittingType) {
     case "elbow": {
@@ -733,6 +1053,92 @@ function buildFittingBody(elements: Elements, f: RunFitting): FittingBody {
   }
 }
 
+/** The host-normal height of the projected rim ranges over these two
+ * values, including any extrema lying between the sampled vertices. */
+function saddleHeights(r: Ring, seat: NonNullable<Ring["saddle"]>) {
+  const reach = ringReach(r, seat.across);
+  const offset = Math.abs(dot3(sub3(r.center, seat.origin), seat.across));
+  const far = offset + reach;
+  const near = Math.max(0, offset - reach);
+  const height = (u: number) => Math.sqrt(Math.max(0, (seat.radius - u) * (seat.radius + u)));
+  return { reach, far, low: height(far), high: height(near) };
+}
+
+/** Extra error along a saddle normal when ringPoint samples are joined
+ * by chords. For a round rim the lateral offset u varies sinusoidally.
+ * h = sqrt(R² - u²), so |h''| <= |u u''|/h + R²(u')²/h³.
+ * Use the full height range where the rim touches the host's equator. */
+export function saddleChordErrorMm(r: Ring, sides: number): number {
+  if (!r.saddle) return 0;
+  const { reach, far, low, high } = saddleHeights(r, r.saddle);
+  if (low === 0 || r.shape !== "round" || !(sides > 0)) return high - low;
+  // |u''| <= reach. Also (u')² <= reach², and <= h² since
+  // |offset| + reach <= R. Linear interpolation errs by at most M Δ²/8.
+  const curvature = (far * reach + r.saddle.radius ** 2 * Math.min(1, (reach / low) ** 2)) / low;
+  return Math.min(high - low, curvature * (2 * Math.PI / sides) ** 2 / 8);
+}
+
+/** Half-extents around the ring centre, including its saddle projection.
+ * A flat oval or rectangle fits c ± a ± b, a circle uses the support
+ * radius. A saddle removes the component along the normal before lifting. */
+export function ringBoxRadius(r: Ring): RunPoint {
+  const radius = (k: keyof RunPoint): number => r.shape === "round" ? Math.hypot(r.a[k], r.b[k]) : Math.abs(r.a[k]) + Math.abs(r.b[k]);
+  const flat = { x: radius("x"), y: radius("y"), z: radius("z") };
+  if (!r.saddle) return flat;
+  const { normal, origin } = r.saddle;
+  const { low, high } = saddleHeights(r, r.saddle);
+  const centerHeight = dot3(sub3(r.center, origin), normal);
+  const shift = Math.max(Math.abs(low - centerHeight), Math.abs(high - centerHeight)) + ringReach(r, normal);
+  return { x: flat.x + shift * Math.abs(normal.x), y: flat.y + shift * Math.abs(normal.y), z: flat.z + shift * Math.abs(normal.z) };
+}
+
+/** Support radius along a unit axis. A flat oval is a disc swept along its longer axis. */
+function ringReach(r: Ring, axis: RunPoint): number {
+  const a = Math.abs(dot3(r.a, axis));
+  const b = Math.abs(dot3(r.b, axis));
+  if (r.shape === "rect") return a + b;
+  if (r.shape === "round") return Math.hypot(a, b);
+  const ra = len3(r.a), rb = len3(r.b);
+  return Math.min(ra, rb) * Math.hypot(a / ra, b / rb) + Math.abs(ra - rb) * (ra > rb ? a / ra : b / rb);
+}
+
+/**
+ * Compare the actual first ring of a takeoff with its host across the face.
+ * Includes a flare and any transverse offset, unlike a nominal port check.
+ * A nonnegative margin alone says nothing about curvature or fastening room.
+ */
+export function takeoffRimFit(elements: Elements, f: RunFitting): { hostMm: number; rimMm: number; marginMm: number } | null {
+  const host = f.host && elements[f.host.segmentId];
+  const port = f.ports[0];
+  if (host?.kind !== "run_segment" || !port || !isBranchTakeoff(f)) return null;
+  const rim = fittingBody(elements, f).tubes[0]?.rings[0];
+  if (!rim) return null;
+  const axis = segmentAxis(host);
+  const across = unit3(cross3(axis, port.direction));
+  if (!len3(across)) return null;
+  const profile = ring(host.start, axis, segmentWidthAxis(elements, host), host.size);
+  const halfHost = ringReach(profile, across);
+  const halfRim = ringReach(rim, across);
+  const offset = Math.abs(dot3(sub3(rim.center, host.start), across));
+  return { hostMm: 2 * halfHost, rimMm: 2 * halfRim, marginMm: halfHost - halfRim - offset };
+}
+
+/** Stations occupied by the actual opening or hosted body, including asymmetric and flared rims. */
+export function takeoffRimSpan(elements: Elements, host: RunSegment, f: RunFitting): { start: number; end: number } | null {
+  if (!isBranchTakeoff(f) || f.host?.segmentId !== host.id) return null;
+  const body = fittingBody(elements, f);
+  if (body.lengthMm !== undefined && body.lengthMm > 0) {
+    const half = body.lengthMm / 2;
+    return { start: f.host.s - half, end: f.host.s + half };
+  }
+  const rim = body.tubes[0]?.rings[0];
+  if (!rim) return null;
+  const axis = segmentAxis(host);
+  const center = dot3(sub3(rim.center, host.start), axis);
+  const half = ringReach(rim, axis);
+  return { start: center - half, end: center + half };
+}
+
 /** How far the fitting at the other end of `port`'s link reaches into `seg` there (0 when nothing is linked). */
 export function segmentCutback(elements: Elements, seg: RunSegment, port: "start" | "end"): number {
   const link = seg.links[port];
@@ -745,15 +1151,7 @@ export function segmentCutback(elements: Elements, seg: RunSegment, port: "start
 /** A segment's straight duct after the fittings at both ends take their share: start, end and length. */
 export function straightPiece(elements: Elements, seg: RunSegment): { start: RunPoint; end: RunPoint; lengthMm: number; cutStart: number; cutEnd: number } {
   if (seg.flex) {
-    // Flex: its whole length along the curve, end to end.
-    const pts = [seg.start, ...seg.flex.path, seg.end];
-    let lengthMm = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1];
-      const b = pts[i];
-      if (a && b) lengthMm += len3(sub3(b, a));
-    }
-    return { start: seg.start, end: seg.end, lengthMm, cutStart: 0, cutEnd: 0 };
+    return { start: seg.start, end: seg.end, lengthMm: segmentAxisLengthMm(seg), cutStart: 0, cutEnd: 0 };
   }
   const axis = sub3(seg.end, seg.start);
   const total = len3(axis);
@@ -787,10 +1185,7 @@ export function ringPoint(r: Ring, phi: number): RunPoint {
   } else if (r.shape === "oval") {
     const ha = len3(r.a);
     const hb = len3(r.b);
-    const wide = ha >= hb;
-    const big = wide ? ha : hb;
-    const small = wide ? hb : ha;
-    const k = big - small;
+    const { wide, radius: small, halfStraight: k } = flatOvalSection(ha, hb);
     const cx = wide ? c : s;
     const cy = wide ? s : c;
     let px: number;
@@ -808,7 +1203,13 @@ export function ringPoint(r: Ring, phi: number): RunPoint {
     x = wide ? px / ha : py / ha;
     y = wide ? py / hb : px / hb;
   }
-  return add3(r.center, add3(scale3(r.a, x), scale3(r.b, y)));
+  const point = add3(r.center, add3(scale3(r.a, x), scale3(r.b, y)));
+  if (!r.saddle) return point;
+  const { normal, radius, origin, across } = r.saddle;
+  const delta = sub3(point, origin);
+  const lateral = dot3(delta, across);
+  const height = Math.sqrt(Math.max(0, radius * radius - lateral * lateral));
+  return add3(point, scale3(normal, height - dot3(delta, normal)));
 }
 
 const meshMemo = new WeakMap<FittingBody, FittingMesh>();
@@ -831,9 +1232,18 @@ function triangulate(body: FittingBody): FittingMesh {
   };
   for (const tube of body.tubes) {
     let prev: number[] | null = null;
+    let previousRing: Ring | undefined;
     for (const r of tube.rings) {
       const row: number[] = [];
-      for (let i = 0; i < RING_SAMPLES; i++) row.push(push(ringPoint(r, (2 * Math.PI * i) / RING_SAMPLES)));
+      for (let i = 0; i < RING_SAMPLES; i++) {
+        const phi = (2 * Math.PI * i) / RING_SAMPLES;
+        const point = ringPoint(r, phi);
+        // The skirt meets the tangent rim at the crown. Weld coincident
+        // samples there instead of emitting collapsed triangles.
+        const prior = prev?.[i];
+        row.push(previousRing?.saddle && prior !== undefined && len3(sub3(point, ringPoint(previousRing, phi))) < 1e-7 ? prior : push(point));
+      }
+      previousRing = r;
       if (prev) {
         for (let i = 0; i < RING_SAMPLES; i++) {
           const j = (i + 1) % RING_SAMPLES;
@@ -843,7 +1253,8 @@ function triangulate(body: FittingBody): FittingMesh {
           const d = row[j];
           if (a === undefined || b === undefined || c === undefined || d === undefined) continue;
           // Single outward winding so indexed computeVertexNormals() never cancels opposite faces to zero; viewer renders fitting materials DoubleSide.
-          indices.push(a, b, c, b, d, c);
+          if (a !== c) indices.push(a, b, c);
+          if (b !== d) indices.push(b, d, c);
         }
       }
       prev = row;

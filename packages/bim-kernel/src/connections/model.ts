@@ -1,19 +1,20 @@
+import { quantityRecord } from "./quantity-record";
 import { isWalkedService, serviceById } from "../services/registry";
 import type { ServiceAdapterId } from "../services/types";
 import type { BimElement, ElementId, ModelState, PartInstance, Vec2 } from "../types";
-import { defineExtensionPoint } from "../packs/contract";
+import { NETWORK_ADAPTER_POINT, type NetworkAdapterItem } from "./adapter-point";
+export { NETWORK_ADAPTER_POINT, type NetworkAdapterItem } from "./adapter-point";
 import type { FirstPartyPackId } from "../packs/first-party/manifests";
 import { activePackSet } from "../packs/scope";
 import { firstPartyBaseRevision, firstPartyOwnerOf, packSetReadsRecorded, type PackSet } from "../packs/set";
-import type { NetworkAggregation, NetworkQuantities, TradeAdapter } from "./adapter";
-import type { TreeNetworkFace } from "../tree-network";
-import type { ConnectFace, ConnectPlan, SourceCandidate, SourceCandidates, SourceEndRef, SourcesForFace, TranslateContext, TranslateFace } from "./faces";
+import type { NetworkQuantities, TradeAdapter } from "./adapter";
+import type { ConnectPlan, SourceCandidate, SourceCandidates, SourceEndRef, TranslateContext } from "./faces";
 import type { Monoid } from "./aggregate";
 import { networkTotals } from "./network";
 import { SERVICE_TRADES, linkAdapterId, type ServiceLink, type ServiceTrade } from "./types";
 import { partOf } from "./links";
 
-export { linksFedFrom, linkServing, occupiedPositions, serviceNeighbours, serviceFingerprint } from "./links";
+export { serviceHasMember, linksFedFrom, linkServing, occupiedPositions, serviceNeighbours, serviceFingerprint } from "./links";
 
 type Elements = Readonly<Record<string, BimElement>>;
 
@@ -24,43 +25,6 @@ export type KnownNetworkAdapterId = ServiceTrade;
 export function isKnownNetworkAdapterId(id: string): id is KnownNetworkAdapterId {
   return (KNOWN_NETWORK_ADAPTER_IDS as readonly string[]).includes(id);
 }
-
-/**
- * One network adapter on the pack contract: what a service row's `adapter`
- * names. It brings either face or both: `adapter`, the served-from link rules
- * (sources, connectors, positions; its `trade` is the stored link trade its
- * links carry, so it is one of the link trades this release stores), and
- * `aggregation`, a physical or served-from network the kernel walks and
- * totals for any service (a load path, a storm network). A third face,
- * `tree`, speaks for the connected-element tree the kernel indexes: which
- * kinds host taps, where a tap sits, and what the tree totals.
- */
-export interface NetworkAdapterItem {
-  /** What service rows and links name it by (`ServiceDef.adapter`, `ServiceLink.adapter`). Built-ins are bare; a pack's are `<pack>.<name>`. */
-  readonly id: ServiceAdapterId;
-  readonly adapter?: TradeAdapter;
-  readonly aggregation?: NetworkAggregation;
-  /** The connected-element tree's face (tree-network.ts): kinds that host taps, and quantities the tree totals. */
-  readonly tree?: TreeNetworkFace;
-  /** Contract 1.10.0: an unserved end and the sources that could take it (connections/faces.ts). */
-  readonly sourcesFor?: SourcesForFace;
-  /** Contract 1.10.0: moving one of this network's elements and what follows it (connections/faces.ts). */
-  readonly translate?: TranslateFace;
-  /** Contract 1.10.0: connect an unserved end to a source `sourcesFor` offered (connections/faces.ts). */
-  readonly connect?: ConnectFace;
-}
-
-/**
- * Network adapters (v1): what walks, sizes and checks a service's links. No
- * built-in rows: the first-party trades' adapters are their packs'
- * contributions (installed under every set), asked in first-party order.
- */
-export const NETWORK_ADAPTER_POINT = defineExtensionPoint<NetworkAdapterItem>({
-  id: "kernel.network_adapter",
-  version: 1,
-  label: "Network adapters",
-  idOf: (item) => item.id,
-});
 
 /** The first-party pack an installed adapter row belongs to, for listing; null for another pack's row. */
 export function networkAdapterOwner(item: Pick<NetworkAdapterItem, "id">): FirstPartyPackId | null {
@@ -142,16 +106,16 @@ export function translateThroughNetworks(ctx: TranslateContext, id: ElementId, d
 
 /** Sums each quantity key; a key a node doesn't carry adds nothing. */
 export const quantityRecordMonoid: Monoid<NetworkQuantities> = {
-  empty: () => ({}),
+  empty: () => quantityRecord(),
   add(a, b) {
-    const out: Record<string, number> = { ...a };
+    const out = quantityRecord(a);
     for (const [k, v] of Object.entries(b)) out[k] = (out[k] ?? 0) + v;
     return out;
   },
 };
 
 function scaleQuantities(value: NetworkQuantities, times: number): NetworkQuantities {
-  const out: Record<string, number> = {};
+  const out = quantityRecord();
   for (const [k, v] of Object.entries(value)) out[k] = v * times;
   return out;
 }
@@ -185,7 +149,7 @@ export function serviceNetworkTotals(model: ModelState, serviceId: string): Serv
   const own = (n: string): NetworkQuantities | undefined => {
     const q = network.ownQuantities(n);
     if (!q) return undefined;
-    const kept: Record<string, number> = {};
+    const kept = quantityRecord();
     for (const [k, v] of Object.entries(q)) if (keys.has(k) && Number.isFinite(v)) kept[k] = v;
     return kept;
   };
@@ -205,13 +169,42 @@ export function sourceTradeOf(elements: Elements, part: PartInstance): { adapter
   return null;
 }
 
+/** Resolve an existing link the same way as a newly selected outlet. */
+export function linkPortRules(elements: Elements, link: ServiceLink) {
+  const part = elements[link.source.elementId];
+  if (part?.kind !== "part") return null;
+  const source = sourceTradeOf(elements, part);
+  if (!source || usesLogicalPorts(link.adapter, source)) return null;
+  return source.adapter.sourcePort?.(elements, part, link.source.port, link.design?.[source.adapter.trade]) ?? null;
+}
+
+/** An explicit adapter other than the source's own supplies its own logical port names. */
+export function usesLogicalPorts(adapter: string | undefined, source: ReturnType<typeof sourceTradeOf>): boolean {
+  return adapter !== undefined && source?.adapter.trade !== adapter;
+}
+
+/**
+ * How a part is named in connection text: its name as a source in a trade
+ * ("MS-2"), else a trade's name for it (`TradeAdapter.displayName`), else its
+ * mark, else its id.
+ */
+export function connectionPartName(elements: Elements, part: PartInstance): string {
+  const asSource = sourceTradeOf(elements, part)?.info.name;
+  if (asSource) return asSource;
+  for (const adapter of adapterTable().values()) {
+    const name = adapter.displayName?.(elements, part);
+    if (name) return name;
+  }
+  return part.mark || part.id;
+}
+
 /** How a link is named on drawings: the source and its positions ("L1-1,3,5"), else the source and what it feeds. */
 export function serviceLinkName(elements: Elements, link: ServiceLink): string {
   const source = partOf(elements, link.source.elementId);
-  const sourceName = source ? (sourceTradeOf(elements, source)?.info.name ?? (source.mark || source.id)) : link.source.elementId;
+  const sourceName = source ? connectionPartName(elements, source) : link.source.elementId;
   if (link.source.positions.length > 0) return `${sourceName}-${[...link.source.positions].sort((a, b) => a - b).join(",")}`;
   const first = link.members[0];
   const member = first ? partOf(elements, first.elementId) : null;
-  const memberName = member ? (sourceTradeOf(elements, member)?.info.name ?? (member.mark || member.id)) : "";
+  const memberName = member ? connectionPartName(elements, member) : "";
   return memberName ? `${sourceName} to ${memberName}` : sourceName;
 }

@@ -1,8 +1,11 @@
 import { spaceOf } from "@permitzip/bim-kernel/spaces";
 import { roomOf, paramValue, resolveConnectors, elementsOfKind, type BimElement, type ModelState, type PartInstance, type PartTypeElement, linkServing, linksFedFrom, occupiedPositions, serviceLinkName, type ServiceLink, type ServiceRole, typicalMultiplier, organizationOf, phaseCreatedOf } from "@permitzip/bim-kernel";
+import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { electricalLinkDesign } from "../catalog/feeder-types";
+import { deviceSupplyLink } from "./host-supply";
+import { electricalLoadOf } from "./loads";
 import { electricalAdapter } from "./adapter";
-import { distributionOf, electricalConnectorIds, electricalConnectorOf, electricalName, phaseOfSlot, voltageSystemLabel, PHASE_NAMES, type DistributionKind } from "./systems";
+import { distributionOf, electricalConnectorIds, electricalConnectorOf, electricalName, feedsDistribution, phaseOfSlot, voltageSystemLabel, PHASE_NAMES, type DistributionKind } from "./systems";
 
 /**
  * Read model for the electrical workflow: the panel view (slots, circuits,
@@ -98,7 +101,22 @@ export function connectorLoadVa(elements: Elements, part: PartInstance, connecto
   const type = typeOf(elements, part);
   if (!type) return null;
   const c = resolveConnectors(type.definition, part.values).find((x) => x.id === connector);
-  return typeof c?.flow === "number" && Number.isFinite(c.flow) && c.flow > 0 ? c.flow : null;
+  if (typeof c?.flow !== "number" || !Number.isFinite(c.flow) || c.flow < 0) return null;
+  if (c.flow > 0) return c.flow;
+  // An unfilled load parameter can also resolve to zero. Only count a zero recorded for this connector.
+  const flow = type.definition.connectors.find((x) => x.id === connector)?.flow;
+  return typeof flow === "object" && "param" in flow && (part.values[flow.param] ?? type.definition.typeValues[flow.param]) === 0 ? 0 : null;
+}
+
+/** Use the circuit's member load once linked, otherwise the connector's declared VA. */
+export function deviceLoad(elements: Elements, part: PartInstance, connector: string, link: ServiceLink | null = deviceSupplyLink(elements, part, connector)): Measure | null {
+  if (link) {
+    const load = electricalLoadOf(elements, link, { elementId: part.id, connector }, memberName(elements, part));
+    // A recorded zero is a known load. Only an unresolved member has no value.
+    return load.from === "none" ? null : measure("power_apparent", load.va, "VA");
+  }
+  const va = connectorLoadVa(elements, part, connector);
+  return va === null ? null : measure("power_apparent", va, "VA");
 }
 
 /** How a device or piece of equipment is named in circuit lists: its mark, else its family. */
@@ -116,7 +134,7 @@ export function describeCircuit(elements: Elements, link: ServiceLink): PanelCir
     const part = partOf(elements, m.elementId);
     return { elementId: m.elementId, connector: m.connector, name: part ? memberName(elements, part) : m.elementId, ...(part?.planned !== undefined ? { notPlaced: true as const } : {}) };
   });
-  const fed = link.role === "feeder" ? members[0] : undefined;
+  const fed = feedsDistribution(elements, link) ? members[0] : undefined;
   const typical = fed ? typicalMultiplier(elements, elements[fed.elementId], source ?? undefined).count : 1;
   return {
     linkId: link.id,
@@ -270,6 +288,8 @@ export interface ElectricalConnection {
   /** "load" for a device's power connector, "input" for distribution equipment's feeder connector. */
   readonly role: "load" | "input";
   readonly voltage: number | null;
+  /** Every nameplate voltage of a dual-rated device (208/230 V), lowest first; absent for a single rating. */
+  readonly ratedVoltages?: readonly number[];
   readonly poles: number | null;
   readonly loadVa: number | null;
   readonly circuit: { readonly linkId: string; readonly name: string; readonly sourceId: string; readonly sourceName: string } | null;
@@ -285,12 +305,15 @@ export function electricalConnections(elements: Elements, partId: string): Elect
     const demand = electricalConnectorOf(elements, part, connector);
     const link = linkServing(elements, part.id, connector);
     const src = link ? partOf(elements, link.source.elementId) : null;
+    // Direct membership controls link edits. An inherited supply still determines operating voltage.
+    const load = d ? null : deviceLoad(elements, part, connector, link ?? undefined);
     return {
       connector,
       role: d ? "input" : "load",
       voltage: demand?.voltage ?? null,
+      ...(demand?.ratings ? { ratedVoltages: demand.ratings } : {}),
       poles: demand?.poles ?? null,
-      loadVa: d ? null : connectorLoadVa(elements, part, connector),
+      loadVa: load === null ? null : measureIn(load, "VA"),
       circuit: link ? { linkId: link.id, name: serviceLinkName(elements, link), sourceId: link.source.elementId, sourceName: src ? electricalName(elements, src) : link.source.elementId } : null,
     };
   });

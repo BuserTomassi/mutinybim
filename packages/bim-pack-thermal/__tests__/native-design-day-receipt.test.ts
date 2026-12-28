@@ -97,6 +97,25 @@ it("does not make an attestation from a different input, annual weather, or a ru
   }
 });
 
+it("requires one successful run even when the sizing tables are complete", () => {
+  const failed = SUCCESS_LOG.replace(/EnergyPlus Completed Successfully--.*/, "EnergyPlus Terminated--Fatal Error Detected. 0 Warning; 1 Severe Errors;");
+  const [header, completion] = SUCCESS_LOG.split("\n");
+  for (const errText of [
+    SUCCESS_LOG + failed, failed + SUCCESS_LOG, SUCCESS_LOG + SUCCESS_LOG,
+    SUCCESS_LOG + header, SUCCESS_LOG + completion, completion + "\n" + header,
+    SUCCESS_LOG + "   ** Severe  ** Invalid object",
+    SUCCESS_LOG + "   **  Fatal  ** Processing stopped",
+    SUCCESS_LOG + "   ************* EnergyPlus Terminated--Fatal Error Detected.",
+    SUCCESS_LOG + "   ************* EnergyPlus Sizing Error Summary. During Sizing: 0 Warning; 1 Severe Errors.",
+  ]) {
+    const receipt = nativeDesignDayReceipt(basis, output({ errText }));
+    expect(receipt.state).toBe("unresolved");
+    expect(receipt).not.toHaveProperty("zones");
+  }
+  const withWarnings = SUCCESS_LOG.replace("\n", "\n   ** Warning ** Check the weather data.\n").replaceAll("\n", "\r\n");
+  expect(nativeDesignDayReceipt(basis, output({ errText: withWarnings })).state).toBe("read_back");
+});
+
 it("adds native evidence to the established HTTP solver without changing its writeback contract", async () => {
   const fetched: typeof fetch = async (_url, init) => {
     const posted = JSON.parse(String(init?.body)) as { epJson: Record<string, unknown> };
@@ -109,4 +128,36 @@ it("adds native evidence to the established HTTP solver without changing its wri
   expect(result.nativeDesignDayReceipt?.state).toBe("read_back");
   const annual = await solver.solve({ model, epwText: "synthetic weather" });
   expect(annual.nativeDesignDayReceipt).toBeUndefined();
+});
+
+it("applies the requested ACH to the actual worker document, fingerprint and receipt without changing ventilation", async () => {
+  const documents: Record<string, unknown>[] = [];
+  const fetched: typeof fetch = async (_url, init) => {
+    const { epJson } = JSON.parse(String(init?.body));
+    documents.push(epJson);
+    const inputDigest = "sha256:" + createHash("sha256").update(JSON.stringify(epJson, null, 2) + "\n").digest("hex");
+    return { ok: true, json: async () => ({ status: "succeeded", engine: "energyplus_native", ...output({ inputDigest }) }) } as Response;
+  };
+  const solver = new HttpThermalSolver({ endpoint: "http://localhost:8090", fetchFn: fetched });
+  const baseline = await solver.solve({ model });
+  const sealed = await solver.solve({ model, infiltrationAch: 0 });
+  const trial = await solver.solve({ model, infiltrationAch: 0.62 });
+  const infiltration = "ZoneInfiltration:DesignFlowRate";
+  expect(documents[0]![infiltration]).toBeDefined();
+  expect(documents[1]![infiltration]).toBeUndefined();
+  expect(documents[1]!["DesignSpecification:OutdoorAir"]).toEqual(documents[0]!["DesignSpecification:OutdoorAir"]);
+  const rates = Object.values(documents[2]![infiltration] as Record<string, { air_changes_per_hour: number }>);
+  expect(rates.length).toBeGreaterThan(0);
+  expect(rates.every((row) => row.air_changes_per_hour === 0.62)).toBe(true);
+  expect(new Set([baseline, sealed, trial].map((r) => r.inputFingerprint)).size).toBe(3);
+  const compiled = compileModelToEpJson(model, { infiltrationAch: 0 });
+  expect(compiled.epJson).toEqual(documents[1]!);
+  expect(sealed.nativeDesignDayReceipt?.state).toBe("read_back");
+  const testBasis = thermalDesignDayBasis(model, compiled);
+  expect(testBasis.zones.every((z) => z.infiltration.value === 0 && z.sources.infiltration === "run_override")).toBe(true);
+  expect(thermalDesignDayBasis(model)).toEqual(basis);
+});
+
+it.each([-1, 51, NaN, Infinity])("rejects invalid ACH %p before compiling", (infiltrationAch) => {
+  expect(() => compileModelToEpJson(model, { infiltrationAch })).toThrow(/infiltrationAch/);
 });

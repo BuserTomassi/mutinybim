@@ -1,9 +1,13 @@
-import { DEDICATED_SPACE_RULE, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { ADDON_HOSTED_ELEMENT_KINDS, DEDICATED_SPACE_RULE, forEachRingEdge, clearanceDepth, clearanceFaceElevation, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, hostWord, isAnalyticalStandIn, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { sweepHasReach, sweptEnclosure } from "../../clearance-reach";
+import { linkedTopAt, openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
 import { measurePair, prismConvex, type Aabb, type Convex } from "../../geometry/convex";
+import { linkedClearanceMiss } from "../../geometry/linked-faces";
 import type { BodyRecord } from "../../index-state";
+import { depthText, enoughDepthMm } from "../../measure-bodies";
+import { storedDuct } from "../../stored-mechanical";
 import { convexHull2, sweepWitnessPieces } from "../../shapes";
-import type { LinkedKind } from "../../types";
+import type { LinkedElement, LinkedKind } from "../../types";
 import { clip, feet } from "../format";
 import type { RuleContext, RuleDef } from "../registry";
 
@@ -15,7 +19,9 @@ import type { RuleContext, RuleDef } from "../registry";
  *   space). Zones are never bodies themselves, so two zones may overlap.
  * - hostFinding: the floating-equipment rule asks this first for a part that
  *   says what it stands on, so a stated host and curb win over a guess from
- *   the surfaces under it, and a host that is gone is said plainly.
+ *   the surfaces under it, and a host that is gone is said plainly. A part
+ *   over an opening in its host slab is told apart from a missing host: a
+ *   curb bearing on the slab round the opening (a fan over a shaft) stands.
  */
 
 const MM_PER_IN = 25.4;
@@ -24,7 +30,7 @@ export const INCOMPLETE_TRAVEL_COVERAGE = "Incomplete clearance coverage";
 const NOT_SOLID: ReadonlySet<LinkedKind> = new Set(["space", "opening", "covering"]);
 
 /** The zone as a solid, pulled in by the tolerance on every side so touching its floor or the part's face doesn't count. */
-function zoneSolid(z: PlacedClearance, tolMm: number): { convex: Convex; box: Aabb } | null {
+function zoneSolid(z: Pick<PlacedClearance, "corners" | "bottomMm" | "topMm">, tolMm: number): { convex: Convex; box: Aabb } | null {
   const [c0, c1, , c3] = z.corners;
   const len = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(b.x - a.x, b.y - a.y);
   const lu = len(c0, c1);
@@ -41,16 +47,19 @@ function zoneSolid(z: PlacedClearance, tolMm: number): { convex: Convex; box: Aa
   return { convex: prismConvex(outline, z0, z1), box: { min: { x: Math.min(...xs), y: Math.min(...ys), z: z0 }, max: { x: Math.max(...xs), y: Math.max(...ys), z: z1 } } };
 }
 
-function depthOf(z: PlacedClearance): number {
-  return z.face === "front" || z.face === "back" ? z.max[0] - z.min[0] : z.face === "left" || z.face === "right" ? z.max[1] - z.min[1] : z.max[2] - z.min[2];
+function obstacleName(ctx: RuleContext, body: BodyRecord): string {
+  if (body.linked) return `${body.linked.name} (linked)`;
+  return body.elementId === null ? "An unidentified obstacle" : ctx.name(body.elementId);
 }
 
 function intruders(ctx: RuleContext, part: PartInstance, box: Aabb): BodyRecord[] {
   return ctx.bodiesNear(box).filter((b) => {
-    if (b.elementId === part.id) return false;
+    if (b.elementId === part.id || b.kind === "roof") return false;
     if (b.linked) return ctx.config.include_linked && !(b.linkedKind && NOT_SOLID.has(b.linkedKind));
-    if (b.elementId === null) return false;
+    if (b.elementId === null || !ctx.coexists(part.id, b.elementId)) return false;
     const el = ctx.model.elements[b.elementId];
+    // The linked wall is the physical obstacle. Its analytical copy only bounds rooms for loads.
+    if (isAnalyticalStandIn(el)) return false;
     // A run connected to this part meets it by design; a slab or room is what the zone stands on, not in it.
     return el !== undefined && el.kind !== "slab" && el.kind !== "room" && !ctx.joined(part.id, b.elementId);
   });
@@ -58,8 +67,22 @@ function intruders(ctx: RuleContext, part: PartInstance, box: Aabb): BodyRecord[
 
 /** Linked kinds that can be the same equipment as one of our parts (a consultant's copy of the panel). */
 const LINKED_EQUIPMENT: ReadonlySet<LinkedKind> = new Set(["mep", "other", "furniture"]);
-/** Linked kinds whose plan outline is their real extent: a slab or roof over the zone is in it. */
+/** A linked slab or roof can have sloping faces inside its indexed bounds. */
 const LINKED_SHEETS: ReadonlySet<LinkedKind> = new Set(["slab", "roof"]);
+
+/** Only a verified mesh miss clears a linked sheet. An overlap still measures
+ * the indexed bounds, never the penetration into a sloping face. */
+function clearanceOverlap(zone: Convex, body: BodyRecord, toleranceMm = 0) {
+  const hit = measurePair([zone], body.pieces(), 0, "intersection", enoughDepthMm(toleranceMm / 25.4));
+  if (hit.kind !== "overlap" || hit.depthMm <= toleranceMm) return null;
+  if (body.linkedKind && LINKED_SHEETS.has(body.linkedKind) && body.trianglesMm &&
+      linkedClearanceMiss(zone, body.box, body.trianglesMm)) return null;
+  return hit;
+}
+
+function linkedOverlapMessage(owner: string, zone: string, depth: string, other: string): string {
+  return `Linked bounds overlap ${owner}'s ${zone.toLowerCase()} by ${depth}. Verify in section. ${other}`;
+}
 
 function volume(b: Aabb): number {
   return Math.max(0, b.max.x - b.min.x) * Math.max(0, b.max.y - b.min.y) * Math.max(0, b.max.z - b.min.z);
@@ -96,25 +119,26 @@ function linkedRelation(ctx: RuleContext, body: BodyRecord, part: PartInstance):
   try {
     pieces = body.pieces();
   } catch {
+    // not skipped: with no known relation the body is tested like any other
     return null;
   }
   const ring = convexHull2(pieces.flatMap((piece) => piece.points));
   if (ring.length < 3) return null;
-  const area = Math.abs(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0)) / 2;
+  let turned = 0;
+  forEachRingEdge(ring, (q, r) => {
+    turned = turned + q.x * r.y - r.x * q.y;
+  });
+  const area = Math.abs(turned) / 2;
   const footprint = (own.max.x - own.min.x) * (own.max.y - own.min.y);
   if (area < 4 * footprint) return null;
-  const sign = Math.sign(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0));
-  const inside = (x: number, y: number) =>
-    ring.every((q, i) => {
-      const r = ring[(i + 1) % ring.length]!;
-      return sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6;
+  const sign = Math.sign(turned);
+  const inside = (x: number, y: number) => {
+    let all = true;
+    forEachRingEdge(ring, (q, r) => {
+      if (!(sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6)) all = false;
     });
+    return all;
+  };
   const corners = [[own.min.x, own.min.y], [own.max.x, own.min.y], [own.max.x, own.max.y], [own.min.x, own.max.y]] as const;
   return corners.every(([x, y]) => inside(x, y)) ? "surrounds" : null;
 }
@@ -124,11 +148,11 @@ const SURROUNDS_NOTE = "Unverified, its linked outline wraps the equipment: ";
 
 /** Only use pieces to rule out contact when they cover the obstacle. */
 function piecesCoverObstacle(ctx: RuleContext, obstacle: BimElement | undefined): boolean {
+  const duct = obstacle && storedDuct(obstacle);
+  if (duct) return duct.profile.shape === "rect";
   switch (obstacle?.kind) {
     case "run_segment":
       return obstacle.size.shape === "rect";
-    case "duct_segment":
-      return obstacle.profile.shape === "rect";
     case "run_fitting":
     case "opening":
     case "beam":
@@ -183,27 +207,27 @@ function checkSweptClearance(ctx: RuleContext, part: PartInstance, def: PartType
       try {
         obstaclePieces = body.pieces();
       } catch {
-        // Keep the candidate when its solid cannot be read.
+        // not skipped: the candidate is kept and reported as unverified
       }
-      if (obstaclePieces.length && measurePair([solid.convex], obstaclePieces, 0).kind !== "overlap") continue;
+      if (obstaclePieces.length && measurePair([solid.convex], obstaclePieces, 0, "intersection", 0).kind !== "overlap") continue;
     }
     // A rectangular straight run is its solid prism. Fallback boxes and hulls cannot witness contact.
     const exact = rectangularRun ? obstaclePieces : [];
-    let witness: { value: number; depth: number } | undefined;
+    let witness: { value: number; depth: string } | undefined;
     if (exact.length) {
       for (const [i, state] of result.states.entries()) {
         const pieces = samples[i] ??= sweepWitnessPieces(state, part, base);
-        const hit = measurePair(pieces, exact, 0);
+        const hit = measurePair(pieces, exact, 0, "intersection", enoughDepthMm(ctx.config.tolerance_in));
         if (hit.kind === "overlap" && hit.depthMm > tol + 1e-6) {
-          witness = { value: state.value, depth: hit.depthMm };
+          witness = { value: state.value, depth: depthText(hit, units) };
           break;
         }
       }
     }
-    const other = body.linked ? `${body.linked.name} (linked)` : ctx.name(body.elementId ?? "");
+    const other = obstacleName(ctx, body);
     const motion = result.uncertified ? "uncertified travel" : "travel";
     const message = witness
-      ? `Tested pose ${sweep.param} = ${Math.round(witness.value * 1e6) / 1e6} (${motion}): ${other} is ${lengthText(witness.depth, units)} into ${owner}'s ${name}`
+      ? `Tested pose ${sweep.param} = ${Math.round(witness.value * 1e6) / 1e6} (${motion}): ${other} is ${witness.depth} into ${owner}'s ${name}`
       : `Possible contact during ${motion} in ${owner}'s ${name} with ${other}. Contact remains unverified.${relation === "surrounds" ? " Its linked plan outline wraps the equipment; check it in 3D." : ""}`;
     ctx.emit({
       rule: "clearance-intrusion",
@@ -215,22 +239,57 @@ function checkSweptClearance(ctx: RuleContext, part: PartInstance, def: PartType
   }
 }
 
+function checkOpeningZones(ctx: RuleContext, opening: Opening): void {
+  for (const zone of openingKeepOutZones(ctx.model, opening)) {
+    const solid = zoneSolid(zone, 0);
+    if (!solid) continue;
+    for (const body of ctx.bodiesNear(solid.box)) {
+      if (body.elementId === opening.id || body.elementId === opening.hostId) continue;
+      if (body.elementId && !ctx.coexists(opening.id, body.elementId)) continue;
+      if (body.linked && (!ctx.config.include_linked || (body.linkedKind && NOT_SOLID.has(body.linkedKind)))) continue;
+      const hit = clearanceOverlap(solid.convex, body, ctx.config.tolerance_in * MM_PER_IN);
+      if (!hit) continue;
+      const [a, , c] = zone.corners;
+      const obstacle = obstacleName(ctx, body);
+      const depth = depthText(hit, unitSystemOf(ctx.model));
+      const owner = ctx.name(opening.id);
+      ctx.emit({
+        rule: "clearance-intrusion", severity: "warning", subject: zone.id,
+        elementIds: body.elementId ? [opening.id, body.elementId] : [opening.id],
+        ...(body.linked ? { linked: [body.linked] } : {}),
+        at: { level: ctx.levelNameOf(opening), x_ft: feet((a.x + c.x) / 2), y_ft: feet((a.y + c.y) / 2), z_ft: feet(zone.bottomMm) },
+        message: clip(body.linked
+          ? linkedOverlapMessage(owner, zone.name, depth, obstacle)
+          : `${obstacle} is ${depth} into ${owner}'s ${zone.name.toLowerCase()}.`),
+      });
+    }
+  }
+}
+
 export const clearanceRules: readonly RuleDef[] = [
   {
     id: "clearance-intrusion",
-    version: 1,
+    version: 3,
     pack: "clearance",
+    constructability: "no service clearance",
     severity: "error",
-    title: "Something inside a part's service, combustible, economizer or NEC 110.26 working clearance",
+    title: "Something inside a part's clearance or an opening's fixed keep-out zone",
     scope: "element",
-    kinds: ["part"],
+    kinds: ["part", "opening"],
     available: (ctx) => {
+      // The edit visits its local owners and the reach index already includes distant
+      // zones. Check those directly instead of deriving every opening twice per edit.
+      if (ctx.scopedEdit) return null;
       for (const el of elementsOfKind(ctx.model.elements, "part_type", "part")) {
         if ((el.kind === "part_type" && (el.definition.clearances?.length || el.definition.positions?.length)) || (el.kind === "part" && el.clearances)) return null;
       }
-      return "No part in this model has clearance zones yet (part editor › Clearances, Properties › Clearances, or bim_set_clearances)";
+      for (const opening of elementsOfKind(ctx.model.elements, "opening")) {
+        if (openingKeepOutZones(ctx.model, opening).length) return null;
+      }
+      return "No part or opening in this model has clearance zones yet";
     },
     run: (ctx, el) => {
+      if (el.kind === "opening") return checkOpeningZones(ctx, el);
       if (el.kind !== "part" || el.planned !== undefined) return;
       const tol = ctx.config.tolerance_in * MM_PER_IN;
       const owner = ctx.name(el.id);
@@ -257,10 +316,10 @@ export const clearanceRules: readonly RuleDef[] = [
           if (reported.has(body.key)) continue;
           const relation = linkedRelation(ctx, body, el);
           if (relation === "same") continue;
-          const m = measurePair([solid.convex], body.pieces(), 0);
-          if (m.kind !== "overlap") continue;
+          const m = clearanceOverlap(solid.convex, body);
+          if (!m) continue;
           reported.add(body.key);
-          const other = body.linked ? `${body.linked.name} (linked)` : ctx.name(body.elementId ?? "");
+          const other = obstacleName(ctx, body);
           const hard = clearancePurpose(zone.purpose)?.severity === "error" && relation !== "surrounds";
           const cx = (zone.corners[0].x + zone.corners[2].x) / 2;
           const cy = (zone.corners[0].y + zone.corners[2].y) / 2;
@@ -270,9 +329,12 @@ export const clearanceRules: readonly RuleDef[] = [
             elementIds: body.elementId ? [el.id, body.elementId] : [el.id],
             ...(body.linked ? { linked: [body.linked] } : {}),
             at: { level: ctx.levelNameOf(el), x_ft: feet(cx), y_ft: feet(cy), z_ft: feet(zone.bottomMm) },
-            message: clip(`${relation === "surrounds" ? SURROUNDS_NOTE : ""}${other} is ${lengthText(m.depthMm, units)} into ${owner}'s ${zone.name.toLowerCase()} (${lengthText(depthOf(zone), units)} ${zone.face})`),
+            // The mesh check can reject an overlap, but m still measures the indexed bounds.
+            message: body.linked
+              ? clip((relation === "surrounds" ? SURROUNDS_NOTE : "") + linkedOverlapMessage(owner, zone.name, depthText(m, units), other))
+              : clip(`${other} is ${depthText(m, units)} into ${owner}'s ${zone.name.toLowerCase()} (${lengthText(clearanceDepth(zone), units)} ${zone.face})`),
             fix: body.linked
-              ? { tool: "bim_move_elements", hint: clip(`move ${owner} so its ${zone.name.toLowerCase()} is clear of ${other}`, 120) }
+              ? { tool: "bim_move_elements", hint: clip(`Check the actual surface in section before moving ${owner} to clear ${other}`, 120) }
               : { tool: "bim_move_elements", hint: clip(`move ${other} out of ${owner}'s ${zone.name.toLowerCase()}, or move ${owner}`, 120) },
           });
         }
@@ -283,8 +345,9 @@ export const clearanceRules: readonly RuleDef[] = [
     id: "dedicated-space-intrusion",
     version: 1,
     pack: "clearance",
+    constructability: "no service clearance",
     severity: "error",
-    title: "A duct, pipe or other foreign system in the dedicated space above electrical equipment (NEC 110.26(E))",
+    title: "A duct, pipe or other foreign system in the dedicated space for electrical equipment (NEC 110.26(E))",
     scope: "element",
     kinds: ["part"],
     run: (ctx, el) => {
@@ -310,33 +373,39 @@ export const clearanceRules: readonly RuleDef[] = [
           if (reported.has(body.key) || !isForeign(ctx, body, own)) continue;
           const relation = linkedRelation(ctx, body, el);
           if (relation === "same") continue;
-          const m = measurePair([solid.convex], body.pieces(), 0);
+          const m = measurePair([solid.convex], body.pieces(), 0, "intersection", 0);
           if (m.kind !== "overlap") continue;
           reported.add(body.key);
-          const other = body.linked ? `${body.linked.name} (linked)` : ctx.name(body.elementId ?? "");
-          const depth = lengthText(top.topMm - zone.bottomMm, units);
+          const other = obstacleName(ctx, body);
+          const depth = lengthText(clearanceDepth(zone), units);
+          const space = zone.fromFloor ? `dedicated space for ${owner}` : `dedicated space above ${owner}`;
           const reach =
             top.endsAt === "suspended_ceiling"
               ? `below its suspended ceiling`
               : top.endsAt === "structure"
                 ? `below the structure`
-                : top.structureAssumed
-                  ? `within ${depth}; no structural ceiling known, so taken to ${depth}`
-                  : `within ${depth}`;
+                : zone.fromFloor
+                  ? `floor to ${depth} above ${zone.depthFromFace ? "equipment" : "floor"}${top.structureAssumed ? ", structural ceiling unknown" : ""}`
+                  : top.structureAssumed
+                    ? `within ${depth}; no structural ceiling known, so taken to ${depth}`
+                    : `within ${depth}`;
           ctx.emit({
             rule: "dedicated-space-intrusion",
             severity: relation === "surrounds" ? "warning" : "error",
             elementIds: body.elementId ? [el.id, body.elementId] : [el.id],
             ...(body.linked ? { linked: [body.linked] } : {}),
             at: { level: ctx.levelNameOf(el), x_ft: feet(cx), y_ft: feet(cy), z_ft: feet(zone.bottomMm) },
-            message: clip(`${relation === "surrounds" ? SURROUNDS_NOTE : ""}${other} is in the dedicated space above ${owner} (${reach}): ${cite}`),
-            fix: { tool: "bim_move_elements", hint: clip(`move ${other} out of the space above ${owner} or above a suspended ceiling, or move ${owner}`, 120) },
+            message: clip(`${relation === "surrounds" ? SURROUNDS_NOTE : ""}${other} is in the ${space} (${reach}): ${cite}`),
+            fix: { tool: "bim_move_elements", hint: clip(`move ${other} out of the ${space}, or move ${owner}`, 120) },
           });
         }
       }
     },
   },
 ];
+
+/** The kinds the Mechanical add-on stores under bare names. */
+const ADDON_HOSTED: ReadonlySet<string> = new Set(ADDON_HOSTED_ELEMENT_KINDS);
 
 /** The trade an element belongs to, for "foreign to the installation". */
 function disciplineOfElement(ctx: RuleContext, el: BimElement): Discipline | null {
@@ -348,15 +417,10 @@ function disciplineOfElement(ctx: RuleContext, el: BimElement): Discipline | nul
     case "run_segment":
     case "run_fitting":
       return el.domain === "conduit" ? "electrical" : el.domain === "duct" ? "mechanical" : "plumbing";
-    case "duct_segment":
-    case "tap":
-    case "elbow":
-    case "terminal":
-    case "equipment":
     case "riser_segment":
       return "mechanical";
     default:
-      return null;
+      return ADDON_HOSTED.has(el.kind) ? "mechanical" : null;
   }
 }
 
@@ -372,13 +436,15 @@ function isForeign(ctx: RuleContext, body: BodyRecord, own: Discipline | null): 
   return d !== null && SYSTEM_DISCIPLINES.has(d) && d !== own;
 }
 
-/** The structure (lowest slab or roof underside above the zone's base) and a linked suspended ceiling over the zone's centre, as model elevations. */
+/** The structure (lowest slab or roof underside above the reference face) and a linked suspended ceiling over the zone's centre, as model elevations. */
 function buildingAbove(ctx: RuleContext, zone: PlacedClearance, x: number, y: number): { structureMm: number | null; suspendedCeilingMm: number | null } {
   let structureMm: number | null = null;
+  const face = clearanceFaceElevation(zone);
   for (const s of ctx.surfacesAt(x, y)) {
-    if ((s.kind !== "slab" && s.kind !== "roof") || s.bottom <= zone.bottomMm) continue;
+    if ((s.kind !== "slab" && s.kind !== "roof") || s.bottom <= face) continue;
     if (structureMm === null || s.bottom < structureMm) structureMm = s.bottom;
   }
+  if (!zone.endsAtSuspendedCeiling) return { structureMm, suspendedCeilingMm: null };
   let suspendedCeilingMm: number | null = null;
   const probe = { min: { x: x - 1, y: y - 1, z: zone.bottomMm }, max: { x: x + 1, y: y + 1, z: zone.topMm } };
   for (const b of ctx.bodiesNear(probe)) {
@@ -386,6 +452,19 @@ function buildingAbove(ctx: RuleContext, zone: PlacedClearance, x: number, y: nu
     if (suspendedCeilingMm === null || b.box.min.z < suspendedCeilingMm) suspendedCeilingMm = b.box.min.z;
   }
   return { structureMm, suspendedCeilingMm };
+}
+
+// An index is immutable for one linked version and placement. Build this
+// lookup once, preserving ambiguity instead of letting file order pick a roof.
+const linkedHosts = new WeakMap<readonly LinkedElement[], Map<string, LinkedElement | null>>();
+function linkedHost(elements: readonly LinkedElement[], id: string): LinkedElement | null | undefined {
+  let byId = linkedHosts.get(elements);
+  if (!byId) {
+    byId = new Map();
+    for (const el of elements) byId.set(el.globalId, byId.has(el.globalId) ? null : el);
+    linkedHosts.set(elements, byId);
+  }
+  return byId.get(id);
 }
 
 /**
@@ -399,18 +478,42 @@ export function hostFinding(ctx: RuleContext, el: BimElement): Parameters<RuleCo
   const units = unitSystemOf(ctx.model);
   const name = ctx.name(el.id);
   const at = { level: ctx.levelNameOf(el), x_ft: feet(el.position.x), y_ft: feet(el.position.y), z_ft: feet(state.topMm ?? 0) };
+  if (state.status === "unsupported") {
+    return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at, message: clip(`${name}: ${state.label}`), fix: { tool: "bim_set_part_host", hint: `stand ${name} on another slab or roof, or remove_host` } };
+  }
   if (state.status === "missing") {
     return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at, message: clip(`${name} has nothing under it: its host ${hostName(ctx.model, el.host)} is gone`), fix: { tool: "bim_set_part_host", hint: `stand ${name} on another slab or roof, or remove_host` } };
   }
+  const word = hostWord(ctx.model, el.host);
+  // The host slab or roof is there; the part is over an opening in it. A curb bearing on the slab round the opening (a fan over a shaft) stands.
+  if (state.status === "over_opening") {
+    return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at, message: clip(`${name} has nothing under it: it is over an opening in its host ${hostName(ctx.model, el.host)}, with none of the ${word} under its footprint`), fix: { tool: "bim_move_elements", hint: clip(`move ${name} so its curb bears on the ${word} round the opening, or stand it on another slab or roof`, 120) } };
+  }
   const host = el.host;
   if (host.kind === "linked" && ctx.config.include_linked) {
-    const model = ctx.linked.find((m) => m.modelId === host.referenceId);
-    const element = host.globalId ? model?.elements.find((e) => e.globalId === host.globalId) : undefined;
+    // One IFC version may be placed several times. A stable link names one
+    // placement. A legacy model ID can only identify a unique placement.
+    const stable = ctx.linked.filter(m => m.linkId === host.referenceId);
+    const matches = stable.length ? stable : ctx.linked.filter(m => m.modelId === host.referenceId);
+    if (matches.length > 1) {
+      return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at,
+        message: clip(`${name}'s host ${host.name} matches more than one linked placement. Choose the intended link before seating it again.`) };
+    }
+    const model = matches[0];
+    const element = model && host.globalId ? linkedHost(model.elements, host.globalId) : undefined;
+    if (model && element === null) {
+      return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at,
+        message: clip(`${name}'s host ${host.name} matches more than one element in ${model.label}. Check the linked IFC IDs before seating it again.`) };
+    }
     if (model && host.globalId && !element) {
       return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], at, message: clip(`${name}'s host ${host.name} is no longer in ${model.label}`), fix: { tool: "bim_set_part_host", hint: `stand ${name} on the roof as the linked model has it now` } };
     }
     if (element) {
-      const top = element.box[5];
+      // A pitched deck's high edge is not its elevation under the part.
+      const local = element.trianglesMm && (element.kind === "slab" || element.kind === "roof")
+        ? linkedTopAt(element.trianglesMm, el.position.x, el.position.y)
+        : undefined;
+      const top = local ?? element.box[5];
       const moved = top - host.topMm;
       if (Math.abs(moved) > ctx.config.tolerance_in * MM_PER_IN) {
         return { rule: "floating-equipment", severity: "warning", elementIds: [el.id], linked: [{ modelId: model?.modelId ?? host.referenceId, globalId: element.globalId, name: element.name, ifcClass: element.ifcClass }], at, message: clip(`${host.name} (linked) moved ${moved > 0 ? "up" : "down"} ${lengthText(Math.abs(moved), units)} since ${name} was stood on it`), fix: { tool: "bim_set_part_host", hint: `stand ${name} on it again (top ${lengthText(top, units)})` } };
@@ -430,5 +533,9 @@ export function hostFinding(ctx: RuleContext, el: BimElement): Parameters<RuleCo
   }
   // Sunk below its host plus curb: the surface rules (buried-equipment) judge it against what is really there.
   if (state.status === "buried") return undefined;
+  // Seated with the opening running out past its footprint: a note to check the bearing, not a defect.
+  if (state.opening === "partly") {
+    return { rule: "floating-equipment", severity: "info", elementIds: [el.id], at, message: clip(`${name} stands partly over an opening in its host ${hostName(ctx.model, el.host)}: check its curb bears on the ${word} round it`), fix: { tool: "bim_move_elements", hint: clip(`move ${name} so the opening is within its curb`, 120) } };
+  }
   return null;
 }

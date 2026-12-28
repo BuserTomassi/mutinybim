@@ -1,4 +1,4 @@
-import { clipPolygonToConvex, type Slab } from "@permitzip/bim-kernel";
+import { clipPolygonToConvex, inspectPlanRings, type Slab } from "@permitzip/bim-kernel";
 import { convexHull2 } from "../shapes";
 import { areaConvexPieces, type PlanPoint } from "./area-pieces";
 import { aabbOfPoints, aabbOverlap, measurePair, penetration, prismConvex, type Aabb, type Convex, type PairMeasure } from "./convex";
@@ -9,8 +9,9 @@ function area(ring: readonly PlanPoint[]): number {
   if (!first) return 0;
   let twice = 0;
   for (let i = 1; i + 1 < ring.length; i++) {
-    const a = ring[i]!;
-    const b = ring[i + 1]!;
+    const a = ring[i];
+    const b = ring[i + 1];
+    if (!a || !b) throw new Error("A slab outline has a missing corner.");
     twice += (a.x - first.x) * (b.y - first.y) - (b.x - first.x) * (a.y - first.y);
   }
   return Math.abs(twice) / 2;
@@ -51,8 +52,8 @@ function localDepth(pieces: readonly Convex[], subject: Convex, span: Aabb): num
 }
 
 /** Preserve slab overlap across internal cuts, using only convex regions of real slab material. */
-export function measureSlabPair(subject: readonly Convex[], pieces: readonly Convex[], slab: Slab, span: Aabb, farMm: number): PairMeasure {
-  const base = measurePair(subject, pieces, farMm);
+export function measureSlabPair(subject: readonly Convex[], pieces: readonly Convex[], slab: Slab, span: Aabb, farMm: number, enoughMm = Infinity): PairMeasure {
+  const base = measurePair(subject, pieces, farMm, "intersection", enoughMm);
   if (pieces.length < 2 || base.kind !== "overlap") return base;
 
   let depth = base.depthMm;
@@ -68,30 +69,35 @@ export function measureSlabPair(subject: readonly Convex[], pieces: readonly Con
     // without replacing the real boundary with a hull.
     let across = acrossCache.get(pieces);
     if (!across) {
-      const holes = slab.placement?.kind === "area" ? slab.placement.holes ?? [] : [];
-      across = areaConvexPieces(slab.outline.map(swapped), holes.map((ring) => ring.map(swapped))).map((ring) => prismConvex(ring.map(swapped), span.min.z, span.max.z));
+      const rings = inspectPlanRings(slab);
+      if (!rings) continue;
+      across = areaConvexPieces(rings.outline.map(swapped), rings.holes.map((ring) => ring.map(swapped))).map((ring) => prismConvex(ring.map(swapped), span.min.z, span.max.z));
       acrossCache.set(pieces, across);
     }
     const alternate = measurePair([shape], across, 0);
     if (alternate.kind === "overlap") depth = Math.max(depth, alternate.depthMm);
   }
-  return { kind: "overlap", depthMm: depth };
+  return { ...base, depthMm: depth };
 }
 
-// Cache by the indexed solid pieces, whose lifetime already tracks slab edits
-// and level moves. Only a plumb run overlapping a cut slab needs this test.
-const holeSolids = new WeakMap<readonly Convex[], readonly Convex[]>();
+/** A flat slab's openings as solids through its thickness. */
+export function slabOpeningPieces(slab: Slab, span: Aabb): readonly Convex[] {
+  if (slab.placement?.kind !== "area" || !slab.placement.holes?.length) return [];
+  return (inspectPlanRings(slab)?.holes ?? []).flatMap((hole) => areaConvexPieces(hole).map((ring) => prismConvex(ring, span.min.z, span.max.z)));
+}
 
-/** Distinguish clipping the rim of an authored cut from passing through uncut floor. */
-export function intersectsSlabVoid(subject: readonly Convex[], pieces: readonly Convex[], slab: Slab, span: Aabb): boolean {
-  const holes = slab.placement?.kind === "area" ? slab.placement.holes : undefined;
-  if (!holes?.length) return false;
-  let voids = holeSolids.get(pieces);
-  if (!voids) {
-    voids = holes.flatMap((hole) => areaConvexPieces(hole).map((ring) => prismConvex(ring, span.min.z, span.max.z)));
-    holeSolids.set(pieces, voids);
-  }
-  return subject.some((shape) => {
+// Cache by the indexed solid pieces, whose lifetime already tracks edits to the
+// host, its hosted cuts and its level. Only a body near a cut host needs this test.
+const openingSolids = new WeakMap<readonly Convex[], readonly Convex[]>();
+
+/**
+ * Whether a body stands in an opening of the slab or roof whose solid is `pieces`. It tells clipping the rim of a
+ * cut from passing through uncut material. `openings` builds the host's openings, once per version of its solid.
+ */
+export function standsInOpening(subject: readonly Convex[], pieces: readonly Convex[], openings: () => readonly Convex[]): boolean {
+  let voids = openingSolids.get(pieces);
+  if (!voids) openingSolids.set(pieces, (voids = openings()));
+  return voids.length > 0 && subject.some((shape) => {
     const box = aabbOfPoints(shape.points);
     return voids.some((voidPiece) => aabbOverlap(box, aabbOfPoints(voidPiece.points)) && penetration(shape, voidPiece) > 0);
   });

@@ -10,7 +10,11 @@
  * - Registered `electrical.photometrics_site` calc & Exterior Luminaire Schedule form
  */
 import {
+  buildSheetSceneFor,
+  builtinFormTemplate,
+  sceneToSvg,
   DEFAULT_SETTINGS,
+  evaluateFormSchedule,
   executeCommand,
   withUpgradePolicy,
   type Command,
@@ -160,6 +164,72 @@ function exteriorLightingModel(poleXFt: number, poleYFt: number, profile = "site
 }
 
 describe("Phase 3 (#318) Exterior Site Photometrics (Electrical Pack)", () => {
+  test("no site samples means NOT CHECKED in the calculation, schedule and plan", () => {
+    const model = runCmds(exteriorLightingModel(80, 30), [
+      { type: "delete_elements", ids: ["parcel-ext", "park-ext"], policy: "disconnect" },
+      { type: "create_view", viewId: "v-site", name: "Site Lighting", viewType: "floor_plan",
+        crop: { min: pt(-10, -10), max: pt(170, 130) },
+        props: { level: "Level 1", scale: 120, discipline: "electrical", photometrics: { photometricsMode: "site" } } },
+      { type: "create_sheet", sheetId: "sheet-site", number: "E-101", name: "Site" },
+      { type: "place_viewport", viewportId: "vp-site", sheetId: "sheet-site", viewId: "v-site", center: { x: 400, y: 300 } },
+    ]);
+    const calc = runPackCalc(ELEC_SET, { calc: "electrical.photometrics_site", inputs: {}, model });
+    if (!calc.ok) throw new Error(calc.reason);
+    expect(calc.run.values.find((v) => v.key === "status")?.value).toBe("NOT CHECKED");
+    expect(calc.run.steps.some((step) => step.detail.includes("PASS"))).toBe(false);
+    expect(calc.run.issues.some((issue) => issue.severity === "error")).toBe(false);
+    expect(evaluateExteriorSitePhotometrics(model)).toMatchObject({
+      pass: false, passZones: false, passSpillLight: false, gridPoints: [], propertyLinePoints: [],
+    });
+    const kind = "exterior_photometrics_summary";
+    const schedule = evaluateFormSchedule(model, { kind, template: builtinFormTemplate(kind) });
+    expect(schedule.grid.rows.map((row) => row.at(-1))).toEqual(["NOT CHECKED", "NOT CHECKED"]);
+    const svg = sceneToSvg(buildSheetSceneFor(model, "sheet-site", { projectName: "Site Test" }));
+    expect(svg).toContain("EXTERIOR SITE PHOTOMETRICS - NOT CHECKED");
+  });
+
+  test("a zone covered by a slab cannot pass, even with a sampled parcel and another passing zone", () => {
+    const model = exteriorLightingModel(80, 30);
+    const lit = { id: "lit", name: "Under pole", outline: [pt(75, 25), pt(85, 25), pt(85, 35), pt(75, 35)] };
+    const covered = { id: "covered", name: "Inside", outline: [pt(55, 55), pt(65, 55), pt(65, 65), pt(55, 65)] };
+    const options = { zonesOnly: true, maxPropertyLineFc: 10 };
+    const control = evaluateExteriorSitePhotometrics(model, { ...options, zones: [lit] });
+    expect(control.gridPoints).toHaveLength(1);
+    expect(control.pass).toBe(true);
+    const mixed = evaluateExteriorSitePhotometrics(model, { ...options, zones: [lit, covered] });
+    expect(mixed.zones[1]).toMatchObject({ gridPoints: [], pass: false });
+    expect(mixed.passSpillLight).toBe(true);
+    expect(mixed.pass).toBe(false);
+  });
+
+  test("a missing or crossed outline cannot borrow a pass from the other zone or the modeled parcel", () => {
+    const model = exteriorLightingModel(80, 30);
+    const lit = { id: "lit", name: "Under pole", outline: [pt(75, 25), pt(85, 25), pt(85, 35), pt(75, 35)] };
+    const options = { zonesOnly: true, maxPropertyLineFc: 10, zones: [lit] };
+    expect(evaluateExteriorSitePhotometrics(model, options).status).toBe("pass");
+    for (const outline of [[], [pt(75, 25), pt(85, 25)], [pt(75, 25), pt(85, 35), pt(75, 35), pt(85, 25)]]) {
+      const result = evaluateExteriorSitePhotometrics(model, { ...options, zones: [lit, { id: "missing", name: "Other", outline }] });
+      expect(result.status).toBe("not_checked");
+      expect(result.zones[1]).toMatchObject({ zoneId: "missing", pass: false, gridPoints: [] });
+      expect(evaluateExteriorSitePhotometrics(model, { ...options, propertyLine: outline })).toMatchObject({
+        status: "not_checked", passZones: true, passSpillLight: false, propertyLinePoints: [],
+      });
+    }
+    expect(evaluateExteriorSitePhotometrics(model, options).status).toBe("pass");
+  });
+
+  test("a perimeter check alone cannot certify a whole site or hide a measured violation", () => {
+    const model = exteriorLightingModel(80, 2);
+    // A cached full-site read must not supply zones that this request excludes.
+    expect(evaluateExteriorSitePhotometrics(model).zones).toHaveLength(1);
+    const failed = evaluateExteriorSitePhotometrics(model, { zonesOnly: true });
+    expect(failed.zones).toHaveLength(0);
+    expect(failed.spillViolations).toBeGreaterThan(0);
+    expect(failed.status).toBe("fail");
+    const partial = evaluateExteriorSitePhotometrics(model, { zonesOnly: true, maxPropertyLineFc: 10 });
+    expect(partial).toMatchObject({ passSpillLight: true, passZones: false, pass: false, status: "not_checked" });
+  });
+
   test("Built-in IES exterior distributions (Type III, Type V, Wall Pack) are full-cutoff (0 candela at 90°)", () => {
     for (const id of [
       "site_area_pole_type3_led",
@@ -198,6 +268,139 @@ describe("Phase 3 (#318) Exterior Site Photometrics (Electrical Pack)", () => {
     const calcRes = runPackCalc(ELEC_SET, { calc: "electrical.photometrics_site", inputs: { gridSpacingFt: 15 }, model: compliant });
     expect(calcRes.ok).toBe(true);
     expect(PHOTOMETRIC_FORM_ROWS.some((r) => r.kind === "exterior_luminaire_schedule")).toBe(true);
+  });
+
+  describe("the luminaire schedule's notes state the model's own results", () => {
+    const kind = "exterior_luminaire_schedule";
+    const notesOf = (model: ModelState, template = builtinFormTemplate(kind)) => evaluateFormSchedule(model, { kind, template }).notes;
+    const UPLIGHT_NONE = "[1] Uplight: none above horizontal, by each fixture's assigned IES distribution and tilt.";
+
+    test("spill light within the limit, over it, and never calculated", () => {
+      const low = runCmds(exteriorLightingModel(80, 30), [
+        { type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.llf": 0.05 } },
+      ]);
+      const passed = evaluateExteriorSitePhotometrics(low);
+      expect(passed.passSpillLight).toBe(true);
+      expect(notesOf(low)).toEqual([
+        UPLIGHT_NONE,
+        `[2] Property-line spill light calculated at 56 points: highest ${passed.maxSpillFc.toFixed(2)} fc, within the 0.50 fc limit.`,
+      ]);
+
+      const over = exteriorLightingModel(80, 2);
+      const failed = evaluateExteriorSitePhotometrics(over);
+      expect(failed.spillViolations).toBeGreaterThan(0);
+      expect(notesOf(over)[1]).toBe(
+        `[2] Property-line spill light is over the 0.50 fc limit at ${failed.spillViolations} of 56 calculated points: highest ${failed.maxSpillFc.toFixed(2)} fc.`,
+      );
+
+      const noParcel = runCmds(over, [{ type: "delete_elements", ids: ["parcel-ext"], policy: "disconnect" }]);
+      expect(notesOf(noParcel)[1]).toBe("[2] Property-line spill light not checked: draw the parcel boundary to calculate it.");
+    });
+
+    test("compares unrounded spill and shows why a near-limit point failed", () => {
+      const near = runCmds(exteriorLightingModel(80, 30), [
+        { type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.llf": 0.4 } },
+      ]);
+      const result = evaluateExteriorSitePhotometrics(near);
+      expect(result.maxSpillFc).toBeGreaterThan(0.5);
+      expect(result.maxSpillFc).toBeLessThan(0.505);
+      expect(result.passSpillLight).toBe(false);
+      expect(result.propertyLinePoints.some((p) => p.fail && p.fc > 0.5)).toBe(true);
+      expect(notesOf(near)[1]).toContain(`over the 0.50 fc limit`);
+      expect(notesOf(near)[1]).toContain(`highest ${result.maxSpillFc.toFixed(3)} fc`);
+      const summary = "exterior_photometrics_summary";
+      const form = evaluateFormSchedule(near, { kind: summary, template: builtinFormTemplate(summary) });
+      const row = form.grid.rows.find((r) => r[0]?.startsWith("Property-Line Spill"))!;
+      expect(row).toEqual(expect.arrayContaining([result.maxSpillFc.toFixed(3), "FAIL"]));
+      expect(evaluateExteriorSitePhotometrics(near, { maxPropertyLineFc: result.maxSpillFc }).passSpillLight).toBe(true);
+    });
+
+    test("an axial pole tilted half a degree sends light above horizontal below the first sampled angle", () => {
+      const pole = exteriorLightingModel(80, 30, "site_area_pole_type5_led");
+      expect(notesOf(pole)[0]).toBe(UPLIGHT_NONE);
+      // A ray 0.25° above horizontal maps to 89.75° on this web.
+      // Linear interpolation between 55 cd at 85° and 0 cd at 90° gives 2.75 cd.
+      const tilted = runCmds(pole, [{ type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.tilt_deg": 0.5 } }]);
+      expect(notesOf(tilted)[0]).toBe("[1] Uplight: above horizontal from LP-1 as mounted.");
+    });
+
+    test("uplight comes from the assigned distribution and tilt, and a guessed one is not checked", () => {
+      expect(notesOf(exteriorLightingModel(80, 30))[0]).toBe(UPLIGHT_NONE);
+      // Tilted, a distribution that stops at horizontal throws some of its light up.
+      const tilted = runCmds(exteriorLightingModel(80, 30), [{ type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.tilt_deg": 30 } }]);
+      expect(evaluateExteriorSitePhotometrics(tilted).uplight).toEqual({ status: "present", marks: ["LP-1"], uncheckedMarks: [] });
+      expect(notesOf(tilted)[0]).toBe("[1] Uplight: above horizontal from LP-1 as mounted.");
+      const guessed = runCmds(exteriorLightingModel(80, 30), [{ type: "set_element_values", elementIds: ["lp-1"], values: { "electrical.photometric_profile": "" } }]);
+      expect(notesOf(guessed)[0]).toBe("[1] Uplight not checked: assign a Type C IES file to LP-1.");
+      expect(notesOf(guessed)[1]).toMatch(/ Preview: IES file assumed for LP-1\.$/);
+    });
+
+    test("a schedule saved with the old fixed notes prints the results, and a person's own note stays", () => {
+      const template = {
+        ...builtinFormTemplate(kind),
+        notes: [
+          { mark: "1", text: "Full-cutoff Dark-Sky exterior LED luminaires (0% uplight above 90°, IES LM-63 Type C)." },
+          { mark: "2", text: "Property-line spill light verified <= 0.50 fc per IES/IDA MLO LZ-2/LZ-3." },
+          { mark: "3", text: "Finish to match the bollards." },
+        ],
+      };
+      const over = exteriorLightingModel(80, 2);
+      expect(notesOf(over, template)).toEqual([...notesOf(over), "[3] Finish to match the bollards."]);
+    });
+
+    test("keeps custom note text that matches an inherited property", () => {
+      const notes = ["constructor", "toString", "__proto__"].map((text, i) => ({ mark: String(i + 1), text }));
+      const template = { ...builtinFormTemplate(kind), notes };
+      expect(notesOf(exteriorLightingModel(80, 30), template)).toEqual(["[1] constructor", "[2] toString", "[3] __proto__"]);
+    });
+
+    test("the summary prints the lowest spill it calculated", () => {
+      const model = exteriorLightingModel(80, 30);
+      const outline = [pt(70, 20), pt(90, 20), pt(90, 35), pt(70, 35)];
+      const tight = runCmds(model, [
+        { type: "delete_elements", ids: ["parcel-ext"], policy: "disconnect" },
+        { type: "create_zone", zoneId: "parcel-small", name: "Small parcel", purpose: "civil.parcel", outline: { levelId: "L1", outline } },
+      ]);
+      const summary = "exterior_photometrics_summary";
+      const form = evaluateFormSchedule(tight, { kind: summary, template: builtinFormTemplate(summary) });
+      const row = form.grid.rows.find((r) => r[0]?.startsWith("Property-Line Spill"))!;
+      const lowest = Math.min(...evaluateExteriorSitePhotometrics(tight).propertyLinePoints.map((p) => p.fc));
+      expect(lowest).toBeGreaterThan(0);
+      expect(row[form.grid.headings.indexOf("CALC MIN (FC)")]).toBe(lowest.toFixed(2));
+    });
+  });
+
+  test("a saved luminaire schedule switches the mounting height and heading together without changing the photometry", () => {
+    const original = exteriorLightingModel(80, 30);
+    const kind = "exterior_luminaire_schedule";
+    const template = builtinFormTemplate(kind);
+    // A saved template can have reordered columns and a custom label on the same field.
+    const height = template.body.columns.find((c) => c.value === "{mh_ft}")!;
+    const def = {
+      kind,
+      template: { ...template, body: { ...template.body, columns: [
+        { ...height, heading: "HEIGHT (FT)" },
+        { heading: "TYPE (FT)", value: "{type}" },
+        ...template.body.columns,
+      ] } },
+    } as const;
+    const before = evaluateFormSchedule(original, def);
+    const metric = runCmds(original, [{ type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" }]);
+    const after = evaluateFormSchedule(metric, def);
+    expect(before.grid.headings).toEqual(expect.arrayContaining(["HEIGHT (FT)", "MH (FT)"]));
+    expect(before.grid.rows[0]?.[0]).toBe("20.0'");
+    expect(after.grid.headings).toEqual(expect.arrayContaining(["HEIGHT (M)", "MH (M)", "TYPE (FT)"]));
+    expect(after.grid.rows[0]?.[0]).toBe("6.10 m");
+    expect(after.grid.rows[0]?.[after.grid.headings.indexOf("MH (M)")]).toBe("6.10 m");
+    expect(after.grid.rowIds).toEqual(before.grid.rowIds);
+    expect(after.notes).toEqual(before.notes);
+    expect(height.heading).toBe("MH (FT)");
+    expect(evaluateExteriorSitePhotometrics(metric, { gridSpacingFt: 10 })).toEqual({
+      ...evaluateExteriorSitePhotometrics(original, { gridSpacingFt: 10 }),
+      elapsedMs: expect.any(Number),
+    });
+    const restored = runCmds(metric, [{ type: "set_model_unit_system", unitSystem: "imperial", expected: "metric" }]);
+    expect(evaluateFormSchedule(restored, def)).toEqual(before);
   });
 
   test("3D building shadow occlusion blocks direct light behind building footprint", () => {

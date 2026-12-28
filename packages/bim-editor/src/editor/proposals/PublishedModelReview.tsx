@@ -52,7 +52,7 @@ export function PublishedModelReviewPanel({ review, connected, branchId, onClose
     ? publishedProposal(props.model, review) : null, [props.model, connected, branchId, review])
   useEffect(() => { if (!proposal) onClose() }, [proposal, onClose])
   const queue = useMemo(() => ({ available: !!proposal, proposals: proposal ? [proposal] : [], pendingCount: proposal ? 1 : 0,
-    loading: false, error: null, refresh: async () => {} }), [proposal])
+    loading: false, error: null, refresh: async () => {}, isCurrent: () => true }), [proposal])
   const { onShowInModel } = props
   const opened = useRef<PublishedModelReview | null>(null)
   useEffect(() => {
@@ -67,7 +67,7 @@ export function PublishedModelReviewPanel({ review, connected, branchId, onClose
     setFramed(null)
     if (!proposal || !viewer) return
     let current = true
-    const frame = requestAnimationFrame(async () => {
+    const frameChanges = async () => {
       if (!review.publicationPreview) {
         if (proposal.diff.changedIds.length) await viewer.frameElements(proposal.diff.changedIds, true).catch(() => {})
         return
@@ -76,7 +76,8 @@ export function PublishedModelReviewPanel({ review, connected, branchId, onClose
       const ids = review.comparison.changes.map(change => change.id)
       const ok = await viewer.frameRedlineComparison?.(ids).catch(() => false)
       if (current) setFramed({ viewer, proposal, ok: ok === true })
-    })
+    }
+    const frame = requestAnimationFrame(() => void frameChanges())
     return () => { current = false; cancelAnimationFrame(frame) }
   }, [proposal, viewer, review])
   const preview = framed?.proposal === proposal && framed.viewer === viewer ? framed : null

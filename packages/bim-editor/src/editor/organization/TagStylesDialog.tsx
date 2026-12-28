@@ -18,6 +18,8 @@ import {
   tagStylePreset,
   tagStylePresets,
   unitSystemOf,
+  unitsInSystem,
+  dimensionUnitsOf,
   type BimElement,
   type ModelState,
   type TagStyleCategory,
@@ -55,6 +57,10 @@ export const TAG_STYLE_KIND_LABEL: Record<TagStyleCategory, string> = {
   part: 'Other parts',
   room: 'Rooms',
   space: 'Spaces',
+  beam: 'Beams',
+  column: 'Columns',
+  footing: 'Footings',
+  slab: 'Slabs',
 }
 
 const SHAPE_LABEL: Record<(typeof TAG_STYLE_BOXES)[number], string> = {
@@ -296,7 +302,8 @@ function StyleEditor({
   const sample = sampleFor(model, entry, sampleElementId)
   const draftLines = linesText.split('\n').map((l) => l.trim()).filter(Boolean)
   // A style that names no units prints in the model's: the picker shows those until a person chooses.
-  const defaultUnits = unitSystemOf(model) === 'metric' ? 'mm' : 'ft_in'
+  const system = unitSystemOf(model)
+  const defaultUnits = system === 'metric' ? 'mm' : 'ft_in'
   const preview = sample ? renderTagStyleLines(model, sample, draftLines, { units: entry.units, prefix: entry.prefix, suffix: entry.suffix }) : []
   const update = (patch: Partial<Omit<TagStyleEntry, 'type' | 'order' | 'arrow'>> & { readonly arrow?: TagStyleEntry['arrow'] | 'none' }, label: string) => run(submit({ type: 'update_tag_style', styleId, ...patch }, label))
   const saveLines = () => {
@@ -438,7 +445,7 @@ function StyleEditor({
         </Field>
         <Field>
           <FieldLabel htmlFor="tag-style-units">Lengths and heights</FieldLabel>
-          <Select value={entry.units ?? defaultUnits} disabled={!canEdit} onValueChange={(v) => {
+          <Select value={entry.units ? unitsInSystem(entry.units, system) : defaultUnits} disabled={!canEdit} onValueChange={(v) => {
               const units = TAG_STYLE_UNITS.find((u) => u === v)
               if (units && units !== entry.units) update({ units }, `print "${entry.name}" lengths in ${UNITS_LABEL[units].toLowerCase()}`)
             }}>
@@ -447,7 +454,7 @@ function StyleEditor({
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                {TAG_STYLE_UNITS.map((u) => (
+                {dimensionUnitsOf(system).map((u) => (
                   <SelectItem key={u} value={u}>
                     {UNITS_LABEL[u]}
                   </SelectItem>

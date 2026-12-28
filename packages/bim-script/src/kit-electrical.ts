@@ -1,12 +1,16 @@
-import { builtinPartType, elementsOfKind, type ModelState, type ParamValue, type PartInstance, type ServiceLink, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
+import { assertKnownOptions, knownOptionKeys } from "./option-keys";
+import { partMountState, isReadonlyArray, elementsOfKind, type ModelState, type ParamValue, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
 import { measureIn, type Measure } from "@permitzip/bim-units";
-import { DEMAND_FACT_NAME } from "@permitzip/bim-calc";
+import { DEMAND_FACT_NAME, type RunResult } from "@permitzip/bim-calc";
+import { schoolLightingMinimum2020 } from "@permitzip/bim-library/bim-calc";
 import type { DemandProfileItem } from "@permitzip/bim-library";
 import { ScriptRunError, type ScriptContext } from "./context";
+import { editElementValues } from "./output";
 import type { PlacedPart } from "./kit-building";
 import { onWorking, onWorkingWithTouched, sliceOf } from "./working";
 import { powerScenario } from "./kit-power-scenario";
 import { comparePowerVariants } from "./kit-power-variants";
+import { documents } from "./kit-documents";
 
 export type { DeclaredPowerTransfer, DeclaredPowerVariant, PowerVariantComparisonSpec, PowerVariantComparison } from "./kit-power-variants";
 export type { PowerScenarioDevice, PowerScenarioConnection, PowerScenarioSpec, PowerScenarioReport } from "./kit-power-scenario";
@@ -22,6 +26,7 @@ export type { PowerScenarioDevice, PowerScenarioConnection, PowerScenarioSpec, P
  */
 
 export type LuminaireEmergencyMode = "none" | "battery_pack" | "generator_circuit" | "inverter";
+export type LuminaireEmergencyRole = "luminaire" | "emergency_heads" | "exit_sign";
 export type PhotometricOverlayMode = "off" | "normal" | "egress" | "site";
 
 export interface ExteriorPhotometricsSpec {
@@ -63,8 +68,14 @@ export interface LuminaireIesSpec {
   readonly emergencyLumens?: number;
   /** Emergency ballast/driver factor in [0, 1]. */
   readonly emergencyBallastFactor?: number;
+  /** Supported minutes on the stated source at connected load. */
+  readonly emergencyRuntimeMin?: number;
+  /** Minimum fraction of initial emergency output through that duration, in [0, 1]. */
+  readonly emergencyEndFactor?: number;
   /** Explicitly mark luminaire as an emergency egress fixture. */
   readonly egressFixture?: boolean;
+  /** What it does in an emergency, stated rather than read from its name: `"luminaire"`, `"emergency_heads"` (light the floor on power failure only) or `"exit_sign"` (lights no floor). */
+  readonly emergencyRole?: LuminaireEmergencyRole;
   /** Lamp Lumen Depreciation factor (default 0.90). */
   readonly lld?: number;
   /** Luminaire Dirt Depreciation factor (default 0.92). */
@@ -185,6 +196,29 @@ export interface EgressLightingCheckSpec {
   }[];
   /** Evaluate only explicit `egressPaths`, skipping auto-derived corridor/stair/exit-discharge zones. */
   readonly explicitOnly?: boolean;
+  /**
+   * Which doors get an exit discharge pad. `"designated"`: the doors whose Designated exit (Openings) value is Yes, read
+   * from the doors in the script's reads (list `"opening"` in `reads.kinds`). An id list: those doors. A listed door that
+   * isn't an exterior ground-floor door is reported as not checked. Absent: every exterior ground-floor door.
+   */
+  readonly exitDoors?: "designated" | readonly string[];
+}
+
+/** The Openings add-on's stored Yes/No "Designated exit" door value (`openings.egress_door`). Only an authored Yes counts. */
+const DESIGNATED_EXIT_KEY = "openings.egress_door";
+
+function designatedExitDoors(ctx: ScriptContext): string[] {
+  return ctx.model
+    .ofKind("opening")
+    .filter((el) => {
+      if (el.kind !== "opening" || el.openingType !== "door") return false;
+      const value = el.values?.[DESIGNATED_EXIT_KEY];
+      if (value == null || (typeof value === "string" && !value.trim())) return false;
+      if (typeof value !== "boolean") throw new Error(`Door ${el.mark || el.id} has an unreadable Designated exit value. Set it to Yes or No before checking egress lighting.`);
+      return value;
+    })
+    .map((el) => el.id)
+    .sort();
 }
 
 export interface PhotometricOverlaySpec {
@@ -214,7 +248,11 @@ export interface InsertDisconnectSpec {
   readonly sourceId?: string;
   /** Optional breaker positions on `sourceId` when creating a new upstream link. */
   readonly positions?: readonly number[];
-  /** Optional circuit rating in amps (defaults to existing circuit rating or 30 A). */
+  /**
+   * Amps the switch must carry (defaults to the existing circuit's rating or 30 A). An existing
+   * circuit keeps its own breaker rating, and the switch covers that too. With `sourceId` and no
+   * circuit yet, this is also the new circuit's breaker.
+   */
   readonly ratingA?: number;
   /** Optional downstream link ID (defaults to `ckt-<disconnectId>-to-<equipmentId>`). */
   readonly downstreamLinkId?: string;
@@ -226,6 +264,8 @@ export interface InsertDisconnectResult {
   readonly typeId: string;
   readonly upstreamLinkId: string | null;
   readonly downstreamLinkId: string;
+  /** What to check: the unit moved off a shared circuit, or the switch's fuses or breaker differ from the rating. */
+  readonly notes: readonly string[];
 }
 
 function asFt(value: Measure | number | undefined): number | undefined {
@@ -255,7 +295,7 @@ function resolveLuminaireIds(
   model: ModelState,
   target: string | PlacedPart | readonly (string | PlacedPart)[],
 ): string[] {
-  const refs = Array.isArray(target) ? target : [target];
+  const refs = isReadonlyArray(target) ? target : [target];
   const ids = new Set<string>();
   for (const r of refs) {
     const id = typeof r === "string" ? r : r.id;
@@ -276,7 +316,7 @@ function resolveLuminaireIds(
 }
 
 /** A demand profile as it is saved: whole (schema 2) or derived (`base` and `overrides`, a reason on each). */
-export type DemandProfileData = { readonly id: string } & Readonly<Record<string, unknown>>;
+export type DemandProfileData = { readonly id: string; readonly inventoryOnly?: boolean } & Readonly<Record<string, unknown>>;
 
 export interface DemandProfileSaveSpec {
   /** The profile. Its id is the name schedules, panels and reads use for it. */
@@ -297,7 +337,125 @@ export interface NodeDemandProfileSpec {
   readonly facts?: Readonly<Record<string, number>> | null;
 }
 
+/** What is in one outlet, device or junction box, for `electrical.boxFill`. Give 0 or an empty list for a part that isn't there. */
+export interface BoxFillSpec {
+  readonly box?: string;
+  /** The volume of this one space, as marked on the box or listed for a standard one. */
+  readonly boxVolume?: Measure;
+  readonly volumeSource?: string;
+  /** Insulated conductors that enter, end in or pass through. `longLoop` marks an uncut loop at least twice the free length 300.14 asks for. */
+  readonly conductors?: readonly { readonly size: string; readonly count: number; readonly longLoop?: boolean }[];
+  /** One for each yoke or strap, with the largest conductor connected to it. */
+  readonly devices?: readonly { readonly label: string; readonly largestConductor?: string; readonly gangs: number }[];
+  readonly internalClamps?: number;
+  readonly luminaireStuds?: number;
+  readonly luminaireHickeys?: number;
+  readonly equipmentGrounds?: readonly { readonly size: string; readonly count: number }[];
+  readonly terminalBlocks?: readonly { readonly label: string; readonly largestConductor?: string }[];
+  /** Left out, the project's recorded electrical code decides. */
+  readonly necEdition?: "2020" | "2023";
+}
+
+const BOX_FILL_OPTIONS = knownOptionKeys<BoxFillSpec>({
+  box: true, boxVolume: true, volumeSource: true, conductors: true, devices: true,
+  internalClamps: true, luminaireStuds: true, luminaireHickeys: true, equipmentGrounds: true,
+  terminalBlocks: true, necEdition: true,
+});
+
+const BOX_WIRE_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["conductors"]>[number]>({ size: true, count: true, longLoop: true });
+const BOX_DEVICE_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["devices"]>[number]>({ label: true, largestConductor: true, gangs: true });
+const BOX_GROUND_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["equipmentGrounds"]>[number]>({ size: true, count: true });
+const BOX_BLOCK_KEYS = knownOptionKeys<NonNullable<BoxFillSpec["terminalBlocks"]>[number]>({ label: true, largestConductor: true });
+
+/** One declared simultaneous-load scenario on a panel's circuits (#2323). The assumptions are yours. */
+export interface LoadScenarioSpec {
+  readonly name: string;
+  /** Circuits running together, by id or by name as the panel schedule prints it ("LP-1-1"). */
+  readonly circuits: readonly string[];
+  /** The declared share of their connected load that runs at once, 0 to 1. */
+  readonly coincidence: number;
+  /** A declared extra starting load added on top, in VA (a number) or as a power measure. Absent: none declared. */
+  readonly inrushVa?: number | Measure;
+  /** Where the assumptions come from: a reviewed schedule, an engineer's note. */
+  readonly basis: string;
+}
+
+/** One scenario's totals: null totals and the reasons when it is unresolved. */
+export interface LoadScenarioRowResult {
+  readonly name: string;
+  readonly basis: string;
+  readonly circuits: readonly { readonly linkId: string; readonly name: string; readonly connectedVa: number }[];
+  readonly knownConnectedVa: number;
+  readonly connectedVa: number | null;
+  readonly coincidence: number;
+  readonly inrushVa: number | null;
+  readonly simultaneousVa: number | null;
+  /** Equivalent line current at the panel's voltage: not a phase current or a rating. */
+  readonly simultaneousA: number | null;
+  readonly unresolved: readonly string[];
+}
+
+export interface LoadScenariosResult {
+  readonly purpose: "declared_assumptions";
+  readonly panel: string;
+  readonly panelId: string;
+  readonly system: string;
+  readonly rows: readonly LoadScenarioRowResult[];
+  readonly largest: string | null;
+  readonly largestCandidates: readonly string[];
+  readonly notes: readonly string[];
+  readonly reviewedModel: { readonly id: string; readonly revision: number };
+}
+
+export interface PlaceLoadScenariosOptions {
+  readonly id?: string;
+  readonly title?: string;
+  readonly textSize?: Measure;
+}
+
+const SCENARIO_KEYS = knownOptionKeys<LoadScenarioSpec>({ name: true, circuits: true, coincidence: true, inrushVa: true, basis: true });
+const PLACE_SCENARIO_KEYS = knownOptionKeys<PlaceLoadScenariosOptions>({ id: true, title: true, textSize: true });
+const BLOCK_TEXT_MAX = 400;
+
+function scenarioInput(spec: readonly LoadScenarioSpec[]): readonly Record<string, unknown>[] {
+  if (!isReadonlyArray(spec)) throw new ScriptRunError("Give the scenarios as a list: [{ name, circuits, coincidence, basis }].");
+  return spec.map((s, i) => {
+    if (typeof s !== "object" || s === null) throw new ScriptRunError(`Scenario ${i + 1} is not an object: give { name, circuits, coincidence, basis }.`);
+    assertKnownOptions(s, SCENARIO_KEYS, `electrical.loadScenarios scenario ${i + 1}`);
+    const inrush = s.inrushVa;
+    const inrushVa = inrush === undefined ? undefined : typeof inrush === "number" ? inrush : measureIn(inrush, "VA");
+    return { name: s.name, circuits: s.circuits, coincidence: s.coincidence, ...(inrushVa !== undefined ? { inrush_va: inrushVa } : {}), basis: s.basis };
+  });
+}
+
 export const electrical = {
+  /** Checks one box's volume against what NEC 314.16(B) asks for its contents (`nec.box_fill`). Reads nothing from the model and edits nothing. */
+  boxFill(ctx: ScriptContext, spec: BoxFillSpec): RunResult {
+    assertKnownOptions(spec, BOX_FILL_OPTIONS, "electrical.boxFill");
+    for (const row of spec.conductors ?? []) assertKnownOptions(row, BOX_WIRE_KEYS, "electrical.boxFill.conductors");
+    for (const row of spec.devices ?? []) assertKnownOptions(row, BOX_DEVICE_KEYS, "electrical.boxFill.devices");
+    for (const row of spec.equipmentGrounds ?? []) assertKnownOptions(row, BOX_GROUND_KEYS, "electrical.boxFill.equipmentGrounds");
+    for (const row of spec.terminalBlocks ?? []) assertKnownOptions(row, BOX_BLOCK_KEYS, "electrical.boxFill.terminalBlocks");
+    if (spec.boxVolume !== undefined && spec.boxVolume.kind !== "volume") throw new ScriptRunError(`electrical.boxFill: boxVolume must be a volume, such as units.of("volume", 21, "in3"), not a ${spec.boxVolume.kind}.`);
+    const connected = <T extends { readonly largestConductor?: string }>({ largestConductor, ...rest }: T) => ({ ...rest, largest_conductor: largestConductor });
+    return ctx.calc({
+      calc: "nec.box_fill",
+      ...(spec.necEdition ? { necEdition: spec.necEdition } : {}),
+      inputs: {
+        box: spec.box,
+        box_volume_in3: spec.boxVolume === undefined ? undefined : measureIn(spec.boxVolume, "in3"),
+        volume_source: spec.volumeSource,
+        conductors: spec.conductors?.map(({ longLoop, ...c }) => ({ ...c, long_loop: longLoop })),
+        devices: spec.devices?.map(connected),
+        internal_clamps: spec.internalClamps,
+        luminaire_studs: spec.luminaireStuds,
+        luminaire_hickeys: spec.luminaireHickeys,
+        equipment_grounds: spec.equipmentGrounds,
+        terminal_blocks: spec.terminalBlocks?.map(connected),
+      },
+    });
+  },
+  schoolLightingMinimum2020,
   powerScenario,
   comparePowerVariants,
   /** Review the selected saved fixture distributions and aiming, without exporting any IES text. */
@@ -352,6 +510,19 @@ export const electrical = {
     });
     return item.key;
   },
+  /** Declares a standby supply on one placed unit. Auto restores classification from the equipment type. */
+  setStandbyRole(ctx: ScriptContext, equipment: string | PlacedPart, role: "auto" | "none" | "ups" | "inverter"): void {
+    const id = typeof equipment === "string" ? equipment : equipment.id;
+    if (!["auto", "none", "ups", "inverter"].includes(role)) throw new ScriptRunError("Choose auto, none, ups or inverter for the standby role.");
+    onWorking(ctx, "electrical.setStandbyRole", model => {
+      const part = model.elements[id];
+      const type = part?.kind === "part" ? model.elements[part.typeId] : null;
+      if (type?.kind !== "part_type" || type.definition.category !== "electrical_equipment") {
+        throw new ScriptRunError("Read the placed electrical equipment and its part type, then give the equipment ID.");
+      }
+    });
+    editElementValues(ctx, [id], { "electrical.standby_role": role === "auto" ? null : role });
+  },
   /**
    * Makes a panel, switchboard or transformer name its own demand profile,
    * with the reason, and optionally the facts the profile reads about it.
@@ -369,6 +540,72 @@ export const electrical = {
     }
     ctx.edit({ type: "set_element_values", elementIds: [id], values });
   },
+  /**
+   * Totals declared simultaneous-load scenarios on one panel's circuits
+   * (#2323): for each, the connected VA of the circuits named, times the
+   * declared coincidence, plus any declared starting load, and the equivalent
+   * line current at the panel's voltage; then which is largest. A circuit that
+   * is missing, listed twice, ambiguous by name or serving something with no
+   * load to count leaves its scenario unresolved (null totals, with the
+   * reasons). Read only. Needs every part, part_type, service_link,
+   * service_catalog, organization and load_point record in the script's reads. Totals of declared
+   * assumptions, not a code demand calculation: no rating is chosen and no
+   * on-site source is subtracted.
+   */
+  loadScenarios(ctx: ScriptContext, panel: string | PlacedPart, scenarios: readonly LoadScenarioSpec[]): LoadScenariosResult {
+    const key = typeof panel === "string" ? panel : panel?.id;
+    if (typeof key !== "string" || key.trim().length === 0) throw new ScriptRunError("Name the panel: its mark (\"LP-1\") or id, or the placed part.");
+    const answer = ctx.read<{ readonly scenarios?: LoadScenariosResult }>("electrical.loads", { panel: key, scenarios: scenarioInput(scenarios) });
+    if (!answer.scenarios) throw new ScriptRunError("electrical.loads gave no scenario totals: the Electrical add-on on this model is older than this kit.");
+    return answer.scenarios;
+  },
+  /**
+   * Places the same scenarios on a sheet as a live calculation block
+   * (`electrical.load_scenarios`): the panel is the block's subject and the
+   * scenarios are stored on the block. Each time the sheet draws, the totals
+   * are worked out on the model as it stands, so a circuit edit reprints them
+   * and an undo prints them as before. Checks the scenarios first with
+   * `electrical.loadScenarios`; returns the block's id.
+   */
+  placeLoadScenarios(
+    ctx: ScriptContext,
+    sheet: string,
+    panel: string | PlacedPart,
+    scenarios: readonly LoadScenarioSpec[],
+    at: { readonly x: Measure; readonly y: Measure },
+    opts: PlaceLoadScenariosOptions = {},
+  ): string {
+    assertKnownOptions(opts, PLACE_SCENARIO_KEYS, "electrical.placeLoadScenarios");
+    const checked = electrical.loadScenarios(ctx, panel, scenarios);
+    const options: Record<string, string | number> = {};
+    for (const [i, s] of scenarioInput(scenarios).entries()) {
+      const n = i + 1;
+      const circuits = (s.circuits as readonly string[]).map((c) => c.trim());
+      if (circuits.some((c) => c.includes(";"))) throw new ScriptRunError(`Scenario ${n}: a circuit with ";" in its id or name can't be stored on a sheet block. Use its id.`);
+      const text = { name: String(s.name).trim(), circuits: circuits.join("; "), basis: String(s.basis).trim() };
+      for (const [field, value] of Object.entries(text)) {
+        if (value.length > BLOCK_TEXT_MAX) throw new ScriptRunError(`Scenario ${n}'s ${field} is ${value.length} characters; a sheet block stores at most ${BLOCK_TEXT_MAX}.${field === "circuits" ? " Use circuit ids, or fewer circuits." : " Shorten it."}`);
+      }
+      options[`s${n}_name`] = text.name;
+      options[`s${n}_circuits`] = text.circuits;
+      options[`s${n}_coincidence`] = s.coincidence as number;
+      if (s.inrush_va !== undefined) options[`s${n}_inrush_va`] = s.inrush_va as number;
+      options[`s${n}_basis`] = text.basis;
+    }
+    return documents.placeCalcBlock(ctx, sheet, "electrical.load_scenarios", at, {
+      subjectId: checked.panelId,
+      title: opts.title ?? `${checked.panel} DECLARED LOAD SCENARIOS (LIVE)`,
+      caption: "Declared panel load scenarios",
+      options,
+      ...(opts.id !== undefined ? { id: opts.id } : {}),
+      ...(opts.textSize !== undefined ? { textSize: opts.textSize } : {}),
+    });
+  },
+  /** Apparent power on the first device connector, as shown in Properties and schedules. */
+  deviceLoadVa(ctx: ScriptContext, partId: string): Measure | null {
+    return ctx.read<Measure | null>("electrical.device_load", { partId });
+  },
+
   /**
    * Attaches a built-in IES profile id or custom IES LM-63 text (optionally saved as a
    * deduplicated model `photometric_profile` catalog entry) and emergency/LLF metadata to
@@ -400,7 +637,10 @@ export const electrical = {
     if (spec.emergencyMode !== undefined) values["electrical.emergency_mode"] = spec.emergencyMode;
     if (spec.emergencyLumens !== undefined) values["electrical.emergency_lumens"] = spec.emergencyLumens;
     if (spec.emergencyBallastFactor !== undefined) values["electrical.emergency_ballast_factor"] = spec.emergencyBallastFactor;
+    if (spec.emergencyRuntimeMin !== undefined) values["electrical.emergency_runtime_min"] = spec.emergencyRuntimeMin;
+    if (spec.emergencyEndFactor !== undefined) values["electrical.emergency_end_factor"] = spec.emergencyEndFactor;
     if (spec.egressFixture !== undefined) values["electrical.egress_fixture"] = spec.egressFixture;
+    if (spec.emergencyRole !== undefined) values["electrical.emergency_role"] = spec.emergencyRole;
     if (spec.lld !== undefined) values["electrical.lld"] = spec.lld;
     if (spec.ldd !== undefined) values["electrical.ldd"] = spec.ldd;
     if (spec.llf !== undefined) values["electrical.llf"] = spec.llf;
@@ -409,11 +649,7 @@ export const electrical = {
     if (Object.keys(values).length === 0) return;
     if (elementIds.length === 0) return;
 
-    ctx.edit({
-      type: "set_element_values",
-      elementIds,
-      values,
-    });
+    editElementValues(ctx, elementIds, values);
 
     // Keep control-wiring `emergency` / `emergency_mode` instance params in sync when declared on the part type
     if (spec.emergencyMode !== undefined) {
@@ -534,6 +770,7 @@ export const electrical = {
       ...(p.polyline ? { polyline: p.polyline.map((pt) => ({ x: asMm(pt.x), y: asMm(pt.y) })) } : {}),
       ...(p.widthFt !== undefined ? { widthFt: p.widthFt } : {}),
     }));
+    const exitDoorIds = spec.exitDoors === "designated" ? designatedExitDoors(ctx) : spec.exitDoors;
     const result = ctx.calc({
       calc: "electrical.photometrics_egress",
       inputs: {
@@ -546,6 +783,7 @@ export const electrical = {
         ...(spec.battery90MinDerate !== undefined ? { battery90MinDerate: spec.battery90MinDerate } : {}),
         ...(egressPaths !== undefined ? { egressPaths } : {}),
         ...(spec.explicitOnly !== undefined ? { explicitOnly: spec.explicitOnly } : {}),
+        ...(exitDoorIds !== undefined ? { exitDoorIds } : {}),
       },
     });
     return result as T;
@@ -554,9 +792,10 @@ export const electrical = {
   /**
    * Runs exterior site lighting photometrics (`electrical.photometrics_site`):
    * parking/walkway footcandle grids on terrain elevation, building shadow occlusion,
-   * property-line light trespass check, IES TM-15 BUG ratings, and exterior fixture schedule.
+   * property-line light trespass check and exterior fixture schedule.
+   * Check the status value for NOT CHECKED when samples are missing.
    */
-  runExteriorPhotometrics<T = unknown>(ctx: ScriptContext, spec: ExteriorPhotometricsSpec = {}): T {
+  runExteriorPhotometrics<T = RunResult>(ctx: ScriptContext, spec: ExteriorPhotometricsSpec = {}): T {
     const gridSpacingFt = asFt(spec.gridSpacing);
     const propertyLineSpacingFt = asFt(spec.propertyLineSpacing);
     return ctx.calc({
@@ -600,121 +839,44 @@ export const electrical = {
   /**
    * Places a local disconnect switch within sight of a piece of HVAC/motor equipment
    * (NEC 440.14 / 430.102) and routes power inline (`panel -> disconnect -> equipment`),
-   * preserving the existing upstream circuit's breaker positions and ratings.
+   * preserving the existing upstream circuit's breaker positions and ratings. A unit on a shared
+   * circuit moves to its own circuit with the same breaker rating.
    */
   insertDisconnect(ctx: ScriptContext, equipmentRef: PlacedPart | string, spec: InsertDisconnectSpec = {}): InsertDisconnectResult {
-    const refId = typeof equipmentRef === "string" ? equipmentRef : equipmentRef.id;
-    const found = onWorking(ctx, "electrical.insertDisconnect", (m) => {
-      const parts = elementsOfKind(m.elements, "part");
-      const part: PartInstance | undefined =
-        parts.find((p) => p.id === refId) ??
-        parts.find((p) => p.mark.trim().toLowerCase() === refId.trim().toLowerCase());
-      if (!part) throw new Error(`Equipment "${refId}" was not found in the model.`);
-      const links = elementsOfKind(m.elements, "service_link");
-      const upstream: ServiceLink | undefined = links.find((l) => l.members.some((mem) => mem.elementId === part.id));
-      const ratingA = spec.ratingA ?? upstream?.electrical?.ratingA ?? 30;
-      const typeId =
-        spec.typeId ??
-        (spec.fused
-          ? ratingA > 60
-            ? "builtin:disconnect-fused-100-480@1"
-            : "builtin:disconnect-fused-60-480@1"
-          : ratingA > 30
-            ? "builtin:disconnect-nf-60-480@1"
-            : "builtin:disconnect-nf-30-480@1");
-      const inModel = m.elements[typeId]?.kind === "part_type";
-      const libraryDef = inModel ? undefined : builtinPartType(typeId)?.definition;
-      return { part, upstream, ratingA, typeId, libraryDef };
+    const { offset, height, ...options } = spec;
+    const plan = ctx.read<{ command: unknown; result: InsertDisconnectResult }>("electrical.disconnect_plan", {
+      ...options, action: "insert", equipment: typeof equipmentRef === "string" ? equipmentRef : equipmentRef.id,
+      ...(offset?.x === undefined ? {} : { dxMm: asMm(offset.x) }),
+      ...(offset?.y === undefined ? {} : { dyMm: asMm(offset.y) }),
+      ...(height === undefined ? {} : { heightMm: asMm(height) }),
     });
+    ctx.editSteps(plan.command);
+    return plan.result;
+  },
 
-    const slug = (found.part.mark.trim() || found.part.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "eq";
-    const disconnectId = spec.disconnectId ?? `disc-${slug}`;
-    const mark = spec.mark ?? `SD-${found.part.mark.trim() || found.part.id}`;
-    const dx = spec.offset?.x !== undefined ? asMm(spec.offset.x) : -900;
-    const dy = spec.offset?.y !== undefined ? asMm(spec.offset.y) : 0;
-    const offsetMm = spec.height !== undefined ? asMm(spec.height) : found.part.offsetMm || 1200;
-
-    ctx.edit({
-      type: "place_part",
-      partId: disconnectId,
-      typeId: found.typeId,
-      ...(found.libraryDef ? { partType: found.libraryDef } : {}),
-      levelId: found.part.levelId,
-      position: { x: Math.round(found.part.position.x + dx), y: Math.round(found.part.position.y + dy) },
-      offsetMm: Math.round(offsetMm),
-      mark,
-    });
-
-    let upstreamLinkId: string | null = null;
-    if (found.upstream) {
-      if (found.upstream.members.length === 1) {
-        // Disconnect switches require their own dedicated feeder link (cannot share a circuit
-        // with the downstream load), so replace the single-member link with the same ID,
-        // source, breaker positions, and electrical rating pointing at the disconnect.
-        upstreamLinkId = found.upstream.id;
-        ctx.edit({
-          type: "delete_elements",
-          ids: [found.upstream.id],
-          policy: "cascade",
-        });
-        ctx.edit({
-          type: "create_service_link",
-          linkId: upstreamLinkId,
-          sourceId: found.upstream.source.elementId,
-          ...(found.upstream.source.positions.length > 0 ? { positions: [...found.upstream.source.positions] } : {}),
-          members: [{ elementId: disconnectId }],
-          ...(found.upstream.description ? { description: found.upstream.description } : {}),
-          ...(found.upstream.electrical ? { electrical: found.upstream.electrical } : { electrical: { ratingA: found.ratingA } }),
-        });
-      } else {
-        // Multi-member branch circuit: pull the equipment off the shared circuit and feed the
-        // disconnect on a dedicated feeder from the same source.
-        ctx.edit({
-          type: "remove_link_members",
-          linkId: found.upstream.id,
-          elementIds: [found.part.id],
-        });
-        upstreamLinkId = `ckt-${found.upstream.source.elementId}-to-${disconnectId}`;
-        ctx.edit({
-          type: "create_service_link",
-          linkId: upstreamLinkId,
-          sourceId: found.upstream.source.elementId,
-          ...(spec.positions ? { positions: [...spec.positions] } : {}),
-          members: [{ elementId: disconnectId }],
-          description: `${found.part.mark || found.part.id} (via ${mark})`,
-          electrical: { ratingA: found.ratingA },
-        });
+  /**
+   * Says that parts mounted on another part (`equipment.place({ onPart })`: heads on a
+   * powered track rail, a fixture on a busway plug) take their supply from it
+   * (`electrical.supply_from_host`): they are then on the circuit that feeds the part they
+   * hang on, have none of their own, and their load counts there. `on: false` clears it.
+   */
+  supplyFromHost(ctx: ScriptContext, parts: string | PlacedPart | readonly (string | PlacedPart)[], on = true): readonly string[] {
+    const refs = isReadonlyArray(parts) ? parts : [parts];
+    const elementIds = onWorking(ctx, "electrical.supplyFromHost", (m) => refs.map((r) => {
+      const id = typeof r === "string" ? r : r.id;
+      const el = m.elements[id];
+      if (el?.kind !== "part") throw new Error(`No placed part "${id}" in the working model.`);
+      if (on && el.host?.kind === "part") {
+        const carrier = m.elements[el.host.elementId];
+        if (carrier?.kind !== "part" || carrier.planned !== undefined) throw new Error(`${el.mark || el.id} needs a placed supply host. Restore or replace ${el.host.elementId} first.`);
+        if (partMountState(m, el)?.status !== "seated") throw new Error(`Seat ${el.mark || el.id} on ${carrier.mark || carrier.id} before supplying it from that part.`);
       }
-    } else if (spec.sourceId) {
-      upstreamLinkId = `ckt-${spec.sourceId}-to-${disconnectId}`;
-      ctx.edit({
-        type: "create_service_link",
-        linkId: upstreamLinkId,
-        sourceId: spec.sourceId,
-        ...(spec.positions ? { positions: [...spec.positions] } : {}),
-        members: [{ elementId: disconnectId }],
-        description: `${found.part.mark || found.part.id} (via ${mark})`,
-        electrical: { ratingA: found.ratingA },
-      });
-    }
-
-    const downstreamLinkId = spec.downstreamLinkId ?? `ckt-${disconnectId}-to-${slug}`;
-    ctx.edit({
-      type: "create_service_link",
-      linkId: downstreamLinkId,
-      sourceId: disconnectId,
-      members: [{ elementId: found.part.id }],
-      description: `${found.part.mark || found.part.id} local feed`,
-      electrical: { ratingA: found.ratingA },
-    });
-
-    return {
-      disconnectId,
-      mark,
-      typeId: found.typeId,
-      upstreamLinkId,
-      downstreamLinkId,
-    };
+      if (on && el.host?.kind !== "part") throw new Error(`${el.mark || el.id} isn't mounted on another part, so it has no part to take its supply from. Place it with equipment.place({ onPart }) first.`);
+      return el.id;
+    }));
+    if (elementIds.length === 0) return [];
+    ctx.edit({ type: "set_element_values", elementIds, values: { "electrical.supply_from_host": on } });
+    return elementIds;
   },
 
   /**
@@ -722,44 +884,11 @@ export const electrical = {
    * direct feed from its upstream panel circuit (preserving breaker positions and ratings).
    */
   removeDisconnect(ctx: ScriptContext, equipmentRef: PlacedPart | string): { readonly removedDisconnectId: string; readonly restoredLinkId: string | null } {
-    const refId = typeof equipmentRef === "string" ? equipmentRef : equipmentRef.id;
-    const found = onWorking(ctx, "electrical.removeDisconnect", (m) => {
-      const parts = elementsOfKind(m.elements, "part");
-      const part =
-        parts.find((p) => p.id === refId) ??
-        parts.find((p) => p.mark.trim().toLowerCase() === refId.trim().toLowerCase());
-      if (!part) throw new Error(`Equipment "${refId}" was not found in the model.`);
-      const links = elementsOfKind(m.elements, "service_link");
-      const downstream = links.find((l) => l.members.some((mem) => mem.elementId === part.id));
-      if (!downstream) throw new Error(`Equipment "${part.mark || part.id}" is not fed from a local disconnect.`);
-      const disc = m.elements[downstream.source.elementId];
-      const discType = disc?.kind === "part" ? m.elements[disc.typeId] : undefined;
-      if (disc?.kind !== "part" || discType?.kind !== "part_type" || !/disconnect/i.test(discType.definition.familyName)) {
-        throw new Error(`Equipment "${part.mark || part.id}" is fed directly, not through a local disconnect switch.`);
-      }
-      const upstream = links.find((l) => l.members.some((mem) => mem.elementId === disc.id)) ?? null;
-      return { part, disc, downstream, upstream };
+    const plan = ctx.read<{ command: unknown; result: { removedDisconnectId: string; restoredLinkId: string | null } }>("electrical.disconnect_plan", {
+      action: "remove", equipment: typeof equipmentRef === "string" ? equipmentRef : equipmentRef.id,
     });
-
-    ctx.edit({
-      type: "delete_elements",
-      ids: [found.downstream.id, found.disc.id, ...(found.upstream ? [found.upstream.id] : [])],
-      policy: "cascade",
-    });
-    let restoredLinkId: string | null = null;
-    if (found.upstream) {
-      restoredLinkId = ctx.id("ckt");
-      ctx.edit({
-        type: "create_service_link",
-        linkId: restoredLinkId,
-        sourceId: found.upstream.source.elementId,
-        ...(found.upstream.source.positions.length > 0 ? { positions: [...found.upstream.source.positions] } : {}),
-        members: [{ elementId: found.part.id }],
-        ...(found.upstream.description ? { description: found.upstream.description } : {}),
-        ...(found.upstream.electrical ? { electrical: found.upstream.electrical } : {}),
-      });
-    }
-    return { removedDisconnectId: found.disc.id, restoredLinkId };
+    ctx.editSteps(plan.command);
+    return plan.result;
   },
 
   /**

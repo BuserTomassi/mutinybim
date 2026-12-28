@@ -4,11 +4,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'reac
 import { createPortal } from 'react-dom'
 import {
   findImpactedSheets,
+  type ElementRecordDiff,
   type ImpactedSheet,
   type ModelState,
 } from '@permitzip/bim-kernel'
 import { Check, Eye, FileText, Focus, GitBranch, Inbox, MessageSquareWarning, RefreshCw, X, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
+import { readAnswer } from '../../contracts/read-answer'
+import { actionReply, keepPlanReply, type ProposalAction } from './schemas'
+import { ProposalChangeReview, type KeepPlanAnswer } from './ProposalChangeReview'
 import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -25,6 +29,10 @@ import {
 } from './use-agent-proposal-queue'
 
 export { useAgentProposalQueue, type QueuedAgentProposal, type UseAgentProposalQueueResult }
+
+function displayConflict(value: unknown): string {
+  return typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)
+}
 
 const SIDES = [
   { side: 'both', label: 'Both' },
@@ -75,8 +83,8 @@ export function AgentProposalQueueDrawer({
   const [isolate, setIsolate] = useState(!readOnly)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [returningId, setReturningId] = useState<string | null>(null)
-  const [note, setNote] = useState('')
-  const [pinnedId, setPinnedId] = useState<string | null>(null)
+  const [notes, setNotes] = useState<ReadonlyMap<string, string>>(new Map())
+  const [pin, setPin] = useState<{ key: string; id: string } | null>(null)
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null)
   const [focusRequest, setFocusRequest] = useState<{ readonly elementId: string; readonly nonce: number } | null>(null)
 
@@ -84,6 +92,9 @@ export function AgentProposalQueueDrawer({
     if (queue.proposals.length === 0) return null
     return queue.proposals.find((p) => p.id === activeId) ?? queue.proposals.find((p) => p.status === 'pending') ?? queue.proposals[0] ?? null
   }, [queue.proposals, activeId])
+  const reviewKey = JSON.stringify([active?.modelId, active?.id, active?.reviewVersion])
+  const note = notes.get(reviewKey) ?? ''
+  const pinnedId = pin?.key === reviewKey ? pin.id : null
 
   useEffect(() => {
     if (!open) {
@@ -151,44 +162,88 @@ export function AgentProposalQueueDrawer({
   }
 
   const act = useCallback(
-    async (id: string, action: 'approve' | 'rebase' | 'return' | 'decline', payload?: Record<string, unknown>) => {
-      if (readOnly) return
+    async (id: string, action: ProposalAction, payload?: Record<string, unknown>) => {
+      if (readOnly || busyId || queue.error || !queue.isCurrent()) return
+      const proposal = queue.proposals.find(item => item.id === id && item.status === 'pending')
+      if (!proposal?.reviewVersion) return
       setBusyId(id)
       try {
         const res = await fetch(`/api/dev/proposals/${encodeURIComponent(id)}/${action}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload ?? {}),
+          body: JSON.stringify({ ...payload, reviewVersion: proposal.reviewVersion }),
         })
-        const data = (await res.json()) as { ok?: boolean; message?: string; revision?: number }
-        const actionLabel = action === 'rebase' ? 'update' : action
-        if (!res.ok || data.ok === false) {
-          toast.error(data.message ?? `Could not ${actionLabel} proposal.`)
+        if (!queue.isCurrent()) return
+        const { schema, refusal } = actionReply(proposal, action)
+        const data = await readAnswer(res, schema, 'confirm the proposal decision', { refusal })
+        if (!queue.isCurrent()) return
+        if (!data.ok) {
+          toast.error(data.message)
           return
         }
         setActiveSheetId(null)
         if (action === 'approve') toast.success(`Applied to model at Rev ${data.revision ?? 'head'}.`)
+        else if (action === 'keep') {
+          const dropped = data.proposal.droppedIds?.length ?? 0
+          toast.success(dropped > 0
+            ? `Applied ${data.proposal.keptIds?.length ?? 0} kept changes at Rev ${data.revision ?? 'head'}. ${dropped} dropped went back to the agent.`
+            : `Applied to model at Rev ${data.revision ?? 'head'}.`)
+        }
         else if (action === 'rebase') toast.success('Updated from Main cleanly onto current head.')
         else if (action === 'return') {
           toast.info('Returned proposal to agent with your note.')
           setReturningId(null)
-          setNote('')
-          setPinnedId(null)
+          setNotes(old => { const next = new Map(old); next.delete(reviewKey); return next })
+          setPin(null)
         } else {
           toast.info('Proposal declined. Nothing changed.')
         }
-        await queue.refresh()
       } catch (err) {
         const actionLabel = action === 'rebase' ? 'update' : action
-        toast.error(err instanceof Error ? err.message : `Could not ${actionLabel} proposal.`)
+        if (queue.isCurrent()) toast.error(err instanceof Error ? err.message : `Could not ${actionLabel} proposal.`)
       } finally {
-        setBusyId(null)
+        // A damaged acknowledgement does not prove that the edit failed.
+        // Read back once, without ever repeating the action.
+        if (queue.isCurrent()) await queue.refresh()
+        if (queue.isCurrent()) setBusyId(null)
       }
     },
-    [queue, readOnly],
+    [queue, readOnly, busyId, reviewKey],
   )
 
+  /** Ask the server what keeping only these changes would do (#2267). Nothing lands. */
+  const checkKept = useCallback(async (id: string, keep: readonly string[]): Promise<KeepPlanAnswer> => {
+    const proposal = queue.proposals.find(item => item.id === id && item.status === 'pending')
+    if (!proposal?.reviewVersion) return { ok: false, message: 'Reload the review queue with an updated server before deciding.' }
+    try {
+      const res = await fetch(`/api/dev/proposals/${encodeURIComponent(id)}/plan`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ keep, reviewVersion: proposal.reviewVersion }),
+      })
+      const { schema, refusal } = keepPlanReply(keep)
+      const data = await readAnswer(res, schema, 'check the kept changes', { refusal })
+      return data.ok ? { ok: true, plan: data.plan } : { ok: false, message: data.message }
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'Could not check the kept changes.' }
+    }
+  }, [queue.proposals])
+
   if (!open) return null
+
+  const focusChange = (row: ElementRecordDiff) => {
+    setPin({ key: reviewKey, id: row.id })
+    if (activeSheetId) {
+      setFocusRequest((prev) => ({ elementId: row.id, nonce: (prev?.nonce ?? 0) + 1 }))
+      return
+    }
+    onShowInModel([row.id], `${row.label} (${row.status})`)
+    if (!viewer) return
+    // A new element is only in the proposal's outline, not in the saved model yet.
+    void viewer.frameElements([row.id], true)
+      .then(found => found ? true : viewer.frameRedlineComparison?.([row.id]))
+      .catch(() => {})
+  }
 
   const diffRows = active ? [...active.diff.added, ...active.diff.modified, ...active.diff.removed] : []
   const effectivePin = pinnedId ?? selectedIds[0] ?? diffRows[0]?.id ?? null
@@ -343,14 +398,14 @@ export function AgentProposalQueueDrawer({
                                 <ul className="space-y-0.5 pl-2 text-[10px] text-muted-foreground">
                                   {c.fieldConflicts.slice(0, 4).map((fc) => (
                                     <li key={fc.path}>
-                                      <code>{fc.path}</code>: head=<code>{String(fc.ours)}</code> vs proposal=<code>{String(fc.theirs)}</code>
+                                      <code>{fc.path}</code>: head=<code>{displayConflict(fc.ours)}</code> vs proposal=<code>{displayConflict(fc.theirs)}</code>
                                     </li>
                                   ))}
                                 </ul>
                               ) : null}
                             </div>
                           ))}
-                          {!readOnly && active.canAutoRebaseWithOverrides ? (
+                          {!readOnly && active.reviewVersion && active.canAutoRebaseWithOverrides ? (
                             <Button
                               type="button"
                               size="sm"
@@ -483,7 +538,16 @@ export function AgentProposalQueueDrawer({
                           )}
                         </div>
 
-                        <div className="flex flex-col gap-1.5">
+                        {!readOnly && active.reviewVersion ? (
+                          <ProposalChangeReview
+                            key={reviewKey}
+                            proposal={active}
+                            busy={busyId !== null}
+                            onFocusChange={focusChange}
+                            onCheck={(keep) => checkKept(active.id, keep)}
+                            onApplyKept={(keep, keptNote) => void act(active.id, 'keep', { keep, ...(keptNote.trim() ? { note: keptNote.trim() } : {}) })}
+                          />
+                        ) : <div className="flex flex-col gap-1.5">
                           {diffRows.map((row) => (
                             <div key={row.id} className="rounded border border-border p-1.5">
                               <div className="flex items-center justify-between gap-1">
@@ -493,7 +557,7 @@ export function AgentProposalQueueDrawer({
                                   size="sm"
                                   className="h-auto px-1 py-0.5 text-left text-xs font-medium"
                                   onClick={() => {
-                                    setPinnedId(row.id)
+                                    setPin({ key: reviewKey, id: row.id })
                                     if (activeSheetId) {
                                       setFocusRequest((prev) => ({ elementId: row.id, nonce: (prev?.nonce ?? 0) + 1 }))
                                     } else if (readOnly) {
@@ -527,16 +591,19 @@ export function AgentProposalQueueDrawer({
                               ) : null}
                             </div>
                           ))}
-                        </div>
+                        </div>}
 
-                        {readOnly ? <p className="border-t border-border pt-2 text-xs text-muted-foreground">Comparison only. The saved model is unchanged.</p> : returningId === active.id ? (
+                        {readOnly ? <p className="border-t border-border pt-2 text-xs text-muted-foreground">Comparison only. The saved model is unchanged.</p> : !active.reviewVersion ? (
+                          <p className="text-xs text-muted-foreground">Reload the review queue with an updated server before deciding.</p>
+                        ) : returningId === reviewKey ? (
                           <div className="flex flex-col gap-2 border-t border-border pt-2">
                             <div className="text-[11px] text-muted-foreground">
                               Pinned element: <code>{effectivePin ?? 'none'}</code> (click any diff item above to pin)
                             </div>
                             <Textarea
                               value={note}
-                              onChange={(e) => setNote(e.target.value)}
+                              disabled={busyId !== null}
+                              onChange={(e) => { const value = e.target.value; setNotes(old => new Map(old).set(reviewKey, value)) }}
                               placeholder="Tell the agent what to revise before applying…"
                               rows={2}
                               className="text-xs"
@@ -552,7 +619,7 @@ export function AgentProposalQueueDrawer({
                               >
                                 Send feedback
                               </Button>
-                              <Button type="button" size="sm" variant="ghost" onClick={() => setReturningId(null)}>
+                              <Button type="button" size="sm" variant="ghost" disabled={busyId !== null} onClick={() => setReturningId(null)}>
                                 Cancel
                               </Button>
                             </div>
@@ -574,7 +641,7 @@ export function AgentProposalQueueDrawer({
                               size="sm"
                               variant="outline"
                               disabled={busyId !== null}
-                              onClick={() => setReturningId(active.id)}
+                              onClick={() => setReturningId(reviewKey)}
                               data-testid="proposal-return-open"
                             >
                               <MessageSquareWarning className="mr-1 size-3.5" aria-hidden />
@@ -595,8 +662,8 @@ export function AgentProposalQueueDrawer({
                         )}
                       </>
                     ) : active.feedback ? (
-                      <Alert>
-                        <AlertTitle>Returned for changes</AlertTitle>
+                      <Alert data-testid="proposal-feedback">
+                        <AlertTitle>{active.status === 'approved' && active.droppedIds?.length ? `Applied in part at Rev ${active.landedRevision ?? 'head'}` : 'Returned for changes'}</AlertTitle>
                         <AlertDescription>
                           {active.feedback.note}
                           {active.feedback.elementId ? <> (pinned <code>{active.feedback.elementId}</code>)</> : null}

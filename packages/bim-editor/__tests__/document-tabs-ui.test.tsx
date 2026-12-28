@@ -1,8 +1,9 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision } from '@permitzip/bim-kernel'
+import { documentIndex, DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision } from '@permitzip/bim-kernel'
 import { TooltipProvider } from '../src/ui/tooltip'
 import { DocumentTabBar } from '../src/editor/views-sheets/DocumentTabBar'
+import { useSheetPager } from '../src/editor/views-sheets/SheetPager'
 import { ViewsSheetsPanel } from '../src/editor/views-sheets/ViewsSheetsPanel'
 
 function run(model: ModelState, cmd: Command): ModelState {
@@ -20,6 +21,28 @@ function modelWithViewAndSheet(): ModelState {
 }
 
 describe('document tab bar', () => {
+  beforeAll(() => {
+    // Focusing the displayed document opens its Radix tooltip in jsdom.
+    globalThis.ResizeObserver ??= class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  })
+
+  test.each([true, false])('closing a document from the keyboard keeps focus on the displayed document (active=%s)', (active) => {
+    const first = { item: { kind: 'sheet' as const, id: 's-m101' }, kindLabel: 'Sheet', label: 'M1.01', title: 'M1.01 First floor HVAC' }
+    const second = { item: { kind: 'view' as const, id: 'v-l1' }, kindLabel: 'View', label: 'Level 1', title: 'Level 1' }
+    const actions = { onActivate: jest.fn(), onClose: jest.fn() }
+    const { rerender } = render(<DocumentTabBar tabs={[first, second]} active={active ? first.item : second.item} {...actions} />)
+    const close = screen.getByRole('button', { name: 'Close M1.01 First floor HVAC' })
+    close.focus()
+    fireEvent.click(close, { detail: 0 })
+    expect(actions.onClose).toHaveBeenCalledWith(first.item)
+    rerender(<DocumentTabBar tabs={[second]} active={second.item} {...actions} />)
+    expect(screen.getByRole('button', { name: /^View.*Level 1/ })).toHaveFocus()
+  })
+
   test('clicking a tab shows it, and closing it shows the one beside it', () => {
     const onActivate = jest.fn()
     const onClose = jest.fn()
@@ -28,8 +51,10 @@ describe('document tab bar', () => {
       { item: { kind: 'view' as const, id: 'v-l1' }, kindLabel: 'View', label: 'Level 1', title: 'Level 1' },
     ]
     const { rerender } = render(<DocumentTabBar tabs={tabs} active={tabs[0]!.item} onActivate={onActivate} onClose={onClose} />)
-    fireEvent.click(screen.getByRole('tab', { name: /Level 1/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^View.*Level 1/ }))
     expect(onActivate).toHaveBeenCalledWith(tabs[1]!.item)
+    expect(screen.getByRole('button', { name: /^Sheet/ })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Switch document: M1.01, 2 open' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Close 3D model' })).not.toBeInTheDocument()
 
     rerender(<DocumentTabBar tabs={[tabs[0]!]} active={tabs[0]!.item} onActivate={onActivate} onClose={onClose} />)
@@ -41,7 +66,91 @@ describe('document tab bar', () => {
   })
 })
 
+describe('sheet paging', () => {
+  const model = run(run(modelWithViewAndSheet(), { type: 'create_sheet', sheetId: 'a10', number: 'A-10', name: 'Details', group: 'Details' }),
+    { type: 'create_sheet', sheetId: 'a2', number: 'A-2', name: 'Plan', group: 'Plans' })
+
+  function Header({ id, open, source = model }: { id: string; open: jest.Mock; source?: ModelState }) {
+    const { sheets } = documentIndex(source)
+    const pager = useSheetPager(sheets, sheets.find(s => s.id === id) ?? null, open)
+    return (
+      <TooltipProvider>
+        <div onKeyDown={e => pager?.onKey(e.nativeEvent)}>
+          {pager?.controls}
+          <input aria-label="Search" />
+          <button type="button">Other control</button>
+          <button type="button" data-sheet-link="" aria-current="page">Open sheet</button>
+        </div>
+      </TooltipProvider>
+    )
+  }
+
+  test('buttons and shortcuts follow print order regardless of groups and stop at both ends', () => {
+    const open = jest.fn()
+    const { rerender } = render(<Header id="a2" open={open} />)
+    const group = screen.getByRole('group', { name: 'Browse drawing set' })
+    const previous = within(group).getByRole('button', { name: 'Previous sheet' })
+    const next = within(group).getByRole('button', { name: 'Next sheet' })
+    expect(group).toHaveTextContent('1 of 3')
+    expect(previous).toBeDisabled()
+    expect(next).toHaveAttribute('aria-keyshortcuts', 'ArrowRight PageDown')
+    fireEvent.keyDown(group, { key: 'ArrowLeft' })
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(next)
+    expect(open).toHaveBeenLastCalledWith({ kind: 'sheet', id: 'a10' })
+    rerender(<Header id="a10" open={open} />)
+    fireEvent.keyDown(screen.getByText('Open sheet'), { key: 'PageDown' })
+    expect(group).toHaveFocus()
+    expect(open).toHaveBeenLastCalledWith({ kind: 'sheet', id: 's-m101' })
+    rerender(<Header id="s-m101" open={open} />)
+    expect(next).toBeDisabled()
+    fireEvent.keyDown(group, { key: 'ArrowRight' })
+    expect(open).toHaveBeenCalledTimes(2)
+    fireEvent.keyDown(previous, { key: 'PageUp' })
+    expect(open).toHaveBeenLastCalledWith({ kind: 'sheet', id: 'a10' })
+    rerender(<Header source={modelWithViewAndSheet()} id="s-m101" open={open} />)
+    expect(group).not.toBeInTheDocument()
+  })
+
+  test('leaves keyboard focus, modified arrows, composition and repeats alone', () => {
+    const open = jest.fn()
+    render(<Header id="a10" open={open} />)
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowLeft' })
+    fireEvent.keyDown(screen.getByText('Other control'), { key: 'ArrowRight' })
+    const group = screen.getByRole('group', { name: 'Browse drawing set' })
+    for (const flag of ['altKey', 'shiftKey', 'ctrlKey', 'metaKey', 'isComposing', 'repeat']) {
+      expect(fireEvent.keyDown(group, { key: 'ArrowLeft', [flag]: true })).toBe(true)
+    }
+    expect(open).not.toHaveBeenCalled()
+    expect(fireEvent.keyDown(group, { key: 'ArrowLeft' })).toBe(false)
+    expect(open).toHaveBeenCalledWith({ kind: 'sheet', id: 'a2' })
+  })
+})
+
 describe('views and sheets browser', () => {
+  test('Enter releases search for walk keys only when the opened view starts a walkthrough', () => {
+    const model = run(modelWithViewAndSheet(), {
+      type: 'create_3d_view', viewId: 'v-approach', name: 'Stair approach',
+      walkProfile: { eyeHeightMm: 1200, bandsMm: [50, 450], maxStepMm: 13 },
+    })
+    const onOpen = jest.fn()
+    render(
+      <TooltipProvider>
+        <ViewsSheetsPanel model={model} canEdit blockedReason="" open={{ kind: 'model', mode: '3d' }} onOpen={onOpen} onRequest={jest.fn()} />
+      </TooltipProvider>,
+    )
+    const search = screen.getByRole('searchbox', { name: 'Search views and sheets' })
+    search.focus()
+    fireEvent.change(search, { target: { value: 'level 1' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(search).toHaveFocus()
+    fireEvent.change(search, { target: { value: 'stair approach' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(onOpen).toHaveBeenLastCalledWith({ kind: 'view', id: 'v-approach' })
+    expect(search).not.toHaveFocus()
+    expect(search).toHaveValue('stair approach')
+  })
+
   test('finds sheets and placed views together, then restores collapsed folders on Escape', () => {
     const model = run(modelWithViewAndSheet(), { type: 'place_viewport', viewportId: 'vp-1', sheetId: 's-m101', viewId: 'v-l1', center: { x: 400, y: 300 } })
     const onOpen = jest.fn()
@@ -96,5 +205,36 @@ describe('views and sheets browser', () => {
 
     fireEvent.click(screen.getByTestId('open-row-plan'))
     expect(onOpen).toHaveBeenCalledWith({ kind: 'model', mode: 'plan' })
+  })
+
+  test('keeps Views open on a sheet for small models or empty sheets, and folds Views on a populated sheet in a large set', () => {
+    const small = modelWithViewAndSheet()
+    const { unmount } = render(
+      <TooltipProvider>
+        <ViewsSheetsPanel model={small} canEdit blockedReason="" open={{ kind: 'sheet', id: 's-m101' }} onOpen={jest.fn()} onRequest={jest.fn()} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByTestId('views-section-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('view-row-v-l1')).toBeVisible()
+    unmount()
+
+    let large = modelWithViewAndSheet()
+    for (let i = 1; i <= 21; i++) {
+      large = run(large, { type: 'create_view', viewId: `v-extra-${i}`, name: `Plan ${i}`, viewType: 'floor_plan', props: { level: 'Level 1', scale: 96 } })
+    }
+    const { rerender } = render(
+      <TooltipProvider>
+        <ViewsSheetsPanel model={large} canEdit blockedReason="" open={{ kind: 'sheet', id: 's-m101' }} onOpen={jest.fn()} onRequest={jest.fn()} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByTestId('views-section-toggle')).toHaveAttribute('aria-expanded', 'true')
+
+    const populated = run(large, { type: 'place_viewport', viewportId: 'vp-1', sheetId: 's-m101', viewId: 'v-l1', center: { x: 400, y: 300 } })
+    rerender(
+      <TooltipProvider>
+        <ViewsSheetsPanel model={populated} canEdit blockedReason="" open={{ kind: 'sheet', id: 's-m101' }} onOpen={jest.fn()} onRequest={jest.fn()} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByTestId('views-section-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
 })

@@ -9,9 +9,12 @@
  * the model as stored. Fails before: the hub sent the part type to every
  * page, and an older one took it by type and went live.
  */
-import { DEFAULT_SETTINGS, exampleFloorDrain, exampleFoldingLeaves, planCommit, withUpgradePolicy, type Actor, type Command, type ModelState, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, exampleFloorDrain, exampleFoldingLeaves, paintPart, planCommit, withUpgradePolicy, type Actor, type Command, type ModelState, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { POINT_READS_DELAY_MS } from "../src/point-reads-idle";
 import { BranchService, InMemoryBranchRegistry, storeHistory } from "../src/branches";
+import { expectAnswer, startHost } from "./support/b8-branch-host";
 import { DurableLog, GroupCommitMemoryStore, InMemoryCommitStore, Sequencer, SyncClient, SyncHub } from "../src";
+import type { StoreHeadSnapshot } from "../src/store";
 
 const avery: Actor = { id: "user-avery", name: "Avery", kind: "human" };
 
@@ -35,6 +38,16 @@ class GatedLog extends DurableLog {
       release();
     };
   }
+}
+
+// The idle point index also calls store.head() after each save. Delay only
+// the welcome snapshot so a background read cannot consume this gate.
+function holdNextSnapshot(sequencer: Sequencer, gate: Promise<void>) {
+  const read = sequencer.headSnapshot.bind(sequencer);
+  return jest.spyOn(sequencer, "headSnapshot").mockImplementationOnce(async () => {
+    await gate;
+    return read();
+  });
 }
 
 function createLevel(sequencer: Sequencer, baseRevision: ModelState["revision"], id: string) {
@@ -102,6 +115,20 @@ async function historicalRead(def: PartTypeDefinition): Promise<void> {
   expect(messages[1]?.reason).toMatch(/can't read/);
 }
 describe("a part type an older page can't read", () => {
+  it("only welcomes a page that can read the full connector list", async () => {
+    const dense: PartTypeDefinition = {
+      ...drain,
+      connectors: Array.from({ length: 25 }, (_, i) => ({ ...drain.connectors[0]!, id: "port" + i })),
+    };
+    const hub = new SyncHub(await Sequencer.start(new InMemoryCommitStore(modelWith(dense, "older-page-ports"))));
+    const old = attach(hub, "old", true);
+    const current = attach(hub, "current", false);
+    await settle();
+    expect(old.received.map((m) => m.type)).toEqual(["denied"]);
+    const part = current.received.find((m) => m.type === "welcome")?.model?.elements["the-type"];
+    expect(part?.kind === "part_type" && part.definition.connectors).toHaveLength(25);
+  });
+
   it("refuses a historical inverse-trig record and keeps the readable session", () => historicalRead(trig));
 
   it("welcomes a literal catalog value named formula", async () => {
@@ -119,6 +146,24 @@ describe("a part type an older page can't read", () => {
     expect(old.received.map((m) => m.type)).toEqual(["denied"]);
     expect(old.received[0]?.reason).toMatch(/this version of the app can't read/);
     expect(current.received.find((m) => m.type === "welcome")?.model?.elements["the-type"]).toBeDefined();
+  });
+
+  it("a part with a finish of its own is one too, and a copy of the model has the same finish", async () => {
+    const painted = paintPart(drain, { id: "part.enamel", name: "Enamel", color: "#ffffff", textures: { paint: { color: { width: 16, height: 16, marks: [{ kind: "ellipse", x: 8, y: 8, rx: 4, ry: 4, fill: "#ff0000" }] } } } });
+    if (!painted) throw new Error("nothing to paint");
+    await historicalRead(painted);
+    const host = await startHost(modelWith(painted, "older-page-paint"));
+    const old = attach(host.main.hub, "old", true);
+    const current = attach(host.main.hub, "current", false);
+    await settle();
+    expect(old.received.map((m) => m.type)).toEqual(["denied"]);
+    expect(old.received[0]?.reason).toMatch(/this version of the app can't read/);
+    const stored = current.received.find((m) => m.type === "welcome")?.model?.elements["the-type"];
+    expect(stored).toMatchObject({ definition: { materials: [{ id: "part.enamel" }] } });
+
+    const { branch } = expectAnswer(await current.client.request({ type: "branch_create", name: "Another finish" }), "branch_saved");
+    const copy = await host.open(branch.modelId);
+    expect((await copy?.store.head())?.elements["the-type"]).toEqual((await host.main.store.head()).elements["the-type"]);
   });
 
   it("refuses a historical schema 3 record and keeps the readable session", () => historicalRead(exampleFoldingLeaves()));
@@ -250,19 +295,15 @@ describe("a part type an older page can't read", () => {
     await hub.handle(old.conn, JSON.stringify({ type: "sync", fromRevision: 2 }));
 
     const { gate: readGate, release: readHead } = pause();
-    const head = store.head.bind(store);
-    const pendingRead = jest.spyOn(store, "head").mockImplementationOnce(async () => {
-      await readGate;
-      return head();
-    });
+    const pendingRead = holdNextSnapshot(sequencer, readGate);
     flushFirst();
     await first;
     expect(pendingRead).toHaveBeenCalled();
 
     const flushSecond = log.hold();
-    const second = createLevel(sequencer, (await head()).revision, "lvl-second");
+    const second = createLevel(sequencer, (await store.head()).revision, "lvl-second");
     await settle();
-    expect((await head()).revision).toBe(5);
+    expect((await store.head()).revision).toBe(5);
     expect(store.durableRevision()).toBe(4);
     readHead();
     await settle();
@@ -293,21 +334,17 @@ describe("a part type an older page can't read", () => {
     await hub.handle(old.conn, JSON.stringify({ type: "sync", fromRevision: 2 }));
 
     const { gate: readGate, release: readHead } = pause();
-    const head = store.head.bind(store);
-    const pendingRead = jest.spyOn(store, "head").mockImplementationOnce(async () => {
-      await readGate;
-      return head();
-    });
+    const pendingRead = holdNextSnapshot(sequencer, readGate);
     flushOwn();
     await own;
     expect(pendingRead).toHaveBeenCalled();
 
     // Bea is not this page's person, so the own-edit barrier does not hold her edit back.
     const flushForeign = log.hold();
-    const foreign = sequencer.submit({ idempotencyKey: "lvl-foreign", baseRevision: (await head()).revision, actor: { id: "user-bea", name: "Bea", kind: "human" },
+    const foreign = sequencer.submit({ idempotencyKey: "lvl-foreign", baseRevision: (await store.head()).revision, actor: { id: "user-bea", name: "Bea", kind: "human" },
       command: { type: "create_level", levelId: "lvl-foreign", name: "lvl-foreign", elevationMm: 6000 } });
     await settle();
-    expect((await head()).revision).toBe(5);
+    expect((await store.head()).revision).toBe(5);
     expect(store.durableRevision()).toBe(4);
     readHead();
     await settle();
@@ -340,7 +377,7 @@ describe("a part type an older page can't read", () => {
     try {
       // Catch-up across revision 3 needs a fresh copy; every read comes back stale, so the page is told "unavailable".
       await hub.handle(old.conn, JSON.stringify({ type: "sync", fromRevision: 2 }));
-      await settle();
+      // handle awaits the whole first attempt. Don't let the scheduled retry overtake this check.
       expect(old.received.at(-1)?.type).toBe("unavailable");
       // Nobody edits again. The fresh copy still arrives.
       for (let i = 0; i < 200 && welcomes().length < 2; i++) await new Promise((r) => setTimeout(r, 25));
@@ -374,17 +411,17 @@ describe("a part type an older page can't read", () => {
     await hub.handle(old.conn, JSON.stringify({ type: "sync", fromRevision: 2 }));
 
     const { gate, release: returnHead } = pause();
-    const head = store.head.bind(store);
-    const pending = jest.spyOn(store, "head").mockImplementationOnce(async () => {
-      const captured = await head();
-      expect(captured.revision).toBe(4);
+    const read = sequencer.headSnapshot.bind(sequencer);
+    const pending = jest.spyOn(sequencer, "headSnapshot").mockImplementationOnce(async () => {
+      const captured = await read();
+      expect(captured.model.revision).toBe(4);
       await gate;
       return captured;
     });
     flush();
     await first;
     expect(pending).toHaveBeenCalled();
-    await createLevel(sequencer, (await head()).revision, "second-level");
+    await createLevel(sequencer, (await store.head()).revision, "second-level");
     returnHead();
     await settle();
 
@@ -398,8 +435,8 @@ describe("a part type an older page can't read", () => {
     const store = new InMemoryCommitStore(initial);
     const sequencer = await Sequencer.start(store);
     let epoch = "original";
-    Object.assign(store, {
-      headSnapshot: () => {
+    const snapshots = Object.assign(store, {
+      headSnapshot: (): Promise<StoreHeadSnapshot> => {
         const capturedEpoch = epoch;
         return store.head().then((model) => ({ model, epoch: capturedEpoch }));
       },
@@ -410,9 +447,9 @@ describe("a part type an older page can't read", () => {
     await settle();
     expect(first.received.at(-1)?.model?.revision).toBe(3);
 
-    const oldHead = await store.head();
+    const oldHead = await snapshots.headSnapshot();
     const { gate, release: returnHead } = pause();
-    const head = jest.spyOn(store, "head").mockImplementationOnce(async () => {
+    const head = jest.spyOn(snapshots, "headSnapshot").mockImplementationOnce(async () => {
       await gate;
       return oldHead;
     });
@@ -424,7 +461,7 @@ describe("a part type an older page can't read", () => {
     let reads = 0;
     head.mockImplementation(async () => {
       if (++reads > 4) throw new Error("welcome read kept retrying after reset");
-      return initial;
+      return { model: initial, epoch };
     });
     const second = attach(hub, "second", false);
     await settle();
@@ -441,17 +478,30 @@ describe("a part type an older page can't read", () => {
     const store = new InMemoryCommitStore(initial);
     const sequencer = await Sequencer.start(store);
     const hub = new SyncHub(sequencer);
-    await createLevel(sequencer, initial.revision, "new-level");
-    let reads = 0;
-    jest.spyOn(store, "head").mockImplementation(async () => {
-      if (++reads > 10) throw new Error("welcome read kept retrying in the same epoch");
-      return initial;
-    });
-    const page = attach(hub, "stale", false);
-    await settle();
-    expect(page.received.map(({ type }) => type)).toEqual(["unavailable"]);
-    expect(reads).toBeLessThanOrEqual(4);
-    page.client.dispose();
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] });
+    try {
+      await createLevel(sequencer, initial.revision, "new-level");
+      const reads = jest.spyOn(sequencer, "headSnapshot");
+      for (let i = 0; i < 4; i++) reads.mockResolvedValueOnce({ model: initial });
+      const page = attach(hub, "stale", false);
+      try {
+        // Reproduce the idle index read during the wait before the welcome retry.
+        await jest.advanceTimersByTimeAsync(POINT_READS_DELAY_MS);
+        expect(page.received.map(({ type }) => type)).toEqual(["unavailable"]);
+        expect(reads).toHaveBeenCalledTimes(4);
+
+        // The fifth snapshot belongs to the later recovery attempt.
+        await jest.advanceTimersByTimeAsync(1_000);
+        expect(reads).toHaveBeenCalledTimes(5);
+        expect(page.received.map(({ type }) => type)).toEqual(["unavailable", "welcome"]);
+        expect(page.received.at(-1)?.model?.elements["new-level"]).toBeDefined();
+      } finally {
+        page.client.dispose();
+        reads.mockRestore();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("keeps the current model's held edit out of head and explicit history reads until durable", async () => {

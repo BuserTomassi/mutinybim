@@ -6,16 +6,21 @@
  * so the React surface stays a thin shell; created only after the surface's
  * chunk loads (three.js and That Open never reach first load).
  */
-import { FLEX_DOMAIN, ROUTING_PLUS_EVERY_RUN_FEATURE, branchClosedMessage, elementEntries, elementsOfKind, hostName, legalRunAngles, openEndsNear, planOrthogonalLRoute, type BranchRef, type LegalRunAngles, type PartHost } from '@permitzip/bim-kernel'
+import { gridArcOf, isReadonlyArray, branchApprovalsOf, parseBranchModelId, type BranchApprovals, FLEX_DOMAIN, ROUTING_PLUS_EVERY_RUN_FEATURE, branchClosedMessage, collectHeightChange, elementEntries, elementsOfKind, hostName, hostTopMm, legalRunAngles, openEndsNear, planOrthogonalLRoute, standsOnRow, standsOnWord, type BranchRef, type LegalRunAngles, type PartHost } from '@permitzip/bim-kernel'
 import type { Actor, BimElement, Command, CommandRequest, Connection, DisplayContext, DuctInsulation, ElementId, FittingChoice, FittingSlot, IntakeChoice, Level, ModelState, ParamDef, ParamValue, PartInstance, PartMount, PartTypeDefinition, PartTypeElement, RouteEndpoint, RouteJoin, RunFitting, RunPoint, RunSegment, RunSize, SelectionScopeKind, SystemKind, Vec2, WorkFrame, ReferenceSnapCandidates } from '@permitzip/bim-kernel'
 import type { DesignLimitSources } from '@permitzip/bim-kernel/policy'
+import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
+import { askExample } from './meet/ask-example'
+import type { Shown } from './meet/proposed'
+import { WalkLine } from './walk/walk-line'
+import { WalkPeople } from './walk/walk-people'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
-import type { CategoryView, LoadedReference, ModelViewer3D, Pick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
+import type { CategoryView, LoadedReference, ModelViewer3D, Pick as ViewerPick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
 import type { EditorHostCapabilities, EditorReferencesPort } from '@permitzip/bim-editor-host'
 import { unavailableWords } from '@permitzip/bim-editor/host/unavailable'
 import type { RevitElementParameters, RevitParametersResponse, UnplacedElementsResponse, UnplacedElementView } from '../contracts/building-model/revit-parameters-contract'
-import { AWAITING_WRITE_ACCESS, MANAGER_ONLY, MODEL_VIEW_ONLY, connectionProblem, editsPausedMessage, operatorMessage, problemForDenied, type ConnectionProblem } from './operator-messages'
-import { ALIGN_SNAP_MM, GRID_MM, MM_PER_FT, MM_PER_IN, POINT_SNAP_MM, WALL_FACE_SNAP_MM, defaultHeightMm, describeElement, feetInches, dragWallFace, nearestPlacementFace,
+import { AWAITING_WRITE_ACCESS, MANAGER_ONLY, MODEL_VIEW_ONLY, connectionProblem, editsPausedMessage, modelArriving, operatorMessage, problemForDenied, type ConnectionProblem } from './operator-messages'
+import { ALIGN_SNAP_MM, GRID_MM, MM_PER_FT, MM_PER_IN, POINT_SNAP_MM, WALL_FACE_SNAP_MM, defaultHeightMm, describeElement, feetInches, dragWallFace, placementFaceAt,
   newElementId, partLabel, snapHint, snapPoint, snapTargets, type SnapTarget } from './placement'
 import { getAngleSnap, getSnapGridMm, snapDragHint, snapToIncrement, type AngleSnapMode } from './snap-grid'
 import { linkedSnapNear } from './linked-reference/linked-reference-store'
@@ -23,8 +28,10 @@ import { projectFamilyTable, projectPartTypesToSave } from '../contracts/bim/fir
 import { isStarterLevelRace, starterLevelCommand } from './levels/starter-level'
 import { axisBadge, resolveRoutePoint, snapDrag, type AxisLock, type RouteAxis } from './route-axis'
 import { hostForPlacement, placementOnSurface, routeStartOnSurface, type RouteStart } from './surface-point'
+import { toast } from 'sonner'
+import { isStructuralMember, leftBehindNotice, snapMemberMove } from './architecture/member-move'
 import { LOW_VIEW_DEG, connectEndToSideCommand, grabFor, grabHint, isVerticalAxis, isVerticalSegment, sideUnderEnd, type RunGrab } from './run-grab'
-import { resizeRequestFor } from './resize-scope'
+import { resizeRequestFor, type SelectionSize } from './resize-scope'
 import { faceHandleSides, isDrainService, isVerticalDirection, plusSpots, slopedSideHandles, tapOffsetFor, verticalStubElevationMm, type BranchFace } from './plus-tee'
 import type { FaceHandle } from './PlusHandles'
 import { riseHint, type RiseStyle } from './route-rise'
@@ -39,7 +46,11 @@ const RECONNECT_MIN_MS = 500
 const RECONNECT_MAX_MS = 8000
 /** The server answers every heartbeat (10 s); this long with nothing heard means the line is dead even if the socket never closed (laptop sleep, Wi-Fi change). */
 export const STALE_CONNECTION_MS = 25_000
+/** A slow computer can need longer than that to take in a large model. Each time in a row nothing is heard, the next connection gets twice as long, up to this. */
+export const STALE_CONNECTION_MAX_MS = 400_000
 const LIVENESS_CHECK_MS = 5000
+/** A model that arrives sooner than this opens without a word about loading. */
+const LOADING_SHOWN_AFTER_MS = 2000
 /** On the canvas while the pointer is over what a click handler would take. */
 export const CLICK_TAKEN_CLASS = 'cursor-pointer'
 
@@ -54,6 +65,18 @@ export interface ReferenceInfo {
   readonly source?: 'fixture' | 'linked'
   /** Key for this reference's Revit parameters; absent when it has none to offer. */
   readonly parametersSource?: string
+  /** Every version id of this link (`EditorReferenceInfo.versionIds`). */
+  readonly versionIds?: readonly string[]
+}
+
+/** Two link placements (row-major, or none) put a reference in the same place. */
+function samePlacement(a: readonly (readonly number[])[] | null, b: readonly (readonly number[])[] | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((row, i) => {
+    const other = b[i]
+    return !!other && row.length === other.length && row.every((v, j) => v === other[j])
+  })
 }
 
 export interface SessionConfig {
@@ -159,6 +182,10 @@ export type Selection =
   | {
       readonly kind: 'reference'
       readonly referenceLabel: string
+      /** The linked model (link id) the element is in. */
+      readonly referenceId?: string
+      /** The element's IFC GlobalId, once its properties are read; null when the file gives none (an unplaced marker has none either). */
+      readonly globalId?: string | null
       /** What the IFC file says (null for a device the IFC left out, or when it couldn't be read). */
       readonly properties: ReferenceItemProperties | null
       /** Plain-language reason when the properties could not be read. */
@@ -167,6 +194,8 @@ export type Selection =
       readonly revit: RevitState | null
       /** The element isn't in the IFC; the symbol is at Revit's location. */
       readonly unplaced: UnplacedElementView | null
+      /** The program that wrote the linked file, as the file names it; null or absent when it doesn't say. */
+      readonly authoringTool?: string | null
     }
 
 /** What the person can undo / redo right now, in words. */
@@ -219,7 +248,7 @@ export interface CatalogEntry {
 
 export type DeletePlan =
   | { readonly kind: 'clear' }
-  | { readonly kind: 'dependents'; readonly dependents: readonly { readonly id: string; readonly label: string }[]; readonly connections: number; readonly message: string; /** Kept, but stop naming it (a zone it serves or that holds it). */ readonly unlinked?: readonly { readonly id: string; readonly label: string }[] }
+  | { readonly kind: 'dependents'; readonly dependents: readonly { readonly id: string; readonly label: string }[]; readonly connections: number; readonly message: string; /** Kept, but stop naming it (a zone it serves or that holds it), or left naming what is gone (its control points). */ readonly unlinked?: readonly { readonly id: string; readonly label: string }[]; /** True when deleting all of these takes records in `unlinked` too. */ readonly canTakeAll?: boolean }
   | { readonly kind: 'refused'; readonly message: string }
 
 interface UndoEntry {
@@ -268,6 +297,8 @@ export function describeCommand(view: ModelState | null, command: Command): stri
       return `${command.domain} route`
     case 'connect_runs':
       return 'connect'
+    case 'attach_run_face':
+      return 'mount on run'
     case 'join_parts':
       return 'join end to end'
     case 'disconnect_run':
@@ -356,6 +387,10 @@ interface RouteTarget {
   readonly verticalEnd?: { readonly z: number; readonly dirZ: number }
 }
 
+function rigidRunOf(command: Command) {
+  return command.type === 'route_into_flex' ? command.route : command.type === 'route_run' ? command : null
+}
+
 /** How close (plan/3D mm) the pointer must be to an open run end to connect to it rather than branch off the run. */
 const RUN_END_SNAP_MM = 150
 /** An open run end this close on screen (px) is picked when the pointer is just off the duct/pipe. */
@@ -371,18 +406,28 @@ export { angleLock } from './route-axis'
  * the plan move and the rise. A string is the reason nothing can move.
  */
 export function moveCommandFor(view: { readonly elements: ModelState['elements'] }, ids: readonly string[], delta: Vec2, dzMm = 0): Extract<Command, { type: 'move_elements' }> | string {
-  const movable = ids.filter((id) => {
+  for (const id of ids) {
+    const el = view.elements[id]
+    if (el?.kind === 'grid' && gridArcOf(el)) return `Grid ${el.label} follows an arc. To move it, change the arc placement instead of dragging it. To move other elements alone, deselect the grid.`
+  }
+  let movable = ids.filter((id) => {
     const k = view.elements[id]?.kind
-    return k === 'part' || k === 'run_segment' || k === 'run_fitting' || k === 'equipment' || k === 'wall' || k === 'component'
+    return k === 'part' || k === 'run_segment' || k === 'run_fitting' || k === 'equipment' || k === 'wall' || k === 'opening' || k === 'component' || k === 'column' || k === 'beam'
   })
+  // A move up or down changes parts and runs. Members have no height of their own to change, so they stay when anything else can rise.
+  if (dzMm !== 0) {
+    const rising = movable.filter((id) => !isStructuralMember(view.elements[id]))
+    if (rising.length > 0) movable = rising
+  }
   if (movable.length === 0) {
     const hasLegacyDuct = ids.some((id) => {
       const k = view.elements[id]?.kind
       return k === 'duct_segment' || k === 'tap'
     })
     if (hasLegacyDuct) return 'Nothing in this selection moves on its own; legacy duct moves with its unit.'
-    if (ids.length === 1) {
-      const kind = view.elements[ids[0]!]?.kind
+    const [only] = ids
+    if (ids.length === 1 && only !== undefined) {
+      const kind = view.elements[only]?.kind
       if (typeof kind === 'string') {
         const pretty = (kind.includes('.') ? kind.slice(kind.indexOf('.') + 1) : kind).replace(/_/g, ' ')
         return `${pretty.charAt(0).toUpperCase()}${pretty.slice(1)} cannot be moved by dragging.`
@@ -390,7 +435,18 @@ export function moveCommandFor(view: { readonly elements: ModelState['elements']
     }
     return 'Nothing in this selection can be moved directly.'
   }
-  if (movable.length > 500) return `That is ${movable.length} pieces; move at most 500 at once. Select a branch or a smaller box.`
+  // Match routes.changeHeight for a rise alone. Keep other movable kinds in
+  // the same command. Bound the work before and after collecting neighbours.
+  const limit = 500
+  if (movable.length <= limit && dzMm !== 0 && delta.x === 0 && delta.y === 0 && movable.some((id) => {
+    const kind = view.elements[id]?.kind
+    return kind === 'run_segment' || kind === 'run_fitting'
+  })) {
+    const height = collectHeightChange(view.elements, movable)
+    if (height.elementIds.length === 0) return 'Select the level run that meets the vertical piece. The vertical piece stretches to follow it.'
+    movable = [...height.elementIds, ...height.unmovableIds]
+  }
+  if (movable.length > limit) return `That is ${movable.length} pieces; move at most ${limit} at once. Select a branch or a smaller box.`
   return { type: 'move_elements', ids: movable, delta: { x: delta.x, y: delta.y }, ...(dzMm !== 0 ? { dzMm } : {}) }
 }
 
@@ -406,6 +462,9 @@ function splitAlong(seg: RunSegment, s: number): { seg: RunSegment; s: number } 
   return { seg, s: Math.min(len - 1, Math.max(1, snapped)) }
 }
 
+/** How near (model mm) a member dragged in the 3D or live plan view must come to a column, beam end or grid intersection to land on it. */
+const MEMBER_SNAP_MM = 200
+
 /** Does the box filter keep this element? (The 3D view and drawings share it.) */
 function boxAccepts(el: BimElement | undefined, categories: ReadonlySet<BoxCategory>): boolean {
   if (!el) return false
@@ -413,7 +472,7 @@ function boxAccepts(el: BimElement | undefined, categories: ReadonlySet<BoxCateg
   if (el.kind === 'run_segment' || el.kind === 'run_fitting') return categories.has(el.domain === 'pipe' ? 'pipe' : 'duct')
   if (el.kind === 'duct_segment' || el.kind === 'tap' || el.kind === 'elbow') return categories.has(el.service && el.service !== 'air' ? 'pipe' : 'duct')
   if (el.kind === 'terminal' || el.kind === 'equipment') return categories.has('parts')
-  if (el.kind === 'wall' || el.kind === 'opening' || el.kind === 'column' || el.kind === 'slab' || el.kind === 'ceiling') return true
+  if (el.kind === 'wall' || el.kind === 'opening' || el.kind === 'column' || el.kind === 'slab' || el.kind === 'ceiling' || isStructuralMember(el)) return true
   return false
 }
 
@@ -441,6 +500,26 @@ const loadAirPack = () => import('../contracts/building-model/air-pressure')
 type AirPackModule = Awaited<ReturnType<typeof loadAirPack>>
 const loadRatedRoutes = () => import('@permitzip/bim-kernel/rated-routes')
 type RatedRoutesModule = Awaited<ReturnType<typeof loadRatedRoutes>>
+
+/** The same viewer can still show the previous branch while its replacement is connecting. */
+export function modelForEdit(id: string | null, session: Pick<ModelSession, 'liveModelId' | 'confirmedModel'> | null, shown: ModelState | null): ModelState | null {
+  return id !== null && shown?.modelId === id && session?.liveModelId() === id && session.confirmedModel()?.modelId === id ? shown : null
+}
+
+/** A wall pull's plan is bound to the confirmed authority revision, never to a speculative local view. */
+export function modelForWallPull(id: string | null, session: Pick<ModelSession, 'liveModelId' | 'confirmedModel' | 'syncChannel'> | null, shown: ModelState | null): ModelState | null {
+  if (!modelForEdit(id, session, shown) || !session) return null
+  const confirmed = session.confirmedModel()
+  // With no predictions SyncClient.view() is the confirmed snapshot itself. A replacement
+  // can retain both modelId and revision while the viewer still shows the previous snapshot.
+  if (!confirmed || shown !== confirmed || (session.syncChannel()?.pendingCount() ?? 1) !== 0) return null
+  return confirmed
+}
+
+/** How one edit ended: null once the server has it, or why it wasn't saved. */
+export type Settled = (refused: string | null) => void
+/** An edit joins the undo list when the server has it. Before that, undo would take back the one before it. */
+const STILL_SAVING = 'Your last change is still saving. Try again in a moment.'
 
 /** View/sheet edits and live blocks undo on the document stack, not the model stack. */
 function isDocumentCommand(kernel: KernelModule, command: Command): boolean {
@@ -522,14 +601,27 @@ function touchedIds(written: readonly ElementId[], change: TouchedRecord): Eleme
   return out
 }
 
+/** A walker standing on a floor can be this much under its level: a slab set down for a finish. */
+const ON_FLOOR_MM = 100
+
+/** Who waits to hear how an edit went: null when it is saved, else why not. `tells`: they show that themselves. */
+interface Hearer {
+  readonly hear: (refused: string | null) => void
+  readonly tells: boolean
+}
+
 export class ModelSession {
   viewer: ModelViewer3D | null = null
+  private canvasCovered = false
+  private waitingForContent = false
   private client: SyncClient | null = null
   private socket: WebSocket | null = null
   private accepted: ModelState | null = null
   private view: ModelState | null = null
   private preview: ModelState | null = null
   private readonly people = new Map<string, Presence>()
+  /** The people walking and meeting in this model. Kept through a dropped line and a change of branch. */
+  readonly walks = new WalkLine({ viewer: () => this.viewer, line: () => this.client, me: () => this.actor.id })
   private disposed = false
   private kernel: KernelModule | null = null
   /** The add-on that says which parts a power pick can land on; loaded with the kernel. */
@@ -557,6 +649,12 @@ export class ModelSession {
    * a hidden tab runs our timers once a minute, so the heartbeat itself only goes out once a minute.
    */
   private askedSince: number | null = null
+  /** How long this connection may stay silent: dropping it starts the model over from its first byte. */
+  private silenceMs = STALE_CONNECTION_MS
+  /** The last check found the line silent for too long. */
+  private wasSilent = false
+  /** When this connection opened. */
+  private openedAt = 0
   private livenessTimer: ReturnType<typeof setInterval> | null = null
   /** The browser says this computer has no network; the line is down whatever the socket says. */
   private deviceOffline = false
@@ -570,6 +668,7 @@ export class ModelSession {
   private referenceLabels = new Map<string, string>()
   private referenceInfo = new Map<string, ReferenceInfo>()
   private unplaced = new Map<string, Map<string, UnplacedElementView>>()
+  private readonly unplacedReads = new Map<string, AbortController>()
   private revitParametersUrl: string | null = null
   /** Your views/sheets edits, undone and redone client-side by restoring the records. */
   private readonly documentUndoStack: DocumentUndo[] = []
@@ -584,6 +683,12 @@ export class ModelSession {
   private readonly undoing = new Map<string, { readonly direction: 'undo' | 'redo'; readonly label: string }>()
   /** Idempotency keys submitted by this session so own edits settle onto the undo stack even across socket reconnects. */
   private readonly sentKeys = new Set<string>()
+  /** Who waits to hear how an edit went, by its request key (`submitAndHear`). */
+  private readonly hearing = new Map<string, Hearer>()
+  private readonly queuedEdits = new Set<symbol>()
+  /** Who is sending one now, and the answers that come before its key is known. */
+  private hearNext: { readonly hearer: Hearer; readonly early: Map<string, string | null> } | null = null
+  private opened = Symbol('copy')
   private placement: PlacementSpec | null = null
   private moving: { readonly ids: readonly string[]; readonly levelId: string; readonly from: Vec2; readonly elevationMm: number; host?: PartHost; delta: Vec2 | null } | null = null
   private targets: { readonly view: ModelState; readonly levelId: string; readonly exclude: string; readonly list: SnapTarget[] } | null = null
@@ -689,6 +794,7 @@ export class ModelSession {
   private loadingRefLabel: string | null = null
   /** True while a 2D drawing, sheet, or schedule covers the 3D canvas: route previews skip 3D mesh rebuilds. */
   private is2dDrawingActive = false
+  private showPendingSheet: (() => void) | null = null
   /** Element ids touched by the active live preview (`executeCommand`'s `changedIds`), so 2D overlays avoid full-model scans. */
   private previewChangedIds: readonly string[] | null = null
 
@@ -703,7 +809,24 @@ export class ModelSession {
     /** Where the host says a missing service can be connected, for that plain message. */
     private readonly capabilities?: EditorHostCapabilities | null,
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
-  ) {}
+    /** Reads a picture file of the project, for what is painted on its parts. */
+    private readonly projectPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
+    /** Random source for spreading automatic reconnects (injectable in tests). */
+    private readonly reconnectRandom?: () => number,
+  ) {
+    this.walkPeople = references?.walkPeople && new WalkPeople(references.walkPeople)
+  }
+
+  /** The people the host offers to whoever walks. */
+  private readonly walkPeople: WalkPeople | undefined
+
+  /** A picture painted on something: one a loaded surface brings with it, or a file of the project. */
+  readonly readPicture = async (fileId: string, signal: AbortSignal): Promise<Uint8Array> => {
+    const own = this.kernel?.meshFileBodies.picture(this.meshFilesOpen?.modelId ?? null, fileId) ?? this.walkPeople?.picture(fileId)
+    if (own) return own
+    if (!this.projectPicture) throw new Error('this app keeps no pictures')
+    return this.projectPicture(fileId, signal)
+  }
 
   /** Why linked models can't be shown here, in words a person can act on. */
   private referencesUnavailable(): string {
@@ -745,9 +868,10 @@ export class ModelSession {
         this.emitReferenceLoading(this.loadingRefIds.size > 0 ? this.loadingRefLabel : null)
       }
     }
-    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !this.viewer || !this.viewerModule) return
+    const viewer = this.viewer
+    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !viewer || !this.viewerModule) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       if (this.syncingReferences) {
@@ -783,13 +907,15 @@ export class ModelSession {
   set2dDrawingActive(active: boolean): void {
     if (this.is2dDrawingActive === active) return
     this.is2dDrawingActive = active
+    if (active && !this.disposed) this.showPendingSheet?.()
     if (!active && !this.disposed) {
       if (this.accepted && this.view) {
         this.viewer?.setAuthored(this.accepted, this.preview ?? this.view)
       }
-      if (!this.referencesSuspended && this.viewer && this.viewerModule) {
+      const viewer = this.viewer
+      if (!this.referencesSuspended && viewer && this.viewerModule) {
         const needsLoad = this.desiredReferences.some(
-          (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+          (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
         )
         if (needsLoad) {
           void this.syncReferences(this.desiredReferences).catch((err: unknown) => {
@@ -811,13 +937,34 @@ export class ModelSession {
     this.viewer?.setColors(colors)
   }
 
+  /** A covered canvas stays paused even when the first snapshot arrives. */
+  setCanvasCovered(covered: boolean): void {
+    this.canvasCovered = covered
+    this.viewer?.setPaused(covered || this.waitingForContent)
+  }
+
+  private firstContentReady(): void {
+    if (!this.waitingForContent) return
+    this.waitingForContent = false
+    this.viewer?.setPaused(this.canvasCovered)
+  }
+
   private createViewer(viewerModule: ViewerModule): ModelViewer3D {
-    return new viewerModule.ModelViewer3D(this.container, {
+    const viewer = new viewerModule.ModelViewer3D(this.container, {
       workerUrl: '/api/building-model/fragments-worker',
       visualAssetDecoderConfig: this.visualAssetDecoderConfig,
       onStats: (stats) => this.events.onStats(stats),
       colors: this.viewerColors,
+      pictures: ({ fileId }, signal) => this.readPicture(fileId, signal),
+      onPictureProblem: ({ fileId }, why) => {
+        console.error('[model-session] a painted picture failed to load', { fileId, why })
+        this.events.onActivity(`A picture painted in this model can't be shown (${why}), so the color under it shows instead.`)
+      },
+      walkPeople: this.walkPeople,
+      visualFiles: { has: (digest) => this.keepsLook(digest), read: (digest) => this.keptLook(digest) },
     })
+    if (this.waitingForContent || this.canvasCovered) viewer.setPaused(true)
+    return viewer
   }
 
   async open(config: SessionConfig): Promise<void> {
@@ -841,6 +988,9 @@ export class ModelSession {
     this.ratedRoutes = ratedRoutes
     this.viewerModule = viewerModule
     this.syncModule = sync
+    // Avoid rendering an empty scene during the handshake. A linked or
+    // standalone canvas can show useful content without an authored model.
+    this.waitingForContent = !!(this.authority ?? config.authority) && config.references.length === 0
     try {
       this.viewer = this.createViewer(viewerModule)
       this.viewer.setDisplayContext(this.displayContext)
@@ -904,25 +1054,27 @@ export class ModelSession {
    * 2D cancels immediately. Live editing is untouched.
    */
   async syncReferences(references: readonly ReferenceInfo[]): Promise<void> {
+    const previous = this.desiredReferences
     this.desiredReferences = references
     const viewer = this.viewer
     const viewerModule = this.viewerModule
     if (!viewer || !viewerModule) return
     if (this.syncingReferences) {
       this.resyncReferencesRequested = true
+      // A replacement must not wait for, or fail with, the obsolete file. Moves keep the download.
+      for (const [id, controller] of this.referenceAborts) {
+        const next = references.find((r) => r.id === id)
+        if (!next || next.url !== previous.find((r) => r.id === id)?.url) controller.abort()
+      }
       return
     }
     this.syncingReferences = true
     try {
+      // A 2D sheet prevents downloads, but already loaded models still need the latest placement.
       do {
         this.resyncReferencesRequested = false
         await this.runSyncReferencesPass(this.desiredReferences, viewer, viewerModule)
-      } while (
-        this.resyncReferencesRequested &&
-        !this.disposed &&
-        !this.referencesSuspended &&
-        !this.is2dDrawingActive
-      )
+      } while (this.resyncReferencesRequested && !this.disposed && !this.referencesSuspended)
     } finally {
       this.syncingReferences = false
     }
@@ -947,11 +1099,27 @@ export class ModelSession {
     }
     for (const id of [...this.referenceLabels.keys()]) {
       if (wanted.has(id)) continue
+      await this.forgetReferenceFile(id)
       if (viewer.hasReference(id)) await viewer.removeReference(id)
       this.referenceLabels.delete(id)
-      this.referenceInfo.delete(id)
-      this.unplaced.delete(id)
       this.events.onReferenceRemoved(id)
+    }
+    // A loaded reference whose file changed (a new version) loads again below; one that only
+    // moved (Adjust position) takes its new placement in place, without loading its file again.
+    for (const ref of references) {
+      const shown = this.referenceInfo.get(ref.id)
+      if (!shown) continue
+      if (shown.url !== ref.url) {
+        await this.forgetReferenceFile(ref.id)
+        if (shown.parametersSource && !ref.parametersSource) this.events.onUnplaced?.(ref.id, { status: 'unavailable' })
+        if (viewer.hasReference(ref.id)) await viewer.removeReference(ref.id)
+        continue
+      }
+      if (!viewer.hasReference(ref.id) || samePlacement(shown.ifcPlacement, ref.ifcPlacement)) continue
+      const placement = ref.ifcPlacement && viewerModule.isMat4Rows(ref.ifcPlacement) ? ref.ifcPlacement : undefined
+      if (!(await viewer.setReferencePlacement(ref.id, placement))) continue
+      this.referenceInfo.set(ref.id, ref)
+      this.drawUnplaced(ref)
     }
     if (this.referencesSuspended || this.is2dDrawingActive) return
     const toLoad = references.filter(
@@ -971,6 +1139,7 @@ export class ModelSession {
     let index = 0
     for (const ref of toLoad) {
       if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || sessionAbort.signal.aborted) return
+      if (this.resyncReferencesRequested) break
       if (!this.isReferenceVisible(ref.id) || viewer.hasReference(ref.id) || this.referenceAborts.has(ref.id)) continue
       index += 1
       const refAbort = new AbortController()
@@ -1002,22 +1171,23 @@ export class ModelSession {
         const placement = ref.ifcPlacement && viewerModule.isMat4Rows(ref.ifcPlacement) ? ref.ifcPlacement : undefined
         let info: LoadedReference
         try {
-          info = await viewer.addReference({ id: ref.id, label: ref.label, discipline: ref.discipline, bytes, ifcPlacement: placement })
+          info = await viewer.addReference({ id: ref.id, label: ref.label, discipline: ref.discipline, bytes, ifcPlacement: placement, ...(ref.versionIds ? { versionIds: ref.versionIds } : {}) })
         } catch (err: unknown) {
           if (this.disposed || this.referencesSuspended || sessionAbort.signal.aborted) return
           if (refAbort.signal.aborted || !this.isReferenceVisible(ref.id)) continue
           throw err
         }
         if (this.disposed || this.referencesSuspended || sessionAbort.signal.aborted) {
-          if (viewer.hasReference(ref.id)) void viewer.removeReference(ref.id)
+          if (viewer.hasReference(ref.id)) await viewer.removeReference(ref.id)
           return
         }
         if (refAbort.signal.aborted || !this.isReferenceVisible(ref.id)) {
-          if (viewer.hasReference(ref.id)) void viewer.removeReference(ref.id)
+          if (viewer.hasReference(ref.id)) await viewer.removeReference(ref.id)
           continue
         }
         this.referenceLabels.set(ref.id, ref.label)
         this.referenceInfo.set(ref.id, ref)
+        this.firstContentReady()
         this.events.onReferenceLoaded({ ...info, bytes: byteLength })
         void this.loadUnplaced(ref)
       } finally {
@@ -1056,9 +1226,10 @@ export class ModelSession {
       await this.syncReferences(this.desiredReferences)
       return
     }
-    if (this.is2dDrawingActive || !this.viewer || this.desiredReferences.length === 0) return
+    const viewer = this.viewer
+    if (this.is2dDrawingActive || !viewer || this.desiredReferences.length === 0) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       await this.syncReferences(this.desiredReferences)
@@ -1070,6 +1241,31 @@ export class ModelSession {
     return `${this.revitParametersUrl}${path}?${new URLSearchParams({ source: ref.parametersSource, ...query }).toString()}`
   }
 
+  private async forgetReferenceFile(id: string): Promise<void> {
+    this.unplacedReads.get(id)?.abort()
+    this.unplacedReads.delete(id)
+    this.referenceInfo.delete(id)
+    this.unplaced.delete(id)
+    // A replacement may reuse local ids for different objects. Cancel pending property reads too.
+    if (this.viewer?.selectedReferenceId === id) await this.clearSelection()
+  }
+
+  /** Place this reference's unplaced-device markers where its current placement puts them (again after a move). */
+  private drawUnplaced(ref: ReferenceInfo): void {
+    const elements = this.unplaced.get(ref.id)
+    if (!elements || !this.viewer) return
+    const viewerModule = this.viewerModule
+    const placement = ref.ifcPlacement && viewerModule?.isMat4Rows(ref.ifcPlacement) ? ref.ifcPlacement : null
+    this.viewer.setMarkers(
+      ref.id,
+      [...elements.values()].map((e) => ({
+        id: String(e.elementId),
+        position: viewerModule ? viewerModule.ifcFilePointToScene(placement, e.location) : [e.location[0], e.location[2], -e.location[1]],
+        level: e.level,
+      })),
+    )
+  }
+
   /** Draw the devices this reference's IFC left out as symbols at Revit's locations. Never blocks the view. */
   private async loadUnplaced(ref: ReferenceInfo): Promise<void> {
     const url = this.parametersUrl(ref, '/unplaced', {})
@@ -1079,33 +1275,31 @@ export class ModelSession {
       this.events.onUnplaced?.(ref.id, { status: 'unavailable' })
       return
     }
+    this.unplacedReads.get(ref.id)?.abort()
+    const request = new AbortController()
+    this.unplacedReads.set(ref.id, request)
     this.events.onUnplaced?.(ref.id, { status: 'loading' })
     try {
-      const res = await port.read({ url })
+      const res = await port.read({ url }, { signal: request.signal })
       const body: unknown = await res.json()
+      if (request.signal.aborted || this.disposed || !this.viewer) return
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}`)
       if (!isUnplacedResponse(body)) throw new Error('unexpected answer from the unplaced-devices route')
-      if (this.disposed || !this.viewer || !this.referenceInfo.has(ref.id)) return
       if (!body.available) {
         this.events.onUnplaced?.(ref.id, { status: 'unavailable' })
         return
       }
-      const viewerModule = this.viewerModule
-      const placement = ref.ifcPlacement && viewerModule?.isMat4Rows(ref.ifcPlacement) ? ref.ifcPlacement : null
+      // A move keeps the same file. Draw the reply at its latest placement.
       const byId = new Map(body.elements.map((e) => [String(e.elementId), e]))
       this.unplaced.set(ref.id, byId)
-      this.viewer.setMarkers(
-        ref.id,
-        body.elements.map((e) => ({
-          id: String(e.elementId),
-          position: viewerModule ? viewerModule.ifcFilePointToScene(placement, e.location) : [e.location[0], e.location[2], -e.location[1]],
-          level: e.level,
-        })),
-      )
+      this.drawUnplaced(this.referenceInfo.get(ref.id) ?? ref)
       this.events.onUnplaced?.(ref.id, { status: 'ready', count: body.elements.length })
     } catch (err) {
+      if (request.signal.aborted || this.disposed) return
       console.error('[ModelSession] loading the unplaced devices failed', { referenceId: ref.id, err })
       this.events.onUnplaced?.(ref.id, { status: 'error', message: UNPLACED_LOAD_FAILED })
+    } finally {
+      if (this.unplacedReads.get(ref.id) === request) this.unplacedReads.delete(ref.id)
     }
   }
 
@@ -1138,6 +1332,15 @@ export class ModelSession {
   }
 
   /**
+   * The copy that is open, as it was opened: another one after every switch, also after a switch back, and after the
+   * server put the model back to an earlier state.
+   * Take it before waiting for something, and compare before editing.
+   */
+  openedCopy(): symbol {
+    return this.opened
+  }
+
+  /**
    * Switch to another branch of this model, or back to Main, keeping the 3D view: the viewer,
    * the linked models, the camera and the level shown stay; only the line to the model server
    * and the model it sends are replaced. The view keeps showing what it showed until the new
@@ -1149,6 +1352,7 @@ export class ModelSession {
     if (this.authority && this.authority.modelId === authority.modelId && this.authority.url === authority.url) return null
     const sync = this.syncModule
     if (!sync) {
+      this.opened = Symbol('copy')
       // Still opening: the line isn't up yet, so the new one is simply the one it opens.
       this.authority = authority
       return null
@@ -1159,6 +1363,7 @@ export class ModelSession {
     this.cancelNudge()
     if (this.runDrag) this.endRunDrag(false)
     this.closeLine()
+    this.opened = Symbol('copy')
     this.switchedFrom = this.preview ?? this.view
     this.accepted = null
     this.view = null
@@ -1176,6 +1381,7 @@ export class ModelSession {
     this.emitUndoState()
     this.people.clear()
     this.events.onPresence(new Map())
+    this.walks.dropped()
     this.status = 'connecting'
     this.events.onStatus('connecting')
     this.events.onProblem(null)
@@ -1185,6 +1391,8 @@ export class ModelSession {
 
   /** Close the line to the model server (socket, client, timers) and nothing else. */
   private closeLine() {
+    this.showPendingSheet = null
+    this.answerAll('The model was closed before it answered.')
     this.clearConnectTimer()
     if (this.livenessTimer) clearInterval(this.livenessTimer)
     this.livenessTimer = null
@@ -1200,6 +1408,7 @@ export class ModelSession {
     this.unanswered = []
     this.notUnderstood.clear()
     this.askedSince = null
+    this.silenceMs = STALE_CONNECTION_MS
     this.halted = false
     this.attempts = 0
     this.reconnectMs = RECONNECT_MIN_MS
@@ -1215,6 +1424,29 @@ export class ModelSession {
       this.redoStack = [...restored.redoStack]
       this.undoSeq = Math.max(this.undoSeq, restored.undoSeq)
       this.emitUndoState()
+    }
+    /** The first model, until the shapes in it are worked out. The session is meanwhile as if it hadn't come, and the page answers. */
+    let arriving: ModelState | null = null
+    const show = (view: ModelState) => {
+      arriving = null
+      this.showPendingSheet = null
+      const firstModel = this.view === null
+      this.view = view
+      this.accepted = client.confirmedModel()
+      if (firstModel && this.loadingRefIds.size > 0) this.events.onPhase('')
+      this.redraw()
+      this.askStarterLevel()
+    }
+    const arrive = async (viewer: ModelViewer3D) => {
+      const cancelled = () => client !== this.client || this.disposed || arriving === null
+      this.showPendingSheet = () => { if (arriving && !cancelled()) show(arriving) }
+      // An edit that comes meanwhile leaves little to do again.
+      for (let done: ModelState | null = null; arriving !== null && arriving !== done;) {
+        done = arriving
+        await this.shapesAhead(viewer, done, cancelled)
+        if (cancelled()) return
+      }
+      if (arriving !== null && client === this.client && !this.disposed) show(arriving)
     }
     const client = new sync.SyncClient(
       {
@@ -1234,22 +1466,28 @@ export class ModelSession {
           this.copyCanManage = canManage
           this.events.onStatus(this.status)
         },
+        onModelArriving: (share) => {
+          // An already live connection also receives fresh copies after a rebase.
+          if (this.status === 'live' || share === 1) return
+          this.armConnectTimer()
+          if (Date.now() - this.openedAt >= LOADING_SHOWN_AFTER_MS) this.events.onProblem(modelArriving(share))
+        },
         onView: (view) => {
-          const firstModel = this.view === null
-          this.view = view
-          this.accepted = client.confirmedModel()
-          if (firstModel && this.loadingRefIds.size > 0) this.events.onPhase('')
-          this.redraw()
-          this.askStarterLevel()
+          if (this.view !== null || !this.viewer || this.is2dDrawingActive) return show(view)
+          const waits = arriving !== null
+          arriving = view
+          if (!waits) void arrive(this.viewer)
         },
         onStatus: (status) => {
           this.status = status
           if (status === 'offline') {
-            this.copyCanWrite = undefined
+            // Someone who can only view still can't edit while the line is down. The next welcome says it again.
+            if (this.copyCanWrite) this.copyCanWrite = undefined
             if (this.copyCanManage !== undefined) this.copyCanManage = null
             // Presence is keyed by server connection ID. A fresh socket receives a fresh roster.
             this.people.clear()
             this.events.onPresence(new Map())
+            this.walks.dropped()
           }
           if (status === 'live') {
             this.deviceOffline = false
@@ -1260,16 +1498,26 @@ export class ModelSession {
           this.events.onStatus(status)
         },
         onSaveState: (state) => this.events.onSaveState(state),
-        onPresence: (connectionId, presence) => {
+        onPresence: (connectionId, presence, guest) => {
+          // Motion goes straight to the animation loop. The hub sends a separate
+          // ordinary roster update on entry, so no React redraw per footstep.
+          // A late packet from a branch we left must not operate anything in the new view.
+          if (client !== this.client) return
+          if (this.walks.heard(connectionId, presence, guest)) return
           if (presence) this.people.set(connectionId, presence)
           else this.people.delete(connectionId)
           this.events.onPresence(new Map(this.people))
+        },
+        onMeeting: (message) => {
+          if (client === this.client) this.walks.heardMeeting(message)
         },
         onRemoteChange: (revision, actor) => this.events.onActivity(`${actor.name} saved revision ${revision}`),
         onOutcome: (request, outcome, recovered) => this.settleOutcome(request, outcome, recovered),
         onModelReset: (info) => {
           // The client dropped every unsaved edit without answering them one by one.
           this.predictedIds.clear()
+          this.opened = Symbol('copy')
+          this.answerAll('The model was reloaded before this was saved. Try again.')
           this.emitted = null
           this.events.onActivity(
             info.droppedEdits > 0
@@ -1285,6 +1533,8 @@ export class ModelSession {
         onDenied: (reason) => {
           this.halted = true
           this.clearConnectTimer()
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+          this.reconnectTimer = null
           const problem = problemForDenied(reason)
           if (problem.kind !== 'no_model') console.error('[building-model] model server refused live editing', { modelId: authority.modelId, reason })
           this.events.onProblem(problem)
@@ -1314,10 +1564,50 @@ export class ModelSession {
     return this.copyCanManage === false ? MANAGER_ONLY : null
   }
 
+  /** Hosted models send private notes to the owner, even on a view-only
+   * copy. Hosts with no role distinction keep local access. During a new
+   * connection wait for the welcome before displaying a previous copy. */
+  privateNotesVisible(): boolean {
+    if (this.copyCanManage !== undefined) return this.copyCanManage === true
+    return !this.authority || (this.status !== 'connecting' && !this.capabilities?.requireWriteGrant)
+  }
+
+  /** Whether this person manages the model: null while the host hasn't said, and on a host without roles. */
+  managesModel(): boolean | null {
+    return this.copyCanManage ?? null
+  }
+
+  /** Require an explicit host grant. A host that says nothing about roles cannot offer this choice. */
+  canSetBranchApprovals(): boolean {
+    const head = this.confirmedModel()
+    return this.actor.kind === 'human' && this.status === 'live' && !this.halted && !this.disposed && !this.deviceOffline &&
+      this.copyCanManage === true && this.copyCanWrite === true && !!head && this.authority?.modelId === head.modelId &&
+      !parseBranchModelId(head.modelId) && this.client?.branch() === null && !!this.syncModule &&
+      this.serverFeatures()?.includes(this.syncModule.PROTOCOL_FEATURES.scriptExactReview) === true
+  }
+
+  setBranchApprovals(reviewed: ModelState, approvals: BranchApprovals): string | null {
+    const head = this.confirmedModel()
+    if (!head || !this.canSetBranchApprovals()) return 'Only a connected model manager can change branch approvals on Main.'
+    if (head.modelId !== reviewed.modelId || head.revision !== reviewed.revision || this.client?.saveState().pending !== 0)
+      return 'Main changed or has edits waiting to save. Review the saved rule and choose again.'
+    const expected = branchApprovalsOf(reviewed.settings)
+    return this.submitCommand({
+      type: 'batch_edits', expectedHeadRevision: reviewed.revision,
+      label: approvals === 'none' ? 'Allow unattended agent work on development branches' : 'Require approval at each agent step',
+      commands: [{ type: 'set_branch_approvals', expected, approvals }],
+    })
+  }
+
+  /** The model server said this person may only look at this copy. A host needn't be one that asks before it lets anyone edit. */
+  viewOnly(): boolean {
+    return this.copyCanWrite === false
+  }
+
   /** Why Move, Place, Route, Split, drags and nudges are off right now; null while the line is up (or before the model first arrives, which `canEdit` covers). */
   editPausedReason(): string | null {
+    if (this.copyCanWrite === false) return MODEL_VIEW_ONLY
     if (this.capabilities?.requireWriteGrant) {
-      if (this.copyCanWrite === false) return MODEL_VIEW_ONLY
       if (!this.copyCanWrite || !this.accepted || (this.status !== 'live' && this.status !== 'degraded')) return AWAITING_WRITE_ACCESS
     }
     const client = this.client
@@ -1380,7 +1670,13 @@ export class ModelSession {
     if (this.disposed || !this.socket || this.socket.readyState !== WebSocket.OPEN) return
     if (this.askedSince === null) return
     const quietMs = Date.now() - this.askedSince
-    if (quietMs <= STALE_CONNECTION_MS) return
+    const silent = quietMs > this.silenceMs
+    // After a long drawing this check runs before the answers that came in meanwhile are read: only a second silent one counts.
+    const again = this.wasSilent
+    this.wasSilent = silent
+    if (!silent || !again) return
+    this.wasSilent = false
+    this.silenceMs = Math.min(this.silenceMs * 2, STALE_CONNECTION_MAX_MS)
     console.error('[building-model] the model server stopped answering; reconnecting', { modelId: this.authority?.modelId, quietMs, status: this.status })
     this.dropSocket('no answer')
   }
@@ -1436,7 +1732,7 @@ export class ModelSession {
       this.connectTimer = null
       if (this.disposed || this.halted || this.status === 'live') return
       // A hidden tab ran this timer in the same late batch as the reconnect: nothing has been tried yet, so it can't be "unreachable".
-      if (this.attempts === attemptsAtArm) {
+      if (this.attempts === attemptsAtArm && this.socket?.readyState !== WebSocket.OPEN) {
         this.armConnectTimer()
         return
       }
@@ -1446,7 +1742,7 @@ export class ModelSession {
         attempts: this.attempts,
         status: this.status,
       })
-      this.events.onProblem(connectionProblem('unreachable'))
+      this.events.onProblem(connectionProblem(this.socket?.readyState === WebSocket.OPEN ? 'waiting' : 'unreachable'))
     }, CONNECT_TIMEOUT_MS)
   }
 
@@ -1458,10 +1754,17 @@ export class ModelSession {
   private scheduleReconnect() {
     if (this.disposed || this.halted) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    // Draw across the bounded window, not a wider window clipped after drawing:
+    // clipping after the draw would make many clients retry at the same bound.
+    const min = Math.max(RECONNECT_MIN_MS, this.reconnectMs * 0.75)
+    const max = Math.min(RECONNECT_MAX_MS, this.reconnectMs * 1.25)
+    const draw = this.reconnectRandom?.() ?? Math.random()
+    const unit = Number.isFinite(draw) ? Math.max(0, Math.min(1, draw)) : 0.5
+    const delay = Math.round(min + (max - min) * unit)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.openSocket()
-    }, this.reconnectMs)
+    }, delay)
     this.reconnectMs = Math.min(this.reconnectMs * 2, RECONNECT_MAX_MS)
   }
 
@@ -1492,6 +1795,8 @@ export class ModelSession {
       if (this.socket !== socket) return
       opened = true
       this.askedSince = null
+      this.wasSilent = false
+      this.openedAt = Date.now()
       this.reconnectMs = RECONNECT_MIN_MS
       // A new connection answers only what is sent on it (the client resends waiting edits after welcome).
       this.unanswered = []
@@ -1501,10 +1806,14 @@ export class ModelSession {
     socket.addEventListener('message', (e) => {
       if (this.socket !== socket) return
       this.askedSince = null
+      this.wasSilent = false
+      this.silenceMs = STALE_CONNECTION_MS
       const raw = String(e.data)
       const answered = answeredKey(raw)
       if (answered !== null) this.unanswered = this.unanswered.filter((key) => key !== answered)
       client.receive(raw)
+      // Heartbeats cannot start until the model arrives. Keep checking a stalled transfer.
+      if (client.awaitingModel && this.socket === socket) this.askedSince = Date.now()
       const error = serverErrorText(raw)
       if (error !== null) this.refuseNotUnderstood(client, error)
     })
@@ -1530,9 +1839,7 @@ export class ModelSession {
     import('../contracts/bim/part-geometry')
       .then((m) => m.initPartGeometry())
       .then(
-        () => {
-          if (!this.disposed) this.redraw()
-        },
+        () => this.redrawShaped(),
         (err: unknown) => {
           console.error('[model-session] geometry engine failed to load', err)
           if (!this.disposed) this.events.onActivity(`Modeled parts show as boxes: the geometry engine didn't load (${err instanceof Error ? err.message : String(err)}). Reload the page to try again.`)
@@ -1540,12 +1847,105 @@ export class ModelSession {
       )
   }
 
+  /** Redraw once the shapes that changed are worked out. For what comes by itself: an edit is drawn at once. */
+  private async redrawShaped(): Promise<void> {
+    const { viewer, view } = this
+    if (viewer && view && !this.is2dDrawingActive) {
+      const cancelled = () => this.disposed || this.viewer !== viewer || this.view !== view || this.is2dDrawingActive
+      await this.shapesAhead(viewer, view, cancelled)
+      // An edit that came meanwhile has shown them. A sheet opened meanwhile still has to hear of them.
+      if (this.view !== view) return
+    }
+    if (!this.disposed) this.redraw()
+  }
+
+  /** Works out a model's shapes while the page answers. Whatever goes wrong with one is said when it is drawn. */
+  private async shapesAhead(viewer: ModelViewer3D, model: ModelState, cancelled: () => boolean): Promise<void> {
+    try {
+      await viewer.shapesAhead(model, cancelled)
+    } catch (err: unknown) {
+      console.error('[model-session] shapes were not worked out ahead', err)
+    }
+  }
+
+  /** The elements whose mesh files were last looked for, so a redraw asks again only after the model changes. */
+  private meshFilesFor: ModelState['elements'] | null = null
+
+  /**
+   * Fetch the mesh files the model names that this tab hasn't yet (an imported object's exact shape), each checked
+   * against its digest; redraw once any arrive. One that can't be had is said once: its parts draw nothing, never a box.
+   */
+  private loadMeshFiles(model: ModelState) {
+    const { elements, modelId } = model
+    if (!this.kernel || this.disposed || !modelId) return
+    if (this.meshFilesFor === elements && this.meshFilesOpen?.modelId === modelId) return
+    this.meshFilesFor = elements
+    const kernel = this.kernel
+    if (this.meshFilesOpen?.modelId !== modelId) {
+      // Main and its branches share files. Keep a holder throughout the switch.
+      const closeFiles = kernel.meshFileBodies.open(modelId)
+      this.meshFilesOpen?.close()
+      this.meshFilesTried.clear()
+      const closeModel = kernel.setOpenModel(modelId)
+      this.meshFilesOpen = { modelId, close: () => { closeFiles(); closeModel() } }
+    }
+    const opened = this.meshFilesOpen
+    const current = () => !this.disposed && this.meshFilesOpen === opened
+    const port = this.references?.meshFile
+    const wanted = kernel.meshFileDigestsOf(elements).filter((d) => !kernel.meshFileBodies.has(modelId, d) && !this.meshFilesTried.has(d))
+    if (wanted.length === 0) return
+    for (const d of wanted) this.meshFilesTried.add(d)
+    const asking = new Set(wanted)
+    const store = {
+      get: async (digest: string): Promise<Uint8Array | null> => {
+        // Retry a missing file only on a new branch or a new session.
+        if (!current() || !port || !asking.has(digest)) return null
+        const answer = await port({ digest })
+        const bytes = answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null
+        // The page may have switched away and back while this file was on its way.
+        return current() ? bytes : null
+      },
+    }
+    void kernel.loadMeshFiles(model, store).then(
+      ({ loaded, missing: all }) => {
+        if (!current()) return
+        const missing = all.filter((m) => asking.has(m.digest))
+        if (loaded > 0) void this.redrawShaped()
+        if (missing.length > 0) {
+          console.error('[model-session] mesh files missing', missing)
+          this.events.onActivity(`${missing.length === 1 ? '1 imported shape' : `${missing.length} imported shapes`} couldn't be loaded (${missing[0]?.why ?? 'missing'}), so ${missing.length === 1 ? 'its parts are' : 'their parts are'} not drawn.`)
+        }
+      },
+      (err: unknown) => { if (current()) console.error('[model-session] mesh files failed to load', err) },
+    )
+  }
+
+  /** Whether the model has a record of this 3D file, a part's detailed look. */
+  private keepsLook(digest: string): boolean {
+    return this.references?.meshFile !== undefined && this.accepted !== null && this.kernel !== null && this.kernel.visualFileNamed(this.accepted.elements, digest) !== null
+  }
+
+  /** That file. The viewer asks when somebody comes near. */
+  private async keptLook(digest: string): Promise<Uint8Array | null> {
+    const port = this.references?.meshFile
+    if (!port || !this.keepsLook(digest)) return null
+    const answer = await port({ digest })
+    if (!answer.ok) throw new Error(`the server answered ${answer.status}`)
+    return new Uint8Array(await answer.arrayBuffer())
+  }
+
+  private readonly meshFilesTried = new Set<string>()
+  /** The model this session holds mesh files for, let go when the session ends. */
+  private meshFilesOpen: { readonly modelId: string; readonly close: () => void } | null = null
+
   private redraw() {
     if (!this.accepted || !this.view) return
+    this.loadMeshFiles(this.accepted)
     const shown = this.preview ?? this.view
     if (!this.is2dDrawingActive) {
       this.viewer?.setAuthored(this.accepted, shown)
     }
+    this.firstContentReady()
     this.events.onModel(this.accepted, shown, this.changedSinceLastModel(shown))
     if (this.selectedId) {
       const element = (this.preview ?? this.view).elements[this.selectedId]
@@ -1615,7 +2015,7 @@ export class ModelSession {
    * when they can't be known (onModel then reports null until the edit is answered).
    */
   private sendToClient(client: SyncClient, command: Command, changed?: readonly ElementId[] | null): ReturnType<SyncClient['submit']> {
-    if (this.capabilities?.requireWriteGrant) {
+    if (this.capabilities?.requireWriteGrant || this.copyCanWrite === false) {
       const reason = this.editPausedReason()
       if (reason) return { ok: false, error: { code: 'forbidden', message: reason, elementIds: [] } }
     }
@@ -1632,6 +2032,12 @@ export class ModelSession {
       if (res.ok) {
         this.predictedIds.set(res.request.idempotencyKey, ids)
         this.sentKeys.add(res.request.idempotencyKey)
+        if (this.hearNext) {
+          const { hearer, early } = this.hearNext
+          const answer = early.get(res.request.idempotencyKey)
+          if (answer === undefined) this.hearing.set(res.request.idempotencyKey, hearer)
+          else hearer.hear(answer)
+        }
       } else if (
         res.error.code === 'forbidden' &&
         /Strict provenance enforcement refused/i.test(res.error.message) &&
@@ -1693,7 +2099,33 @@ export class ModelSession {
 
   // ------------------------------------------------------------ selection
 
-  async selectAt(clientX: number, clientY: number): Promise<Pick | null> {
+  /** Select what is under the pointer; null when nothing is there. Reading a linked model can fail: that is said, and the answer is undefined. */
+  async selectAt(clientX: number, clientY: number): Promise<ViewerPick | null | undefined> {
+    try {
+      return await this.pickAndSelect(clientX, clientY)
+    } catch (err) {
+      console.error('[ModelSession] selecting at the pointer failed', err)
+      if (!this.disposed) this.events.onActivity("Couldn't select that. Click it again; if it keeps happening, reload the page.")
+      return undefined
+    }
+  }
+
+  /** Mark `pick` in the viewer. When a linked model can't be repainted, select nothing, so Properties and Delete don't act on what was selected before. */
+  private async markSelected(pick: ViewerPick | null, token: number): Promise<void> {
+    try {
+      await this.viewer?.select(pick)
+    } catch (err) {
+      if (!this.disposed && token === this.selectionToken) {
+        this.selectedId = null
+        this.setGroup(null)
+        this.viewer?.select(null).catch((again: unknown) => console.error('[ModelSession] clearing the selection failed', again))
+        this.events.onSelection(null)
+      }
+      throw err
+    }
+  }
+
+  private async pickAndSelect(clientX: number, clientY: number): Promise<ViewerPick | null | undefined> {
     this.flushNudge()
     if (!this.viewer) return null
     const cycled = this.planPick
@@ -1720,8 +2152,21 @@ export class ModelSession {
         return { source: 'native', elementId: hit.elementId, point: hit.point }
       }
     }
+    // Take the ticket before the worker read. A slow first click must never
+    // replace a newer selection or open its context menu on the wrong object.
+    const token = ++this.selectionToken
+    const viewer = this.viewer
+    const stale = () => this.disposed || viewer !== this.viewer || token !== this.selectionToken
+    let rawPick: ViewerPick | null
+    try {
+      rawPick = await viewer.pick(clientX, clientY)
+    } catch (err) {
+      if (stale()) return undefined
+      throw err
+    }
+    if (stale()) return undefined
+    // Only now: a pick that fails leaves the selection as it was.
     this.setGroup(null)
-    const rawPick = await this.viewer.pick(clientX, clientY)
     const selLocks = getSelectionLocks()
     const pick =
       rawPick === null
@@ -1733,8 +2178,8 @@ export class ModelSession {
           : selLocks.links
             ? rawPick
             : null
-    await this.viewer.select(pick)
-    const token = ++this.selectionToken
+    await this.markSelected(pick, token)
+    if (stale()) return undefined
     this.selectedId = pick?.source === 'native' ? pick.elementId : null
     if (!pick) {
       this.events.onSelection(null)
@@ -1750,22 +2195,33 @@ export class ModelSession {
     const hasRevit = !!(ref?.parametersSource && this.revitParametersUrl)
     if (pick.source === 'marker') {
       const unplaced = this.unplaced.get(pick.referenceId)?.get(pick.markerId) ?? null
-      const base = { kind: 'reference', referenceLabel, properties: null, problem: null, unplaced } as const
+      const base = { kind: 'reference', referenceLabel, referenceId: pick.referenceId, globalId: null, properties: null, problem: null, unplaced } as const
       this.events.onSelection({ ...base, revit: hasRevit && unplaced ? { status: 'loading' } : null })
       if (ref && unplaced) void this.loadRevit(ref, { elementId: unplaced.elementId }, token, (revit) => this.events.onSelection({ ...base, revit }))
       return pick
     }
     let properties: ReferenceItemProperties | null = null
     let problem: string | null = null
+    let authoringTool: string | null = null
     try {
       properties = await this.viewer.referenceProperties(pick.referenceId, pick.localId)
     } catch (err) {
       console.error('[ModelSession] reading linked element properties failed', { referenceId: pick.referenceId, localId: pick.localId, err })
       problem = "This element's properties couldn't be read. Select it again; if it keeps happening, reload the page."
     }
-    if (token !== this.selectionToken) return pick
-    const base = { kind: 'reference', referenceLabel, properties, problem, unplaced: null } as const
+    if (stale()) return undefined
+    // Older viewers need not provide authoring metadata. A failed hint must
+    // not hide the element's attributes, GlobalId or linked Revit parameters.
+    if (properties && !properties.groups.length && !hasRevit) {
+      try {
+        authoringTool = await viewer.referenceAuthoringTool?.(pick.referenceId) ?? null
+      } catch {
+        authoringTool = null
+      }
+      if (stale()) return undefined
+    }
     const globalId = properties?.attributes.find((a) => a.name === 'GlobalId')?.value ?? null
+    const base = { kind: 'reference', referenceLabel, referenceId: pick.referenceId, globalId, properties, problem, unplaced: null, authoringTool } as const
     if (!hasRevit || !ref || !properties) {
       this.events.onSelection({ ...base, revit: null })
     } else if (!globalId) {
@@ -1779,11 +2235,11 @@ export class ModelSession {
 
   async clearSelection(): Promise<void> {
     this.flushNudge()
-    this.selectionToken += 1
+    const token = ++this.selectionToken
     this.selectedId = null
     this.setGroup(null)
-    await this.viewer?.select(null)
-    this.events.onSelection(null)
+    await this.markSelected(null, token)
+    if (!this.disposed && token === this.selectionToken) this.events.onSelection(null)
   }
 
   // ------------------------------------------------------------ hover, Tab to select more, groups
@@ -1796,9 +2252,10 @@ export class ModelSession {
   /** Select a set of elements as one group (a run, branch or system, or a box selection). */
   async selectGroup(scope: SelectionScopeKind | 'box', ids: readonly string[], anchorId: string | null): Promise<void> {
     this.flushNudge()
-    this.selectionToken += 1
+    const token = ++this.selectionToken
     this.selectedId = null
-    await this.viewer?.select(null)
+    await this.markSelected(null, token)
+    if (this.disposed || token !== this.selectionToken) return
     this.setGroup(ids)
     this.clearHover()
     this.events.onSelection(this.groupIds ? { kind: 'group', scope, ids: this.groupIds, anchorId } : null)
@@ -1956,10 +2413,11 @@ export class ModelSession {
       return
     }
     this.setGroup(null)
-    this.selectionToken += 1
+    const token = ++this.selectionToken
     const element = id ? this.view?.elements[id] : undefined
-    this.selectedId = element ? element.id : null
     await this.viewer?.selectElement(element ? element.id : null)
+    if (this.disposed || token !== this.selectionToken) return
+    this.selectedId = element ? element.id : null
     this.events.onSelection(element ? { kind: 'authored', element } : null)
   }
 
@@ -2038,7 +2496,7 @@ export class ModelSession {
     const engine = (this.pressureEngine ??= new airPack.PressureEngine())
     const pressure = summary.systemIds.map((sid) => {
       const report = engine.report(view, sid)
-      return { system: report?.systemName ?? sid, espInWc: report?.calculable ? report.requiredEspInWc : null, reason: report && !report.calculable ? (report.reason ?? null) : null }
+      return { system: report?.systemName ?? sid, espInWc: report?.calculable && report.hasFan ? report.requiredEspInWc : null, reason: report && !report.calculable ? (report.reason ?? null) : null }
     })
     return { summary, pressure }
   }
@@ -2062,30 +2520,43 @@ export class ModelSession {
   }
 
   private async finishBoxSelect(ids: readonly string[], mode: 'window' | 'crossing'): Promise<string> {
-    if (ids.length === 0) {
-      await this.clearSelection()
-      return mode === 'window' ? 'Nothing lies fully inside the box. Drag right to left to pick what it touches.' : 'The box touches nothing of the kinds selected in Filter.'
+    try {
+      if (ids.length === 0) await this.clearSelection()
+      else await this.selectGroup('box', ids, null)
+    } catch (err) {
+      console.error('[ModelSession] box select failed', err)
+      return this.refusedWith("Couldn't select what is in the box. Drag it again; if it keeps happening, reload the page.")
     }
-    await this.selectGroup('box', ids, null)
+    if (ids.length === 0) return mode === 'window' ? 'Nothing lies fully inside the box. Drag right to left to pick what it touches.' : 'The box touches nothing of the kinds selected in Filter.'
     return `${ids.length} selected (${mode === 'window' ? 'fully inside' : 'touching'} the box).`
   }
 
-  /** Move every movable piece of the group by `delta` (plan mm) and `dzMm` up (parts only; runs change height with Change height) in one edit. */
+  /** Move every movable piece of the group by `delta` (plan mm) or `dzMm` up in one edit: parts change height, and selected runs go up or down with them while plumb runs they meet stretch (#1377). */
   moveGroupBy(ids: readonly string[], delta: Vec2, dzMm = 0): string | null {
     const view = this.view
     if (!view) return "Live editing isn't connected, so nothing can be moved."
     const paused = this.refusePaused()
     if (paused) return paused
     const move = moveCommandFor(view, ids, delta, dzMm)
-    return typeof move === 'string' ? move : this.submit(move)
+    if (typeof move === 'string') return move
+    const notice = delta.x !== 0 || delta.y !== 0 ? leftBehindNotice(view, move.ids) : null
+    const refused = this.submit(move)
+    if (refused === null && notice) toast.info(notice)
+    return refused
   }
 
   /** Resize or reshape what is selected (one piece, or every routed piece of a group) in one edit, with transitions where neighbours keep their size. */
-  resizeGroup(ids: readonly string[], size: RunSize, transition?: FittingChoice): string | null {
+  resizeGroup(ids: readonly string[], size: SelectionSize, transition?: FittingChoice): string | null {
     const view = this.view
     if (!view) return "Live editing isn't connected, so nothing can be resized."
     const req = resizeRequestFor(view, ids, size, newElementId('rs'), transition)
     return req.ok ? this.submit(req.command) : req.reason
+  }
+
+  /** Show `reason` as a refusal (the hint line's warning) and hand it back. */
+  private refusedWith(reason: string): string {
+    if (!this.disposed) this.events.onRefused?.(reason)
+    return reason
   }
 
   // ------------------------------------------------------------ split
@@ -2464,6 +2935,10 @@ export class ModelSession {
     // Up and down (Shift, or from a low view) lands on whole inches (or 1 mm when Free).
     const zStep = stepMm <= 0 ? 0 : Math.min(stepMm, MM_PER_IN)
     const snapped = { x: plan.x, y: plan.y, z: snapToIncrement(raw.z, zStep) }
+    if (snapped.z === 0 && !freeOverride) {
+      const member = snapMemberMove({ model: view, ids: group.ids, grabbedId: d.id, delta: { x: raw.x, y: raw.y }, toleranceMm: MEMBER_SNAP_MM })
+      if (member.snap) Object.assign(snapped, member.delta)
+    }
     if (Math.hypot(snapped.x, snapped.y, snapped.z) < 1) {
       d.delta = null
       this.clearRoutePreview()
@@ -2574,7 +3049,10 @@ export class ModelSession {
     this.nudge = null
     this.preview = null
     this.previewChangedIds = null
+    const view = this.view
+    const notice = view && n.command.type === 'move_elements' && (n.delta.x !== 0 || n.delta.y !== 0) ? leftBehindNotice(view, n.command.ids) : null
     const refused = this.submit(n.command)
+    if (refused === null && notice) toast.info(notice)
     this.redraw()
     return refused
   }
@@ -2697,6 +3175,47 @@ export class ModelSession {
     return { s: limit.accepted, limited, reason: limit.binding ? (limit.binding.code === 'locked' ? limit.binding.message : operatorMessage(limit.binding.code)) : null }
   }
 
+  /** This person may ask their assistant for changes here: they can edit, and the server passes requests on. */
+  mayAsk(): boolean {
+    return this.client?.servesAsks() === true && this.copyCanWrite !== false
+  }
+
+  /** Where they walk and what they look at, for their assistant. Undefined when they aren't walking. */
+  askPlace(): AskPlace | undefined {
+    const place = this.viewer?.walkPlace()
+    if (!place) return undefined
+    let level: { readonly name: string; readonly elevationMm: number } | undefined
+    for (const l of elementsOfKind(this.client?.confirmedModel()?.elements ?? {}, 'level')) {
+      if (l.elevationMm <= place.at.z + ON_FLOOR_MM && (!level || l.elevationMm > level.elevationMm)) level = l
+    }
+    return { at: place.at, ...(place.toward ? { toward: place.toward } : {}), ...(level ? { level: level.name } : {}), facing: place.elementId ? [place.elementId] : [] }
+  }
+
+  /** Something they could ask for there. */
+  askExample(place: AskPlace | undefined): string {
+    const facing = place?.facing[0]
+    return askExample(place !== undefined, facing === undefined ? undefined : this.client?.confirmedModel()?.elements[facing]?.kind)
+  }
+
+  private proposedAsked = 0
+
+  /** Show what people in the meeting have to approve, see-through in the building. Nothing of it is in the model. */
+  async showProposed(changes: readonly AskChange[]): Promise<Readonly<Record<string, Shown>>> {
+    const asked = ++this.proposedAsked
+    if (changes.length === 0) {
+      this.viewer?.setProposed(null)
+      return {}
+    }
+    const { proposedSolids } = await import('./meet/proposed')
+    const model = this.client?.confirmedModel()
+    // Something newer to show, or nothing to show it in.
+    if (asked !== this.proposedAsked || !this.viewer || !model) return {}
+    const drawn = await proposedSolids(model, changes, () => asked === this.proposedAsked)
+    if (!drawn || asked !== this.proposedAsked) return {}
+    this.viewer?.setProposed(drawn)
+    return drawn.shown
+  }
+
   /** Tell everyone what you're doing (e.g. editing a note, which others then can't open). Never a model edit. */
   publishActivity(activity: Presence['activity']) {
     this.client?.publishPresence(activity)
@@ -2751,6 +3270,32 @@ export class ModelSession {
     })
   }
 
+  /** For when no answer can come any more. */
+  /** Keep undo on the last saved edit while a change waits for the next paint.
+   * A reset or disconnect also cancels the callback's right to submit. */
+  reservePendingEdit() {
+    const token = Symbol('queued edit')
+    this.queuedEdits.add(token)
+    return {
+      active: () => this.queuedEdits.has(token),
+      release: () => { this.queuedEdits.delete(token) },
+    }
+  }
+
+  private answerAll(refused: string) {
+    this.queuedEdits.clear()
+    const waiting = [...this.hearing.values()]
+    this.hearing.clear()
+    for (const { hear } of waiting) hear(refused)
+  }
+
+  private tellHearer(key: string, refused: string | null) {
+    const listener = this.hearing.get(key)
+    this.hearing.delete(key)
+    listener?.hear(refused)
+    this.hearNext?.early.set(key, refused)
+  }
+
   private settleOutcome(request: CommandRequest, outcome: CommitOutcome, recovered = false) {
     const sentHere = this.sentKeys.delete(request.idempotencyKey)
     const mine = request.actor.id === this.actor.id && (sentHere || request.clientSessionId === this.client?.clientSessionId)
@@ -2778,13 +3323,21 @@ export class ModelSession {
         outcome.error.code === 'locked' ||
         (outcome.error.code === 'invalid_value' && outcome.error.message.trim().length > 0)
       const message = notUnderstood || kernelWords ? outcome.error.message : operatorMessage(outcome.error.code)
-      this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
-      this.events.onRefused?.(message)
+      // One that isn't known as sent yet is the one being sent now.
+      const hearer = this.hearing.get(request.idempotencyKey) ?? (sentHere ? undefined : this.hearNext?.hearer)
+      if (!hearer?.tells) {
+        this.events.onActivity(recovered ? `Your change wasn’t saved to ${copyName}.` : notUnderstood ? message : `Your change wasn't saved. ${message}`)
+        this.events.onRefused?.(message)
+      }
       this.emitUndoState()
+      this.tellHearer(request.idempotencyKey, message)
       return
     }
+    this.tellHearer(request.idempotencyKey, null)
     if (!mine) return
     if (recovered) this.events.onActivity(`Saved to ${copyName} at revision ${outcome.revision}.`)
+    // A shortcut must never re-enable unattended work. Change the rule explicitly on Main.
+    if (request.command.type === 'batch_edits' && request.command.commands.some(step => step.type === 'set_branch_approvals')) return
     // Views/sheets edits are on the document undo stack already (taken when sent).
     if (this.kernel && isDocumentCommand(this.kernel, request.command)) return
     if (undo?.direction === 'undo') this.redoStack.push({ revision: outcome.revision, label: undo.label, seq: ++this.undoSeq })
@@ -2826,6 +3379,7 @@ export class ModelSession {
 
   /** Undo the person's latest saved change; the model refuses (and says why) if someone has changed it since. */
   undo(): string | null {
+    if (this.queuedEdits.size || this.hearNext || this.hearing.size) return STILL_SAVING
     if (this.newestUndo()?.kind === 'document') {
       const res = this.undoDocumentEdit()
       this.emitUndoState()
@@ -2840,6 +3394,7 @@ export class ModelSession {
   }
 
   redo(): string | null {
+    if (this.queuedEdits.size || this.hearNext || this.hearing.size) return STILL_SAVING
     if (this.newestRedo()?.kind === 'document') {
       const res = this.redoDocumentEdit()
       this.emitUndoState()
@@ -3045,13 +3600,27 @@ export class ModelSession {
     }
     const linkedCandidates = this.linkedNear(target.levelId, target.raw)
     const wallHit =
-      !this.shiftHeld && !target.planeId && this.view && kernel.isWallFaceMountable(spec.definition)
-        ? nearestPlacementFace(this.view, target.levelId, target.raw, linkedCandidates)
+      !this.shiftHeld && !target.planeId && this.view && kernel.snapsToWall(spec.typeId, spec.definition)
+        ? placementFaceAt(this.view, target.levelId, target.raw, linkedCandidates, undefined, undefined, target.offsetMm)
         : null
+    if (typeof wallHit === 'string') {
+      this.viewer?.setGhost(null)
+      this.pendingPlacement = null
+      return wallHit
+    }
     const snapped = wallHit
       ? { point: wallHit.position, kind: 'reference' as const, label: wallHit.label }
       : snapPoint(target.raw, this.snapTargetsFor(target.levelId, []), target.reference, this.workFrame ?? undefined, linkedCandidates, this.effectiveSnapMm())
     const placementRot = wallHit?.rotationDeg ?? spec.rotationDeg
+    const hosted = wallHit
+      ? { host: wallHit.host, curbMm: 0 }
+      : !target.planeId && onSurface && hit
+        ? hostForPlacement(hit, spec.heightMm, spec.definition.category, (id) => standsOnRow(this.view?.elements[id]) !== null, (ref) => this.referenceLabels.get(ref) ?? 'Linked model')
+        : null
+    // Snapping moves the point after the pick, and a pitched roof or a ramp is another height there.
+    const hostTop = this.view && hosted?.host.kind === 'slab' ? hostTopMm(this.view, hosted.host, snapped.point) : null
+    const levelMm = this.levelElevation(target.levelId)
+    const offsetMm = hosted && hostTop !== null && levelMm !== null ? hostTop + hosted.curbMm - levelMm : target.offsetMm
     const type: PartTypeElement = { id: kernel.asElementId(spec.typeId), kind: 'part_type', version: 0, authoredRev: {}, definition: spec.definition }
     const part: PartInstance = {
       id: kernel.asElementId('placement-preview'),
@@ -3061,19 +3630,14 @@ export class ModelSession {
       typeId: type.id,
       levelId: kernel.asElementId(target.levelId),
       position: snapped.point,
-      offsetMm: target.offsetMm,
+      offsetMm,
       rotationDeg: placementRot,
       mark: '',
       values: {},
       ...(wallHit ? { host: wallHit.host } : {}),
     }
     this.ghostFor(part, type, this.levelElevation(target.levelId) ?? elevation)
-    const hosted = wallHit
-      ? { host: wallHit.host, curbMm: 0 }
-      : !target.planeId && onSurface && hit
-        ? hostForPlacement(hit, spec.heightMm, spec.definition.category, (id) => this.view?.elements[id]?.kind === 'slab', (ref) => this.referenceLabels.get(ref) ?? 'Linked model')
-        : null
-    this.pendingPlacement = { position: snapped.point, levelId: target.levelId, offsetMm: target.offsetMm, rotationDeg: placementRot, hosted, ...(target.planeId ? { planeId: target.planeId } : {}) }
+    this.pendingPlacement = { position: snapped.point, levelId: target.levelId, offsetMm, rotationDeg: placementRot, hosted, ...(target.planeId ? { planeId: target.planeId } : {}) }
     return `${wallHit ? `${target.where}, flush on wall face` : target.where}${!wallHit && hosted ? `, standing on ${this.hostLabel(hosted.host)}` : ''} (${snapHint(snapped).toLowerCase()}). Click to place, R or Space to rotate, L to lock the work plane, Esc to stop.`
   }
 
@@ -3095,7 +3659,7 @@ export class ModelSession {
   }
 
   private hostLabel(host: PartHost): string {
-    if (host.kind === 'slab') return 'the slab'
+    if (host.kind === 'slab') return `the ${standsOnWord(this.view?.elements[host.elementId])}`
     if (host.kind === 'linked') return host.name
     if (host.kind === 'linked_wall_face') return host.globalId
     return this.view ? hostName(this.view, host) : host.elementId
@@ -4019,15 +4583,17 @@ export class ModelSession {
     const view = this.view
     const kernel = this.kernel
     if (!r || !view || !kernel) return { mustLeaveAlongIncoming: false }
-    if (r.points.length >= 2) {
-      const a = r.points[r.points.length - 2]!
-      const b = r.points[r.points.length - 1]!
+    const last = r.points.at(-1)
+    const beforeLast = r.points.at(-2)
+    if (last && beforeLast) {
+      const a = beforeLast
+      const b = last
       if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
-    if (r.points.length === 1 && r.from) {
+    if (last && r.from) {
       const a = r.from.point
-      const b = r.points[0]!
+      const b = last
       if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
@@ -4060,9 +4626,7 @@ export class ModelSession {
         const info = kernel.portInfo(view.elements, { elementId: ep.elementId as ElementId, port: ep.port })
         if (!info || isVerticalDirection(info.direction)) return { mustLeaveAlongIncoming: false }
         const sameSz = !info.size || kernel.sameSize(info.size, spec.size)
-        const protocol = this.client?.serverProtocolOf()
-        const everyRun = protocol ? protocol.features.includes(ROUTING_PLUS_EVERY_RUN_FEATURE) : true
-        const canTurnAtEnd = el?.kind === 'run_segment' && sameSz && everyRun
+        const canTurnAtEnd = el?.kind === 'run_segment' && sameSz && this.supportsTurnAtStart()
         return { incomingDir: { x: info.direction.x, y: info.direction.y }, mustLeaveAlongIncoming: !canTurnAtEnd }
       }
     }
@@ -4123,7 +4687,12 @@ export class ModelSession {
   /** The final point a free click lands on: an axis from the previous point (X, Y, 45°, or Z up and down), else the grid, the parts or the architect's model. */
   private routePoint(clientX: number, clientY: number, spec: RouteSpec): (Vec2 & { elevationMm?: number }) | null {
     const pts = this.routePoints(clientX, clientY, spec)
-    return pts && pts.length > 0 ? pts[pts.length - 1]! : null
+    return pts?.at(-1) ?? null
+  }
+
+  private supportsTurnAtStart(): boolean {
+    const protocol = this.client?.serverProtocolOf()
+    return protocol ? protocol.features.includes(ROUTING_PLUS_EVERY_RUN_FEATURE) : true
   }
 
   /** The route_run command for what is drawn so far, plus the pointer's point(s) or target. */
@@ -4137,7 +4706,7 @@ export class ModelSession {
     const r = this.routing
     const from = r?.from ?? null
     const drawn = [...(r?.points ?? [])]
-    const extras = extra === null ? [] : Array.isArray(extra) ? extra : [extra]
+    const extras = extra === null ? [] : isReadonlyArray(extra) ? extra : [extra]
     for (const pt of extras) {
       // A vertical step stays at the last point's plan position: it is a rise or drop there.
       if (pt.elevationMm !== undefined) {
@@ -4152,6 +4721,7 @@ export class ModelSession {
     }
     let elevationMm = r?.startElevationMm ?? spec.elevationMm
     let effectiveDrawn = drawn
+    const everyRun = this.supportsTurnAtStart()
     let verticalZExtension = false
     if (from?.endpoint.kind === 'run_end' && from.verticalEnd) {
       const resolved = resolveVerticalOpenEndRoute(
@@ -4164,7 +4734,11 @@ export class ModelSession {
         drawn,
         this.minStraight(),
       )
-      elevationMm = resolved.elevationMm
+      // An eligible '+' starts at the open end itself. A deliberate Z
+      // extension and the kernel-checked setback fallback still use the stub solver.
+      if (resolved.extendedAlongZ || !everyRun || opts?.turnAtStart === false || elevationMm !== from.verticalEnd.z) {
+        elevationMm = resolved.elevationMm
+      }
       effectiveDrawn = resolved.points
       verticalZExtension = resolved.extendedAlongZ
     } else if (from?.endpoint.kind === 'run_branch' && from.endpoint.face && from.verticalEnd) {
@@ -4186,8 +4760,6 @@ export class ModelSession {
     }
     const points = [...(from?.endpoint.kind === 'run_branch' ? [from.point] : []), ...effectiveDrawn]
     if (to?.endpoint.kind === 'run_branch') points.push(to.point)
-    const protocol = this.client?.serverProtocolOf()
-    const everyRun = protocol ? protocol.features.includes(ROUTING_PLUS_EVERY_RUN_FEATURE) : true
     const continued = from?.systemId ?? to?.systemId ?? null
     const continuedSystem = continued ? this.view?.elements[continued] : undefined
     const system = continuedSystem?.kind === 'mep_system' ? { id: continuedSystem.id, kind: continuedSystem.systemKind } : spec.system
@@ -4339,6 +4911,18 @@ export class ModelSession {
     if (res.ok) return { ok: true, res, command, worked: false, auto: null }
 
     const r = this.routing
+    // If the existing straight cannot fit a bend, keep the former extension
+    // available. Preview and commit use the very same validated command.
+    if (r?.from?.verticalEnd && res.error.code === 'min_straight_length') {
+      const run = rigidRunOf(command)
+      if (run?.turnAtStart && run.elevationMm === r.from.verticalEnd.z) {
+        const withStub = this.routeCommand(spec, extra, target, idPrefix, { turnAtStart: false })
+        if (withStub) {
+          const retry = this.decideLikeServer(kernel, evalView, withStub)
+          if (retry.ok) return { ok: true, res: retry, command: withStub, worked: false, auto: null }
+        }
+      }
+    }
     let joined: ReturnType<KernelModule['executeCommand']> | null = null
     if (target) {
       const auto = this.autoConnectFor(target, idPrefix)
@@ -4453,7 +5037,7 @@ export class ModelSession {
       return `${solved.res.error.message}.${joinedErr ? ` Connecting the two ends another way didn't fit either: ${joinedErr}.` : ''}`
     }
     const { res, worked, auto } = solved
-    const lastPt = points && points.length > 0 ? points[points.length - 1]! : null
+    const lastPt = points?.at(-1) ?? null
     this.preview = res.model
     this.previewChangedIds = res.changedIds
     if (!this.is2dDrawingActive) {
@@ -4464,7 +5048,11 @@ export class ModelSession {
         this.showRouteFallbackGhost(spec, lastPt, target)
       }
     }
-    const what = `${this.routeSummary(res.model, res.changedIds)} at ${feetInches(lastPt?.elevationMm ?? this.currentRouteElevation(spec))}`
+    // A short riser can require a setback. Report the actual preview height
+    // until the user supplies a later rise or drop.
+    const base = this.routing?.from?.verticalEnd && !this.routing.points.some(p => p.elevationMm !== undefined)
+      ? rigidRunOf(solved.command)?.elevationMm : undefined
+    const what = `${this.routeSummary(res.model, res.changedIds)} at ${feetInches(lastPt?.elevationMm ?? base ?? this.currentRouteElevation(spec))}`
     const readout = this.routeReadout(res.model, res.changedIds)
     const tail = readout ? ` ${readout}.` : ''
     const checks = this.checkRoute(res.model, res.changedIds)
@@ -4592,14 +5180,16 @@ export class ModelSession {
     const info = kernel.portInfo(view.elements, { elementId: el.id, port })
     const label = `the open end of the ${kernel.runLabel(view.elements, el)}`
     if (info && isVerticalDirection(info.direction)) {
-      const stubElev = verticalStubElevationMm(info.position.z, info.direction.z, spec.size)
+      const endpoint = { kind: 'run_end', elementId: el.id, port } as const
+      const direct = this.supportsTurnAtStart() && kernel.allowsTurnAtStart(view, { from: endpoint, points: [], turnAtStart: true })
+        && !kernel.hasSides(spec.size) && (!info.size || kernel.sameSize(info.size, spec.size))
       return {
-        endpoint: { kind: 'run_end', elementId: el.id, port },
+        endpoint,
         point: { x: info.position.x, y: info.position.y },
         label,
         systemId: el.systemId,
         join: { kind: 'run_end', elementId: el.id, port },
-        elevationMm: stubElev,
+        elevationMm: direct ? info.position.z : verticalStubElevationMm(info.position.z, info.direction.z, spec.size),
         verticalEnd: { z: info.position.z, dirZ: info.direction.z },
       }
     }
@@ -4876,9 +5466,17 @@ export class ModelSession {
     if (!prev || !pointer) return 'Draw towards the obstacle first, so the leg it is in the way of is known.'
     const ahead = this.routePoint(pointer.x, pointer.y, spec)
     if (!ahead || ahead.elevationMm !== undefined) return 'Offsets go around obstacles on a level leg; this leg is going up or down.'
-    const pick = await viewer.pick(clientX, clientY)
+    let pick: ViewerPick | null
+    let box: Awaited<ReturnType<typeof viewer.pickBoxMm>> = null
+    try {
+      pick = await viewer.pick(clientX, clientY)
+      if (pick) box = await viewer.pickBoxMm(pick)
+    } catch (err) {
+      console.error('[ModelSession] picking what to offset around failed', err)
+      if (this.routing !== r) return 'The route was closed before the offset was added.'
+      return this.refusedWith("Couldn't read what you clicked, so no offset was added. Choose Offset around and click it again.")
+    }
     if (!pick) return 'Nothing was picked. Click the beam, pipe or wall in the way.'
-    const box = await viewer.pickBoxMm(pick)
     const floor = this.levelElevation(spec.levelId)
     if (!box || floor === null) return "That element's size couldn't be read, so the route can't go around it automatically. Add the rise with Z instead."
     const dx = ahead.x - prev.x
@@ -5047,12 +5645,14 @@ export class ModelSession {
         return { id, label: el ? describeElement(view, el) : id }
       })
     const cut = kernel.executeCommand(view, { type: 'delete_elements', ids: [...ids], policy: 'disconnect' })
+    const all = cut.ok && dependents.length > 0 ? kernel.executeCommand(view, { type: 'delete_elements', ids: [...ids], policy: 'cascade' }) : null
+    const canTakeAll = all?.ok === true && dependents.every((d) => !all.model.elements[d.id])
     const runLinks = ids.reduce((n, id) => {
       const el = view.elements[id]
       return n + (el ? kernel.linksOf(el).filter(([, link]) => !ids.includes(link.elementId)).length : 0)
     }, 0)
     const connections = runLinks + ids.reduce((n, id) => n + view.connections.filter((c) => c.a.elementId === id || c.b.elementId === id).length, 0)
-    return { kind: 'dependents', dependents: cut.ok ? [] : dependents, connections, message: res.error.message, ...(cut.ok && dependents.length > 0 ? { unlinked: dependents } : {}) }
+    return { kind: 'dependents', dependents: cut.ok ? [] : dependents, connections, message: res.error.message, ...(cut.ok && dependents.length > 0 ? { unlinked: dependents } : {}), ...(canTakeAll ? { canTakeAll } : {}) }
   }
 
   deleteElements(ids: readonly string[], policy: 'refuse' | 'disconnect' | 'cascade'): string | null {
@@ -5153,14 +5753,40 @@ export class ModelSession {
     return this.submitCommand({ type: 'save_part_types', label: `Save ${kernel.partGroupName(definition)}`, types }, `Save ${kernel.partGroupName(definition)}`)
   }
 
-  submitCommand(command: Command, undoLabel?: string): string | null {
+  /**
+   * `submitCommand` for something that must not be lost: answers once the
+   * model server has, null when it is saved, else why it was refused.
+   * `tells`: the caller shows that reason, so it isn't shown here as well.
+   */
+  submitAndHear(command: Command, undoLabel?: string, { tells = false }: { readonly tells?: boolean } = {}): Promise<string | null> {
+    return new Promise((hear) => {
+      const refused = this.submitListening(command, undoLabel, hear, tells)
+      if (refused !== null) hear(refused)
+    })
+  }
+
+  /** Callers with their own status display report the outcome themselves. */
+  submitCommand(command: Command, undoLabel?: string, settled?: Settled): string | null {
+    return this.submitListening(command, undoLabel, settled, true)
+  }
+
+  private submitListening(command: Command, undoLabel: string | undefined, hear: Settled | undefined, tells: boolean): string | null {
     const kernel = this.kernel
     const client = this.client
     if (!client || !kernel) return "Live editing isn't connected, so changes can't be saved."
     const before = client.view()
     const predicted = before ? this.decideLikeServer(kernel, before, command) : null
-    const res = this.sendToClient(client, command, predicted?.ok ? touchedIds(predicted.changedIds, predicted) : null)
+    const previous = this.hearNext
+    this.hearNext = hear ? { hearer: { hear, tells }, early: new Map() } : null
+    let res: ReturnType<SyncClient['submit']>
+    try {
+      res = this.sendToClient(client, command, predicted?.ok ? touchedIds(predicted.changedIds, predicted) : null)
+    } finally {
+      this.hearNext = previous
+    }
     if (!res.ok) return res.error.message
+    // A change of type that left values out says which, as the agent hears.
+    if (command.type === 'set_part_type' && predicted?.ok && predicted.summary && predicted.summary.length > 1) this.events.onActivity(`${predicted.summary.join('. ')}.`)
     if (before && predicted?.ok && isDocumentCommand(kernel, command) && command.type !== 'restore_document_elements') {
       const entry: DocumentUndo = { label: undoLabel ?? 'last change', seq: ++this.undoSeq, before: {}, after: {} }
       for (const id of predicted.changedIds) {
@@ -5293,10 +5919,15 @@ export class ModelSession {
     if (this.disposed) return
     this.disposed = true
     this.abortInFlightReferences()
+    for (const request of this.unplacedReads.values()) request.abort()
+    this.unplacedReads.clear()
     this.clickHandler = null
     this.container.classList.remove(CLICK_TAKEN_CLASS)
     this.closeLine()
     this.viewer?.dispose()
+    this.walkPeople?.dispose()
+    this.meshFilesOpen?.close()
+    this.meshFilesOpen = null
   }
 }
 

@@ -35,6 +35,55 @@ describe('camera placement gate', () => {
     expect(placing.inFlight).toBe(false)
   })
 
+  it('a cancelled saved-view download cannot block remembering the new 3D camera', () => {
+    const placing = new CameraPlacement()
+    const saved = placing.startView()
+    expect(placing.inFlight).toBe(true)
+    saved.cancel()
+    expect(saved.cancelled).toBe(true)
+    const model = placing.startView()
+    model.beginMove()
+    model.finish()
+    expect(placing.inFlight).toBe(false)
+
+    // A late download finishing must not release a different view.
+    const next = placing.startView()
+    saved.finish()
+    expect(placing.inFlight).toBe(true)
+    next.finish()
+  })
+
+  it('a cancelled move still blocks camera memory until its last viewer call settles', () => {
+    const placing = new CameraPlacement()
+    const saved = placing.startView()
+    saved.beginMove()
+    saved.cancel()
+    expect(saved.cancelled).toBe(true)
+    expect(placing.inFlight).toBe(true)
+    saved.finish()
+    expect(placing.inFlight).toBe(false)
+  })
+
+  it('a pending walk can be abandoned while a new camera supersedes an issued move', () => {
+    const placing = new CameraPlacement()
+    const old = placing.startView()
+    old.beginMove()
+    const left = jest.fn()
+    const cancel = placing.whenPlaced(left)
+    old.cancel()
+    cancel()
+    const current = placing.startView()
+    const enter = jest.fn()
+    placing.whenPlaced(enter)
+    old.finish()
+    expect(enter).not.toHaveBeenCalled()
+    current.finish()
+    expect(left).not.toHaveBeenCalled()
+    expect(enter).toHaveBeenCalledTimes(1)
+    placing.whenPlaced(enter)
+    expect(enter).toHaveBeenCalledTimes(2)
+  })
+
   it('finishing an unknown token changes nothing', () => {
     const placing = new CameraPlacement()
     placing.start()

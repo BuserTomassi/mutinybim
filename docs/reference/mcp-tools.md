@@ -12,55 +12,55 @@ Turn it on: `/mcp` (the default list).
 
 ### bim_script_reference
 
-Read once before writing a script. No args: index. stage: recipes. namespace(+search)/search/topic/example/command: lookup. library: saved scripts. script_id: inspect.
+Start with no arguments for the kit index. Use search for keywords, topic for a name, example for runnable source or command for edit fields. Use stage for recipes or namespace for functions. Narrow either with search. For a recent script, pass script_id. For saved scripts, use library with list or read with key. The server rejects script_id and library together.
 
-Input: `example`?, `namespace`?, `search`?, `stage`?, `target_add_ons`?, `topic`?, `command`?, `library`?, `key`?, `version`?, `script_id`?, `lines`?, `grep`?, `context`?
+Input: `example`?, `examples`?, `namespace`?, `offset`?, `search`?, `stage`?, `target_add_ons`?, `topic`?, `command`?, `library`?, `key`?, `version`?, `script_id`?, `lines`?, `grep`?, `context`?
 
 ### bim_check_output
 
-Lint and syntax of a script with line numbers, kit calls and commands that don't exist, and what its reads send (with model_id); or the kernel's checks on an output. Runs and saves nothing. The answer's script_id names the script in later calls.
+Before preview, check source without running it or saving changes. Get syntax and lint findings by line and warnings for unknown kit calls or commands. With project_id and model_id, see what reads would send, with strict-provenance notes, or get kernel checks on output. Without a model, output is only parsed. If status is has_issues, fix the findings. Reuse the returned script_id.
 
 Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`?, `selection`?, `output`?
 
 ### bim_run_script
 
-Preview a script on this thread's sealed machine (no network, 1 GB, 30 s, 2 MB) without saving; returns changes, clashes, apply_with, script_id, and planned exports. Read-only scripts can export the saved revision.
+Preview a script on this thread's sealed machine (no network, 1 GB memory, 30 s, 2 MB output) without saving edits. Review changes, requested clashes and planned exports. Keep script_id and apply_with for later calls. Read-only scripts can export the saved revision. If a limit stops the run, change the script or values before retrying.
 
-Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`, `values`?, `selection`?, `selection_context`?, `clashes`?
+Input: `project_id`?, `model_id`?, `branch`?, `level`?, `zone`?, `script`, `values`?, `selection`?, `selection_context`?, `clashes`?, `request`?
 
 ### bim_apply_output
 
-Land apply_with.args unchanged as one undo step after approval; re-runs to verify preview and exports from saved revision. On revision_requested, revise and re-preview. Outside clients pass output+provenance.
+After the person approves, pass apply_with.args unchanged. The server reruns the script to verify the preview, saves one undo step and exports that revision. Success returns the revision and a fresh readback comparison. On revision_requested, revise and preview again. On pending, retry identical args to read the result. After a server restart, check the model first. Outside clients must pass output and provenance and set approval to ask_every_time.
 
-Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `base_revision`, `script`?, `output`?, `provenance`?, `values`?, `selection`?, `selection_context`?, `output_hash`, `action_receipt_id`?, `label`, `steps`, `changes`, `approval`
+Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `base_revision`, `script`?, `output`?, `provenance`?, `values`?, `selection`?, `selection_context`?, `output_hash`, `action_receipt_id`?, `ask_first`?, `branch_creation_id`?, `linked_revisions`?, `branch_start`?, `private_notes`?, `label`, `steps`, `changes`, `approval`
 
 ### bim_save_part_type
 
-Save bim_run_script's part types (apply_with.args) and the script version to the firm library after the person approves; re-runs and saves only what was previewed.
+After the person approves, pass apply_with.args from bim_run_script. For inline scripts, fill in save_as. The server reruns the script and saves only the previewed part types and script version to the firm library. If status is partly_saved, check each part's result. On stale_preview, preview again.
 
-Input: `project_id`?, `model_id`?, `base_revision`?, `script`, `values`?, `output_hash`, `parts`, `save_as`?
+Input: `project_id`?, `model_id`?, `branch`?, `base_revision`?, `script`, `values`?, `output_hash`, `parts`, `save_as`?
 
 ### bim_model_summary
 
-Counts by kind, areas, systems, serviceLinks, linked_models, issues, not-placed, decisions, questions, revision, and branches. Start here, then read one area.
+Start here to choose one area to read. Get the revision, counts by kind, areas, systems, issues and unplaced items (notPlacedYet). When available, see serviceLinks, linked_models, decisions, questions and branches. If model_id already names a branch, a different branch argument is refused.
 
-Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `questions`?
+Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `questions`?, `wait_for_requests`?
 
 ### bim_query_elements
 
-List elements by kind, class, area, and discipline (inches, feet, CFM) with service links and revision. Filter by level/zone on large models.
+On large models, pass level and optionally zone. Filter by kind, class or discipline to get elements (inches, feet, CFM), service links and revision. The default limit is 50. An unknown kind or class returns an error.
 
 Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `kinds`?, `class`?, `discipline`?, `ids`?, `limit`?, `why`?, `if_removed`?
 
 ### bim_inspect_network
 
-Connections and upstream path to equipment with airflow for one element. Use before editing a branch, run, or terminal.
+Before editing a branch, run or terminal, trace one element's connections, airflow and upstream path to equipment. If the element is missing, check the ID and loaded area.
 
 Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `element_id`
 
 ### bim_validation_issues
 
-Model invariant issues (element IDs, revision). Use checks.openEnds / checks.clashes for open ends.
+Check model invariants. Get the revision and up to 50 issues by default, with element IDs. If the level name is ambiguous, retry with its ID. For open ends, use checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: 'issue' }).
 
 Input: `project_id`?, `model_id`, `branch`?, `level`?, `zone`?, `limit`?
 
@@ -164,7 +164,7 @@ Input: `project_id`, `model_id`, `view`
 
 ### bim_print_set_pdf
 
-Draw sheets from the last saved revision to one vector PDF (a page per sheet, true scale, binding order G, A, M, P, E… then number, or the order given); returns each sheet's page, the revision, sha256 and a 5-minute link. Records the print for bim_issue_set; print_notes as bim_print_sheet_pdf. Does not issue.
+Draw sheets from the last saved revision to one vector PDF (a page per sheet, true scale, binding order G, A, M, P, E… then number, or the order given); returns each sheet's page, the revision, sha256 and a 5-minute link. Records the print for bim_issue_set; print_notes as bim_print_sheet_pdf. A call that is cancelled or times out stops the print and records nothing: choose fewer sheets. Does not issue.
 
 Input: `project_id`, `model_id`, `sheets`?, `title`?
 
@@ -690,7 +690,7 @@ Input: `project_id`, `model_id`, `base_revision`?, `sheet`, `view`, `center_in`,
 
 ### bim_edit_viewport
 
-Change a placed view on its sheet. action move: centre_in on paper (inches from the sheet's top-left). resize: the frame's size_in (the view's crop box follows at the viewport's scale; optional centre_in). scale: a new drawing scale (the frame grows or shrinks; the crop box stays). A live diagram or schedule is its own size: move only. A frame past the drawing area saves with a warning. north_arrow: show or hide. title: which title prints under the view (with_line, no_scale, no_line, number_only, or none). remove: take it off the sheet (the view is kept). Name the viewport by its view's name or id (optionally the sheet), or the viewport id. To place many at once, use bim_auto_layout_sheet.
+Change a placed view on its sheet. action move: centre_in on paper (inches from the sheet's top-left). resize: the frame's size_in (the view's crop box follows at the viewport's scale; optional centre_in). scale: a new drawing scale (the frame grows or shrinks; the crop box stays). A live diagram or schedule is its own size: move only. A frame past the drawing area saves with a warning. north_arrow: show or hide. title: which title prints under the view (with_line, no_scale, no_line, number_only, or none). remove: take it off the sheet (the view is kept). Name the viewport by its view's name or id, with the sheet when the view is on several, or by the viewport id. To place many at once, use bim_auto_layout_sheet.
 
 Input: `project_id`, `model_id`, `base_revision`?, `viewport`, `sheet`?, `action`, `center_in`?, `size_in`?, `scale`?, `show`?, `title`?
 
@@ -1008,7 +1008,7 @@ Input: `project_id`, `model_id`, `base_revision`?, `element_id`, `scope`, `zones
 
 ### bim_set_part_host
 
-Say what parts stand on: one of our slabs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab leaves them flagged 'nothing under it'.
+Say what parts stand on: one of our slabs or roofs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab or roof leaves them flagged 'nothing under it'.
 
 Input: `project_id`, `model_id`, `base_revision`?, `part_ids`, `slab_id`?, `linked`?, `remove_host`?, `curb_in`?, `seat`?
 

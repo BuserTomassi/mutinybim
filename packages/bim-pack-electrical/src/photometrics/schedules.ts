@@ -1,5 +1,6 @@
 import {
   formScheduleSupport,
+  unitSystemOf,
   type EvaluatedForm,
   type FormScheduleDef,
   type FormScheduleDefinition,
@@ -7,8 +8,10 @@ import {
   type ModelState,
   type ScheduleSource,
 } from "@permitzip/bim-kernel";
+import { formatQuantity, pinnedForProfile, PROFILE_METRIC_MM, qty, UNITS } from "@permitzip/bim-units";
 import { evaluateEgressPhotometrics, evaluateNormalPhotometrics } from "./calc";
-import { evaluateExteriorSitePhotometrics } from "./exterior";
+import { evaluateExteriorSitePhotometrics, spillFcText, type ExteriorSitePhotometricsResult } from "./exterior";
+import { DAYLIGHT_STUDY_FORM } from "./daylight-study-form";
 
 /**
  * Form schedule presets for:
@@ -63,8 +66,8 @@ export const EGRESS_LIGHTING_COMPLIANCE_TEMPLATE: FormTemplate = {
     ],
   },
   notes: [
-    { mark: "1", text: "NFPA 101 §7.9.2.1 / IBC §1008.3.5 (0\" AFF): Init ≥1.0/0.1 fc; 90m ≥0.6/0.06 fc; ≤40:1." },
-    { mark: "2", text: "Direct-only emergency calc; integral battery packs derated to 60% at 90 minutes." },
+    { mark: "1", text: "NFPA 101 §7.9.2.1 / IBC §1008.3.5 (0\" AFF): Init ≥1.0/0.1 fc; 90m ≥0.6/0.06 fc; ≤40:1 per modeled path." },
+    { mark: "2", text: "Verify continuous routes. Check each contributing fixture’s source, output, runtime and retained output." },
   ],
 };
 
@@ -85,8 +88,8 @@ export function evaluatePhotometricSummarySchedule(
       calc_min: sp.minFc.toFixed(1),
       calc_max: sp.maxFc.toFixed(1),
       max_min: `${sp.maxMinRatio.toFixed(1)}:1`,
-      lpd: `${sp.lpdWPerSqFt.toFixed(2)} / ${sp.target.maxLpdWPerSqFt.toFixed(2)}`,
-      status: sp.pass ? "PASS" : "FAIL",
+      lpd: sp.inferredWattFixtureIds.length ? "—" : `${sp.lpdWPerSqFt.toFixed(2)} / ${sp.target.maxLpdWPerSqFt.toFixed(2)}`,
+      status: sp.status === "not_checked" ? "NOT CHECKED" : sp.pass ? "PASS" : "FAIL",
     };
     return {
       ids: [sp.spaceId],
@@ -142,22 +145,70 @@ export const EXTERIOR_LUMINAIRE_SCHEDULE_TEMPLATE: FormTemplate = {
     ],
   },
   notes: [
-    { mark: "1", text: "Full-cutoff Dark-Sky exterior LED luminaires (0% uplight above 90°, IES LM-63 Type C)." },
-    { mark: "2", text: "Property-line spill light verified <= 0.50 fc per IES/IDA MLO LZ-2/LZ-3 (needs licensed review)." },
+    { mark: "1", text: "{uplight}" },
+    { mark: "2", text: "{spill_light}" },
   ],
 };
+
+/**
+ * Schedules saved before these two notes were read from the model carry them as
+ * fixed text that claimed a result. They print the model's result instead.
+ */
+const FIXED_EXTERIOR_NOTES = new Map([
+  ["Full-cutoff Dark-Sky exterior LED luminaires (0% uplight above 90°, IES LM-63 Type C).", "{uplight}"],
+  ["Property-line spill light verified <= 0.50 fc per IES/IDA MLO LZ-2/LZ-3.", "{spill_light}"],
+]);
+
+/** "LP-1, LP-2 and 3 more": short enough for one line of notes. */
+function marksText(marks: readonly string[]): string {
+  const shown = [...new Set(marks)];
+  if (shown.length === 0) return "";
+  if (shown.length <= 3) return shown.join(", ");
+  return `${shown.slice(0, 2).join(", ")} and ${shown.length - 2} more`;
+}
+
+function uplightNote({ uplight, totalExteriorLuminaires }: ExteriorSitePhotometricsResult): string {
+  if (uplight.status === "present") return `Uplight: above horizontal from ${marksText(uplight.marks)} as mounted.`;
+  if (uplight.status === "none") return "Uplight: none above horizontal, by each fixture's assigned IES distribution and tilt.";
+  if (uplight.inconclusiveMarks?.length) {
+    return `Uplight uncertain: check the aiming and IES distribution for ${marksText([...uplight.inconclusiveMarks, ...uplight.uncheckedMarks])}.`;
+  }
+  return totalExteriorLuminaires === 0
+    ? "Uplight not checked: the model has no exterior fixtures."
+    : uplight.uncheckedMarks.length === 0
+      ? "Uplight not checked: no exterior fixture is lit in normal operation."
+      : `Uplight not checked: assign a Type C IES file to ${marksText(uplight.uncheckedMarks)}.`;
+}
+
+function spillLightNote(result: ExteriorSitePhotometricsResult): string {
+  const points = result.propertyLinePoints.length;
+  if (points === 0) return "Property-line spill light not checked: draw the parcel boundary to calculate it.";
+  const limit = `${result.maxPropertyLineFc.toFixed(2)} fc limit`;
+  const highest = `highest ${spillFcText(result.maxSpillFc, result.maxPropertyLineFc)} fc`;
+  const assumed = result.assumedPhotometryMarks.length > 0 ? ` Preview: IES file assumed for ${marksText(result.assumedPhotometryMarks)}.` : "";
+  return result.passSpillLight
+    ? `Property-line spill light calculated at ${points} points: ${highest}, within the ${limit}.${assumed}`
+    : `Property-line spill light is over the ${limit} at ${result.spillViolations} of ${points} calculated points: ${highest}.${assumed}`;
+}
 
 export function evaluateExteriorLuminaireSchedule(
   model: ModelState,
   def: FormScheduleDefinition,
 ): EvaluatedForm {
   const result = evaluateExteriorSitePhotometrics(model, { gridSpacingFt: 10 });
+  // The saved field and its grouping stay in tenths of a foot. Use the same
+  // paired unit and precision as a schedule column pinned to decimal feet.
+  const height = unitSystemOf(model) === "metric"
+    ? pinnedForProfile("ft", { kind: "decimals", digits: 1 }, "length", PROFILE_METRIC_MM)
+    : null;
   const rows = result.luminaires.map((lum) => {
     const map: Readonly<Record<string, string>> = {
       marks: lum.marks.join(", "),
       type: `${lum.familyName} — ${lum.typeName}`,
       mounting: lum.mountingKind.replace(/_/g, " ").toUpperCase(),
-      mh_ft: `${lum.mountingHeightFt.toFixed(1)}'`,
+      mh_ft: height
+        ? formatQuantity(qty("length", lum.mountingHeightFt, "ft"), "length", PROFILE_METRIC_MM, height)
+        : `${lum.mountingHeightFt.toFixed(1)}'`,
       profile: lum.profileId,
       lumens: lum.ratedLumens.toLocaleString(),
       watts: `${lum.inputWatts.toFixed(0)} W`,
@@ -169,7 +220,22 @@ export function evaluateExteriorLuminaireSchedule(
       value: (path: string) => map[path] ?? "",
     };
   });
-  return listForm(model, def, rows);
+  const listed = listForm(model, def, rows);
+  const form = {
+    ...listed,
+    notes: def.template.notes.map((n) => {
+      const text = (FIXED_EXTERIOR_NOTES.get(n.text) ?? n.text)
+        .replace("{uplight}", () => uplightNote(result))
+        .replace("{spill_light}", () => spillLightNote(result));
+      return `[${n.mark}] ${text}`;
+    }),
+  };
+  if (!height) return form;
+  const symbol = UNITS[height.unit].symbol.toUpperCase();
+  const headings = def.template.body.columns.map((col) =>
+    col.value.includes("{mh_ft}") ? col.heading.replace("(FT)", `(${symbol})`) : col.heading,
+  );
+  return { ...form, grid: { ...form.grid, headings } };
 }
 
 export const EXTERIOR_PHOTOMETRICS_SUMMARY_TEMPLATE: FormTemplate = {
@@ -201,33 +267,35 @@ export function evaluateExteriorPhotometricsSummarySchedule(
 ): EvaluatedForm {
   const result = evaluateExteriorSitePhotometrics(model, { gridSpacingFt: 6 });
   const rows = result.zones.map((z) => {
+    const sampled = z.gridPoints.length > 0;
     const map: Readonly<Record<string, string>> = {
       zone: z.name,
       area_sf: Math.round(z.areaSqFt).toLocaleString(),
-      calc_avg: z.avgFc.toFixed(2),
-      calc_min: z.minFc.toFixed(2),
-      calc_max: z.maxFc.toFixed(2),
-      max_min: Number.isFinite(z.maxMinRatio) ? `${z.maxMinRatio.toFixed(1)}:1` : "—",
+      calc_avg: !sampled ? "—" : z.avgFc.toFixed(2),
+      calc_min: !sampled ? "—" : z.minFc.toFixed(2),
+      calc_max: !sampled ? "—" : z.maxFc.toFixed(2),
+      max_min: sampled && Number.isFinite(z.maxMinRatio) ? `${z.maxMinRatio.toFixed(1)}:1` : "—",
       target: `>=${z.targetAvgFc.toFixed(1)} / >=${z.targetMinFc.toFixed(1)} fc`,
-      status: z.pass ? "PASS" : "FAIL",
+      status: !sampled ? "NOT CHECKED" : z.pass ? "PASS" : "FAIL",
     };
     return {
       ids: [z.zoneId],
       value: (path: string) => map[path] ?? "",
     };
   });
+  const hasPerimeter = result.propertyLinePoints.length > 0;
   rows.push({
     ids: [],
     value: (path: string) => {
       const spillMap: Readonly<Record<string, string>> = {
         zone: `Property-Line Spill (${result.propertyLinePoints.length} pts)`,
         area_sf: "Perimeter",
-        calc_avg: result.avgSpillFc.toFixed(2),
-        calc_min: "0.00",
-        calc_max: result.maxSpillFc.toFixed(2),
-        max_min: `${result.spillViolations} viol.`,
+        calc_avg: !hasPerimeter ? "—" : result.avgSpillFc.toFixed(2),
+        calc_min: hasPerimeter ? result.propertyLinePoints.reduce((min, p) => Math.min(min, p.fc), Infinity).toFixed(2) : "—",
+        calc_max: !hasPerimeter ? "—" : spillFcText(result.maxSpillFc, result.maxPropertyLineFc),
+        max_min: !hasPerimeter ? "—" : `${result.spillViolations} viol.`,
         target: `<= ${result.maxPropertyLineFc.toFixed(2)} fc`,
-        status: result.passSpillLight ? "PASS" : "FAIL",
+        status: !hasPerimeter ? "NOT CHECKED" : result.passSpillLight ? "PASS" : "FAIL",
       };
       return spillMap[path] ?? "";
     },
@@ -238,12 +306,12 @@ export function evaluateExteriorPhotometricsSummarySchedule(
       const totMap: Readonly<Record<string, string>> = {
         zone: `Total Exterior Connected Load (${result.totalExteriorLuminaires} fixt.)`,
         area_sf: Math.round(result.totalAreaSqFt).toLocaleString(),
-        calc_avg: result.overallAvgFc.toFixed(2),
+        calc_avg: result.gridPoints.length === 0 ? "—" : result.overallAvgFc.toFixed(2),
         calc_min: "—",
         calc_max: `${result.totalExteriorWatts.toFixed(0)} W`,
         max_min: result.totalAreaSqFt > 0 ? `${(result.totalExteriorWatts / result.totalAreaSqFt).toFixed(3)} W/SF` : "—",
-        target: "Full-Cutoff",
-        status: result.pass ? "PASS" : "CHECK",
+        target: "Zones & spill",
+        status: result.status === "not_checked" ? "NOT CHECKED" : result.pass ? "PASS" : "CHECK",
       };
       return totMap[path] ?? "";
     },
@@ -290,4 +358,5 @@ export const PHOTOMETRIC_FORM_ROWS: readonly FormScheduleDef[] = [
     source: PHOTOMETRICS_SOURCE,
     order: 59,
   },
+  DAYLIGHT_STUDY_FORM,
 ];

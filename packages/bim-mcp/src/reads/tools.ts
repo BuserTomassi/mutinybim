@@ -1,21 +1,27 @@
+import { layoutBrief } from "../layout-review";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { ELEMENT_KINDS, buildClassIndex, builtinRegistry, storybookIndex, type BimElement, type Discipline, type LinkedSurfaceSource, type ModelState, type Registry } from "@permitzip/bim-kernel";
+import { buildClassIndex, builtinRegistry, storybookIndex, summarizeLinkedModels, type Discipline, type LinkedSurfaceSource, type ModelState, type Registry } from "@permitzip/bim-kernel";
 import { draftQuestionsEmail } from "@permitzip/bim-editor/contracts/bim/questions/draft-email";
-import { inspectNetwork, queryElements, summarizeModel, validationIssues } from "@permitzip/bim-sync";
+import { elementKindRefusal, inspectNetwork, queryElements, summarizeModel, validationIssues } from "@permitzip/bim-sync";
 import { explain, failure, text } from "../answers";
 import { READ_ONLY_TOOL } from "../annotations";
 import { validateBranchModelArgs, withBranchRouting } from "../branches";
 import type { ReadToolHost, RequirementsBinding } from "../host";
 import { BRANCH_ARG, PROJECT_SCHEMAS, area, type CoreSchemas } from "../schemas";
-import { notPlacedYet, questionsList, servedFromLinks, withDesignFacts } from "./design-reads";
+import { readBranchQuestions, SUMMARY_BRANCH_QUESTION_LIMITS } from "../branch-questions";
+import { notPlacedYet, otherBranchQuestions, questionsList, servedFromLinks, withDesignFacts } from "./design-reads";
 import { agentImpactOfRemoving, agentWhy } from "./graph";
+import { waitForRequests } from "./asked";
 
 /**
  * The core reads: what is in the model, by kind, area and discipline; one
  * element's connected system; the open validation issues. Every answer
  * carries the revision it read, so an edit can pass base_revision.
  */
+
+/** An element kind's id: a kernel kind (`wall`) or an add-on's namespaced one (`architecture.sweep`); checked against the kinds in force when read. */
+const KIND_ID = /^[A-Za-z][\w.-]*$/;
 
 const DISCIPLINES = ["architecture", "structure", "mechanical", "plumbing", "electrical", "fire_protection"] as const satisfies readonly Discipline[];
 
@@ -56,94 +62,18 @@ function summarizeLinkedModelsForSummary(
   model: ModelState,
   sources: readonly LinkedSurfaceSource[],
 ): SummaryLinkedModel[] {
-  const levelsByRef = new Map<string, Set<string>>();
-  const modelRefs = new Map<string, { name: string; format: "ifc" | "linked"; revision?: string; element_count: number; level_count: number; wall_count: number; opening_count: number; space_count: number }>();
-  for (const el of Object.values(model.elements)) {
-    if (!el) continue;
-    if (el.kind === "level") {
-      if (el.source?.referenceId) {
-        const ref = el.source.referenceId;
-        let set = levelsByRef.get(ref);
-        if (!set) { set = new Set(); levelsByRef.set(ref, set); }
-        set.add(el.source.storeyId || el.id);
-        if (!modelRefs.has(ref)) modelRefs.set(ref, { name: ref, format: "ifc", element_count: 0, level_count: 0, wall_count: 0, opening_count: 0, space_count: 0 });
-      }
-      if (el.linkedStoreys) {
-        for (const [linkId, storeyName] of Object.entries(el.linkedStoreys)) {
-          let set = levelsByRef.get(linkId);
-          if (!set) { set = new Set(); levelsByRef.set(linkId, set); }
-          set.add(storeyName);
-          if (!modelRefs.has(linkId)) modelRefs.set(linkId, { name: linkId, format: "ifc", element_count: 0, level_count: 0, wall_count: 0, opening_count: 0, space_count: 0 });
-        }
-      }
-    } else if (el.kind === "view" && el.props?.references) {
-      for (const refId of Object.keys(el.props.references)) {
-        if (!modelRefs.has(refId)) modelRefs.set(refId, { name: refId, format: "ifc", element_count: 0, level_count: 0, wall_count: 0, opening_count: 0, space_count: 0 });
-      }
-    } else if ((el.kind as string) === "reference_model" || (el.kind as string) === "linked_model") {
-      const rec = el as unknown as Record<string, unknown>;
-      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : el.id;
-      const fmt = typeof rec.format === "string" && rec.format.toLowerCase() === "ifc" ? "ifc" : "linked";
-      const rev = typeof rec.revision === "string" ? rec.revision : typeof rec.revision === "number" ? String(rec.revision) : undefined;
-      modelRefs.set(el.id, {
-        name,
-        format: fmt,
-        ...(rev ? { revision: rev } : {}),
-        element_count: typeof rec.elementCount === "number" ? rec.elementCount : 0,
-        level_count: typeof rec.levelCount === "number" ? rec.levelCount : 0,
-        wall_count: typeof rec.wallCount === "number" ? rec.wallCount : 0,
-        opening_count: typeof rec.openingCount === "number" ? rec.openingCount : 0,
-        space_count: typeof rec.spaceCount === "number" ? rec.spaceCount : 0,
-      });
-    }
-  }
-  const out: SummaryLinkedModel[] = [];
-  const seen = new Set<string>();
-  for (const s of sources) {
-    seen.add(s.modelId);
-    let wall_count = 0;
-    let opening_count = 0;
-    let space_count = 0;
-    let storey_count = 0;
-    let hasIfcClass = false;
-    for (const el of s.elements) {
-      const cls = el.ifcClass.toUpperCase();
-      const kind = el.kind.toLowerCase();
-      if (cls.startsWith("IFC")) hasIfcClass = true;
-      if (kind === "wall" || kind === "curtain_wall" || cls === "IFCWALL" || cls === "IFCWALLSTANDARDCASE" || cls === "IFCCURTAINWALL") wall_count++;
-      else if (kind === "door" || kind === "window" || kind === "opening" || cls === "IFCDOOR" || cls === "IFCWINDOW" || cls === "IFCOPENINGELEMENT") opening_count++;
-      else if (kind === "space" || cls === "IFCSPACE") space_count++;
-      else if (kind === "level" || kind === "storey" || cls === "IFCBUILDINGSTOREY") storey_count++;
-    }
-    out.push({
-      id: s.modelId,
-      name: s.label || s.modelId,
-      format: hasIfcClass || s.elements.length === 0 ? "ifc" : "linked",
-      source: "host",
-      ...(s.revision ? { revision: s.revision } : {}),
-      element_count: s.elements.length,
-      level_count: Math.max(storey_count, levelsByRef.get(s.modelId)?.size ?? 0),
-      wall_count,
-      opening_count,
-      space_count,
-    });
-  }
-  for (const [id, info] of modelRefs) {
-    if (seen.has(id)) continue;
-    out.push({
-      id,
-      name: info.name,
-      format: info.format,
-      source: "model_reference",
-      ...(info.revision ? { revision: info.revision } : {}),
-      element_count: info.element_count,
-      level_count: Math.max(info.level_count, levelsByRef.get(id)?.size ?? 0),
-      wall_count: info.wall_count,
-      opening_count: info.opening_count,
-      space_count: info.space_count,
-    });
-  }
-  return out;
+  return summarizeLinkedModels(sources, model.elements).map(row => ({
+    id: row.id,
+    name: row.name,
+    format: row.format,
+    source: row.source,
+    ...(row.revision ? { revision: row.revision } : {}),
+    element_count: row.elementCount,
+    level_count: row.levelCount,
+    wall_count: row.wallCount,
+    opening_count: row.openingCount,
+    space_count: row.spaceCount,
+  }));
 }
 
 /** The summary and the element query: the reads every job starts with. */
@@ -156,19 +86,22 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
       title: "Summarize a MutinyBIM model",
       annotations: READ_ONLY_TOOL,
       description:
-        "Counts by kind, areas, systems, serviceLinks, linked_models, issues, not-placed, decisions, questions, revision, and branches. Start here, then read one area.",
+        "Start here to choose one area to read. Get the revision, counts by kind, areas, systems, issues and unplaced items (notPlacedYet). " +
+        "When available, see serviceLinks, linked_models, decisions, questions and branches. If model_id already names a branch, a different branch argument is refused.",
       inputSchema: {
         ...target,
         ...BRANCH_ARG,
         ...area,
-        questions: z.string().trim().min(1).max(60).optional().describe('"all" or an audience (e.g. "architect") for open questions and draft email text (never sent).'),
+        questions: z.string().trim().min(1).max(60).optional().describe('Use "all" for every status or an audience like "architect" to draft an email about open questions. Nothing is sent.'),
+        wait_for_requests: z.boolean().optional().describe("Instead of a summary, wait up to 45 s for what your person asks for in a meeting."),
       },
     },
     async (args, extra) => {
       try {
         const targetArgs = validateBranchModelArgs(args);
+        if (args.wait_for_requests) return await waitForRequests(host, extra, targetArgs);
         const ask = args.questions && args.questions.toLowerCase() !== "all" ? args.questions : null;
-        return await host.withArea(extra, targetArgs, async (s) => {
+        return await host.withArea(extra, targetArgs, async (s, level) => {
           const projectName = (ask && host.reads?.projectLabel ? await host.reads.projectLabel(extra, args.project_id) : "") || "this project";
           const model = s.model();
           const questions = questionsList(model, args.questions?.toLowerCase() === "all" ? "all" : undefined);
@@ -178,6 +111,7 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
             const current_branch = cur
               ? { id: cur.branchId, name: cur.name, state: cur.state, base_revision: cur.baseRevision }
               : null;
+            let elsewhere: ReturnType<typeof otherBranchQuestions> | undefined;
             let branches: Array<{ id: string; name: string; state: string; base_revision: number }> | undefined;
             try {
               const ans = await s.request({ type: "branch_list" });
@@ -188,6 +122,10 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
                   state: b.state,
                   base_revision: b.baseRevision,
                 }));
+                if (host.withModel) {
+                  const asked = await readBranchQuestions({ withModel: host.withModel }, extra, args, s, ans.branches, true, SUMMARY_BRANCH_QUESTION_LIMITS, ask ?? undefined);
+                  if (asked?.ok && (asked.read.total > 0 || asked.read.notRead)) elsewhere = otherBranchQuestions(asked.read);
+                }
               }
             } catch {
               // Listing branches is advisory on summary; never fail summary if offline/unsupported.
@@ -195,10 +133,11 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
             branchBlock = {
               current_branch,
               ...(branches ? { branches } : {}),
+              ...(elsewhere ? { questions_on_other_branches: elsewhere } : {}),
             };
           }
           const includePrivateNotes = (await host.reads?.includePrivateNotes?.(extra, args.project_id, model.modelId)) === true;
-          const sb = storybookIndex(model, { limit: 8, includePublicNotes: false, includePrivateNotes });
+          const sb = storybookIndex(model, { limit: 8, includePublicNotes: true, includePrivateNotes });
           const provenance =
             sb.strictProvenance || sb.activeCount > 0 || sb.supersededCount > 0
               ? {
@@ -221,21 +160,27 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
               : undefined;
           const servedFrom = servedFromLinks(model);
           let linkedSources: readonly LinkedSurfaceSource[] = [];
+          let linkedNote: string | null = null;
           const loadLinked = host.linkedSurfaces ?? host.reads?.linkedSurfaces;
           if (loadLinked) {
             try {
-              const fetched = await loadLinked(extra, args.project_id);
+              const fetched = await loadLinked(extra, args.project_id, model.modelId);
               linkedSources = fetched.sources;
+              linkedNote = fetched.note;
             } catch {
               // Listing linked models is advisory on summary; never fail summary if unavailable.
             }
           }
           const linkedModels = summarizeLinkedModelsForSummary(model, linkedSources);
           return text({
-            ...summarizeModel(model, args.level || args.zone ? "visible-slice" : "whole-model"),
+            ...summarizeModel(model, level === undefined ? "whole-model" : "visible-slice"),
             ...(servedFrom.count > 0 ? { serviceLinks: servedFrom } : {}),
+            ...(linkedNote ? { linked_note: linkedNote } : {}),
             ...(linkedModels.length > 0 ? { linked_models: linkedModels } : {}),
             ...branchBlock,
+            client_review: layoutBrief(model, Boolean(args.level || args.zone)),
+            review_notes: sb.entries.filter(e => e.publicNote && !e.supersededBy && e.status !== "superseded").slice(0, 6)
+              .map(e => ({ id: e.id, key: e.key, status: e.status, note: e.publicNote?.slice(0, 400) })),
             ...(provenance ? { provenance } : {}),
             notPlacedYet: notPlacedYet(model),
             ...(questions.count > 0 || args.questions ? { questions } : {}),
@@ -254,18 +199,19 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
       title: "Find MutinyBIM elements",
       annotations: READ_ONLY_TOOL,
       description:
-        "List elements by kind, class, area, and discipline (inches, feet, CFM) with service links and revision. Filter by level/zone on large models.",
+        "On large models, pass level and optionally zone. Filter by kind, class or discipline to get elements (inches, feet, CFM), service links and revision. " +
+        "The default limit is 50. An unknown kind or class returns an error.",
       inputSchema: {
         ...target,
         ...BRANCH_ARG,
         ...area,
-        kinds: z.array(z.enum([...ELEMENT_KINDS, "submittal", "divergence"] as const)).max(ELEMENT_KINDS.length + 2).optional(),
-        class: z.string().min(1).max(120).optional().describe("A class id (built-in, add-on or firm, e.g. mep.receptacle): its elements and its subclasses'."),
-        discipline: z.enum(DISCIPLINES).optional(),
+        kinds: z.array(z.string().regex(KIND_ID).max(120)).max(60).optional().describe("Like wall, part or add-on architecture.sweep."),
+        class: z.string().min(1).max(120).optional().describe("Use a built-in, add-on or firm ID like mep.receptacle. Matches include subclasses."),
+        discipline: z.enum([...DISCIPLINES, "documentation"] as const).optional(),
         ids: z.array(z.string().min(1).max(200)).max(200).optional(),
         limit: z.number().int().min(1).max(500).optional(),
-        why: z.boolean().optional().describe("Explain the first 25 elements. Requirements include IDs. Direct manual citations report the project's recorded status only."),
-        if_removed: z.array(z.string().min(1).max(200)).max(50).optional().describe("Element ids: what code requirements re-open, and the quantity changes, if they were taken out. Nothing changes."),
+        why: z.boolean().optional().describe("Show requirement IDs for the first 25 elements. Manual citations show only the recorded status."),
+        if_removed: z.array(z.string().min(1).max(200)).max(50).optional().describe("Simulate removing up to 50 element IDs to see which code requirements reopen and how quantities change."),
       },
     },
     async (args, extra) => {
@@ -275,6 +221,8 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
           const library = args.class ? await (host.reads?.classRegistry?.(extra, args.project_id) ?? Promise.resolve({ registry: builtinRegistry() })) : null;
           const study = args.why || args.if_removed ? await (host.reads?.requirements?.(extra, args.project_id) ?? Promise.resolve(MODEL_OWN_REQUIREMENTS)) : null;
           const model = s.model();
+          const unknownKinds = args.kinds ? elementKindRefusal(model, args.kinds) : null;
+          if (unknownKinds) return failure(unknownKinds);
           let ids = args.ids;
           if (library && args.class) {
             const members = classMembers(library.registry, model, args.class);
@@ -282,7 +230,7 @@ export function registerBimSummaryReadTools(server: McpServer, rawHost: ReadTool
             const of = new Set(members);
             ids = args.ids ? args.ids.filter((id) => of.has(id)) : [...members];
           }
-          const found = withDesignFacts(queryElements(model, { kinds: args.kinds as readonly BimElement["kind"][] | undefined, level, zone: args.zone, discipline: args.discipline, ids, limit: args.limit }), model);
+          const found = withDesignFacts(queryElements(model, { kinds: args.kinds, level, zone: args.zone, discipline: args.discipline, ids, limit: args.limit }), model);
           const graph = study
             ? study.withBound(model, () => ({
                 ...(args.why ? { why: agentWhy(model, found.rows.slice(0, 25).map((r) => r.id)) } : {}),
@@ -309,7 +257,7 @@ export function registerBimNetworkReadTools(server: McpServer, rawHost: ReadTool
       title: "Inspect a connected system",
       annotations: READ_ONLY_TOOL,
       description:
-        "Connections and upstream path to equipment with airflow for one element. Use before editing a branch, run, or terminal.",
+        "Before editing a branch, run or terminal, trace one element's connections, airflow and upstream path to equipment. If the element is missing, check the ID and loaded area.",
       inputSchema: { ...target, ...BRANCH_ARG, ...area, element_id: z.string().min(1).max(200) },
     },
     async (args, extra) => {
@@ -330,13 +278,15 @@ export function registerBimNetworkReadTools(server: McpServer, rawHost: ReadTool
     {
       title: "List MutinyBIM validation issues",
       annotations: READ_ONLY_TOOL,
-      description: "Model invariant issues (element IDs, revision). Use checks.openEnds / checks.clashes for open ends.",
+      description:
+        "Check model invariants. Get the revision and up to 50 issues by default, with element IDs. If the level name is ambiguous, retry with its ID. " +
+        "For open ends, use checks.openEnds(ctx) or checks.clashes(ctx, { ruleset: 'issue' }).",
       inputSchema: { ...target, ...BRANCH_ARG, ...area, limit: z.number().int().min(1).max(500).optional() },
     },
     async (args, extra) => {
       try {
         const targetArgs = validateBranchModelArgs(args);
-        return await host.withArea(extra, targetArgs, async (s) => text(validationIssues(s.model(), args.limit, args.level || args.zone ? "visible-slice" : "whole-model")));
+        return await host.withArea(extra, targetArgs, async (s, level) => text(validationIssues(s.model(), args.limit, level === undefined ? "whole-model" : "visible-slice")));
       } catch (err) {
         return explain(err, "bim_validation_issues");
       }

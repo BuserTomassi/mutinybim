@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { MergeConflict, MergePart, ResponsibilityScope } from "@permitzip/bim-kernel";
+import type { MergeConflict, MergePart, RecordNotDeleted, ResponsibilityScope } from "@permitzip/bim-kernel";
 
 /**
  * Merge messages (round 8 step 8b, lane M), feature `branches:merge`. Sent on
@@ -44,15 +44,26 @@ export interface PreviewPart extends MergePart {
 }
 
 export interface MergePreview {
+  /** Hosted proposals pin the nested destination as well as both revisions. Absent for Main. */
+  readonly targetId?: string;
   readonly branchId: string;
   readonly branchName: string;
   readonly baseRevision: number;
   readonly branchHead: number;
   readonly mainHead: number;
   readonly parts: readonly PreviewPart[];
+  /** Surviving hosts to recheck after cuts were removed. Never part of the writes or approvals. */
+  readonly removedOpeningHostIds?: readonly string[];
   readonly conflicts: readonly MergeConflict[];
   /** Branch changes Main already has the same way (nothing to do). */
   readonly alreadyOnMain: number;
+  /**
+   * Records the branch made and deleted that Main (or the parent it merges into) still has, where the history doesn't
+   * show it got them from the branch. The merge leaves them. Absent when there are none, and from older servers.
+   */
+  readonly notDeleted?: readonly RecordNotDeleted[];
+  /** Work that came through other branches was followed through a limited number of them, and more were left. */
+  readonly checkCutShort?: boolean;
   /** Summary of changed `ModelSettings` keys on the branch (present when the branch changes model settings). */
   readonly settingsChange?: {
     readonly changedKeys: readonly string[];
@@ -86,7 +97,8 @@ export const MERGE_WORDS = {
   noEdit: "Merging into Main needs edit access to this project's model.",
   wrongProposal: "That merge proposal is for a different branch. Reload and try again.",
   proposalClosed: "This merge is no longer open.",
-  notProposer: "Only the person who proposed this merge can land it. Ask them to press Merge approved parts.",
+  notProposer: "Ask the author to merge, or open Pull requests to check your merge access.",
+  waitingForReview: "All parts must be approved and free of conflicts before someone else can merge.",
   hostUnavailable: "Couldn't read the approvals right now. Try again in a moment.",
   nothingToLand: "Nothing can land yet. Each part says what it is waiting for.",
   mainMoved: "Main changed while merging. Preview the merge again, then merge.",

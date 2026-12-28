@@ -1,5 +1,7 @@
 import type { ViewCategory } from "./documents";
-import { elementLook, partCategoryViewCategory } from "./categories/element";
+import { categoryOf } from "./annotation/detailing";
+import { elementLook, hiddenById, partCategoryViewCategory } from "./categories/element";
+import { draftingCategoryId } from "./categories/registry";
 import { categoryLook } from "./categories/resolve";
 import type { BimElement, ModelState, ViewElement } from "./types";
 
@@ -19,11 +21,16 @@ export function partViewCategory(model: Pick<ModelState, "elements">, el: BimEle
 
 /** The view switched this part's category off (Categories shown, or Visibility/Graphics). */
 export function partHiddenInView(model: Pick<ModelState, "elements">, view: Pick<ViewElement, "props">, el: BimElement): boolean {
-  if (el.kind !== "part" || partViewCategory(model, el) === null) return false;
+  if (el.kind !== "part") return false;
   return !elementLook(model, view, el).visible;
 }
 
 /** The view switched duct and pipe insulation off. */
 export function insulationHiddenInView(view: Pick<ViewElement, "props">): boolean {
   return !categoryLook(view, "insulation").visible;
+}
+
+/** The view draws this placed annotation: not deleted, not hidden on its own, and its drafting category switched on. */
+export function draftingItemShown(view: Pick<ViewElement, "props">, item: Extract<BimElement, { kind: "drawing_item" }>): boolean {
+  return !item.deleted && !hiddenById(view.props, item.id) && categoryLook(view, draftingCategoryId(categoryOf(item))).visible;
 }

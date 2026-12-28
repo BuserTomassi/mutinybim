@@ -15,7 +15,10 @@ import {
   buildTitleBlockPreviewScene,
   commandSchema,
   drawTitleBlock,
+  TITLE_BLOCK_BORDERS_FEATURE,
   executeCommand,
+  withUpgradePolicy,
+  withoutUpgrades,
   sceneToSvg,
   sheetDrawingArea,
   titleBlockDefinitionSchema,
@@ -29,6 +32,7 @@ import {
   type TitleBlockDefinition,
   type TitleBlockRow,
 } from "../src";
+import { Log } from "./a13a-fixtures";
 
 const IN = 25.4;
 const font = (weight: number) => ({
@@ -61,6 +65,129 @@ function sheetOf(model: ModelState, id = "s1"): Sheet {
 }
 
 describe("wave7-title-block-graphic-1063", () => {
+  it.each(["right", "bottom"] as const)("omits zero-width strokes on a %s title strip without losing fills or explicit lines", (orientation) => {
+    const def = titleBlockDefinitionSchema.parse({
+      schema: 1, paperName: "A4", paperMm: { x: 297, y: 210 },
+      marginsMm: { top: 10, right: 10, bottom: 10, left: 10 },
+      orientation, ...(orientation === "bottom" ? { stripHeightMm: 50 } : { stripWidthMm: 60 }),
+      colors: { ink: "#111111", label: "#444444", accent: "#0055AA" },
+      fonts: { display: font(500), displayBold: font(700), body: font(400) },
+      lines: { borderMm: 0, dividerMm: 0, ruleMm: 0 },
+      slots: [
+        { kind: "graphic", widthMm: 40, heightMm: 40,
+          rects: [{ x: 1, y: 1, width: 10, height: 10, stroke: "#111111", fill: "#CCCCCC" }],
+          polygons: [{ points: [{ x: 1, y: 1 }, { x: 9, y: 1 }, { x: 1, y: 9 }] }],
+          lines: [{ x1: 1, x2: 10, y1: 12, y2: 12 }, { x1: 1, x2: 10, y1: 15, y2: 15, weightMm: 0.3, dashed: true }],
+        },
+        { kind: "graphic", texts: [{ field: "sheet_number", x: 2, y: 8, capMm: 3 }] },
+      ],
+    });
+    const expected = [
+      expect.objectContaining({ kind: "fill" }),
+      expect.objectContaining({ kind: "line", widthMm: 0.3, dash: [2, 1.5] }),
+      expect.objectContaining({ kind: "text", text: "G-101" }),
+    ];
+    expect(buildTitleBlockPreviewScene(def).primitives).toEqual(expected);
+    expect(buildTitleBlockPreviewScene({ ...def, borderStyles: { left: "dashed", strip: "dashed" } }).primitives).toEqual(expected);
+    const framed = buildTitleBlockPreviewScene({ ...def, lines: { ...def.lines, borderMm: 0.5, dividerMm: 0.2 } });
+    expect(framed.primitives.flatMap(p => p.kind === "line" || p.kind === "rect" ? [p.widthMm] : [])).toEqual([0.5, 0.5, 0.3, 0.2]);
+  });
+
+  it("omits negative and NaN stroke widths across title block lines, graphic slot weights, and SVG output", () => {
+    const base = titleBlockDefinitionSchema.parse({
+      schema: 1, paperName: "A4", paperMm: { x: 297, y: 210 },
+      marginsMm: { top: 10, right: 10, bottom: 10, left: 10 },
+      orientation: "right", stripWidthMm: 60,
+      colors: { ink: "#111111", label: "#444444", accent: "#0055AA" },
+      fonts: { display: font(500), displayBold: font(700), body: font(400) },
+      lines: { borderMm: 0.5, dividerMm: 0.3, ruleMm: 0.2 },
+      slots: [
+        {
+          kind: "graphic", heightMm: 60,
+          rects: [
+            { x: 1, y: 1, width: 10, height: 10, fill: "#CCCCCC", stroke: "#111111", weightMm: 0.25 },
+            { x: 14, y: 1, width: 10, height: 10, fill: "#DDDDDD", stroke: "#111111", weightMm: 0.25 },
+          ],
+          polygons: [
+            { points: [{ x: 1, y: 14 }, { x: 9, y: 14 }, { x: 1, y: 22 }], fill: "#EEEEEE", stroke: "#111111", weightMm: 0.25 },
+          ],
+          lines: [
+            { x1: 1, x2: 10, y1: 26, y2: 26, weightMm: 0.25 },
+            { x1: 1, x2: 10, y1: 30, y2: 30, weightMm: 0.3 },
+          ],
+        },
+        { kind: "graphic", texts: [{ field: "sheet_number", x: 2, y: 8, capMm: 3 }] },
+      ],
+    });
+    // Non-positive and NaN widths on lines (borderMm, dividerMm, ruleMm, accentRuleMm) and graphic slot weightMm.
+    const invalidDef: TitleBlockDefinition = {
+      ...base,
+      lines: { borderMm: -0.5, dividerMm: Number.NaN, ruleMm: -0.1, accentRuleMm: Number.NaN },
+      slots: [
+        {
+          kind: "graphic", heightMm: 60,
+          rects: [
+            { x: 1, y: 1, width: 10, height: 10, fill: "#CCCCCC", stroke: "#111111", weightMm: -0.2 },
+            { x: 14, y: 1, width: 10, height: 10, fill: "#DDDDDD", stroke: "#111111", weightMm: Number.NaN },
+          ],
+          polygons: [
+            { points: [{ x: 1, y: 14 }, { x: 9, y: 14 }, { x: 1, y: 22 }], fill: "#EEEEEE", stroke: "#111111", weightMm: -0.4 },
+          ],
+          lines: [
+            { x1: 1, x2: 10, y1: 26, y2: 26, weightMm: Number.NaN },
+            { x1: 1, x2: 10, y1: 30, y2: 30, weightMm: 0.3 },
+          ],
+        },
+        { kind: "graphic", texts: [{ field: "sheet_number", x: 2, y: 8, capMm: 3 }] },
+      ],
+    };
+    const preview = buildTitleBlockPreviewScene(invalidDef);
+    expect(preview.primitives).toEqual([
+      expect.objectContaining({ kind: "fill", color: "#CCCCCC" }),
+      expect.objectContaining({ kind: "fill", color: "#DDDDDD" }),
+      expect.objectContaining({ kind: "fill", color: "#EEEEEE" }),
+      expect.objectContaining({ kind: "line", widthMm: 0.3 }),
+      expect.objectContaining({ kind: "text", text: "G-101" }),
+    ]);
+
+    // Graphic slot zero/negative/NaN weightMm is also omitted even when borderMm/dividerMm/ruleMm are all positive.
+    const positiveFrameWithBadGraphic: TitleBlockDefinition = {
+      ...base,
+      slots: invalidDef.slots,
+    };
+    const positivePreview = buildTitleBlockPreviewScene(positiveFrameWithBadGraphic);
+    expect(positivePreview.primitives.flatMap((p) => (p.kind === "line" || p.kind === "rect" ? [p.widthMm] : []))).toEqual([0.5, 0.5, 0.3, 0.3]);
+
+    // Direct sceneToSvg check for zero, negative, and NaN stroke widths across line/rect/circle/stroke primitives.
+    const svg = sceneToSvg({
+      paper: { x: 100, y: 100 },
+      revision: 1,
+      primitives: [
+        { kind: "line", a: { x: 5, y: 5 }, b: { x: 40, y: 5 }, pen: "thin", widthMm: 0 },
+        { kind: "line", a: { x: 5, y: 10 }, b: { x: 40, y: 10 }, pen: "thin", widthMm: -1 },
+        { kind: "line", a: { x: 5, y: 15 }, b: { x: 40, y: 15 }, pen: "thin", widthMm: Number.NaN },
+        { kind: "rect", at: { x: 5, y: 20 }, size: { x: 20, y: 10 }, pen: "medium", widthMm: -0.5 },
+        { kind: "circle", at: { x: 50, y: 50 }, r: 10, pen: "heavy", widthMm: Number.NaN },
+        { kind: "stroke", points: [{ x: 5, y: 70 }, { x: 30, y: 70 }], widthMm: -0.3 },
+        { kind: "stroke", points: [{ x: 5, y: 75 }], widthMm: Number.NaN },
+        { kind: "fill", points: [{ x: 10, y: 80 }, { x: 30, y: 80 }, { x: 30, y: 90 }, { x: 10, y: 90 }], grey: 0.5 },
+      ],
+      tags: [],
+      dimensions: [],
+      details: [],
+      schedule: [],
+    });
+    expect(svg).not.toContain("<line ");
+    expect(svg).not.toContain("<circle ");
+    expect(svg).not.toContain("<path ");
+    expect(svg).not.toContain("NaN");
+    expect(svg).not.toContain('stroke-width="0"');
+    expect(svg).not.toContain('stroke-width="-');
+    // Only the white paper backdrop rect and the preserved fill polygon are emitted.
+    expect(svg.match(/<rect /g)).toHaveLength(1);
+    expect(svg.match(/<polygon /g)).toHaveLength(1);
+  });
+
   it("preserves 100% schema v1 backwards compatibility for right-edge rows and existing slot kinds", () => {
     const legacyV1: TitleBlockDefinition = titleBlockDefinitionSchema.parse({
       schema: 1,
@@ -105,6 +232,37 @@ describe("wave7-title-block-graphic-1063", () => {
       fields: { drawn_by: "AB", checked_by: "CD", date: "2026-12-14" },
     });
     const drawn = drawTitleBlock(m, sheetOf(m), legacyV1, { projectName: "Civic Center", projectNumber: "2026-010" });
+    expect(drawn.primitives[0]?.kind).toBe("rect");
+    const styled = titleBlockDefinitionSchema.parse({
+      ...legacyV1, borderStyles: { left: "dashed", top: "hidden", right: "hidden", bottom: "hidden", strip: "dashed" },
+    });
+    const apply = () => run(m, {
+      type: "set_sheet_properties", sheetId: "s1", titleBlockRow: { ...row, definition: styled },
+    });
+    expect(() => withUpgradePolicy(feature => feature !== TITLE_BLOCK_BORDERS_FEATURE, apply)).toThrow(/border styles/);
+    expect(sheetOf(m).props?.titleBlockRow?.definition.borderStyles).toBeUndefined();
+    const updated = withUpgradePolicy(() => true, apply);
+    expect(sheetOf(updated).props?.titleBlockRow?.definition.borderStyles).toEqual(styled.borderStyles);
+
+    // A page too old for custom borders can join after they have been cleared.
+    // Undo must recheck the live peers before it restores the exact styled row.
+    const log = new Log(updated);
+    log.ok({ type: "set_sheet_properties", sheetId: "s1", titleBlockRow: row });
+    const undo = { type: "undo", revision: log.head.revision } as const;
+    expect(withoutUpgrades(() => log.submit(undo, feature => feature !== TITLE_BLOCK_BORDERS_FEATURE)))
+      .toMatchObject({ ok: false, message: expect.stringContaining("border styles") });
+    expect(sheetOf(log.head).props?.titleBlockRow?.definition.borderStyles).toBeUndefined();
+    withoutUpgrades(() => log.ok(undo));
+    expect(sheetOf(log.head).props?.titleBlockRow).toEqual(sheetOf(updated).props?.titleBlockRow);
+
+    const printed = drawTitleBlock(m, sheetOf(m), styled, { projectName: "Civic Center", projectNumber: "2026-010" });
+    expect(titleBlockDrawingArea(styled)).toEqual(area);
+    expect(printed.slots).toEqual(drawn.slots);
+    expect(printed.primitives.slice(0, 2)).toEqual([area.min.x, strip.left].map((x) =>
+      expect.objectContaining({ kind: "line", a: { x, y: strip.top }, b: { x, y: strip.bottom }, dash: [2, 1.5], widthMm: legacyV1.lines.borderMm }),
+    ));
+    expect(printed.primitives.slice(2)).toEqual(drawn.primitives.slice(2));
+    expect(titleBlockDefinitionSchema.safeParse({ ...legacyV1, borderStyles: { left: "typo" } }).success).toBe(false);
     expect(drawn.slots).toHaveLength(7);
     expect(drawn.codeSlot).toBeDefined();
     expect(drawn.codeSlot!.left).toBeGreaterThan(strip.left);
@@ -200,6 +358,13 @@ describe("wave7-title-block-graphic-1063", () => {
     expect(padded.max.y).toBeCloseTo(609.6 - 12.7 - 55 - 6, 5);
 
     const drawn = drawTitleBlock(m, sheetOf(m), bottomDef, { projectName: "North Annex", firmName: "North Studio" });
+    const styled = drawTitleBlock(m, sheetOf(m), { ...bottomDef, borderStyles: { strip: "dashed" } }, { projectName: "North Annex", firmName: "North Studio" });
+    expect(styled.primitives[0]).toEqual(drawn.primitives[0]);
+    expect(styled.primitives[1]).toMatchObject({
+      kind: "line", a: { x: strip.left, y: strip.top }, b: { x: strip.right, y: strip.top }, dash: [2, 1.5],
+    });
+    const hidden = drawTitleBlock(m, sheetOf(m), { ...bottomDef, borderStyles: { strip: "hidden" } }, { projectName: "North Annex", firmName: "North Studio" });
+    expect(hidden.primitives.slice(1)).toEqual(drawn.primitives.slice(2));
     expect(drawn.slots).toHaveLength(3);
     const totalW = strip.right - strip.left;
     expect(drawn.slots[0]!.right - drawn.slots[0]!.left).toBeCloseTo(180, 5);

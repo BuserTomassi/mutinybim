@@ -11,8 +11,10 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DEFAULT_SETTINGS } from "@permitzip/bim-kernel";
-import { RUNNER_CONTRACT, SLICE_FORMAT, type ModelSlice } from "@permitzip/bim-script";
+import { made, reed } from "../../bim-kernel/__tests__/fixtures/reed";
+import { requestFileFor } from "../src/result";
+import { asElementId, type PartTypeElement, readSkinFile, DEFAULT_SETTINGS, meshFileBodies, meshFileOf, meshFileRecord } from "@permitzip/bim-kernel";
+import { DISCOVERY_CAPS, RUNNER_CONTRACT, SLICE_FORMAT, type ModelSlice } from "@permitzip/bim-script";
 import { CONTAINER_PROBE_REPORT_SCHEMA, ContainerScriptRunner, containerArgs, containerMemoryMb, containerProbeProblem, containerStartWords, type ContainerProbeReport } from "@permitzip/bim-script-runner/container";
 
 const EMPTY: ModelSlice = { format: SLICE_FORMAT, version: 1, modelId: "none", revision: 0, reads: {}, selection: [], elements: {}, connections: [], settings: DEFAULT_SETTINGS, features: [] };
@@ -148,9 +150,27 @@ describe("container-runner", () => {
     /** The shell words for the request file's path, read from the --mount argument. */
     const MOUNTED = `"$(printf '%s\\n' "$@" | sed -n 's/^type=bind,source=\\([^,]*\\),.*/\\1/p')"`;
     const calls = () => (existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") : []);
+    /** Waits for a file the stand-in writes, and says so when it never comes. */
+    const waitForFile = async (name: string) => {
+      const until = Date.now() + 10_000;
+      while (!existsSync(join(dir, name))) {
+        if (Date.now() > until) throw new Error(`the stand-in for docker never wrote ${name}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    };
     const waitForRemove = async () => {
       for (let i = 0; i < 160 && !calls().includes("rm"); i++) await new Promise((r) => setTimeout(r, 50));
     };
+
+    it("mounts only the discovery job with lookup limits and accepts a JSON page", async () => {
+      const output = JSON.stringify({ result: 1 });
+      const line = JSON.stringify({ ok: true, output, bytes: output.length, ms: 3 });
+      const runner = new ContainerScriptRunner({ cliPath: fakeCli(`cat ${MOUNTED} > '${join(dir, "seen.json")}'; printf '%s\\n' '${line}'`), workDir: join(dir, "work") });
+      const run = { discover: "k => 1", offset: 0, addOns: [] };
+      expect(await runner.discover(run)).toEqual(JSON.parse(line));
+      expect(JSON.parse(readFileSync(join(dir, "seen.json"), "utf8"))).toEqual({ v: 1, limits: DISCOVERY_CAPS, run });
+      expect(calls()).toEqual(["image", "run", "run"]);
+    });
 
     it("a killed container is most often the memory cap, and says it was killed", async () => {
       const runner = new ContainerScriptRunner({ cliPath: fakeCli("exit 137"), workDir: join(dir, "work") });
@@ -297,15 +317,23 @@ describe("container-runner", () => {
       ["a rebuilt image", `sha256:${"cd".repeat(32)}`],
       ["the same image, restored", IMAGE_ID],
     ])("a run that fails late on the old image doesn't throw away a newer check (%s)", async (_case, newId) => {
-      // Whichever run takes the "slow" file fails a second later; both say the old image is gone.
-      writeFileSync(join(dir, "slow"), "");
-      const runner = new ContainerScriptRunner({ cliPath: fakeCli(`mv '${join(dir, "slow")}' '${join(dir, "slow.taken")}' 2>/dev/null && sleep 1; echo "Error response from daemon: No such image: ${IMAGE_ID}" >&2; exit 125`), workDir: join(dir, "work") });
+      // The first run says it started, then holds until the test writes "finish" (about 15 s at most); both say the old image is gone.
+      const held = `if [ ! -e '${join(dir, "started")}' ]; then : > '${join(dir, "started")}'; n=0; until [ -e '${join(dir, "finish")}' ]; do n=$((n+1)); if [ $n -gt 300 ]; then echo "never told to finish" >&2; exit 1; fi; sleep 0.05; done; fi`;
+      const runner = new ContainerScriptRunner({ cliPath: fakeCli(`${held}; echo "Error response from daemon: No such image: ${IMAGE_ID}" >&2; exit 125`), workDir: join(dir, "work") });
       expect(await runner.availability()).toEqual({ ok: true });
       const late = runner.run(REQUEST);
-      const early = runner.run(REQUEST);
-      expect(await early).toMatchObject({ ok: false, code: "runner_error", message: expect.stringContaining("is gone") });
-      writeFileSync(join(dir, "image-id"), `${newId}\n`);
-      expect(await runner.availability()).toEqual({ ok: true });
+      try {
+        // Only once the late run holds the old image does the other one start, so which is which never depends on timing.
+        await waitForFile("started");
+        const early = runner.run(REQUEST);
+        expect(await early).toMatchObject({ ok: false, code: "runner_error", message: expect.stringContaining("is gone") });
+        writeFileSync(join(dir, "image-id"), `${newId}\n`);
+        expect(await runner.availability()).toEqual({ ok: true });
+      } finally {
+        // Also when a check above fails, so the held run never outlives the test.
+        writeFileSync(join(dir, "finish"), "");
+        await late;
+      }
       expect(await late).toMatchObject({ ok: false, code: "runner_error", message: expect.stringContaining("has been checked again since, and the next run uses that one") });
       await runner.availability();
       expect(calls().filter((call) => call === "image")).toEqual(["image", "image"]);
@@ -351,4 +379,67 @@ describe("container-runner", () => {
       expect(await runner.availability()).toEqual({ ok: false, reason: expect.stringContaining("isn't installed") });
     });
   });
+});
+
+it("passes only the named model’s complete, in-budget solid files outside the script-visible slice", () => {
+  const { info, bytes } = meshFileOf({
+    positions: Float64Array.from([0, 0, 0, 900, 0, 0, 0, 900, 0, 0, 0, 900]),
+    indices: Uint32Array.from([0, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2]),
+  });
+  const record = meshFileRecord(info);
+  const slice = { ...EMPTY, modelId: "mesh-allowed", complete: true as const, elements: { [record.id]: record } };
+  const close = meshFileBodies.open(slice.modelId);
+  try {
+    expect(meshFileBodies.add(slice.modelId, info.digest, bytes)).toBeNull();
+    const send = (input: ModelSlice, memoryMb: number = RUNNER_CONTRACT.memoryMb) =>
+      requestFileFor({ ...REQUEST, slice: input }, { ...RUNNER_CONTRACT, memoryMb }).run;
+    expect(send(slice)).toEqual({ ...REQUEST, slice, modelMeshes: [[info.digest, Buffer.from(bytes).toString("base64")]] });
+    for (const input of [{ ...slice, modelId: "mesh-unrelated" }, { ...slice, elements: {} }, { ...slice, complete: undefined }, { ...slice, areaOnly: true as const }]) {
+      expect(send(input)).toEqual({ ...REQUEST, slice: input });
+    }
+    expect(send(slice, 0)).toEqual({ ...REQUEST, slice: { ...slice, exportMeshLimit: true } });
+  } finally {
+    close();
+  }
+});
+
+it("only sends geometry for referenced surfaces on a complete authorized slice, with pictures removed", () => {
+  const file = made();
+  const record = meshFileRecord(file.info);
+  const slice = { ...EMPTY, modelId: "reed", complete: true as const, elements: { [record.id]: record } };
+  const close = meshFileBodies.open(slice.modelId);
+  const send = (input: ModelSlice) => requestFileFor({ ...REQUEST, slice: input }, RUNNER_CONTRACT).run;
+  try {
+    expect(send(slice)).toEqual({ ...REQUEST, slice });
+    expect(meshFileBodies.add(slice.modelId, file.info.digest, file.bytes)).toBeNull();
+    expect(send(slice)).toEqual({ ...REQUEST, slice: { ...slice, exportUnavailableSurfaces: [file.info.digest] } });
+    const type: PartTypeElement = { id: asElementId("type"), kind: "part_type", version: 1, authoredRev: {}, definition: reed(file) };
+    const named = { ...slice, elements: { ...slice.elements, [type.id]: type } };
+    const request = send(named);
+    if (!("modelSurfaces" in request) || request.modelSurfaces?.length !== 1) throw new Error("Missing surface geometry");
+    const [original, digest, encoded] = request.modelSurfaces[0]!;
+    expect(original).toBe(file.info.digest);
+    expect(digest).not.toBe(original);
+    const bytes = Buffer.from(encoded, "base64");
+    expect(bytes.includes(Buffer.from(file.pictures[0]!))).toBe(false);
+    const geometry = readSkinFile(digest, bytes);
+    if (typeof geometry === "string") throw new Error(geometry);
+    expect(geometry.pictures).toEqual([]);
+    expect(geometry.info.materials[0]!.picture).toBeUndefined();
+    expect(geometry.info.source).toEqual(file.info.source);
+    expect(geometry.positions).toEqual(file.positions);
+    expect(geometry.indices).toEqual(file.indices);
+    expect(geometry.boneIndex).toEqual(file.boneIndex);
+    expect(geometry.boneWeight).toEqual(file.boneWeight);
+    expect(requestFileFor({ ...REQUEST, slice: named }, { ...RUNNER_CONTRACT, memoryMb: 0 }).run)
+      .toEqual({ ...REQUEST, slice: { ...named, exportMeshLimit: true } });
+    for (const input of [{ ...named, modelId: "other" }, { ...named, complete: undefined }, { ...named, areaOnly: true as const }]) {
+      expect(send(input)).toEqual({ ...REQUEST, slice: input });
+    }
+    for (const input of [{ ...slice, modelId: "other" }, { ...slice, elements: {} }, { ...slice, complete: undefined }, { ...slice, areaOnly: true as const }]) {
+      expect(send(input)).toEqual({ ...REQUEST, slice: input });
+    }
+  } finally {
+    close();
+  }
 });

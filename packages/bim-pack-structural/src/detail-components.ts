@@ -24,7 +24,7 @@ import type { ComponentDraft, ComponentFormDef, ComponentLabel, ComponentOptionD
  */
 
 const IN = 25.4;
-const r3 = (n: number): number => Math.round(n * 1e4) / 1e4;
+export const r3 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
 // ── Published nominal sizes ──────────────────────────────────────────────────
 
@@ -72,10 +72,16 @@ export function standardHook(bar: string, hook: "90" | "180"): StandardHook {
 const STRAND_DIAMETER_IN: Readonly<Record<string, number>> = { "3/8": 0.375, "1/2": 0.5, "0.6": 0.6 };
 
 /** Headed stud: head diameter and thickness, inches, by shank diameter. */
-const STUD_IN: Readonly<Record<string, { readonly shank: number; readonly head: number; readonly headT: number }>> = {
+interface StudSize {
+  readonly shank: number;
+  readonly head: number;
+  readonly headT: number;
+}
+const STUD_3_4: StudSize = { shank: 0.75, head: 1.25, headT: 0.375 };
+const STUD_IN: Readonly<Record<string, StudSize>> = {
   "1/2": { shank: 0.5, head: 1.0, headT: 0.3125 },
   "5/8": { shank: 0.625, head: 1.25, headT: 0.3125 },
-  "3/4": { shank: 0.75, head: 1.25, headT: 0.375 },
+  "3/4": STUD_3_4,
   "7/8": { shank: 0.875, head: 1.375, headT: 0.375 },
 };
 
@@ -87,7 +93,7 @@ const ROD_IN: Readonly<Record<string, number>> = { "5/8": 0.625, "3/4": 0.75, "7
 type Pen = "thin" | "medium" | "wide" | "heavy";
 type Pattern = "solid" | "dashed" | "hidden" | "center" | "phantom" | "dotted";
 
-class Sketch {
+export class Sketch {
   readonly prims: SymbolPrim[] = [];
   readonly labels: ComponentLabel[] = [];
   constructor(
@@ -323,8 +329,34 @@ const BEARING_PAD: StructuralComponent = {
   },
 };
 
+/**
+ * A step in a footing or wall, as a plan or detail note: the outline jogs at the riser and the word STEP sits
+ * above. A drafting indication only, drawn where the drafter puts it: the model has no step, and nothing
+ * here checks, sizes or levels one. Rotate it to lie along the run; mirror it to put the high side the other way.
+ */
+const STEP_SYMBOL: StructuralComponent = {
+  sym: { id: "structural.step_symbol", name: "Step symbol (drafting note; no stepped geometry)", category: "structure", widthMm: 24 * IN, heightMm: 12 * IN },
+  form: {
+    options: [
+      { name: "label", label: "Text", kind: "text", maxLength: 12, default: "STEP", help: "Written above the step; leave empty for the line alone." },
+      { name: "crossLine", label: "Cross line at the step", kind: "flag", default: true, help: "A thin dashed line through the riser, across the run, to show where the step falls." },
+    ],
+    draw: (o, s) => {
+      const k = new Sketch(s.widthMm, s.heightMm);
+      const { widthMm: w, heightMm: h } = s;
+      const low = h * 0.3;
+      const high = h * 0.6;
+      k.line([[0, low], [w / 2, low], [w / 2, high], [w, high]], "medium");
+      if (o["crossLine"] === true) k.line([[w / 2, 0], [w / 2, h * 0.8]], "thin", "dashed");
+      const text = str(o, "label");
+      if (text) k.labels.push({ at: [0.5, 0.92], text, sizeMm: 3, anchor: "middle", orientation: "along", mask: true });
+      return k.draft();
+    },
+  },
+};
+
 function drawStud(k: Sketch, cx: number, top: number, length: number, dia: string): void {
-  const st = STUD_IN[dia] ?? STUD_IN["3/4"]!;
+  const st = STUD_IN[dia] ?? STUD_3_4;
   const ds = st.shank * IN;
   const hd = st.head * IN;
   const ht = Math.min(st.headT * IN, length / 4);
@@ -339,7 +371,7 @@ const HEADED_STUD: StructuralComponent = {
   sym: { id: "structural.headed_stud", name: "Headed shear stud anchor (elevation)", category: "anchors", widthMm: 1.25 * IN, heightMm: 4 * IN },
   form: {
     options: [{ name: "diameter", label: "Shank diameter", kind: "choice", values: Object.keys(STUD_IN), default: "3/4", help: "Nominal shank diameter, inches; sets the head size. Height is the stud length." }],
-    size: (o, g) => given(g, (STUD_IN[str(o, "diameter")] ?? STUD_IN["3/4"]!).head * IN, 4 * IN),
+    size: (o, g) => given(g, (STUD_IN[str(o, "diameter")] ?? STUD_3_4).head * IN, 4 * IN),
     draw: (o, s) => {
       const k = new Sketch(s.widthMm, s.heightMm);
       drawStud(k, s.widthMm / 2, s.heightMm, s.heightMm, str(o, "diameter"));
@@ -599,7 +631,7 @@ const SEALANT_BACKER_ROD: StructuralComponent = {
       // Sealant: from the top-left, along the tooled face, down the right joint face to the rod, around the rod top, back up.
       const bead: [number, number][] = [...top, [w, h - depth + sag], ...arcPts(w / 2, cy, r, 0, 180, 12), [0, h - depth + sag]];
       k.fill(bead, 0.55);
-      k.line([...bead, top[0]!], "medium");
+      k.line([...bead, [0, h]], "medium");
       if (str(o, "rod") === "closed_cell") {
         k.dot(w / 2, cy, r, 0.9, 24);
         k.circle(w / 2, cy, r, "medium");
@@ -635,9 +667,13 @@ const HSS_SECTION: StructuralComponent = {
       const ri = Math.max(ro - t, 0);
       const outer = roundedRect(0, 0, w, h, ro);
       const inner = roundedRect(t, t, w - 2 * t, h - 2 * t, ri).reverse();
-      if (str(o, "poche") === "solid") k.fill([...outer, outer[0]!, inner[inner.length - 1]!, ...inner], 0);
-      k.line([...outer, outer[0]!], "wide");
-      k.line([...inner, inner[0]!], "wide");
+      const [outerStart] = outer;
+      const [innerStart] = inner;
+      const innerEnd = inner.at(-1);
+      if (!outerStart || !innerStart || !innerEnd) throw new Error("The HSS outline has no corners to draw.");
+      if (str(o, "poche") === "solid") k.fill([...outer, outerStart, innerEnd, ...inner], 0);
+      k.line([...outer, outerStart], "wide");
+      k.line([...inner, innerStart], "wide");
       return k.draft();
     },
   },
@@ -667,6 +703,7 @@ const COMPONENTS: readonly StructuralComponent[] = [
   GROUT_PAD,
   SEALANT_BACKER_ROD,
   HSS_SECTION,
+  STEP_SYMBOL,
 ];
 
 function defaults(form: Omit<ComponentFormDef, "id">): ComponentOptions {

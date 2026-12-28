@@ -1,3 +1,5 @@
+import { isReadonlyArray } from "../is-readonly-array";
+
 export interface GanttHeaderConfirmation {
   readonly header: string;
   readonly start: string;
@@ -158,9 +160,10 @@ function columnOf(text: string): number {
 
 export function ganttCellPosition(text: string): { readonly column: number; readonly row: number } | null {
   const parsed = /^(\$?[A-Z]{1,3})(\$?[1-9]\d{0,6})$/i.exec(text);
-  if (!parsed) return null;
-  const column = columnOf(parsed[1]!.replace("$", "").toUpperCase());
-  const row = Number(parsed[2]!.replace("$", ""));
+  const letters = parsed?.[1], digits = parsed?.[2];
+  if (letters === undefined || digits === undefined) return null;
+  const column = columnOf(letters.replace("$", "").toUpperCase());
+  const row = Number(digits.replace("$", ""));
   return column <= MAX_EXCEL_COL && row <= MAX_EXCEL_ROW ? { column, row } : null;
 }
 
@@ -187,7 +190,7 @@ export function styledGanttSelection(layout: StyledGanttLayout) {
   if (layout.period !== "week" && layout.period !== "month") throw new Error("Choose week or month columns explicitly.");
   if ((bounds.lastColumn - bounds.firstColumn + 1) * (bounds.lastRow - bounds.firstRow + 1) > MAX_CELLS) throw new Error(`Select at most ${MAX_CELLS} timeline cells per review.`);
   const legend = new Map<string, string>();
-  if (!Array.isArray(layout.legend) || !layout.legend.length || layout.legend.length > 128) throw new Error("Supply a legend for the colors this sheet uses.");
+  if (!isReadonlyArray(layout.legend) || !layout.legend.length || layout.legend.length > 128) throw new Error("Supply a legend for the colors this sheet uses.");
   for (const swatch of layout.legend) {
     const rgb = rgbOf(swatch.rgb);
     const label = swatch.label.trim();
@@ -225,7 +228,9 @@ function dateOf(cell: GanttCellValue, dateSystem: StyledGanttEvidence["dateSyste
 
 function moved(date: string, count: number, period: StyledGanttLayout["period"]): string | null {
   const [year, month, day] = date.split("-").map(Number);
-  return period === "week" ? iso(Date.UTC(year!, month! - 1, day!) + count * 7 * DAY) : iso(Date.UTC(year!, month! - 1 + count, 1));
+  if (year === undefined || month === undefined) return null;
+  if (period !== "week") return iso(Date.UTC(year, month - 1 + count, 1));
+  return day === undefined ? null : iso(Date.UTC(year, month - 1, day) + count * 7 * DAY);
 }
 
 /** Read planned bars with their exact evidence and unknowns. Never returns model commands or observations. */

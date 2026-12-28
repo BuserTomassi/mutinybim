@@ -1,5 +1,5 @@
 import type { PartCategory } from "../parts";
-import type { BimElement, ElementId, ElementKind } from "../types";
+import type { BimElement, ElementId, ElementKind, ParamValue } from "../types";
 import type { AggregationRule, Kind, UnitCode } from "./units";
 
 /**
@@ -22,6 +22,9 @@ export const RELATIONSHIP_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 /** A field's own path (no relationship steps): `mark`, `param.gas_input`, `load.wsfu_total`. */
 export const FIELD_PATH_PATTERN = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*$/;
 
+/** Building fabric stays fixed when equipment mounted on it is adjusted. */
+export const BUILDING_FABRIC_DISCIPLINES = ["architecture", "structure"] as const;
+
 /**
  * The ten class disciplines stored before the registry (frozen ids). Each is
  * a registered row now: the kernel's shared rows (`disciplines/types.ts`)
@@ -29,8 +32,7 @@ export const FIELD_PATH_PATTERN = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*$/;
  * discipline (`ClassDiscipline` is open); readers label it from the registry.
  */
 export const CLASS_DISCIPLINES = [
-  "architecture",
-  "structure",
+  ...BUILDING_FABRIC_DISCIPLINES,
   "civil",
   "mechanical",
   "plumbing",
@@ -50,7 +52,8 @@ export interface RecognitionCondition {
   /**
    * What to read: `type.param.<name>` (a part's type value), `param.<name>`
    * (instance value, falling back to the type's), `family`, `type` (a part
-   * type's names), or a top-level scalar property of the element (`domain`,
+   * type's names), `explicitClassId` (only an authored class, never a recognised
+   * one), or a top-level scalar property of the element (`domain`,
    * `openingType`, `service`).
    */
   readonly path: string;
@@ -79,6 +82,13 @@ export interface Recognition {
  * IFC4X3_ADD2). Readers ignore fields they do not know.
  */
 export interface ObjectClassIfc {
+  /** Write this classification without claiming incoming products that lack this class's authoring inputs. */
+  readonly exportOnly?: boolean;
+  /**
+   * Import, for an `exportOnly` class: a product whose file names this very class (a MutinyBIM export does) comes back
+   * as it, through `import`. No other program's product ever does.
+   */
+  readonly importsStated?: boolean;
   readonly entity: string;
   readonly predefinedType?: string;
   readonly objectType?: string;
@@ -125,6 +135,21 @@ export interface ObjectClass {
   readonly drawsUnder?: string;
   /** The symbol registry row its instances draw in plans, in place of their type's own symbol lines. */
   readonly symbolId?: string;
+  /** Contract 1.18.0. Its parts are assemblies of separate pieces: sections, elevations and 3D views draw the line where two of a part's solids meet flush. Absent: flush solids read as one body. */
+  readonly drawsJoints?: boolean;
+  /**
+   * Contract 1.42.0. Its members are set inside other bodies as those are made. Where a section at medium or fine detail
+   * and 1:32 or larger cuts a member inside a body it also cuts, the member draws solid over that body's fill, and a view
+   * can outline the rest of it (`ViewProps.embeddedBeyond`). Subclasses inherit it. Absent: the body it is in hides it.
+   */
+  readonly embedded?: boolean;
+  /**
+   * What a plan does with a member whose lowest point is above its cut (`planCutLeavesOut`). Subclasses inherit it.
+   * - `true`: it carries the building over the floor (beams, posts, trusses), and a floor plan of another discipline leaves it out.
+   * - `"every_plan"`: it covers the floor, as a kind whose row says `hiddenAboveCut` does, and every plan leaves it out.
+   * - Absent: only the view range decides.
+   */
+  readonly hiddenAboveCut?: boolean | "every_plan";
 }
 
 export type FieldValueType = "quantity" | "text" | "boolean" | "choice" | "element";
@@ -139,19 +164,43 @@ export type FieldWriter =
       readonly sourceRef?: string;
     }
   | { readonly kind: "parameter"; readonly scope: "instance" | "type"; readonly name: string }
-  | { readonly kind: "command"; readonly command: string; readonly argument: string };
+  | {
+      readonly kind: "command";
+      readonly command: string;
+      readonly argument: string;
+      readonly valueUnit?: UnitCode;
+      /** The row is an element type. Write its values once and report all its instances before saving. */
+      readonly scope?: "type";
+    };
 
 /** A field's value as read from the model. Quantities are numbers in the field's unit. */
 export type FieldValue = number | string | boolean | null | readonly ElementId[];
 
 export interface FieldReadContext {
+  /** Record one ID read by a field with trackedKinds, including absent records. */
+  readonly trackRead?: (id: string) => void;
   readonly elements: Readonly<Record<string, BimElement>>;
+  /**
+   * The model's display units (`settings.unitSystem`), for text a field
+   * writes itself (`2.5" caliper`, `64 mm caliper`). Absent: imperial, as
+   * older callers read.
+   */
+  readonly unitSystem?: "imperial" | "metric";
+  /**
+   * The model's connector tolerance in millimetres. Field readers that
+   * resolve model connections should use this configured value. Optional for
+   * compatibility with older direct readers; consumers may apply the model
+   * default when it is absent.
+   */
+  readonly connectorToleranceMm?: number;
 }
 
 export type FieldReader = (element: BimElement, ctx: FieldReadContext) => FieldValue;
 
 /** What invalidates a cached value (incremental row engine, SCHEDULES-PLAN §6). */
 export interface DependencySignature {
+  /** Needed in partial model reads, but invalidated by the exact IDs reported through trackRead. */
+  readonly trackedKinds?: readonly ElementKind[];
   /** Edits to elements of these kinds. */
   readonly elementKinds?: readonly ElementKind[];
   /** Edits to records of the kinds that start a tree (their row's `connectorEnds.root`): a source's mark, read by what it serves. */
@@ -176,9 +225,22 @@ export interface FieldDef {
   /** Maximum length for text values (default 400; up to 65536 for structured payloads). */
   readonly maxLength?: number;
   readonly writer: FieldWriter;
+  /** Normalize or refuse a type edit against all earlier cells in this paste, before generating the command. */
+  readonly prepareTypeEdit?: (ctx: FieldReadContext, typeIds: readonly string[], value: ParamValue | null) => { value: ParamValue | null } | { reason: string };
   readonly deps?: DependencySignature;
-  /** Absent: the kind's rule. */
+  /** How the field's values add across rows; `"none"`: they don't, so a schedule refuses a total on it. Absent: the kind's rule. */
   readonly aggregation?: AggregationRule;
+  /**
+   * The record a value belongs to when many elements carry the same one (every
+   * piece of a vertical run carries the run's own total): its key, or null for
+   * an element that carries its own. A combined row and a total fold such a
+   * value once per key, never once per element (#1291).
+   */
+  readonly sharedBy?: (element: BimElement, ctx: FieldReadContext) => string | null;
+  /** What rows sort by when that isn't the value itself: a discipline goes in set order, not A to Z. Own fields only. */
+  readonly sortBy?: (element: BimElement, ctx: FieldReadContext) => number | null;
+  /** A group is headed by the value alone ("Civil"), and by `none` where there is no value. Absent: "LABEL: value". */
+  readonly groupHeading?: { readonly none: string };
   /** Builder grouping, e.g. "Identity", "Electrical". */
   readonly group?: string;
   readonly description?: string;
@@ -221,7 +283,14 @@ export interface ParameterConstraint {
 
 /** IFC 4.3 home of a parameter: a property in a set, or a quantity in a quantity set. Never a reserved `Pset_` / `Qto_` name for our own sets. */
 export type ParameterIfc =
-  | { readonly pset: string; readonly property: string; /** Standard enum attribute to read before the property-set fallback, when the source provides it. */ readonly readAttribute?: string }
+  | {
+      readonly pset: string;
+      readonly property: string;
+      /** Standard enum attribute to read before the property-set fallback, when the source provides it. */
+      readonly readAttribute?: string;
+      /** A stored boolean can be true in IFC only for these controlling enum values. */
+      readonly trueWhen?: { readonly key: string; readonly oneOf: readonly string[] };
+    }
   | { readonly qto: string; readonly quantity: string };
 
 /**

@@ -6,12 +6,14 @@ import { draftElements } from "../../store";
 import { asElementId, type BimElement, type ElementId, type ModelState } from "../../types";
 import { familyMismatch, fittingFamily, missingFittingFamilyWords, paramIssue, resolveParams } from "../fittings/library";
 import { hostedPoints, len3, p3, round3, sub3 } from "../geometry";
+import { hostedPortsAt } from "../hosted-double";
 import { RunPropagator } from "../propagate";
 import { runLabel } from "../validate";
 import type { MepSystem, RunFitting, RunPoint, RunSegment } from "../types";
-import { MAX_PITCH_IN_PER_FT, inPerFtLabel, isGravity, minSlopeFor, serviceOf } from "./design";
-import { isPumpedSegment, nominalInOf, slopeInPerFt, slopeMeets } from "./gravity";
+import { MAX_PITCH_IN_PER_FT, gradeRule, inPerFtLabel, isGravity, minSlopeFor, serviceOf } from "./design";
+import { isPitchedOrLevel, isPumpedSegment, nominalInOf, slopeInPerFt, slopeMeets } from "./gravity";
 import { jointIssue, pipeParams } from "./families";
+import { ELEMENT_ID_MAX_LENGTH } from "../../ids";
 
 /**
  * Pipe commands:
@@ -22,7 +24,7 @@ import { jointIssue, pipeParams } from "./families";
  *   drip leg, test tee) on a pipe at a distance along it; the pipe stays one piece.
  */
 
-const idSchema = z.string().min(1).max(200);
+const idSchema = z.string().min(1).max(ELEMENT_ID_MAX_LENGTH);
 const paramsSchema = z.record(z.string().min(1).max(40), z.union([z.number().finite(), z.string().max(40)]));
 
 export const pipeCommandSchemas = [
@@ -66,11 +68,6 @@ export interface PitchOptions {
   readonly units?: UnitSystem;
 }
 
-function isLevelish(d: RunPoint): boolean {
-  const plan = Math.hypot(d.x, d.y);
-  return plan > 0.01 && Math.abs(d.z) <= (plan * MAX_PITCH_IN_PER_FT) / 12 + 0.01;
-}
-
 /**
  * Re-height a drawn route so every level-ish leg falls `inPerFt` in the flow
  * direction, keeping vertical and 45° legs' own rise. Returns the new nodes, or
@@ -91,8 +88,8 @@ export function pitchNodes(nodes: readonly RunPoint[], o: PitchOptions): { nodes
     const point = out[i];
     const original = nodes[i - step];
     if (!previous || !point || !original) continue;
-    const d = sub3(point, round3(original));
-    const dz = isLevelish(d) ? k * Math.hypot(point.x - previous.x, point.y - previous.y) : d.z;
+    const start = round3(original);
+    const dz = isPitchedOrLevel({ start, end: point }) ? k * Math.hypot(point.x - previous.x, point.y - previous.y) : point.z - start.z;
     out[i] = round3(p3(point.x, point.y, previous.z + dz));
   }
   if (o.other !== "rigid") return { nodes: out };
@@ -100,12 +97,22 @@ export function pitchNodes(nodes: readonly RunPoint[], o: PitchOptions): { nodes
   const want = nodes[otherIdx]?.z ?? 0;
   const got = out[otherIdx]?.z ?? 0;
   const miss = want - got;
+  const towardAnchor = o.fixed === "first" ? -1 : 1;
   if (Math.abs(miss) <= o.tol) {
-    out[otherIdx] = round3(p3(out[otherIdx]?.x ?? 0, out[otherIdx]?.y ?? 0, want));
-    return { nodes: out };
+    const end = round3(p3(out[otherIdx]?.x ?? 0, out[otherIdx]?.y ?? 0, want));
+    const start = out[otherIdx + towardAnchor];
+    // Connector tolerance is for fit, not grade. Snapping a fixed port must
+    // still leave the requested fall, including its direction and grid rounding.
+    const downstream = (o.fixed === "first") === o.flowWithPoints;
+    if (!start || !isPitchedOrLevel({ start, end }) ||
+        (o.inPerFt === 0 ? start.z === end.z :
+          (downstream ? start.z > end.z : end.z > start.z) && slopeMeets({ start, end }, o.inPerFt))) {
+      out[otherIdx] = end;
+      return { nodes: out };
+    }
+    if (n === 2) return { refusal: `The fixed ends do not provide the requested fall of ${inPerFtLabel(o.inPerFt, o.units)} in the flow direction. Change a connection height or the grade` };
   }
   // The vertical leg nearest the fixed connector takes up the difference: it and everything past it move by the miss.
-  const towardAnchor = o.fixed === "first" ? -1 : 1;
   for (let i = otherIdx; i !== anchorIdx; i += towardAnchor) {
     const a = nodes[i + towardAnchor];
     const b = nodes[i];
@@ -144,7 +151,7 @@ function withDropAtEnd(nodes: readonly RunPoint[], out: readonly RunPoint[], o: 
   const far = out[otherIdx];
   const origNear = nodes[nb];
   const origFar = nodes[otherIdx];
-  if (!near || !far || !origNear || !origFar || !isLevelish(sub3(origFar, origNear))) return null;
+  if (!near || !far || !origNear || !origFar || !isPitchedOrLevel({ start: origNear, end: origFar })) return null;
   const plan = Math.hypot(near.x - far.x, near.y - far.y);
   const back = Math.min(plan / 2, 2 * o.minStraightMm);
   if (back < o.minStraightMm) return null;
@@ -182,6 +189,18 @@ function meetsPart(working: Readonly<Record<string, BimElement>>, seg: RunSegmen
   return link ? working[link.elementId]?.kind === "part" : false;
 }
 
+/** Resolve the held side before grading, while the original fall still exists. */
+export function pipeSlopeDownstream(
+  elements: Readonly<Record<string, BimElement>>,
+  seg: RunSegment,
+  flow?: "toward_end" | "toward_start",
+): "start" | "end" {
+  if (flow !== undefined) return flow === "toward_end" ? "end" : "start";
+  const fallsToEnd = seg.start.z - seg.end.z;
+  if (Math.abs(fallsToEnd) > 0.1) return fallsToEnd > 0 ? "end" : "start";
+  return meetsTrunk(elements, seg, "start") || meetsPart(elements, seg, "end") ? "start" : "end";
+}
+
 function setSlope(model: ModelState, cmd: Extract<PipeCommand, { type: "set_slope" }>): ExecuteResult {
   const reader = new TrackedReader(model);
   const seg = requireKind(reader.get(asElementId(cmd.segmentId)), "run_segment");
@@ -205,13 +224,13 @@ function setSlope(model: ModelState, cmd: Extract<PipeCommand, { type: "set_slop
   if (gravity && !slopeMeets(target, need)) {
     refuse("invalid_value", `${inPerFtLabel(target, unitSystemOf(model))} is flatter than the ${inPerFtLabel(need, unitSystemOf(model), true)} ${system.name} needs for ${inches}" pipe; change the system's slope rule to go flatter`, [seg.id]);
   }
+  if (gradeRule(system.systemKind) === "when_given" && cmd.inPerFt === undefined) {
+    refuse("invalid_value", `${system.name} has no slope rule of its own; give the slope you want (1/8" per ft, say) so it drains back by gravity`, [seg.id]);
+  }
   if (serviceOf(system.systemKind) === "water" || serviceOf(system.systemKind) === "gas") {
     if (cmd.inPerFt === undefined) refuse("invalid_value", `${system.name} isn't a drain; give the slope you want`, [seg.id]);
   }
-  // Which way it drains.
-  const fallsToEnd = seg.start.z - seg.end.z;
-  const flow = cmd.flow ?? (Math.abs(fallsToEnd) > 0.1 ? (fallsToEnd > 0 ? "toward_end" : "toward_start") : meetsTrunk(working, seg, "start") || meetsPart(working, seg, "end") ? "toward_start" : "toward_end");
-  const downstream: "start" | "end" = flow === "toward_end" ? "end" : "start";
+  const downstream = pipeSlopeDownstream(working, seg, cmd.flow);
   const upstream: "start" | "end" = downstream === "end" ? "start" : "end";
   const keep = cmd.keep ?? (meetsTrunk(working, seg, downstream) || meetsPart(working, seg, downstream) ? "downstream" : "upstream");
   const fixedEnd = keep === "downstream" ? downstream : upstream;
@@ -226,7 +245,9 @@ function setSlope(model: ModelState, cmd: Extract<PipeCommand, { type: "set_slop
   touched.add(seg.id);
   const prop = new RunPropagator(reader, working, touched);
   prop.markFixed(seg.id);
-  // Hosted items keep their plan position; a branch off one follows it up or down.
+  // Hosted items keep their station along the piece, now on the graded
+  // centreline; every branch off one follows its own opening (both of a
+  // double fitting): level runs move, plumb runs stretch, fixed parts refuse.
   const oldLen = len3(sub3(seg.end, seg.start));
   const newLen = len3(sub3(moved.end, moved.start));
   for (const id of seg.branches) {
@@ -234,14 +255,15 @@ function setSlope(model: ModelState, cmd: Extract<PipeCommand, { type: "set_slop
     const b = working[id];
     if (b?.kind !== "run_fitting" || !b.host) continue;
     const s = Math.round(((b.host.s * newLen) / oldLen) * 1000) / 1000;
-    const at = hostedPoints(moved, s, b.host.side, b.host.dir, b.host.face, b.host.t, undefined, b.host);
-    const port = b.ports[0];
-    const next: RunFitting = { ...b, host: { ...b.host, s }, position: at.onAxis, ports: b.ports.map((p) => ({ ...p, position: at.branch })) };
-    working[b.id] = next;
+    const host = { ...b.host, s };
+    const at = hostedPortsAt(working, moved, host, b.ports);
+    working[b.id] = { ...b, host, position: at.onAxis, ports: at.ports };
     touched.add(b.id);
     prop.markFixed(b.id);
-    if (port?.link) {
-      const d = round3(sub3(at.branch, port.position));
+    for (const port of b.ports) {
+      const now = at.ports.find((q) => q.id === port.id);
+      if (!port.link || !now) continue;
+      const d = round3(sub3(now.position, port.position));
       if (len3(d) > 1e-6) prop.translateInto(port.link, d);
     }
   }

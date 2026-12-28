@@ -5,6 +5,9 @@ import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import { Checkbox, Input, NativeSelect, NativeSelectOption } from "./components/ui/fields";
 import type { ScheduleColumnDef, ScheduleColumnStep, ScheduleDefinitionV2 } from "./contracts";
+import { alignToStore, ColumnAlignSelect, columnAlignWords, printedAlign } from "./ColumnAlignSelect";
+import { filterWords, isListFilter } from "./filter-ops";
+import { groupOn } from "./group-on";
 import type { CatalogField } from "./ports";
 import { Sheet } from "./ui/overlays";
 
@@ -145,11 +148,17 @@ export function ScheduleColumnsSheet({ open, onOpenChange, definition, fields, o
                   onClick={() => {
                     if (!path) return;
                     const off = groupPath === path;
-                    send({ op: "group", groups: off ? [] : [{ path, header: true, footer: true, totals: true }] }, off ? "Not grouped" : `Grouped by ${label(c)}`);
+                    send({ op: "group", groups: off ? [] : [groupOn(path, fields, columns)] }, off ? "Not grouped" : `Grouped by ${label(c)}`);
                   }}
                 >
                   Group
                 </Button>
+                <ColumnAlignSelect
+                  column={label(c)}
+                  value={printedAlign(definition.source, c)}
+                  disabled={blocked !== null}
+                  onChange={(align) => send({ op: "align_column", columnId: c.id, align: alignToStore(definition.source, c, align) }, `${label(c)}: ${columnAlignWords(align)} on paper`)}
+                />
                 <label className="mutiny-sched-columns-check" title={why ?? "Add this column up in each group and at the bottom"}>
                   <Checkbox checked={Boolean(c.total)} disabled={(why !== null && !c.total) || blocked !== null} onChange={(e) => send({ op: "totals", columnId: c.id, show: e.target.checked }, e.target.checked ? `${label(c)} totalled` : `${label(c)} not totalled`)} /> Total
                 </label>
@@ -216,8 +225,8 @@ export function ScheduleColumnsSheet({ open, onOpenChange, definition, fields, o
             <ul aria-label="Rows shown only where">
               {definition.filters.map((f, i) => (
                 <li key={`${f.path}-${i}`}>
-                  {fieldLabel(f.path)} {f.op === "equals" ? "is" : f.op.replace(/_/g, " ")} {f.value ?? ""}
-                  <Button variant="ghost" size="icon-sm" aria-label={`Stop showing only ${fieldLabel(f.path)} ${f.value ?? ""}`} disabled={blocked !== null} onClick={() => send({ op: "filter", filters: definition.filters.filter((_, k) => k !== i) }, `Showing every ${fieldLabel(f.path)} again`)}>
+                  {fieldLabel(f.path)} {filterWords(f)}
+                  <Button variant="ghost" size="icon-sm" aria-label={`Stop showing only ${fieldLabel(f.path)} ${isListFilter(f) ? filterWords(f) : (f.value ?? "")}`} disabled={blocked !== null} onClick={() => send({ op: "filter", filters: definition.filters.filter((_, k) => k !== i) }, `Showing every ${fieldLabel(f.path)} again`)}>
                     <Trash2 aria-hidden />
                   </Button>
                 </li>
@@ -225,6 +234,11 @@ export function ScheduleColumnsSheet({ open, onOpenChange, definition, fields, o
             </ul>
           )}
         </div>
+        {!definition.itemize && !definition.columns.some((c) => (c.kind === "field" || c.kind === "parameter") && c.path === "count") && (
+          <label className="mutiny-sched-columns-check">
+            <Checkbox checked={definition.showAutoCount !== false} disabled={blocked !== null} onChange={(e) => send({ op: "auto_count", show: e.target.checked }, e.target.checked ? "Automatic Count shown" : "Automatic Count hidden")} /> Show automatic Count column
+          </label>
+        )}
         <label className="mutiny-sched-columns-check">
           <Checkbox checked={definition.grandTotals} disabled={blocked !== null} onChange={(e) => send({ op: "totals", show: e.target.checked }, e.target.checked ? "Grand totals shown" : "Grand totals hidden")} /> Grand totals at the bottom
         </label>

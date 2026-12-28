@@ -1,9 +1,14 @@
 // MutinyBIM lint: the open-source boundary and the layer rules. A rule here
 // stays "error"; a layer debt only goes down (see the kernel's import-layer tests).
 import tseslint from "@typescript-eslint/eslint-plugin";
-import tsParser from "@typescript-eslint/parser";
+import reactHooks from "eslint-plugin-react-hooks";
+import * as tsParser from "@typescript-eslint/parser";
 import mutinybimOssBoundaryPlugin from "./eslint/plugins/mutinybim-oss-boundary.mjs";
 import mutinybimNoProprietaryPlugin from "./eslint/plugins/mutinybim-no-proprietary.mjs";
+import mutinybimOutsideDataPlugin from "./eslint/plugins/mutinybim-outside-data.mjs";
+import mutinybimLintRulesPlugin from "./eslint/plugins/mutinybim-lint-rules.mjs";
+
+const nonProductFiles = ["**/{__tests__,__mocks__,__fixtures__}/**", "**/*.{test,spec,generated,d}.{ts,tsx,mts,cts}"];
 
 export default [
   { ignores: ["**/node_modules/**", "**/dist/**", "**/.next/**", "coverage/**"] },
@@ -16,12 +21,55 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", parserOptions: { ecmaFeatures: { jsx: true } } },
   },
   {
-    // The UI packages also render inside Next.js hosts, whose lint has these rules; their disable comments must resolve here.
+    files: ["packages/*/src/**/*.{ts,tsx,mts,cts}", "services/*/src/**/*.{ts,tsx,mts,cts}", "apps/*/{client,src}/**/*.{ts,tsx,mts,cts}"],
+    ignores: nonProductFiles,
+    plugins: { "@typescript-eslint": tseslint, "permitzip-mutinybim-data": mutinybimOutsideDataPlugin },
+    rules: {
+      "permitzip-mutinybim-data/no-unchecked-json": "error",
+      "permitzip-mutinybim-data/no-cast-to-never": "error",
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/no-non-null-assertion": "error",
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: ":matches(TSAsExpression, TSTypeAssertion) > :matches(TSAsExpression, TSTypeAssertion).expression[typeAnnotation.type='TSUnknownKeyword']",
+          message: "Narrow or parse the value instead of casting through unknown.",
+        },
+        {
+          selector: ":matches(TSAsExpression, TSTypeAssertion)[expression.type='CallExpression'][expression.callee.object.name='JSON'][expression.callee.property.name='parse'][typeAnnotation.type!='TSUnknownKeyword']",
+          message: "Parse JSON as unknown and read it with a Zod schema (`schema.safeParse(value)`). See “Data from outside” in AGENTS.md.",
+        },
+      ],
+    },
+  },
+  {
+    // A model check that crashes says so, in bim-lint and in the add-ons' rules.
+    files: ["packages/bim-{lint,pack-*}/src/**/*.{ts,tsx}"],
+    ignores: nonProductFiles,
+    plugins: { "permitzip-mutinybim-lint-rules": mutinybimLintRulesPlugin },
+    rules: { "permitzip-mutinybim-lint-rules/no-silent-catch": "error" },
+  },
+  {
+    // Include custom hooks in .ts files in UI code. Domain helpers such as useOf in
+    // the pro forma calculator are unrelated to React.
+    files: [
+      "{packages,services,apps}/*/src/**/*.tsx",
+      "packages/bim-{editor,editor-host,grid,schedules-ui,ui,viewer}/src/**/*.ts",
+      "apps/*/client/**/*.{ts,tsx}",
+    ],
+    ignores: nonProductFiles,
+    plugins: { "react-hooks": reactHooks },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "error",
+    },
+  },
+  {
+    // Next.js hosts lint image elements. Resolve their disable comments here.
     files: ["packages/bim-ui/**/*.{ts,tsx}", "packages/bim-editor/**/*.{ts,tsx}", "packages/bim-editor-host/**/*.{ts,tsx}"],
     linterOptions: { reportUnusedDisableDirectives: "off" },
     plugins: {
       "@next/next": { rules: { "no-img-element": { meta: { type: "problem", schema: [] }, create: () => ({}) } } },
-      "react-hooks": { rules: { "exhaustive-deps": { meta: { type: "suggestion", schema: [] }, create: () => ({}) }, "rules-of-hooks": { meta: { type: "problem", schema: [] }, create: () => ({}) } } },
     },
   },
 
@@ -76,7 +124,7 @@ export default [
     files: ["packages/bim-kernel/src/**/*.ts", "packages/bim-kernel/src/**/*.tsx"],
     plugins: { "@typescript-eslint": tseslint },
     rules: {
-      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["@permitzip/bim-calc", "@permitzip/bim-calc/*", "@permitzip/bim-lint", "@permitzip/bim-sheets", "@permitzip/bim-sync", "@permitzip/bim-sync/*", "@permitzip/bim-library", "@permitzip/bim-library/*", "@permitzip/bim-ui", "@permitzip/bim-viewer", "@permitzip/bim-viewer-3d", "@permitzip/bim-viewer-3d/*", "@permitzip/bim-grid", "@permitzip/bim-schedules-ui", "@permitzip/bim-pack", "@permitzip/bim-pack-*", "@permitzip/bim-first-party"], message: "The kernel imports no package built on it." }] }],
+      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["@permitzip/bim-agent", "@permitzip/bim-agent/*", "@permitzip/bim-ai", "@permitzip/bim-ai/*", "@permitzip/bim-bench", "@permitzip/bim-bench/*", "@permitzip/bim-calc", "@permitzip/bim-calc/*", "@permitzip/bim-lint", "@permitzip/bim-sheets", "@permitzip/bim-sync", "@permitzip/bim-sync/*", "@permitzip/bim-library", "@permitzip/bim-library/*", "@permitzip/bim-ui", "@permitzip/bim-viewer", "@permitzip/bim-viewer-3d", "@permitzip/bim-viewer-3d/*", "@permitzip/bim-grid", "@permitzip/bim-schedules-ui", "@permitzip/bim-pack", "@permitzip/bim-pack-*", "@permitzip/bim-first-party", "@permitzip/bim-site-context", "@permitzip/bim-meetings", "@permitzip/bim-meetings/*"], message: "The kernel imports no package built on it." }] }],
     },
   },
   {
@@ -105,10 +153,8 @@ export default [
   },
   {
     // Packages and the model server reach the kernel through its public entries only.
-    // Today's debts (baseline): bim-lint/src/rules/packs/questions.ts, bim-sheets/src/blocks.ts.
-    // Each has a subpath to switch to (/questions, /blocks). The drainage debts left with the plumbing add-on (round 6).
     files: ["packages/bim-*/src/**/*.{ts,tsx}", "services/bim-authority/src/**/*.ts"],
-    ignores: ["packages/bim-kernel/**", "packages/bim-lint/src/rules/packs/questions.ts", "packages/bim-sheets/src/blocks.ts"],
+    ignores: ["packages/bim-kernel/**"],
     plugins: { "@typescript-eslint": tseslint },
     rules: {
       "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["**/bim-kernel/src/**"], message: "Import @permitzip/bim-kernel or a subpath in its package.json exports, never its src." }] }],
@@ -116,9 +162,9 @@ export default [
   },
   {
     // Shared MutinyBIM packages import no add-on (round 6; CI half: packages/bim-lint/__tests__/c6x-no-addon-cycle.test.ts).
-    // After the public-entry block above, which it replaces on these files, so it repeats that block's pattern and debts.
+    // After the public-entry block above, which it replaces on these files, so it repeats that block's pattern.
     files: ["packages/bim-{lint,calc,library,sheets,pack,sync,units,formula,geometry}/src/**/*.{ts,tsx}"],
-    ignores: ["**/__tests__/**", "packages/bim-lint/src/rules/packs/questions.ts", "packages/bim-sheets/src/blocks.ts"],
+    ignores: ["**/__tests__/**"],
     plugins: { "@typescript-eslint": tseslint },
     rules: {
       "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["**/bim-kernel/src/**"], message: "Import @permitzip/bim-kernel or a subpath in its package.json exports, never its src." }, { group: ["@permitzip/bim-pack-electrical", "@permitzip/bim-pack-electrical/*", "@permitzip/bim-pack-plumbing", "@permitzip/bim-pack-plumbing/*", "@permitzip/bim-pack-mechanical", "@permitzip/bim-pack-mechanical/*", "@permitzip/bim-pack-structural", "@permitzip/bim-pack-structural/*", "@permitzip/bim-pack-civil", "@permitzip/bim-pack-civil/*", "@permitzip/bim-pack-architecture", "@permitzip/bim-pack-architecture/*", "@permitzip/bim-first-party", "**/bim-pack-electrical/**", "**/bim-pack-plumbing/**", "**/bim-pack-mechanical/**", "**/bim-pack-structural/**", "**/bim-pack-civil/**", "**/bim-pack-architecture/**", "**/bim-first-party/**"], message: "Shared MutinyBIM packages import no add-on; add-ons contribute rows instead." }] }],
@@ -144,11 +190,29 @@ export default [
     },
   },
   {
+    // The editor's contracts package stays thin, so hosts and add-ons can use it without the editor.
+    // It imports no editor code (bim-editor depends on it), no screen and no add-on.
+    // After the public-entry block above, which also matches these files; repeats its pattern.
+    files: ["packages/bim-editor-contracts/**/*.{ts,tsx}"],
+    plugins: { "@typescript-eslint": tseslint },
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["**/bim-kernel/src/**"], message: "Import @permitzip/bim-kernel or a subpath in its package.json exports, never its src." }, { group: ["@permitzip/bim-editor", "@permitzip/bim-editor/*", "**/bim-editor/**", "@permitzip/bim-ui", "@permitzip/bim-ui/*", "@permitzip/bim-viewer", "@permitzip/bim-viewer/*", "@permitzip/bim-viewer-3d", "@permitzip/bim-viewer-3d/*", "@permitzip/bim-grid", "@permitzip/bim-schedules-ui", "@permitzip/bim-first-party", "@permitzip/bim-pack-*", "**/bim-pack-*/**", "**/bim-first-party/**"], message: "The editor contracts import no editor code, screen or add-on: bim-editor depends on them, and hosts and add-ons use them without the editor." }] }],
+    },
+  },
+  {
     // Last: the public-entry block above also matches these files and would replace this rule.
     files: ["packages/bim-units/src/**/*.ts", "packages/bim-formula/src/**/*.ts", "packages/bim-geometry/src/**/*.ts"],
     plugins: { "@typescript-eslint": tseslint },
     rules: {
       "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["@permitzip/bim-kernel", "@permitzip/bim-kernel/*", "@permitzip/bim-calc", "@permitzip/bim-lint", "@permitzip/bim-sync", "@permitzip/bim-sheets", "@permitzip/bim-library", "**/bim-kernel/**"], allowTypeImports: true, message: "L0 primitives (bim-units, bim-formula, bim-geometry) import nothing above them." }] }],
+    },
+  },
+  {
+    // bim-authorship sits under the kernel, which re-exports it: an import back up (even a type) would make a cycle.
+    files: ["packages/bim-authorship/src/**/*.ts"],
+    plugins: { "@typescript-eslint": tseslint },
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [{ group: ["@permitzip/*", "!@permitzip/bim-authorship", "**/bim-kernel/**", "../../*"], message: "bim-authorship imports nothing from the kernel or other MutinyBIM packages; the kernel re-exports it." }] }],
     },
   },
 ];

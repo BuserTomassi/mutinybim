@@ -1,8 +1,11 @@
+import { findUnit, QUANTITY_BINDINGS, UNITS, type LegacyQuantityKey, type UnitCode } from "@permitzip/bim-units";
 import type { ConnectorDomain } from "../parts";
-import { activeServiceRegistry, serviceById, serviceRoutingRules, type ServiceRegistry } from "../services/registry";
+import { activeServiceRegistry, primaryQuantityKeyOf, serviceById, serviceRoutingRules, type ServiceRegistry } from "../services/registry";
 import type { Discipline } from "../types";
-import { defaultPipeSpec, pipeRow, pipeSpecLabel } from "./pipe/specs";
+import { defaultPipeSpec } from "./pipe/specs";
 import { pipeMaterialOf } from "./pipe/material-rows";
+import { nominalText } from "./pipe/nominal-size";
+import type { PipeFamilyInfo } from "./pipe/families";
 import type { FittingType, RunDomain, RunSize } from "./types";
 
 /**
@@ -22,13 +25,35 @@ export interface SystemRules {
   readonly branchMayEqualTrunk: boolean;
 }
 
+/**
+ * Stored flow unit code for a system (from its primary load quantity when declared,
+ * falling back to `SystemRules.flowUnit`). Null when the system declares no unit.
+ */
+export function systemFlowUnitCode(systemKind: string): UnitCode | null {
+  const rules = systemRules(systemKind);
+  if (!rules.flowUnit) return null;
+  const primary = primaryQuantityKeyOf(systemKind);
+  if (primary && Object.prototype.hasOwnProperty.call(QUANTITY_BINDINGS, primary)) {
+    return QUANTITY_BINDINGS[primary as LegacyQuantityKey].unit;
+  }
+  return findUnit(rules.flowUnit);
+}
+
+/** Plain-English wording for a system flow unit code in notes. */
+export function flowUnitLabel(code: UnitCode | null): string {
+  if (!code) return "no unit";
+  const def = UNITS[code];
+  const words = def.label ? def.label.replace(/^[A-Z](?=[a-z])/, (ch) => ch.toLowerCase()) : "";
+  return words ? `${words} (${def.symbol || code})` : (def.symbol || code);
+}
+
 const RULES_BY_REGISTRY = new WeakMap<ServiceRegistry, Map<string, SystemRules>>();
 
 /** Rules for a stored kind, derived from its service row in the registry in force; one this reader doesn't know routes as Other pipe under its own words. */
 export function systemRules(kind: string): SystemRules {
   const registry = activeServiceRegistry();
   let byKind = RULES_BY_REGISTRY.get(registry);
-  if (!byKind) RULES_BY_REGISTRY.set(registry, (byKind = new Map()));
+  if (!byKind) RULES_BY_REGISTRY.set(registry, (byKind = new Map<string, SystemRules>()));
   let rules = byKind.get(kind);
   if (!rules) byKind.set(kind, (rules = serviceRoutingRules(kind, registry)));
   return rules;
@@ -218,9 +243,9 @@ function inches(mm: number): string {
 /** Millimetres as the inch size people say (`¾"`, `1½"`). */
 export const inchSizeText = inches;
 
-/** A pipe's nominal size alone, as risers and tags print it (`1½"`); other runs print their full size. */
-export function nominalSizeText(size: RunSize): string {
-  return size.shape === "pipe" ? inches(size.nominalMm) : sizeLabel(size);
+/** A pipe's nominal size alone, as risers and tags print it (`1½"`, or `DN40` in metric); other runs print their full size. */
+export function nominalSizeText(size: RunSize, unitSystem?: "imperial" | "metric"): string {
+  return size.shape === "pipe" ? nominalText(size, unitSystem, inches) : sizeLabel(size, unitSystem);
 }
 
 const MATERIAL_LABEL: Readonly<Record<string, string>> = {
@@ -238,7 +263,7 @@ const MATERIAL_LABEL: Readonly<Record<string, string>> = {
   pe: "PE",
 };
 
-/** A size as people say it: 12"x8" (or 300x200 mm in metric), 10"Ø, 2" copper. */
+/** A size as people say it: 12"x8" (or 300x200 mm in metric), 10"Ø, 2" copper (DN50 copper in metric). */
 export function sizeLabel(size: RunSize, unitSystem?: "imperial" | "metric"): string {
   const metric = unitSystem === "metric";
   const mmInt = (v: number) => `${Math.round(v)}`;
@@ -250,10 +275,9 @@ export function sizeLabel(size: RunSize, unitSystem?: "imperial" | "metric"): st
     case "round":
       return metric ? `${mmInt(size.diameter)}Ø` : `${inches(size.diameter)}Ø`;
     case "pipe": {
-      const spec = size.spec ? (pipeRow(size)?.designation ?? pipeSpecLabel(size.spec)) : "";
       // A pack's material prints its own name (kept by id when this host lacks the pack); a built-in its usual word.
       const material = size.materialId !== undefined ? pipeMaterialOf(size).label : (MATERIAL_LABEL[size.material] ?? size.material);
-      return `${inches(size.nominalMm)}${spec ? ` ${spec}` : ""} ${material}`;
+      return `${nominalText(size, unitSystem, inches, true)} ${material}`;
     }
     case "conduit":
       return `${inches(size.tradeSizeMm)} ${size.conduitType.toUpperCase()}`;
@@ -261,12 +285,33 @@ export function sizeLabel(size: RunSize, unitSystem?: "imperial" | "metric"): st
 }
 
 /**
- * Can one fitting change `from` into `to`? One size change per fitting:
- * any duct shape to any duct shape; a pipe reducer keeps the material.
+ * Can one fitting change `from` into `to`? One change per fitting: any duct
+ * shape to any duct shape; a pipe reducer keeps the material. A pipe changes
+ * material only through a transition fitting made for that pair of materials
+ * (`via`, named by the person), at one nominal size: the router never picks
+ * one, so a material is never changed by default.
  */
-export function transitionReason(from: RunSize, to: RunSize): string | null {
-  if (from.shape === "pipe" && to.shape === "pipe" && from.material !== to.material) {
-    return `A ${sizeLabel(from)} pipe can't join ${sizeLabel(to)} pipe with a reducer; changing material needs an adapter, which routing doesn't place yet`;
+export function transitionReason(from: RunSize, to: RunSize, via?: { readonly name: string; readonly pipe?: PipeFamilyInfo } | null): string | null {
+  if (from.shape === "pipe" && to.shape === "pipe") {
+    // Ordinary reducers retain the product table's fallback compatibility across nominal sizes.
+    // A material-changing coupling must list the actual material IDs, not their reader fallbacks.
+    if (from.material === to.material && !via?.pipe?.joinsMaterials) return null;
+    const left = from.materialId ?? from.material;
+    const right = to.materialId ?? to.material;
+    const a = MATERIAL_LABEL[left] ?? pipeMaterialOf(from).label;
+    const b = MATERIAL_LABEL[right] ?? pipeMaterialOf(to).label;
+    if (left === right && via) return `${via.name} changes the material; both ends are ${a}`;
+    if (!via) {
+      return `A ${sizeLabel(from)} pipe can't join ${sizeLabel(to)} pipe with a reducer; changing material needs a transition fitting made for ${a} to ${b}. Name one when you resize or change the material`;
+    }
+    const pairs = via.pipe?.joinsMaterials ?? [];
+    if (!pairs.some(([x, y]) => (x === left && y === right) || (x === right && y === left))) {
+      return `${via.name} doesn't join ${a} to ${b} pipe; pick a transition fitting made for that pair`;
+    }
+    if (Math.abs(from.nominalMm - to.nominalMm) >= 0.5) {
+      return `${via.name} changes the material at one size, but this joins ${sizeLabel(from)} to ${sizeLabel(to)}; change the size with a reducer first`;
+    }
+    return null;
   }
   if (from.shape === "conduit" || to.shape === "conduit") return "Conduit can't change size inside a run yet";
   return null;

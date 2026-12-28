@@ -39,6 +39,7 @@ import {
   waterReportOf,
 } from "@permitzip/bim-pack-plumbing";
 import { createShowcaseDemoModel } from "../src/seed";
+import { VENT_END_ATTIC, VENT_END_ROOM, VENT_OPEN_ENDS_DRAIN_SYSTEM, VENT_OPEN_ENDS_SYSTEM } from "../src/seed/showcase-vent-open-ends";
 
 describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () => {
   const model = createShowcaseDemoModel("ws8-showcase-plumbing");
@@ -98,6 +99,17 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     expect(pipeToStructHardClashes).toEqual([]);
   });
 
+  it("coordinates the RTU supply, return and gas runs with plumbing, structure, wall openings and lighting access", () => {
+    const branch = /^(?:sa-|ra-|rg-[1-4]$|sd-[1-9]$|rtu-1$|gas-7in-hdr-)/;
+    const issues = findings.filter(f => f.elementIds.some(id => branch.test(id)) && /clash|clearance|floating-equipment|buried-equipment|open-part-connector/.test(f.rule));
+    expect(issues).toEqual([]);
+    // Both insulated trunks cross the partition through coordinated openings above the door.
+    for (const id of ["sa-main-s5", "ra-main-s5", "gas-7in-hdr-s4"]) {
+      const crossings = findings.filter(f => f.elementIds.includes(id) && f.elementIds.includes("w-l1-studio-div"));
+      expect(crossings.map(f => f.rule)).toEqual(["penetration"]);
+    }
+  });
+
   it("clears all WS-2 plumbing code-lint rules and all P-001..P-501 sheet viewport layout checks", () => {
     const plumbingRuleIds = new Set([
       "closed-water-expansion-tank",
@@ -118,9 +130,12 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
       ...VENT_LAYOUT_RULES,
     ]);
     const plumbingHits = findings.filter((f) => plumbingRuleIds.has(f.rule));
-    // None is intended. The P-001 air admittance valve detail drains to a stack whose stack vent goes through a roof
-    // to the open air (IPC 918.7); a finding here is a regression.
-    expect(plumbingHits.map((f) => [f.rule, f.severity, f.subject, f.elementIds])).toEqual([]);
+    // Only P-119's two are intended: vents drawn open below their roof to show the check. The P-001 air admittance
+    // valve detail drains to a stack whose stack vent goes through a roof to the open air (IPC 918.7); any other finding is a regression.
+    expect(plumbingHits.map((f) => [f.rule, f.severity, f.subject, f.elementIds])).toEqual([
+      ["vent-roof-review", "warning", "vent_pipe_open_below_roof", [`${VENT_END_ATTIC}-s1`]],
+      ["vent-roof-review", "warning", "vent_pipe_open_below_roof", [`${VENT_END_ROOM}-s1`]],
+    ]);
     // Every one of those rules ran: none is missing from the rule set the check used.
     const ran = new Set(activeLintRules().map((r) => r.id));
     expect([...plumbingRuleIds].filter((id) => !ran.has(id))).toEqual([]);
@@ -138,10 +153,16 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     const etSegs = allSegs.filter((el) => el.systemId === "sys-dcw" && el.id.startsWith("dcw-et1"));
     expect(etSegs.length).toBeGreaterThan(0);
 
-    // WS-1 generic WH CW+HW coupling: sys-dcw carries full building CW+HW demand (>= 50 WSFU) & passes pressure check
+    // Four 10-unit WCs plus five mixed fixtures at 2 combined units each.
+    // The project LAV catalogue (1.5 cold, 1.5 hot) overrides the family's
+    // 1-unit defaults. Subtracting only 1 per cold lavatory counted 52 here.
     const waterReport = waterReportOf(model.elements, "sys-dcw");
     expect(waterReport).not.toBeNull();
-    expect(waterReport?.totalFixtureUnits).toBeGreaterThanOrEqual(50);
+    expect(waterReport?.totalFixtureUnits).toBe(50);
+    expect(model.elements["dcw-street-s1"]).toMatchObject({ flow: 50 });
+    expect(model.elements["dcw-lav1-s1"]).toMatchObject({ flow: 1.5 });
+    expect(model.elements["dcw-wh-s1"]).toMatchObject({ flow: 7.5 });
+    expect(waterReportOf(model.elements, "sys-dhw")?.totalFixtureUnits).toBe(7.5);
     expect(waterReport?.pass).toBe(true);
     expect(waterReport?.deviceLosses.map((d) => d.label)).toEqual(
       expect.arrayContaining([expect.stringMatching(/MTR-1/), expect.stringMatching(/RPZ-1/)]),
@@ -155,6 +176,8 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     }
     const dhwrSegs = allSegs.filter((el) => el.systemId === "sys-dhwr");
     expect(dhwrSegs.length).toBeGreaterThanOrEqual(4);
+    const tee = elementsOfKind(model.elements, "run_fitting").find((f) => f.systemId === "sys-dhwr" && f.host?.segmentId.startsWith("dhw-riser-s"));
+    expect(tee?.fittingType).toBe("tee");
 
     const rp1 = model.elements["rp-1"];
     expect(rp1?.kind).toBe("part");
@@ -176,7 +199,10 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
 
     const gn = gasNetwork(model, "sys-gas");
     expect(gn).not.toBeNull();
-    expect(gn?.totalMbh).toBe(271);
+    // The design RTU draws 120 MBH to deliver 97.2 MBH. Size the line on input.
+    expect(gn?.appliances.find(a => a.elementId === "rtu-1")?.mbh).toBe(120);
+    expect(gn?.appliances.find(a => a.elementId === "wh-2")?.mbh).toBe(199);
+    expect(gn?.totalMbh).toBe(120 + 199);
     expect(gn?.zones).toHaveLength(2);
     expect(gn?.zones[0]?.inletInWc).toBeCloseTo(55.4, 1);
     expect(gn?.zones[1]?.inletInWc).toBeCloseTo(7, 1);
@@ -195,6 +221,17 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     expect(dripRtu1?.kind).toBe("run_fitting");
     if (dripWh2?.kind === "run_fitting") expect(dripWh2.family).toBe("pipe.gas.drip_leg");
     if (dripRtu1?.kind === "run_fitting") expect(dripRtu1.family).toBe("pipe.gas.drip_leg");
+  });
+
+  it("dimensions the drafted RPZ discharge at the grate in active sheet units", () => {
+    const metric = executeCommand(model, { type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" });
+    if (!metric.ok) throw new Error(metric.error.message);
+    for (const [state, gap] of [[model, "0'-2\" GAP"], [metric.model, "51 GAP"]] as const) {
+      const scene = buildSheetSceneFor(state, "sheet-p501", { projectName: "MutinyBIM Showcase" });
+      const labels = scene.primitives.flatMap(p => p.kind === "text" ? [p.text] : []);
+      expect(labels).toContain(gap);
+      expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("NO DIRECT CONNECTION");
+    }
   });
 
   it("builds the flagship 5-sheet plumbing set (P-001..P-501) with live calc sheets, WS-6 linkedElementIds, and WS-9 clickable cut_sheet links", () => {
@@ -267,6 +304,13 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
       expect((legendBlock.block as { table?: { kind?: string; discipline?: string } } | undefined)?.table).toEqual({
         kind: "legend",
         discipline: "plumbing",
+        excludeSystemIds: [
+          "sys-p001-valve-ordinary", "sys-p001-valve-open", "sys-p001-valve-closed",
+          "sys-s627-water", "sys-s649-water", "sys-s649-water-b", "sys-s650-flange", "sys-s650-small",
+          "sys-s650-large", "sys-s649-drain", "sys-s649-drain-b",
+          "imp.showcase-ifc-pitched-reducer.showcase-ifc-pitched-reducer-sanitary", "sys-p117-sanitary",
+          VENT_OPEN_ENDS_SYSTEM, VENT_OPEN_ENDS_DRAIN_SYSTEM,
+        ],
       });
     }
 
@@ -448,6 +492,12 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     // Building storm storm-rd1 extends to x = -13' at y = 17.5' (meeting st-102); sanitary main connects to MH-1
     const stormSegs = elementsOfKind(model.elements, "run_segment").filter((s) => s.id.startsWith("storm-rd1"));
     expect(Math.min(...stormSegs.flatMap((s) => [s.start.x, s.end.x]))).toBeLessThanOrEqual(-3900);
+    const buried = stormSegs.filter(s => s.start.z < 0 && s.end.z < 0);
+    expect(buried.length).toBeGreaterThan(0);
+    for (const segment of buried) expect(segment.partition?.level).toBe("Level 1");
+    expect(buildViewScene(model, "view-plumb-dwv-l1").scene.primitives.some(
+      p => p.kind === "line" && p.runGroup === "sys-plumb-storm" && Math.abs(p.b.x - p.a.x) > 5,
+    )).toBe(true);
 
     // 2. P-103 Fuel Gas: split into Level 1 Fuel Gas Plan (viewTopMm <= 3300 mm, zero L2 conference table bleed!) + Roof Fuel Gas Plan
     const gasL1View = model.elements["view-plumb-gas-l1"];
@@ -482,12 +532,16 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
     const ventNote = model.elements["note-p102-venting-check"];
     const ventNoteText = ventNote?.kind === "drawing_item" ? JSON.stringify(ventNote) : "";
     expect(ventNoteText).toContain("VENTING CHECK (IPC CHAPTER 9)");
-    expect(ventNoteText).toContain("9 fixtures, 10 venting layout rules, no findings.");
+    expect(ventNoteText).toContain("9 fixtures, 12 venting layout rules, no findings.");
     expect(ventNoteText).toMatch(/Horizontal wet vent \(912\): WC-1, WC-2, WC-3, WC-4/);
     const venting = analyzeVentLayout(model);
-    // No venting finding, the P-001 valve detail included: its drain has a stack vent to the open air (IPC 918.7).
-    expect(venting.findings.map((f) => [f.code, f.anchorId, f.systemId])).toEqual([]);
-    expect(Object.fromEntries(venting.fixtures.map((f) => [f.mark, f.ventedBy]))).toEqual({ "WC-1": "wet", "WC-2": "wet", "WC-3": "wet", "WC-4": "wet", "L-1": "own", "L-2": "own", "L-3": "own", "L-4": "own", "KS-1": "own", "KS-AAV": "dry", "LAV-AAV": "stack", "WC-1A": "dry", "WC-1B": "dry" });
+    // Only the two vents P-119 draws open below their roof. The P-001 valve detail has none: its drain has a stack vent to the open air (IPC 918.7).
+    expect(venting.findings.map((f) => [f.code, f.anchorId, f.systemId])).toEqual([
+      ["vent_pipe_open_below_roof", `${VENT_END_ATTIC}-s1`, VENT_OPEN_ENDS_SYSTEM],
+      ["vent_pipe_open_below_roof", `${VENT_END_ROOM}-s1`, VENT_OPEN_ENDS_SYSTEM],
+    ]);
+    // P-112 (#1304): the tub is vented past the in-line cleanout on its drain; the walk goes through the cleanout.
+    expect(Object.fromEntries(venting.fixtures.map((f) => [f.mark, f.ventedBy]))).toEqual({ "WC-1": "wet", "WC-2": "wet", "WC-3": "wet", "WC-4": "wet", "L-1": "own", "L-2": "own", "L-3": "own", "L-4": "own", "KS-1": "own", "KS-AAV": "dry", "LAV-AAV": "stack", "WC-1A": "dry", "WC-1B": "dry", "WC-P112": "dry", "L-P112": "own", "BT-P112": "dry" });
     // The kitchenette sink joins the building drain downstream of the last wet-vented fixture on Level 1 (IPC 912.1): WC-1 at 4'-0", KS-1 at 3'-1".
     const drainJoint = (prefix: string) => Object.values(model.elements).find((el) => el.kind === "run_fitting" && el.id.startsWith(`${prefix}-`) && el.host?.segmentId === "san-main-s1");
     const ksJoint = drainJoint("san-ks1");

@@ -1,5 +1,8 @@
+import { dwellingVentilationCalc } from "../dwelling-ventilation";
+import { dryerExhaustCalc } from "../dryer-exhaust";
+import { heatPumpElectrical, spaceHeating } from "./heating-duty";
 import { DUCT_MATERIALS, type RunSize } from "@permitzip/bim-kernel";
-import { DUCT_ROUGHNESS_MM, PA_PER_IN_WC, airProperties, ductSection, frictionRate, systemPressure, type SystemPressureReport } from "../../routing/pressure";
+import { DUCT_ROUGHNESS_MM, PA_PER_IN_WC, airProperties, ductSection, frictionRate, systemPressure, type PartPressure, type SystemPressureReport } from "../../routing/pressure";
 import { z } from "zod";
 import { defineCalc, fToC, ftToM, inToMm, methodCite, q, round, type CalcIssue, type CalcValue, type Citation } from "@permitzip/bim-calc";
 
@@ -18,6 +21,11 @@ const ALTSHUL: Citation = methodCite("ASHRAE Handbook—Fundamentals, Duct Desig
 const AIR: Citation = methodCite("Air properties", "standard atmosphere pressure at altitude, ideal-gas density, Sutherland viscosity");
 const CONTINUITY: Citation = methodCite("Continuity", "V = Q / A");
 const HYDRAULIC_DIAMETER: Citation = methodCite("Hydraulic diameter", "Dh = 4A / P");
+const PART_DROP: Citation = methodCite(
+  "Part and terminal pressure drop",
+  "the drop entered for the part, scaled by (Q / Q rated)², or C x velocity pressure at its fan-side duct connector",
+  "the manufacturer's published value or the engineer's entry: nothing is built in, verify against the selected product",
+);
 const roughnessCite = (material: string, mm: number): Citation => methodCite("Duct roughness", `${material}: ${mm} mm absolute roughness`, "typical handbook value, verify for the product used");
 
 const ductFrictionInput = z
@@ -81,15 +89,30 @@ function pressureCitations(report: SystemPressureReport): Citation[] {
       cites.push(methodCite("Fitting loss coefficient", p.source.label, p.method));
     }
   }
+  if (Object.values(report.elements).some((e) => e.kind === "part")) cites.push(PART_DROP);
   return cites;
+}
+
+/** What the parts on the critical path add (Pa). */
+function partLossPa(report: SystemPressureReport): number {
+  let sum = 0;
+  for (const s of report.criticalPath) if (report.elements[s.elementId]?.kind === "part") sum += s.lossPa;
+  return sum;
+}
+
+/** How a part's loss was worked out, in words, for the calc's steps. */
+function partBasis(p: PartPressure): string {
+  const from = p.source === "type" ? "entered on its type" : "entered on the part";
+  if (p.basis === "loss_coefficient") return `C ${p.c} x velocity pressure at ${p.velocityFpm} fpm, ${from}`;
+  return p.ratedFlowCfm !== undefined ? `${p.ratedDropInWc} in. w.g. at ${p.ratedFlowCfm} CFM, scaled to ${p.flowCfm} CFM by the square of the flow ratio, ${from}` : `${p.ratedDropInWc} in. w.g. at its design airflow, ${from}`;
 }
 
 export const ductSystemPressureCalc = defineCalc({
   id: "mech.duct_system_pressure",
-  version: "1.0.0",
+  version: "1.2.0",
   domain: "mechanical",
   title: "Duct system static pressure (fan ESP)",
-  summary: "The kernel's duct pressure report for one system on the plugin interface: friction for every stretch, each fitting's C x VP with its coefficient source, the critical path, and the external static pressure the fan needs. Identical numbers to bim_pressure_report.",
+  summary: "The duct pressure report for one system on the plugin interface: friction for every stretch, each fitting's C x VP with its coefficient source, the pressure drop entered for each inline part (damper, attenuator, filter, coil) and terminal (diffuser, grille, register, louver) on a path, the critical path, and the external static pressure a connected fan needs. Without a fan, estimate path loss from the sole open end and warn if the starting point is ambiguous. Parts with no pressure drop entered add nothing and are named in a warning. Identical numbers to bim_pressure_report.",
   codeFamily: null,
   needsModel: true,
   input: systemInput,
@@ -101,14 +124,20 @@ export const ductSystemPressureCalc = defineCalc({
     const cite = pressureCitations(report);
     const values: CalcValue[] = report.calculable
       ? [
-          { key: "required_esp_in_wc", label: "External static pressure the fan needs", value: report.requiredEspInWc, unit: "in_wc", cite },
+          ...(report.requiredEspInWc !== null ? [{ key: "required_esp_in_wc", label: "External static pressure the fan needs", value: report.requiredEspInWc, unit: "in_wc" as const, cite }] : []),
           { key: "total_pa", label: "Critical path loss", value: report.totalPa, unit: "Pa", cite },
-          { key: "fan", label: "Counted from", value: report.rootLabel, unit: null, cite },
+          { key: report.hasFan ? "fan" : "pressure_datum", label: "Counted from", value: report.rootLabel, unit: null, cite },
           { key: "critical_end", label: "Critical path ends at", value: report.ends.find((e) => e.pathPa === report.totalPa)?.label ?? null, unit: null, cite },
+          { key: "part_loss_in_wc", label: "Of which parts and terminals on the critical path", value: round(partLossPa(report) / PA_PER_IN_WC, 4), unit: "in_wc", cite: [PART_DROP] },
+          { key: "parts_without_pressure_drop", label: "Parts with no pressure drop entered (left out of the total)", value: report.partsWithoutDrop.length, unit: null, cite: [PART_DROP] },
         ]
       : [];
-    return { values, steps: report.criticalPath.map((s) => ({ label: s.label, detail: `+${s.lossPa} Pa (cumulative ${s.cumulativePa} Pa)`, cite: [] })), issues, detail: report };
+    const steps = report.criticalPath.map((s) => {
+      const e = report.elements[s.elementId];
+      return { label: s.label, detail: `+${s.lossPa} Pa (cumulative ${s.cumulativePa} Pa)${e?.kind === "part" ? `: ${partBasis(e)}` : ""}`, cite: e?.kind === "part" ? [PART_DROP] : [] };
+    });
+    return { values, steps, issues, detail: report };
   },
 });
 
-export const MECHANICAL_CALCS = [ductFrictionCalc, ductSystemPressureCalc] as const;
+export const MECHANICAL_CALCS = [ductFrictionCalc, ductSystemPressureCalc, heatPumpElectrical, spaceHeating, dwellingVentilationCalc, dryerExhaustCalc] as const;

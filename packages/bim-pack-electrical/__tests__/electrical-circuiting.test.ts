@@ -9,8 +9,8 @@
  */
 import { builtinPartType, catalogElementId, connectionTypes, executeCommand, partTypeIssues, resolveField, withUpgradePolicy, type Command, type ConnectionTypeEntry, type ModelState, type PartTypeDefinition, type Room } from "@permitzip/bim-kernel";
 import { feederTypeText, feederTypes, linkConstruction, type CircuitTemplateEntry, type FeederTypeEntry } from "../src/catalog";
-import { CONNECTED_LOAD_ONLY, ElectricalLoadEngine, distributionOf, effectiveBranchPoles, electricalCheck, electricalDiagramGraph, equipmentConnectionOf, feederTypeByMark, feederTypeField, feederTypeInfoOf, panelSchedule, phaseState, planCircuitTemplate, planRebalance, suggestUnits, uncircuitedLoads, type ElectricalRules } from "@permitzip/bim-pack-electrical";
-import { Building, referenceBuilding, referenceDistribution } from "../../bim-kernel/__tests__/fixtures/electrical-building";
+import { CONNECTED_LOAD_ONLY, ElectricalLoadEngine, disconnectStarter, disconnectStarterProblem, planDisconnect, distributionOf, effectiveBranchPoles, electricalCheck, electricalDiagramGraph, equipmentConnectionOf, feederRefusal, parseVoltageSystem, feederTypeByMark, feederTypeField, feederTypeInfoOf, panelSchedule, phaseState, planCircuitTemplate, planRebalance, suggestUnits, uncircuitedLoads, type ElectricalRules } from "@permitzip/bim-pack-electrical";
+import { Building, referenceBuilding, referenceDistribution, TYPES } from "../../bim-kernel/__tests__/fixtures/electrical-building";
 
 const positionsOf = (b: Building, id: string) => {
   const l = b.el(id);
@@ -495,8 +495,8 @@ describe("batches are one edit", () => {
 
 describe("built-in electrical parts", () => {
   const types = [
-    "builtin:panelboard-225-mcb@2",
-    "builtin:panelboard-125-208-1ph@2",
+    "builtin:panelboard-225-mcb@3",
+    "builtin:panelboard-125-208-1ph@3",
     "builtin:switchboard-sections-1600-480@1",
     "builtin:transformer-45kva@1",
     "builtin:transformer-112_5kva@1",
@@ -530,13 +530,50 @@ describe("built-in electrical parts", () => {
     }
   });
 
+  it("matches local switches to the outgoing voltage and refuses unsupported sources or ratings", () => {
+    const b = referenceDistribution();
+    placeBuiltin(b, "single", "builtin:panelboard-125-208-1ph@3");
+    const els = b.head.elements;
+    expect(disconnectStarter(els, "l1", 30)).toEqual({ typeId: "builtin:disconnect-nf-30-208@1" });
+    expect(disconnectStarter(els, "t1", 40, true)).toEqual({ typeId: "builtin:disconnect-fused-60-208@1" });
+    expect(disconnectStarter(els, "mdp", 40)).toEqual({ typeId: "builtin:disconnect-nf-60-480@1" });
+    expect(disconnectStarter(els, "single", 30)).toEqual({ refused: expect.stringContaining("1-phase") });
+    expect(disconnectStarter(els, "missing", 30)).toEqual({ refused: expect.stringContaining("missing") });
+    expect(disconnectStarter(els, "l1", 80)).toEqual({ refused: expect.stringContaining("80 A") });
+  });
+
+  it("only offers a compatible starter when the equipment has no feed", () => {
+    const b = referenceDistribution();
+    b.place("rtu", "mech3", { voltage: 460, load_va: 5100 });
+    b.place("motor", "mech3", { voltage: 208, load_va: 5100 });
+    b.place("wrong", "mech3", { voltage: 230, load_va: 5100 });
+    const noRating = {
+      ...TYPES.mech3,
+      instanceParams: TYPES.mech3.instanceParams.filter(p => p.name !== "voltage"),
+      connectors: TYPES.mech3.connectors?.map(({ voltage: _voltage, ...rest }) => rest) ?? [],
+    };
+    b.ok({ type: "place_part", partId: "unknown", typeId: "unrated", partType: noRating,
+      levelId: "lvl-1", position: { x: 3400, y: 0 }, mark: "M2", values: { load_va: 5100 } });
+    const els = b.head.elements;
+    expect(disconnectStarter(els, null, 30, false, "motor")).toEqual({ typeId: "builtin:disconnect-nf-30-208@1" });
+    expect(disconnectStarter(els, null, 30, true, "rtu")).toEqual({ typeId: "builtin:disconnect-fused-60-480@1" });
+    expect(disconnectStarter(els, null, 30)).toHaveProperty("refused");
+    for (const id of ["wrong", "unknown"]) {
+      const part = b.el(id);
+      if (part.kind !== "part") throw Error("missing load");
+      const problem = disconnectStarterProblem(b.head, part);
+      expect(problem).toMatch(/voltage|230 V/);
+      expect(planDisconnect(b.head, { action: "insert", equipment: id })).toEqual({ refused: problem });
+    }
+  });
+
   it("reads each kind as distribution equipment of the right sort, with its system and ratings", () => {
     const b = referenceDistribution();
     placeBuiltin(b, "gen", "builtin:generator-150kw-480@1", { panel_name: "GEN-1" });
     placeBuiltin(b, "ats", "builtin:ats-400-480@1", { panel_name: "ATS-1" });
     placeBuiltin(b, "ds", "builtin:disconnect-fused-60-480@1", { panel_name: "DS-1" });
     placeBuiltin(b, "ct", "builtin:ct-cabinet-meter-800-480@1", { panel_name: "CT-1" });
-    placeBuiltin(b, "unit", "builtin:panelboard-125-208-1ph@2", { panel_name: "A101" });
+    placeBuiltin(b, "unit", "builtin:panelboard-125-208-1ph@3", { panel_name: "A101" });
     placeBuiltin(b, "swbd", "builtin:switchboard-sections-1600-480@1", { panel_name: "MSB" });
     const info = (id: string) => {
       const el = b.el(id);
@@ -567,11 +604,33 @@ describe("built-in electrical parts", () => {
     expect(node()?.emergency?.feed).toMatchObject({ linkId: "backup", typeMark: "ALT", lengthFt: 15, deviceLabel: "225A/3P", conductors: "4#4/0 CU, 1#4 G" });
   });
 
+  it("styles a retained standby source and labels its removal without changing the normal side", () => {
+    const b = referenceDistribution();
+    placeBuiltin(b, "gen", "builtin:generator-150kw-480@1", { panel_name: "GEN-1" });
+    placeBuiltin(b, "ats", "builtin:ats-400-480@1", { panel_name: "ATS-1" });
+    b.ok({ type: "create_service_link", linkId: "normal", sourceId: "mdp", members: [{ elementId: "ats", connector: "normal" }] });
+    b.ok({ type: "create_service_link", linkId: "backup", sourceId: "gen", members: [{ elementId: "ats", connector: "emergency" }] });
+    const node = (pattern: "dotted" | "dashed" = "dotted") => electricalDiagramGraph(b.head.elements, {}, pattern)
+      .roots.find(r => r.id === "mdp")?.children.find(c => c.id === "ats");
+    b.ok({ type: "set_element_phases", ids: ["gen"], phaseCreated: "phase-existing" });
+    const retained = node();
+    expect(retained?.emergency?.tone).toBe("halftone");
+    expect(retained?.emergency?.pattern).toBeUndefined();
+    expect(retained?.emergency?.lines).not.toContainEqual({ text: "(TO BE DEMOLISHED)" });
+    b.ok({ type: "demolish_elements", ids: ["gen"] });
+    const removed = node();
+    expect(removed?.emergency).toMatchObject({ tone: "halftone", pattern: "dotted", feed: { linkId: "backup" } });
+    expect(removed?.emergency?.lines).toContainEqual({ text: "(TO BE DEMOLISHED)" });
+    expect(removed?.feed).toEqual(retained?.feed);
+    expect(removed?.pattern).toBeUndefined();
+    expect(node("dashed")?.emergency?.pattern).toBe("dashed");
+  });
+
   it("a generator feeds a transfer switch's emergency side and sees the load behind it; the normal side carries it upstream", () => {
     const b = referenceDistribution();
     placeBuiltin(b, "gen", "builtin:generator-150kw-480@1", { panel_name: "GEN-1" });
     placeBuiltin(b, "ats", "builtin:ats-400-480@1", { panel_name: "ATS-1" });
-    placeBuiltin(b, "eq", "builtin:panelboard-225-480-mcb@2", { panel_name: "EH1" });
+    placeBuiltin(b, "eq", "builtin:panelboard-225-480-mcb@3", { panel_name: "EH1" });
     b.ok({ type: "create_service_link", linkId: "f-ats-n", sourceId: "mdp", members: [{ elementId: "ats", connector: "normal" }], electrical: { ratingA: 400 } });
     b.ok({ type: "create_service_link", linkId: "f-ats-e", sourceId: "gen", members: [{ elementId: "ats", connector: "emergency" }] });
     b.ok({ type: "create_service_link", linkId: "f-eh1", sourceId: "ats", members: [{ elementId: "eq" }] });
@@ -586,6 +645,51 @@ describe("built-in electrical parts", () => {
     expect(engine.report(b.head, "gen")?.capacity.limits.find((l) => l.kind === "transformer")?.description).toMatch(/^its 187\.5 kVA generator rating/);
     expect(b.refused({ type: "create_service_link", linkId: "x", sourceId: "ats", positions: [1], members: [{ elementId: "egress" }] })).toMatch(/is a transfer switch; what it feeds takes no breaker positions on it|already on/);
     b.valid();
+  });
+
+  it("feeds a 120 V fused disconnect on one 208Y/120 V panel position and carries its load on that phase", () => {
+    const b = referenceDistribution();
+    const base = builtinPartType("builtin:disconnect-fused-60-208@1")?.definition;
+    if (!base) throw new Error("Missing switch fixture");
+    const partType = {
+      ...base, typeName: "120 V single pole",
+      typeValues: { ...base.typeValues, voltage: 120, phases: "1", fuse_rating: 15 },
+      connectors: base.connectors.map(c => ({ ...c, poles: 1 })),
+    };
+    b.ok({ type: "place_part", partId: "ds", typeId: "ds-type", partType, levelId: "lvl-1", position: { x: 4000, y: 1000 }, mark: "DS-1" });
+    const feed = { type: "create_service_link", linkId: "f-ds", sourceId: "l1", positions: [3], members: [{ elementId: "ds" }] } satisfies Command;
+    expect(b.refused({ ...feed, sourceId: "h1" })).toMatch(/needs 120 V.*277\/480 V/);
+    expect(b.refused({ ...feed, positions: [3, 5] })).toMatch(/needs 1 pole/);
+    b.ok(feed);
+    b.place("fan", "mech1", { voltage: 120, load_va: 600 });
+    b.ok({ type: "create_service_link", linkId: "c-fan", sourceId: "ds", members: [{ elementId: "fan" }] });
+    expect(panelSchedule(b.head.elements, "l1")?.circuits[0]).toMatchObject({ name: "L1-3", role: "feeder", feeds: { name: "DS-1" } });
+    expect(phaseState(b.head.elements, "l1")?.va).toEqual([0, 600, 0]);
+    const engine = new ElectricalLoadEngine(CONNECTED_LOAD_ONLY);
+    const report = engine.report(b.head, "l1");
+    expect(report?.links[0]).toMatchObject({ feeds: "ds", phases: [1], refusals: [] });
+    expect(report?.connectedVa).toBe(600);
+    // 600 VA / 120 V = 5 A on the selected leg, including after a move from B to C.
+    expect(report?.perPhase.map(p => p.amps)).toEqual([0, 5, 0]);
+    expect(engine.report(b.head, "ds")?.connectedA).toBe(5);
+    const move = b.ok({ type: "edit_service_link", linkId: "f-ds", positions: [5] });
+    engine.advance(b.head, move.elements.map(e => e.id));
+    expect(engine.report(b.head, "l1")?.perPhase.map(p => p.amps)).toEqual([0, 0, 5]);
+    expect(phaseState(b.head.elements, "l1")?.va).toEqual([0, 0, 600]);
+    b.valid();
+  });
+
+  it("distinguishes one hot and neutral from two hots on two-wire feeders", () => {
+    const check = (load: string, poles: number, source: string) =>
+      feederRefusal("DS", parseVoltageSystem(load)!, poles, "Panel", parseVoltageSystem(source)!);
+    expect(check("120 V 1PH 2W", 1, "208 V 3PH 3W")).toMatch(/neutral/);
+    expect(check("120 V 1PH 2W", 2, "120/208 V 3PH 4W")).toMatch(/needs 1 pole/);
+    expect(check("120 V 1PH 2W", 1, "120/240 V 3PH 4W")).not.toBeNull();
+    expect(check("277 V 1PH 2W", 1, "277/480 V 3PH 4W")).toBeNull();
+    expect(check("120 V 1PH 2W", 1, "120/240 V 1PH 3W")).toBeNull();
+    expect(check("208 V 1PH 2W", 2, "120/208 V 3PH 4W")).toBeNull();
+    expect(check("208 V 1PH 2W", 1, "120/208 V 3PH 4W")).toMatch(/needs 2 poles/);
+    expect(check("208 V 1PH 2W", 2, "120/240 V 1PH 3W")).toMatch(/needs 208 V/);
   });
 
   it("MUA-1 through a non-fused disconnect: H1's breaker feeds the disconnect, the disconnect serves the unit (#843)", () => {

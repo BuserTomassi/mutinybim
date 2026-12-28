@@ -1,3 +1,5 @@
+import { UNITS } from "@permitzip/bim-units";
+import { displayProfileOf, unitSystemOf } from "../display-units";
 import { documentIndex } from "../commands/views";
 import type { DrawingItem } from "../documents";
 import { fieldProviderRegistry } from "../fields/providers";
@@ -6,11 +8,12 @@ import { fillTemplate, parseFieldTemplate, type TemplatePart } from "../fields/t
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
 import { recognizes } from "../registry/recognition";
-import type { FieldValue, ObjectClass, Registry } from "../registry/types";
-import type { BimElement, ElementId, ModelState, PartInstance } from "../types";
+import type { FieldReadContext, FieldValue, ObjectClass, Registry } from "../registry/types";
+import { isLiveElement } from "../store";
+import { asElementId, type BimElement, type ElementId, type ModelState, type PartInstance } from "../types";
 import { renderCalcBlock, type CalcBlockContext } from "./calc-block";
 import { BLOCK_DEPENDENCY_POINT } from "./dependency-point";
-import { renderTableBlock } from "./table-block";
+import { renderTableBlockWithRecords, type BlockTableModel, type RecordSetRenderer } from "./table-block";
 import type { BlockFreshness, BlockSnapshot, FieldBlockSpec, RenderedBlock } from "./types";
 
 /**
@@ -53,6 +56,21 @@ export interface BlockRenderOptions extends Pick<FieldOptions, "rules"> {
   readonly registry?: Registry;
   /** The firm's and project's tables and limits a calculation block reads (the host's library). Absent: no tables, add-on default limits. */
   readonly calc?: CalcBlockContext;
+  /** What a token with no value prints. Absent: `UNRESOLVED_TOKEN_TEXT`. */
+  readonly unresolvedText?: string;
+}
+
+/**
+ * Live text about several elements (`renderLiveText`): "Start {sf.name} and
+ * hold {sat.setpoint}", with `refs` saying which element `sf` and `sat` are.
+ * The text never holds an id, so a rename shows everywhere and a deleted
+ * element shows as a token with no value. A ref wins over a hop of the same word.
+ */
+export interface LiveTextSpec {
+  readonly template: string;
+  readonly refs: Readonly<Record<string, string>>;
+  /** The element a token without a ref reads. */
+  readonly subjectId?: ElementId;
 }
 
 /** Why a template can't be used, in words, or null when every line parses. */
@@ -121,14 +139,14 @@ function registryText(v: FieldValue): string {
   return String(v.length);
 }
 
-function registryField(registry: Registry, elements: Elements, id: ElementId, path: string): string {
+function registryField(registry: Registry, elements: Elements, id: ElementId, path: string, context: Omit<FieldReadContext, "elements">): string {
   const el = elements[id];
   if (!el) return "";
   for (const cls of recognizedClasses(registry, el, elements)) {
     const def = registry.field(cls.id, path);
     if (!def?.read) continue;
     try {
-      const text = registryText(def.read(el, { elements }));
+      const text = registryText(def.read(el, { elements, ...context }));
       if (text) return text;
     } catch (err) {
       console.error("[blocks] a registry field reader failed; the token reads empty", { elementId: id, path, err });
@@ -151,12 +169,24 @@ function fallbackPaths(parts: readonly TemplatePart[], out: Set<string>): Set<st
  * Render a block against a model, deterministically: the same elements give
  * the same text, unresolved list and dependencies, in the same order.
  */
-export function renderFieldBlock(model: Pick<ModelState, "elements">, spec: FieldBlockSpec, opts: BlockRenderOptions = {}): RenderedBlock {
+export function renderFieldBlockWithRecords(renderRecordSetTable: RecordSetRenderer, model: BlockTableModel, spec: FieldBlockSpec, opts: BlockRenderOptions = {}): RenderedBlock {
   if (spec.calc) return renderCalcBlock(model, spec.calc, spec.subjectId, opts.calc);
-  if (spec.table) return renderTableBlock(model, spec.table);
+  if (spec.table) return renderTableBlockWithRecords(renderRecordSetTable, model, spec.table);
+  return renderTokens(model, spec, opts, {});
+}
+
+/** Render text whose tokens name several elements. Same rules and result as `renderFieldBlock`; `dependsOn` lists every element it read or looked for. */
+export function renderLiveText(model: BlockTableModel, spec: LiveTextSpec, opts: Omit<BlockRenderOptions, "calc"> = {}): RenderedBlock {
+  return renderTokens(model, spec, opts, spec.refs);
+}
+
+function renderTokens(model: BlockTableModel, spec: Pick<FieldBlockSpec, "template" | "subjectId">, opts: BlockRenderOptions, refs: LiveTextSpec["refs"]): RenderedBlock {
   const elements = model.elements;
+  const fieldContext: Omit<FieldReadContext, "elements"> = {
+    ...(typeof model.settings?.connectorToleranceMm === "number" ? { connectorToleranceMm: model.settings.connectorToleranceMm } : {}),
+  };
   const registry = opts.registry ?? fieldProviderRegistry();
-  const fieldOpts: FieldOptions = opts.rules === undefined ? {} : { rules: opts.rules };
+  const fieldOpts: FieldOptions = { unitSystem: unitSystemOf(model), ...(opts.rules === undefined ? {} : { rules: opts.rules }) };
   const deps = new Set<ElementId>();
   const unresolved: string[] = [];
   const hopTargets = new Map<string, ElementId | null>();
@@ -170,17 +200,32 @@ export function renderFieldBlock(model: Pick<ModelState, "elements">, spec: Fiel
     let id: ElementId | null = spec.subjectId ?? null;
     let rest = path;
     const dot = path.indexOf(".");
-    const hop = blockHop(dot < 0 ? path : path.slice(0, dot));
-    if (hop) {
+    const first = dot < 0 ? path : path.slice(0, dot);
+    const ref = Object.hasOwn(refs, first) ? refs[first] : undefined;
+    const hop = ref === undefined ? blockHop(first) : null;
+    if (ref !== undefined) {
+      id = asElementId(ref);
+      // Kept when it is gone too: the text changes again if it comes back.
+      deps.add(id);
+      rest = dot < 0 ? "name" : path.slice(dot + 1);
+    } else if (first === "units" && dot > 0 && !hop) {
+      // An optional comparison such as "10 m²[ (107.6 {units.ft2|})]"
+      // prints only if the display profile actually uses that unit. Explicit
+      // refs and registered hops still take precedence over model fields.
+      const code = path.slice(dot + 1);
+      const choice = Object.values(displayProfileOf(model).kinds).find((entry) => entry?.unit === code);
+      return choice ? UNITS[choice.unit].symbol : "";
+    } else if (hop) {
       if (!hopTargets.has(hop.id)) hopTargets.set(hop.id, hop.target(model, spec.subjectId, fieldOpts));
       id = hopTargets.get(hop.id) ?? null;
       rest = dot < 0 ? "name" : path.slice(dot + 1);
     }
-    if (!id || !elements[id]) return "";
+    const target = id ? elements[id] : undefined;
+    if (!id || !target || !isLiveElement(target)) return "";
     readFrom.add(id);
     const resolved = resolveField(elements, id, rest, fieldOpts).text;
     if (resolved) return resolved;
-    return isResolvableFieldPath(rest) && rest.includes(".") ? "" : registryField(registry, elements, id, rest);
+    return isResolvableFieldPath(rest) && rest.includes(".") ? "" : registryField(registry, elements, id, rest, fieldContext);
   };
 
   const lines = spec.template.split(/\r?\n/).map((line) => {
@@ -192,7 +237,7 @@ export function renderFieldBlock(model: Pick<ModelState, "elements">, spec: Fiel
       const v = value(p);
       if (v || withFallback.has(p)) return v;
       if (!unresolved.includes(p)) unresolved.push(p);
-      return UNRESOLVED_TOKEN_TEXT;
+      return opts.unresolvedText ?? UNRESOLVED_TOKEN_TEXT;
     });
     return filled.text.replace(/[ \t]{2,64}/g, " ").trimEnd();
   });

@@ -1,3 +1,4 @@
+import { quantityRecord } from "./quantity-record";
 import { elementsOfKind } from "../store";
 import type { RunFitting, RunSegment } from "../routing/types";
 import type { BimElement, PartInstance } from "../types";
@@ -71,8 +72,9 @@ function systemKindOfRun(elements: Elements, run: RunSegment | RunFitting): stri
 }
 
 function systemKindOfPart(elements: Elements, part: PartInstance, connector?: string): string | null {
-  if (connector && part.links?.[connector]) {
-    const linked = elements[part.links[connector]!.elementId];
+  const joined = connector ? part.links?.[connector] : undefined;
+  if (joined) {
+    const linked = elements[joined.elementId];
     if (linked?.kind === "run_segment" || linked?.kind === "run_fitting") {
       const k = systemKindOfRun(elements, linked);
       if (k !== null) return k;
@@ -100,7 +102,7 @@ function systemKindOfElement(elements: Elements, el: BimElement | undefined, por
 }
 
 function extractQuantitiesFromRecord(raw: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
+  const out = quantityRecord();
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
@@ -109,7 +111,7 @@ function extractQuantitiesFromRecord(raw: unknown): Record<string, number> {
 }
 
 function extractElementQuantities(el: BimElement | undefined): Record<string, number> {
-  const out: Record<string, number> = {};
+  const out = quantityRecord();
   if (!el) return out;
   if ("values" in el && el.values) {
     for (const [k, v] of Object.entries(el.values)) {
@@ -234,11 +236,11 @@ export function resolveServiceHandoffs(elements: Elements, opts: ServiceHandoffO
   return handoffs;
 }
 
-function readTotals(
-  totals: ReadonlyMap<string, NetworkQuantities> | Readonly<Record<string, NetworkQuantities>>,
-  elementId: string,
-): NetworkQuantities | undefined {
-  return totals instanceof Map ? totals.get(elementId) : (totals as Readonly<Record<string, NetworkQuantities>>)[elementId];
+type UpstreamTotals = ReadonlyMap<string, NetworkQuantities> | Readonly<Record<string, NetworkQuantities>>;
+
+// Readonly maps may come from another realm. A record can have an element named "get".
+function isTotalsMap(totals: UpstreamTotals): totals is ReadonlyMap<string, NetworkQuantities> {
+  return typeof totals.get === "function";
 }
 
 /**
@@ -251,14 +253,16 @@ function readTotals(
  */
 export function transferQuantitiesAcrossHandoffs(
   handoffs: readonly ServiceHandoff[],
-  upstreamTotals: ReadonlyMap<string, NetworkQuantities> | Readonly<Record<string, NetworkQuantities>>,
+  upstreamTotals: UpstreamTotals,
   opts: HandoffTransferOptions = {},
 ): Map<string, NetworkQuantities> {
   const transferred = new Map<string, Record<string, number>>();
 
+  const isMap = isTotalsMap(upstreamTotals);
   for (const handoff of handoffs) {
-    const dynamic = readTotals(upstreamTotals, handoff.fromElementId);
-    const merged: Record<string, number> = { ...handoff.quantities };
+    const source = handoff.fromElementId;
+    const dynamic = isMap ? upstreamTotals.get(source) : Object.hasOwn(upstreamTotals, source) ? upstreamTotals[source] : undefined;
+    const merged = quantityRecord(handoff.quantities);
     if (dynamic) {
       for (const [k, v] of Object.entries(dynamic)) {
         if (Number.isFinite(v)) merged[k] = v;
@@ -267,7 +271,7 @@ export function transferQuantitiesAcrossHandoffs(
     const mapped = opts.mapQuantities ? opts.mapQuantities(handoff, merged) : merged;
     let acc = transferred.get(handoff.toElementId);
     if (!acc) {
-      acc = {};
+      acc = quantityRecord();
       transferred.set(handoff.toElementId, acc);
     }
     for (const [k, v] of Object.entries(mapped)) {

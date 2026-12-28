@@ -1,15 +1,16 @@
 import { fineLengthText, lengthText, unitSystemOf, type UnitSystem } from "../display-units";
+import type { ValidationCoverage } from "../validate";
 import type { KernelErrorCode } from "../model";
 import { resolveConnectors } from "../parts";
 import type { BimElement, ElementId, ModelSettings, PartInstance } from "../types";
-import { angleBetween, connectorRunFit, dist3, isPlumbLeg, partConnector, segmentLength3 } from "./geometry";
-import { segmentWidthAxis, straightPiece } from "./fittings/geometry";
+import { angleBetween, connectorRunFit, dist3, isPlumbLeg, len3, linkAt, partConnector, segmentAxis, segmentLength3 } from "./geometry";
+import { segmentWidthAxis, straightPiece, transitionSeat } from "./fittings/geometry";
 import { shortestStraightMm } from "./pipe/geometry";
 import { domainHasFamilies, familyMismatch, fittingFamily, missingFittingFamilyOwnerWords, paramIssue } from "./fittings/library";
-import { branchFitMessage, riserBranchFitTarget, systemRules, connectorDomainOf, domainWord, profileSizeIssue, sameSize, sizeFitsDomain, sizeLabel, transitionReason } from "./rules";
-import { isBranchTakeoff, orphanedFittingReason } from "./topology";
+import { sizeWidth, sizeHeight, branchFitMessage, riserBranchFitTarget, systemRules, connectorDomainOf, domainWord, profileSizeIssue, sameSize, sizeFitsDomain, sizeLabel, transitionReason } from "./rules";
+import { isFaceConnection, isBranchTakeoff, orphanedFittingReason } from "./topology";
 import { onItsSide } from "./orientation";
-import { planHeadingOk } from "./route-angles";
+import { arbitraryPipeHeadings, joinedFramesDeg, planHeadingDeg, planHeadingOk } from "./route-angles";
 import { workingAngleOf } from "../work-frame";
 import { isSlopeAt, planStepsFor, pipeTurnAngles, runSlopeAngles, turnAnglesWords } from "./pipe/turn-angles";
 import { isPitchedOrLevel } from "./pipe/gravity";
@@ -66,12 +67,20 @@ function systemOf(elements: Elements, el: RunSegment | RunFitting, issues: RunIs
 }
 
 /** One link: the far side exists, points back, meets at the same point, and fits (size, system, kind of connector). */
-function linkIssues(elements: Elements, el: BimElement, port: string, link: PortRef, tol: number, issues: RunIssue[], units: UnitSystem): void {
+function linkIssues(elements: Elements, el: BimElement, port: string, link: PortRef, tol: number, issues: RunIssue[], units: UnitSystem, coverage: ValidationCoverage = "whole-model"): void {
   // Across floors (a riser to a diffuser below): both sides' heights from this element's floor.
   const frame = heightFrameOf(el);
   const here = portInfoIn(elements, { elementId: el.id, port }, frame);
   const there = portInfoIn(elements, link, frame);
   const other = elements[link.elementId];
+  if (coverage === "visible-slice" && here) {
+    if (other === undefined) return;
+    // The imported connector geometry may be outside the slice. Its stored return link is still checkable.
+    if (other.kind === "part" && other.provenance && elements[other.typeId] === undefined) {
+      const back = other.links?.[link.port];
+      if (back?.elementId === el.id && back.port === port) return;
+    }
+  }
   const name = el.kind === "part" ? partLabelOf(elements, el) : el.kind === "run_segment" || el.kind === "run_fitting" ? runLabel(elements, el) : el.id;
   if (!here || !there || !other) {
     issues.push({ code: "disconnected", message: `${name} is connected to ${link.elementId}, which is no longer there`, elementIds: [el.id] });
@@ -124,6 +133,21 @@ function linkIssues(elements: Elements, el: BimElement, port: string, link: Port
   }
 }
 
+/**
+ * The first problem validation would raise for one linked port: the far side
+ * gone or not linking back, the two ends apart, a fold back, or (from a run's
+ * side) a domain, system or size that doesn't fit. Null when the link is
+ * sound. A command that joins a port checks it here, so it refuses exactly
+ * what validation would flag, in the same words.
+ */
+export function linkProblem(elements: Elements, el: BimElement, port: string, settings: ModelSettings): RunIssue | null {
+  const here = el.kind === "part" ? el.links?.[port] : el.kind === "run_segment" ? el.links[port as "start" | "end"] : el.kind === "run_fitting" ? el.ports.find((p) => p.id === port)?.link : undefined;
+  if (!here) return null;
+  const issues: RunIssue[] = [];
+  linkIssues(elements, el, port, here, settings.connectorToleranceMm, issues, unitSystemOf(settings));
+  return issues[0] ?? null;
+}
+
 /** A takeoff hosted on another system's run: the takeoff's service branches off the host's (`SERVICE_BRANCH_POINT`). */
 function hostedAcrossSystems(elements: Elements, takeoff: RunSegment | RunFitting, host: RunSegment): boolean {
   const sa = elements[takeoff.systemId];
@@ -161,7 +185,43 @@ function foldsBack(seg: RunSegment, port: string, other: BimElement, link: PortR
   return false;
 }
 
-function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettings, issues: RunIssue[]): void {
+/**
+ * The facings of what a straight piece joins at its two ends, in model axes: a part's connector, the other
+ * openings of the fitting there (or, for a takeoff with one opening, the trunk it sits on), or the straight
+ * piece it meets end to end. A plumb offset has no heading, so follow it to the next facing.
+ * Stop at a branch rather than borrowing a frame from a different run.
+ */
+function joinedFacings(elements: Elements, el: RunSegment): { x: number; y: number; z: number }[] {
+  const out: { x: number; y: number; z: number }[] = [];
+  const pending = [el.links.start, el.links.end];
+  const seen = new Set([el.id]);
+  while (pending.length) {
+    const link = pending.pop();
+    if (!link || seen.has(link.elementId)) continue;
+    seen.add(link.elementId);
+    const other = elements[link.elementId];
+    if (other?.kind === "part") {
+      const type = elements[other.typeId];
+      const w = type?.kind === "part_type" ? partConnector(other, type, link.port) : null;
+      if (w) out.push(w.direction);
+    } else if (other?.kind === "run_fitting") {
+      for (const p of other.ports) {
+        if (p.id === link.port) continue;
+        if (planHeadingDeg(p.direction) !== null) out.push(p.direction);
+        else if (other.ports.length === 2) pending.push(p.link);
+      }
+      const host = other.host ? elements[other.host.segmentId] : undefined;
+      if (host?.kind === "run_segment") out.push(segmentAxis(host));
+    } else if (other?.kind === "run_segment") {
+      const axis = segmentAxis(other);
+      if (planHeadingDeg(axis) !== null) out.push(axis);
+      else if (link.port === "start" || link.port === "end") pending.push(other.links[link.port === "start" ? "end" : "start"]);
+    }
+  }
+  return out;
+}
+
+function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettings, issues: RunIssue[], coverage: ValidationCoverage): void {
   const system = systemOf(elements, el, issues);
   if (!system) return;
   if (!sizeFitsDomain(el.size, el.domain)) {
@@ -188,9 +248,9 @@ function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettin
   if (el.flex) {
     if (el.domain !== "duct" || el.size.shape !== "round") issues.push({ code: "invalid_value", message: `${runLabel(elements, el)} is flex, which is round duct`, elementIds: [el.id] });
     if (el.branches.length > 0) issues.push({ code: "unsupported_geometry", message: `Branches can't leave flex; ${runLabel(elements, el)} has some`, elementIds: [el.id, ...el.branches] });
-  } else if (!(plumb || ((flat || sloped || pitched) && planHeadingOk(el.domain, d, pipeAngles, workDeg)))) {
+  } else if (!(plumb || ((flat || sloped || pitched) && (arbitraryPipeHeadings(el.domain, system.systemKind) || planHeadingOk(el.domain, d, pipeAngles, workDeg) || planHeadingOk(el.domain, d, pipeAngles, workDeg, joinedFramesDeg(joinedFacings(elements, el), pipeAngles, workDeg)))))) {
     const steps = pipeAngles ? planStepsFor(pipeAngles) : [45];
-    const plan = el.domain === "duct" ? "level" : steps.length === 1 && steps[0] === 45 ? "level and square to the plan (or at 45°)" : `level and at a multiple of ${turnAnglesWords(steps)} in plan`;
+    const plan = el.domain === "duct" ? "level" : steps.length === 1 && steps[0] === 45 ? "level and square to the plan or to what it joins (or at 45°)" : `level and at a multiple of ${turnAnglesWords(steps)} in plan or from what it joins`;
     issues.push({ code: "unsupported_geometry", message: `${runLabel(elements, el)} isn't ${plan}, straight up and down, or at a ${turnAnglesWords(slopeAngles.length > 0 ? slopeAngles : [45])} slope; routing supports those only`, elementIds: [el.id] });
   }
   const len = segmentLength3(el);
@@ -198,7 +258,7 @@ function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettin
   if (len < shortest - 1e-3) {
     issues.push({ code: "min_straight_length", message: `${runLabel(elements, el)} would be ${lengthText(len, unitSystemOf(settings))} long, shorter than the ${lengthText(shortest, unitSystemOf(settings), { round: "up" })} minimum straight piece`, elementIds: [el.id] });
   }
-  for (const [port, link] of [["start", el.links.start], ["end", el.links.end]] as const) if (link) linkIssues(elements, el, port, link, settings.connectorToleranceMm, issues, unitSystemOf(settings));
+  for (const [port, link] of [["start", el.links.start], ["end", el.links.end]] as const) if (link) linkIssues(elements, el, port, link, settings.connectorToleranceMm, issues, unitSystemOf(settings), coverage);
   if (el.domain === "pipe" && !el.flex && len >= shortest - 1e-3 && (el.links.start || el.links.end)) {
     // End fittings may need more than the nominal straight minimum, even on a long pipe.
     const piece = straightPiece(elements, el);
@@ -228,6 +288,20 @@ function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettin
       issues.push({ code: "disconnected", message: `${runLabel(elements, el)} lists a branch ${id} that isn't on it`, elementIds: [el.id] });
       continue;
     }
+    const [port] = b.ports;
+    if (port && isFaceConnection(elements, b)) {
+      const opening = port.size;
+      // A side opening spans the diameter vertically. Check its height
+      // on attachment and whenever the host is resized.
+      if (!b.host.face && el.size.shape === "round" && opening.shape === "rect" && opening.height > el.size.diameter + 0.5) {
+        issues.push({ code: "profile_incompatible", message: "The side opening is taller than the run diameter. Choose a shorter opening or a larger run.", elementIds: [b.id, el.id] });
+      }
+      const half = (b.host.face ? sizeHeight(opening) : sizeWidth(opening)) / 2;
+      const cut = straightPiece(elements, el);
+      if (b.host.s - half < cut.cutStart || b.host.s + half > cut.cutStart + cut.lengthMm) {
+        issues.push({ code: "outside_host", message: "Keep the entire opening on the straight piece, clear of end fittings.", elementIds: [b.id, el.id] });
+      }
+    }
     if (b.host.s < clear.end || b.host.s > len - clear.end) {
       issues.push({ code: "outside_host", message: `${runLabel(elements, b)} would be within ${lengthText(clear.end, unitSystemOf(settings), { round: "up" })} of the end of ${runLabel(elements, el)}`, elementIds: [b.id, el.id] });
     }
@@ -242,11 +316,11 @@ function segmentIssues(elements: Elements, el: RunSegment, settings: ModelSettin
   }
 }
 
-function fittingIssues(elements: Elements, el: RunFitting, settings: ModelSettings, issues: RunIssue[]): void {
+function fittingIssues(elements: Elements, el: RunFitting, settings: ModelSettings, issues: RunIssue[], coverage: ValidationCoverage): void {
   const system = systemOf(elements, el, issues);
   if (!system) return;
-  for (const p of el.ports) if (p.link) linkIssues(elements, el, p.id, p.link, settings.connectorToleranceMm, issues, unitSystemOf(settings));
-  const orphan = orphanedFittingReason(elements, el);
+  for (const p of el.ports) if (p.link) linkIssues(elements, el, p.id, p.link, settings.connectorToleranceMm, issues, unitSystemOf(settings), coverage);
+  const orphan = orphanedFittingReason(elements, el, undefined, coverage);
   if (orphan === "dead_branch_takeoff") {
     issues.push({ code: "disconnected", message: `Orphaned ${el.label} sits on its trunk with an empty branch port`, elementIds: [el.id] });
   } else if (orphan === "fitting_only_island") {
@@ -295,8 +369,10 @@ function fittingIssues(elements: Elements, el: RunFitting, settings: ModelSettin
         issues.push({ code: "unsupported_geometry", message: `${el.label} has to be straight; turn with an elbow next to it`, elementIds: [el.id] });
       }
       if (sameSize(a.size, b.size)) issues.push({ code: "profile_incompatible", message: `${el.label} would join two runs of the same size; delete it instead`, elementIds: [el.id] });
-      const why = transitionReason(a.size, b.size);
+      const why = transitionReason(a.size, b.size, el.family ? fittingFamily(el.family) : null);
       if (why) issues.push({ code: "profile_incompatible", message: why, elementIds: [el.id] });
+      const unseated = transitionSeatIssue(elements, el, settings);
+      if (unseated) issues.push({ code: "disconnected", message: unseated, elementIds: [el.id] });
       return;
     }
     case "cap":
@@ -334,7 +410,7 @@ function fittingIssues(elements: Elements, el: RunFitting, settings: ModelSettin
         if (fitProblem) {
           issues.push({
             code: "profile_incompatible",
-            message: fitProblem[0]!.toUpperCase() + fitProblem.slice(1),
+            message: fitProblem.charAt(0).toUpperCase() + fitProblem.slice(1),
             elementIds: [el.id, host.id],
           });
           break;
@@ -346,35 +422,58 @@ function fittingIssues(elements: Elements, el: RunFitting, settings: ModelSettin
   issues.push({ code: "invalid_value", message: `${el.label} has the wrong number of openings`, elementIds: [el.id] });
 }
 
-function partLinkIssues(elements: Elements, el: PartInstance, settings: ModelSettings, issues: RunIssue[]): void {
+/**
+ * Why a transition's far end is not where its type puts it, or null when
+ * it is. An eccentric transition keeps one side flat, so the run beyond it
+ * sits off the near centreline by the centre shift (`transitionSeat`); a
+ * concentric one keeps both ends on one centreline. `swap_fitting`, a route
+ * and a resize put the run there; this names one that is not (a model saved
+ * before they did, or an edit that left it behind).
+ */
+export function transitionSeatIssue(elements: Elements, el: RunFitting, settings: ModelSettings): string | null {
+  const seat = transitionSeat(elements, el);
+  if (!seat) return null;
+  const off = len3(seat.offBy);
+  if (off <= settings.connectorToleranceMm) return null;
+  const units = unitSystemOf(settings);
+  const name = runLabel(elements, el);
+  const small = sizeLabel(seat.far.size);
+  if (!seat.flat) return `${name} has both ends on one centreline, but its ${small} end is ${fineLengthText(off, units)} off it. Swap it to the same type again to bring the run beyond it back in line`;
+  return `${name} keeps its ${seat.flat} side flat, so its ${small} end sits ${fineLengthText(len3(seat.shift), units)} off the ${sizeLabel(seat.near.size)} centreline, but the run joined there is ${fineLengthText(off, units)} away from that. Swap it to the same type again to move the run onto it, or make it concentric`;
+}
+
+function partLinkIssues(elements: Elements, el: PartInstance, settings: ModelSettings, issues: RunIssue[], coverage: ValidationCoverage): void {
   const type = elements[el.typeId];
-  if (!type || type.kind !== "part_type") return;
+  const unloaded = coverage === "visible-slice" && el.provenance && type === undefined;
+  if (!unloaded && type?.kind !== "part_type") return;
   for (const [connector, link] of Object.entries(el.links ?? {})) {
-    if (!partConnector(el, type, connector)) {
+    if (type?.kind === "part_type" && !partConnector(el, type, connector)) {
       issues.push({ code: "disconnected", message: `${partLabelOf(elements, el)} has no connector ${connector} any more, but a run is connected to it`, elementIds: [el.id] });
       continue;
     }
     const target = elements[link.elementId];
-    if (target?.kind === "load_point") {
-      // Served end to end (join_parts): a load point has no position of its own, only the joint back.
-      if (target.joinedTo?.elementId !== el.id || target.joinedTo.port !== connector) issues.push({ code: "disconnected", message: `${partLabelOf(elements, el)} and ${link.elementId} disagree about their connection`, elementIds: [el.id, target.id] });
+    if (unloaded || target?.kind === "load_point") {
+      // Without both connector positions we can still check a visible target's stored link.
+      if (!target) continue;
+      const back = target.kind === "load_point" ? target.joinedTo : linkAt(target, link.port);
+      if (back?.elementId !== el.id || back.port !== connector) issues.push({ code: "disconnected", message: `${partLabelOf(elements, el)} and ${link.elementId} disagree about their connection`, elementIds: [el.id, target.id] });
       continue;
     }
-    linkIssues(elements, el, connector, link, settings.connectorToleranceMm, issues, unitSystemOf(settings));
+    linkIssues(elements, el, connector, link, settings.connectorToleranceMm, issues, unitSystemOf(settings), coverage);
   }
 }
 
 /** Checks for routed runs and the parts they connect to. Local: reads only the element and what it links to. */
-export function routingIssues(elements: Elements, el: BimElement, settings: ModelSettings, issues: RunIssue[]): void {
+export function routingIssues(elements: Elements, el: BimElement, settings: ModelSettings, issues: RunIssue[], coverage: ValidationCoverage = "whole-model"): void {
   switch (el.kind) {
     case "run_segment":
-      segmentIssues(elements, el, settings, issues);
+      segmentIssues(elements, el, settings, issues, coverage);
       return;
     case "run_fitting":
-      fittingIssues(elements, el, settings, issues);
+      fittingIssues(elements, el, settings, issues, coverage);
       return;
     case "part":
-      if (el.links) partLinkIssues(elements, el, settings, issues);
+      if (el.links) partLinkIssues(elements, el, settings, issues, coverage);
       return;
     default:
       return;

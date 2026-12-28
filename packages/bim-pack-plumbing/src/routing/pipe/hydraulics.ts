@@ -1,6 +1,7 @@
-import { slopeMeets, connectionTypeOf, connectorRoleOf, paramValue, resolveConnectors, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, partConnectionTypeLoad, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
+import { fittingFamily, slopeMeets, connectionTypeOf, connectorRoleOf, paramValue, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
 import type { BimElement, ElementId, ModelState, PartInstance, MepSystem, RunFitting, RunSegment, RunSize } from "@permitzip/bim-kernel";
 import { ipcTables } from "@permitzip/bim-calc";
+import { fixtureLoad } from "../../load-points/fixture-load";
 import { isHeaterInlet } from "../../load-points/water-heater";
 import { projectPlumbingSettings } from "./plumbing-catalog";
 import { resolvePlumbingCodeRulesFromEntry } from "./plumbing-settings";
@@ -379,42 +380,17 @@ export interface NotCalculatedReport extends ReportBase {
 
 export type PipeSystemReport = WaterReport | DrainageReport | GasReport | NotCalculatedReport;
 
-// ------------------------------------------------------------------ loads
-
-type Service = "water" | "drainage" | "gas";
-
-function fixtureLoad(elements: Elements, part: PartInstance, connectorId: string, service: Service, kind: MepSystem["systemKind"], design: PipeDesign): { value: number; found: boolean } {
-  if (connectorRoleOf(elements, part, connectorId) !== "load") return { value: 0, found: true };
-  const type = elements[part.typeId];
-  if (type?.kind !== "part_type") return { value: 0, found: false };
-  const c = resolveConnectors(type.definition, part.values).find((x) => x.id === connectorId);
-  if (c?.flow !== undefined) return { value: c.flow, found: true };
-  // The connection type the fixture names (P01, K07): one record with its load points.
-  const fromType = partConnectionTypeLoad(elements, part, c?.systemKind ?? kind);
-  if (fromType !== null) return { value: fromType, found: true };
-  const name = type.definition.familyName.trim().toLowerCase();
-  const row = design.fixtureTable?.find((r) => r.fixture.trim().toLowerCase() === name);
-  const fromRow = service === "water" ? row?.wsfu : service === "drainage" ? row?.dfu : row?.mbh;
-  if (fromRow !== undefined) return { value: fromRow, found: true };
-  const keys =
-    service === "water"
-      ? [kind === "domestic_hot_water" ? "wsfu_hot" : "wsfu_cold", "wsfu", "water_fixture_units"]
-      : service === "drainage"
-        ? [kind === "storm" ? "drain_gpm" : "dfu", "fixture_units"]
-        : ["input_mbh", "gas_input_mbh", "mbh"];
-  for (const k of keys) {
-    const v = paramValue(type.definition, part.values, k);
-    if (typeof v === "number") return { value: v, found: true };
-  }
-  return { value: 0, found: false };
-}
-
 // ------------------------------------------------------------------ engine
 
-/** Elements a report read beyond its members (the hot side behind a water heater), so the cache knows to recompute. */
-const extraReads = new WeakMap<PipeSystemReport, readonly ElementId[]>();
-/** The group records a report's typical factors read (a subset of its extra reads). */
-const groupReadsOf = new WeakMap<PipeSystemReport, readonly string[]>();
+/** The same load walk drives the report, diagram labels, and cache dependencies.
+ * Keep the transient maps out of the public report and its serialized form. */
+interface PipeAnalysis {
+  readonly report: PipeSystemReport;
+  readonly own?: PipeLoadWalk["own"];
+  readonly load?: PipeLoadWalk["load"];
+  readonly alsoRead?: readonly ElementId[];
+  readonly groupIds?: readonly string[];
+}
 
 export interface PipeHydraulicsOptions {
   /** The firm's design inputs and tables, under each system's own. */
@@ -442,13 +418,13 @@ export class PipeHydraulicsEngine {
       return cached.report;
     }
     const anchor = this.anchorFor(elements, systemId, hint);
-    const report = computePipeReport(elements, system, anchor, this.options);
+    const { report, alsoRead, groupIds } = computePipeReport(elements, system, anchor, this.options);
     this.stats.computed += 1;
     // Parts the walk read (fixtures) are members too: a fixture's new load changes the report.
     // So do the load points on the far side of a water heater it read, and the group records a typical's count came from
     // (kept even while a built-in group has no record yet, so making it a typical is seen).
-    const memberIds = [...report.memberIds, ...(extraReads.get(report) ?? [])];
-    const groupReads = new Set<string>(groupReadsOf.get(report) ?? []);
+    const memberIds = [...report.memberIds, ...(alsoRead ?? [])];
+    const groupReads = new Set<string>(groupIds ?? []);
     this.cache.set(systemId, { system, members: memberIds.map((id) => [id, elements[id]] as const).filter(([id, el]) => el !== undefined || groupReads.has(id)), report });
     if (report.memberIds[0]) this.anchors.set(systemId, report.memberIds[0]);
     return report;
@@ -480,6 +456,11 @@ export function pipeSystemReport(model: ModelState, systemId: string, options: P
 
 /** The same report from the elements alone (live diagrams read it while drawing a view); `anchor` picks which connected piece of the system. */
 export function pipeSystemReportOf(elements: Elements, systemId: string, options: PipeHydraulicsOptions = {}, anchor?: ElementId): PipeSystemReport | null {
+  return pipeSystemAnalysisOf(elements, systemId, options, anchor)?.report ?? null;
+}
+
+/** Read a component's report and its per-node quantities without a second fixture lookup. */
+export function pipeSystemAnalysisOf(elements: Elements, systemId: string, options: PipeHydraulicsOptions = {}, anchor?: ElementId): PipeAnalysis | null {
   const system = elements[systemId];
   if (system?.kind !== "mep_system") return null;
   const start = anchor ?? (system.entryId && elements[system.entryId] ? system.entryId : (elementsOfKind(elements, "run_segment", "run_fitting").find((el) => el.systemId === systemId)?.id ?? null));
@@ -499,32 +480,41 @@ function labelOf(elements: Elements, n: RunGraphNode): string {
   return n;
 }
 
-function computePipeReport(elements: Elements, system: MepSystem, anchor: ElementId | null, options: PipeHydraulicsOptions): PipeSystemReport {
+function computePipeReport(elements: Elements, system: MepSystem, anchor: ElementId | null, options: PipeHydraulicsOptions): PipeAnalysis {
   const service = serviceOf(system.systemKind);
   const warnings: PipeWarning[] = [];
   const design = mergePipeDesign(options.firm, system.design?.pipe);
-  if (system.domain !== "pipe") return { kind: "not_calculated", reason: `${system.name} is ${system.domain}; this report covers pipe systems`, ...base(system, null, "", [], warnings, []) };
+  if (system.domain !== "pipe") return { report: { kind: "not_calculated", reason: `${system.name} is ${system.domain}; this report covers pipe systems`, ...base(system, null, "", [], warnings, []) } };
   if (service === null || service === "vent") {
-    return { kind: "not_calculated", reason: service === "vent" ? `${system.name} is vent piping; it carries no flow; Pipe sizing below sizes it on the fixture units it vents and its developed length` : `${system.name} isn't a water, drainage or gas system`, ...base(system, null, "", [], warnings, []) };
+    return { report: { kind: "not_calculated", reason: service === "vent" ? `${system.name} is vent piping; it carries no flow; Pipe sizing below sizes it on the fixture units it vents and its developed length` : `${system.name} isn't a water, drainage or gas system`, ...base(system, null, "", [], warnings, []) } };
   }
-  if (!anchor) return { kind: "not_calculated", reason: `${system.name} has no pipe routed yet`, ...base(system, null, "", [], warnings, []) };
+  if (!anchor) return { report: { kind: "not_calculated", reason: `${system.name} has no pipe routed yet`, ...base(system, null, "", [], warnings, []) } };
   const lw = pipeLoadWalk(elements, system, anchor, design, warnings);
   const { memberIds, root, walk, load, points } = lw;
   const rootEl = elements[idOf(root)];
   const rootId = (rootEl?.id ?? null) as ElementId | null;
   const rootLabel = labelOf(elements, root);
+  let hasStudyValve = false;
   for (const id of memberIds) {
     const el = elements[id];
+    // Check the family declaration, even if the saved fitting uses its default position.
+    if (!hasStudyValve && service === "water" && el?.kind === "run_fitting" && el.family) {
+      const family = fittingFamily(el.family);
+      hasStudyValve = family?.pipe?.accessory === "valve" && family.params.some((param) => param.key === "valve_state");
+    }
     if (el?.kind === "run_segment" && el.size.shape === "pipe") {
       const issue = pipeSizeIssue(el.size);
       if (issue) warnings.push({ elementId: el.id, message: `${issue}; nominal size used for its bore` });
     }
   }
   const b = (basis: string[]) => base(system, rootId, rootLabel, memberIds, warnings, basis);
+  // Study valves carry an authored position. The generic pressure walk has no
+  // valve-position topology semantics, so it cannot certify pressure through them.
+  if (hasStudyValve) {
+    return { report: { kind: "not_calculated", reason: "This connected component contains a study valve. Generic water pressure reports do not model study valve position. Review the component in a separate hydraulic study.", ...b([]) }, own: lw.own, load, alsoRead: points.alsoRead as ElementId[], groupIds: lw.groupIds };
+  }
   const report = service === "drainage" ? drainage(elements, system, walk, load, design, b) : pressureWalk(elements, system, walk, load, design, service, options, warnings, b, service === "water" ? fixtureFlowCeilings(elements, lw) : null);
-  if (points.alsoRead.length > 0) extraReads.set(report, points.alsoRead as ElementId[]);
-  if (lw.groupIds.length > 0) groupReadsOf.set(report, lw.groupIds);
-  return report;
+  return { report, own: lw.own, alsoRead: points.alsoRead as ElementId[], groupIds: lw.groupIds };
 }
 
 /** One pipe system walked for loads: its tree from the source (else the outfall or entry), and what every node carries. */
@@ -1013,6 +1003,28 @@ function coefficient(ctx: Context, system: MepSystem, rf: ResolvedFitting, f: Ru
   return resolveCoefficient(q, sources, f.coefficientOverride);
 }
 
+/** Direct-flow designs carry gallons per minute on their edges and fixture labels. */
+export function directWaterFlow(system: MepSystem, design = system.design?.pipe): boolean {
+  return design?.demandMethod === "flow_is_gpm" || system.systemKind === "domestic_hot_water_return" || primaryQuantity(system.systemKind) === "gpm_fixed";
+}
+
+/** Design demand is still known when the pressure walk cannot model a component. */
+export function waterDemandBasis(elements: Elements, system: MepSystem, design = mergePipeDesign(undefined, system.design?.pipe)) {
+  const gpmLoads = directWaterFlow(system, design);
+  const table = design.demandTable?.map((p) => ({ x: p.fu, y: p.gpm })) ?? [];
+  const demandMethod = gpmLoads ? "flow_is_gpm" : design.demandMethod ?? PIPE_DESIGN_DEFAULTS.demandMethod;
+  const projectSettings = projectPlumbingSettings(elements);
+  const selectedCurveId = design.demandCurve ?? projectSettings?.demandCurve ?? null;
+  const curveTable = !gpmLoads && table.length === 0 && isAshraeCurveId(selectedCurveId) ? ASHRAE_CURVE_POINTS[selectedCurveId] : null;
+  const effectiveCurveLabel = demandCurveLabelOf(selectedCurveId);
+  const toFlow = (units: number): number => {
+    if (demandMethod === "flow_is_gpm") return units;
+    if (demandMethod === "table" && table.length > 0) return interpolateTable(table, units) ?? 0;
+    return curveTable ? interpolateTable(curveTable, units) ?? 0 : hunterStyleGpm(units);
+  };
+  return { demandMethod, table, selectedCurveId, curveTable, effectiveCurveLabel, toFlow };
+}
+
 function pressureWalk(
   elements: Elements,
   system: MepSystem,
@@ -1029,15 +1041,7 @@ function pressureWalk(
   const isDhwr = system.systemKind === "domestic_hot_water_return";
   const hot = system.systemKind === "domestic_hot_water" || isDhwr;
   const tempF = design.waterTempF ?? (hot ? PIPE_DESIGN_DEFAULTS.hotWaterTempF : PIPE_DESIGN_DEFAULTS.waterTempF);
-  const gpmLoads = design.demandMethod === "flow_is_gpm" || isDhwr || system.systemKind === "hydronic_supply" || system.systemKind === "hydronic_return";
-  const table = design.demandTable?.map((p) => ({ x: p.fu, y: p.gpm })) ?? [];
-  const demandMethod = gpmLoads ? "flow_is_gpm" : design.demandMethod ?? PIPE_DESIGN_DEFAULTS.demandMethod;
-  const projectSettings = projectPlumbingSettings(elements);
-  const selectedCurveId = design.demandCurve ?? projectSettings?.demandCurve ?? null;
-  const curveTable = !gpmLoads && table.length === 0 && isAshraeCurveId(selectedCurveId) ? ASHRAE_CURVE_POINTS[selectedCurveId] : null;
-  const effectiveCurveLabel = curveTable
-    ? (demandCurveLabelOf(selectedCurveId) ?? selectedCurveId!)
-    : demandCurveLabelOf(selectedCurveId);
+  const { demandMethod, table, selectedCurveId, curveTable, effectiveCurveLabel, toFlow } = waterDemandBasis(elements, system, design);
   if (demandMethod === "table" && table.length === 0 && !curveTable) warnings.push({ elementId: null, message: `${system.name} is set to use the demand table, but it is empty; the Hunter-curve-style fit is used instead (${VERIFY})` });
   const gasProps = gasProperties(design);
   const gasHv = gasProps.heatingValueBtuPerCf;
@@ -1050,16 +1054,7 @@ function pressureWalk(
     rho: waterDensity(tempF),
     friction: design.frictionMethod ?? PIPE_DESIGN_DEFAULTS.frictionMethod,
     fittings: design.fittingMethod ?? PIPE_DESIGN_DEFAULTS.fittingMethod,
-    toFlow: (l: number) =>
-      service === "gas"
-        ? (l * 1000) / gasHv
-        : demandMethod === "flow_is_gpm"
-          ? l
-          : demandMethod === "table" && table.length > 0
-            ? (interpolateTable(table, l) ?? 0)
-            : curveTable
-              ? (interpolateTable(curveTable, l) ?? 0)
-              : hunterStyleGpm(l),
+    toFlow: service === "gas" ? (l) => (l * 1000) / gasHv : toFlow,
     gas: gasProps.gas,
     gasS: gasProps.specificGravity,
     gasHv,
@@ -1187,6 +1182,7 @@ function pressureWalk(
   const segs: WaterSegmentResult[] = [];
   const gasSegs: Array<Omit<GasSegmentResult, "designDropInWc" | "ok">> = [];
   const fits: FittingLossResult[] = [];
+  let missingBendLoss = false;
   const deviceLosses: DeviceLossResult[] = [];
   const endDeviceLoss = new Map<string, number>();
   const ends: FixtureEnd[] = [];
@@ -1437,6 +1433,9 @@ function pressureWalk(
             paths.push({ role: "body", k: r(v.c, 4), equivalentLengthFt: r(fl.equivalentLengthFt, 2), loss: r(fl.loss, 5), source: v.sourceLabel, verify: v.verify });
             p -= fl.loss;
             len += fl.equivalentLengthFt;
+          } else if (rf.family.loss === "coefficient_required") {
+            missingBendLoss = true;
+            warnings.push({ elementId: f.id, message: rf.family.name + " loss is omitted. Supply a verified bend coefficient before relying on the pressure check." });
           }
         }
       }
@@ -1597,6 +1596,7 @@ function pressureWalk(
     "Static head from each fixture's height above the source",
   ];
   const dhwrPass = dhwrSummary ? segs.every((s) => !s.overVelocity) && (dhwrSummary.pump?.meetsDuty ?? true) : null;
+  const pressurePass = isDhwr ? dhwrPass : minPsi === null || !supplyKnown || !critical ? null : critical.pressure >= minPsi - 1e-9;
   return {
     kind: "water",
     unit: "psi",
@@ -1618,7 +1618,7 @@ function pressureWalk(
     ends: ends.map(rounded),
     critical: critical ? rounded(critical) : null,
     minFixturePsi: minPsi,
-    pass: isDhwr ? dhwrPass : minPsi === null || !supplyKnown || !critical ? null : critical.pressure >= minPsi - 1e-9,
+    pass: missingBendLoss && pressurePass ? null : pressurePass,
     totalFixtureUnits: r(effectiveLoad(walk.root), 2),
     peakGpm: r(peak, 3),
     ...(flowTestResult ? { flowTest: flowTestResult } : {}),

@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  designOccupants,
   elementsOfKind,
   loadAnchorOf,
   loadPointQuantities,
+  OCCUPANT_DENSITY_SOURCE_POINT,
   pinnedUse,
+  registeredPressureTargets,
+  registeredVentilationReader,
+  spaceLabel,
+  spaceMeasure,
+  spaceRoleOf,
+  type ElementId,
   type ModelState,
   type Space,
 } from "@permitzip/bim-kernel";
 import {
   activePackSet,
+  matchBuiltinUse,
   SPACE_USE_POINT,
   SPACE_USE_RATE_VALUE_POINT,
+  type BuiltinUseMatch,
   type PackParameterSet,
   type SpaceUseRateTarget,
   type SpaceUseRateValue,
 } from "@permitzip/bim-pack/runtime";
-import { convert, toSI, unitAllowed } from "@permitzip/bim-units";
+import { convert, to, toSI, unitAllowed } from "@permitzip/bim-units";
+import { LIGHT_MOUNTINGS, PEOPLE_ACTIVITIES, resolveRoomGainInputs, SPACE_GAIN_PARAM, type ResolvedRoomGainInputs } from "./gain-inputs";
 
 type SpaceUseCitation = SpaceUseRateValue["cite"];
 
@@ -51,7 +62,58 @@ export const SPACE_THERMAL_PARAM = {
   coolingSetpointC: "mechanical.cooling_setpoint_c",
   /** Heating design thermostat setpoint on `gen.space`, stored in °C. */
   heatingSetpointC: "mechanical.heating_setpoint_c",
+  /** Share of the room's lighting heat its return air carries off at the lights, percent. Blank: the light mounting's share, else none. */
+  lightingToReturnPct: SPACE_GAIN_PARAM.lightingToReturnPct,
 } as const;
+
+/**
+ * Flag a modeled shared return serving a room with a negative-pressure
+ * target or exhaust requirement. Neither establishes a measured exhaust
+ * rate or permission to recirculate. Leave the actual air balance open.
+ */
+export function sharedReturnReview(elements: ModelState["elements"], ids: readonly ElementId[]): string | null {
+  const rooms = new Set(ids);
+  if (rooms.size < 2) return null;
+  const pressure = registeredPressureTargets();
+  const reader = registeredVentilationReader();
+  const labels: string[] = [];
+  for (const id of rooms) {
+    const room = elements[id];
+    if (room?.kind !== "space") continue;
+    const ventilation = reader?.space(elements, id);
+    const exhaust = ventilation?.standards[ventilation.governing.standard].exhaust;
+    if (pressure?.(room)?.target === "negative" || (exhaust && to(exhaust, "cfm") > 0)) labels.push(spaceLabel(room));
+  }
+  if (labels.length === 0) return null;
+  const names = labels.length > 5 ? [...labels.slice(0, 5), `${labels.length - 5} more`] : labels;
+  return `Check exhaust and make-up air for ${names.join(", ")}. The model assumes a shared return. Verify separation and recirculation before using the unit load. No exhaust flow is inferred.`;
+}
+
+/** The operating schedule a room's people, lights and equipment follow, by key, or `"always_on"`. Blank: the schedule of the unit that serves the room. */
+export const GAIN_SCHEDULE_PARAM = "mechanical.gain_schedule";
+/** The value that keeps a room's people, lights and equipment at full all day, for a server room. */
+export const GAINS_ALWAYS_ON = "always_on";
+export type GainKind = "people" | "lighting" | "equipment";
+/** A schedule for one of the three alone, by key, or `"always_on"`. Blank: `GAIN_SCHEDULE_PARAM`, then the unit. */
+export const GAIN_KIND_SCHEDULE_PARAM: Readonly<Record<GainKind, string>> = {
+  people: "mechanical.people_schedule",
+  lighting: "mechanical.lighting_schedule",
+  equipment: "mechanical.equipment_schedule",
+};
+
+/** How a room under a return plenum returns its air: through the plenum (blank or `"plenum"`), or in duct (`"ducted"`). */
+export const RETURN_AIR_PATH_PARAM = "mechanical.return_air_path";
+export const RETURN_AIR_PATHS = ["plenum", "ducted"] as const;
+export type ReturnAirPath = (typeof RETURN_AIR_PATHS)[number];
+
+const gainShare = (key: string, label: string, description: string, property: string): PackParameterSet["parameters"][number] => ({
+  key, label, description, classes: ["gen.space"], valueType: "quantity", kind: "ratio", unit: "%", group: "Thermal", ifc: { pset: "Pset_SpaceThermalDesign", property },
+});
+const gainSchedule = (kind: GainKind, word: string, property: string): PackParameterSet["parameters"][number] => ({
+  key: GAIN_KIND_SCHEDULE_PARAM[kind], label: `Hours of ${word}`, classes: ["gen.space"], valueType: "text", group: "Thermal",
+  description: `The operating schedule, by key, for the room's ${word} alone, or always_on. Blank follows the room's hours of people, lights and equipment, then the unit.`,
+  ifc: { pset: "Pset_SpaceThermalDesign", property },
+});
 
 /**
  * Pack parameter set contributed on `PARAMETER_SET_POINT` (`kernel.parameter_set`)
@@ -120,6 +182,80 @@ export const MECHANICAL_THERMAL_PARAMETER_SET: PackParameterSet = {
       description: "Zone heating design thermostat setpoint compiled to EnergyPlus ThermostatSetpoint:DualSetpoint.",
       ifc: { pset: "Pset_SpaceThermalDesign", property: "HeatingDesignTemperature" },
     },
+    {
+      key: SPACE_THERMAL_PARAM.lightingToReturnPct,
+      label: "Lighting heat to return air",
+      classes: ["gen.space"],
+      valueType: "quantity",
+      kind: "ratio",
+      unit: "%",
+      group: "Thermal",
+      description:
+        "Share of the lighting heat that recessed lights give to the return air instead of the room. Take it from the light's data. Blank follows the light mounting, else counts all of it in the room. EnergyPlus reads it. The built-in quick estimate has no return air path and counts all of it in the room.",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "LightingHeatToReturnAir" },
+    },
+    {
+      key: RETURN_AIR_PATH_PARAM,
+      label: "Return air path",
+      classes: ["gen.space"],
+      valueType: "choice",
+      choices: RETURN_AIR_PATHS,
+      group: "Thermal",
+      description: "How a room under a return plenum returns its air in the energy model: through the plenum (blank or plenum) or in duct (ducted).",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "ReturnAirPath" },
+    },
+    {
+      key: GAIN_SCHEDULE_PARAM,
+      label: "Hours of people, lights and equipment",
+      classes: ["gen.space"],
+      valueType: "text",
+      group: "Thermal",
+      description:
+        "The operating schedule, by key, that the room's people, lights and equipment follow. Enter always_on for a room that runs all night, such as a server room. Blank follows the unit that serves the room.",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "InternalGainSchedule" },
+    },
+    gainSchedule("people", "people", "OccupancySchedule"),
+    gainSchedule("lighting", "lights", "LightingSchedule"),
+    gainSchedule("equipment", "equipment", "EquipmentSchedule"),
+    {
+      key: SPACE_GAIN_PARAM.peopleActivity,
+      label: "People activity",
+      classes: ["gen.space"],
+      valueType: "choice",
+      choices: Object.keys(PEOPLE_ACTIVITIES),
+      group: "Thermal",
+      description: "What the people do, which sets the heat each gives off. Blank uses the space use's activity, else office work. The rates are for adults.",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "PeopleActivity" },
+    },
+    {
+      key: SPACE_GAIN_PARAM.peopleHeatW,
+      label: "Heat per person",
+      classes: ["gen.space"],
+      valueType: "quantity",
+      kind: "thermal_power",
+      unit: "W",
+      group: "Thermal",
+      description: "Total heat of one person, sensible and latent. State it for children or a mixed group. Blank uses the activity's rate.",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "HeatGainPerPerson" },
+    },
+    gainShare(SPACE_GAIN_PARAM.peopleSensiblePct, "People: sensible share", "Sensible share of each person's heat. Blank lets EnergyPlus work it out from the room's temperature.", "PeopleSensibleShare"),
+    gainShare(SPACE_GAIN_PARAM.peopleRadiantPct, "People: radiant share", "Radiant share of people's sensible heat. Blank is 30%, the EnergyPlus default.", "PeopleRadiantShare"),
+    {
+      key: SPACE_GAIN_PARAM.lightMounting,
+      label: "Light mounting",
+      classes: ["gen.space"],
+      valueType: "choice",
+      choices: Object.keys(LIGHT_MOUNTINGS),
+      group: "Thermal",
+      description:
+        "How the room's lights are mounted, which splits their heat between return air, radiant, visible and convective. The splits were measured on fluorescent lights. The recessed ones are for a ceiling return plenum. Shares stated on the room come first.",
+      ifc: { pset: "Pset_SpaceThermalDesign", property: "LightMounting" },
+    },
+    gainShare(SPACE_GAIN_PARAM.lightingRadiantPct, "Lights: radiant share", "Share of the lighting heat given off as long-wave radiation. Blank follows the light mounting.", "LightingRadiantShare"),
+    gainShare(SPACE_GAIN_PARAM.lightingVisiblePct, "Lights: visible share", "Share of the lighting heat given off as light. Blank follows the light mounting.", "LightingVisibleShare"),
+    gainShare(SPACE_GAIN_PARAM.equipmentRadiantPct, "Equipment: radiant share", "Radiant share of the equipment's heat. Blank uses the space use's default. What the other shares leave is convective.", "EquipmentRadiantShare"),
+    gainShare(SPACE_GAIN_PARAM.equipmentLatentPct, "Equipment: latent share", "Share of the equipment's heat given off as moisture, as from cooking. Blank uses the space use's default.", "EquipmentLatentShare"),
+    gainShare(SPACE_GAIN_PARAM.equipmentVentedPct, "Equipment: vented share", "Share of the equipment's heat that leaves by a hood or exhaust and never reaches the room. Blank is none.", "EquipmentVentedShare"),
   ],
 };
 
@@ -232,6 +368,16 @@ export const BUILTIN_SPACE_USE_THERMAL_DEFAULTS: readonly SpaceUseThermalDefault
     plugLoadWPerFt2: 0.6,
     plugLoadCite: ashraePlugLoad("COMNET Classroom"),
   },
+  // The same ASHRAE 90.1 space type and plug-load basis as the row above: no new value is introduced here.
+  ...["classroom_5_8", "lecture_classroom", "lecture_hall"].map(
+    (useId): SpaceUseThermalDefault => ({
+      useId,
+      lpdWPerFt2: 0.71,
+      lpdCite: ashrae901Lpd("Classroom/Lecture/Training"),
+      plugLoadWPerFt2: 0.6,
+      plugLoadCite: ashraePlugLoad("COMNET Classroom"),
+    }),
+  ),
   {
     useId: "corridor",
     lpdWPerFt2: 0.41,
@@ -379,10 +525,19 @@ export const DEFAULT_OA_M3S_PER_PERSON = 0.00236; // 5 CFM / person
 export const DEFAULT_OA_M3S_PER_M2 = 0.000305; // 0.06 CFM / ft²
 export const DEFAULT_INFILTRATION_ACH = 0.35; // ASHRAE 183 / 90.1 commercial perimeter design-day baseline
 
-export type LoadAssumptionSource = "authored" | "space_use" | "load_point" | "ashrae_default";
+export type LoadAssumptionSource = "authored" | "space_use" | "load_point" | "ashrae_default" | "run_override";
+
+/** The built-in use whose people, lights and equipment defaults a room takes, or why the general ones stand in. */
+export type RoomUseMatch = BuiltinUseMatch & {
+  /** The use as the room names it. */
+  readonly name: string;
+};
 
 export interface ResolvedSpaceInternalLoads {
+  /** The people the room is designed for: the kernel's `designOccupants`, or what `occupantsNote` says stands in for it. */
   readonly occupants: number;
+  /** Set when there is no design count: why, and what the loads use instead. */
+  readonly occupantsNote?: string;
   readonly lightingW: number;
   readonly equipmentW: number;
   /** Resolved effective lighting power density (W/m²). */
@@ -394,6 +549,10 @@ export interface ResolvedSpaceInternalLoads {
   readonly totalOutdoorAirM3PerS: number;
   /** Design-day outdoor air infiltration rate (air changes per hour). */
   readonly infiltrationAch: number;
+  /** What people, lights and equipment give off and how it splits, each with its source. */
+  readonly gains: ResolvedRoomGainInputs;
+  /** The room's use and the built-in use its defaults follow. Absent when the room has no use. */
+  readonly use?: RoomUseMatch;
   /** Optional per-space cooling setpoint override (°C). */
   readonly coolingSetpointC?: number;
   /** Optional per-space heating setpoint override (°C). */
@@ -426,38 +585,72 @@ function firstFiniteNumber(vals: Readonly<Record<string, unknown>> | undefined, 
   return undefined;
 }
 
+/** What stands in for a count nothing gives, in words without a unit: the reports print it in either unit system. */
+const GENERAL_DENSITY = "a general office density (default) is assumed";
+
+/** People per 1,000 ft² from the table row a use reads: null when the row gives none, undefined when no table on file has the row. */
+function tableDensityOf(use: NonNullable<Space["use"]>, builtinUseId: string | undefined): { readonly per1000Ft2: number | null; readonly source: string } | undefined {
+  const own = activePackSet().items(OCCUPANT_DENSITY_SOURCE_POINT).filter((s) => s.libraryId === use.libraryId).at(-1);
+  const ownRow = own?.row(use.useId);
+  if (own && ownRow) return { per1000Ft2: ownRow.per1000Ft2, source: own.minimum.text };
+  const row = builtinUseId === undefined ? undefined : activePackSet().items(SPACE_USE_POINT).find((r) => r.id === builtinUseId);
+  return row && { per1000Ft2: row.occupantsPer1000Ft2?.value ?? null, source: "The built-in space-use table" };
+}
+
+/**
+ * The people a room is designed for. The count is the kernel's own
+ * (`designOccupants`: typed, else the use's density × area, rounded up), so
+ * the loads can't differ from the ventilation calculation. Without one, a use
+ * whose table row gives no density has nobody in it, and any other room keeps
+ * the general default. Both are said in words.
+ */
+function roomPeople(
+  model: ModelState,
+  space: Space,
+  floorAreaM2: number,
+  builtinUseId: string | undefined,
+): { readonly occupants: number; readonly source: LoadAssumptionSource; readonly note?: string } {
+  // A return plenum is no room, whatever is typed on it.
+  if (spaceRoleOf(space) === "plenum") return { occupants: 0, source: "authored" };
+  const design = designOccupants(space, spaceMeasure(model.elements, space.id)?.areaM2 ?? floorAreaM2);
+  if (design) return { occupants: design.value, source: design.basis === "typed" ? "authored" : "space_use" };
+  const general = { occupants: DEFAULT_OCCUPANTS_PER_M2 * floorAreaM2, source: "ashrae_default" } as const;
+  if (!space.use) return { ...general, note: `No use and no people count are given, so ${GENERAL_DENSITY}. Set the room's use or enter its people.` };
+  const name = space.use.name ?? space.use.useId;
+  const table = tableDensityOf(space.use, builtinUseId);
+  if (table?.per1000Ft2 === null) return { occupants: 0, source: "space_use", note: `${table.source} gives "${name}" no occupant density and no people are entered, so nobody is counted. Enter the people if the room is occupied.` };
+  if (table) return { ...general, note: `The use "${name}" was set without its table's occupant density, so ${GENERAL_DENSITY}. Set the use again or enter the room's people.` };
+  return { ...general, note: `The use "${name}" has no occupant density and isn't in a table on file here, so ${GENERAL_DENSITY}. Enter the room's people.` };
+}
+
 /**
  * Resolve space occupants, lighting W/LPD, plug/equipment W/EPD, infiltration ACH,
  * thermostat setpoints, and outdoor air rates from one single source of truth:
  *
  *  1. Authored space values (`mechanical.*` canonical pack parameters; `thermal.*` legacy aliases supported)
  *  2. Pinned `space.use.parameterRates` (`mechanical.lighting_power_density`, `mechanical.plug_load_density`)
- *     or live pack-set lookup (`SPACE_USE_POINT` / `SPACE_USE_RATE_VALUE_POINT` — ASHRAE 90.1-2019 Table 9.6.1 + plug load)
+ *     or live pack-set lookup (`SPACE_USE_POINT` / `SPACE_USE_RATE_VALUE_POINT` — ASHRAE 90.1-2019 Table 9.6.1 + plug load),
+ *     by the use's own id, then by the built-in use it stands for (`matchBuiltinUse`)
  *  3. Explicit non-calc equipment `load_point`s anchored on the space (plug/equipment fallback when not authored)
  *  4. ASHRAE 90.1 / 62.1 / 183 baseline defaults (never splitting NEC 220.12 VA service loads)
+ *
+ * A space with the role `"plenum"` is no room: it has no people, no outdoor
+ * air, and only the lights and equipment written on it.
  */
 export function resolveSpaceInternalLoads(
   model: ModelState,
   space: Space,
   floorAreaM2: number,
-  options?: { readonly hasExteriorExposure?: boolean },
+  options?: { readonly hasExteriorExposure?: boolean; readonly infiltrationAch?: number },
 ): ResolvedSpaceInternalLoads {
   const safeArea = Math.max(0.1, floorAreaM2);
   const pinned = pinnedUse(space);
+  const isPlenum = spaceRoleOf(space) === "plenum";
 
   // 1. Occupants
-  let occupants: number;
-  let occupantSource: LoadAssumptionSource;
-  if (typeof space.occupants === "number" && Number.isFinite(space.occupants) && space.occupants >= 0) {
-    occupants = space.occupants;
-    occupantSource = "authored";
-  } else if (typeof space.use?.occupantsPerM2 === "number" && Number.isFinite(space.use.occupantsPerM2) && space.use.occupantsPerM2 >= 0) {
-    occupants = space.use.occupantsPerM2 * safeArea;
-    occupantSource = "space_use";
-  } else {
-    occupants = DEFAULT_OCCUPANTS_PER_M2 * safeArea;
-    occupantSource = "ashrae_default";
-  }
+  const use: RoomUseMatch | undefined = space.use && { name: space.use.name ?? space.use.useId, ...matchBuiltinUse(space.use) };
+  const builtinUseId = use && "builtinUseId" in use ? use.builtinUseId : undefined;
+  const { occupants, source: occupantSource, note: occupantsNote } = roomPeople(model, space, safeArea, builtinUseId);
 
   let lightingW: number | null = null;
   let lightingSource: LoadAssumptionSource = "ashrae_default";
@@ -521,6 +714,13 @@ export function resolveSpaceInternalLoads(
   ]);
   if (authoredHtg !== undefined) heatingSetpointC = roundN(authoredHtg, 2);
 
+  const gains = resolveRoomGainInputs(vals, builtinUseId);
+
+  if (isPlenum) {
+    lightingW ??= 0;
+    lightingSource = "authored";
+  }
+
   // 3. Space-use OA rates (IMC / ASHRAE 62.1) & thermal LPD / plug-load rates (ASHRAE 90.1 / COMNET)
   if (space.use?.rates) {
     let hasOaPerson = false;
@@ -541,7 +741,15 @@ export function resolveSpaceInternalLoads(
 
   // Pinned thermal parameterRates on space.use take priority over live catalog lookup
   // (model preserves what was pinned when the use was assigned).
-  const liveUseRates = space.use?.useId ? thermalSpaceUseRates(space.use.useId) : null;
+  // A use's own rates come first, then those of the built-in use it stands for.
+  const matchedRates = builtinUseId ? thermalSpaceUseRates(builtinUseId) : null;
+  // A library may reuse a built-in id but explicitly link to another use.
+  // The displaced built-in defaults aren't rates supplied by that library.
+  const useId = space.use?.useId;
+  const displaced = useId !== undefined && useId !== builtinUseId && BUILTIN_BY_USE_ID.has(useId);
+  const ownRates = useId && !displaced ? thermalSpaceUseRates(useId) : null;
+  const lpdRates = ownRates?.lpdWPerM2 !== undefined ? ownRates : matchedRates;
+  const plugRates = ownRates?.plugLoadWPerM2 !== undefined ? ownRates : matchedRates;
   const pinnedParamRates = pinned?.parameterRates ?? [];
 
   if (lightingW === null) {
@@ -549,11 +757,11 @@ export function resolveSpaceInternalLoads(
     if (pinnedLpd !== undefined && Number.isFinite(pinnedLpd.value) && pinnedLpd.value >= 0) {
       lightingW = pinnedLpd.value * safeArea;
       lightingSource = "space_use";
-      lightingCite = liveUseRates?.lpdCite;
-    } else if (liveUseRates?.lpdWPerM2 !== undefined) {
-      lightingW = liveUseRates.lpdWPerM2 * safeArea;
+      lightingCite = ownRates?.lpdCite;
+    } else if (lpdRates?.lpdWPerM2 !== undefined) {
+      lightingW = lpdRates.lpdWPerM2 * safeArea;
       lightingSource = "space_use";
-      lightingCite = liveUseRates.lpdCite;
+      lightingCite = lpdRates.lpdCite;
     }
   }
 
@@ -579,26 +787,40 @@ export function resolveSpaceInternalLoads(
     if (anchoredEquipVa > 0) {
       equipmentW = anchoredEquipVa * 0.85; // ~0.85 power factor W/VA for authored equipment load_point
       equipmentSource = "load_point";
+    } else if (isPlenum) {
+      equipmentW = 0;
+      equipmentSource = "authored";
     } else {
       const pinnedPlug = pinnedParamRates.find((r) => r.key === SPACE_USE_THERMAL_RATE_KEYS.plugLoadDensity && r.per === "area");
       if (pinnedPlug !== undefined && Number.isFinite(pinnedPlug.value) && pinnedPlug.value >= 0) {
         equipmentW = pinnedPlug.value * safeArea;
         equipmentSource = "space_use";
-        equipmentCite = liveUseRates?.plugLoadCite;
-      } else if (liveUseRates?.plugLoadWPerM2 !== undefined) {
-        equipmentW = liveUseRates.plugLoadWPerM2 * safeArea;
+        equipmentCite = ownRates?.plugLoadCite;
+      } else if (plugRates?.plugLoadWPerM2 !== undefined) {
+        equipmentW = plugRates.plugLoadWPerM2 * safeArea;
         equipmentSource = "space_use";
-        equipmentCite = liveUseRates.plugLoadCite;
+        equipmentCite = plugRates.plugLoadCite;
       }
     }
   }
 
   const finalLightingW = lightingW ?? DEFAULT_LIGHTING_W_PER_M2 * safeArea;
   const finalEquipmentW = equipmentW ?? DEFAULT_EQUIPMENT_W_PER_M2 * safeArea;
+  if (isPlenum) {
+    oaPerPersonM3PerS = 0;
+    oaPerAreaM3PerSM2 = 0;
+    oaSource = "authored";
+  }
   const baseOaM3PerS = occupants * oaPerPersonM3PerS + safeArea * oaPerAreaM3PerSM2;
   const totalOutdoorAirM3PerS = anchoredOaCfm > 0 ? Math.max(baseOaM3PerS, convert(anchoredOaCfm, "cfm", "m3/s")) : baseOaM3PerS;
   if (anchoredOaCfm > 0 && convert(anchoredOaCfm, "cfm", "m3/s") > baseOaM3PerS) {
     oaSource = "load_point";
+  }
+  // A run-wide envelope sensitivity replaces the space rates for this run only.
+  // Interior zones have no direct exposure. Outdoor air remains independent.
+  if (options?.infiltrationAch !== undefined) {
+    infiltrationAch = options.hasExteriorExposure === false ? 0 : options.infiltrationAch;
+    infiltrationSource = "run_override";
   }
   const finalInfiltrationAch =
     infiltrationAch !== null
@@ -609,6 +831,7 @@ export function resolveSpaceInternalLoads(
 
   return {
     occupants: roundN(occupants, 3),
+    ...(occupantsNote ? { occupantsNote } : {}),
     lightingW: roundN(finalLightingW, 2),
     equipmentW: roundN(finalEquipmentW, 2),
     lpdWPerM2: roundN(finalLightingW / safeArea, 3),
@@ -616,7 +839,9 @@ export function resolveSpaceInternalLoads(
     oaPerPersonM3PerS: roundN(oaPerPersonM3PerS, 6),
     oaPerAreaM3PerSM2: roundN(oaPerAreaM3PerSM2, 6),
     totalOutdoorAirM3PerS: roundN(totalOutdoorAirM3PerS, 6),
-    infiltrationAch: roundN(finalInfiltrationAch, 3),
+    gains,
+    ...(use ? { use } : {}),
+    infiltrationAch: infiltrationSource === "run_override" ? finalInfiltrationAch : roundN(finalInfiltrationAch, 3),
     ...(coolingSetpointC !== undefined ? { coolingSetpointC } : {}),
     ...(heatingSetpointC !== undefined ? { heatingSetpointC } : {}),
     sources: {
@@ -635,4 +860,56 @@ export function resolveSpaceInternalLoads(
         }
       : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Design outdoor air: one figure for every load path
+// ---------------------------------------------------------------------------
+
+/**
+ * Where a space's design outdoor air came from. `"ventilation_calc"`: the
+ * governing standard's zone outdoor air (Voz) from the registered outdoor-air
+ * reader, the figure the Ventilation panel and schedule print. Otherwise the
+ * source of the space-use rates `resolveSpaceInternalLoads` resolved.
+ */
+export type DesignOutdoorAirSource = LoadAssumptionSource | "ventilation_calc";
+
+export interface SpaceDesignOutdoorAir {
+  readonly m3PerS: number;
+  readonly source: DesignOutdoorAirSource;
+  /** "IMC 2021", "ASHRAE 62.1-2019": the governing standard, when the ventilation calculation set the figure. */
+  readonly standardLabel?: string;
+}
+
+/**
+ * The governing zone outdoor air (Voz) of a space from the registered
+ * outdoor-air reader, in m³/s. `undefined` when no reader is loaded or it
+ * cannot calculate this space (a missing input, or a use that needs none).
+ */
+export function governingOutdoorAirM3PerS(
+  elements: ModelState["elements"],
+  spaceId: ElementId,
+): { readonly m3PerS: number; readonly standardLabel: string } | undefined {
+  const result = registeredVentilationReader()?.space(elements, spaceId);
+  if (!result) return undefined;
+  const governing = result.standards[result.governing.standard];
+  if (governing.voz === null) return undefined;
+  const m3PerS = convert(Math.max(0, to(governing.voz, "cfm")), "cfm", "m3/s");
+  return Number.isFinite(m3PerS) ? { m3PerS, standardLabel: governing.label } : undefined;
+}
+
+/**
+ * The design outdoor air every thermal load path uses for a space: the
+ * governing ventilation result when there is one, else the space-use rates.
+ * The EnergyPlus export, the native design-day receipt and the analytical
+ * solver read it here so their outdoor air cannot drift apart.
+ */
+export function resolveSpaceDesignOutdoorAir(
+  model: Pick<ModelState, "elements">,
+  spaceId: ElementId,
+  loads: Pick<ResolvedSpaceInternalLoads, "totalOutdoorAirM3PerS" | "sources">,
+): SpaceDesignOutdoorAir {
+  const governing = governingOutdoorAirM3PerS(model.elements, spaceId);
+  if (governing) return { m3PerS: governing.m3PerS, source: "ventilation_calc", standardLabel: governing.standardLabel };
+  return { m3PerS: loads.totalOutdoorAirM3PerS, source: loads.sources.outdoorAir };
 }

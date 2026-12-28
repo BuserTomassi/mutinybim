@@ -260,7 +260,7 @@ describe('branch approvals normalization, schedule pane resilience, and properti
       },
     } as unknown as ReturnType<typeof createLocalEditorHost>
 
-    render(
+    const { rerender } = render(
       <EditorHostProvider host={host}>
         <TooltipProvider>
           <MergesWaiting projectId="proj-1" />
@@ -273,6 +273,21 @@ describe('branch approvals normalization, schedule pane resilience, and properti
     })
     expect(screen.queryByTestId('merge-approve')).toBeNull()
     expect(screen.getByTestId('merge-decline')).toBeInTheDocument()
+
+    // A host can withdraw review access while this panel is still open.
+    const responsibilities = host.data.responsibilities!
+    const viewer = { ...host, data: { ...host.data, responsibilities: { ...responsibilities, unavailable: 'View only' } } }
+    rerender(
+      <EditorHostProvider host={viewer}>
+        <TooltipProvider>
+          <MergesWaiting projectId="proj-1" />
+        </TooltipProvider>
+      </EditorHostProvider>,
+    )
+    expect(screen.queryByTestId('merge-decline')).toBeNull()
+    expect(screen.queryByTestId('merge-approved-by-you')).toBeNull()
+    expect(screen.getByTestId('merges-not-for-you')).toHaveTextContent('View only')
+    expect(responsibilities.merges).toHaveBeenCalledTimes(1)
   })
 
   test('ViewsSheetsPanel Collapse all / Expand all toggles Views and Sheets groups cleanly', () => {
@@ -390,6 +405,10 @@ describe('branch approvals normalization, schedule pane resilience, and properti
     await waitFor(() => {
       expect(screen.getByTestId('graph-merge-badge-main@205')).toHaveTextContent('Merged Sheet Cleanup')
     })
+    // Main retains its merge label while the merged branch is hidden by default.
+    expect(screen.queryByTestId('graph-lane-br-sheets')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    expect(screen.getByTestId('graph-lane-br-sheets')).toHaveTextContent('Merged')
     expect(container.querySelector('path[data-edge-kind="merge"]')).not.toBeNull()
     const groupRow = screen.getByTestId('graph-group-group:main:202-204')
     expect(groupRow).toHaveTextContent('Delete drawing item ×3')
@@ -403,6 +422,8 @@ describe('branch approvals normalization, schedule pane resilience, and properti
     const jsonOk = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response
     const merges = jest.fn(async () =>
       jsonOk({
+        modelId: 'site-1',
+        powers: { canName: false, canApprove: true, canPropose: true },
         viewerId: 'user-1',
         proposals: [
           {
@@ -414,6 +435,7 @@ describe('branch approvals normalization, schedule pane resilience, and properti
             mainHead: 10,
             proposedBy: 'user-1',
             proposedByLabel: 'User 1',
+            createdAt: '2026-12-01T00:00:00Z',
             status: 'open',
             parts: [
               {
@@ -422,6 +444,8 @@ describe('branch approvals normalization, schedule pane resilience, and properti
                 elementIds: [MODEL_SETTINGS_MERGE_ID],
                 deltaDigest: 'a'.repeat(64),
                 lastChangedRevision: 11,
+                uncovered: true,
+                elementCount: 1,
                 waiting: null,
                 approvers: [],
               },
@@ -431,7 +455,7 @@ describe('branch approvals normalization, schedule pane resilience, and properti
         ],
       }),
     )
-    const recordLanded = jest.fn(async () => jsonOk({ ok: true }))
+    const recordLanded = jest.fn(async () => jsonOk({ id: 'prop-1', status: 'merged' }))
     const host = {
       ...local,
       data: {

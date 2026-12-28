@@ -1,3 +1,5 @@
+import { phaseMembership, type SchedulePhase } from "../phase";
+import { unitSystemOf } from "../../display-units";
 import {
   BUILTIN_PROFILES,
   formatter,
@@ -5,11 +7,15 @@ import {
   PROFILE_METRIC_MM,
   PROFILE_US_FEET_INCHES,
   toSI,
+  displayUnit,
+  pinnedForProfile,
   unitAllowed,
+  UNITS,
   type AggregationRule,
   type DisplayProfile,
   type Kind,
   type Measure,
+  type Precision,
   type Quantity,
   type UnitCode,
 } from "@permitzip/bim-units";
@@ -32,10 +38,13 @@ import type { ObjectClass, Registry, RelationshipDef } from "../../registry/type
 import { elementOrder, elementsOfKind } from "../../store";
 import { connectorEndsTable } from "../../kinds/ends";
 import type { BimElement, ElementKind, ModelState } from "../../types";
-import type { ScheduleColumnDef, ScheduleDefinitionV2, ScheduleFilter, SchedulePin } from "../definition";
-import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit } from "./edit";
+import { scheduleColumnPin, type ScheduleColumnDef, type ScheduleDefinitionV2, type SchedulePin } from "../definition";
+import { compileScheduleFilter, filterValueProblem, type CellPredicate } from "../filter-list";
+import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit, type TypeEditDraft } from "./edit";
 import { V1_SCHEDULE_PROFILE_ID } from "./v1";
-import { FieldReaders, resolveStep, type Elements, type FieldType, type PathReader } from "./fields";
+import { FieldReaders, resolveStep, storedValueFits, type Elements, type FieldType, type PathReader } from "./fields";
+import { CAPITALS_SCHEDULE_PROFILE_ID, columnText } from "./cell-text";
+import { cellAt, rebuildColumn, toColumnValues } from "./column-values";
 import { isStaticScheduleDefinition, openStaticSchedule, validateStaticScheduleDefinition } from "./static-rows";
 import { ScheduleDefinitionError, type CellValue, type ColumnId, type ColumnValues, type RowGroup, type RowHighlight, type RowKey, type RowPatch, type RowSet, type RowSetColumn, type RowUpsert, type ScheduleChange, type ScheduleProblem } from "./types";
 
@@ -65,6 +74,10 @@ export type ScheduleModel = Pick<ModelState, "elements"> & {
 };
 
 export interface ScheduleEngineContext {
+  /** Group by grid precision for interactive reads and edits. Other consumers use the printed schedule. */
+  readonly grid?: boolean;
+  /** A paper table has the view properties but no view id. A live list reads the view itself. */
+  readonly phase?: SchedulePhase;
   readonly viewId: string;
   readonly revision: number;
   /** Classes, fields and relationships. Absent: the kernel's built-in registry. */
@@ -77,11 +90,11 @@ const COUNTED_AT_TARGET: Readonly<Record<string, string>> = {
 };
 
 /** Element kinds that carry the network a `connections` dependency walks. */
-const NETWORK_KINDS: ReadonlySet<ElementKind> = new Set<ElementKind>(["run_segment", "run_fitting", "riser_segment", "service_link", "mep_system", "load_point"]);
+export const NETWORK_KINDS: ReadonlySet<ElementKind> = new Set<ElementKind>(["run_segment", "run_fitting", "riser_segment", "service_link", "mep_system", "load_point"]);
 
 const COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
-type StorageType = "quantity" | "text" | "boolean";
+type StorageType = ColumnValues["type"];
 
 interface Highlighter {
   readonly formula: CompiledFormula;
@@ -103,8 +116,11 @@ interface ColumnPlan {
   readonly highlights: readonly Highlighter[];
   /** How the column totals; null: it doesn't. */
   readonly totalRule: AggregationRule | null;
+  /** The record each element's value belongs to (`FieldDef.sharedBy`): a combined row and a total fold it once per key. */
+  readonly sharedBy?: (el: BimElement, elements: Elements) => string | null;
 }
 
+const EMPTY_CHILDREN: ReadonlyMap<ColumnId, RowSet> = new Map();
 const EMPTY_VARYING: ReadonlySet<ColumnId> = new Set();
 
 interface Row {
@@ -116,7 +132,7 @@ interface Row {
   readonly cells: CellValue[];
   readonly varying: ReadonlySet<ColumnId>;
   readonly reads: readonly string[];
-  readonly children: Map<ColumnId, RowSet>;
+  readonly children: ReadonlyMap<ColumnId, RowSet>;
   readonly highlights: Map<ColumnId, RowHighlight>;
   readonly sortKeys: readonly (number | string | null)[];
   readonly groupKeys: readonly string[];
@@ -135,16 +151,43 @@ interface OutRow {
   readonly groupKeys: readonly string[];
 }
 
+/**
+ * What a schedule reads off the model to build its rows (#1289): the element
+ * kinds its rows come from and its fields depend on, whether it follows
+ * connections, and `whole` when it can read anything (a live v1 field, a class
+ * recognised by no kind). A caller holding only part of the model (a script's
+ * reads slice) checks it holds these before trusting a value: the same engine
+ * on less of the model prints a smaller number than the sheet.
+ */
+export interface ScheduleReads {
+  readonly kinds: readonly string[];
+  readonly connections: boolean;
+  readonly whole: boolean;
+}
+
 export interface ScheduleSession {
   readonly definition: ScheduleDefinitionV2;
+  /** What the rows and their fields read off the model; absent: nothing beyond the definition (a static table). */
+  reads?(): ScheduleReads;
+  /** Opaque destinations of a writable column, so mappings can detect aliases regardless of column IDs. */
+  writeKeys?(columnId: ColumnId): readonly string[];
+  /** Non-total member values that differ despite matching rendered text. For exact numeric reads. */
+  rawDifferences?(key: RowKey): ReadonlySet<ColumnId>;
   rows(): RowSet;
   /** `count` rows from `offset` at the current revision (a scroll fetch); cost is the window, not the schedule. Groups and totals stay whole. */
   window(offset: number, count: number): RowSet;
+  /**
+   * True when this change stores another kind of value than a column was typed
+   * for (text under a name that held only numbers, or the reverse). A patch
+   * can't retype or lock a column, so the host opens the schedule again instead
+   * of applying it. Costs the changed elements.
+   */
+  needsReopen?(change: ScheduleChange): boolean;
   apply(change: ScheduleChange): RowPatch;
   /** The substituted expression behind a formula or aggregate cell ("199 MBH × 1000 = 199,000 Btu/h"), null when it has none. */
   explain(rowKey: RowKey, columnId: ColumnId): string | null;
   /** The model commands a cell edit becomes (through the field's writer), and what to ask first for a type-scope edit. Commits nothing. */
-  planEdit(edit: ScheduleCellEdit): CellEditPlan;
+  planEdit(edit: ScheduleCellEdit, draft?: TypeEditDraft): CellEditPlan;
 }
 
 // ---------------------------------------------------------------- plan
@@ -153,6 +196,12 @@ function formulaTypeOf(t: FieldType): FormulaType | undefined {
   if (t.valueType === "quantity") return t.kind && t.unit ? { type: "quantity", kind: t.kind, unit: t.unit } : undefined;
   if (t.valueType === "boolean") return { type: "boolean" };
   return { type: "text" };
+}
+
+/** Default offered by the schedule builder, scripts and the row engine.
+ * A field can veto a total even when its quantity kind normally adds. */
+export function scheduleAggregation(valueType: string, kind?: Kind, fieldRule?: AggregationRule): AggregationRule {
+  return valueType === "quantity" && kind ? fieldRule ?? KINDS[kind].aggregation.default : "none";
 }
 
 function storageOf(t: FieldType): StorageType {
@@ -235,14 +284,50 @@ class Planner {
   readonly problems: ScheduleProblem[] = [];
   readonly relationships = new Set<string>();
   readonly fieldDeps: Array<NonNullable<PathReader["deps"]>> = [];
+  /** Paths that read values no field declares, typed from the values when the schedule opened. */
+  readonly stored = new Map<string, PathReader>();
   coarse = false;
 
   constructor(
     readonly registry: Registry,
     readonly readers: FieldReaders,
     readonly classes: readonly string[],
-    readonly calculations: ReadonlyMap<string, NamedCalculationSignature> = new Map(),
+    readonly calculations: ReadonlyMap<string, NamedCalculationSignature>,
+    readonly profile: DisplayProfile,
   ) {}
+
+  /**
+   * A column's pinned unit and precision as this profile shows them: a unit
+   * from the other system reads in its pair (`ft` is `m` on a metric model),
+   * with its decimals moved to match. `{unit}` in the heading names the unit
+   * the cells show (`LENGTH ({unit})` prints `LENGTH (FT)` or `LENGTH (M)`).
+   */
+  private display(col: ScheduleColumnDef, kind: Kind | undefined, heading: string): { readonly unit?: UnitCode; readonly precision?: Precision; readonly heading: string } {
+    const pinned = col.unit !== undefined && kind !== undefined ? pinnedForProfile(col.unit, col.precision, kind, this.profile) : undefined;
+    const unit = pinned ? pinned.unit : col.unit;
+    const precision = pinned ? pinned.precision : col.precision;
+    const symbolOf = (u: UnitCode | undefined) => (u === undefined ? "" : (UNITS[u].symbol || "").toUpperCase());
+    let text = heading;
+    // A heading saved before `{unit}` names the pinned unit itself: `LENGTH (FT)` follows it to `LENGTH (M)`.
+    if (col.unit !== undefined && unit !== undefined && unit !== col.unit) {
+      const was = symbolOf(col.unit);
+      // Restrict legacy substitutions to a terminal unit marker. Embedded
+      // abbreviations in custom descriptions and other words stay untouched.
+      const suffix = `(${was})`;
+      const trimmed = text.trimEnd();
+      if (was && (trimmed.endsWith(suffix) || (was.length > 1 && trimmed.endsWith(` ${was}`)))) {
+        const bracketed = trimmed.endsWith(suffix);
+        const prefix = trimmed.slice(0, -(bracketed ? suffix.length : was.length));
+        const next = symbolOf(unit);
+        text = prefix + (bracketed ? `(${next})` : next) + text.slice(trimmed.length);
+      }
+    }
+    if (text.includes("{unit}")) {
+      const symbol = symbolOf(kind === undefined ? undefined : (unit ?? displayUnit(kind, this.profile)));
+      text = (symbol === "" ? text.replace(/\s*\(\{unit\}\)/g, "").replace(/\{unit\}/g, "") : text.replace(/\{unit\}/g, symbol)).trim();
+    }
+    return { ...(unit === undefined ? {} : { unit }), ...(precision === undefined ? {} : { precision }), heading: text };
+  }
 
   private problem(code: ScheduleProblem["code"], message: string, columnId?: string): void {
     this.problems.push({ code, message, ...(columnId === undefined ? {} : { columnId }) });
@@ -284,12 +369,13 @@ class Planner {
     if (!r) {
       const where = this.classes.length > 0 ? this.classes.map((c) => this.registry.getClass(c)?.label ?? c).join(", ") : "this schedule";
       const near = this.readers.suggest(this.classes, path);
-      const hint = near.length === 0 ? " Pick one from the field list." : ` Did you mean ${near.map((p) => `"${p}"`).join(" or ")}?`;
+      const hint = near.length === 0 ? " Pick one from the field list, or first store a value under that name on an element it lists." : ` Did you mean ${near.map((p) => `"${p}"`).join(" or ")}?`;
       this.problem("unknown_field", `"${path}" isn't a field of ${where}.${hint}`, columnId);
       return null;
     }
     if (r.coarse) this.coarse = true;
     if (r.deps) this.fieldDeps.push(r.deps);
+    if (r.stored) this.stored.set(path, r);
     for (const s of r.steps) this.relationships.add(s.id);
     return r;
   }
@@ -309,12 +395,13 @@ class Planner {
       const r = this.readers.first(this.classes, f);
       if (r?.coarse) this.coarse = true;
       if (r?.deps) this.fieldDeps.push(r.deps);
+      if (r?.stored) this.stored.set(f, r);
       for (const s of r?.steps ?? []) this.relationships.add(s.id);
     }
     return res.formula;
   }
 
-  private totalRule(col: ScheduleColumnDef, storage: StorageType, kind: Kind | undefined, relationship: string | undefined): AggregationRule | null {
+  private totalRule(col: ScheduleColumnDef, storage: StorageType, kind: Kind | undefined, relationship: string | undefined, fieldRule?: AggregationRule): AggregationRule | null {
     if (!col.total) return null;
     const counted = relationship ? COUNTED_AT_TARGET[relationship] : undefined;
     if (counted) {
@@ -325,7 +412,13 @@ class Planner {
       this.problem("total_refused", `"${col.heading ?? col.id}" is text, so it can't have a total.`, col.id);
       return null;
     }
-    const rule = KINDS[kind].aggregation.default;
+    // The field's own rule first (#1291): a value its field says doesn't add (a run's total read on each of its
+    // pieces) is refused here as the schedule builder refuses it, never summed once per row.
+    if (fieldRule === "none") {
+      this.problem("total_refused", `"${col.heading ?? col.id}" values aren't added together, so it can't have a total.`, col.id);
+      return null;
+    }
+    const rule = scheduleAggregation(storage, kind, fieldRule);
     if (rule === "none") {
       this.problem("total_refused", `${KINDS[kind].label} values don't add up, so "${col.heading ?? col.id}" can't have a total.`, col.id);
       return null;
@@ -355,10 +448,15 @@ class Planner {
       if (!this.checkUnit(col, t.kind)) return null;
       const storage = storageOf(t);
       const fallbackUnit = t.unit && (t.kind === undefined || unitAllowed(t.kind, t.unit)) ? t.unit : undefined;
-      const columnUnit = col.unit ?? fallbackUnit;
+      // Unpinned field metadata stays in storage units. The grid and paper
+      // use the same legacy heading rule to derive the display unit from it.
+      const pin = scheduleColumnPin(col, fallbackUnit);
+      const shown = this.display(pin && !col.unit ? { ...col, unit: pin } : col, t.kind, col.heading ?? t.label);
+      const columnUnit = col.unit === undefined ? fallbackUnit : shown.unit;
       const out: RowSetColumn = {
         ...base,
-        heading: col.heading ?? t.label,
+        ...(col.unit === undefined || shown.precision === undefined ? {} : { precision: shown.precision }),
+        heading: shown.heading,
         kind: col.kind,
         valueType: t.valueType,
         ...(t.kind === undefined ? {} : { quantityKind: t.kind }),
@@ -368,7 +466,16 @@ class Planner {
         ...(t.lockedReason === undefined ? {} : { lockedReason: t.lockedReason }),
         ...(t.writer === null ? { source: { kind: "field" as const, label: t.label, target: t.sourceRef ?? col.path } } : {}),
       };
-      return { def: col, out, storage, ...(t.kind === undefined ? {} : { kind: t.kind }), path: col.path, highlights: this.highlights(col), totalRule: this.totalRule(col, storage, t.kind, r.steps[0]?.id) };
+      return {
+        def: col,
+        out,
+        storage,
+        ...(t.kind === undefined ? {} : { kind: t.kind }),
+        path: col.path,
+        highlights: this.highlights(col),
+        totalRule: this.totalRule(col, storage, t.kind, r.steps[0]?.id, r.aggregation),
+        ...(r.sharedBy ? { sharedBy: r.sharedBy } : {}),
+      };
     }
     if (col.kind === "formula" || col.kind === "aggregate") {
       const expression = col.kind === "formula" ? col.expression : aggregateExpression(col.fn, col.relationship, col.path);
@@ -386,13 +493,15 @@ class Planner {
       const kind = t.type === "quantity" ? t.kind : undefined;
       if (!this.checkUnit(col, kind)) return null;
       const rel = col.kind === "aggregate" ? this.registry.relationship(col.relationship) : undefined;
+      const shown = this.display(col, kind, col.heading ?? (rel ? `${rel.label} ${col.kind === "aggregate" ? col.fn : ""}`.trim().toUpperCase() : col.id.toUpperCase()));
       const out: RowSetColumn = {
         ...base,
-        heading: col.heading ?? (rel ? `${rel.label} ${col.kind === "aggregate" ? col.fn : ""}`.trim().toUpperCase() : col.id.toUpperCase()),
+        ...(shown.precision === undefined ? {} : { precision: shown.precision }),
+        heading: shown.heading,
         kind: col.kind,
         valueType: t.type,
         ...(kind === undefined ? {} : { quantityKind: kind }),
-        ...(t.type === "quantity" ? { unit: col.unit ?? t.unit } : {}),
+        ...(t.type === "quantity" ? { unit: shown.unit ?? t.unit } : {}),
         writer: null,
         lockedReason: rel ? `Calculated from what it ${rel.label.toLowerCase()}` : `Calculated: ${expression}`,
         source: rel
@@ -431,7 +540,7 @@ class Planner {
         ...(t.lockedReason === undefined ? {} : { lockedReason: t.lockedReason }),
       });
     }
-    const out: RowSetColumn = { ...base, heading: col.heading ?? rel.label.toUpperCase(), kind: "expand", valueType: "text", writer: null, lockedReason: `The elements it ${rel.label.toLowerCase()}`, source: { kind: "relationship", label: rel.label, target: rel.id }, childColumns, expandLabel: rel.label };
+    const out: RowSetColumn = { ...base, heading: this.display(col, undefined, col.heading ?? rel.label.toUpperCase()).heading, kind: "expand", valueType: "text", writer: null, lockedReason: `The elements it ${rel.label.toLowerCase()}`, source: { kind: "relationship", label: rel.label, target: rel.id }, childColumns, expandLabel: rel.label };
     return { def: col, out, storage: "text", expand: { relationship: rel, paths: col.columns, columns: childColumns }, highlights: [], totalRule: null };
   }
 }
@@ -459,12 +568,29 @@ export function foldTotal(rule: AggregationRule, acc: number | null, v: number):
   return acc;
 }
 
-/** A combined row's cell for a total column: its member element rows folded by the rule (null when none has a number). */
-function aggregateCells(rule: AggregationRule, members: readonly Row[], i: number): number | null {
+/**
+ * Whether an element row's value in a shared column was already folded: the
+ * first element of each owner (`FieldDef.sharedBy`) counts, the rest of that
+ * owner's elements carry the same value and are skipped. An element with no
+ * owner always counts.
+ */
+function seenOwner(sharedBy: ColumnPlan["sharedBy"], seen: Set<string>, el: BimElement, elements: Elements): boolean {
+  if (!sharedBy) return false;
+  const owner = sharedBy(el, elements);
+  if (owner === null) return false;
+  if (seen.has(owner)) return true;
+  seen.add(owner);
+  return false;
+}
+
+/** A combined row's cell for a total column: its member element rows folded by the rule, a shared value once per owner (null when none has a number). */
+function aggregateCells(plan: ColumnPlan, rule: AggregationRule, members: readonly Row[], i: number, elements: Elements): number | null {
   let acc: number | null = null;
+  const owners = new Set<string>();
   for (const r of members) {
     const v = r.cells[i];
-    if (typeof v === "number" && !Number.isNaN(v)) acc = foldTotal(rule, acc, v);
+    if (typeof v !== "number" || Number.isNaN(v) || seenOwner(plan.sharedBy, owners, r.el, elements)) continue;
+    acc = foldTotal(rule, acc, v);
   }
   return acc;
 }
@@ -487,28 +613,10 @@ function formulaCell(v: FormulaValue): CellValue {
   return v.value;
 }
 
-function toColumnValues(storage: StorageType, kind: Kind | undefined, cells: readonly CellValue[]): ColumnValues {
-  if (storage === "quantity") {
-    const values = new Float64Array(cells.length);
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      values[i] = typeof c === "number" ? c : Number.NaN;
-    }
-    return { type: "quantity", kind: kind ?? "dimensionless", values };
-  }
-  if (storage === "boolean") {
-    const values = new Int8Array(cells.length);
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      values[i] = c === true ? 1 : c === false ? 0 : -1;
-    }
-    return { type: "boolean", values };
-  }
-  return { type: "text", values: cells.map((c) => (c === null || c === undefined ? null : String(c))) };
-}
-
-function compareKeys(a: readonly (number | string | null)[], b: readonly (number | string | null)[], desc: readonly boolean[]): number {
+/** `tied(i)`: these two rows count as equal on key `i` whatever their stored values, because they are in one group. */
+function compareKeys(a: readonly (number | string | null)[], b: readonly (number | string | null)[], desc: readonly boolean[], tied?: (i: number) => boolean): number {
   for (let i = 0; i < a.length; i++) {
+    if (tied?.(i)) continue;
     const x = a[i] ?? null;
     const y = b[i] ?? null;
     let c: number;
@@ -566,10 +674,11 @@ export function scheduleProfile(def: ScheduleDefinitionV2, unitSystem?: "imperia
     const found = BUILTIN_PROFILES.find((p) => p.id === id);
     if (found) return found;
   }
-  return unitSystem === "metric" ? PROFILE_METRIC_MM : PROFILE_US_FEET_INCHES;
+  const own = unitSystem === "metric" ? PROFILE_METRIC_MM : PROFILE_US_FEET_INCHES;
+  return id === CAPITALS_SCHEDULE_PROFILE_ID ? { ...own, id } : own;
 }
 
-/** A cell as text, for grouping, filtering and combining rows. */
+/** A cell as text in the profile's own unit, for filters and for groups no column prints. */
 function cellText(cell: CellValue, kind: Kind | undefined, profile: DisplayProfile): string {
   if (cell === null) return "";
   if (typeof cell === "number") return kind ? formatter(kind, profile)(cell) : String(cell);
@@ -586,6 +695,13 @@ function childSignature(set: RowSet | undefined): string {
 
 // ---------------------------------------------------------------- session
 
+/** The recognition rule a class goes by: its own, or its nearest ancestor's. */
+function recognizerOf(registry: Registry, cls: ObjectClass | undefined): ObjectClass["recognize"] {
+  let at = cls;
+  while (at && !at.recognize && at.parent) at = registry.getClass(at.parent);
+  return at?.recognize;
+}
+
 class Session implements ScheduleSession {
   private readonly registry: Registry;
   private elements: Elements;
@@ -594,18 +710,31 @@ class Session implements ScheduleSession {
   private readonly plans: readonly ColumnPlan[];
   private readonly sortSpecs: readonly { readonly path: string; readonly reader: PathReader | null; readonly desc: boolean }[];
   private readonly groupReaders: readonly (PathReader | null)[];
-  private readonly filterReaders: readonly (PathReader | null)[];
+  /** How each group's value prints: as the first column of the same path prints it, else in the profile's own unit. */
+  private readonly groupTexts: readonly ((v: CellValue) => string)[];
+  /** For each sort key, the group it orders (-1: none). */
+  private readonly sortGroups: readonly number[];
+  /** Each column's printed text, the test of whether combined rows agree. */
+  private readonly texts: readonly ((v: CellValue) => string)[];
+  private readonly filters: readonly { reader: PathReader; passes: CellPredicate }[];
+  private inPhase: ReturnType<typeof phaseMembership>;
   private readonly levelReader: PathReader | null;
   private readonly candidateClasses: readonly ObjectClass[];
   /** The candidate classes by id: an element that names one of them (`classId`) belongs even when no rule recognises it. */
   private readonly candidateIds: ReadonlySet<string>;
   private readonly classes: readonly string[];
+  private readonly trackedKinds = new Set<string>();
   private readonly wide: { readonly kinds: ReadonlySet<string>; readonly connections: boolean; readonly any: boolean };
+  private readonly sourceKinds: { readonly kinds: ReadonlySet<string>; readonly any: boolean };
+  private readonly stored: ReadonlyMap<string, PathReader>;
   private readonly profile: DisplayProfile;
   private readonly countColumn: number;
 
   private readonly rowsByKey = new Map<RowKey, Row>();
   private order: Row[] = [];
+  // apply() already revisits each changed ID. Only index reads of other elements.
+  // A matching edit can bring an excluded candidate through the filter.
+  private readonly excludedReads = new Map<RowKey, readonly string[]>();
   private readonly readersOf = new Map<string, Set<RowKey>>();
   private out: readonly OutRow[] = [];
   private outByKey: ReadonlyMap<RowKey, OutRow> = new Map();
@@ -619,11 +748,18 @@ class Session implements ScheduleSession {
     private readonly viewId: string,
     revision: number,
     registry: Registry,
+    grid = false,
+    private readonly phase?: SchedulePhase,
   ) {
     this.registry = registry;
     this.elements = model.elements;
     this.revision = revision;
-    this.readers = new FieldReaders(registry, () => this.elements);
+    this.readers = new FieldReaders(
+      registry,
+      () => this.elements,
+      model.settings?.unitSystem === "metric" ? "metric" : model.settings?.unitSystem === "imperial" ? "imperial" : undefined,
+      model.settings?.connectorToleranceMm,
+    );
     this.profile = scheduleProfile(definition, model.settings?.unitSystem);
 
     const problems: ScheduleProblem[] = [];
@@ -656,14 +792,14 @@ class Session implements ScheduleSession {
 
     const pinned = pinnedCalculations(definition.pins);
     problems.push(...pinned.problems);
-    const planner = new Planner(registry, this.readers, classes, pinned.calculations);
+    const planner = new Planner(registry, this.readers, classes, pinned.calculations, this.profile);
     const plans: ColumnPlan[] = [];
     for (const c of definition.columns) {
       const p = planner.column(c);
       if (p) plans.push(p);
     }
     let countColumn = plans.findIndex((p) => p.path === "count");
-    if (!definition.itemize && countColumn < 0) {
+    if (!definition.itemize && definition.showAutoCount !== false && countColumn < 0) {
       const usedIds = new Set(plans.map((p) => p.def.id));
       let countId = "count";
       if (usedIds.has(countId)) {
@@ -685,13 +821,33 @@ class Session implements ScheduleSession {
     const parameterPaths = new Set(definition.columns.flatMap((c) => (c.kind === "parameter" ? [c.path] : [])));
     this.sortSpecs = sortSpecs.map((s) => ({ path: s.path, reader: planner.reader(s.path, undefined, parameterPaths.has(s.path)), desc: s.direction === "desc" }));
     this.groupReaders = groupPaths.map((p) => planner.reader(p, undefined, parameterPaths.has(p)));
-    this.filterReaders = definition.filters.map((f) => planner.reader(f.path, undefined, parameterPaths.has(f.path)));
+    const display = grid && definition.display.profile === V1_SCHEDULE_PROFILE_ID ? PROFILE_US_FEET_INCHES : this.profile;
+    this.texts = plans.map((p) => columnText(p.out, p.def, display, grid));
+    this.groupTexts = groupPaths.map((path, g) => {
+      const kind = this.groupReaders[g]?.type.kind;
+      const shown = this.texts[plans.findIndex((p) => p.path === path && p.kind !== undefined)];
+      return (v) => (shown && typeof v === "number" ? shown(v) : cellText(v, kind, this.profile));
+    });
+    this.sortGroups = sortSpecs.map((s) => groupPaths.indexOf(s.path));
+    const filterReaders = definition.filters.map((f) => planner.reader(f.path, undefined, parameterPaths.has(f.path)));
     this.levelReader = src.kind === "classes" && src.scope?.levels?.length ? planner.reader("level") : null;
     problems.push(...planner.problems);
+    for (const f of definition.filters) {
+      const why = filterValueProblem(f);
+      if (why) problems.push({ code: "filter_value", message: why });
+    }
     if (problems.length > 0) throw new ScheduleDefinitionError(problems);
+    this.filters = definition.filters.flatMap((filter, i) => {
+      const reader = filterReaders[i];
+      if (!reader) return [];
+      const { kind, unit } = reader.type;
+      const passes = compileScheduleFilter(filter, (cell) => cellText(cell, kind, this.profile), unit ? (n) => toSI(n, unit) : null, reader.type.elementReference);
+      return [{ reader, passes }];
+    });
 
     this.plans = plans;
     this.classes = classes;
+    this.stored = planner.stored;
 
     const kinds = new Set<string>();
     let connections = false;
@@ -704,6 +860,7 @@ class Session implements ScheduleSession {
     }
     for (const dep of planner.fieldDeps) {
       for (const k of dep.elementKinds ?? []) kinds.add(k);
+      for (const k of dep.trackedKinds ?? []) this.trackedKinds.add(k);
       if (dep.connections) connections = true;
     }
     if (src.kind === "related") connections = true;
@@ -718,19 +875,56 @@ class Session implements ScheduleSession {
         }
       }
     }
+    this.inPhase = phaseMembership(model, this.phaseOf(this.elements));
     this.candidateClasses = [...candidates.values()];
     this.candidateIds = new Set(candidates.keys());
+    // The kinds rows come from: each candidate class's recognised kinds (a part category reads parts); a class
+    // recognised by no kind, a relationship or a catalog source can reach any record.
+    // Individually tracked records must also be present in the caller's read slice.
+    const rowKinds = new Set<string>(this.trackedKinds);
+    let anyRow = src.kind !== "classes";
+    if (src.kind === "catalog") {
+      anyRow = false;
+      rowKinds.add("part_type");
+    }
+    for (const candidate of this.candidateClasses) {
+      // A class with no rule of its own (a subclass assigned by type) lists elements its nearest ancestor recognises.
+      const rule = recognizerOf(registry, candidate);
+      if (!rule) {
+        anyRow = true;
+        continue;
+      }
+      const kinds = rule.elementKinds ?? [];
+      for (const k of kinds) rowKinds.add(k);
+      if (rule.partCategories?.length) rowKinds.add("part");
+      // Only conditions, no kind or category: any element can match (recognition.ts `anyKind`).
+      if (kinds.length === 0 && !rule.partCategories?.length && (rule.where?.length ?? 0) > 0) anyRow = true;
+    }
+    this.sourceKinds = { kinds: rowKinds, any: anyRow };
     this.buildAll();
+  }
+
+  reads(): ScheduleReads {
+    const kinds = new Set<string>([...this.sourceKinds.kinds, ...this.wide.kinds]);
+    if (this.inPhase) kinds.add("organization");
+    return { kinds: [...kinds].sort(), connections: this.wide.connections, whole: this.wide.any || this.sourceKinds.any };
   }
 
   // ------------------------------------------------------------ membership
 
-  private classFor(el: BimElement): string | null | undefined {
+  private phaseOf(elements: Elements): SchedulePhase | undefined {
+    const view = elements[this.viewId];
+    return this.phase ?? (view?.kind === "view" && view.viewType === "schedule" ? view.props : undefined);
+  }
+
+  private classFor(el: BimElement, elements: Elements = this.elements): string | null | undefined {
     if (this.definition.source.kind !== "classes") return null;
-    for (const cls of this.candidateClasses) if (recognizes(cls, el, this.elements)) return cls.id;
+    for (const cls of this.candidateClasses) if (recognizes(cls, el, elements)) return cls.id;
     // A class with no recognition rule (a pack's struct.beam_precast) is reached only by naming it; the source list already found it that way.
     const named = (el as { readonly classId?: unknown }).classId;
-    return typeof named === "string" && this.candidateIds.has(named) ? named : undefined;
+    if (typeof named !== "string" || !this.candidateIds.has(named)) return undefined;
+    // A type that names a class of things in the model isn't one of them. Only a class nothing recognises can be one of types.
+    return el.kind === "element_type" && recognizerOf(this.registry, this.registry.getClass(named)) ? undefined : named;
   }
 
   private sourceElements(): BimElement[] {
@@ -770,15 +964,24 @@ class Session implements ScheduleSession {
   /** Per row class, per path: the reader a cell uses (null: reads empty). Resolved once, not per cell. */
   private readonly cellReaders = new Map<string | null, Map<string, PathReader | null>>();
 
+  private columnReader(path: string, parameter: boolean): PathReader | null {
+    return parameter ? this.readers.parameter(this.classes, path) : this.readers.first(this.classes, path);
+  }
+
+  /** The reader for one row's class. A stored value is typed over the whole schedule, so its rows share the column's reader. */
+  private rowReader(classId: string | null, path: string, parameter: boolean, column: PathReader | null): PathReader | null {
+    return this.readers.get(classId, path) ?? (column?.stored ? column : parameter ? this.readers.parameter(classId ? [classId] : this.classes, path) : null);
+  }
+
   private cellReader(classId: string | null, path: string, parameter = false): PathReader | null {
     let byPath = this.cellReaders.get(classId);
-    if (!byPath) this.cellReaders.set(classId, (byPath = new Map()));
+    if (!byPath) this.cellReaders.set(classId, (byPath = new Map<string, PathReader | null>()));
     const cacheKey = parameter ? `${path}\u0001p` : path;
     const known = byPath.get(cacheKey);
     if (known !== undefined) return known;
-    let reader = this.readers.get(classId, path) ?? (parameter ? this.readers.parameter(classId ? [classId] : this.classes, path) : null);
+    const column = this.columnReader(path, parameter);
+    let reader = this.rowReader(classId, path, parameter, column);
     // A class whose same-named field means something else reads empty, never a mistyped value.
-    const column = parameter ? this.readers.parameter(this.classes, path) : this.readers.first(this.classes, path);
     if (reader && column && column !== reader && (storageOf(column.type) !== storageOf(reader.type) || column.type.kind !== reader.type.kind)) reader = null;
     byPath.set(cacheKey, reader);
     return reader;
@@ -812,16 +1015,14 @@ class Session implements ScheduleSession {
   }
 
   private passes(row: { el: BimElement; classId: string | null }, reads: string[]): boolean {
+    if (this.inPhase && !this.inPhase(row.el)) return false;
     if (this.levelReader) {
       const wanted = this.definition.source.kind === "classes" ? (this.definition.source.scope?.levels ?? []).map((l) => l.trim().toLowerCase()) : [];
       const level = this.levelReader.read(row.el, this.elements, reads);
       if (!wanted.includes(String(level ?? "").trim().toLowerCase())) return false;
     }
-    for (let i = 0; i < this.definition.filters.length; i++) {
-      const f = this.definition.filters[i];
-      const r = this.filterReaders[i];
-      if (!f || !r) continue;
-      if (!passesFilter(r.read(row.el, this.elements, reads), r.type, f, this.profile)) return false;
+    for (const filter of this.filters) {
+      if (!filter.passes(filter.reader.read(row.el, this.elements, reads))) return false;
     }
     return true;
   }
@@ -830,29 +1031,34 @@ class Session implements ScheduleSession {
   private readRow(el: BimElement, classId: string | null): Row | null {
     const reads: string[] = [];
     const at = { el, classId };
-    if (!this.passes(at, reads)) return null;
+    if (!this.passes(at, reads)) {
+      if (this.trackedKinds.size && reads.some((id) => id !== el.id)) {
+        const deps = [...new Set(reads)];
+        this.excludedReads.set(el.id, deps);
+        this.indexReads(el.id, deps);
+      }
+      return null;
+    }
     const cells: CellValue[] = new Array<CellValue>(this.plans.length).fill(null);
-    const children = new Map<ColumnId, RowSet>();
+    let children: Map<ColumnId, RowSet> | undefined;
     for (let i = 0; i < this.plans.length; i++) {
       const plan = this.plans[i];
       if (!plan) continue;
       if (plan.path) {
         cells[i] = this.readCell(at, plan.path, reads, plan.def.kind === "parameter");
       } else if (plan.expand) {
+        children ??= new Map();
         children.set(plan.def.id, this.childRows(el, classId, plan, reads));
       }
     }
     const sortKeys = this.sortSpecs.map((s) => {
+      if (s.reader?.sortBy) return s.reader.sortBy(el, this.elements);
       const v = s.reader ? this.readCell(at, s.path, reads) : null;
       return typeof v === "number" ? v : v === null ? null : typeof v === "boolean" ? (v ? "Yes" : "No") : v;
     });
-    const groupKeys = this.groupReaders.map((r) => {
-      if (!r) return "";
-      const v = r.read(el, this.elements, reads);
-      return cellText(v, r.type.kind, this.profile);
-    });
+    const groupKeys = this.groupReaders.map((r, g) => (r ? (this.groupTexts[g]?.(r.read(el, this.elements, reads)) ?? "") : ""));
     const slot = elementOrder(this.elements).get(el.id) ?? Number.MAX_SAFE_INTEGER;
-    return { key: el.id, el, elementId: el.id, elementIds: [el.id], classId, cells, varying: EMPTY_VARYING, reads: [...new Set(reads)], children, highlights: new Map(), sortKeys, groupKeys, slot };
+    return { key: el.id, el, elementId: el.id, elementIds: [el.id], classId, cells, varying: EMPTY_VARYING, reads: [...new Set(reads)], children: children ?? EMPTY_CHILDREN, highlights: new Map(), sortKeys, groupKeys, slot };
   }
 
   private childRows(el: BimElement, classId: string | null, plan: ColumnPlan, reads: string[]): RowSet {
@@ -870,6 +1076,34 @@ class Session implements ScheduleSession {
       values.set(col.id, toColumnValues(col.valueType === "quantity" ? "quantity" : col.valueType === "boolean" ? "boolean" : "text", col.quantityKind, cells));
     });
     return { viewId: this.viewId, revision: this.revision, columns: expand.columns, rowCount: targets.length, rowKeys: targets.map((t) => t.id), elementIds: targets.map((t) => t.id), values, children: new Map() };
+  }
+
+  /**
+   * Sub-lists are sets of related elements. Merge each relationship separately,
+   * in displayed parent order and then child order. Use the existing child cells
+   * so each parent's dependency tracking and field resolution remain intact.
+   */
+  private combinedChildren(first: Row, rows: readonly Row[]): ReadonlyMap<ColumnId, RowSet> {
+    if (rows.length === 1 || !first.children.size) return first.children;
+    const children = new Map<ColumnId, RowSet>();
+    for (const [columnId, template] of first.children) {
+      const targets = new Map<string, { set: RowSet; index: number }>();
+      for (const row of rows) {
+        const set = row.children.get(columnId);
+        if (!set) continue;
+        set.elementIds.forEach((id, index) => {
+          if (!targets.has(id)) targets.set(id, { set, index });
+        });
+      }
+      const ids = [...targets.keys()];
+      const sources = [...targets.values()];
+      const values = new Map<ColumnId, ColumnValues>();
+      for (const [id, column] of template.values) {
+        values.set(id, rebuildColumn(column, sources.map(({ set, index }) => cellAt(set.values.get(id), index))));
+      }
+      children.set(columnId, { ...template, revision: this.revision, rowCount: ids.length, elementIds: ids, rowKeys: ids, values });
+    }
+    return children;
   }
 
   /** Formula columns and highlights for these rows: columnar on a full build, per row on a patch. */
@@ -911,24 +1145,34 @@ class Session implements ScheduleSession {
 
   private index(row: Row): void {
     this.rowsByKey.set(row.key, row);
-    for (const id of row.reads) {
+    this.indexReads(row.key, row.reads);
+  }
+
+  private indexReads(key: RowKey, reads: readonly string[]): void {
+    for (const id of reads) {
+      if (id === key) continue;
       let set = this.readersOf.get(id);
       if (!set) this.readersOf.set(id, (set = new Set()));
-      set.add(row.key);
+      set.add(key);
     }
   }
 
-  private unindex(row: Row): void {
-    this.rowsByKey.delete(row.key);
-    for (const id of row.reads) {
+  private unindexReads(key: RowKey, reads: readonly string[]): void {
+    for (const id of reads) {
+      if (id === key) continue;
       const set = this.readersOf.get(id);
       if (!set) continue;
-      set.delete(row.key);
+      set.delete(key);
       if (set.size === 0) this.readersOf.delete(id);
     }
   }
 
-  private compare = (a: Row, b: Row): number => compareKeys(a.sortKeys, b.sortKeys, this.desc) || a.slot - b.slot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  /** Rows of one group tie on its key. Lengths a rounding error apart would otherwise order the group and split the groups inside it. */
+  private compare = (a: Row, b: Row): number =>
+    compareKeys(a.sortKeys, b.sortKeys, this.desc, (i) => {
+      const g = this.sortGroups[i] ?? -1;
+      return g >= 0 && a.groupKeys[g] === b.groupKeys[g];
+    }) || a.slot - b.slot || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
   private buildAll(): void {
     this.desc = this.sortSpecs.map((s) => s.desc);
@@ -954,7 +1198,8 @@ class Session implements ScheduleSession {
    * (`total: true` and a kind that adds, see `totalRule`) shows the aggregate
    * of its member element rows by that rule, as Revit's "Calculate totals"
    * does on a non-itemized row; it never reads `<varies>`. Every other column
-   * shows the members' shared value, or `<varies>` when they disagree.
+   * shows the members' shared value, or `<varies>` when they print differently:
+   * lengths a rounding error apart are one length on the sheet.
    */
   private recombine(): void {
     if (this.definition.itemize) {
@@ -985,11 +1230,18 @@ class Session implements ScheduleSession {
           }
           if (plan.expand) continue;
           if (plan.totalRule && plan.kind) {
-            cells[i] = aggregateCells(plan.totalRule, g.rows, i);
+            cells[i] = aggregateCells(plan, plan.totalRule, g.rows, i, this.elements);
             continue;
           }
           const firstVal = g.first.cells[i] ?? null;
-          const uniform = g.rows.every((r) => sameCell(r.cells[i] ?? null, firstVal));
+          const text = this.texts[i];
+          let firstText: string | undefined;
+          const uniform = g.rows.every((r) => {
+            const v = r.cells[i] ?? null;
+            if (sameCell(v, firstVal)) return true;
+            // Text is made only for a stored difference, once for the first row.
+            return text !== undefined && text(v) === (firstText ??= text(firstVal));
+          });
           if (uniform) cells[i] = firstVal;
           else varying.add(plan.def.id);
         }
@@ -1006,7 +1258,7 @@ class Session implements ScheduleSession {
           elementIds: g.ids,
           cells,
           varying: varying.size > 0 ? varying : EMPTY_VARYING,
-          children: g.first.children,
+          children: this.combinedChildren(g.first, g.rows),
           highlights,
           groupKeys: g.first.groupKeys,
         };
@@ -1016,7 +1268,7 @@ class Session implements ScheduleSession {
       // Rows combine when every element's own shown text matches; a total column then shows the members' aggregate.
       const byShown = new Map<string, { first: Row; rows: Row[]; ids: string[] }>();
       for (const r of this.order) {
-        const shown = this.plans.map((p, i) => (i === this.countColumn ? "" : cellText(r.cells[i] ?? null, p.kind, this.profile))).join("\u0001");
+        const shown = this.texts.map((text, i) => (i === this.countColumn ? "" : text(r.cells[i] ?? null))).join("\u0001");
         const g = byShown.get(shown);
         if (g) {
           g.rows.push(r);
@@ -1027,16 +1279,16 @@ class Session implements ScheduleSession {
         const cells = [...g.first.cells];
         if (g.rows.length > 1) {
           this.plans.forEach((p, i) => {
-            if (i !== this.countColumn && !p.expand && p.totalRule && p.kind) cells[i] = aggregateCells(p.totalRule, g.rows, i);
+            if (i !== this.countColumn && !p.expand && p.totalRule && p.kind) cells[i] = aggregateCells(p, p.totalRule, g.rows, i, this.elements);
           });
         }
         if (this.countColumn >= 0) cells[this.countColumn] = g.ids.length;
-        return { key: `combined:${g.ids[0]}`, elementId: g.first.el.id, elementIds: g.ids, cells, varying: EMPTY_VARYING, children: g.first.children, highlights: g.first.highlights, groupKeys: g.first.groupKeys };
+        return { key: `combined:${g.ids[0]}`, elementId: g.first.el.id, elementIds: g.ids, cells, varying: EMPTY_VARYING, children: this.combinedChildren(g.first, g.rows), highlights: g.first.highlights, groupKeys: g.first.groupKeys };
       });
       this.outByKey = new Map(this.out.map((r) => [r.key, r]));
     }
     this.groups = this.computeGroups();
-    this.totals = this.definition.grandTotals ? this.computeTotals(0, this.out.length) : new Map();
+    this.totals = this.definition.grandTotals ? this.computeTotals(0, this.out.length) : new Map<ColumnId, Measure | null>();
   }
 
   private computeTotals(start: number, count: number): Map<ColumnId, Measure | null> {
@@ -1045,7 +1297,10 @@ class Session implements ScheduleSession {
       if (!p.totalRule || !p.kind) return;
       const rule = p.totalRule;
       let acc: number | null = null;
-      const accumulate = (v: number): void => {
+      // A shared value (one stack's total on each of its pieces) counts once per owner across the whole span (#1291).
+      const owners = new Set<string>();
+      const accumulate = (v: number, el: BimElement | undefined): void => {
+        if (el && i !== this.countColumn && seenOwner(p.sharedBy, owners, el, this.elements)) return;
         acc = foldTotal(rule, acc, v);
       };
       for (let k = start; k < start + count; k++) {
@@ -1053,11 +1308,12 @@ class Session implements ScheduleSession {
         if (!row) continue;
         if (this.definition.itemize || i === this.countColumn) {
           const v = row.cells[i];
-          if (typeof v === "number") accumulate(v);
+          if (typeof v === "number") accumulate(v, this.definition.itemize ? this.rowsByKey.get(row.key)?.el : undefined);
         } else {
           for (const elId of row.elementIds) {
-            const v = this.rowsByKey.get(elId)?.cells[i];
-            if (typeof v === "number") accumulate(v);
+            const member = this.rowsByKey.get(elId);
+            const v = member?.cells[i];
+            if (typeof v === "number") accumulate(v, member?.el);
           }
         }
       }
@@ -1074,7 +1330,9 @@ class Session implements ScheduleSession {
       const g = defs[depth];
       if (!g) continue;
       let start = 0;
-      const heading = this.groupReaders[depth]?.type.label ?? g.path.toUpperCase();
+      const reader = this.groupReaders[depth];
+      const heading = reader?.type.label ?? g.path.toUpperCase();
+      const labelOf = (value: string | undefined) => (reader?.groupHeading ? value || reader.groupHeading.none : `${heading}: ${value || "(none)"}`);
       for (let k = 1; k <= this.out.length; k++) {
         const prev = this.out[k - 1];
         const at = this.out[k];
@@ -1083,7 +1341,7 @@ class Session implements ScheduleSession {
         const first = this.out[start];
         if (first) {
           const totals = g.totals ? Object.fromEntries(this.computeTotals(start, k - start)) : undefined;
-          out.push({ key: first.groupKeys.slice(0, depth + 1).join("\u001f"), depth, label: `${heading}: ${first.groupKeys[depth] || "(none)"}`, start, count: k - start, ...(totals ? { totals } : {}) });
+          out.push({ key: first.groupKeys.slice(0, depth + 1).join("\u001f"), depth, label: labelOf(first.groupKeys[depth]), start, count: k - start, ...(totals ? { totals } : {}) });
         }
         start = k;
       }
@@ -1092,6 +1350,18 @@ class Session implements ScheduleSession {
   }
 
   // ------------------------------------------------------------ public
+
+  rawDifferences(key: RowKey): ReadonlySet<ColumnId> {
+    const row = this.outByKey.get(key);
+    if (!row || row.elementIds.length < 2) return EMPTY_VARYING;
+    const differences = new Set<ColumnId>();
+    this.plans.forEach((p, i) => {
+      if (i === this.countColumn || p.expand || (p.totalRule && p.kind) || row.varying.has(p.def.id)) return;
+      const value = row.cells[i] ?? null;
+      if (row.elementIds.some((id) => !sameCell(this.rowsByKey.get(id)?.cells[i] ?? null, value))) differences.add(p.def.id);
+    });
+    return differences;
+  }
 
   rows(): RowSet {
     return this.slice(this.out, null);
@@ -1115,12 +1385,12 @@ class Session implements ScheduleSession {
     for (const r of out) {
       for (const [col, set] of r.children) {
         let m = children.get(col);
-        if (!m) children.set(col, (m = new Map()));
+        if (!m) children.set(col, (m = new Map<RowKey, RowSet>()));
         m.set(r.key, set);
       }
       for (const [col, h] of r.highlights) {
         let m = highlights.get(col);
-        if (!m) highlights.set(col, (m = new Map()));
+        if (!m) highlights.set(col, (m = new Map<RowKey, RowHighlight>()));
         m.set(r.key, h);
       }
       for (const col of r.varying) {
@@ -1147,8 +1417,20 @@ class Session implements ScheduleSession {
     };
   }
 
+  needsReopen(change: ScheduleChange): boolean {
+    if (this.stored.size === 0) return false;
+    const { elements } = change.model;
+    return change.changedIds.some((id) => {
+      const el = elements[id];
+      if (!el || (el.kind !== "element_type" && this.classFor(el, elements) === undefined)) return false;
+      for (const [path, reader] of this.stored) if (!storedValueFits(reader, path, el, elements)) return true;
+      return false;
+    });
+  }
+
   apply(change: ScheduleChange): RowPatch {
     const fromRevision = this.revision;
+    const previous = this.elements;
     this.elements = change.model.elements;
     this.revision = change.revision;
     const removed = new Set(change.removedIds ?? []);
@@ -1165,17 +1447,45 @@ class Session implements ScheduleSession {
           break;
         }
       }
-      if (!all && this.wide.kinds.size > 0 && removed.size > 0) all = true;
+      if (!all && this.wide.kinds.size > 0) {
+        for (const id of removed) {
+          const kind = previous[id]?.kind;
+          if (!kind || !this.trackedKinds.has(kind) || this.wide.kinds.has(kind)) {
+            all = true;
+            break;
+          }
+        }
+      }
     }
     if (!all && this.definition.source.kind === "related" && touched.size > 0) all = true;
 
     const recheck = new Set<string>();
-    if (all) for (const key of this.rowsByKey.keys()) recheck.add(key);
+    if (all) {
+      for (const key of this.rowsByKey.keys()) recheck.add(key);
+      for (const key of this.excludedReads.keys()) recheck.add(key);
+    }
     for (const id of touched) {
       for (const key of this.readersOf.get(id) ?? []) recheck.add(key);
       recheck.add(id);
     }
-    if (this.definition.source.kind === "related") for (const el of this.sourceElements()) recheck.add(el.id);
+    // A view switch, phase reorder or filter edit can admit elements that
+    // had no row before. Revisit the indexed candidates, not just current rows.
+    const before = this.phaseOf(previous), after = this.phaseOf(this.elements);
+    let phaseChanged = before?.phaseId !== after?.phaseId || before?.phaseFilterId !== after?.phaseFilterId;
+    if (this.inPhase && !phaseChanged) {
+      for (const id of touched) {
+        const el = this.elements[id] ?? previous[id];
+        if (el?.kind === "organization" && (el.entry.type === "phase" || el.entry.type === "phase_filter" || el.entry.type === "settings")) {
+          phaseChanged = true;
+          break;
+        }
+      }
+    }
+    if (phaseChanged) {
+      this.inPhase = phaseMembership(change.model, after);
+      for (const key of this.rowsByKey.keys()) recheck.add(key);
+    }
+    if (phaseChanged || this.definition.source.kind === "related") for (const el of this.sourceElements()) recheck.add(el.id);
 
     const prevOrderKeys = this.definition.itemize ? null : this.out.map((r) => r.key);
     const itemize = this.definition.itemize;
@@ -1190,6 +1500,12 @@ class Session implements ScheduleSession {
     const leaving: Row[] = [];
     for (const key of recheck) {
       const old = this.rowsByKey.get(key);
+      const previousReads = old?.reads ?? this.excludedReads.get(key);
+      if (previousReads) {
+        this.unindexReads(key, previousReads);
+        if (old) this.rowsByKey.delete(key);
+        else this.excludedReads.delete(key);
+      }
       const el = removed.has(key) ? undefined : this.elements[key];
       let row: Row | null = null;
       if (el && (!relatedMembers || relatedMembers.has(el.id))) {
@@ -1198,7 +1514,6 @@ class Session implements ScheduleSession {
       }
       if (old) {
         leaving.push(old);
-        this.unindex(old);
         if (!row) membershipChanged = true;
       } else if (row) membershipChanged = true;
       if (row) {
@@ -1242,7 +1557,16 @@ class Session implements ScheduleSession {
         this.order = keep;
       }
     }
-    this.recombine();
+    // An itemized list already shares the updated row array and index.
+    // Keep its totals when an in-place edit changed no contribution. Shared
+    // ownership can change independently of the cell, so recalculate those.
+    const inPlaceList = itemize && this.definition.groups.length === 0 && !gone.length && !moving.length;
+    const totalsChanged = inPlaceList && this.definition.grandTotals && this.plans.some((plan, i) => {
+      if (!plan.totalRule) return false;
+      if (plan.sharedBy) return true;
+      return fresh.some((row) => !Object.is(oldByKey.get(row.key)?.cells[i], row.cells[i]));
+    });
+    if (!inPlaceList || totalsChanged) this.recombine();
 
     // The patch.
     const upserts: RowUpsert[] = [];
@@ -1329,7 +1653,26 @@ class Session implements ScheduleSession {
     };
   }
 
-  planEdit(edit: ScheduleCellEdit): CellEditPlan {
+  writeKeys(columnId: ColumnId): readonly string[] {
+    const plan = this.plans.find((p) => p.def.id === columnId);
+    if (!plan?.path) return [];
+    const parameter = plan.def.kind === "parameter";
+    const column = this.columnReader(plan.path, parameter);
+    const keys: string[] = [];
+    // Resolve the same per-class writers as planEdit, including subclasses.
+    // Column names, headings and display units do not identify a model value.
+    for (const id of this.candidateIds.size ? this.candidateIds : [null]) {
+      const type = this.rowReader(id, plan.path, parameter, column)?.type;
+      const target = type?.target;
+      if (!type?.writer || !target) continue;
+      const command = target.kind === "parameter" ? "set_parameters" : target.command;
+      const argument = target.kind === "parameter" ? `values.${target.name}` : target.argument;
+      keys.push(JSON.stringify([id, type.writer.scope, command, argument]));
+    }
+    return keys;
+  }
+
+  planEdit(edit: ScheduleCellEdit, draft?: TypeEditDraft): CellEditPlan {
     const out = this.outByKey.get(edit.rowKey);
     if (!out) return { ok: false, reason: "That row isn't in the schedule any more; it may have just changed." };
     const plan = this.plans.find((p) => p.def.id === edit.columnId);
@@ -1345,15 +1688,16 @@ class Session implements ScheduleSession {
     const first = rows[0];
     if (!first) return { ok: false, reason: "That row isn't in the schedule any more; it may have just changed." };
     const isParam = plan.def.kind === "parameter";
+    const column = this.columnReader(plan.path, isParam);
     let fieldType: FieldType | null = null;
     for (const row of rows) {
-      const r = this.readers.get(row.classId, plan.path) ?? (isParam ? this.readers.parameter(row.classId ? [row.classId] : this.classes, plan.path) : null);
+      const r = this.rowReader(row.classId, plan.path, isParam, column);
       if (r) {
         fieldType = r.type;
         break;
       }
     }
-    return planFieldEdit(this.elements, rows.map((r) => r.el), fieldType, edit.value);
+    return planFieldEdit(this.elements, rows.map((r) => r.el), fieldType, edit.value, draft);
   }
 
   explain(rowKey: RowKey, columnId: ColumnId): string | null {
@@ -1376,36 +1720,6 @@ function sameTotals(a: ReadonlyMap<ColumnId, Measure | null>, b: ReadonlyMap<Col
   return true;
 }
 
-function passesFilter(v: CellValue, type: FieldType, f: ScheduleFilter, profile: DisplayProfile): boolean {
-  if (f.op === "present") return v !== null && v !== "";
-  if (f.op === "absent") return v === null || v === "";
-  const want = (f.value ?? "").trim();
-  if (typeof v === "number" && type.unit) {
-    const n = Number(want);
-    if (Number.isFinite(n)) {
-      const target = toSI(n, type.unit);
-      if (f.op === "greater_than") return v > target;
-      if (f.op === "less_than") return v < target;
-      if (f.op === "equals") return Math.abs(v - target) <= 1e-9 * Math.max(1, Math.abs(target));
-      if (f.op === "not_equals") return Math.abs(v - target) > 1e-9 * Math.max(1, Math.abs(target));
-    }
-  }
-  const text = cellText(v, type.kind, profile).toLowerCase();
-  const w = want.toLowerCase();
-  switch (f.op) {
-    case "equals":
-      return text === w;
-    case "not_equals":
-      return text !== w;
-    case "contains":
-      return text.includes(w);
-    case "greater_than":
-      return COLLATOR.compare(text, w) > 0;
-    case "less_than":
-      return COLLATOR.compare(text, w) < 0;
-  }
-}
-
 /** Catalog sources: rows that are definitions, not placed elements. */
 const CATALOGS: Readonly<Record<string, (elements: Elements) => BimElement[]>> = {
   part_types: (elements) => elementsOfKind(elements, "part_type"),
@@ -1413,8 +1727,8 @@ const CATALOGS: Readonly<Record<string, (elements: Elements) => BimElement[]>> =
 
 /** Open a schedule: build every row once and keep what each row read, for `apply`. Throws `ScheduleDefinitionError` naming every problem. */
 export function openSchedule(model: ScheduleModel, definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext): ScheduleSession {
-  if (isStaticScheduleDefinition(definition)) return openStaticSchedule(definition, ctx);
-  return new Session(model, definition, ctx.viewId, ctx.revision, ctx.registry ?? builtinRegistry());
+  if (isStaticScheduleDefinition(definition)) return openStaticSchedule(definition, ctx, unitSystemOf(model));
+  return new Session(model, definition, ctx.viewId, ctx.revision, ctx.registry ?? builtinRegistry(), ctx.grid, ctx.phase);
 }
 
 /**
@@ -1428,7 +1742,7 @@ export function openSchedule(model: ScheduleModel, definition: ScheduleDefinitio
  * keep their v1 reading.
  */
 export function openScheduleWithFallback(model: ScheduleModel, definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext): ScheduleSession {
-  if (isStaticScheduleDefinition(definition)) return openStaticSchedule(definition, ctx);
+  if (isStaticScheduleDefinition(definition)) return openStaticSchedule(definition, ctx, unitSystemOf(model));
   if (!ctx.registry && definition.display.profile !== V1_SCHEDULE_PROFILE_ID) {
     return openSchedule(model, definition, { ...ctx, registry: fieldProviderRegistry() });
   }
@@ -1438,6 +1752,37 @@ export function openScheduleWithFallback(model: ScheduleModel, definition: Sched
 /** Rebuild from scratch: what `apply` must always equal. */
 export function buildRowSet(model: ScheduleModel, definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext): RowSet {
   return openSchedule(model, definition, ctx).rows();
+}
+
+/** A value elements store that no field declares, as a column a schedule can show. */
+export interface StoredScheduleField {
+  readonly path: string;
+  readonly label: string;
+  readonly valueType: FieldType["valueType"];
+  readonly kind?: Kind;
+  readonly unit?: UnitCode;
+  readonly editable: boolean;
+}
+
+/**
+ * The values elements store under names no field declares (a script's own
+ * `values`), by the classes a schedule lists: what a field list adds from the
+ * model. Ask one lister for every class; each set of classes is read once.
+ */
+export function storedScheduleFields(model: Pick<ScheduleModel, "elements">, registry: Registry = fieldProviderRegistry()): (classes: readonly string[]) => readonly StoredScheduleField[] {
+  const readers = new FieldReaders(registry, () => model.elements);
+  return (classes) => {
+    const known = classes.filter((c) => registry.getClass(c) !== undefined);
+    if (known.length === 0) return [];
+    return readers.storedFields(known).map(({ path, type }) => ({
+      path,
+      label: type.label,
+      valueType: type.valueType,
+      ...(type.kind === undefined ? {} : { kind: type.kind }),
+      ...(type.unit === undefined ? {} : { unit: type.unit }),
+      editable: type.writer !== null,
+    }));
+  };
 }
 
 /** Every problem with a definition, in plain words (empty: it builds). */

@@ -1,17 +1,23 @@
+import { faultCurrentKA, interruptingRatingA } from "../calc/fault-current";
+import { equipmentRole } from "../connections/equipment-role";
 import { hasIncompleteLoad } from "../connections/engine";
 import { electricalLinkDesign, linkConstruction } from "../catalog/feeder-types";
-import { linkServing, serviceLinkName, type ConductorSet, type ServiceLink, formatParam, paramValue, type BimElement, type ElementId, type ParamValue, type PartInstance, type PartTypeElement, formatFieldTemplateAt, type FieldOptions, type FieldPathInfo, type FieldResolverDef, type FieldScalar, type ResolvedField } from "@permitzip/bim-kernel";
+import { linkServing, serviceLinkName, paperLengthText, type ConductorSet, type ServiceLink, formatParam, paramValue, type BimElement, type ElementId, type ParamValue, type PartInstance, type PartTypeElement, formatFieldTemplateAt, type FieldOptions, type FieldPathInfo, type FieldResolverDef, type FieldScalar, type ResolvedField } from "@permitzip/bim-kernel";
+import { circuitThroughHost, deviceSupplyLink } from "../connections/host-supply";
 import { circuitLoadClassOverride, electricalLoadOf } from "../connections/loads";
 import { loadClassLabel } from "../catalog/load-classes";
-import { connectorLoadVa, memberName } from "../connections/panel";
+import { measureIn } from "@permitzip/bim-units";
+import { deviceLoad, memberName } from "../connections/panel";
 import {
   distributionOf,
   electricalConnectorIds,
   electricalConnectorOf,
   electricalName,
   hotConductors,
+  isWireway,
   phaseOfSlot,
   PHASE_NAMES,
+  ratedVoltageText,
   ratingKva,
   voltageSystemLabel,
   type DistributionInfo,
@@ -56,6 +62,7 @@ export const ELECTRICAL_FIELD_PATHS: readonly FieldPathInfo[] = [
   { path: "name", label: "Name (panel name, else mark, else type)", on: "any", example: "H1" },
   { path: "mark", label: "Mark", on: "any", example: "RTU-1" },
   { path: "type_name", label: "Type name", on: "any", example: "225A panelboard" },
+  { path: "wireway_size", label: "Wire trough width × height × depth", on: "panel", example: '48" x 8" x 8"' },
   { path: "enclosure", label: "Enclosure", on: "any", example: "NEMA 1" },
   { path: "service", label: "Service it belongs to (normal, fire pump, house)", on: "any", example: "normal" },
   { path: "circuit", label: "Circuit (panel and number)", on: "device", example: "HP1-43,45" },
@@ -151,7 +158,7 @@ export function voltageSystemText(s: VoltageSystem): string {
 }
 
 /** "3PH 4W". */
-export function phasesWiresText(s: VoltageSystem): string {
+export function phasesWiresText(s: Pick<VoltageSystem, "phases" | "wires">): string {
   return `${s.phases}PH ${s.wires}W`;
 }
 
@@ -271,6 +278,25 @@ function supplyField(elements: Elements, part: PartInstance, rest: string): Fiel
 
 // ------------------------------------------------------------------ a part's own fields
 
+/** Print only recorded data when a switchboard cannot be used for circuit design.
+ * A written system label already prints through the ordinary parameter fallback. */
+function switchboardNameplate(elements: Elements, part: PartInstance, path: "voltage_system" | "phases_wires"): string | null {
+  const type = typeOf(elements, part);
+  if (type?.definition.category !== "electrical_equipment") return null;
+  const symbol = rawText(elements, part, "one_line_kind")?.toLowerCase();
+  if (symbol !== "switchboard" && symbol !== "switchgear" && equipmentRole(part, type) !== "switchboard") return null;
+  if (rawText(elements, part, "voltage_system")) return null;
+  const volts = rawParam(elements, part, "voltage");
+  if (typeof volts !== "number" || volts <= 0) return null;
+  if (path === "voltage_system") return `${volts}V`;
+  const phases = rawText(elements, part, "phases");
+  const wires = rawText(elements, part, "wires");
+  // Preserve complete, explicitly entered nameplates without inferring a neutral.
+  if (phases === "1" && (wires === "2" || wires === "3")) return phasesWiresText({ phases: 1, wires: wires === "2" ? 2 : 3 });
+  if (phases === "3" && (wires === "3" || wires === "4")) return phasesWiresText({ phases: 3, wires: wires === "3" ? 3 : 4 });
+  return null;
+}
+
 /** Own fields every client shares; a path here means the same thing on a schedule, a tag and the one-line. */
 function ownDistributionField(elements: Elements, part: PartInstance, info: DistributionInfo | null, path: string): FieldScalar | undefined {
   switch (path) {
@@ -285,7 +311,7 @@ function ownDistributionField(elements: Elements, part: PartInstance, info: Dist
       if (!info || info.kind === "transformer") return null;
       return info.mainA !== null ? `${num(info.mainA)}A MCB` : "MLO";
     case "voltage_system":
-      return info ? voltageSystemText(info.system) : null;
+      return info ? voltageSystemText(info.system) : switchboardNameplate(elements, part, path);
     case "voltage":
       return info ? info.system.lineToLine : null;
     case "phases":
@@ -293,7 +319,7 @@ function ownDistributionField(elements: Elements, part: PartInstance, info: Dist
     case "wires":
       return info ? info.system.wires : null;
     case "phases_wires":
-      return info ? phasesWiresText(info.system) : null;
+      return info ? phasesWiresText(info.system) : switchboardNameplate(elements, part, path);
     case "primary_system":
       return info?.kind === "transformer" ? `${voltageSystemText(info.supply)}${info.supply.lineToNeutral === null && info.supply.phases === 3 ? " Δ" : ""}` : null;
     case "secondary_system":
@@ -306,10 +332,10 @@ function ownDistributionField(elements: Elements, part: PartInstance, info: Dist
     case "spaces":
       return info?.spaces ?? null;
     case "kaic": {
-      const aic = rawParam(elements, part, "aic", "sccr", "kaic", "aic_rating");
-      if (typeof aic !== "number") return typeof aic === "string" ? aic : null;
-      // Ratings are entered in amps (22000) or, by some, in kA (22).
-      return aic >= 1000 ? aic / 1000 : aic;
+      const rating = interruptingRatingA(elements, part);
+      if (rating !== null) return rating / 1000;
+      const text = rawParam(elements, part, "aic", "sccr", "kaic", "aic_rating");
+      return typeof text === "string" ? text : null;
     }
     default:
       return undefined;
@@ -317,7 +343,7 @@ function ownDistributionField(elements: Elements, part: PartInstance, info: Dist
 }
 
 /** A part's own field, or undefined when the path isn't one (the caller then tries computed and parameter fields). A null value is a known field with no value. */
-function ownField(elements: Elements, part: PartInstance, path: string): ResolvedField | undefined {
+function ownField(elements: Elements, part: PartInstance, path: string, opts: FieldOptions): ResolvedField | undefined {
   const out = (value: FieldScalar, text?: string): ResolvedField => ({ path, value, text: text ?? (value === null ? "" : typeof value === "number" ? num(value) : String(value)) });
   switch (path) {
     case "name":
@@ -326,6 +352,13 @@ function ownField(elements: Elements, part: PartInstance, path: string): Resolve
       return out(part.mark || null);
     case "type_name":
       return out(typeOf(elements, part)?.definition.typeName ?? null);
+    case "wireway_size": {
+      const type = typeOf(elements, part);
+      if (!type || !isWireway(type)) return out(null);
+      const size = ["width", "height", "depth"].map((name) => rawParam(elements, part, name));
+      if (!size.every((v): v is number => typeof v === "number" && v > 0)) return out(null);
+      return out(size.map((mm) => paperLengthText(mm, opts.unitSystem)).join(" x "));
+    }
     case "enclosure":
     case "nema": {
       const t = enclosureText(rawParam(elements, part, "enclosure", "nema", "nema_enclosure"));
@@ -338,7 +371,7 @@ function ownField(elements: Elements, part: PartInstance, path: string): Resolve
     case "kaic":
     case "aic": {
       const v = ownDistributionField(elements, part, distributionOf(elements, part), "kaic") ?? null;
-      return out(v, typeof v === "number" ? `${num(v)} kAIC` : v === null ? "" : String(v));
+      return out(v, typeof v === "number" ? `${faultCurrentKA(v * 1000)} kAIC` : v === null ? "" : String(v));
     }
   }
   const info = distributionOf(elements, part);
@@ -378,7 +411,7 @@ function circuitOf(elements: Elements, part: PartInstance): ServiceLink | null {
     const link = linkServing(elements, part.id, connector);
     if (link && link.role === "branch") return link;
   }
-  return null;
+  return circuitThroughHost(elements, part);
 }
 
 function feederOfPart(elements: Elements, part: PartInstance, info: DistributionInfo | null): ServiceLink | null {
@@ -578,7 +611,7 @@ function computedDistributionField(elements: Elements, part: PartInstance, info:
   // The connected-only fallback carries VA through the engine but has no
   // calculated demand. Let tags and one-lines use the connected fields.
   const demand = field.startsWith("demand_");
-  if (demand && report.rules.placeholder) return EMPTY;
+  if (demand && (report.rules.placeholder || report.demand.sizingHold)) return EMPTY;
   const calculated = demand || field === "capacity" || field === "capacity_a";
   if (refused && calculated) return EMPTY;
   // A bare tag has no schedule footer to identify a subtotal. Suppress both
@@ -626,24 +659,31 @@ function loadField(elements: Elements, part: PartInstance, field: string): Field
   if (!LOAD_FIELDS.has(field)) return null;
   const connector = electricalConnectorIds(elements, part)[0];
   if (!connector) return null;
-  const link = linkServing(elements, part.id, connector);
+  const link = deviceSupplyLink(elements, part, connector);
   const demand = electricalConnectorOf(elements, part, connector);
   switch (field) {
     case "load":
     case "load_va":
     case "load_kva":
     case "load_class": {
-      const load = link ? electricalLoadOf(elements, link, { elementId: part.id, connector }, memberName(elements, part)) : null;
-      if (field === "load_class") return load ? { text: loadClassLabel(load.loadClass) } : null;
-      const va = load ? load.va : connectorLoadVa(elements, part, connector);
-      if (va === null || !(va > 0)) return null;
-      return field === "load_kva" ? numbered(kva(va), va / 1000) : numbered(n0(va), va);
+      if (field === "load_class") {
+        const load = link ? electricalLoadOf(elements, link, { elementId: part.id, connector }, memberName(elements, part)) : null;
+        return load ? { text: loadClassLabel(load.loadClass) } : null;
+      }
+      const load = deviceLoad(elements, part, connector, link);
+      // Keep nameplate fields on unlinked equipment, but never turn an unknown load into a default zero.
+      if (load === null) {
+        const entered = part.values[field] ?? typeOf(elements, part)?.definition.typeValues[field];
+        return link || (entered === undefined && raw(elements, part, field) === 0) ? EMPTY : null;
+      }
+      const va = measureIn(load, "VA");
+      return field === "load_kva" ? numbered(kva(va), measureIn(load, "kVA")) : numbered(n0(va), va);
     }
     case "poles":
       return demand ? numbered(String(demand.poles), demand.poles) : null;
     case "voltage_phase": {
       if (!demand) return null;
-      return { text: `${n0(demand.voltage)} V ${demand.poles >= 3 ? "3PH" : "1PH"}` };
+      return { text: `${demand.ratings ? ratedVoltageText(demand) : n0(demand.voltage)} V ${demand.poles >= 3 ? "3PH" : "1PH"}` };
     }
     default:
       return null;
@@ -702,7 +742,7 @@ function terminal(elements: Elements, node: Node, path: string, field: string, o
   if (node.k === "link") return fromScalar(path, linkField(elements, node.link, field, opts));
   if (node.k === "ftype") return fromScalar(path, ftypeField(elements, node.row, field));
   const part = node.part;
-  const own = ownField(elements, part, field);
+  const own = ownField(elements, part, field, opts);
   if (own) return { ...own, path };
   const info = distributionOf(elements, part);
   if (info) {
@@ -788,7 +828,7 @@ function resolvableHere(path: string): boolean {
 const COMPUTED_BARE = new Set([
   "circuit", "panel", "feeder", "source", "supply_from", "fed_from", "load", "load_va", "load_kva", "load_class", "voltage_phase",
   "bus", "bus_rating", "main_rating", "mains", "mains_text", "volts", "voltage_system", "primary_system", "secondary_system",
-  "kaic", "phases_wires", "connected_kva", "demand_kva", "connected_a", "demand_a", "capacity_a",
+  "wireway_size", "kaic", "phases_wires", "connected_kva", "demand_kva", "connected_a", "demand_a", "capacity_a",
 ]);
 
 // ------------------------------------------------------------------ the row

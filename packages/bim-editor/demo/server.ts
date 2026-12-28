@@ -36,6 +36,7 @@ const TYPES: Readonly<Record<string, string>> = {
   '.json': 'application/json',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
@@ -65,6 +66,7 @@ const BESIDE_MODULE: Readonly<Record<string, string>> = {
 const STATIC_DIRS: ReadonlyArray<readonly [string, string]> = [
   ['/mutinybim/fonts/', path.join(REPO_ROOT, 'public/mutinybim/fonts')],
   ['/mutinybim/firm/', path.join(REPO_ROOT, 'public/mutinybim/firm')],
+  ['/mutinybim/finishes/', path.join(REPO_ROOT, 'public/mutinybim/finishes')],
   ['/mutinybim/brand/', path.join(REPO_ROOT, 'public/mutinybim/brand')],
   ['/assets/bim-ui/', path.join(PACKAGES_DIR, 'bim-ui/assets')],
   ['/pdfjs/images/', path.join(REPO_ROOT, 'node_modules/pdfjs-dist/web/images')],
@@ -73,6 +75,9 @@ const STATIC_DIRS: ReadonlyArray<readonly [string, string]> = [
   ['/pdfjs/wasm/', path.join(REPO_ROOT, 'node_modules/pdfjs-dist/wasm')],
   ['/pdfjs/iccs/', path.join(REPO_ROOT, 'node_modules/pdfjs-dist/iccs')],
 ]
+
+/** A static file whose name holds its content's hash never changes, so a browser asks for it once. */
+const HASHED_NAME = /\.[0-9a-f]{10}\.[a-z0-9]+$/
 
 const NODE_MODULES = path.join(REPO_ROOT, 'node_modules')
 
@@ -114,6 +119,23 @@ function failedPage(message: string): string {
 function send(res: ServerResponse, status: number, type: string, body: string | Uint8Array, headers: Record<string, string> = {}) {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', ...headers })
   res.end(body)
+}
+
+/** Split chunk names already include a content hash. Revalidate mutable
+ * entry points and workers with an ETag instead of retransmitting them. */
+function sendBundleFile(req: IncomingMessage, res: ServerResponse, pathname: string, file: { data: Buffer; type: string }) {
+  if (/^\/dist\/(chunks|assets)\/[^/]+-[A-Z0-9]{8}\.[a-z0-9]+$/.test(pathname)) {
+    send(res, 200, file.type, file.data, { 'cache-control': 'private, max-age=31536000, immutable' })
+    return
+  }
+  const etag = '"' + createHash('sha256').update(file.data).digest('base64url') + '"'
+  const headers = { etag, 'cache-control': 'private, no-cache' }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    res.end()
+    return
+  }
+  send(res, 200, file.type, file.data, headers)
 }
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -179,7 +201,7 @@ export function createEditorDemo(options: EditorDemoOptions): EditorDemo {
   const outDir = options.outDir ?? defaultOutDir()
   const buildOptions: BuildOptions = { ...options, outDir }
   let lastError: string | null = null
-  let hasBuild = false
+  let builtAt: string | null = null
   /** Every /api request the editor made, in order of first call, with a count. */
   const apiCalls = new Map<string, number>()
   let quantityPdf: ReturnType<typeof buildQuantitySamplePdf> | null = null
@@ -187,7 +209,7 @@ export function createEditorDemo(options: EditorDemoOptions): EditorDemo {
   const built = async (): Promise<BuildReport | null> => {
     try {
       const report = await ensureEditorDemoBuilt(buildOptions)
-      hasBuild = true
+      builtAt = report.builtAt
       lastError = null
       return report
     } catch (err) {
@@ -249,20 +271,22 @@ export function createEditorDemo(options: EditorDemoOptions): EditorDemo {
     for (const [prefix, dir] of STATIC_DIRS) {
       if (!pathname.startsWith(prefix)) continue
       const file = await fileUnder(dir, decodeURIComponent(pathname.slice(prefix.length)))
-      if (file) send(res, 200, file.type, file.data, { 'cache-control': 'public, max-age=3600' })
+      if (file) send(res, 200, file.type, file.data, { 'cache-control': HASHED_NAME.test(pathname) ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' })
       else send(res, 404, 'text/plain; charset=utf-8', `Not here: ${pathname}`)
       return true
     }
     const beside = BESIDE_MODULE[path.posix.basename(pathname)]
     if (beside && !pathname.startsWith('/dist/')) {
       const file = await fileUnder(NODE_MODULES, beside)
-      if (file) send(res, 200, file.type, file.data)
+      if (file) sendBundleFile(req, res, pathname, file)
       else send(res, 404, 'text/plain; charset=utf-8', `${beside} is not installed here. Run npm install.`)
       return true
     }
     if (MODEL_PATH.test(pathname)) {
       const report = await built()
-      if (report) send(res, 200, 'text/html; charset=utf-8', INDEX_HTML)
+      // These two URLs refer to the build just validated by this navigation.
+      // A separate web host may also request unversioned entries directly.
+      if (report) send(res, 200, 'text/html; charset=utf-8', INDEX_HTML.replace(/(\/dist\/(?:app\.js|styles\.css))"/g, '$1?build=' + encodeURIComponent(report.builtAt) + '"'))
       else send(res, 503, 'text/html; charset=utf-8', failedPage(lastError ?? 'Unknown build error.'))
       return true
     }
@@ -271,17 +295,17 @@ export function createEditorDemo(options: EditorDemoOptions): EditorDemo {
       // it, but serve hashed imports from that build without statting every
       // source again (or swapping chunks under an already open page).
       const entry = pathname === '/dist/app.js' || pathname === '/dist/styles.css'
-      if ((entry || !hasBuild) && !(await built())) {
+      if ((!builtAt || (entry && url.searchParams.get('build') !== builtAt)) && !(await built())) {
         send(res, 503, 'text/plain; charset=utf-8', `The editor didn't build: ${lastError ?? 'unknown error'}`)
         return true
       }
       const file = await fileUnder(outDir, pathname.slice('/dist/'.length))
       if (file) {
-        send(res, 200, file.type, file.data)
+        sendBundleFile(req, res, pathname, file)
         return true
       }
       const fallback = beside ? await fileUnder(NODE_MODULES, beside) : null
-      if (fallback) send(res, 200, fallback.type, fallback.data)
+      if (fallback) sendBundleFile(req, res, pathname, fallback)
       else send(res, 404, 'text/plain; charset=utf-8', `Not in the editor build: ${pathname}`)
       return true
     }

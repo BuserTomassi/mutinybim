@@ -68,14 +68,14 @@ The `core` family is the catalogue's core pack less the four reads already in th
 | `bim_set_parameters` | ctx.edit: `set_parameters` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_move_wall` | ctx.edit: `move_wall` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_lint_configure` | `checks.rules(ctx)` and `checks.configureRules(ctx, { rules })` for per-rule settings | host step | a thread's tolerances, radius and pictures are stored by the host; which rules run, each rule's severity and its parameters are kept in the model (firm, then project) and set from a script |
-| `bim_lint_check` | `checks.clashes(ctx, { ruleset, onlyRules })` on the script's model | covered | `checks.rules(ctx)` lists the rule ids and `onlyRules` runs the named ones alone (a code check on a large model inside the script time limit); linked models' elements and accepted findings are the host's; script covers it → retirement candidate (maintainer's call) |
+| `bim_lint_check` | `checks.clashes(ctx, { ruleset, onlyRules })` on the script's model | covered | `checks.rules(ctx)` lists the rule ids and `onlyRules` runs the named ones alone (a code check on a large model inside the script time limit); `ruleParams` sets a rule's declared parameters for one check, and `checks.doorClearance(ctx)` runs the door clearance rule (pipes, parts and components in a door's swing or landing, native and linked IFC doors) alone; linked models' elements and accepted findings are the host's; script covers it → retirement candidate (maintainer's call) |
 | `bim_status_snapshot` | `bim_model_summary` and `checks.clashes` for the model's part | host step | prints and issues are the host's record |
 
 ## drafting
 
 | Tool | Script equivalent | Status | Note |
 | --- | --- | --- | --- |
-| `bim_list_view_annotations` | `bim_query_elements` (drawing items of a view) | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_list_view_annotations` | [`view-annotations`](../packages/bim-script/examples/view-annotations.ts) filters `ctx.model.ofKind("drawing_item")` by exact `ownerId` | covered | Stored IDs and shapes only. For resolved print text, paper bounds and overlaps, retain the legacy reader. |
 | `bim_add_dimension` | `documents.dimension`; ctx.edit: `add_drawing_item` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_auto_dimension` | `documents.autoDimension(ctx, { view, elements, mode })` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_add_tag` | `documents.tag`; ctx.edit: `add_drawing_item` | covered | script covers it → retirement candidate (maintainer's call) |
@@ -88,7 +88,7 @@ The `core` family is the catalogue's core pack less the four reads already in th
 | `bim_save_tag_style` | `documents.tagStyle(ctx, { preset } \| { name, lines })`, `documents.setTagStyle`, `documents.deleteTagStyle` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_apply_tag_style` | `documents.assignTagStyle(ctx, tagIds, styleId)` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_list_detail_components` | `documents.detailLibrary(ctx)` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_draw_detail` | ctx.edit: `add_drawing_item` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_draw_detail` | `drafting.*` (a solid region takes `grey`, 0 black to 1 white); `documents.placeImage` for a PNG/JPEG picture kept in the model (a logo), and a title block graphic panel's `images`; ctx.edit: `add_drawing_item` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_modify_detail` | ctx.edit: `update_drawing_item` | covered | trim, extend and fillet geometry is computed by the script itself; script covers it → retirement candidate (maintainer's call) |
 | `bim_copy_detail_items` | ctx.edit: `copy_drawing_items` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_detail_group` | ctx.edit: `update_drawing_item` | covered | script covers it → retirement candidate (maintainer's call) |
@@ -115,7 +115,7 @@ The `core` family is the catalogue's core pack less the four reads already in th
 | `bim_drag_run` | ctx.edit: `drag_run` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_system_design` | ctx.edit: `set_system_design` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_duct_insulation` | ctx.edit: `set_run_insulation` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_set_slope` | `routes.along` with `slope`; ctx.edit: `set_slope` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_set_slope` | `routes.along` with `slope` (drains, vents and site drains); `routes.slope` grades pipe already drawn (`set_slope`) | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_place_pipe_accessory` | ctx.edit: `place_run_accessory` | covered | script covers it → retirement candidate (maintainer's call) |
 
 ## electrical
@@ -164,11 +164,11 @@ The `core` family is the catalogue's core pack less the four reads already in th
 | `bim_set_sheet_properties` | `documents.setSheet`; ctx.edit: `set_sheet_properties` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_delete_sheet` | ctx.edit: `delete_sheet` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_place_viewport` | `documents.place`; ctx.edit: `place_viewport` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_edit_viewport` | `documents.setViewportTitle` (`title`: `with_line`, `no_scale`, `no_line`, `number_only`, `none`); ctx.edit: `move_viewport`, `resize_viewport`, `set_viewport_scale`, `set_viewport_north_arrow`, `set_viewport_title`, `remove_viewport` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_edit_viewport` | `documents.setViewportTitle` (`title`: `with_line`, `no_scale`, `no_line`, `number_only`, `none`), `documents.moveViewport` (or ctx.edit: `move_viewport`), `documents.removeViewport` (or ctx.edit: `remove_viewport`); ctx.edit: `resize_viewport`, `set_viewport_scale`, `set_viewport_north_arrow`, `set_viewport_title` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_preview_sheet_layout` | `documents.packSheet` in `bim_run_script` (the run is the preview) | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_auto_layout_sheet` | `documents.packSheet(ctx, sheet, { mode, fitScales })` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_issue_status` | none | host step | issue status is recorded by the host's issuing |
-| `bim_add_sheet_note` | ctx.edit: `create_text_note` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_add_sheet_note` | `drafting.note` with `view`: the sheet id (or ctx.edit: `create_text_note`) | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_edit_text_note` | `drafting.editNote` (or ctx.edit: `edit_text_note`); ctx.edit: `resize_text_note` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_create_3d_view` | `documents.view3d(ctx, spec)` (emits `create_3d_view` with typed units, `lookFrom`, `fovDeg` 5–120°, `projection`, and 3D crop) | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_3d_view_camera` | `documents.setCamera3d(ctx, view, camera)` (emits `set_3d_view_camera`; preserves unspecified fields so `{ fovDeg }` updates the lens cleanly) | covered | script covers it → retirement candidate (maintainer's call) |
@@ -206,14 +206,14 @@ The `core` family is the catalogue's core pack less the four reads already in th
 | `bim_delete_group` | ctx.edit: `delete_group` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_assign_to_group` | ctx.edit: `assign_elements_to_group` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_active_group_and_phase` | ctx.edit: `set_active_group`, `set_active_phase` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_create_phase` | ctx.edit: `create_phase` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_create_phase` | `building.createPhase` (reports work the new phase's views won't draw) or ctx.edit: `create_phase` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_update_phase` | ctx.edit: `update_phase` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_set_element_phases` | ctx.edit: `set_element_phases`, `demolish_elements` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_set_element_phases` | `building.setPhases`, `building.phaseStatus`, or ctx.edit: `set_element_phases`, `demolish_elements` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_view_organization` | ctx.edit: `set_view_properties` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_set_phase_filter` | ctx.edit: `create_phase_filter`, `update_phase_filter` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_delete_phase` | ctx.edit: `delete_phase` | covered | script covers it → retirement candidate (maintainer's call) |
 | `bim_delete_phase_filter` | ctx.edit: `delete_phase_filter` | covered | script covers it → retirement candidate (maintainer's call) |
-| `bim_set_element` | ctx.edit: `set_element_class`, `set_element_type` (`building.setType`), `set_element_values` | covered | script covers it → retirement candidate (maintainer's call) |
+| `bim_set_element` | ctx.edit: `set_element_class` (`equipment.setClass` for parts), `set_element_type` (`building.setType`), `set_element_values` | covered | script covers it → retirement candidate (maintainer's call) |
 
 ## parts
 

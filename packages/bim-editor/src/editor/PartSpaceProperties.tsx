@@ -1,17 +1,17 @@
 'use client'
 
 import { useState } from 'react'
-import { workingSpaceZone } from '@permitzip/bim-pack-electrical/host'
 import {
   CLEARANCE_FACES,
   CLEARANCE_PURPOSE_LABELS,
+  clearanceDepth,
+  clearanceSlideSign,
+  drawnFace,
   hostState,
   linkedReferenceItem,
   resolveLinkedWallHost,
-  localBounds,
   partClearances,
-  resolveGeometry,
-  slabsUnder,
+  surfacesUnder,
   unitSystemOf,
   type ClearanceFace,
   type ClearanceOverride,
@@ -23,20 +23,18 @@ import {
 } from '@permitzip/bim-kernel'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
-import { Checkbox } from '../ui/checkbox'
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from '../ui/field'
 import { Input } from '../ui/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '../ui/item'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
+import { offersWorkingSpace, WorkingSpaceForm } from './electrical/WorkingSpaceForm'
 import { useLinkedReferenceState } from './linked-reference/use-linked-reference'
 import { indexedWall, MM_PER_FT, MM_PER_IN, feetInches } from './placement'
-import { useEditorHost } from '@permitzip/bim-editor/host'
-import { NEC_EDITIONS, useNecRulesFrom } from './electrical/use-nec-rules'
 
 /**
  * Where a placed part stands and the space it needs, in the Properties
- * panel: its host (our slab or a linked roof) with the curb, and its
+ * panel: its host (our slab or roof, or a linked one) with the curb, and its
  * clearance zones, each changeable for this part only. Every button sends the
  * same kernel command the agent's tools send (set_part_host,
  * set_part_clearances).
@@ -52,8 +50,8 @@ interface Props {
   onCommand: (command: Command) => string | null
 }
 
-const STATUS_BADGE = { seated: 'secondary', floating: 'destructive', buried: 'destructive', missing: 'destructive', none: 'outline' } as const
-const STATUS_WORDS = { seated: 'On its host', floating: 'Floating', buried: 'Sunk in', missing: 'Host gone', none: 'No host' } as const
+const STATUS_BADGE = { seated: 'secondary', floating: 'destructive', buried: 'destructive', missing: 'destructive', unsupported: 'destructive', over_opening: 'destructive', none: 'outline' } as const
+const STATUS_WORDS = { seated: 'On its host', floating: 'Floating', buried: 'Sunk in', missing: 'Host gone', unsupported: 'No support', over_opening: 'Over an opening', none: 'No host' } as const
 const NO_EDIT = "Live editing isn't connected, so changes can't be saved"
 
 const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places
@@ -68,9 +66,11 @@ export function PartSpaceProperties({ projectId, backgrounds, model, part, type,
   const updated = wall && wallHost ? resolveLinkedWallHost(wallHost, [wall]) : null
   const host = hostState(model, part)
   const zones = partClearances(model, part)
-  const decks = slabsUnder(model, part.position)
+  const needsDeck = !part.host || host.status === 'missing' || host.status === 'unsupported' || host.status === 'over_opening'
+  const decks = needsDeck && !wallHost ? surfacesUnder(model, part) : []
   const [curbIn, setCurbIn] = useState(String(round((part.curbMm ?? 0) / MM_PER_IN, 2)))
-  const [deck, setDeck] = useState<string>(decks[0]?.id ?? '')
+  const [pickedDeck, setDeck] = useState<string>('')
+  const deck = decks.find((d) => d.id === pickedDeck)?.id ?? decks[0]?.id
   const [error, setError] = useState<string | null>(null)
   const send = (command: Command) => setError(onCommand(command))
   const curbMm = (): number | null | undefined => {
@@ -88,10 +88,11 @@ export function PartSpaceProperties({ projectId, backgrounds, model, part, type,
     }
     const c = curbMm()
     if (c === undefined) return
-    if (part.host && host.status !== 'missing') send({ type: 'set_part_host', ids: [part.id], host: part.host, curbMm: c })
+    // A host that is gone, or one the part is wholly over an opening in, is replaced by the slab or roof picked below.
+    if (part.host && !needsDeck) send({ type: 'set_part_host', ids: [part.id], host: part.host, curbMm: c })
     else if (deck) send({ type: 'set_part_host', ids: [part.id], host: { kind: 'slab', elementId: deck }, curbMm: c })
   }
-  const sitDisabled = !canEdit ? NO_EDIT : wallHost && !updated ? (wall ? 'No finish face remains at this station. Choose a new mounting point.' : 'The linked wall is unavailable') : !part.host && !deck ? 'None of our slabs is under it; place it again by pointing at the roof or floor in 3D' : null
+  const sitDisabled = !canEdit ? NO_EDIT : wallHost && !updated ? (wall ? 'No finish face remains at this station. Choose a new mounting point.' : 'The linked wall is unavailable') : needsDeck && !deck ? 'None of our slabs or roofs is under it; place it again by pointing at the roof or floor in 3D' : null
 
   return (
     <div className="flex flex-col gap-3" data-testid="part-space-properties">
@@ -105,12 +106,12 @@ export function PartSpaceProperties({ projectId, backgrounds, model, part, type,
             {STATUS_WORDS[host.status]}
           </Badge>
         </div>
-        {(!part.host || host.status === 'missing') && decks.length > 0 && (
+        {needsDeck && decks.length > 0 && (
           <Field>
-            <FieldLabel htmlFor="bm-part-deck">Our slab under it</FieldLabel>
+            <FieldLabel htmlFor="bm-part-deck">Our slab or roof under it</FieldLabel>
             <Select value={deck || undefined} onValueChange={setDeck} disabled={!canEdit}>
               <SelectTrigger id="bm-part-deck" size="sm">
-                <SelectValue placeholder="Choose a slab" />
+                <SelectValue placeholder="Choose a slab or roof" />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
@@ -172,21 +173,24 @@ function ClearanceList({
   send: (command: Command) => void
 }) {
   const [editing, setEditing] = useState<string | null>(null)
-  const typeIds = new Set((type?.clearances ?? []).map((z) => z.id))
-  const offZones = Object.entries(part.clearances ?? {}).filter(([id, o]) => o.off && typeIds.has(id))
+  const typeFaces = new Map((type?.clearances ?? []).map((z) => [z.id, z.face] as const))
+  const offZones = Object.entries(part.clearances ?? {}).filter(([id, o]) => o.off && typeFaces.has(id))
   return (
     <FieldSet>
       <FieldLegend variant="label">Clearances</FieldLegend>
       {zones.length === 0 && offZones.length === 0 && <p className="text-xs text-muted-foreground">No clearance zones. Add them in the part editor (every part of the type), or add working space below.</p>}
       <ItemGroup className="gap-1" aria-label="Clearance zones">
         {zones.map((z) => {
-          const depth = z.face === 'front' || z.face === 'back' ? z.max[0] - z.min[0] : z.face === 'left' || z.face === 'right' ? z.max[1] - z.min[1] : z.max[2] - z.min[2]
+          const depth = clearanceDepth(z)
           const alongX = z.face === 'left' || z.face === 'right'
           const alongY = z.face === 'front' || z.face === 'back'
           const zoneSpan = alongX ? z.max[0] - z.min[0] : alongY ? z.max[1] - z.min[1] : 0
           const partSpan = alongX ? (typeof part.values.width === 'number' ? part.values.width : typeof type?.typeValues?.width === 'number' ? type.typeValues.width : zoneSpan) : alongY ? (typeof part.values.depth === 'number' ? part.values.depth : typeof type?.typeValues?.depth === 'number' ? type.typeValues.depth : zoneSpan) : zoneSpan
-          const maxShiftMm = Math.max(0, Math.round((zoneSpan - partSpan) / 2))
-          const manualOffset = part.clearances?.[z.id]?.offset
+          // On its side, a part's offsets run up and down, so there is no left or right to pick. Turned over, front and back offsets run the other way.
+          const maxShiftMm = part.mount === 'on_side' ? 0 : Math.max(0, Math.round((zoneSpan - partSpan) / 2))
+          const along = clearanceSlideSign(part.mount, z.face)
+          const savedOffset = part.clearances?.[z.id]?.offset
+          const manualOffset = savedOffset === undefined ? undefined : savedOffset * along
           const activeAlign = manualOffset === undefined ? 'auto' : manualOffset < -10 ? 'left' : manualOffset > 10 ? 'right' : 'center'
           const setAlign = (mode: 'auto' | 'left' | 'center' | 'right') => {
             const cur = { ...(part.clearances?.[z.id] ?? {}) }
@@ -196,7 +200,7 @@ function ClearanceList({
               send({ type: 'set_part_clearances', id: part.id, scope: 'instance', overrides: { [z.id]: next } })
               return
             }
-            const nextOffset = mode === 'left' ? -maxShiftMm : mode === 'right' ? maxShiftMm : 0
+            const nextOffset = mode === 'left' ? -maxShiftMm * along : mode === 'right' ? maxShiftMm * along : 0
             send({ type: 'set_part_clearances', id: part.id, scope: 'instance', overrides: { [z.id]: { ...cur, offset: nextOffset } } })
           }
           return (
@@ -249,24 +253,31 @@ function ClearanceList({
           </Item>
         ))}
       </ItemGroup>
-      {editing && <ZoneEditor key={editing} part={part} zone={zones.find((z) => z.id === editing) ?? null} fromType={typeIds.has(editing)} send={send} onDone={() => setEditing(null)} />}
-      {type && (type.category === 'electrical_equipment' || type.connectors.some((c) => c.domain === 'electrical')) && <WorkingSpaceForm projectId={projectId} part={part} type={type} canEdit={canEdit} send={send} />}
+      {editing && <ZoneEditor key={editing} part={part} zone={zones.find((z) => z.id === editing) ?? null} typeFace={typeFaces.get(editing)} send={send} onDone={() => setEditing(null)} />}
+      {type && offersWorkingSpace(type) && <WorkingSpaceForm projectId={projectId} model={model} part={part} type={type} disabledReason={canEdit ? null : NO_EDIT} send={send} />}
     </FieldSet>
   )
 }
 
-function ZoneEditor({ part, zone, fromType, send, onDone }: { part: PartInstance; zone: ReturnType<typeof partClearances>[number] | null; fromType: boolean; send: (command: Command) => void; onDone: () => void }) {
-  const depthOf = (z: NonNullable<typeof zone>) => (z.face === 'front' || z.face === 'back' ? z.max[0] - z.min[0] : z.face === 'left' || z.face === 'right' ? z.max[1] - z.min[1] : z.max[2] - z.min[2])
-  const [depthFt, setDepthFt] = useState(zone ? String(round(depthOf(zone) / MM_PER_FT, 3)) : '')
-  const [offsetFt, setOffsetFt] = useState(String(round((part.clearances?.[zone?.id ?? '']?.offset ?? 0) / MM_PER_FT, 3)))
+function ZoneEditor({ part, zone, typeFace, send, onDone }: { part: PartInstance; zone: ReturnType<typeof partClearances>[number] | null; typeFace: ClearanceFace | undefined; send: (command: Command) => void; onDone: () => void }) {
+  const [depthFt, setDepthFt] = useState(zone ? String(round(clearanceDepth(zone) / MM_PER_FT, 3)) : '')
+  // Null until it is typed in: a saved slide of 0 turns off the automatic shift away from walls.
+  const [slideFt, setSlideFt] = useState<string | null>(null)
+  const savedOffset = part.clearances?.[zone?.id ?? '']?.offset
+  // The side as the part is placed; the override stores the face as the type is drawn.
   const [face, setFace] = useState<ClearanceFace>(zone?.face ?? 'front')
   if (!zone) return null
+  const fromType = typeFace !== undefined
+  const along = clearanceSlideSign(part.mount, face)
+  const offsetFt = slideFt ?? String(round((savedOffset ?? 0) * along / MM_PER_FT, 3))
   const save = (e: React.FormEvent) => {
     e.preventDefault()
     const d = Number(depthFt)
     const o = Number(offsetFt)
     if (!Number.isFinite(d) || d <= 0 || !Number.isFinite(o)) return
-    const override: ClearanceOverride = { ...(part.clearances?.[zone.id] ?? {}), depth: round(d * MM_PER_FT, 1), offset: round(o * MM_PER_FT, 1), face }
+    const stored = drawnFace(part.mount, face, zone.excludes, part.clearances?.[zone.id]?.face ?? typeFace)
+    if (!stored) return
+    const override: ClearanceOverride = { ...(part.clearances?.[zone.id] ?? {}), depth: round(d * MM_PER_FT, 1), ...(slideFt !== null ? { offset: round(o * MM_PER_FT * along, 1) } : {}), face: stored }
     send({ type: 'set_part_clearances', id: part.id, scope: 'instance', overrides: { [zone.id]: override } })
     onDone()
   }
@@ -279,7 +290,7 @@ function ZoneEditor({ part, zone, fromType, send, onDone }: { part: PartInstance
         </Field>
         <Field>
           <FieldLabel htmlFor="bm-zone-offset">Slide (ft)</FieldLabel>
-          <Input id="bm-zone-offset" inputMode="decimal" value={offsetFt} onChange={(e) => setOffsetFt(e.target.value)} />
+          <Input id="bm-zone-offset" inputMode="decimal" value={offsetFt} onChange={(e) => setSlideFt(e.target.value)} />
         </Field>
         <Field>
           <FieldLabel htmlFor="bm-zone-face">Side</FieldLabel>
@@ -289,7 +300,7 @@ function ZoneEditor({ part, zone, fromType, send, onDone }: { part: PartInstance
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                {CLEARANCE_FACES.map((f) => (
+                {CLEARANCE_FACES.filter((f) => drawnFace(part.mount, f, zone.excludes) !== null).map((f) => (
                   <SelectItem key={f} value={f}>
                     {f}
                   </SelectItem>
@@ -314,98 +325,6 @@ function ZoneEditor({ part, zone, fromType, send, onDone }: { part: PartInstance
           </Button>
         )}
       </div>
-    </form>
-  )
-}
-
-function WorkingSpaceForm({ projectId, part, type, canEdit, send }: { projectId: string; part: PartInstance; type: PartTypeDefinition; canEdit: boolean; send: (command: Command) => void }) {
-  const nec = useNecRulesFrom(useEditorHost().data.codeAdoption, projectId)
-  const saved = part.clearances?.working_space?.basis ?? type.clearances?.find((z) => z.purpose === 'working_space')?.basis
-  const [volts, setVolts] = useState(String(saved?.voltageToGround ?? 120))
-  const [condition, setCondition] = useState<'1' | '2' | '3'>(saved ? (String(saved.condition) as '1' | '2' | '3') : '1')
-  const [double, setDouble] = useState((saved?.depthMultiplier ?? 1) > 1)
-  const [error, setError] = useState<string | null>(null)
-  const add = (e: React.FormEvent) => {
-    e.preventDefault()
-    const v = Number(volts)
-    if (!nec.necEdition) {
-      setError('Choose the NEC edition first: the Code Study has none.')
-      return
-    }
-    const b = localBounds(resolveGeometry(type, part.values))
-    const made = workingSpaceZone(nec.necEdition, { voltageToGround: v, condition: Number(condition) as 1 | 2 | 3, equipmentWidthMm: b.max[1] - b.min[1], equipmentHeightMm: b.max[2] - b.min[2], ...(double ? { depthMultiplier: 2 } : {}) })
-    if (!made.zone) {
-      setError(made.reason)
-      return
-    }
-    setError(null)
-    const { space, zone } = made
-    send({ type: 'set_part_clearances', id: part.id, scope: 'instance', overrides: { [zone.id]: { name: zone.name, purpose: zone.purpose, face: zone.face, depth: space.depthMm, width: space.widthMm, height: space.heightMm, fromFloor: true, ...(zone.basis ? { basis: zone.basis } : {}) } } })
-  }
-  return (
-    <form onSubmit={add} className="flex flex-col gap-2" data-testid="working-space-form">
-      <FieldGroup className="grid grid-cols-2 gap-2">
-        <Field>
-          <FieldLabel htmlFor="bm-ws-volts">Volts to ground</FieldLabel>
-          <Input id="bm-ws-volts" inputMode="decimal" value={volts} onChange={(e) => setVolts(e.target.value)} disabled={!canEdit} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="bm-ws-condition">Condition</FieldLabel>
-          <Select value={condition} onValueChange={(v) => setCondition(v as '1' | '2' | '3')} disabled={!canEdit}>
-            <SelectTrigger id="bm-ws-condition" size="sm">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem value="1">1: nothing opposite</SelectItem>
-                <SelectItem value="2">2: grounded parts opposite</SelectItem>
-                <SelectItem value="3">3: live parts opposite</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-      </FieldGroup>
-      <FieldDescription className="text-xs">{nec.label}</FieldDescription>
-      {nec.source !== 'project' && (
-        <Field>
-          <FieldLabel htmlFor="bm-ws-edition">NEC edition</FieldLabel>
-          <Select value={nec.edition ?? undefined} onValueChange={(v) => nec.pick(NEC_EDITIONS.find((e) => e === v) ?? null)} disabled={!canEdit}>
-            <SelectTrigger id="bm-ws-edition" size="sm">
-              <SelectValue placeholder="Choose" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {NEC_EDITIONS.map((e) => (
-                  <SelectItem key={e} value={e}>
-                    NEC {e}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </Field>
-      )}
-      <Field orientation="horizontal">
-        <Checkbox id="bm-ws-double" checked={double} onCheckedChange={(v) => setDouble(v === true)} disabled={!canEdit} />
-        <FieldLabel htmlFor="bm-ws-double" className="font-normal">
-          Double the depth (as noted on the drawings)
-        </FieldLabel>
-      </Field>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span>
-            <Button type="submit" size="sm" variant="outline" className="w-full" disabled={!canEdit} data-testid="working-space-add">
-              Set NEC 110.26 working space
-            </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{canEdit ? 'Depth from Table 110.26(A)(1); at least 30 in. wide and 6½ ft high, from the floor' : NO_EDIT}</TooltipContent>
-      </Tooltip>
-      {error && (
-        <FieldDescription className="text-danger-600" role="alert">
-          {error}
-        </FieldDescription>
-      )}
     </form>
   )
 }

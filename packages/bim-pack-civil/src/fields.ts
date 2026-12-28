@@ -9,7 +9,8 @@ import { UTILITY_CLASS, UTILITY_STRUCTURE_CLASSES } from "./utility-catalog";
 import { analyzeSiteUtilities, type SiteUtilityAnalysis, type SiteUtilityPipeSummary, type SiteUtilityStructureSummary } from "./utility-checks";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM } from "./site-layout";
 import { evaluateSiteStatistics, zoneOutlineOf } from "./site-zoning";
-import { outlineAreaMm2, type Zone } from "@permitzip/bim-kernel";
+import { outlineAreaMm2, type UnitSystem, type Zone } from "@permitzip/bim-kernel";
+import { plantSizeText } from "./units-text";
 
 /**
  * Derived fields for Civil schedules and the Inspector (`FIELD_PROVIDER_POINT`).
@@ -180,7 +181,7 @@ const derivedText = (
   label: string,
   classes: readonly string[],
   group: string,
-  read: (el: BimElement, els: Elements) => string | null,
+  read: (el: BimElement, els: Elements, units: UnitSystem) => string | null,
   deps?: Field["deps"],
 ): Field => ({
   path,
@@ -190,7 +191,7 @@ const derivedText = (
   writer: locked("Computed by the civil add-on."),
   group,
   ...(deps ? { deps } : {}),
-  read: (el, ctx) => read(el, ctx.elements),
+  read: (el, ctx) => read(el, ctx.elements, ctx.unitSystem ?? "imperial"),
 });
 
 function structureTypeLabel(el: BimElement): string | null {
@@ -260,8 +261,9 @@ export const CIVIL_FIELD_PROVIDER: FieldProvider = {
     derivedQuantity("civil.pipe_inc_acres", "Incremental area", [CIVIL_CLASS.stormPipe], "area", "acre", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.incAc ?? null, READS_STORM),
     derivedQuantity("civil.pipe_total_acres", "Total area", [CIVIL_CLASS.stormPipe], "area", "acre", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.totalAc ?? null, READS_STORM),
     derivedQuantity("civil.pipe_c", "Runoff C", [CIVIL_CLASS.stormPipe], "ratio", "1", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.c ?? null, READS_STORM),
-    derivedQuantity("civil.pipe_incr_ca", "Incremental CA", [CIVIL_CLASS.stormPipe], "dimensionless", "1", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.incrCa ?? null, READS_STORM),
-    derivedQuantity("civil.pipe_accum_ca", "Accumulated CA", [CIVIL_CLASS.stormPipe], "dimensionless", "1", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.accumCa ?? null, READS_STORM),
+    // The dimensionless runoff coefficient scales the contributing area. C × A retains the solver’s acres.
+    derivedQuantity("civil.pipe_incr_ca", "Incremental CA", [CIVIL_CLASS.stormPipe], "area", "acre", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.incrCa ?? null, READS_STORM),
+    derivedQuantity("civil.pipe_accum_ca", "Accumulated CA", [CIVIL_CLASS.stormPipe], "area", "acre", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.accumCa ?? null, READS_STORM),
     derivedQuantity("civil.pipe_inlet_time", "Inlet Tc", [CIVIL_CLASS.stormPipe], "time", "min", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.inletTimeMin ?? null, READS_STORM),
     derivedQuantity("civil.pipe_intensity", "Rainfall intensity", [CIVIL_CLASS.stormPipe], "rainfall_intensity", "in/h", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.intensityInPerHr ?? null, READS_STORM),
     derivedQuantity("civil.pipe_incr_q", "Incremental Q", [CIVIL_CLASS.stormPipe], "flow_liquid", "cfs", "Hydraulics", (el, els) => stormIndexOf(els).capBySegment.get(el.id)?.incrQ ?? null, READS_STORM),
@@ -353,13 +355,15 @@ export const CIVIL_FIELD_PROVIDER: FieldProvider = {
       const d = decodeFeatureLineRecord(el);
       if (!d.ok) return null;
       const pts = resolveFeatureLinePoints(d.featureLine, els);
+      const [first, ...rest] = pts;
+      if (!first) return 0;
       let len = 0;
-      for (let i = 1; i < pts.length; i++) {
-        len += Math.hypot(pts[i]!.xMm - pts[i - 1]!.xMm, pts[i]!.yMm - pts[i - 1]!.yMm);
+      let prev = first;
+      for (const p of rest) {
+        len += Math.hypot(p.xMm - prev.xMm, p.yMm - prev.yMm);
+        prev = p;
       }
-      if (d.featureLine.closed && pts.length >= 3) {
-        len += Math.hypot(pts[0]!.xMm - pts[pts.length - 1]!.xMm, pts[0]!.yMm - pts[pts.length - 1]!.yMm);
-      }
+      if (d.featureLine.closed && pts.length >= 3) len += Math.hypot(first.xMm - prev.xMm, first.yMm - prev.yMm);
       return len;
     }),
 
@@ -380,7 +384,8 @@ export const CIVIL_FIELD_PROVIDER: FieldProvider = {
     derivedQuantity("civil.utility_max_trench", "Max trench depth", UTILITY_PIPE_CLASSES, "length", "ft", "Utilities", (el, els) => utilityIndexOf(els).pipeById.get(el.id)?.maxTrenchDepthFt ?? null, READS_UTILITIES),
     derivedText("civil.utility_cover_status", "Cover status", UTILITY_PIPE_CLASSES, "Utilities", (el, els) => {
       const p = utilityIndexOf(els).pipeById.get(el.id);
-      if (!p || p.meetsMinCover === null) return "No Surface";
+      if (!p || p.minCoverFt === null) return "No Surface";
+      if (p.meetsMinCover === null) return "Partial Surface";
       return p.meetsMinCover ? "OK" : `Shallow (<${p.minRequiredCoverFt.toFixed(1)} ft)`;
     }, READS_UTILITIES),
     derivedText("civil.utility_structure_type", "Appurtenance type", UTILITY_STRUCTURE_CLASSES, "Identity", (el) => {
@@ -404,20 +409,20 @@ export const CIVIL_FIELD_PROVIDER: FieldProvider = {
       const row = stats.easements.find((e) => e.id === el.id);
       if (!row) return "Clear";
       return row.buildingConflictIds.length === 0 ? "CLEAR" : `CONFLICT (${row.buildingConflictIds.length})`;
-    }, { elementKinds: ["zone", "slab", "room", "space", "level"] }),
+    }, { elementKinds: ["zone", "slab", "wall", "room", "space", "level"] }),
     derivedQuantity("civil.parking_bay_area", "Bay area", [SITE_LAYOUT_CLASS.parkingBay], "area", "mm2", "Site Layout", (el) => {
       if (el.kind !== "zone") return null;
       const out = zoneOutlineOf(el as Zone);
       return out ? outlineAreaMm2(out) : null;
     }),
-    derivedText("civil.plant_size_label", "Install size", [SITE_LAYOUT_CLASS.plant], "Landscaping", (el) => {
+    derivedText("civil.plant_size_label", "Install size", [SITE_LAYOUT_CLASS.plant], "Landscaping", (el, _els, units) => {
       if (el.kind !== "part") return null;
-      const cal = el.values?.[SITE_LAYOUT_PARAM.plantCaliperIn];
-      if (typeof cal === "number" && Number.isFinite(cal)) return `${cal}" caliper`;
-      const ht = el.values?.[SITE_LAYOUT_PARAM.plantHeightFt];
-      if (typeof ht === "number" && Number.isFinite(ht)) return `${ht}' Ht.`;
+      const num = (key: string) => {
+        const v = el.values?.[key];
+        return typeof v === "number" && Number.isFinite(v) ? v : null;
+      };
       const cont = el.values?.[SITE_LAYOUT_PARAM.plantContainer];
-      return typeof cont === "string" && cont.trim() ? cont : "B&B";
+      return plantSizeText(num(SITE_LAYOUT_PARAM.plantCaliperIn), num(SITE_LAYOUT_PARAM.plantHeightFt), typeof cont === "string" && cont.trim() ? cont : "B&B", units);
     }),
   ],
 };

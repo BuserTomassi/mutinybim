@@ -17,8 +17,8 @@ npm ci
 
 Read `packages/bim-pack-tutorial/package.json`. The repository's workspace
 pattern already includes it. A fresh `npm ci` links the package; after adding
-your own package to an existing checkout, run `npm install` to refresh links
-and the lockfile. Add its public import to `packages/tsconfig.bim.json` too.
+your own package to an existing checkout, update the lockfile and links with
+steps 2 to 4 of [Change a dependency](../CONTRIBUTING.md#change-a-dependency). Add its public import to `packages/tsconfig.bim.json` too.
 
 Use `@permitzip/bim-pack/runtime` for the pack's code and the package root for
 its conformance and test tools. Do not import a kernel `src` path or another
@@ -245,3 +245,7 @@ model while its pack's class or fields are unavailable.
 
 Stop the demo and revert the two local host edits after the exercise. Keep
 the tutorial package and its test as the starting point for your own pack.
+
+To share a data pack (rows only) with other firms, scaffold it with
+`mutiny pack init` and follow [Release a data pack](PACK-SDK.md): test,
+build, sign with ML-DSA-87 and publish to a static registry.

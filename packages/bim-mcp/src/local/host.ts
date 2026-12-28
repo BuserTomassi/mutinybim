@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { RUNNER_CONTRACT, type ScriptRunner } from "@permitzip/bim-script";
+import type { OfferedFigures } from "@permitzip/bim-script/offered-figures";
 import { autoApproval, elicitationApproval, type ApprovalGate } from "../approvals";
 import { createActiveBranchStore, sessionBranchActions, type BranchActions } from "../branches";
 import type { BimToolHost, ScriptAnalysisRunner, ScriptRunnerAvailability, ScriptRunnerHost } from "../host";
+import { demoPointCloudLinks, localPointClouds, type LocalPointCloudLink } from "./point-clouds";
 import { MemoryScriptLibrary } from "./library";
 import { createDefaultThermalAnalysisRunner, resolveThermalWorkerEnv, type EnergyPlusAnalysisHandlerConfig } from "../scripts/analysis-runner";
 import { MemoryScriptPreviewStore } from "../scripts/previews";
-import { renderScriptRequests } from "../scripts/render-images";
-import { localScriptFileExporter } from "./export-files";
+import { localExportProjectId, localScriptFileExporter } from "./export-files";
+import type { PresentationRenderer } from "../render/job";
+import { renderViewsApart } from "../render/views";
 import type { LocalModelServer } from "./model-server";
 import { localCaller, localModelAccess, READ_ONLY_REFUSAL, type LocalModelAccessOptions } from "./models";
 import type { ResolveBimCaller } from "../caller";
@@ -46,6 +49,8 @@ export interface LocalHostOptions {
   readonly includePrivateNotes?: boolean;
   /** Optional directory where local script exports (`ctx.export` / `documents.exportModel`) are written. Defaults to `<tmpdir>/mutinybim-exports`. */
   readonly exportsDir?: string;
+  /** Who makes presentation renders (a render machine's client, `--render-url`); absent: a render job on this computer. */
+  readonly renderer?: PresentationRenderer;
   /** Optional hosted branch actions override (default: `sessionBranchActions` backed by an in-memory per-session branch bookmark map). */
   readonly branches?: BranchActions;
   /** Optional custom `ctx.analyze` runner override (defaults to `createDefaultThermalAnalysisRunner` reading `MUTINYBIM_THERMAL_WORKER_URL` / `MUTINYBIM_THERMAL_WORKER_API_KEY`). */
@@ -54,10 +59,17 @@ export interface LocalHostOptions {
   readonly thermalWorker?: EnergyPlusAnalysisHandlerConfig;
   /** Optional linked IFC/architectural surface provider for `bim_model_summary` and `ctx.model.linked*`. */
   readonly linkedSurfaces?: BimToolHost["linkedSurfaces"];
+  /** Figures scripts may place by name. The model server must bring their files (`InMemoryModelServerOptions.bringFiles`, or its own). */
+  readonly figures?: OfferedFigures;
+  /**
+   * Point clouds linked to the models served here, for `reads.pointClouds` (#2272). Default: the local demo's
+   * synthetic Showcase scan (`demoPointCloudLinks`), offered to every model. Set a project and model target for each custom scan.
+   */
+  readonly pointClouds?: readonly LocalPointCloudLink[];
 }
 
-export const LOCAL_RUNS_WHERE = "in a fresh local process (1 GB, 30 s, 2 MB; this computer only, not network-sealed)";
-export const CONTAINER_RUNS_WHERE = "in a fresh sealed container (no network, read-only file system, user nobody; 1 GB, 30 s, 2 MB)";
+export const LOCAL_RUNS_WHERE = "in a fresh process on this computer only (network access possible, 1 GB memory, 30 s, 2 MB output)";
+export const CONTAINER_RUNS_WHERE = "in a fresh sealed container (no network, read-only file system, user nobody, 1 GB memory, 30 s, 2 MB output)";
 
 export interface LocalHost extends BimToolHost {
   readonly person: string;
@@ -69,6 +81,8 @@ export interface LocalHost extends BimToolHost {
   dispose(): void;
 }
 
+const SCRIPTS_DISABLED = "disabled (--no-scripts)";
+
 export function createLocalHost(options: LocalHostOptions): LocalHost {
   const person = options.person ?? "local-user";
   const runId = `local-${randomUUID().slice(0, 8)}`;
@@ -77,14 +91,26 @@ export function createLocalHost(options: LocalHostOptions): LocalHost {
   const models = localModelAccess(access);
   const library = new MemoryScriptLibrary(person);
   const kept = new MemoryScriptPreviewStore();
-  const ownedRunner = options.runner ? null : new LocalScriptRunner({ repoRoot: options.repoRoot, limits: RUNNER_CONTRACT });
-  const runner = options.runner ?? ownedRunner!;
+  let runner = options.runner;
+  let ownedRunner: LocalScriptRunner | undefined;
+  if (!runner) {
+    ownedRunner = new LocalScriptRunner({ repoRoot: options.repoRoot, limits: RUNNER_CONTRACT });
+    runner = ownedRunner;
+  }
+  let unwatchServer: (() => void) | undefined;
+  const dispose = () => {
+    unwatchServer?.();
+    unwatchServer = undefined;
+    ownedRunner?.dispose();
+  };
+  if (ownedRunner) unwatchServer = options.server.onClose?.(dispose);
   const scriptsOff = options.scripts === false;
   const allowPrivateNotes = options.includePrivateNotes === true;
   const runnerHost: ScriptRunnerHost = {
+    ...(runner.discover && !scriptsOff ? { discover: runner.discover.bind(runner) } : {}),
     run: (request) => runner.run(request),
     async availability() {
-      if (scriptsOff) return { ok: false, reason: "this tool server was started with scripts off (--no-scripts)" };
+      if (scriptsOff) return { ok: false, reason: SCRIPTS_DISABLED };
       return runner.availability ? runner.availability() : { ok: true };
     },
   };
@@ -99,14 +125,20 @@ export function createLocalHost(options: LocalHostOptions): LocalHost {
     runner: () => runnerHost,
     scope: (_extra, projectId) => ({ conversationId: runId, projectId }),
     library: async () => library.forCaller(!options.readOnly),
+    offeredPartTypes: async (_extra, patterns, has) => options.figures ? options.figures.partTypes(patterns, has) : { partTypes: {} },
     author: (_extra, callerId) => ({ provider: "mutinybim-local", subject: `agent:${runId}`, kind: "agent", onBehalfOf: { provider: "mutinybim-local", subject: callerId, kind: "person" } }),
     async authorize() {
-      return scriptsOff ? { ok: false, reason: "this tool server was started with scripts off (--no-scripts)." } : { ok: true };
+      return scriptsOff ? { ok: false, reason: SCRIPTS_DISABLED } : { ok: true };
     },
     approvals,
     previews: () => kept,
-    renderImages: (_extra, _args, model, requests) => renderScriptRequests(model, requests),
-    exportFiles: localScriptFileExporter(options.exportsDir),
+    renderImages: (_extra, _args, model, requests, context) => renderViewsApart(model, requests, {
+      ...(context?.linkedSources ? { linked3d: context.linkedSources } : {}),
+      ...(context?.onNote ? { onNote: context.onNote } : {}),
+      ...(context?.signal ? { signal: context.signal } : {}),
+    }),
+    exportFiles: localScriptFileExporter(options.exportsDir, undefined, options.renderer),
+    exportProjectId: localExportProjectId,
     runAnalyses:
       options.runAnalyses ??
       createDefaultThermalAnalysisRunner({
@@ -116,7 +148,8 @@ export function createLocalHost(options: LocalHostOptions): LocalHost {
     branches: options.branches ?? sessionBranchActions(activeBranches),
     ...(options.readOnly ? { branchWriteRefusal: READ_ONLY_REFUSAL } : {}),
     ...(options.linkedSurfaces ? { linkedSurfaces: options.linkedSurfaces } : {}),
-    dispose: () => ownedRunner?.dispose(),
+    pointClouds: localPointClouds(options.pointClouds ?? demoPointCloudLinks(options.repoRoot)),
+    dispose,
     ...(allowPrivateNotes
       ? {
           includePrivateNotes: () => true,

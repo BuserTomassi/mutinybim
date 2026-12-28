@@ -93,9 +93,12 @@ describe("tag styles: units, prefix and suffix, shared field paths", () => {
     m = run(m, { type: "create_tag_style", styleId: "tst-len", name: "Length", lines: ["{size}", "{length}"], prefix: "(N) ", suffix: " TYP." });
     m = run(m, { type: "add_drawing_item", itemId: "t1", ownerId: "plan", shape: "tag", points: [{ x: 15 * FT, y: 2 * FT }], tag: { elementId: "h-s1", template: "fields", leader: false, styleId: "tst-len" } });
     expect(tagLines(m, item(m, "t1").tag!)).toEqual(['(N) 4" PVC', `30'-0" TYP.`]);
-    m = run(m, { type: "update_tag_style", styleId: "tst-len", units: "mm", suffix: "" });
-    expect(tagLines(m, item(m, "t1").tag!)).toEqual(['(N) 4" PVC', "9144"]);
-    expect(textPrims(m, "plan").map((p) => p.text)).toContain("9144");
+    m = run(m, { type: "update_tag_style", styleId: "tst-len", units: "ft", suffix: "" });
+    expect(tagLines(m, item(m, "t1").tag!)).toEqual(['(N) 4" PVC', "30.0'"]);
+    expect(textPrims(m, "plan").map((p) => p.text)).toContain("30.0'");
+    // Units from the other system read as their pair: millimetres print feet and inches on this imperial model.
+    m = run(m, { type: "update_tag_style", styleId: "tst-len", units: "mm" });
+    expect(tagLines(m, item(m, "t1").tag!)).toEqual(['(N) 4" PVC', `30'-0"`]);
   });
 });
 
@@ -214,14 +217,14 @@ describe("movable diagram text", () => {
 
   it("each block of text has a stable key, and moving one moves only it, with a leader home; it keeps reading the model", () => {
     const b = oneLine();
-    const ev = evaluateDiagram(b.head.elements, viewOf(b.head.elements));
+    const ev = evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial");
     const h1 = ev?.texts.find((t) => t.elementId === "h1" && t.key === diagramTextKey("h1", "equipment", 0));
     if (!ev || !h1) throw new Error("no H1 text");
     expect(h1.text).toBe("H1");
     const h1Box = ev.boxes.find((x) => x.elementId === "h1");
 
     b.ok({ type: "set_view_properties", viewId: "v1", props: { diagram: { kind: "one_line", hints: { textOffsets: { [h1.key]: { dx: 40, dy: -25 } } } } } });
-    const moved = evaluateDiagram(b.head.elements, viewOf(b.head.elements));
+    const moved = evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial");
     const after = moved?.texts.find((t) => t.key === h1.key);
     expect(after?.moved).toBe(true);
     expect(after?.min.x).toBeCloseTo(h1.min.x + 40, 1);
@@ -234,7 +237,7 @@ describe("movable diagram text", () => {
 
     // The text still comes from the model: bus 225 → 400 shows at the moved spot.
     b.ok({ type: "set_parameters", id: "h1", scope: "type", values: { bus_rating: 400 } });
-    const live = evaluateDiagram(b.head.elements, viewOf(b.head.elements));
+    const live = evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial");
     const block = live?.items.find((i) => i.shape === "text" && i.note?.paragraphs.some((p) => p.runs.some((r) => r.text === "400A BUS MLO")));
     expect(block?.points[0]?.x).toBeCloseTo((h1.min.x + 40), 0);
   });
@@ -242,25 +245,25 @@ describe("movable diagram text", () => {
   it("no leader while the moved text still overlaps where it was (it would run through its own words)", () => {
     const b = oneLine();
     const key = diagramTextKey("h1", "equipment", 0);
-    const base = evaluateDiagram(b.head.elements, viewOf(b.head.elements));
+    const base = evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial");
     b.ok({ type: "set_view_properties", viewId: "v1", props: { diagram: { kind: "one_line", hints: { textOffsets: { [key]: { dx: 8, dy: -2 } } } } } });
-    expect(evaluateDiagram(b.head.elements, viewOf(b.head.elements))?.items.length).toBe(base?.items.length);
+    expect(evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial")?.items.length).toBe(base?.items.length);
   });
 
   it("leader: false moves the text with no leader", () => {
     const b = oneLine();
     const key = diagramTextKey("h1", "equipment", 0);
-    const base = evaluateDiagram(b.head.elements, viewOf(b.head.elements));
+    const base = evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial");
     b.ok({ type: "set_view_properties", viewId: "v1", props: { diagram: { kind: "one_line", hints: { textOffsets: { [key]: { dx: 40, dy: 0, leader: false } } } } } });
-    expect(evaluateDiagram(b.head.elements, viewOf(b.head.elements))?.items.length).toBe(base?.items.length);
+    expect(evaluateDiagram(b.head.elements, viewOf(b.head.elements), "imperial")?.items.length).toBe(base?.items.length);
   });
 
   it("the same model and hints give the same keys and bytes", () => {
     const hints = { textOffsets: { [diagramTextKey("t1", "equipment", 0)]: { dx: 12, dy: 8 } } };
     const one = oneLine(hints);
     const two = oneLine(hints);
-    const a = evaluateDiagram(one.head.elements, viewOf(one.head.elements));
-    const c = evaluateDiagram(two.head.elements, viewOf(two.head.elements));
+    const a = evaluateDiagram(one.head.elements, viewOf(one.head.elements), "imperial");
+    const c = evaluateDiagram(two.head.elements, viewOf(two.head.elements), "imperial");
     expect(JSON.stringify(a?.items)).toBe(JSON.stringify(c?.items));
     expect(a?.texts.map((t) => t.key)).toEqual(c?.texts.map((t) => t.key));
   });

@@ -1,7 +1,7 @@
 import { commandSchema, displayProfileOf, type Command, type ModelState, type ScheduleDefinitionV2, type UnitSystem } from '@permitzip/bim-kernel'
-import { ScheduleDefinitionError, scheduleProfile, V1_SCHEDULE_PROFILE_ID, type RowSet, type ScheduleSession } from '@permitzip/bim-kernel/schedules'
+import { beginScheduleEdits, gridColumnDisplay, ScheduleDefinitionError, scheduleProfile, V1_SCHEDULE_PROFILE_ID, type RowSet, type ScheduleSession } from '@permitzip/bim-kernel/schedules'
 import { PROFILE_US_FEET_INCHES, type DisplayProfile } from '@permitzip/bim-units'
-import { createScheduleUnits, type ColumnDisplay, type ScheduleUnits } from '@permitzip/bim-schedules-ui'
+import { createScheduleUnits, type ScheduleUnits } from '@permitzip/bim-schedules-ui'
 import { activePackSet, withModelPacks, type PackSet } from '@permitzip/bim-kernel/packs'
 import { viewScheduleDefinition } from '../../contracts/bim/schedules/view-definition'
 import { openModelSchedule, type CellCommandPlanner, type CellEditBatch, type CellRef, type CellRefusal, type GroupedRowImpact, type TypeScopeImpact } from '@permitzip/bim-sync'
@@ -43,15 +43,7 @@ export function scheduleGridProfile(definition: ScheduleDefinitionV2 | null, uni
  */
 export function scheduleGridUnits(definition: ScheduleDefinitionV2 | null, units: UnitSystem): ScheduleUnits {
   const profile = scheduleGridProfile(definition, units)
-  if (profile === PROFILE_US_FEET_INCHES) return createScheduleUnits(profile)
-  return createScheduleUnits(profile, (column): ColumnDisplay => {
-    const own = definition?.columns.find((c) => c.id === column.id)?.unit
-    // A sub-list column can share a top-level column's id; it carries the definition's unit only if it is that column.
-    const explicit = own !== undefined && own === column.unit ? own : undefined
-    const kind = column.quantityKind
-    const unit = explicit ?? (kind && profile.kinds[kind] ? undefined : column.unit)
-    return { ...(unit ? { unit } : {}), ...(column.precision ? { precision: column.precision } : {}) }
-  })
+  return createScheduleUnits(profile, (column) => gridColumnDisplay(column, definition?.columns.find((c) => c.id === column.id), profile))
 }
 
 /** Many set_parameters on the same element and scope merge into one; anything else needs a batch. */
@@ -79,21 +71,6 @@ export function combineCommands(commands: readonly Command[], label: string): Co
   if (merged.length === 1) return merged[0] ?? null
   const batch = commandSchema.safeParse({ type: 'batch_edits', label, commands: merged })
   return batch.success ? batch.data : null
-}
-
-function typeLabels(model: Pick<ModelState, 'elements'>, elementIds: readonly string[]): string {
-  const names = new Set<string>()
-  for (const id of elementIds) {
-    const el = model.elements[id]
-    if (el?.kind === 'part_type') {
-      names.add(el.definition.typeName || el.definition.familyName)
-      continue
-    }
-    if (el?.kind !== 'part') continue
-    const type = model.elements[el.typeId]
-    names.add(type?.kind === 'part_type' ? type.definition.typeName || type.definition.familyName : el.typeId)
-  }
-  return [...names].join(', ')
 }
 
 function refusal(cell: CellRef, reason: string): CellRefusal {
@@ -141,12 +118,13 @@ export class KernelCellPlanner implements CellCommandPlanner {
     const refusals: CellRefusal[] = []
     const typeScope: TypeScopeImpact[] = []
     const groupedRows: GroupedRowImpact[] = []
+    const planCell = beginScheduleEdits(session)
     for (const edit of batch.edits) {
       if (edit.parent) {
         refusals.push(refusal(edit, CHILD_ROWS_NOT_EDITABLE))
         continue
       }
-      const plan = session.planEdit({ rowKey: edit.rowKey, columnId: edit.columnId, value: edit.value })
+      const plan = planCell({ rowKey: edit.rowKey, columnId: edit.columnId, value: edit.value })
       if (!plan.ok) {
         refusals.push(refusal(edit, plan.reason))
         continue
@@ -154,12 +132,12 @@ export class KernelCellPlanner implements CellCommandPlanner {
       commands.push(...plan.commands)
       const heading = rows.columns.find((c) => c.id === edit.columnId)?.heading ?? edit.columnId
       if (plan.scope === 'type' && plan.confirm) {
-        typeScope.push({ typeLabel: typeLabels(model, plan.affectedElementIds), instanceCount: plan.affectedElementIds.length, columnHeading: heading })
+        typeScope.push({ typeLabel: plan.typeLabel, instanceCount: plan.affectedElementIds.length, columnHeading: heading })
       } else if (plan.scope === 'instance' && plan.confirm) {
-        groupedRows.push({ rowKey: edit.rowKey, itemCount: plan.affectedElementIds.length, columnHeading: heading, message: plan.confirm })
+        groupedRows.push({ rowKey: edit.rowKey, itemCount: plan.affectedElementIds.length, columnHeading: heading, message: plan.confirm, ...(plan.lockedCount ? { lockedCount: plan.lockedCount } : {}) })
       }
     }
-    if (commands.length === 0) return { command: null, typeScope, ...(groupedRows.length > 0 ? { groupedRows } : {}), refusals }
+    if (refusals.length > 0 || commands.length === 0) return { command: null, typeScope, ...(groupedRows.length > 0 ? { groupedRows } : {}), refusals }
     const label = batch.edits.length === 1 ? 'Schedule cell edit' : `Schedule edit (${batch.edits.length} cells)`
     const command = combineCommands(commands, label)
     if (!command) return { command: null, typeScope, ...(groupedRows.length > 0 ? { groupedRows } : {}), refusals: [...refusals, ...batch.edits.filter((e) => !refusals.some((r) => r.rowKey === e.rowKey && r.columnId === e.columnId)).map((e) => refusal(e, SEVERAL_COMMANDS_NOT_YET))] }

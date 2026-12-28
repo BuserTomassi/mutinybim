@@ -15,6 +15,7 @@
  */
 import {
   DEFAULT_SETTINGS,
+  commandSchema,
   executeCommand,
   withUpgradePolicy,
   type Command,
@@ -171,6 +172,77 @@ function baseSiteModel(): ModelState {
 }
 
 describe("Phase 3 (#318) Site Plan & Deliverables — Civil Pack", () => {
+  test("site statistics distinguish stated controls from defaults and identify model-wide totals", () => {
+    const m = runCmds(baseSiteModel(), [
+      { type: "create_zone", zoneId: "parcel-2", name: "Second parcel", purpose: SITE_LAYOUT_CLASS.parcel,
+        outline: { levelId: "L1", outline: [pt(200, 0), pt(400, 0), pt(400, 150), pt(200, 150)] } },
+    ]);
+    const calc = runPackCalc(CIVIL_SET, { calc: "civil.site_statistics", inputs: { parcelId: "parcel-2" }, model: m });
+    expect(calc).toMatchObject({ ok: true, run: { detail: {
+      parcelId: "parcel-2",
+      controlBasis: {
+        parcelCount: 2, hasParcelArea: true, parkingWithinParcel: false, floorsWithinParcel: false, zoningDistrict: null, maxFar: null, maxImperviousPct: null,
+        minOpenSpacePct: null, parkingRatioPer1000Sf: null,
+      },
+      // Existing preliminary consumers still get their customary assumptions.
+      maxFar: 0.5, parking: { ratioPer1000Sf: 3 },
+    } } });
+    const explicit = evaluateSiteStatistics(m, { parcelId: "parcel-1", parkingRatioPer1000Sf: 0 });
+    expect(explicit.controlBasis).toMatchObject({
+      parcelCount: 2, parkingWithinParcel: true, floorsWithinParcel: true, zoningDistrict: "C-2", maxFar: 0.5, maxImperviousPct: 75, minOpenSpacePct: 20, parkingRatioPer1000Sf: 0,
+    });
+    expect(explicit.parking.requiredTotal).toBe(0);
+    expect(explicit.providedFar).toBe(0.16); // 4,800 sf on 30,000 sf
+    expect(explicit.controlBasis.openSpaceAreaConflict).toBe(false);
+  });
+
+  test.each([SITE_LAYOUT_CLASS.pavementArea, SITE_LAYOUT_CLASS.sidewalk])("withholds coverage for offsite %s", (purpose) => {
+    const m = runCmds(baseSiteModel(), [{
+      type: "create_zone", zoneId: "offsite", name: "Offsite", purpose,
+      outline: { levelId: "L1", outline: [pt(210, 0), pt(260, 0), pt(260, 40), pt(210, 40)] },
+    }]);
+    expect(evaluateSiteStatistics(m).controlBasis.coverageWithinParcel).toBe(false);
+    expect(evaluateSiteStatistics(baseSiteModel()).controlBasis.coverageWithinParcel).toBe(true);
+  });
+
+  test("offsite ground slabs cannot substantiate setback or easement checks", () => {
+    const m = baseSiteModel();
+    expect(evaluateSiteStatistics(m).controlBasis).toMatchObject({ setbacksChecked: true, easementsChecked: true });
+    const outside = runCmds(m, [{
+      type: "create_element", elementId: "other-floor", levelId: "L1", kind: "slab", typeId: "type-slab-test",
+      placement: { kind: "area", outline: [pt(210, 10), pt(260, 10), pt(260, 40), pt(210, 40)] },
+      size: { thicknessMm: 150 },
+    }]);
+    expect(evaluateSiteStatistics(outside).controlBasis).toMatchObject({
+      floorsWithinParcel: false, coverageWithinParcel: false, setbacksChecked: false, easementsChecked: false,
+    });
+  });
+
+  test("setback distances alone do not establish that a footprint check ran", () => {
+    const model = runCmds(baseSiteModel(), [
+      { type: "set_element_values", elementIds: ["parcel-1"], values: {
+        [SITE_LAYOUT_PARAM.frontSetbackFt]: 20, [SITE_LAYOUT_PARAM.parkingRatioPer1000Sf]: 0,
+      } },
+      { type: "delete_elements", ids: ["setback-1"], policy: "refuse" },
+    ]);
+    const read = evaluateSiteStatistics(model);
+    expect(read.controlBasis).toMatchObject({ parcelCount: 1, parkingRatioPer1000Sf: 0, setbacksChecked: false, easementsChecked: true });
+    expect(read.setbacks.frontFt).toBe(20);
+    expect(read.parking.requiredTotal).toBe(0);
+    const noBuilding = runCmds(baseSiteModel(), [{ type: "delete_elements", ids: ["slab-bldg"], policy: "refuse" }]);
+    expect(evaluateSiteStatistics(noBuilding).controlBasis).toMatchObject({ setbacksChecked: false, easementsChecked: false });
+  });
+
+  test("the accessible count follows the facility drawn even when zoning calls for more stalls", () => {
+    const m = baseSiteModel();
+    const current = evaluateSiteStatistics(m, { parkingRatioPer1000Sf: 100 }).parking;
+    expect(current).toMatchObject({
+      providedTotal: 20, requiredTotal: 480, passParking: false,
+      requiredAda: 1, requiredAdaVan: 1, passAda: true, adaAtParkingTarget: { ada: 9, van: 2 },
+    });
+    expect(evaluateSiteStatistics(m, { parkingRatioPer1000Sf: 0 }).parking.adaAtParkingTarget).toBeUndefined();
+  });
+
   test("Live Site Statistics, Zoning Compliance, Metes-and-Bounds, 2010 ADA §208.2 & ITE Trips", () => {
     const m = baseSiteModel();
     const stats = evaluateSiteStatistics(m);
@@ -313,6 +385,10 @@ describe("Phase 3 (#318) Site Plan & Deliverables — Civil Pack", () => {
     const lintBefore = runPackLint(m, CIVIL_SET);
     expect(lintBefore.some((f) => f.rule === "civil.esc_inlet_protection_missing")).toBe(true);
 
+    const withoutFence = runCmds(m, [{ type: "delete_elements", ids: ["fl-sf"], policy: "refuse" }]);
+    expect(lintBefore.some((f) => f.rule === "civil.esc_perimeter_control_missing")).toBe(false);
+    expect(runPackLint(withoutFence, CIVIL_SET)).toContainEqual(expect.objectContaining({ rule: "civil.esc_perimeter_control_missing", elementIds: ["lod-1"] }));
+
     // Protect the inlet -> lint clears!
     const protectedModel = runCmds(m, [
       { type: "place_part", partId: "ip-1", typeId: "t-inlet", levelId: "L1", discipline: "civil", position: pt(50, 30), offsetMm: 0, rotationDeg: 0, mark: "IP-1" },
@@ -376,6 +452,11 @@ describe("Phase 3 (#318) Site Plan & Deliverables — Civil Pack", () => {
       ]).flat(),
     ]);
 
+    const withoutIsland = runCmds(m, [{ type: "delete_elements", ids: ["ls-int"], policy: "refuse" }]);
+    const landscape = (site: ModelState) => runPackLint(site, CIVIL_SET).filter((f) => f.rule === "civil.landscape_compliance");
+    expect(landscape(withoutIsland)).toMatchObject([{ elementIds: ["parcel-1"], message: expect.stringContaining("interior 0%") }]);
+    expect(landscape(m)).toEqual([]);
+
     const ls = evaluateLandscaping(m);
     expect(ls.totalTrees).toBe(11);
     expect(ls.plantSchedule).toHaveLength(1);
@@ -438,6 +519,11 @@ describe("Phase 3 (#318) Site Plan & Deliverables — Civil Pack", () => {
         { xFt: 100, yFt: 80 },
       ],
     });
+    const crossing = runCmds(m, [commandSchema.parse({
+      type: CREATE_FEATURE_LINE, id: "drive", name: "SU-30", role: "swept_path", closed: false, levelId: "L1",
+      vertices: [50, 100].map((x) => ({ xMm: x * FT, yMm: 80 * FT, elevationMm: 0 })),
+    }) as Command]);
+    expect(runPackLint(crossing, CIVIL_SET).find((f) => f.rule === "civil.swept_path_conflict")).toMatchObject({ elementIds: ["drive", "slab-bldg"] });
     expect(conflictRes.pass).toBe(false);
     expect(conflictRes.conflicts.some((c) => c.obstacleKind === "building")).toBe(true);
 

@@ -2,10 +2,11 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { modelSetupOf, type Level, type Sheet } from "@permitzip/bim-kernel";
+import { compareSheetNumbers, modelSetupOf, type Level, type Sheet } from "@permitzip/bim-kernel";
+import { starterOutlineOf } from "@permitzip/bim-first-party/seed";
 import { mutinyDarkTheme, mutinyDefaultTheme } from "@permitzip/bim-ui";
 import { createApp, type App } from "../src/app";
-import { isStarterKind, ModelStore, previewsOfStarters } from "../src/models";
+import { isStarterKind, ModelStore, prepareStarterTemplates, previewsOfStarters, starterModel } from "../src/models";
 import { digest, randomToken } from "../src/secrets";
 
 let dir: string;
@@ -30,6 +31,13 @@ beforeAll(async () => {
   cookie = `mutinybim_session=${token}`;
 });
 
+// The sample template is this suite's subject: build it once, as the server
+// does before it listens, so the creation checks below copy it. The cards on
+// My models never need it (they read the outline the seed declares).
+beforeAll(() => {
+  prepareStarterTemplates();
+});
+
 afterAll(async () => {
   await app?.close();
   if (dir) await rm(dir, { recursive: true, force: true });
@@ -49,19 +57,17 @@ test.each(["light", "dark"] as const)("the %s models page previews the real supp
   const html = await response.text();
   expect(html).toContain(`<html lang="en" data-mutiny-scheme="${theme}">`);
   expect(html).toContain(`--mutiny-panel:${scheme.colors.panel};`);
-  expect(html).toMatch(/<select[^>]*data-slot="native-select"[^>]*id="model-starter"/);
-  expect(html).toMatch(/<label[^>]*for="model-starter"[^>]*>Start from<\/label>/);
-  expect(html).toContain('aria-describedby="model-starter-hint"');
+  expect(html).toContain(`--mutiny-paper:${scheme.colors.paper};`);
+  expect(html).toMatch(/<fieldset[^>]*><legend[^>]*>Start from<\/legend>/);
   expect(html).toContain('data-testid="starter-preview-blank"');
   expect(html).toContain('data-testid="starter-preview-sample"');
   expect(html).toContain("L1 Ceiling (datum)");
   expect(html).not.toContain("19-sheet Arch D");
-  expect(html).toContain("not model-specific pins");
-  expect(html).toContain("Nothing is created until you press Make the model.");
-  const select = html.match(/<select[^>]+name="start"[^>]*>([\s\S]*?)<\/select>/)?.[1];
-  expect([...select!.matchAll(/<option value="([^"]+)"/g)].map((option) => option[1])).toEqual(["blank", "sample"]);
+  expect(html).toContain("Built-in add-ons, in every model here");
+  expect([...html.matchAll(/<input[^>]*name="start"[^>]*>/g)].map(([input]) => input.match(/value="([^"]+)"/)?.[1])).toEqual(["blank", "sample"]);
+  expect(html.match(/<input[^>]*checked=""[^>]*>/g)).toEqual([expect.stringContaining('value="blank"')]);
   const sample = previewsOfStarters().find(({ kind }) => kind === "sample");
-  expect(html).toContain(`data-testid="starter-sheet-count">${sample?.sheets.length} included`);
+  expect(html).toContain(`data-testid="starter-sheet-count">${sample?.sheets.length} sheets`);
   await expectNoNewModel();
 });
 
@@ -75,16 +81,36 @@ test("preview contents match the actual first snapshots written for both starter
     const builtLevels = rows.filter((el): el is Level => el.kind === "level");
     expect(preview.levels.map(({ name }) => name).sort()).toEqual(builtLevels.map(({ name }) => name).sort());
     expect(preview.sheets).toEqual(rows.filter((el): el is Sheet => el.kind === "sheet" && !el.deleted)
-      .map(({ number, title }) => ({ number, title })).sort((a, b) => a.number.localeCompare(b.number) || a.title.localeCompare(b.title)));
+      .map(({ number, title }) => ({ number, title }))
+      .sort((a, b) => compareSheetNumbers(a, b) || a.title.localeCompare(b.title)));
     expect(preview.pins).toEqual(modelSetupOf(model).pins.map(({ id, version }) => ({ id, version })));
+    // The card is drawn from a declared outline; it must be exactly the written snapshot's.
+    expect({ levels: preview.levels, sheets: preview.sheets, pins: preview.pins }).toEqual(starterOutlineOf(model));
     if (preview.kind === "blank") {
       expect(preview.levels).toEqual([{ name: "Level 1", datum: false }]);
       expect(preview.sheets).toEqual([]);
     } else {
       expect(preview.levels).toContainEqual({ name: "L1 Ceiling", datum: true });
       expect(preview.sheets.length).toBeGreaterThan(0);
+      // The starter card follows the drawing browser, with General ahead of Architecture.
+      const general = preview.sheets.findIndex(({ number }) => number.startsWith("G-"));
+      const architectural = preview.sheets.findIndex(({ number }) => number.startsWith("A-"));
+      expect(general).toBeGreaterThanOrEqual(0);
+      expect(architectural).toBeGreaterThan(general);
     }
   }
+  await expectNoNewModel();
+});
+
+test("the detached sample template never shares records or a model identity", async () => {
+  const first = starterModel("m-first-project", "sample");
+  const next = starterModel("m-next-project", "sample");
+  expect(first.modelId).toBe("m-first-project");
+  expect(next.modelId).toBe("m-next-project");
+  expect(first.elements).not.toBe(next.elements);
+  expect(first.elements.L1).toBeDefined();
+  expect(first.elements.L1).not.toBe(next.elements.L1);
+  expect(first.settings).not.toBe(next.settings);
   await expectNoNewModel();
 });
 

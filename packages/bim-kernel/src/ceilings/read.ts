@@ -1,8 +1,10 @@
+import { elevationText, type UnitSystem } from "../display-units";
 import { isRegistryIdShape, rawRegistryWords } from "../ids";
 import { activePackSet } from "../packs/scope";
+import { areaConvexPieces, type PlanPoint } from "../placement/area-pieces";
 import { containsPoint } from "../spaces/space-geometry";
 import type { BimElement, Vec2 } from "../types";
-import { KNOWN_CEILING_FORMS, SURFACE_ROLE_POINT, type Ceiling, type CeilingForm, type CeilingGrid, type CeilingSlope, type SurfaceRoleDef } from "./types";
+import { CEILING_DEFAULT_THICKNESS_MM, CEILING_THICKNESS_MAX_MM, KNOWN_CEILING_FORMS, SURFACE_ROLE_POINT, type Ceiling, type CeilingForm, type CeilingGrid, type CeilingSlope, type SurfaceRoleDef } from "./types";
 
 /**
  * Tolerant readers for stored ceilings (expand, then contract). A form or a
@@ -28,11 +30,30 @@ export function ceilingForm(c: Ceiling): CeilingForm {
   return typeof c.form === "string" && c.form.length > 0 ? c.form : "flat";
 }
 
+/** An exposed area marks the ceiling plan, but has no board to draw or export. */
+export function isOpenToStructure(c: Pick<Ceiling, "form" | "role">): boolean {
+  return c.form === "open_to_structure" || c.role === "open_to_structure";
+}
+
 /** The plane's slope, or null for a flat plane (no slope, a zero pitch, or numbers this release can't read). */
 export function ceilingSlope(c: Ceiling): CeilingSlope | null {
   const s = c.slope;
   if (!s || !Number.isFinite(s.directionDeg) || !Number.isFinite(s.pitch) || s.pitch === 0) return null;
   return s;
+}
+
+/**
+ * A ceiling's own thickness, mm: a finite number above 0 and at most `CEILING_THICKNESS_MAX_MM`.
+ * Null when it has none, or a stored value a reader can't draw (a newer peer's, a broken file's).
+ */
+export function storedCeilingThicknessMm(c: Pick<Ceiling, "thicknessMm">): number | null {
+  const t: unknown = c.thicknessMm;
+  return typeof t === "number" && Number.isFinite(t) && t > 0 && t <= CEILING_THICKNESS_MAX_MM ? t : null;
+}
+
+/** How thick the ceiling is drawn, mm, up from its underside: its own thickness, else 20 mm as before. */
+export function ceilingThicknessMm(c: Pick<Ceiling, "thicknessMm">): number {
+  return storedCeilingThicknessMm(c) ?? CEILING_DEFAULT_THICKNESS_MM;
 }
 
 /** Where the stated height is measured: the reference point, else the outline's first corner. */
@@ -71,6 +92,28 @@ export function ceilingCovers(c: Ceiling, p: Vec2): boolean {
   if (c.outline.length < 3 || !containsPoint(c.outline, p)) return false;
   for (const hole of c.holes ?? []) if (hole.length >= 3 && containsPoint(hole, p)) return false;
   return true;
+}
+
+/** One convex piece of a ceiling's plan, with the box round it. */
+export interface CeilingPlanPiece {
+  readonly ring: readonly PlanPoint[];
+  readonly min: PlanPoint;
+  readonly max: PlanPoint;
+}
+
+const planPieces = new WeakMap<Ceiling, readonly CeilingPlanPiece[]>();
+
+/** What the ceiling covers (inside its outline and outside every hole) as convex plan pieces, worked out once per stored ceiling. */
+export function ceilingPlanPieces(c: Ceiling): readonly CeilingPlanPiece[] {
+  let pieces = planPieces.get(c);
+  if (!pieces) {
+    pieces = areaConvexPieces(c.outline, c.holes ?? []).map((ring) => {
+      const xs = ring.map((p) => p.x), ys = ring.map((p) => p.y);
+      return { ring, min: { x: Math.min(...xs), y: Math.min(...ys) }, max: { x: Math.max(...xs), y: Math.max(...ys) } };
+    });
+    planPieces.set(c, pieces);
+  }
+  return pieces;
 }
 
 /** The role a form plays when the ceiling names none. */
@@ -136,6 +179,20 @@ export function ceilingRole(c: Ceiling): SurfaceRoleDef {
   const known = surfaceRoles().find((r) => r.id === id);
   if (known) return known;
   return { id, label: isRegistryIdShape(id) ? rawRegistryWords(id) : id, hostsDevices: true };
+}
+
+/**
+ * What a drawing prints for a ceiling, on the ceiling plan and in a tag alike:
+ * its role unless it is a plain ceiling, and its height above the level. A
+ * sloped ceiling prints its lowest and highest, `9'-0" TO 11'-0"`: one height
+ * would be true along one line only, and a tag can sit anywhere.
+ */
+export function ceilingHeightText(c: Ceiling, units: UnitSystem): string {
+  if (isOpenToStructure(c)) return "OPEN TO STRUCTURE";
+  const role = ceilingRole(c);
+  const { lowMm, highMm } = ceilingHeightRange(c);
+  const [low, high] = [elevationText(lowMm, units), elevationText(highMm, units)];
+  return `${role.id === "ceiling" ? "" : `${role.label.toUpperCase()} `}${low === high ? low : `${low} TO ${high}`}`;
 }
 
 /** How a ceiling is named in answers and refusals: "Ceiling C-3", "Cloud c-12". */

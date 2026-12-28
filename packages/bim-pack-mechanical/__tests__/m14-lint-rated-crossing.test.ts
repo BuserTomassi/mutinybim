@@ -12,10 +12,14 @@
  * Fails on round 13's code: Mechanical had no route lint rules
  * (`lint/route-crossings.ts` didn't exist).
  */
+import { FIRE_RESISTANCE_KEY } from "@permitzip/bim-pack-architecture";
+import { asElementId, lineJoinsOf, type PartInstance } from "@permitzip/bim-kernel";
+import { checkRouteSpan, routeFinishPlan } from "@permitzip/bim-kernel/rated-routes";
 import { withPackSet } from "@permitzip/bim-kernel/packs";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { DUCT_CEILING_CLEARANCE_RULE_ID, DUCT_RATED_CROSSING_RULE_ID, routeCrossingRules } from "../src/lint/route-crossings";
-import { M14_SET, ratedWalls, routeSupply, segmentIds, withDamperType } from "./m14-fixtures";
+import { damperPlaceholderRule } from "../src/lint/damper-placeholder";
+import { damperType, M14_SET, ratedWalls, routeSupply, segmentIds, withDamperType } from "./m14-fixtures";
 import { Log } from "../../bim-kernel/__tests__/a13a-fixtures";
 
 describe("m14 lint: rated crossings and ceiling clearance on touched ducts", () => {
@@ -46,6 +50,188 @@ describe("m14 lint: rated crossings and ceiling clearance on touched ducts", () 
       const cleared = new LintEngine(routeCrossingRules);
       cleared.build(m.head);
       expect(cleared.check({ config: DEFAULT_LINT_CONFIG }).filter((f) => f.rule === DUCT_RATED_CROSSING_RULE_ID)).toEqual([]);
+    });
+  });
+
+  it.each([
+    { arrangement: "parallel", y: 450, elevationMm: 3048 },
+    { arrangement: "stacked", y: 0, elevationMm: 2500 },
+  ])("keeps both crossings on the unprotected $arrangement duct", ({ y, elevationMm }) => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls().head, "t-fsd", "fire_smoke"));
+      m.ok(routeSupply("protected"));
+      const route = routeSupply("second");
+      const added = m.ok({ ...route, elevationMm, points: route.points.map(p => ({ ...p, y })) });
+      const [second] = segmentIds(m.head, added.elements.map(e => e.id));
+      if (!second) throw new Error("Missing second duct");
+      const findings = () => {
+        const engine = new LintEngine(routeCrossingRules);
+        engine.build(m.head);
+        return engine.check({ config: DEFAULT_LINT_CONFIG }).filter(f => f.rule === DUCT_RATED_CROSSING_RULE_ID);
+      };
+      const protect = (prefix: string, y: number, offsetMm: number) => {
+        for (const x of [3000, 5000]) {
+          m.ok({ type: "place_part", partId: prefix + x, typeId: "t-fsd", levelId: "L1", position: { x, y }, offsetMm });
+        }
+      };
+      protect("first-", 0, 3048);
+      expect(findings().map(f => [...f.elementIds].sort()).sort()).toEqual([
+        [second, "corridor"].sort(), [second, "smoke"].sort(),
+      ].sort());
+      protect("second-", y, elevationMm);
+      expect(findings()).toEqual([]);
+    });
+  });
+
+  it.each([true, false])("skips unsuitable frames when Finish supplies no values (required %s)", (required) => {
+    withPackSet(M14_SET, () => {
+      const base = ratedWalls().head;
+      const routed = new Log(base);
+      const added = routed.ok({ ...routeSupply("lower"), elevationMm: 2400 });
+      const [id] = segmentIds(routed.head, added.elements.map(e => e.id));
+      if (!id) throw new Error("Missing duct");
+      const lower = asElementId(id);
+      const m = new Log(withDamperType(routed.head, "t-frame", "fire_smoke", {
+        ...damperType("fire_smoke", "FSD frame"),
+        instanceParams: [{ name: "duct_ref", label: "Duct reference", kind: "text", ...(required ? { required: true } : { default: lower }) }],
+      }));
+      m.ok({ type: "place_part", partId: "frame", typeId: "t-frame", ...(required ? { values: { duct_ref: lower } } : {}), levelId: "L1", position: { x: 3000, y: 0 }, offsetMm: 2400 });
+      const part = m.head.elements.frame;
+      if (part?.kind !== "part") throw new Error("Missing frame");
+      expect(part.values.duct_ref).toBe(required ? lower : undefined);
+      const engine = new LintEngine([...routeCrossingRules, damperPlaceholderRule]);
+      engine.build(m.head);
+      const issues = engine.check({ config: DEFAULT_LINT_CONFIG });
+      expect(issues.some(f => f.rule === DUCT_RATED_CROSSING_RULE_ID && f.elementIds.includes("corridor"))).toBe(true);
+      expect(issues.some(f => f.rule === "duct-damper-placeholder" && f.elementIds.includes("frame"))).toBe(true);
+      expect(routeFinishPlan(m.head, [lower], "verify").left.find(({ hit }) => hit.hostId === "corridor")?.why).toContain("without extra values");
+      const ready = withDamperType(m.head, "z-device", "fire_smoke");
+      const fix = routeFinishPlan(ready, [lower], "verify");
+      expect(fix.placed.some(hit => hit.hostId === "corridor")).toBe(true);
+      expect(fix.commands).toContainEqual(expect.objectContaining({ type: "place_part", typeId: "z-device" }));
+      const repaired = new Log(ready);
+      for (const command of fix.commands) repaired.ok(command);
+      expect(routeFinishPlan(repaired.head, [lower], "again").commands).toEqual([]);
+      const planned = new LintEngine([damperPlaceholderRule]);
+      planned.build({ ...m.head, elements: { ...m.head.elements, frame: { ...part, planned: {} } } });
+      expect(planned.check({ config: DEFAULT_LINT_CONFIG })).toEqual([]);
+    });
+  });
+
+  it("respects explicit host and run associations even for coincident insertion points", () => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls().head, "t-fsd", "fire_smoke"));
+      const segment = (prefix: string, elevationMm: number) => {
+        const added = m.ok({ ...routeSupply(prefix), elevationMm });
+        const [id] = segmentIds(m.head, added.elements.map(e => e.id));
+        if (!id) throw new Error("Missing duct");
+        return asElementId(id);
+      };
+      const lower = segment("lower", 2400);
+      const upper = segment("upper", 2800);
+      m.ok({ type: "place_part", partId: "test-fd", typeId: "t-fsd", levelId: "L1", position: { x: 3000, y: 0 }, offsetMm: 2400 });
+      const part = m.head.elements["test-fd"];
+      if (part?.kind !== "part") throw new Error("Missing damper");
+      const needsFire = (patch: Partial<PartInstance>) => {
+        const model = { ...m.head, elements: { ...m.head.elements, [part.id]: { ...part, ...patch } } };
+        return routeFinishPlan(model, [lower], "verify").placed.some(hit => hit.hostId === "corridor");
+      };
+      const values = { duct_ref: lower };
+      expect(needsFire({ values })).toBe(true);
+      expect(needsFire({ values, supportedRunId: lower })).toBe(false);
+      const engine = new LintEngine([damperPlaceholderRule]);
+      engine.build({ ...m.head, elements: { ...m.head.elements, [part.id]: { ...part, values } } });
+      expect(engine.check({ config: DEFAULT_LINT_CONFIG })).toMatchObject([{ rule: "duct-damper-placeholder", elementIds: [part.id] }]);
+      expect(needsFire({ supportedRunId: lower })).toBe(false);
+      expect(needsFire({ supportedRunId: upper })).toBe(true);
+      expect(needsFire({ links: { in: { elementId: upper, port: "end" } } })).toBe(true);
+      expect(needsFire({ host: { kind: "wall_face", elementId: "smoke", stationMm: 2000, side: 1 } })).toBe(true);
+      expect(needsFire({ planned: {} })).toBe(true);
+    });
+  });
+
+  it.each([
+    { site: "first wall", x: 3000, smokeX: 3500, levelId: "L1", offsetMm: 3048, needed: ["smoke"] },
+    { site: "second wall", x: 3500, smokeX: 3500, levelId: "L1", offsetMm: 3048, needed: ["corridor"] },
+    { site: "both walls touched, even off centre", x: 3190, smokeX: 3400, levelId: "L1", offsetMm: 3048, needed: ["corridor", "smoke"] },
+    { site: "same height from above", x: 3000, smokeX: 3500, levelId: "L2", offsetMm: -952, needed: ["smoke"] },
+    { site: "equal offset at the wrong height", x: 3000, smokeX: 3500, levelId: "L2", offsetMm: 3048, needed: ["corridor", "smoke"] },
+    { site: "one wall at search limit", x: 3600, smokeX: 5000, levelId: "L1", offsetMm: 3048, needed: ["smoke"] },
+  ])("attributes a single damper in preview, Finish and Checklist: $site", ({ x, smokeX, levelId, offsetMm, needed }) => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls("damper", smokeX).head, "t-fsd", "fire_smoke"));
+      m.ok({ type: "place_part", partId: "fsd", typeId: "t-fsd", levelId, position: { x, y: 0 }, offsetMm });
+      const route = routeSupply("air");
+      const preview = checkRouteSpan(m.head, { kind: "run_segment", serviceId: "supply_air", levelId: "L1",
+        start: route.points[0], end: route.points[1], bottomMm: 2921, topMm: 3175, widthMm: route.size.width });
+      if ("refused" in preview) throw new Error(preview.refused);
+      expect(preview.map(hit => hit.hostId)).toEqual(needed);
+      const added = m.ok(route);
+      const ids = segmentIds(m.head, added.elements.map(e => e.id));
+      expect(routeFinishPlan(m.head, ids, "check").placed.map(hit => hit.hostId)).toEqual(needed);
+      const engine = new LintEngine(routeCrossingRules);
+      engine.build(m.head);
+      const findings = engine.check({ config: DEFAULT_LINT_CONFIG }).filter(f => f.rule === DUCT_RATED_CROSSING_RULE_ID);
+      expect(findings.map(f => f.elementIds.find(id => id === "corridor" || id === "smoke")).sort()).toEqual(needed);
+    });
+  });
+
+  it("leaves the attribution open when a competing short wall folds across its own miter", () => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls("folded").head, "t-fsd", "fire_smoke"));
+      const wall = (elementId: string, x: number, y: number, endX: number, endY: number) => m.ok({
+        type: "create_element", kind: "wall", elementId, levelId: "L1", size: { heightMm: 3500, thicknessMm: 200 },
+        placement: { kind: "line", start: { x, y }, end: { x: endX, y: endY } },
+        ...(elementId === "short" ? { values: { [FIRE_RESISTANCE_KEY]: 1 } } : {}),
+      });
+      wall("short", 3500, -60, 3500, 60);
+      wall("first", 3500, -60, 4200, -60);
+      wall("last", 3500, 60, 4200, 60);
+      expect(lineJoinsOf(m.head.elements, "short")?.faces).toMatchObject({ startRight: 100, endRight: 20 });
+      m.ok({ type: "place_part", partId: "fsd", typeId: "t-fsd", levelId: "L1", position: { x: 3000, y: 0 }, offsetMm: 3048 });
+      const added = m.ok(routeSupply("air"));
+      const ids = segmentIds(m.head, added.elements.map(e => e.id));
+      expect(routeFinishPlan(m.head, ids, "check").placed.map(hit => hit.hostId)).toEqual(["corridor", "short", "smoke"]);
+    });
+  });
+
+  it("honors an explicit host when an unhosted body could serve either wall", () => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls("hosted", 3400).head, "t-fsd", "fire_smoke"));
+      m.ok({ type: "place_part", partId: "fsd", typeId: "t-fsd", levelId: "L1", position: { x: 3190, y: 0 }, offsetMm: 3048 });
+      const added = m.ok(routeSupply("air"));
+      const ids = segmentIds(m.head, added.elements.map(e => e.id));
+      const fsd = m.head.elements.fsd;
+      if (fsd?.kind !== "part") throw new Error("Missing damper");
+      const host = { kind: "wall_face", elementId: asElementId("smoke"), stationMm: 2000, side: 1 } as const;
+      const model = { ...m.head, elements: { ...m.head.elements, fsd: { ...fsd, host } } };
+      expect(routeFinishPlan(model, ids, "check").placed.map(hit => hit.hostId)).toEqual(["corridor"]);
+    });
+  });
+
+  it.each([1, -1])("checks and places at each wall's own height on a duct with slope sign %i", (sign) => {
+    withPackSet(M14_SET, () => {
+      const m = new Log(withDamperType(ratedWalls().head, "t-fsd", "fire_smoke"));
+      const routed = m.ok(routeSupply("inclined"));
+      const [id] = segmentIds(m.head, routed.elements.map(e => e.id));
+      const run = id && m.head.elements[id];
+      if (!run || run.kind !== "run_segment") throw new Error("Missing inclined duct");
+      const sloped = { ...run, start: { ...run.start, z: 2000 - sign * 1200 }, end: { ...run.end, z: 2000 + sign * 1200 } };
+      const model = new Log({ ...m.head, elements: { ...m.head.elements, [run.id]: sloped } });
+      // The midpoint is within the leg's overall bounds, but misses both wall crossings.
+      for (const x of [3000, 5000]) {
+        model.ok({ type: "place_part", partId: "wrong-" + x, typeId: "t-fsd", levelId: "L1", position: { x, y: 0 }, offsetMm: 2000 });
+      }
+      const engine = new LintEngine(routeCrossingRules);
+      engine.build(model.head);
+      const findings = engine.check({ config: DEFAULT_LINT_CONFIG }).filter(f => f.rule === DUCT_RATED_CROSSING_RULE_ID);
+      const heights = [2000 - sign * 300, 2000 + sign * 300];
+      expect(["corridor", "smoke"].map(wall => findings.find(f => f.elementIds.includes(wall))?.at?.z_ft))
+        .toEqual(heights.map(mm => expect.closeTo(mm / 304.8, 1)));
+      const plan = routeFinishPlan(model.head, [run.id], "finish");
+      expect(plan.commands.map(c => c.type === "place_part" && c.offsetMm)).toEqual(heights);
+      for (const c of plan.commands) model.ok(c);
+      expect(routeFinishPlan(model.head, [run.id], "again").commands).toEqual([]);
     });
   });
 

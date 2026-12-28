@@ -11,39 +11,54 @@ import {
   closePath,
   degrees,
   endPath,
+  fill,
   lineTo,
   moveTo,
   popGraphicsState,
   pushGraphicsState,
   rgb,
   setDashPattern,
+  setFillingGrayscaleColor,
+  setGraphicsState,
   setLineCap,
   setLineJoin,
   setLineWidth,
   setStrokingColor,
   stroke,
+  type PDFPage,
   type PDFFont,
 } from "pdf-lib";
 import {
+  baselineDropMm,
+  PDF_URI_LIMIT,
   MARKUP_LABEL_COLOR,
   MARKUP_LABEL_FRAME_MM,
   STANDARD_SHEET_CAP_RATIO,
+  TEXT_TONE_GREY,
   TONE_GREY,
   collectConnectedSolidLineChain,
   detectCircularFill,
   detectSquareJunctionDot,
+  drawingCaps,
   fillGrey,
   lineWidthMm,
   organizationOf,
+  printedScene,
   resolveScheduleHref,
+  sheetPaintOrder,
   smoothStrokeSvgPath,
-  usesCourier,
+  sheetTextFamily,
   type DocumentUrlResolver,
   type ModelState,
   type SheetScene,
   type Tone,
+  AnnotationReferencePrintError,
+  GraphicStylePrintError,
+  annotationReferencePrintRefusal,
+  graphicStylePrintRefusal,
 } from "@permitzip/bim-kernel";
 import { drawTextBlocks } from "./text/pdf-text";
+import { planFaces } from "./text/plan-faces";
 import { WinAnsiWriter } from "./text/win-ansi";
 import type { NoteFontSource } from "./text/fonts";
 
@@ -113,6 +128,8 @@ export function fetchSceneFonts(fetchImpl: typeof fetch = fetch): SceneFontSourc
 export interface PdfPrintOptions {
   /** Where a firm title block's fonts come from. Absent: fetched from the paths the title block names. */
   readonly sceneFonts?: SceneFontSource;
+  /** Reads a picture the model points at by URI (a plan's site aerial at an https URL). Absent: `fetch`. `data:` URIs never fetch. */
+  readonly fetchImage?: (uri: string) => Promise<Uint8Array>;
   /** Every colour printed black, as a black-only plotter prints it. */
   readonly monochrome?: boolean;
   /**
@@ -143,14 +160,53 @@ export function modelPrintOptions(model: Pick<ModelState, "elements" | "connecti
   return organizationOf(model).printBlackOnly ? { monochrome: true } : {};
 }
 
-export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, details: DetailSource | null, noteFonts: NoteFontSource | null = null, images: SheetImageSource | null = null, print: PdfPrintOptions = {}): Promise<RenderedPdf> {
+/** Keep only the drawing. pdf-lib follows page links when copying an annotation,
+ * including the destination page's contents even though it has no page number
+ * in the new document. Only call on a freshly parsed, private source. */
+function drawingPage(src: PDFDocument, page: number): PDFPage {
+  if (!Number.isInteger(page) || page < 1 || page > src.getPageCount()) throw new Error("Choose an existing PDF page.");
+  const selected = src.getPage(page - 1);
+  const keep = new Set(["Type", "Parent", "MediaBox", "CropBox", "Rotate", "UserUnit", "Contents", "Resources", "Group"]);
+  for (const key of selected.node.keys()) if (!keep.has(key.decodeText())) selected.node.delete(key);
+  if (!selected.node.Contents()) throw new Error("This PDF page has no drawing. Flatten annotations or choose another page.");
+  // Match pdf.js: only the intersection of the crop and media boxes is visible.
+  const crop = selected.getCropBox();
+  const paper = selected.getMediaBox();
+  const x = Math.max(crop.x, paper.x);
+  const y = Math.max(crop.y, paper.y);
+  const width = Math.min(crop.x + crop.width, paper.x + paper.width) - x;
+  const height = Math.min(crop.y + crop.height, paper.y + paper.height) - y;
+  if (width <= 0 || height <= 0) throw new Error("Check the visible area of the PDF page.");
+  selected.setCropBox(x, y, width, height);
+  return selected;
+}
+
+/** Keep just the selected page, including its vector resources. */
+export async function copySheetPdfPage(bytes: Uint8Array, page: number): Promise<string> {
+  const src = await PDFDocument.load(bytes);
+  drawingPage(src, page);
+  const target = await PDFDocument.create();
+  const [selected] = await target.copyPages(src, [page - 1]);
+  if (!selected) throw new Error("Choose an existing PDF page.");
+  target.addPage(selected);
+  const uri = await target.saveAsBase64({ dataUri: true });
+  if (uri.length > PDF_URI_LIMIT) throw new Error("This page exceeds the model limit (750 KB). Optimize the PDF and try again.");
+  return uri;
+}
+
+export async function renderSheetPdfWith(drawn: SheetScene, meta: Omit<PdfMetadata, "snapshotSha256"> & { readonly snapshotSha256?: string }, details: DetailSource | null, noteFonts: NoteFontSource | null = null, images: SheetImageSource | null = null, print: PdfPrintOptions = {}): Promise<RenderedPdf> {
+  const scene = printedScene(drawn);
+  const styleRefusal = graphicStylePrintRefusal(scene.graphicStyleUse);
+  if (styleRefusal) throw new GraphicStylePrintError(styleRefusal);
+  const referenceRefusal = annotationReferencePrintRefusal(scene.annotationRefProblems);
+  if (referenceRefusal) throw new AnnotationReferencePrintError(referenceRefusal);
   const doc = await PDFDocument.create();
   doc.setTitle(meta.title);
   doc.setSubject(meta.subject ?? `Model revision ${meta.modelRevision}`);
   doc.setProducer(meta.renderer);
   doc.setCreator("MutinyBIM");
   const slot = scene.codeSlot;
-  doc.setKeywords([`model-revision:${meta.modelRevision}`, `snapshot-sha256:${meta.snapshotSha256}`, ...(slot ? [`${CODE_SLOT_KEYWORD}${[slot.left, slot.top, slot.right, slot.bottom].map((n) => n.toFixed(2)).join(",")}`] : [])]);
+  doc.setKeywords([`model-revision:${meta.modelRevision}`, ...(meta.snapshotSha256 === undefined ? [] : [`snapshot-sha256:${meta.snapshotSha256}`]), ...(slot ? [`${CODE_SLOT_KEYWORD}${[slot.left, slot.top, slot.right, slot.bottom].map((n) => n.toFixed(2)).join(",")}`] : [])]);
   // Fixed dates keep the bytes deterministic for one snapshot + renderer.
   const epoch = new Date("2026-01-01T00:00:00.000Z");
   doc.setCreationDate(epoch);
@@ -164,9 +220,9 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
   // Lazily embed additional standard PDF faces only when a Text Type requests Courier, Times, or italic — keeping default PDFs byte-identical.
   const extraFonts = new Map<StandardFonts, PDFFont>();
   const standardFontFor = async (fontFamily?: string, isBold?: boolean, isItalic?: boolean): Promise<PDFFont> => {
-    const fam = fontFamily?.toLowerCase() ?? "";
-    const isMono = usesCourier(fam);
-    const isSerif = !isMono && (fam.includes("times") || fam.includes("serif") || fam.includes("georgia"));
+    const family = sheetTextFamily(fontFamily, "standard");
+    const isMono = family === "mono";
+    const isSerif = family === "serif";
     if (!isMono && !isSerif && !isItalic) return isBold ? bold : regular;
     const key: StandardFonts = isMono
       ? isBold && isItalic
@@ -195,8 +251,9 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
     return cached;
   };
   const winAnsi = new WinAnsiWriter();
+  const planFace = planFaces(doc, regular, noteFonts, scene.primitives);
   const black = rgb(0, 0, 0);
-  const toneColor = (tone: Tone | undefined, color?: string) => (tone && tone !== "ink" ? rgb(TONE_GREY[tone], TONE_GREY[tone], TONE_GREY[tone]) : color && !print.monochrome ? hexColor(color) : black);
+  const toneColor = (tone: Tone | undefined, color?: string, greys: Record<Tone, number> = TONE_GREY) => (tone && tone !== "ink" ? rgb(greys[tone], greys[tone], greys[tone]) : color && !print.monochrome ? hexColor(color) : black);
   // A firm title block's faces: embedded subset with a deterministic 6-letter ISO 32000-1 §9.6.4
   // subset tag derived from the glyphs drawn on this sheet, preventing BaseFont collisions when
   // mergeSheetPdfs combines multiple sheets into one drawing set while keeping single sheets deterministic.
@@ -235,6 +292,39 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
 
   // Pictures sit under the linework, stretched to their frames as placed.
   for (const im of scene.images ?? []) {
+    if (im.pdf) {
+      const { pdf } = im;
+      try {
+        const src = await PDFDocument.load(pdf.uri);
+        const original = drawingPage(src, pdf.page);
+        const box = original.getCropBox();
+        const angle = ((original.getRotation().angle % 360) + 360) % 360;
+        const sideways = angle === 90 || angle === 270;
+        const ratio = sideways ? box.height / box.width : box.width / box.height;
+        if (Math.abs(ratio / pdf.aspect - 1) > 0.001) throw new Error("Check the page aspect ratio.");
+        // Rotate the four screen margins back into unrotated PDF coordinates.
+        let { left, top, right, bottom } = pdf.crop;
+        for (let i = 0; i < angle; i += 90) [left, top, right, bottom] = [top, right, bottom, left];
+        const embedded = await doc.embedPage(original, {
+          left: box.x + left * box.width, right: box.x + (1 - right) * box.width,
+          bottom: box.y + bottom * box.height, top: box.y + (1 - top) * box.height,
+        });
+        await embedded.embed();
+        page.drawPage(embedded, {
+          x: x(im.at.x + (angle === 180 || angle === 270 ? im.size.x : 0)),
+          y: y(im.at.y + (angle === 90 || angle === 180 ? 0 : im.size.y)),
+          rotate: degrees(-angle),
+          width: x(sideways ? im.size.y : im.size.x), height: x(sideways ? im.size.x : im.size.y),
+        });
+      } catch (err) {
+        throw new Error(`Cannot print ${pdf.name}, page ${pdf.originalPage ?? pdf.page}. ${err instanceof Error ? err.message : String(err)}`);
+      }
+      continue;
+    }
+    if (im.uri !== undefined) {
+      await drawUriPicture(doc, page, im, im.uri, { x, y, height, regular, capitals: !!scene.printCapitals, monochrome: print.monochrome === true, fetchImage: print.fetchImage });
+      continue;
+    }
     if (!images) throw new Error(`This sheet has a picture (${im.name}), and pictures can't be loaded here, so it can't be printed`);
     let bytes: Uint8Array;
     try {
@@ -247,6 +337,7 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
   }
 
   const drawStroke = (p: Extract<SheetScene["primitives"][number], { kind: "stroke" }>) => {
+    if (!Number.isFinite(p.widthMm) || p.widthMm <= 0) return;
     const strokeColor = p.preserveColor ? hexColor(p.color ?? "#dc2626") : toneColor(undefined, p.color);
     const opacity = p.opacity ?? 1;
     if (p.points.length === 1) {
@@ -310,7 +401,8 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
     if (resolved === openClipId) return;
     if (openClipId) page.pushOperators(popGraphicsState());
     if (resolved && pts) {
-      const first = pts[0]!;
+      const [first] = pts;
+      if (!first) throw new Error(`The sheet's crop outline "${resolved}" is missing its first corner.`);
       page.pushOperators(
         pushGraphicsState(),
         moveTo(x(first.x), y(first.y)),
@@ -322,18 +414,36 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
     }
     openClipId = resolved;
   };
+  // One named state per opacity: a view can have thousands of glass faces.
+  const opacityStates = new Map<number, ReturnType<typeof page.node.newExtGState>>();
+  const seeThrough = (opacity: number | undefined) => {
+    if (opacity === undefined || opacity >= 1) return null;
+    const ca = Math.max(0, Math.round(opacity * 1000) / 1000);
+    let state = opacityStates.get(ca);
+    if (!state) opacityStates.set(ca, (state = page.node.newExtGState("GS", doc.context.obj({ Type: "ExtGState", ca }))));
+    return state;
+  };
   const overlayStrokes: Array<Extract<SheetScene["primitives"][number], { kind: "stroke" }>> = [];
-  for (let i = 0; i < scene.primitives.length; i++) {
-    const p = scene.primitives[i]!;
+  const { primitives, notesAt } = sheetPaintOrder(scene);
+  for (let i = 0; i <= primitives.length; i++) {
+    if (i === notesAt && scene.textBlocks?.length) {
+      setPdfClip(undefined);
+      if (!noteFonts) throw new Error("This sheet has notes, and their fonts weren't provided, so it can't be printed here");
+      await drawTextBlocks(doc, page, scene.textBlocks, noteFonts);
+    }
+    const p = primitives[i];
+    if (!p) break;
     if (p.kind === "stroke" && p.markupId) {
       overlayStrokes.push(p);
       continue;
     }
+    if ((p.kind === "line" || p.kind === "rect" || p.kind === "circle") && !(Number.isFinite(lineWidthMm(p)) && lineWidthMm(p) > 0)) continue;
+    if (p.kind === "stroke" && !(Number.isFinite(p.widthMm) && p.widthMm > 0)) continue;
     setPdfClip(p.clipId);
     if (p.kind === "line") {
       if (!Number.isFinite(p.a.x) || !Number.isFinite(p.a.y) || !Number.isFinite(p.b.x) || !Number.isFinite(p.b.y)) continue;
       const sameClipSkip = (cand: unknown) => (cand as { readonly clipId?: string }).clipId !== p.clipId;
-      const dot = detectSquareJunctionDot(scene.primitives, i, sameClipSkip);
+      const dot = detectSquareJunctionDot(primitives, i, sameClipSkip);
       if (dot) {
         page.drawCircle({
           x: x(dot.center.x),
@@ -345,9 +455,9 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
         i += dot.count - 1;
         continue;
       }
-      const chain = collectConnectedSolidLineChain(scene.primitives, i, sameClipSkip);
-      if (chain && chain.count >= 2 && chain.points.length >= 2) {
-        const startPt = chain.points[0]!;
+      const chain = collectConnectedSolidLineChain(primitives, i, sameClipSkip);
+      const startPt = chain?.points[0];
+      if (chain && startPt && chain.count >= 2 && chain.points.length >= 2) {
         page.pushOperators(
           pushGraphicsState(),
           setStrokingColor(toneColor(p.tone, p.color)),
@@ -376,6 +486,8 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
       if (p.points.length < 3) continue;
       const g = fillGrey(p.grey, p.tone);
       const fillColor = p.color && !print.monochrome ? hexColor(p.color) : rgb(g, g, g);
+      const see = seeThrough(p.opacity);
+      if (see) page.pushOperators(pushGraphicsState(), setGraphicsState(see));
       const circ = detectCircularFill(p.points);
       if (circ) {
         page.drawCircle({
@@ -390,13 +502,14 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
         const path = p.points.map((q, idx) => `${idx === 0 ? "M" : "L"}${(q.x * MM_TO_PT).toFixed(3)} ${(q.y * MM_TO_PT).toFixed(3)}`).join(" ") + " Z";
         page.drawSvgPath(path, { x: 0, y: height, color: fillColor, borderWidth: 0 });
       }
+      if (see) page.pushOperators(popGraphicsState());
     } else if (p.kind === "rect") {
       page.drawRectangle({
         x: x(p.at.x),
         y: y(p.at.y + p.size.y),
         width: p.size.x * MM_TO_PT,
         height: p.size.y * MM_TO_PT,
-        borderColor: toneColor(undefined, p.color),
+        borderColor: toneColor(p.tone, p.color),
         borderWidth: lineWidthMm(p) * MM_TO_PT,
         borderLineCap: LineCapStyle.Round,
       });
@@ -415,7 +528,7 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
       else drawStroke(p);
     } else {
       if (!Number.isFinite(p.at.x) || !Number.isFinite(p.at.y) || !Number.isFinite(p.size) || p.size <= 0) continue;
-      const face = p.font ? sceneFonts.get(p.font) : undefined;
+      const face = (p.font ? sceneFonts.get(p.font) : undefined) ?? (await planFace(p.text, p.fontFamily, p.bold, p.italic));
       const font: PDFFont = face?.font ?? (await standardFontFor(p.fontFamily, p.bold, p.italic));
       const size = (p.size / (face?.capHeight ?? STANDARD_SHEET_CAP_RATIO)) * MM_TO_PT;
       if (!Number.isFinite(size) || size <= 0) continue;
@@ -425,8 +538,7 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
       const safeHref = p.href ? resolveScheduleHref(p.href, print.resolveDocumentUrl) : null;
       const capPt = p.size * MM_TO_PT;
       const descPt = capPt * 0.24;
-      // Match SVG vAlign="middle": shift baseline down by 0.35 * cap height so centered inline codes align identically in PDF and SVG.
-      const vShiftMm = p.vAlign === "middle" ? p.size * 0.35 : 0;
+      const vShiftMm = baselineDropMm(p);
       const ox = x(p.at.x);
       const oy = y(p.at.y);
       const baselineOy = y(p.at.y + vShiftMm);
@@ -447,7 +559,7 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
         const maskPath = pts.map((q, i) => `${i === 0 ? "M" : "L"}${q.px.toFixed(3)} ${(height - q.py).toFixed(3)}`).join(" ") + " Z";
         page.drawSvgPath(maskPath, { x: 0, y: height, color: rgb(1, 1, 1), borderWidth: 0 });
       }
-      const textColor = safeHref && !print.monochrome ? hexColor("#1d4ed8") : toneColor(p.tone, p.color);
+      const textColor = safeHref && !print.monochrome ? hexColor("#1d4ed8") : toneColor(p.tone, p.color, TEXT_TONE_GREY);
       if (rotateDeg) {
         // Paper turns clockwise with y down; PDF turns counter-clockwise with y up. The anchor shift turns with the words.
         const a = (-rotateDeg * Math.PI) / 180;
@@ -492,11 +604,6 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
   }
   setPdfClip(undefined);
 
-  const blocks = scene.textBlocks ?? [];
-  if (blocks.length > 0) {
-    if (!noteFonts) throw new Error("This sheet has notes, and their fonts weren't provided, so it can't be printed here");
-    await drawTextBlocks(doc, page, blocks, noteFonts);
-  }
   // Review markup strokes paint after text blocks so masked rich-text notes never obscure review ink.
   for (const s of overlayStrokes) drawStroke(s);
   for (const { markupLabel: label } of overlayStrokes) {
@@ -517,4 +624,103 @@ export async function renderSheetPdfWith(scene: SheetScene, meta: PdfMetadata, d
   }
 
   return { bytes: await doc.save({ useObjectStreams: false }), embeddedDetails, substitutedText: winAnsi.substituted };
+}
+
+
+/** A `data:image/...;base64,...` URI's bytes, or null for any other URI. */
+export function dataUriBytes(uri: string): Uint8Array | null {
+  const m = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=]+)$/i.exec(uri);
+  const encoded = m?.[1];
+  if (!encoded) return null;
+  const bin = atob(encoded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** PNG or JPEG by its first bytes (what a PDF can embed as is), else null. */
+export function sniffPictureType(bytes: Uint8Array): "png" | "jpeg" | null {
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
+  return null;
+}
+
+async function uriPictureBytes(uri: string, fetchImage: ((uri: string) => Promise<Uint8Array>) | undefined): Promise<Uint8Array> {
+  const inline = dataUriBytes(uri);
+  if (inline) return inline;
+  if (!/^(?:https:\/\/|\/(?!\/))/.test(uri)) throw new Error("only https://, /-relative and data: pictures print");
+  if (fetchImage) return fetchImage(uri);
+  const res = await fetch(uri);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/**
+ * A picture the model points at by URI (a plan's site aerial): placed by its
+ * paper corners (turned with the plan), cut to its viewport's crop, screened
+ * by its opacity, and greyed for a halftone or a black-only print (a
+ * Saturation-blend grey wash keeps the picture's lightness). One that can't be
+ * read prints as its crop outline with the reason, never silently missing.
+ */
+async function drawUriPicture(
+  doc: PDFDocument,
+  page: ReturnType<PDFDocument["addPage"]>,
+  im: NonNullable<SheetScene["images"]>[number],
+  uri: string,
+  ctx: {
+    readonly x: (mm: number) => number;
+    readonly y: (mm: number) => number;
+    readonly height: number;
+    readonly regular: PDFFont;
+    readonly monochrome: boolean;
+    readonly capitals: boolean;
+    readonly fetchImage?: (uri: string) => Promise<Uint8Array>;
+  },
+): Promise<void> {
+  const { x, y } = ctx;
+  const clipPts = im.clip && im.clip.length >= 3 ? im.clip : [im.at, { x: im.at.x + im.size.x, y: im.at.y }, { x: im.at.x + im.size.x, y: im.at.y + im.size.y }, { x: im.at.x, y: im.at.y + im.size.y }];
+  const [corner] = clipPts;
+  if (!corner) throw new Error(`The crop outline of picture "${im.name}" is missing its first corner.`);
+  const tracePath = () => [moveTo(x(corner.x), y(corner.y)), ...clipPts.slice(1).map((q) => lineTo(x(q.x), y(q.y))), closePath()];
+  let embedded: Awaited<ReturnType<PDFDocument["embedPng"]>>;
+  try {
+    const bytes = await uriPictureBytes(uri, ctx.fetchImage);
+    const kind = sniffPictureType(bytes);
+    if (!kind) throw new Error("it is not a PNG or JPEG");
+    embedded = kind === "png" ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    page.pushOperators(pushGraphicsState(), setLineWidth(0.5), setDashPattern([3, 2], 0), ...tracePath(), stroke(), popGraphicsState());
+    const message = `${im.name}: not printed (${reason})`.slice(0, 160);
+    page.drawText(ctx.capitals ? drawingCaps(message) : message, { x: x(corner.x) + 4, y: y(corner.y) - 10, size: 7, font: ctx.regular, color: rgb(0.4, 0.4, 0.4) });
+    return;
+  }
+  const c = im.corners ?? { tl: im.at, tr: { x: im.at.x + im.size.x, y: im.at.y }, bl: { x: im.at.x, y: im.at.y + im.size.y } };
+  const tl = { x: x(c.tl.x), y: y(c.tl.y) };
+  const tr = { x: x(c.tr.x), y: y(c.tr.y) };
+  const bl = { x: x(c.bl.x), y: y(c.bl.y) };
+  const width = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+  const tall = Math.hypot(bl.x - tl.x, bl.y - tl.y);
+  const angle = (Math.atan2(tr.y - tl.y, tr.x - tl.x) * 180) / Math.PI;
+  const washed = im.grayscale === true || ctx.monochrome;
+  page.pushOperators(pushGraphicsState(), ...tracePath(), clip(), endPath());
+  // A Saturation wash blends with what is under it. Over the page's empty
+  // backdrop it would fill the screened picture's see-through half with the
+  // wash's grey and print it darker than the photo itself, so a greyed
+  // picture is screened over paper white first, as the plan shows it.
+  if (washed) page.pushOperators(setFillingGrayscaleColor(1), ...tracePath(), fill());
+  page.drawImage(embedded, {
+    x: bl.x,
+    y: bl.y,
+    width,
+    height: tall,
+    ...(Math.abs(angle) > 1e-9 ? { rotate: degrees(angle) } : {}),
+    ...(im.opacity !== undefined && im.opacity < 1 ? { opacity: im.opacity } : {}),
+  });
+  if (washed) {
+    const wash = doc.context.obj({ Type: "ExtGState", BM: "Saturation" });
+    const gs = page.node.newExtGState("GSSat", doc.context.register(wash));
+    page.pushOperators(pushGraphicsState(), setGraphicsState(gs), setFillingGrayscaleColor(0.5), ...tracePath(), fill(), popGraphicsState());
+  }
+  page.pushOperators(popGraphicsState());
 }

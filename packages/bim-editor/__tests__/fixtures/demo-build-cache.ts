@@ -49,12 +49,25 @@ try {
           assert.equal(response.status, 200)
           return response.text()
         }
-        await get('/m/demo')
+        const page = await get('/m/demo')
+        const pinnedEntry = page.match(/src="(\/dist\/app.js\?build=[^"]+)"/)?.[1]
+        assert.ok(pinnedEntry)
+        const origin = `http://127.0.0.1:${addr.port}`
+        const response = await fetch(origin + pinnedEntry)
+        assert.equal(response.status, 200)
+        const etag = response.headers.get('etag')
+        assert.ok(etag)
+        await response.text()
+        const unchanged = await fetch(origin + pinnedEntry, { headers: { 'If-None-Match': etag } })
+        assert.equal(unchanged.status, 304)
         const chunk = (await bundle()).match(/chunks\/part-[\w-]+\.js/)?.[0]
         assert.ok(chunk)
         const report = () => readFile(path.join(outDir, 'report.json'), 'utf8').then(JSON.parse)
         await edit('document.body.textContent = "second";', await report())
-        assert.match(await get(`/dist/${chunk}`), /lazy-part/)
+        assert.match(await get(pinnedEntry), /part-/)
+        const lazy = await fetch(origin + '/dist/' + chunk)
+        assert.match(lazy.headers.get('cache-control') ?? '', /immutable/)
+        assert.match(await lazy.text(), /lazy-part/)
         assert.equal(builds, 1)
         await get('/m/demo')
         assert.match(await bundle(), /second/)
@@ -124,6 +137,55 @@ try {
       assert.deepEqual(await ensureEditorDemoBuilt(fixed), report)
       assert.match(await bundle(), /before-edit/)
       assert.equal(builds, 1)
+      break
+    }
+    case 'names a build by its content and serves the name the page carries': {
+      const { createEditorDemo } = await import('../../demo/server')
+      const { pageBuildPort } = await import('../../demo/page-build')
+      const served = async () => {
+        // A new server each time, as after a deploy.
+        const demo = createEditorDemo({ ...options, mainModelId: async () => 'demo', authority: async () => ({ error: 'unused' }) })
+        const server = createServer((req, res) => void demo.handle(req, res, new URL(req.url ?? '/', 'http://localhost')))
+        server.listen(0, '127.0.0.1')
+        await once(server, 'listening')
+        try {
+          const addr = server.address()
+          assert.ok(addr && typeof addr !== 'string')
+          const response = await fetch(`http://127.0.0.1:${addr.port}/dist/build.json`)
+          assert.equal(response.status, 200)
+          assert.equal(response.headers.get('cache-control'), 'private, no-cache')
+          const body: unknown = await response.json()
+          assert.deepEqual(Object.keys(body as object), ['build'])
+          return (body as { build: string }).build
+        } finally {
+          server.close()
+        }
+      }
+      /** The name the page's own script leaves behind once it has run. */
+      const carried = async () => {
+        const script = await bundle()
+        assert.match(script, /\n\/\/# sourceMappingURL=app\.js\.map\s*$/)
+        const stamp = script.split('\n').find((line) => line.startsWith('globalThis.__mutinybim'))
+        assert.ok(stamp)
+        new Function(stamp)()
+        return pageBuildPort.running()
+      }
+      assert.equal(pageBuildPort.running(), null)
+      const first = await served()
+      assert.match(first, /^[\w-]{32}$/)
+      assert.equal(await carried(), first)
+      // The same sources built again are the same page: nothing to tell anyone.
+      await rm(path.join(outDir, 'app.js'))
+      assert.equal(await served(), first)
+      assert.equal(builds, 2)
+      const report = await ensureEditorDemoBuilt(options)
+      await edit('document.body.textContent = "after-edit";', report)
+      const second = await served()
+      assert.notEqual(second, first)
+      assert.equal(await carried(), second)
+      // A build from before builds had names is made again.
+      await rm(path.join(outDir, 'build.json'))
+      assert.equal(await served(), second)
       break
     }
     default: throw new Error(`Unknown build-cache scenario: ${process.argv[2]}`)

@@ -65,10 +65,20 @@ export interface CatalogEntryUse {
 export interface CatalogEntryReferences {
   /** What a list of them is called in a refusal ("devices and load points"). */
   readonly plural: string;
+  /** Existing uses invalidated by an edit, checked under the original key before any rename. */
+  editConflict?(elements: Readonly<Record<string, BimElement>>, key: string, prior: object, next: object): {
+    readonly uses: readonly CatalogEntryUse[];
+    readonly reason: string;
+  } | null;
   /** Elements naming the record whose key (`catalogKey`) is `key`, in model order. */
   find(elements: Readonly<Record<string, BimElement>>, key: string): readonly CatalogEntryUse[];
-  /** `el` renamed to name the record `name`, with the value the edit authors on it (if any); null when `el` isn't one of this row's uses. */
-  rename(el: BimElement, name: string): { readonly element: BimElement; readonly authored?: { readonly field: string; readonly value: AuthoredWrite["value"] } } | null;
+  /**
+   * `el` renamed to name the record `name`, with the value the edit authors on
+   * it (if any); null when `el` isn't one of this row's uses. `fromKey` is the
+   * old name's key (`catalogKey`), for a row whose uses can name the record in
+   * more than one place. (Additive: rows that ignore it keep working.)
+   */
+  rename(el: BimElement, name: string, fromKey?: string): { readonly element: BimElement; readonly authored?: { readonly field: string; readonly value: AuthoredWrite["value"] } } | null;
 }
 
 export const CATALOG_ENTRY_POINT = defineExtensionPoint<CatalogEntryTypeRow>({

@@ -7,6 +7,7 @@ import {
   type WeatherAssetRef,
   type WeatherAssetResolver,
 } from "@permitzip/bim-kernel";
+import { isLibraryMap } from "./library";
 
 /**
  * Offline EnergyPlus EPW weather-file parser, representative ASHRAE climate-zone
@@ -268,9 +269,11 @@ function round1(v: number): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
-function round2(v: number): number {
-  const r = Math.round(v * 100) / 100;
-  return Object.is(r, -0) ? 0 : r;
+// Keep the original starter files byte-for-byte when the old precision is lossless.
+// Custom stations can include quarter-hour offsets and more precise coordinates.
+function locationField(value: number, digits: number): string {
+  const fixed = value.toFixed(digits);
+  return Number(fixed) === value ? fixed : String(value);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -302,29 +305,44 @@ function barometricPressurePa(elevationM: number): number {
   return 101_325 * Math.pow(1 - 2.25577e-5 * clampedElev, 5.2559);
 }
 
-/** Finds a built-in starter station by exact ref, WMO id, climate zone code, or city name. */
-export function findBuiltInWeatherStation(refOrZone: string): BuiltInWeatherStation | null {
+/**
+ * Finds a built-in starter station by ref, WMO id, climate zone code, or city name.
+ * `exact` is false when only the leading climate zone number matched and another
+ * zone's station stands in.
+ */
+export function resolveBuiltInWeatherStation(
+  refOrZone: string,
+): { readonly station: BuiltInWeatherStation; readonly exact: boolean } | null {
   const norm = normalizeLookupKey(refOrZone);
   if (!norm) return null;
   const strippedZone = norm.replace(/^climate[:_-]/, "").replace(/^zone[:_-]/, "").toUpperCase();
 
   for (const s of BUILT_IN_WEATHER_STATIONS) {
-    if (normalizeLookupKey(s.ref) === norm) return s;
+    if (normalizeLookupKey(s.ref) === norm) return { station: s, exact: true };
   }
   for (const s of BUILT_IN_WEATHER_STATIONS) {
-    if (s.wmoStation.toLowerCase() === norm) return s;
-    if (s.climateZone.toUpperCase() === strippedZone) return s;
-    if (normalizeLookupKey(s.city) === norm) return s;
-    if (normalizeLookupKey(`${s.city}_${s.region}`) === norm) return s;
+    if (s.wmoStation.toLowerCase() === norm) return { station: s, exact: true };
+    if (s.climateZone.toUpperCase() === strippedZone) return { station: s, exact: true };
+    if (normalizeLookupKey(s.city) === norm) return { station: s, exact: true };
+    if (normalizeLookupKey(`${s.city}_${s.region}`) === norm) return { station: s, exact: true };
   }
-  // Climate-zone family fallback (e.g. "4B" -> "4A", "5B" -> "5A", "3A" -> "3B", "7" -> "6A").
+  // An unknown WMO number or filename such as 2024-berlin.epw is not a climate zone.
+  // A bare zone number can name a family. Marine (C) applies to zones 3–5.
+  if (!/^(?:[1-8][AB]?|[3-5]C)$/.test(strippedZone)) return null;
   const zoneDigit = strippedZone.charAt(0);
-  if (zoneDigit >= "1" && zoneDigit <= "8") {
-    const targetDigit = zoneDigit === "7" || zoneDigit === "8" ? "6" : zoneDigit;
-    const match = BUILT_IN_WEATHER_STATIONS.find((s) => s.climateZone.startsWith(targetDigit));
-    if (match) return match;
-  }
-  return null;
+  const targetDigit = zoneDigit === "7" || zoneDigit === "8" ? "6" : zoneDigit;
+  const match = BUILT_IN_WEATHER_STATIONS.find((s) => s.climateZone.startsWith(targetDigit));
+  return match ? { station: match, exact: false } : null;
+}
+
+/** Finds a built-in starter station by exact ref, WMO id, climate zone code, or city name. */
+export function findBuiltInWeatherStation(refOrZone: string): BuiltInWeatherStation | null {
+  return resolveBuiltInWeatherStation(refOrZone)?.station ?? null;
+}
+
+// Header fields are trimmed before conversion. A blank is not a measured zero.
+function headerNumber(field: string | undefined): number {
+  return field ? Number(field) : Number.NaN;
 }
 
 /**
@@ -365,10 +383,10 @@ export function parseEpwHeader(epwText: string): ParsedEpwHeader {
   const country = locFields[3] ?? "";
   const source = locFields[4] ?? "";
   const wmoStation = locFields[5] ?? "";
-  const latitudeDeg = Number(locFields[6]);
-  const longitudeDeg = Number(locFields[7]);
-  const timeZoneOffsetHours = Number(locFields[8]);
-  const elevationM = Number(locFields[9]);
+  const latitudeDeg = headerNumber(locFields[6]);
+  const longitudeDeg = headerNumber(locFields[7]);
+  const timeZoneOffsetHours = headerNumber(locFields[8]);
+  const elevationM = headerNumber(locFields[9]);
 
   if (!Number.isFinite(latitudeDeg) || latitudeDeg < -90 || latitudeDeg > 90) {
     errors.push(`Invalid EPW latitude "${locFields[6] ?? ""}".`);
@@ -387,11 +405,11 @@ export function parseEpwHeader(epwText: string): ParsedEpwHeader {
   let groundTemperaturesC: number[] | undefined;
   const groundFields = (nonEmptyLines[3] ?? "").split(",").map((f) => f.trim());
   if ((groundFields[0] ?? "").toUpperCase() === "GROUND TEMPERATURES") {
-    const depthCount = Number(groundFields[1]);
+    const depthCount = headerNumber(groundFields[1]);
     if (Number.isInteger(depthCount) && depthCount >= 1 && groundFields.length >= 18) {
       const temps: number[] = [];
       for (let m = 0; m < 12; m += 1) {
-        const t = Number(groundFields[6 + m]);
+        const t = headerNumber(groundFields[6 + m]);
         if (Number.isFinite(t)) temps.push(t);
       }
       if (temps.length === 12) groundTemperaturesC = temps;
@@ -459,7 +477,7 @@ export function synthesizeClimateZoneEpw(stationOrRef: BuiltInWeatherStation | s
   }
 
   const lines: string[] = [
-    `LOCATION,${station.city},${station.region},${station.country},MutinyBIM_Starter_TMY,${station.wmoStation},${station.latitudeDeg.toFixed(2)},${station.longitudeDeg.toFixed(2)},${station.timeZoneOffsetHours.toFixed(1)},${station.elevationM.toFixed(1)}`,
+    `LOCATION,${station.city},${station.region},${station.country},MutinyBIM_Starter_TMY,${station.wmoStation},${locationField(station.latitudeDeg, 2)},${locationField(station.longitudeDeg, 2)},${locationField(station.timeZoneOffsetHours, 1)},${locationField(station.elevationM, 1)}`,
     "DESIGN CONDITIONS,0",
     "TYPICAL/EXTREME PERIODS,0",
     `GROUND TEMPERATURES,1,0.5,,,,${groundTemps.join(",")}`,
@@ -646,10 +664,10 @@ function normalizeOverrideEntry(ref: string, raw: WeatherAssetData | string): We
       ...(parsed.wmoStation ? { wmoStation: parsed.wmoStation } : {}),
       ...(parsed.valid
         ? {
-            latitudeDeg: round2(parsed.latitudeDeg),
-            longitudeDeg: round2(parsed.longitudeDeg),
-            elevationM: round1(parsed.elevationM),
-            timeZoneOffsetHours: round1(parsed.timeZoneOffsetHours),
+            latitudeDeg: parsed.latitudeDeg,
+            longitudeDeg: parsed.longitudeDeg,
+            elevationM: parsed.elevationM,
+            timeZoneOffsetHours: parsed.timeZoneOffsetHours,
           }
         : {}),
     },
@@ -665,8 +683,7 @@ export function createDefaultWeatherAssetResolver(
 ): WeatherAssetResolver {
   const overrideMap = new Map<string, WeatherAssetData>();
   if (overrides) {
-    const entries: Array<[string, WeatherAssetData | string]> =
-      overrides instanceof Map ? [...overrides.entries()] : Object.entries(overrides);
+    const entries = isLibraryMap(overrides) ? overrides.entries() : Object.entries(overrides);
     for (const [key, val] of entries) {
       overrideMap.set(key, normalizeOverrideEntry(key, val));
     }

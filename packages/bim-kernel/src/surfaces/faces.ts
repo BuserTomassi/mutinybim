@@ -1,9 +1,12 @@
 import { asCeiling, ceilingHeightAtPoint } from "../ceilings/read";
+import { readFirstValue } from "../elements/suffix-value";
 import { levelOf } from "../fields/providers/level-room";
-import { slabTopAt } from "../placement/slab-top";
+import { supportsPlacement } from "../materials/registry";
+import { readableSlab, slabTopAt } from "../placement/slab-top";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
+import { isRoofDatumLevel } from "../routing/levels-across";
 import type { BimElement, Level, Vec2 } from "../types";
 
 /**
@@ -35,21 +38,62 @@ export interface SurfaceFaceRow {
   readonly kind: string;
   readonly label: string;
   readonly role: SurfaceFaceRole;
+  /** A local support may be named by a binding without defining a floor, roof or room boundary. */
+  readonly bindingOnly?: boolean;
   /** Its plan outline (for indexes and for which bound elements a change reaches); null when it has none. */
   footprint(el: BimElement, elements: Elements): readonly Vec2[] | null;
   /**
    * Plan polygons on which both elevations returned by `faceAt` are affine.
-   * Together they cover the authored outer footprint without interior overlap.
-   * Polygons may extend beyond the footprint and are clipped to it by callers.
+   * Together they cover the authored outer footprint, less the openings drawn
+   * in it, without interior overlap. With `whole` they carry on over those
+   * openings too, for a reader that needs the planes an opening cuts through.
+   * Polygons may extend beyond the footprint or over an opening and are clipped by callers.
    * Omit this capability or return null when the planar regions are unknown.
    */
-  planarFacets?(el: BimElement, elements: Elements): readonly (readonly Vec2[])[] | null;
+  planarFacets?(el: BimElement, elements: Elements, whole?: boolean): readonly (readonly Vec2[])[] | null;
   /**
    * Its top and underside at a plan point, mm above project zero. Faces are
    * planes, so a point outside the footprint reads the plane carried on (a
    * wall's end just past a roof's edge); null when the record can't be read.
    */
   faceAt(el: BimElement, elements: Elements, p: Vec2): FacePair | null;
+}
+
+/**
+ * Whether a face holds up what stands at `zMm` (within `toleranceMm`, a seated
+ * part or rounding): a floor or deck holds what is at or above its top. A roof
+ * holds what is set anywhere from its underside up, because a roof's underside
+ * is its level's datum (plus its base offset) and equipment placed on that
+ * level sits in the roof's thickness: it stands on the roof, it is not under it.
+ * `surfacesAt` and the coordination check's placement rules both decide "what is
+ * under this part" with it.
+ */
+export function faceHoldsUp(role: SurfaceFaceRole, face: FacePair, zMm: number, toleranceMm: number): boolean {
+  return (role === "roof" ? face.underside : face.top) <= zMm + toleranceMm;
+}
+
+/**
+ * A faced element's plan outline and the range its faces span (lowest
+ * underside, highest top), for an index that grids it by box and reads the
+ * exact faces at a point with `faceAt`. Read at the outline's corners and at
+ * the corners of its planar facets (a gable's ridge), so the range holds every
+ * face height; a facet corner past the footprint can only widen it. Null when
+ * the element has no outline or no face.
+ */
+export function faceExtent(row: SurfaceFaceRow, el: BimElement, elements: Elements): { readonly outline: readonly Vec2[]; readonly underside: number; readonly top: number } | null {
+  const outline = row.footprint(el, elements);
+  if (!outline || outline.length < 3) return null;
+  let underside = Infinity;
+  let top = -Infinity;
+  const read = (p: Vec2) => {
+    const f = row.faceAt(el, elements, p);
+    if (!f) return;
+    if (f.underside < underside) underside = f.underside;
+    if (f.top > top) top = f.top;
+  };
+  for (const p of outline) read(p);
+  for (const facet of row.planarFacets?.(el, elements) ?? []) for (const p of facet) read(p);
+  return Number.isFinite(underside) && Number.isFinite(top) ? { outline, underside, top } : null;
 }
 
 /** The level an element stands on: its own level id, its placement's, else the one its partition names. */
@@ -60,17 +104,27 @@ export function elementLevel(elements: Elements, el: BimElement): Level | null {
   return levelOf(elements, el);
 }
 
+/** A slab that is a roof: its function says so, or it is drawn on a level that is a roof's datum. */
+export function isRoofSlab(elements: Elements, slab: BimElement): boolean {
+  if (slab.kind !== "slab") return false;
+  if (readFirstValue(elements, slab, ["slab_function"], [".slab_function"]) === "ROOF") return true;
+  const level = elementLevel(elements, slab);
+  return level !== null && isRoofDatumLevel(level);
+}
+
 const SLAB_FACE_ROW: SurfaceFaceRow = {
   kind: "slab",
   label: "Floor",
   role: "structure",
-  footprint: (el) => (el.kind === "slab" && el.outline.length >= 3 ? el.outline : null),
+  footprint: (el) => (el.kind === "slab" ? readableSlab(el, "support")?.outline ?? null : null),
   faceAt(el, elements, p) {
-    if (el.kind !== "slab") return null;
+    if (el.kind !== "slab" || !supportsPlacement({ elements }, el)) return null;
     const level = elementLevel(elements, el);
     if (!level) return null;
     // A slab's top is its level's floor raised by its offset, on a sloped floor (a ramp) the one plane at this point; its thickness hangs plumb below.
-    const top = level.elevationMm + slabTopAt(el, p);
+    const slab = readableSlab(el, "support");
+    if (!slab) return null;
+    const top = level.elevationMm + slabTopAt(slab, p);
     return { top, underside: top - el.thickness };
   },
 };
@@ -112,6 +166,7 @@ export function surfaceFaceRowProblems(rows: readonly SurfaceFaceRow[]): string[
     if (row.label.trim().length === 0) out.push(`surface face ${row.kind} has no label`);
     if (!(SURFACE_FACE_ROLES as readonly string[]).includes(row.role)) out.push(`surface face ${row.kind}: unknown role ${String(row.role)}`);
     for (const face of ["footprint", "faceAt"] as const) if (typeof row[face] !== "function") out.push(`surface face ${row.kind}: ${face} must be a function`);
+    if (row.bindingOnly !== undefined && typeof row.bindingOnly !== "boolean") out.push(`surface face ${row.kind}: bindingOnly must be a boolean`);
     if (row.planarFacets !== undefined && typeof row.planarFacets !== "function") out.push(`surface face ${row.kind}: planarFacets must be a function`);
   }
   return out;
@@ -119,11 +174,22 @@ export function surfaceFaceRowProblems(rows: readonly SurfaceFaceRow[]): string[
 
 const tableOf = (set: PackSet): ReadonlyMap<string, SurfaceFaceRow> => new Map(set.items(SURFACE_FACE_POINT).map((r) => [r.kind, r] as const));
 
-export function surfaceFaceRow(kind: string, set: PackSet = activePackSet()): SurfaceFaceRow | null {
+/** Named hosts include local supports excluded from automatic surface searches. */
+export function bindingFaceRow(kind: string, set: PackSet = activePackSet()): SurfaceFaceRow | null {
   return set.memo("kernel.surface_face#table", tableOf).get(kind) ?? null;
 }
 
-/** Every kind that offers faces in the pack set in force. */
-export function surfaceFaceKinds(set: PackSet = activePackSet()): readonly string[] {
+/** Include explicit hosts when following edits to a named support. */
+export function bindingFaceKinds(set: PackSet = activePackSet()): readonly string[] {
   return [...set.memo("kernel.surface_face#table", tableOf).keys()];
+}
+
+/** Faces discoverable by position, including the ones defining the building footprint. */
+export function surfaceFaceRow(kind: string, set: PackSet = activePackSet()): SurfaceFaceRow | null {
+  const row = bindingFaceRow(kind, set);
+  return row?.bindingOnly ? null : row;
+}
+
+export function surfaceFaceKinds(set: PackSet = activePackSet()): readonly string[] {
+  return bindingFaceKinds(set).filter((kind) => !bindingFaceRow(kind, set)?.bindingOnly);
 }

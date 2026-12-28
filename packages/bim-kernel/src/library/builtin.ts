@@ -1,6 +1,6 @@
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
-import type { Dim, ParamDef, PartConnector, PartTypeDefinition } from "../parts";
+import { WALL_RECESS_OFFSET, WALL_RECESS_PARAMS, type Dim, type ParamDef, type PartConnector, type PartHostingMode, type PartTypeDefinition } from "../parts";
 
 /**
  * The starter library shipped in git: generic, made-up types in every
@@ -16,6 +16,11 @@ export interface LibraryEntry {
   /** Stable type id; a model that places this type stores it under this id. */
   readonly id: string;
   readonly definition: PartTypeDefinition;
+  /**
+   * What it mounts on, when its definition leaves that blank. Read through `partHosting`, never saved: it answers for
+   * every copy a model already has, and placing the type sends nothing an older server can't store.
+   */
+  readonly hosting?: PartHostingMode;
 }
 
 const p = (name: string): Dim => ({ param: name });
@@ -39,8 +44,21 @@ function source(): PartTypeDefinition["source"] {
 }
 
 function power(id: string, z: Dim, voltage: Dim, poles: number, load: Dim): PartConnector {
-  return { id, label: "Power", domain: "electrical", systemKind: "power", position: [0, 0, z], direction: [0, 0, 1], shape: "none", voltage, poles, flow: load };
+  return { id, label: "Power", domain: "electrical", systemKind: "power", flowDirection: "in", position: [0, 0, z], direction: [0, 0, 1], shape: "none", voltage, poles, flow: load };
 }
+
+/** The mounting pocket follows the inset body. The plate stays proud of the face. */
+const inset = { kind: "box", center: [0, -10, 60], size: [55, 20, 95] } satisfies PartTypeDefinition["geometry"][number];
+export const STARTER_WALL_BOX_GEOMETRY = [
+  inset,
+  { kind: "box", center: [0, 3, 60], size: [70, 6, 115] },
+] satisfies PartTypeDefinition["geometry"];
+export const STARTER_WALL_BOX_PARAMS = [
+  { ...WALL_RECESS_PARAMS[0], default: inset.size[0] },
+  { ...WALL_RECESS_PARAMS[1], default: inset.size[2] },
+  { ...WALL_RECESS_PARAMS[2], default: inset.size[1] },
+  { ...WALL_RECESS_OFFSET, default: inset.center[2] },
+] as const satisfies readonly ParamDef[];
 
 const DUPLEX: LibraryEntry = {
   id: "builtin:duplex-receptacle@1",
@@ -49,15 +67,12 @@ const DUPLEX: LibraryEntry = {
     typeName: "20A 125V NEMA 5-20R",
     category: "electrical_device",
     hosting: "wall_face",
-    typeParams: [num("voltage", "Voltage", "v", { min: 0 }), num("rating", "Rating", "a", { min: 0 }), text("nema", "NEMA configuration")],
+    typeParams: [num("voltage", "Voltage", "v", { min: 0 }), num("rating", "Rating", "a", { min: 0 }), text("nema", "NEMA configuration"), ...STARTER_WALL_BOX_PARAMS],
     typeValues: { voltage: 120, rating: 20, nema: "5-20R" },
     instanceParams: [text("circuit", "Circuit"), num("load", "Load", "va", { min: 0, default: 180 }), { name: "gfci", label: "GFCI", kind: "boolean", default: false }],
     connectors: [{ ...power("power", 60, p("voltage"), 1, p("load")), position: [0, -20, 60], direction: [0, -1, 0] }],
     // Recessed device box inside the wall (-20..0) + 6 mm proud faceplate (0..+6) so wall-face hosting has zero Z-fighting and unhosted wallMountOf keeps its 20 mm back depth.
-    geometry: [
-      { kind: "box", center: [0, -10, 60], size: [55, 20, 95] },
-      { kind: "box", center: [0, 3, 60], size: [70, 6, 115] },
-    ],
+    geometry: STARTER_WALL_BOX_GEOMETRY,
     symbol: [
       { kind: "circle", center: [0, 2.0], radius: 1.5, fill: "mask", pen: "medium", units: "paper" },
       { kind: "line", from: [-0.6, 0], to: [-0.6, 3.35], pen: "medium", units: "paper" },
@@ -140,6 +155,7 @@ const TROFFER: LibraryEntry = {
     familyName: "Troffer, recessed LED",
     typeName: "2x4, 4000 lm",
     category: "lighting_fixture",
+    hosting: "ceiling",
     typeParams: [length("length", "Length"), length("width", "Width"), num("watts", "Input power", "w", { min: 0 }), num("lumens", "Output", "lumens", { min: 0 }), num("voltage", "Voltage", "v", { min: 0 })],
     typeValues: { length: 4 * FT, width: 2 * FT, watts: 32, lumens: 4000, voltage: 277 },
     instanceParams: [
@@ -237,4 +253,13 @@ export function supersededBuiltinPartTypes(): readonly LibraryEntry[] {
 
 export function builtinPartType(id: string): LibraryEntry | undefined {
   return partTypeIndex().byId.get(id);
+}
+
+/** The library versions the part editor stamps on a part drawn there, and on a script's part it converted. Neither came from the library. */
+export const PART_EDITOR_VERSION = "part-editor";
+export const PART_EDITOR_COPY_VERSION = "part-editor-solid-copy";
+
+/** Whether a definition came from the shipped library, whichever version, rather than a script, an import, a cut sheet or the part editor. */
+export function isLibraryCopy({ source }: Pick<PartTypeDefinition, "source">): boolean {
+  return source.kind === "builtin" && source.libraryVersion !== PART_EDITOR_VERSION && source.libraryVersion !== PART_EDITOR_COPY_VERSION;
 }

@@ -1,22 +1,33 @@
 import {
+  annotation3dState,
+  annotationReferenceProblems,
   buildSheetSceneFor,
+  dimensionPoints,
   documentIndex,
+  viewPlacement,
   evaluateSchedule,
   linkedDetailStaleness,
   normalizeLevelName,
+  planHasModelLinework,
   scheduleEmptyRow,
   sheetPaper,
   sheetProof,
+  tagsWithoutLeaderEnd,
+  view3dShows,
   viewLevelNames,
+  withSheetFieldValues,
   type BimElement,
   type ModelState,
   type Sheet,
   type ViewElement,
   type Viewport,
 } from "@permitzip/bim-kernel";
+import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
 import { p3 } from "../../geometry/convex";
 import { clip } from "../format";
-import type { RuleDef } from "../registry";
+import { emitNotChecked } from "../not-checked";
+import { elementName } from "../../shapes";
+import { firstOf, type RuleDef } from "../registry";
 
 /**
  * Drawing and sheet checks: what prints must be the project's real data and
@@ -30,12 +41,6 @@ const MM_PER_FT = 304.8;
 
 const noAt = (level = "") => ({ level, x_ft: 0, y_ft: 0, z_ft: 0 });
 
-function placedViewports(model: ModelState, viewId: string): Viewport[] {
-  const out: Viewport[] = [];
-  for (const vps of documentIndex(model).viewportsBySheet.values()) for (const vp of vps) if (vp.viewId === viewId && !vp.deleted) out.push(vp);
-  return out;
-}
-
 function isPlan(v: ViewElement): boolean {
   return v.viewType === "floor_plan" || v.viewType === "ceiling_plan";
 }
@@ -47,8 +52,9 @@ function storeyMatches(storeys: ReadonlyArray<{ name: string; elevationMm: numbe
 }
 
 function sheetTexts(model: ModelState, sheet: Sheet, projectName: string): string[] {
-  // The title block alone: a model holding only the sheet draws its border, title block and nothing else.
-  const scene = buildSheetSceneFor({ ...model, elements: { [sheet.id]: sheet } }, sheet.id, { projectName });
+  // Resolve project fields before isolating the title block from the rest of the drawing.
+  const title = withSheetFieldValues(model, sheet);
+  const scene = buildSheetSceneFor({ ...model, elements: { [sheet.id]: title } }, sheet.id, { projectName });
   const printed = scene.primitives.flatMap((p) => (p.kind === "text" ? [p.text.toUpperCase().trim()] : []));
   // A value wrapped onto two lines still prints whole; one cut short with "…" does not (Print Proof names it).
   for (const fit of scene.titleBlockFits ?? []) if (fit.fits && fit.lines.length > 1) printed.push(fit.text.toUpperCase().trim());
@@ -86,7 +92,7 @@ export const documentRules: readonly RuleDef[] = [
   },
   {
     id: "view-shows-nothing",
-    version: 1,
+    version: 2,
     pack: "documents",
     severity: "warning",
     title: "A plan whose crop holds no model or linked content",
@@ -109,7 +115,8 @@ export const documentRules: readonly RuleDef[] = [
         }
         return ctx.config.include_linked;
       });
-      if (any) return;
+      // Keep the spatial query as the fast path. Members without clash bodies can still print.
+      if (any || planHasModelLinework(ctx.model, el, (e) => !ctx.body(e.id))) return;
       ctx.emit({
         rule: "view-shows-nothing",
         severity: "warning",
@@ -125,21 +132,34 @@ export const documentRules: readonly RuleDef[] = [
     version: 1,
     pack: "documents",
     severity: "warning",
-    title: "A schedule placed on a sheet with no rows",
+    title: "A schedule placed on a sheet with no rows, or one that couldn't be checked",
     scope: "document",
     kinds: ["view"],
+    // Forms print their template regardless of row count. A placed schedule with a
+    // missing definition, on the other hand, needs a visible failure.
+    documentTarget: (model, el) => el.kind === "view" && !el.deleted && el.viewType === "schedule"
+      && !el.props?.formSchedule && el.props?.scheduleV2?.presentation?.kind !== "form"
+      && viewPlacement(documentIndex(model), el.id) !== undefined,
     run: (ctx, el) => {
-      if (el.kind !== "view" || el.deleted || el.viewType !== "schedule" || !el.props?.schedule) return;
-      if (placedViewports(ctx.model, el.id).length === 0) return;
-      let rows: number;
+      if (el.kind !== "view") return;
+      let placeholder: string | null;
       try {
-        rows = evaluateSchedule(ctx.model, el.props.schedule).rows.length;
+        const v2 = el.props?.scheduleV2;
+        const v1 = el.props?.schedule;
+        if (v2) {
+          if (v2.presentation?.kind !== "list") throw new Error("Missing list presentation");
+          if (openScheduleWithFallback(ctx.model, v2, { viewId: el.id, revision: Number(ctx.model.revision) }).rows().rowKeys.length) return;
+          placeholder = scheduleEmptyRow(v2.display.emptyText);
+        } else {
+          if (!v1) throw new Error("Missing schedule definition");
+          if (evaluateSchedule(ctx.model, v1, el.props).rows.length) return;
+          placeholder = scheduleEmptyRow(v1.emptyText);
+        }
       } catch (err) {
         console.error("[bim-lint] a schedule could not be evaluated", { viewId: el.id, err });
+        emitNotChecked(ctx, "empty-schedule-on-sheet", el.id, `Schedule ${clip(el.name || el.id, 60)} not checked for rows`, err);
         return;
       }
-      if (rows > 0) return;
-      const placeholder = scheduleEmptyRow(el.props.schedule.emptyText);
       ctx.emit({ rule: "empty-schedule-on-sheet", severity: "warning", elementIds: [el.id], at: noAt(), message: clip(`Schedule ${el.name} is on a sheet with no rows (it prints ${placeholder ?? "headings only"})`), fix: { tool: "bim_schedule_define", hint: "check its category and filters, or take it off the sheet" } });
     },
   },
@@ -148,19 +168,20 @@ export const documentRules: readonly RuleDef[] = [
     version: 1,
     pack: "documents",
     severity: "warning",
-    title: "A sheet field is set but the title block doesn't print it, or it prints the model id",
+    title: "A sheet field is set but the title block doesn't print it, or it prints the model id, or the title block couldn't be checked",
     scope: "document",
     kinds: ["sheet"],
     run: (ctx, el) => {
       if (el.kind !== "sheet" || el.deleted) return;
       const fields = el.props?.fields ?? {};
       const set = Object.entries(fields).filter(([, v]) => typeof v === "string" && v.trim() !== "");
-      const projectName = ctx.projectName ?? ctx.model.modelId;
+      const projectName = ctx.projectName ?? "";
       let texts: string[];
       try {
         texts = sheetTexts(ctx.model, el, projectName);
       } catch (err) {
         console.error("[bim-lint] a sheet's title block could not be drawn", { sheetId: el.id, err });
+        emitNotChecked(ctx, "title-field-not-printing", el.id, `Sheet ${clip(el.number || el.id, 60)}'s title block not checked`, err);
         return;
       }
       const printed = (v: string) => texts.some((t) => t.includes(v.toUpperCase().trim()));
@@ -216,16 +237,17 @@ export const documentRules: readonly RuleDef[] = [
     version: 1,
     pack: "documents",
     severity: "warning",
-    title: "Printed labels on a sheet land on top of each other",
+    title: "Printed labels on a sheet land on top of each other, or the sheet couldn't be checked",
     scope: "document",
     kinds: ["sheet"],
     run: (ctx, el) => {
       if (el.kind !== "sheet" || el.deleted) return;
       let proof: ReturnType<typeof sheetProof>;
       try {
-        proof = sheetProof(ctx.model, el.id, { projectName: ctx.projectName ?? ctx.model.modelId, labelsOnly: true });
+        proof = sheetProof(ctx.model, el.id, { projectName: ctx.projectName ?? "", labelsOnly: true });
       } catch (err) {
         console.error("[bim-lint] a sheet could not be proofed for label collisions", { sheetId: el.id, err });
+        emitNotChecked(ctx, "labels-collide-on-sheet", el.id, `Sheet ${clip(el.number || el.id, 60)} not checked for label collisions`, err);
         return;
       }
       const hits = proof.findings.filter((f) => f.kind === "collision");
@@ -234,11 +256,11 @@ export const documentRules: readonly RuleDef[] = [
       const shown = [...hits.filter((f) => !f.dense), ...hits.filter((f) => f.dense)];
       const dense = proof.views.filter((v) => v.dense).map((v) => v.viewId);
       const first = shown.slice(0, 2).map((f) => `${f.message.replace(/^estimated boxes of /, "").replace(/ collide:.*$/, "")} at ${Math.round(f.at.x)}, ${Math.round(f.at.y)} mm`);
-      const ids = [...new Set([el.id, ...shown.flatMap((f) => f.ids)])].slice(0, 12);
+      const labels = [...new Set(shown.flatMap((f) => f.ids))].filter((id) => id !== el.id);
       ctx.emit({
         rule: "labels-collide-on-sheet",
         severity: "warning",
-        elementIds: ids,
+        ...firstOf(labels, 11, [el.id]),
         at: noAt(),
         message: clip(`Sheet ${el.number}: ${proof.crowdedLabels} labels in ${hits.length} collisions (estimated text boxes)${dense.length > 0 ? `, ${dense.length} dense view${dense.length === 1 ? "" : "s"} (${dense.join(", ")})` : ""}; ${first.join("; ")}`),
         fix: { tool: "bim_run_script", hint: "move the tags apart, or place the view at a larger scale" },
@@ -280,6 +302,105 @@ export const documentRules: readonly RuleDef[] = [
         message: clip(stale.message),
         fix: { tool: "bim_run_script", hint: "review the linked detail and update lastReviewedRevision once verified" },
       });
+    },
+  },
+  {
+    id: "annotation-lost-anchor",
+    version: 1,
+    pack: "documents",
+    severity: "warning",
+    title: "A dimension that stopped following its element, a tag in a section or elevation that shows none of it, or a note, tag or dimension on a 3D view whose element was deleted or is not drawn there",
+    scope: "document",
+    kinds: ["view"],
+    run: (ctx, el: BimElement) => {
+      if (el.kind !== "view" || el.deleted) return;
+      const items = (documentIndex(ctx.model).itemsByOwner.get(el.id) ?? []).filter((it) => !it.deleted);
+      if (items.length === 0) return;
+      if (el.viewType !== "three_d") {
+        for (const item of items) {
+          if (!item.dim?.refs?.some(Boolean)) continue;
+          const { orphaned, missingLinked = [] } = dimensionPoints(ctx.model, el, item);
+          for (const i of orphaned) {
+            const ref = item.dim.refs[i];
+            // An unloaded linked model has its own message.
+            if (!ref || missingLinked.some((m) => m.index === i)) continue;
+            const target = ctx.model.elements[ref.elementId];
+            const name = target ? elementName(ctx.model.elements, target) || ref.elementId : ref.elementId;
+            const gone = !target || ("deleted" in target && target.deleted === true);
+            ctx.emit({
+              rule: "annotation-lost-anchor",
+              severity: "warning",
+              elementIds: gone ? [item.id, el.id] : [item.id, el.id, ref.elementId],
+              at: noAt(),
+              message: clip(`A dimension on ${el.name} no longer follows the model at one end, so it can be wrong: ${gone ? `${name}, which it follows, was deleted` : `${name} has no "${ref.anchor}" to follow there`}`),
+              fix: { tool: "bim_run_script", hint: "check what the dimension should measure, then delete it and add it again on points the elements have" },
+            });
+          }
+        }
+        for (const item of tagsWithoutLeaderEnd(ctx.model, el)) {
+          const target = item.tag && ctx.model.elements[item.tag.elementId];
+          if (!target) continue;
+          ctx.emit({
+            rule: "annotation-lost-anchor",
+            severity: "warning",
+            elementIds: [item.id, el.id, target.id],
+            at: noAt(),
+            message: clip(`A tag on ${el.name} prints without its leader: the view shows none of ${elementName(ctx.model.elements, target) || target.id}, which it points at`),
+            fix: { tool: "bim_run_script", hint: "widen the view's crop or depth so it shows the element, or delete the tag or turn its leader off" },
+          });
+        }
+        return;
+      }
+      if (!el.props?.camera3d) return;
+      const shows = view3dShows(ctx.model, el);
+      const what = (shape: string) => (shape === "text" ? "note" : shape);
+      const named = (ids: readonly string[]) =>
+        ids
+          .map((id) => {
+            const e = ctx.model.elements[id];
+            return e ? elementName(ctx.model.elements, e) || id : id;
+          })
+          .join(", ");
+      for (const item of items) {
+        const state = annotation3dState(ctx.model, el, item, shows);
+        if (state.state === "ok") continue;
+        const why =
+          state.state === "orphaned"
+            ? `${named(state.elementIds)}, which it points at, was deleted`
+            : state.state === "hidden"
+              ? `the view does not draw ${named(state.elementIds)}, which it points at`
+              : "it no longer reads true there (perspective, or it runs at the viewer)";
+        ctx.emit({
+          rule: "annotation-lost-anchor",
+          severity: "warning",
+          elementIds: [item.id, el.id, ...(state.state === "hidden" ? state.elementIds : [])],
+          at: noAt(),
+          message: clip(`A ${what(item.shape)} on 3D view ${el.name} does not print: ${why}`),
+          fix: { tool: "bim_run_script", hint: state.state === "hidden" ? "show the element in the view (it may be hidden, filtered out or outside the crop box), or delete the annotation" : "delete the annotation, or add it again on what replaced the element" },
+        });
+      }
+    },
+  },
+  {
+    id: "annotation-leader-unresolved",
+    version: 1,
+    pack: "documents",
+    severity: "error",
+    title: "A note leader in a plan, section, elevation or detail whose element or drawing item was deleted, or that the view can't place",
+    scope: "document",
+    kinds: ["view"],
+    run: (ctx, el: BimElement) => {
+      if (el.kind !== "view" || el.deleted || el.viewType === "three_d") return;
+      for (const problem of annotationReferenceProblems(ctx.model, el)) {
+        ctx.emit({
+          rule: "annotation-leader-unresolved",
+          severity: "error",
+          elementIds: [problem.itemId, el.id, problem.elementId],
+          at: noAt(),
+          message: clip(`${problem.message} The sheet that shows ${el.name} can't be printed or issued until this is repaired.`),
+          fix: { tool: "bim_run_script", hint: "point the leader at something that exists, detach it on purpose with drafting.detachReferences, or delete the note" },
+        });
+      }
     },
   },
 ];

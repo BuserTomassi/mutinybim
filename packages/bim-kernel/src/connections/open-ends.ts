@@ -1,4 +1,5 @@
 import { loadPointsOfPart } from "../load-points/model";
+import { endMarkedOpen } from "./open-end-values";
 import { endHasLoadPoint } from "../load-points/walk-loads";
 import { intakeOf } from "../part-model/intake-hood";
 import { resolveConnectors, type ConnectorDispositionStatus } from "../parts";
@@ -117,8 +118,13 @@ export function partOpenConnectors(
   return out;
 }
 
-/** Open ends on one routed run segment or fitting. */
-export function runOpenEnds(elements: Elements, el: RunSegment | RunFitting): OpenEnd[] {
+/**
+ * Open ends on one routed run segment or fitting. A pipe end marked open as
+ * designed (`kernel.open_end_*`, an indirect waste or condensate line over its
+ * receptor) is left out, as an intentional part connector is, unless
+ * `includeIntentional` is set; then it comes back with its `disposition`.
+ */
+export function runOpenEnds(elements: Elements, el: RunSegment | RunFitting, options: { readonly includeIntentional?: boolean } = {}): OpenEnd[] {
   if (el.kind === "run_fitting" && (el.fittingType === "cap" || orphanedFittingReason(elements, el) !== null)) return [];
   const system = elements[el.systemId];
   const systemKind = system?.kind === "mep_system" ? system.systemKind : null;
@@ -131,6 +137,8 @@ export function runOpenEnds(elements: Elements, el: RunSegment | RunFitting): Op
   const out: OpenEnd[] = [];
   for (const p of ports) {
     if (p.link || endHasLoadPoint(elements, el.id, p.id)) continue;
+    const marked = el.kind === "run_segment" && (p.id === "start" || p.id === "end") ? endMarkedOpen(el.values, p.id, systemKind, el.domain) : null;
+    if (marked && options.includeIntentional !== true) continue;
     out.push({
       kind: "run_end",
       elementId: el.id,
@@ -141,10 +149,22 @@ export function runOpenEnds(elements: Elements, el: RunSegment | RunFitting): Op
       systemKind,
       levelId: el.levelId,
       at: { x: p.position.x, y: p.position.y, z: p.position.z + elev },
-      disposition: null,
+      disposition: marked ? { status: marked.status, source: "instance", ...(marked.reason ? { reason: marked.reason } : {}) } : null,
     });
   }
   return out;
+}
+
+/**
+ * Whether this one end of a run is open the way `checks.openEnds` counts it:
+ * no link, no load point on it, not a cap, and not on a fitting that is
+ * itself orphaned. A delete's and a batch's "left open" words use this, so
+ * the summary and the read-back can't disagree.
+ */
+export function runEndIsOpen(elements: Elements, ref: { readonly elementId: ElementId; readonly port: string }): boolean {
+  const el = elements[ref.elementId];
+  if (el?.kind !== "run_segment" && el?.kind !== "run_fitting") return false;
+  return runOpenEnds(elements, el).some((e) => e.port === ref.port);
 }
 
 /** Unified query for open run ends and unconnected part connectors across a model. */
@@ -159,12 +179,12 @@ export function openEndsOf(elements: Elements, filter: OpenEndsFilter = {}): Ope
     for (const seg of elementsOfKind(elements, "run_segment")) {
       if (idSet && !idSet.has(seg.id)) continue;
       if (domainSet && !domainSet.has(seg.domain)) continue;
-      out.push(...runOpenEnds(elements, seg));
+      out.push(...runOpenEnds(elements, seg, { includeIntentional: filter.includeIntentional === true }));
     }
     for (const fit of elementsOfKind(elements, "run_fitting")) {
       if (idSet && !idSet.has(fit.id)) continue;
       if (domainSet && !domainSet.has(fit.domain)) continue;
-      out.push(...runOpenEnds(elements, fit));
+      out.push(...runOpenEnds(elements, fit, { includeIntentional: filter.includeIntentional === true }));
     }
   }
   if (wantParts) {

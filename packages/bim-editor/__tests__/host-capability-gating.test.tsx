@@ -16,7 +16,7 @@ import { CodesOfRecordDialog, tellSignersAfterCodeSaved } from '../src/editor/co
 /**
  * #798, #799, #801: a host that doesn't serve Export IFC or Print set shows those commands disabled with the
  * reason before anyone presses them, and saving a code of record where the host keeps no approvals shows the
- * save, never a red "not available here".
+ * save and that nobody was notified, never a red "not available here".
  */
 
 const AUTHORITY = 'ws://127.0.0.1:3095/sync'
@@ -135,6 +135,19 @@ beforeAll(() => {
 })
 
 describe('host capability gating (#798, #799)', () => {
+  it('shows the current lettering choice and asks for its inverse only when available', () => {
+    const setPrintCapitals = jest.fn()
+    const find = (ctx: Partial<BuildingModelRibbonContext>) => findCommand(buildingModelRibbon(ribbonCtx(ctx)), 'print-capitals')
+    expect(find({}).disabledReason).toBeTruthy()
+    for (const printCapitals of [false, true]) {
+      const action = find({ printCapitals, setPrintCapitals })
+      expect(action.pressed).toBe(printCapitals)
+      expect(action.disabledReason).toBeNull()
+      action.run?.()
+      expect(setPrintCapitals).toHaveBeenLastCalledWith(!printCapitals)
+    }
+  })
+
   it('the standalone host without IFC export or set printing gives a reason for each; a host that serves them gives none', () => {
     const bare = createLocalEditorHost({ authorityUrl: AUTHORITY })
     expect(bare.data.ifcExport).toBeUndefined()
@@ -142,6 +155,13 @@ describe('host capability gating (#798, #799)', () => {
     expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Export IFC: not available here, because this computer/)
     expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).toContain('documents.exportModel')
     expect(drawingSetsUnavailableReason(bare.data, bare.capabilities)).toMatch(/^Printing and issuing sets: not available here, because this computer/)
+
+    // Connecting an AI doesn't enable a missing print or export service.
+    expect(bare.capabilities?.connectHint).toBeNull()
+    expect(ifcExportUnavailableReason(bare.data, bare.capabilities)).not.toMatch(/Connect it in|open this model/i)
+    expect(drawingSetsUnavailableReason(bare.data, bare.capabilities)).toBe("Printing and issuing sets: not available here, because this computer doesn't provide it.")
+    const hinted = createLocalEditorHost({ authorityUrl: AUTHORITY, connectHint: 'Settings › Integrations' })
+    expect(ifcExportUnavailableReason(hinted.data, hinted.capabilities)).toContain('Connect it in Settings › Integrations.')
 
     const printing = createLocalEditorHost({ authorityUrl: AUTHORITY, drawingSets: stubDrawingSets() })
     expect(drawingSetsUnavailableReason(printing.data, printing.capabilities)).toBeNull()
@@ -196,7 +216,7 @@ describe('saving a code of record (#801)', () => {
     fireEvent.change(document.getElementById('codes-instrument')!, { target: { value: 'IBC' } })
     fireEvent.change(document.getElementById('codes-edition')!, { target: { value: '2021' } })
     fireEvent.click(screen.getByTestId('codes-save'))
-    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(await screen.findByText(/^Saved\. Nobody was notified, because no record is kept here/)).toBeInTheDocument()
     expect(submit).toHaveBeenCalledTimes(1)
     expect(screen.queryByText(/not available here/)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
@@ -226,7 +246,7 @@ describe('saving a code of record (#801)', () => {
     expect(port.record).not.toHaveBeenCalled()
   })
 
-  it('says plain "Saved." without asking a host that keeps no approvals', async () => {
-    await expect(tellSignersAfterCodeSaved(undefined, { projectId: 'p', modelId: 'm', before: [], after: [], current: {} as never })).resolves.toBe('Saved.')
+  it('says nobody was notified, and why, where the host keeps no approvals', async () => {
+    await expect(tellSignersAfterCodeSaved(undefined, { projectId: 'p', modelId: 'm', before: [], after: [], current: {} as never })).resolves.toBe('Saved. Nobody was notified, because no record is kept here of which code each approval was checked against.')
   })
 })

@@ -10,6 +10,7 @@
 import { unitAllowed } from "@permitzip/bim-units";
 import {
   fieldPaths,
+  hasFieldSource,
   asElementId,
   buildClassIndex,
   commandSchema,
@@ -50,8 +51,11 @@ describe("kernel field providers", () => {
 
   it("registers trade fields on the kernel's classes", () => {
     expect(fields.length).toBeGreaterThan(150);
+    expect(registry.field("struct.anchor_assembly", "plate.width")).toMatchObject({
+      source: "provider:struct.anchorage", kind: "length", unit: "mm",
+    });
     expect(new Set(fields.map((f) => f.field.source))).toEqual(
-      new Set(["provider:base.spatial", "provider:mep.electrical", "provider:mep.plumbing", "provider:mep.gas", "provider:mep.mechanical", "provider:placement", "provider:loads", "provider:mep.ventilation", "provider:qto", "provider:pack:architecture", "provider:architecture.building", "provider:pack:electrical", "provider:pack:mechanical", "provider:pack:struct", "provider:struct.members", "provider:pack:civil", "provider:civil.site", expect.stringMatching(/^provider:base:/)]),
+      new Set(["provider:base.spatial", "provider:mep.electrical", "provider:mep.plumbing", "provider:mep.gas", "provider:mep.mechanical", "provider:mechanical.control_points", "provider:mechanical.sequence", "provider:mechanical.clearance", "provider:placement", "provider:loads", "provider:sheets", "provider:mep.ventilation", "provider:qto", "provider:asset", "provider:pack:architecture", "provider:architecture.building", "provider:pack:electrical", "provider:pack:mechanical", "provider:pack:struct", "provider:struct.members", "provider:struct.anchorage", "provider:struct.cfs_deck", "provider:struct.masonry_lintels", "provider:pack:civil", "provider:civil.site", "provider:pack:plumbing_gas", "provider:use", expect.stringMatching(/^provider:base:/)]),
     );
   });
 
@@ -101,7 +105,7 @@ describe("kernel field providers", () => {
   });
 
   it("registers the whole tag vocabulary of the shared resolver", () => {
-    const on: Readonly<Record<FieldPathInfo["on"], string>> = {
+    const on: Readonly<Record<Exclude<FieldPathInfo["on"], "class" | "record">, string>> = {
       any: "mep.mechanical_equipment",
       device: "mep.electrical_device",
       panel: "mep.electrical_equipment",
@@ -110,7 +114,18 @@ describe("kernel field providers", () => {
       load_point: "mep.load_point",
       pipe: "mep.pipe",
     };
-    const missing = fieldPaths().filter((p) => p.path !== "type_name" && !registry.field(on[p.on], p.path)).map((p) => `${p.path} on ${on[p.on]}`);
+    const records = fieldPaths().filter((p) => p.on === "record");
+    expect(records.map((p) => p.path)).toEqual(["record.label", "record.status", "record.date", "record.by", "record.text", "record.answer"]);
+    const missing = fieldPaths().flatMap((p) => {
+      if (p.on === "record") {
+        const expected = p.path === "record.answer" ? ["question"] : ["question", "determination", "finding_disposition"];
+        return expected.filter((kind) => !p.kinds.includes(kind)).map((kind) => `${p.path} on ${kind}`);
+      }
+      if (p.path === "type_name") return [];
+      const classes = p.on === "class" ? p.classes : [on[p.on]];
+      const source = p.on === "class" ? p.sourcePath ?? p.path : p.path;
+      return classes.filter((id) => !hasFieldSource(registry, id, source)).map((id) => `${p.path} on ${id}`);
+    });
     expect(missing).toEqual([]);
     expect(registry.field("mep.mechanical_equipment", "type_name")?.source).toMatch(/^provider:base:/);
   });
@@ -194,6 +209,14 @@ describe("base fields on a class a library adds", () => {
     // The second head is outside the room's outline.
     expect(read("sp2", "room")).toBeNull();
     expect(registry.field("fp.sprinkler_head", "mark")?.writer).toEqual({ kind: "command", command: "set_parameters", argument: "mark" });
+  });
+
+  it("reads a library element's model group by stable ID and honors the General fallback", () => {
+    const field = registry.field("fp.sprinkler_head", "group_id");
+    const sp = head("sp1", "SP-1", 5 * FT);
+    expect(field?.read?.(sp, { elements })).toBe("grp-general");
+    expect(field?.read?.({ ...sp, groupId: "grp-new" }, { elements })).toBe("grp-new");
+    expect(field?.read?.({ ...sp, groupId: "removed" }, { elements })).toBe("grp-general");
   });
 
   it("walks to the room and the level as relationships", () => {

@@ -2,21 +2,30 @@ import type { NoteParagraph } from "../annotation/rich-text";
 import type { DrawingItem } from "../documents";
 import { asElementId, type BimElement, type ElementId, type Vec2, type ViewElement } from "../types";
 import {
+  diagramStroke,
   oneLineArcPoints,
   oneLineCirclePoints,
   layoutOneLine,
+  measureOneLineText,
+  ONE_LINE_MASK_PAD_MM,
   ONE_LINE_TEXT_MM,
+  oneLineMaskWidth,
   oneLineItemsExtent,
   oneLineTextHeight,
   oneLineTextWidth,
   ovalOutline,
+  type DiagramFill,
   type OneLineItem,
   type OneLineLayout,
   type OneLineNode,
   type OneLineSpec,
+  type OneLineTextLine,
 } from "../layout/one-line";
 import type { DiagramDefinition, DiagramHints, DiagramSection } from "./definition";
-import { DIAGRAM_GRAPH_POINT, diagramNodes, type DiagramGraph, type DiagramGraphDef, type DiagramNode, type DiagramWarning } from "./graph";
+import { DIAGRAM_GRAPH_POINT, diagramNodes, type DiagramBuildContext, type DiagramGraph, type DiagramGraphDef, type DiagramNode, type DiagramWarning } from "./graph";
+import type { UnitSystem } from "../display-units";
+import { partGeometryEpoch } from "../part-model/mesh-provider";
+import { geometryAt } from "../math/geometry-index";
 import { activePackSet } from "../packs/scope";
 import { firstPartyStoredOwner } from "../packs/first-party/manifests";
 import { packNotLoadedMessage } from "../packs/set";
@@ -327,6 +336,8 @@ function sectionsFor(roots: readonly DiagramNode[], hints: DiagramHints): Diagra
 interface SectionCap {
   readonly entries: OneLineLayout["entries"];
   readonly orientation: "vertical" | "horizontal" | null;
+  /** Print each box's label along its top (a riser's lines all leave from under its boxes). */
+  readonly labelOnTop: boolean;
 }
 
 function drawSections(items: OneLineItem[], sections: readonly DiagramSection[], layoutItems: number, ranges: OneLineLayout["ranges"], cap: SectionCap): void {
@@ -341,14 +352,22 @@ function drawSections(items: OneLineItem[], sections: readonly DiagramSection[],
       if (b && box) box = { min: { x: Math.min(box.min.x, b.min.x), y: Math.min(box.min.y, b.min.y) }, max: { x: Math.max(box.max.x, b.max.x), y: Math.max(box.max.y, b.max.y) } };
     }
     if (!box) continue;
-    let min = round({ x: box.min.x - SECTION_PAD, y: box.min.y - SECTION_PAD });
-    let max = round({ x: box.max.x + SECTION_PAD, y: box.max.y + SECTION_PAD });
+    // A riser's columns stand close: a wider margin would run through the next one's ratings.
+    const side = cap.labelOnTop ? 2 : SECTION_PAD;
+    let min = round({ x: box.min.x - side, y: box.min.y - SECTION_PAD });
+    let max = round({ x: box.max.x + side, y: box.max.y + SECTION_PAD * (cap.labelOnTop ? 1.5 : 1) });
+    if (cap.labelOnTop) {
+      // A feed's label hangs under the box it serves: take it in, and stop short of the lines below it.
+      const feeds = new Set(s.elementIds.map((id) => `${id}#feed`));
+      const labels = items.slice(0, layoutItems).filter((it) => (it.shape === "text" || it.shape === "oval") && feeds.has(it.nodeId));
+      if (labels.length > 0) min = { x: min.x, y: Math.min(min.y, round({ x: 0, y: oneLineItemsExtent(labels).min.y - 0.6 }).y) };
+    }
     const entry = s.id.startsWith("service:") ? cap.entries?.[s.id.slice("service:".length)] : undefined;
     if (entry && cap.orientation === "vertical") max = { x: max.x, y: Math.min(max.y, round({ x: 0, y: entry.y - 1.5 }).y) };
     if (entry && cap.orientation === "horizontal") min = { x: Math.max(min.x, round({ x: entry.x + 1.5, y: 0 }).x), y: min.y };
     items.push({ shape: "polyline", points: [min, { x: max.x, y: min.y }, max, { x: min.x, y: max.y }, min], weight: "thin", dashed: true, nodeId: s.id });
-    // The label sits in the box's bottom margin, clear of the equipment and its feeder labels.
-    items.push({ shape: "text", at: round({ x: min.x + 2, y: min.y + SECTION_PAD - 0.6 }), widthMm: Math.max(30, max.x - min.x - 4), lines: [{ text: s.label.toUpperCase(), bold: true }], nodeId: s.id, role: "note" });
+    // The label sits in the box's bottom (or top) margin, clear of the equipment and its feeder labels.
+    items.push({ shape: "text", at: round({ x: min.x + 2, y: cap.labelOnTop ? max.y - 1.5 : min.y + SECTION_PAD - 0.6 }), widthMm: Math.max(30, max.x - min.x - 4), lines: [{ text: s.label.toUpperCase(), bold: true }], nodeId: s.id, role: "note" });
   }
 }
 
@@ -538,7 +557,7 @@ export function applyTextOffsets(
       pt = { x: sx, y: sy };
       if (!g.closed) {
         for (let k = 0; k + 1 < g.points.length; k++) {
-          pushSeg(g.nodeId, g.points[k]!, g.points[k + 1]!);
+          pushSeg(g.nodeId, geometryAt(g.points, k), geometryAt(g.points, k + 1));
         }
       }
     } else if (g.shape === "component") pt = g.at;
@@ -626,11 +645,11 @@ export function applyTextOffsets(
     if (!off || !isMoved) {
       // Unmoved callout that already has a built-in layout leader: expose its elbow & anchor for direct dragging.
       if (builtInPts) {
-        const startPt = builtInPts[0]!;
-        const endPt = builtInPts[builtInPts.length - 1]!;
+        const startPt = geometryAt(builtInPts, 0);
+        const endPt = geometryAt(builtInPts, builtInPts.length - 1);
         const elbowPt =
           builtInPts.length >= 3
-            ? builtInPts[Math.floor(builtInPts.length / 2)]!
+            ? geometryAt(builtInPts, Math.floor(builtInPts.length / 2))
             : round({ x: (startPt.x + endPt.x) / 2, y: (startPt.y + endPt.y) / 2 });
         textEntry.leader = {
           start: startPt,
@@ -670,7 +689,7 @@ export function applyTextOffsets(
       }
     } else if (builtInPts) {
       // Preserve the exact pipe/equipment attachment point from the built-in layout leader.
-      to = round(builtInPts[builtInPts.length - 1]!);
+      to = round(geometryAt(builtInPts, builtInPts.length - 1));
     } else if (hostSegments && hostSegments.length > 0) {
       // Snap cleanly to the nearest point along the host pipe segment!
       to = snapPointToSegments(hostSegments, thereCentre) ?? round(anchorFor(it.nodeId, homeCentre));
@@ -700,10 +719,11 @@ export function applyTextOffsets(
   if (replacedBuiltInLeaderIndices.size > 0) {
     const indexMap = new Map<number, number>();
     let write = 0;
-    for (let read = 0; read < items.length; read++) {
+    // Each item moves to its own index or an earlier one, so the walk never reads a slot it has overwritten.
+    for (const [read, item] of items.entries()) {
       if (replacedBuiltInLeaderIndices.has(read)) continue;
       indexMap.set(read, write);
-      if (write !== read) items[write] = items[read]!;
+      items[write] = item;
       write += 1;
     }
     items.length = write;
@@ -726,8 +746,8 @@ export function applyTextOffsets(
 function drawBoxes(items: OneLineItem[]): void {
   const labels = items.filter((i): i is Extract<OneLineItem, { shape: "text" }> => i.shape === "text" && i.role === "equipment");
   for (const t of labels) {
-    const w = oneLineTextWidth(t.lines, t.widthMm) + 3;
-    const h = oneLineTextHeight(t.lines, t.widthMm) + 1;
+    const w = oneLineTextWidth(t.lines, t.widthMm, t.textSizeMm) + 3;
+    const h = oneLineTextHeight(t.lines, t.widthMm, t.textSizeMm) + 1;
     const min = round({ x: t.at.x - 1.5, y: t.at.y - h });
     const max = round({ x: t.at.x - 1.5 + w, y: t.at.y + 1 });
     const d = { x: DEPTH, y: DEPTH };
@@ -737,21 +757,28 @@ function drawBoxes(items: OneLineItem[]): void {
   }
 }
 
+/** From a text block to the first warning under it, and the least room one warning takes. */
+const WARNING_GAP_MM = 2;
+const WARNING_ROW_MM = 5;
+/** A warning's words, inside the width the layout gave the text block, so they wrap instead of running over the next line. */
+const warningWidth = (blockWidthMm: number) => Math.max(20, blockWidthMm - 6);
+const warningLines = (w: DiagramWarning, blockWidthMm: number): OneLineTextLine[] => measureOneLineText([{ text: `! ${w.short}`, bold: true }], warningWidth(blockWidthMm));
+const warningHeight = (w: DiagramWarning, blockWidthMm: number) => Math.max(WARNING_ROW_MM, oneLineTextHeight(warningLines(w, blockWidthMm), warningWidth(blockWidthMm)));
+
 /** A warning triangle and its words under the equipment's text block. */
 function drawWarnings(items: OneLineItem[], warnings: readonly DiagramWarning[]): void {
   const blockOf = new Map<string, Extract<OneLineItem, { shape: "text" }>>();
   for (const i of items) if (i.shape === "text" && i.role === "equipment" && !blockOf.has(i.nodeId)) blockOf.set(i.nodeId, i);
-  const count = new Map<string, number>();
+  const used = new Map<string, number>();
   for (const w of warnings) {
     const t = blockOf.get(w.elementId);
     if (!t) continue;
-    const k = count.get(w.elementId) ?? 0;
-    count.set(w.elementId, k + 1);
-    const top = t.at.y - oneLineTextHeight(t.lines, t.widthMm) - 2 - k * 5;
+    const above = used.get(w.elementId) ?? 0;
+    used.set(w.elementId, above + warningHeight(w, t.widthMm));
+    const top = t.at.y - oneLineTextHeight(t.lines, t.widthMm, t.textSizeMm) - WARNING_GAP_MM - above;
     const a = round({ x: t.at.x, y: top - 3.2 });
     items.push({ shape: "polyline", points: [a, { x: a.x + 3.6, y: a.y }, { x: a.x + 1.8, y: a.y + 3.2 }, a].map(round), weight: "medium", nodeId: `warning:${w.elementId}` });
-    // Inside the width the layout gave the text block, so it wraps instead of running over the next line.
-    items.push({ shape: "text", at: round({ x: t.at.x + 4.5, y: top }), widthMm: Math.max(20, t.widthMm - 6), lines: [{ text: `! ${w.short}`, bold: true }], nodeId: `warning:${w.elementId}`, role: "note" });
+    items.push({ shape: "text", at: round({ x: t.at.x + 4.5, y: top }), widthMm: warningWidth(t.widthMm), lines: warningLines(w, t.widthMm), nodeId: `warning:${w.elementId}`, role: "note" });
   }
 }
 
@@ -759,8 +786,10 @@ function itemId(viewId: string, i: number): ElementId {
   return asElementId(`${viewId}~dg~${i}`);
 }
 
-type NodeVisual = { readonly tone?: "ink" | "halftone"; readonly dashed?: boolean };
+type NodeVisual = Pick<DiagramNode, "tone" | "pattern" | "dashed">;
 const HALFTONE_TEXT_COLOR = "#7f7f7f";
+
+const regionFill = (fill: DiagramFill): NonNullable<DrawingItem["fill"]> => ({ pattern: "solid", ...(fill === "mask" ? { masking: true } : fill === "black" ? { grey: 0 } : {}) });
 
 function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisuals?: ReadonlyMap<string, NodeVisual>): DrawingItem[] {
   const base = (i: number) => ({ id: itemId(viewId, i), version: 0, authoredRev: {}, kind: "drawing_item" as const, ownerId: asElementId(viewId) });
@@ -776,7 +805,8 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
   for (const item of items) {
     const vis = nodeVisuals?.get(item.nodeId);
     const tone = vis?.tone === "halftone" ? ("halftone" as const) : undefined;
-    const isDashed = (item.shape === "line" || item.shape === "polyline" || item.shape === "circle" || item.shape === "arc" ? item.dashed : false) || vis?.dashed === true;
+    const stroke = diagramStroke(item, vis?.pattern ?? (vis?.dashed ? "dashed" : undefined));
+    const style = tone ? { ...stroke, tone } : stroke;
     switch (item.shape) {
       case "component":
         out.push({
@@ -784,7 +814,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
           shape: "component",
           points: [item.at],
           component: { symbolId: item.symbolId, widthMm: item.widthMm, heightMm: item.heightMm, ...(item.rotationDeg ? { rotationDeg: item.rotationDeg } : {}) },
-          ...(tone || isDashed ? { lineStyle: { ...(tone ? { tone } : {}), ...(isDashed ? { pattern: "dashed" as const } : {}) } } : {}),
+          ...(tone || stroke.pattern ? { lineStyle: style } : {}),
         });
         break;
       case "line":
@@ -792,7 +822,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
           ...base(n++),
           shape: "line",
           points: [...item.points],
-          lineStyle: { weight: item.weight, ...(isDashed ? { pattern: "dashed" as const } : {}), ...(tone ? { tone } : {}) },
+          lineStyle: { weight: item.weight, ...style },
         });
         break;
       case "polyline":
@@ -801,14 +831,14 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
             ...base(n++),
             shape: "region",
             points: [...item.points],
-            fill: { pattern: "solid", ...(item.fill === "mask" ? { masking: true } : {}) },
+            fill: regionFill(item.fill),
           });
         }
         out.push({
           ...base(n++),
           shape: "polyline",
           points: [...item.points],
-          lineStyle: { weight: item.weight, ...(isDashed ? { pattern: "dashed" as const } : {}), ...(tone ? { tone } : {}), ...(item.endDot ? { endDot: true } : {}) },
+          lineStyle: { weight: item.weight, ...style, ...(item.endDot ? { endDot: true } : {}) },
           ...(item.closed ? { closed: true } : {}),
         });
         break;
@@ -819,7 +849,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
             ...base(n++),
             shape: "region",
             points: pts,
-            fill: { pattern: "solid", ...(item.fill === "mask" ? { masking: true } : {}) },
+            fill: regionFill(item.fill),
           });
         }
         out.push({
@@ -827,7 +857,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
           shape: "polyline",
           points: pts,
           closed: true,
-          lineStyle: { weight: item.weight, ...(isDashed ? { pattern: "dashed" as const } : {}), ...(tone ? { tone } : {}) },
+          lineStyle: { weight: item.weight, ...style },
         });
         break;
       }
@@ -836,22 +866,21 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
           ...base(n++),
           shape: "polyline",
           points: oneLineArcPoints(item.center, item.radiusMm, item.startDeg, item.sweepDeg),
-          lineStyle: { weight: item.weight, ...(isDashed ? { pattern: "dashed" as const } : {}), ...(tone ? { tone } : {}) },
+          lineStyle: { weight: item.weight, ...style },
         });
         break;
       case "oval": {
         const pts = ovalOutline(item.center, item.widthMm, item.heightMm);
         if (item.mask) out.push({ ...base(n++), shape: "region", points: pts, fill: { pattern: "solid", masking: true } });
-        out.push({ ...base(n++), shape: "polyline", points: pts, closed: true, lineStyle: { weight: "thin", ...(isDashed ? { pattern: "dashed" as const } : {}), ...(tone ? { tone } : {}) } });
+        out.push({ ...base(n++), shape: "polyline", points: pts, closed: true, lineStyle: { weight: "thin", ...style } });
         out.push(note(n++, round({ x: item.center.x - item.widthMm / 2, y: item.center.y + ONE_LINE_TEXT_MM * 0.75 }), item.widthMm, ONE_LINE_TEXT_MM * 0.85, [{ runs: [{ text: item.text, ...(tone ? { color: HALFTONE_TEXT_COLOR } : {}) }], align: "center" }]));
         break;
       }
       case "text": {
         if (item.mask) {
-          const h = oneLineTextHeight(item.lines, item.widthMm);
-          const maxChars = item.lines.reduce((m, l) => Math.max(m, l.text.length), 0);
-          const tightW = Math.min(item.widthMm, Math.max(4, maxChars * ONE_LINE_TEXT_MM * 0.62));
-          const pad = 0.6;
+          const h = oneLineTextHeight(item.lines, item.widthMm, item.textSizeMm);
+          const tightW = oneLineMaskWidth(item.lines, item.widthMm, item.textSizeMm);
+          const pad = ONE_LINE_MASK_PAD_MM;
           const x0 = item.align === "center" ? item.at.x + (item.widthMm - tightW) / 2 - pad : item.at.x - pad;
           const x1 = x0 + tightW + pad * 2;
           const yTop = item.at.y + pad * 0.5;
@@ -863,7 +892,7 @@ function toDrawingItems(viewId: string, items: readonly OneLineItem[], nodeVisua
             fill: { pattern: "solid", masking: true },
           });
         }
-        out.push(note(n++, item.at, item.widthMm, ONE_LINE_TEXT_MM, item.lines.map((l) => ({ runs: [{ text: l.text, ...(l.bold ? { bold: true } : {}), ...(tone ? { color: HALFTONE_TEXT_COLOR } : {}) }], ...(item.align === "center" ? { align: "center" as const } : {}) }))));
+        out.push(note(n++, item.at, item.widthMm, item.textSizeMm ?? ONE_LINE_TEXT_MM, item.lines.map((l) => ({ runs: [{ text: l.text, ...(l.bold ? { bold: true } : {}), ...(tone ? { color: HALFTONE_TEXT_COLOR } : {}) }], ...(item.align === "center" ? { align: "center" as const } : {}) }))));
         break;
       }
     }
@@ -888,18 +917,20 @@ interface Laid {
   readonly pieces: Readonly<Record<string, DiagramPieceRef>>;
   /** False: only the engineer's own section boxes (the row draws one line across services). */
   readonly serviceSections: boolean;
+  /** Section labels print along the top of their boxes. */
+  readonly sectionLabelsOnTop?: true;
 }
 
 function laidFrom(result: DiagramGraphLayoutResult, row: DiagramLayoutRow): Laid {
   return { layout: result, pieces: result.pieces ?? {}, serviceSections: row.serviceSections !== false };
 }
 
-function layoutFor(elements: Elements, def: DiagramDefinition, graph: DiagramGraph, roots: readonly DiagramNode[], viewId: string): Laid | null {
+function layoutFor(elements: Elements, def: DiagramDefinition, graph: DiagramGraph, roots: readonly DiagramNode[], viewId: string, units: UnitSystem): Laid | null {
   if (roots.length === 0) return null;
   const hints = def.hints ?? {};
   const row = layoutRowFor(def.kind);
   if (!isPackRefusal(row) && row.layoutGraph) {
-    const result = row.layoutGraph({ elements, graph, roots, hints });
+    const result = row.layoutGraph({ elements, graph, roots, hints, units });
     if (isPackRefusal(result)) {
       console.error("[bim-kernel/diagrams] the add-on that lays out this diagram kind refused; drawing it empty", { viewId, kind: def.kind, why: result.refused });
       return null;
@@ -922,7 +953,14 @@ function layoutFor(elements: Elements, def: DiagramDefinition, graph: DiagramGra
       serviceSections: true,
     };
   }
-  return { layout: layoutRiser(roots, riserLevels(elements)), pieces: {}, serviceSections: true };
+  const warnings = hints.showWarnings === false ? [] : graph.warnings;
+  const layout = layoutRiser(roots, riserLevels(elements), {
+    ...(hints.compact !== undefined ? { compact: hints.compact } : {}),
+    ...(hints.maxWidthMm !== undefined ? { maxWidthMm: hints.maxWidthMm } : {}),
+    // A warning prints under the name, inside the box.
+    underNameMm: (id, width) => warnings.reduce((sum, w) => (w.elementId === id ? (sum || WARNING_GAP_MM) + warningHeight(w, width) : sum), 0),
+  });
+  return { layout, pieces: {}, serviceSections: true, sectionLabelsOnTop: true };
 }
 
 /** One box per drawn piece (each line and its label on its own), padded so a thin line is easy to click. */
@@ -944,29 +982,38 @@ function pipeBoxes(items: readonly OneLineItem[], pipes: Readonly<Record<string,
   return out;
 }
 
-/** The diagram as drawn now: items, clickable boxes, warnings. Null when the view is not a live diagram. */
-export function evaluateDiagram(elements: Elements, view: Pick<ViewElement, "id" | "props">): DiagramEvaluation | null {
+/**
+ * The diagram as drawn now: items, clickable boxes, warnings. Null when the view is not a live diagram.
+ * `units` is the model's unit system (`unitSystemOf(model)`): every caller passes it, so the editor,
+ * the printed sheet and a script read the same text.
+ */
+export function evaluateDiagram(elements: Elements, view: Pick<ViewElement, "id" | "props">, units: UnitSystem): DiagramEvaluation | null {
   const def = view.props?.diagram;
   if (!def) return null;
   const set = activePackSet();
-  const cache = set.memo("kernel.diagram_graph#evaluations", () => new WeakMap<Elements, Map<string, DiagramEvaluation>>());
+  // A live diagram may project a part before the geometry engine or its files finish loading.
+  // Replace that drawing when the host is ready, keeping only one entry per view and definition.
+  type Cached = { geometry: string; result: DiagramEvaluation };
+  const cache = set.memo("kernel.diagram_graph#evaluations", () => new WeakMap<Elements, Map<string, Cached>>());
   const byView = cache.get(elements);
-  const key = `${view.id}|${JSON.stringify(def)}`;
+  const key = `${units}|${view.id}|${JSON.stringify(def)}`;
+  const geometry = partGeometryEpoch();
   const known = byView?.get(key);
-  if (known) return known;
-  const result = evaluateUncached(elements, view.id, def);
-  if (byView) byView.set(key, result);
-  else cache.set(elements, new Map([[key, result]]));
+  if (known?.geometry === geometry) return known.result;
+  const result = evaluateUncached(elements, view.id, def, units);
+  if (byView) byView.set(key, { geometry, result });
+  else cache.set(elements, new Map([[key, { geometry, result }]]));
   return result;
 }
 
-function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefinition): DiagramEvaluation {
+function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefinition, units: UnitSystem): DiagramEvaluation {
+  const context: DiagramBuildContext = { units };
   const hints = def.hints ?? {};
   const graphDef = graphDefFor(def.kind);
   if (!graphDef) console.error("[bim-kernel/diagrams] no pack in this model's set draws this diagram kind; drawing it empty", { viewId, kind: def.kind, why: missingGraphMessage(def.kind) });
-  const graph = graphDef ? graphDef.build(elements, hints) : EMPTY_GRAPH;
-  const roots = graphDef?.roots ? graphDef.roots(elements, graph, hints) : graph.roots;
-  const laid = layoutFor(elements, def, graph, roots, viewId);
+  const graph = graphDef ? graphDef.build(elements, hints, context) : EMPTY_GRAPH;
+  const roots = graphDef?.roots ? graphDef.roots(elements, graph, hints, context) : graph.roots;
+  const laid = layoutFor(elements, def, graph, roots, viewId, units);
   if (!laid) {
     return { kind: def.kind, items: [], boxes: [], texts: [], warnings: graph.warnings, extent: { min: { x: 0, y: 0 }, max: { x: 0, y: 0 } }, equipment: [], reads: graph.reads };
   }
@@ -974,12 +1021,13 @@ function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefini
   const items = applyPins(layout, roots, hints.pins);
   const laidOut = items.length;
   // A row that draws one line across services (hot water off the heater on the cold line): only the engineer's own boxes.
-  drawSections(items, laid.serviceSections ? sectionsFor(roots, hints) : (hints.sections ?? []), laidOut, layout.ranges, { entries: layout.entries, orientation: def.kind === "one_line" ? (hints.orientation ?? "vertical") : null });
+  drawSections(items, laid.serviceSections ? sectionsFor(roots, hints) : (hints.sections ?? []), laidOut, layout.ranges, { entries: layout.entries, orientation: def.kind === "one_line" ? (hints.orientation ?? "vertical") : null, labelOnTop: laid.sectionLabelsOnTop === true });
   const all = diagramNodes({ roots });
   const nodeElement = new Map(all.flatMap((n) => (n.elementId ? [[n.id, n.elementId] as const] : [])));
   const nodeCenters = new Map<string, Vec2>();
   for (const ln of layout.nodes) {
-    const pin = hints.pins?.[ln.id] ?? (nodeElement.get(ln.id) ? hints.pins?.[nodeElement.get(ln.id)!] : undefined);
+    const elementId = nodeElement.get(ln.id);
+    const pin = hints.pins?.[ln.id] ?? (elementId ? hints.pins?.[elementId] : undefined);
     nodeCenters.set(ln.id, pin ? shift(ln.center, { x: pin.dx, y: pin.dy }) : ln.center);
   }
   // After the sections (a moved label doesn't stretch its service box), before the 3D boxes and warnings (they follow the text).
@@ -989,10 +1037,9 @@ function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefini
   const boxes: DiagramNodeBox[] = [];
   const nodeVisuals = new Map<string, NodeVisual>();
   for (const n of all) {
-    if (n.tone || n.dashed) {
-      const vis: NodeVisual = { ...(n.tone ? { tone: n.tone } : {}), ...(n.dashed ? { dashed: true } : {}) };
-      nodeVisuals.set(n.id, vis);
-      if (n.feed?.linkId) nodeVisuals.set(n.feed.linkId, vis);
+    if (n.tone || n.dashed || n.pattern) {
+      nodeVisuals.set(n.id, n);
+      if (n.feed?.linkId) nodeVisuals.set(n.feed.linkId, n);
     }
     if (!n.elementId) continue;
     const b = boundsOf(items, 0, items.length, new Set([n.id]), moved);
@@ -1016,8 +1063,8 @@ function evaluateUncached(elements: Elements, viewId: string, def: DiagramDefini
 }
 
 /** The drawing items a view shows that come from its live diagram ([] for any other view). */
-export function diagramItemsOf(elements: Elements, view: Pick<ViewElement, "id" | "props">): readonly DrawingItem[] {
-  return evaluateDiagram(elements, view)?.items ?? [];
+export function diagramItemsOf(elements: Elements, view: Pick<ViewElement, "id" | "props">, units: UnitSystem): readonly DrawingItem[] {
+  return evaluateDiagram(elements, view, units)?.items ?? [];
 }
 
 /** The model element at a point in a diagram view (drawing mm), smallest box first; null when none. */

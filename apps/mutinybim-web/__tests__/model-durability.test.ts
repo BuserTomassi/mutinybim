@@ -16,18 +16,24 @@ import path from "node:path";
 import type { Actor, Command } from "@permitzip/bim-kernel";
 import { SyncClient, type CommitOutcome, type ServerMessage, type SyncHub } from "@permitzip/bim-sync";
 import { ModelStore } from "../src/models";
+import { openDb } from "../src/db";
+import { mergeLogin } from "../src/hosted-merges";
 
 const sam: Actor = { id: "sam", name: "Sam", kind: "human" };
 const level = (id: string, elevationMm: number): Command => ({ type: "create_level", levelId: id, name: id, elevationMm });
 
 let dir: string;
 let seq = 0;
+const clients = new Set<SyncClient>();
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), "mutiny-model-durability-"));
 });
 
 afterEach(async () => {
+  // Stop retries from unsaved edits before another test opens a new fixture.
+  for (const client of clients) client.dispose();
+  clients.clear();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -62,6 +68,7 @@ function page(hub: SyncHub, modelId: string, actor: Actor = sam): Page {
     60_000,
     { clientSessionId: `${id}-session`, meter: null, modelId },
   );
+  clients.add(client);
   hub.join(conn, { actorId: actor.id, canWrite: true });
   client.opened();
   // Each handler finishes after delivering its reply. A fixed number of event
@@ -87,7 +94,7 @@ async function onDisk(modelId: string): Promise<number> {
 function heldWriter() {
   let open = true;
   let waiting: (() => void)[] = [];
-  const state = { writes: 0, failing: false };
+  const state = { writes: 0, failing: false, holdAfter: Infinity };
   return {
     state,
     hold: () => (open = false),
@@ -96,12 +103,13 @@ function heldWriter() {
       for (const go of waiting) go();
       waiting = [];
     },
-    write: async (target: string, data: string): Promise<void> => {
+    write: async (target: string, data: readonly Buffer[]): Promise<void> => {
       if (!open) await new Promise<void>((resolve) => waiting.push(resolve));
       state.writes += 1;
       if (state.failing) throw new Error("the disk is full");
       await writeFile(`${target}.tmp`, data);
       await rename(`${target}.tmp`, target);
+      if (state.writes === state.holdAfter) open = false;
     },
   };
 }
@@ -200,6 +208,68 @@ test("a write that fails is tried again; the author is answered when it lands, n
   await store.flush();
 });
 
+test("branch_saved waits for rename and the branch opens immediately after the answer", async () => {
+  const writer = heldWriter();
+  const store = new ModelStore(dir, () => {}, writer.write);
+  const id = "m-create-restart";
+  await store.create(id, "blank");
+  const host = await store.host(id);
+  const main = page(host.main.hub, id);
+  await settle();
+  writer.hold();
+  try {
+    const creating = main.client.request({ type: "branch_create", name: "Proposal" });
+    await settle();
+    expect(main.messages.some(m => m.type === "branch_saved")).toBe(false);
+    expect(await host.registry.list(id)).toHaveLength(0);
+    writer.release();
+    const answer = await creating;
+    if (answer.type !== "branch_saved") throw new Error("Branch not saved");
+    const fresh = await new ModelStore(dir).host(id);
+    expect(await fresh.open(answer.branch.modelId)).not.toBeNull();
+    expect(fresh.registry.pinnedRevisions(id)).toEqual([0]);
+  } finally {
+    writer.release();
+    await store.flush();
+  }
+});
+
+test("exit immediately after rebased reopens one history, registry and pin", async () => {
+  const id = "m-rebase-restart";
+  const writer = heldWriter();
+  const store = new ModelStore(dir, () => {}, writer.write);
+  await store.create(id, "blank");
+  const host = await store.host(id);
+  const main = page(host.main.hub, id);
+  await main.drain();
+  const branch = await host.registry.create({ baseModelId: id, name: "Option", baseRevision: 0, createdBy: sam.id });
+  const served = await host.open(branch.modelId);
+  if (!served) throw new Error("Missing branch");
+  const copy = page(served.hub, branch.modelId);
+  await copy.drain();
+  main.client.submit(level("main-only", 3000));
+  copy.client.submit(level("copy-only", 6000));
+  await Promise.all([main.drain(), copy.drain()]);
+  expect(main.outcomes[0]?.status).toBe("committed");
+  expect(copy.outcomes[0]?.status).toBe("committed");
+  // Stop accepting writes immediately after the next rename. No graceful shutdown or second save.
+  const before = writer.state.writes;
+  writer.state.holdAfter = before + 1;
+  try {
+    const result = await copy.client.request({ type: "branch_rebase" });
+    expect(result).toMatchObject({ type: "branch_rebase_result", status: "rebased", baseRevision: 1 });
+    const fresh = await new ModelStore(dir).host(id);
+    const reopened = await fresh.open(branch.modelId);
+    expect((await reopened?.sequencer.head())?.elements).toMatchObject({ "main-only": {}, "copy-only": {} });
+    expect(fresh.registry.baseRevisionOf(branch.modelId)).toBe(1);
+    expect(fresh.registry.pinnedRevisions(id)).toEqual([1]);
+    expect((await fresh.main.sequencer.head()).elements["copy-only"]).toBeUndefined();
+  } finally {
+    writer.release();
+    await store.flush();
+  }
+});
+
 test("an edit on a branch is answered only once the file has it", async () => {
   const writer = heldWriter();
   const store = new ModelStore(dir, () => {}, writer.write);
@@ -238,10 +308,13 @@ test("a deleted model's file is not written again by a page that is still connec
   const logged = jest.spyOn(console, "error").mockImplementation(() => {});
   try {
     a.client.submit(level("level-2", 3000));
-    for (let i = 0; i < 20; i++) await settle();
+    await a.drain();
     expect(a.outcomes).toEqual([]);
     await expect(new ModelStore(dir).head("m-durable-5")).rejects.toThrow();
   } finally {
+    // A deleted file never comes back. Stop this page retrying its unsaved
+    // edit while later durability tests run in the same worker.
+    a.client.dispose();
     logged.mockRestore();
   }
 });
@@ -250,7 +323,7 @@ test("browser saves and confirmSavedRevision share one write queue without colli
   const writer = heldWriter();
   let inFlight = 0;
   let maxInFlight = 0;
-  const serializedCheckWriter = async (target: string, data: string): Promise<void> => {
+  const serializedCheckWriter = async (target: string, data: readonly Buffer[]): Promise<void> => {
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
     try {
@@ -302,3 +375,74 @@ test("browser saves and confirmSavedRevision share one write queue without colli
     await store.flush();
   }
 });
+
+test("the first saved parent revision already includes the review receipt and branch closure, even after a failed write", async () => {
+  const db = openDb(path.join(dir, "reviews.sqlite"));
+  const modelId = "m-merge-review";
+  const login = { userId: sam.id, tokenHash: "test-review-session" };
+  const writer = heldWriter();
+  const snapshots: unknown[] = [];
+  const store = new ModelStore(dir, () => {}, async (target, data) => {
+    await writer.write(target, data);
+    snapshots.push(JSON.parse(Buffer.concat(data).toString()) as unknown);
+  }, db);
+  try {
+    await db.createUser({ id: sam.id, displayName: sam.name, email: "sam@example.test", passwordHash: null });
+    await db.createSession(login.tokenHash, sam.id, new Date(Date.now() + 60_000), "password");
+    await db.createModel({ id: modelId, ownerId: sam.id, name: "Review" });
+    await store.create(modelId, "blank");
+    const host = await store.host(modelId);
+    const ref = await host.registry.create({ baseModelId: modelId, baseRevision: 0, createdBy: sam.id, name: "Study" });
+    const hub = await store.hubFor(modelId, ref.modelId);
+    const book = await store.mergesFor(modelId);
+    if (!hub || !book) throw new Error("Review missing");
+    const branch = page(hub, ref.modelId);
+    await branch.drain();
+    branch.client.submit(level("level-study", 3000));
+    await branch.drain();
+    const result = await mergeLogin.run(login, () => branch.client.mergeRequest({ type: "merge_preview" }));
+    if (result.type !== "merge_preview_result") throw new Error(JSON.stringify(result));
+    const { branchId, branchName, branchHead, mainHead, baseRevision, parts } = result.preview;
+    const digests = parts.map(p => p.deltaDigest);
+    const proposed = await book.handle(login, { action: "propose", body: { branchId, branchName, branchHead, mainHead, baseRevision, digests } });
+    if (!("id" in proposed) || typeof proposed.id !== "string") throw new Error("No proposal");
+    const proposalId = proposed.id;
+    const input = { branchHead, deltaDigest: digests[0]!, responsibilityId: null, decision: "approved" as const };
+    const decision = await book.handle(login, { action: "decide", proposalId, input });
+    expect(await book.handle(login, { action: "decide", proposalId, input })).toEqual(decision);
+
+    // An admitted merge queued behind another operation must check the
+    // session again at its turn, before it may mutate the parent.
+    const gate = Promise.withResolvers<void>();
+    const blocked = host.main.sequencer.serialize(() => gate.promise);
+    const first = mergeLogin.run(login, () => branch.client.mergeRequest({ type: "merge_apply", proposalId }));
+    await settle();
+    await db.deleteSession(login.tokenHash);
+    gate.resolve();
+    await blocked;
+    expect(await first).toMatchObject({ type: "merge_apply_result", allLanded: false, landed: [] });
+    expect(await onDisk(modelId)).toBe(0);
+    await db.createSession(login.tokenHash, sam.id, new Date(Date.now() + 60_000), "password");
+    snapshots.length = 0;
+    writer.state.failing = true;
+    const before = writer.state.writes;
+    const applied = mergeLogin.run(login, () => branch.client.mergeRequest({ type: "merge_apply", proposalId }));
+    await settle();
+    expect(writer.state.writes).toBeGreaterThan(before);
+    expect(await onDisk(modelId)).toBe(0);
+    writer.state.failing = false;
+    expect(await applied).toMatchObject({ type: "merge_apply_result", allLanded: true });
+    expect(snapshots[0]).toMatchObject({
+      host: { main: { head: { revision: 1 } }, registry: { branches: [{ branchId, state: "merged" }] } },
+      mergeRecords: { reviews: [{ id: proposalId, receipts: [{ allLanded: true, landed: [{ revision: 1, deltaDigest: digests[0] }] }] }] },
+    });
+    const restarted = new ModelStore(dir, undefined, undefined, db);
+    expect(await (await restarted.mergesFor(modelId))!.handle(login, { action: "record", proposalId, input: { allLanded: true, digests } }))
+      .toMatchObject({ status: "merged" });
+    await restarted.flush();
+  } finally {
+    writer.state.failing = false;
+    await store.flush();
+    await db.close();
+  }
+}, 30_000);

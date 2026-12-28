@@ -1,7 +1,10 @@
-import { activePackSet } from "../packs/scope";
+import { wallSpan } from "../placement/wall-span";
+import { ReadIndex, withElementReads } from "../elements/reads";
+import { activePackSet, withPackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
+import { phasePairKey, type PhaseStanding } from "../organization/standing";
 import { registerRevisionCarry } from "../revision-carry";
-import { recordsOfKinds } from "../store";
+import { recordsOfKinds, type ElementChange } from "../store";
 import { asElementId, type BimElement, type ElementId, type Vec2, type Wall, type WallEndAttachment } from "../types";
 import { DISALLOW_JOIN_KEYS, LINE_JOIN_POINT, type EndCleanup, type LineJoinRow } from "./contract";
 
@@ -12,7 +15,9 @@ import { DISALLOW_JOIN_KEYS, LINE_JOIN_POINT, type EndCleanup, type LineJoinRow 
  * An endpoint index per level (a spatial hash of each joinable line's box)
  * is built once per element record and carried to the next revision by
  * moving only the lines that changed, so an edit re-joins only the elements
- * near the edited ends: a query reads one cell.
+ * near the edited ends: a query reads one cell. What a row looks up for a line
+ * besides its own record (a type, a material, a level) is noted, so a line is
+ * asked about again when one of those changes.
  *
  * Each end of a line is one of:
  * - `free`: nothing meets it (or its "Disallow join" value is on);
@@ -24,6 +29,12 @@ import { DISALLOW_JOIN_KEYS, LINE_JOIN_POINT, type EndCleanup, type LineJoinRow 
  * - `tee`: it stops against another's face, that one running through;
  * - `cross`: three or more meet; the highest priority (and anything in line
  *   with it) runs through, the rest stop at its faces.
+ *
+ * A view of one phase passes what stands in it (`PhaseStanding`): only those
+ * lines meet. One being demolished stops on the ones that stay, which are
+ * drawn whole; an end only demolished work meets is `free`, closed on it. The
+ * index is the same for every phase; only solved ends are kept per phase, and
+ * a phase that tells no two lines apart shares the plain answers.
  */
 
 type Elements = Readonly<Record<string, BimElement>>;
@@ -49,8 +60,50 @@ interface Layer {
   readonly lines: ReadonlyMap<string, JoinLine | null>;
   readonly cells: ReadonlyMap<string, readonly string[]>;
   readonly depth: number;
+  /** Lines whose answers in `parent` no longer hold here. Every other answer is read from there. */
+  readonly stale: ReadonlySet<string>;
   readonly priorities: Map<string, number>;
   readonly solved: Map<string, LineJoins>;
+  /** The phases its lines were ever built and demolished in, by `phasePairKey`. */
+  readonly phases: ReadonlyMap<string, BimElement>;
+  /** Per `PhaseStanding.key`: the solved ends in that phase, or null when it tells none of the lines apart (use `solved`). */
+  readonly standing: Map<string, Map<string, LineJoins> | null>;
+  readonly looked: LookedUp;
+}
+
+/**
+ * The records the rows looked up for each line, in any revision made from the
+ * one it was built for. It only grows, since an undone edit can be read again:
+ * a line asked about once too often gives the same line and priority as before.
+ */
+class LookedUp {
+  private readonly index = new ReadIndex();
+  private readonly cuts = new Map<string, Set<string>>();
+
+  /** A mixed-width continuation can depend on the other end of its neighbor. */
+  watchCut(arm: string, reader: string): void {
+    const readers = this.cuts.get(arm);
+    if (readers) readers.add(reader);
+    else this.cuts.set(arm, new Set([reader]));
+  }
+
+  staleCuts(stale: Set<string>): void {
+    if (!this.cuts.size) return;
+    // Only direct reads: the opposite-end probe itself never probes again.
+    for (const id of [...stale]) for (const reader of this.cuts.get(id) ?? NONE) stale.add(reader);
+  }
+
+  /** What `work` finds out about a line, noting the records it reads. */
+  note<T>(id: string, elements: Elements, work: (elements: Elements) => T): T {
+    const { result, reads } = withElementReads(elements, work);
+    this.index.add(id, reads);
+    return result;
+  }
+
+  /** The lines whose row looked up any of what changed. */
+  touchedBy(changes: readonly ElementChange[]): ReadonlySet<string> {
+    return this.index.touchedBy(changes);
+  }
 }
 
 type Table = ReadonlyMap<string, LineJoinRow>;
@@ -59,11 +112,18 @@ const NONE: readonly string[] = Object.freeze([]);
 const tableOf = (set: PackSet): Table => new Map(set.items(LINE_JOIN_POINT).map((r) => [r.kind, r] as const));
 const tableIn = (set: PackSet): Table => set.memo("kernel.line_join#table", tableOf);
 
-function lineOf(row: LineJoinRow, el: BimElement, elements: Elements): JoinLine | null {
-  const l = row.line(el, elements);
+function lineOf(row: LineJoinRow, el: BimElement, elements: Elements, looked?: LookedUp): JoinLine | null {
+  const l = looked ? looked.note(el.id, elements, (view) => row.line(el, view)) : row.line(el, elements);
   if (!l || !Number.isFinite(l.start.x + l.start.y + l.end.x + l.end.y + l.widthMm)) return null;
   if (Math.hypot(l.end.x - l.start.x, l.end.y - l.start.y) < 1e-6) return null;
+  // Past the safe integers, adding 1 changes nothing: going through the cells of a line that far off never ends. It joins nothing.
+  if (![l.start.x, l.start.y, l.end.x, l.end.y].every((mm) => Math.abs(mm) < Number.MAX_SAFE_INTEGER)) return null;
   return { id: el.id, kind: el.kind, start: l.start, end: l.end, widthMm: Math.max(0, l.widthMm), levelId: l.levelId };
+}
+
+function priorityIn(row: LineJoinRow, el: BimElement, elements: Elements, looked: LookedUp): number {
+  const p = looked.note(el.id, elements, (view) => row.priority(el, view));
+  return Number.isFinite(p) ? p : 0;
 }
 
 function cellKeys(line: JoinLine): string[] {
@@ -97,15 +157,28 @@ function lookupCell(layer: Layer, key: string): readonly string[] {
   return NONE;
 }
 
+/** An answer kept for a line in this layer, or in one below it since which nothing near the line has changed. */
+function lookupAnswer<T>(layer: Layer, id: string, answersOf: (layer: Layer) => ReadonlyMap<string, T> | undefined): T | undefined {
+  for (let l: Layer | null = layer; l; l = l.parent) {
+    const hit = answersOf(l)?.get(id);
+    if (hit !== undefined) return hit;
+    if (l.stale.has(id)) return undefined;
+  }
+  return undefined;
+}
+
 function build(elements: Elements, table: Table): Layer {
   const lines = new Map<string, JoinLine | null>();
   const cells = new Map<string, string[]>();
+  const phases = new Map<string, BimElement>();
+  const looked = new LookedUp();
   if (table.size > 0) {
     for (const el of recordsOfKinds(elements, [...table.keys()])) {
       const row = table.get(el.kind);
-      const line = row ? lineOf(row, el, elements) : null;
+      const line = row ? lineOf(row, el, elements, looked) : null;
       if (!line) continue;
       lines.set(el.id, line);
+      phases.set(phasePairKey(el), el);
       for (const key of cellKeys(line)) {
         const list = cells.get(key);
         if (list) list.push(el.id);
@@ -113,28 +186,44 @@ function build(elements: Elements, table: Table): Layer {
       }
     }
   }
-  return { parent: null, lines, cells, depth: 0, priorities: new Map(), solved: new Map() };
+  return { parent: null, lines, cells, depth: 0, phases, stale: new Set(), looked, ...unsolved() };
 }
 
+const unsolved = (): Pick<Layer, "priorities" | "solved" | "standing"> => ({ priorities: new Map(), solved: new Map(), standing: new Map() });
+
+/** One layer that says what a whole chain does: from the oldest up, each layer's answers go in once the ones it no longer holds to are out. */
 function fold(layer: Layer): Layer {
   const chain: Layer[] = [];
   for (let l: Layer | null = layer; l; l = l.parent) chain.push(l);
   const lines = new Map<string, JoinLine | null>();
   const cells = new Map<string, readonly string[]>();
-  for (let i = chain.length - 1; i >= 0; i--) {
-    for (const [k, v] of chain[i]?.lines ?? []) lines.set(k, v);
-    for (const [k, v] of chain[i]?.cells ?? []) cells.set(k, v);
+  const { priorities, solved, standing } = unsolved();
+  for (const l of chain.reverse()) {
+    for (const answers of [priorities, solved, ...standing.values()]) if (answers) for (const id of l.stale) answers.delete(id);
+    for (const [id, line] of l.lines) lines.set(id, line);
+    for (const [key, ids] of l.cells) cells.set(key, ids);
+    for (const [id, priority] of l.priorities) priorities.set(id, priority);
+    for (const [id, joins] of l.solved) solved.set(id, joins);
+    if (l.phases !== layer.phases) continue;
+    for (const [key, answers] of l.standing) {
+      const held = standing.get(key);
+      if (!answers || !held) standing.set(key, answers && new Map(answers));
+      else for (const [id, joins] of answers) held.set(id, joins);
+    }
   }
-  return { parent: null, lines, cells, depth: 0, priorities: new Map(), solved: new Map() };
+  return { ...layer, parent: null, lines, cells, depth: 0, stale: new Set(), priorities, solved, standing };
 }
 
 const sameLine = (a: JoinLine | null, b: JoinLine | null): boolean =>
   a === b || (a !== null && b !== null && a.kind === b.kind && a.levelId === b.levelId && a.widthMm === b.widthMm && a.start.x === b.start.x && a.start.y === b.start.y && a.end.x === b.end.x && a.end.y === b.end.y);
 
-function derive(base: Layer, to: Elements, changedIds: readonly string[], table: Table): Layer {
+function derive(base: Layer, from: Elements, to: Elements, changedIds: readonly string[], table: Table): Layer {
+  const { looked } = base;
   const lines = new Map<string, JoinLine | null>();
   const cells = new Map<string, string[]>();
-  let joinOrTypeTouched = false;
+  let phases = base.phases;
+  const stale = new Set<string>();
+  const near = new Set<string>();
   const cellFor = (key: string): string[] => {
     let list = cells.get(key);
     if (!list) {
@@ -143,13 +232,22 @@ function derive(base: Layer, to: Elements, changedIds: readonly string[], table:
     }
     return list;
   };
-  for (const id of changedIds) {
+  const changed = new Set(changedIds);
+  const lookedUp = looked.touchedBy(changedIds.map((id) => ({ id, was: from[id], is: to[id] })));
+  for (const id of new Set([...changed, ...lookedUp])) {
     const was = lookupLine(base, id);
     const el = to[id];
     const row = el ? table.get(el.kind) : undefined;
-    const now = el && row ? lineOf(row, el, to) : null;
-    if (was !== null || now !== null || el?.kind === "element_type") joinOrTypeTouched = true;
-    if (sameLine(was, now)) continue;
+    const now = el && row ? lineOf(row, el, to, looked) : null;
+    if (was === null && now === null) continue;
+    const same = sameLine(was, now);
+    // Only what its row looked up changed: with the line and priority it had, it joins as it did.
+    if (same && !changed.has(id) && el && row && priorityIn(row, el, to, looked) === lookupAnswer(base, id, (l) => l.priorities)) continue;
+    stale.add(id);
+    // Its height, its type or a switch on one of its ends can change a join and leave its line as it was.
+    for (const line of [was, now]) if (line) for (const key of cellKeys(line)) near.add(key);
+    if (el && now && !phases.has(phasePairKey(el))) phases = new Map(phases).set(phasePairKey(el), el);
+    if (same) continue;
     if (was) {
       for (const key of cellKeys(was)) {
         const list = cellFor(key);
@@ -160,13 +258,33 @@ function derive(base: Layer, to: Elements, changedIds: readonly string[], table:
     if (now) for (const key of cellKeys(now)) cellFor(key).push(id);
     lines.set(id, now);
   }
-  if (!joinOrTypeTouched) return base;
-  if (lines.size === 0) return { parent: base.parent, lines: base.lines, cells: base.cells, depth: base.depth, priorities: new Map(), solved: new Map() };
-  const next: Layer = { parent: base, lines, cells, depth: base.depth + 1, priorities: new Map(), solved: new Map() };
+  if (stale.size === 0) return base;
+  // Invalidate the local ends, then any arms that read those ends to agree on a shared cut.
+  for (const key of near) for (const list of [lookupCell(base, key), cells.get(key) ?? NONE]) for (const id of list) stale.add(id);
+  looked.staleCuts(stale);
+  const next: Layer = { parent: base, lines, cells, depth: base.depth + 1, phases, stale, looked, ...unsolved() };
   return next.depth > MAX_DEPTH ? fold(next) : next;
 }
 
 const cache = new WeakMap<Elements, Map<PackSet, Layer>>();
+
+/**
+ * A priority is first read when two lines compete. A revision already made
+ * from this one could have changed a record that priority reads, before we
+ * knew to invalidate it. Only answers known at carry time may be shared.
+ */
+const shared = new WeakSet<Layer>();
+
+function forNewAnswers(layer: Layer, elements: Elements, set: PackSet): Layer {
+  if (!shared.has(layer)) return layer;
+  const next: Layer = {
+    parent: layer, lines: new Map(), cells: new Map(), depth: layer.depth + 1,
+    phases: layer.phases, stale: new Set(), looked: layer.looked, ...unsolved(),
+  };
+  const own = next.depth > MAX_DEPTH ? fold(next) : next;
+  cache.get(elements)?.set(set, own);
+  return own;
+}
 
 function indexFor(elements: Elements, set: PackSet): Layer {
   let held = cache.get(elements);
@@ -191,7 +309,8 @@ registerRevisionCarry("kernel.line_join", (from, to, changedIds) => {
       target = new Map();
       cache.set(to, target);
     }
-    target.set(set, derive(layer, to, changedIds, tableIn(set)));
+    shared.add(layer);
+    target.set(set, withPackSet(set, () => derive(layer, from, to, changedIds, tableIn(set))));
   }
 });
 
@@ -257,15 +376,42 @@ interface Ctx {
   readonly elements: Elements;
   readonly table: Table;
   readonly layer: Layer;
+  /** What stands in the phase being drawn; null when every line does. */
+  readonly standing: PhaseStanding | null;
+}
+
+/** Where a phase's solved ends are kept, or null when it tells none of the lines apart: they join as they always do. */
+function solvedIn(layer: Layer, standing: PhaseStanding): Map<string, LineJoins> | null {
+  let solved = layer.standing.get(standing.key);
+  if (solved === undefined) {
+    const seen = new Set([...layer.phases.values()].map((el) => standing.of(el)));
+    const alike = !seen.has("absent") && (!seen.has("leaving") || seen.size === 1);
+    solved = alike ? null : new Map();
+    layer.standing.set(standing.key, solved);
+  }
+  return solved;
+}
+
+/** Whether a line is being demolished in the phase being drawn. */
+function leaving(ctx: Ctx, id: string): boolean {
+  const el = ctx.standing ? ctx.elements[id] : undefined;
+  return el !== undefined && ctx.standing?.of(el) === "leaving";
+}
+
+/** Whether `other` is there to shape `id` in the phase being drawn. */
+function standsWith(ctx: Ctx, id: string, other: string): boolean {
+  if (!ctx.standing) return true;
+  const a = ctx.elements[id];
+  const b = ctx.elements[other];
+  return !a || !b || ctx.standing.meets(a, b);
 }
 
 function priorityOf(ctx: Ctx, f: Frame): number {
-  const hit = ctx.layer.priorities.get(f.line.id);
+  const hit = lookupAnswer(ctx.layer, f.line.id, (l) => l.priorities);
   if (hit !== undefined) return hit;
   const el = ctx.elements[f.line.id];
   const row = ctx.table.get(f.line.kind);
-  const p = el && row ? row.priority(el, ctx.elements) : 0;
-  const value = Number.isFinite(p) ? p : 0;
+  const value = el && row ? priorityIn(row, el, ctx.elements, ctx.layer.looked) : 0;
   ctx.layer.priorities.set(f.line.id, value);
   return value;
 }
@@ -295,28 +441,36 @@ function meetingWith(half: number, p: Vec2, other: JoinLine, el: BimElement | un
   return t > JOIN_TOLERANCE_MM && t < f.length - JOIN_TOLERANCE_MM && off <= f.half + JOIN_TOLERANCE_MM ? { frame: f, end: null } : null;
 }
 
-function meetingsAt(ctx: Ctx, me: Frame, p: Vec2): Meeting[] {
+/** Walls on the same level can be stacked. Mere contact at a horizontal face
+ * must not trim the other wall's plan outline or carry its ends on a move. */
+function verticallyApart(a: BimElement | undefined, b: BimElement | undefined, at: Vec2): boolean {
+  if (a?.kind !== "wall" || b?.kind !== "wall") return false;
+  const one = wallSpan(a, at), two = wallSpan(b, at);
+  return one.top <= two.base || two.top <= one.base;
+}
+
+function meetingsAt(ctx: Ctx, me: Frame, p: Vec2, stands: (id: string, other: string) => boolean = (id, other) => standsWith(ctx, id, other)): Meeting[] {
   const out: Meeting[] = [];
   for (const id of lookupCell(ctx.layer, pointKey(me.line.levelId, p))) {
     if (id === me.line.id) continue;
     const other = lookupLine(ctx.layer, id);
-    if (!other || other.levelId !== me.line.levelId || !canJoin(ctx.table, me.line.kind, other.kind)) continue;
+    if (!other || other.levelId !== me.line.levelId || !canJoin(ctx.table, me.line.kind, other.kind) || !stands(me.line.id, id)) continue;
     const meeting = meetingWith(me.half, p, other, ctx.elements[id]);
-    if (meeting) out.push(meeting);
+    if (meeting && !verticallyApart(ctx.elements[me.line.id], ctx.elements[id], p)) out.push(meeting);
   }
   return out.sort((a, b) => (a.frame.line.id < b.frame.line.id ? -1 : 1));
 }
 
 /**
  * How a wall end stands to the wall part it names. When they do not meet, `why` says what is in the way:
- * the named wall is gone (`target`) or on another level (`level`), "Disallow join" is on at this end
+ * the named wall is gone (`target`) or on another level (`level`), their heights do not overlap (`elevation`), "Disallow join" is on at this end
  * (`own_end_disallowed`) or at the named end (`target_end_disallowed`), the end meets another part of
  * the named wall (`other_part`), the two are apart in plan by `gapMm` (`apart`), or one of the two has
  * no line to measure (`geometry`).
  */
 export type WallEndAttachmentContact =
   | { readonly met: true }
-  | { readonly met: false; readonly why: "target" | "level" | "own_end_disallowed" | "target_end_disallowed" | "geometry" }
+  | { readonly met: false; readonly why: "target" | "level" | "elevation" | "own_end_disallowed" | "target_end_disallowed" | "geometry" }
   | { readonly met: false; readonly why: "other_part"; readonly meets: End | "face"; readonly joinDisabled: boolean }
   | { readonly met: false; readonly why: "apart"; readonly gapMm: number };
 
@@ -347,6 +501,7 @@ export function wallEndAttachmentContact(elements: Elements, wall: Wall, end: En
   // Locate the counterpart within join tolerance before applying either wall's join settings.
   const touching = meetingWith(half, p, targetLine, undefined);
   if (!touching) return { met: false, why: "apart", gapMm: gapToPart(p, targetLine, target.part) };
+  if (verticallyApart(wall, other, p)) return { met: false, why: "elevation" };
   const part = touching.end ?? "face";
   const ownDisabled = instanceTrue(wall, DISALLOW_JOIN_KEYS[end]);
   const targetDisabled = touching.end !== null && instanceTrue(other, DISALLOW_JOIN_KEYS[touching.end]);
@@ -359,15 +514,51 @@ export function wallEndAttachmentContact(elements: Elements, wall: Wall, end: En
 const bodyDir = (f: Frame, end: End): Vec2 => (end === "start" ? f.u : mul(f.u, -1));
 const inLine = (a: Frame, b: Frame): boolean => Math.abs(cross(a.u, b.u)) < 0.02;
 
-function solveEnd(ctx: Ctx, me: Frame, end: End): EndSolve {
+/** The met line most square to this one; null when every one is in line with it. */
+function mostAcross(me: Frame, meets: readonly Meeting[]): Frame | null {
+  let across: Frame | null = null;
+  for (const m of meets) if (!inLine(me, m.frame) && (!across || Math.abs(cross(me.u, m.frame.u)) > Math.abs(cross(me.u, across.u)))) across = m.frame;
+  return across;
+}
+
+type Arm = { frame: Frame; end: End; dir: Vec2 };
+
+/** At a shallow bend, neither equal arm can run across the other:
+ * the longest face cut (half width times tan of half the angle) is
+ * beyond reach. Let the stem span the joint, each corner reaching
+ * the far face of the arm on its own side. Decide for all three ends
+ * together so the same surfaces meet in any drawing or ID order. */
+function bendCut(me: Frame, stem: Arm, a: Arm, b: Arm, reach: number,
+  fits: (f: Frame, end: End, left: number | null, right: number | null) => boolean) {
+  const cosine = dot(a.dir, b.dir);
+  if (cosine >= 0 || a.frame.half * (1 - cosine) <= reach * Math.abs(cross(a.dir, b.dir))) return null;
+  const side = faceToward(stem.frame, a.dir);
+  if (side === faceToward(stem.frame, b.dir)) return null;
+  const face = (arm: Arm, s: 1 | -1) => {
+    if (arm !== stem) return faceMeet(arm.frame, s, stem.frame, faceToward(stem.frame, arm.dir));
+    const other = s === side ? a.frame : b.frame;
+    return faceMeet(stem.frame, s, other, -faceToward(other, stem.dir) as 1 | -1);
+  };
+  let own: { left: number; right: number } | null = null;
+  for (const arm of [stem, a, b]) {
+    const left = face(arm, 1), right = face(arm, -1);
+    if (left === null || right === null || !fits(arm.frame, arm.end, left, right)) return null;
+    if (arm.frame === me) own = { left, right };
+  }
+  return own;
+}
+
+function solveEnd(ctx: Ctx, me: Frame, end: End, checkOpposite = true): EndSolve {
   const at = end === "start" ? 0 : me.length;
   const free: EndSolve = { style: "free", with: [], left: at, right: at };
   if (instanceTrue(ctx.elements[me.line.id], DISALLOW_JOIN_KEYS[end])) return free;
   const p = end === "start" ? me.line.start : me.line.end;
   const meets = meetingsAt(ctx, me, p);
-  if (meets.length === 0) return free;
+  // What this end meets that is being demolished around it (nothing outside a phase's view).
+  const goes = ctx.standing && meets.length === 0 && !leaving(ctx, me.line.id) ? meetingsAt(ctx, me, p, (_, other) => leaving(ctx, other)) : [];
+  if (meets.length === 0 && goes.length === 0) return free;
   const d = bodyDir(me, end);
-  const reach = MAX_REACH_WIDTHS * Math.max(me.line.widthMm, ...meets.map((m) => m.frame.line.widthMm)) + JOIN_TOLERANCE_MM;
+  const reach = MAX_REACH_WIDTHS * Math.max(me.line.widthMm, ...meets.concat(goes).map((m) => m.frame.line.widthMm)) + JOIN_TOLERANCE_MM;
   const sane = (s: number | null): number | null => (s !== null && Math.abs(s - at) <= reach ? s : null);
   /** Both faces stop on `other`'s face `side`. */
   const stopAt = (other: Frame, side: 1 | -1): { left: number; right: number } | null => {
@@ -377,6 +568,22 @@ function solveEnd(ctx: Ctx, me: Frame, end: End): EndSolve {
   };
   const ids = meets.map((m) => m.frame.line.id);
   const result = (style: EndCleanup["style"], faces: { left: number; right: number } | null): EndSolve => (faces ? { style, with: ids, ...faces } : { style: "butt", with: ids, left: at, right: at });
+
+  // Demolition: what stays is whole, and what goes stops on it.
+  if (goes.length > 0) {
+    // A free end, closed on the near face of a wall that runs past it, or out to the far face of a corner's other arm.
+    const across = goes.filter((m) => !inLine(me, m.frame));
+    const o = mostAcross(me, across);
+    if (!o) return free;
+    const toward = faceToward(o, d);
+    const past = across.length > 1 || across.some((m) => m.end === null);
+    return { ...free, ...stopAt(o, past ? toward : (-toward as 1 | -1)) };
+  }
+  if (leaving(ctx, me.line.id)) {
+    const stays = meets.filter((m) => !leaving(ctx, m.frame.line.id));
+    const o = mostAcross(me, stays);
+    if (stays.length > 0) return result("butt", o && stopAt(o, faceToward(o, d)));
+  }
 
   const through = meets.filter((m) => m.end === null);
   if (meets.length === 1) {
@@ -410,15 +617,66 @@ function solveEnd(ctx: Ctx, me: Frame, end: End): EndSolve {
   const topP = priorityOf(ctx, top);
   const collinear = all.find((a) => priorityOf(ctx, a) === topP && all.some((b) => b !== a && inLine(a, b) && priorityOf(ctx, b) === topP));
   if (collinear) top = collinear;
+  // An oblique cut can pass the free end of a short continuation on
+  // just one face. Both arms must then keep the square joint, or the
+  // longer arm would run into the one that could not take the cut.
+  const fits = (arm: Frame, joint: End, l: number | null, r: number | null) => {
+    if (l === null || r === null) return false;
+    const station = joint === "start" ? 0 : arm.length;
+    if (Math.abs(l - station) > reach || Math.abs(r - station) > reach) return false;
+    const start = joint === "start";
+    if (start ? Math.max(l, r) >= arm.length : Math.min(l, r) <= 0) return false;
+    // Two tees can each fit against the authored endpoints while together
+    // inverting a face. Compare with the other end's independent proposal.
+    // Both neighbors reach the same decision without recursing down the run.
+    if (!checkOpposite || (start ? Math.max(l, r) <= 0 : Math.min(l, r) >= arm.length)) return true;
+    if (arm !== me) ctx.layer.looked.watchCut(arm.line.id, me.line.id);
+    const opposite = solveEnd(ctx, arm, start ? "end" : "start", false);
+    return start ? l < opposite.left && r < opposite.right : l > opposite.left && r > opposite.right;
+  };
+  const [first, second] = meets;
+  if (!collinear && meets.length === 2 && first?.end && second?.end &&
+      all.every(f => f.line.kind === me.line.kind && f.half === me.half && priorityOf(ctx, f) === topP) &&
+      dist(first.frame.line[first.end], p) === 0 && dist(second.frame.line[second.end], p) === 0) {
+    const one = { frame: me, end, dir: d };
+    const two = { frame: first.frame, end: first.end, dir: bodyDir(first.frame, first.end) };
+    const three = { frame: second.frame, end: second.end, dir: bodyDir(second.frame, second.end) };
+    const bent = bendCut(me, one, two, three, reach, fits)
+      ?? bendCut(me, two, three, one, reach, fits)
+      ?? bendCut(me, three, one, two, reach, fits);
+    if (bent) return result("cross", bent);
+  }
   const runsThrough = top === me || (inLine(me, top) && through.length === 0);
   if (!runsThrough) return result("cross", stopAt(top, faceToward(top, d)));
   if (meets.some((m) => inLine(me, m.frame) && priorityOf(ctx, m.frame) === priorityOf(ctx, me))) {
     return { style: "cross", with: ids, left: at, right: at };
   }
-  // Run to the outer face of the one most across it.
-  let across: Frame | null = null;
-  for (const m of meets) if (!inLine(me, m.frame) && (!across || Math.abs(cross(me.u, m.frame.u)) > Math.abs(cross(me.u, across.u)))) across = m.frame;
-  return across ? result("cross", stopAt(across, (-faceToward(across, d)) as 1 | -1)) : { style: "cross", with: ids, left: at, right: at };
+  // Only the winning arm spans the stem. Its lower-priority continuation
+  // meets it at that same face, or both arms occupy the full crossing.
+  const across = mostAcross(top, meets);
+  if (!across) return { style: "cross", with: ids, left: at, right: at };
+  const near = faceToward(across, d);
+  const side = top === me ? (-near as 1 | -1) : near;
+  const cut = stopAt(across, side);
+  for (const other of meets) {
+    if (!other.end || !inLine(top, other.frame)) continue;
+    if (!cut || !fits(me, end, cut.left, cut.right) ||
+        !fits(other.frame, other.end, faceMeet(other.frame, 1, across, side), faceMeet(other.frame, -1, across, side))) {
+      // Endpoints can snap even when their stations differ. Use the winning
+      // arm's square end as the common plane, including on a slightly skew
+      // continuation. Keeping both authored ends would leave a gap or overlap.
+      const topEnd = top === me ? null : meets.find((m) => m.frame === top)?.end;
+      if (topEnd) {
+        const along = dot(me.u, top.u); // parallel or nearly parallel arms
+        const center = dot(sub(top.line[topEnd], me.line.start), top.u) / along;
+        const shift = me.half * dot(me.n, top.u) / along;
+        const left = center - shift, right = center + shift;
+        if (fits(me, end, left, right)) return { style: "cross", with: ids, left, right };
+      }
+      return { style: "cross", with: ids, left: at, right: at };
+    }
+  }
+  return result("cross", cut);
 }
 
 /** One joined line: its frame, how each end is cleaned up and where each face starts and ends. */
@@ -444,16 +702,23 @@ export function joinsChangeNothing(j: LineJoins): boolean {
   return j.faces.startLeft === 0 && j.faces.startRight === 0 && j.faces.endLeft === j.length && j.faces.endRight === j.length && j.cleanups.every((c) => c.style === "free");
 }
 
-/** The joins of one line-placed element in this record under the set in force, or null when it has no join row (or no line). */
-export function lineJoinsOf(elements: Elements, id: string, set: PackSet = activePackSet()): LineJoins | null {
+/**
+ * The joins of one line-placed element in this record under the set in force, or null when it has no join row (or no line).
+ * With `standing`, as they are in that view's phase (`phaseStandingOf`).
+ */
+export function lineJoinsOf(elements: Elements, id: string, set: PackSet = activePackSet(), standing: PhaseStanding | null = null): LineJoins | null {
   const table = tableIn(set);
   if (table.size === 0) return null;
   const layer = indexFor(elements, set);
-  const cached = layer.solved.get(id);
+  const own = standing ? solvedIn(layer, standing) : null;
+  // The same lines stand in a phase for as long as no line is built or demolished in one that was new.
+  const cached = lookupAnswer(layer, id, own && standing ? (l) => (l.phases === layer.phases ? (l.standing.get(standing.key) ?? undefined) : undefined) : (l) => l.solved);
   if (cached) return cached;
   const line = lookupLine(layer, id);
   if (!line) return null;
-  const ctx: Ctx = { elements, table, layer };
+  const writable = forNewAnswers(layer, elements, set);
+  const solved = (standing && solvedIn(writable, standing)) ?? writable.solved;
+  const ctx: Ctx = { elements, table, layer: writable, standing: own ? standing : null };
   const me = frameOf(line);
   const s = solveEnd(ctx, me, "start");
   const e = solveEnd(ctx, me, "end");
@@ -474,7 +739,7 @@ export function lineJoinsOf(elements: Elements, id: string, set: PackSet = activ
     cleanups: [cleanup("start", s), cleanup("end", e)],
     outline,
   };
-  layer.solved.set(id, result);
+  solved.set(id, result);
   return result;
 }
 
@@ -495,14 +760,15 @@ export interface FaceMeeting {
  * Everywhere another joinable line meets this one, as the solve sees it:
  * at each of its ends, and the other lines whose ends stop on its face.
  * Reads the join index's cells round the line, never every element.
+ * With `standing`, only what stands with it in that view's phase.
  */
-export function lineMeetingsOf(elements: Elements, id: string, set: PackSet = activePackSet()): { readonly atEnds: readonly EndMeeting[]; readonly onFace: readonly FaceMeeting[] } | null {
+export function lineMeetingsOf(elements: Elements, id: string, set: PackSet = activePackSet(), standing: PhaseStanding | null = null): { readonly atEnds: readonly EndMeeting[]; readonly onFace: readonly FaceMeeting[] } | null {
   const table = tableIn(set);
   if (table.size === 0) return null;
   const layer = indexFor(elements, set);
   const line = lookupLine(layer, id);
   if (!line) return null;
-  const ctx: Ctx = { elements, table, layer };
+  const ctx: Ctx = { elements, table, layer, standing: standing && solvedIn(layer, standing) ? standing : null };
   const me = frameOf(line);
   const atEnds: EndMeeting[] = [];
   for (const end of ["start", "end"] as const) {
@@ -516,7 +782,7 @@ export function lineMeetingsOf(elements: Elements, id: string, set: PackSet = ac
       if (otherId === id || seen.has(otherId)) continue;
       seen.add(otherId);
       const other = lookupLine(layer, otherId);
-      if (!other || other.levelId !== line.levelId || !canJoin(table, line.kind, other.kind)) continue;
+      if (!other || other.levelId !== line.levelId || !canJoin(table, line.kind, other.kind) || !standsWith(ctx, id, otherId)) continue;
       const f = frameOf(other);
       const reach = Math.max(JOIN_TOLERANCE_MM, Math.min(me.half, f.half));
       for (const end of ["start", "end"] as const) {
@@ -526,7 +792,10 @@ export function lineMeetingsOf(elements: Elements, id: string, set: PackSet = ac
         if (dist(p, line.start) <= reach || dist(p, line.end) <= reach) continue;
         const t = dot(sub(p, line.start), me.u);
         const off = Math.abs(cross(me.u, sub(p, line.start)));
-        if (t > JOIN_TOLERANCE_MM && t < me.length - JOIN_TOLERANCE_MM && off <= me.half + JOIN_TOLERANCE_MM) onFace.push({ otherId: asElementId(otherId), otherEnd: end });
+        if (t > JOIN_TOLERANCE_MM && t < me.length - JOIN_TOLERANCE_MM && off <= me.half + JOIN_TOLERANCE_MM &&
+            !verticallyApart(elements[id], elements[otherId], p)) {
+          onFace.push({ otherId: asElementId(otherId), otherEnd: end });
+        }
       }
     }
   }

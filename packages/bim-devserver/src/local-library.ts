@@ -8,13 +8,36 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { z } from "zod";
+import { libraryRowWithoutPictures, readVisualFile, type MeshFileStore, type VisualFileInfo } from "@permitzip/bim-kernel";
+import type { FileBringer } from "@permitzip/bim-sync";
 
 const MAX_GLB_BYTES = 16 * 1024 * 1024;
 const MAX_TEX_BYTES = 8 * 1024 * 1024;
 
-interface LocalLibraryIndex {
-  assets: Record<string, unknown>[];
-  materials: Record<string, unknown>[];
+// Older libraries can have just one list and an ID without a display name.
+// Keep unknown fields, but don't turn an unrelated object into an empty index.
+const savedEntry = z.looseObject({ id: z.string().regex(/\S/), name: z.string().optional() });
+const entries = z.array(savedEntry).optional();
+const indexSchema = z.looseObject({ assets: entries, materials: entries })
+  .refine(index => index.assets !== undefined || index.materials !== undefined)
+  .transform(index => ({ ...index, assets: index.assets ?? [], materials: index.materials ?? [] }));
+type LocalLibraryIndex = z.infer<typeof indexSchema>;
+
+const definition = savedEntry.extend({ name: z.string() });
+const requestBody = z.looseObject({ scope: z.string().optional() });
+
+function readDefinition(raw: Buffer, kind: "asset" | "material") {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw.toString("utf8"));
+  } catch {
+    return null;
+  }
+  const body = requestBody.safeParse(json);
+  if (!body.success) return null;
+  const entry = definition.safeParse(kind in body.data ? body.data[kind] : body.data);
+  return entry.success ? { value: libraryRowWithoutPictures(entry.data), scope: body.data.scope ?? "personal" } : null;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -85,20 +108,62 @@ function mimeForExt(ext: string): string {
   }
 }
 
+/** The 3D file this library gave this address to. Null for any other address: it is only ever read as a name. */
+export async function localLibraryFile(rootDir: string, address: string): Promise<Uint8Array | null> {
+  const name = /^\/api\/library\/blobs\/([0-9a-f]{64}\.glb)$/.exec(address)?.[1];
+  if (!name) return null;
+  try {
+    return new Uint8Array(await readFile(path.join(rootDir, "blobs", name)));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Keeps the 3D file somebody gives a part from this library with this computer's other model files, as the hosted app does
+ * (`library-looks.ts` there). Everyone on this server may open its library, so nobody is asked whose file it is.
+ */
+export const localLookBringer = (rootDir: string, files: () => Pick<MeshFileStore, "put"> | null): FileBringer => async (modelId, digests, _person, addresses) => {
+  const kept = new Map<string, VisualFileInfo>(), store = files();
+  for (const digest of store ? digests : []) for (const address of addresses?.get(digest) ?? []) {
+    if (kept.has(digest)) break;
+    const bytes = await localLibraryFile(rootDir, address);
+    if (!bytes || `sha384:${createHash("sha384").update(bytes).digest("hex")}` !== digest) continue;
+    const info = readVisualFile(digest, bytes);
+    if (typeof info === "string") return { refused: `This 3D file can't be kept with the project: ${info}. Nothing was changed.` };
+    await store?.put(digest, bytes, modelId);
+    kept.set(digest, info);
+  }
+  return kept;
+};
+
 export function createLocalLibraryHandler(rootDir: string) {
   const blobsDir = path.join(rootDir, "blobs");
   const indexPath = path.join(rootDir, "index.json");
 
-  async function loadIndex(): Promise<LocalLibraryIndex> {
+  async function readIndex(): Promise<LocalLibraryIndex> {
+    let raw: string;
     try {
-      const raw = await readFile(indexPath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<LocalLibraryIndex>;
-      return {
-        assets: Array.isArray(parsed.assets) ? parsed.assets : [],
-        materials: Array.isArray(parsed.materials) ? parsed.materials : [],
-      };
-    } catch {
-      return { assets: [], materials: [] };
+      raw = await readFile(indexPath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return { assets: [], materials: [] };
+      throw err;
+    }
+    return indexSchema.parse(JSON.parse(raw));
+  }
+
+  /**
+   * The saved library, or null after answering why it can't be read. Never an
+   * empty library for a damaged file: the next save would overwrite it.
+   */
+  async function openIndex(res: ServerResponse): Promise<LocalLibraryIndex | null> {
+    try {
+      return await readIndex();
+    } catch (err) {
+      console.error("[local-library] the saved library couldn't be read", { file: indexPath, err });
+      sendJson(res, 500, { error: `The saved library at ${indexPath} can't be read, so nothing was changed. Repair that file, or move it aside to start a new library.` });
+      return null;
     }
   }
 
@@ -116,7 +181,8 @@ export function createLocalLibraryHandler(rootDir: string) {
     const method = req.method ?? "GET";
 
     if (method === "GET" && url.pathname === "/api/library/assets") {
-      const idx = await loadIndex();
+      const idx = await openIndex(res);
+      if (!idx) return true;
       sendJson(res, 200, { assets: idx.assets });
       return true;
     }
@@ -124,16 +190,17 @@ export function createLocalLibraryHandler(rootDir: string) {
     if (method === "POST" && url.pathname === "/api/library/assets") {
       try {
         const raw = await readBodyBytes(req, 2 * 1024 * 1024);
-        const body = JSON.parse(raw.toString("utf8")) as { asset?: Record<string, unknown>; scope?: string };
-        const asset = body.asset ?? (body as Record<string, unknown>);
-        if (!asset || typeof asset.id !== "string" || typeof asset.name !== "string") {
-          sendJson(res, 400, { error: "Visual asset requires string id and name." });
+        const body = readDefinition(raw, "asset");
+        if (!body) {
+          sendJson(res, 400, { error: "Send a visual asset as JSON with a nonblank ID and a name." });
           return true;
         }
-        const idx = await loadIndex();
+        const idx = await openIndex(res);
+        if (!idx) return true;
+        const asset = body.value;
         idx.assets = [asset, ...idx.assets.filter((a) => a.id !== asset.id)];
         await saveIndex(idx);
-        sendJson(res, 201, { asset, scope: body.scope ?? "personal" });
+        sendJson(res, 201, { asset, scope: body.scope });
         return true;
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid asset payload." });
@@ -142,7 +209,8 @@ export function createLocalLibraryHandler(rootDir: string) {
     }
 
     if (method === "GET" && url.pathname === "/api/library/materials") {
-      const idx = await loadIndex();
+      const idx = await openIndex(res);
+      if (!idx) return true;
       sendJson(res, 200, { materials: idx.materials });
       return true;
     }
@@ -150,16 +218,17 @@ export function createLocalLibraryHandler(rootDir: string) {
     if (method === "POST" && url.pathname === "/api/library/materials") {
       try {
         const raw = await readBodyBytes(req, 4 * 1024 * 1024);
-        const body = JSON.parse(raw.toString("utf8")) as { material?: Record<string, unknown>; scope?: string };
-        const material = body.material ?? (body as Record<string, unknown>);
-        if (!material || typeof material.id !== "string" || typeof material.name !== "string") {
-          sendJson(res, 400, { error: "Material requires string id and name." });
+        const body = readDefinition(raw, "material");
+        if (!body) {
+          sendJson(res, 400, { error: "Send a material as JSON with a nonblank ID and a name." });
           return true;
         }
-        const idx = await loadIndex();
+        const idx = await openIndex(res);
+        if (!idx) return true;
+        const material = body.value;
         idx.materials = [material, ...idx.materials.filter((m) => m.id !== material.id)];
         await saveIndex(idx);
-        sendJson(res, 201, { material, scope: body.scope ?? "personal" });
+        sendJson(res, 201, { material, scope: body.scope });
         return true;
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid material payload." });
@@ -169,7 +238,7 @@ export function createLocalLibraryHandler(rootDir: string) {
 
     if (method === "POST" && url.pathname === "/api/library/blobs") {
       try {
-        const rawMime = String(req.headers["content-type"] ?? "model/gltf-binary").split(";")[0]!.trim().toLowerCase();
+        const rawMime = String(req.headers["content-type"] ?? "model/gltf-binary").replace(/;[\s\S]*/, "").trim().toLowerCase();
         const ext = extForMime(rawMime);
         if (!ext) {
           sendJson(res, 415, { error: `Unsupported content type: ${rawMime}` });

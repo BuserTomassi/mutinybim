@@ -3,6 +3,7 @@ import { canonicalBytes, payloadDigest } from "../authorship/canonical";
 import { PAPER_SIZES, type DrawingItem, type TitleBlockType, type Viewport } from "../documents";
 import { asElementId, DEFAULT_SETTINGS, type BimElement, type Level, type ModelState, type Sheet, type Vec2, type ViewElement, type Wall } from "../types";
 import { issueHoldsForSheets } from "../questions/holds";
+import { cutWallReason } from "../hosting/wall-cuts";
 import { GLOBAL_PARTITION } from "../partition";
 import { elementsOfKind } from "../store";
 import { buildSheetSceneFor, visibleViewLevelElements } from "./views";
@@ -55,8 +56,8 @@ function text(s: unknown, what: string): string {
   return word(s) ? s : fail(`Enter ${what} as one line of public text.`);
 }
 
-function xy(p: Vec2): Vec2 {
-  if (!finite(p?.x) || !finite(p?.y)) fail("A selected drawing point is not readable.");
+function xy(p: Vec2 | undefined): Vec2 {
+  if (!p || !finite(p.x) || !finite(p.y)) return fail("A selected drawing point is not readable.");
   return { x: p.x, y: p.y };
 }
 
@@ -77,12 +78,12 @@ function meta(id: string) {
 }
 
 function plainNote(source: DrawingItem, id: string, owner: Sheet, paper: Vec2, right: number): DrawingItem {
-  const box = source.note?.box;
-  if (source.shape !== "text" || !source.note || !box || source.note.space !== "paper" || source.note.leader || source.note.leaders?.length || source.note.mask ||
+  const note = source.note;
+  const box = note?.box;
+  if (source.shape !== "text" || !note || !box || note.space !== "paper" || note.leader || note.leaders?.length || note.mask ||
       (box.rotation ?? 0) !== 0 || !finite(box.width) || box.width <= 0 ||
-      (box.height !== null && (!finite(box.height) || box.height <= 0))) fail("Selected notes must be static, unrotated paper text without leaders.");
-  const note = source.note!;
-  const anchor = xy(source.points[0]!);
+      (box.height !== null && (!finite(box.height) || box.height <= 0))) return fail("Selected notes must be static, unrotated paper text without leaders.");
+  const anchor = xy(source.points[0]);
   if (anchor.x < 12.7 || anchor.y < 12.7 || anchor.x + note.box.width > right || anchor.y >= paper.y - 12.7) {
     fail("A selected note starts outside its printable sheet area.");
   }
@@ -117,12 +118,14 @@ function sourceLevel(source: ModelState, name: string): Level {
   return levels.length === 1 && levels[0] && finite(levels[0].elevationMm) ? levels[0] : fail("A plan does not name one readable model level.");
 }
 
-function safeWall(wall: Wall, id: string, level: Level, projectedLevel: Level, view: ViewElement): Wall {
+function safeWall(elements: ModelState["elements"], wall: Wall, id: string, level: Level, projectedLevel: Level, view: ViewElement): Wall {
   const start = xy(wall.start);
   const end = xy(wall.end);
   if (wall.partition?.level !== level.name && wall.partition?.level !== String(level.id)) fail("A selected wall is not on its floor plan's own level.");
   if (!finite(wall.thickness) || wall.thickness <= 0 || !finite(wall.height) || wall.height <= 0 || wall.bodyProfile ||
       (start.x === end.x && start.y === end.y)) fail("Selected walls need straight, unprofiled geometry with a positive thickness and height.");
+  const cut = cutWallReason(elements, wall);
+  if (cut) fail(`A selected wall has a ${cut === "recess" ? "recess, which an issue variant can't draw yet" : "cut that can't be read, so its shape isn't known"}. Leave that wall out.`);
   const dx = end.x - start.x, dy = end.y - start.y;
   const length = Math.hypot(dx, dy), ox = wall.thickness / 2 * dy / length, oy = wall.thickness / 2 * dx / length;
   if (![start, end].every((p) => Math.min(p.x + ox, p.x - ox) >= view.cropMin.x && Math.max(p.x + ox, p.x - ox) <= view.cropMax.x &&
@@ -195,7 +198,7 @@ export function projectIssueVariant(source: ModelState, input: IssueVariantSelec
       if (!chosen.wallIds.length) fail("Select the walls that belong in this plan. No walls are included automatically.");
       wallCount += chosen.wallIds.length;
       for (const id of chosen.wallIds) {
-        const wall = safeWall(placed(source, id, "wall"), next("wall"), level, projectedLevel, view);
+        const wall = safeWall(source.elements, placed(source, id, "wall"), next("wall"), level, projectedLevel, view);
         elements[wall.id] = wall;
       }
     }

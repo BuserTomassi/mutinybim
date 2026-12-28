@@ -4,13 +4,23 @@ import { unitSystemOf } from "./display-units";
 import { KernelError, TrackedReader, requireKind } from "./model";
 import { networkOf } from "./network";
 import { draftElements } from "./store";
+import { checkHostedMotion } from "./joins/hosted-openings";
 import { carryJoinedEndsOfMove } from "./joins/carry";
 import { translatedFlatLine } from "./placement/line-face";
 import { isKernelElementKind } from "./registry/element-kinds";
 import { connectorEndsTable } from "./kinds/ends";
 import { hostedAt } from "./kinds/hosted";
-import { asElementId, type ModelState } from "./types";
-import { directTouchedIdsOf, finish, guard, recordDirectTouched, registerCommandParser, withReportingSettings, type AuthoredWrite, type ExecuteResult, type SlideLimit } from "./command-core";
+import { asElementId, branchApprovalsOf, type BranchApprovals, type ModelState } from "./types";
+import { parseBranchModelId } from "./branches/types";
+
+/** Why `set_branch_approvals` is refused on a branch: the rule belongs to Main and its owner. */
+export const BRANCH_APPROVALS_ON_MAIN_ONLY = "The branch approval rule is set on Main by the model's owner, not on a branch. Switch to Main to change it.";
+
+/** The rule in words: "allow unattended agent edits, deletes, merges and rebases on eligible development branches" or "ask a person at each step". */
+export function branchApprovalsWords(rule: BranchApprovals): string {
+  return rule === "none" ? "allow unattended agent edits, deletes, merges and rebases on eligible development branches" : "ask a person to approve each agent step";
+}
+import { directEdits, finish, guard, registerCommandParser, withReportingSettings, type AuthoredWrite, type ExecuteResult, type SlideLimit } from "./command-core";
 import { executePartCommand, partCommandSchemas, type CommandContext, type PartCommand } from "./part-commands";
 import { executeViewCommand, isViewCommand, viewCommandSchemas } from "./commands/views";
 import { executeRoutingCommand, isRoutingCommand, resizeRoutedRun, routingCommandSchemas, slideRoutedBranch } from "./routing/commands";
@@ -25,6 +35,8 @@ import { executeOrganizationCommand, isOrganizationCommand, organizationCommandS
 import { executeSiteCommand, isSiteCommand, siteCommandSchemas } from "./commands/site";
 import { storedViewportOverhangs } from "./layout/sheet-layout";
 import { batchCommandSchemas, executeBatchCommand, executeSteps, isBatchCommand, type StepRuns } from "./commands/batch";
+import { withBroughtFiles } from "./part-model/brought-files";
+import { refuseWrittenMeshFiles } from "./part-model/mesh-file";
 import { executePartModelCommand, isPartModelCommand, partModelCommandSchemas } from "./part-model/commands";
 import { executeLevelCommand, isLevelCommand, levelCommandSchemas } from "./commands/levels";
 import { executeServiceLinkCommand, isServiceLinkCommand, serviceLinkCommandSchemas } from "./connections/commands";
@@ -33,18 +45,22 @@ import { executeServiceBatchCommand, isServiceBatchCommand, serviceBatchCommandS
 import { executeProposeCommand, isProposeCommand, proposeCommandSchemas } from "./propose/commands";
 import { architectureCommandSchemas, executeArchitectureCommand, isArchitectureCommand } from "./commands/architecture";
 import { elementCommandSchemas, executeElementCommand, isElementCommand } from "./elements/commands";
-import { executeSystemGraphicsCommand, isSystemGraphicsCommand, systemGraphicsCommandSchemas } from "./routing/system-graphics";
+import { executeSystemGraphicsCommand } from "./routing/set-system-graphics";
+import { isSystemGraphicsCommand, systemGraphicsCommandSchemas } from "./routing/system-graphics";
 import { executeLoadPointCommand, isLoadPointCommand, loadPointCommandSchemas } from "./load-points/commands";
 import { executeSpatialCommand, isSpatialCommand, spatialCommandSchemas } from "./commands/spatial";
 import { executeSpaceCommand, isSpaceCommand, spaceCommandSchemas } from "./spaces/commands";
 import { blockCommandSchemas, executeBlockCommand, isBlockCommand } from "./blocks/commands";
+import { copyPlainData } from "./plain-data";
 import { executeSheetMarkupCommand, isSheetMarkupCommand, sheetMarkupCommandSchemas } from "./annotation/markup-commands";
 import { executeQuestionCommand, isQuestionCommand, questionCommandSchemas } from "./questions/commands";
 import { executeSubmittalCommand, isSubmittalCommand, submittalCommandSchemas } from "./submittals/commands";
 import { executeGraphCommand, graphCommandSchemas, isGraphCommand, publishDeterminationNote, strictProvenanceRefusal } from "./graph/commands";
 import { executeLifecycleCommand, isLifecycleCommand, lifecycleCommandSchemas } from "./lifecycle/commands";
+import { executeSaveAnalysisResult, saveAnalysisResultSchema } from "./analysis/result-record";
 import { executeRecordFindingDisposition, recordFindingDispositionSchema } from "./findings/record";
 import { ceilingCommandSchemas, executeCeilingCommand, isCeilingCommand } from "./ceilings/commands";
+import { copyToLevelsCommandSchemas, executeCopyToLevelsCommand, isCopyToLevelsCommand } from "./commands/copy-to-levels";
 import { classificationCommandSchemas, executeClassificationCommand, isClassificationCommand } from "./classification/commands";
 import { constructionCommandSchemas, executeConstructionCommand, isConstructionCommand } from "./construction/commands";
 
@@ -64,7 +80,9 @@ import "./schema-version/edit-hook";
 import "./kinds/edit-hook";
 import "./kinds/records";
 import "./services/write-gate";
+import "./materials/gate";
 import "./validity/record-reliance";
+import { ELEMENT_ID_MAX_LENGTH } from "./ids";
 
 export * from "./command-core";
 
@@ -74,6 +92,7 @@ const profileSchema = z.discriminatedUnion("shape", [
   z.object({ shape: z.literal("round"), diameter: z.number().positive() }),
 ]);
 const unitSystemSchema = z.enum(["imperial", "metric"]);
+const branchApprovalsSchema = z.enum(["each_step", "none"]);
 
 /** Every intent command that is one edit on its own (no batches): what a `batch_edits` step may be. */
 const editStepOptions = strictCommands([
@@ -87,13 +106,18 @@ const editStepOptions = strictCommands([
     expected: unitSystemSchema.describe("The current model unit system, or imperial on an older model"),
   }),
   z.object({
+    type: z.literal("set_branch_approvals"),
+    approvals: branchApprovalsSchema.describe("each_step: every agent result on a branch asks a person; none: allow unattended work on verified development branches"),
+    expected: branchApprovalsSchema.describe("The rule in force now (each_step on a model that never set it)"),
+  }),
+  z.object({
     type: z.literal("move_wall"),
     wallId: z.string().min(1),
     delta: vec2Schema,
     /** Leave the walls joined to it where they are (Revit's Disjoin); absent: their joined ends follow. */
     disjoin: z.boolean().optional(),
   }),
-  z.object({ type: z.literal("resize_riser"), riserId: z.string().min(1).max(200), profile: profileSchema }),
+  z.object({ type: z.literal("resize_riser"), riserId: z.string().min(1).max(ELEMENT_ID_MAX_LENGTH), profile: profileSchema }),
   z.object({ type: z.literal("set_tag_text"), tagId: z.string().min(1), text: z.string().min(1).max(200) }),
   z.object({ type: z.literal("move_tag"), tagId: z.string().min(1), offset: vec2Schema }),
   ...partCommandSchemas,
@@ -124,7 +148,9 @@ const editStepOptions = strictCommands([
   ...graphCommandSchemas,
   ...lifecycleCommandSchemas,
   recordFindingDispositionSchema,
+  saveAnalysisResultSchema,
   ...ceilingCommandSchemas,
+  ...copyToLevelsCommandSchemas,
   ...classificationCommandSchemas,
   ...constructionCommandSchemas,
   ...mountingPlaneCommandSchemas,
@@ -135,6 +161,7 @@ const editStepOptions = strictCommands([
 ]);
 
 export const MAX_EDIT_BATCH_STEPS = 500;
+export { MAX_ELEMENT_IDS_PER_EDIT } from "./elements/commands";
 
 /** A pack command as the dispatcher carries it: its `type` and the fields its own schema checked. */
 export interface PackCommand {
@@ -347,7 +374,14 @@ function routed<K extends z.ZodType>(kernel: K, kernelTypes: ReadonlySet<string>
       ctx.issues.push({ code: "custom", message: packNotLoadedMessage(owner), input: raw, path: ["type"] });
       return z.NEVER;
     }
-    const r = kernel.safeParse(raw);
+    // Validate before the union strips hidden fields. A lost filter on a clear
+    // deletes the entire sheet's markup. This route also parses raw batch steps.
+    const input = type === "clear_sheet_markups" ? copyPlainData(raw, () => z.NEVER) : raw;
+    if (input === z.NEVER) {
+      ctx.issues.push({ code: "custom", message: "Clear sheet markups requires plain data with no hidden fields.", input: raw });
+      return z.NEVER;
+    }
+    const r = kernel.safeParse(input);
     if (r.success) return r.data;
     for (const issue of r.error.issues) ctx.issues.push(rawIssue(issue));
     return z.NEVER;
@@ -373,9 +407,11 @@ export const editBatchCommandSchemas = [
     /** A reviewed batch must be decided on this exact head, never rebased. */
     expectedHeadRevision: z.number().int().min(0).optional(),
     /** Optional determination ids explicitly overridden by this batch when `strictProvenance` is enabled. */
-    overrideDeterminationIds: z.array(z.string().min(1).max(200)).max(200).optional(),
+    overrideDeterminationIds: z.array(z.string().min(1).max(ELEMENT_ID_MAX_LENGTH)).max(200).optional(),
     /** For an exact saved-revision preview: refuse rather than rebasing this batch onto a newer head. */
     expectedRevision: z.number().int().min(0).optional(),
+    /** Authority-issued copy identity. Presence opts into the stronger exact-copy contract, not numeric-only revision. */
+    exactCopy: z.object({ generation: z.string().uuid().optional() }).strict().optional(),
   }),
 ] as const;
 
@@ -394,11 +430,18 @@ export const serverCommandSchemas = strictCommands([
     discipline: z.string().min(1).max(100),
     disciplines: z.array(z.string().min(1).max(100)).min(1).max(64).optional(),
     label: z.string().trim().min(1).max(160),
+    /** Branch-to-branch merges (#1339): the source branch's head this landing carried, so the next merge between the two starts from it. */
+    sourceRevision: z.number().int().min(0).optional(),
+    /** A rebase can reuse a source revision number on a different line. Older receipts lack this pin. */
+    sourceFork: z.strictObject({
+      baseRevision: z.number().int().min(0),
+      parentBranchId: z.string().min(1).max(64).optional(),
+    }).optional(),
   }),
   /** Publish approved wording for an internal determination note, on the host's exact reviewed revision. */
   z.object({
     type: z.literal("publish_private_note"),
-    determinationId: z.string().trim().min(1).max(200),
+    determinationId: z.string().trim().min(1).max(ELEMENT_ID_MAX_LENGTH),
     publicNote: z.string().trim().min(1).max(1000),
   }),
   /** One chunk of a linked model's import on a new branch (import/apply.ts); the records come in `CommandContext.importLanding`. */
@@ -509,11 +552,15 @@ function executeEditBatch(model: ModelState, command: EditBatchCommand, context:
   const steps = command.commands;
   const undoAt = steps.findIndex((step) => step.type === "undo");
   if (undoAt >= 0) return { ok: false, error: { code: "invalid_value", message: `Step ${undoAt + 1} of ${steps.length} is an undo; undo the batch's revision on its own instead`, elementIds: [] } };
+  const discardAt = steps.findIndex((step) => step.type === "discard_branch_changes");
+  if (discardAt >= 0) return { ok: false, error: { code: "invalid_value", message: `Step ${discardAt + 1} of ${steps.length} discards branch changes; send that on its own instead`, elementIds: [] } };
   // Each step is decided as the same person at the same time (questions record who replied).
   const who: CommandContext = { actorId: context.actorId, actor: context.actor, at: context.at };
   // Inner steps skip per-step strict provenance so a batch may supersede a determination in any order;
-  // strict provenance is enforced once on the aggregate batch result below.
-  const res = executeSteps(model, steps, (m, step) => executeCommandInternal(m, step, who, false), command.label ?? "Batch of edits", packCommandRuns);
+  // strict provenance is enforced once on the aggregate batch result below. They skip the viewport
+  // overhang check too: a later step may move the frame back inside (place, then pack the sheet), so
+  // the caller decides it once on what the whole batch leaves behind.
+  const res = executeSteps(model, steps, (m, step) => executeCommandInternal(m, step, who, false, false), command.label ?? "Batch of edits", packCommandRuns);
   if (!res.ok || model.settings.strictProvenance !== true) return res;
   const collected = collectBatchProvenanceIds(steps);
   const supersededIds = [...new Set(collected.superseded)];
@@ -522,7 +569,7 @@ function executeEditBatch(model: ModelState, command: EditBatchCommand, context:
 }
 
 function isPartCommand(command: Command): command is PartCommand {
-  if (isEditBatchCommand(command) || isBatchCommand(command) || isViewCommand(command) || isRoutingCommand(command) || isConnectCommand(command) || isTrimAlignCommand(command) || isPipeSizeCommand(command) || isFittingCommand(command) || isStretchCommand(command) || isOrganizationCommand(command) || isSiteCommand(command) || isPartModelCommand(command) || isLevelCommand(command) || isServiceLinkCommand(command) || isCatalogCommand(command) || isServiceBatchCommand(command) || isMountingPlaneCommand(command) || isFlexCommand(command) || isConnectIntoCommand(command) || isSheetSetCommand(command) || isDocumentStepCommand(command) || isSpatialCommand(command) || isSpaceCommand(command) || isBlockCommand(command) || isQuestionCommand(command) || isSubmittalCommand(command) || isGraphCommand(command) || isLifecycleCommand(command) || command.type === "record_finding_disposition" || isCeilingCommand(command) || isClassificationCommand(command) || isConstructionCommand(command) || isLoadPointCommand(command) || isSystemGraphicsCommand(command) || isProposeCommand(command) || !KERNEL_TYPES.has(command.type) || isArchitectureCommand(command) || isElementCommand(command)) return false;
+  if (isEditBatchCommand(command) || isBatchCommand(command) || isViewCommand(command) || isRoutingCommand(command) || isConnectCommand(command) || isTrimAlignCommand(command) || isPipeSizeCommand(command) || isFittingCommand(command) || isStretchCommand(command) || isOrganizationCommand(command) || isSiteCommand(command) || isPartModelCommand(command) || isLevelCommand(command) || isServiceLinkCommand(command) || isCatalogCommand(command) || isServiceBatchCommand(command) || isMountingPlaneCommand(command) || isFlexCommand(command) || isConnectIntoCommand(command) || isSheetSetCommand(command) || isDocumentStepCommand(command) || isSpatialCommand(command) || isSpaceCommand(command) || isBlockCommand(command) || isQuestionCommand(command) || isSubmittalCommand(command) || isGraphCommand(command) || isLifecycleCommand(command) || command.type === "record_finding_disposition" || command.type === "save_analysis_result" || isCeilingCommand(command) || isCopyToLevelsCommand(command) || isClassificationCommand(command) || isConstructionCommand(command) || isLoadPointCommand(command) || isSystemGraphicsCommand(command) || isProposeCommand(command) || !KERNEL_TYPES.has(command.type) || isArchitectureCommand(command) || isElementCommand(command)) return false;
   switch (command.type) {
     case "slide_branch":
     case "resize_run":
@@ -537,15 +584,15 @@ function isPartCommand(command: Command): command is PartCommand {
   }
 }
 
-/** A views and sheets edit that leaves a viewport running past its sheet's drawing area says so (it still saves: a frame can be fixed after). */
+/**
+ * A views and sheets edit that leaves a viewport running past its sheet's drawing area says so (it still saves: a frame can be fixed after).
+ * Decided once per edit on its final state (the outermost batch's net changed ids), never per step inside a batch.
+ */
 function withViewportWarnings(result: ExecuteResult): ExecuteResult {
   if (!result.ok) return result;
   const found = storedViewportOverhangs(result.model, result.changedIds);
   if (found.length === 0) return result;
-  const wrapped = { ...result, summary: [...(result.summary ?? []), ...found.map((o) => o.message)] };
-  const direct = directTouchedIdsOf(result);
-  if (direct) recordDirectTouched(wrapped, direct);
-  return wrapped;
+  return { ...result, summary: [...(result.summary ?? []), ...found.map((o) => o.message)] };
 }
 
 registerConnectIntoExecutor((model, command) => executeCommand(model, command));
@@ -557,7 +604,10 @@ registerConnectIntoExecutor((model, command) => executeCommand(model, command));
  * when the host bound none.
  */
 export function executeCommand(model: ModelState, command: Command | PackCommand, context: CommandContext = {}): ExecuteResult {
-  return executeCommandInternal(model, command, context, true);
+  const result = executeCommandInternal(model, command, context, true, true);
+  const refused = result.ok ? refuseWrittenMeshFiles(model, command.type, result.model, result.changedIds) : null;
+  if (refused) return { ok: false, error: { code: "forbidden", message: refused, elementIds: [] } };
+  return result.ok && context.storedFiles ? withBroughtFiles(result, context.storedFiles) : result;
 }
 
 function executeCommandInternal(
@@ -565,14 +615,17 @@ function executeCommandInternal(
   command: Command | PackCommand,
   context: CommandContext,
   enforceStrictProvenance: boolean,
+  /** False for a step inside a batch: the batch reports overhanging viewports once, on its final state. */
+  viewportWarnings: boolean,
 ): ExecuteResult {
   const res = withModelStatePacks(model, () =>
-    isKernelCommand(command) ? executeCommandInScope(model, command, context) : executePackCommand(model, command, context),
+    isKernelCommand(command) ? executeCommandInScope(model, command, context, viewportWarnings) : executePackCommand(model, command, context),
   );
   if (!enforceStrictProvenance || !res.ok || model.settings.strictProvenance !== true) return res;
   if (
     command.type === "batch_edits" ||
     command.type === "undo" ||
+    command.type === "discard_branch_changes" ||
     command.type === "merge_branch_part" ||
     command.type === "import_elements" ||
     command.type === "record_determination" ||
@@ -583,6 +636,7 @@ function executeCommandInternal(
     command.type === "attach_record_evidence" ||
     command.type === "record_issued_artifact" ||
     command.type === "set_model_unit_system" ||
+    command.type === "set_branch_approvals" ||
     command.type === "set_strict_provenance"
   ) {
     return res;
@@ -602,7 +656,8 @@ function executePackCommand(model: ModelState, command: PackCommand, context: Co
   return { ok: false, error: { code: "invalid_value", message: owner ? packNotLoadedMessage(owner) : `"${command.type}" isn't a command this model's add-ons know`, elementIds: [] } };
 }
 
-function executeCommandInScope(model: ModelState, command: KernelCommand, context: CommandContext): ExecuteResult {
+function executeCommandInScope(model: ModelState, command: KernelCommand, context: CommandContext, viewportWarnings: boolean): ExecuteResult {
+  const warned = viewportWarnings ? withViewportWarnings : (result: ExecuteResult) => result;
   if (command.type === "set_model_unit_system") {
     const current = unitSystemOf(model);
     if (current !== command.expected) {
@@ -619,10 +674,29 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
       summary: [command.unitSystem === "metric" ? "Use metric length messages" : "Use feet and inches in length messages"],
     }, { ...model.settings, unitSystem: command.unitSystem }));
   }
+  if (command.type === "set_branch_approvals") {
+    if (parseBranchModelId(model.modelId)) {
+      return { ok: false, error: { code: "forbidden", message: BRANCH_APPROVALS_ON_MAIN_ONLY, elementIds: [] } };
+    }
+    const current = branchApprovalsOf(model.settings);
+    if (current !== command.expected) {
+      return { ok: false, error: { code: "conflict", message: "The branch approval rule changed meanwhile. Read it again and choose again.", elementIds: [] } };
+    }
+    if (current === command.approvals) {
+      return { ok: false, error: { code: "invalid_value", message: `Branches already ${branchApprovalsWords(current)}.`, elementIds: [] } };
+    }
+    return guard(() => ({
+      ok: true as const,
+      model: { ...model, settings: { ...model.settings, branchApprovals: command.approvals } },
+      changedIds: [], removedIds: [], addedConnections: [], removedConnections: [],
+      readSet: {}, authored: [], intents: [], [directEdits]: [],
+      summary: [`Branches now ${branchApprovalsWords(command.approvals)}`],
+    }));
+  }
   if (command.type === "merge_branch_part") {
     const landing = context.mergeLanding;
     if (!landing) return { ok: false, error: { code: "forbidden", message: SERVER_ONLY_COMMAND_REFUSAL, elementIds: [] } };
-    return guard(() => landMergePart(model, landing.writes, { add: landing.add, remove: landing.remove }, landing.settings));
+    return guard(() => landMergePart(model, landing.writes, { add: landing.add, remove: landing.remove }, landing.settings, landing.asStored));
   }
   if (command.type === "publish_private_note") {
     const approved = context.privateNotePublication;
@@ -634,9 +708,9 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
     if (!landing) return { ok: false, error: { code: "forbidden", message: IMPORT_SERVER_ONLY_REFUSAL, elementIds: [] } };
     return guard(() => landImportChunk(model, landing.records));
   }
-  if (isEditBatchCommand(command)) return executeEditBatch(model, command, context);
-  if (isBatchCommand(command)) return withViewportWarnings(executeBatchCommand(model, command));
-  if (isViewCommand(command)) return withViewportWarnings(executeViewCommand(model, command));
+  if (isEditBatchCommand(command)) return warned(executeEditBatch(model, command, context));
+  if (isBatchCommand(command)) return warned(executeBatchCommand(model, command));
+  if (isViewCommand(command)) return warned(executeViewCommand(model, command));
   if (isRoutingCommand(command)) return guard(() => executeRoutingCommand(model, command));
   if (isConnectCommand(command)) return guard(() => executeConnectCommand(model, command, executeCommand));
   if (isTrimAlignCommand(command)) return guard(() => executeTrimAlignCommand(model, command, executeCommand));
@@ -669,7 +743,9 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
   if (isGraphCommand(command)) return executeGraphCommand(model, command);
   if (isLifecycleCommand(command)) return executeLifecycleCommand(model, command);
   if (command.type === "record_finding_disposition") return executeRecordFindingDisposition(model, command, context);
+  if (command.type === "save_analysis_result") return executeSaveAnalysisResult(model, command, context);
   if (isCeilingCommand(command)) return executeCeilingCommand(model, command);
+  if (isCopyToLevelsCommand(command)) return executeCopyToLevelsCommand(model, command);
   if (isClassificationCommand(command)) return executeClassificationCommand(model, command);
   if (isConstructionCommand(command)) return executeConstructionCommand(model, command);
   if (isMountingPlaneCommand(command)) return guard(() => executeMountingPlaneCommand(model, command, executeCommand));
@@ -716,6 +792,7 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
         const touched = new Set([wall.id]);
         // The walls joined to it follow, so its corners and tees stay closed.
         if ((d.x !== 0 || d.y !== 0) && command.disjoin !== true) carryJoinedEndsOfMove(model, reader, working, touched, authored, new Map([[wall.id as string, d]]));
+        checkHostedMotion(reader, working, touched);
         return finish(reader, working, touched, authored, () =>
           authored.map((a) => ({ kind: "field_equals" as const, elementId: a.elementId, field: a.field, value: a.value })),
         );

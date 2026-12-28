@@ -2,10 +2,10 @@
 import { z } from "zod";
 import {
   VIEW_ANALYSIS_OVERLAY_FEATURE,
-  bagMeasure,
   elementsOfKind,
   fittingBody,
-  loadAnchorOf,
+  liftTextOverColour,
+  overlayLabelWriter,
   peerReads,
   spaceOutlines,
   spacesOfZone,
@@ -21,7 +21,7 @@ import {
   type ViewGraphicsContext,
   type ViewGraphicsRow,
 } from "@permitzip/bim-kernel";
-import { convert } from "@permitzip/bim-units";
+import { loadDensityBasisNote, spaceDensityLoads } from "../blocks/thermal-loads-table";
 import { netCfm, pressurizationOf } from "../balance/pressurization";
 import { ductPerformance, systemPressure, type SystemPressureReport } from "../routing/pressure";
 
@@ -94,8 +94,9 @@ function lerpRgb(stops: readonly Rgb[], tRaw: number): Rgb {
   const scaled = t * (stops.length - 1);
   const idx = Math.min(stops.length - 2, Math.floor(scaled));
   const f = scaled - idx;
-  const a = stops[idx]!;
-  const b = stops[idx + 1]!;
+  const a = stops[idx];
+  const b = stops[idx + 1];
+  if (!a || !b) throw new Error("A color ramp needs at least two colors.");
   return [
     Math.round(a[0] + (b[0] - a[0]) * f),
     Math.round(a[1] + (b[1] - a[1]) * f),
@@ -129,11 +130,18 @@ function resolveViewLevelId(model: ModelState, view: ViewElement): ElementId | n
   return null;
 }
 
+/** The corner at `i`, counting round past the last one. */
+function cornerAt(pts: readonly Vec2[], i: number): Vec2 {
+  const corner = pts[i % pts.length];
+  if (!corner) throw new Error(`Corner ${(i % pts.length) + 1} of a space outline is missing.`);
+  return corner;
+}
+
 function polygonAreaMm2(pts: readonly Vec2[]): number {
   let sum = 0;
   for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+    const a = cornerAt(pts, i);
+    const b = cornerAt(pts, i + 1);
     sum += a.x * b.y - b.x * a.y;
   }
   return Math.abs(sum) * 0.5;
@@ -144,8 +152,8 @@ function polygonCentroid(pts: readonly Vec2[]): Vec2 {
   let cx = 0;
   let cy = 0;
   for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+    const a = cornerAt(pts, i);
+    const b = cornerAt(pts, i + 1);
     const cross = a.x * b.y - b.x * a.y;
     area += cross;
     cx += (a.x + b.x) * cross;
@@ -269,29 +277,6 @@ function rectRibbonPolygon(a: Vec2, b: Vec2, halfWidthMm: number): readonly Vec2
     { x: b.x - nx, y: b.y - ny },
     { x: a.x - nx, y: a.y - ny },
   ];
-}
-
-function spaceLoadDensityBtuhPerFt2(
-  model: ModelState,
-  space: Space,
-  kind: "cooling" | "heating",
-  floorAreaFt2: number,
-): number | null {
-  if (floorAreaFt2 <= 0.1) return null;
-  const channel = kind === "cooling" ? "hvac.cooling_total" : "hvac.heating_total";
-  let totalW = 0;
-  let found = false;
-  for (const lp of elementsOfKind(model.elements, "load_point")) {
-    const anchor = loadAnchorOf(lp);
-    if (anchor?.kind !== "space" || anchor.id !== space.id) continue;
-    const ch = bagMeasure(lp.values, channel, "thermal_power");
-    if (ch && Number.isFinite(ch.value) && ch.value > 0) {
-      totalW += ch.value;
-      found = true;
-    }
-  }
-  if (!found || totalW <= 0) return null;
-  return convert(totalW, "W", "Btu/h") / floorAreaFt2;
 }
 
 interface LegendSpec {
@@ -450,9 +435,11 @@ function collectCriticalPathSplits(
   for (const [sysId, report] of reportBySystemId) {
     if (!report.calculable || report.criticalPath.length === 0) continue;
     criticalIdsBySystem.set(sysId, new Set(report.criticalPath.map((s) => s.elementId)));
-    for (let i = 0; i < report.criticalPath.length - 1; i++) {
-      const curr = model.elements[report.criticalPath[i]!.elementId];
-      const next = model.elements[report.criticalPath[i + 1]!.elementId];
+    for (const [i, step] of report.criticalPath.entries()) {
+      const nextStep = report.criticalPath[i + 1];
+      if (!nextStep) break;
+      const curr = model.elements[step.elementId];
+      const next = model.elements[nextStep.elementId];
       if (curr?.kind !== "run_segment" || next?.kind !== "run_fitting") continue;
       const dx = curr.end.x - curr.start.x;
       const dy = curr.end.y - curr.start.y;
@@ -461,8 +448,9 @@ function collectCriticalPathSplits(
       const tapT = ((next.position.x - curr.start.x) * dx + (next.position.y - curr.start.y) * dy) / lenSq;
       if (tapT <= 0.03 || tapT >= 0.97) continue;
       let upstreamAtStart = true;
-      if (i > 0) {
-        const prev = model.elements[report.criticalPath[i - 1]!.elementId];
+      const prevStep = report.criticalPath[i - 1];
+      if (prevStep) {
+        const prev = model.elements[prevStep.elementId];
         const prevPt =
           prev?.kind === "run_fitting"
             ? prev.position
@@ -496,6 +484,7 @@ function drawHvacPlanUnder(ctx: ViewGraphicsContext, rawHints: unknown): void {
 
   if (hints.mode === "cooling_density" || hints.mode === "heating_density") {
     const kind = hints.mode === "cooling_density" ? "cooling" : "heating";
+    const loads = spaceDensityLoads(ctx.model.elements, kind);
     const spaces = elementsOfKind(ctx.model.elements, "space").filter((s) => !levelId || s.levelId === levelId);
     const items: { space: Space; outlines: readonly (readonly Vec2[])[]; density: number }[] = [];
     let minVal = Number.POSITIVE_INFINITY;
@@ -505,8 +494,9 @@ function drawHvacPlanUnder(ctx: ViewGraphicsContext, rawHints: unknown): void {
       if (outlines.length === 0) continue;
       const areaMm2 = outlines.reduce((acc, o) => acc + polygonAreaMm2(o), 0);
       const areaFt2 = areaMm2 / (304.8 * 304.8);
-      const density = spaceLoadDensityBtuhPerFt2(ctx.model, sp, kind, areaFt2);
-      if (density === null) continue;
+      const load = loads.get(sp.id);
+      if (!load || areaFt2 <= 0.1) continue;
+      const density = load.btuh / areaFt2;
       items.push({ space: sp, outlines, density });
       if (density < minVal) minVal = density;
       if (density > maxVal) maxVal = density;
@@ -578,25 +568,31 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
 
   if (hints.mode === "cooling_density" || hints.mode === "heating_density") {
     const kind = hints.mode === "cooling_density" ? "cooling" : "heating";
+    const loads = spaceDensityLoads(ctx.model.elements, kind);
     const spaces = elementsOfKind(ctx.model.elements, "space").filter((s) => !levelId || s.levelId === levelId);
     let minVal = Number.POSITIVE_INFINITY;
     let maxVal = 0;
-    const labels: { pt: Vec2; text: string }[] = [];
+    let calculatedPeaks = true;
+    const labels: { pt: Vec2; text: string; outline: readonly Vec2[] }[] = [];
     for (const sp of spaces) {
       const outlines = spaceOutlines(ctx.model.elements, sp).filter((o) => o.length >= 3);
-      if (outlines.length === 0) continue;
+      const [outline] = outlines;
+      if (!outline) continue;
       const areaFt2 = outlines.reduce((acc, o) => acc + polygonAreaMm2(o), 0) / (304.8 * 304.8);
-      const density = spaceLoadDensityBtuhPerFt2(ctx.model, sp, kind, areaFt2);
-      if (density === null) continue;
+      const load = loads.get(sp.id);
+      if (!load || areaFt2 <= 0.1) continue;
+      const density = load.btuh / areaFt2;
+      if (!load.calculatedPeak) calculatedPeaks = false;
       if (density < minVal) minVal = density;
       if (density > maxVal) maxVal = density;
-      const c = polygonCentroid(outlines[0]!);
-      labels.push({ pt: ctx.toPaper(c), text: `${density.toFixed(1)} Btu/h·ft²` });
+      const c = polygonCentroid(outline);
+      labels.push({ pt: ctx.toPaper(c), outline, text: `${density.toFixed(1)} Btu/h·ft²` });
     }
     if (labels.length === 0) return;
     if (showLabels) {
+      const writeLabel = overlayLabelWriter(ctx.prims, ctx.scale, ctx.window);
       for (const lbl of labels) {
-        ctx.prims.push({
+        writeLabel({
           kind: "text",
           at: { x: lbl.pt.x, y: lbl.pt.y + 3.4 },
           text: lbl.text,
@@ -605,7 +601,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
           bold: true,
           color: "#7f1d1d",
           mask: true,
-        });
+        }, lbl.outline.map(ctx.toPaper));
       }
     }
     if (showLegend) {
@@ -617,6 +613,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
         minLabel: `${lo}`,
         midLabel: `${Math.round((lo + hi) * 0.5)}`,
         maxLabel: `${hi}`,
+        note: loadDensityBasisNote(calculatedPeaks),
         lighten: 0.56,
       });
     }
@@ -642,16 +639,17 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
         if (!levelId || sp.levelId === levelId) bySpaceId.set(sp.id, val);
       }
     }
+    const writeLabel = showLabels ? overlayLabelWriter(ctx.prims, ctx.scale, ctx.window) : undefined;
     let count = 0;
     for (const [spId, val] of bySpaceId) {
       const sp = ctx.model.elements[spId];
       if (sp?.kind !== "space") continue;
-      const outlines = spaceOutlines(ctx.model.elements, sp).filter((o) => o.length >= 3);
-      if (outlines.length === 0) continue;
+      const outline = spaceOutlines(ctx.model.elements, sp).find((o) => o.length >= 3);
+      if (!outline) continue;
       count += 1;
-      if (showLabels) {
-        const c = ctx.toPaper(polygonCentroid(outlines[0]!));
-        ctx.prims.push({
+      if (writeLabel) {
+        const c = ctx.toPaper(polygonCentroid(outline));
+        writeLabel({
           kind: "text",
           at: { x: c.x, y: c.y + 3.4 },
           text: `${val >= 0 ? "+" : ""}${val.toFixed(2)} CFM/ft²`,
@@ -660,7 +658,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
           bold: true,
           color: val >= 0 ? "#9a3412" : "#1e3a8a",
           mask: true,
-        });
+        }, outline.map(ctx.toPaper));
       }
     }
     if (count > 0 && showLegend) {
@@ -687,7 +685,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
     if (rep) {
       reportBySystemId.set(sys.id, rep);
       // Exclude uncalculated / zero-flow combustion vents (e.g. WH-2 intake/flue) from HVAC air overlays.
-      if (rep.calculable && rep.requiredEspPa > 0) activeSystemIds.add(sys.id);
+      if (rep.calculable && rep.totalPa > 0) activeSystemIds.add(sys.id);
     }
   }
   const segments = elementsOfKind(ctx.model.elements, "run_segment").filter((seg) => {
@@ -706,6 +704,7 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
   if (segments.length === 0 && fittings.length === 0) return;
 
   const DUCT_INSET = 0.84;
+  const colourFrom = ctx.prims.length;
 
   if (hints.mode === "duct_velocity") {
     let maxVel = DUCT_HIGH_VELOCITY_FPM;
@@ -798,6 +797,9 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
       });
     }
 
+    // The size labels sitting on the ducts stay readable.
+    liftTextOverColour(ctx.prims, colourFrom);
+
     if (showLegend) {
       drawLegendCard(ctx, {
         title: "Duct Air Velocity",
@@ -885,18 +887,21 @@ function drawHvacPlanOver(ctx: ViewGraphicsContext, rawHints: unknown): void {
 
     const reports = [...visibleSys]
       .map((id) => reportBySystemId.get(id))
-      .filter((r): r is SystemPressureReport => Boolean(r && r.calculable && r.requiredEspPa > 0))
-      .sort((a, b) => b.requiredEspPa - a.requiredEspPa);
+      .filter((r): r is SystemPressureReport => Boolean(r && r.calculable && r.totalPa > 0))
+      .sort((a, b) => b.totalPa - a.totalPa);
     const gov = reports[0] ?? null;
+    // The size labels sitting on the ducts stay readable.
+    liftTextOverColour(ctx.prims, colourFrom);
+
     if (showLegend) {
       drawLegendCard(ctx, {
         title: "Duct Critical Path",
         unit: "in. w.g.",
         note: gov
-          ? `Governing: ${gov.rootLabel || gov.systemName} ${gov.systemName} · REQ ESP ${gov.requiredEspInWc.toFixed(2)} in. w.g.`
+          ? `Governing: ${gov.rootLabel || gov.systemName} ${gov.systemName} · ${gov.hasFan ? "REQ ESP" : "EST. LOSS"} ${gov.totalInWc.toFixed(2)} in. w.g.`
           : "Static-pressure critical path",
         swatches: [
-          { color: "#fca5a5", label: "Critical Path (Governing ESP)" },
+          { color: "#fca5a5", label: gov?.hasFan ? "Critical Path (Governing ESP)" : "Critical Path (Estimated Loss)" },
           { color: "#bbf7d0", label: "Non-Critical Branch / Trunk" },
         ],
       });

@@ -4,6 +4,8 @@ import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { dimSchema, PARAM_NAME, type Dim } from "../part-dim";
+import { mountBox, type PartMount } from "../part-mount";
+import { CLEARANCE_FACES, type ClearanceFace } from "./faces";
 
 /**
  * Clearance volumes: the space a part needs kept free around it (service
@@ -17,7 +19,13 @@ import { dimSchema, PARAM_NAME, type Dim } from "../part-dim";
  * frame (x along its facing, y to its left, z up from its insertion point;
  * millimetres), so "front" is the side the part faces. A zone is centred on
  * its face unless `offset` slides it (positive: toward the part's left for
- * front/back, toward its front for left/right and top/bottom).
+ * front/back, toward its front for left/right and top/bottom). The box leaves
+ * out solids marked `support` (hanger wires, rods; parts.ts `clearanceBounds`),
+ * so a zone over a hung part starts at its housing.
+ *
+ * All of that is the part as its type is drawn. A placed part turned over or
+ * stood on its side (`mount`) takes its zones with it: `mountClearance`. Only a
+ * dedicated zone on top stays over the part as it stands: `staysOverhead`.
  *
  * Most zones keep out anything solid. A dedicated zone (`excludes:
  * "foreign_systems"`) keeps out only systems foreign to the part's own
@@ -108,7 +116,7 @@ export function clearancePurposeRowProblems(items: readonly ClearancePurposeDef[
  * doesn't have"), so a screen that indexes it shows an add-on's purpose too.
  */
 export const CLEARANCE_PURPOSE_LABELS: Readonly<Record<ClearancePurpose, string>> & Readonly<Record<string, string | undefined>> = new Proxy(BUILT_IN_PURPOSE_LABELS, {
-  get: (target, key) => (typeof key !== "string" ? undefined : Object.hasOwn(target, key) ? Reflect.get(target, key) : clearancePurposeLabel(key)),
+  get: (target, key): unknown => (typeof key !== "string" ? undefined : Object.hasOwn(target, key) ? Reflect.get(target, key) : clearancePurposeLabel(key)),
 });
 
 const purposeIdSchema = z.string().refine(isRegistryIdShape, "a clearance purpose such as service_access or working_space, or an add-on's (<pack>.<name>)");
@@ -117,8 +125,7 @@ const purposeIdSchema = z.string().refine(isRegistryIdShape, "a clearance purpos
 export const CLEARANCE_EXCLUDES = ["solid", "foreign_systems"] as const;
 export type ClearanceExcludes = (typeof CLEARANCE_EXCLUDES)[number];
 
-export const CLEARANCE_FACES = ["front", "back", "left", "right", "top", "bottom"] as const;
-export type ClearanceFace = (typeof CLEARANCE_FACES)[number];
+export { CLEARANCE_FACES, type ClearanceFace };
 
 const ZONE_ID = /^[a-z][a-z0-9_-]{0,39}$/;
 const zoneIdSchema = z.string().regex(ZONE_ID, "lower case letters, digits, - and _, starting with a letter (40 at most)");
@@ -156,8 +163,10 @@ export const clearanceZoneSchema = z
     height: dimSchema.optional(),
     /** Slide along the face from centred; default 0. */
     offset: dimSchema.optional(),
-    /** Starts at the floor or roof the part stands on rather than at the part's base (working space is measured from the floor). */
+    /** Starts at the supporting floor or roof. Existing zones measure their height from there. */
     fromFloor: z.boolean().optional(),
+    /** On a top zone starting at the floor, measure depth upward from the part top. */
+    depthFromFace: z.boolean().optional(),
     basis: clearanceBasisSchema.optional(),
     /** Absent: anything solid. */
     excludes: z.enum(CLEARANCE_EXCLUDES).optional(),
@@ -189,6 +198,8 @@ export const clearanceOverrideSchema = z
     height: z.number().finite().min(0).max(30_000).optional(),
     offset: z.number().finite().min(-30_000).max(30_000).optional(),
     fromFloor: z.boolean().optional(),
+    /** On a top zone starting at the floor, measure depth upward from the part top. */
+    depthFromFace: z.boolean().optional(),
     basis: clearanceBasisSchema.optional(),
     excludes: z.enum(CLEARANCE_EXCLUDES).optional(),
     toStructure: z.boolean().optional(),
@@ -214,6 +225,7 @@ export interface ResolvedClearance {
   readonly purpose: ClearancePurposeId;
   readonly face: ClearanceFace;
   readonly fromFloor: boolean;
+  readonly depthFromFace?: boolean;
   readonly basis?: ClearanceBasis;
   /** Present only on dedicated zones and the like (absent: anything solid is kept out). */
   readonly excludes?: ClearanceExcludes;
@@ -223,7 +235,7 @@ export interface ResolvedClearance {
   /** The engineer's statements about the building over this part, mm above its floor. */
   readonly structureMm?: number;
   readonly suspendedCeilingMm?: number;
-  /** Local box (mm). When `fromFloor`, min[2] is the part's base and the world box extends down to the floor. */
+  /** Local box (mm). For top zones, min[2] is the part top even when the world box extends to the floor. */
   readonly min: V3;
   readonly max: V3;
   /** True when this placed part changed or added it. */
@@ -243,6 +255,18 @@ export function clearanceLabel(zone: Pick<ResolvedClearance, "name" | "uncertifi
 interface PartBox {
   readonly min: V3;
   readonly max: V3;
+}
+
+/** Width across a clearance face in the part's local axes, before rotation. */
+export function clearanceFaceWidth(face: ClearanceFace, box: PartBox): number {
+  const axis = face === "left" || face === "right" ? 0 : 1;
+  return box.max[axis] - box.min[axis];
+}
+
+/** How far a resolved zone reaches out from the face it is on. */
+export function clearanceDepth(zone: Pick<ResolvedClearance, "face" | "min" | "max">): number {
+  const axis = zone.face === "front" || zone.face === "back" ? 0 : zone.face === "left" || zone.face === "right" ? 1 : 2;
+  return zone.max[axis] - zone.min[axis];
 }
 
 /** Whether an override describes a whole zone (so it can add one the type doesn't have). */
@@ -297,12 +321,14 @@ export function resolveClearances(zones: readonly ClearanceZone[] | undefined, o
 }
 
 /** The dedicated-zone fields a zone and its override set, only those present (zones without them resolve exactly as before). */
-function dedicatedFields(z: ClearanceZone | undefined, o: ClearanceOverride | undefined): Pick<ResolvedClearance, "excludes" | "toStructure" | "endsAtSuspendedCeiling" | "cite" | "structureMm" | "suspendedCeilingMm"> {
+function dedicatedFields(z: ClearanceZone | undefined, o: ClearanceOverride | undefined): Pick<ResolvedClearance, "depthFromFace" | "excludes" | "toStructure" | "endsAtSuspendedCeiling" | "cite" | "structureMm" | "suspendedCeilingMm"> {
+  const depthFromFace = o?.depthFromFace ?? z?.depthFromFace;
   const excludes = o?.excludes ?? z?.excludes;
   const toStructure = o?.toStructure ?? z?.toStructure;
   const endsAtSuspendedCeiling = o?.endsAtSuspendedCeiling ?? z?.endsAtSuspendedCeiling;
   const cite = o?.cite ?? z?.cite;
   return {
+    ...(depthFromFace !== undefined ? { depthFromFace } : {}),
     ...(excludes !== undefined ? { excludes } : {}),
     ...(toStructure !== undefined ? { toStructure } : {}),
     ...(endsAtSuspendedCeiling !== undefined ? { endsAtSuspendedCeiling } : {}),
@@ -321,6 +347,16 @@ export interface ZoneTop {
   readonly structureAssumed: boolean;
 }
 
+/** Only explicitly anchored top zones extend down without shifting their upper limit. */
+function reachesAboveTop(zone: ResolvedClearance): boolean {
+  return zone.face === "top" && zone.fromFloor && zone.depthFromFace === true;
+}
+
+/** For a top zone extending to the floor, a raised platform below the part is not overhead structure. */
+export function clearanceFaceElevation(zone: PlacedClearance): number {
+  return reachesAboveTop(zone) ? zone.topMm - (zone.max[2] - zone.min[2]) : zone.bottomMm;
+}
+
 /**
  * The top of a placed zone after the structure and a suspended ceiling cut it.
  * `structureMm` / `suspendedCeilingMm` are model elevations found in the
@@ -330,7 +366,7 @@ export function dedicatedZoneTop(zone: PlacedClearance, floorMm: number, found: 
   let topMm = zone.topMm;
   let endsAt: ZoneTop["endsAt"] = "depth";
   const structure = zone.structureMm !== undefined ? floorMm + zone.structureMm : found.structureMm;
-  if (zone.toStructure && structure !== null && structure > zone.bottomMm && structure < topMm) {
+  if (zone.toStructure && structure !== null && structure > clearanceFaceElevation(zone) && structure < topMm) {
     topMm = structure;
     endsAt = "structure";
   }
@@ -524,7 +560,7 @@ export function partPositionIssues(positions: readonly PartPosition[] | undefine
 function zoneBox(z: { face: ClearanceFace; depth: number; width: number | undefined; height: number | undefined; offset: number }, b: PartBox): { min: V3; max: V3 } | null {
   if (!(z.depth > 0)) return null;
   const sx = b.max[0] - b.min[0];
-  const sy = b.max[1] - b.min[1];
+  const width = z.width ?? clearanceFaceWidth(z.face, b);
   const sz = b.max[2] - b.min[2];
   const cx = (b.min[0] + b.max[0]) / 2;
   const cy = (b.min[1] + b.max[1]) / 2;
@@ -532,14 +568,14 @@ function zoneBox(z: { face: ClearanceFace; depth: number; width: number | undefi
   switch (z.face) {
     case "front":
     case "back": {
-      const [y0, y1] = span(cy + z.offset, z.width ?? sy);
+      const [y0, y1] = span(cy + z.offset, width);
       const h = z.height ?? sz;
       const x0 = z.face === "front" ? b.max[0] : b.min[0] - z.depth;
       return { min: [x0, y0, b.min[2]], max: [x0 + z.depth, y1, b.min[2] + h] };
     }
     case "left":
     case "right": {
-      const [x0, x1] = span(cx + z.offset, z.width ?? sx);
+      const [x0, x1] = span(cx + z.offset, width);
       const h = z.height ?? sz;
       const y0 = z.face === "left" ? b.max[1] : b.min[1] - z.depth;
       return { min: [x0, y0, b.min[2]], max: [x1, y0 + z.depth, b.min[2] + h] };
@@ -547,7 +583,7 @@ function zoneBox(z: { face: ClearanceFace; depth: number; width: number | undefi
     case "top":
     case "bottom": {
       const [x0, x1] = span(cx + z.offset, z.height ?? sx);
-      const [y0, y1] = span(cy, z.width ?? sy);
+      const [y0, y1] = span(cy, width);
       const z0 = z.face === "top" ? b.max[2] : b.min[2] - z.depth;
       return { min: [x0, y0, z0], max: [x1, y1, z0 + z.depth] };
     }
@@ -562,10 +598,83 @@ export interface PlacedClearance extends ResolvedClearance {
   readonly topMm: number;
 }
 
+/** The side each drawn face looks to under a mount (part-mount.ts turns the solids the same way). */
+const MOUNTED_FACES: Readonly<Record<PartMount, Readonly<Record<ClearanceFace, ClearanceFace>>>> = {
+  turned_over: { front: "front", back: "back", left: "right", right: "left", top: "bottom", bottom: "top" },
+  on_side: { front: "top", back: "bottom", left: "left", right: "right", top: "back", bottom: "front" },
+};
+
+/** The side of a placed part that a face of its type looks to. */
+export function mountFace(mount: PartMount | undefined, drawn: ClearanceFace): ClearanceFace {
+  return mount ? MOUNTED_FACES[mount][drawn] : drawn;
+}
+
+/**
+ * Whether a zone is the space over the equipment rather than off one of its
+ * faces: a dedicated zone on top runs from the floor or the
+ * enclosure up toward the structure, whichever way up the part stands. It
+ * keeps its face under a mount.
+ */
+export function staysOverhead(zone: Pick<ResolvedClearance, "face" | "excludes">): boolean {
+  return zone.excludes === "foreign_systems" && zone.face === "top";
+}
+
+/**
+ * The face to store on a placed part for a zone on its `side`: stored zones
+ * name the face as drawn, but one that stays overhead is stored as on top.
+ * Null when no stored face puts it there: a dedicated zone can't take the side
+ * its part's drawn top turned to.
+ */
+export function drawnFace(mount: PartMount | undefined, side: ClearanceFace, excludes?: ClearanceExcludes, current?: ClearanceFace): ClearanceFace | null {
+  // Two faces can point up: the anchored top and a rotated part face.
+  // Keep the original anchor when editing another dimension of the zone.
+  if (current && (staysOverhead({ face: current, excludes }) ? current : mountFace(mount, current)) === side) return current;
+  if (staysOverhead({ face: side, excludes })) return side;
+  const face = CLEARANCE_FACES.find((f) => mountFace(mount, f) === side) ?? side;
+  return staysOverhead({ face, excludes }) ? null : face;
+}
+
+/** Convert a stored slide to the placed direction or back. Turning over
+ * reverses the local Y axis used by front and back faces. */
+export function clearanceSlideSign(mount: PartMount | undefined, side: ClearanceFace): -1 | 1 {
+  return mount === "turned_over" && (side === "front" || side === "back") ? -1 : 1;
+}
+
+/**
+ * A zone resolved against the part as drawn, where the part's mount puts it:
+ * its box and the face it sits against. Not for a sweep's zone, which is
+ * already worked out in the mounted frame.
+ *
+ * The floor and the structure above don't turn with the part, so a zone keeps
+ * them only while they still bound it:
+ *
+ * - from the floor: a side zone of a part turned over, whose height still
+ *   runs up, and a zone now on top that measures its depth from the face. Any
+ *   other is measured from the part.
+ * - to the structure or a suspended ceiling: the same side zones, and any zone
+ *   now on top. One that looks down or sideways has nothing overhead to stop at.
+ */
+export function mountClearance<Z extends ResolvedClearance>(zone: Z, mount: PartMount | undefined): Z {
+  if (!mount) return zone;
+  const face = mountFace(mount, zone.face);
+  const up = face === "top";
+  const upright = mount === "turned_over" && !up && face !== "bottom";
+  return {
+    ...zone,
+    ...mountBox(mount, zone),
+    face,
+    fromFloor: zone.fromFloor && (upright || (up && zone.depthFromFace === true)),
+    ...(zone.toStructure !== undefined ? { toStructure: zone.toStructure && (upright || up) } : {}),
+    ...(zone.endsAtSuspendedCeiling !== undefined ? { endsAtSuspendedCeiling: zone.endsAtSuspendedCeiling && (upright || up) } : {}),
+  };
+}
+
 /**
  * Local zone → world, given the part's insertion point, rotation and base
  * elevation, and the elevation of the floor or roof it stands on (for zones
- * measured from the floor).
+ * measured from the floor). The zone is in the part's mounted frame
+ * (`mountClearance`): the mount isn't applied again here, because a sweep's box
+ * and reach already have it.
  */
 export function placeClearance(
   zone: ResolvedClearance,
@@ -580,5 +689,6 @@ export function placeClearance(
   const [x0, y0, z0] = zone.min;
   const [x1, y1, z1] = zone.max;
   const bottomMm = zone.fromFloor ? floorMm : baseMm + z0;
-  return { ...zone, partId: part.id, corners: [w(x0, y0), w(x1, y0), w(x1, y1), w(x0, y1)], bottomMm, topMm: bottomMm + (z1 - z0) };
+  const topMm = reachesAboveTop(zone) ? baseMm + z1 : bottomMm + (z1 - z0);
+  return { ...zone, partId: part.id, corners: [w(x0, y0), w(x1, y0), w(x1, y1), w(x0, y1)], bottomMm, topMm };
 }

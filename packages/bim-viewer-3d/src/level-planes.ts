@@ -1,4 +1,6 @@
+import { elevationText, type UnitSystem } from "@permitzip/bim-kernel";
 import * as THREE from "three";
+import { isLineLoop, isMaterial } from "./scene-objects";
 
 /**
  * Levels in the 3D view: a faint outline at each level's height around the
@@ -37,16 +39,8 @@ const LABEL_SCREEN_HEIGHT = 0.028;
 const LABEL_FOV_CALIBRATION_DEG = 45;
 const LABEL_FOV_CALIBRATION_TAN = Math.tan(THREE.MathUtils.degToRad(LABEL_FOV_CALIBRATION_DEG) / 2);
 
-/** Feet and inches for the label: 26'-6". */
-function heightText(mm: number): string {
-  const inches = Math.round((Math.abs(mm) / 25.4) * 4) / 4;
-  const ft = Math.floor(inches / 12);
-  const rest = Math.round((inches - ft * 12) * 4) / 4;
-  return `${mm < 0 ? "-" : ""}${ft}'-${rest}"`;
-}
-
-/** Where each level's outline and label go, around `extent` grown by the margin. */
-export function levelPlaneLayout(levels: readonly LevelPlaneSpec[], extent: PlanExtentMm): LevelPlaneLayout[] {
+/** Where each level's outline and label go, around `extent` grown by the margin. Heights print in `units` (the model's); absent, imperial. */
+export function levelPlaneLayout(levels: readonly LevelPlaneSpec[], extent: PlanExtentMm, units?: UnitSystem): LevelPlaneLayout[] {
   const x0 = (extent.min.x - LEVEL_PLANE_MARGIN_MM) * MM;
   const x1 = (extent.max.x + LEVEL_PLANE_MARGIN_MM) * MM;
   // Plan north is scene −z.
@@ -63,7 +57,7 @@ export function levelPlaneLayout(levels: readonly LevelPlaneSpec[], extent: Plan
         [x0, y, zNorth],
       ],
       label: [x0, y, zSouth],
-      text: `${l.name}  ${heightText(l.elevationMm)}`,
+      text: `${l.name}  ${elevationText(l.elevationMm, units)}`,
     };
   });
 }
@@ -108,6 +102,7 @@ export class LevelPlanes {
   readonly object = new THREE.Group();
   private specs: readonly LevelPlaneSpec[] = [];
   private extent: PlanExtentMm | null = null;
+  private units: UnitSystem | undefined;
   private highlighted: string | null = null;
   private labelCamera: LevelLabelCamera = { projection: "perspective", fovDeg: LABEL_FOV_CALIBRATION_DEG };
   /** Label sprites and their canvas aspect ratios, to rescale when the camera projection or lens changes. */
@@ -119,9 +114,11 @@ export class LevelPlanes {
     this.object.renderOrder = 5;
   }
 
-  set(levels: readonly LevelPlaneSpec[], extent: PlanExtentMm | null) {
+  /** `units`: what the heights print in (the model's); absent, imperial. */
+  set(levels: readonly LevelPlaneSpec[], extent: PlanExtentMm | null, units?: UnitSystem) {
     this.specs = levels;
     this.extent = extent;
+    this.units = units;
     this.rebuild();
   }
 
@@ -177,9 +174,9 @@ export class LevelPlanes {
     this.labels = [];
     for (const child of [...this.object.children]) {
       child.traverse((o) => {
-        if (o instanceof THREE.LineLoop) {
+        if (isLineLoop(o)) {
           o.geometry.dispose();
-          if (o.material instanceof THREE.Material) o.material.dispose();
+          if (isMaterial(o.material)) o.material.dispose();
         }
         if (o instanceof THREE.Sprite) {
           o.material.map?.dispose();
@@ -193,7 +190,7 @@ export class LevelPlanes {
   private rebuild() {
     this.clear();
     if (!this.extent) return;
-    for (const layout of levelPlaneLayout(this.specs, this.extent)) {
+    for (const layout of levelPlaneLayout(this.specs, this.extent, this.units)) {
       const hot = layout.id === this.highlighted;
       const color = hot ? this.colors.highlight : this.colors.line;
       const group = new THREE.Group();

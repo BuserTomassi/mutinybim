@@ -1,10 +1,14 @@
 import type { LibraryRow, ScheduleColumnDef, ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
 import { SPACE_THERMAL_PARAM } from "@permitzip/bim-pack-thermal";
+import { FABRIC_DUCT_PARAM } from "../fields/fabric-duct";
+import { PRESSURE_DROP_AIRFLOW_KEY, PRESSURE_DROP_KEY } from "../routing/part-pressure";
+import { CONTROL_POINTS_LIST } from "./control-points";
 
 /**
  * The Mechanical add-on's schedule templates, contributed to the built-in
  * library through `kernel.library_rows`:
  *  - Air device schedule
+ *  - Fabric duct schedule
  *  - Mechanical equipment schedule
  *  - Space thermal loads schedule (Excel-style editable LPD, plug load density,
  *    infiltration ACH, cooling/heating setpoints, and occupants alongside live
@@ -49,13 +53,43 @@ export const AIR_DEVICE_SCHEDULE = list(
     field("type_name", "TYPE"),
     param("neck_diameter", "NECK"),
     param("face_size", "FACE"),
-    field("cfm", "CFM", { total: true }),
+    field("cfm", "{unit}", { total: true }),
     field("vendor.manufacturer", "MANUFACTURER", { hideWhenEmpty: true }),
     field("vendor.model", "MODEL", { hideWhenEmpty: true }),
     field("room", "ROOM", { hideWhenEmpty: true }),
   ],
   true,
 );
+
+/**
+ * Fabric ducts, or any air terminal with solved outlets: airflow (from its
+ * connector), outlets, the static pressure it needs, how uneven the outlets
+ * are, throw and air speed, and whether the coefficients behind them have a
+ * source. `mechanical.fabricDuct` writes them.
+ */
+export const FABRIC_DUCT_SCHEDULE: ScheduleDefinitionV2 = {
+  ...list(
+    "Fabric duct schedule",
+    ["mep.air_terminal"],
+    [
+      field("mark", "MARK"),
+      field("family", "DESCRIPTION"),
+      field("type_name", "TYPE"),
+      field("cfm", "{unit}", { total: true }),
+      field(FABRIC_DUCT_PARAM.outlets, "OUTLETS"),
+      field(PRESSURE_DROP_KEY, "INLET SP ({unit})", { unit: "in_wc", precision: { kind: "decimals", digits: 2 } }),
+      field(PRESSURE_DROP_AIRFLOW_KEY, "SOLVED AT ({unit})", { precision: { kind: "decimals", digits: 0 } }),
+      field(FABRIC_DUCT_PARAM.outletVelocity, "OUTLET VEL. ({unit})", { precision: { kind: "decimals", digits: 0 } }),
+      field(FABRIC_DUCT_PARAM.unevenness, "SPREAD", { unit: "%", precision: { kind: "decimals", digits: 1 } }),
+      field(FABRIC_DUCT_PARAM.throw, "THROW ({unit})", { hideWhenEmpty: true, precision: { kind: "decimals", digits: 0 } }),
+      field(FABRIC_DUCT_PARAM.throwTo, "THROW TO ({unit})", { hideWhenEmpty: true, precision: { kind: "decimals", digits: 0 } }),
+      field(FABRIC_DUCT_PARAM.speedAtHeight, "SPEED AT HEIGHT ({unit})", { hideWhenEmpty: true, precision: { kind: "decimals", digits: 0 } }),
+      field(FABRIC_DUCT_PARAM.basis, "COEFFICIENTS"),
+    ],
+    true,
+  ),
+  filters: [{ path: FABRIC_DUCT_PARAM.outlets, op: "present" }],
+};
 
 /** Units and fans: capacity and airflow, the electrical connection, and the vendor data a permit set and the structural engineer need. */
 export const MECHANICAL_EQUIPMENT_SCHEDULE = list(
@@ -109,7 +143,7 @@ export const SPACE_THERMAL_LOADS_SCHEDULE = list(
     field("thermal.lighting_w", "LIGHTING W", { unit: "W", precision: { kind: "decimals", digits: 0 }, total: true }),
     field("thermal.plug_load_w", "PLUG / EQUIP W", { unit: "W", precision: { kind: "decimals", digits: 0 }, total: true }),
     field("thermal.load_basis", "BASIS"),
-    field("ventilation.oa_required_cfm", "OA CFM", { unit: "cfm", precision: { kind: "decimals", digits: 0 }, total: true }),
+    field("ventilation.oa_required_cfm", "OA {unit}", { unit: "cfm", precision: { kind: "decimals", digits: 0 }, total: true }),
   ],
   true,
   { itemize: true, sortPath: "number" },
@@ -136,9 +170,11 @@ export const BUILDING_ENVELOPE_THERMAL_SCHEDULE = list(
 /** Keys and names, as `ADDON_UI` names them for New schedule… while the add-on is off. */
 export const MECHANICAL_SCHEDULE_TEMPLATE_NAMES = [
   { key: "air_device_schedule", name: AIR_DEVICE_SCHEDULE.name },
+  { key: "fabric_duct_schedule", name: FABRIC_DUCT_SCHEDULE.name },
   { key: "mechanical_equipment_schedule", name: MECHANICAL_EQUIPMENT_SCHEDULE.name },
   { key: "space_thermal_loads_schedule", name: SPACE_THERMAL_LOADS_SCHEDULE.name },
   { key: "building_envelope_thermal_schedule", name: BUILDING_ENVELOPE_THERMAL_SCHEDULE.name },
+  { key: "control_points_list", name: CONTROL_POINTS_LIST.name },
 ] as const;
 
 const template = (key: string, definition: ScheduleDefinitionV2, description: string): LibraryRow => ({
@@ -148,7 +184,9 @@ const template = (key: string, definition: ScheduleDefinitionV2, description: st
 
 export const MECHANICAL_SCHEDULE_TEMPLATES: readonly LibraryRow[] = [
   template("air_device_schedule", AIR_DEVICE_SCHEDULE, "Every diffuser, register and grille with its mark, type, neck and face size, airflow (from its connector) and model; total CFM at the foot."),
+  template("fabric_duct_schedule", FABRIC_DUCT_SCHEDULE, "Every fabric duct with its airflow (from its connector), outlets, inlet static pressure, outlet velocity and spread, throw and air speed, and whether its coefficients have a source. mechanical.fabricDuct fills it."),
   template("mechanical_equipment_schedule", MECHANICAL_EQUIPMENT_SCHEDULE, "Every unit and fan with its maker and model, cooling and heating capacity, airflow, motor, volts and phase, MCA and MOCP, operating weight, curb, service clearance and sequence of operation."),
   template("space_thermal_loads_schedule", SPACE_THERMAL_LOADS_SCHEDULE, "Every space with spreadsheet-editable occupants, LPD, plug-load density, infiltration ACH, and cooling/heating setpoints beside live effective ASHRAE 90.1 / EnergyPlus watts and OA CFM."),
   template("building_envelope_thermal_schedule", BUILDING_ENVELOPE_THERMAL_SCHEDULE, "Every building envelope assembly type (walls, roofs, slabs, windows, doors) with editable U-factor, R-value, and SHGC."),
+  template("control_points_list", CONTROL_POINTS_LIST, "Every control point by system: mark, device, type, controller and terminal, signal, units, setpoint, range, alarm, trend, factory or field, and what it is interlocked to. Live from the points the HVAC system schematic tags."),
 ];

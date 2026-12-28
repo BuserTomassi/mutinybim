@@ -7,13 +7,14 @@
  */
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { join } from "node:path";
-import { SCRIPT_CHILD_FILE, childEnv, childNodeArgs, clampLimits, clipRunMessage, exitWords, type ChildLine, type ScriptRunnerLimits, type ScriptRunnerRequestFile } from "./protocol";
+import { SCRIPT_CHILD_FILE, childEnv, childNodeArgs, clampLimits, clipRunMessage, exitWords, isChildLine, type ScriptRunnerLimits, type ScriptRunnerRequestFile } from "./protocol";
 
 export type SupervisedResult =
   | { readonly ok: true; readonly output: unknown; readonly manifest: unknown; readonly bytes: number; readonly ms: number }
-  | { readonly ok: false; readonly code: "cap_memory" | "cap_time" | "cap_output" | "script_error" | "runner_error"; readonly message: string; readonly ms: number }
-  | { readonly ok: false; readonly code: "step_refused"; readonly message: string; readonly ms: number; readonly kernel_code: string; readonly element_ids: readonly string[] };
+  | { readonly ok: false; readonly manifest?: unknown; readonly code: "cap_memory" | "cap_time" | "cap_output" | "script_error" | "runner_error"; readonly message: string; readonly ms: number }
+  | { readonly ok: false; readonly code: "step_refused"; readonly message: string; readonly ms: number; readonly kernel_code: string; readonly element_ids: readonly string[]; readonly repair?: unknown };
 
 export interface SuperviseOptions {
   readonly nodePath: string;
@@ -29,16 +30,26 @@ const HEAP_LIMIT = /Reached heap limit|JavaScript heap out of memory/;
 const STDERR_KEEP = 8 * 1024;
 
 export function superviseRun(run: ScriptRunnerRequestFile["run"], options: SuperviseOptions): Promise<SupervisedResult> {
+  return prepareRun(options, "discover" in run).run(run);
+}
+
+/** Start loading the kit now. No deadline or input until a caller claims this child. */
+export function prepareRun(options: SuperviseOptions, discovery = false) {
   const { limits } = options;
-  const started = performance.now();
+  let started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const args = childNodeArgs(limits, options.childFile);
+  if (discovery) args.push("--discovery");
   const env = childEnv();
   options.onSpawn?.(args, env);
-  return new Promise((resolve) => {
-    // The child must get an empty environment; the app program's ProcessEnv (Next) declares NODE_ENV required, which an empty one isn't.
-    const child = spawn(options.nodePath, args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"] });
-    let settled = false;
+  const child = spawn(options.nodePath, args, { env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"] });
+  // An idle standby must not keep a stdio host alive after its client disconnects.
+  child.unref();
+  for (const pipe of child.stdio) if (pipe instanceof Socket) pipe.unref();
+  let request: ScriptRunnerRequestFile["run"] | undefined;
+  let send: (() => void) | undefined;
+  let settled = false;
+  const result = new Promise<SupervisedResult>((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stderr = "";
     let pending = "";
@@ -53,27 +64,35 @@ export function superviseRun(run: ScriptRunnerRequestFile["run"], options: Super
       resolve(result);
     };
     const onLine = (line: string) => {
-      let msg: ChildLine;
+      let msg: unknown;
       try {
-        msg = JSON.parse(line) as ChildLine;
+        msg = JSON.parse(line);
       } catch (err) {
         console.error("[script-runner] the child printed a line that isn't JSON", { err, head: line.slice(0, 120) });
         return done({ ok: false, code: "runner_error", message: "the script process printed something that isn't a result", ms: ms() });
       }
+      if (!isChildLine(msg)) {
+        console.error("[script-runner] the child printed JSON that isn't one of its lines", { head: line.slice(0, 120) });
+        return done({ ok: false, code: "runner_error", message: "the script process printed something that isn't a result", ms: ms() });
+      }
       if ("ready" in msg) {
+        if (readySeen) return done({ ok: false, code: "runner_error", message: "Unexpected second ready signal", ms: ms() });
         readySeen = true;
         // The memory cap is only real if V8 took it; refuse to run rather than run uncapped.
         if (msg.heapLimitMb > limits.memoryMb + 64) return done({ ok: false, code: "runner_error", message: `heap limit ${Math.round(msg.heapLimitMb)} MB, over the ${limits.memoryMb} MB cap`, ms: ms() });
-        timer = setTimeout(() => done(HEAP_LIMIT.test(stderr) ? overMemory() : { ok: false, code: "cap_time", message: `stopped after ${limits.wallMs} ms`, ms: ms() }), limits.wallMs);
-        child.stdin.end(JSON.stringify(run));
+        send = () => {
+          timer = setTimeout(() => done(HEAP_LIMIT.test(stderr) ? overMemory() : { ok: false, code: "cap_time", message: `stopped after ${limits.wallMs} ms`, ms: ms() }), limits.wallMs);
+          child.stdin.end(JSON.stringify(request));
+        };
+        if (request) send();
         return;
       }
       if (!msg.ok) {
         const info = { ok: false as const, message: clipRunMessage(msg.message), ms: ms() };
         if (typeof msg.kernel_code === "string" && msg.kernel_code && Array.isArray(msg.element_ids) && msg.element_ids.every((id) => typeof id === "string")) {
-          return done({ ...info, code: "step_refused", kernel_code: msg.kernel_code, element_ids: msg.element_ids });
+          return done({ ...info, code: "step_refused", kernel_code: msg.kernel_code, element_ids: msg.element_ids, ...(msg.repair ? { repair: msg.repair } : {}) });
         }
-        return done({ ...info, code: "script_error" });
+        return done({ ...info, code: "script_error", manifest: msg.manifest });
       }
       const bytes = Buffer.byteLength(JSON.stringify(msg.output));
       if (bytes > limits.outputBytes) return done({ ok: false, code: "cap_output", message: `${bytes} bytes`, ms: ms() });
@@ -108,6 +127,21 @@ export function superviseRun(run: ScriptRunnerRequestFile["run"], options: Super
       done({ ok: false, code: "runner_error", message: exitWords(code, signal, stderr, readySeen), ms: ms() });
     });
   });
+  return {
+    alive(): boolean {
+      return !settled && !child.killed && child.exitCode === null && child.signalCode === null;
+    },
+    run(job: ScriptRunnerRequestFile["run"]) {
+      if (request) throw new Error("This script process already has a request.");
+      started = performance.now();
+      child.ref();
+      for (const pipe of child.stdio) if (pipe instanceof Socket) pipe.ref();
+      request = job;
+      send?.();
+      return result;
+    },
+    dispose() { child.kill("SIGKILL"); },
+  };
 }
 
 function isRequestFile(value: unknown): value is ScriptRunnerRequestFile {
@@ -140,7 +174,7 @@ export async function main(argv: readonly string[]): Promise<number> {
 }
 
 // Run as the bundled CommonJS entry only; an ES module import (the local runner) has no `require`.
-if (typeof require !== "undefined" && require.main === module) {
+if (typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) {
   main(process.argv.slice(2))
     .then((code) => {
       process.exitCode = code;

@@ -9,7 +9,7 @@ For a runnable, step-by-step example, start with [Your first add-on: a planter](
 The contract lives in `@permitzip/bim-pack`. Its full, versioned reference is
 `packages/bim-pack/PACK-CONTRACT.md`; this page is the short version.
 
-> **Status.** The contract is at version 1.14.0. It is versioned and enforced
+> **Status.** The contract is at version 1.45.0. It is versioned and enforced
 > by tests, and changes within a major version are additive. Until the first
 > tagged public release it may still change; we will say so in the changelog
 > of `PACK-CONTRACT.md` when it does.
@@ -81,7 +81,7 @@ from `@permitzip/bim-pack`. The most used ones:
 | Point | Constant | What you contribute |
 | --- | --- | --- |
 | `kernel.class` | `CLASS_POINT` | Object classes: how elements are recognised, where they draw, their IFC mapping. |
-| `kernel.element_kind` | `ELEMENT_KIND_POINT` | A whole element kind you own: its stored shape, values, ends, anchor, symbol, plan graphics and checks. |
+| `kernel.element_kind` | `ELEMENT_KIND_POINT` | A whole element kind you own: its stored shape, values, ends, anchor, symbol, plan graphics and checks. A record kind can name the elements its records are about (`describes`), so deleting one of them says which records it affects. |
 | `kernel.parameter_set` | `PARAMETER_SET_POINT` | Parameters on classes. Every quantity names a unit kind and a unit. The Inspector, schedules, agent tools and IFC export read them with no host code. |
 | `kernel.service` | `SERVICE_POINT` | What flows (storm water, gravity load), and which network adapter walks it. |
 | `kernel.network_adapter` | `NETWORK_ADAPTER_POINT` | Link rules and/or a network the kernel walks and totals. |
@@ -91,15 +91,25 @@ from `@permitzip/bim-pack`. The most used ones:
 | `lint.rule` | `LINT_RULE_POINT` | Checks that run in the coordination lint. |
 | `calc.calc` | `CALC_POINT` | Calculations built with `defineCalc`: typed input, a worked example, and a result that names its method. |
 | `calc.code_edition` | `CODE_EDITION_POINT` | A code family with its editions and resolver. |
+| `calc.provision_set` | `PROVISION_SET_POINT` | A code's provisions, or a place's amendments to one, as data with no code of its own. The HVAC energy code check reads these. |
 | `library.space_use` / `library.space_use_rate_value` | `SPACE_USE_POINT` / `SPACE_USE_RATE_VALUE_POINT` | Space uses and per-use rates (a live load on the office use). |
 | `kernel.library_rows` | `LIBRARY_ROWS_POINT` | Built-in library items as JSON rows (fields, formulas, schedule templates, tag types, lookup tables, design limits). |
 | `kernel.symbol`, `kernel.view_graphics`, `kernel.diagram_layout` | | How things draw on plans and diagrams. |
+| `kernel.chart_source`, `kernel.chart_space` | `CHART_SOURCE_POINT`, `CHART_SPACE_POINT` | Rows a chart can draw, and axis systems to draw them on. See [Charts](CHARTS.md). |
 | `kernel.ifc_import_rule`, `kernel.ifc_relation` | | How your classes come in from, and go out to, IFC. |
 
 There are many more (fitting families, pipe products, connector end types,
 route constraints, rating kinds, design limit defaults, calc sheets, finding
 sources, identity providers, lifecycle stages…). `KNOWN_POINTS` lists every
 point this release reads, and `PACK-CONTRACT.md` describes each.
+
+When a class needs authoring inputs that its IFC entity cannot supply, set
+`exportOnly: true` in its IFC mapping. The exporter still writes that entity.
+The reverse class lookup skips this mapping. For example, an `IfcCovering`
+alone cannot identify the two rafters supporting an insulation field.
+Add `importsStated: true` with an `import` rule when a file this app wrote,
+which names the class on the product, can bring its instances back. Saved
+steel joists do this. An `IfcBeam` from another program is never taken.
 
 For IFC relationships, contract 1.14.0 accepts `{ synthetic: key }` in either
 endpoint to name a synthetic object. Use that form for generated parts: a
@@ -227,6 +237,8 @@ one.
   installs a **data** add-on only after the checks pass and a person approves
   that exact version. **Code** add-ons are refused by default by the host's
   trust policy; an operator who trusts one installs it as ordinary software.
+  [Release a data pack](PACK-SDK.md) walks a data add-on from `mutiny pack init`
+  to a signed package in a static registry.
 
 The demo server loads only the first-party add-ons today. Use the test
 harness above to exercise your pack.

@@ -57,12 +57,17 @@ function placeNode(node: ExportMeshNode, outId: string, member: FederationMember
   const positions = new Float32Array(node.positions.length);
   const normals = new Float32Array(node.normals.length);
   for (let i = 0; i < positions.length; i += 3) {
-    const x = node.positions[i]!, y = node.positions[i + 1]!, z = node.positions[i + 2]!;
-    const nx = node.normals[i]!, ny = node.normals[i + 1]!, nz = node.normals[i + 2]!;
+    const x = node.positions[i], y = node.positions[i + 1], z = node.positions[i + 2];
+    const nx = node.normals[i], ny = node.normals[i + 1], nz = node.normals[i + 2];
+    if (x === undefined || y === undefined || z === undefined || nx === undefined || ny === undefined || nz === undefined) {
+      throw new FederationError(`Invalid geometry for ${member.id}.`);
+    }
     positions.set([c * x - s * y + tx, s * x + c * y + ty, z + tz], i);
     normals.set([c * nx - s * ny, s * nx + c * ny, nz], i);
   }
-  return { ...node, id: outId, name: `${source.discipline} · ${node.name} (${member.state})`, materialIndex: materialBase + node.materialIndex, positions, normals };
+  return { ...node, id: outId, name: `${source.discipline} · ${node.name} (${member.state})`, materialIndex: materialBase + node.materialIndex, positions, normals,
+    ...(node.materialGroups ? { materialGroups: node.materialGroups.map(group => ({ ...group, materialIndex: materialBase + group.materialIndex })) } : {}),
+  };
 }
 
 /** Use native export geometry, keeping the model and all source snapshots untouched. */
@@ -93,7 +98,7 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
       for (const row of entries) rows.set(row.member.id, { ...row, geometry: "source-unavailable", nodeIds: [] });
       continue;
     }
-    const scene = extractExportScene(model, { kind: "elements", ids: entries.map((entry) => asElementId(entry.member.elementId)) }, { detail: "coarse", centerAtOrigin: false });
+    const scene = extractExportScene(model, { kind: "elements", ids: entries.map((entry) => asElementId(entry.member.elementId)) }, { detail: "coarse", centerAtOrigin: false, separatePartMaterials: true });
     const materialBase = materials.length;
     materials.push(...scene.materials.map((material, index) => ({ ...material, id: `${source.id}:${index}` })));
     warnings.push(...scene.warnings.map((warning) => `${source.id}: ${warning}`));
@@ -114,8 +119,8 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
       if (vertices > 5_000_000) throw new FederationError("This coordination frame is too large. Review fewer models or members at once.");
       for (let i = 0; i < placed.positions.length; i += 3) {
         for (const axis of [0, 1, 2] as const) {
-          const value = placed.positions[i + axis]!;
-          if (!Number.isFinite(value)) throw new FederationError(`Invalid geometry for ${row.member.id}.`);
+          const value = placed.positions[i + axis];
+          if (value === undefined || !Number.isFinite(value)) throw new FederationError(`Invalid geometry for ${row.member.id}.`);
           min[axis] = Math.min(min[axis], value);
           max[axis] = Math.max(max[axis], value);
         }
@@ -137,7 +142,11 @@ export function buildFederationFrame(candidate: FederationMilestone, day: string
     skipped: { planned, noGeometry: missing, noProvider, noProviderKinds: [...kinds].sort() },
   };
   return { format: "mutiny-federation-frame/v1", milestoneSha256: milestone.sha256, frameId: milestone.plan.frameId, date: day, mode,
-    sources: milestone.plan.sources, rows: timeline.map((row) => rows.get(row.member.id)!), scene };
+    sources: milestone.plan.sources, rows: timeline.map(({ member }) => {
+      const row = rows.get(member.id);
+      if (!row) throw new FederationError(`Member ${member.id} has no row in this frame.`);
+      return row;
+    }), scene };
 }
 
 export function exportFederationFrame(frame: FederationFrame): { readonly glb: Uint8Array; readonly manifest: string } {

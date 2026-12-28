@@ -47,7 +47,7 @@ function withOneLine(hints: Record<string, unknown> = {}): Building {
 }
 
 function texts(b: Building, viewId = "v-one-line"): string[] {
-  const ev = evaluateDiagram(b.head.elements, view(b, viewId));
+  const ev = evaluateDiagram(b.head.elements, view(b, viewId), "imperial");
   return (ev?.items ?? []).flatMap((i) => (i.shape === "text" ? (i.note?.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join("")) : []));
 }
 
@@ -82,7 +82,7 @@ describe("field paths", () => {
 describe("live one-line diagram", () => {
   it("draws the distribution from the model's feeders, not from a description", () => {
     const b = withOneLine();
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     expect(ev?.equipment).toEqual(["mdp", "h1", "t1", "l1"]);
     const words = texts(b);
     for (const w of ["MDP", "800A BUS 800A MCB", "480Y/277V 3PH 4W", "H1", "225A BUS MLO", "T1", "75 KVA", "480V Δ - 208Y/120V", "L1", "225A BUS 225A MCB", "208Y/120V 3PH 4W", "225A/3P", "100A/3P", "F225", "F100T", "UTILITY"]) {
@@ -114,7 +114,7 @@ describe("live one-line diagram", () => {
     expect(words).toContain("400A BUS MLO");
     expect(words).not.toContain("225A BUS MLO");
     expect(words).toContain("! 400A BUS FED BY 225A BREAKER");
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     expect(ev?.warnings.map((w) => w.message)).toEqual(["H1's 400 A bus is fed by a 225 A breaker in MDP; most of the time the breaker matches the bus. Raise the breaker, or keep it and note why."]);
     expect(cs.revision).toBe(b.head.revision);
   });
@@ -124,7 +124,7 @@ describe("live one-line diagram", () => {
     const stored = Object.values(b.head.elements).filter((e) => e.kind === "drawing_item");
     expect(stored).toEqual([]);
     const v = view(b, "v-one-line");
-    expect(evaluateDiagram(b.head.elements, v)).toBe(evaluateDiagram(b.head.elements, v));
+    expect(evaluateDiagram(b.head.elements, v, "imperial")).toBe(evaluateDiagram(b.head.elements, v, "imperial"));
     b.ok({ type: "set_parameters", id: "h1", scope: "instance", values: { panel_name: "H1A" } });
     expect(texts(b)).toContain("H1A");
   });
@@ -136,7 +136,7 @@ describe("live one-line diagram", () => {
     b.ok({ type: "set_parameters", id: "h1", scope: "instance", values: { panel_name: "H1A" } });
     b.ok({ type: "create_service_link", linkId: "c-new", sourceId: "l1", positions: [17], members: [{ elementId: b.place("rx1", "receptacle", { voltage: 120, load_va: 180 }) }] });
     expect(view(b, "v-one-line").props?.diagram).toEqual(before);
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     if (!ev) throw new Error("no diagram");
     // Horizontal: power flows left to right, so the utility is left of the MDP and the MDP left of its panels.
     const center = (id: string) => {
@@ -150,6 +150,27 @@ describe("live one-line diagram", () => {
     golden("one-line-horizontal-box3d.svg", sceneToSvg(buildViewScene(b.head, "v-one-line").scene));
   });
 
+  it("dots the demolished bus, its breaker and feed while the retained bus stays solid", () => {
+    const b = withUpgradePolicy(() => true, () => withOneLine({ phaseScope: "demolition" }));
+    b.ok({ type: "set_element_phases", ids: ["mdp", "h1"], phaseCreated: "phase-existing" });
+    b.ok({ type: "demolish_elements", ids: ["h1"] });
+    const items = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial")?.items ?? [];
+    const dotted = items.filter(i => i.lineStyle?.pattern === "dotted");
+    expect(dotted.some(i => i.component?.symbolId === "elec_breaker")).toBe(true);
+    expect(dotted.some(i => i.shape === "line" && i.lineStyle?.weight === "medium")).toBe(true);
+    expect(dotted.filter(i => i.lineStyle?.weight === "heavy")).toHaveLength(1);
+    expect(items.some(i => i.lineStyle?.weight === "heavy" && !i.lineStyle.pattern)).toBe(true);
+    expect(dotted.some(i => i.shape === "text")).toBe(false);
+    expect(texts(b)).toContain("(TO BE DEMOLISHED)");
+    b.ok({ type: "create_view", viewId: "v-riser", name: "Riser", viewType: "detail", props: { diagram: { kind: "electrical_riser" } } });
+    const riser = evaluateDiagram(b.head.elements, view(b, "v-riser"), "imperial");
+    expect(riser?.items.some(i => i.lineStyle?.pattern === "dashed")).toBe(true);
+    expect(riser?.items.some(i => i.lineStyle?.pattern === "dotted")).toBe(false);
+    for (const scene of [buildViewScene(b.head, "v-one-line").scene, buildSheetSceneFor(b.head, "s-e601", { projectName: "Example" })]) {
+      expect(scene.primitives).toContainEqual(expect.objectContaining({ kind: "line", pen: "heavy", dash: [0.3, 1] }));
+    }
+  });
+
   it("draws equipment loads and future spaces when asked", () => {
     const b = withOneLine({ showLoads: true, futureSpaces: { mdp: 2 }, detail: "schematic" });
     const words = texts(b);
@@ -158,14 +179,14 @@ describe("live one-line diagram", () => {
     expect(words.filter((w) => w === "SPACE FOR FUTURE")).toHaveLength(2);
     // Schematic: no conductor tags.
     expect(words.some((w) => w.includes("#10"))).toBe(false);
-    const dashed = evaluateDiagram(b.head.elements, view(b, "v-one-line"))?.items.filter((i) => i.lineStyle?.pattern === "dashed") ?? [];
-    expect(dashed.length).toBeGreaterThan(0);
+    const dashed = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial")?.items.filter((i) => i.lineStyle?.pattern === "dashed") ?? [];
+    expect(dashed.filter(i => i.component?.symbolId === "elec_breaker")).toHaveLength(2);
   });
 
   it("draws no utility above a panel nothing feeds, and still says NOT FED (#28)", () => {
     const b = withOneLine();
     b.place("p2", "panel480", { panel_name: "P2" });
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     expect(ev?.warnings.filter((w) => w.kind === "not_fed").map((w) => w.elementId)).toEqual(["p2"]);
     const words = texts(b);
     expect(words).toContain("P2");
@@ -177,7 +198,7 @@ describe("live one-line diagram", () => {
 
   it("selects the equipment you click", () => {
     const b = withOneLine();
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     const h1 = ev?.boxes.find((x) => x.elementId === "h1");
     if (!ev || !h1) throw new Error("no H1 box");
     expect(diagramElementAt(ev, { x: (h1.min.x + h1.max.x) / 2, y: (h1.min.y + h1.max.y) / 2 })).toBe("h1");
@@ -196,8 +217,8 @@ function builtinBuilding(): Building {
     b.ok({ type: "place_part", partId: id, typeId, ...(placed.has(typeId) ? {} : { partType: def }), levelId: "lvl-1", position: { x: placed.size * 3000 + id.length * 100, y: 0 }, mark: id.toUpperCase(), values });
     placed.add(typeId);
   };
-  place("mdp", "builtin:switchboard-800-480@2", { panel_name: "MDP" });
-  place("h1", "builtin:panelboard-225-480@2", { panel_name: "H1" });
+  place("mdp", "builtin:switchboard-800-480@3", { panel_name: "MDP" });
+  place("h1", "builtin:panelboard-225-480@3", { panel_name: "H1" });
   place("t1", "builtin:transformer-75kva@1", { panel_name: "T1" });
   place("l1", "builtin:panelboard-225@1", { panel_name: "L1", mains: "225A MCB" });
   b.ok({ type: "create_service_link", linkId: "f-h1", sourceId: "mdp", positions: [1, 3, 5], members: [{ elementId: "h1" }], electrical: { ratingA: 225, feederType: "F225" } });
@@ -258,7 +279,7 @@ describe("plumbing riser on the same diagram engine", () => {
     b.ok({ type: "place_part", partId: "rsr", typeId: "t-rsr", partType: pipePart("Riser connection", "pipe_accessory", [{ id: "a", dir: [1, 0, 0] }]), levelId: "lvl-2", position: { x: 0, y: 0 }, offsetMm: 3 * FT, mark: "R-1" });
     b.ok({ type: "route_run", idPrefix: "cw2", levelId: "lvl-2", domain: "pipe", size: copper(0.75), elevationMm: 3 * FT, system, points: [], from: { kind: "part", partId: "rsr", connectorId: "a" }, to: { kind: "part", partId: "lav2", connectorId: "c" } });
     b.ok({ type: "create_view", viewId: "v-plumb", name: "Domestic water riser", viewType: "detail", props: { diagram: { kind: "plumbing_riser" } } });
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-plumb"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-plumb"), "imperial");
     expect(ev?.equipment).toEqual(expect.arrayContaining(["svc", "lav1", "lav2", "rsr"]));
     const words = texts(b, "v-plumb");
     // Level 2 is its own piece of pipe until a riser joins it, so it says it has no source yet.
@@ -309,7 +330,7 @@ function warehouse(): Building {
 describe("acceptance: warehouse fire pump service", () => {
   it("draws the fire pump as a separate service from the tap box", () => {
     const b = warehouse();
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial");
     if (!ev) throw new Error("no diagram");
     expect(ev.equipment).toEqual(["ct", "tap", "mdp1", "h1", "fpm", "fpd", "fpc"]);
     const words = texts(b);
@@ -327,7 +348,7 @@ describe("acceptance: warehouse fire pump service", () => {
   it("draws the electrical riser from the same graph, by level", () => {
     const b = warehouse();
     b.ok({ type: "create_view", viewId: "v-riser", name: "Electrical riser", viewType: "detail", props: { diagram: { kind: "electrical_riser" } } });
-    const ev = evaluateDiagram(b.head.elements, view(b, "v-riser"));
+    const ev = evaluateDiagram(b.head.elements, view(b, "v-riser"), "imperial");
     expect(ev?.equipment).toEqual(["ct", "tap", "mdp1", "h1", "fpm", "fpd", "fpc"]);
     expect(texts(b, "v-riser")).toEqual(expect.arrayContaining(["LEVEL 1", "MDP-1", "F400"]));
     golden("riser-electrical-warehouse.svg", sceneToSvg(buildViewScene(b.head, "v-riser").scene));
@@ -359,7 +380,7 @@ describe("live transformer secondary", () => {
 
   it("requires a location before drawing a bond and keeps the connected feeders unchanged", () => {
     const b = withOneLine();
-    const items = () => evaluateDiagram(b.head.elements, view(b, "v-one-line"))!.items;
+    const items = () => evaluateDiagram(b.head.elements, view(b, "v-one-line"), "imperial")!.items;
     const baseline = items().length;
     expect(texts(b)).toContain("VERIFY BOND LOCATION");
     const set = (choice: string, size = "#2 Cu") => withUpgradePolicy(() => true, () => b.ok({

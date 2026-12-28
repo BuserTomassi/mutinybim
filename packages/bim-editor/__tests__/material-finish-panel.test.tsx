@@ -14,12 +14,16 @@ import {
   assemblyThermalSummary,
   layerSetThicknessMm,
   materialLayerSetOf,
+  projectMaterialRecordId,
+  type BimElement,
   type Command,
   type ModelState,
   type ParamValue,
   type PartInstance,
   type PartTypeDefinition,
   type PartTypeElement,
+  type RunFitting,
+  type RunSegment,
   type Slab,
   type Wall,
 } from '@permitzip/bim-kernel'
@@ -204,6 +208,37 @@ describe('MaterialFinishPanel', () => {
     expect(notify).not.toHaveBeenCalled()
   })
 
+  it("shows where a pipe elbow's finish comes from: its system, the runs it joins, or its own, which it can give up", () => {
+    const submit = jest.fn<ReturnType<SubmitCommand>, Parameters<SubmitCommand>>(() => null)
+    const core = { version: 1, authoredRev: {}, partition: DEFAULT_PARTITION, domain: 'pipe' as const, systemId: asElementId('sys'), levelId: asElementId('level-1') }
+    const size = { shape: 'pipe' as const, nominalMm: 50.8, material: 'pvc' as const }
+    const straight = (id: string, end: 'start' | 'end', port: string, materialId?: string): RunSegment => ({
+      ...core, id: asElementId(id), kind: 'run_segment', size, start: { x: 0, y: 0, z: 0 }, end: { x: 1000, y: 0, z: 0 }, branches: [], flow: 0,
+      links: { [end]: { elementId: asElementId('elbow'), port } }, ...(materialId ? { values: { [MATERIAL_ID_KEY]: materialId } } : {}),
+    })
+    const elbow = (materialId?: string): RunFitting => ({
+      ...core, id: asElementId('elbow'), kind: 'run_fitting', fittingType: 'elbow', label: 'Elbow', position: { x: 1000, y: 0, z: 0 },
+      ports: ['a', 'b'].map((id, i) => ({ id, position: { x: 1000, y: 0, z: 0 }, direction: { x: 1, y: 0, z: 0 }, size, link: { elementId: asElementId(`s${i + 1}`), port: i === 0 ? 'end' : 'start' } })),
+      ...(materialId ? { values: { [MATERIAL_ID_KEY]: materialId } } : {}),
+    })
+    const panel = (el: RunFitting, finish?: string) => {
+      const elements = { s1: straight('s1', 'end', 'a', finish), elbow: el, s2: straight('s2', 'start', 'b', finish) }
+      const model: ModelState = { modelId: 'elbow', revision: asRevision(1), elements, connections: [], settings: DEFAULT_SETTINGS }
+      return <MaterialFinishPanel model={model} el={el} what="pipe" submit={submit} editBlocked={null} notify={jest.fn()} />
+    }
+    const trigger = () => screen.getByTestId('material-swatch-trigger').textContent
+    const { rerender } = render(panel(elbow()))
+    expect(trigger()).toContain('System color')
+    rerender(panel(elbow(), 'architecture.wood_oak'))
+    expect(trigger()).toContain('From the runs it joins')
+    rerender(panel(elbow('architecture.brick_red'), 'architecture.wood_oak'))
+    expect(trigger()).toContain('Instance override')
+    fireEvent.click(screen.getByTestId('material-swatch-trigger'))
+    expect(screen.getByTestId('material-reset-default')).toHaveTextContent('Follow the runs it joins')
+    fireEvent.click(screen.getByTestId('material-reset-default'))
+    expect(submit).toHaveBeenLastCalledWith({ type: 'set_element_values', elementIds: ['elbow'], values: { [MATERIAL_ID_KEY]: null } }, 'Reset pipe material to default')
+  })
+
   it('assigns a registered material.layer_set and displays the visual layer stack and computed R-value', () => {
     const layerSetId = 'architecture.ext_wall_cedar_rainscreen'
     const expectedSet = materialLayerSetOf(layerSetId)
@@ -260,8 +295,9 @@ describe('MaterialFinishPanel', () => {
     }
     const expectedTotalMm = Math.round(layerSetThicknessMm(expectedSet))
     const expectedThermal = assemblyThermalSummary(expectedSet)
+    expect(expectedThermal.complete).toBe(true)
     expect(screen.getByTestId('material-layer-thickness')).toHaveTextContent(`${expectedTotalMm} mm`)
-    expect(screen.getByTestId('material-layer-rvalue')).toHaveTextContent(`R-${expectedThermal.rImperial.toFixed(1)}`)
+    expect(screen.getByTestId('material-layer-rvalue')).toHaveTextContent(`R-${expectedThermal.rImperial!.toFixed(1)}`)
   })
 
   it('overrides Exterior and Interior face materials on a wall and Top and Bottom faces on a slab', () => {
@@ -340,6 +376,28 @@ describe('MaterialFinishPanel', () => {
       },
       'Change floor bottom finish',
     )
+  })
+
+  it('opens the drawing window for a part, and says why it cannot', () => {
+    const partType = makePartType()
+    const part = makePartInstance(partType.id)
+    const onDraw = jest.fn()
+    const panel = (el: PartInstance, type: PartTypeElement, editBlocked: string | null) => (
+      <MaterialFinishPanel model={makeModel({ [type.id]: type, [el.id]: el })} el={el} what="part" submit={() => null} editBlocked={editBlocked} notify={() => {}} onDraw={onDraw} />
+    )
+    const { rerender } = render(panel(part, partType, null))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw on it' }))
+    expect(onDraw).toHaveBeenCalledTimes(1)
+    const blocked: readonly [PartInstance, PartTypeElement, string | null, RegExp][] = [
+      [part, partType, 'You can only view this model.', /You can only view/],
+      [part, makePartType({ format: 'glb', uri: 'https://assets.example.com/chair.glb' }), null, /has its own look/],
+      [{ ...part, values: { [MATERIAL_ID_KEY]: 'finish.wood_oak' } }, partType, null, /wears one material all over/],
+    ]
+    for (const [el, type, why, words] of blocked) {
+      rerender(panel(el, type, why))
+      expect(screen.getByRole('button', { name: 'Draw on it' })).toBeDisabled()
+      expect(document.getElementById('draw-on-part-why')?.textContent).toMatch(words)
+    }
   })
 
   it('attaches via URL or local .glb upload and removes a visual asset on a part type via save_part_types', async () => {
@@ -455,5 +513,42 @@ describe('MaterialFinishPanel', () => {
     expect(removeCmd.types[0]?.typeId).toBe(partType.id)
     expect(removeCmd.types[0]?.definition.visualAsset).toBeUndefined()
     expect('visualAsset' in (removeCmd.types[0]?.definition ?? {})).toBe(false)
+  })
+  it('lists a project material, assigns it, and saves it to the person\'s library with its credit and licence', async () => {
+    const record = {
+      id: projectMaterialRecordId('project.white_stucco'),
+      kind: 'service_catalog',
+      version: 1,
+      authoredRev: {},
+      partition: DEFAULT_PARTITION,
+      trade: 'general',
+      entry: { type: 'material', id: 'project.white_stucco', name: 'White stucco', category: 'finish', color: '#f2efe8', pattern: 'concrete', thermalConductivityWPerMK: 0.72, provenance: { author: 'Example designer', license: 'Apache-2.0' } },
+    } as unknown as BimElement
+    const wall = makeWall({ [MATERIAL_ID_KEY]: 'project.white_stucco' })
+    const model = makeModel({ [wall.id]: wall, [record.id]: record })
+    const submit = jest.fn<ReturnType<SubmitCommand>, Parameters<SubmitCommand>>(() => null)
+    const notify = jest.fn()
+    const fetchMock = jest.fn(async () => ({ ok: true, status: 201, json: async () => ({}) }))
+    const realFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    try {
+      render(<MaterialFinishPanel model={model} el={wall} what="wall" submit={submit} editBlocked={null} notify={notify} />)
+      expect(screen.getByTestId('material-swatch-picker')).toHaveTextContent('White stucco')
+      expect(screen.getByTestId('material-project-row')).toHaveTextContent('project.white_stucco · by Example designer · Apache-2.0')
+
+      // The picker lists it after the add-ons' materials.
+      fireEvent.click(screen.getByTestId('material-swatch-trigger'))
+      expect(screen.getByTestId('material-swatch-project.white_stucco')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId('material-save-to-library'))
+      await waitFor(() => expect(notify).toHaveBeenCalledWith('Saved White stucco to your library.'))
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string }]
+      expect(url).toBe('/api/library/materials')
+      const body = JSON.parse(init.body) as Record<string, unknown>
+      expect(body).toMatchObject({ scope: 'personal', name: 'White stucco', baseColor: '#f2efe8', license: 'Apache-2.0', author: 'Example designer', metadata: { thermalConductivityWPerMK: 0.72 } })
+      expect(init.body).not.toContain('test-model')
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 })

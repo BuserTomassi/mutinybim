@@ -1,4 +1,4 @@
-import { canonicalJson, type Changeset, type ModelState, type ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
+import { canonicalJson, unitSystemOf, type Changeset, type ModelState, type ScheduleDefinitionV2 } from "@permitzip/bim-kernel";
 import { ScheduleDefinitionError, openScheduleWithFallback, scheduleChangeFromChangeset, scheduleV1ToV2, type RowPatch, type ScheduleChange, type ScheduleEngineContext, type ScheduleSession } from "@permitzip/bim-kernel/schedules";
 import { withModelPacks } from "@permitzip/bim-kernel/packs";
 import type { ScheduleApplyResult, ScheduleEvaluator, ScheduleInstance, ScheduleOpenResult } from "./evaluator";
@@ -88,8 +88,14 @@ function isEmptyPatch(p: RowPatch): boolean {
   return p.upserts.length === 0 && p.removes.length === 0 && p.order === undefined && p.totals === undefined && p.groups === undefined;
 }
 
+const refusedInWords = (err: ScheduleDefinitionError): string => `This schedule can't be shown: ${err.problems.map((p) => p.message).join(" ")}`;
+
+function closedBy(err: ScheduleDefinitionError): ScheduleApplyResult {
+  return { kind: "closed", reason: "closed", message: refusedInWords(err) };
+}
+
 function refusal(err: unknown): ScheduleOpenResult {
-  if (err instanceof ScheduleDefinitionError) return { ok: false, reason: "closed", message: `This schedule can't be shown: ${err.problems.map((p) => p.message).join(" ")}` };
+  if (err instanceof ScheduleDefinitionError) return { ok: false, reason: "closed", message: refusedInWords(err) };
   throw err;
 }
 
@@ -105,7 +111,7 @@ function refusal(err: unknown): ScheduleOpenResult {
  * (`circuit`, `load`) must read as v1 printed them.
  */
 export function openModelSchedule(model: ModelState, definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext): ScheduleSession {
-  return withModelPacks(model.modelId, () => openScheduleWithFallback(model, definition, ctx));
+  return withModelPacks(model.modelId, () => openScheduleWithFallback(model, definition, { ...ctx, grid: true }));
 }
 
 export function kernelScheduleEvaluator(context: Pick<ScheduleEngineContext, "registry"> = {}): ScheduleEvaluator {
@@ -113,6 +119,11 @@ export function kernelScheduleEvaluator(context: Pick<ScheduleEngineContext, "re
     openModelSchedule(model, definition, { ...context, viewId, revision: model.revision });
   return {
     open(model: ModelState, target: ScheduleTarget): ScheduleOpenResult {
+      // A settings-only change has no changed IDs. Rebuild when the field
+      // context captured at open changes, even if the elements are unchanged.
+      let settings = model.settings;
+      const readerSettingsChanged = (next: ModelState) =>
+        unitSystemOf(settings) !== unitSystemOf(next) || settings.connectorToleranceMm !== next.settings.connectorToleranceMm;
       if ("viewId" in target) {
         const viewId = target.viewId;
         const resolved = resolveView(model, viewId);
@@ -128,21 +139,24 @@ export function kernelScheduleEvaluator(context: Pick<ScheduleEngineContext, "re
           viewId,
           rows: () => session.rows(),
           apply(next: ModelState, changes: readonly Changeset[]): ScheduleApplyResult {
-            if (changes.some((cs) => cs.elements.some((el) => el.id === viewId) || (cs.removedIds ?? []).some((id) => id === viewId))) {
+            const change = mergedScheduleChange(next, changes);
+            const refresh = readerSettingsChanged(next) || session.needsReopen?.(change) === true;
+            if (refresh || changes.some((cs) => cs.elements.some((el) => el.id === viewId) || (cs.removedIds ?? []).some((id) => id === viewId))) {
               const again = resolveView(next, viewId);
               if (!again.ok) return { kind: "closed", reason: again.reason, message: again.message };
-              if (again.signature !== signature) {
+              if (refresh || again.signature !== signature) {
                 try {
                   session = open(next, again.definition, viewId);
                 } catch (err) {
-                  if (err instanceof ScheduleDefinitionError) return { kind: "closed", reason: "closed", message: `This schedule can't be shown: ${err.problems.map((p) => p.message).join(" ")}` };
+                  if (err instanceof ScheduleDefinitionError) return closedBy(err);
                   throw err;
                 }
                 signature = again.signature;
+                settings = next.settings;
                 return { kind: "reset" };
               }
             }
-            const patch = session.apply(mergedScheduleChange(next, changes));
+            const patch = session.apply(change);
             return isEmptyPatch(patch) ? { kind: "unchanged" } : { kind: "patch", patch };
           },
         };
@@ -163,7 +177,18 @@ export function kernelScheduleEvaluator(context: Pick<ScheduleEngineContext, "re
           viewId,
           rows: () => session.rows(),
           apply(next: ModelState, changes: readonly Changeset[]): ScheduleApplyResult {
-            const patch = session.apply(mergedScheduleChange(next, changes));
+            const change = mergedScheduleChange(next, changes);
+            if (readerSettingsChanged(next) || session.needsReopen?.(change)) {
+              try {
+                session = open(next, raw, viewId);
+              } catch (err) {
+                if (err instanceof ScheduleDefinitionError) return closedBy(err);
+                throw err;
+              }
+              settings = next.settings;
+              return { kind: "reset" };
+            }
+            const patch = session.apply(change);
             return isEmptyPatch(patch) ? { kind: "unchanged" } : { kind: "patch", patch };
           },
         },

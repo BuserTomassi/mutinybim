@@ -4,8 +4,9 @@ import { activePackSet } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import type { BimElement, ElementId, ModelState, Vec2 } from "../types";
 import type { DiagramHints } from "../diagrams/definition";
+import type { UnitSystem } from "../display-units";
 import type { DiagramGraph, DiagramNode } from "../diagrams/graph";
-import type { OneLineItem, OneLineOrientation } from "./one-line";
+import type { OneLineItem, OneLineLayout, OneLineOrientation } from "./one-line";
 
 /**
  * Diagram layouts (contract 1.10.0, `kernel.diagram_layout` v1).
@@ -37,6 +38,7 @@ export interface DiagramLayoutNode {
 }
 
 export interface DiagramLayoutResult {
+  readonly pattern?: OneLineLayout["pattern"];
   readonly items: readonly OneLineItem[];
   readonly extent: { readonly min: Vec2; readonly max: Vec2 };
   readonly nodes: readonly DiagramLayoutNode[];
@@ -57,6 +59,8 @@ export interface DiagramGraphLayoutInput {
   readonly graph: DiagramGraph;
   readonly roots: readonly DiagramNode[];
   readonly hints: DiagramHints;
+  /** The units the drawing's text prints in (the model's). Additive: absent, imperial. */
+  readonly units?: UnitSystem;
 }
 
 /** A drawn piece (a run between two stations): what a click on it selects, and every element it stands for. */

@@ -54,7 +54,7 @@
  */
 import { necEdition, receptaclePlacementRules } from "@permitzip/bim-calc";
 import { necElectricalRules, distributionEquipment, distributionOf, electricalCheck, ElectricalLoadEngine, panelSchedule, planRebalance, syntheticDistribution, proposeReceptacles, receptacleRoomGeometries } from "@permitzip/bim-pack-electrical";
-import { builtinFormTemplate, builtinPartType, buildViewScene, type Command, type ElementId, elementValues, evaluateDiagram, executeCommand, type FormScheduleDefinition, formTable, freezeElements, type ModelState, planCommit, type ViewElement, unit001Architecture } from "@permitzip/bim-kernel";
+import { builtinFormTemplate, builtinPartType, buildViewScene, type Command, type ElementId, elementValues, evaluateDiagram, executeCommand, unitSystemOf, type FormScheduleDefinition, formTable, freezeElements, type ModelState, planCommit, type ViewElement, unit001Architecture } from "@permitzip/bim-kernel";
 import { createFullBimModel, FULL_BIM_TIERS } from "@permitzip/bim-first-party/seed";
 import { PackSet, withPackSet } from "@permitzip/bim-kernel/packs";
 import { emit, gc, memoryMB, timeSync, type Sample } from "./lib";
@@ -74,7 +74,7 @@ function reportAll(engine: ElectricalLoadEngine, model: ModelState): string {
   for (const id of engine.distribution(model)) {
     const r = engine.report(model, id);
     if (!r) throw new Error(`[perf/electrical] no report for ${id}`);
-    parts.push(`${id}:${r.connectedVa.toFixed(3)}:${r.demand.demandVa.toFixed(3)}:${r.demand.sizingVa.toFixed(3)}:${r.perPhase.map((p) => p.va.toFixed(3)).join("/")}:${r.capacity.limitA?.toFixed(3) ?? "-"}:${r.findings.length}`);
+    parts.push(`${id}:${r.connectedVa.toFixed(3)}:${r.demand.demandVa.toFixed(3)}:${r.demand.sizingVa?.toFixed(3) ?? "-"}:${r.perPhase.map((p) => p.va.toFixed(3)).join("/")}:${r.capacity.limitA?.toFixed(3) ?? "-"}:${r.findings.length}`);
   }
   return parts.join("\n");
 }
@@ -101,7 +101,7 @@ function diagramSamples(samples: number): { evaluate: number[]; afterEdit: numbe
   for (let i = 0; i < samples; i++) {
     // A fresh element map each sample: no evaluation cache to hit.
     const fresh = { ...model.elements };
-    const t = timeSync(() => evaluateDiagram(fresh, view));
+    const t = timeSync(() => evaluateDiagram(fresh, view, unitSystemOf(model)));
     evaluate.push(t.ms);
     nodes = t.value?.equipment.length ?? 0;
     const bytes = JSON.stringify(t.value?.items ?? []);
@@ -116,7 +116,7 @@ function diagramSamples(samples: number): { evaluate: number[]; afterEdit: numbe
     if (!edited.ok) throw new Error(`[perf/electrical] diagram edit refused: ${edited.error.message}`);
     model = edited.model;
     const head = model;
-    afterEdit.push(timeSync(() => evaluateDiagram(head.elements, view)).ms);
+    afterEdit.push(timeSync(() => evaluateDiagram(head.elements, view, unitSystemOf(head))).ms);
   }
   return { evaluate, afterEdit, nodes, elements: Object.keys(model.elements).length, nondeterministic };
 }
@@ -161,6 +161,7 @@ function main(): void {
         const top = engine.report(head, syn.mdpId);
         const own = engine.report(head, panel);
         if (!top || !own) throw new Error("[perf/electrical] report lost after an edit");
+        if (top.demand.sizingVa === null) throw new Error("Expected a sizing profile");
         return top.demand.sizingVa + own.connectedVa;
       }).ms,
     );

@@ -24,6 +24,23 @@ describe("level planes in 3D", () => {
 
   it("labels a level below project zero with its sign", () => {
     expect(levelPlaneLayout([{ id: "b", name: "Basement", elevationMm: -10 * FT }], EXTENT)[0]!.text).toBe(`Basement  -10'-0"`);
+    expect(levelPlaneLayout([{ id: "m", name: "Mezzanine", elevationMm: 8 * FT + 5.0625 * 25.4 }], EXTENT)[0]!.text).toBe(`Mezzanine  8'-5 1/16"`);
+  });
+
+  it("prints a level's height in the model's units", () => {
+    const l2 = { id: "l2", name: "Level 2", elevationMm: 850 };
+    expect(levelPlaneLayout([l2], EXTENT, "metric")[0]!.text).toBe("Level 2  850 mm");
+    expect(levelPlaneLayout([l2], EXTENT, "imperial")[0]!.text).toBe(levelPlaneLayout([l2], EXTENT)[0]!.text);
+
+    // What the label itself prints, and again after a redraw (a highlight redraws every label).
+    const printed: string[] = [];
+    const ctx = { measureText: () => ({ width: 100 }), fillRect: () => undefined, fillText: (t: string) => void printed.push(t) };
+    jest.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ctx as unknown as CanvasRenderingContext2D);
+    const planes = new LevelPlanes({ line: "#334455", highlight: "#ff7a1a", background: "#ffffff" });
+    planes.set([l2], EXTENT, "metric");
+    planes.setHighlighted("l2");
+    expect(printed).toEqual(["Level 2  850 mm", "Level 2  850 mm"]);
+    planes.dispose();
   });
 
   it("builds one outline and one label per level, hides with the toggle, and frees them on dispose", () => {
@@ -109,6 +126,7 @@ describe("ModelViewer3D lens angle and settled notifications", () => {
       perspective,
       orthoView,
       cameraListeners,
+      resizeListeners: new Set<() => void>(),
       cameraSettledListeners,
       fovDirty: false,
       orbitPointPinned: false,
@@ -123,6 +141,35 @@ describe("ModelViewer3D lens angle and settled notifications", () => {
     });
     return { stub, perspective, orthoView, callOrder };
   }
+
+  it("updates projections after a stationary resize without reporting camera motion", () => {
+    const { stub, perspective, orthoView } = viewerStub();
+    const container = { clientWidth: 800, clientHeight: 400 };
+    Object.assign(stub, {
+      container,
+      renderer: { domElement: { style: {} }, setSize: jest.fn() },
+      ortho: new THREE.OrthographicCamera(-1, 1, 1, -1),
+    });
+    const moved = jest.fn();
+    const settled = jest.fn();
+    stub.onCameraChange(moved);
+    stub.onCameraSettled(settled);
+    const project = jest.fn(() => [perspective.aspect, orthoView.right, stub.canvasPointOf(0, 1000, 0)?.x]);
+    const off = stub.onProjectionChange(project);
+    const resize = () => (stub as unknown as { onContainerResize(): void }).onContainerResize();
+    resize();
+    container.clientWidth = 400;
+    resize();
+    expect(project.mock.results.map((r) => r.value)).toEqual([[2, 100, 400], [1, 50, 200]]);
+    expect(moved).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+    stub.setFovDeg(55);
+    expect(project).toHaveBeenCalledTimes(3);
+    off();
+    resize();
+    stub.setFovDeg(60);
+    expect(project).toHaveBeenCalledTimes(3);
+  });
 
   it("emits settled once after a drag gesture and immediately on direct setFovDeg calls", () => {
     const { stub } = viewerStub(45);

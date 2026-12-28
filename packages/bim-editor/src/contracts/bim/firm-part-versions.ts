@@ -1,5 +1,5 @@
 import { canonicalJson, definitionTypes, FormulaError, modelDims, partGroupName, resolveDim, typeSlug, type ModelState, type PartTypeDefinition } from "@permitzip/bim-kernel"
-import { partDefinitionHash, type PartTypeItem } from "@permitzip/bim-library"
+import { partDefinitionHash, type PartTypeItem } from "@permitzip/bim-library/editor"
 import type { EditorPartPublishRequest } from "@permitzip/bim-editor-host"
 
 /**
@@ -135,7 +135,9 @@ export function projectPartTypesToSave(def: PartTypeDefinition, baseline: PartTy
     const before = previous.get(typeId)
     if (saved?.kind !== "part_type" || !before) return true
     const old = effective(before)
-    if (!layoutChanged && effective(proposed[index]!.definition) === old
+    const drafted = proposed[index]
+    if (!drafted) throw new Error(`${definition.typeName} is missing from the part being saved.`)
+    if (!layoutChanged && effective(drafted.definition) === old
       && canonicalJson(rows[index]?.values ?? null) === canonicalJson(oldRows[index]?.values ?? null)) return false
     const current = effective(saved.definition)
     if (current !== old && current !== effective(definition)) {

@@ -43,12 +43,22 @@ try {
   const showcase = args.includes("--showcase");
   const run = await runExample(source, { repoRoot, modelId: showcase ? "showcase-demo" : name, start: showcase ? "showcase" : "empty" });
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
-  if (run.steps > 0) {
+  if (run.savedPartIds) {
+    process.stdout.write(`${name} saved ${run.savedPartIds.join(", ")} in a temporary library (${elapsed} s). No project changes.\n`);
+  } else if (run.steps > 0) {
     await mkdir(outDir, { recursive: true });
     const saved = path.join(outDir, `${name}.model.json`);
     await writeFile(saved, `${JSON.stringify(run.model, null, 2)}\n`);
     const kinds = Object.entries(run.kinds).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
     process.stdout.write(`${name}: ${run.label}\n  ${run.steps} edits, applied in one approval (${elapsed} s)\n  the model now has: ${kinds}\n  saved: ${saved}\n`);
+  }
+  for (const file of run.exported ?? []) {
+    process.stdout.write(`  exported ${file.target} "${file.label}": ${file.mime}, ${file.sizeBytes} bytes${file.filePath ? ` at ${file.filePath}` : ""}\n`);
+    if (typeof file.metadata?.summary === "string") process.stdout.write(`    ${file.metadata.summary}\n`);
+    // What the writer left out of the file, by kind, and why (metadata.skipped).
+    for (const s of Array.isArray(file.metadata?.skipped) ? file.metadata.skipped : []) {
+      process.stdout.write(`    left out: ${s.count} ${s.label} (${s.kind}): ${s.reason}\n`);
+    }
   }
   if (run.report) {
     process.stdout.write(`${name}: report (${elapsed} s)\n${JSON.stringify(run.report, null, 2)}\n`);

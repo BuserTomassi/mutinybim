@@ -1,5 +1,6 @@
-import { graphicSegments, levelOf, partPlanOutline, planGraphicsContext, planGraphicsOf, type BimElement, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
-import type { ScriptApprovalPlan } from "@permitzip/bim-mcp";
+import { z } from "zod";
+import { drawRunFitting, drawRunSegment, graphicSegments, levelOf, partPlanOutline, planGraphicsContext, planGraphicsOf, type BimElement, type ModelState, type RunFitting, type RunSegment, type Vec2 } from "@permitzip/bim-kernel";
+import { MAX_TOUCHED_IDS, type ScriptApprovalPlan } from "@permitzip/bim-mcp";
 
 const MAX_RECORDS = 24;
 const MAX_LEVELS = 4;
@@ -13,15 +14,41 @@ type Strokes = { before: Segment[]; after: Segment[]; unchanged: Segment[] };
 type Panels = ReadonlyMap<string, Strokes>;
 
 function circle(center: Vec2, radius: number): Segment[] {
-  const points = Array.from({ length: 16 }, (_, i) => {
+  const at = (i: number): Vec2 => {
     const angle = 2 * Math.PI * i / 16;
     return { x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) };
-  });
-  return points.map((a, i) => [a, points[(i + 1) % points.length]!] as const);
+  };
+  return Array.from({ length: 16 }, (_, i) => [at(i), at((i + 1) % 16)] as const);
+}
+
+// Use the sheet's physical outlines without labels or view-wide schematic gaps.
+function runOutline(model: ModelState, el: RunSegment | RunFitting): Segment[] {
+  const segments: Segment[] = [];
+  const options = { detail: "fine", showInsulation: false, verticalProfile: true } as const;
+  // Stop even a single oversized symbol at the review limit. Never return
+  // a partial outline as evidence for a changed element.
+  const overflow = new Error("Too many lines for the review");
+  const line = (a: Vec2, b: Vec2) => {
+    if (segments.length === MAX_SEGMENTS) throw overflow;
+    segments.push([a, b]);
+  };
+  try {
+    if (el.kind === "run_fitting") {
+      if (el.ports.length > MAX_SEGMENTS) return [];
+      drawRunFitting(model, el, line, false, 48, options);
+    } else {
+      if (el.branches.length > MAX_SEGMENTS || (el.flex?.path.length ?? 0) > MAX_SEGMENTS) return [];
+      drawRunSegment(model, el, line, null, 48, options);
+    }
+  } catch (error) {
+    if (error === overflow) return [];
+    throw error;
+  }
+  return segments;
 }
 
 function shape(model: ModelState, el: BimElement | undefined): Shape | undefined {
-  if (!el || (el.kind !== "part" && el.kind !== "wall" && el.kind !== "beam" && el.kind !== "column")) return undefined;
+  if (!el || (el.kind !== "part" && el.kind !== "wall" && el.kind !== "beam" && el.kind !== "column" && el.kind !== "run_segment" && el.kind !== "run_fitting")) return undefined;
   // Use only known physical plan representations. The review never pictures model
   // notes, arbitrary drawing text or user-authored render contents.
   const level = levelOf(model.elements, el)?.id;
@@ -29,6 +56,8 @@ function shape(model: ModelState, el: BimElement | undefined): Shape | undefined
   let segments: Segment[];
   if (el.kind === "part") {
     segments = partPlanOutline(model, el, { scale: 48 }).outline.flatMap<Segment>((piece) => piece.kind === "seg" ? [[piece.a, piece.b]] : circle(piece.c, piece.r));
+  } else if (el.kind === "run_segment" || el.kind === "run_fitting") {
+    segments = runOutline(model, el);
   } else {
     // Long storefronts may generate one group of mullion lines per metre.
     // Do not lay out a kilometre of them to prepare this small review.
@@ -94,15 +123,104 @@ export interface ApprovalPlanEvidence {
   readonly format: "script-plan/v1";
   readonly baseRevision: number;
   readonly plan: ScriptApprovalPlan;
+  /** What the change touches and reads (#1401): a later change elsewhere on the same model or branch leaves it approvable. Absent: any later change makes it stale. */
+  readonly touchedIds?: readonly string[];
 }
+
+/** Touched ids a waiting plan keeps (the tool server sends at most this many). */
+export const MAX_PLAN_TOUCHED_IDS = MAX_TOUCHED_IDS;
+
+const path = z.string().refine(s => s.length <= MAX_SEGMENTS * 40 && /^(?:M\d{1,3}\.\d{2} \d{1,3}\.\d{2}L\d{1,3}\.\d{2} \d{1,3}\.\d{2})*$/.test(s));
+const coordinate = z.number().min(-1e12).max(1e12);
+const panel = z.looseObject({
+  level: z.string().max(100), before: path, after: path, unchanged: path,
+  worldBasis: z.looseObject({ centerXmm: coordinate, centerYmm: coordinate, mmPerUnit: z.number().positive().max(1e10) }).optional(),
+});
+// Reject oversized lists before inspecting every saved panel or touched id.
+function boundedList<T extends z.ZodType>(item: T, max: number) {
+  return z.unknown().refine(value => Array.isArray(value) && value.length <= max).pipe(z.array(item));
+}
+const evidence: z.ZodType<ApprovalPlanEvidence> = z.looseObject({
+  format: z.literal("script-plan/v1"), baseRevision: z.int(),
+  plan: z.looseObject({ omitted: z.int().nonnegative(), panels: boundedList(panel, MAX_LEVELS).refine(rows => rows.length > 0) }),
+  touchedIds: boundedList(z.string().min(1).max(200), MAX_PLAN_TOUCHED_IDS).optional(),
+});
 
 /** A bounded, server-authored review payload in the existing approval row. */
 export function approvalPlanEvidence(value: unknown): ApprovalPlanEvidence | undefined {
-  if (!value || typeof value !== "object" || !("format" in value) || value.format !== "script-plan/v1") return undefined;
-  const v = value as ApprovalPlanEvidence;
-  if (!Number.isSafeInteger(v.baseRevision) || !v.plan || !Number.isSafeInteger(v.plan.omitted) || v.plan.omitted < 0 || !Array.isArray(v.plan.panels) || !v.plan.panels.length || v.plan.panels.length > MAX_LEVELS) return undefined;
-  const validPath = (s: unknown) => typeof s === "string" && s.length <= MAX_SEGMENTS * 40 && /^(?:M\d{1,3}\.\d{2} \d{1,3}\.\d{2}L\d{1,3}\.\d{2} \d{1,3}\.\d{2})*$/.test(s);
-  if (!v.plan.panels.every((p) => p && typeof p.level === "string" && p.level.length <= 100 && validPath(p.before) && validPath(p.after) && validPath(p.unchanged)
-    && (p.worldBasis === undefined || (Math.abs(p.worldBasis?.centerXmm) <= 1e12 && Math.abs(p.worldBasis?.centerYmm) <= 1e12 && p.worldBasis.mmPerUnit > 0 && p.worldBasis.mmPerUnit <= 1e10)))) return undefined;
-  return v;
+  return evidence.safeParse(value).data;
+}
+
+/**
+ * Where a waiting plan stands against the model or branch it would change
+ * (#1401): `current` (nothing landed since), `rebased` (later changes touch
+ * none of its ids, so it stays approvable and the assistant's retry re-checks
+ * it on the latest revision), `conflict` (a later change touched its ids) or
+ * `stale` (the model is gone or the plan carries no ids to compare).
+ */
+export type ApprovalStanding =
+  | { readonly state: "current" }
+  | { readonly state: "rebased"; readonly onto: number; readonly later: number }
+  | { readonly state: "conflict"; readonly onto: number; readonly ids: readonly string[]; readonly names?: readonly string[] }
+  | { readonly state: "stale" };
+
+/** Whether a standing still lets the person approve. */
+export function standingAllowsApproval(standing: ApprovalStanding): boolean {
+  return standing.state === "current" || standing.state === "rebased";
+}
+
+const NAMES_SHOWN = 3;
+const NAME_MAX = 60;
+
+/** What people call an element: its name and number ("Office 101"), else its mark or label, or its catalog entry's name; undefined when it only has an id. */
+function plainName(el: BimElement | undefined): string | undefined {
+  if (!el) return undefined;
+  for (const fields of [el, el.kind === "service_catalog" ? el.entry : {}] as readonly Readonly<Record<string, unknown>>[]) {
+    const read = (key: string) => typeof fields[key] === "string" ? fields[key].trim() : "";
+    const named = [read("name"), read("number")].filter(Boolean).join(" ") || read("mark") || read("label");
+    if (named) return named.slice(0, NAME_MAX);
+  }
+  return undefined;
+}
+
+/** "the same item (Office 101)", "the same 5 items (Office 101, W-12 and 3 more)", "the same 5 items". Never an id. */
+function sameItems(total: number, names: readonly string[]): string {
+  const items = total === 1 ? "the same item" : `the same ${total} items`;
+  if (names.length === 0) return items;
+  const more = total - names.length;
+  const listed = more > 0 ? `${names.join(", ")} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return `${items} (${listed})`;
+}
+
+/** What a person reads once a waiting plan can't be approved any more; undefined while it still can. */
+export function outdatedWords(standing: ApprovalStanding): string | undefined {
+  if (standing.state === "current" || standing.state === "rebased") return undefined;
+  const why = standing.state === "conflict"
+    ? `Another change saved after this preview touched ${sameItems(standing.ids.length, standing.names ?? [])}`
+    : "The model changed after this preview";
+  return `${why}, so this request can't be approved any more. Nothing was saved from it. If you still need the change, ask your assistant for a new preview.`;
+}
+
+/** Compare a waiting plan with what landed since its base revision. `changesSince` reads only the changesets after that revision. */
+export async function approvalStanding(
+  review: ApprovalPlanEvidence,
+  modelId: string,
+  head: { readonly modelId: string; readonly revision: number; readonly elements?: ModelState["elements"] } | null,
+  changesSince: (revision: number) => Promise<readonly { readonly revision: number; readonly elements: readonly { readonly id: string }[]; readonly removedIds?: readonly string[] }[] | null>,
+): Promise<ApprovalStanding> {
+  if (!head || head.modelId !== modelId || head.revision < review.baseRevision) return { state: "stale" };
+  if (head.revision === review.baseRevision) return { state: "current" };
+  if (!review.touchedIds?.length) return { state: "stale" };
+  const touched = new Set(review.touchedIds);
+  const hit = new Set<string>();
+  const later = await changesSince(review.baseRevision);
+  // A missing, compacted or advancing history cannot prove a disjoint edit.
+  if (!later || later.length !== head.revision - review.baseRevision ||
+      later.some((cs, i) => cs.revision !== review.baseRevision + i + 1)) return { state: "stale" };
+  for (const cs of later) {
+    for (const el of cs.elements) if (touched.has(el.id)) hit.add(el.id);
+    for (const id of cs.removedIds ?? []) if (touched.has(id)) hit.add(id);
+  }
+  const names = [...hit].flatMap((id) => plainName(head.elements?.[id]) ?? []).slice(0, NAMES_SHOWN);
+  return hit.size > 0 ? { state: "conflict", onto: head.revision, ids: [...hit], ...(names.length > 0 ? { names } : {}) } : { state: "rebased", onto: head.revision, later: later.length };
 }

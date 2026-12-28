@@ -5,6 +5,7 @@ import {
   hexColorToLrv,
   isGlazingMaterial,
   materialDiffuseReflectance,
+  materialStatesSurface,
   materialVisibleTransmittance,
   pointInPolygon2D,
   resolveElementMaterial,
@@ -84,8 +85,7 @@ export function deriveSpaceReflectances(
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const p = outline[i]!;
+  for (const p of outline) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
@@ -97,9 +97,8 @@ export function deriveSpaceReflectances(
   // 1. Floor reflectance from slab covering centroid at this level elevation
   let rhoFloor = fallback.floor;
   let floorMaterial: string | undefined;
-  for (let i = 0; i < surfaces.slabs.length; i++) {
-    const slab = surfaces.slabs[i]!;
-    if (!slab.material) continue;
+  for (const slab of surfaces.slabs) {
+    if (!materialStatesSurface(slab.material)) continue;
     if (Math.abs(slab.zTop - levelElevationMm) > 450) continue;
     if (centroid.x < slab.minX || centroid.x > slab.maxX || centroid.y < slab.minY || centroid.y > slab.maxY) continue;
     if (!pointInPolygon2D(centroid.x, centroid.y, slab.outline)) continue;
@@ -112,9 +111,8 @@ export function deriveSpaceReflectances(
   // 2. Ceiling reflectance from overlapping ceiling element (or slab above)
   let rhoCeiling = fallback.ceiling;
   let ceilingMaterial: string | undefined;
-  for (let i = 0; i < surfaces.ceilings.length; i++) {
-    const clg = surfaces.ceilings[i]!;
-    if (!clg.material) continue;
+  for (const clg of surfaces.ceilings) {
+    if (!materialStatesSurface(clg.material)) continue;
     const sameLevel = clg.levelId === levelId;
     if (!sameLevel && Math.abs(clg.z - levelElevationMm) > 450) continue;
     if (centroid.x < clg.minX || centroid.x > clg.maxX || centroid.y < clg.minY || centroid.y > clg.maxY) continue;
@@ -126,9 +124,8 @@ export function deriveSpaceReflectances(
   }
   if (!ceilingMaterial) {
     const ceilingZ = levelElevationMm + ceilingHeightMm;
-    for (let i = 0; i < surfaces.slabs.length; i++) {
-      const slab = surfaces.slabs[i]!;
-      if (!slab.material) continue;
+    for (const slab of surfaces.slabs) {
+      if (!materialStatesSurface(slab.material)) continue;
       if (Math.abs(slab.zTop - ceilingZ) > 900) continue;
       if (centroid.x < slab.minX || centroid.x > slab.maxX || centroid.y < slab.minY || centroid.y > slab.maxY) continue;
       if (!pointInPolygon2D(centroid.x, centroid.y, slab.outline)) continue;
@@ -145,8 +142,7 @@ export function deriveSpaceReflectances(
   const wallNames = new Set<string>();
   const margin = 450; // mm tolerance from room polygon boundary
   const nearbyWalls = surfaces.queryWallsInBox(minX - margin, maxX + margin, minY - margin, maxY + margin);
-  for (let wi = 0; wi < nearbyWalls.length; wi++) {
-    const wall = nearbyWalls[wi]!;
+  for (const wall of nearbyWalls) {
     if (wall.zMax < levelElevationMm + 300 || wall.zMin > levelElevationMm + ceilingHeightMm) continue;
 
     let touching = 0;
@@ -155,20 +151,21 @@ export function deriveSpaceReflectances(
       const wx = wall.x0 + (wall.x1 - wall.x0) * t;
       const wy = wall.y0 + (wall.y1 - wall.y0) * t;
       let nearEdge = false;
-      for (let i = 0; i < outline.length; i++) {
-        const a = outline[i]!;
-        const b = outline[(i + 1) % outline.length]!;
-        if (distPointToSegment(wx, wy, a.x, a.y, b.x, b.y) <= margin) {
+      let a = outline[outline.length - 1];
+      for (const b of outline) {
+        if (a && distPointToSegment(wx, wy, a.x, a.y, b.x, b.y) <= margin) {
           nearEdge = true;
           break;
         }
+        a = b;
       }
       if (nearEdge || pointInPolygon2D(wx, wy, outline)) touching++;
     }
     if (touching === 0) continue;
 
     const segLen = wall.lengthMm * (touching / 3);
-    const mat = wall.material;
+    // A colour shown only for display is no surface: the room keeps its standard value there.
+    const mat = materialStatesSurface(wall.material) ? wall.material : null;
     const r = wall.isGlazed ? 0.1 : mat ? materialReflectance(mat, fallback.wall) : fallback.wall;
     wallReflSum += r * segLen;
     wallWeightSum += segLen;

@@ -1,8 +1,13 @@
-import { hostLineOf, hostVoidRow, wallBaseAtMm, type BimElement, type ClassSolidPart, type ClassSolidsRow, type KindSolidContext, type Vec2 } from "@permitzip/bim-kernel";
-import { resolveDoorOperation, resolveDoorSide, WINDOW_PARTITIONING_KEY } from "./graphics";
-import { BOTTOM_RAIL_MM, DIVIDER_MM, FRAME_FACE_MM, MIN_PANE_MM, readGlazingDividers, STILE_MM, type GlazingDividers } from "./glazing-dividers";
-import { GLAZED_LEAF_KEY, GLAZING_DIVIDERS_KEY } from "./parameters";
+import type { ClassSolidPart, ClassSolidsRow, OpenMotion } from "@permitzip/bim-kernel";
+import { doorLeafSizes } from "./leaf-sizes";
+import { CURTAIN_WALL_BODY, inStorefrontFinish } from "./curtain-wall";
+import { box, frame, holeOf, SILL_PROUD_MM, type Hole } from "./opening-body";
+import { hasGlazedLeaf, isPocketDoor, resolveDoorOperation, WINDOW_PARTITIONING_KEY } from "./graphics";
+import { DIVIDER_MM, MIN_PANE_MM, readGlazingDividers, type GlazingDividers, type LeafSizes } from "./glazing-dividers";
+import { FRAME_FACE_MM, LEAF_GAP_MM, LEAF_MM } from "./opening-dimensions";
+import { GLAZING_DIVIDERS_KEY } from "./parameters";
 import { railingClassParts } from "./railing";
+import { SECTIONAL_DOOR_BODY } from "./sectional-door";
 import { valueOf } from "./values";
 
 /**
@@ -16,101 +21,29 @@ import { valueOf } from "./values";
  */
 
 /** The type's frame depth across the wall, mm; absent: the wall's thickness. */
-export const FRAME_DEPTH_KEY = "architecture.frame_depth";
+export { FRAME_DEPTH_KEY } from "./opening-body";
 
-/** A door leaf's thickness, mm. */
-const LEAF_MM = 45;
-/** The gap between two leaves of a double door, mm. */
-const LEAF_GAP_MM = 3;
 /** A window sill's height and how far it stands proud of each wall face, mm. */
 const SILL_MM = 40;
-const SILL_PROUD_MM = 25;
 /** Glass thickness, mm. */
 const GLASS_MM = 6;
 
-interface Hole {
-  readonly start: Vec2;
-  readonly u: Vec2;
-  /** The wall's left normal. */
-  readonly n: Vec2;
-  /** Along the wall from its start. */
-  readonly a: number;
-  readonly b: number;
-  /** World z of the void's sill and head. */
-  readonly lo: number;
-  readonly hi: number;
-  readonly wallMm: number;
-  readonly frameMm: number;
-  /** 1: opens to the wall's left; -1: its right. */
-  readonly side: 1 | -1;
-}
-
-function positive(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
-}
-
-function holeOf(el: BimElement, ctx: KindSolidContext): Hole | null {
-  if (!("hostId" in el) || typeof el.hostId !== "string") return null;
-  const host = ctx.elements[el.hostId];
-  const line = host ? hostLineOf(host, ctx.elements) : null;
-  const v = host && line ? hostVoidRow(el.kind)?.voidOf(el, host, ctx.elements) : null;
-  if (!line || !v || v.profile.length === 0) return null;
-  const dx = line.end.x - line.start.x;
-  const dy = line.end.y - line.start.y;
-  const len = Math.hypot(dx, dy);
-  if (len === 0) return null;
-  let a = Infinity;
-  let b = -Infinity;
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const p of v.profile) {
-    a = Math.min(a, p.x);
-    b = Math.max(b, p.x);
-    lo = Math.min(lo, p.y);
-    hi = Math.max(hi, p.y);
-  }
-  if (b - a < 2 * FRAME_FACE_MM + 1 || hi - lo < 2 * FRAME_FACE_MM + 1) return null;
-  const u = { x: dx / len, y: dy / len };
-  const wallMm = line.widthMm > 0 ? line.widthMm : FRAME_FACE_MM * 2;
-  const frameMm = Math.min(positive(valueOf(el, ctx.elements, FRAME_DEPTH_KEY)) ?? wallMm, wallMm + 2 * SILL_PROUD_MM);
-  const hostBaseMm = host ? wallBaseAtMm(host, (a + b) / 2) : 0;
-  return { start: line.start, u, n: { x: -u.y, y: u.x }, a, b, lo: ctx.floorMm + hostBaseMm + lo, hi: ctx.floorMm + hostBaseMm + hi, wallMm, frameMm, side: resolveDoorSide(el, ctx.elements) };
-}
-
-/** A box in the wall: `s0..s1` along it, `d0..d1` across it from its centreline (toward its left), `z0..z1` up. */
-function box(h: Hole, s0: number, s1: number, d0: number, d1: number, z0: number, z1: number, look?: ClassSolidPart["look"]): ClassSolidPart {
-  const at = (s: number, d: number): Vec2 => ({ x: h.start.x + h.u.x * s + h.n.x * d, y: h.start.y + h.u.y * s + h.n.y * d });
-  const outline = [at(s0, d0), at(s1, d0), at(s1, d1), at(s0, d1)];
-  return { shape: { form: "prism", outline, z0, z1, category: "doors_windows", role: "architecture" }, ...(look ? { look } : {}) };
-}
-
-/** Jambs from `bottom` to the head, and the head, the frame's full depth. */
-function frame(h: Hole, bottom: number, out: ClassSolidPart[]): void {
-  const d = h.frameMm / 2;
-  const f = FRAME_FACE_MM;
-  out.push(box(h, h.a, h.a + f, -d, d, bottom, h.hi));
-  out.push(box(h, h.b - f, h.b, -d, d, bottom, h.hi));
-  out.push(box(h, h.a + f, h.b - f, -d, d, h.hi - f, h.hi));
-}
-
 /** The moving panel, including the rails around the clear opening. Never
  * leave a solid backing behind the pane or invert the rails on a tiny leaf. */
-function glazedPanel(h: Hole, a: number, b: number, offset: number, top: number, out: ClassSolidPart[], layout?: GlazingDividers | null): void {
-  const stile = STILE_MM;
-  const bottomRail = BOTTOM_RAIL_MM;
+function glazedPanel(h: Hole, a: number, b: number, offset: number, top: number, { bottomRailMm: bottomRail, stileMm: stile }: LeafSizes, out: ClassSolidPart[], layout?: GlazingDividers | null): void {
   const l0 = offset - LEAF_MM / 2;
   const l1 = offset + LEAF_MM / 2;
   // The validated grid accepts the exact pane minimum on an undivided axis.
   // Keep the legacy small-leaf fallback for doors without a usable grid.
   if (!layout?.horizontal && !layout?.vertical
     && (b - a <= 2 * stile + MIN_PANE_MM || top - h.lo <= bottomRail + stile + MIN_PANE_MM)) {
-    out.push(box(h, a, b, l0, l1, h.lo, top));
+    out.push(box(h, a, b, l0, l1, h.lo, top, "closure"));
     return;
   }
-  out.push(box(h, a, a + stile, l0, l1, h.lo, top));
-  out.push(box(h, b - stile, b, l0, l1, h.lo, top));
-  out.push(box(h, a + stile, b - stile, l0, l1, h.lo, h.lo + bottomRail));
-  out.push(box(h, a + stile, b - stile, l0, l1, top - stile, top));
+  out.push(box(h, a, a + stile, l0, l1, h.lo, top, "closure"));
+  out.push(box(h, b - stile, b, l0, l1, h.lo, top, "closure"));
+  out.push(box(h, a + stile, b - stile, l0, l1, h.lo, h.lo + bottomRail, "closure"));
+  out.push(box(h, a + stile, b - stile, l0, l1, top - stile, top, "closure"));
   const left = a + stile, right = b - stile, low = h.lo + bottomRail, high = top - stile;
   // Run verticals continuously. Each horizontal stops at the next vertical,
   // so neither glass nor opaque members overlap at the intersections.
@@ -119,7 +52,7 @@ function glazedPanel(h: Hole, a: number, b: number, offset: number, top: number,
     for (const fraction of layout?.horizontal ?? []) {
       const centre = low + fraction * (high - low);
       out.push(box(h, x0, x1, offset - GLASS_MM / 2, offset + GLASS_MM / 2, z, centre - DIVIDER_MM / 2, "glazing"));
-      out.push(box(h, x0, x1, l0, l1, centre - DIVIDER_MM / 2, centre + DIVIDER_MM / 2));
+      out.push(box(h, x0, x1, l0, l1, centre - DIVIDER_MM / 2, centre + DIVIDER_MM / 2, "closure"));
       z = centre + DIVIDER_MM / 2;
     }
     out.push(box(h, x0, x1, offset - GLASS_MM / 2, offset + GLASS_MM / 2, z, high, "glazing"));
@@ -128,11 +61,24 @@ function glazedPanel(h: Hole, a: number, b: number, offset: number, top: number,
   for (const fraction of layout?.vertical ?? []) {
     const centre = left + fraction * (right - left);
     column(x, centre - DIVIDER_MM / 2);
-    out.push(box(h, centre - DIVIDER_MM / 2, centre + DIVIDER_MM / 2, l0, l1, low, high));
+    out.push(box(h, centre - DIVIDER_MM / 2, centre + DIVIDER_MM / 2, l0, l1, low, high, "closure"));
     x = centre + DIVIDER_MM / 2;
   }
   column(x, right);
 }
+
+/** Three-sided lining only. The wall void stays open to the floor. */
+export const CASED_OPENING_BODY: ClassSolidsRow = {
+  classId: "arch.cased_opening",
+  label: "Cased opening jambs and head",
+  solids(el, ctx) {
+    const h = holeOf(el, ctx);
+    if (!h) return null;
+    const out: ClassSolidPart[] = [];
+    frame(h, h.lo, out);
+    return out;
+  },
+};
 
 export const DOOR_BODY: ClassSolidsRow = {
   classId: "arch.door",
@@ -149,34 +95,76 @@ export const DOOR_BODY: ClassSolidsRow = {
     const s0 = h.a + FRAME_FACE_MM;
     const s1 = h.b - FRAME_FACE_MM;
     const top = h.hi - FRAME_FACE_MM;
-    if ((op === "SINGLE_SWING_LEFT" || op === "SINGLE_SWING_RIGHT") && valueOf(el, ctx.elements, GLAZED_LEAF_KEY) === true) {
+    const pivot = (s: number) => ({
+      x: h.start.x + h.u.x * s + h.n.x * (centered ? 0 : face),
+      y: h.start.y + h.u.y * s + h.n.y * (centered ? 0 : face),
+    });
+    const swing = (right: boolean): OpenMotion => ({
+      pivotMm: pivot(right ? s1 : s0), angleDeg: (right ? -90 : 90) * h.side,
+    });
+    const slide = (mm: number): OpenMotion => ({ shiftMm: { x: h.u.x * mm, y: h.u.y * mm, z: 0 } });
+    // A glazed leaf can contain many rails and panes. Give all of them one
+    // rigid motion while leaving the lining, fixed lights and mullions alone.
+    const move = (from: number, openMotion: OpenMotion) => {
+      for (let i = from; i < out.length; i++) {
+        const part = out[i];
+        if (part) out[i] = { ...part, openMotion };
+      }
+    };
+    const first = out.length;
+    const glazed = hasGlazedLeaf(el, ctx.elements);
+    const sizes = doorLeafSizes(el, ctx.elements);
+    const leaf = (a: number, b: number, motion?: OpenMotion, layout?: GlazingDividers | null) => {
+      const start = out.length;
+      if (glazed) glazedPanel(h, a, b, (d0 + d1) / 2, top, sizes, out, layout);
+      else out.push(box(h, a, b, d0, d1, h.lo, top, "closure"));
+      if (motion) move(start, motion);
+    };
+    if ((op === "SINGLE_SWING_LEFT" || op === "SINGLE_SWING_RIGHT") && glazed) {
       // Subtracting translated void bounds can round an exact minimum pane below 20 mm.
       const width = el.kind === "opening" ? el.width : h.b - h.a;
       const height = el.kind === "opening" ? el.height : h.hi - h.lo;
-      const layout = readGlazingDividers(valueOf(el, ctx.elements, GLAZING_DIVIDERS_KEY), width, height);
-      glazedPanel(h, s0, s1, (d0 + d1) / 2, top, out, layout);
+      const layout = readGlazingDividers(valueOf(el, ctx.elements, GLAZING_DIVIDERS_KEY), width, height, sizes);
+      leaf(s0, s1, swing(op.endsWith("RIGHT")), layout);
     } else if (op.includes("SLIDING")) {
       const mid = (s0 + s1) / 2;
-      glazedPanel(h, s0, mid + 20, -LEAF_MM * 0.45, top, out);
-      glazedPanel(h, mid - 20, s1, LEAF_MM * 0.45, top, out);
+      const pair = op === "DOUBLE_DOOR_SLIDING";
+      const right = op === "SLIDING_TO_RIGHT";
+      if (isPocketDoor(el, ctx.elements)) {
+        if (pair) {
+          leaf(s0, mid - LEAF_GAP_MM / 2, slide(s0 - mid));
+          leaf(mid + LEAF_GAP_MM / 2, s1, slide(s1 - mid));
+        } else {
+          leaf(s0, s1, slide(right ? s1 - s0 : s0 - s1));
+        }
+      } else {
+        glazedPanel(h, s0, mid + 20, -LEAF_MM * 0.45, top, sizes, out);
+        if (pair || right) move(first, slide(pair ? s0 - mid - 20 : mid - s0 - 20));
+        const second = out.length;
+        glazedPanel(h, mid - 20, s1, LEAF_MM * 0.45, top, sizes, out);
+        if (!right) move(second, slide(pair ? s1 - mid + 20 : mid - s1 + 20));
+      }
     } else if (op === "ROLLINGUP") {
       // Ribbed sectional overhead / garage door with horizontal panel rails and top vision lites
       const panels = 4;
+      const panelGapMm = 6;
       const panelH = (top - h.lo) / panels;
       for (let i = 0; i < panels; i++) {
         const z0 = h.lo + i * panelH;
-        const z1 = z0 + panelH - 6;
+        const z1 = z0 + panelH - panelGapMm;
         if (i === panels - 1 && panelH > 300) {
           const stile = 120;
-          out.push(box(h, s0, s0 + stile, d0, d1, z0, z1));
-          out.push(box(h, s1 - stile, s1, d0, d1, z0, z1));
-          out.push(box(h, s0 + stile, s1 - stile, d0, d1, z0, z0 + 70));
-          out.push(box(h, s0 + stile, s1 - stile, d0, d1, z1 - 70, z1));
+          out.push(box(h, s0, s0 + stile, d0, d1, z0, z1, "closure"));
+          out.push(box(h, s1 - stile, s1, d0, d1, z0, z1, "closure"));
+          out.push(box(h, s0 + stile, s1 - stile, d0, d1, z0, z0 + 70, "closure"));
+          out.push(box(h, s0 + stile, s1 - stile, d0, d1, z1 - 70, z1, "closure"));
           out.push(box(h, s0 + stile, s1 - stile, (d0 + d1) / 2 - GLASS_MM / 2, (d0 + d1) / 2 + GLASS_MM / 2, z0 + 70, z1 - 70, "glazing"));
         } else {
-          out.push(box(h, s0, s1, d0, d1, z0, z1));
+          out.push(box(h, s0, s1, d0, d1, z0, z1, "closure"));
         }
       }
+      // The bottom hinge rises to the top of the last panel, below the header.
+      move(first, { shiftMm: { x: 0, y: 0, z: top - panelGapMm - h.lo } });
     } else if (op.includes("FOLDING")) {
       // Multi-panel bi-fold door leaves with narrow reveal gaps between panels
       const count = op === "DOUBLE_DOOR_FOLDING" ? 4 : 2;
@@ -184,7 +172,16 @@ export const DOOR_BODY: ClassSolidsRow = {
       for (let i = 0; i < count; i++) {
         const a = s0 + i * panelW + (i === 0 ? 0 : LEAF_GAP_MM / 2);
         const b = s0 + (i + 1) * panelW - (i === count - 1 ? 0 : LEAF_GAP_MM / 2);
-        out.push(box(h, a, b, d0, d1, h.lo, top));
+        const right = op === "FOLDING_TO_RIGHT" || i >= 2;
+        const sliding = (i % 2 === 1) !== right;
+        const sign = right ? -1 : 1;
+        const anchor = right ? s1 : s0;
+        const openMotion: OpenMotion = {
+          pivotMm: pivot(sliding ? anchor + sign * 2 * panelW : anchor),
+          angleDeg: sign * h.side * (sliding ? -82 : 82),
+          ...(sliding ? { foldTowardMm: pivot(anchor) } : {}),
+        };
+        out.push({ ...box(h, a, b, d0, d1, h.lo, top, "closure"), openMotion });
       }
     } else if (op === "REVOLVING") {
       // Revolving door: center hub shaft + crossed wings spanning the vestibule
@@ -201,19 +198,19 @@ export const DOOR_BODY: ClassSolidsRow = {
       const mul = 40;
       out.push(box(h, split - mul / 2, split + mul / 2, -h.frameMm / 2, h.frameMm / 2, h.lo, top));
       const [actA, actB, fixA, fixB] = op === "SWING_FIXED_LEFT" ? [s0, split - mul / 2, split + mul / 2, s1] : [split + mul / 2, s1, s0, split - mul / 2];
-      out.push(box(h, actA, actB, d0, d1, h.lo, top));
+      leaf(actA, actB, swing(op.endsWith("RIGHT")));
       if (fixB - fixA > 40) {
         out.push(box(h, fixA, fixB, -GLASS_MM / 2, GLASS_MM / 2, h.lo + 80, top - 40, "glazing"));
         out.push(box(h, fixA, fixB, -LEAF_MM / 2, LEAF_MM / 2, h.lo, h.lo + 80));
       }
     } else if (op.startsWith("DOUBLE_DOOR")) {
       const mid = (s0 + s1) / 2;
-      out.push(box(h, s0, mid - LEAF_GAP_MM / 2, d0, d1, h.lo, top));
-      out.push(box(h, mid + LEAF_GAP_MM / 2, s1, d0, d1, h.lo, top));
+      leaf(s0, mid - LEAF_GAP_MM / 2, swing(false));
+      leaf(mid + LEAF_GAP_MM / 2, s1, swing(true));
     } else {
-      out.push(box(h, s0, s1, d0, d1, h.lo, top));
+      leaf(s0, s1, op.includes("SWING") ? swing(op.endsWith("RIGHT")) : undefined);
     }
-    return out;
+    return inStorefrontFinish(el, ctx.elements, out);
   },
 };
 
@@ -225,8 +222,8 @@ export const WINDOW_BODY: ClassSolidsRow = {
     if (!h) return null;
     const out: ClassSolidPart[] = [];
     const sillTop = h.lo + SILL_MM;
-    const sillHalf = h.wallMm / 2 + SILL_PROUD_MM;
-    out.push(box(h, h.a, h.b, -sillHalf, sillHalf, h.lo, sillTop));
+    const sillHalf = h.measuredFill ? h.frameMm / 2 : h.wallMm / 2 + SILL_PROUD_MM;
+    out.push(box(h, h.a - h.past.start, h.b + h.past.end, -sillHalf, sillHalf, h.lo, sillTop));
     frame(h, sillTop, out);
     const d = h.frameMm / 2;
     const f = FRAME_FACE_MM;
@@ -262,7 +259,7 @@ export const WINDOW_BODY: ClassSolidsRow = {
         out.push(box(h, s0, s1, -GLASS_MM / 2, GLASS_MM / 2, zBot, zTop, "glazing"));
       }
     }
-    return out;
+    return inStorefrontFinish(el, ctx.elements, out);
   },
 };
 
@@ -274,4 +271,4 @@ export const RAILING_BODY: ClassSolidsRow = {
   },
 };
 
-export const ARCHITECTURE_BODIES: readonly ClassSolidsRow[] = [DOOR_BODY, WINDOW_BODY, RAILING_BODY];
+export const ARCHITECTURE_BODIES: readonly ClassSolidsRow[] = [CURTAIN_WALL_BODY, DOOR_BODY, WINDOW_BODY, RAILING_BODY, CASED_OPENING_BODY, SECTIONAL_DOOR_BODY];

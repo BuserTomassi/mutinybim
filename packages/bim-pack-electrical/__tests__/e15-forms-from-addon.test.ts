@@ -32,11 +32,19 @@ const ZED = definePack({ id: "zz", name: "Zed", version: "1.0.0", kernel: "^1.3.
 
 describe("e15-forms-from-addon", () => {
   it("with every first-party add-on, the kinds are the add-ons' rows, in their order, with their names", () => {
-    expect(formScheduleKinds()).toEqual(["panel", "switchboard", "feeder", "connection_types", "equipment_connections", "lighting_controls", "photometric_summary", "egress_lighting_compliance", "exterior_luminaire_schedule", "exterior_photometrics_summary", "gas_equipment", "civil_site_statistics", "civil_esc_takeoff", "civil_landscape_compliance", "gas_connections", "pipe_insulation"]);
-    expect(formScheduleKinds().map(formScheduleKindLabel)).toEqual(["Panel schedule", "Switchboard schedule", "Feeder schedule", "Electrical connection type schedule", "Equipment connection schedule", "Lighting controls schedule", "Photometric summary schedule", "Emergency / egress lighting compliance schedule", "Exterior site luminaire schedule", "Exterior site photometrics summary", "Gas equipment schedule", "Site statistics & zoning compliance summary", "Phased E&SC quantity takeoff", "Landscape & buffer compliance summary", "Gas connection schedule", "Pipe insulation schedule"]);
-    expect(formScheduleKinds().filter(isBoundFormKind)).toEqual(["panel", "switchboard"]);
+    const rooftop = [
+      "mechanical.rtu_points", "mechanical.rtu_proof", "mechanical.rtu_spaces", "mechanical.rtu_sequence",
+      "mechanical.rtu_bacnet", "mechanical.rtu_alarms", "mechanical.rtu_commissioning",
+    ];
+    expect(formScheduleKinds()).toEqual(["panel", "switchboard", "feeder", "connection_types", "equipment_connections", "lighting_controls", "photometric_summary", "egress_lighting_compliance", "exterior_luminaire_schedule", "exterior_photometrics_summary", "electrical.daylight_study", "gas_equipment", "civil_site_statistics", "civil_esc_takeoff", "civil_landscape_compliance", "civil.site_safety_zones", "civil.site_safety_zone_series", "gas_connections", "pipe_insulation", ...rooftop, "fp_minimum_demand", "architecture.layout_points", "architecture.similar_spaces", "architecture.room_constraints", "architecture.starter_trace", "architecture.bcf_topics", "architecture.design_metrics", "architecture.metrics_package", "architecture.bcf_imported"]);
+    expect(formScheduleKinds().map(formScheduleKindLabel)).toEqual(["Panel schedule", "Switchboard schedule", "Feeder schedule", "Electrical connection type schedule", "Equipment connection schedule", "Lighting controls schedule", "Photometric summary schedule", "Emergency / egress lighting compliance schedule", "Exterior site luminaire schedule", "Exterior site photometrics summary", "Daylight study", "Gas equipment schedule", "Site statistics & zoning compliance summary", "Phased E&SC quantity takeoff", "Landscape & buffer compliance summary", "Site safety zones", "Site safety zones by period", "Gas connection schedule", "Pipe insulation schedule",
+      "HVAC control points", "Fan proof checks", "Supply by space", "RTU sequence of operation",
+      "BACnet points and trends", "RTU alarms", "RTU commissioning", "FP linked outlet minimums", "Layout points", "Rooms like this one", "Room layout constraints", "Starter rule trace", "BCF topics", "Design metrics", "Metrics package", "Questions from BCF",
+    ]);
+    expect(formScheduleKinds().filter(isBoundFormKind)).toEqual(["panel", "switchboard", "electrical.daylight_study", ...rooftop, "fp_minimum_demand", "architecture.layout_points", "architecture.similar_spaces", "architecture.room_constraints"]);
     // Moved verbatim: a schedule made before the move starts from the same template.
     expect(builtinFormTemplate("panel")).toBe(PANEL_TEMPLATE);
+    expect(() => builtinFormTemplate("architecture.unknown")).toThrow("No add-on loaded here makes");
     expect(PANEL_TEMPLATE.name).toBe("Panelboard (two-column)");
     expect(PANEL_TEMPLATE.body.layout).toBe("slots");
     expect(PANEL_TEMPLATE.body.columns.map((c) => c.heading)).toEqual(["CKT", "DESCRIPTION", "NOTES", "WIRE", "TYPE", "BKR", "P"]);

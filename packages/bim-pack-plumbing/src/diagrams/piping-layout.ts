@@ -1,5 +1,7 @@
+import { riserBandOf } from "./riser-bands";
 import { drainSystemKinds, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
-import type { BimElement, DiagramEdge, DiagramHints, DiagramNode, ElementId, LinePattern, OneLineItem, OneLineLayout, OneLineTextLine, Pen, PipeLabel, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
+import { edgeLengthText } from "./edge-text";
+import type { UnitSystem, BimElement, DiagramEdge, DiagramHints, DiagramNode, ElementId, LinePattern, OneLineItem, OneLineLayout, OneLineTextLine, Pen, PipeLabel, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
 import { getPlumbingNodeMeta } from "./plumbing-topology";
 import { hasMergedDwvRoots, layoutDwvRiser } from "./dwv-riser-layout";
 import { isFuelGasKind, layoutGasRiser } from "./gas-riser-layout";
@@ -54,6 +56,10 @@ export interface PipingLayout extends OneLineLayout {
 
 export interface PipingLayoutOptions {
   readonly labels?: readonly PipeLabel[];
+  /** Show each water fixture's load below its mark, independently of pipe labels. Defaults to true. */
+  readonly showFixtureLoads?: boolean;
+  /** The units the drawing's lengths and default sizes print in (the model's); absent, imperial. */
+  readonly units?: UnitSystem;
   /** Per-node drag offsets (`hints.pins`) handled natively by specialized riser layouts so every incident pipe re-routes cleanly. */
   readonly pins?: DiagramHints["pins"];
   /** Optional load / capacity annotations on riser pipes (e.g. `72 / 290 CFH`, `26.8 gpm / 52 WSFU`, `10 / 42 DFU`). */
@@ -83,20 +89,8 @@ const SYMBOL_W = 8;
 const SYMBOL_H = 4.5;
 /** 45° ASPE sanitary wye sweep leg size (paper mm). */
 const WYE_SWEEP_MM = 2.6;
-/** A pipe up to 4 ft under a floor (a drain below the slab) belongs to that floor. */
-const TOLERANCE_MM = 1219;
 
 const round = (p: Vec2): Vec2 => ({ x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 });
-
-/** The level band a height falls in: the highest level at or below it (a drain just under a floor is that floor's). */
-function bandOf(levels: readonly RiserLevel[], z: number | undefined, levelId: string | null): number {
-  if (z === undefined) {
-    const i = levels.findIndex((l) => l.id === levelId);
-    return i >= 0 ? i : levels.length;
-  }
-  for (let i = 0; i < levels.length; i++) if ((levels[i] as RiserLevel).elevationMm <= z + TOLERANCE_MM) return i;
-  return Math.max(0, levels.length - 1);
-}
 
 function deviceCode(name: string): string {
   const n = name.toLowerCase();
@@ -216,8 +210,13 @@ export function fitRiserLayoutWidth(layout: PipingLayout, maxWidthMm: number): P
   return fitted;
 }
 
+/** The editor must offer fixture labels only when this is the layout the riser actually uses. */
+export function hasWaterRiserRoots(roots: readonly DiagramNode[]): boolean {
+  return roots.length > 0 && roots.every((r) => isDomesticWaterKind(r.service));
+}
+
 export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonly RiserLevel[], opts: PipingLayoutOptions = {}): PipingLayout {
-  if (roots.length > 0 && roots.every((r) => isDomesticWaterKind(r.service))) {
+  if (hasWaterRiserRoots(roots)) {
     return maybeFit(layoutWaterRiser(roots, levels, opts), opts.maxWidthMm);
   }
   if (roots.length > 0 && roots.every((r) => isFuelGasKind(r.service))) {
@@ -235,7 +234,7 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
   const nodes: Array<{ id: string; kind: DiagramNode["kind"]; name: string; center: Vec2; depth: number }> = [];
   let usedUnknown = false;
   const band = (n: DiagramNode): number => {
-    const b = bandOf(levels, n.at?.z, n.levelId);
+    const b = riserBandOf(levels, n.at?.z, n.levelId);
     if (b >= levels.length) usedUnknown = true;
     return b;
   };
@@ -329,7 +328,7 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
         if (l === "load" && edge.load && !terminal && edge.load !== printed.load) out.push(edge.load);
         if (l === "slope" && edge.slope && !terminal && edge.slope !== printed.slope) out.push(edge.slope);
         if (l === "invert" && edge.invert) out.push(edge.invert);
-        if (l === "length" && edge.lengthFt) out.push(`${edge.lengthFt} LF`);
+        if (l === "length" && edge.lengthFt) out.push(edgeLengthText(edge, opts.units));
       }
       if (edge.label && !terminal) printed.size = edge.label;
       if (edge.load && !terminal) printed.load = edge.load;

@@ -14,6 +14,8 @@ import { Alert, AlertDescription, AlertTitle } from '../ui/alert'
 import { Spinner } from '../ui/spinner'
 import type { CatalogEntry } from './model-session'
 import type { FirmLibraryStatus } from './part-editor/use-firm-part-library'
+import { placementName } from './parts-list/placement-target'
+import { PartPreview } from './parts-list/PartPreview'
 import { GroupedPartsList } from './parts-list/GroupedPartsList'
 import { MM_PER_FT } from './placement'
 
@@ -21,6 +23,7 @@ interface Props {
   catalog: readonly CatalogEntry[]
   levels: readonly Level[]
   selectedTypeId: string | null
+  selectedPart?: CatalogEntry | null
   onSelectType: (entry: CatalogEntry) => void
   levelId: string | null
   onLevel: (levelId: string) => void
@@ -29,6 +32,7 @@ interface Props {
   onAddLevel: (name: string, elevationMm: number) => string | null
   onStop: () => void
   /** Open the part editor on a blank part. Absent when this person can't change the model. */
+  onBrowse?: () => void
   onNewPart?: () => void
   /** Open the part editor on a modeled part type. */
   onEditPart?: (entry: CatalogEntry) => void
@@ -39,7 +43,8 @@ interface Props {
 }
 
 /** Left panel while the Place part tool is on: pick a type (any discipline), a level and a height, then click in the view. */
-export function PartsPanel({ catalog, levels, selectedTypeId, onSelectType, levelId, onLevel, heightFt, onHeight, onAddLevel, onStop, onNewPart, onEditPart, onUseArchitectLevels, firmLibrary }: Props) {
+export function PartsPanel({ catalog, levels, selectedTypeId, selectedPart, onSelectType, levelId, onLevel, heightFt, onHeight, onAddLevel, onStop, onBrowse, onNewPart, onEditPart, onUseArchitectLevels, firmLibrary }: Props) {
+  const chosen = selectedPart ?? catalog.find(entry => entry.typeId === selectedTypeId)
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('all')
   const categories = useMemo(() => {
@@ -50,25 +55,44 @@ export function PartsPanel({ catalog, levels, selectedTypeId, onSelectType, leve
   const inCategory = useMemo(() => (category === 'all' ? catalog : catalog.filter((e) => e.definition.category === category)), [catalog, category])
 
   return (
-    <div className="flex flex-col gap-3" data-testid="parts-panel">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">Place a part</span>
-        <div className="flex items-center gap-1">
-          {onNewPart && (
-            <Button variant="outline" size="sm" onClick={onNewPart} data-testid="new-part">
-              <Plus data-icon="inline-start" />
-              New part
-            </Button>
-          )}
-          <Button variant="ghost" size="icon-sm" aria-label="Stop placing" onClick={onStop}>
-            <X />
+    <div className="@container/parts flex flex-col gap-3" data-testid="parts-panel">
+      <div className="grid grid-cols-[1fr_auto] items-center gap-1 @[216px]/parts:flex">
+        <span className="grow text-sm font-medium">Place a part</span>
+        {onNewPart && (
+          <Button variant="outline" size="sm" className="col-span-2 row-start-2" onClick={onNewPart} data-testid="new-part">
+            <Plus data-icon="inline-start" />
+            New part
           </Button>
-        </div>
+        )}
+        <Button variant="ghost" size="icon-sm" aria-label="Stop placing" onClick={onStop}>
+          <X />
+        </Button>
       </div>
+      <div className="h-16 shrink-0" data-testid="placing-part-slot">
+        {chosen ? (
+          <div className="flex h-full min-w-0 items-center gap-2 rounded-md border border-(--mutiny-selection) bg-(--mutiny-accent-subtle) px-2" data-testid="placing-part">
+            <PartPreview definition={chosen.definition} className="h-10 w-14 shrink-0 @max-[196px]/parts:hidden" />
+            <div className="min-w-0 text-xs">
+              <p className="line-clamp-2 leading-tight font-semibold" title={placementName(chosen.definition)}>{placementName(chosen.definition)}</p>
+              <p className="text-muted-foreground">R to rotate · Esc to finish</p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex h-full min-w-0 items-center rounded-md border border-dashed px-2.5 text-xs text-muted-foreground">
+            {onEditPart ? 'Click to place · Double-click to edit' : 'Select a part below'}
+          </div>
+        )}
+      </div>
+      {onBrowse && (
+        <Button variant="outline" size="sm" className="@max-[156px]/parts:px-1" onClick={onBrowse}>
+          <Search className="@max-[156px]/parts:hidden" />
+          Browse full library
+        </Button>
+      )}
       {levels.length === 0 ? (
         <AddLevel onAddLevel={onAddLevel} onUseArchitectLevels={onUseArchitectLevels} />
       ) : (
-        <FieldGroup className="grid grid-cols-2 gap-2">
+        <FieldGroup className="grid grid-cols-1 gap-2 @[156px]/parts:grid-cols-2">
           <Field>
             <FieldLabel htmlFor="bm-place-level">Level</FieldLabel>
             <Select value={levelId ?? undefined} onValueChange={onLevel}>
@@ -94,10 +118,10 @@ export function PartsPanel({ catalog, levels, selectedTypeId, onSelectType, leve
       )}
       <Separator />
       <InputGroup>
-        <InputGroupAddon>
+        <InputGroupAddon className="@max-[156px]/parts:hidden">
           <Search />
         </InputGroupAddon>
-        <InputGroupInput placeholder="Search parts" aria-label="Search parts" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <InputGroupInput className="@max-[156px]/parts:placeholder:text-sm" placeholder="Search parts" aria-label="Search parts" value={search} onChange={(e) => setSearch(e.target.value)} />
       </InputGroup>
       <Select value={category} onValueChange={setCategory}>
         <SelectTrigger size="sm" aria-label="Category">

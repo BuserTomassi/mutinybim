@@ -1,6 +1,6 @@
 import { defineExtensionPoint } from "../../packs/contract";
 import { activePackSet } from "../../packs/scope";
-import { firstPartyStoredOwner } from "../../packs/first-party/manifests";
+import { firstPartyStoredOwner, isFirstPartyPackId } from "../../packs/first-party/manifests";
 import { packNotLoadedMessage } from "../../packs/set";
 import type { ModelState } from "../../types";
 import { empty, type EvaluatedForm } from "./support";
@@ -33,6 +33,10 @@ export interface FormScheduleDef {
   readonly template?: FormTemplate;
   /** Set when it is the schedule of one element: what that element is, in words (the refusal names it). */
   readonly boundTo?: string;
+  /** Eligible subjects for bound schedules whose pack owns equipment selection. */
+  readonly subjects?: (model: Pick<ModelState, "elements">) => readonly { id: string; name: string }[];
+  /** When populated, the grid shows where its pack edits the underlying records. */
+  readonly readOnlyHint?: string;
   /** What it lists, for the grid and agents. Absent: nothing listed outside the form. */
   readonly source?: ScheduleSource;
   /** Where it sorts among the kinds in force, lowest first. Absent: after the ordered ones, in contribution order. */
@@ -64,6 +68,15 @@ function formDef(kind: string): FormScheduleDef | null {
   return set.memo("kernel.form_schedule#table", () => new Map(set.items(FORM_SCHEDULE_POINT).map((f) => [f.kind, f] as const))).get(kind) ?? null;
 }
 
+/** Older bare kinds need the stored owner table. New forms can name their
+ * pack in the kind. A missing row in a loaded pack is not a missing pack. */
+function missingFormPack(kind: string): string | null {
+  const dot = kind.indexOf(".");
+  const prefix = dot > 0 && dot < kind.length - 1 ? kind.slice(0, dot) : "";
+  const owner = firstPartyStoredOwner("form", kind) ?? (isFirstPartyPackId(prefix) ? prefix : null);
+  return owner && !activePackSet().has(owner) ? packNotLoadedMessage(owner) : null;
+}
+
 /** The form schedule as it prints at this model state (cached per pack set, model state and definition). */
 export function evaluateFormSchedule(model: Pick<ModelState, "elements">, def: FormScheduleDefinition): EvaluatedForm {
   const set = activePackSet();
@@ -77,7 +90,7 @@ export function evaluateFormSchedule(model: Pick<ModelState, "elements">, def: F
   if (known) return known;
   const row = formDef(def.kind);
   if (!row) console.error("[bim-kernel/schedules] no pack in this model's set evaluates this form kind; it prints empty", { kind: def.kind });
-  const out = row ? row.evaluate(model, def) : empty(def, def.kind.replace(/_/g, " ").toUpperCase(), (() => { const owner = firstPartyStoredOwner("form", def.kind); return owner ? packNotLoadedMessage(owner) : `No add-on in this model evaluates ${def.kind} schedules`; })());
+  const out = row ? row.evaluate(model, def) : empty(def, def.kind.replace(/_/g, " ").toUpperCase(), missingFormPack(def.kind) ?? `No add-on in this model evaluates ${def.kind} schedules`);
   byDef.set(def, out);
   return out;
 }
@@ -105,6 +118,5 @@ export function isBoundFormKind(kind: string): boolean {
 export function builtinFormTemplate(kind: string): FormTemplate {
   const template = formDef(kind)?.template;
   if (template) return template;
-  const owner = firstPartyStoredOwner("form", kind);
-  throw new Error(owner ? packNotLoadedMessage(owner) : `No add-on loaded here makes ${kind.replace(/_/g, " ")} schedules`);
+  throw new Error(missingFormPack(kind) ?? `No add-on loaded here makes ${kind.replace(/_/g, " ")} schedules`);
 }

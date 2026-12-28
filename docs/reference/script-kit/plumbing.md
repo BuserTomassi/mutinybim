@@ -6,19 +6,101 @@ Pack-decoupled plumbing & fuel-gas design, sizing, reports, cleanouts, vertical 
 
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
+- [`plumbing.readFixtureSymbols`](#plumbingreadfixturesymbols): Read a calibrated fixture layer for sinks, lockers, water closets, lavatories, showers and floor drains in the fixture-symbols drawing convention.
+- [`plumbing.drainEave`](#plumbingdraineave): Preview a rectangular gutter and a straight gravity downpipe on one native roof eave.
 - [`plumbing.setSystemDesign`](#plumbingsetsystemdesign): Configures design inputs on a pipe system via `set_system_design`: fuel gas (inlet pressure, allowable drop, `longest_length` vs `branch_length`, natural gas/propane, heating value), domestic water (static pressure, WS-1 `flowTest` curve, demand curve, fixed losses), DHWR (`dhwr` loop settings), storm (`rainfallInPerHr`), and drainage slopes/rules.
 - [`plumbing.sizeSystem`](#plumbingsizesystem): Runs `plumbing.gas_system` (for fuel gas) or `plumbing.size_system` (for water, sanitary, vent, storm, DHWR), optionally applies `set_pipe_sizes` (`apply: true`, `allowSmaller`), and returns structured before/after pipe size changes and findings.
 - [`plumbing.placeAccessory`](#plumbingplaceaccessory): Places a typed inline plumbing/gas accessory on a straight pipe segment (`place_run_accessory` for gas regulators with outlet/drop/vent params, shutoff/ball/gate/check/balancing valves, cleanouts, drip legs, P-traps; or inline `insertPartOnRun` for backflow devices `rpz`/`dcva`/`pvb`) using typed length units for `at` or `fromEnd`.
-- [`plumbing.proposeCleanouts`](#plumbingproposecleanouts): Invokes the `plumbing.cleanouts` spacing & direction-change proposer on horizontal drainage piping and returns proposed cleanout spots (or inserts them in-line when `apply: true`).
+- [`plumbing.markOpenEnd`](#plumbingmarkopenend): Marks one end of an indirect waste or condensate pipe as open on purpose (an air gap over a floor sink or a condensate receptor), with an optional reason, so the `open-run-end` check and `checks.openEnds` stop listing it with the ends left open by accident (`clear: true` takes the mark off).
+- [`plumbing.wetTree`](#plumbingwettree): Use reads: { all: true } on a complete model.
+- [`plumbing.reviewIndirectWaste`](#plumbingreviewindirectwaste): Compare an open indirect waste or condensate pipe end with the clear rectangular opening centred on a selected receptor.
+- [`plumbing.reviewExpansionTank`](#plumbingreviewexpansiontank): Check one thermal expansion tank against the water it stands for.
+- [`plumbing.reviewApplianceVent`](#plumbingreviewappliancevent): Measure the exhaust and combustion air pipes of one direct vent or condensing gas appliance, such as a tankless water heater, against the maker's instructions.
+- [`plumbing.reviewCombustionAir`](#plumbingreviewcombustionair): Check whether a room gives its gas appliances enough air to burn.
+- [`plumbing.reviewHotWaterLoop`](#plumbingreviewhotwaterloop): Follow one water heater's hot water through the pipe drawn.
+- [`plumbing.reviewRoofDrainage`](#plumbingreviewroofdrainage): Compare one roof's drains with the roof itself.
+- [`plumbing.proposeCleanouts`](#plumbingproposecleanouts): Proposes the cleanouts the project's code asks for on sanitary and grease waste drains, and inserts them in line when `apply: true`.
 - [`plumbing.moveStack`](#plumbingmovestack): Moves a whole sanitary, vent, storm or condensate stack in plan in one undo step, without a delete and re-lay. `stack` is any one of its pipes, a takeoff or stub on it, the route that drew it, or a named stack's id, number or name.
-- [`plumbing.manageStack`](#plumbingmanagestack): Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`). `list` also returns `lost`: named stacks whose pipe was deleted or redrawn, each with its `stack_id`, `number` and `pipe_id`.
+- [`plumbing.manageStack`](#plumbingmanagestack): Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`; the rooms code `serves` takes up to 60 characters, such as `K/L/B1/B2/MBR/PWD/LAUND`, and `null` goes back to the rooms its branches reach), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`). `list` also returns `lost`: named stacks whose pipe was deleted or redrawn, each with its `stack_id`, `number` and `pipe_id`.
 - [`plumbing.setInsulationSchedule`](#plumbingsetinsulationschedule): Saves the project pipe insulation schedule (`plumbing_settings` catalog entry) with typed nominal size bands and wrap thicknesses, and optionally applies `set_pipe_insulation` to routed pipe systems.
+- [`plumbing.gasPressurePair`](#plumbinggaspressurepair): Check a gauge inlet and allowable pressure drop before running plumbing.size_gas.
 - [`plumbing.gasReport`](#plumbinggasreport): Runs `plumbing.gas_system` (IFGC 402.4 zone-by-zone sizing) on a fuel gas system and returns total MBH, pressure zones, pipe size proposals, and findings.
 - [`plumbing.waterReport`](#plumbingwaterreport): Runs `plumbing.size_system`, `plumbing.pipe_system`, and `plumbing.pressure_report` on a domestic water system, returning WSFU, design GPM, available/allowable friction, critical fixture pressure, proposals, and findings.
+- [`plumbing.previewPipeGrade`](#plumbingpreviewpipegrade): The invert at both ends before and after `routes.slope` grades a pipe, without grading it.
+- [`plumbing.drainFall`](#plumbingdrainfall): Read signed downstream pipe fall using explicit upstream and downstream ends.
 - [`plumbing.outfallReport`](#plumbingoutfallreport): Audits every gravity drainage branch reaching one or all sewer outfalls (`plumbing.outfall_audit`): slope, invert clearance (IPC 712.1), per-branch fixture flood-level rim vs. manhole rim, and IPC 715.1 backwater valve protection (excluding vents and cleanout/VTR terminals).
+- [`plumbing.requiredFixtures`](#plumbingrequiredfixtures): Required plumbing fixtures for an occupant load, from a table the person supplies with its source, against the fixtures modelled.
+- [`plumbing.serviceDemand`](#plumbingservicedemand): Water and sewer demand for a utility service-availability letter (`plumbing.service_demand`) from a unit mix (`{ "1BR": 120, "2BR": 80 }`, or the model's unit spaces) and amenities (pool, clubhouse, fitness, retail): total WSFU, peak gpm on a demand curve, average-day gpd, meter and service size, sewer average gpd by bedroom and use, peak factor and peak flow, every rate cited and overridable (the utility's rates govern). `table` places a Utility demand summary on a sheet.
 - [`plumbing.connectCombustionVent`](#plumbingconnectcombustionvent): Routes combustion exhaust (flue) and optional combustion-air intake from a gas-fired water heater, boiler, or furnace to a roof or sidewall termination point.
 - [`plumbing.getCodeRules`](#plumbinggetcoderules): Return the active project/jurisdiction plumbing code rule thresholds (cleanouts, wet/circuit/island/stack venting, trap to vent distance by trap size (IPC Table 909.1), dry vent rise above the flood level rim, air admittance valve limits, water velocities & PRV, drainage slopes).
 - [`plumbing.configureCodeRules`](#plumbingconfigurecoderules): Configure project/jurisdiction plumbing code rule overrides on the `plumbing_settings` catalog entry (non-IPC/UPC or firm standards). venting takes the limits the venting lint rules read: trapToVentMaxFtByTrapIn (IPC Table 909.1; replaces the table whole), trapArmMaxFallDiameters (909.2), backToBackWcMinIn (706.3 exception: back-to-back water closets on a double sanitary tee; 0 for none), fixtureOutletToTrapMaxIn (1002.1), wetVentMaxUpstreamFixtures (912.2.1), dryVentMinRiseAboveFloodRimIn (905.4 / 905.5), aavMinAboveDrainIn, aavStackMinAboveFloodRimIn, aavRequireSameFloor and aavRequireOpenAirVent (918), ventUpsizeOverFt (906.2).
+
+## plumbing.readFixtureSymbols
+
+Read a calibrated fixture layer for sinks, lockers, water closets, lavatories, showers and floor drains in the fixture-symbols drawing convention. Check evidence and unresolved outlines before placing parts.
+
+```ts
+readFixtureSymbols(ctx: ScriptContext, drawingRef: string, spec?: ReadFixtureSymbolsSpec): FixtureSymbolRead
+```
+
+Topics: sink, shower, water closet, lavatory, floor drain, lockers, fixture symbols, pdf, plan read, furniture, import
+
+Search phrases: recognise plumbing fixtures, recognize plumbing fixtures, count lockers, locker bank
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["drawing_underlay", "part_type"] },
+  parameters: {},
+  run(ctx) {
+    const sheet = ctx.model.ofKind("drawing_underlay")[0];
+    if (!sheet) { ctx.report("Symbols", "Link the sheet first."); return; }
+    const read = plumbing.readFixtureSymbols(ctx, sheet.id, { layers: ["A-FIXT"] });
+    for (const s of read.symbols) if (s.kind === "sink") equipment.place(ctx, { level: read.levelId, type: `builtin:plumbing-sink-${s.bowls}@1`, at: s.at, rotationDeg: s.rotationDeg });
+    ctx.report("Symbols", read);
+  },
+});
+```
+
+</details>
+
+## plumbing.drainEave
+
+Preview a rectangular gutter and a straight gravity downpipe on one native roof eave. Give zero-based facetIndex and edgeIndex (outer roof outline), an outlet point on the level low edge, gutter width, depth and wall thickness, and pipe nominal diameter and material. The pipe hangs half the gutter width outside the edge. Choose a free upward-facing storm inlet or matching storm pipe end directly below it with { kind: 'connect', elementId, port }, or { kind: 'open', drop } for an intentionally open end. Returns and reports the gutter, typed outlet, all downpipe pieces, termination, and the eave and designed rim position for a later coverage check. Read levels and selected elements, including load_point for connections. No hydraulic sizing. See eave-drain for a connected example.
+
+```ts
+drainEave(ctx: ScriptContext, spec: EaveDrainSpec): EaveDrainResult
+```
+
+Topics: gutter, downpipe, downspout, eave, roof gutter, rain gutter, roof drainage, drain roof edge, storm outlet, open termination
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["architecture.roof", "part", "part_type", "mep_system", "run_segment", "load_point"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Show one shed eave with an intentionally open downpipe." });
+    const mm = units.mm;
+    const point = (x: number, y: number) => ({ x: mm(x), y: mm(y) });
+    const roof = building.roof(ctx, { level: "L1", form: "shed", slopeRise: 0.2, slopeDirectionDeg: 90, baseOffset: mm(3000), points: [point(0, 0), point(5000, 0), point(5000, 3000), point(0, 3000)] });
+    plumbing.drainEave(ctx, {
+      id: "south", roof, facetIndex: 0, edgeIndex: 0, outlet: point(2000, 0),
+      gutter: { width: mm(180), depth: mm(120), thickness: mm(2) },
+      pipe: { nominal: mm(76.2), material: "pvc" }, systemId: "roof-storm",
+      termination: { kind: "open", drop: mm(2500) },
+    });
+  },
+});
+```
+
+</details>
 
 ## plumbing.setSystemDesign
 
@@ -49,13 +131,13 @@ export default defineScript({
 
 ## plumbing.sizeSystem
 
-Runs `plumbing.gas_system` (for fuel gas) or `plumbing.size_system` (for water, sanitary, vent, storm, DHWR), optionally applies `set_pipe_sizes` (`apply: true`, `allowSmaller`), and returns structured before/after pipe size changes and findings. Name the code with `plumbingEdition` / `fuelGasEdition` (`plumbing_edition` / `fuel_gas_edition`, the names a refusal gives, work too) or `state`. Sanitary: a drain laid at a nominal slope (1/8, 1/4 in per ft) is read at that slope's column of Table 710.1(1); no drain is proposed smaller than 3 in. below a water closet, whether a drawn fixture or a typical load point whose `building.loadTemplate` has one, nor smaller than the waste connection a typical load point writes (`sizes.w`); a pipe nothing drains through is left as drawn. See the `typical-bath-group-stack` example.
+Runs `plumbing.gas_system` (for fuel gas) or `plumbing.size_system` (for water, sanitary, vent, storm, DHWR), optionally applies `set_pipe_sizes` (`apply: true`, `allowSmaller`), and returns structured before/after pipe size changes and findings. Name the code with `plumbingEdition` / `fuelGasEdition` (`plumbing_edition` / `fuel_gas_edition`, the names a refusal gives, work too) or `state`. Sanitary: a drain laid at a nominal slope (1/8, 1/4 in per ft) is read at that slope's column of Table 710.1(1); no drain is proposed smaller than 3 in. below a water closet, whether a drawn fixture or a typical load point whose `building.loadTemplate` has one, nor smaller than the waste connection a typical load point writes (`sizes.w`); a pipe nothing drains through is left as drawn. Vent: each proposal says what it is sized as (`ventKind`): a stack vent or vent stack (906.1, Table 906.1 on the DFU at the stack's base, the same number `plumbing.manageStack` lists, and the developed length from the vent connection to the open air), a vent header where stack vents join to one terminal (904.5: the sum of the stacks' DFU, the length from the base of the most distant stack), or an individual, branch or relief vent (906.2); `dfu`, `developedLengthFt` and `stacks` say what it was sized on, and no size below 906.1 / 906.2 is offered (a stack is read at the larger of its drawn and required size). See the `typical-bath-group-stack` and `vent-header-stacks` examples.
 
 ```ts
 sizeSystem(ctx: ScriptContext, spec: PlumbingSizeSystemSpec): PlumbingSizeSystemResult
 ```
 
-Topics: fixture units, plumbing, size pipes, pipe sizing, gas sizing, water sizing, drain sizing, sanitary sizing, soil stack, water closet minimum, typical load point, plumbing_edition, set_pipe_sizes, ifgc, ipc
+Topics: fixture units, plumbing, size pipes, pipe sizing, gas sizing, water sizing, drain sizing, sanitary sizing, soil stack, water closet minimum, typical load point, plumbing_edition, set_pipe_sizes, ifgc, ipc, vent sizing, stack vent, vent stack, vent header, 904.5, 906.1, 906.2, relief vent
 
 <details><summary>Example script</summary>
 
@@ -107,15 +189,546 @@ export default defineScript({
 
 </details>
 
+## plumbing.markOpenEnd
+
+Marks one end of an indirect waste or condensate pipe as open on purpose (an air gap over a floor sink or a condensate receptor), with an optional reason, so the `open-run-end` check and `checks.openEnds` stop listing it with the ends left open by accident (`clear: true` takes the mark off). Only a pipe segment on an indirect waste or condensate system takes the mark, and only an end that joins nothing; anything else is refused with the reason. The mark is not a finding that the discharge is right: `plumbing.reviewIndirectWaste` and the `indirect-waste-no-air-gap` check still judge the air gap, receptor, opening and direction, and `checks.openEnds({ includeIntentional: true })` lists the marked ends with their reasons.
+
+```ts
+markOpenEnd(ctx: ScriptContext, spec: MarkOpenEndSpec): { segment: string; end: "start" | "end"; marked: boolean }
+```
+
+Topics: indirect waste, condensate, open end, open as designed, intentional, air gap, open-run-end, discharge, unconnected, dispositions, mark open, receptor
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// An indirect waste line stops 100 mm above a floor sink on purpose. Marking that
+// end open as designed takes it off the open-run-end list. The mark is not a
+// verdict: the review below still measures the air gap and the opening, and an
+// end that is open by accident stays listed. The dimensions are study inputs.
+import { building, checks, defineScript, equipment, plumbing, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["part", "part_type", "run_segment", "mep_system", "load_point"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Mark the discharge end that is meant to stay open, then check what is still open and what the air gap measures." });
+    const inch = units.in;
+    const level = building.level(ctx, { name: "Discharge study", elevation: inch(0) });
+    const at = (x: number) => ({ x: inch(x), y: inch(0) });
+    const sink = equipment.place(ctx, { level, mark: "FS-1", type: "builtin:plumbing-floor-sink@1", at: at(0), height: inch(-8) }).id;
+    const pipe = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(inch(1.5), "pvc"),
+      system: { id: "study-iw", name: "Indirect waste", kind: "indirect_waste" },
+      height: inch(36), points: [at(0), { ...at(0), height: inch(6) }],
+    });
+    // The pipe's top end is a stub left open by accident; its lower end is the air gap.
+    plumbing.markOpenEnd(ctx, { segment: pipe.segment(1), end: "end", reason: "Air gap over FS-1" });
+    ctx.report("Still open", checks.openEnds(ctx, { domains: ["pipe"] }));
+    ctx.report("Open on purpose", checks.openEnds(ctx, { domains: ["pipe"], includeIntentional: true }));
+    ctx.report("Air gap", plumbing.reviewIndirectWaste(ctx, {
+      segment: pipe.segment(1), end: "end", receptor: sink,
+      opening: { width: inch(10), depth: inch(10), rimOffset: inch(8) }, minimumGap: inch(3), maximumGap: inch(9),
+    }));
+    ctx.label("Mark an indirect discharge end open on purpose");
+  },
+});
+```
+
+</details>
+
+## plumbing.wetTree
+
+Use reads: { all: true } on a complete model. Pins the working snapshot with fire_protection.hydraulic_pin and runs fire_protection.hydraulic_schedule on the same system. Returns entry psi, total gpm, governing sprinkler paths and tagged receipt digests. Requires rated wet sprinklers, listed straight pipe and authored Hazen-Williams C. Tee losses omitted. No supply or compliance assessment. Rerun after edits or saving.
+
+```ts
+wetTree(ctx: ScriptContext, systemId: string): WetTreeReport
+```
+
+Topics: fire protection, sprinkler, wet tree, hydraulic schedule, hydraulic pin, FP-602
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Build a connected synthetic wet tree and read its current working snapshot. */
+import { building, defineScript, parts, plumbing, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const levelId = ctx.model.levels()[0]?.id ?? building.level(ctx, { name:"Level 1", elevation:units.mm(0) });
+    const system = {id:"ex-fp-tree",name:"Synthetic wet tree",kind:"fire_protection_wet"} as const;
+    const pipe = {type:"route_run",levelId,domain:"pipe",system,elevationMm:2500,
+      size:{shape:"pipe",nominalMm:25.4,material:"black_steel",spec:"sch40"}} as const;
+    const x = 301000, y = 269000;
+    ctx.edit({...pipe,idPrefix:"wet-main",points:[{x,y},{x:x+5000,y}]});
+    ctx.edit({...pipe,idPrefix:"wet-arm",points:[{x:x+3000,y},{x:x+3000,y:y+2000}],
+      from:{kind:"run_branch",segmentId:"wet-main-s1"}});
+    ctx.edit({type:"set_system_design",systemId:system.id,design:{pipe:{hazenC:120,frictionMethod:"hazen_williams"}}});
+    for (const arm of [false,true]) {
+      const id = arm ? "wet-B" : "wet-A";
+      const head = parts.part("Synthetic sprinkler",{category:"pipe_accessory",type:id});
+      head.cylinder({diameter:units.mm(40),height:units.mm(50)});
+      head.connectorAt({id:"inlet",label:"Inlet",domain:"pipe",systemKind:system.kind,shape:"round",diameter:units.in(1),
+        at:[units.mm(0),units.mm(0),units.mm(50)],facing:arm ? [0,-1,0] : [-1,0,0],flowDirection:"in",role:"load"});
+      const partType = parts.fpDeviceType(head.build(),"sprinkler",
+        units.of("k_factor",5.6,"gpm/psi^0.5"),units.of("pressure",arm ? 10 : 7,"psi"));
+      ctx.edit({type:"place_part",partId:id,typeId:id+"-type",mark:id,partType,levelId,
+        position:arm ? {x:x+3000,y:y+2000} : {x:x+5000,y},offsetMm:2450,discipline:"fire_protection"});
+      ctx.edit({type:"connect_runs",a:{elementId:arm ? "wet-arm-s1" : "wet-main-s1",port:"end"},b:{elementId:id,port:"inlet"}});
+    }
+    const result = plumbing.wetTree(ctx,system.id);
+    ctx.report("Wet tree", {totalGpm:result.totalGpm,entryPsi:result.entryPsi,
+      governing:result.audit.criticalPaths.map(h=>h.headId),receipt:result.receipt});
+    ctx.note({publicNote:"Synthetic working snapshot. Tee losses omitted. No supply or compliance assessment."});
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewIndirectWaste
+
+Compare an open indirect waste or condensate pipe end with the clear rectangular opening centred on a selected receptor. Width and depth follow local axes. Supply rimOffset above the part insertion point. Reports the bare outlet’s lowest edge above the rim and projected edge margin (negative outside), both as lengths. Optional minimumGap and maximumGap are project limits. Missing receptor or dimensions are unverified. For unlisted pipe, supply the bare outlet outsideDiameter as a positive length for this review only. Otherwise a downward vertical outlet gives only the elevation gap, without a margin or limit check. Omit outsideDiameter for listed sizes. A full projection reports outsideDiameter and diameterSource (catalog or supplied). A review (not measured) lists its reasons: outside_opening (the pipe’s outer edge crosses the opening), at_or_below_rim (the lowest edge is not above the rim), below_minimum and above_maximum (the gap is outside your limits), and verify_direction (the selected end is not a plumb drop: it is level, rises or leans, so the end face is not at one elevation and the projection does not show where it discharges; check that outlet by hand or redraw it as a vertical drop). verify_direction never clears a review and no option waives it. Check angled discharge, capture, splashing and applicable rules separately. Include levels, run_segment, mep_system, part, part_type and all load_point rows. See indirect-waste-review.
+
+```ts
+reviewIndirectWaste(ctx: ScriptContext, spec: IndirectWasteReviewSpec): IndirectWasteReview
+```
+
+Topics: indirect waste, condensate, condensate air gap, discharge, air gap, receptor, floor sink, missed drain, open outlet, air break, drain alignment, outlet diameter, outside diameter, edge margin
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Two open outlets, two possible floor sinks and an unverified selection.
+// The dimensions and limits are study inputs. Confirm actual openings, rim,
+// discharge direction, splash, flow and local requirements separately.
+import { building, defineScript, equipment, plumbing, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["part", "part_type", "run_segment", "mep_system", "load_point"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Compare an open pipe with two candidate receptors before selecting its discharge location." });
+    const inch = units.in;
+    const level = building.level(ctx, { name: "Discharge study", elevation: inch(0) });
+    const at = (x: number) => ({ x: inch(x), y: inch(0) });
+    const place = (mark: string, x: number) => equipment.place(ctx, {
+      level, mark, type: "builtin:plumbing-floor-sink@1", at: at(x), height: inch(-8),
+    }).id;
+    const near = place("FS-1", 0), far = place("FS-2", 36);
+    const pipe = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(inch(1.5), "pvc"),
+      system: { id: "study-iw", name: "Indirect waste", kind: "indirect_waste" },
+      height: inch(36), points: [at(0), { ...at(0), height: inch(6) }],
+    });
+    const end = { segment: pipe.segment(1), end: "end" } as const;
+    const opening = { width: inch(10), depth: inch(10), rimOffset: inch(8) };
+    const review = { ...end, opening, minimumGap: inch(3), maximumGap: inch(9) };
+    ctx.report("Centred", plumbing.reviewIndirectWaste(ctx, { ...review, receptor: near }));
+    ctx.report("Misses FS-2", plumbing.reviewIndirectWaste(ctx, { ...review, receptor: far }));
+    ctx.report("No receptor", plumbing.reviewIndirectWaste(ctx, end));
+    // This 1 in PVC size lacks a listed OD. Its downward drop still has a
+    // known elevation gap, but the edge clearance remains unverified.
+    const drain = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(inch(1), "pvc"),
+      system: { id: "study-cd", name: "Condensate", kind: "condensate" },
+      height: inch(36), points: [at(36), { ...at(36), height: inch(6) }],
+    });
+    const outlet = { segment: drain.segment(1), end: "end", opening, receptor: far } as const;
+    ctx.report("Condensate", plumbing.reviewIndirectWaste(ctx, outlet));
+    // A synthetic field measurement, never inferred from the nominal size.
+    ctx.report("Condensate with measured OD", plumbing.reviewIndirectWaste(ctx, {
+      ...outlet, outsideDiameter: units.mm(33.4),
+    }));
+    ctx.label("Review indirect waste and condensate outlets over floor sinks");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewExpansionTank
+
+Check one thermal expansion tank against the water it stands for. It follows the pipe from the tank to its water heaters, adds their storage and the hot and return pipe drawn from them, and works out how much that water grows and how big a tank it needs. It uses the air charge the tank has now: a tank left at its factory charge can be too small even when its volume looks right. It also finds a check valve or backflow preventer between the tank and the heater, which stops the tank from working. Give maxPressurePsi. Temperatures and the cold pressure come from the systems' design settings unless you give them. Anything missing is named, never assumed. problems lists what to sort out. notChecked lists what it never looks at, such as the tank's ratings. Read part, part_type, run_segment, run_fitting and mep_system. The live sheet block plumbing.expansion_tank prints it.
+
+```ts
+reviewExpansionTank(ctx: ScriptContext, spec: ExpansionTankSpec): ExpansionTankReview
+```
+
+Topics: expansion tank, thermal expansion, precharge, air charge, water heater, closed system, backflow, relief valve, tank volume, ipc 607.3, P-132
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- expansion-tank-review
+ * Checks an expansion tank against its water heater, before and after its air charge is set, then prints it on a sheet.
+ * The temperatures and pressures are examples. Use your heater's setting, the pressure at the tank and your relief valve.
+ */
+import { building, defineScript, documents, equipment, plumbing, routes, units, type ExpansionTankSpec } from "@permitzip/bim-script";
+
+const { ft, inch, mm } = { ft: units.ft, inch: units.in, mm: units.mm };
+const at = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+const round = (v: number | null) => (v === null ? null : Math.round(v * 10) / 10);
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-138", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Place a sample water heater, backflow preventer and expansion tank, check the tank's volume, and print it on a new sheet." });
+    const level = building.level(ctx, { name: "Expansion tank study", elevation: ft(330), buildingStory: false });
+    const system = { id: "study-cold", kind: "domestic_cold_water", name: "Study cold water" } as const;
+    const size = routes.pipe(inch(2), "copper");
+
+    const rpz = equipment.place(ctx, { level, type: "builtin:plumbing-rpz@1", at: at(5, 6), height: ft(3), mark: "RPZ-S1" });
+    const heater = equipment.place(ctx, { level, type: "builtin:plumbing-water-heater-tank@1", at: at(32, 0), mark: "WH-S1" });
+    const tank = equipment.place(ctx, { level, type: "builtin:plumbing-expansion-tank@1", at: at(14, 10), mark: "ET-S1" });
+    const main = routes.along(ctx, { level, domain: "pipe", size, system, from: rpz.connector("out"), height: ft(3), points: [at(8, 6), at(40, 6)] });
+    // The tank and the heater both tee into the main, with no valve between them.
+    routes.connectInto(ctx, { from: [{ elementId: tank.id, port: "cw" }], into: main.segment(1) });
+    routes.connectInto(ctx, { from: [{ elementId: heater.id, port: "cw" }], into: main.segment(1) });
+    plumbing.setSystemDesign(ctx, system.id, { supplyPressurePsi: 65, waterTempF: 50 });
+
+    const spec: ExpansionTankSpec = { tank: tank.id, hotF: 140, maxPressurePsi: 125 };
+    const tell = (title: string, more: Partial<ExpansionTankSpec>) => {
+      const r = plumbing.reviewExpansionTank(ctx, { ...spec, ...more });
+      ctx.report(title, {
+        heatedGal: round(r.heatedGal), growsGal: round(r.expansionGal), tankGal: r.tankGal, chargedToPsi: r.prechargePsi,
+        needsGal: round(r.requiredAsChargedGal), status: r.status, problems: r.problems.map((p) => p.problem),
+      });
+    };
+    tell("At the factory air charge", {});
+    tell("Charged to the water pressure", { prechargePsi: 65 });
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "EXPANSION TANK" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.expansion_tank", { x: mm(20), y: mm(20) }, {
+      subjectId: tank.id, title: "EXPANSION TANK", options: { hotF: 140, maxPressurePsi: 125, prechargePsi: 65 },
+    });
+    ctx.label("Expansion tank checked against its water heater");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewApplianceVent
+
+Measure the exhaust and combustion air pipes of one direct vent or condensing gas appliance, such as a tankless water heater, against the maker's instructions. It follows each pipe from the appliance's connector to its end, adds the straight pipe between fittings and what each elbow counts for, and compares the total with the longest length allowed. It also finds a pipe of another size, a joined pipe, a fan on the way, an exhaust that goes down on its way out or rises less than the maker asks, and open ends that are too close together. No limit is built in: they differ by model, so give them in rule with their source. Anything missing leaves the length not known, never within. notChecked lists what it never looks at, such as where the pipes end. Duct is always drawn level, so an exhaust drawn as duct gets rise_not_drawn when minRise is given: its rise can't be checked. Read part, part_type, run_segment, run_fitting and mep_system. Route the pipes with plumbing.connectCombustionVent. The live sheet block plumbing.appliance_vent prints it.
+
+```ts
+reviewApplianceVent(ctx: ScriptContext, spec: ApplianceVentSpec): ApplianceVentReview
+```
+
+Topics: vent length, equivalent length, direct vent, condensing, tankless water heater, category iv, flue slope, vent termination, maker's instructions, ifgc 503, P-133
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- appliance-vent-review
+ * Checks the exhaust and combustion air pipes of two sample condensing water heaters, then prints one on a sheet.
+ * The limits are made up. Take yours from the instructions of the heater you are using.
+ */
+import { building, defineScript, documents, equipment, parts, plumbing, routes, units, type ApplianceVentRule } from "@permitzip/bim-script";
+
+const { ft, mm } = units;
+const inch = units.in;
+const RULE: ApplianceVentRule = {
+  source: "Example only: heater instructions, vent table",
+  maxLength: ft(40), diameter: inch(3), elbows: [{ angleDeg: 90, counts: ft(5) }],
+  minRise: { rise: inch(0.25), per: ft(1) },
+};
+
+const TYPE = "example.condensing-heater";
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-137", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Place two sample condensing water heaters, vent them, and check the pipes against example limits." });
+    const level = building.level(ctx, { name: "Appliance vent study", elevation: ft(360), buildingStory: false });
+
+    const heater = parts.part("Sample condensing heater", { category: "mechanical_equipment", type: "3 in. pipe collars" });
+    heater.box({ length: inch(18), width: inch(12), height: inch(26) });
+    for (const [id, label, x] of [["flue", "Exhaust", -4], ["intake", "Combustion air", 4]] as const) {
+      heater.connector("top", { id, label, domain: "pipe", systemKind: "vent", offset: [inch(x), inch(0)], shape: "round", diameter: inch(3), flowDirection: id === "flue" ? "out" : "in" });
+    }
+    ctx.edit({ type: "save_part_types", label: "Sample condensing heater", types: [{ typeId: TYPE, definition: heater.build() }] });
+
+    const vented = (mark: string, x: number, rises: boolean) => {
+      const placed = equipment.place(ctx, { level, type: TYPE, at: { x: ft(x), y: ft(0) }, height: ft(4), mark });
+      const pipe = (connector: "flue" | "intake", side: number, out: number, rise: boolean) => routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(inch(3), "pvc"), from: placed.connector(connector),
+        system: { id: `${mark}-${connector}`, kind: "vent", name: `${mark} ${connector === "flue" ? "exhaust" : "combustion air"}` },
+        height: ft(9), points: [{ x: ft(x + side / 12), y: ft(0), height: ft(9) }, { x: ft(x + side / 12), y: ft(out), height: ft(9) }],
+        // It falls back toward the heater, so it rises on its way out.
+        ...(rise ? { slope: { rise: inch(0.25), per: ft(1) }, flow: "against_points" as const } : {}),
+      });
+      pipe("flue", -4, 20, rises);
+      pipe("intake", 4, 23, false);
+      return placed.id;
+    };
+    const tell = (title: string, appliance: string) => {
+      const r = plumbing.reviewApplianceVent(ctx, { appliance, rule: RULE, minSeparation: ft(3) });
+      ctx.report(title, {
+        runs: r.runs.map((x) => ({ kind: x.kind, countedFt: x.equivalentLength === null ? null : Math.round(units.in_(x.equivalentLength, "ft") * 10) / 10, status: x.status })),
+        problems: r.problems.map((p) => p.problem),
+      });
+    };
+    tell("Exhaust drawn level", vented("WH-V1", 0, false));
+    const good = vented("WH-V2", 10, true);
+    tell("Exhaust rising on its way out", good);
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "APPLIANCE VENT" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.appliance_vent", { x: mm(20), y: mm(20) }, {
+      subjectId: good, title: "WH-V2: VENT", options: { source: RULE.source, maxLengthFt: 40, diameterIn: 3, elbow90Ft: 5, minRiseInPerFt: 0.25, minSeparationFt: 3 },
+    });
+    ctx.label("Appliance vents checked against their limits");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewCombustionAir
+
+Check whether a room gives its gas appliances enough air to burn. It finds every gas appliance placed in the space, adds up the gas input (input_mbh) of those that burn the room's air, and compares it with the room's volume, with openings to more air, or both. Either way is enough. An appliance whose combustion air collar is piped is not counted. Give the ratios in rule with their source: none is built in. Name rooms open to this one in openTo. Give each louver or opening its free area from its maker. A free area bigger than the hole it is in is a problem. Anything missing gives not_known, never enough. notChecked lists what it never looks at. Read level, space, room, part, part_type, and the openings. The live sheet block plumbing.combustion_air prints it.
+
+```ts
+reviewCombustionAir(ctx: ScriptContext, spec: CombustionAirSpec): CombustionAirReview
+```
+
+Topics: combustion air opening, confined space, louver free area, mechanical room louver, gas appliance room, ifgc 304, room volume, P-135
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- combustion-air-review
+ * Checks the air a sample gas water heater gets from its room, then from two louvers, and prints the result on a sheet.
+ * The ratios are made up. Take yours from the fuel gas code you use.
+ */
+import { building, defineScript, documents, equipment, plumbing, units, type CombustionAirRule } from "@permitzip/bim-script";
+
+const { ft, mm } = units;
+const inch = units.in;
+const per = units.of("flow_gas_energy", 1, "MBH");
+const RULE: CombustionAirRule = {
+  source: "Example ratios only",
+  roomVolume: { volume: units.of("volume", 20, "ft3"), per },
+  opening: { area: units.of("area", 1, "in2"), per, count: 2 },
+};
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-130", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Draw a sample heater room with two louvers and check the combustion air of the gas water heater in it." });
+    const level = building.level(ctx, { name: "Combustion air study", elevation: ft(440), buildingStory: false });
+    const outline = [{ x: ft(0), y: ft(0) }, { x: ft(12), y: ft(0) }, { x: ft(12), y: ft(10) }, { x: ft(0), y: ft(10) }];
+    const walls = building.walls(ctx, { level, height: ft(9), thickness: inch(6), points: outline, closed: true });
+    const space = building.space(ctx, { level, number: "S1", name: "HEATER ROOM", outline, ceilingHeight: ft(9) });
+    equipment.place(ctx, { level, type: "builtin:plumbing-water-heater-tank@1", at: { x: ft(6), y: ft(7) }, mark: "WH-S1" });
+    const louvers = [3, 9].map((x) => building.wallOpening(ctx, { wall: walls.element(1), along: ft(x), width: inch(24), height: inch(18), sill: ft(x === 3 ? 0.5 : 7), mark: x === 3 ? "LV-1" : "LV-2" }));
+
+    const tell = (title: string, openings: readonly string[]) => {
+      const r = plumbing.reviewCombustionAir(ctx, { space, rule: RULE, openings: openings.map((id) => ({ id, freeArea: units.of("area", 220, "in2") })) });
+      ctx.report(title, { status: r.status, byVolume: r.byVolume, byOpenings: r.byOpenings, problems: r.problems.map((p) => p.problem) });
+    };
+    tell("The room on its own", []);
+    tell("With two louvers", louvers);
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "COMBUSTION AIR" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.combustion_air", { x: mm(20), y: mm(20) }, {
+      subjectId: space, title: "HEATER ROOM: COMBUSTION AIR",
+      options: { source: RULE.source, roomFt3PerMbh: 20, openingIn2PerMbh: 1, openingCount: 2, openings: louvers.map((id) => `${id}:220`).join(", ") },
+    });
+    ctx.label("Combustion air for a gas water heater checked");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewHotWaterLoop
+
+Follow one water heater's hot water through the pipe drawn. It says whether a return pipe gets back to the heater or to the cold pipe that feeds it, finds the circulating pump and a check valve on the return, and measures the pipe from each outlet back to the nearest moving hot water, with what that pipe holds. Where nothing moves, it measures from the heater. Give maxLength, maxVolume or both, with source, to find the outlets that are too far. No limit is built in. A pump with a check valve inside counts when its check_valve value is true. notChecked lists what it never looks at, such as loop flow and balancing: size the return with plumbing.sizeSystem. Read part, part_type, run_segment, run_fitting, mep_system and load_point. The live sheet block plumbing.hot_water_loop prints it.
+
+```ts
+reviewHotWaterLoop(ctx: ScriptContext, spec: HotWaterLoopSpec): HotWaterLoopReview
+```
+
+Topics: recirculation, hot water return, hot water wait, dead leg, ipc 607.2, circulator, uncirculated branch, pipe volume, P-134
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- hot-water-loop-review
+ * Measures the hot pipe to two sample lavatories, adds a return, measures again, then prints the result on a sheet.
+ * The 25 ft limit is made up. Take yours from the code you use or from the owner.
+ */
+import { building, defineScript, documents, equipment, parts, plumbing, routes, units } from "@permitzip/bim-script";
+
+const { ft, mm } = units;
+const inch = units.in;
+const TYPE = "example.loop-heater";
+const LIMIT = { source: "Example limit only", maxLength: ft(25) };
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-136", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Draw a sample hot water main with two lavatories, add a return with a pump and a check valve, and measure the pipe to each lavatory." });
+    const level = building.level(ctx, { name: "Hot water loop study", elevation: ft(400), buildingStory: false });
+
+    const body = parts.part("Sample water heater", { category: "mechanical_equipment", type: "Top hot, side return" });
+    body.param("heater_kind", { label: "Heater kind", value: "storage" });
+    body.box({ length: inch(24), width: inch(24), height: inch(60) });
+    body.connector("top", { id: "hw", label: "Hot out", domain: "pipe", systemKind: "domestic_hot_water", shape: "round", diameter: inch(0.75), flowDirection: "out" });
+    body.connector("right", { id: "hwr", label: "Return", domain: "pipe", systemKind: "domestic_hot_water_return", shape: "round", diameter: inch(0.75), flowDirection: "in" });
+    ctx.edit({ type: "save_part_types", label: "Sample water heater", types: [{ typeId: TYPE, definition: body.build() }] });
+    const heater = equipment.place(ctx, { level, type: TYPE, at: { x: ft(0), y: ft(0) }, mark: "WH-L1" });
+
+    const hot = { id: "loop-study-hot", kind: "domestic_hot_water", name: "Hot water (study)" } as const;
+    const back = { id: "loop-study-return", kind: "domestic_hot_water_return", name: "Hot water return (study)" } as const;
+    const main = routes.along(ctx, { level, domain: "pipe", size: routes.pipe(inch(0.75), "copper"), system: hot, from: heater.connector("hw"), height: ft(9), points: [{ x: ft(0), y: ft(0), height: ft(9) }, { x: ft(50), y: ft(0), height: ft(9) }] });
+    for (const [mark, x] of [["L-L1", 20], ["L-L2", 40]] as const) {
+      const lav = equipment.place(ctx, { level, type: "builtin:plumbing-lavatory@1", at: { x: ft(x), y: ft(6) }, mark });
+      routes.connectInto(ctx, { from: [{ elementId: lav.id, port: "hw" }], into: main.segment(2) });
+    }
+    const tell = (title: string) => {
+      const r = plumbing.reviewHotWaterLoop(ctx, { heater: heater.id, ...LIMIT });
+      ctx.report(title, {
+        loop: r.loop,
+        outlets: r.outlets.map((o) => ({ mark: o.mark, from: o.from, ft: Math.round(units.in_(o.length, "ft") * 10) / 10, gal: Math.round(units.in_(o.volume, "gal") * 100) / 100, status: o.status })),
+        problems: r.problems.map((p) => p.problem),
+      });
+    };
+    tell("No return");
+
+    const pump = equipment.place(ctx, { level, type: "builtin:plumbing-recirc-pump@1", at: { x: ft(10), y: ft(-5) }, height: ft(9), rotationDeg: 180, mark: "RP-L1" });
+    routes.branch(ctx, { trunk: main.segment(2), level, domain: "pipe", size: routes.pipe(inch(0.75), "copper"), system: back, height: ft(9), points: [{ x: ft(45), y: ft(0) }, { x: ft(45), y: ft(-5) }], to: pump.connector("in") });
+    const home = routes.along(ctx, { level, domain: "pipe", size: routes.pipe(inch(0.75), "copper"), system: back, from: pump.connector("out"), height: ft(9), points: [{ x: ft(0), y: ft(-5), height: ft(9) }, { x: ft(0), y: ft(-5), height: inch(30) }], to: heater.connector("hwr") });
+    plumbing.placeAccessory(ctx, { segment: home.segment(1), at: ft(4), kind: "check_valve", mark: "CV-L1" });
+    tell("With a return, a pump and a check valve");
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "HOT WATER LOOP" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.hot_water_loop", { x: mm(20), y: mm(20) }, { subjectId: heater.id, title: "WH-L1: HOT WATER LOOP", options: { source: LIMIT.source, maxLengthFt: 25 } });
+    ctx.label("Hot water return checked, with the pipe to each lavatory");
+  },
+});
+```
+
+</details>
+
+## plumbing.reviewRoofDrainage
+
+Compare one roof's drains with the roof itself. Storm sizing trusts the roof area typed on each drain; this adds those up and compares them with the area the roof is drawn at, to within 1%. It also looks for an overflow drain or a scupper you name, an overflow piped to the same system as the primary (which storm sizing would count twice), an overflow that would run before the primary, and a drain above the low point of its roof plane. Each drain gets its flow at the design rainfall, to compare with the maker's rating. standsAtDrain and deepest say how deep water stands, at the drain and at the roof's lowest point, when an overflow starts to run. problems lists what doesn't add up. notChecked lists what it never looks at, such as drain and scupper capacity and the roof structure. Read part, part_type, load_point, run_segment, run_fitting and mep_system. The live sheet block plumbing.roof_drainage prints it.
+
+```ts
+reviewRoofDrainage(ctx: ScriptContext, spec: RoofDrainageSpec): RoofDrainageReview
+```
+
+Topics: roof drain, overflow drain, secondary drain, scupper, tributary area, roof area, storm drainage, rainfall, ipc 1106, ipc 1108, ponding, low point, P-131
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- roof-drainage-review
+ * Reviews a roof's drains before and after they are finished, then prints the review on a sheet as a live block.
+ * The rainfall is an example. Use the 100-year, 1-hour rate for your site from approved local weather data.
+ */
+import { building, defineScript, documents, equipment, plumbing, routes, units } from "@permitzip/bim-script";
+
+const { ft, inch, mm } = { ft: units.ft, inch: units.in, mm: units.mm };
+const RAIN_IN_PER_HR = 3;
+const at = (x: number, y: number) => ({ x: ft(x), y: ft(y) });
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-139", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Build a sample low-slope roof, review its drains against it, and list the result on a new sheet." });
+    const level = building.level(ctx, { name: "Roof drainage study", elevation: ft(300), buildingStory: false });
+    // 40 × 30 ft, falling 1/4 in a foot from every edge to one drain.
+    const [sw, se, ne, nw, low] = [at(0, 0), at(40, 0), at(40, 30), at(0, 30), at(20, 15)] as const;
+    // Every edge is at the same height, so the longer runs fall less.
+    const depth = 15 * (0.25 / 12);
+    const roof = building.roof(ctx, {
+      level, points: [sw, se, ne, nw], thickness: inch(8),
+      zones: [
+        { points: [sw, se, low], slopeRise: depth / 15, slopeDirectionDeg: 270 },
+        { points: [se, ne, low], slopeRise: depth / 20, slopeDirectionDeg: 0 },
+        { points: [ne, nw, low], slopeRise: depth / 15, slopeDirectionDeg: 90 },
+        { points: [nw, sw, low], slopeRise: depth / 20, slopeDirectionDeg: 180 },
+      ],
+    });
+
+    const drain = (mark: string, type: string, x: number, system: { id: string; name: string }, sqft?: number) => {
+      const part = equipment.place(ctx, { level, type, at: at(x, 15), height: inch(8 + Math.abs(x - 20) * depth * 12 / 20), mark, ...(sqft === undefined ? {} : { values: { roof_area_sqft: sqft } }) });
+      routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(inch(4), "pvc"), system: { ...system, kind: "storm" },
+        from: part.connector("out"), height: ft(-2), points: [{ ...at(x, 15), height: ft(-2) }, { ...at(x, 15), height: ft(-8) }],
+      });
+      plumbing.setSystemDesign(ctx, system.id, { rainfallInPerHr: RAIN_IN_PER_HR });
+      return part.id;
+    };
+    const tell = (title: string) => {
+      const r = plumbing.reviewRoofDrainage(ctx, { roof });
+      ctx.report(title, {
+        roofSqFt: Math.round(units.in_(r.area, "ft2")),
+        drains: r.drains.map((d) => ({ mark: d.mark, role: d.role, gpm: d.flow === null ? null : units.in_(d.flow, "gpm") })),
+        waterBeforeOverflowIn: r.overflows.map((o) => (o.standsAtDrain === null ? null : Math.round(units.in_(o.standsAtDrain, "in") * 100) / 100)),
+        problems: r.problems.map((p) => p.problem),
+      });
+    };
+
+    const main = drain("RD-1", "builtin:plumbing-roof-drain@1", 20, { id: "study-storm", name: "Storm" });
+    tell("One drain, no area entered, no overflow");
+
+    // The roof's own area, and an overflow with its own pipe and outlet.
+    ctx.edit({ type: "set_parameters", id: main, scope: "instance", values: { roof_area_sqft: 1200 } });
+    drain("ORD-1", "builtin:plumbing-overflow-roof-drain@1", 23, { id: "study-overflow", name: "Overflow" }, 1200);
+    tell("Area entered and an overflow added");
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "ROOF DRAINAGE" });
+    documents.placeCalcBlock(ctx, sheet, "plumbing.roof_drainage", { x: mm(20), y: mm(20) }, { subjectId: roof, title: "ROOF DRAINAGE" });
+    ctx.label("Roof drains reviewed against the roof");
+  },
+});
+```
+
+</details>
+
 ## plumbing.proposeCleanouts
 
-Invokes the `plumbing.cleanouts` spacing & direction-change proposer on horizontal drainage piping and returns proposed cleanout spots (or inserts them in-line when `apply: true`).
+Proposes the cleanouts the project's code asks for on sanitary and grease waste drains, and inserts them in line when `apply: true`. An empty `segments` list is refused. Omit `segments` to check the named system or all eligible drains. It proposes exactly what the `cleanout-required-missing` check flags, from the same rule: spacing (IPC 708.1.1), each change of direction over 45° (708.1.4, where the cleanout at the first change serves the changes in the next 40 ft), and the building drain/sewer junction (708.1.3). It adds the base of a stack (IPC 2015 708.3.4) or a drain's upper end (UPC 707.4) only when `plumbing.getCodeRules(ctx).cleanouts` asks for them. Those spots follow `codeBasis`, and the VPC 2021 asks for neither. Cleanout equivalents count (708.1.6): a water closet's integral trap, and a removable P-trap (a lavatory or sink) for drain piping up to one size larger than the trap (708.1.5 Exception 1). Neither counts at the sewer junction. Confirm removal without disturbing concealed piping on each fixture using `plumbing_gas.cleanout_access` (integral_trap or removable_trap) and verify `plumbing_gas.cleanout_first_turn_mm` along its horizontal drain. Without both, the first change needs a cleanout. The 40 ft grouping begins at that change. Condensate and storm drains are left out, with a note. `passes` is true only when nothing required is unserved. Include `service_catalog` in reads.kinds so the project's code rules are read.
 
 ```ts
 proposeCleanouts(ctx: ScriptContext, spec?: ProposeCleanoutsSpec): ProposeCleanoutsResult
 ```
 
-Topics: plumbing, cleanouts, cleanout spacing, drainage, dwv, ipc 708, propose cleanouts
+Topics: plumbing, cleanouts, cleanout spacing, drainage, dwv, ipc 708, propose cleanouts, cleanout equivalent, 708.1.6, 708.1.4, 708.1.3, removable trap, water closet, base of stack, vpc, virginia
 
 <details><summary>Example script</summary>
 
@@ -123,7 +736,7 @@ Topics: plumbing, cleanouts, cleanout spacing, drainage, dwv, ipc 708, propose c
 import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "route",
-  reads: { levels: true },
+  reads: { levels: true, kinds: ["service_catalog"] },
   parameters: {},
   run(ctx) {
     routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(4), "pvc"), system: { id: "san-1", kind: "sanitary", name: "Sanitary" }, height: units.ft(-2), slope: { rise: units.in(0.125), per: units.ft(1) }, flow: "with_points", points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(120), y: units.ft(0) }] });
@@ -137,13 +750,13 @@ export default defineScript({
 
 ## plumbing.moveStack
 
-Moves a whole sanitary, vent, storm or condensate stack in plan in one undo step, without a delete and re-lay. `stack` is any one of its pipes, a takeoff or stub on it, the route that drew it, or a named stack's id, number or name. The vertical pipe on every level, the vent above it, every takeoff and open stub move together. The lateral from its foot keeps its slope, its wye slides along the sloped building drain and follows the drain's fall, and the vertical piece at the foot takes up the change in height.
+Moves a whole sanitary, vent, storm or condensate stack in plan in one undo step, without a delete and re-lay. `stack` is any one of its pipes, a takeoff or stub on it, the route that drew it, or a named stack's id, number or name. The vertical pipe on every level, the vent above it, every takeoff and open stub move together. The lateral from its foot keeps its slope, its wye slides along the sloped building drain and follows the drain's fall, and the vertical piece at the foot takes up the change in height. A lateral of more than one leg (north off its wye, then east, then up into the stack) takes up the move in its legs instead: the leg that runs the way the stack moves stretches or shrinks on its own slope (for a diagonal move, the first two legs that run different ways), the other legs move square to themselves, and the wye stays; only when every leg runs one way does the wye slide for the rest. A move that would shrink a leg shorter than its fittings need, or that no leg or wye can take, is refused naming the leg (`1" PVC condensate pipe (cd-1a-lat-s2) would shrink to …`): move the stack less that way, or re-route the lateral. Example `move-stack-legs`.
 
 ```ts
 moveStack(ctx: ScriptContext, spec: MoveStackSpec): MovedRiser
 ```
 
-Topics: plumbing, move stack, relocate stack, shift stack, stack, soil stack, vent stack, lateral, building drain, sloped drain, combination wye, slide wye, redline, move riser, align stack with water closet
+Topics: plumbing, move stack, relocate stack, shift stack, stack, soil stack, vent stack, condensate stack, lateral, multi-leg lateral, two-leg lateral, stretch leg, shrink leg, building drain, sloped drain, combination wye, slide wye, redline, move riser, align stack with water closet
 
 <details><summary>Example script</summary>
 
@@ -235,25 +848,39 @@ export default defineScript({
 
 ## plumbing.manageStack
 
-Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`). `list` also returns `lost`: named stacks whose pipe was deleted or redrawn, each with its `stack_id`, `number` and `pipe_id`. A lost stack keeps its number until `edit` gives it a `pipeId` on the stack again or `delete` removes the name.
+Typed wrapper for vertical plumbing stacks (sanitary, vent, storm, and condensate `CD`): name/create stacks (`name_stacks`), edit or reassign stack tags/rooms/pipes (`edit_stack`; the rooms code `serves` takes up to 60 characters, such as `K/L/B1/B2/MBR/PWD/LAUND`, and `null` goes back to the rooms its branches reach), remove stack names (`delete_stacks`), set base-of-stack clearance checks (`set_stack_checks`), or list stacks (`bim_plumbing_catalog`). `list` also returns `lost`: named stacks whose pipe was deleted or redrawn, each with its `stack_id`, `number` and `pipe_id`. A lost stack keeps its number until `edit` gives it a `pipeId` on the stack again or `delete` removes the name.
 
 ```ts
 manageStack(ctx: ScriptContext, spec: ManageStackSpec): ManageStackResult
 ```
 
-Topics: plumbing, stack, vertical stack, riser, name stack, edit stack, soil stack, vent stack, condensate, condensate stack, lost stack, stack pipe deleted, stack number already exists
+Topics: plumbing, stack, vertical stack, riser, name stack, edit stack, soil stack, vent stack, storm stack, sanitary stack, CD stack, condensate, condensate stack, lost stack, stack pipe deleted, stack number already exists
 
 <details><summary>Example script</summary>
 
 ```ts
-import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+/** Compare Stacks on Showcase P-001 or name a condensate stack in a new model. */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
 export default defineScript({
   kind: "route",
-  reads: { levels: true },
+  // Reading all runs and parts includes the load points and catalog entries used to total DFU.
+  reads: { levels: true, kinds: ["run_segment", "run_fitting", "part", "mep_system", "vertical_run", "space", "room"] },
   parameters: {},
   run(ctx) {
-    const stack = routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(4), "cast_iron"), system: { id: "san-1", kind: "sanitary", name: "Sanitary" }, height: units.ft(-1), points: [{ x: units.ft(5), y: units.ft(5), height: units.ft(-1) }, { x: units.ft(5), y: units.ft(5), height: units.ft(14) }] });
-    plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "S-1", name: "Core Soil Stack", serves: "Restrooms" });
+    if (ctx.model.revision === 0 && ctx.model.ofKind("run_segment").length === 0) {
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      const stack = routes.along(ctx, {
+        level, domain: "pipe", size: routes.pipe(units.in(1.5), "copper"),
+        system: { id: "sys-cd", kind: "condensate", name: "Condensate drain" },
+        height: units.ft(2),
+        points: [2, 16].map((z) => ({ x: units.ft(5), y: units.ft(8), height: units.ft(z) })),
+      });
+      plumbing.manageStack(ctx, { action: "name", pipeId: stack.segment(1), number: "CD-1", name: "AHU condensate" });
+      ctx.note({ publicNote: "Demonstrate the CD tag on a synthetic condensate stack." });
+    }
+    const result = plumbing.manageStack(ctx, { action: "list" });
+    ctx.report("Plumbing stacks", result.stacks ?? []);
   },
 });
 ```
@@ -281,6 +908,47 @@ export default defineScript({
   run(ctx) {
     routes.along(ctx, { level: "L1", domain: "pipe", size: routes.pipe(units.in(1), "copper"), system: { id: "dhw-1", kind: "domestic_hot_water", name: "Domestic Hot Water" }, height: units.ft(10), points: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(25), y: units.ft(0) }] });
     plumbing.setInsulationSchedule(ctx, { rows: [{ systemKinds: ["domestic_hot_water", "domestic_hot_water_return"], belowNominal: units.in(1.5), thickness: units.in(1), material: "fiberglass" }, { systemKinds: ["domestic_hot_water", "domestic_hot_water_return"], belowNominal: units.in(48), thickness: units.in(1.5), material: "fiberglass" }], source: "IECC 2021 Table C403.12.3", applyToSystems: true });
+  },
+});
+```
+
+</details>
+
+## plumbing.gasPressurePair
+
+Check a gauge inlet and allowable pressure drop before running plumbing.size_gas. Each pressure has value and unit (psi or in_wc). Returns inlet and outlet in gauge psi, or names the invalid input when the absolute outlet is non-positive or the difference cannot be resolved. This checks only the pressure domain. Supply separate appliance criteria and have the sizing reviewed.
+
+```ts
+gasPressurePair(inlet: GasPressureInput, drop: GasPressureInput): GasPressurePair
+```
+
+Topics: gas pressure pair, gas sizing, allowable drop, absolute pressure, outlet pressure, inlet pressure, pressure drop, size_gas
+
+Search phrases: fuel gas sizing, inches of water, inches of water column
+
+<details><summary>Example script</summary>
+
+```ts
+/** Synthetic input validation only. Run with npm run example -- gas-pressure-pair. */
+import { defineScript, plumbing } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { calc: ["plumbing.size_gas"] },
+  parameters: {},
+  run(ctx) {
+    const inlet = { value: 2, unit: "psi" } as const;
+    for (const value of [1, 20, 40]) {
+      const drop = { value, unit: "psi" } as const;
+      const pair = plumbing.gasPressurePair(inlet, drop);
+      // Exercise the calculation independently, including its own input refusal.
+      const result = ctx.calc({ calc: "plumbing.size_gas", state: "VA", inputs: {
+        gas: "natural", material: "sch40", basis: "equation", inlet, drop,
+        segments: [{ id: "sample", parent: null, length_ft: 80, load_mbh: 150 }],
+      } });
+      ctx.report(value + " psi drop", { pair, sizing: result.ok ? "calculated" : "refused",
+        reason: result.ok ? null : result.reason });
+    }
   },
 });
 ```
@@ -348,6 +1016,108 @@ export default defineScript({
 
 </details>
 
+## plumbing.previewPipeGrade
+
+The invert at both ends before and after `routes.slope` grades a pipe, without grading it. Same options as `routes.slope`; runs the same `set_slope` steps on a copy of the working model. Reports, for the chain and each level piece, centreline and invert elevations at both ends before and after, the signed fall toward the downstream end, the slope, which end held, and every element id that moves. Invert = centreline less half the listed bore; an unlisted bore gives null and a note. Refuses pieces that don't meet end to end, and a fixed end held against another straight pipe. Changes nothing: call `routes.slope` with the same options to grade. Needs `reads: { all: true }`.
+
+```ts
+previewPipeGrade(ctx: ScriptContext, opts: SlopeRunOptions): PipeGradePreview
+```
+
+Topics: pipe grade, invert, invert elevation, fixed end, grade preview, routes.slope preview, pipe slope before after, hold one end, sewer connection invert
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Check the invert at both ends before grading a pipe, then grade it.
+ *
+ * A 2 in. vent header drawn level on its own level, cut into two pieces, has
+ * to drain back by gravity. `plumbing.previewPipeGrade` takes the same options
+ * as `routes.slope` and runs the same grading steps on a copy of the model: it
+ * reports the centreline and invert at both ends of the chain and of each
+ * piece, before and after, which end held, and every element that moves. It
+ * changes nothing. `routes.slope` with the same options then makes the edit,
+ * and the usual preview and approval follow.
+ *
+ * Synthetic pipe, clear of the Showcase building. Not a sizing or code check.
+ * Run it: `npm run example -- pipe-grade-chain`.
+ */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
+const ft = units.ft;
+
+export default defineScript({
+  kind: "route",
+  notes: { publicNote: "Preview the inverts of a level vent header graded at 1/4 in. per ft with its drainage end held, then grade it." },
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { name: "Pipe Grade Example", elevation: units.m(20) });
+    const header = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(units.in(2), "pvc"),
+      system: { id: "grade-example-vent", kind: "vent", name: "Vent (grade example)" }, height: ft(9),
+      points: [{ x: ft(800), y: ft(800) }, { x: ft(812), y: ft(800) }],
+    });
+    // Two pieces: the first 4 ft from the drainage end, the second the remaining 8 ft.
+    ctx.edit({ type: "split_run", idPrefix: "grade-example-cut", segmentId: header.segment(1), atMm: 1219.2 });
+    const grade = { segments: [header.segment(1), "grade-example-cut-s1"], slope: { rise: units.in(0.25), per: ft(1) }, toward: "start", keep: "downstream" } as const;
+
+    const preview = plumbing.previewPipeGrade(ctx, grade);
+    if (preview.status !== "previewed") throw new Error(preview.reason);
+    ctx.report("Invert before and after", preview);
+
+    const graded = routes.slope(ctx, grade);
+    ctx.label(`Graded ${graded.length} pieces; the drainage end held, the far end rose ${Math.round(preview.chain.fall.after.value * 1000)} mm`);
+  },
+});
+```
+
+</details>
+
+## plumbing.drainFall
+
+Read signed downstream pipe fall using explicit upstream and downstream ends. Compare geometry to a sourced design and the design separately to a supplied minimum. Vertical runs have no horizontal ratio.
+
+```ts
+drainFall(ctx: ScriptContext, spec: DrainFallSpec): DrainFallReport
+```
+
+Topics: signed fall, downstream, upstream, drain slope, pipe fall, design fall, reverse slope, check pipe slope against minimum, minimum drain slope
+
+<details><summary>Example script</summary>
+
+```ts
+// Synthetic comparison values. Supply the actual design and adopted criterion for a project.
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "route",
+  reads: { levels: true, kinds: ["run_segment"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Place a synthetic drain to compare measured fall with a design target and a separate exercise criterion." });
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+    const pipe = routes.along(ctx, {
+      level, domain: "pipe", size: routes.pipe(units.in(4), "pvc"),
+      system: { id: "fall-demo", kind: "sanitary", name: "Fall exercise" },
+      points: [{ x: units.ft(700), y: units.ft(700) }, { x: units.ft(712), y: units.ft(700) }],
+      height: units.ft(-1), slope: { rise: units.in(0.25), per: units.ft(1) }, flow: "with_points",
+    });
+    const report = plumbing.drainFall(ctx, {
+      segment: pipe.segment(1), upstream: "start", downstream: "end",
+      design: { drop: units.in(4), per: units.ft(12), source: "Synthetic design detail A" },
+      minimum: { drop: units.in(2), per: units.ft(12), source: "Synthetic exercise criterion B" },
+    });
+    ctx.report("Signed drain fall", report);
+    ctx.label(`Design against criterion: ${report.designAgainstMinimum}. Model against design: ${report.modelAgainstDesign}.`);
+  },
+});
+```
+
+</details>
+
 ## plumbing.outfallReport
 
 Audits every gravity drainage branch reaching one or all sewer outfalls (`plumbing.outfall_audit`): slope, invert clearance (IPC 712.1), per-branch fixture flood-level rim vs. manhole rim, and IPC 715.1 backwater valve protection (excluding vents and cleanout/VTR terminals).
@@ -369,6 +1139,88 @@ export default defineScript({
   run(ctx) {
     const audit = plumbing.outfallReport(ctx);
     ctx.report("Sewer outfall audit", { outfalls: audit.outfalls.length, branches: audit.totalBranches, findings: audit.findingCount });
+  },
+});
+```
+
+</details>
+
+## plumbing.requiredFixtures
+
+Required plumbing fixtures for an occupant load, from a table the person supplies with its source, against the fixtures modelled. Unknown, never zero, when a load or group can't be read.
+
+```ts
+requiredFixtures(ctx: ScriptContext, spec: RequiredFixturesSpec): RequiredFixturesResult
+```
+
+Topics: plumbing, fixture count, required fixtures, occupant load, water closets, lavatories, restrooms, ipc 403, how many toilets are required, fixture shortfall
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Compare the modelled plumbing fixtures with the counts a fixture table requires for an occupant load.
+// The table below is synthetic: replace its rows and source with the ones your code official accepts.
+// The kit ships no code table. Check the table and the result before relying on them.
+import { building, defineScript, equipment, plumbing, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+    // Outside the building in the Showcase demo: a synthetic toilet room with one water closet and one lavatory.
+    const at = (x: number, y: number) => ({ x: units.ft(x), y: units.ft(y) });
+    equipment.place(ctx, { level, type: "builtin:plumbing-wc-flush-tank@1", at: at(700, 700), mark: "WC-DEMO-1" });
+    equipment.place(ctx, { level, type: "builtin:plumbing-lavatory@1", at: at(704, 700), mark: "L-DEMO-1" });
+
+    const check = plumbing.requiredFixtures(ctx, {
+      occupantLoad: 20,
+      occupantLoadSource: "Synthetic code analysis, sheet G-001 (example)",
+      table: {
+        source: "Synthetic example table, not a code table",
+        rows: [
+          { fromOccupants: 0, required: { wc: 1, lavatory: 1 } },
+          { fromOccupants: 16, required: { wc: 2, lavatory: 1 } },
+        ],
+      },
+    });
+    ctx.report("Required fixtures", { status: check.status, row: check.row, groups: check.groups, findings: check.findings, table: check.tableSource, load: check.occupantLoadSource });
+    ctx.note({ publicNote: "Demonstrate a fixture count check against a synthetic fixture table." });
+    ctx.label(`Fixture count: ${check.status}${check.findings.length ? `, ${check.findings.length} finding` : ""}`);
+  },
+});
+```
+
+</details>
+
+## plumbing.serviceDemand
+
+Water and sewer demand for a utility service-availability letter (`plumbing.service_demand`) from a unit mix (`{ "1BR": 120, "2BR": 80 }`, or the model's unit spaces) and amenities (pool, clubhouse, fitness, retail): total WSFU, peak gpm on a demand curve, average-day gpd, meter and service size, sewer average gpd by bedroom and use, peak factor and peak flow, every rate cited and overridable (the utility's rates govern). `table` places a Utility demand summary on a sheet. Preliminary, for coordination.
+
+```ts
+serviceDemand(ctx: ScriptContext, spec: ServiceDemandSpec): ServiceDemandReport
+```
+
+Topics: plumbing, civil, service availability, availability letter, will serve, utility demand, water demand, sewer flow, sewer demand, wastewater flow, gpd, gallons per day, peak gpm, wsfu, fixture units, unit mix, bedrooms, dwelling units, multifamily, amenities, pool, clubhouse, meter size, water meter, service size, peak factor, harmon, hunter curve
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, calc: ["plumbing.service_demand"] },
+  parameters: {},
+  run(ctx) {
+    const demand = plumbing.serviceDemand(ctx, {
+      unitMix: { "1BR": 24, "2BR": 16, "3BR": 4 },
+      // Fixture units per unit: the firm's values, or leave unitTypes out to read the project's UNIT-1BR… load templates.
+      unitTypes: { "1BR": { wsfu: 5.2 }, "2BR": { wsfu: 8.4 }, "3BR": { wsfu: 8.4 } },
+      amenities: [{ kind: "pool", persons: 40, fixtures: { HB: 1 } }, { kind: "retail", area: 2400, fixtures: { "WC-FT": 1, LAV: 1 } }],
+    });
+    ctx.report("Utility demand", { peakGpm: demand.water.peakGpm, meter: demand.water.meter?.size, service: demand.water.service?.size, sewerGpd: demand.sewer.averageGpd, peakSewerGpd: demand.sewer.peakGpd, notes: demand.notes });
   },
 });
 ```

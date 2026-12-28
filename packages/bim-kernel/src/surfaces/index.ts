@@ -1,13 +1,18 @@
-export { SURFACE_FACE_POINT, SURFACE_FACE_ROLES, KERNEL_SURFACE_FACE_ROWS, elementLevel, surfaceFaceKinds, surfaceFaceRow, surfaceFaceRowProblems, type FacePair, type SurfaceFaceRole, type SurfaceFaceRow } from "./faces";
-export { highestRoofTopAt, surfacesAt, type LinkedSurfaceElement, type LinkedSurfaceSource, type SurfaceAt, type SurfaceOrigin, type SurfaceRole, type SurfacesAtResult, type SurfacesTarget } from "./surfaces-at";
+export { ifcOccurrenceKind, linkedIfcKind, linkedServiceKind, summarizeLinkedModels, type IfcOccurrence, type LinkedModelSummary, type LinkedServiceKind } from "./linked-models";
+export { SURFACE_FACE_POINT, SURFACE_FACE_ROLES, KERNEL_SURFACE_FACE_ROWS, elementLevel, faceExtent, faceHoldsUp, surfaceFaceKinds, surfaceFaceRow, surfaceFaceRowProblems, type FacePair, type SurfaceFaceRole, type SurfaceFaceRow } from "./faces";
+export { linkedFacesUsable, linkedTopAt } from "./linked-roofs";
+export { linkedBodyBounds, highestRoofAt, highestRoofTopAt, structureAboveAt, surfacesAt, type HighestRoof, type LinkedStraightBody, type LinkedSurfaceElement, type LinkedSurfaceSource, type RoofTopAt, type StructureAbove, type SurfaceAt, type SurfaceOrigin, type SurfaceRole, type SurfacesAtResult, type SurfacesTarget } from "./surfaces-at";
+export { structureUndersideFlat, wallHeadMaterial, wallHeadStations, type WallHeadStation } from "./wall-head-gap";
 export {
   extractLinkedOpenings,
   extractLinkedSpaces,
   extractLinkedWalls,
   snapToLinkedWallFace,
   linkedWallAtCut,
+  linkedPlanFrame,
   resolveLinkedWallHost,
   type LinkedExtractOptions,
+  type LinkedFootprintSource,
   type LinkedOpening,
   type LinkedOpeningExtractOptions,
   type LinkedOpeningKind,
@@ -17,6 +22,7 @@ export {
   type LinkedWallSnapOptions,
 } from "./linked-geometry";
 export { uncoveredRoofSpans, type RoofUncoveredSpan } from "./roof-junction-plan";
+export { legacyFaceLevels, measureVerticalFaceContact, type FaceContactWitness, type VerticalFaceContact } from "./vertical-face-contact";
 export { measureRoofJunctionClearance, type RoofJunctionClearance, type RoofJunctionWitness } from "./roof-junction-clearance";
 export {
   measureFloorJunctionClearance, measureWallTopSlabClearance, slabCutKinds, slabMaterialProblem,

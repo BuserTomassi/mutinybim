@@ -1,10 +1,12 @@
 import type { z } from "zod";
+import { resolveViewProps, type ViewProps } from "../documents";
 import { categoryLook } from "../categories/resolve";
 import type { Primitive } from "../drawing/sheet";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
 import type { DetailLevel } from "../part-model/schema";
-import type { ModelState, PartInstance, Vec2, ViewElement } from "../types";
+import type { BimElement, ModelState, PartInstance, Vec2, ViewElement } from "../types";
+import { ANCHOR_POINTS_VIEW_GRAPHICS } from "../anchor-points-sheet";
 
 /**
  * View graphics (contract 1.10.0, `kernel.view_graphics` v1).
@@ -51,12 +53,26 @@ export interface ViewGraphicsRow {
   readonly layer?: ViewGraphicsLayer;
   /** Draw into `ctx.prims`. `hints` is the view's stored record under `hintsKey` (undefined when the view has none). */
   draw(ctx: ViewGraphicsContext, hints: unknown): void;
+  /** Add to model z for printed spot elevations only. Absent means no requested shift. */
+  spotElevationOffsetMm?(elements: ModelState["elements"], hints: unknown): number | undefined;
+  /** Whether a view with this record shows the site, so its spot elevations read the ground and not a floor over it. Absent: never. */
+  spotsReadGround?(hints: unknown): boolean;
   /** Optional second pass drawn on top of parts (e.g. labels for an `under_parts` row so labels stay above masks and avoid part marks). */
   drawOver?(ctx: ViewGraphicsContext, hints: unknown): void;
   /** Strict writer for the record a view stores under `hintsKey`. Absent: any object. (Round 13, additive.) */
   readonly hintsSchema?: z.ZodType<object>;
   /** Why a parsed record can't be saved on this view, in words (a view type it doesn't draw on, a peer that can't store a switch yet); null when it can. (Round 13, additive.) */
   hintsRefusal?(hints: object, viewType: ViewElement["viewType"]): string | null;
+  /**
+   * The record a new view starts with, or null for none. Read once, when `create_view` gives none of its own, so a
+   * default can change what new views draw and never what a stored view draws. `discipline` is the view's, through its template.
+   */
+  newViewHints?(view: { readonly viewType: ViewElement["viewType"]; readonly discipline?: string }): object | null;
+  /**
+   * Whether `hints` makes the view draw this element, which has no body of its own, from its box (`component-box.ts`).
+   * The view range then clips the element and its tags by that box. Absent: never.
+   */
+  drawsBox?(el: BimElement, hints: unknown): boolean;
 }
 
 /**
@@ -72,6 +88,8 @@ export const VIEW_GRAPHICS_POINT = defineExtensionPoint<ViewGraphicsRow>({
   version: 1,
   label: "View graphics",
   idOf: (row) => row.id,
+  // The kernel's own: anchor drill points belong to every trade's run supports.
+  builtins: () => [ANCHOR_POINTS_VIEW_GRAPHICS],
 });
 
 /** Problems with view graphics rows (pack conformance), in words. */
@@ -88,6 +106,27 @@ export function viewGraphicsRowProblems(rows: readonly ViewGraphicsRow[]): strin
     if (typeof row.draw !== "function") out.push(`view graphics ${row.id}: draw must be a function`);
   }
   return out;
+}
+
+/** The view's printed vertical reference. Never sum two packs' offsets.
+ * Conflicting or invalid requests must produce an unknown dimension. */
+export function viewSpotElevationOffsetMm(elements: ModelState["elements"], view: ViewElement): number | null {
+  const props = resolveViewProps(elements, view).props as Readonly<Record<string, unknown>>;
+  let offset: number | undefined;
+  for (const row of viewGraphicsRows()) {
+    if (!row.spotElevationOffsetMm || props[row.hintsKey] === undefined) continue;
+    const value = row.spotElevationOffsetMm(elements, props[row.hintsKey]);
+    if (value === undefined) continue;
+    if (!Number.isFinite(value) || (offset !== undefined && offset !== value)) return null;
+    offset = value;
+  }
+  return offset ?? 0;
+}
+
+/** Whether a view (with its template's settings on it) shows the site, so a spot elevation reads the ground under it everywhere. */
+export function viewReadsGround(view: Pick<ViewElement, "props">): boolean {
+  const props = (view.props ?? {}) as Readonly<Record<string, unknown>>;
+  return viewGraphicsRows().some((row) => props[row.hintsKey] !== undefined && row.spotsReadGround?.(props[row.hintsKey]) === true);
 }
 
 /** The row that keeps its record under `hintsKey` in the set in force, or null. */
@@ -112,6 +151,25 @@ export function viewGraphicsHintsRefusal(hintsKey: string, value: unknown, viewT
     return `${row.label}${where}: ${issue?.message ?? "not a valid setting"}`;
   }
   return row.hintsRefusal?.(parsed.data, viewType) ?? null;
+}
+
+/** What the rows in force store on a new view, by `hintsKey`, for keys neither it nor its template sets. */
+export function newViewGraphicsHints(viewType: ViewElement["viewType"], resolved: ViewProps): Readonly<Record<string, object>> {
+  const props = resolved as Readonly<Record<string, unknown>>;
+  const out: Record<string, object> = {};
+  for (const row of viewGraphicsRows()) {
+    if (props[row.hintsKey] !== undefined) continue;
+    const hints = row.newViewHints?.({ viewType, ...(resolved.discipline ? { discipline: resolved.discipline } : {}) });
+    if (hints) out[row.hintsKey] = hints;
+  }
+  return out;
+}
+
+/** Whether a setting stored on the view draws an element from its box, by the rows in force that say so. */
+export function viewDrawsBox(viewProps: ViewProps | undefined): (el: BimElement) => boolean {
+  const props = (viewProps ?? {}) as Readonly<Record<string, unknown>>;
+  const rows = viewGraphicsRows().filter((row) => row.drawsBox && props[row.hintsKey] !== undefined);
+  return (el) => rows.some((row) => row.drawsBox?.(el, props[row.hintsKey]) === true);
 }
 
 /** The set in force's view graphics rows, in draw order. */

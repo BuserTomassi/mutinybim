@@ -19,6 +19,7 @@ import {
   detectRoomsFromWalls,
   dimensionPoints,
   lineLikeOf,
+  linkedCopyLine,
   linkedAnchorPoint,
   linkedBoundarySegments,
   linkedElementKey,
@@ -61,6 +62,30 @@ describe("d16 linked reference rules", () => {
     expect(nounOfIfcEntity("IFCWALLSTANDARDCASE")).toBe("wall");
     // The kernel itself names no entity: with no rows and no plan display, nothing is reference geometry.
     expect(Object.keys(linkedReferenceRulesOf([], []).rules)).toEqual([]);
+  });
+});
+
+describe("d16 a linked roof made of slabs", () => {
+  const box = [0, 0, 3000, 8000, 6000, 3200] as const;
+  const model = { modelId: LINK_ID, label: "Architect", elements: [
+    { globalId: "part", name: "Roof slab", ifcClass: "IfcSlab", kind: "roof", box },
+    { globalId: "whole", name: "Roof", ifcClass: "IFCROOF", kind: "roof", box },
+    { globalId: "floor", name: "Floor", ifcClass: "IFCSLAB", kind: "slab", box },
+    { globalId: "before", name: "Slab of an index that names no kind", ifcClass: "IFCSLAB", box },
+  ] };
+  const roofs = { id: "test.roofs", label: "Roofs", ifcEntities: ["IFCROOF"], noun: "roof", snap: false, boundsRooms: false, envelope: "roof" } as const;
+  const slabs = { id: "test.slabs", label: "Slabs", ifcEntities: ["IFCSLAB"], noun: "slab", snap: true, boundsRooms: false } as const;
+  const nouns = (...rows: Parameters<typeof linkedReferenceRulesOf>[0]) =>
+    Object.fromEntries(buildLinkedReferenceIndex([model], linkedReferenceRulesOf(rows, [])).items.map((i) => [i.ref.globalId, i.rule.noun]));
+
+  it("follows the rule for roofs and keeps its own class; a floor follows no roof rule", () => {
+    expect(nouns(roofs)).toEqual({ part: "roof", whole: "roof" });
+    expect(nouns(slabs, roofs)).toEqual({ part: "roof", whole: "roof", floor: "slab", before: "slab" });
+    expect(buildLinkedReferenceIndex([model], linkedReferenceRulesOf([roofs], [])).items[0]?.ifcClass).toBe("IFCSLAB");
+  });
+
+  it("follows its class's rule when no add-on has one for roofs", () => {
+    expect(nouns(slabs)).toEqual({ part: "slab", floor: "slab", before: "slab" });
   });
 });
 
@@ -254,4 +279,13 @@ describe("d16 speed (pointer-move hot path)", () => {
     // A pointer move offers the walls of the cells round it, never the building (each wall gives a few lines).
     expect(most).toBeLessThan(400);
   });
+});
+
+it("snaps a linked copy axis and width independently of its two faces", () => {
+  const shape = lineLikeOf([{ x: -59.51, y: -0.7 }, { x: 60.25, y: -0.7 }, { x: 60.25, y: 4000.4 }, { x: -59.51, y: 4000.4 }]);
+  if (!shape) throw new Error("Expected a straight reference");
+  const copy = linkedCopyLine(shape);
+  expect(copy.widthMm).toBe(120);
+  expect([copy.axis.start, copy.axis.end]).toEqual(expect.arrayContaining([{ x: 0, y: -1 }, { x: 0, y: 4000 }]));
+  expect(linkedCopyLine({ ...shape, widthMm: 0.4 }).widthMm).toBe(1);
 });

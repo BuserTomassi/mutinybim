@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isRegistryIdShape, sheetTableGraphicsSchema } from "@permitzip/bim-kernel";
+import { detailAssemblyDefProblems, isRegistryIdShape, sheetTableGraphicsSchema } from "@permitzip/bim-kernel";
 import { ITEM_ID_PATTERN, itemBase, text } from "../item-base";
 
 /**
@@ -56,6 +56,7 @@ export const legendTableDefinitionSchema = z
   .object({
     kind: z.literal("legend"),
     discipline: z.string().trim().min(1).max(80).optional(),
+    excludeSystemIds: z.array(z.string().min(1).max(200)).max(60).optional(),
     includeSystems: z.union([z.boolean(), z.array(z.string().trim().min(1).max(80)).max(60)]).optional(),
     includeRiseDrop: z
       .union([z.boolean(), z.array(z.enum(["elbow_up", "elbow_down", "tee_up", "tee_down", "up_and_down"])).max(10)])
@@ -110,7 +111,13 @@ export const detailAssemblyItemSchema = z
     definition: z.record(z.string(), z.unknown()).optional(),
   })
   .strict()
-  .refine((row) => row.assemblyId !== undefined || row.definition !== undefined, "A detail assembly item requires either assemblyId or an inline definition");
+  .refine((row) => row.assemblyId !== undefined || row.definition !== undefined, "A detail assembly item requires either assemblyId or an inline definition")
+  .superRefine((row, ctx) => {
+    // An inline definition must be one the sheet can draw, so a bad one is refused when saved, not when placed.
+    if (row.definition === undefined) return;
+    const problems = detailAssemblyDefProblems(row.definition);
+    if (problems.length > 0) ctx.addIssue({ code: "custom", path: ["definition"], message: `The detail drawing is not valid: ${problems[0]}` });
+  });
 export type DetailAssemblyItem = z.infer<typeof detailAssemblyItemSchema>;
 
 /**

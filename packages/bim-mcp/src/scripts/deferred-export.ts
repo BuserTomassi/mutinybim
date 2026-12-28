@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { DEFAULT_SETTINGS, type ModelState } from "@permitzip/bim-kernel";
-import type { ScriptExportRequest } from "@permitzip/bim-script";
-import type { ModelAccess, ModelArgs, ScriptExportedFile, ScriptToolHost } from "../host";
-import { exportScriptRequests } from "./export-files";
+import { BRANCH_SEPARATOR, DEFAULT_SETTINGS, metricSetDigest, parseBranchModelId, type ModelState } from "@permitzip/bim-kernel";
+import { RENDER_QUALITY_TIER, flythroughFrameCount, type PresentationRenderJob, type ScriptExportRequest } from "@permitzip/bim-script";
+import type { ModelAccess, ModelArgs, PinnedSheetAccess, ScriptExportedFile, ScriptToolHost } from "../host";
+import { defaultExportProjectId, exportScriptRequests } from "./export-files";
 
 type ExportTarget = { readonly project_id: string; readonly model_id?: string };
 type ExportBasis = Pick<ModelState, "revision" | "modelId">;
@@ -24,24 +24,61 @@ export function scriptExportManifest(
       scope: r.scope,
       file_name: r.fileName ?? null,
       options: {
+        ...(r.include4d === undefined ? {} : { include4d: r.include4d }),
         ...(r.detail === undefined ? {} : { detail: r.detail }),
         ...(r.centerAtOrigin === undefined ? {} : { center_at_origin: r.centerAtOrigin }),
         ...(r.unit === undefined ? {} : { unit: r.unit }),
         ...(r.upAxis === undefined ? {} : { up_axis: r.upAxis }),
+        ...(r.zip ? { zip: true } : {}),
+        ...(r.version === undefined ? {} : { version: r.version }),
+        ...(r.mode === undefined ? {} : { mode: r.mode }),
+        // A point file names how many points it writes, never the list itself.
+        ...(r.points === undefined ? {} : { points: r.points.length }),
+        ...(r.columns === undefined ? {} : { columns: r.columns }),
+        // A zone file names how many zones it writes, never their outlines.
+        ...(r.zones === undefined ? {} : { zones: r.zones.length }),
+        // A BCF file names the questions it writes; none named is every question at the saved revision.
+        ...(r.target === "bcf" ? { questions: r.questions ?? "all" } : {}),
+        // A metrics package names its set and how many metrics; the values are computed from the saved revision.
+        ...(r.metrics === undefined ? {} : { metrics: { set: r.metrics.id, count: r.metrics.metrics.length, set_digest: metricSetDigest(r.metrics) } }),
       },
+      ...(r.render ? { render: renderSettings(r.render) } : {}),
     })),
+  };
+}
+
+/** What an approval names of a render: its size and cost, never its camera path's keyframes. */
+function renderSettings(job: PresentationRenderJob) {
+  return {
+    kind: job.kind,
+    width: job.width,
+    height: job.height,
+    samples: job.samples,
+    bounces: job.bounces,
+    ...(job.kind === "flythrough" ? { fps: job.fps, frames: flythroughFrameCount(job.path, job.fps) } : {}),
+    quality_tier: RENDER_QUALITY_TIER,
   };
 }
 
 /** Plain settings on the approval card. Do not copy a large list of element IDs into MCP elicitation. */
 export function describeScriptExports(requests: readonly ScriptExportRequest[]): string[] {
   return requests.map((r) => {
+    if (r.render) {
+      const where = r.scope.kind === "view" ? `view ${r.scope.viewId}` : "whole model";
+      const size = r.render.kind === "still"
+        ? `${r.render.width} × ${r.render.height} PNG`
+        : `${flythroughFrameCount(r.render.path, r.render.fps)} PNG frames of ${r.render.width} × ${r.render.height} in a ZIP, ${r.render.fps} fps`;
+      return `Render ${JSON.stringify(r.label)} on the server, path traced (${where}, ${size}, ${r.render.samples} samples)${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.`;
+    }
     const scope = r.scope.kind === "model" ? "whole model"
       : r.scope.kind === "level" ? `level ${r.scope.levelId}`
       : r.scope.kind === "view" ? `view ${r.scope.viewId}`
+      : r.scope.kind === "sheets" ? `sheets in order: ${r.scope.sheetIds.join(", ")}`
       : r.scope.kind === "sheet" ? `sheet ${r.scope.sheetId}`
       : `${r.scope.ids.length} named element(s)`;
-    const settings = [r.detail, r.unit, r.upAxis && `${r.upAxis}-up`, r.centerAtOrigin !== undefined && (r.centerAtOrigin ? "centred" : "not centred")].filter(Boolean);
+    const settings = [r.include4d && "construction schedule with planned dates and element assignments", r.zip && "ZIP with embedded pictures and PDF pages, including content outside visual crops", r.version, r.mode, r.detail, r.unit, r.upAxis && `${r.upAxis}-up`, r.centerAtOrigin !== undefined && (r.centerAtOrigin ? "centred" : "not centred"), r.points && `${r.points.length} points`, r.columns?.replace("_", ", "), r.zones && `${r.zones.length} zones`,
+      r.target === "bcf" && (r.questions ? `questions ${r.questions.slice(0, 8).join(", ")}${r.questions.length > 8 ? ` and ${r.questions.length - 8} more` : ""}` : "every question"),
+      r.metrics && `metric set ${r.metrics.id}, ${r.metrics.metrics.length} metrics`].filter(Boolean);
     return `Export ${JSON.stringify(r.label)} as ${r.target} (${[scope, ...settings].join(", ")})${r.fileName ? ` to ${JSON.stringify(r.fileName)}` : ""}.`;
   });
 }
@@ -60,10 +97,36 @@ export function exportedFileFields(files: readonly ScriptExportedFile[]): Record
       revision: f.revision,
       scope: f.scope,
       ...(f.downloadUrl ? { download_url: f.downloadUrl } : {}),
+      ...(f.downloadAuth ? { download_auth: f.downloadAuth } : {}),
       ...(f.filePath ? { file_path: f.filePath } : {}),
       ...(f.metadata ? { metadata: f.metadata } : {}),
     })),
   };
+}
+
+/**
+ * The model a run read, as an export target: its branch copy `<base>~<branch>`
+ * when the run read a branch, else Main. The caller may name the base model
+ * with `branch: "<name>"` or rely on the thread's current branch; the run
+ * already resolved that, so an export follows the run, never the thread's
+ * branch at export time. Hosts authorize and store the file against this id.
+ */
+export function exportSourceArgs(args: ExportTarget & { readonly branch?: string }, sourceModelId: string): ExportTarget & { readonly branch?: string } {
+  if (!args.model_id) {
+    // Only a standalone part library can be exported without a model destination.
+    if (sourceModelId !== "library") throw new Error("Give a saved model to receive these files.");
+    return { project_id: args.project_id };
+  }
+  const selected = parseBranchModelId(args.model_id);
+  const copy = parseBranchModelId(sourceModelId);
+  const branch = args.branch?.trim();
+  const main = branch?.toLowerCase() === "main";
+  if (!sourceModelId || (!copy && sourceModelId.includes(BRANCH_SEPARATOR))
+    || (selected ? sourceModelId !== args.model_id : (copy?.baseModelId ?? sourceModelId) !== args.model_id)
+    || (branch && (main ? !!copy : !copy || (parseBranchModelId(branch) && branch !== sourceModelId)))) {
+    throw new Error("The export source is not the selected model or copy. Preview the export again.");
+  }
+  return { project_id: args.project_id, model_id: sourceModelId, ...(!copy ? { branch: "main" } : {}) };
 }
 
 /** Load the full authorized saved model, never a partial slice or a replay of proposed edits. */
@@ -73,13 +136,35 @@ export async function confirmedExportModel(
   args: ModelArgs,
   basis: { readonly modelId: string; readonly revision: number },
 ): Promise<ModelState> {
-  return helpers.withModel(extra, { project_id: args.project_id, model_id: args.model_id }, async (session) => {
+  const source = exportSourceArgs(args, basis.modelId);
+  return helpers.withModel(extra, { project_id: args.project_id, model_id: source.model_id ?? args.model_id, ...(source.branch ? { branch: source.branch } : {}) }, async (session) => {
     const model = session.model();
     if (model.revision !== basis.revision || model.modelId !== basis.modelId) {
       throw new Error("The exact saved revision is no longer the current model. Preview the export again.");
     }
     return model;
   });
+}
+
+/**
+ * The project ID these files will be written under: the host exporter's (`exportProjectId`), else the default
+ * exporter's. The scope check before approval needs it, since generated IFC GlobalIds depend on it (#2786).
+ */
+export function exportProjectIdFor(helpers: Pick<ScriptToolHost, "exportFiles" | "exportProjectId">, args: ExportTarget & { readonly branch?: string }, model: ModelState): string {
+  if (!helpers.exportFiles || !helpers.exportProjectId) return defaultExportProjectId(model);
+  let target: ExportTarget = args;
+  try {
+    target = exportTargetOf(args, model);
+  } catch {
+    // The export itself refuses a source that isn't the selected model; the check goes on with the arguments as given.
+  }
+  return helpers.exportProjectId(target, model);
+}
+
+/** The destination a host's exporter is given: the exact model the files come from, a branch copy rather than its base. */
+function exportTargetOf(args: ExportTarget & { readonly branch?: string }, model: ModelState): ExportTarget {
+  const source = exportSourceArgs(args, model.modelId);
+  return { project_id: args.project_id, ...(source.model_id ? { model_id: source.model_id } : {}) };
 }
 
 export async function writeScriptExports(
@@ -89,12 +174,17 @@ export async function writeScriptExports(
   model: ModelState,
   requests: readonly ScriptExportRequest[],
   approvedWrite: boolean,
+  { pinnedSheet, signal: callerSignal }: { readonly pinnedSheet?: PinnedSheetAccess; readonly signal?: AbortSignal } = {},
 ): Promise<readonly ScriptExportedFile[]> {
-  const issue = helpers.exportDestinationIssue?.(args);
+  // Approval commits the export independently of the caller's connection.
+  const signal = approvedWrite ? undefined : callerSignal;
+  // Name the exact model the files come from: a branch copy, not the base id the caller passed.
+  const target = exportTargetOf(args, model);
+  const issue = helpers.exportDestinationIssue?.(target);
   if (issue) throw new Error(issue);
   return helpers.exportFiles
-    ? helpers.exportFiles(extra, args, model, requests, { approvedWrite })
-    : exportScriptRequests(model, requests);
+    ? helpers.exportFiles(extra, target, model, requests, { approvedWrite, ...(pinnedSheet ? { pinnedSheet } : {}), ...(signal ? { signal } : {}) })
+    : exportScriptRequests(model, requests, signal ? { signal } : {});
 }
 
 /** An optional effect of the existing apply. Never export a rebase, a predicted revision, or the newer head. */

@@ -1,13 +1,18 @@
 import {
+  areaRingsProblem,
+  asElementId,
   DEFAULT_UNIT_SYSTEM,
+  geometryAt,
   lengthText,
   type BimElement,
   type ClassSolidPart,
   type ElementKindItem,
   type KindSolidContext,
   type KindSolidShape,
+  type ParamValue,
   type PlanGraphic,
   type SectionGraphic,
+  type StoredAddOnElement,
   type UnitSystem,
   type Vec2,
 } from "@permitzip/bim-kernel";
@@ -21,6 +26,9 @@ import { valueOf } from "./values";
  * pack bedrock (`ELEMENT_KIND_POINT` + `CLASS_SOLIDS_POINT`):
  * - Supports straight line runs (`start` → `end`) and continuous multi-segment
  *   polylines (`points`) around balconies, mezzanines, and stairwell openings.
+ *   A path whose last point is its first is a closed loop (a fence round a
+ *   deck): one continuous railing with one post at every corner. Its line
+ *   placement runs from the first corner to the last different one.
  * - Five architectural infill styles: `glass` (tempered Low-E panels in a metal
  *   shoe & top cap), `picket` (vertical balusters obeying the IBC 4" sphere rule),
  *   `cable` (tensioned horizontal stainless cables), `horizontal_bar`, and `solid`.
@@ -39,6 +47,15 @@ export const RAILING_HEIGHT_KEY = "architecture.railing_height_mm";
 export const RAILING_POST_SPACING_KEY = "architecture.post_spacing_mm";
 export const RAILING_BALUSTER_SPACING_KEY = "architecture.baluster_spacing_mm";
 export const RAILING_HANDRAIL_KEY = "architecture.rail_handrail";
+/**
+ * The plan path as text, `"x,y;x,y;…"` mm (`encodeRailingPath`), beside a `line` placement: read when the railing is
+ * made. Kept for older peers and saved commands; it is a value, so it holds at most 400 characters (about eight to
+ * twenty points, fewer the further the railing is from the origin). A longer path is drawn with a `polyline`
+ * placement (`elements:create_polyline`), which carries up to `RAILING_PATH_MAX_POINTS` points as plan geometry.
+ */
+export const RAILING_PATH_KEY = "architecture.railing_path";
+/** Most points a railing's path may have: a guard round a curved balcony or a fountain drawn as a ring of many sides. */
+export const RAILING_PATH_MAX_POINTS = 512;
 
 /** IBC 1015.3 commercial guardrail minimum height: 42" (1067 mm). */
 export const IBC_COMMERCIAL_GUARD_MM = 1067;
@@ -71,8 +88,16 @@ export interface RailingRecord {
   readonly values?: Readonly<Record<string, unknown>>;
 }
 
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes {
+    "architecture.railing": StoredAddOnElement<RailingRecord>;
+  }
+}
+
 export interface RailingSpec {
   readonly path: readonly Vec2[];
+  /** The path closes on itself: its last point is its first. */
+  readonly closed: boolean;
   readonly lengthMm: number;
   readonly heightMm: number;
   readonly baseOffsetMm: number;
@@ -107,15 +132,13 @@ function parseStyle(v: unknown): RailingStyle | null {
 }
 
 export function asRailing(el: BimElement): RailingRecord | null {
-  if (String(el.kind) !== RAILING_KIND) return null;
-  const r = el as unknown as Record<string, unknown>;
-  if (typeof r.levelId !== "string" || !isPoint(r.start) || !isPoint(r.end)) return null;
-  return r as unknown as RailingRecord;
+  if (el.kind !== RAILING_KIND || typeof el.levelId !== "string" || !isPoint(el.start) || !isPoint(el.end)) return null;
+  return el;
 }
 
 /** Encode a polyline path as a compact `"x,y;x,y;..."` string for `ParamValue`-safe command values. */
 export function encodeRailingPath(points: readonly Vec2[]): string {
-  return points.map((p) => `${Math.round(p.x * 10) / 10},${Math.round(p.y * 10) / 10}`).join(";");
+  return points.map((p) => `${tenth(p.x)},${tenth(p.y)}`).join(";");
 }
 
 /** Decode a `"x,y;x,y;..."` (or JSON Vec2[]) string into plan points. */
@@ -154,7 +177,7 @@ export function railingPath(r: RailingRecord): readonly Vec2[] {
     const valid = r.points.filter(isPoint);
     if (valid.length >= 2) return valid;
   }
-  const fromPath = parseRailingPath(r.values?.["architecture.railing_path"]);
+  const fromPath = parseRailingPath(r.values?.[RAILING_PATH_KEY]);
   if (fromPath) return fromPath;
   return [r.start, r.end];
 }
@@ -163,38 +186,75 @@ function segmentLength(a: Vec2, b: Vec2): number {
   return Math.hypot(b.x - a.x, b.y - a.y);
 }
 
+/** Compare on the exact same 0.1 mm grid used by the path writer. */
+const tenth = (v: number): number => Math.round(v * 10) / 10 + 0;
+const sameStoredPoint = (a: Vec2, b: Vec2) => tenth(a.x) === tenth(b.x) && tenth(a.y) === tenth(b.y);
+
+export function railingPathClosed(path: readonly Vec2[]): boolean {
+  return path.length >= 4 && sameStoredPoint(geometryAt(path, 0), geometryAt(path, path.length - 1));
+}
+
+/** Resolve the requested closure before choosing the line placement. */
+export function railingPathForDrawing(points: readonly Vec2[], closed?: boolean): readonly Vec2[] {
+  const stored = points.map(({ x, y }) => ({ x: tenth(x), y: tenth(y) }));
+  if (stored.length < 2) throw new Error("A railing needs at least two points");
+  const repeated = sameStoredPoint(geometryAt(stored, 0), geometryAt(stored, stored.length - 1));
+  if (closed === false && repeated) throw new Error("The last point is the first, which closes the loop. Remove the last point or choose a closed railing");
+  if (!closed && !repeated) return points.length === 2 ? points : stored;
+  const path = repeated ? stored : [...stored, geometryAt(stored, 0)];
+  if (path.length < 4) throw new Error("A closed railing needs at least 3 different corners");
+  const problem = loopRefusal(path);
+  if (problem) throw new Error(problem.refused);
+  return path;
+}
+
+/** The path's corners, each once: a closed loop's repeated last point is left out. */
+function railingCorners(path: readonly Vec2[]): readonly Vec2[] {
+  return railingPathClosed(path) ? path.slice(0, -1) : path;
+}
+
+/** Where a railing's line placement ends: its last point, or a closed loop's last corner before it closes. */
+export function railingPlacementEnd(path: readonly Vec2[]): Vec2 {
+  return geometryAt(path, path.length - (railingPathClosed(path) ? 2 : 1));
+}
+
+/** The line placement a path is stored with. */
+const pathEnds = (path: readonly Vec2[]) => ({ start: geometryAt(path, 0), end: railingPlacementEnd(path) });
+
+/** One spacing rule for schedule counts, solids, plans and sections. */
+function railingSpans(length: number, spacing: number): number {
+  return Math.max(1, Math.ceil(length / spacing));
+}
+
 /** Resolve live railing parameters (instance values → element type values → record fields → IBC defaults). */
 export function railingSpec(r: RailingRecord, elements: Elements): RailingSpec {
-  const el = r as unknown as BimElement;
   const path = railingPath(r);
-  const styleVal = parseStyle(valueOf(el, elements, RAILING_STYLE_KEY));
+  const styleVal = parseStyle(valueOf(r, elements, RAILING_STYLE_KEY));
   const style: RailingStyle = styleVal ?? parseStyle(r.style) ?? "picket";
 
-  const heightVal = num(valueOf(el, elements, RAILING_HEIGHT_KEY));
+  const heightVal = num(valueOf(r, elements, RAILING_HEIGHT_KEY));
   const heightMm = Math.max(300, heightVal && heightVal > 0 ? heightVal : num(r.heightMm) ?? IBC_COMMERCIAL_GUARD_MM);
 
-  const postVal = num(valueOf(el, elements, RAILING_POST_SPACING_KEY));
+  const postVal = num(valueOf(r, elements, RAILING_POST_SPACING_KEY));
   const postSpacingMm = Math.max(400, postVal && postVal > 0 ? postVal : num(r.postSpacingMm) ?? DEFAULT_POST_SPACING_MM);
 
-  const balVal = num(valueOf(el, elements, RAILING_BALUSTER_SPACING_KEY));
+  const balVal = num(valueOf(r, elements, RAILING_BALUSTER_SPACING_KEY));
   const balusterSpacingMm = Math.max(40, balVal && balVal > 0 ? balVal : num(r.balusterSpacingMm) ?? DEFAULT_BALUSTER_SPACING_MM);
 
-  const hrVal = valueOf(el, elements, RAILING_HANDRAIL_KEY);
+  const hrVal = valueOf(r, elements, RAILING_HANDRAIL_KEY);
   const handrail = typeof hrVal === "boolean" ? hrVal : r.handrail === true;
 
   const baseOffsetMm = num(r.baseOffsetMm) ?? 0;
 
   let lengthMm = 0;
-  let postCount = path.length; // start, every corner vertex, and end
+  const closed = railingPathClosed(path);
+  let postCount = railingCorners(path).length; // start, every corner vertex, and end (a loop's start is its end)
   for (let i = 0; i < path.length - 1; i++) {
-    const segLen = segmentLength(path[i]!, path[i + 1]!);
+    const segLen = segmentLength(geometryAt(path, i), geometryAt(path, i + 1));
     lengthMm += segLen;
-    if (segLen > postSpacingMm + 1) {
-      const spans = Math.ceil(segLen / postSpacingMm);
-      postCount += Math.max(0, spans - 1);
-    }
+    postCount += railingSpans(segLen, postSpacingMm) - 1;
   }
-  return { path, lengthMm, heightMm, baseOffsetMm, style, postSpacingMm, balusterSpacingMm, handrail, postCount };
+  return { path, closed, lengthMm, heightMm, baseOffsetMm, style, postSpacingMm, balusterSpacingMm, handrail, postCount };
 }
 
 /** IBC 1015.3 (42" commercial guard height) + IBC 1015.4 (4" sphere opening rule) check. `issues` print lengths in `units` (the model's). */
@@ -267,15 +327,14 @@ export function railingClassParts(el: BimElement, ctx: KindSolidContext): readon
   const topRailHalfW = spec.style === "solid" ? 55 : 28; // 56 mm architectural cap rail
   const zTopRailBot = Math.max(zFloor + 80, zTop - topRailThick);
 
-  // Corner & endpoint posts (placed once per vertex so joined segments never double-post).
-  for (let i = 0; i < spec.path.length; i++) {
-    const p = spec.path[i]!;
+  // Corner & endpoint posts (placed once per vertex so joined segments never double-post; a loop's closing point is its first corner).
+  for (const p of railingCorners(spec.path)) {
     addPart(out, squareAt(p, postHalf), zFloor, zTopRailBot);
   }
 
   for (let segIdx = 0; segIdx < spec.path.length - 1; segIdx++) {
-    const a = spec.path[segIdx]!;
-    const b = spec.path[segIdx + 1]!;
+    const a = geometryAt(spec.path, segIdx);
+    const b = geometryAt(spec.path, segIdx + 1);
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const segLen = Math.hypot(dx, dy);
@@ -287,7 +346,7 @@ export function railingClassParts(el: BimElement, ctx: KindSolidContext): readon
     addPart(out, orientedRect(a, u, n, -postHalf, segLen + postHalf, -topRailHalfW, topRailHalfW), zTopRailBot, zTop);
 
     // Intermediate structural posts along this segment.
-    const spans = Math.max(1, Math.ceil(segLen / spec.postSpacingMm));
+    const spans = railingSpans(segLen, spec.postSpacingMm);
     const spanLen = segLen / spans;
     for (let k = 1; k < spans; k++) {
       const s = k * spanLen;
@@ -368,10 +427,71 @@ export function railingClassParts(el: BimElement, ctx: KindSolidContext): readon
   return out;
 }
 
+// A drawn path is authoritative and may have been rounded to tenths of a millimetre.
+// Check both the requested line and the endpoints a subsequent move will read.
+function runRefusal(start: Vec2, end: Vec2): { readonly refused: string } | null {
+  if (segmentLength(start, end) < 100) {
+    return { refused: "A railing run must be at least 100 mm long" };
+  }
+  return null;
+}
+
+/** A closed loop needs three different corners, so it encloses something. */
+function loopRefusal(points: readonly Vec2[]): { readonly refused: string } | null {
+  if (!railingPathClosed(points)) return null;
+  const corners = railingCorners(points);
+  if (new Set(corners.map((p) => `${tenth(p.x)},${tenth(p.y)}`)).size < 3) return { refused: "A closed railing needs at least 3 different corners" };
+  const problem = areaRingsProblem(points);
+  if (problem) return { refused: `Closed railing ${problem}` };
+  if (corners.some((p, i) => segmentLength(p, geometryAt(points, i + 1)) < 10)) return { refused: "A closed railing cannot draw a segment shorter than 10 mm" };
+  return null;
+}
+
+/**
+ * Why a drawn path can't be a railing, or null. An open run's ends must be 100 mm apart (they are its placement, which
+ * a move reads). A closed loop has no ends: its first corner and its last different one are neighbours, as close as
+ * any two (a rail round a fountain's curb of many short sides), so its whole length is the run that must reach 100 mm.
+ */
+function pathRefusal(points: readonly Vec2[]): { readonly refused: string } | null {
+  if (!railingPathClosed(points)) return runRefusal(geometryAt(points, 0), railingPlacementEnd(points));
+  const loop = loopRefusal(points);
+  if (loop) return loop;
+  const lengthMm = points.slice(1).reduce((sum, p, i) => sum + segmentLength(geometryAt(points, i), p), 0);
+  return lengthMm < 100 ? { refused: "A railing run must be at least 100 mm long" } : null;
+}
+
+/**
+ * A railing's path carried to new ends (`set_element_placement` moving it): it moves and turns as a whole so its ends
+ * land on them. Its shape never stretches, so ends a different distance apart are refused.
+ */
+function carriedPath(path: readonly Vec2[], start: Vec2, end: Vec2): { readonly points: readonly Vec2[] } | { readonly refused: string } {
+  const first = geometryAt(path, 0);
+  const last = railingPlacementEnd(path);
+  if (first.x === start.x && first.y === start.y && last.x === end.x && last.y === end.y) return { points: path };
+  const turn = Math.atan2(end.y - start.y, end.x - start.x) - Math.atan2(last.y - first.y, last.x - first.x);
+  const [c, s] = [Math.cos(turn), Math.sin(turn)];
+  const carry = (q: Vec2): Vec2 => {
+    const [dx, dy] = [q.x - first.x, q.y - first.y];
+    return { x: tenth(start.x + dx * c - dy * s), y: tenth(start.y + dx * s + dy * c) };
+  };
+  // Compare at the path's stored precision. Even a 1 mm change in span can otherwise report a successful no-op.
+  const target = carry(last);
+  if (target.x !== tenth(end.x) || target.y !== tenth(end.y)) {
+    return { refused: "A railing drawn through several points moves as a whole: give a start and end as far apart as its ends are now, or draw it again" };
+  }
+  // A distinct request can disappear when both ends round back to their stored points.
+  const origin = carry(first);
+  if (origin.x === first.x && origin.y === first.y && target.x === last.x && target.y === last.y) {
+    return { refused: "Both ends round back to their current positions. Move the railing in steps of 0.1 mm" };
+  }
+  return { points: path.map(carry) };
+}
+
 export const RAILING_KIND_ROW: ElementKindItem = {
   kind: RAILING_KIND,
   label: "Railing",
   nature: "physical",
+  play: { fields: ["levelId", "start", "end", "points", "heightMm", "style", "baseOffsetMm", "postSpacingMm", "balusterSpacingMm", "handrail"] },
   newForOlderPeers: true,
   shape: {
     fields: [
@@ -392,30 +512,33 @@ export const RAILING_KIND_ROW: ElementKindItem = {
   },
   validateValues: (el, incoming) => creationOnlyValueRefusal(el, incoming, "railing"),
   create: {
-    placements: ["line"],
+    placements: ["line", "polyline"],
     make(input, elements) {
-      if (input.placement.kind !== "line") return { refused: "A railing is drawn along a line: click its start, then its end" };
-      const { start, end } = input.placement;
-      if (segmentLength(start, end) < 100) {
-        return { refused: "A railing run must be at least 100 mm long" };
-      }
+      const placement = input.placement;
+      if (placement.kind !== "line" && placement.kind !== "polyline") return { refused: "A railing is drawn along a path: click its start, then each corner" };
+      if (placement.kind === "polyline" && input.values?.[RAILING_PATH_KEY] !== undefined) return { refused: `Give the railing's path once: as the polyline's points, without ${RAILING_PATH_KEY}` };
+      // A polyline carries the path as geometry (a loop repeats its first point last when stored); a line, as text in a value.
+      const points = placement.kind === "polyline"
+        ? (placement.closed ? [...placement.points, geometryAt(placement.points, 0)] : placement.points)
+        : (parseRailingPath(input.values?.[RAILING_PATH_KEY]) ?? undefined);
+      if (points && railingCorners(points).length > RAILING_PATH_MAX_POINTS) return { refused: `The railing's path has ${railingCorners(points).length} points; give at most ${RAILING_PATH_MAX_POINTS}` };
+      const { start, end } = placement.kind === "line" ? placement : pathEnds(points ?? []);
+      const refusal = points ? (placement.kind === "line" && !railingPathClosed(points) ? runRefusal(start, end) : null) ?? pathRefusal(points) : runRefusal(start, end);
+      if (refusal) return refusal;
       const heightMm = num(input.values?.[RAILING_HEIGHT_KEY]) ?? input.size?.heightMm ?? IBC_COMMERCIAL_GUARD_MM;
       const style = parseStyle(input.values?.[RAILING_STYLE_KEY]) ?? "picket";
       const postSpacingMm = num(input.values?.[RAILING_POST_SPACING_KEY]) ?? DEFAULT_POST_SPACING_MM;
       const balusterSpacingMm = num(input.values?.[RAILING_BALUSTER_SPACING_KEY]) ?? DEFAULT_BALUSTER_SPACING_MM;
       const handrail = input.values?.[RAILING_HANDRAIL_KEY] === true;
-      const points = parseRailingPath(input.values?.["architecture.railing_path"]) ?? undefined;
       const baseOffsetMm = num(input.values?.["architecture.base_offset_mm"]) ?? 0;
 
       const lvl = elements[input.levelId];
       const levelName = lvl?.kind === "level" ? lvl.name : input.levelId;
-      const rec: RailingRecord = {
+      const rec: RailingRecord & { readonly values?: Readonly<Record<string, ParamValue>> } = {
         id: input.id,
         kind: RAILING_KIND,
         levelId: input.levelId,
-        start: points && points.length >= 2 ? points[0]! : start,
-        end: points && points.length >= 2 ? points[points.length - 1]! : end,
-        ...(points && points.length >= 2 ? { points } : {}),
+        ...(points && points.length >= 2 ? { ...pathEnds(points), points } : { start, end }),
         heightMm: Math.max(300, Math.round(heightMm)),
         style,
         ...(baseOffsetMm !== 0 ? { baseOffsetMm } : {}),
@@ -427,10 +550,31 @@ export const RAILING_KIND_ROW: ElementKindItem = {
       };
       return {
         ...rec,
+        id: asElementId(rec.id),
         partition: { level: levelName, zone: "*", discipline: "architecture" },
         version: 0,
         authoredRev: {},
-      } as unknown as BimElement;
+      };
+    },
+    // A same-level move. A straight railing takes the new ends. One drawn through several points moves and turns as a
+    // whole (`carriedPath`), and its stored path follows. Height, style, spacing and offset stay as stored.
+    relocate(saved, placement) {
+      if (placement.kind !== "line") return { refused: "A railing moves along a line: give its start, then its end" };
+      const r = asRailing(saved);
+      if (saved.kind !== RAILING_KIND || !r) return { refused: "This railing's record is missing its level or ends, so it can't be moved; draw it again" };
+      const { start, end } = placement;
+      const drawn = (Array.isArray(r.points) && r.points.filter(isPoint).length >= 2) || parseRailingPath(r.values?.[RAILING_PATH_KEY]) !== null;
+      // A closed loop's ends are two neighbouring corners, which may be closer than a run's 100 mm; its path is checked below.
+      const refusal = drawn && railingPathClosed(railingPath(r)) ? null : runRefusal(start, end);
+      if (refusal) return refusal;
+      if (!drawn) return { ...saved, start, end };
+      const carried = carriedPath(railingPath(r), start, end);
+      if ("refused" in carried) return carried;
+      const points = carried.points;
+      const storedRefusal = pathRefusal(points);
+      if (storedRefusal) return storedRefusal;
+      const values = saved.values?.[RAILING_PATH_KEY] !== undefined ? { ...saved.values, [RAILING_PATH_KEY]: encodeRailingPath(points) } : saved.values;
+      return { ...saved, ...pathEnds(points), ...(Array.isArray(r.points) ? { points } : {}), ...(values ? { values } : {}) };
     },
   },
   planGraphics(el, ctx) {
@@ -445,8 +589,8 @@ export const RAILING_KIND_ROW: ElementKindItem = {
     const postHalf = 34;
 
     for (let segIdx = 0; segIdx < spec.path.length - 1; segIdx++) {
-      const a = spec.path[segIdx]!;
-      const b = spec.path[segIdx + 1]!;
+      const a = geometryAt(spec.path, segIdx);
+      const b = geometryAt(spec.path, segIdx + 1);
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const segLen = Math.hypot(dx, dy);
@@ -466,15 +610,15 @@ export const RAILING_KIND_ROW: ElementKindItem = {
         out.push({ form: "line", a, b, pen: "thin" });
       }
       // Intermediate post ticks.
-      const spans = Math.max(1, Math.ceil(segLen / spec.postSpacingMm));
+      const spans = railingSpans(segLen, spec.postSpacingMm);
       for (let k = 1; k < spans; k++) {
         const s = (k * segLen) / spans;
         const p: Vec2 = { x: a.x + u.x * s, y: a.y + u.y * s };
         out.push({ form: "polyline", points: squareAt(p, postHalf), closed: true, pen: "thin", fill: "#ffffff" });
       }
     }
-    // Corner & end post markers.
-    for (const p of spec.path) {
+    // Corner & end post markers (a loop's closing point is its first corner).
+    for (const p of railingCorners(spec.path)) {
       out.push({ form: "polyline", points: squareAt(p, postHalf), closed: true, pen: "medium", fill: "#ffffff" });
     }
     return out;
@@ -500,8 +644,8 @@ export const RAILING_KIND_ROW: ElementKindItem = {
 
     const out: SectionGraphic[] = [];
     for (let segIdx = 0; segIdx < spec.path.length - 1; segIdx++) {
-      const a = spec.path[segIdx]!;
-      const b = spec.path[segIdx + 1]!;
+      const a = geometryAt(spec.path, segIdx);
+      const b = geometryAt(spec.path, segIdx + 1);
       const dA = projDepth(a);
       const dB = projDepth(b);
       if (Math.max(dA, dB) < -50 || Math.min(dA, dB) > ctx.depthMm + 50) continue;
@@ -520,7 +664,7 @@ export const RAILING_KIND_ROW: ElementKindItem = {
         { depthMm, graphic: { form: "line", a: { x: u1, y: z0 }, b: { x: u1, y: z1 }, pen: "medium" } },
       );
       if (u1 - u0 > 80) {
-        const spans = Math.max(1, Math.ceil(segLen / spec.postSpacingMm));
+        const spans = railingSpans(segLen, spec.postSpacingMm);
         for (let k = 1; k < spans; k++) {
           const uPost = u0 + ((u1 - u0) * k) / spans;
           out.push({ depthMm, graphic: { form: "line", a: { x: uPost, y: z0 }, b: { x: uPost, y: z1 - 42 }, pen: "thin" } });

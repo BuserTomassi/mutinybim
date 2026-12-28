@@ -8,7 +8,8 @@ import { sheetFieldValues } from "../project-parameters";
 import { DEFAULT_PARTITION, DEFAULT_SETTINGS, asElementId, asRevision, type ModelState, type Sheet, type Vec2, type ViewElement } from "../types";
 import { drawNorthArrow } from "./north";
 import { TITLE_BLOCK_MIN_CAP_MM, fitTitleBlockText, type TitleBlockFitRecord, type TitleBlockFitSpec } from "./title-block-fit";
-import type { Primitive, SceneFont, SheetScene } from "./sheet";
+import { lineWidthMm, type Primitive, type SceneFont, type SheetScene } from "./sheet";
+import type { SheetImage } from "../annotation/figures";
 import {
   titleBlockDrawingArea,
   titleBlockOrientationOf,
@@ -466,8 +467,9 @@ function drawGraphicSlot(
     const strokeColor = poly.stroke ?? ink;
     const widthMm = poly.weightMm ?? def.lines.ruleMm;
     for (let i = 0; i < poly.points.length; i++) {
-      const a = poly.points[i]!;
-      const b = poly.points[(i + 1) % poly.points.length]!;
+      const a = poly.points[i];
+      const b = poly.points[(i + 1) % poly.points.length];
+      if (!a || !b) throw new Error("A title block shape is missing one of its corners.");
       prims.push({
         kind: "line",
         a: { x: ox + a.x, y: oy + a.y },
@@ -530,6 +532,8 @@ export interface DrawnTitleBlock {
   readonly slots: ReadonlyArray<DrawnTitleBlockSlotFrame>;
   /** Values wrapped or shrunk to fit their slot, or that do not fit even at the minimum (`title-block-fit.ts`). */
   readonly fits: readonly TitleBlockFitRecord[];
+  /** Graphic slots' pictures on paper, each cut to its slot (they print under the linework). */
+  readonly images: readonly SheetImage[];
 }
 
 export function drawTitleBlock(model: ModelState, sheet: Sheet, def: TitleBlockDefinition, inputs: TitleBlockInputs): DrawnTitleBlock {
@@ -547,6 +551,7 @@ export function drawTitleBlock(model: ModelState, sheet: Sheet, def: TitleBlockD
   };
   const rule = (a: Vec2, b: Vec2, widthMm: number, color = ink) => prims.push({ kind: "line", a, b, pen: "thin", widthMm, color });
   const fits: TitleBlockFitRecord[] = [];
+  const images: SheetImage[] = [];
   /**
    * One value fitted to its room (`title-block-fit.ts`) and drawn from `at` (the first baseline when it prints
    * on one line at its own size; `firstBaseline(size)` once it wraps or shrinks). Returns where the next line would go.
@@ -575,19 +580,31 @@ export function drawTitleBlock(model: ModelState, sheet: Sheet, def: TitleBlockD
   const borderTop = def.marginsMm.top;
   const borderRight = def.paperMm.x - def.marginsMm.right;
   const borderBottom = def.paperMm.y - def.marginsMm.bottom;
-  prims.push({
-    kind: "rect",
-    at: { x: borderLeft, y: borderTop },
-    size: { x: borderRight - borderLeft, y: borderBottom - borderTop },
-    pen: "heavy",
-    widthMm: def.lines.borderMm,
-    color: ink,
-  });
-  if (orientation === "bottom") {
-    rule({ x: strip.left, y: strip.top }, { x: strip.right, y: strip.top }, def.lines.borderMm);
+  const edges = def.borderStyles;
+  const edge = (a: Vec2, b: Vec2, style = "solid") => {
+    if (style === "hidden") return;
+    prims.push({ kind: "line", a, b, pen: "heavy", widthMm: def.lines.borderMm, color: ink, ...(style === "dashed" ? { dash: [2, 1.5] } : {}) });
+  };
+  const tl = { x: borderLeft, y: borderTop };
+  const tr = { x: borderRight, y: borderTop };
+  const bl = { x: borderLeft, y: borderBottom };
+  const br = { x: borderRight, y: borderBottom };
+  if ([edges?.top, edges?.right, edges?.bottom, edges?.left].every((style) => !style || style === "solid")) {
+    // Preserve the closed path and joined corners of existing frames.
+    prims.push({
+      kind: "rect", at: tl, size: { x: borderRight - borderLeft, y: borderBottom - borderTop },
+      pen: "heavy", widthMm: def.lines.borderMm, color: ink,
+    });
   } else {
-    rule({ x: strip.left, y: strip.top }, { x: strip.left, y: strip.bottom }, def.lines.borderMm);
+    edge(tl, tr, edges?.top);
+    edge(tr, br, edges?.right);
+    edge(bl, br, edges?.bottom);
+    edge(tl, bl, edges?.left);
   }
+  const start = { x: strip.left, y: strip.top };
+  const stop = orientation === "bottom" ? { x: strip.right, y: strip.top } : { x: strip.left, y: strip.bottom };
+  if (!edges?.strip || edges.strip === "solid") rule(start, stop, def.lines.borderMm);
+  else edge(start, stop, edges.strip);
 
   // Compute slot frames along the primary strip axis.
   const frames: DrawnTitleBlockSlotFrame[] = [];
@@ -784,6 +801,7 @@ export function drawTitleBlock(model: ModelState, sheet: Sheet, def: TitleBlockD
       }
       case "graphic": {
         drawGraphicSlot(prims, slot, { x: left, y: top }, def, fonts, fieldMap, fits);
+        graphicSlotImages(images, slot, i, { left, right, top, bottom });
         break;
       }
     }
@@ -798,7 +816,42 @@ export function drawTitleBlock(model: ModelState, sheet: Sheet, def: TitleBlockD
       }
     }
   });
-  return { primitives: prims, fonts: titleBlockSceneFonts(def), ...(codeSlot ? { codeSlot } : {}), slots: frames, fits };
+  // Zero, negative, or non-finite stroke widths are invisible in SVG and print as device hairlines (or corrupt streams) in PDF.
+  // Omit them from both outputs, preserving fills, text, and positively weighted linework.
+  const primitives = prims.filter((p) => {
+    if (p.kind !== "line" && p.kind !== "rect" && p.kind !== "circle") return true;
+    const w = lineWidthMm(p);
+    return Number.isFinite(w) && w > 0;
+  });
+  return { primitives, fonts: titleBlockSceneFonts(def), ...(codeSlot ? { codeSlot } : {}), slots: frames, fits, images };
+}
+
+/** A graphic slot's pictures on paper: placed from the slot's top-left, cut to the slot so one drawn too big never covers the next slot. */
+function graphicSlotImages(out: SheetImage[], slot: TitleBlockGraphicSlot, slotIndex: number, frame: { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number }): void {
+  (slot.images ?? []).forEach((image, k) => {
+    const at = { x: frame.left + image.x, y: frame.top + image.y };
+    const inside = at.x + image.width <= frame.right + 1e-6 && at.y + image.height <= frame.bottom + 1e-6;
+    out.push({
+      itemId: `title-block:slot-${slotIndex}:image-${k}`,
+      fileId: `title-block:slot-${slotIndex}:image-${k}`,
+      name: image.name ?? "Title block picture",
+      // The schema checked the bytes against the declared type when it was saved.
+      mime: /^data:image\/png[;,]/i.test(image.uri) ? "image/png" : "image/jpeg",
+      uri: image.uri,
+      at,
+      size: { x: image.width, y: image.height },
+      ...(inside
+        ? {}
+        : {
+            clip: [
+              { x: frame.left, y: frame.top },
+              { x: frame.right, y: frame.top },
+              { x: frame.right, y: frame.bottom },
+              { x: frame.left, y: frame.bottom },
+            ],
+          }),
+    });
+  });
 }
 
 function drawLogo(prims: Primitive[], logo: TitleBlockLogo, at: Vec2, fonts: Record<FontKey, TitleBlockFont>): void {
@@ -896,6 +949,7 @@ export function buildTitleBlockPreviewScene(def: TitleBlockDefinition, sample: T
     details: [],
     schedule: [],
     fonts: drawn.fonts,
+    ...(drawn.images.length > 0 ? { images: [...drawn.images] } : {}),
     ...(drawn.codeSlot ? { codeSlot: drawn.codeSlot } : {}),
   };
 }

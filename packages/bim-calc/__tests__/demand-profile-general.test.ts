@@ -274,3 +274,27 @@ describe("overriding an adder", () => {
     expect(() => overrideDemandProfile(base, { ...change, overrides: [{ line: "a", factor: 0.5, reason: "x" }] })).toThrow("give the override a rule, not a factor");
   });
 });
+
+it("inherits an inventory hold without dropping flow evidence or bypassing unit checks (#1330)", () => {
+  const inventory = { ...water, inventoryOnly: true };
+  const profile = overrideDemandProfile(inventory, { id: "survey", label: "Survey", version: "1", overrides: [], inventoryOnly: false });
+  const inputs = { loads: [load("sink", 2, 5)] };
+  expect(evaluateDemandProfile(profile, inputs)).toMatchObject({
+    connected: 10, demand: 8, demandUnit: { unit: "gpm" }, sizing: null,
+    sizingHold: { code: "inventory_only", profile: "survey" },
+  });
+  expect(evaluateDemandProfile(water, inputs).sizing).toBe(8);
+  expect(validateDemandProfile({ ...inventory, demandUnit: { kind: "flow_liquid", unit: "VA" } })).toContain("the demand unit: VA is not a unit of flow_liquid");
+  expect(validateDemandProfile({ ...inventory, inventoryOnly: "true" as never }).join(" ")).toContain("inventoryOnly");
+});
+
+it("reports an excessively deep override even in a very wide rule list", () => {
+  let nested: DemandRule = { kind: "full" };
+  for (let i = 0; i < 5; i++) nested = { kind: "larger_of", rules: [nested, { kind: "full" }] };
+  const rules = Array<DemandRule>(150_000).fill({ kind: "full" });
+  rules[0] = nested;
+  expect(() => overrideDemandProfile(power({ kind: "full" }), {
+    id: "wide", label: "Wide", version: "1",
+    overrides: [{ line: "a", rule: { kind: "larger_of", rules }, reason: "Test criteria" }],
+  })).toThrow(/rules nest more than 4 deep/);
+});

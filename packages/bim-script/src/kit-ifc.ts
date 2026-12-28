@@ -1,0 +1,465 @@
+import { asElementId, checkImportedObject, fittingInsulationShell, readonlyElementValues, hostedOpenings, hostVoidsOf, keptProperty, keptQuantitiesHold, keptSetsOf, meshFileBodies, meshFileBodyOf, meshFileInfoOf, importLevelSource, roomBody, type BimElement, type IfcKeptSet, type IfcKeptValue, type ImportDecision, type MeshFileBounds } from "@permitzip/bim-kernel";
+import { ExportTargetError, exportReportOf, exportTargets, type ExportClassCoverage, type ExportSkippedKind } from "@permitzip/bim-kernel/formats";
+import { ScriptRunError, type ScriptContext } from "./context";
+import { globalIdOf, readFlex, readRunFittings, type IfcFlexRead, type IfcRunFittingsRead } from "./ifc-reads";
+import { ScriptReadError, sliceHoldsAll } from "./slice";
+import { onCompleteWorking, onWorking, sliceOf } from "./working";
+import { assertKnownOptions, knownOptionKeys } from "./option-keys";
+
+export interface IfcProfileRunRead {
+  readonly runId: string;
+  readonly ifcGlobalId: string | null;
+  readonly systemId: string;
+  readonly widthMm: number;
+  readonly heightMm: number;
+  readonly openWallMm: number | null;
+  readonly start: { readonly x: number; readonly y: number; readonly z: number };
+  readonly end: { readonly x: number; readonly y: number; readonly z: number };
+}
+
+export type { IfcFlexRead, IfcRunFitting, IfcRunFittingsRead } from "./ifc-reads";
+
+/**
+ * Reads of the data an imported element kept from its IFC file: every property set and quantity set the file gave it
+ * (its type's merged under its own), with lists, ranges, choices, tables and quantities as the file wrote them. An
+ * element that came in from a file keeps them when it converts to a native element; one drawn here has none.
+ */
+
+/** What an element kept from the file it was imported from, as `ifc.keptSets` reads it. */
+export interface IfcKeptSetsRead {
+  readonly elementId: string;
+  /** The GlobalId it had in the file; null for an element that didn't come from one. */
+  readonly ifcGlobalId: string | null;
+  /**
+   * True while the element is as it landed with the same openings in it, so its kept quantity sets still describe
+   * it, whatever group, phase or construction stage it is in; false once it was edited or had a door or window added or taken out (an IFC export then leaves out its
+   * quantity sets and the lengths, areas and volumes in its property sets). Its sets stay on it either way.
+   */
+  readonly quantitiesCurrent: boolean;
+  readonly sets: readonly IfcKeptSet[];
+}
+
+/** A part whose shape is a mesh kept from its IFC file, as `ifc.mesh` reads it. */
+export interface IfcMeshRead {
+  readonly elementId: string;
+  /** The part type that names the mesh file (the part's type, or the type itself when read by its id). */
+  readonly typeId: string;
+  /** The `mesh_file` record's id, and the file's content digest (`sha384:<hex>`): the file is kept beside the model under it. */
+  readonly fileId: string;
+  readonly digest: string;
+  readonly format: "mbmesh";
+  readonly bytes: number;
+  readonly vertices: number;
+  readonly triangles: number;
+  /** In the part's own frame, millimetres. */
+  readonly unit: "mm";
+  readonly bounds: MeshFileBounds;
+  /** Measured from the mesh: what it encloses (mm³) and its surface (mm²). */
+  readonly volumeMm3: number;
+  readonly areaMm2: number;
+  /** Whether this host has the file loaded, so the part draws; a part whose file isn't loaded draws nothing. */
+  readonly loaded: boolean;
+  /** Always false: the part can be moved, copied, deleted and scheduled, but its shape can't be edited. */
+  readonly shapeEditable: false;
+}
+
+/** One hole an imported wall or slab came in with, as `ifc.holes` reads it. */
+export interface IfcHole {
+  /** In a wall: the door, window or opening that cuts it, its kind and its GlobalId in the file (null: drawn here). */
+  readonly elementId?: string;
+  readonly openingType?: string;
+  readonly ifcGlobalId?: string | null;
+  /** In a wall: the hole along it from its start and above its base, mm. */
+  readonly from?: number;
+  readonly to?: number;
+  readonly bottom?: number;
+  readonly top?: number;
+  /** In a slab: the hole's corners in plan, mm, and its area, m². */
+  readonly corners?: readonly { readonly x: number; readonly y: number }[];
+  readonly areaM2?: number;
+}
+
+/** The holes in a wall or slab, as `ifc.holes` reads them. */
+export interface IfcHolesRead {
+  readonly hostId: string;
+  readonly kind: "wall" | "slab";
+  /** The host's GlobalId in the file it was imported from; null when it was drawn here. */
+  readonly ifcGlobalId: string | null;
+  readonly holes: readonly IfcHole[];
+}
+
+/** A room's body as `ifc.roomBody` reads it: what an IFC export sweeps its IfcSpace to. */
+export interface IfcRoomBodyRead {
+  readonly roomId: string;
+  /** Its floor above (negative: below) its level, mm. 0 when it sits on its level. */
+  readonly floorOffsetMm: number;
+  /**
+   * Floor to ceiling, mm, as the room states it (a room brought in from an IFC file keeps its body's). Null: not
+   * stated; an IFC export then sweeps it to the next storey, or to a display height it names in its report.
+   */
+  readonly heightMm: number | null;
+}
+
+function elementOf(ctx: ScriptContext, helper: string, elementId: string) {
+  if (typeof elementId !== "string" || !elementId) throw new ScriptRunError(`${helper} needs an element id.`);
+  return onWorking(ctx, helper, (model) => {
+    const el = model.elements[elementId];
+    if (!el || ("deleted" in el && el.deleted)) throw new ScriptRunError(`${helper}: there is no element ${elementId} in what this script reads. Read it (reads: { ids: ["${elementId}"] }) or check the id.`);
+    return el;
+  });
+}
+
+/** A fitting's insulation as an IFC export writes it, as `ifc.fittingInsulation` reads it. */
+export interface IfcFittingInsulationRead {
+  readonly elementId: string;
+  /** elbow, transition, tap, tee, wye, cap, offset or accessory. */
+  readonly fittingType: string;
+  /** Its library family (`duct.tap.conical`, `duct.elbow.radius`, …); null when it has none. */
+  readonly family: string | null;
+  /** A wrap outside the metal or a liner inside it, and how thick, mm. */
+  readonly insulation: { readonly kind: "wrap" | "liner"; readonly thicknessMm: number };
+  /** The closed shell the export writes around it; null when it keeps the thickness with no shape. */
+  readonly shell: "radius_elbow" | "conical_tap" | null;
+  /** Why it has no shell, as the export's warning for it ends; null when it has one. */
+  readonly reason: string | null;
+}
+
+/** What a person chose for an imported element where its IFC file was unclear, as `ifc.importChoices` reads it. */
+export interface IfcImportChoicesRead {
+  readonly elementId: string;
+  /** The GlobalId it had in the file; null for an element that didn't come from one. */
+  readonly ifcGlobalId: string | null;
+  /**
+   * Each choice: `pipe_material` (the product chosen for a material word the model didn't know, `fileMaterial`
+   * null when the file named none) or `pipe_size` (a listed size reviewed for a pipe the file draws at its nominal
+   * size: `drawnMm` across in the file, `outsideMm` now). Empty when it came in as the file says.
+   */
+  readonly choices: readonly ImportDecision[];
+}
+
+/** What an IFC export of the whole model would write, skip and say, as `ifc.exportReport` reads it from the writer itself. */
+export interface IfcExportReportRead {
+  /** The model revision read (with this script's own edits so far). */
+  readonly revision: number;
+  /** The file's schema ("IFC4X3_ADD2"). */
+  readonly schema: string;
+  /** The export's own one-line summary, as the export answer gives it. */
+  readonly summary: string;
+  /** The same counts the export answer gives: elements, openings, storeys, spaces, property and quantity sets… */
+  readonly counts: Readonly<Record<string, number>>;
+  /** What the file would hold by IFC entity name ("IfcWall": 12). */
+  readonly byEntity: Readonly<Record<string, number>>;
+  /** What stays out of the file, by kind: how many and why. */
+  readonly skipped: readonly ExportSkippedKind[];
+  /**
+   * By IFC class: building elements written as that class, and how many carry a property set or a quantity set of
+   * their own (sets on their type aren't counted).
+   */
+  readonly coverage: Readonly<Record<string, ExportClassCoverage>>;
+  /** The writer's own words, unchanged: proxies, adjusted predefined types, left-out records. */
+  readonly warnings: readonly string[];
+  /** What the writer leaves out by design, which isn't a warning. */
+  readonly notes: readonly string[];
+}
+
+/**
+ * What an IFC file says of one object, as `ifc.importChecks` compares it. Leave out (or null) anything the file
+ * doesn't say unambiguously: that check is then `unread`, never guessed.
+ */
+export interface IfcImportFileReads {
+  /** Its IFC entity, as the file writes it ("IfcWall", "IfcSlab", "IfcDuctSegment"). */
+  readonly entity?: string | null;
+  /** The GlobalId of the storey that one explicit containment relationship puts it in; not one reached through a parent or a space. */
+  readonly storeyId?: string | null;
+  /** The GlobalId of the one distribution system the file assigns it to directly. */
+  readonly systemId?: string | null;
+  /** A plain flat slab's bottom, mm, in the model's coordinates (the same frame as its level elevations). */
+  readonly slabBottomMm?: number | null;
+  /** A plain flat slab's thickness, mm. */
+  readonly slabThicknessMm?: number | null;
+}
+
+/** One comparison `ifc.importChecks` makes between the file and the landed record. */
+export interface IfcImportCheck {
+  /** `class` and `storey` for every object, `system` for a pipe or duct run or fitting, `slab_bottom` and `slab_thickness` for a slab. */
+  readonly field: "class" | "storey" | "system" | "slab_bottom" | "slab_thickness";
+  readonly label: string;
+  /**
+   * `preserved`: the record keeps the file's value. `changed`: it has another. `unread`: the file didn't say it
+   * unambiguously, so nothing is concluded. `not_carried`: the file says it, the record doesn't (a level matched to
+   * the storey by name or height only carries no storey).
+   */
+  readonly status: "preserved" | "changed" | "unread" | "not_carried";
+  /** The file's value: an IFC entity, a GlobalId, or a length in mm. Null when unread. */
+  readonly file: string | number | null;
+  /** The landed record's value, in the same form. Null when it carries none. */
+  readonly landed: string | number | null;
+  /** Where the file's value comes from, in words. */
+  readonly sourceField: string;
+}
+
+/** What `ifc.importChecks` reads of one imported element. */
+export interface IfcImportChecksRead {
+  readonly elementId: string;
+  /** Its GlobalId in the file it came from. */
+  readonly ifcGlobalId: string;
+  readonly checks: readonly IfcImportCheck[];
+}
+
+const IMPORT_READ_KEYS = knownOptionKeys<IfcImportFileReads>({ entity: true, storeyId: true, systemId: true, slabBottomMm: true, slabThicknessMm: true });
+
+export const ifc = {
+  /**
+   * What an IFC export of the whole model would write: its schema, counts, entities by name, what it leaves out and
+   * why, which IFC classes carry their own property and quantity sets, and the writer's warnings and notes. It runs
+   * the same writer as documents.exportModel(ctx, { format: "ifc" }) on the model as this script has it now (its own
+   * edits included), drops the file and keeps the report. Writes no file and makes no edit. Needs reads: { all: true }.
+   * It walks the whole model like an export does, so call it once and keep the result.
+   */
+  exportReport(ctx: ScriptContext): IfcExportReportRead {
+    return onCompleteWorking(ctx, "ifc.exportReport", (model) => {
+      const slice = sliceOf(ctx);
+      if (slice?.exportMeshLimit) throw new ScriptRunError("The model's imported meshes exceed this script runner's memory allowance for an accurate report. Read the host's IFC export report instead.");
+      const writer = exportTargets().find((d) => d.id === "ifc");
+      if (!writer?.report) throw new ScriptRunError('ifc.exportReport: this host has no IFC writer that can report what it would write. documents.exportModel(ctx, { format: "ifc" }) still asks the host for the file.');
+      let row;
+      try {
+        row = exportReportOf("ifc", {
+          model,
+          project: { id: slice?.exportProjectId ?? (model.modelId || "model"), name: model.modelId || "Building Model" },
+          // A report has no file, so no time stamp is written; writers never read a clock.
+          timeStamp: "1970-01-01T00:00:00.000Z",
+          scope: { kind: "model" },
+        }, slice?.exportUnavailableSurfaces);
+      } catch (err) {
+        if (err instanceof ExportTargetError) throw new ScriptRunError(`ifc.exportReport: ${err.message}`);
+        throw err;
+      }
+      return {
+        revision: row.revision,
+        schema: row.schema ?? "",
+        summary: row.summary,
+        counts: row.counts,
+        byEntity: row.byEntity ?? {},
+        skipped: row.skipped ?? [],
+        coverage: row.coverage ?? {},
+        warnings: row.warnings,
+        notes: row.notes ?? [],
+      };
+    }, "ifc.exportReport reads the whole model, as an IFC export writes it: set reads: { all: true } and run the script again.");
+  },
+
+
+  /**
+   * What the person chose at import for an element where its IFC file was unclear; or, with no id, every element
+   * this script reads that came in by such a choice. Choosing happens in the app's import (Propose changes), never
+   * in a script. Reads the model only.
+   */
+  importChoices(ctx: ScriptContext, elementId?: string): readonly IfcImportChoicesRead[] {
+    const read = (el: BimElement): IfcImportChoicesRead => {
+      const provenance = "provenance" in el ? el.provenance : undefined;
+      const globalId = provenance?.ifcGlobalId;
+      return { elementId: el.id, ifcGlobalId: typeof globalId === "string" ? globalId : null, choices: provenance?.importChoices?.map((choice) => ({ ...choice })) ?? [] };
+    };
+    if (elementId !== undefined) return [read(elementOf(ctx, "ifc.importChoices", elementId))];
+    return onWorking(ctx, "ifc.importChoices", (model) => readonlyElementValues(model.elements)
+      .filter((el) => !("deleted" in el && el.deleted) && "provenance" in el && el.provenance?.importChoices?.length)
+      .map(read)
+      .sort((a, b) => a.elementId.localeCompare(b.elementId)));
+  },
+
+  /** Every property and quantity set the element kept from its IFC file; none for an element drawn here. Reads the model only. */
+  keptSets(ctx: ScriptContext, elementId: string): IfcKeptSetsRead {
+    const el = elementOf(ctx, "ifc.keptSets", elementId);
+    const sets = onWorking(ctx, "ifc.keptSets", (model) => keptSetsOf(el, model.elements));
+    const globalId = "provenance" in el ? el.provenance?.ifcGlobalId : undefined;
+    const current = sets.length > 0 && onWorking(ctx, "ifc.keptSets", (model) => keptQuantitiesHold(el, model.elements));
+    return { elementId, ifcGlobalId: typeof globalId === "string" ? globalId : null, quantitiesCurrent: current, sets };
+  },
+
+  /** One kept property or quantity by set and name, as the file wrote it, or null when the element kept none of that name. Reads the model only. */
+  keptValue(ctx: ScriptContext, elementId: string, set: string, name: string): IfcKeptValue | null {
+    if (typeof set !== "string" || typeof name !== "string") throw new ScriptRunError("ifc.keptValue needs a set name and a property name: ifc.keptValue(ctx, id, \"Pset_WallCommon\", \"FireRating\").");
+    const el = elementOf(ctx, "ifc.keptValue", elementId);
+    return keptProperty(onWorking(ctx, "ifc.keptValue", (model) => keptSetsOf(el, model.elements)), set, name)?.value ?? null;
+  },
+
+  /**
+   * The mesh file a part (or part type) takes its shape from, when it came in from an IFC file as a free-form mesh:
+   * its digest, counts, box, volume and area, and whether it is loaded here. Null for any other element. Reads the
+   * model only.
+   */
+  mesh(ctx: ScriptContext, elementId: string): IfcMeshRead | null {
+    const el = elementOf(ctx, "ifc.mesh", elementId);
+    return onWorking(ctx, "ifc.mesh", (model) => {
+      const type = el.kind === "part_type" ? el : el.kind === "part" ? model.elements[el.typeId] : undefined;
+      if (!type || type.kind !== "part_type") return null;
+      const body = meshFileBodyOf(type.definition);
+      if (!body) return null;
+      const info = meshFileInfoOf(model.elements[body.fileId]);
+      if (!info || info.digest !== body.contentHash) return null;
+      return {
+        elementId, typeId: type.id, fileId: body.fileId, digest: info.digest, format: info.format, bytes: info.bytes,
+        vertices: info.vertices, triangles: info.triangles, unit: info.unit, bounds: info.bounds,
+        volumeMm3: info.volumeMm3, areaMm2: info.areaMm2, loaded: meshFileBodies.has(model.modelId, info.digest), shapeEditable: false,
+      };
+    });
+  },
+
+  /**
+   * The holes in a wall or a slab, each with where it came from: a wall's doors, windows and openings (an imported
+   * opening nothing fills is a plain `opening` with the GlobalId of the file's opening element), each hole along the
+   * wall and above its base; a slab's holes as corners in plan. Reads the model only.
+   */
+  holes(ctx: ScriptContext, hostId: string): IfcHolesRead {
+    const el = elementOf(ctx, "ifc.holes", hostId);
+    const r = (n: number) => Math.round(n * 10) / 10;
+    if (el.kind === "slab") {
+      const rings = el.placement?.kind === "area" ? el.placement.holes ?? [] : [];
+      return { hostId, kind: "slab", ifcGlobalId: globalIdOf(el), holes: rings.map((ring) => ({ corners: ring.map((q) => ({ x: q.x, y: q.y })), areaM2: Math.round(Math.abs(ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length] ?? p; return sum + p.x * q.y - q.x * p.y; }, 0) / 2) / 1e4) / 100 })) };
+    }
+    if (el.kind !== "wall") throw new ScriptRunError(`ifc.holes reads a wall or a slab; ${hostId} is a ${el.kind}.`);
+    const slice = sliceOf(ctx);
+    if (slice && !sliceHoldsAll(slice, "opening")) {
+      throw new ScriptReadError('To list all openings in a wall with ifc.holes, include "opening" in reads.kinds or set reads.all to true.');
+    }
+    return onWorking(ctx, "ifc.holes", (model) => {
+      const voids = hostVoidsOf(model.elements, hostId);
+      const holes = hostedOpenings(model.elements, asElementId(hostId)).flatMap((o): IfcHole[] => {
+        const profile = voids.find((v) => v.elementId === o.id)?.profile;
+        if (!profile || o.kind !== "opening") return [];
+        const xs = profile.map((q) => q.x), ys = profile.map((q) => q.y);
+        return [{ elementId: o.id, openingType: o.openingType, ifcGlobalId: globalIdOf(o), from: r(Math.min(...xs)), to: r(Math.max(...xs)), bottom: r(Math.min(...ys)), top: r(Math.max(...ys)) }];
+      });
+      return { hostId, kind: "wall", ifcGlobalId: globalIdOf(el), holes: holes.sort((a, b) => (a.from ?? 0) - (b.from ?? 0)) };
+    });
+  },
+
+  /**
+   * The fittings on a pipe or duct run: the ones at its start and end (an elbow, transition or cap) and the branches
+   * on it (a tap, tee or wye), each with its kind, its GlobalId when it came from an IFC file, where it is, and a
+   * branch's place along the run and across the face it leaves through. Include `run_fitting` in `reads.kinds`.
+   * Reads the model only.
+   */
+  fittings(ctx: ScriptContext, runId: string): IfcRunFittingsRead {
+    const run = elementOf(ctx, "ifc.fittings", runId);
+    if (run.kind !== "run_segment") throw new ScriptRunError(`ifc.fittings reads a pipe or duct run; ${runId} is a ${run.kind}.`);
+    const slice = sliceOf(ctx);
+    if (slice && !sliceHoldsAll(slice, "run_fitting")) {
+      throw new ScriptReadError('To list the fittings on a run with ifc.fittings, include "run_fitting" in reads.kinds or set reads.all to true.');
+    }
+    return onWorking(ctx, "ifc.fittings", (model) => readRunFittings(model, run));
+  },
+
+  /**
+   * How an IFC export writes a fitting's insulation: a closed shell around a smooth radius duct elbow, or around a
+   * conical tap that seats on a flat face of a bare rectangular trunk; otherwise its thickness and material with no
+   * shape, and `reason` says why in the words the export's warning for that fitting ends with. With no id, every
+   * insulated fitting this script reads, by id; a bare fitting (no wrap or liner) reads as an empty list. Include
+   * `run_fitting` and `run_segment` in `reads.kinds`: a fitting's shell depends on the runs it joins. Reads the model only.
+   */
+  fittingInsulation(ctx: ScriptContext, fittingId?: string): readonly IfcFittingInsulationRead[] {
+    const slice = sliceOf(ctx);
+    if (slice && !(sliceHoldsAll(slice, "run_fitting") && sliceHoldsAll(slice, "run_segment"))) {
+      throw new ScriptReadError('To read fitting insulation with ifc.fittingInsulation, include "run_fitting" and "run_segment" in reads.kinds or set reads.all to true: a fitting\'s shell depends on the runs it joins.');
+    }
+    if (fittingId !== undefined) {
+      const el = elementOf(ctx, "ifc.fittingInsulation", fittingId);
+      if (el.kind !== "run_fitting") throw new ScriptRunError(`ifc.fittingInsulation reads a pipe or duct fitting; ${fittingId} is a ${el.kind}.`);
+    }
+    return onWorking(ctx, "ifc.fittingInsulation", (model) => (fittingId === undefined ? readonlyElementValues(model.elements) : [model.elements[fittingId]])
+      .flatMap((el): IfcFittingInsulationRead[] => {
+        if (el?.kind !== "run_fitting" || ("deleted" in el && el.deleted) || !el.insulation) return [];
+        const shell = fittingInsulationShell(model.elements, el);
+        if (!shell) return [];
+        return [{
+          elementId: el.id, fittingType: el.fittingType, family: el.family ?? null,
+          insulation: { kind: el.insulation.kind, thicknessMm: el.insulation.thicknessMm },
+          shell: shell.shape, reason: shell.reason,
+        }];
+      })
+      .sort((a, b) => a.elementId.localeCompare(b.elementId)));
+  },
+
+  /**
+   * A flex duct's centreline: its start, every sample along its curve and its end (mm, z from its level), its size,
+   * its length along the curve, its GlobalId when it came from an IFC file, and what each end joins. An IFC export
+   * writes these points as the flex's Axis beside its tube, and an import rebuilds the flex from them. Null for a rigid
+   * run. Reads the model only.
+   */
+  flex(ctx: ScriptContext, runId: string): IfcFlexRead | null {
+    const run = elementOf(ctx, "ifc.flex", runId);
+    if (run.kind !== "run_segment") throw new ScriptRunError(`ifc.flex reads a duct run; ${runId} is a ${run.kind}.`);
+    return readFlex(run);
+  },
+
+  /** Read a native rectangular profile's section and full axis in mm, including the part trimmed at a bend. */
+  profileRun(ctx: ScriptContext, runId: string): IfcProfileRunRead | null {
+    const run = elementOf(ctx, "ifc.profileRun", runId);
+    if (run.kind !== "run_segment" || run.domain !== "profile" || run.size.shape !== "rect") return null;
+    return {
+      runId, ifcGlobalId: globalIdOf(run), systemId: run.systemId,
+      widthMm: run.size.width, heightMm: run.size.height, openWallMm: run.size.openWallMm ?? null,
+      start: { ...run.start }, end: { ...run.end },
+    };
+  },
+
+  /**
+   * Whether an element brought in from an IFC file kept what the file says of it: its IFC class (against the IFC
+   * entity its landed class is registered to), its storey (only a level made from or synced to that storey carries
+   * one), its distribution system (a run or fitting, against a system that came from the same file version) and a
+   * plain flat slab's bottom and thickness. Each check is `preserved`, `changed`, `unread` or `not_carried`. `file`
+   * holds what the file says, as the import report reads it; leave out what it doesn't say unambiguously. This
+   * compares one record with values you state; it is not a whole-file fidelity check. Reads the model only.
+   */
+  importChecks(ctx: ScriptContext, elementId: string, file: IfcImportFileReads): IfcImportChecksRead {
+    const el = elementOf(ctx, "ifc.importChecks", elementId);
+    if (!file || typeof file !== "object" || Array.isArray(file)) throw new ScriptRunError("ifc.importChecks needs what the file says of the element, such as { entity: \"IfcWall\" }.");
+    assertKnownOptions(file, IMPORT_READ_KEYS, "ifc.importChecks file");
+    const text = (key: "entity" | "storeyId" | "systemId") => {
+      const v = file[key];
+      if (v !== undefined && v !== null && typeof v !== "string") throw new ScriptRunError(`ifc.importChecks: file.${key} must be a string or null.`);
+      return v ?? null;
+    };
+    const mm = (key: "slabBottomMm" | "slabThicknessMm") => {
+      const v = file[key];
+      if (v !== undefined && v !== null && (typeof v !== "number" || !Number.isFinite(v))) throw new ScriptRunError(`ifc.importChecks: file.${key} must be a number of mm or null.`);
+      return v ?? null;
+    };
+    const reads = { entity: text("entity"), storeyId: text("storeyId"), systemId: text("systemId"), slabBottomMm: mm("slabBottomMm"), slabThicknessMm: mm("slabThicknessMm") };
+    const ifcGlobalId = globalIdOf(el);
+    if (!ifcGlobalId) throw new ScriptRunError(`ifc.importChecks compares an element brought in from an IFC file; ${elementId} was drawn here.`);
+    return onWorking(ctx, "ifc.importChecks", (model) => {
+      // A record the slice left out would read as "not carried". Refuse instead of concluding.
+      const slice = sliceOf(ctx);
+      if (slice) {
+        const source = importLevelSource(model.elements, el);
+        if (source.kind === "missing-host" && !sliceHoldsAll(slice, "wall")) {
+          throw new ScriptReadError(`To check the storey with ifc.importChecks, read the host wall ${source.hostId} too.`);
+        }
+        // A name is unique only if we can see every level. An explicit ID needs just that level.
+        if (!sliceHoldsAll(slice, "level") && (source.kind !== "id" || model.elements[source.id]?.kind !== "level")) {
+          throw new ScriptReadError('To check the storey with ifc.importChecks, set reads.levels to true and run without a level or zone filter.');
+        }
+      }
+      const systemId = (el.kind === "run_segment" || el.kind === "run_fitting") ? el.systemId : undefined;
+      if (systemId && !model.elements[systemId]) {
+        throw new ScriptReadError(`To check the system with ifc.importChecks, read ${systemId} too (reads: { ids: ["${elementId}", "${systemId}"] }).`);
+      }
+      const value = (v: { readonly value: string | number | boolean } | null) => (v === null || typeof v.value === "boolean" ? null : v.value);
+      const checks = (checkImportedObject(reads, el, model) ?? []).map((c): IfcImportCheck => ({
+        field: c.field, label: c.label, status: c.outcome === "not-carried" ? "not_carried" : c.outcome,
+        file: value(c.sourceValue), landed: value(c.branchValue), sourceField: c.sourceField,
+      }));
+      return { elementId, ifcGlobalId, checks };
+    });
+  },
+
+  /** A room's floor offset from its level and its stated height: the body an IFC export writes for it. Reads the model only. */
+  roomBody(ctx: ScriptContext, roomId: string): IfcRoomBodyRead {
+    const el = elementOf(ctx, "ifc.roomBody", roomId);
+    if (el.kind !== "room") throw new ScriptRunError(`ifc.roomBody reads a room; ${roomId} is a ${el.kind}.`);
+    const body = roomBody(el);
+    return { roomId, floorOffsetMm: body.floorOffsetMm, heightMm: body.heightMm };
+  },
+};

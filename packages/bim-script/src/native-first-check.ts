@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { SCRIPT_KIT_MODULE, scriptSourceParts } from "@permitzip/bim-library";
 import type { ScriptOutput } from "./output";
 
 /**
@@ -53,15 +54,43 @@ function firstMatchingLine(lines: readonly string[], re: RegExp): number {
   return idx >= 0 ? idx + 1 : 1;
 }
 
+/** Only direct calls through a named kit import count. Keep source offsets for
+ * diagnostics and leave the title/command heuristics on the original text. */
+function aliasedNativeCalls(source: string): string {
+  if (!/\bas\b/.test(source)) return "";
+  const { code, strings } = scriptSourceParts(source);
+  const aliases = new Map<string, string>();
+  for (const match of code.matchAll(/\bimport\s*\{([^{}]*)\}\s*from\s*["']/g)) {
+    if (strings.get(match.index + match[0].length - 1) !== SCRIPT_KIT_MODULE) continue;
+    for (const item of (match[1] ?? "").split(",")) {
+      const binding = /^\s*(documents|cost)\s+as\s+([\w$]+)\s*$/.exec(item);
+      if (binding?.[1] && binding[2]) aliases.set(binding[2], binding[1]);
+    }
+  }
+  if (!aliases.size) return "";
+  const calls: string[] = [];
+  for (const call of code.matchAll(/(?<![.\w$])([a-zA-Z_$][\w$]*)\s*\.\s*([\w$]+)\s*\(/g)) {
+    const namespace = aliases.get(call[1] ?? "");
+    if (!namespace) continue;
+    // Comments are blanked by scriptSourceParts. A dot still qualifies the
+    // name across whitespace, comments or newlines (object. /*...*/ d).
+    let previous = call.index - 1;
+    while (previous >= 0 && /\s/.test(code.charAt(previous))) previous--;
+    if (code[previous] !== ".") calls.push(`${namespace}.${call[2]}(`);
+  }
+  return calls.join("\n");
+}
+
 /** Static source-level native-first advisory warnings (runs nothing). */
 export function nativeFirstSourceWarnings(source: string): NativeFirstWarning[] {
   const out: NativeFirstWarning[] = [];
   const lines = source.split("\n");
   const codeOnly = lines.filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
 
+  const nativeCalls = aliasedNativeCalls(source);
   const hasElecComponent = ELEC_DETAIL_COMPONENT_RE.test(codeOnly);
   const hasDetailSchematic =
-    !NATIVE_DIAGRAM_SOURCE_RE.test(codeOnly) &&
+    !NATIVE_DIAGRAM_SOURCE_RE.test(codeOnly) && !NATIVE_DIAGRAM_SOURCE_RE.test(nativeCalls) &&
     DETAIL_VIEW_SOURCE_RE.test(codeOnly) &&
     SCHEMATIC_KEYWORD_RE.test(codeOnly) &&
     DRAFTING_PRIMITIVE_SOURCE_RE.test(codeOnly);
@@ -78,7 +107,9 @@ export function nativeFirstSourceWarnings(source: string): NativeFirstWarning[] 
     });
   }
 
-  if (!NATIVE_SCHEDULE_SOURCE_RE.test(codeOnly) && TABLE_KEYWORD_RE.test(codeOnly)) {
+  // An incidental legend/schedule reference alongside repeated linework is insufficient.
+  const hasLabels = /\b(?:drafting\.(?:text|note)|documents\.note)\s*\(|type\s*:\s*["']create_text_note["']|shape\s*:\s*["']text["']/.test(codeOnly);
+  if (hasLabels && !NATIVE_SCHEDULE_SOURCE_RE.test(codeOnly) && !NATIVE_SCHEDULE_SOURCE_RE.test(nativeCalls) && TABLE_KEYWORD_RE.test(codeOnly)) {
     const primitiveMatches = codeOnly.match(
       /\bdrafting\.(?:line|rect|polyline|chain|text|note)\s*\(|\bdocuments\.note\s*\(|type\s*:\s*["'](?:add_drawing_item|create_text_note)["']/g,
     );
@@ -143,21 +174,38 @@ function countAlignedTextCells(positions: readonly Point2[]): number {
   const span = Math.max(maxX - minX, maxY - minY, 1);
   const tol = Math.max(2, Math.min(25, span * 0.005));
 
-  let aligned = 0;
-  for (let i = 0; i < positions.length; i += 1) {
-    const p = positions[i];
-    if (!p) continue;
-    let sameCol = 0;
-    let sameRow = 0;
-    for (let j = 0; j < positions.length; j += 1) {
-      if (i === j) continue;
-      const q = positions[j];
-      if (!q) continue;
-      if (Math.abs(p.x - q.x) <= tol) sameCol += 1;
-      if (Math.abs(p.y - q.y) <= tol) sameRow += 1;
+  if (maxX - minX <= tol || maxY - minY <= tol) return 0;
+  // Search a sliding band on each axis. A neighbour in a row must lie
+  // in a different column, so duplicate labels cannot supply both peers.
+  const peers = (axis: keyof Point2, other: keyof Point2) => {
+    const sorted = [...positions].sort((a, b) => a[axis] - b[axis]);
+    const found = new Set<Point2>();
+    // Track the two extremes on the other axis without scanning every pair.
+    for (const sign of [1, -1]) {
+      const queue: Point2[] = [];
+      let start = 0, end = 0;
+      for (const p of sorted) {
+        let next = sorted[end];
+        while (next && next[axis] - p[axis] <= tol) {
+          let last = queue.at(-1);
+          while (queue.length > start && last && sign * (next[other] - last[other]) >= 0) {
+            queue.pop();
+            last = queue.at(-1);
+          }
+          queue.push(next);
+          next = sorted[++end];
+        }
+        let far = queue[start];
+        while (far && p[axis] - far[axis] > tol) far = queue[++start];
+        if (far && Math.abs(far[other] - p[other]) > tol) found.add(p);
+      }
     }
-    if (sameCol >= 1 && sameRow >= 1) aligned += 1;
-  }
+    return found;
+  };
+  const columns = peers("x", "y");
+  const rows = peers("y", "x");
+  let aligned = 0;
+  for (const point of columns) if (rows.has(point)) aligned++;
   return aligned;
 }
 
@@ -253,9 +301,12 @@ export function nativeFirstOutputWarnings(output: ScriptOutput): NativeFirstWarn
     }
 
     if (!warnedTable && !hasNativeScheduleOrBlock) {
-      const hasGridTable = stats.gridLineOrRectCount >= 6 && stats.textPositions.length >= 6;
-      const hasAlignedCells = countAlignedTextCells(stats.textPositions) >= 12;
-      if (hasGridTable || hasAlignedCells) {
+      // Parallel lines with a single row of labels also occur in parking and equipment plans.
+      // A named schedule can have just one column. Otherwise look for both rows and columns.
+      const cells = countAlignedTextCells(stats.textPositions);
+      const namedTable = TABLE_KEYWORD_RE.test(detailViewNames.get(ownerId) ?? "");
+      const hasGridTable = stats.gridLineOrRectCount >= 6 && stats.textPositions.length >= 6 && (namedTable || cells >= 4);
+      if (hasGridTable || cells >= 12) {
         warnedTable = true;
         out.push({
           line: 0,

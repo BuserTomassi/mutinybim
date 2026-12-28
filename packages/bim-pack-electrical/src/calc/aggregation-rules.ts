@@ -17,7 +17,7 @@ let necRuleSetRows: readonly ElectricalRules[] | null = null;
  *
  * Each edition comes first under its plain id, then once per lighting
  * occupancy ("nec-2023-dwelling"), then the optional dwelling method
- * ("nec-2023-dwelling-optional", unverified until licensed review, #1098).
+ * ("nec-2023-dwelling-optional", unverified against the code book, #1098).
  */
 export function necRuleSets(): readonly ElectricalRules[] {
   necRuleSetRows ??= [
@@ -238,7 +238,10 @@ function profileDemand(nec: NecEdition, profile: DemandProfile, input: DemandInp
     // demand silently (its default, or nothing, in its place), so the method
     // is refused in words. With no name to go by, a profile that reads facts
     // can't tell it isn't one of them. Anything else stays a note.
-    const refused = own.problems.filter((_, i) => (own.unread[i] === "" ? declared.size > 0 : declared.has(own.unread[i]!)));
+    const refused = own.problems.filter((_, i) => {
+      const name = own.unread[i];
+      return name === "" ? declared.size > 0 : name !== undefined && declared.has(name);
+    });
     if (refused.length > 0) throw new DemandProfileError(`${input.node}'s demand facts can't be read: ${refused.join("; ")}. Fix ${NODE_DEMAND_FACTS_KEY} on ${input.node}.`);
     for (const problem of own.problems) ownNotes.push(`${input.node}'s demand facts: ${problem}, so it is not used.`);
     for (const [name, value] of Object.entries(own.facts)) {
@@ -263,7 +266,7 @@ function profileDemand(nec: NecEdition, profile: DemandProfile, input: DemandInp
   const lines: DemandLine[] = out.rows.map((r) => ({ key: r.key, label: r.label, units: r.units, connectedVa: r.connected, demandVa: r.demand, factor: r.factor, basis: r.basis, cite: r.cite.map((c) => c.text) }));
   const adder = profile.lines.find((l) => l.kind === "largest_adder");
   const motor = adder ? out.rows.find((r) => r.key === adder.key) : undefined;
-  const sizingA = ampsFromVa(q(out.sizing, "VA"), q(input.system.lineToLine, "V"), input.system.phases);
+  const sizingA = out.sizing === null ? null : ampsFromVa(q(out.sizing, "VA"), q(input.system.lineToLine, "V"), input.system.phases);
   return {
     lines,
     ...(areaBasis ? { areaBasis } : {}),
@@ -271,8 +274,9 @@ function profileDemand(nec: NecEdition, profile: DemandProfile, input: DemandInp
     demandVa: out.demand,
     continuousVa: out.continuous,
     sizingVa: out.sizing,
+    ...(out.sizingHold ? { sizingHold: out.sizingHold } : {}),
     largestMotor: motor && adder && adder.kind === "largest_adder" && adder.factor > 0 ? { label: motor.basis, va: motor.demand / adder.factor, adderVa: motor.demand } : null,
-    minimumDeviceA: out.sizing > 0 ? nextStandardRating(nec, sizingA) : null,
+    minimumDeviceA: sizingA !== null && sizingA > 0 ? nextStandardRating(nec, sizingA) : null,
     notes: [...out.facts.map((f) => `${f.label}: ${f.value} ${f.unit}${f.given ? (fromNode.has(f.name) ? ` (set on ${input.node})` : "") : " (the profile's default)"}.`), ...ownNotes, ...out.notes],
   };
 }

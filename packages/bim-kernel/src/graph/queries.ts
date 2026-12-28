@@ -1,4 +1,4 @@
-import { canonicalJson } from "../canonical";
+import { instancesOfChangedPartTypes } from "../elements/types";
 import { jurisdictionWords, parseJurisdiction } from "../jurisdiction";
 import { currentStageIdOf } from "../lifecycle/current";
 import { withModelStatePacks } from "../packs/scope";
@@ -460,18 +460,7 @@ export function dependsOn(model: ModelState, target: DependsOnTarget, options: G
  * the type edit too (#275). Re-saving a type unchanged reaches none.
  */
 export function partsOfChangedTypes(before: ModelState, after: ModelState, ids: readonly string[]): string[] {
-  const changed = new Set<string>();
-  for (const id of ids) {
-    const was = before.elements[id];
-    if (was?.kind !== "part_type") continue;
-    const now = after.elements[id];
-    if (now?.kind === "part_type" && canonicalJson(now.definition) === canonicalJson(was.definition)) continue;
-    changed.add(id);
-  }
-  if (changed.size === 0) return [];
-  return elementsOfKind(before.elements, "part")
-    .filter((p) => changed.has(p.typeId))
-    .map((p) => p.id);
+  return instancesOfChangedPartTypes(before.elements, after.elements, ids).map((part) => part.id);
 }
 
 // ── decisionImpactsFor ─────────────────────────────────────────────────────
@@ -704,6 +693,8 @@ export interface StorybookIndexOptions {
   readonly includeEvidence?: boolean;
   /** Unresolved OCR claims only, as an explicit review queue. */
   readonly pendingEvidenceOnly?: boolean;
+  /** Skip this many chapters after filtering and sorting. Zero starts at the first. */
+  readonly offset?: number;
   /** Max entries to return (default `8`, hard ceiling `25`). */
   readonly limit?: number;
 }
@@ -811,14 +802,16 @@ export function storybookIndex(model: ModelState, options: StorybookIndexOptions
     return a.subjectId.localeCompare(b.subjectId) || a.key.localeCompare(b.key) || a.id.localeCompare(b.id);
   });
 
-  const shown = filtered.slice(0, limit);
+  const start = options.offset ?? 0;
+  const offset = Number.isSafeInteger(start) && start > 0 ? start : 0;
+  const shown = filtered.slice(offset, offset + limit);
   return {
     strictProvenance: model.settings.strictProvenance === true,
     activeCount,
     supersededCount,
     total: filtered.length,
     returned: shown.length,
-    more: Math.max(0, filtered.length - shown.length),
+    more: Math.max(0, filtered.length - offset - shown.length),
     entries: shown,
   };
 }

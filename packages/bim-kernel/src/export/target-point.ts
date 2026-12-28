@@ -1,11 +1,15 @@
+import { carryAnalysisStatusForProjection } from "../analysis/result-record";
 import { payloadDigest } from "../authorship/canonical";
-import { withoutPrivateNote } from "../graph/records";
+import { projectModelForAudience } from "../graph/audience-projection";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
-import { elementValues } from "../store";
-import type { BimElement, ElementId, ModelState } from "../types";
+import { shapeFileDigestsIn } from "../part-model/mesh-file";
+import { isPlaced } from "../placement/types";
+import { elementsOfKind, isLiveElement } from "../store";
+import type { ElementId, ModelState } from "../types";
 import type { MeshArtifactManifest } from "./mesh-manifest";
+import type { ExportRecordEvidence } from "./record-evidence";
 
 /**
  * Where a model is written out (contract 1.9.0, `kernel.export_target` v1):
@@ -41,6 +45,15 @@ export interface ExportTargetInput {
   readonly options?: Readonly<Record<string, unknown>>;
 }
 
+/** Records a writer left out of its file, one row per kind: how many, and why in words. */
+export interface ExportSkippedKind {
+  readonly kind: string;
+  /** The kind as a person reads it ("View"). */
+  readonly label: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
 export interface ExportTargetOutput {
   readonly bytes: Uint8Array;
   readonly fileName: string;
@@ -49,8 +62,39 @@ export interface ExportTargetOutput {
   readonly warnings: readonly string[];
   /** What it wrote, counted, for the artifact row. */
   readonly counts?: Readonly<Record<string, number>>;
+  /** Optional: what it wrote by the file's own entity names ("IfcWall": 12), so a reader can check `counts` against the file. */
+  readonly byEntity?: Readonly<Record<string, number>>;
   /** Present for built-in mesh targets, measured during that writer's own extraction. */
   readonly meshManifest?: MeshArtifactManifest;
+  /** Optional: records of the model the writer did not put in the file, by kind, with the reason. */
+  readonly skipped?: readonly ExportSkippedKind[];
+  /** Optional, writer-derived evidence of named source records in these bytes. */
+  readonly recordEvidence?: ExportRecordEvidence;
+}
+
+/** How many products of one class the file holds, and how many of them carry a property set or a quantity set of their own. */
+export interface ExportClassCoverage {
+  readonly elements: number;
+  readonly withPropertySet: number;
+  readonly withQuantitySet: number;
+}
+
+/**
+ * What a writer would put in its file, said without the file (`report` on a writer): the same summary, warnings,
+ * counts and skipped kinds as `write` gives, plus what only the report carries.
+ */
+export interface ExportTargetReportOutput {
+  readonly summary: string;
+  readonly warnings: readonly string[];
+  readonly counts?: Readonly<Record<string, number>>;
+  readonly byEntity?: Readonly<Record<string, number>>;
+  readonly skipped?: readonly ExportSkippedKind[];
+  /** The file's schema or version, when the format has one ("IFC4X3_ADD2"). */
+  readonly schema?: string;
+  /** Plain words about what the writer leaves out by design, which isn't a warning. */
+  readonly notes?: readonly string[];
+  /** By the file's own class names: products written, and how many carry their own property and quantity sets. */
+  readonly coverage?: Readonly<Record<string, ExportClassCoverage>>;
 }
 
 export interface ExportTargetDef<Out extends ExportTargetOutput = ExportTargetOutput> {
@@ -62,7 +106,17 @@ export interface ExportTargetDef<Out extends ExportTargetOutput = ExportTargetOu
   readonly mediaType: string;
   /** The scopes it can write; asked for another, `exportTo` refuses in words. */
   readonly scopes: readonly ExportScopeKind[];
+  /** Optional cheap check of chosen elements on the proposed shared model. Throw ExportTargetError to refuse.
+   * `project` is the ID of the one the host's writer will be given, when known: a writer whose IDs depend on it
+   * (IFC's generated GlobalIds) can then refuse a clash before approval (#2786).
+   * The writer must still validate the saved records when it builds the file. */
+  checkSelection?(input: Pick<ExportTargetInput, "model" | "scope"> & { readonly project?: Pick<ExportTargetInput["project"], "id"> }): void;
   write(input: ExportTargetInput): Out;
+  /**
+   * Optional: what `write` would put in the file for the same input, without the bytes. It must agree with `write`
+   * (same counts, warnings and skipped kinds). A script reads it through `exportReportOf`; nothing is stored.
+   */
+  report?(input: ExportTargetInput): ExportTargetReportOutput;
 }
 
 /** What a host stores beside the bytes: which writer, what was written, from which revision, and the digest. */
@@ -80,10 +134,17 @@ export interface ExportArtifactRow {
   readonly summary: string;
   readonly warnings: readonly string[];
   readonly counts: Readonly<Record<string, number>>;
+  /** What the writer wrote by the file's own entity names, when it says. */
+  readonly byEntity?: Readonly<Record<string, number>>;
   readonly meshManifest?: MeshArtifactManifest;
+  /** What the writer left out of the file and why, when it says. */
+  readonly skipped?: readonly ExportSkippedKind[];
+  readonly recordEvidence?: ExportRecordEvidence;
 }
 
-const builtins: ExportTargetDef[] = [];
+// PackSet caches combined rows by the builtin array identity. Lazy imports
+// must publish a new snapshot without changing any previously returned list.
+let builtins: readonly ExportTargetDef[] = [];
 
 /** A writer the core packages ship (IFC), registered by its package when it loads. Same rules as the import formats. */
 export function registerBuiltinExportTarget(def: ExportTargetDef): void {
@@ -91,7 +152,7 @@ export function registerBuiltinExportTarget(def: ExportTargetDef): void {
   if (had === def) return;
   if (had) throw new Error(`Export format "${def.id}" is already registered by another writer`);
   if (def.id.includes(".")) throw new Error(`Export format "${def.id}": a built-in writer's id is bare; an add-on contributes "<pack>.<name>" through EXPORT_TARGET_POINT`);
-  builtins.push(def);
+  builtins = Object.freeze([...builtins, def]);
 }
 
 export const EXPORT_TARGET_POINT = defineExtensionPoint<ExportTargetDef>({
@@ -111,6 +172,7 @@ export function exportTargetRowProblems(items: readonly ExportTargetDef[]): stri
     if (!/^[a-z]+\/[A-Za-z0-9.+-]+$/.test(d.mediaType)) out.push(`export format ${d.id}: "${d.mediaType}" isn't a media type`);
     if (d.scopes.length === 0) out.push(`export format ${d.id} writes no scope`);
     if (typeof d.write !== "function") out.push(`export format ${d.id} needs a write function`);
+    if (d.report !== undefined && typeof d.report !== "function") out.push(`export format ${d.id}: its report must be a function`);
   }
   return out;
 }
@@ -131,13 +193,11 @@ export interface ExportedArtifact {
   readonly row: ExportArtifactRow;
 }
 
-function modelForFileWriter(model: ModelState): ModelState {
-  let replacements: Record<string, BimElement> | undefined;
-  for (const element of elementValues(model.elements)) {
-    const shared = withoutPrivateNote(element);
-    if (shared !== element) (replacements ??= Object.create(null) as Record<string, BimElement>)[element.id] = shared;
-  }
-  return replacements ? { ...model, elements: { ...model.elements, ...replacements } } : model;
+/** Preserve the owner's freshness decision before removing private export content. */
+export function projectModelForExport(source: ModelState): ModelState {
+  const projected = projectModelForAudience(source);
+  carryAnalysisStatusForProjection(source, projected);
+  return projected;
 }
 
 /** Write `input.model` with the writer `target` names, inside the model's pack set, and describe it as an artifact row. */
@@ -148,28 +208,96 @@ export function exportTo(target: string, input: ExportTargetInput): ExportedArti
     if (!def.scopes.includes(input.scope.kind)) throw new ExportTargetError(`${def.label} writes ${def.scopes.join(" or ")}, not one ${input.scope.kind}. Nothing was written.`);
     // A file can leave the model's audience. Apply the projection before any
     // registered writer sees the model, including writers added by other packs.
-    const model = modelForFileWriter(input.model);
+    const model = projectModelForExport(input.model);
     const out = def.write(model === input.model ? input : { ...input, model });
+    return describeExport(def, input, out);
+  });
+}
+
+/** What a writer would write, as `exportReportOf` gives it: which writer, from which revision and scope, and its report. */
+export interface ExportReportRow extends ExportTargetReportOutput {
+  readonly target: string;
+  readonly targetLabel: string;
+  readonly modelId: string;
+  readonly revision: number;
+  readonly scope: ExportScope;
+  readonly counts: Readonly<Record<string, number>>;
+}
+
+/**
+ * What the writer `target` names would write for `input`, with no file: the same writer lookup, scope check and
+ * outside-reader projection as `exportTo`. Refuses in words when there is no such writer, it can't write the scope,
+ * or it offers no report.
+ */
+export function exportReportOf(target: string, input: ExportTargetInput, unavailableSurfaces?: readonly string[]): ExportReportRow {
+  return withModelStatePacks(input.model, () => {
+    const def = exportTargets().find((d) => d.id === target);
+    if (!def) throw new ExportTargetError(`No writer for "${target}" on this model (it writes ${exportTargets().map((d) => d.label).join(", ") || "nothing yet"}), so there is nothing to report.`);
+    if (!def.scopes.includes(input.scope.kind)) throw new ExportTargetError(`${def.label} writes ${def.scopes.join(" or ")}, not one ${input.scope.kind}, so there is nothing to report.`);
+    if (typeof def.report !== "function") throw new ExportTargetError(`The ${def.label} writer here doesn't say what it would write without writing the file.`);
+    // The report must describe the file a person would get, so it sees the same projection the writer does.
+    const model = projectModelForExport(input.model);
+    // A host may withhold surface files from an isolated reader. Work from the
+    // current projected model: an unused type, planned part or removed instance
+    // needs no body, and the reader may have placed a part since it got the slice.
+    if (unavailableSurfaces?.length) {
+      const missing = new Set(unavailableSurfaces);
+      const checked = new Set<string>();
+      for (const part of elementsOfKind(model.elements, "part")) {
+        if (!isLiveElement(part) || !isPlaced(part) || checked.has(part.typeId)) continue;
+        checked.add(part.typeId);
+        const type = model.elements[part.typeId];
+        if (type?.kind === "part_type" && shapeFileDigestsIn(type.definition).some((digest) => missing.has(digest)))
+          throw new ExportTargetError(`Part "${part.id}" needs a surface file that the isolated runner cannot receive. Read the host's ${def.label} export report instead.`);
+      }
+    }
+    const out = def.report(model === input.model ? input : { ...input, model });
     return {
-      bytes: out.bytes,
-      row: {
-        target: def.id,
-        targetLabel: def.label,
-        modelId: input.model.modelId,
-        revision: input.model.revision,
-        scope: input.scope,
-        fileName: out.fileName,
-        mediaType: def.mediaType,
-        byteLength: out.bytes.byteLength,
-        digest: payloadDigest(out.bytes),
-        timeStamp: input.timeStamp,
-        summary: out.summary,
-        warnings: out.warnings,
-        counts: out.counts ?? {},
-        ...(out.meshManifest ? { meshManifest: out.meshManifest } : {}),
-      },
+      target: def.id,
+      targetLabel: def.label,
+      modelId: input.model.modelId,
+      revision: input.model.revision,
+      scope: input.scope,
+      summary: out.summary,
+      warnings: out.warnings,
+      counts: out.counts ?? {},
+      ...(out.byEntity ? { byEntity: out.byEntity } : {}),
+      ...(out.skipped ? { skipped: out.skipped } : {}),
+      ...(out.schema !== undefined ? { schema: out.schema } : {}),
+      ...(out.notes ? { notes: out.notes } : {}),
+      ...(out.coverage ? { coverage: out.coverage } : {}),
     };
   });
+}
+
+/** Give a host-rendered file the same provenance and payload digest as synchronous export targets. */
+export function describeExport(
+  def: Pick<ExportTargetDef, "id" | "label" | "mediaType">,
+  input: ExportTargetInput,
+  out: ExportTargetOutput,
+): ExportedArtifact {
+  return {
+    bytes: out.bytes,
+    row: {
+      target: def.id,
+      targetLabel: def.label,
+      modelId: input.model.modelId,
+      revision: input.model.revision,
+      scope: input.scope,
+      fileName: out.fileName,
+      mediaType: def.mediaType,
+      byteLength: out.bytes.byteLength,
+      digest: payloadDigest(out.bytes),
+      timeStamp: input.timeStamp,
+      summary: out.summary,
+      warnings: out.warnings,
+      counts: out.counts ?? {},
+      ...(out.byEntity ? { byEntity: out.byEntity } : {}),
+      ...(out.meshManifest ? { meshManifest: out.meshManifest } : {}),
+      ...(out.skipped ? { skipped: out.skipped } : {}),
+      ...(out.recordEvidence ? { recordEvidence: out.recordEvidence } : {}),
+    },
+  };
 }
 
 /** Conformance: a writer gives the same bytes twice for one input. The problem in words, or null. */

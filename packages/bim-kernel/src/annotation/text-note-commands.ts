@@ -1,12 +1,16 @@
 import { z } from "zod";
 import { canonicalJson } from "../canonical";
 import type { AuthoredWrite } from "../commands";
-import { DEFAULT_DETAIL_SCALE, DEFAULT_PLAN_SCALE, sheetPaperSize, type DrawingItem } from "../documents";
+import { DEFAULT_DETAIL_SCALE, DEFAULT_PLAN_SCALE, VIEW_3D_ANNOTATIONS_FEATURE, sheetPaperSize, type DrawingItem } from "../documents";
 import { round, roundVec } from "../geometry";
 import { KernelError, type TrackedReader } from "../model";
 import { asElementId, type BimElement, type ElementId, type ModelState, type Vec2 } from "../types";
 import { peerReads } from "../elements/feature";
 import { DRAFTING_CAD_STANDARDS_FEATURE } from "./detailing";
+import { LEADER_ROUTING_FEATURE, NOTE_LEADER_REFS_FEATURE, PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
+import { parseLinkedElementKey } from "../reference-geometry/index-geometry";
+import { BOX_EDGE_ANCHORS } from "./annotations";
+import { leadersOf, resolveReference } from "./anchor-resolution";
 import {
   DEFAULT_NOTE_SIZE_MM,
   NOTE_LIMITS,
@@ -22,7 +26,9 @@ import {
   type RichTextNote,
 } from "./rich-text";
 import { resolveNote } from "./text-note";
+import { view3dAnnotationProblem } from "./anchor3d";
 import { applyRichTextPatch, textReplaceOpsSchema } from "./text-patch";
+import { DETAIL_GROUP_MAX_LENGTH, ELEMENT_ID_MAX_LENGTH } from "../ids";
 
 /**
  * Commands for rich text notes on a sheet (paper mm) or in a detail view
@@ -38,7 +44,7 @@ import { applyRichTextPatch, textReplaceOpsSchema } from "./text-patch";
  * one wrote), and someone else moving or resizing the box meanwhile merges.
  */
 
-const id = z.string().min(1).max(200);
+const id = z.string().min(1).max(ELEMENT_ID_MAX_LENGTH);
 const vec2 = z.object({ x: z.number().finite(), y: z.number().finite() });
 const width = z.number().finite().min(NOTE_LIMITS.minWidthMm).max(NOTE_LIMITS.maxWidthMm);
 const height = z.number().finite().min(NOTE_LIMITS.minHeightMm).max(NOTE_LIMITS.maxHeightMm).nullable();
@@ -74,6 +80,8 @@ export const textNoteCommandSchemas = [
     leader: vec2.nullable().optional(),
     /** Every leader (straight or with an elbow, any arrowhead); replaces `leader` when given. */
     leaders: z.array(noteLeaderSchema).max(9).optional(),
+    /** The detail group the note belongs to, so it is picked, moved, turned, copied and deleted with the rest of the detail. */
+    detailGroup: z.string().min(1).max(DETAIL_GROUP_MAX_LENGTH).optional(),
   }),
   z.object({
     type: z.literal("edit_text_note"),
@@ -187,7 +195,79 @@ function ownerOf(reader: TrackedReader, ownerId: string): { readonly owner: BimE
   if (owner.kind === "view" && owner.viewType === "detail") return { owner, space: "model", scale: owner.props?.scale ?? DEFAULT_DETAIL_SCALE, paper: null };
   // Plans and sections take notes too: the box stays paper-sized at any view scale.
   if (owner.kind === "view" && (owner.viewType === "floor_plan" || owner.viewType === "ceiling_plan" || owner.viewType === "section" || owner.viewType === "elevation")) return { owner, space: "model", scale: owner.props?.scale ?? DEFAULT_PLAN_SCALE, paper: null };
-  fail("Notes go on a sheet, a detail view, a plan or a section. To label an element with its own data, use a tag.", [ownerId], "wrong_kind");
+  // A saved 3D view: the note sits in its camera's picture, paper-sized at any scale (`view3d-anchors.ts`).
+  if (owner.kind === "view" && owner.viewType === "three_d") return { owner, space: "model", scale: owner.props?.scale ?? DEFAULT_PLAN_SCALE, paper: null };
+  fail("Notes go on a sheet, a detail view, a plan, a section or a locked 3D view. To label an element with its own data, use a tag.", [ownerId], "wrong_kind");
+}
+
+/** What only a 3D view's notes may store: leaders tied to model points. Refused elsewhere, and on a view that is not ready for them. */
+function checkOn3d(reader: TrackedReader, owner: BimElement, leaders: readonly NoteLeader[], itemId: string, adding: boolean): void {
+  const tied = leaders.filter((l) => l.anchor !== undefined);
+  const in3d = owner.kind === "view" && owner.viewType === "three_d";
+  if (!in3d) {
+    if (tied.length > 0) fail("Only a note on a locked 3D view ties its leader to a point in the model. Here, say where the leader points on the drawing.", [itemId]);
+    return;
+  }
+  if (!adding && tied.length === 0) return;
+  const problem = view3dAnnotationProblem(owner);
+  if (problem) fail(problem, [owner.id]);
+  if (!peerReads(VIEW_3D_ANNOTATIONS_FEATURE)) fail("Notes on a 3D view can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [itemId]);
+  for (const l of tied) {
+    const ref = l.anchor?.elementId;
+    if (!ref) continue;
+    const el = reader.find(asElementId(ref));
+    if (!el || ("deleted" in el && el.deleted)) fail(`The element ${ref} this note's leader points at doesn't exist.`, [itemId, ref], "element_not_found");
+  }
+}
+
+const COORDINATE_REMEDY = "Detach it first (detach_drawing_item_references) to point it at a place on the drawing, or keep its `ref`.";
+
+/**
+ * Leaders that follow something: only on a plan, section, elevation or detail, only to something that resolves there,
+ * only when every peer reads them, and never silently dropped by an edit that did not name them. Returns the leaders with
+ * each cached `to` set to where its reference resolves now.
+ */
+function checkLeaderRefs(reader: TrackedReader, owner: BimElement, leaders: readonly NoteLeader[], before: readonly NoteLeader[], itemId: string): readonly NoteLeader[] {
+  const wanted = leaders.filter((l) => l.ref !== undefined);
+  const kept = before.filter((l) => l.ref !== undefined);
+  // Removing a leader is a plain delete; leaving one in the place of a followed one is what must be said out loud.
+  if (kept.length > wanted.length && leaders.filter((l) => l.ref === undefined).length > before.filter((l) => l.ref === undefined).length) {
+    const first = kept[0]?.ref;
+    fail(`This note's leader follows ${first ? first.elementId : "something"}; this edit would leave it pointing at a fixed place instead. ${COORDINATE_REMEDY}`, [itemId, ...(first ? [first.elementId] : [])]);
+  }
+  if (wanted.length === 0) return leaders;
+  const view = owner.kind === "view" ? owner : null;
+  if (!view || view.viewType === "three_d") fail(view ? "A note on a 3D view ties its leader to a point in the model with `anchor`, not `ref`." : "Only a note in a plan, a section, an elevation or a detail view can follow an element or drawing item. On a sheet, say where the leader points.", [itemId]);
+  if (leaders.some((l) => l.ref && l.anchor)) fail("A leader follows a reference (`ref`) or a point in the model (`anchor`), not both.", [itemId]);
+  if (!peerReads(NOTE_LEADER_REFS_FEATURE)) fail("A leader that follows an element can't be saved yet: the model server this model is open on is an older version. Point the leader at a place on the drawing, or try again once it is updated.", [itemId]);
+  return leaders.map((l) => {
+    const ref = l.ref;
+    if (!ref) return l;
+    if (parseLinkedElementKey(ref.elementId)) fail("A note's leader can't follow an element of a linked model; point it at a place on the drawing.", [itemId, ref.elementId]);
+    const target = reader.find(asElementId(ref.elementId));
+    if (!target || ("deleted" in target && target.deleted)) fail(`The element ${ref.elementId} this leader points at doesn't exist.`, [itemId, ref.elementId], "element_not_found");
+    if (target.kind === "drawing_item" && target.ownerId !== view.id) fail("A leader can follow drawing items only in its own view.", [itemId, ref.elementId]);
+    if ((BOX_EDGE_ANCHORS as readonly string[]).includes(ref.anchor) && !peerReads(PLACEMENT_ANCHORS_FEATURE)) {
+      fail("A leader to the side of a footing or column can't be saved yet: the model server this model is open on is an older version. Point it at the centre, or try again once it is updated.", [itemId]);
+    }
+    const r = resolveReference(reader.model, view, ref);
+    if (r.state === "orphaned") fail(`The element ${ref.elementId} this leader points at doesn't exist.`, [itemId, ref.elementId], "element_not_found");
+    if (r.state !== "ok") fail(`This leader can't follow ${ref.elementId} (${ref.anchor}) in "${view.name}": ${r.reason}`, [itemId, ref.elementId]);
+    return { ...l, to: roundVec(r.at) };
+  });
+}
+
+/**
+ * Leaders whose path is chosen when drawn (`route: "auto"`): only on a plan, section, elevation or detail, never with a
+ * 3D `anchor`, and only when every peer reads them. Leaving the setting off is the way back to a hand-placed leader, so
+ * an edit that names the leaders without it is not refused; its reference, if any, is kept by `checkLeaderRefs`.
+ */
+export function checkLeaderRouting(owner: BimElement, leaders: readonly NoteLeader[], itemId: string): readonly NoteLeader[] {
+  if (!leaders.some((l) => l.route !== undefined)) return leaders;
+  if (owner.kind !== "view" || owner.viewType === "three_d") fail("Only a note in a plan, a section, an elevation or a detail view can route its leader automatically. Place the leader by hand first.", [itemId]);
+  if (leaders.some((l) => l.route && l.anchor)) fail("A leader tied to a point in a 3D view is drawn as placed; it can't be routed automatically.", [itemId]);
+  if (!peerReads(LEADER_ROUTING_FEATURE)) fail("A leader routed automatically can't be saved yet: the model server this model is open on is an older version. Place the leader by hand, or try again once it is updated.", [itemId]);
+  return leaders;
 }
 
 function liveNote(reader: TrackedReader, itemId: string): DrawingItem {
@@ -229,7 +309,7 @@ function asRich(item: DrawingItem, space: "paper" | "model", scale: number): { n
 
 /** A note's leaders as stored: the first as `leader`, the rest as `leaders`, coordinates rounded. */
 function leaderFields(list: readonly NoteLeader[]): Pick<RichTextNote, "leader" | "leaders"> {
-  const clean = list.map((l) => ({ to: roundVec(l.to), ...(l.elbow ? { elbow: roundVec(l.elbow) } : {}), ...(l.arrow ? { arrow: l.arrow } : {}) }));
+  const clean = list.map((l) => ({ to: roundVec(l.to), ...(l.elbow ? { elbow: roundVec(l.elbow) } : {}), ...(l.arrow ? { arrow: l.arrow } : {}), ...(l.anchor ? { anchor: l.anchor } : {}), ...(l.route ? { route: l.route } : {}), ...(l.ref ? { ref: l.ref } : {}) }));
   const [first, ...rest] = clean;
   return { ...(first ? { leader: first } : {}), ...(rest.length > 0 ? { leaders: rest } : {}) };
 }
@@ -253,6 +333,7 @@ export function executeTextNoteCommand(ctx: NoteCommandContext, command: TextNot
         fail("Note background masks and filled leader arrows can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [command.itemId]);
       }
       const { owner, space, paper } = ownerOf(reader, command.ownerId);
+      checkOn3d(reader, owner, command.leaders ?? [], command.itemId, true);
       const at = roundVec(command.at);
       checkOnSheet(paper, at, command.itemId);
       const paragraphs = checkContent(command.paragraphs, command.itemId);
@@ -262,7 +343,7 @@ export function executeTextNoteCommand(ctx: NoteCommandContext, command: TextNot
         paragraphs,
         lineSpacing: command.lineSpacing ?? 1,
         ...(command.mask ? { mask: true } : {}),
-        ...leaderFields(command.leaders ?? (command.leader ? [{ to: command.leader }] : [])),
+        ...leaderFields(checkLeaderRouting(owner, checkLeaderRefs(reader, owner, command.leaders ?? (command.leader ? [{ to: command.leader }] : []), [], command.itemId), command.itemId)),
       };
       write({
         version: 0,
@@ -274,6 +355,7 @@ export function executeTextNoteCommand(ctx: NoteCommandContext, command: TextNot
         points: [at],
         textSize: command.textSize ?? DEFAULT_NOTE_SIZE_MM,
         note,
+        ...(command.detailGroup ? { detailGroup: command.detailGroup } : {}),
         ...(owner.partition ? { partition: owner.partition } : {}),
       });
       return null;
@@ -361,11 +443,14 @@ export function executeTextNoteCommand(ctx: NoteCommandContext, command: TextNot
       if (noteNeedsCadStandards({ mask: command.mask, leaders: command.leaders }) && !peerReads(DRAFTING_CAD_STANDARDS_FEATURE)) {
         fail("Note background masks and filled leader arrows can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [item.id]);
       }
-      const { space, scale, paper } = ownerOf(reader, item.ownerId);
+      const { owner, space, scale, paper } = ownerOf(reader, item.ownerId);
+      checkOn3d(reader, owner, command.leaders ?? [], item.id, false);
       const { note, at: oldAt } = asRich(item, space, scale);
       const at = command.at ? roundVec(command.at) : oldAt;
       checkOnSheet(paper, at, item.id);
       const { leader: _leader, leaders: _leaders, mask: _oldMask, ...withoutLeader } = note;
+      // Pointing the first leader at a place on the drawing lets go of the model point it followed.
+      const { anchor: _followed, ref: _followedRef, ...firstLeader } = note.leader ?? { to: { x: 0, y: 0 } };
       const leaders: readonly NoteLeader[] =
         command.leaders !== undefined
           ? command.leaders
@@ -373,13 +458,13 @@ export function executeTextNoteCommand(ctx: NoteCommandContext, command: TextNot
             ? [...(note.leader ? [note.leader] : []), ...(note.leaders ?? [])]
             : command.leader === null
               ? []
-              : [{ ...note.leader, to: command.leader }, ...(note.leaders ?? [])];
+              : [{ ...(note.leader ? firstLeader : {}), to: command.leader }, ...(note.leaders ?? [])];
       const nextMask = command.mask !== undefined ? command.mask : note.mask;
       const nextNote: RichTextNote = {
         ...withoutLeader,
         box: { ...note.box, ...(command.rotation !== undefined ? { rotation: normRotation(command.rotation) } : {}) },
         ...(nextMask ? { mask: true } : {}),
-        ...leaderFields(leaders),
+        ...leaderFields(command.leaders !== undefined || command.leader !== undefined ? checkLeaderRouting(owner, checkLeaderRefs(reader, owner, leaders, leadersOf(note), item.id), item.id) : leaders),
       };
       const { text: _plain, ...rest } = item;
       const next: DrawingItem = { ...rest, points: [at], note: nextNote };

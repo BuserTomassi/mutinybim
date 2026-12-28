@@ -126,13 +126,14 @@ describe('WS-6 Governance UI', () => {
   it('MergesWaiting renders GovernanceImpactBanner for standalone/BYO-AI pending governance impacts', async () => {
     const host = createLocalEditorHost({ authorityUrl: 'http://localhost:3100', token: 'test-token' })
     const okJson = (data: unknown) => Promise.resolve({ ok: true, status: 200, json: async () => data })
+    const answer = { modelId: 'proj-1', viewerId: 'u', powers: { canName: false, canApprove: true, canPropose: true } }
     const customHost = {
       ...host,
       data: {
         ...host.data,
         responsibilities: {
-          list: () => okJson({ responsibilities: [], deciders: [], leads: [], canDecideRequests: false }),
-          merges: () => okJson({ proposals: [] }),
+          list: () => okJson({ ...answer, responsibilities: [], deciders: [], leads: [], candidates: [], firms: [], canDecideRequests: false }),
+          merges: () => okJson({ ...answer, proposals: [] }),
           name: () => okJson({}),
           remove: () => okJson({}),
           accept: () => okJson({}),
@@ -308,7 +309,7 @@ describe('WS-6 Governance UI', () => {
     expect(screen.getByTestId('storybook-superseded-by-det-gas-v1')).toHaveTextContent('det-gas-v2')
     expect(screen.getByTestId('storybook-public-note-det-gas-v2')).toHaveTextContent('Public')
     expect(screen.getByTestId('storybook-public-note-det-gas-v2')).toHaveTextContent('IFGC 402.4')
-    expect(screen.getByTestId('storybook-private-note-det-gas-v2')).toHaveTextContent('Private (internal)')
+    expect(screen.getByTestId('storybook-private-note-det-gas-v2')).toHaveTextContent('Private (Project team)')
     expect(screen.getByTestId('storybook-private-note-det-gas-v2')).toHaveTextContent('25 psig street main')
 
     // Target element link triggers selection

@@ -1,7 +1,11 @@
 import {
   solarPositionForSite,
+  resolveViewLighting,
+  solarClockLabel,
   type SiteFrame,
   type SolarPosition,
+  type ViewFlashlight,
+  type ViewFog,
 } from "@permitzip/bim-kernel";
 import type { SceneLightingPreset, ScenePresetConfig } from "./scene-lighting";
 
@@ -63,13 +67,21 @@ export interface AtmosphereState {
   readonly interiorSpotShadows?: boolean;
   /** Visibility state for georeferenced site imagery, surrounding massing, and scatter. */
   readonly siteContext: SiteContextVisibility;
+  /** Daylight, sky and fill light taken away, 0 to 1. */
+  readonly darkness: number;
+  readonly fog: ViewFog | null;
+  /** How far lamps dip as they flicker, 0 to 1. */
+  readonly flicker: number;
+  /** What a person may carry while walking. */
+  readonly flashlight: ViewFlashlight | null;
 }
 
+const defaultLight = resolveViewLighting();
 export const DEFAULT_ATMOSPHERE_STATE: AtmosphereState = {
-  preset: "noon",
-  useSolarTime: false,
-  localTimeHours: 14.0,
-  dayOfYear: 172,
+  preset: defaultLight.preset,
+  useSolarTime: defaultLight.useSolarTime,
+  localTimeHours: defaultLight.localTimeHours,
+  dayOfYear: defaultLight.dayOfYear,
   hdriMode: "auto",
   hdriUri: null,
   hdriIntensity: 1.0,
@@ -80,6 +92,10 @@ export const DEFAULT_ATMOSPHERE_STATE: AtmosphereState = {
   emitterColorTempK: null,
   interiorSpotShadows: true,
   siteContext: DEFAULT_SITE_CONTEXT_VISIBILITY,
+  darkness: 0,
+  fog: null,
+  flicker: 0,
+  flashlight: null,
 };
 
 export interface SolarSceneConfigOptions {
@@ -155,15 +171,6 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-function formatClockLabel(localTimeHours: number): string {
-  const wrapped = ((Number.isFinite(localTimeHours) ? localTimeHours : 12) % 24 + 24) % 24;
-  let totalMinutes = Math.round(wrapped * 60) % (24 * 60);
-  if (totalMinutes < 0) totalMinutes += 24 * 60;
-  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, "0");
-  const mm = String(totalMinutes % 60).padStart(2, "0");
-  return `Solar ${hh}:${mm}`;
-}
-
 /**
  * Convert a correlated color temperature in Kelvin (`[1000, 40000]`) to a
  * 24-bit sRGB hex integer (`0xRRGGBB`) using the Tanner Helland blackbody
@@ -196,7 +203,7 @@ export function kelvinToHex(kelvin: number): number {
  * Physically calibrated solar-altitude atmosphere stops spanning deep night,
  * civil twilight, horizon sunrise/sunset, golden hour, low daylight, and zenith.
  */
-const ALTITUDE_KEYFRAMES: readonly AltitudeKeyframe[] = [
+const [LOWEST_KEYFRAME, ...HIGHER_KEYFRAMES]: readonly [AltitudeKeyframe, ...AltitudeKeyframe[]] = [
   {
     altitudeDeg: -12,
     backgroundHex: 0x0e1726,
@@ -283,15 +290,14 @@ const ALTITUDE_KEYFRAMES: readonly AltitudeKeyframe[] = [
   },
 ];
 
-function interpolateKeyframes(altitudeDeg: number): AltitudeKeyframe {
-  const first = ALTITUDE_KEYFRAMES[0]!;
-  const last = ALTITUDE_KEYFRAMES[ALTITUDE_KEYFRAMES.length - 1]!;
-  if (altitudeDeg <= first.altitudeDeg) return first;
-  if (altitudeDeg >= last.altitudeDeg) return last;
+const HIGHEST_KEYFRAME = HIGHER_KEYFRAMES.at(-1) ?? LOWEST_KEYFRAME;
 
-  for (let i = 0; i < ALTITUDE_KEYFRAMES.length - 1; i++) {
-    const lo = ALTITUDE_KEYFRAMES[i]!;
-    const hi = ALTITUDE_KEYFRAMES[i + 1]!;
+function interpolateKeyframes(altitudeDeg: number): AltitudeKeyframe {
+  if (altitudeDeg <= LOWEST_KEYFRAME.altitudeDeg) return LOWEST_KEYFRAME;
+  if (altitudeDeg >= HIGHEST_KEYFRAME.altitudeDeg) return HIGHEST_KEYFRAME;
+
+  let lo = LOWEST_KEYFRAME;
+  for (const hi of HIGHER_KEYFRAMES) {
     if (altitudeDeg >= lo.altitudeDeg && altitudeDeg <= hi.altitudeDeg) {
       const span = hi.altitudeDeg - lo.altitudeDeg;
       const t = span > 1e-6 ? smoothstep01((altitudeDeg - lo.altitudeDeg) / span) : 0;
@@ -310,9 +316,10 @@ function interpolateKeyframes(altitudeDeg: number): AltitudeKeyframe {
         emitterFactor: round3(lerp(lo.emitterFactor, hi.emitterFactor, t)),
       };
     }
+    lo = hi;
   }
 
-  return last;
+  return HIGHEST_KEYFRAME;
 }
 
 /**
@@ -372,7 +379,7 @@ export function synthesizeSolarSceneConfig(
 
   const config: ScenePresetConfig = {
     preset,
-    label: formatClockLabel(safeHour),
+    label: `Solar ${solarClockLabel(safeHour)}`,
     mood,
     backgroundHex: sample.backgroundHex,
     envIntensity: sample.envIntensity,

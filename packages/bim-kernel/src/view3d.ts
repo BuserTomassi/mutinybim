@@ -1,14 +1,24 @@
 import { z } from "zod";
-import { elementSolid, planPointsOf } from "./drawing/solids";
+import { elementSolid, meshAabbCorners, planPointsOf } from "./drawing/solids";
 import { levelContentExtent, type Rect } from "./view-extents";
+import { canonicalJson } from "./canonical";
 import { round } from "./geometry";
 import { modelLevels, viewFloorMm } from "./levels";
 import { levelOf } from "./fields/providers/level-room";
-import { elementValues } from "./store";
+import { slabTopRange } from "./placement/slab-top";
+import { readSlabEdgeThickenings } from "./placement/slab-edge-thickening";
+import { componentBaseMm, storedComponentHeightMm } from "./elements/component-box";
+import { elementSlots, elementValues, freezeElements } from "./store";
+import { activePackSet } from "./packs/scope";
+import type { PackSet } from "./packs/set";
 import type { RunPoint } from "./routing/types";
+import { VIEW_WALK_BEHIND_FEATURE, VIEW_WALK_WEAR_FEATURE, VIEW_WALKER_FEATURE, walkProfileNeedsWalker, walkProfileSchema, type WalkProfile } from "./walk/body";
 import type { ViewProps } from "./documents";
+import { gridArcOf } from "./datums/grid-curve";
 import type { BimElement, ModelState, ViewElement } from "./types";
 import { workingAngleOf } from "./work-frame";
+import { walkGameSchema } from "./walk/game";
+import { walkLabelSchema, walkPointSchema, walkRadiusSchema } from "./walk/place";
 
 /**
  * Saved 3D views: a camera and a 3D crop box. The box is oriented (centre,
@@ -91,9 +101,59 @@ export const cropBox3dSchema = z
 
 export const aabb3Schema = z.object({ min: point3, max: point3 }).strict();
 
+/** A saved route in world millimetres. Checkpoints are on the walking surface. */
+export const VIEW_WALK_COURSE_FEATURE = "views:walk-course";
+export const walkCourseSchema = z.object({
+  version: z.literal(1),
+  radiusMm: walkRadiusSchema,
+  checkpoints: z.array(walkPointSchema.extend({ label: walkLabelSchema })).min(2).max(32).readonly(),
+  guide: z.object({
+    name: walkLabelSchema,
+    speedMmPerSec: z.number().finite().min(100).max(8000),
+    /** The part type it wears (`views:walker`). Absent, or one this model lacks: the default person. */
+    avatar: z.string().min(1).max(200).optional(),
+  }).strict().optional(),
+}).strict();
+export type WalkCourse = z.infer<typeof walkCourseSchema>;
+
+/** Why these walk settings can't be saved while some open page or server is older. Null when they can: everyone reads them, or `before` has the same. */
+export function walkerWriteRefusal(next: { readonly walkProfile?: WalkProfile | null | undefined; readonly walkCourse?: WalkCourse | null | undefined }, before: { readonly walkProfile?: WalkProfile | undefined; readonly walkCourse?: WalkCourse | undefined } | undefined, reads: (feature: string) => boolean): string | null {
+  const { walkProfile: body, walkCourse: course } = next;
+  // Do not let a page receiving the older projection silently replace the saved preference.
+  if (body !== undefined && body?.startBehind !== before?.walkProfile?.startBehind && !reads(VIEW_WALK_BEHIND_FEATURE)) {
+    return "Update the model server and all open pages before changing how this view starts its walk.";
+  }
+  if (body !== undefined && canonicalJson(body?.wear ?? null) !== canonicalJson(before?.walkProfile?.wear ?? null) && !reads(VIEW_WALK_WEAR_FEATURE)) {
+    return "Update the model server and all open pages before changing who people look like in this view's walk.";
+  }
+  const newBody = body && walkProfileNeedsWalker(body) && canonicalJson(body) !== canonicalJson(before?.walkProfile ?? null);
+  const newGuide = course?.guide?.avatar !== undefined && course.guide.avatar !== before?.walkCourse?.guide?.avatar;
+  return (newBody || newGuide) && !reads(VIEW_WALKER_FEATURE)
+    ? "Update the model server and all open pages before changing how people walk this view."
+    : null;
+}
+
+/** Everyone a view's walk dresses by name: who people look like, its guide and its game's roles. */
+export function walkLooks({ walkProfile, walkCourse, walkGame }: { readonly walkProfile?: WalkProfile | undefined; readonly walkCourse?: WalkCourse | undefined; readonly walkGame?: { readonly roles: readonly { readonly avatar?: string | undefined }[] } | undefined }): readonly string[] {
+  return [...walkProfile?.wear ?? [], walkCourse?.guide?.avatar, ...walkGame?.roles.map((role) => role.avatar) ?? []].filter((id) => id !== undefined);
+}
+
+function withoutWalkField(el: BimElement, field: "startBehind" | "wear"): BimElement {
+  if (el.kind !== "view" || el.props?.walkProfile?.[field] === undefined) return el;
+  const { walkProfile: { [field]: _left, ...body }, ...props } = el.props;
+  return { ...el, props: Object.keys(body).length ? { ...props, walkProfile: body } : props };
+}
+/** A page from before startBehind reads the same body and keeps its own camera choice. */
+export const lowerWalkBehindForOlderPeer = (el: BimElement): BimElement => withoutWalkField(el, "startBehind");
+/** A page from before `wear` reads the same body, and draws its own person for whoever chose none. */
+export const lowerWalkWearForOlderPeer = (el: BimElement): BimElement => withoutWalkField(el, "wear");
+
 /** The saved-3D-view fields a view record carries (restore and undo take them back). */
 export const view3dPropsShape = {
   camera3d: camera3dSchema,
+  walkProfile: walkProfileSchema,
+  walkCourse: walkCourseSchema,
+  walkGame: walkGameSchema,
   cropBox3d: cropBox3dSchema,
   /** A person's working 3D view (their "{3D}"): the user id it belongs to. Not placed on sheets. */
   workingFor: z.string().min(1).max(200),
@@ -285,8 +345,12 @@ function floorOf(model: ModelState, el: BimElement): number {
   return levelOf(model.elements, el)?.elevationMm ?? viewFloorMm(model, el.partition?.level) ?? 0;
 }
 
-/** World bounds of some elements' bodies (plan outline at their floor when they have no body); null when none can be measured. */
-export function elementsAabb(model: ModelState, ids: readonly string[]): Aabb3 | null {
+/** World bounds, or null if nothing can be measured. View framing includes
+ * centrelines, and plan outlines from the bottom to the top of a body built
+ * without a solid (a slab down its thickness, a standing component up its
+ * height), else at the floor. Physical studies can request solid bodies
+ * only, so a symbol or path never stands in for a solid. */
+export function elementsAabb(model: ModelState, ids: readonly string[], options?: { readonly solidOnly?: boolean }): Aabb3 | null {
   const points: Point3[] = [];
   for (const id of ids) {
     const el = model.elements[id];
@@ -295,8 +359,15 @@ export function elementsAabb(model: ModelState, ids: readonly string[]): Aabb3 |
     const solid = elementSolid(model, el, floor);
     const before = points.length;
     for (const piece of solid?.pieces ?? []) points.push(...piece.r0, ...piece.r1);
+    if (solid?.mesh) points.push(...meshAabbCorners(solid.mesh.positions));
+    if (options?.solidOnly) continue;
     for (const [a, b] of solid?.centerline ?? []) points.push(a, b);
-    if (points.length === before) for (const q of planPointsOf(el)) points.push(p(q.x, q.y, floor));
+    if (points.length !== before) continue;
+    const body = solid ? null : drawnBodyHeights(el, floor);
+    for (const q of planPointsOf(el)) {
+      points.push(p(q.x, q.y, body ? body[0] : floor));
+      if (body) points.push(p(q.x, q.y, body[1]));
+    }
   }
   return points.length === 0 ? null : aabbOf(points);
 }
@@ -306,17 +377,172 @@ function levelElevations(model: ModelState): number[] {
   return [...new Set(modelLevels(model).map((l) => l.elevationMm))].sort((a, b) => a - b);
 }
 
+/** Lowest and highest point of one element's solid (pieces, mesh, centreline), world mm; null when it has none. */
+function solidHeights(model: ModelState, el: BimElement, floorMm: number): readonly [number, number] | null {
+  const solid = elementSolid(model, el, floorMm);
+  if (!solid) return null;
+  let lo = Infinity;
+  let hi = -Infinity;
+  const take = (zz: number) => {
+    if (zz < lo) lo = zz;
+    if (zz > hi) hi = zz;
+  };
+  for (const piece of solid.pieces) {
+    for (const q of piece.r0) take(q.z);
+    for (const q of piece.r1) take(q.z);
+  }
+  const positions = solid.mesh?.positions;
+  if (positions) for (let i = 2; i < positions.length; i += 3) take(positions[i] ?? 0);
+  for (const [a, b] of solid.centerline ?? []) {
+    take(a.z);
+    take(b.z);
+  }
+  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+}
+
 /**
- * The whole model as a box, cheaply: the plan extent of everything (no
- * margin) by the floors from the lowest level to a storey above the highest.
- * The viewer, which also knows the linked models, sends its own extent instead.
+ * Lowest and highest point, world mm, of a body the 3D view builds without a
+ * kernel solid: a slab from the low end of its top face down its thickness
+ * (as sections cut it), a standing component from its offset up its own
+ * height. Null for anything else.
+ */
+function drawnBodyHeights(el: BimElement, floorMm: number): readonly [number, number] | null {
+  if (el.kind === "slab") {
+    if (el.outline.length === 0 || !Number.isFinite(el.thickness)) return null;
+    const top = slabTopRange(el);
+    // Turned-down edges hang below the underside, so the lowest point goes down with the deepest.
+    const hang = Math.max(0, ...readSlabEdgeThickenings(el).resolved.map((r) => r.thickening.depthMm));
+    const lo = floorMm + top.lowMm - Math.max(0, el.thickness) - hang;
+    const hi = floorMm + top.highMm;
+    return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+  }
+  if (el.kind === "component") {
+    const height = storedComponentHeightMm(el);
+    if (height === null) return null;
+    const base = floorMm + componentBaseMm(el);
+    return Number.isFinite(base) ? [base, base + height] : null;
+  }
+  return null;
+}
+
+/** Lowest and highest point of one element's body (its solid, else the body `drawnBodyHeights` reads), world mm; null when it has none. */
+function bodyHeights(model: ModelState, el: BimElement, floorMm: number): readonly [number, number] | null {
+  return solidHeights(model, el, floorMm) ?? drawnBodyHeights(el, floorMm);
+}
+
+/**
+ * One element's solid heights, by its record, with what else they were read
+ * from: the model's levels (a level that moves or is renamed is a new floor),
+ * its type's record (a type made deeper is a new record) and the add-ons whose
+ * bodies were in force. Records never change in place, so a new revision
+ * measures again only the elements it wrote (and, after a level edit, the
+ * rest once). Like the plan's height cache, a body that follows another
+ * element (a part on its host) is measured when it is itself written.
+ */
+interface HeldHeights {
+  readonly levels: object;
+  readonly type: BimElement | undefined;
+  readonly packs: PackSet;
+  /** Lowest and highest point, world mm; NaN when it has no body. */
+  readonly lo: number;
+  readonly hi: number;
+}
+
+const SOLID_HEIGHTS = new WeakMap<BimElement, HeldHeights>();
+
+/** One token per set of levels (ids, names, elevations). */
+const LEVEL_SETS = new Map<string, object>();
+const MAX_LEVEL_SETS = 64;
+
+function levelSetToken(model: ModelState): object {
+  const key = modelLevels(model)
+    .map((l) => `${l.id}\u0000${l.name}\u0000${l.elevationMm}`)
+    .sort()
+    .join("\u0001");
+  let token = LEVEL_SETS.get(key);
+  if (!token) {
+    if (LEVEL_SETS.size >= MAX_LEVEL_SETS) LEVEL_SETS.clear();
+    token = {};
+    LEVEL_SETS.set(key, token);
+  }
+  return token;
+}
+
+/**
+ * The lowest and highest point of every element with a body (slab bottoms,
+ * footings, recessed basins, pits, below-grade runs, rooftop equipment), world
+ * mm; null when nothing has one. Symbols and plan outlines don't count: only
+ * what a 3D view draws. Each element stands on the floor `elementsAabb` and
+ * the printed 3D view stand it on.
+ */
+function modelSolidHeights(model: ModelState): readonly [number, number] | null {
+  // A pending edit's record is read through its sealed store: the same content, without a draft's per-read overlay lookups.
+  const elements = freezeElements(model.elements);
+  const reading: ModelState = elements === model.elements ? model : { ...model, elements };
+  const packs = activePackSet();
+  const levels = levelSetToken(model);
+  let noBody: HeldHeights | undefined;
+  const partitionFloors = new Map<string, number>();
+  const floorOfEl = (el: BimElement): number => {
+    const own = levelOf(elements, el);
+    if (own) return own.elevationMm;
+    const name = el.partition?.level;
+    if (!name) return 0;
+    let floor = partitionFloors.get(name);
+    if (floor === undefined) {
+      floor = viewFloorMm(model, name) ?? 0;
+      partitionFloors.set(name, floor);
+    }
+    return floor;
+  };
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const el of elementValues(elements)) {
+    if (NOT_MODEL.has(el.kind) || ("deleted" in el && el.deleted) || (el.kind === "part" && el.planned !== undefined)) continue;
+    const type = "typeId" in el && typeof el.typeId === "string" ? elements[el.typeId] : undefined;
+    let held = SOLID_HEIGHTS.get(el);
+    if (!held || held.levels !== levels || held.type !== type || held.packs !== packs) {
+      const z = bodyHeights(reading, el, floorOfEl(el));
+      // Most bodiless elements (rooms, systems, notes) share one entry.
+      held = z ? { levels, type, packs, lo: z[0], hi: z[1] } : type === undefined ? (noBody ??= { levels, type, packs, lo: NaN, hi: NaN }) : { levels, type, packs, lo: NaN, hi: NaN };
+      SOLID_HEIGHTS.set(el, held);
+    }
+    // NaN (no body) compares false both ways.
+    if (held.lo < lo) lo = held.lo;
+    if (held.hi > hi) hi = held.hi;
+  }
+  return Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null;
+}
+
+/** The whole-model box per element store (a revision's content), with the add-ons whose bodies it was measured with. */
+const MODEL_BOXES = new WeakMap<object, { readonly packs: PackSet; readonly box: Aabb3 }>();
+
+/**
+ * The whole model as a box: the plan extent of everything (no margin) by the
+ * floors from a foot below the lowest level to a storey above the highest,
+ * grown to hold every solid that reaches past those (a pool or fountain basin
+ * set into a slab, a pit, a sump, a basement drawn without its own level,
+ * footings; a mast or rooftop unit above the top storey) with a foot to spare.
+ * A model whose solids all fit keeps that box exactly. Measured once per
+ * revision (the solids are a pass over the model), then read from a cache kept
+ * with that revision's elements. The viewer, which also knows the linked
+ * models, sends its own extent instead.
  */
 export function modelAabb(model: ModelState): Aabb3 {
+  const packs = activePackSet();
+  const content = elementSlots(model.elements);
+  const held = MODEL_BOXES.get(content);
+  if (held && held.packs === packs) return held.box;
   const plan = levelContentExtent(model, undefined, 2 * FT) ?? { min: { x: 0, y: 0 }, max: { x: 60 * FT, y: 60 * FT } };
   const levels = levelElevations(model);
-  const lo = levels.length > 0 ? (levels[0] ?? 0) - FT : -FT;
-  const hi = levels.length > 0 ? (levels[levels.length - 1] ?? 0) + STOREY_MM : NO_LEVEL_TOP_MM;
-  return { min: p(plan.min.x, plan.min.y, lo), max: p(plan.max.x, plan.max.y, hi) };
+  let lo = levels.length > 0 ? (levels[0] ?? 0) - FT : -FT;
+  let hi = levels.length > 0 ? (levels[levels.length - 1] ?? 0) + STOREY_MM : NO_LEVEL_TOP_MM;
+  const solids = modelSolidHeights(model);
+  if (solids && solids[0] < lo) lo = Math.max(-MAX_MM, solids[0] - FT);
+  if (solids && solids[1] > hi) hi = Math.min(MAX_MM, solids[1] + FT);
+  const box: Aabb3 = { min: p(plan.min.x, plan.min.y, lo), max: p(plan.max.x, plan.max.y, hi) };
+  MODEL_BOXES.set(content, { packs, box });
+  return box;
 }
 
 /** Grid line positions square to world x (lines running north-south) and to world y. */
@@ -324,7 +550,8 @@ function gridPositions(model: ModelState): { xs: number[]; ys: number[] } {
   const xs: number[] = [];
   const ys: number[] = [];
   for (const el of elementValues(model.elements)) {
-    if (el.kind !== "grid" || ("deleted" in el && el.deleted)) continue;
+    // An arc has no one position square to an axis; the straight grid lines and the planning module still do.
+    if (el.kind !== "grid" || ("deleted" in el && el.deleted) || gridArcOf(el)) continue;
     if (Math.abs(el.start.x - el.end.x) < 1) xs.push((el.start.x + el.end.x) / 2);
     else if (Math.abs(el.start.y - el.end.y) < 1) ys.push((el.start.y + el.end.y) / 2);
   }
@@ -479,10 +706,15 @@ export function cameraLookingFrom(box: CropBox3d, from: LookFrom): View3dCamera 
   return { eye: round3(add(target, scaled(d, (diag * 1.4) / len))), target, up: from === "top" ? p(0, 1, 0) : p(0, 0, 1), fovDeg: DEFAULT_FOV_DEG, orthoHeightMm: round(diag * 0.9) };
 }
 
-/** A legacy 3D view (plan crop only) crops at every height: its box spans the plan crop by the model's floors. */
+/** A legacy 3D view (plan crop only) crops at every height: its box spans the plan crop by the model's heights (`modelAabb`). */
 function boxForPlanCrop(model: ModelState, crop: Rect): CropBox3d {
   const z = modelAabb(model);
   return boxFromAabb({ min: p(crop.min.x, crop.min.y, z.min.z), max: p(crop.max.x, crop.max.y, z.max.z) });
+}
+
+/** A plan crop at every height there can be, for asking what one view keeps without measuring the whole model. */
+export function boxAtEveryHeight(crop: Rect): CropBox3d {
+  return boxFromAabb({ min: p(crop.min.x, crop.min.y, -MAX_MM), max: p(crop.max.x, crop.max.y, MAX_MM) });
 }
 
 /** The box a 3D view crops to: its own, or (legacy views) its plan crop at every height. Null for other view types. */
@@ -497,7 +729,7 @@ export function viewCamera3d(model: ModelState, view: Pick<ViewElement, "viewTyp
   return box ? (view.props?.camera3d ?? defaultCamera(box)) : null;
 }
 
-/** A new 3D view's props: its box (the plan crop at every height, square to the working angle, when none is given) and a camera on it. */
+/** A new 3D view's props: its box (the plan crop by the model's heights, `modelAabb`, square to the working angle, when none is given) and a camera on it. */
 export function withDefault3d(model: ModelState, props: ViewProps, crop: Rect): ViewProps {
   const z = modelAabb(model);
   const box = props.cropBox3d ?? boxAroundAabb({ min: p(crop.min.x, crop.min.y, z.min.z), max: p(crop.max.x, crop.max.y, z.max.z) }, workingAngleOf(model));
@@ -531,6 +763,9 @@ export function boxFollowingPlanCrop(box: CropBox3d, crop: Rect): CropBox3d {
 /** Saved-3D-view fields on a view that is not a 3D view, as a refusal; null when fine. */
 export function view3dPropsProblem(viewType: ViewElement["viewType"], props: ViewProps): string | null {
   if (viewType === "three_d") return null;
+  if (props.walkCourse) return "Only a 3D view can carry a walk course.";
+  if (props.walkGame) return "Only a 3D view can carry a walk game.";
+  if (props.walkProfile) return "Only a 3D view can carry a walk profile.";
   if (props.camera3d || props.cropBox3d) return "Only 3D views have a 3D camera and crop box.";
   if (props.workingFor) return "Only a 3D view can be someone's working 3D view.";
   return null;

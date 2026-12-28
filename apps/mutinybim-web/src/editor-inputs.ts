@@ -2,8 +2,14 @@ import { fileURLToPath } from "node:url";
 
 /** Shared by the hosted server's editor startup and the prebuilt container bundle. */
 export const hostedEditorInputs = {
-  entry: fileURLToPath(new URL("../client/entry.tsx", import.meta.url)),
+  fileWorker: true,
+  voiceWorker: true,
+  patternWorker: true,
+  entry: fileURLToPath(new URL("../client/bootstrap.ts", import.meta.url)),
   cssSources: [
+    fileURLToPath(new URL("../client/entry.tsx", import.meta.url)),
+    fileURLToPath(new URL("../client/AskAi.tsx", import.meta.url)),
+    fileURLToPath(new URL("../client/GuestWalk.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/ApprovalNotices.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/Reviews.tsx", import.meta.url)),
     fileURLToPath(new URL("../client/SharedSheet.tsx", import.meta.url)),

@@ -11,7 +11,19 @@ import {
 } from '@permitzip/bim-kernel'
 import { Button } from '@permitzip/bim-ui'
 import type { SceneLightingPreset } from '@permitzip/bim-viewer-3d'
-import { BatteryCharging, Check, ChevronDown, Download, Eye, Grid2x2, Lock, Moon, Sparkles, Sun, Sunrise, Sunset, Unlock } from 'lucide-react'
+import BatteryCharging from 'lucide-react/icons/battery-charging'
+import Check from 'lucide-react/icons/check'
+import ChevronDown from 'lucide-react/icons/chevron-down'
+import Download from 'lucide-react/icons/download'
+import Eye from 'lucide-react/icons/eye'
+import Grid2x2 from 'lucide-react/icons/grid-2x2'
+import Lock from 'lucide-react/icons/lock'
+import Moon from 'lucide-react/icons/moon'
+import Sparkles from 'lucide-react/icons/sparkles'
+import Sun from 'lucide-react/icons/sun'
+import Sunrise from 'lucide-react/icons/sunrise'
+import Sunset from 'lucide-react/icons/sunset'
+import Unlock from 'lucide-react/icons/lock-open'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import { toggleSelectionLock, useSelectionLocks } from './selection-locks'
 import { SNAP_GRID_OPTIONS, setSnapGridMm, snapGridLabel, useSnapGridMm } from './snap-grid'
@@ -35,14 +47,16 @@ interface ViewerLightingControls {
   exportGlb?: () => Promise<Uint8Array>
 }
 
-const LIGHTING_PRESETS: readonly {
+interface LightingPresetEntry {
   readonly id: SceneLightingPreset
   readonly label: string
   readonly azimuth: number
   readonly elevation: number
   readonly shadows: boolean
   readonly activeTone: boolean
-}[] = [
+}
+
+const LIGHTING_PRESETS: readonly [LightingPresetEntry, LightingPresetEntry, ...LightingPresetEntry[]] = [
   { id: 'morning', label: 'Morning', azimuth: 55, elevation: 28, shadows: true, activeTone: false },
   { id: 'noon', label: 'Noon', azimuth: 135, elevation: 62, shadows: true, activeTone: false },
   { id: 'afternoon', label: 'Afternoon', azimuth: 235, elevation: 24, shadows: true, activeTone: false },
@@ -115,7 +129,7 @@ export function SelectionLocksBar({
   const isEmergencyMode = currentPreset === 'night_blackout' || currentPreset === 'night_blackout_90min'
   const isLitMode = currentPreset === 'evening' || currentPreset === 'night' || isEmergencyMode
   const baseTimePreset: SceneLightingPreset = isEmergencyMode ? 'night' : currentPreset
-  const presetEntry = LIGHTING_PRESETS.find((p) => p.id === baseTimePreset) ?? LIGHTING_PRESETS[1]!
+  const presetEntry = LIGHTING_PRESETS.find((p) => p.id === baseTimePreset) ?? LIGHTING_PRESETS[1]
 
   const applyPreset = (nextId: SceneLightingPreset) => {
     setLocalPreset(nextId)
@@ -124,7 +138,7 @@ export function SelectionLocksBar({
     } else if (viewer?.setLightingPreset) {
       viewer.setLightingPreset(nextId)
     } else {
-      const entry = LIGHTING_PRESETS.find((p) => p.id === nextId) ?? LIGHTING_PRESETS[1]!
+      const entry = LIGHTING_PRESETS.find((p) => p.id === nextId) ?? LIGHTING_PRESETS[1]
       viewer?.setSun(entry.azimuth, entry.elevation)
       viewer?.setShadows(entry.shadows)
     }
@@ -132,8 +146,8 @@ export function SelectionLocksBar({
 
   const cycleSun = () => {
     const idx = LIGHTING_PRESETS.findIndex((p) => p.id === baseTimePreset)
-    const next = LIGHTING_PRESETS[(idx + 1) % LIGHTING_PRESETS.length]!
-    applyPreset(next.id)
+    const next = LIGHTING_PRESETS[(idx + 1) % LIGHTING_PRESETS.length]
+    if (next) applyPreset(next.id)
   }
 
   // Dedicated 1-click toggle between Normal lighting, Emergency Initial (0 min), and Emergency 90-Min battery derate
@@ -148,7 +162,8 @@ export function SelectionLocksBar({
   }
 
   const cycleQuality = () => {
-    const next = QUALITY_ORDER[(QUALITY_ORDER.indexOf(quality) + 1) % QUALITY_ORDER.length]!
+    const next = QUALITY_ORDER[(QUALITY_ORDER.indexOf(quality) + 1) % QUALITY_ORDER.length]
+    if (!next) return
     setQuality(next)
     viewer?.setRenderQuality(next)
   }
@@ -274,7 +289,7 @@ export function SelectionLocksBar({
               data-testid="lock-category-menu"
             >
               <Lock className="size-3" />
-              Categories{(lockedCategories?.size ?? 0) > 0 ? ` (${lockedCategories!.size})` : ''}
+              Categories{lockedCategories && lockedCategories.size > 0 ? ` (${lockedCategories.size})` : ''}
               <ChevronDown className="size-3" />
             </Button>
           </DropdownMenuTrigger>
@@ -297,19 +312,19 @@ export function SelectionLocksBar({
                     {isLocked ? <Lock className="size-3 text-warning-600" /> : <Unlock className="size-3 text-muted-foreground/50" />}
                     <span className={isLocked ? 'font-medium' : ''}>{cat.label}</span>
                   </span>
-                  <span className={isLocked ? 'text-[11px] font-medium text-warning-600' : 'text-[11px] text-muted-foreground'}>
+                  <span className={isLocked ? 'text-[11px] font-medium text-warning-700 dark:text-warning-400' : 'text-[11px] text-muted-foreground'}>
                     {isLocked ? 'Locked' : 'Unlocked'}
                   </span>
                 </DropdownMenuItem>
               )
             })}
-            {(lockedCategories?.size ?? 0) > 0 && (
+            {lockedCategories && lockedCategories.size > 0 && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   className="cursor-pointer justify-center text-xs text-muted-foreground"
                   onSelect={() => {
-                    for (const cat of [...lockedCategories!]) onLockCategory(cat, false)
+                    for (const cat of [...lockedCategories]) onLockCategory(cat, false)
                   }}
                 >
                   Unlock all categories

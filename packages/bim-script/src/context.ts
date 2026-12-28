@@ -1,21 +1,33 @@
 import type { CalcDomain, RunRequest, RunResult } from "@permitzip/bim-calc";
 import {
   GRAPH_DETERMINATIONS_FEATURE,
+  isReadonlyArray,
+  siteZoneProblems,
+  siteZoneFeatureSchema,
   MAX_STORYBOOK_LIMIT,
   STORYBOOK_CHANGE_NOTE_KEY,
+  bcfTopicPlans,
+  metricSetProblem,
   acceptGhostsCommand,
   commandIssueMessage,
   commandSchema,
   decisionImpactsFor,
   partsOfChangedTypes,
+  partTravelContact,
+  type PartTravelContact,
   dependsOn,
+  describedRecordWords,
   directTouchedIdsOf,
+  lastResortFittingWords,
+  liveSheetById,
   elementsOfKind,
   executeCommand,
   isEditBatchCommand,
   linkedDetailImpacts,
+  missingInputsOf,
   modelSetupHostPacks,
   proposersFor,
+  recordsDescribing,
   readActiveCodeAdoptions,
   runProposer,
   storybookIndex,
@@ -41,15 +53,27 @@ import {
   type StorybookIndex,
   type StorybookIndexOptions,
 } from "@permitzip/bim-kernel";
+import { exportRecordEvidenceIds } from "@permitzip/bim-kernel/formats";
 import { FIRST_PARTY_PACK_IDS, PACK_READ_POINT, activePackSet, firstPartyPackName, withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import { scriptSourceIssues, type ScriptKind, type ScriptValue } from "@permitzip/bim-library";
 import { activeLintRules, ruleSettingsEntryProblem } from "@permitzip/bim-lint";
 import { CalcModelKey } from "./calc-model-key";
+import { applyConsequences, type ApplyConsequences } from "./consequences";
 import type { ScriptDefinition } from "./define";
 import { deterministicId, seededRandom, type RunSeed } from "./determinism";
 import {
   MAX_SCRIPT_ANALYSES,
   MAX_SCRIPT_EXPORTS,
+  acceptsRecordEvidence,
+  RECORD_EVIDENCE_SCOPE_ERROR,
+  acceptsWorkSchedule,
+  WORK_SCHEDULE_SCOPE_ERROR,
+  cadZipIssue,
+  MAX_SCRIPT_LAYOUT_POINTS,
+  MAX_SCRIPT_SITE_ZONES,
+  scriptSiteZoneCopy,
+  MAX_SCRIPT_BCF_TOPICS,
+  pdfExportIssue,
   MAX_SCRIPT_RENDERS,
   MAX_SCRIPT_REPORT_BYTES,
   MAX_SCRIPT_REPORTS,
@@ -68,8 +92,10 @@ import {
 } from "./output";
 import type { WorkNotes } from "./provenance";
 import { markScriptRefusal } from "./refusal";
+import { presentationRenderSchema, renderExportIssue } from "./render-job";
+import { checkBcfRead, checkBcfReferences } from "./bcf-reads";
 import { ScriptReadError, calcReadIssue, scriptCalcs, sliceAsModel, sliceHoldsAll, sliceReader, type ModelSlice, type ScriptAddOn, type SliceReader } from "./slice";
-import { ScriptBuildError, bindWorking } from "./working";
+import { ScriptBuildError, bindWorking, onCompleteWorking, reportKeys } from "./working";
 
 export { ScriptBuildError };
 
@@ -214,6 +240,13 @@ export interface ScriptContext {
    * `includePrivateNotes: true` when building the slice.
    */
   readonly model: SliceReader;
+  partTravelContact(partId: string, positionId: string, target: number): PartTravelContact;
+  /** One local trial on the working copy. No access to saved history or other authors' edits. */
+  readonly history: {
+    begin(): void;
+    commit(): void;
+    undo(): void;
+  };
   /** A new id, the same on every run with the same script, values and slice revision. */
   id(prefix?: string): string;
   /** Seeded randomness in [0, 1): use this, never Math.random. */
@@ -249,6 +282,19 @@ export interface ScriptContext {
    * apply. If the run stops, what it reported so far is in the message.
    */
   report(label: string, value: unknown): void;
+  /**
+   * What applying this run's edits so far would do, read from the staged
+   * steps and the working copy, never from the label: added, changed and
+   * deleted elements grouped by family (delete, export, sign-off, geometry,
+   * property, create, revert) with a bounded sample (moves, turns and
+   * resizes in the model’s units; other values before → after), and
+   * flags for deletes, file exports and bulk changes. The same summary the
+   * preview (`consequences`) and the person's approval show; covers what
+   * the script's reads brought in. The run's work note, recorded when the
+   * output is built, shows in the preview only. A deferred branch discard
+   * requires the host preview and cannot be summarized inside this run.
+   */
+  consequences(): ApplyConsequences;
   /** Use the exact-input model action review. File exports are listed but never written by this run. */
   reviewActions(): void;
   /**
@@ -386,30 +432,38 @@ function addOnSwitchWords(slice: ModelSlice, carried: readonly ScriptAddOn[] | u
  * add to `reads` when the run didn't load or ask for that record. An
  * incomplete slice cannot tell "not on the model" from "not sent".
  */
-function outsideSliceWords(slice: ModelSlice, working: ModelState, error: CommandError, step?: Command): string | null {
-  if (slice.complete) return null;
+function outsideSliceWords(slice: ModelSlice, working: ModelState, error: CommandError): { readonly message: string | null; readonly typedIds: readonly string[] } | null {
   const requested = slice.reads.ids === "selection" ? slice.selection : slice.reads.ids;
-  const allRunsInSlice = step?.type === "connect_into" && step.into !== "nearest" && sliceHoldsAll(slice, "run_segment");
+  // When only the declared records happen to exist, the host can mark a
+  // partial request complete. That must not change the script's advice.
+  const declared = { reads: slice.reads };
+  const missing = missingInputsOf(error);
   const { message } = error;
   const outsideScope = (id: string) =>
     id !== "" &&
-    !(allRunsInSlice && id === step.into) &&
-    !(slice.reads.levels && message.includes(`level ${id}`)) &&
+    !(missing === undefined && sliceHoldsAll(declared, "level") && message.includes(`level ${id}`)) &&
     !Object.hasOwn(working.elements, id) &&
     !Object.hasOwn(slice.elements, id) &&
     !requested?.includes(id);
   // A refusal can include the id of a proposed or edited record for context,
   // not just the missing record. Don't tell the script to read that id.
-  const typed = error.elementIds.filter((id) => outsideScope(id) && message.includes(id));
+  const candidates = missing
+    ? missing.filter(({ kind }) => !kind || !sliceHoldsAll(declared, kind)).map(({ id }) => id)
+    : error.elementIds.filter((id) => message.includes(id));
+  const typedIds = [...new Set(candidates.filter(outsideScope))];
+  // The same declared reads must give the same hint for an omitted or absent
+  // ID. Completeness can depend on records outside the slice, so it only
+  // controls the existing prose, not the structured advice.
+  if (slice.complete) return typedIds.length > 0 ? { message: null, typedIds } : null;
   // Older lookup messages can name a missing dependency only in the words
   // (for example a sheet names the missing view, but the ID is the sheet).
-  const named = typed.length > 0 ? typed : [...message.matchAll(/([^\s",]+), which does not exist|Element ([^\s",]+) does not exist/g)]
+  const named = missing || typedIds.length > 0 ? typedIds : [...message.matchAll(/([^\s",]+), which does not exist|Element ([^\s",]+) does not exist/g)]
     .map((m) => m[1] ?? m[2] ?? "").filter(outsideScope);
   const outside = [...new Set(named)];
   if (outside.length === 0) return null;
   const one = outside.length === 1;
   const level = outside.some((id) => message.includes(`level ${id}`)) && !slice.reads.levels;
-  return `${outside.join(", ")} ${one ? "isn't" : "aren't"} in what this script reads, so this run can't see ${one ? "it" : "them"}, though the model may have ${one ? "it" : "them"}. Add ${outside.map((id) => `"${id}"`).join(", ")} to reads.ids${level ? ", or set reads.levels to true" : ""}, and run the script again.`;
+  return { typedIds, message: `${outside.join(", ")} ${one ? "isn't" : "aren't"} in what this script reads, so this run can't see ${one ? "it" : "them"}, though the model may have ${one ? "it" : "them"}. Add ${outside.map((id) => `"${id}"`).join(", ")} to reads.ids${level ? ", or set reads.levels to true" : ""}, and run the script again.` };
 }
 
 /**
@@ -475,6 +529,10 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const seed: RunSeed = { scriptHash: input.scriptHash, values: input.values, revision: input.slice.seedRevision ?? input.slice.revision };
   const random = seededRandom(seed);
   let counter = 0;
+  // A shared-only script never runs on a slice that carries private notes, whichever host built it.
+  if (definition.manifest.reads.sharedOnly === true && input.slice.includePrivateNotes === true) {
+    throw new ScriptRunError("This script drafts from the shared view only (reads: { sharedOnly: true }), but its model slice included private notes. Nothing was run. Run it again where the host leaves private notes out.");
+  }
   const hostAllowsPrivateNotes = input.slice.includePrivateNotes === true;
   const allowPrivate = (requested?: boolean): boolean => hostAllowsPrivateNotes && requested !== false;
   const rawInitialModel: ModelState = sliceAsModel(input.slice);
@@ -489,7 +547,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         ) as Readonly<Record<string, BimElement>>,
       };
   let working: ModelState = initialModel;
-  const calcKeys = new Map<string, CalcModelKey>();
+  let calcKeys = new Map<string, CalcModelKey>();
   const steps: EditStep[] = [];
   const touched = new Set<string>();
   const modifiedOrDeleted = new Set<string>();
@@ -501,6 +559,11 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   let branchAction: ScriptBranchAction | null = null;
   const BRANCH_MIXED_ERROR = "Create, switch, merge or close a branch in its own script first, then run your edit script on that branch.";
   let label = "";
+  // checks.whichChanged: while a result runs on the model with or without a group, the run only reads.
+  let without: string | null = null;
+  const readsOnly = (what: string) => {
+    if (without !== null) throw new ScriptRunError(`${what} can't run inside checks.whichChanged's result: it only reads ${without}. Report or edit after it returns.`);
+  };
   let publicNote = definition.notes?.publicNote?.trim() ?? "";
   let privateNote = definition.notes?.privateNote?.trim() ?? "";
   const reports: ScriptReport[] = [];
@@ -517,15 +580,78 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     const issue = decisionReadIssue(input.slice, working, call, ask);
     if (issue) throw new ScriptReadError(issue);
   };
+  // Keep only the most recent trial. The working models are immutable and
+  // share untouched records. Restoring a trial must also restore its authority
+  // to amend determinations and discard queued outputs referring to the trial.
+  let trial: { restore(): void; committedAt?: number } | undefined;
+  const snapshot = () => {
+    const model = working;
+    const queues = [steps, renders, refreshCrops, exportsList, analysesList].map(items => ({ items, length: items.length }));
+    // Overflow can replace earlier entries with a notice, so length alone cannot restore reports.
+    const savedReports = reports.slice();
+    const sets = [touched, modifiedOrDeleted, deletedModelIds, recordedInRun, reportKeys(ctx)].map(set => ({ set, saved: [...set] }));
+    const superseded = [...supersededInRun];
+    const metadata = { label, publicNote, privateNote, reportBytes, reportsCut, reviewActions };
+    return { restore() {
+      working = model;
+      calcKeys.clear();
+      for (const { items, length } of queues) items.length = length;
+      reports.splice(0, reports.length, ...savedReports);
+      for (const { set, saved } of sets) {
+        set.clear();
+        for (const id of saved) set.add(id);
+      }
+      supersededInRun.clear();
+      for (const [from, to] of superseded) supersededInRun.set(from, to);
+      ({ label, publicNote, privateNote, reportBytes, reportsCut, reviewActions } = metadata);
+    } };
+  };
+  const history: ScriptContext["history"] = {
+    begin() {
+      readsOnly("ctx.history.begin");
+      if (kind === "part" || branchAction !== null) throw new ScriptRunError("A local edit trial needs a layout or route script without a branch action.");
+      if (trial && trial.committedAt === undefined) throw new ScriptRunError("Commit or undo the open trial before starting another.");
+      trial = snapshot();
+    },
+    commit() {
+      readsOnly("ctx.history.commit");
+      if (!trial || trial.committedAt !== undefined) throw new ScriptRunError("Begin a local trial before committing it.");
+      trial.committedAt = steps.length;
+    },
+    undo() {
+      readsOnly("ctx.history.undo");
+      if (!trial) throw new ScriptRunError("No local trial to undo. To undo a saved revision, use branches.undo.");
+      if (trial.committedAt !== undefined && steps.length !== trial.committedAt) throw new ScriptRunError("Later edits depend on that trial. Undo it before making another edit.");
+      trial.restore();
+      trial = undefined;
+    },
+  };
   const ctx: ScriptContext = {
+    history,
     kind,
     model: sliceReader(input.slice, () => working),
-    id: (prefix) => deterministicId(seed, counter++, prefix),
-    random,
+    partTravelContact(partId, positionId, target) {
+      if (!input.slice.complete) return { kind: "not-checked", reason: "Travel needs the complete model. Request reads.all." };
+      const part = working.elements[partId];
+      const type = part?.kind === "part" && working.elements[part.typeId];
+      const sweep = type && type.kind === "part_type" && type.definition.positions?.find(p => p.id === positionId)?.sweep;
+      if (!sweep || part?.kind !== "part") return { kind: "not-checked", reason: "The placed part or travel position is unavailable." };
+      return partTravelContact(working, part, sweep, target);
+    },
+    id(prefix) {
+      readsOnly("ctx.id");
+      return deterministicId(seed, counter++, prefix);
+    },
+    random() {
+      readsOnly("ctx.random");
+      return random();
+    },
     label(text) {
+      readsOnly("ctx.label");
       label = text.trim().slice(0, 160);
     },
     note(notes) {
+      readsOnly("ctx.note");
       if (notes.publicNote !== undefined) {
         publicNote = notes.publicNote.trim().slice(0, 1000);
       }
@@ -698,13 +824,21 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       },
     },
     report(text, value) {
+      readsOnly("ctx.report");
       const words = typeof text === "string" ? text.trim().slice(0, 120) : "";
       if (!words) throw new ScriptRunError('ctx.report takes a label first: ctx.report("Levels", ctx.model.levels()).');
       const plain = plainData(words, value);
       if (reportsCut) return;
       const entry = { label: words, value: plain };
-      const bytes = jsonBytes(entry) + 1;
-      if (reports.length >= MAX_SCRIPT_REPORTS - 1 || reportBytes + bytes > MAX_SCRIPT_REPORT_BYTES - jsonBytes(REPORTS_CUT) - 1) {
+      const bytes = jsonBytes(entry) + (reports.length ? 1 : 0);
+      if (reports.length >= MAX_SCRIPT_REPORTS || reportBytes + bytes > MAX_SCRIPT_REPORT_BYTES) {
+        // Reserve space for a notice only once a report actually overflows.
+        // Keep a complete prefix, counting commas only between entries.
+        const noticeBytes = jsonBytes(REPORTS_CUT);
+        while (reports.length && (reports.length >= MAX_SCRIPT_REPORTS || reportBytes + 1 + noticeBytes > MAX_SCRIPT_REPORT_BYTES)) {
+          const removed = reports.pop();
+          reportBytes -= jsonBytes(removed) + (reports.length ? 1 : 0);
+        }
         reports.push(REPORTS_CUT);
         reportsCut = true;
         return;
@@ -712,11 +846,19 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       reports.push(entry);
       reportBytes += bytes;
     },
+    consequences() {
+      if (steps[0]?.type === "discard_branch_changes") {
+        throw new ScriptRunError("The branch base is available only to the host. Omit ctx.consequences() for a discard and review the host preview for deletions and restorations.");
+      }
+      return applyConsequences({ before: initialModel, after: working, operations: steps.map((step) => step.type), exports: exportsList });
+    },
     reviewActions() {
+      readsOnly("ctx.reviewActions");
       if (kind === "part") throw new ScriptRunError("ctx.reviewActions is for model scripts. A part script uses the library approval workflow.");
       reviewActions = true;
     },
     render(request) {
+      readsOnly("ctx.render");
       if (renders.length >= MAX_SCRIPT_RENDERS) {
         throw new ScriptRunError(`A script can request at most ${MAX_SCRIPT_RENDERS} rendered images per run.`);
       }
@@ -724,9 +866,11 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         throw new ScriptRunError('ctx.render requires { kind: "sheet" | "view", targetId, label }.');
       }
       const cleanLabel = (request.label ?? "").trim().slice(0, 160) || `${request.kind} ${request.targetId}`;
-      renders.push({ ...request, targetId: request.targetId.trim(), label: cleanLabel });
+      const sheet = request.kind === "sheet" ? liveSheetById(working, request.targetId) : undefined;
+      renders.push({ ...request, targetId: sheet?.id ?? request.targetId.trim(), label: cleanLabel });
     },
     export(request) {
+      readsOnly("ctx.export");
       if (exportsList.length >= MAX_SCRIPT_EXPORTS) {
         throw new ScriptRunError(`A script can request at most ${MAX_SCRIPT_EXPORTS} file exports per run.`);
       }
@@ -735,8 +879,8 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       }
       const target = request.target.trim();
       const scope = request.scope;
-      if (!scope || (scope.kind !== "model" && scope.kind !== "level" && scope.kind !== "elements" && scope.kind !== "view" && scope.kind !== "sheet")) {
-        throw new ScriptRunError('ctx.export requires scope: { kind: "model" } | { kind: "level", levelId } | { kind: "elements", ids } | { kind: "view", viewId } | { kind: "sheet", sheetId }.');
+      if (!scope || (scope.kind !== "model" && scope.kind !== "level" && scope.kind !== "elements" && scope.kind !== "view" && scope.kind !== "sheet" && scope.kind !== "sheets")) {
+        throw new ScriptRunError('ctx.export requires scope: { kind: "model" } | { kind: "level", levelId } | { kind: "elements", ids } | { kind: "view", viewId } | { kind: "sheet", sheetId } | { kind: "sheets", sheetIds }.');
       }
       if (scope.kind === "level" && !scope.levelId?.trim()) {
         throw new ScriptRunError('ctx.export level scope requires a non-empty levelId.');
@@ -750,34 +894,120 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       if (scope.kind === "elements" && (!Array.isArray(scope.ids) || scope.ids.length === 0)) {
         throw new ScriptRunError('ctx.export elements scope requires at least one element or part type id.');
       }
+      const pdfIssue = pdfExportIssue([...exportsList, { target, scope }]);
+      if (pdfIssue) throw new ScriptRunError(pdfIssue);
       const cleanScope =
         scope.kind === "level"
           ? { kind: "level" as const, levelId: scope.levelId.trim() }
           : scope.kind === "view"
             ? { kind: "view" as const, viewId: scope.viewId.trim() }
             : scope.kind === "sheet"
-              ? { kind: "sheet" as const, sheetId: scope.sheetId.trim() }
-              : scope.kind === "elements"
-                ? { kind: "elements" as const, ids: scope.ids.map((id) => id.trim()).filter(Boolean) }
-                : { kind: "model" as const };
+              ? { kind: "sheet" as const, sheetId: liveSheetById(working, scope.sheetId)?.id ?? scope.sheetId.trim() }
+              : scope.kind === "sheets"
+                ? { kind: "sheets" as const, sheetIds: [...scope.sheetIds] }
+                : scope.kind === "elements"
+                  ? { kind: "elements" as const, ids: scope.ids.map((id) => id.trim()).filter(Boolean) }
+                  : { kind: "model" as const };
       if (cleanScope.kind === "elements" && cleanScope.ids.length === 0) {
         throw new ScriptRunError('ctx.export elements scope requires at least one non-empty id.');
       }
+      const parsed = request.render === undefined ? undefined : presentationRenderSchema.safeParse(request.render);
+      if (parsed && !parsed.success) throw new ScriptRunError(`ctx.export render: ${parsed.error.issues.map((i) => `${i.path.join(".") || "render"}: ${i.message}`).join("; ")}.`);
+      const render = parsed?.data;
+      const issue = renderExportIssue({ target, scope: cleanScope, ...(render ? { render } : {}) }, exportsList.filter((r) => r.render).length);
+      if (issue) throw new ScriptRunError(issue);
+      const zipIssue = cadZipIssue({ ...request, target });
+      if (zipIssue) throw new ScriptRunError(zipIssue.message);
+      if (request.points !== undefined) {
+        const pts = request.points;
+        if (!isReadonlyArray(pts) || pts.length === 0 || pts.length > MAX_SCRIPT_LAYOUT_POINTS) {
+          throw new ScriptRunError(`ctx.export points is a list of 1 to ${MAX_SCRIPT_LAYOUT_POINTS} layout points { name, code, x, y, z } (documents.layoutPoints).`);
+        }
+        if (pts.some((p) => !p || typeof p.name !== "string" || typeof p.code !== "string" || ![p.x, p.y, p.z].every((v) => typeof v === "number" && Number.isFinite(v)))) {
+          throw new ScriptRunError("ctx.export points: each point needs a name, a code and a finite x, y and z in model millimetres.");
+        }
+      }
+      if (request.zones !== undefined) {
+        const zones = request.zones;
+        if (!isReadonlyArray(zones) || zones.length === 0 || zones.length > MAX_SCRIPT_SITE_ZONES) {
+          throw new ScriptRunError(`ctx.export zones is a list of 1 to ${MAX_SCRIPT_SITE_ZONES} site safety zones (civil.safetyZones).`);
+        }
+        const parsed = siteZoneFeatureSchema.array().safeParse(zones);
+        if (!parsed.success) throw new ScriptRunError(`ctx.export zones: invalid zone at ${parsed.error.issues[0]?.path.join(".")}.`);
+        const problems = siteZoneProblems(parsed.data);
+        if (problems.length) throw new ScriptRunError(`ctx.export zones: ${problems.join(" ")}`);
+      }
+      if (request.columns !== undefined && request.columns !== "northing_easting" && request.columns !== "easting_northing") {
+        throw new ScriptRunError('ctx.export columns is "northing_easting" or "easting_northing".');
+      }
+      if (target === "bcf") {
+        if (scope.kind !== "model") throw new ScriptRunError("BCF exports require model scope.");
+        checkBcfRead(input.slice, "ctx.export (bcf)");
+      }
+      if (request.questions !== undefined) {
+        const qs = request.questions;
+        if (target !== "bcf") throw new ScriptRunError('ctx.export questions is for target "bcf" only.');
+        if (!isReadonlyArray(qs) || qs.length === 0 || qs.length > MAX_SCRIPT_BCF_TOPICS || qs.some((q) => typeof q !== "string" || !q.trim() || q.length > 200)) {
+          throw new ScriptRunError(`ctx.export questions is a list of 1 to ${MAX_SCRIPT_BCF_TOPICS} question ids or numbers; leave it out for every question.`);
+        }
+      }
+      if (target === "metrics-json" && scope.kind !== "model") throw new ScriptRunError("A metrics package export requires model scope.");
+      if (target === "metrics-json" && request.metrics === undefined) {
+        throw new ScriptRunError('A metrics package needs its metric set: ctx.export({ target: "metrics-json", scope: { kind: "model" }, metrics: { id, metrics } }).');
+      }
+      if (request.metrics !== undefined) {
+        if (target !== "metrics-json") throw new ScriptRunError('ctx.export metrics is for target "metrics-json" only.');
+        const problem = withPackSet(input.packs, () => metricSetProblem(request.metrics));
+        if (problem) throw new ScriptRunError(`ctx.export metrics: ${problem}.`);
+      }
+      if (target === "bcf" && !input.slice.complete && !input.slice.reads.all) {
+        const plans = bcfTopicPlans(working, request.questions === undefined ? {} : { questions: request.questions });
+        checkBcfReferences(input.slice, working, plans, "ctx.export (bcf)");
+      }
       const cleanLabel = (request.label ?? "").trim().slice(0, 160) || `Export ${target.toUpperCase()}`;
+      if (request.schema !== undefined) {
+        if (target !== "ifc" || (request.schema !== "IFC4" && request.schema !== "IFC4X3_ADD2")) throw new ScriptRunError("Use schema IFC4 or IFC4X3_ADD2 with an IFC export.");
+        if (request.schema === "IFC4" && cleanScope.kind !== "model") throw new ScriptRunError("IFC4 requires the whole model.");
+      }
+      if (request.include4d !== undefined) {
+        if (typeof request.include4d !== "boolean") throw new ScriptRunError("ctx.export include4d is true or false.");
+        if (request.include4d && !acceptsWorkSchedule(target, cleanScope.kind, request.schema)) throw new ScriptRunError(WORK_SCHEDULE_SCOPE_ERROR);
+      }
+      let recordEvidenceIds: readonly string[] | undefined;
+      if (request.recordEvidenceIds !== undefined) {
+        if (!acceptsRecordEvidence(target, cleanScope.kind)) throw new ScriptRunError(RECORD_EVIDENCE_SCOPE_ERROR);
+        try {
+          recordEvidenceIds = exportRecordEvidenceIds(request.recordEvidenceIds);
+        } catch {
+          throw new ScriptRunError("IFC record evidence needs 1 to 32 exact record IDs, at most 200 characters each.");
+        }
+      }
       exportsList.push({
         target,
         scope: cleanScope,
         label: cleanLabel,
         ...(request.fileName?.trim() ? { fileName: request.fileName.trim().slice(0, 160) } : {}),
+        ...(request.schema !== undefined ? { schema: request.schema } : {}),
+        ...(request.include4d === true ? { include4d: true } : {}),
+        ...(recordEvidenceIds ? { recordEvidenceIds } : {}),
         ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.centerAtOrigin !== undefined ? { centerAtOrigin: request.centerAtOrigin } : {}),
         ...(request.unit !== undefined ? { unit: request.unit } : {}),
         ...(request.upAxis !== undefined ? { upAxis: request.upAxis } : {}),
         ...(request.version !== undefined ? { version: request.version } : {}),
         ...(request.mode !== undefined ? { mode: request.mode } : {}),
+        ...(request.zip === true ? { zip: true } : {}),
+        ...(request.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: request.indoorRelativeHumidity } : {}),
+        ...(request.points !== undefined ? { points: request.points.map(({ name, code, x, y, z }) => ({ name, code, x, y, z })) } : {}),
+        ...(request.columns !== undefined ? { columns: request.columns } : {}),
+        ...(request.zones !== undefined ? { zones: request.zones.map(scriptSiteZoneCopy) } : {}),
+        ...(request.questions !== undefined ? { questions: request.questions.map((q) => q.trim()) } : {}),
+        ...(request.metrics !== undefined ? { metrics: structuredClone(request.metrics) } : {}),
+        ...(render ? { render } : {}),
       });
     },
     analyze(request) {
+      readsOnly("ctx.analyze");
       if (analysesList.length >= MAX_SCRIPT_ANALYSES) {
         throw new ScriptRunError(`A script can request at most ${MAX_SCRIPT_ANALYSES} external analysis runs per execution.`);
       }
@@ -794,29 +1024,33 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       });
     },
     calcs() {
-      return withPackSet(input.packs, () => scriptCalcs.list()).map((c) => ({ id: c.id, title: c.title, domain: c.domain, summary: c.summary, readsModel: c.needsModel }));
+      return withPackSet(input.packs, () => scriptCalcs.list()).map((c) => ({ id: c.id, title: c.title, domain: c.domain, summary: c.summary, readsModel: c.needsModel || c.readsGivenModel === true }));
     },
     calc(asked) {
       const request = withCodeEditionNames(asked);
       // A calc that reads the model answers from all of it or not at all: the slice was made for it
       // (reads.calc), or the script reads every kind it declares. Else the run stops, naming what to add.
       const info = withPackSet(input.packs, () => scriptCalcs.get(request.calc))?.info;
-      const readsModel = info?.needsModel === true;
+      const readsModel = info?.needsModel === true || info?.readsGivenModel === true;
       const incomplete = readsModel ? calcReadIssue(input.slice, info) : null;
       if (incomplete) throw new ScriptReadError(incomplete);
       // Derive project adopted code editions & jurisdiction from active model-level
       // determinations (`jurisdiction`, `code_of_record.*`) when not explicitly supplied.
       const adoptions = readActiveCodeAdoptions(working, {
-        electrical: "NEC",
+        electrical: "Electrical",
         plumbing: "IPC",
         fuel_gas: "IFGC",
       });
       const jurisdiction = request.jurisdiction ?? adoptions.jurisdiction ?? undefined;
-      const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) =>
-        a ? { codeName: a.codeName, edition: a.edition, status: a.status } : undefined;
+      const adoptionOf = (a: (typeof adoptions.byDomain)[string]) =>
+        ({ codeName: a.codeName, edition: a.edition, status: a.status, ...(a.instrument ? { instrument: a.instrument } : {}) });
+      const toAdoption = (a: (typeof adoptions.byDomain)[string] | undefined) => (a ? adoptionOf(a) : undefined);
       const plumbingAdopt = toAdoption(adoptions.byDomain.plumbing);
       const fuelGasAdopt = toAdoption(adoptions.byDomain.fuel_gas);
-      const electricalAdopt = toAdoption(adoptions.byDomain.electrical);
+      const electrical = adoptions.byDomain.electrical;
+      const electricalAdopt = electrical
+        ? { ...adoptionOf(electrical), ...(adoptions.jurisdiction ? { jurisdiction: adoptions.jurisdiction } : {}) }
+        : undefined;
       let modelKey: string | undefined;
       if (readsModel) {
         const scope = info.modelKinds ? JSON.stringify([...new Set(info.modelKinds)].sort()) : "*";
@@ -860,7 +1094,10 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         const words = withPackSet(input.packs, () => pinnedReadMissingWords(id, input.slice, activePackSet(), input.carriedAddOns)) ?? `No add-on read "${id}" on this model. ctx.reads() lists them`;
         throw new ScriptRunError(`${words}${missingTradesWords(input.slice)}.`);
       }
-      const out: unknown = withPackSet(input.packs, () => def.run(working, readInput ?? {}, { holdsAll: (kind) => sliceHoldsAll(input.slice, kind) }));
+      const out: unknown = withPackSet(input.packs, () => def.run(working, readInput ?? {}, {
+        complete: input.slice.complete === true && !input.slice.areaOnly,
+        holdsAll: (kind) => sliceHoldsAll(input.slice, kind),
+      }));
       if (isRefusal(out)) throw new ScriptRunError(`${def.label}: ${out.refused}`);
       return out as T;
     },
@@ -873,11 +1110,13 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       return answer;
     },
     acceptGhosts(ghosts, words) {
+      readsOnly("ctx.acceptGhosts");
       const command = acceptGhostsCommand(working, ghosts, { label: words, partIdPrefix: deterministicId(seed, counter++, "ghost") });
       if (typeof command === "string") throw new ScriptRunError(command);
       ctx.edit(command);
     },
     edit(command) {
+      readsOnly("ctx.edit");
       if (kind === "part") throw new ScriptRunError("A part script makes part types (ctx.parts.define), not edits.");
       if (branchAction !== null) throw new ScriptBuildError(BRANCH_MIXED_ERROR);
       const n = steps.length + 1;
@@ -889,6 +1128,18 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       if (!parsed.success) throw new ScriptRunError(`Step ${n} (${command.type}) isn't a valid edit: ${commandIssueMessage(parsed.error, one)}${unitWords(command)}${missingTradesWords(input.slice)}`);
       const step = isEditBatchCommand(parsed.data) ? parsed.data.commands[0] : undefined;
       if (!step) throw new ScriptRunError(`Step ${n} (${command.type}) isn't a single edit.`);
+      // The seed can meet any wall or add-on boundary. Guard helper calls and direct script edits alike.
+      if (step.type === "edit_space" && step.retrace) onCompleteWorking(ctx, "edit_space retrace", () => undefined);
+      // An undo or a discard is one result on its own (the kernel never batches either): it lands as the bare command.
+      const first = steps[0]?.type;
+      if (first === "undo" || first === "discard_branch_changes") throw new ScriptRunError(`Step ${n} (${command.type}): ${first === "undo" ? UNDO_ALONE : DISCARD_ALONE}`);
+      if ((step.type === "undo" || step.type === "discard_branch_changes") && steps.length > 0) throw new ScriptRunError(`Step ${n} (${step.type}): ${step.type === "undo" ? UNDO_ALONE : DISCARD_ALONE}`);
+      if (step.type === "discard_branch_changes") {
+        // Decided by the host and the model server on Main at the branch's start, which a sealed run doesn't hold (#1335):
+        // recorded as it is; the preview the host shows comes from that decision.
+        steps.push(step);
+        return;
+      }
       // Direct catalog edits and checks.configureRules share this step, including edits in ctx.editSteps.
       if (step.type === "save_catalog_entry" && step.entry.type === "lint_settings") {
         const entry = step.entry;
@@ -904,16 +1155,36 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         actorId: "script-runner",
         actor: { id: "script-runner", name: "Script", kind: "human" as const },
         ...(authorizedDeterminations.length > 0 ? { overrideDeterminationIds: authorizedDeterminations } : {}),
+        ...(step.type === "undo" ? undoContext(input.slice, step.revision, n) : {}),
       };
+      const priorElements = working.elements;
       const result = withPackSet(input.packs, () => withUpgradePolicy(serverReads, () => executeCommand(working, step, execCtx)));
       if (!result.ok) {
-        const outside = result.error.code === "element_not_found" ? outsideSliceWords(input.slice, working, result.error, step) : null;
-        if (outside) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${outside}`), result.error);
+        const outside = result.error.code === "element_not_found" ? outsideSliceWords(input.slice, working, result.error) : null;
+        // The broad already_exists code also covers names and marks. Only a
+        // typed ID matching the requested create ID proves this remedy.
+        const requestedId = step.type === "create_level" ? step.levelId : step.type === "create_element" ? step.elementId : undefined;
+        const duplicateId = result.error.code === "already_exists" && requestedId !== undefined &&
+          result.error.elementIds.length === 1 && result.error.elementIds[0] === requestedId && Object.hasOwn(working.elements, requestedId)
+          ? requestedId : undefined;
+        const outsideReadIds = !input.slice.reads.all && outside?.typedIds.length ? outside.typedIds : undefined;
+        const missingInputIds = missingInputsOf(result.error)?.map(input => input.id);
+        const site = { revision: input.slice.revision, duplicateId, outsideReadIds, missingInputIds };
+        if (outside?.message) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${outside.message}`), result.error, site);
         const nearest = nearestRunReadWords(input.slice, step, result.error);
-        if (nearest) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${nearest}`), result.error);
+        if (nearest) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${nearest}`), result.error, site);
         const switchWords = addOnSwitchWords(input.slice, input.carriedAddOns, step, result.error);
-        if (switchWords) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${switchWords}`), result.error);
-        throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${result.error.message}${missingTradesWords(input.slice)}`), result.error);
+        if (switchWords) throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${switchWords}`), result.error, site);
+        throw markScriptRefusal(new ScriptRunError(`Step ${n} (${command.type}) was refused: ${result.error.message}${missingTradesWords(input.slice)}`), result.error, site);
+      }
+      if (step.type === "undo") {
+        // What the undo puts back, by id (#1335): restored elements keep their original ids.
+        const ids = [...new Set([...result.changedIds, ...result.removedIds])].sort();
+        ctx.report(`Undo Rev ${step.revision}`, {
+          restored: ids.filter((id) => !working.elements[id] && result.model.elements[id]),
+          edited: ids.filter((id) => working.elements[id] && result.model.elements[id]),
+          removed: ids.filter((id) => working.elements[id] && !result.model.elements[id]),
+        });
       }
       for (const key of calcKeys.values()) key.advance(working, result);
       working = result.model;
@@ -922,7 +1193,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       } else if (step.type === "record_determination") {
         recordedInRun.add(step.determinationId);
       }
-      for (const id of directTouchedIdsOf(result) ?? result.changedIds) {
+      for (const id of directTouchedIdsOf(result)) {
         touched.add(id);
         const before = initialModel.elements[id];
         if (before && !GRAPH_RECORD_KINDS.has(before.kind)) {
@@ -947,12 +1218,26 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       if (step.type === "connect_into" && result.summary && result.summary.length > 1) {
         ctx.report(`Step ${n} (connect_into): not all connected`, result.summary.join(". "));
       }
+      // Records about something this step deleted, kept or gone with it: said in the preview, never silent.
+      const about = step.type === "delete_elements" ? recordsDescribing(priorElements, new Set(result.removedIds), new Set(step.ids)) : [];
+      if (about.length > 0) {
+        const words = (gone: boolean) => about.filter((el) => (working.elements[el.id] === undefined) === gone).map(describedRecordWords);
+        ctx.report(`Step ${n} (delete_elements): records about what it deleted`, { deletedToo: words(true), keptWithoutIt: words(false) });
+      }
+      // Values the new type doesn't take are gone from the part; name them.
+      if (step.type === "set_part_type" && result.summary && result.summary.length > 1) {
+        ctx.report(`Step ${n} (set_part_type): values left out`, result.summary.join(". "));
+      }
       // A resize stretch whose end was on a tap moved that end clear of it; say where it went.
       const movedOffTap = step.type === "resize_stretch" ? (result.summary ?? []).filter((line) => / of the stretch at .* was on the /.test(line)) : [];
       if (movedOffTap.length > 0) ctx.report(`Step ${n} (resize_stretch): stretch end moved off a tap`, movedOffTap.join(". "));
+      // A last-resort fitting (an unvaned mitred elbow) the step made is a warning in the preview, never silent.
+      const lastResort = withPackSet(input.packs, () => lastResortFittingWords(priorElements, result.model.elements, directTouchedIdsOf(result)));
+      if (lastResort.length > 0) ctx.report(`Warning: step ${n} (${step.type}) made a last-resort fitting`, lastResort.join(" "));
     },
     parts: {
       define(typeId, def) {
+        readsOnly("ctx.parts.define");
         if (kind !== "part") throw new ScriptRunError("Only a part script defines part types.");
         if (branchAction !== null) throw new ScriptBuildError(BRANCH_MIXED_ERROR);
         if (typeIds.has(typeId)) throw new ScriptRunError(`Part type ${typeId} is defined twice.`);
@@ -962,9 +1247,44 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     },
   };
   bindWorking(ctx, {
-    model: () => working, uneditedInput: () => steps.length || types.length ? undefined : initialModel,
+    // Reuse the trial snapshot without consuming a script's open or committed undo.
+    withEdits(stage) {
+      const before = snapshot();
+      try {
+        return stage();
+      } catch (error) {
+        before.restore();
+        throw error;
+      }
+    },
+    model: () => working, uneditedInput: () => steps.length || types.length || without !== null ? undefined : initialModel,
+    comparing: () => without !== null,
+    withoutElements(ids, words, read) {
+      if (without !== null) throw new ScriptRunError("checks.whichChanged can't run inside another whichChanged's result.");
+      const kept = working;
+      const keptKeys = calcKeys;
+      // The baseline also runs read-only. Each hypothetical deletion gets its own calc cache.
+      if (ids.length) {
+        const removed = withPackSet(input.packs, () => withUpgradePolicy(serverReads, () => executeCommand(
+          working, { type: "delete_elements", ids: [...ids], policy: "cascade" },
+          { actorId: "script-runner", actor: { id: "script-runner", name: "Script", kind: "human" } },
+        )));
+        if (!removed.ok) return { removed: false, why: removed.error.message };
+        working = removed.model;
+        calcKeys = new Map();
+      }
+      without = words;
+      try {
+        return { removed: true, value: read() };
+      } finally {
+        working = kept;
+        calcKeys = keptKeys;
+        without = null;
+      }
+    },
     // Removing a named target can leave a finding on the record that referred to it.
     packs: input.packs, touchedIds: () => [...touched, ...deletedModelIds], features, slice: input.slice,
+    queuedRenderCount: () => renders.length,
     queueAutoCrop(request, crop) {
       const index = renders.length;
       ctx.render(request);
@@ -973,11 +1293,13 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         if (steps.length === queuedAt) return;
         const regionMm = crop();
         // If the target disappeared, keep the requested extent instead of exposing the full sheet.
-        if (regionMm) renders[index] = { ...renders[index]!, regionMm };
+        const queued = renders[index];
+        if (regionMm && queued) renders[index] = { ...queued, regionMm };
       });
     },
     recordBranchAction(action) {
-      if (steps.length > 0 || types.length > 0) throw new ScriptBuildError(BRANCH_MIXED_ERROR);
+      readsOnly("Branch actions");
+      if (trial || steps.length > 0 || types.length > 0) throw new ScriptBuildError(BRANCH_MIXED_ERROR);
       if (branchAction !== null) {
         throw new ScriptBuildError("A script can emit at most one branch action per run. Create, switch, rebase, or merge a branch in separate scripts.");
       }
@@ -986,15 +1308,19 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   });
   try {
     await definition.runWith(ctx, input.values);
+    if (trial && trial.committedAt === undefined) throw new ScriptRunError("A local trial is still open. Call ctx.history.commit() to keep its edits in the preview or ctx.history.undo() to discard them.");
     // The host renders the final preview, including any edits made after a crop was queued.
     for (const refresh of refreshCrops) refresh();
   } catch (err) {
     throw withReports(err, reports);
   }
   const hasSubstantiveModelEdit = steps.some((s) => !GRAPH_ONLY_COMMAND_TYPES.has(s.type));
-  const keepsChangeNote = kind !== "part" && branchAction === null && steps.length > 0 && serverReads(GRAPH_DETERMINATIONS_FEATURE);
+  // An undo lands alone as the kernel's bare `undo` (#1335): it restores the revision exactly and keeps no change note.
+  const isUndo = steps[0]?.type === "undo" || steps[0]?.type === "discard_branch_changes";
+  const keepsChangeNote = kind !== "part" && branchAction === null && steps.length > 0 && !isUndo && serverReads(GRAPH_DETERMINATIONS_FEATURE);
   if (privateNote && !keepsChangeNote) {
-    const because = !serverReads(GRAPH_DETERMINATIONS_FEATURE) && steps.length > 0 ? "this model's server doesn't keep decisions yet" : "this run saves no edits to the model";
+    const because = isUndo ? "an undo restores the saved revision exactly and keeps no change note"
+      : !serverReads(GRAPH_DETERMINATIONS_FEATURE) && steps.length > 0 ? "this model's server doesn't keep decisions yet" : "this run saves no edits to the model";
     throw withReports(
       new ScriptRunError(
         `ctx.note's privateNote is saved on the run's change note in the model, and ${because}, so it can't be kept. Leave privateNote out of this run, or put it on ctx.decisions.record({ privateNote }) in a run that edits the model.`,
@@ -1013,8 +1339,13 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     if (steps.length > 0 || types.length > 0) throw withReports(new ScriptBuildError(BRANCH_MIXED_ERROR), reports);
     const chosen: ScriptBranchAction = pendingBranch;
     const defaultBranchLabel =
-      chosen.action === "create"
-        ? `Create branch "${chosen.name}"${chosen.fromRevision !== undefined ? ` from Rev ${chosen.fromRevision}` : ""}`
+      chosen.action === "pull_comment" ? "Post a model pull request comment"
+        : chosen.action === "merge_into"
+        ? `Merge ${chosen.includeIds ? "selected elements from " : ""}${chosen.source ? `branch "${chosen.source}"` : "the current branch"} into branch "${chosen.target}"${chosen.summary ? `: ${chosen.summary}` : ""}`
+        : chosen.action === "rebase"
+          ? `Rebase current branch onto ${chosen.onto === "main" ? "Main" : "its parent"}${chosen.summary ? `: ${chosen.summary}` : ""}`
+        : chosen.action === "create"
+        ? `Create branch "${chosen.name}"${chosen.from !== undefined ? ` from "${chosen.from}"${chosen.fromRevision !== undefined ? ` at Rev ${chosen.fromRevision}` : ""}` : chosen.fromRevision !== undefined ? ` from Rev ${chosen.fromRevision}` : ""}`
         : chosen.action === "checkout"
           ? chosen.target.toLowerCase() === "main"
             ? "Switch to Main"
@@ -1027,7 +1358,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
               : "Rebase current branch from Main"
             : chosen.summary
               ? `Propose merge: ${chosen.summary}`
-              : "Propose merge to Main";
+              : "Propose merge for review";
     return {
       kind: "branch_action",
       label: (label || defaultBranchLabel).slice(0, 160),
@@ -1055,9 +1386,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const updatedStorybook = Boolean(publicNote) || recordedInRun.size > 0 || supersededInRun.size > 0;
   if (initialModel.settings.strictProvenance === true && hasSubstantiveModelEdit && !updatedStorybook) {
     throw withReports(
-      new ScriptRunError(
-        'Strict provenance is enabled: scripts that modify the model must update the Storybook with ctx.note({ publicNote: "why this change was made" }) (or defineScript({ notes: { publicNote } })) or ctx.decisions.record(...) / ctx.decisions.supersede(...).',
-      ),
+      new ScriptRunError(STRICT_PROVENANCE_NOTE_WORDS),
       reports,
     );
   }
@@ -1203,8 +1532,15 @@ function isRefusal(value: unknown): value is { readonly refused: string } {
   return typeof value === "object" && value !== null && "refused" in value && typeof value.refused === "string";
 }
 
+/**
+ * Why a run that edits a strict-provenance model with no Storybook note stops. The run and the
+ * check before it (`scriptPreflight`, behind bim_check_output) say these same words.
+ */
+export const STRICT_PROVENANCE_NOTE_WORDS =
+  'Strict provenance is enabled: scripts that modify the model must update the Storybook with ctx.note({ publicNote: "why this change was made" }) (or defineScript({ notes: { publicNote } })) or ctx.decisions.record(...) / ctx.decisions.supersede(...).';
+
 /** Commands that only mutate graph/provenance metadata and do not require an additional Storybook note. */
-const GRAPH_ONLY_COMMAND_TYPES: ReadonlySet<string> = new Set([
+export const GRAPH_ONLY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "record_determination",
   "supersede_determination",
   "set_requirement_state",
@@ -1283,3 +1619,30 @@ function inferStorybookSubject(
 export function checkScriptSource(source: string): string[] {
   return scriptSourceIssues(source);
 }
+
+/** Said when a script mixes an undo with other edits. */
+export const UNDO_ALONE = "an undo is a result on its own; run it in its own script, then run other edits in another";
+
+/** Said when a script mixes discarding branch changes with other edits. */
+export const DISCARD_ALONE = "discarding branch changes is a result on its own; run it in its own script, then run other edits in another";
+
+/**
+ * The history and actor an undo step is decided on, from the slice's
+ * `reads.undo` (#1335): the kernel's own rules then apply unchanged (your
+ * own revisions only, refused when anyone changed the same elements since).
+ */
+function undoContext(slice: ModelSlice | null | undefined, revision: number, n: number): { readonly history: ModelSliceUndoHistory; readonly actorId: string } {
+  const declared = slice?.reads.undo;
+  const ask = `declare reads: { undo: ${revision} } so the host reads this branch's history from Rev ${revision}`;
+  if (declared === undefined || (declared !== true && declared > revision)) throw new ScriptRunError(`Step ${n} (undo): ${ask}.`);
+  const read = slice?.undo;
+  if (!read) throw new ScriptRunError(`Step ${n} (undo): this host didn't read the branch's history, so Rev ${revision} can't be undone from a script here.`);
+  if ("refused" in read) throw new ScriptRunError(`Step ${n} (undo) was refused: ${read.refused}`);
+  const oldest = read.history[0]?.revision;
+  if (declared === true && revision <= (slice?.revision ?? 0) && (oldest === undefined || revision < oldest)) {
+    throw new ScriptRunError(`Step ${n} (undo): Rev ${revision} is older than the recent history this run read${oldest === undefined ? "" : ` (from Rev ${oldest})`}; ${ask}.`);
+  }
+  return { history: read.history, actorId: read.actorId };
+}
+
+type ModelSliceUndoHistory = Extract<NonNullable<ModelSlice["undo"]>, { readonly history: unknown }>["history"];

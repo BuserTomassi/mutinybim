@@ -13,6 +13,7 @@ import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { DEFAULT_SETTINGS, asRevision, landImport, type BimElement, type ModelState } from "@permitzip/bim-kernel";
 import { exportIfc, importIfc, readStep, type ReadEntity, type StepFile } from "../src";
 import { twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
+import { showcaseBeamInventory } from "./showcase-beams-support";
 import { num, ofType, ref, refs, text } from "./a13a-ifc-support";
 
 const PROJECT = { id: "3f6b2d18-9c4e-4a71-8e05-b2d7c9a1e640", name: "Synthetic beams" };
@@ -40,11 +41,15 @@ function roundTrip(model: ModelState) {
   return { out, back, file: readStep(out.text), of: (el: BimElement) => byGuid.get(out.report.globalIds[el.id] ?? "") };
 }
 
-/** The one extrusion in a product's body. */
-function extrusionOf(file: StepFile, product: ReadEntity): ReadEntity {
+function bodyItems(file: StepFile, product: ReadEntity): ReadEntity[] {
   const shape = file.entities.get(ref(product, 6)) as ReadEntity;
   const [rep] = refs(shape, 2).map((id) => file.entities.get(id) as ReadEntity);
-  const items = refs(rep as ReadEntity, 3).map((id) => file.entities.get(id) as ReadEntity);
+  return refs(rep as ReadEntity, 3).map((id) => file.entities.get(id) as ReadEntity);
+}
+
+/** The one extrusion in a product's body. */
+function extrusionOf(file: StepFile, product: ReadEntity): ReadEntity {
+  const items = bodyItems(file, product);
   expect(items.map((i) => i.type)).toEqual(["IFCEXTRUDEDAREASOLID"]);
   return items[0] as ReadEntity;
 }
@@ -61,11 +66,45 @@ describe("exportIfc: a level beam's body runs along the beam (#258 item 11)", ()
       const solid = extrusionOf(file, product);
       // Pushed as far as the beam is long.
       expect(num(solid, 3)).toBeCloseTo(Math.hypot(el.end.x - el.start.x, el.end.y - el.start.y), 3);
-      // Its section: a rectangle narrower than it is deep (a W16x26 is 7 in wide and 16 in deep), not the plan outline.
+      // W16x26: actual flange and web widths, depth and flange thickness in the swept end plane.
       const profile = file.entities.get(ref(solid, 0)) as ReadEntity;
-      expect(profile.type).toBe("IFCRECTANGLEPROFILEDEF");
-      expect(num(profile, 3)).toBeLessThan(num(profile, 4) ?? 0);
+      expect(profile.type).toBe("IFCARBITRARYCLOSEDPROFILEDEF");
+      const polyline = file.entities.get(ref(profile, 2))!;
+      const points = refs(polyline, 0).map((key) => {
+        const coords = file.entities.get(key)?.args[0];
+        if (coords?.kind !== "list") throw new Error("missing profile point");
+        return coords.items.map((v) => v.kind === "number" ? v.value : NaN);
+      });
+      expect(points).toHaveLength(13);
+      expect(points[0]).toEqual(points[12]);
+      expect([...new Set(points.map(([x]) => x))].sort((a, b) => a! - b!)).toEqual([-69.85, -3.175, 3.175, 69.85]);
+      expect([...new Set(points.map(([, y]) => y))].sort((a, b) => a! - b!)).toEqual([-398.78, -390.017, -8.763, 0]);
     }
+  });
+
+  it("keeps both ends plumb and the full vertical depth on a falling diagonal beam", () => {
+    const m = twoLevels("beam-falling-diagonal");
+    const start = { x: 1000, y: 500 }, end = { x: 2200, y: 2100 };
+    m.ok({ type: "create_element", elementId: "beam", levelId: "L2", kind: "beam", size: { widthMm: 80, depthMm: 250 },
+      placement: { kind: "line", start, end } });
+    m.ok({ type: "set_element_placement", elementId: "beam", placement: { kind: "line", levelId: "L2", start, end,
+      startOffsetMm: 1700, endOffsetMm: 200, lateral: "center", vertical: "top" } });
+    const { file } = roundTrip(m.head);
+    const solid = extrusionOf(file, ofType(file, "IFCBEAM")[0]!);
+    const profile = file.entities.get(ref(solid, 0))!;
+    const frame = file.entities.get(ref(solid, 1))!;
+    const xyz = (id: number) => {
+      const args = file.entities.get(id)?.args[0];
+      if (args?.kind !== "list") throw new Error("Expected three coordinates");
+      return args.items.map(t => t.kind === "number" ? t.value : null);
+    };
+    // The end plane is normal to the 2 m plan run. The 1.5 m fall is in the sweep only.
+    expect([num(profile, 3), num(profile, 4)]).toEqual([80, 250]);
+    expect(xyz(ref(frame, 0))).toEqual([1000, 500, 1575]);
+    expect(xyz(ref(frame, 1))).toEqual([0.6, 0.8, 0]);
+    expect(xyz(ref(frame, 2))).toEqual([-0.8, 0.6, 0]);
+    expect(xyz(ref(solid, 2))).toEqual([0, -0.6, 0.8]);
+    expect(num(solid, 3)).toBe(2500);
   });
 
   it("brings level beams back as beams on their line, and a sloped one stays linked because it slopes", () => {
@@ -85,21 +124,81 @@ describe("exportIfc: a level beam's body runs along the beam (#258 item 11)", ()
     expect(beams(landImport(emptyModel(), back.records).model)).toHaveLength(2);
   });
 
-  it("lands every showcase beam on import (all 72 campus beams convert cleanly)", () => {
+  it("preserves the edited S-522 ends and all level beam axes, including S-509, S-532 and S-605", () => {
     const model = createShowcaseDemoModel("beam-body-showcase");
-    // Steel framing only. S-202 (four members) and S-501 (seven) use precast mesh profiles, which import as links (#1217).
-    const steel = (list: readonly Extract<BimElement, { kind: "beam" }>[]) => list.filter((b) => b.classId === "struct.beam_steel");
-    const level = steel(beams(model));
-    expect(level).toHaveLength(72);
-    const { back, of } = roundTrip(model);
-    expect(back.report.classes.find((c) => c.label === "Steel beams")).toMatchObject({ converted: 72, linked: [] });
-    expect(back.report.classes.find((c) => c.label === "Precast concrete beams")).toMatchObject({ converted: 0, linked: [{ reason: "its shape is a mesh", count: 11 }] });
+    // Sixteen precast beams keep their profiles as linked meshes (#1217), including the S-507 tee and S-601 pocket girder.
+    // S-503's two RB24/16 tie beams are plain beams (a type that names the section) and go out as boxes.
+    const originals = beams(model).filter((b) => b.classId !== "struct.beam_precast");
+    const { edge, level, plates, rafters, steelCount, moved, stretched, shell, feedback } = showcaseBeamInventory(originals);
+    const { back, of, out, file } = roundTrip(model);
+    // Match by GlobalId. A tee that vanished or was replaced by a box must fail even if another mesh took its place.
+    const meshes = beams(model).filter((b) => b.classId === "struct.beam_precast");
+    expect(meshes.map((b) => b.id).sort()).toEqual([
+      "a202-dt", // A-202's 12DT34 over a partition.
+      "pc-bp-it-3", // S-601's IT42/24 through the beam pocket in CMU-1.
+      "ramp-dt-1", "ramp-dt-2", "ramp-sp-n", "ramp-sp-s",
+      "s501-dt1", "s501-dt2", "s501-dt3", "s501-it1", "s501-lb1", "s501-sp1", "s501-sp2",
+      "s507-it1", "s603-dt-a", "s603-dt-b",
+    ]);
+    const products = new Map(ofType(file, "IFCBEAM").map((beam) => [text(beam, 0), beam]));
+    // Inspect the actual swept bodies as well as the importer’s reconstructed axes.
+    // The S-601 sloped edge is a swept rectangle, retained on the reference instead of flattened.
+    const edgeProduct = products.get(out.report.globalIds[edge.id] ?? "");
+    if (!edgeProduct) throw new Error("Missing S-601 edge extrusion");
+    const sweep = extrusionOf(file, edgeProduct);
+    const profile = file.entities.get(ref(sweep, 0))!;
+    expect([num(profile, 3), num(profile, 4)]).toEqual([305, 457]);
+    const sweepLength = num(sweep, 3);
+    if (sweepLength === null) throw new Error("Missing S-601 extrusion length");
+    expect(sweepLength).toBeCloseTo(Math.hypot(edge.end.y - edge.start.y, 305), 3);
+    const ratios = file.entities.get(ref(sweep, 2))?.args[0];
+    if (ratios?.kind !== "list" || ratios.items[1]?.kind !== "number") throw new Error("Missing fall direction");
+    expect(ratios.items[1].value * sweepLength).toBeCloseTo(-305, 2);
+    expect(of(edge)).toBeUndefined();
+    for (const beam of rafters) {
+      const product = products.get(out.report.globalIds[beam.id] ?? "");
+      if (!product) throw new Error(`${beam.id} was not written`);
+      const solid = extrusionOf(file, product);
+      const profile = file.entities.get(ref(solid, 0));
+      if (profile?.type !== "IFCRECTANGLEPROFILEDEF") throw new Error(`${beam.id} lost its plumb section`);
+      expect(num(profile, 3)).toBeCloseTo(1.5 * 25.4, 3);
+      expect(num(profile, 4)).toBeCloseTo(11.25 * 25.4 * Math.hypot(1, 1 / 3), 3);
+      const axis = file.entities.get(ref(solid, 2))?.args[0];
+      const length = num(solid, 3);
+      if (!length || axis?.kind !== "list" || axis.items[1]?.kind !== "number" || axis.items[2]?.kind !== "number") throw new Error("Missing sloped rafter sweep");
+      const run = beam.end.y - beam.start.y;
+      // The IFC sweep uses local y for rise and local z for the plan run.
+      expect(axis.items[2].value * length).toBeCloseTo(run, 3);
+      expect(axis.items[1].value * length).toBeCloseTo(run / 3, 3);
+      expect(of(beam)).toBeUndefined();
+    }
+    for (const beam of [...stretched, ...moved, ...shell, ...feedback, ...plates]) {
+      const product = products.get(out.report.globalIds[beam.id] ?? "");
+      if (!product) throw new Error(`${beam.id} was not written`);
+      const solid = extrusionOf(file, product);
+      const profile = file.entities.get(ref(solid, 0));
+      if (profile?.type !== "IFCRECTANGLEPROFILEDEF") throw new Error(`${beam.id} lost its rectangular profile`);
+      const section = plates.includes(beam) ? [88.9, 38.1] : [beam.widthMm, beam.depthMm];
+      expect([num(profile, 3), num(profile, 4)]).toEqual(section);
+      expect(num(solid, 3)).toBeCloseTo(Math.hypot(beam.end.x - beam.start.x, beam.end.y - beam.start.y), 3);
+    }
+    for (const beam of meshes) {
+      const product = products.get(out.report.globalIds[beam.id] ?? "");
+      if (!product) throw new Error(`${beam.id} was not written`);
+      expect(bodyItems(file, product).map((item) => item.type)).toEqual(["IFCTRIANGULATEDFACESET"]);
+      expect(of(beam)).toBeUndefined();
+    }
+    expect(back.report.classes.find((c) => c.label === "Steel beams")).toMatchObject({ converted: steelCount, linked: [] });
+    // The tie beams come back as precast beams: the importer reads the catalogue section they name.
+    expect(back.report.classes.find((c) => c.label === "Precast concrete beams")).toMatchObject({ converted: 2, linked: [{ reason: "its shape is a mesh", count: 16 }] });
+    // The plain sloped edge and the two wood rafters have no declared precast section.
+    expect(back.report.classes.find((c) => c.label === "Beams")).toMatchObject({ linked: [{ reason: "it slopes", count: 3 }] });
     for (const el of level) {
       const got = of(el);
       if (got?.kind !== "beam") throw new Error(`${el.id} did not come back as a beam`);
       expect(Math.hypot(got.start.x - el.start.x, got.start.y - el.start.y)).toBeLessThan(1);
       expect(Math.hypot(got.end.x - el.end.x, got.end.y - el.end.y)).toBeLessThan(1);
     }
-    expect(steel(beams(landImport(emptyModel(), back.records).model))).toHaveLength(72);
+    expect(beams(landImport(emptyModel(), back.records).model)).toHaveLength(level.length);
   }, 120_000);
 });

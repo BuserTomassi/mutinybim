@@ -125,7 +125,7 @@ describe("importIfc brings a part's connection points back (#65)", () => {
     const { plan, pairs } = roundTrip(await build(electricalRoom));
     const panel = pairs.find((p) => p.was.mark === "LP-1");
     const panelType = plan.records.find((r) => r.id === panel?.got.typeId);
-    expect(panelType?.kind === "part_type" ? panelType.definition.connectors : null).toEqual([{ id: "feeder", label: "Feeder", domain: "electrical", systemKind: "power", position: [0, 0, 762], direction: [0, 0, 1], shape: "none", voltage: 208 }]);
+    expect(panelType?.kind === "part_type" ? panelType.definition.connectors : null).toEqual([{ id: "feeder", label: "Feeder", domain: "electrical", systemKind: "power", position: [0, 0, 762], direction: [0, 0, 1], shape: "none", voltage: 208, poles: 2, flowDirection: "in" }]);
     const receptacles = pairs.filter((p) => p.was.mark !== "LP-1");
     // Turned onto all four walls, each with its connector at the same point of the part: one part type still.
     expect(new Set(receptacles.map((p) => p.got.rotationDeg))).toEqual(new Set([0, 90, 180, 270]));
@@ -429,6 +429,21 @@ describe("importIfc reads ports from any file (#65)", () => {
     expect(plan.report.notes).toEqual([]);
   });
 
+  it("distinguishes power bus ties from the battery bus on the same electrical equipment", () => {
+    const { connectors, plan } = foreign((t) => {
+      const host = terminal(t, "UPS-1", [5000, 4000, 2700], box(t));
+      nest(t, host, [
+        { name: "Bus left", at: [0, 0, 300], facing: [0, 0, 1], kind: ".SOURCEANDSINK.,.CABLE.,.ELECTRICAL." },
+        { name: "Battery DC bus", at: [0, 0, 0], facing: [0, 0, -1], kind: ".SOURCEANDSINK.,.CABLE.,.ELECTRICAL." },
+      ]);
+    });
+    expect(connectors("UPS-1")).toMatchObject([
+      { id: "bus_left", systemKind: "power" },
+      { id: "battery_dc_bus", systemKind: "electrical.battery_dc" },
+    ]);
+    expect(plan.report.notes).toEqual([]);
+  });
+
   it("does not mistake the system of a pathway for the service on a part port", () => {
     const { connectors } = foreign((t) => {
       const host = terminal(t, "SD-1", [5000, 4000, 2700], box(t));
@@ -589,6 +604,30 @@ describe("importIfc reads ports from any file (#65)", () => {
       ["port_3", "Outlet"],
       ["port_2", "Connection 2"],
       ["port_1", "Outlet"],
+    ]);
+  });
+
+  it("a pipe port's volume rate becomes its flow only where its system counts gallons per minute (#1315)", () => {
+    // 10 gpm in m3/s, the project's unit: a cold water, a gas and a heating water port each give it.
+    const tenGpm = (10 * 3.785411784e-3) / 60;
+    const { connectors, plan } = foreign((t) => {
+      const host = terminal(t, "UH-1", [5000, 4000, 2700], box(t));
+      nest(t, host, [
+        { name: "Cold water", at: [300, 0, 150], facing: [1, 0, 0], kind: ".SINK.,.PIPE.,.DOMESTICCOLDWATER.", set: ["Pset_DistributionPortTypePipe", { NominalDiameter: 15, VolumetricFlowRate: tenGpm }] },
+        { name: "Gas", at: [-300, 0, 150], facing: [-1, 0, 0], kind: ".SINK.,.PIPE.,.GAS.", set: ["Pset_DistributionPortTypePipe", { NominalDiameter: 25, VolumetricFlowRate: tenGpm }] },
+        { name: "Heating water", at: [0, 200, 150], facing: [0, 1, 0], kind: ".SINK.,.PIPE.,.HEATING.", set: ["Pset_DistributionPortTypePipe", { NominalDiameter: 20, VolumetricFlowRate: tenGpm }] },
+      ]);
+    });
+    const flowOf = (label: string) => connectors("UH-1").find((c) => c.label === label);
+    // 10 gpm isn't 10 fixture units or 10 MBH: those come in with their size and no flow, and the report says why.
+    expect(flowOf("Cold water")).toMatchObject({ systemKind: "domestic_cold_water", diameter: 15 });
+    expect(flowOf("Cold water")?.flow).toBeUndefined();
+    expect(flowOf("Gas")).toMatchObject({ systemKind: "natural_gas", diameter: 25 });
+    expect(flowOf("Gas")?.flow).toBeUndefined();
+    expect(flowOf("Heating water")?.flow).toBeCloseTo(10, 4);
+    expect(plan.report.notes.filter((n) => n.includes("gpm, but"))).toEqual([
+      expect.stringMatching(/Cold water gives 10 gpm, but .* counts its flow in water supply fixture units \(WSFU\), so that flow wasn't brought in/),
+      expect.stringMatching(/Gas gives 10 gpm, but .* counts its flow in thousand Btu per hour \(MBH\), so that flow wasn't brought in/),
     ]);
   });
 });

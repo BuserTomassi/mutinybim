@@ -1,11 +1,21 @@
 # Mutiny command-line model files
 
-Run `node packages/bim-cli/bin/mutiny.mjs help` from the repository to see
-the commands.
+For a published release, [configure GitHub Packages](https://github.com/permitzip/mutinybim/blob/main/docs/RELEASING.md#installing-the-packages)
+and install the CLI with its required peers. Use Node 22.
+
+```sh
+npm install @permitzip/bim-cli
+npx mutiny help
+npx mutiny new office.json --example small-office
+npx mutiny info office.json
+```
+
+In a source checkout, run `node packages/bim-cli/bin/mutiny.mjs help`.
+Only run scripts you trust. Local scripts run with your user permissions.
 
 ## Remote models
 
-`mutiny` below stands for `node packages/bim-cli/bin/mutiny.mjs`. Login opens
+Use `npx mutiny` for the installed command or the checkout command above. Login opens
 your browser and saves a read-only grant in your OS keychain. Limit it with
 `--model` or select another host with `--server` or `MUTINYBIM_SERVER`.
 Use a model ID or a link from the same host. The CLI saves one hosted login
@@ -52,7 +62,78 @@ the authority's OIDC provider. Set `MUTINYBIM_OIDC_CLI_CLIENT_ID` on the
 authority and restart it. Set `MUTINYBIM_SERVER` locally, run
 `mutiny auth login --native --member` and include `--native` on every call.
 Your session uses your account's permissions. Scripts run locally and saves
-require terminal confirmation. Only run scripts you trust.
+require terminal confirmation. You have 30 minutes to answer. Then the question
+closes and nothing is saved. Only run scripts you trust.
+
+## Ask an agent to work on a running model
+
+Start a disposable Showcase with `npm run demo`. For a local OpenAI-compatible
+server, save this example as `endpoint.json` and substitute the address and
+model name your server uses.
+
+```json
+{
+  "id": "local",
+  "stack": "openai-compatible",
+  "dialects": ["openai-chat"],
+  "baseUrl": "http://127.0.0.1:8000/v1",
+  "auth": { "scheme": "none" },
+  "models": { "main": { "upstreamId": "my-local-model" } }
+}
+```
+
+```sh
+node packages/bim-cli/bin/mutiny.mjs agent "Use the grouped lengths example to add a sample window. Report its width." --model-server ws://127.0.0.1:3095/sync --model showcase-demo --endpoint endpoint.json --max-steps 12
+```
+
+Use a trusted endpoint. It receives the task and tool results, which may
+contain model data. The local script runner executes generated scripts during
+preview with your user permissions. Approval controls saving an edit.
+For a bearer token, set the environment variable and use
+`"auth": { "scheme": "bearer", "secretRef": "env:MUTINYBIM_AI_KEY" }`.
+
+To limit what a run can spend, put the endpoint in a list and add a budget
+and prices (USD per million tokens). The run stops before a call it
+estimates would pass the limit, counting the usage the AI service reports at
+the prices you give. A name it doesn't know is refused, so a misspelled limit
+is never ignored. If a successful reply leaves out usage needed to check a
+limit, you still get that reply. The router stops before the next request.
+Check the provider’s usage before continuing.
+
+```json
+{
+  "endpoints": [{
+    "id": "vendor",
+    "stack": "openai-compatible",
+    "dialects": ["openai-chat"],
+    "baseUrl": "https://ai.example.com/v1",
+    "auth": { "scheme": "bearer", "secretRef": "env:MUTINYBIM_AI_KEY" },
+    "models": { "main": { "upstreamId": "my-model" } }
+  }],
+  "budget": { "maxCostUsd": 5, "maxTotalTokens": 2000000 },
+  "prices": { "vendor/my-model": { "input": 3, "output": 15, "asOf": "2026-12-01" } }
+}
+```
+
+Without an endpoint file, `MUTINYBIM_AI_BASE_URL` and `MUTINYBIM_AI_MODEL`
+name one OpenAI-compatible address (a firm proxy or a local server), with
+the key in `MUTINYBIM_AI_KEY` if it needs one. Every call goes there and
+nothing falls back to another address.
+
+The default `--approve ask` requires a terminal and a yes for each edit.
+With `--approve checks`, an unattended save requires a verified rehearsal
+of the same output on a copy. Builds without verification refuse the save.
+Use ask mode for exports and external analysis.
+
+For a read-only comparison on Showcase G-025, ask the agent to run the
+`ai-summary-check` example and report level names and the wall count.
+Provider text streams to stderr. Press Ctrl+C to cancel the current reply
+or pending approval. A cancellation or provider refusal exits 1 and leaves
+earlier saved changes in place. A refusal during planning stops the run.
+
+Read the Edits line or the `applies` array in `--json` to see what landed.
+Exit code 0 means the conversation finished, including a declined proposal.
+See [bim-agent](../bim-agent/README.md) for routing and receipts.
 
 ## Export a quantity handoff from a saved revision
 
@@ -115,3 +196,169 @@ python packages/bim-cli/__tests__/fixtures/verify-quantity-package.py test-hando
 The last step is an optional independent verification with OpenPyXL and
 PyMuPDF. It reads the workbook and the PDF back and checks them against the
 fixture's known dimensions and the recorded hashes.
+
+## Score how an IFC file comes in
+
+```sh
+node packages/bim-cli/bin/mutiny.mjs score import building.ifc --out before.json
+# change the importer, then:
+node packages/bim-cli/bin/mutiny.mjs score import building.ifc --against before.json --out after.json
+node packages/bim-cli/bin/mutiny.mjs score compare before.json after.json
+```
+
+The import score is the export score's sibling. It imports the file into a
+new model (one level, Level 1 at 0) with the installed add-ons and lands it the way the app does
+(`landImport`). It then reports on every object in the file. An object is
+anything with a GlobalId and a placement, except spatial structure, zones,
+openings, ports, grids and analysis members.
+
+- **Shape.** Whether the file gives the object a shape, and whether web-ifc
+  can draw it.
+- **Native.** The object became one of our records. Its 3D body is compared
+  with web-ifc's mesh of the original. It is *within* when its box is no more
+  than 10 mm from the original and its volume differs by no more than 2%.
+  If either mesh is open, or its faces are turned inconsistently, the volume
+  can't be measured, so the object is *not checked*. That never counts as
+  right. Objects that make one record together (a stair and its flights) are
+  compared as their union.
+- **Redrawn.** Doors, windows, stairs and rooms become our own types, so only
+  their position, width and height are compared. A door or window is measured
+  along its host wall, whichever way the wall runs. Across the wall it is off
+  only when the original's centre lies more than 10 mm outside our body,
+  because our body fills the wall and a file's is often only the frame. Rooms
+  have no 3D body.
+- **Doors and windows, against what the file states.** When the file gives a
+  door or window an overall width and height, or an opening it fills, the
+  score judges what a schedule and the wall's hole use. Nothing counts as
+  right unless it was compared with a shape in the file:
+  - The hole we cut is compared with the opening as web-ifc draws it: the
+    distance between their centres along the wall, the bottom, the height,
+    and the width when it can be read along the wall. Across the wall, the
+    opening must go through all of our wall's thickness. Files often cut an
+    opening deeper than the wall, on one side, so its centre there isn't
+    compared.
+  - Our stored width and height are compared with the stated ones.
+  - Our own 3D body is compared with our own hole.
+  - The file's body may reach up to 100 mm past the hole on any side and stay
+    inside our wall: that is frame trim or a fitting gap. Those doors and
+    windows are counted and listed on their own ("frame trim or gap in the
+    file"). That alone doesn't make one off. Further than that is off.
+    On a diagonal wall, the score uses the source frame to measure width
+    along the wall when its axes line up. If the axes disagree and width
+    cannot be measured, the report shows “width not compared”.
+  - A stated width or height that no opening confirms is confirmed by the
+    file's body when that matches within 10 mm. If nothing confirms it, the
+    door or window is not checked and is listed as "size not compared", since
+    the importer copied the stated size. A width or height the file doesn't
+    state is compared with the body. With no opening, the body gives the place.
+
+  When the file states neither a size nor an opening, the bodies are compared
+  as above.
+- **Linked.** The object stays on the linked model; the score gives the
+  importer's reason. A record the model refused on landing says so.
+- **Never mentioned.** The import report says nothing about the object.
+
+Choose a new filename for each `--out`. The command refuses to replace any
+existing file, including the original IFC or a prior score.
+
+`--against` and `score compare` exit with 1 when a count gets worse, or when
+any one object gets worse even if another gets better. They also exit with 1
+when the two runs can't be compared: different files, missing digests,
+different sets of objects or limits, only one run measured shapes, or
+another web-ifc version drew them. An invalid file or a score whose totals disagree with its rows
+gets one line and exit 2. `--no-shapes` skips web-ifc. Run one file per process, because web-ifc keeps memory
+between files. The score is `scoreIfcImport` in `@permitzip/bim-ifc` (pure
+TypeScript); shapes reach it through the `IfcImportShapes` port.
+
+## Score what is left of an IFC file after import and export
+
+```sh
+node packages/bim-cli/bin/mutiny.mjs score round-trip building.ifc --out before.json
+# change the importer or the exporter, then:
+node packages/bim-cli/bin/mutiny.mjs score round-trip building.ifc --against before.json --export after.ifc
+```
+
+This imports the file into a new model (one level, Level 1 at 0, as the app
+makes one), exports that model, and looks for every object of the original in
+the export by its GlobalId. Objects are counted as in `score import`.
+
+- **In the export.** An object with that GlobalId is there. The report also
+  says whether its class is the same, more specific or different, and whether
+  it lost its 3D body. A body that moved into a new part still counts.
+- **Folded.** Its GlobalId is gone, but the import made it part of a record
+  whose object is in the export, such as a stair's flights in the stair. Its
+  own id and properties are lost, so it is counted apart.
+- **Missing.** Neither. The reason is given. An object that stayed on the
+  linked model is missing, because the export writes our own records only. So
+  is one that was written with a new GlobalId, because it can't be followed.
+
+Anything left out for lack of a valid GlobalId or a placement is named in a
+note, with how many.
+
+**"In the export" does not mean unchanged.** Position, shape and property
+values are not compared, nor are `PredefinedType`, `ObjectType` and `Tag`. A
+type and a colour count as "had one, still has one", not the same one. The
+file version is shown and not judged.
+
+For names, types, property sets, properties, quantities, materials, classifications, groups,
+layers, colours, openings and room boundaries, the report counts the objects
+that had any and those that still have them all, by name. It also shows how
+many entities each file has. Those numbers are not judged: a set shared by
+fifty walls can come out as fifty sets.
+
+Also not judged or not read:
+
+- Property sets and classifications on the project, site, building and storeys.
+- Repeats under one name on one object, such as five boundaries between one
+  room and one wall. They count once.
+- Sets given by `IfcRelOverridesProperties`, codes in an
+  `IfcClassificationNotation`, and the members of a complex property or
+  quantity.
+- An object the export writes twice. It is not flagged.
+- Spatial structure (an `IfcBridge`, an `IfcSpatialZone`), openings and cuts
+  (`IfcVoidingFeature`, `IfcEarthworksCut`), ports, grids, alignments and
+  referents, structural analysis items, and `IfcVirtualElement`. They are not
+  counted as objects.
+
+The new model already has a Level 1 at 0. A storey at that height becomes that
+level, so its id is not kept.
+
+Objects shaped by a free-form mesh need a mesh file, which this command keeps
+in memory. `score import` keeps none, so it leaves those objects linked.
+`--no-mesh-files` does the same here, and shows what the hosted app gives.
+`--export` keeps the exported file, to open in another program.
+
+`--against` and `score compare` exit with 1 when a count, an object or an id
+gets worse, and when the runs can't be compared: another file, or mesh files
+in only one of them. An object that is now folded is listed apart, with the
+object it went into: a better import can do that on purpose. Files are never
+replaced. The score is `scoreIfcRoundTrip` in `@permitzip/bim-ifc`.
+
+## Release a data pack
+
+```sh
+mutiny pack init acme-retention --author-id acme-jane
+cd acme-retention
+mutiny pack test
+mutiny pack build
+mutiny pack key --out ~/keys/acme-jane.mldsa87.key
+mutiny pack sign dist/acme-retention-0.1.0.tgz --key ~/keys/acme-jane.mldsa87.key
+mutiny pack publish dist/acme-retention-0.1.0.tgz --registry ../registry
+```
+
+Signing uses ML-DSA-87 and needs Node 24.7 or later. See
+[Release a data pack](../../docs/PACK-SDK.md) for each step.
+
+## Run the conformance suite
+
+```sh
+node packages/bim-cli/bin/mutiny.mjs conformance --profile pack --target ./my-pack
+node packages/bim-cli/bin/mutiny.mjs conformance --profile kit --only small-office,resize-door
+node packages/bim-cli/bin/mutiny.mjs conformance --profile interchange --json
+```
+
+Each profile is a list of checks the repository already runs: pack
+conformance and an open-values check for a pack, every kit example through the
+core tools, and the IFC export of the Showcase read back. It prints one result
+per check and a summary with the suite version, and exits with 1 on any
+failure. See [the conformance suite](../../docs/CONFORMANCE.md).

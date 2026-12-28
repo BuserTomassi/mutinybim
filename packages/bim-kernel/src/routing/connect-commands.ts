@@ -25,6 +25,7 @@ import { systemKindLabelOf } from "./system-label";
 import { heightFrameOf, portInfoIn } from "./levels-across";
 import { routingCommandSchemas } from "./commands";
 import { joinSegmentsAtCorner } from "./trim-align-commands";
+import { ELEMENT_ID_MAX_LENGTH } from "../ids";
 
 /**
  * Connecting existing duct and pipe to itself, each as one edit made of the
@@ -69,7 +70,7 @@ export const ROUTING_TEE_RUN_ON_FEATURE = "routing:tee_run_on";
 
 const routeRunSchema = routingCommandSchemas[0].omit({ type: true, to: true, capEnd: true });
 
-const idSchema = z.string().min(1).max(200);
+const idSchema = z.string().min(1).max(ELEMENT_ID_MAX_LENGTH);
 const portRefSchema = z.object({ elementId: idSchema, port: z.string().min(1).max(40) });
 
 export const connectCommandSchemas = [
@@ -452,9 +453,9 @@ function directAutoRoutePaths(
       return;
     }
     const chain = [{ x: r3(a.at.x), y: r3(a.at.y) }, ...clean, { x: r3(b.at.x), y: r3(b.at.y) }];
-    for (let i = 0; i + 1 < chain.length; i++) {
-      const u = chain[i]!;
-      const v = chain[i + 1]!;
+    for (const [i, u] of chain.entries()) {
+      const v = chain[i + 1];
+      if (!v) break;
       if (Math.hypot(v.x - u.x, v.y - u.y) < 2 * minStraightMm) continue;
       const mid = { x: r3((u.x + v.x) / 2), y: r3((u.y + v.y) / 2), elevationMm: r3(b.at.z) };
       out.push([...clean.slice(0, i), mid, ...clean.slice(i)]);

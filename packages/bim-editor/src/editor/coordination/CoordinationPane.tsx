@@ -1,10 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { BookOpen, CheckCircle2, ChevronRight, CircleHelp, RefreshCw, ShieldCheck, SlidersHorizontal, TriangleAlert, X } from 'lucide-react'
-import type { Command, ModelState } from '@permitzip/bim-kernel'
-import { RULESETS, type Finding, type LintConfig } from '@permitzip/bim-lint'
+import { unitSystemOf, type Command, type ModelState, type SampledCameraPose } from '@permitzip/bim-kernel'
+import { requireAddOns } from '../../contracts/building-model/add-ons'
+import { InspectDecisionPanel } from './InspectDecisionPanel'
+import { Button as SharedButton, Input as SharedInput } from '@permitzip/bim-ui'
+import { prepareClashDecision, RULESETS, type DecisionReview, type Finding, type LintConfig } from '@permitzip/bim-lint'
 import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '../../ui/alert-dialog'
 import { Badge } from '../../ui/badge'
@@ -42,11 +45,15 @@ const RULESET_LABEL: Readonly<Record<(typeof RULESETS)[number], string>> = {
   coordination: 'Clashes and placement',
   documents: 'Drawings and sheets',
   issue: 'Before issuing a set',
+  constructability: 'Details that often become RFIs',
 }
 
 const SEVERITY_VARIANT = { error: 'destructive', warning: 'secondary', info: 'outline' } as const
 
 interface Props {
+  readonly actorName?: string
+  readonly onWitness?: ((id: string | null) => void) | undefined
+  readonly onPreviewDecision?: ((pose: SampledCameraPose) => void) | undefined
   readonly projectId: string
   readonly modelId: string
   readonly model: ModelState | null
@@ -54,6 +61,7 @@ interface Props {
   readonly acceptBlocked: string | null
   /** Why the check rule settings are read-only for this person (not a model manager); null or absent when they may change them. */
   readonly manageBlocked?: string | null
+  readonly privateNotesVisible?: boolean
   readonly onSelect: (ids: readonly string[]) => void
   readonly onClose: () => void
   /** Questions and assumptions pinned to the model, listed above the findings. */
@@ -80,11 +88,26 @@ function scopeText(c: LintConfig, linkedCount: number): string {
   return `${c.tolerance_in} in. tolerance, ${linked}`
 }
 
-function FindingRow({ finding, onSelect, acceptBlocked, onAccept }: { finding: Finding; onSelect: (ids: readonly string[]) => void; acceptBlocked: string | null; onAccept: (reason: string) => Promise<void> }) {
+type Inspect = ((finding: Finding) => void) | undefined
+
+function FindingRow({ finding, onSelect, acceptBlocked, onAccept, onInspect }: { onInspect: Inspect; finding: Finding; onSelect: (ids: readonly string[]) => void; acceptBlocked: string | null; onAccept: (reason: string) => Promise<void> }) {
   const [accepting, setAccepting] = useState(false)
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const tooShort = reason.trim().length < 3
+  const accept = async () => {
+    setSaving(true)
+    try {
+      await onAccept(reason.trim())
+      toast.success('Finding accepted')
+      setAccepting(false)
+    } catch (err) {
+      console.error('[coordination] accepting failed', err)
+      toast.error(err instanceof Error ? err.message : 'Accepting failed')
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <Item variant="outline" size="sm" data-testid="coordination-finding" data-rule={finding.rule} data-finding-id={finding.id}>
       <ItemHeader className="min-w-0 flex-wrap">
@@ -92,7 +115,10 @@ function FindingRow({ finding, onSelect, acceptBlocked, onAccept }: { finding: F
           <Badge variant={SEVERITY_VARIANT[finding.severity]}>{finding.severity}</Badge>
           <span className="truncate text-xs text-muted-foreground">{finding.at.level || 'No level'}</span>
         </span>
-        <ItemActions className="ml-auto">
+        <ItemActions className="ml-auto flex-wrap">
+          {onInspect && finding.rule === 'clash-hard' && finding.elementIds.length === 2 && !finding.linked?.length && (
+            <SharedButton size="sm" variant="outline" data-testid="inspect-decision" onClick={() => onInspect(finding)}>Inspect decision</SharedButton>
+          )}
           <Button size="sm" variant="outline" data-testid="coordination-select" onClick={() => onSelect(finding.elementIds)} disabled={finding.elementIds.length === 0} title={finding.elementIds.length === 0 ? 'It names only linked-model elements, which you can’t select' : 'Select what it names'}>
             Select
           </Button>
@@ -119,19 +145,7 @@ function FindingRow({ finding, onSelect, acceptBlocked, onAccept }: { finding: F
                 data-testid="coordination-accept-confirm"
                 disabled={tooShort || saving}
                 title={tooShort ? 'Say why in a few words first' : undefined}
-                onClick={async () => {
-                  setSaving(true)
-                  try {
-                    await onAccept(reason.trim())
-                    toast.success('Finding accepted')
-                    setAccepting(false)
-                  } catch (err) {
-                    console.error('[coordination] accepting failed', err)
-                    toast.error(err instanceof Error ? err.message : 'Accepting failed')
-                  } finally {
-                    setSaving(false)
-                  }
-                }}
+                onClick={() => void accept()}
               >
                 {saving ? <Spinner /> : null}
                 Accept
@@ -148,12 +162,12 @@ function FindingRow({ finding, onSelect, acceptBlocked, onAccept }: { finding: F
 }
 
 /** Findings about one element under one rule: a header with the count and Select all, the findings under it (folded when there are several). */
-function ClusterBlock({ cluster, onSelect, acceptBlocked, onAccept }: { cluster: ElementCluster; onSelect: (ids: readonly string[]) => void; acceptBlocked: string | null; onAccept: (finding: Finding, reason: string) => Promise<void> }) {
+function ClusterBlock({ cluster, onSelect, acceptBlocked, onAccept, onInspect }: { onInspect: Inspect; cluster: ElementCluster; onSelect: (ids: readonly string[]) => void; acceptBlocked: string | null; onAccept: (finding: Finding, reason: string) => Promise<void> }) {
   const [open, setOpen] = useState(cluster.findings.length <= 2)
   const rows = (
     <ItemGroup className="gap-2">
       {cluster.findings.map((f) => (
-        <FindingRow key={f.id} finding={f} onSelect={onSelect} acceptBlocked={acceptBlocked} onAccept={(reason) => onAccept(f, reason)} />
+        <FindingRow key={f.id} onInspect={onInspect} finding={f} onSelect={onSelect} acceptBlocked={acceptBlocked} onAccept={(reason) => onAccept(f, reason)} />
       ))}
     </ItemGroup>
   )
@@ -187,6 +201,20 @@ function RetractButton({ what, acceptance, blocked, onRetract }: { what: string;
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
   const tooShort = reason.trim().length < 3
+  const retract = async () => {
+    setSaving(true)
+    try {
+      await onRetract(reason.trim())
+      toast.success('Acceptance retracted; the finding shows again')
+      setOpen(false)
+      setReason('')
+    } catch (err) {
+      console.error('[coordination] retracting failed', err)
+      toast.error(err instanceof Error ? err.message : 'Retracting failed')
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <AlertDialog
       open={open}
@@ -219,20 +247,7 @@ function RetractButton({ what, acceptance, blocked, onRetract }: { what: string;
             data-testid="coordination-retract-confirm"
             disabled={tooShort || saving}
             title={tooShort ? 'Say why in a few words first' : undefined}
-            onClick={async () => {
-              setSaving(true)
-              try {
-                await onRetract(reason.trim())
-                toast.success('Acceptance retracted; the finding shows again')
-                setOpen(false)
-                setReason('')
-              } catch (err) {
-                console.error('[coordination] retracting failed', err)
-                toast.error(err instanceof Error ? err.message : 'Retracting failed')
-              } finally {
-                setSaving(false)
-              }
-            }}
+            onClick={() => void retract()}
           >
             {saving ? <Spinner /> : null}
             Retract
@@ -274,9 +289,14 @@ function UnmatchedRow({ acceptance, blocked, onRetract }: { acceptance: Acceptan
 /** Estimated height of one finding cluster in the list, px. */
 const FINDING_ROW_PX = 96
 
-export function CoordinationPane({ projectId, modelId, model, acceptBlocked, manageBlocked = null, onSelect, onClose, questions, submittals, title = 'Coordination', needs, submit, onToggleStrictProvenance }: Props) {
-  const { state, config, setConfig, accept, retract, saveSettings, retry } = useCoordinationFrom(useEditorHost().data.coordination, projectId, modelId, model)
-  const [view, setView] = useState<PaneView>('needs')
+export function CoordinationPane({ actorName, onWitness, onPreviewDecision, projectId, modelId, model, acceptBlocked, manageBlocked = null, privateNotesVisible = true, onSelect, onClose, questions, submittals, title = 'Coordination', needs, submit, onToggleStrictProvenance }: Props) {
+  const { state, config, currentIndex, localOnly, setConfig, accept, retract, saveSettings, retry } = useCoordinationFrom(useEditorHost().data.coordination, projectId, modelId, model)
+  const serviceBlocked = localOnly ? 'Accepting a finding requires a coordination service' : acceptBlocked
+  // A link or pin click supplies a fresh request, even when the same pin is clicked again.
+  // A manual choice stays in effect until the next request.
+  const focus = questions?.focusRequest ?? null
+  const [choice, setChoice] = useState<{ view: PaneView; focus: QuestionsListProps['focusRequest'] } | null>(null)
+  const view = choice && choice.focus === focus ? choice.view : focus ? 'questions' : 'needs'
   const [rulesExpanded, setRulesExpanded] = useState(false)
   const [storybookExpanded, setStorybookExpanded] = useState(false)
   const showChecks = needs === undefined || view === 'checks'
@@ -296,12 +316,51 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const groups = useMemo(() => (state.status === 'ready' ? groupFindings(state.open, model) : []), [state, model])
+  const [search, setSearch] = useState('')
+  const groups = useMemo(() => {
+    if (state.status !== 'ready') return []
+    const query = search.trim().toLowerCase()
+    const matches = query ? state.open.filter(f => f.message.toLowerCase().includes(query) ||
+      f.elementIds.some(id => id.toLowerCase().includes(query))) : state.open
+    return groupFindings(matches, model)
+  }, [state, model, search])
   const flat = useMemo(() => groups.flatMap((g) => [{ kind: 'rule' as const, g }, ...g.clusters.map((c) => ({ kind: 'cluster' as const, g, c }))]), [groups])
   const windowRows = useWindowedRows(flat.length, FINDING_ROW_PX)
 
+  const [review, setReview] = useState<{ shot: DecisionReview; snapshot: ModelState; settings: LintConfig } | null>(null)
+  const attempt = useRef(0)
+  useEffect(() => () => { attempt.current++ }, [model, config, state])
+  const inspectDecision = onPreviewDecision && model && state.status === 'ready' ? async (finding: Finding) => {
+    if (state.revision !== model.revision || state.modelId !== model.modelId || state.settings !== config) {
+      toast.error('The model or check changed. Wait for the current results.')
+      return
+    }
+    const current = ++attempt.current
+    try {
+      const [subjectId, obstacleId] = finding.elementIds
+      if (!subjectId || !obstacleId) throw new Error('This finding does not name two elements to inspect.')
+      const finish = requireAddOns().host.withPinnedPacks(model, () => prepareClashDecision(model, {
+        subjectId, obstacleId, actor: actorName?.trim() || 'Reviewer',
+        commandId: 'coordination/' + finding.id, sequence: 0, config: state.settings,
+      }, currentIndex()))
+      const shot = await finish()
+      if (current !== attempt.current) return
+      if (shot.decision.findingId !== finding.id) throw new Error('This clash changed. Reopen the current result.')
+      setReview({ shot, snapshot: model, settings: state.settings })
+    } catch (error) {
+      if (current === attempt.current) toast.error(error instanceof Error ? error.message : 'Unable to inspect this decision.')
+    }
+  } : undefined
+  const inspect: Inspect = inspectDecision && ((finding) => void inspectDecision(finding))
+
+  if (review && onPreviewDecision) {
+    return <InspectDecisionPanel onWitness={onWitness} review={review.shot} units={unitSystemOf(review.snapshot)} onPreview={onPreviewDecision} onBack={() => setReview(null)}
+      submit={submit} blocked={acceptBlocked} stale={review.snapshot !== model || review.settings !== config} />
+  }
+
   const errors = state.status === 'ready' ? state.open.filter((f) => f.severity === 'error').length : 0
-  const warnings = state.status === 'ready' ? state.open.length - errors : 0
+  const warnings = state.status === 'ready' ? state.open.filter((f) => f.severity === 'warning').length : 0
+  const info = state.status === 'ready' ? state.open.length - errors - warnings : 0
 
   return (
     <Card className="pointer-events-auto absolute top-3 left-3 z-30 flex max-h-[calc(100%-1.5rem)] w-[26rem] max-w-[calc(100%-1.5rem)] min-w-0 flex-col gap-3 overflow-hidden py-4 shadow-lg" data-testid="coordination-panel" role="region" aria-label={title}>
@@ -321,7 +380,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
           )}
         </CardTitle>
         <CardDescription>
-          {state.status === 'ready' ? `${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'} at Rev ${state.revision}: ${scopeText(state.settings, state.linkedCount)}` : 'Clashes with our work and linked models, equipment placement, systems and sheets.'}
+          {state.status === 'ready' ? `${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}${info ? `, ${info} info` : ''} at Rev ${state.revision}: ${scopeText(state.settings, state.linkedCount)}` : 'Clashes with our work and linked models, equipment placement, systems and sheets.'}
         </CardDescription>
         <CardAction>
           <Button variant="ghost" size="icon" aria-label={`Close ${title.toLowerCase()} (Esc)`} onClick={onClose} data-testid="coordination-close">
@@ -332,7 +391,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
       {/* A short window (a phone, 488 x 640): the controls scroll away with the content and the list keeps room to show and scroll its findings. */}
       <CardContent className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain px-4" data-testid="coordination-body">
         {needs && (
-          <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && setView(v as PaneView)} aria-label="Show" className="max-w-full flex-wrap justify-start" data-testid="checklist-filters">
+          <ToggleGroup type="single" variant="outline" size="sm" value={view} onValueChange={(v) => v && setChoice({ view: v as PaneView, focus })} aria-label="Show" className="max-w-full flex-wrap justify-start" data-testid="checklist-filters">
             <ToggleGroupItem value="needs" data-testid="checklist-filter-needs">
               Needs {needs.count}
             </ToggleGroupItem>
@@ -369,7 +428,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
             manageBlocked={manageBlocked}
           />
         ) : null}
-        {needs && view === 'storybook' ? <ProvenanceStorybook model={model} onSelect={onSelect} /> : null}
+        {needs && view === 'storybook' ? <ProvenanceStorybook model={model} privateNotesVisible={privateNotesVisible} onSelect={onSelect} /> : null}
         {showChecks && (
         <div className="flex flex-wrap items-end gap-2">
           <Field className="min-w-40 flex-1">
@@ -405,9 +464,10 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
           <Button
             variant="outline"
             size="sm"
-            title="Save this check and tolerance as your default on this model"
+            disabled={localOnly}
+            title={localOnly ? 'Saving defaults requires a coordination service' : 'Save this check and tolerance as your default on this model'}
             onClick={() =>
-              saveSettings(config)
+              void saveSettings(config)
                 .then(() => toast.success('Saved as your default for this model'))
                 .catch((err: unknown) => {
                   console.error('[coordination] saving settings failed', err)
@@ -457,10 +517,18 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
           />
         ) : null}
 
-        {needs === undefined && showStorybook ? <ProvenanceStorybook model={model} onSelect={onSelect} /> : null}
+        {needs === undefined && showStorybook ? <ProvenanceStorybook model={model} privateNotesVisible={privateNotesVisible} onSelect={onSelect} /> : null}
 
         {showQuestions && questions ? <QuestionsList {...questions} /> : null}
 
+        {showChecks && localOnly && state.status === 'ready' && <p className="text-xs text-muted-foreground">{state.linkedNote}</p>}
+        {showChecks && state.status === 'ready' && state.open.length > 0 && (
+          <SharedInput type="search" aria-label="Filter open findings" placeholder="Filter open findings by message or element ID"
+            value={search} onChange={e => {
+              setSearch(e.target.value)
+              if (windowRows.scrollRef.current) windowRows.scrollRef.current.scrollTop = 0
+            }} />
+        )}
         {showChecks && state.status === 'loading' && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="coordination-loading">
             <Spinner /> {state.message}
@@ -498,6 +566,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
           <div ref={windowRows.scrollRef} className="-mr-2 min-h-48 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pr-2" data-testid="coordination-list" tabIndex={0} aria-label="Coordination findings">
             <div className="flex min-w-0 flex-col gap-4">
               <CoordinationCoverage state={state} current={model} />
+              {search.trim() && state.open.length > 0 && !groups.length && <p role="status" className="text-sm">No open findings match this filter.</p>}
               {windowRows.windowed && (
                 <div className="flex min-w-0 flex-col" data-testid="coordination-windowed">
                   {windowRows.padTop > 0 && <div aria-hidden="true" style={{ height: windowRows.padTop }} />}
@@ -512,7 +581,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
                           </Badge>
                         </h3>
                       ) : (
-                        <ClusterBlock cluster={item.c} onSelect={onSelect} acceptBlocked={acceptBlocked} onAccept={accept} />
+                        <ClusterBlock onInspect={inspect} cluster={item.c} onSelect={onSelect} acceptBlocked={serviceBlocked} onAccept={accept} />
                       )}
                     </div>
                   ))}
@@ -529,7 +598,7 @@ export function CoordinationPane({ projectId, modelId, model, acceptBlocked, man
                     </Badge>
                   </h3>
                   {g.clusters.map((c) => (
-                    <ClusterBlock key={c.key} cluster={c} onSelect={onSelect} acceptBlocked={acceptBlocked} onAccept={accept} />
+                    <ClusterBlock onInspect={inspect} key={c.key} cluster={c} onSelect={onSelect} acceptBlocked={serviceBlocked} onAccept={accept} />
                   ))}
                 </section>
               ))}

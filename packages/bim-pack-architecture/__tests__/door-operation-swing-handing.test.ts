@@ -107,11 +107,11 @@ describe("arch.door operation, swing, and handing", () => {
     });
     for (const [left, right] of [[2610, 2790], [2820, 3180], [3210, 3390]]) {
       expect(boxes).toContainEqual([left, right, 120, 853, 6, "glazing"]);
-      expect(boxes).toContainEqual([left, right, 853, 883, 45, undefined]);
+      expect(boxes).toContainEqual([left, right, 853, 883, 45, "closure"]);
       expect(boxes).toContainEqual([left, right, 883, 1990, 6, "glazing"]);
     }
-    expect(boxes).toContainEqual([2790, 2820, 120, 1990, 45, undefined]);
-    expect(boxes).toContainEqual([3180, 3210, 120, 1990, 45, undefined]);
+    expect(boxes).toContainEqual([2790, 2820, 120, 1990, 45, "closure"]);
+    expect(boxes).toContainEqual([3180, 3210, 120, 1990, 45, "closure"]);
     expect(parts).toHaveLength(bodyOf(control).length - 1 + 6 + 5);
   });
 
@@ -150,6 +150,9 @@ describe("arch.door operation, swing, and handing", () => {
     expect(() => encodeGlazingDividers({ vertical: [0.28, 0.36] }, 845, 2100)).not.toThrow();
     const layout = encodeGlazingDividers({ vertical: [0.1] }, 1000, 2100);
     expect(readGlazingDividers(layout, 1000, 2100)).toEqual({ vertical: [0.1] });
+    for (const stored of ['{"vertical":["0.5"]}', '{"horizontal":[null]}', '{"vertical":null}', "[0.5]", "null"]) {
+      expect(readGlazingDividers(stored, 1000, 2100)).toBeNull();
+    }
     const control = bodyOf(makeDoorModel({ "architecture.glazed_leaf": true }, 1, 500));
     for (const stored of [layout, "bad JSON", '{"vertical":"0.5"}', '{"other":[0.5]}', "{}"]) {
       const model = makeDoorModel({ "architecture.glazed_leaf": true, [GLAZING_DIVIDERS_KEY]: stored }, 1, 500);
@@ -265,5 +268,27 @@ describe("arch.door operation, swing, and handing", () => {
     expect(flipDoorOperation("DOUBLE_DOOR_SINGLE_SWING")).toBeNull();
     expect(flipDoorOperation("ROLLINGUP")).toBeNull();
     expect(flipDoorOperation("REVOLVING")).toBeNull();
+  });
+
+  // #302: a stored handing that isn't text can't be read. It used to be skipped and the handing worked out from the
+  // operation, so the schedule showed LH and a left-hand hardware set passed on a value nobody could read.
+  it.each([[7], [true], [{ hand: "RH" }], [["LH"]]])("a stored handing %p, which isn't text, gives no handing (not the operation's)", (bad) => {
+    const base = makeDoorModel({ [DOOR_OPERATION_KEY]: "SINGLE_SWING_LEFT" }, 1, 900);
+    const d = base.elements.d as Extract<BimElement, { kind: "opening" }>;
+    // Stored by hand: the command checks the choice, a damaged or imported record doesn't have to.
+    const elements = { ...base.elements, d: { ...d, values: { ...d.values, [DOOR_HANDING_KEY]: bad } } as unknown as BimElement };
+    const field = ARCHITECTURE_FIELD_PROVIDER.fields?.find((f) => f.path === "handing" && f.classes.includes("arch.door"));
+    expect(resolveDoorHanding(elements.d!, elements)).toBeNull();
+    expect(field?.read?.(elements.d!, { elements })).toBeNull();
+  });
+
+  it("a door with no stored handing still takes it from the operation and swing side", () => {
+    const noHanding: readonly Record<string, string>[] = [{}, { [DOOR_HANDING_KEY]: "" }];
+    for (const absent of noHanding) {
+      const left = makeDoorModel({ [DOOR_OPERATION_KEY]: "SINGLE_SWING_LEFT", ...absent }, 1, 900);
+      expect(resolveDoorHanding(left.elements.d!, left.elements)).toBe("LH");
+      const farRight = makeDoorModel({ [DOOR_OPERATION_KEY]: "SINGLE_SWING_RIGHT", ...absent }, -1, 900);
+      expect(resolveDoorHanding(farRight.elements.d!, farRight.elements)).toBe("RHR");
+    }
   });
 });

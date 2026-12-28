@@ -93,6 +93,16 @@ export function isBuildingStoryLevel(level: Pick<Level, "name" | "buildingStory"
 }
 
 /**
+ * The building stories among `levels`, in their order: what a count of floors
+ * or a floor range reads, so a datum ("U.S. 4TH FLOOR BEAM", "L1 Ceiling") is
+ * never a floor of its own. A model with no story at all keeps every level.
+ */
+export function buildingStories<L extends Pick<Level, "name" | "buildingStory">>(levels: readonly L[]): L[] {
+  const stories = levels.filter(isBuildingStoryLevel);
+  return stories.length > 0 ? stories : [...levels];
+}
+
+/**
  * Lowest building story strictly above `baseElevationMm + minRiseMm`, skipping
  * non-story datums unless no building story exists above. Shared across the
  * viewer and any add-on resolving an implicit upper level.
@@ -123,7 +133,12 @@ export function isRoofDatumLevel(level: Pick<Level, "name" | "buildingStory">): 
  */
 export function floorForPiece(levels: readonly Level[], own: Level, absoluteMm: number): Level {
   const stories = storyLevelsFrom(levels, own);
-  if (absoluteMm < own.elevationMm - FLOOR_TOL_MM) return floorAt(stories, absoluteMm) ?? own;
+  if (absoluteMm < own.elevationMm - FLOOR_TOL_MM) {
+    // Below all stories, floorAt falls back to the first level by id. If
+    // several share the lowest elevation, keep the one the author chose.
+    const lower = floorAt(stories, absoluteMm);
+    return lower && lower.elevationMm < own.elevationMm ? lower : own;
+  }
   const next = stories.find((l) => l.elevationMm > own.elevationMm + FLOOR_TOL_MM);
   if (next && absoluteMm >= next.elevationMm - FLOOR_TOL_MM) return floorAt(stories, absoluteMm) ?? own;
   return own;

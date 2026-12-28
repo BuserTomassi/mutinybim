@@ -3,7 +3,7 @@ import { formatter, PROFILE_METRIC_MM, toSI } from "@permitzip/bim-units";
 import { DEFAULT_UNIT_SYSTEM, type UnitSystem } from "../../display-units";
 import type { SystemKind } from "../../parts";
 import type { PipeService } from "./specs";
-import { pipeFamilyOf } from "../../services/registry";
+import { pipeFamilyOf, serviceById } from "../../services/registry";
 
 /** A system's auto-sizing: check (audit and suggest, never edit) or auto. Stored on `design.pipe.sizingMode`; frozen values. */
 export const PIPE_SIZING_MODES = ["check", "auto"] as const;
@@ -163,6 +163,24 @@ export function serviceOf(kind: SystemKind): PipeServiceOf | null {
 /** Gravity systems: horizontal pipe slopes, and the direction rules apply. */
 export function isGravity(kind: SystemKind): boolean {
   return serviceOf(kind) === "drainage";
+}
+
+/**
+ * How a system's level pipe is graded, read from its service row: `always` for
+ * gravity liquid the kernel sizes (`isGravity`: it falls at its system's minimum
+ * when no slope is given); `when_given` for any other gravity service, a pack's
+ * own included, which falls when given a slope and otherwise stays level;
+ * `as_drawn` for everything else, which never takes one.
+ */
+export function gradeRule(kind: SystemKind): "always" | "when_given" | "as_drawn" {
+  if (isGravity(kind)) return "always";
+  const row = serviceById(kind);
+  return row?.connector === "pipe" && row.regime === "gravity" ? "when_given" : "as_drawn";
+}
+
+/** Pipe whose level runs can be graded (`gradeRule` always or when given). */
+export function takesSlope(kind: SystemKind): boolean {
+  return gradeRule(kind) !== "as_drawn";
 }
 
 /** Firm values under the project's own: the project wins field by field. */

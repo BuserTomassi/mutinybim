@@ -455,12 +455,23 @@ export function pressureTable(model: ModelState, report: SystemPressureReport) {
     ...(report.reason ? { reason: report.reason } : {}),
     fan: report.hasFan ? report.rootLabel : null,
     air: { density_kg_m3: Math.round(report.air.densityKgM3 * 10_000) / 10_000, altitude_ft: Math.round(report.air.altitudeM / 0.3048), temperature_f: Math.round(report.air.temperatureC * 1.8 + 32), material: report.air.material, friction: report.air.frictionMethod },
-    ...(report.calculable ? { required_esp_in_wc: report.requiredEspInWc } : {}),
+    ...(report.requiredEspInWc !== null ? { required_esp_in_wc: report.requiredEspInWc } : {}),
+    ...(report.calculable && !report.hasFan ? { pressure_datum: report.rootLabel, estimated_loss_pa: report.totalPa } : {}),
     critical_path: report.criticalPath.map((s) => ({ element_id: s.elementId, what: s.label, loss_in_wc: wc(s.lossPa), cumulative_in_wc: wc(s.cumulativePa) })),
     elements: Object.values(report.elements).map((e) =>
       e.kind === "segment"
         ? { element_id: e.elementId, what: label(e.elementId), cfm: e.flowCfm, velocity_fpm: e.velocityFpm, friction_in_per_100ft: e.frictionRateInPer100Ft, straight_ft: Math.round((e.straightLengthMm / MM_PER_FT) * 100) / 100, loss_in_wc: wc(e.lossPa) }
-        : {
+        : e.kind === "part"
+          ? {
+              element_id: e.elementId,
+              what: e.label,
+              part: e.position,
+              cfm: e.flowCfm,
+              ...(e.basis === "loss_coefficient" ? { c: e.c, velocity_fpm: e.velocityFpm } : { rated_drop_in_wc: e.ratedDropInWc, ...(e.ratedFlowCfm !== undefined ? { rated_at_cfm: e.ratedFlowCfm } : {}) }),
+              entered_on: e.source,
+              loss_in_wc: wc(e.lossPa),
+            }
+          : {
             element_id: e.elementId,
             what: label(e.elementId),
             type: e.familyName,
@@ -470,7 +481,7 @@ export function pressureTable(model: ModelState, report: SystemPressureReport) {
     ),
     ends: report.ends.map((e) => ({ element_id: e.elementId, what: e.label, from_fan_in_wc: wc(e.pathPa) })),
     warnings: report.warnings,
-    note: "Built-in coefficients are published-correlation formulas: verify for permit work, or enter the firm's table / an override.",
+    note: "Built-in coefficients are published-correlation formulas: verify for permit work, or enter the firm's table / an override. Parts and terminals count only the pressure drop entered for them (the manufacturer's or the engineer's).",
   };
 }
 

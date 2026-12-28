@@ -60,6 +60,22 @@ export type Quantity<K extends Kind> = number & { readonly [kindBrand]: K };
  */
 export type InUnit<U extends UnitCode> = number & { readonly [unitBrand]: U };
 
+/** A numeric field stored in a fixed, non-SI unit. Plain wire numbers and
+ * readings tagged with that unit fit. Convert a coherent quantity with
+ * `to(quantity, unit)` before passing it to the field. */
+export type UnitInput<U extends UnitCode> = number & {
+  readonly [kindBrand]?: never;
+  readonly [unitBrand]?: U;
+};
+
+/** For a numeric API with a documented unit. JSON numbers keep their declared
+ * meaning, while an existing quantity must match the kind and a tagged reading
+ * must already be in the specified unit. Use only with the coherent SI unit. */
+export type SiInput<K extends Kind, U extends UnitFor<K>> = number & {
+  readonly [kindBrand]?: K;
+  readonly [unitBrand]?: U;
+};
+
 /**
  * A quantity whose kind is only known at runtime (a schedule cell, a formula
  * operand, a library field default). Operations on measures check kinds and
@@ -210,3 +226,15 @@ export interface DisplayProfile {
 // ---------------------------------------------------------------------------
 
 export type UnitErrorCode = "kind_mismatch" | "unit_not_in_kind" | "dimension_mismatch" | "unknown_unit" | "unknown_kind" | "not_finite" | "parse" | "aggregation_refused";
+
+/** A generated length caption shared by the model and schedule UI.
+ * The display system is a fallback for previews without a model. */
+export interface LengthLabel {
+  /** A nominal component dimension in inches instead of feet and inches. */
+  readonly format?: "size";
+  readonly kind: "length";
+  readonly mm: number;
+  readonly prefix: string;
+  readonly suffix: string;
+  readonly units: "imperial" | "metric";
+}

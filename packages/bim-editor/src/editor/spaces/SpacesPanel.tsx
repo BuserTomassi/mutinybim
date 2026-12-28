@@ -23,6 +23,7 @@ import { SpaceLinkedEnvelope } from './SpaceLinkedEnvelope'
 import { LinkedCopiesReview } from './LinkedCopiesReview'
 import { CodeZonesList } from './CodeZonesList'
 import { UnderlaySourceCheck } from './UnderlaySourceCheck'
+import { OccupancyDialog } from './OccupancyDialog'
 import { OpenRoomsAlert } from './OpenRoomsAlert'
 import { ProposedRoomsReview } from './ProposedRoomsReview'
 import { FireAreasReview } from './FireAreasReview'
@@ -31,7 +32,7 @@ import { SpaceBoundaryProperties } from './SpaceBoundaryProperties'
 import type { ProposeControls } from './use-spaces-tool'
 import { useWindowedRows, windowBoxStyle, windowSlice } from '../use-windowed-rows'
 import { figuresLine, formatLoadAmount, LOAD_QUANTITIES, scopeFigures, type LoadScope } from './space-loads'
-import { formatFt2, nextSpaceNumber, setUseCommand, SPACE_USES, spaceRows, spaceUsesIn, zoneFitHeading, zoneRows, zoneServers, type SpaceLoadsReader, type SpaceRow } from './space-rows'
+import { formatFt2, nextSpaceNumber, setUseCommand, SPACE_USES, spaceRows, spaceUsesIn, tableCountText, zoneFitHeading, zoneRows, zoneServers, type SpaceLoadsReader, type SpaceRow } from './space-rows'
 
 const NO_USE = '__none__'
 const NOBODY = '__nobody__'
@@ -131,6 +132,7 @@ export function SpacesPanel(props: Props) {
     }
     return out
   }, [model, rows, zones])
+  const [peopleFor, setPeopleFor] = useState<ElementId | null>(null)
   const [loadsFor, setLoadsFor] = useState<LoadScope | null>(null)
   const underlays = useMemo(
     () =>
@@ -224,7 +226,7 @@ export function SpacesPanel(props: Props) {
             Draw space
           </Button>
         )}
-        <Button size="sm" variant="outline" onClick={onAddUnderlay} disabled={drawReason !== null} title={drawReason ?? 'Put an architect’s PDF or picture under this plan to trace over'} data-testid="spaces-add-underlay">
+        <Button size="sm" variant="outline" onClick={onAddUnderlay} disabled={!canEdit} title={editReason ?? 'Link a CAD drawing or vector PDF, or add a tracing reference'} data-testid="spaces-add-underlay">
           <Layers data-icon="inline-start" />
           Add drawing
         </Button>
@@ -560,7 +562,7 @@ export function SpacesPanel(props: Props) {
                   </TableCell>
                   <TableCell className="text-right">
                     <Input
-                      className="h-7 w-16 text-right tabular-nums"
+                      className="ml-auto h-7 w-16 text-right tabular-nums"
                       key={`${r.id}:${r.occupants ?? ''}`}
                       defaultValue={r.occupants ?? ''}
                       placeholder={r.useName ? '' : 'Pick a use'}
@@ -578,6 +580,20 @@ export function SpacesPanel(props: Props) {
                         }
                       }}
                     />
+                    <Button
+                      variant="link"
+                      size="sm"
+                      className="ml-auto block h-auto whitespace-nowrap p-0 text-xs text-foreground underline"
+                      aria-label={`Table count and justification for ${r.label}: ${tableCountText(r)}`}
+                      title={r.occupancy?.statement}
+                      data-testid="spaces-occupancy"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setPeopleFor(r.id)
+                      }}
+                    >
+                      {tableCountText(r)}
+                    </Button>
                   </TableCell>
                   <TableCell className="max-w-56 text-xs">
                     {(() => {
@@ -770,6 +786,7 @@ export function SpacesPanel(props: Props) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <OccupancyDialog spaceId={peopleFor} model={model} editReason={editReason} submit={submit} onClose={() => setPeopleFor(null)} />
       <SpaceLoadsDialog scope={loadsFor} model={model} canEdit={canEdit} blockedReason={blockedReason} submit={submit} onClose={() => setLoadsFor(null)} projectId={props.projectId ?? null} />
     </section>
   )

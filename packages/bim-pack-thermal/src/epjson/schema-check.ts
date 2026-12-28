@@ -9,7 +9,11 @@
  * broken cross-object references, or invalid design-day ranges.
  */
 
+import type { ElementId } from "@permitzip/bim-kernel";
+import type { EpJsonCompileResult } from "./compiler";
+
 export interface EpJsonValidationIssue {
+  readonly elementIds?: readonly ElementId[];
   readonly code: string;
   readonly path: string;
   readonly message: string;
@@ -62,26 +66,138 @@ interface Point3 {
   readonly z: number;
 }
 
-/** 3D polygon area via Newell's method (m²). */
-function polygonArea3D(pts: readonly Point3[]): number {
-  if (pts.length < 3) return 0;
+function at<T>(values: ArrayLike<T>, i: number): T {
+  const value = values[i];
+  if (value === undefined) throw new RangeError("Missing entry in a validated polygon.");
+  return value;
+}
+
+/** EnergyPlus 26.1 Vectors::CalcCoPlanarNess uses the Newell normal
+ * through the mean vertex. A sloped plane is valid in any orientation. */
+function checkPolygonPlane(
+  pts: readonly Point3[],
+  path: string,
+  errors: EpJsonValidationIssue[],
+  warnings: EpJsonValidationIssue[],
+): number {
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
   let nx = 0;
   let ny = 0;
   let nz = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
+  let a = at(pts, 0);
+  for (let i = 1; i <= pts.length; i++) {
+    const b = at(pts, i === pts.length ? 0 : i);
+    sx += a.x;
+    sy += a.y;
+    sz += a.z;
     nx += (a.y - b.y) * (a.z + b.z);
     ny += (a.z - b.z) * (a.x + b.x);
     nz += (a.x - b.x) * (a.y + b.y);
+    a = b;
   }
-  return 0.5 * Math.hypot(nx, ny, nz);
+  const length = Math.hypot(nx, ny, nz);
+  const area = 0.5 * length;
+  if (pts.length <= 3 || !Number.isFinite(area) || area < MIN_POLYGON_AREA_M2) return area;
+
+  let maxDistance = 0;
+  let vertex = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = at(pts, i);
+    const distance = Math.abs(
+      nx * (p.x - sx / pts.length) + ny * (p.y - sy / pts.length) + nz * (p.z - sz / pts.length)
+    ) / length;
+    if (distance > maxDistance) {
+      maxDistance = distance;
+      vertex = i + 1;
+    }
+  }
+  // DataGlobalConstants.hh SmallDistance and SurfaceGeometry::ProcessSurfaceVertices, in metres.
+  if (maxDistance > 0.0001) {
+    const target = maxDistance > 0.01 ? errors : warnings;
+    target.push({
+      code: "polygon_non_planar",
+      path,
+      message: `Vertex ${vertex} is ${maxDistance.toPrecision(5)} m off the surface plane in epJSON. Check the coordinates or split the surface into planar faces before simulation.`,
+    });
+  }
+  return area;
+}
+
+const COINCIDENT_M = 0.01;
+
+// Match SurfaceGeometry.cc::distance even on the 1 cm boundary.
+function separationM(a: Point3, b: Point3): number {
+  return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2);
+}
+
+/** EnergyPlus 26.1 checkPopCoincidentVertex removes the eligible vertex
+ * with the shortest combined adjacent edges, first in input order on ties.
+ * Only called on a short edge. Keep cyclic neighbours and the minimum weight
+ * in a binary tree so each removal costs O(log n) even on dense outlines. */
+function degeneratesAfterRemoval(pts: readonly Point3[]): boolean {
+  const n = pts.length;
+  if (n === 3) return true;
+  const prev = pts.map((_, i) => (i + n - 1) % n);
+  const next = pts.map((_, i) => (i + 1) % n);
+  const edge = pts.map((p, i) => separationM(p, at(pts, at(next, i))));
+  const size = 2 ** Math.ceil(Math.log2(n));
+  const weights = new Float64Array(2 * size).fill(Infinity);
+  function weight(i: number) {
+    const a = at(edge, at(prev, i)), b = at(edge, i);
+    return Math.min(a, b) < COINCIDENT_M ? a + b : Infinity;
+  }
+  function combine(parent: number) {
+    weights[parent] = Math.min(at(weights, 2 * parent), at(weights, 2 * parent + 1));
+  }
+  function update(i: number, value: number) {
+    weights[size + i] = value;
+    for (let p = (size + i) >> 1; p > 0; p >>= 1) combine(p);
+  }
+  for (let i = 0; i < n; i++) weights[size + i] = weight(i);
+  for (let p = size - 1; p > 0; p--) combine(p);
+  for (let count = n; at(weights, 1) < Infinity; count--) {
+    if (count === 3) return true;
+    let p = 1;
+    while (p < size) p = weights[2 * p] === weights[p] ? 2 * p : 2 * p + 1;
+    const i = p - size, left = at(prev, i), right = at(next, i);
+    next[left] = right;
+    prev[right] = left;
+    edge[left] = separationM(at(pts, left), at(pts, right));
+    update(i, Infinity);
+    update(left, weight(left));
+    update(right, weight(right));
+  }
+  return false;
+}
+
+function checkCoincidentVertices(
+  pts: readonly Point3[],
+  path: string,
+  errors: EpJsonValidationIssue[],
+  warnings: EpJsonValidationIssue[],
+): void {
+  for (let i = 0; i < pts.length; i++) {
+    const length = separationM(at(pts, i), at(pts, (i + 1) % pts.length));
+    if (length >= COINCIDENT_M) continue;
+    const collapses = degeneratesAfterRemoval(pts);
+    const effect = collapses ? "EnergyPlus cannot retain three distinct vertices." : "EnergyPlus may remove a vertex.";
+    const target = collapses ? errors : warnings;
+    target.push({
+      code: "polygon_short_edge",
+      path,
+      message: `Vertices ${i + 1} and ${(i + 1) % pts.length + 1} are ${length} m apart in epJSON, below the EnergyPlus 10 mm threshold. ${effect} Check the boundary before simulation.`,
+    });
+    return;
+  }
 }
 
 function validateVerticesArray(
   rawVertices: unknown,
   path: string,
   errors: EpJsonValidationIssue[],
+  warnings: EpJsonValidationIssue[],
 ): void {
   if (!Array.isArray(rawVertices) || rawVertices.length < 3) {
     errors.push({
@@ -93,7 +209,7 @@ function validateVerticesArray(
   }
   const pts: Point3[] = [];
   for (let i = 0; i < rawVertices.length; i++) {
-    const v = rawVertices[i];
+    const v: unknown = rawVertices[i];
     if (!isPlainRecord(v)) {
       errors.push({
         code: "vertex_not_object",
@@ -119,7 +235,8 @@ function validateVerticesArray(
     }
     pts.push({ x, y, z });
   }
-  const area = polygonArea3D(pts);
+  checkCoincidentVertices(pts, path, errors, warnings);
+  const area = checkPolygonPlane(pts, path, errors, warnings);
   if (!Number.isFinite(area) || area < MIN_POLYGON_AREA_M2) {
     errors.push({
       code: "polygon_degenerate_area",
@@ -133,10 +250,11 @@ function validateFenestrationVertices(
   obj: Record<string, unknown>,
   path: string,
   errors: EpJsonValidationIssue[],
+  warnings: EpJsonValidationIssue[],
 ): void {
   // Support either numbered vertex_1..4 fields (standard epJSON FenestrationSurface:Detailed) or vertices array
   if (Array.isArray(obj.vertices)) {
-    validateVerticesArray(obj.vertices, `${path}.vertices`, errors);
+    validateVerticesArray(obj.vertices, `${path}.vertices`, errors, warnings);
     return;
   }
   const pts: Point3[] = [];
@@ -177,7 +295,8 @@ function validateFenestrationVertices(
     });
     return;
   }
-  const area = polygonArea3D(pts);
+  checkCoincidentVertices(pts, path, errors, warnings);
+  const area = checkPolygonPlane(pts, path, errors, warnings);
   if (!Number.isFinite(area) || area < MIN_POLYGON_AREA_M2) {
     errors.push({
       code: "polygon_degenerate_area",
@@ -390,7 +509,7 @@ export function validateEpJsonDocument(doc: Record<string, unknown>): EpJsonVali
         });
       }
     }
-    validateVerticesArray(s.vertices, `${p}.vertices`, errors);
+    validateVerticesArray(s.vertices, `${p}.vertices`, errors, warnings);
   }
 
   // 8. FenestrationSurface:Detailed -> BuildingSurface:Detailed, Construction & Polygon geometry
@@ -414,7 +533,7 @@ export function validateEpJsonDocument(doc: Record<string, unknown>): EpJsonVali
           message: `Fenestration "${name}" references unknown Construction "${String(cName)}".`,
         });
       }
-      validateFenestrationVertices(f, p, errors);
+      validateFenestrationVertices(f, p, errors, warnings);
     }
   }
 
@@ -422,7 +541,7 @@ export function validateEpJsonDocument(doc: Record<string, unknown>): EpJsonVali
   const shadings = classMap(doc, "Shading:Building:Detailed");
   if (shadings) {
     for (const [name, sh] of Object.entries(shadings)) {
-      validateVerticesArray(sh.vertices, `Shading:Building:Detailed.${name}.vertices`, errors);
+      validateVerticesArray(sh.vertices, `Shading:Building:Detailed.${name}.vertices`, errors, warnings);
     }
   }
 
@@ -456,4 +575,30 @@ export function validateEpJsonDocument(doc: Record<string, unknown>): EpJsonVali
     errors,
     warnings,
   };
+}
+
+/** Keep standalone document validation independent of the model. Only a compile knows the exact source IDs. */
+export function validateCompiledEpJson(compiled: EpJsonCompileResult): EpJsonValidationResult {
+  const validation = validateEpJsonDocument(compiled.epJson);
+  const trace = (issue: EpJsonValidationIssue): EpJsonValidationIssue => {
+    if (issue.code !== "polygon_short_edge") return issue;
+    const source = compiled.surfaceSources.get(issue.path);
+    if (!source) return issue;
+    const { spaceId, adjacentSpaceId, boundaryId, openingId } = source;
+    const ids = new Set<ElementId>([spaceId]);
+    if (adjacentSpaceId) ids.add(adjacentSpaceId);
+    if (boundaryId) ids.add(boundaryId);
+    if (openingId) ids.add(openingId);
+    const room = adjacentSpaceId ? `Spaces ${spaceId} and ${adjacentSpaceId}` : `Space ${spaceId}`;
+    const boundary = boundaryId ? `, boundary ${boundaryId}` : "";
+    const opening = openingId ? `Opening ${openingId}. ` : "";
+    return { ...issue, elementIds: [...ids], message: `${opening}${room}${boundary}. ${issue.message}` };
+  };
+  return { ok: validation.ok, errors: validation.errors.map(trace), warnings: validation.warnings.map(trace) };
+}
+
+/** Solver and API warning lists contain text. Keep compiler warnings first and identify each affected surface. */
+export function preflightEpJson(compiled: EpJsonCompileResult) {
+  const { ok, errors, warnings } = validateCompiledEpJson(compiled);
+  return { ok, errors, warnings: [...compiled.warnings, ...warnings.map((w) => `${w.path}: ${w.message}`)] };
 }

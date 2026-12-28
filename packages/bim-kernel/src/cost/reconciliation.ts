@@ -25,6 +25,14 @@ export interface CostReportLine {
   readonly objectIds?: readonly string[];
   /** Optional verified source-document anchor (PDF page region, image region, or worksheet cells). */
   readonly evidence?: DocumentEvidenceAnchor;
+  /** Optional quantity printed on the row. `checkCostReport` reads it; reconciliation ignores it. */
+  readonly quantity?: number;
+  /** Optional unit of `quantity`, a bim-units code such as `m3`, `ft` or `ea`. */
+  readonly unit?: string;
+  /** Optional unit rate printed on the row, in the report's currency. */
+  readonly unitRate?: MoneyAmount;
+  /** Marks a row that is meant to be negative (a credit or deduction). */
+  readonly deduction?: true;
 }
 
 export interface CostReport {
@@ -81,7 +89,8 @@ const amountSchema = z.strictObject({ minor: z.number().int(), currency });
 const reportSchema = z.strictObject({
   id: identifier, revision: identifier, kind: z.enum(["approved_budget", "detail_estimate"]),
   scope: z.strictObject({ projectId: identifier, scopeId: identifier, basis: identifier, currency }),
-  lines: z.array(z.strictObject({ category: identifier, line: identifier, sourceLine: identifier, amount: amountSchema, objectIds: z.array(identifier).optional(), evidence: documentEvidenceSchema.optional() })),
+  lines: z.array(z.strictObject({ category: identifier, line: identifier, sourceLine: identifier, amount: amountSchema, objectIds: z.array(identifier).optional(), evidence: documentEvidenceSchema.optional(),
+    quantity: z.number().finite().optional(), unit: identifier.optional(), unitRate: amountSchema.optional(), deduction: z.literal(true).optional() })),
 });
 
 const keyOf = ({ category, line }: CostReportLine) => JSON.stringify([category, line]);
@@ -125,6 +134,13 @@ function indexed(report: CostReport): Map<string, CostReportLine[]> {
     else rows.push(row);
   }
   return groups;
+}
+
+/** Validate one structured report before it is pinned and enforce the additive-row invariants (currency, one citation per row). */
+export function readCostReport(report: CostReport): CostReport {
+  const valid = validatedReport(report);
+  indexed(valid);
+  return valid;
 }
 
 /** Read one retained report and enforce the additive-row invariants used for reconciliation. */
@@ -188,7 +204,9 @@ export function reconcileCostReports(
     const approved = budgetRows.get(key)?.[0] ?? null;
     const rows = estimateRows.get(key)?.sort((a, b) => byId(a.sourceLine, b.sourceLine)) ?? [];
     const detail = rows.length > 0 ? { amount: total(rows.map((row) => row.amount), code), rows } : null;
-    const { category, line } = approved ?? rows[0]!;
+    const source = approved ?? rows[0];
+    if (!source) throw new Error("A cost line is in neither the budget nor the estimate. Check both reports.");
+    const { category, line } = source;
     const delta = approved && detail ? difference(approved.amount, detail.amount) : null;
     const status = delta ? standing(delta, roundingTolerance) : approved ? "missing_estimate" : "missing_budget";
     const comparison = { category, line, status, budget: approved, estimate: detail, difference: delta } satisfies CostLineComparison;
@@ -235,7 +253,7 @@ export function pricedTakeoffToCostReport(priced: PricedTakeoff, input: PricedTa
     const mapped = input.lineMap?.[`${row.system}:${row.code}`] ?? input.lineMap?.[row.code];
     const objectIds = input.objectIdsByTakeoffKey?.[row.takeoffKey] ?? input.objectIdsByTakeoffKey?.[row.code];
     const cleanKey = row.takeoffKey.replace(/[\u0000-\u001f]+/g, "|");
-    const qualifier = [row.measure, row.stageId, row.typeId ?? row.quantityFrom.from].filter(Boolean).join(", ");
+    const qualifier = [row.work, row.measure, row.stageId, row.typeId ?? row.quantityFrom.from].filter(Boolean).join(", ");
     const category = mapped?.category ?? `${row.system} ${row.code}`;
     const baseLine = mapped?.line ?? `${row.code} (${qualifier})`;
     const pairKey = `${category}\u0000${baseLine}`;

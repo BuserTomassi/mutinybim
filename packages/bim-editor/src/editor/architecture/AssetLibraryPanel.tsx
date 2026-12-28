@@ -4,6 +4,7 @@ import {
   allMaterialLayerSets,
   allMaterials,
   allVisualAssets,
+  assemblyMissingLayerWords,
   assemblyThermalSummary,
   layerSetThicknessMm,
   materialOf,
@@ -16,9 +17,19 @@ import {
 import { withPackSet, type PackSet } from '@permitzip/bim-kernel/packs'
 import { getCachedVisualAssetThumbnail, renderVisualAssetThumbnail } from '@permitzip/bim-viewer-3d'
 import { Box, Download, Layers, Palette, Plus, Search, Sparkles, Star, Trees, Upload, X } from 'lucide-react'
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { GlbUploadSection, type GlbAssetSubmission } from './GlbUploadSection'
 import { MaterialAuthorDialog, type AuthoredMaterialSubmission } from './MaterialAuthorDialog'
+import { UnsavedLibraryAlert } from './UnsavedLibraryAlert'
+import {
+  libraryItemKey,
+  libraryItemName,
+  useAddedLibraryItems,
+  type LibrarySubmission,
+  type UnsavedLibraryItem,
+} from './added-library-items'
+import { LibrarySaveError, loadLibraryAssets, loadLibraryMaterials, saveLibraryAsset, saveLibraryMaterial, uploadLibraryFile } from '../../contracts/bim/library/definitions-client'
+import { useOptionalEditorHost } from '../../host/context'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../../ui/card'
@@ -26,6 +37,7 @@ import { cn } from '../../ui/cn'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../ui/dialog'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../../ui/empty'
 import { Input } from '../../ui/input'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
 import { Separator } from '../../ui/separator'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs'
 
@@ -33,9 +45,27 @@ export type AssetLibraryTab = 'assets' | 'materials' | 'assemblies'
 
 export type AssetLibraryDiscipline = string
 
+/** The three things a visual asset can be narrowed by, beside its discipline. */
+type AssetKindFacet = 'category' | 'materialId' | 'componentType'
+type AssetKinds = Readonly<Record<AssetKindFacet, string>>
+const ANY = 'any'
+const ANY_KIND: AssetKinds = { category: ANY, materialId: ANY, componentType: ANY }
+const FACETS: readonly { readonly id: AssetKindFacet; readonly label: string; readonly any: string }[] = [
+  { id: 'category', label: 'Category', any: 'Any category' },
+  { id: 'materialId', label: 'Material', any: 'Any material' },
+  { id: 'componentType', label: 'Component', any: 'Any component' },
+]
+function facetValues(asset: VisualAssetDef, facet: AssetKindFacet): readonly string[] {
+  if (facet === 'materialId') return asset.materialIds ?? []
+  const value = asset[facet]
+  return value ? [value] : []
+}
+
 const MM_PER_FOOT = 304.8
 
 export interface AssetLibraryPanelProps {
+  /** The workspace library supplies one tab bar shared with the part browser. */
+  readonly integrated?: boolean
   /** Controlled active tab. When omitted, the panel manages its own tab state. */
   readonly activeTab?: AssetLibraryTab
   /** Initial active tab when uncontrolled (defaults to `'assets'`). */
@@ -65,7 +95,9 @@ export interface AssetLibraryPanelProps {
   /** Unit system used to lead dimension readouts (default `'metric'`). */
   readonly unitSystem?: 'metric' | 'imperial'
   /** Called when the user clicks "Attach to Selected" on a visual asset card. */
-  readonly onAttachVisualAsset?: (asset: VisualAssetDef) => void
+  readonly onAttachVisualAsset?: (asset: VisualAssetDef) => void | Promise<void>
+  /** Starts placing the part an asset pictures. Shown only on an asset that names its part type. */
+  readonly onPlaceVisualAsset?: (asset: VisualAssetDef) => void
   /** Called when the user clicks "Scatter on Site" on a vegetation or context visual asset card. */
   readonly onScatterAsset?: (asset: VisualAssetDef) => void
   /** Called when the user clicks "Apply to Selected" on a PBR material card. */
@@ -267,10 +299,35 @@ function AssetKindIcon({ kind }: { readonly kind: VisualAssetDef['catalogKind'] 
   return <Box className="size-6 opacity-80" />
 }
 
+/** True once the element has come near the screen. A mesh made on request is then made only for cards someone reaches. */
+function useReached(ref: RefObject<HTMLElement | null>): boolean {
+  const [reached, setReached] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    const el = ref.current
+    if (reached || !el) return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setReached(true)
+    }, { rootMargin: '200px' })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [reached, ref])
+  return reached
+}
+
 function VisualAssetPreview({ asset }: { readonly asset: VisualAssetDef }): ReactNode {
+  const box = useRef<HTMLDivElement>(null)
+  const reached = useReached(box)
+  return (
+    <div ref={box} className="size-full">
+      {reached ? <VisualAssetPicture asset={asset} uri={asset.previewUri ?? asset.uri} /> : null}
+    </div>
+  )
+}
+
+function VisualAssetPicture({ asset, uri }: { readonly asset: VisualAssetDef; readonly uri: string }): ReactNode {
   const [renderedUri, setRenderedUri] = useState<string | null>(() => {
     if (asset.thumbnailUri) return asset.thumbnailUri
-    return asset.uri ? getCachedVisualAssetThumbnail(asset.uri) : null
+    return uri ? getCachedVisualAssetThumbnail(uri) : null
   })
 
   useEffect(() => {
@@ -278,17 +335,17 @@ function VisualAssetPreview({ asset }: { readonly asset: VisualAssetDef }): Reac
       setRenderedUri(asset.thumbnailUri)
       return
     }
-    if (!asset.uri) {
+    if (!uri) {
       setRenderedUri(null)
       return
     }
-    const cached = getCachedVisualAssetThumbnail(asset.uri)
+    const cached = getCachedVisualAssetThumbnail(uri)
     if (cached) {
       setRenderedUri(cached)
       return
     }
     let cancelled = false
-    void renderVisualAssetThumbnail(asset.uri).then((dataUrl) => {
+    void renderVisualAssetThumbnail(uri).then((dataUrl) => {
       if (!cancelled && dataUrl) {
         setRenderedUri(dataUrl)
       }
@@ -296,7 +353,7 @@ function VisualAssetPreview({ asset }: { readonly asset: VisualAssetDef }): Reac
     return () => {
       cancelled = true
     }
-  }, [asset.thumbnailUri, asset.uri])
+  }, [asset.thumbnailUri, uri])
 
   if (renderedUri) {
     return (
@@ -332,6 +389,7 @@ function VisualAssetPreview({ asset }: { readonly asset: VisualAssetDef }): Reac
  * community catalog feeds (`extraAssets`, `extraMaterials`, `extraLayerSets`).
  */
 export function AssetLibraryPanel({
+  integrated = false,
   activeTab,
   defaultTab = 'assets',
   onTabChange,
@@ -347,6 +405,7 @@ export function AssetLibraryPanel({
   disabledReason = null,
   unitSystem = 'metric',
   onAttachVisualAsset,
+  onPlaceVisualAsset,
   onScatterAsset,
   onApplyMaterial,
   onApplyLayerSet,
@@ -359,94 +418,123 @@ export function AssetLibraryPanel({
   const [searchQuery, setSearchQuery] = useState('')
   const [discipline, setDiscipline] = useState<AssetLibraryDiscipline>('all')
   const [featuredOnly, setFeaturedOnly] = useState(false)
+  const [kinds, setKinds] = useState<AssetKinds>(ANY_KIND)
   const [hostedAssets, setHostedAssets] = useState<readonly VisualAssetDef[]>([])
   const [hostedMaterials, setHostedMaterials] = useState<readonly MaterialDef[]>([])
   const [authorMaterialOpen, setAuthorMaterialOpen] = useState(false)
   const [showGlbUpload, setShowGlbUpload] = useState(false)
+  const host = useOptionalEditorHost()
+  const server = libraryApiBase && typeof fetch === 'function' ? libraryApiBase : null
+  const added = useAddedLibraryItems(host, server)
+  /** The refused item each form still holds. Saving that form again replaces it, whatever it's called by then. */
+  const refusedInForm = useRef<Partial<Record<LibrarySubmission['kind'], string>>>({})
+  const currentTab: AssetLibraryTab = activeTab ?? internalTab
 
+  // Another tab, or hiding the upload, throws the form away. What it held is an item of its own from then on.
+  useEffect(() => () => {
+    refusedInForm.current = {}
+  }, [currentTab, showGlbUpload, server])
+
+  const [loadError, setLoadError] = useState<string | null>(null)
   useEffect(() => {
-    if (!libraryApiBase || typeof fetch !== 'function') return
-    let cancelled = false
-    void (async () => {
-      try {
-        const [assetsRes, matsRes] = await Promise.all([
-          fetch(`${libraryApiBase}/assets`).catch(() => null),
-          fetch(`${libraryApiBase}/materials`).catch(() => null),
-        ])
-        if (cancelled) return
-        if (assetsRes?.ok) {
-          const body = (await assetsRes.json()) as { assets?: readonly VisualAssetDef[] }
-          if (Array.isArray(body.assets)) setHostedAssets(body.assets)
-        }
-        if (matsRes?.ok) {
-          const body = (await matsRes.json()) as { materials?: readonly MaterialDef[] }
-          if (Array.isArray(body.materials)) setHostedMaterials(body.materials)
-        }
-      } catch {
-        // Offline or non-hosted environment; fall back cleanly to built-in + prop catalogs.
-      }
-    })()
-    return () => {
-      cancelled = true
+    setHostedAssets([])
+    setHostedMaterials([])
+    setLoadError(null)
+    if (!server) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const failed = (err: unknown) => {
+      if (!signal.aborted) setLoadError(err instanceof Error ? err.message : "Couldn't load the library. Reopen it to try again.")
     }
-  }, [libraryApiBase])
+    // A late list must not replace a newer save. A failed list must not hide the other kind.
+    const before = added.store.get()
+    void loadLibraryAssets(server, signal)
+      .then(({ assets }) => {
+        if (signal.aborted) return
+        setHostedAssets((saved) => mergeById(assets, saved))
+        added.store.listed('assets', assets, before)
+      })
+      .catch(failed)
+    void loadLibraryMaterials(server, signal)
+      .then(({ materials }) => {
+        if (signal.aborted) return
+        setHostedMaterials((saved) => mergeById(materials, saved))
+        added.store.listed('materials', materials, before)
+      })
+      .catch(failed)
+    return () => controller.abort()
+  }, [server, added.store])
+
+  /** Null once the library server has it. Otherwise the item stays in the list, marked as not saved. */
+  const saveToLibrary = (base: string, item: LibrarySubmission): Promise<UnsavedLibraryItem | null> =>
+    added.store.save(libraryItemKey(item), async () => {
+      let sent = item
+      const key = libraryItemKey(item)
+      try {
+        if (sent.kind === 'material') {
+          const { material, license, tags, scope } = sent.submission
+          const saved = await saveLibraryMaterial(base, scope, { ...material, license, tags })
+          added.store.saved(key, { kind: 'material', submission: { ...sent.submission, material: saved } })
+        } else {
+          const { scope, bytes, filename } = sent.submission
+          const file = await uploadLibraryFile(base, bytes, filename)
+          const asset = { ...sent.submission.asset, uri: file.url }
+          // Show the uploaded file even if the next step fails, so a model never holds the whole file in the address.
+          sent = { kind: 'asset', submission: { ...sent.submission, asset } }
+          const saved = await saveLibraryAsset(base, scope, asset, file.sha256)
+          added.store.saved(key, { kind: 'asset', submission: { ...sent.submission, asset: saved } })
+        }
+        return null
+      } catch (err) {
+        const failed: UnsavedLibraryItem = {
+          ...sent,
+          reason: err instanceof Error ? err.message : "The library didn't save it.",
+          refused: err instanceof LibrarySaveError && err.refused,
+          forbidden: err instanceof LibrarySaveError && err.forbidden,
+        }
+        added.store.failed(failed)
+        return failed
+      }
+    })
+
+  /** Throws when the save is refused, so the form stays open with everything still filled in. */
+  const addToLibrary = async (base: string, item: LibrarySubmission) => {
+    const form = refusedInForm.current
+    const failed = await saveToLibrary(base, item)
+    const key = libraryItemKey(item)
+    const replaced = form[item.kind]
+    if (replaced && replaced !== key) added.store.remove(replaced)
+    form[item.kind] = failed?.refused ? key : undefined
+    if (failed?.forbidden) throw new Error(failed.reason)
+    if (failed?.refused) throw new Error(`${failed.reason} Correct it here and save again. Until then it's only available on this page.`)
+  }
 
   const handleSaveMaterial = async (submission: AuthoredMaterialSubmission) => {
-    if (onCreateMaterial) {
-      await onCreateMaterial(submission)
-    } else if (libraryApiBase && typeof fetch === 'function') {
-      try {
-        await fetch(`${libraryApiBase}/materials`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ scope: submission.scope, material: submission.material }),
-        })
-      } catch {
-        // Keep locally authored material visible in the current session even without a backend.
-      }
+    if (server && !onCreateMaterial) {
+      await addToLibrary(server, { kind: 'material', submission })
+    } else {
+      await onCreateMaterial?.(submission)
+      setHostedMaterials((prev) => [submission.material, ...prev.filter((m) => m.id !== submission.material.id)])
     }
-    setHostedMaterials((prev) => [submission.material, ...prev.filter((m) => m.id !== submission.material.id)])
     setAuthorMaterialOpen(false)
   }
 
   const handleUploadVisualAsset = async (submission: GlbAssetSubmission) => {
-    let finalAsset = submission.asset
-    if (onUploadVisualAsset) {
-      await onUploadVisualAsset(submission)
-    } else if (libraryApiBase && typeof fetch === 'function') {
-      try {
-        const blobRes = await fetch(`${libraryApiBase}/blobs`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'model/gltf-binary',
-            'x-filename': submission.filename,
-          },
-          body: submission.bytes as unknown as BodyInit,
-        })
-        if (blobRes.ok) {
-          const uploaded = (await blobRes.json()) as { url?: string; sha256?: string }
-          if (uploaded.url) {
-            finalAsset = { ...submission.asset, uri: uploaded.url }
-          }
-          await fetch(`${libraryApiBase}/assets`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              scope: submission.scope,
-              blobSha256: uploaded.sha256,
-              asset: finalAsset,
-            }),
-          })
-        }
-      } catch {
-        // Keep uploaded asset available in the current session.
-      }
+    const form = refusedInForm.current
+    if (server && !onUploadVisualAsset) {
+      await addToLibrary(server, { kind: 'asset', submission })
+    } else {
+      await onUploadVisualAsset?.(submission)
+      setHostedAssets((prev) => [submission.asset, ...prev.filter((a) => a.id !== submission.asset.id)])
     }
-    setHostedAssets((prev) => [finalAsset, ...prev.filter((a) => a.id !== finalAsset.id)])
-    setShowGlbUpload(false)
+    // By now the upload may have been hidden and opened again for another file.
+    if (refusedInForm.current === form) setShowGlbUpload(false)
   }
 
-  const currentTab: AssetLibraryTab = activeTab ?? internalTab
+  const retryUnsaved = async (item: UnsavedLibraryItem) => {
+    if (!server || await saveToLibrary(server, item)) return
+    host?.notify.success(`Saved ${libraryItemName(item)} to the library.`)
+  }
 
   const handleTabChange = (value: string) => {
     if (value === 'assets' || value === 'materials' || value === 'assemblies') {
@@ -460,12 +548,12 @@ export function AssetLibraryPanel({
   const registeredLayerSets = allMaterialLayerSets(packSet)
 
   const mergedAssets = useMemo(
-    () => mergeById(mergeById(registeredAssets, extraAssets), hostedAssets),
-    [registeredAssets, extraAssets, hostedAssets],
+    () => mergeById(mergeById(mergeById(registeredAssets, extraAssets), hostedAssets), [...added.assets.values()]),
+    [registeredAssets, extraAssets, hostedAssets, added.assets],
   )
   const mergedMaterials = useMemo(
-    () => mergeById(mergeById(registeredMaterials, extraMaterials), hostedMaterials),
-    [registeredMaterials, extraMaterials, hostedMaterials],
+    () => mergeById(mergeById(mergeById(registeredMaterials, extraMaterials), hostedMaterials), [...added.materials.values()]),
+    [registeredMaterials, extraMaterials, hostedMaterials, added.materials],
   )
   const mergedLayerSets = useMemo(
     () => mergeById(registeredLayerSets, extraLayerSets),
@@ -492,6 +580,20 @@ export function AssetLibraryPanel({
     ]
   }, [mergedAssets, mergedMaterials, mergedLayerSets])
 
+  // What can be picked is what the discipline holds, so no choice leads to an empty list by itself.
+  const facetOptions = useMemo(() => {
+    const within = mergedAssets.filter((asset) => discipline === 'all' || inferAssetDiscipline(asset) === discipline)
+    const name = (facet: AssetKindFacet, value: string) => facet === 'materialId'
+      ? mergedMaterials.find((m) => m.id === value)?.name ?? formatLabel(value.slice(value.indexOf('.') + 1))
+      : formatLabel(value)
+    return FACETS.map((facet) => ({
+      ...facet,
+      options: [...new Set(within.flatMap((asset) => facetValues(asset, facet.id)))]
+        .map((value) => ({ value, label: name(facet.id, value) }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    }))
+  }, [mergedAssets, mergedMaterials, discipline])
+
   const normalizedQuery = searchQuery.trim().toLowerCase()
 
   const filteredAssets = useMemo(() => {
@@ -501,6 +603,7 @@ export function AssetLibraryPanel({
         const assetDiscipline = inferAssetDiscipline(asset)
         if (assetDiscipline !== discipline) return false
       }
+      if (FACETS.some(({ id }) => kinds[id] !== ANY && !facetValues(asset, id).includes(kinds[id]))) return false
       if (normalizedQuery) {
         const haystack = [
           asset.id,
@@ -508,6 +611,7 @@ export function AssetLibraryPanel({
           asset.domain ?? '',
           asset.category ?? '',
           asset.catalogKind ?? '',
+          asset.componentType ?? '',
           asset.description ?? '',
           asset.author ?? '',
           asset.license ?? '',
@@ -519,7 +623,7 @@ export function AssetLibraryPanel({
       }
       return true
     })
-  }, [mergedAssets, featuredOnly, discipline, normalizedQuery])
+  }, [mergedAssets, featuredOnly, discipline, kinds, normalizedQuery])
 
   const filteredMaterials = useMemo(() => {
     const anyFeatured = mergedMaterials.some(
@@ -590,16 +694,18 @@ export function AssetLibraryPanel({
   const layerHostSelected = hasSelectedLayerHost ?? elementSelected
 
   const canAttachAsset = !disabledReason && Boolean(onAttachVisualAsset) && partSelected
+  const canPlaceAsset = !disabledReason && Boolean(onPlaceVisualAsset)
   const canScatterAsset = !disabledReason && Boolean(onScatterAsset)
   const canApplyMaterial = !disabledReason && Boolean(onApplyMaterial) && elementSelected
   const canApplyAssembly = !disabledReason && Boolean(onApplyLayerSet) && layerHostSelected
 
-  const hasActiveFilters = normalizedQuery.length > 0 || discipline !== 'all' || featuredOnly
+  const hasActiveFilters = normalizedQuery.length > 0 || discipline !== 'all' || featuredOnly || (currentTab === 'assets' && FACETS.some(({ id }) => kinds[id] !== ANY))
 
   const resetFilters = () => {
     setSearchQuery('')
     setDiscipline('all')
     setFeaturedOnly(false)
+    setKinds(ANY_KIND)
   }
 
   return (
@@ -670,7 +776,10 @@ export function AssetLibraryPanel({
                 variant={active ? 'default' : 'outline'}
                 aria-pressed={active}
                 data-testid={`asset-library-discipline-${opt.id}`}
-                onClick={() => setDiscipline(opt.id)}
+                onClick={() => {
+                  setDiscipline(opt.id)
+                  setKinds(ANY_KIND)
+                }}
               >
                 {opt.label}
               </Button>
@@ -681,6 +790,14 @@ export function AssetLibraryPanel({
 
       <Separator />
 
+      {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+      <UnsavedLibraryAlert
+        items={added.unsaved}
+        saving={added.saving}
+        onRetry={(item) => void retryUnsaved(item)}
+        onRemove={(key) => added.store.remove(key)}
+      />
+
       {/* 3-Tab catalog browser */}
       <Tabs
         value={currentTab}
@@ -688,7 +805,7 @@ export function AssetLibraryPanel({
         data-testid="asset-library-tabs"
         className="flex min-h-0 flex-1 flex-col"
       >
-        <TabsList className="grid w-full shrink-0 grid-cols-3">
+        <TabsList className={integrated ? 'hidden' : 'grid w-full shrink-0 grid-cols-3'}>
           <TabsTrigger value="assets" data-testid="asset-library-tab-assets" className="gap-1.5 text-xs">
             <Box className="size-3.5 shrink-0" />
             <span className="truncate">Visual Assets</span>
@@ -746,6 +863,25 @@ export function AssetLibraryPanel({
               {showGlbUpload ? 'Hide Upload' : 'Upload .glb'}
             </Button>
           </div>
+          {facetOptions.some((facet) => facet.options.length > 1) ? (
+            <div role="group" aria-label="Narrow visual assets" data-testid="asset-library-facets" className="mb-2.5 grid shrink-0 grid-cols-1 gap-1.5 sm:grid-cols-3">
+              {facetOptions.map((facet) => (
+                <Select key={facet.id} value={kinds[facet.id]} onValueChange={(value) => setKinds((prev) => ({ ...prev, [facet.id]: value }))} disabled={facet.options.length === 0}>
+                  <SelectTrigger size="sm" aria-label={facet.label} data-testid={`asset-library-facet-${facet.id}`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={ANY}>{facet.any}</SelectItem>
+                      {facet.options.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              ))}
+            </div>
+          ) : null}
           {showGlbUpload ? (
             <div className="mb-2.5 shrink-0">
               <GlbUploadSection
@@ -833,6 +969,11 @@ export function AssetLibraryPanel({
                                 {formatLabel(asset.category)}
                               </Badge>
                             ) : null}
+                            {asset.componentType ? (
+                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                {formatLabel(asset.componentType)}
+                              </Badge>
+                            ) : null}
                             {asset.catalogKind && asset.catalogKind !== 'item' ? (
                               <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
                                 {formatLabel(asset.catalogKind)}
@@ -855,6 +996,15 @@ export function AssetLibraryPanel({
                             >
                               {formatBoundsDimensions(asset.boundsMm, unitSystem)}
                             </div>
+                          ) : null}
+
+                          {asset.dimensionBasis ? (
+                            <p data-testid={`asset-basis-${asset.id}`} className="text-[11px] text-muted-foreground">
+                              {asset.dimensionBasis === 'illustrative' ? 'Generic illustration, not a product.' : 'Sizes checked against the product.'}
+                            </p>
+                          ) : null}
+                          {asset.origin ? (
+                            <p className="line-clamp-2 text-[11px] text-muted-foreground" title={asset.origin}>Origin: {asset.origin}</p>
                           ) : null}
 
                           {asset.tags && asset.tags.length > 0 ? (
@@ -885,14 +1035,29 @@ export function AssetLibraryPanel({
 
                       <CardFooter className="flex flex-col items-stretch gap-1.5 border-border bg-muted/40">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {asset.partTypeId && onPlaceVisualAsset ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="default"
+                              disabled={!canPlaceAsset}
+                              title={disabledReason ?? 'Place this part in the model'}
+                              data-testid={`asset-place-${asset.id}`}
+                              onClick={() => onPlaceVisualAsset(asset)}
+                              className="flex-1"
+                            >
+                              <Plus className="size-3" />
+                              Place
+                            </Button>
+                          ) : null}
                           <Button
                             type="button"
                             size="xs"
-                            variant="default"
+                            variant={asset.partTypeId && onPlaceVisualAsset ? 'outline' : 'default'}
                             disabled={!canAttachAsset}
                             title={attachHint ?? 'Attach visual asset to selected part'}
                             data-testid={`asset-attach-${asset.id}`}
-                            onClick={() => onAttachVisualAsset?.(asset)}
+                            onClick={() => void onAttachVisualAsset?.(asset)}
                             className="flex-1"
                           >
                             Attach to Selected
@@ -1213,12 +1378,24 @@ export function AssetLibraryPanel({
                               data-testid={`assembly-thermal-${set.id}`}
                               className="flex flex-wrap items-center gap-1"
                             >
-                              <Badge variant="secondary" className="px-1.5 py-0 text-[10px] tabular-nums">
-                                R-{thermal.rImperial.toFixed(1)}
-                              </Badge>
-                              <Badge variant="outline" className="px-1.5 py-0 text-[10px] tabular-nums">
-                                U {thermal.uValueWPerM2K.toFixed(2)} W/m²·K
-                              </Badge>
+                              {thermal.rImperial !== null && thermal.uValueWPerM2K !== null ? (
+                                <>
+                                  <Badge variant="secondary" className="px-1.5 py-0 text-[10px] tabular-nums">
+                                    R-{thermal.rImperial.toFixed(1)}
+                                  </Badge>
+                                  <Badge variant="outline" className="px-1.5 py-0 text-[10px] tabular-nums">
+                                    U {thermal.uValueWPerM2K.toFixed(2)} W/m²·K
+                                  </Badge>
+                                </>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="px-1.5 py-0 text-[10px]"
+                                  title={thermal.missingLayers.map(assemblyMissingLayerWords).join("; ")}
+                                >
+                                  R not known: no conductivity for {thermal.missingThermalMaterials.join(", ")}
+                                </Badge>
+                              )}
                             </div>
                           ) : null}
                         </div>

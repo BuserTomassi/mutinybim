@@ -8,6 +8,9 @@ import type { MaterialLayerSet } from "@permitzip/bim-kernel";
  * thickness (mm) so 3D per-face finishes (outermost -> exterior/top, innermost
  * -> interior/bottom), ISO 6946 thermal R/U-value calculations, 2D section
  * poché, and quantity takeoffs all share one single source of truth.
+ *
+ * `studSpace` marks batts between studs: the partitions, which nothing else
+ * holds up. Batts over block or concrete are a solid layer.
  */
 export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
   {
@@ -15,7 +18,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Exterior Wall — Cedar Rainscreen + R-20 Mineral Wool + Warm Plaster",
     layers: [
       { materialId: "architecture.cedar_siding", thicknessMm: 22, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 140, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 140, function: "insulation" },
       { materialId: "architecture.cmu_concrete", thicknessMm: 90, function: "structure" },
       { materialId: "architecture.plaster_warm", thicknessMm: 16, function: "finish" },
     ],
@@ -25,7 +28,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Exterior Wall — Smooth White Stucco + R-20 Batt + Gypsum",
     layers: [
       { materialId: "architecture.stucco_white", thicknessMm: 22, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 140, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 140, function: "insulation" },
       { materialId: "architecture.concrete", thicknessMm: 100, function: "structure" },
       { materialId: "architecture.gypsum_partition", thicknessMm: 16, function: "finish" },
     ],
@@ -35,7 +38,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Exterior Wall — Clay Brick Cavity + Mineral Wool + Warm Plaster",
     layers: [
       { materialId: "architecture.brick_red", thicknessMm: 92, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 100, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 100, function: "insulation" },
       { materialId: "architecture.cmu_concrete", thicknessMm: 190, function: "structure" },
       { materialId: "architecture.plaster_warm", thicknessMm: 16, function: "finish" },
     ],
@@ -45,7 +48,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Exterior Wall — Fluted Precast Concrete + Insulation + Gypsum",
     layers: [
       { materialId: "architecture.fluted_precast", thicknessMm: 150, function: "structure" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 100, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 100, function: "insulation" },
       { materialId: "architecture.gypsum_partition", thicknessMm: 16, function: "finish" },
     ],
   },
@@ -54,7 +57,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Interior Partition — Painted Gypsum Both Sides (Acoustic Batt)",
     layers: [
       { materialId: "architecture.gypsum_partition", thicknessMm: 16, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 92, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 92, function: "insulation", studSpace: true },
       { materialId: "architecture.gypsum_partition", thicknessMm: 16, function: "finish" },
     ],
   },
@@ -63,7 +66,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Interior Feature Partition — White Oak Slat / Warm Plaster",
     layers: [
       { materialId: "architecture.wood_oak", thicknessMm: 20, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 92, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 92, function: "insulation", studSpace: true },
       { materialId: "architecture.plaster_warm", thicknessMm: 16, function: "finish" },
     ],
   },
@@ -90,7 +93,7 @@ export const ARCHITECTURE_LAYER_SETS: readonly MaterialLayerSet[] = [
     name: "Roof Assembly — Standing-Seam Metal + R-30 Insulation + Wood Soffit",
     layers: [
       { materialId: "architecture.standing_seam_metal", thicknessMm: 2, function: "finish" },
-      { materialId: "architecture.batt_insulation", thicknessMm: 220, function: "thermal" },
+      { materialId: "architecture.batt_insulation", thicknessMm: 220, function: "insulation" },
       { materialId: "architecture.concrete_slab", thicknessMm: 120, function: "structure" },
       { materialId: "architecture.wood_oak", thicknessMm: 19, function: "finish" },
     ],

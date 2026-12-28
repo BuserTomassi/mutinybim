@@ -48,12 +48,18 @@ export interface PipeProduct {
   readonly specLabel: string;
   /** True for the product a size of this material means when it names no spec. One per material. */
   readonly defaultForMaterial?: boolean;
+  /** Maximum deviation from a schematic nominal body eligible for explicit import review.
+   * Absent means that only the ordinary outside-diameter check applies. */
+  readonly nominalBodyReviewToleranceMm?: number;
   /** The product standard it is dimensioned by ("ASTM B88"). */
   readonly standard: string;
   /** Services it is made for (the service words `serviceOf` reads, or a pack's own). */
   readonly services: readonly string[];
   /** Sizes made, ascending. */
   readonly sizes: readonly PipeProductSize[];
+  /** Metric drawing designation for a listed size. Omit to keep the stored nominal.
+   * "label" uses the catalogue row's own designation, such as a metric outside diameter. */
+  readonly metricNominal?: "dn" | "label";
   /** Absolute roughness, mm (new pipe). */
   readonly roughnessMm: number;
   readonly hazenWilliamsC: number;
@@ -170,6 +176,10 @@ export function pipeProductRowProblems(items: readonly PipeProduct[], endTypeIds
       const had = defaults.get(p.materialId);
       if (had !== undefined) out.push(`${had} and ${p.id} are both the default ${p.materialId} product`);
       else defaults.set(p.materialId, p.id);
+    }
+    const tolerance = p.nominalBodyReviewToleranceMm;
+    if (tolerance !== undefined && (!Number.isFinite(tolerance) || tolerance < 0)) {
+      out.push(`${name} needs a finite, nonnegative tolerance for nominal body review`);
     }
     if (p.sizes.length === 0) out.push(`${name} lists no sizes`);
     p.sizes.forEach((s, i) => {

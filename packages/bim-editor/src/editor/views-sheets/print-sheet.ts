@@ -1,6 +1,6 @@
 'use client'
 
-import type { CategoryRegistry, ModelState, SheetScene, ViewBackgrounds } from '@permitzip/bim-kernel'
+import type { CategoryRegistry, ModelState, Sheet, SheetScene, ViewBackgrounds } from '@permitzip/bim-kernel'
 import type { PdfPrintOptions, SheetImageSource } from '@permitzip/bim-sheets/pdf-core'
 import type { SheetTitle } from '../../contracts/building-model/sheet-title'
 
@@ -8,11 +8,13 @@ import type { SheetTitle } from '../../contracts/building-model/sheet-title'
  * The vector PDF of a drawing scene: the one writer Print PDF and the printed
  * preview both use, so the preview is the printed file.
  */
-export async function scenePdfBytes(scene: SheetScene, title: string, snapshotSha256: string, images: SheetImageSource | null = null, print: PdfPrintOptions = {}): Promise<Uint8Array> {
+export async function scenePdfBytes(scene: SheetScene, title: string, snapshotSha256: string | undefined, images: SheetImageSource | null = null, print: PdfPrintOptions = {}): Promise<Uint8Array> {
   const pdfCore = await import('@permitzip/bim-sheets/pdf-core')
-  const pdf = await pdfCore.renderSheetPdfWith(scene, { title, modelRevision: scene.revision, snapshotSha256, renderer: 'mutinybim-browser' }, null, pdfCore.fetchNoteFonts(), images, print)
+  const pdf = await pdfCore.renderSheetPdfWith(scene, { title, modelRevision: scene.revision, ...(snapshotSha256 === undefined ? {} : { snapshotSha256 }), renderer: 'mutinybim-browser' }, null, pdfCore.fetchNoteFonts(), images, print)
   return pdf.bytes
 }
+
+export type PrintBackgrounds = (model: ModelState, sheet: Sheet) => Promise<ViewBackgrounds>
 
 /**
  * Print one sheet in the browser from an exact model revision: the same scene
@@ -25,16 +27,15 @@ export async function printSheetPdf(
   model: ModelState,
   sheetId: string,
   title: SheetTitle,
-  backgrounds: ViewBackgrounds = {},
+  source: ViewBackgrounds | PrintBackgrounds = {},
   images: SheetImageSource | null = null,
   categories?: CategoryRegistry,
   opts?: { readonly includeMarkups?: boolean; readonly includeResolvedMarkups?: boolean },
 ): Promise<{ fileName: string; revision: number; sha256: string }> {
   const kernel = await import('@permitzip/bim-kernel')
-  const { ensureBimChartKinds } = await import('../../contracts/bim/chart-kinds')
-  ensureBimChartKinds()
   const sheet = model.elements[sheetId]
   if (!sheet || sheet.kind !== 'sheet') throw new Error('That sheet no longer exists.')
+  const backgrounds = typeof source === 'function' ? await source(model, sheet) : source
   const includeMarkups = opts?.includeMarkups === true
   const build = () =>
     kernel.buildSheetSceneFor(model, sheetId, {
@@ -44,10 +45,11 @@ export async function printSheetPdf(
       includeResolvedMarkups: opts?.includeResolvedMarkups === true,
     })
   const scene = categories ? kernel.withCategoryRegistry(categories, build) : build()
-  const snapshot = await sha256Hex(new TextEncoder().encode(kernel.canonicalJson({ modelId: model.modelId, revision: model.revision, sheetId, includeMarkups })))
+  // The client has a model projection, not verified archived snapshot bytes.
+  // Do not label a selection hash (or an optimistic/local model) as a saved snapshot.
   // Permit prints hide markups by default; check sets opt in and keep colour ink vivid over monochrome sheets.
   const { modelPrintOptions } = await import('@permitzip/bim-sheets/pdf-core')
-  const bytes = await scenePdfBytes(scene, `${sheet.number} ${sheet.title}`, snapshot, images, modelPrintOptions(model))
+  const bytes = await scenePdfBytes(scene, `${sheet.number} ${sheet.title}`, undefined, images, modelPrintOptions(model))
   const sha256 = await sha256Hex(bytes)
   const suffix = includeMarkups ? `-markups-rev${model.revision}` : `-rev${model.revision}`
   const fileName = `${sheet.number.replace(/[^\w.-]/g, '_')}${suffix}.pdf`

@@ -1,81 +1,79 @@
-import {
-  BookOpenCheck,
-  Calculator,
-  Plug,
-  LogOut,
-  ShieldAlert,
-  ChartLine,
-  ImagePlus,
-  Activity,
-  ArrowUpDown,
-  FlipVertical2,
-  Axis3d,
-  Compass,
-  CopyPlus,
-  MapPinned,
-  Move3d,
-  Navigation2,
-  ArrowDown,
-  ArrowUp,
-  Check,
-  CornerDownRight,
-  Filter,
-  Spline,
-  SquareDashedMousePointer,
-  SquareSplitHorizontal,
-  Table2,
-  Box,
-  Copy,
-  Focus,
-  Expand,
-  Crop,
-  Eye,
-  FileText,
-  Frame,
-  Gauge,
-  Grid2x2,
-  Group,
-  History,
-  Building2,
-  Layers,
-  Rows3,
-  LayoutTemplate,
-  Link2,
-  Maximize,
-  MousePointer2,
-  Move,
-  MoveHorizontal,
-  PackagePlus,
-  PenLine,
-  PencilRuler,
-  Pencil,
-  Plus,
-  Printer,
-  KeyRound,
-  LayoutGrid,
-  ListOrdered,
-  ClipboardList,
-  Stamp,
-  Redo2,
-  RotateCcw,
-  RotateCw,
-  Route,
-  Ruler,
-  Scissors,
-  Shapes,
-  Sigma,
-  Square,
-  SquareDashed,
-  Trash2,
-  Undo2,
-  X,
-  FileBox,
-  GitBranch,
-  UserCheck,
-  Users,
-  FilePen,
-  Sparkles,
-} from 'lucide-react'
+import BookOpenCheck from 'lucide-react/icons/book-open-check'
+import Calculator from 'lucide-react/icons/calculator'
+import Plug from 'lucide-react/icons/plug'
+import LogOut from 'lucide-react/icons/log-out'
+import ShieldAlert from 'lucide-react/icons/shield-exclamation-point'
+import ChartLine from 'lucide-react/icons/chart-line'
+import ImagePlus from 'lucide-react/icons/image-plus'
+import Activity from 'lucide-react/icons/activity'
+import ArrowUpDown from 'lucide-react/icons/arrow-up-down'
+import FlipVertical2 from 'lucide-react/icons/carets-to-axis-dashed-vertical'
+import Axis3d from 'lucide-react/icons/axis-3d'
+import Compass from 'lucide-react/icons/compass'
+import CopyPlus from 'lucide-react/icons/copy-plus'
+import MapPinned from 'lucide-react/icons/map-pinned'
+import Move3d from 'lucide-react/icons/move-3d'
+import Navigation2 from 'lucide-react/icons/navigation-2'
+import ArrowDown from 'lucide-react/icons/arrow-down'
+import ArrowUp from 'lucide-react/icons/arrow-up'
+import Check from 'lucide-react/icons/check'
+import CornerDownRight from 'lucide-react/icons/corner-down-right'
+import Filter from 'lucide-react/icons/funnel'
+import Spline from 'lucide-react/icons/spline'
+import SquareDashedMousePointer from 'lucide-react/icons/square-dashed-mouse-pointer'
+import SquareSplitHorizontal from 'lucide-react/icons/square-split-horizontal'
+import Table2 from 'lucide-react/icons/table-2'
+import Box from 'lucide-react/icons/box'
+import Copy from 'lucide-react/icons/copy'
+import Focus from 'lucide-react/icons/focus'
+import Expand from 'lucide-react/icons/expand'
+import Crop from 'lucide-react/icons/crop'
+import Eye from 'lucide-react/icons/eye'
+import FileText from 'lucide-react/icons/file-text'
+import Frame from 'lucide-react/icons/frame'
+import Gauge from 'lucide-react/icons/gauge'
+import Grid2x2 from 'lucide-react/icons/grid-2x2'
+import Group from 'lucide-react/icons/group'
+import History from 'lucide-react/icons/rotate-ccw-clock'
+import Building2 from 'lucide-react/icons/building-complex'
+import Layers from 'lucide-react/icons/layers'
+import Rows3 from 'lucide-react/icons/rows-3'
+import LayoutTemplate from 'lucide-react/icons/layout-template'
+import Link2 from 'lucide-react/icons/link-2'
+import Maximize from 'lucide-react/icons/maximize'
+import MousePointer2 from 'lucide-react/icons/mouse-pointer-2'
+import Move from 'lucide-react/icons/move'
+import MoveHorizontal from 'lucide-react/icons/move-horizontal'
+import PackagePlus from 'lucide-react/icons/package-plus'
+import PenLine from 'lucide-react/icons/pen-line'
+import PencilRuler from 'lucide-react/icons/pencil-ruler'
+import Pencil from 'lucide-react/icons/pencil'
+import Plus from 'lucide-react/icons/plus'
+import Printer from 'lucide-react/icons/printer'
+import KeyRound from 'lucide-react/icons/key-round'
+import LayoutGrid from 'lucide-react/icons/layout-grid'
+import ListOrdered from 'lucide-react/icons/list-ordered'
+import ClipboardList from 'lucide-react/icons/clipboard-list'
+import Stamp from 'lucide-react/icons/stamp'
+import Redo2 from 'lucide-react/icons/redo-2'
+import RotateCcw from 'lucide-react/icons/rotate-ccw'
+import RotateCw from 'lucide-react/icons/rotate-cw'
+import Route from 'lucide-react/icons/route'
+import Ruler from 'lucide-react/icons/ruler'
+import Scissors from 'lucide-react/icons/scissors'
+import Shapes from 'lucide-react/icons/shapes'
+import Sigma from 'lucide-react/icons/sigma'
+import Square from 'lucide-react/icons/square'
+import SquareDashed from 'lucide-react/icons/square-dashed'
+import Trash2 from 'lucide-react/icons/trash'
+import Undo2 from 'lucide-react/icons/undo-2'
+import X from 'lucide-react/icons/x'
+import FileBox from 'lucide-react/icons/file-box'
+import GitBranch from 'lucide-react/icons/git-branch'
+import UserCheck from 'lucide-react/icons/user-check'
+import Users from 'lucide-react/icons/users'
+import FilePen from 'lucide-react/icons/file-pen'
+import CalendarClock from 'lucide-react/icons/calendar-clock'
 import { DRAFTING_VIEW_REASON } from '@permitzip/bim-kernel'
 import type { RibbonCommand, RibbonGroup, RibbonTab } from './ribbon/types'
 import type { AxisLock } from './route-axis'
@@ -161,6 +159,8 @@ export interface BuildingModelRibbonContext {
   readonly drawingTool: DrawingTool
   readonly drawingTools: readonly DrawingTool[]
   /** Tag every untagged duct, pipe, terminal, fixture and piece of equipment in the open plan or section; null elsewhere. */
+  readonly drawingAliases?: Readonly<Record<string, string>>
+  readonly openShortcuts?: () => void
   readonly tagAll: { readonly run: () => void; readonly disabledReason: string | null } | null
   /** Insert a reusable discipline general-notes block onto the open sheet or view. */
   readonly placeStandardNotes?: { readonly run: (setId: string) => void; readonly disabledReason: string | null } | null
@@ -182,10 +182,12 @@ export interface BuildingModelRibbonContext {
   readonly crop: { readonly on: boolean; readonly shown: boolean; readonly set: (change: { cropView?: boolean; showCropBox?: boolean }) => void } | null
   /** The 3D crop box of the 3D picture in the canvas (a 3D view, or your working 3D view in the 3D model); null when none is. */
   readonly crop3d: Crop3dRibbon | null
-  readonly sheet: { readonly number: string; readonly editTitleBlock: () => void; readonly print: () => void; readonly arrange: () => void; readonly revisions: () => void; readonly chart?: () => void; readonly picture?: () => void; readonly contentLibrary?: () => void; readonly calculation?: () => void; readonly loadSummary?: () => void; readonly placeTable?: (place: TablePlacer) => void } | null
+  readonly sheet: { readonly number: string; readonly editTitleBlock: () => void; readonly print: () => void; readonly arrange: () => void; readonly revisions: () => void; readonly chart?: () => void; readonly picture?: () => void; readonly pdf?: () => void; readonly contentLibrary?: () => void; readonly calculation?: () => void; readonly loadSummary?: () => void; readonly placeTable?: (place: TablePlacer) => void } | null
   /** The model has at least one sheet (Print set / Issue set). */
   readonly hasSheets: boolean
-  /** Sheets print black only (the project's choice); false: colour. */
+  /** Project printing choices. */
+  readonly printCapitals?: boolean
+  readonly setPrintCapitals?: (on: boolean) => void
   readonly printBlackOnly?: boolean
   readonly setPrintBlackOnly?: (on: boolean) => void
   readonly canLink: boolean
@@ -235,7 +237,7 @@ export interface BuildingModelRibbonContext {
   /** Model › Build › Ceiling: the ceiling plan's Ceiling tool (`ceilings/`); absent until wired. */
   readonly ceiling?: RibbonCommand
   /** Manage › Groups & phases. */
-  readonly organization: { readonly openGroups: () => void; readonly openPhases: () => void; readonly openFilters: () => void; readonly openTagStyles: () => void; readonly openConstructionStages?: () => void; readonly openPricing?: () => void; readonly openAddons?: () => void; readonly openCodes?: () => void; readonly openMessageUnits?: () => void }
+  readonly organization: { readonly openGroups: () => void; readonly openPhases: () => void; readonly openFilters: () => void; readonly openTagStyles: () => void; readonly openTextStyles?: () => void; readonly openConstructionStages?: () => void; readonly openConstructionPlayback?: () => void; readonly openPricing?: () => void; readonly openAddons?: () => void; readonly openCodes?: () => void; readonly openMessageUnits?: () => void }
   /** Jump to a section of the open view's properties; null when no saved view is open. `range`: plans only; `linked`: with linked models. */
   readonly viewGraphics: { readonly lines: () => void; readonly range: (() => void) | null; readonly linked: (() => void) | null } | null
   readonly coordinates: CoordinatesRibbon
@@ -250,7 +252,7 @@ export interface BuildingModelRibbonContext {
   /** Manage › Coordination: clashes and coordination findings (components/building-model/coordination). */
   readonly coordination?: { readonly open: () => void }
   /** Manage › Versions & sign-off (round 8b): saved versions and branches, who is responsible, change orders. Absent: not offered (tests, read-only hosts). */
-  readonly history?: { readonly openVersions: () => void; readonly openResponsibilities: () => void; readonly openChangeOrders: () => void; /** Manage › Copies (contractor and shop copies); absent when the model server isn't connected. */ readonly openCopies?: () => void }
+  readonly history?: { readonly openVersions: () => void; readonly openResponsibilities: () => void; /** Absent when the host keeps no change orders. */ readonly openChangeOrders?: () => void; /** Manage › Copies (contractor and shop copies); absent when the model server isn't connected. */ readonly openCopies?: () => void }
   /** Route duct / Route pipe: start the Route tool on duct or pipe. Absent: Route starts on whatever was routed last. */
   readonly routeAs?: (kind: 'duct' | 'pipe') => void
   /** What the Route tool is drawing while it is on. */
@@ -520,7 +522,7 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
           id: 'display',
           label: 'Display',
           commands: [
-            { id: 'fit', label: 'Fit', icon: Maximize, description: 'Fit everything in view', shortcut: 'F', keywords: ['zoom', 'extents', 'home'], disabledReason: ctx.drawingOpen ? `${ctx.drawingOpen === 'sheet' ? 'Sheets' : 'Drawings'} fit with the zoom control above the drawing (0).` : null, run: ctx.fit },
+            { id: 'fit', label: 'Fit', icon: Maximize, description: 'Fit everything in view', shortcut: 'F', keywords: ['zoom', 'extents', 'home'], disabledReason: ctx.drawingOpen ? `${ctx.drawingOpen === 'sheet' ? 'Sheets' : 'Drawings'} fit with the Fit drawing button (F).` : null, run: ctx.fit },
             { id: 'roof', label: 'Lift the roof off', icon: Eye, description: 'Cut the model just above the new work so you can see in', keywords: ['section box', 'hide roof'], pressed: ctx.roofOff, disabledReason: ctx.model3dOpen ? null : 'Works in the 3D model. Open it from the Views and sheets panel.', run: () => ctx.setRoofOff(!ctx.roofOff) },
             {
               id: 'projection',
@@ -637,7 +639,6 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
             { id: 'sheet-arrange', label: 'Arrange views', icon: LayoutGrid, description: "Place the sheet's views and schedules in rows or a grid inside the border", keywords: ['layout', 'auto layout', 'viewports'], disabledReason: ctx.sheet ? ctx.editBlocked : 'Open a sheet to arrange its views.', run: ctx.sheet?.arrange, testId: 'ribbon-sheet-arrange' },
             { id: 'sheet-revisions', label: 'Revisions', icon: ListOrdered, description: "Edit the sheet's revision table", keywords: ['revision table', 'rev', 'title block'], disabledReason: ctx.sheet ? ctx.editBlocked : 'Open a sheet to edit its revisions.', run: ctx.sheet?.revisions, testId: 'ribbon-sheet-revisions' },
             { id: 'sheet-project-info', label: 'Project info', icon: ClipboardList, description: "The project's name, number, address, people, issue date and status, filled in once and printed on every sheet", keywords: ['title block', 'project parameters', 'date', 'status', 'address', 'client', 'engineer of record'], run: () => ctx.request({ kind: 'project_info' }), testId: 'ribbon-sheet-project-info' },
-            { id: 'sheet-agent-make', label: 'With the agent', icon: Sparkles, description: 'Open Cmd+J with a drafted request to make sheets, views and schedules by script: edit it and send it; nothing changes until you approve', keywords: ['agent', 'script', 'sheets per level', 'drawing set', 'automate', 'views', 'schedules'], disabledReason: ctx.editBlocked, run: () => ctx.request({ kind: 'agent_make' }), testId: 'ribbon-sheet-agent-make' },
           ],
         },
         {
@@ -646,6 +647,7 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
           label: ctx.sheet ? 'Figures' : 'Figures · open a sheet first',
           commands: [
             { id: 'sheet-chart', label: 'Chart', icon: ChartLine, description: 'Put a live chart on the sheet (the Hunter curve): drawn from the model every time it shows or prints', keywords: ['hunter curve', 'graph', 'demand curve', 'figure'], disabledReason: ctx.sheet?.chart ? ctx.editBlocked : 'Open a sheet to place a chart: Views and sheets › a sheet.', run: ctx.sheet?.chart, testId: 'ribbon-sheet-chart' },
+            { id: 'sheet-pdf', label: 'PDF page', icon: ImagePlus, description: 'Place a cropped page from a local or project PDF', keywords: ['pdf', 'detail', 'cut sheet'], disabledReason: ctx.sheet?.pdf ? ctx.editBlocked : 'Open a sheet to place a PDF.', run: ctx.sheet?.pdf, testId: 'ribbon-sheet-pdf' },
             { id: 'sheet-picture', label: 'Picture', icon: ImagePlus, description: 'Put a PNG or JPEG on the sheet (a logo, a photo, a key plan); it is kept in the project workspace and prints in the PDF', keywords: ['image', 'logo', 'photo', 'png', 'jpeg', 'figure'], disabledReason: ctx.sheet?.picture ? ctx.editBlocked : 'Open a sheet to place a picture: Views and sheets › a sheet.', run: ctx.sheet?.picture, testId: 'ribbon-sheet-picture' },
             { id: 'sheet-content-library', label: 'Sheet library', icon: Layers, description: 'Insert reusable specification sheets, live discipline legends, and standard 2D detail assemblies onto the sheet', keywords: ['library', 'insert from library', 'spec sheet', 'legend', 'detail assembly', 'specifications', 'details'], disabledReason: ctx.sheet?.contentLibrary ? ctx.editBlocked : 'Open a sheet to insert from the library: Views and sheets › a sheet.', run: ctx.sheet?.contentLibrary, testId: 'ribbon-sheet-content-library' },
             {
@@ -692,6 +694,17 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
               run: () => ctx.setPrintBlackOnly?.(!ctx.printBlackOnly),
               testId: 'ribbon-print-black-only',
             },
+            {
+              id: 'print-capitals',
+              label: 'Capitals',
+              icon: Printer,
+              description: ctx.printCapitals ? 'Restore the original lettering on drawings and exports' : 'Use capitals throughout drawings and exports. Check wrapping and fit before issue.',
+              keywords: ['uppercase', 'lettering', 'all caps', 'print'],
+              pressed: ctx.printCapitals === true,
+              disabledReason: ctx.setPrintCapitals ? (ctx.hasSheets ? ctx.editBlocked : 'Make a sheet first.') : 'Drawing lettering is unavailable here.',
+              run: () => ctx.setPrintCapitals?.(!ctx.printCapitals),
+              testId: 'ribbon-print-capitals',
+            },
             { id: 'export-ifc', label: 'Export IFC', icon: FileBox, description: 'Write the saved model as an IFC 4.3 file that other BIM and coordination software and contractors open: spaces, zones, systems and every element with its parameters', keywords: ['ifc', 'export', 'bim', 'coordination', 'ifc4', 'open bim'], disabledReason: ctx.ifcExportUnavailableReason ?? null, run: () => ctx.request({ kind: 'export_ifc' }), testId: 'ribbon-export-ifc' },
             { id: 'export-3d', label: 'Export 3D / DWG', icon: Box, description: 'Export selected objects, a level, a 2D view, a sheet, or the full model as AutoCAD DWG/DXF or a high-detail GLB (glTF 2.0), OBJ, or STL 3D mesh', keywords: ['dwg', 'dxf', 'autocad', 'glb', 'gltf', 'obj', 'stl', '3d', 'export', 'sketchup', 'blender', 'rhino', 'cad', 'mesh', 'part'], disabledReason: null, run: () => ctx.request({ kind: 'export_3d' }), testId: 'ribbon-export-3d' },
           ],
@@ -735,6 +748,7 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
             { id: 'manage-phases', label: 'Phases', icon: History, description: 'Add, rename and reorder phases (Existing, New construction…)', keywords: ['phase', 'existing', 'new construction', 'demolish'], run: ctx.organization.openPhases, testId: 'ribbon-manage-phases' },
             { id: 'phase-filters', label: 'Phase filters', icon: Filter, description: 'How new, existing, demolished and temporary work draws in views', keywords: ['phase filter', 'show all', 'show new', 'existing', 'demo', 'halftone', 'dashed'], run: ctx.organization.openFilters, testId: 'ribbon-phase-filters' },
             ...(ctx.organization.openConstructionStages ? [{ id: 'construction-stages', label: '4D Schedule & Stages', icon: History, description: 'Full-page 4D Gantt timeline, phase-linked construction stages, and staged takeoffs in Project Hub', keywords: ['stage', 'sequence', 'gantt', '4d', 'takeoff', 'work area', 'schedule of values', 'quantities'], run: ctx.organization.openConstructionStages, testId: 'ribbon-construction-stages' }] : []),
+            ...(ctx.organization.openConstructionPlayback ? [{ id: 'construction-playback', label: 'Play 4D schedule', icon: CalendarClock, description: 'Step the live model through planned construction stage dates: work not yet started hides, work under way shows halftone', keywords: ['4d', 'playback', 'play', 'timeline', 'sequence', 'stage', 'as of', 'date', 'simulation', 'coordination'], run: ctx.organization.openConstructionPlayback, testId: 'ribbon-construction-playback' }] : []),
             ...(ctx.organization.openPricing ? [{ id: 'project-pricing', label: '5D Pricing & Bids', icon: Calculator, description: 'Full-page 5D estimating, CSI/UniFormat price books, bid leveling, and pricing integrity audit in Project Hub', keywords: ['5d', 'cost', 'pricing', 'estimate', 'bid', 'leveling', 'qto', 'takeoff', 'budget', 'uniformat', 'csi'], run: ctx.organization.openPricing, testId: 'ribbon-project-pricing' }] : []),
           ],
         },
@@ -757,9 +771,9 @@ export function buildingModelRibbon(ctx: BuildingModelRibbonContext): RibbonTab[
                 id: 'versions-signoff',
                 label: 'Versions & sign-off',
                 commands: [
-                  { id: 'manage-versions', label: 'Versions', icon: GitBranch, description: 'Saved versions and issued sets: save one, start a branch from one, say what kind of change it was', keywords: ['version', 'branch', 'history', 'save version', 'issued set', 'option', 'what kind of change'], run: ctx.history.openVersions, testId: 'ribbon-manage-versions' },
+                  { id: 'manage-versions', label: 'Versions', icon: GitBranch, description: `Saved versions and issued sets: save one, start a branch from one${ctx.history.openChangeOrders ? ', say what kind of change it was' : ''}`, keywords: ['version', 'branch', 'history', 'save version', 'issued set', 'option', ...(ctx.history.openChangeOrders ? ['what kind of change'] : [])], run: ctx.history.openVersions, testId: 'ribbon-manage-versions' },
                   { id: 'manage-responsibilities', label: 'Responsibilities', icon: UserCheck, description: 'Who is responsible for each discipline and part of it; they accept, and approve merges of their parts', keywords: ['responsible', 'engineer of record', 'approve', 'merge', 'sign-off', 'architect of record'], run: ctx.history.openResponsibilities, testId: 'ribbon-manage-responsibilities' },
-                  { id: 'manage-change-orders', label: 'Change orders', icon: FilePen, description: 'Open a change order since a version or for a branch, addressed to a contact or company; they accept, refuse or mark it no cost', keywords: ['change order', 'co', 'refuse', 'no cost', 'owner requested', 'quantity change'], run: ctx.history.openChangeOrders, testId: 'ribbon-manage-change-orders' },
+                  ...(ctx.history.openChangeOrders ? [{ id: 'manage-change-orders', label: 'Change orders', icon: FilePen, description: 'Open a change order since a version or for a branch, addressed to a contact or company; they accept, refuse or mark it no cost', keywords: ['change order', 'co', 'refuse', 'no cost', 'owner requested', 'quantity change'], run: ctx.history.openChangeOrders, testId: 'ribbon-manage-change-orders' }] : []),
                   ...(ctx.history.openCopies ? [{ id: 'manage-copies', label: 'Copies', icon: Copy, description: 'Contractor and shop-drawing copies: name who works in each, review what they changed, accept chosen records back', keywords: ['contractor', 'shop drawings', 'submittal', 'coordination', 'accept back', 'review', 'copy', 'people'], run: ctx.history.openCopies, testId: 'ribbon-manage-copies' }] : []),
                 ],
               },

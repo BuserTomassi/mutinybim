@@ -14,10 +14,27 @@
     "maxDraftOpenPrs": 3,
     "maxTotalOpenPrs": 5,
     "extended": {
-      "logins": ["5hyycjb77y", "ReverseZoom2151"],
-      "maxReadyOpenPrs": 6,
-      "maxDraftOpenPrs": 6,
-      "maxTotalOpenPrs": 10
+      "logins": [
+        "Ah-chill",
+        "AyushSki",
+        "Binoybalanpz",
+        "carter315",
+        "herinreynold",
+        "keneek",
+        "Pnbpz",
+        "vibhanshu-mishra",
+        "VonHoltenCodes",
+        "vsmidhun"
+      ],
+      "maxReadyOpenPrs": 12,
+      "maxDraftOpenPrs": 12,
+      "maxTotalOpenPrs": 20
+    },
+    "mutinymaxx": {
+      "logins": ["5hyycjb77y", "ReverseZoom2151", "sc-frederick"],
+      "maxReadyOpenPrs": 50,
+      "maxDraftOpenPrs": 50,
+      "maxTotalOpenPrs": 50
     },
     "closeNewOverLimit": true,
     "grandfatherDraftsBefore": "2026-12-07T00:00:00Z"
@@ -27,7 +44,7 @@
     "draftCloseGraceDays": 7,
     "readyNudgeDays": 7,
     "readyCloseGraceDays": 23,
-    "exemptLabels": ["keep-open", "ready-to-merge", "needs licensed review"]
+    "exemptLabels": ["keep-open", "ready-to-merge", "requested licensed review"]
   },
   "labels": {
     "needs-review": {
@@ -116,7 +133,7 @@
       "reviewers": ["5hyycjb77y", "ReverseZoom2151"]
     },
     {
-      "prefixes": ["tools/mutinybench/"],
+      "prefixes": ["packages/bim-bench/", "tools/mutinybench/"],
       "labels": ["area: benchmarks"],
       "reviewers": ["ReverseZoom2151", "5hyycjb77y"]
     },

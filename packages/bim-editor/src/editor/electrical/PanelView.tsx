@@ -1,9 +1,10 @@
 'use client'
 
+import { notTheRecordedCode } from '@permitzip/bim-calc'
 import { useMemo, useState } from 'react'
 import { CircleAlert, CircleDot, Info, Pencil, Plus, Scale, TriangleAlert, Unplug, X } from 'lucide-react'
 import { type ModelState } from '@permitzip/bim-kernel'
-import { countEstimatesAtCommand, electricalNodeDisplayReport, distributionEquipment, hasIncompleteLoad, hasPositions, panelSchedule, spareCapacityReading, unassignedElectricalEstimates, type PanelCircuit, type PanelSlot } from '@permitzip/bim-pack-electrical'
+import { countEstimatesAtCommand, electricalNodeDisplayReport, distributionEquipment, hasIncompleteLoad, missingLoadText, hasPositions, panelSchedule, spareCapacityReading, unassignedElectricalEstimates, type PanelCircuit, type PanelSlot } from '@permitzip/bim-pack-electrical'
 import { Alert, AlertDescription } from '../../ui/alert'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -394,12 +395,12 @@ function PanelTotals({ panel, nec, targets, canEdit }: { readonly panel: ReturnT
         {showDemand && (
           <>
             <span data-testid="panel-view-demand">
-              {report.rules.placeholder ? 'Demand (no code)' : override?.used ? 'Demand' : 'NEC demand'}: <span className="font-medium tabular-nums">{kva(d.demandVa)} kVA, {amps(report.demandA)}</span>
+              {d.sizingHold ? 'Inventory subtotal' : report.rules.placeholder ? 'Demand (no code)' : override?.used ? 'Demand' : 'NEC demand'}: <span className="font-medium tabular-nums">{kva(d.demandVa)} kVA, {amps(report.demandA)}</span>
             </span>
-            <span>
+            {d.sizingVa !== null && report.sizingA !== null && <span>
               Sized for: <span className="font-medium tabular-nums">{kva(d.sizingVa)} kVA, {amps(report.sizingA)}</span>
               {d.minimumDeviceA ? ` (at least a ${d.minimumDeviceA} A device)` : ''}
-            </span>
+            </span>}
           </>
         )}
         {report.perPhase.map((p) => (
@@ -412,6 +413,7 @@ function PanelTotals({ panel, nec, targets, canEdit }: { readonly panel: ReturnT
         <span className="text-muted-foreground" data-testid="panel-view-code">
           {refused || override?.used ? report.rules.label : nec.label}
           {override && ` · ${override.says}`}
+          {override?.used && nec.outsideNec && ` · Advisory comparison. ${notTheRecordedCode(nec.outsideNec)}`}
         </span>
         {nec.source !== 'project' && (
           <Select value={nec.picked ?? 'none'} onValueChange={(v) => nec.pick(v === 'none' ? null : (NEC_EDITIONS.find((e) => e === v) ?? null))}>
@@ -432,14 +434,15 @@ function PanelTotals({ panel, nec, targets, canEdit }: { readonly panel: ReturnT
         )}
         {nec.problem && <span className="text-danger-600">{nec.problem}</span>}
       </div>
-      {incomplete && <p className="text-danger-600" data-testid="panel-view-incomplete">Incomplete loads. Check circuits and feeders before sizing or assessing spare capacity.</p>}
+      {incomplete && <p className="text-danger-600" data-testid="panel-view-incomplete">Incomplete loads. Check circuits and feeders before sizing or assessing spare capacity.{report.capacity.missing?.length ? ` ${missingLoadText(report.capacity.missing)}.` : ''}</p>}
       {d.areaBasis && <p data-testid="panel-view-demand-area">{d.areaBasis.review}</p>}
       {showDemand && d.lines.length > 0 && (
         <p className="text-muted-foreground" data-testid="panel-view-demand-lines">
           {d.lines.map((l) => `${l.label}: ${kva(l.connectedVa)} → ${kva(l.demandVa)} kVA (${l.basis})`).join(' · ')}
         </p>
       )}
-      {showDemand && (
+      {d.sizingHold && <p data-testid="panel-view-sizing-hold">{d.sizingHold.message}</p>}
+      {showDemand && !d.sizingHold && (
         <>
           <p data-testid="panel-view-capacity">{report.capacity.reason}</p>
           <CapacityTargetLine reading={spareCapacityReading(report.capacity, targets?.sources)} targets={targets} canEdit={canEdit} testId="spare-capacity" />
