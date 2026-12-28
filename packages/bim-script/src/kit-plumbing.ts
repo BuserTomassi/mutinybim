@@ -2435,7 +2435,8 @@ export const plumbing = {
   manageStack(ctx: ScriptContext, spec: ManageStackSpec): ManageStackResult {
     switch (spec.action) {
       case "list": {
-        const catalog = ctx.read<{ readonly stacks?: readonly unknown[]; readonly stacks_lost_rows?: ManageStackResult["lost"] }>("bim_plumbing_catalog", {});
+        const catalog = ctx.read<{ readonly stacks?: readonly unknown[]; readonly stacks_lost_rows?: ManageStackResult["lost"]; readonly stacks_incomplete?: string }>("bim_plumbing_catalog", {});
+        if (catalog.stacks_incomplete) throw new ScriptRunError(catalog.stacks_incomplete);
         // A named stack whose pipe is gone isn't in `stacks` but still holds its number: list it so the script can re-point it (#1121).
         return { action: "list", stacks: catalog.stacks ?? [], ...(catalog.stacks_lost_rows?.length ? { lost: catalog.stacks_lost_rows } : {}) };
       }

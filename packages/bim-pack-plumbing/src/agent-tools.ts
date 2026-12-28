@@ -155,6 +155,7 @@ function lostRows(lost: ReturnType<typeof stacksOf>["lost"]) {
 
 /** What `stacksRead` adds to the plumbing read; empty when the model has no stacks. */
 export interface StacksRead {
+  readonly stacks_incomplete?: string;
   readonly stacks?: ReturnType<typeof stackRows>;
   readonly stacks_truncated?: number;
   /** Named stacks whose pipe is gone or no longer a stack: each keeps its number until it is pointed at a pipe again (edit_stack pipeId) or its name is removed (#1121). */
@@ -164,7 +165,11 @@ export interface StacksRead {
 }
 
 /** Stacks as the Plumbing tab lists them (r4-plumbing P5): each named stack by number, then drawn runs tall enough to be one. */
-export function stacksRead(model: Pick<ModelState, "elements">): StacksRead {
+export function stacksRead(model: Pick<ModelState, "elements">, scope?: PackReadScope): StacksRead {
+  // The rest of the catalog can still answer a partial read. Only classify missing pipes with the whole chain in scope.
+  if (scope && !["level", "run_segment", "run_fitting", "mep_system", "vertical_run"].every((kind) => scope.holdsAll(kind))) {
+    return { stacks_incomplete: "To list stacks, read levels and include run_segment, run_fitting, mep_system and vertical_run in reads.kinds across the model." };
+  }
   const { stacks, lost } = stacksOf(model.elements);
   if (stacks.length === 0 && lost.length === 0) return {};
   return {
@@ -211,7 +216,7 @@ export const PLUMBING_PACK_READS: readonly PlumbingPackRead[] = [
   { id: "plumbing.review_combustion_air", label: "Review the air a room gives its gas appliances", run: reviewCombustionAir },
   { id: "plumbing.review_hot_water_loop", label: "Review a water heater's return and the pipe to each outlet", run: reviewHotWaterLoop },
   { id: "plumbing.review_roof_drainage", label: "Review a roof's drains and overflow", run: reviewRoofDrainage },
-  { id: "bim_plumbing_catalog", label: "Pipe types, pipe systems' looks and sizing", run: (model) => ({ ...plumbingCatalog(model), ...stacksRead(model) }) },
+  { id: "bim_plumbing_catalog", label: "Pipe types, pipe systems' looks and sizing", run: (model, _input, scope) => ({ ...plumbingCatalog(model), ...stacksRead(model, scope) }) },
 ];
 
 /**

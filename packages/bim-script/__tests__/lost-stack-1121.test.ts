@@ -13,9 +13,9 @@ import { stackRisers, STACK_SAN } from "../../bim-kernel/__tests__/fixtures/stac
 
 installFirstPartyAddOns();
 
-async function listed(b: ReturnType<typeof stackRisers>) {
+async function listed(b: ReturnType<typeof stackRisers>, recordsOnly = false) {
   let out: ReturnType<typeof plumbing.manageStack> | null = null;
-  const script = defineScript({ kind: "route", reads: { all: true }, parameters: {}, run: (ctx: ScriptContext) => {
+  const script = defineScript({ kind: "route", reads: recordsOnly ? { kinds: ["vertical_run"] } : { all: true }, parameters: {}, run: (ctx: ScriptContext) => {
     out = plumbing.manageStack(ctx, { action: "list" });
     ctx.report("list", out);
   } });
@@ -30,7 +30,11 @@ describe("#1121 manageStack list keeps a stack whose pipe was deleted", () => {
     const san = stacksOf(b.head.elements).stacks.find((s) => s.systemId === STACK_SAN.id);
     if (!san) throw new Error("fixture stack");
     b.ok({ type: "name_stacks", stacks: [{ stackId: "stk-a", pipeId: san.key, number: "B-01" }] });
-    expect((await listed(b)).lost).toBeUndefined();
+    // A named, intact stack is not lost just because the script omitted its pipe.
+    await expect(listed(b, true)).rejects.toThrow(/run_segment/);
+    const intact = await listed(b);
+    expect(intact.lost).toBeUndefined();
+    expect(intact.stacks).toContainEqual(expect.objectContaining({ stack_id: "stk-a" }));
 
     b.ok({ type: "delete_elements", ids: [san.key], policy: "disconnect" });
     const after = await listed(b);
