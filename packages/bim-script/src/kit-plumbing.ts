@@ -895,7 +895,7 @@ export interface ManageStackResult {
   readonly stackIds?: readonly string[];
   readonly stacks?: readonly unknown[];
   /** `list`: named stacks whose pipe was deleted or redrawn (`stack_id`, `number`, `pipe_id`, `lost`). Each keeps its number until `edit` gives it a `pipeId` again or `delete` removes its name. */
-  readonly lost?: readonly unknown[];
+  readonly lost?: readonly { readonly stack_id: string; readonly number: string; readonly name?: string; readonly pipe_id: string; readonly lost: string }[];
   readonly baseClearanceDiameters?: number | null;
 }
 
@@ -2435,9 +2435,9 @@ export const plumbing = {
   manageStack(ctx: ScriptContext, spec: ManageStackSpec): ManageStackResult {
     switch (spec.action) {
       case "list": {
-        const catalog = ctx.read<{ readonly stacks?: readonly unknown[]; readonly stacks_lost?: readonly unknown[] }>("bim_plumbing_catalog", {});
+        const catalog = ctx.read<{ readonly stacks?: readonly unknown[]; readonly stacks_lost_rows?: ManageStackResult["lost"] }>("bim_plumbing_catalog", {});
         // A named stack whose pipe is gone isn't in `stacks` but still holds its number: list it so the script can re-point it (#1121).
-        return { action: "list", stacks: catalog.stacks ?? [], ...(catalog.stacks_lost?.length ? { lost: catalog.stacks_lost } : {}) };
+        return { action: "list", stacks: catalog.stacks ?? [], ...(catalog.stacks_lost_rows?.length ? { lost: catalog.stacks_lost_rows } : {}) };
       }
       case "name":
       case "create": {

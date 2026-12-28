@@ -26,7 +26,8 @@ describe("#1121 a named stack whose pipe is deleted", () => {
     const { b, san } = lostStack();
     const read = stacksRead(b.head);
     expect(read.stacks?.map((s) => s.number)).not.toContain("B-01");
-    expect(read.stacks_lost).toEqual([{ stack_id: "stk-a", number: "B-01", name: "Kitchen stack", pipe_id: san.key, lost: "Stack B-01's pipe was deleted or redrawn; pick its pipe again" }]);
+    expect(read.stacks_lost).toEqual(["Stack B-01's pipe was deleted or redrawn; pick its pipe again"]);
+    expect(read.stacks_lost_rows).toEqual([{ stack_id: "stk-a", number: "B-01", name: "Kitchen stack", pipe_id: san.key, lost: "Stack B-01's pipe was deleted or redrawn; pick its pipe again" }]);
   });
 
   it("a new stack with its number is refused naming the lost stack and how to re-point or remove it", () => {
@@ -46,6 +47,7 @@ describe("#1121 a named stack whose pipe is deleted", () => {
     b.ok({ type: "edit_stack", stackId: "stk-a", pipeId: left.key });
     const read = stacksRead(b.head);
     expect(read.stacks_lost).toBeUndefined();
+    expect(read.stacks_lost_rows).toBeUndefined();
     expect(read.stacks?.find((s) => s.stack_id === "stk-a")?.number).toBe("B-01");
   });
 

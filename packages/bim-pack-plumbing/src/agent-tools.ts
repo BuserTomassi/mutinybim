@@ -158,7 +158,9 @@ export interface StacksRead {
   readonly stacks?: ReturnType<typeof stackRows>;
   readonly stacks_truncated?: number;
   /** Named stacks whose pipe is gone or no longer a stack: each keeps its number until it is pointed at a pipe again (edit_stack pipeId) or its name is removed (#1121). */
-  readonly stacks_lost?: ReturnType<typeof lostRows>;
+  readonly stacks_lost_rows?: ReturnType<typeof lostRows>;
+  /** Reason strings retained for existing catalogue readers. */
+  readonly stacks_lost?: ReadonlyArray<ReturnType<typeof stacksOf>["lost"][number]["reason"]>;
 }
 
 /** Stacks as the Plumbing tab lists them (r4-plumbing P5): each named stack by number, then drawn runs tall enough to be one. */
@@ -168,7 +170,7 @@ export function stacksRead(model: Pick<ModelState, "elements">): StacksRead {
   return {
     stacks: stackRows(stacks),
     ...(stacks.length > STACK_ROWS ? { stacks_truncated: stacks.length - STACK_ROWS } : {}),
-    ...(lost.length > 0 ? { stacks_lost: lostRows(lost) } : {}),
+    ...(lost.length > 0 ? { stacks_lost: lost.map(l => l.reason), stacks_lost_rows: lostRows(lost) } : {}),
   };
 }
 
