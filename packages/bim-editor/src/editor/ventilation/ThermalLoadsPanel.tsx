@@ -14,23 +14,18 @@ import {
   Wind,
   X,
 } from 'lucide-react'
-import { convert, measure, measureIn } from '@permitzip/bim-units'
+import { convert, measureIn } from '@permitzip/bim-units'
 import {
-  asElementId,
   bagChannel,
   bagMeasure,
   elementsOfKind,
-  spacesOfZone,
   zonesServedBy,
   extractModelAnalyticalBoundaries,
   loadAnchorOf,
   resolveBlockTableScheduleView,
-  setBagChannel,
-  setBagMeasure,
   siteBarometricPressurePa,
   siteElevationMm,
   siteOf,
-  spaceBasis,
   type Command,
   type ElementId,
   type ModelState,
@@ -39,22 +34,45 @@ import {
   type SiteDesignCondition,
   type Space,
   type SpaceAnalyticalBoundaries,
-  type TypedCustomChannel,
+  type UnfilledExteriorOpening,
+  isUnfilledOpening,
+  unfilledExteriorOpenings,
 } from '@permitzip/bim-kernel'
 import {
   THERMAL_LOAD_CHANNELS,
   coilProcess,
   enthalpyBtuPerLbFromSI,
   evaluateMultiZoneSystemFromModel,
+  zoneAirflowsFromRooms,
   mixAir,
   psychrometricState,
   type MultiZoneVentilationResult,
   type PsychrometricState,
 } from '@permitzip/bim-pack-mechanical'
-import { extractThermalEnvelopeAndAssumptions } from '@permitzip/bim-pack-thermal'
+import {
+  extractThermalEnvelopeAndAssumptions,
+  glazedWallFenestration,
+  outOfDateAirflowMessage,
+  personSensibleW,
+  resolveRoomGainInputs,
+  resolveSpaceInternalLoads,
+  roomSupplyAirflow,
+  storefrontFenestration,
+  savedAirflowIsOutOfDate,
+  thermalLoadBag,
+  isCalculatedRoomLoad,
+  keptLoadCounts,
+  roomLoadIsSaved,
+  roomName,
+  thermalLoadTargets,
+  THERMAL_WRITEBACK_CHANNELS,
+  type KeptLoadKind,
+  type ThermalAirflowBasis,
+} from '@permitzip/bim-pack-thermal'
 import { Alert, AlertDescription, AlertTitle } from '../../ui/alert'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
+import { ConfirmAction } from '../../ui/confirm-action'
 import { Card, CardContent, CardHeader, CardTitle } from '../../ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../../ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select'
@@ -63,6 +81,7 @@ import { Skeleton } from '../../ui/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs'
 import { SiteOrientationControl } from '../site/SiteOrientationControl'
+import { loadRunSchema, solved } from './load-run-answer'
 import { ventilationEngine } from './pack'
 
 const LazyScenarioComparePanel = lazy(() =>
@@ -101,7 +120,7 @@ export interface ThermalLoadsPanelProps {
 }
 
 /** Starter ASHRAE design-day conditions offered when a site has none configured yet. */
-export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly SiteDesignCondition[] = [
+export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly [SiteDesignCondition, SiteDesignCondition, SiteDesignCondition] = [
   {
     id: 'summer-0.4-db',
     label: 'Summer 0.4% Cooling (RTU DB)',
@@ -135,11 +154,8 @@ export const DEFAULT_THERMAL_DESIGN_CONDITIONS: readonly SiteDesignCondition[] =
   },
 ]
 
-const FALLBACK_SUMMER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[0]!
-const FALLBACK_WINTER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[2]!
-
-/** Maximum numeric value accepted by kernel `customQuantitySchema`. */
-const MAX_CUSTOM_QUANTITY_VALUE = 1_000_000
+const FALLBACK_SUMMER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[0]
+const FALLBACK_WINTER_CONDITION: SiteDesignCondition = DEFAULT_THERMAL_DESIGN_CONDITIONS[2]
 
 /** Baseline ASHRAE 90.1 / Fundamentals fallback assumptions for deterministic design-day preview. */
 const DEFAULT_EXTERIOR_WALL_U_SI = 0.45 // W/(m²·K) (~R-13)
@@ -149,13 +165,8 @@ const DEFAULT_GROUND_FLOOR_U_SI = 0.2 // W/(m²·K) effective
 const DEFAULT_WINDOW_U_SI = 2.27 // W/(m²·K) (~U-0.40 IP)
 const DEFAULT_WINDOW_SHGC = 0.38
 const DEFAULT_DOOR_U_SI = 2.8 // W/(m²·K)
-const DEFAULT_INTERNAL_SENSIBLE_W_PER_M2 = 21.5 // ~2.0 W/ft² (lighting + receptacles)
-const DEFAULT_OCCUPANT_SENSIBLE_W = 73 // ~250 Btu/h per person
-const DEFAULT_OCCUPANT_LATENT_W = 59 // ~200 Btu/h per person
-const DEFAULT_AREA_PER_OCCUPANT_M2 = 18.6 // ~200 ft²/person fallback
 const DEFAULT_OA_M3_PER_S_PER_PERSON = 0.00236 // ~5 cfm/person
 const DEFAULT_OA_M3_PER_S_PER_M2 = 0.000305 // ~0.06 cfm/ft²
-const SUPPLY_DELTA_T_F = 20 // 75 °F room - 55 °F supply
 const GRAINS_PER_LB = 7000
 const LB_PER_HR_PER_KG_PER_S = 7936.6414387
 
@@ -220,6 +231,8 @@ export interface EnvelopeAuditSummary {
   readonly ambiguousHeightSpaces: readonly AmbiguousHeightFinding[]
   readonly legacyThermalValues: readonly LegacyThermalFinding[]
   readonly openingGeometryIssues: readonly OpeningGeometryFinding[]
+  /** Openings to outdoors with nothing in all or part of them. The loads count no glass there. */
+  readonly unfilledOpenings: readonly UnfilledExteriorOpening[]
   readonly totalIssueCount: number
   readonly ready: boolean
 }
@@ -230,7 +243,12 @@ export interface SpaceThermalLoads {
   readonly coolingTotalBtuh: number
   readonly coolingTons: number
   readonly heatingTotalBtuh: number
+  /** The room's airflow, from its own load without outdoor air. */
   readonly supplyCfm: number
+  /** How the airflow was sized. Absent when EnergyPlus sized it or a saved record does not say. */
+  readonly airflowBasis?: ThermalAirflowBasis
+  /** Set when EnergyPlus solved this room, so the saved record names it. */
+  readonly engine?: 'energyplus_native'
 }
 
 export interface SpaceThermalLoadRow {
@@ -240,6 +258,8 @@ export interface SpaceThermalLoadRow {
   readonly occupants: number
   readonly existingLoadPointId: ElementId | null
   readonly persisted: SpaceThermalLoads | null
+  /** The saved airflow could count the outdoor air's load: shown as out of date and never used in a check. */
+  readonly persistedAirflowOutOfDate: boolean
   readonly preview: SpaceThermalLoads
 }
 
@@ -266,6 +286,8 @@ export interface CoilCheckSummary {
 export interface MultiZoneSystemSummary {
   readonly unitId: ElementId
   readonly result: MultiZoneVentilationResult
+  /** A room-sum scenario cannot establish the actual unit intake or its verdict. */
+  readonly scenario?: { readonly source: 'saved' | 'preview'; readonly votCfm: number }
 }
 
 export interface ThermalPanelSnapshot {
@@ -292,6 +314,25 @@ export interface ThermalPanelSnapshot {
   readonly previewTotals: ThermalLoadsTotals
   readonly coilCheck: CoilCheckSummary | null
   readonly multiZoneSystems: readonly MultiZoneSystemSummary[]
+}
+
+const AIRFLOW_SET_BY: Readonly<Record<ThermalAirflowBasis['governedBy'], string>> = {
+  cooling: 'Cooling',
+  heating: 'Heating',
+  ventilation: 'Outdoor air',
+}
+
+/** "55 °F supply air in cooling and 104 °F in heating": what the previewed airflows assume, or null when no row says. */
+function supplyAirAssumptionText(rows: readonly SpaceThermalLoadRow[]): string | null {
+  const bases = rows.flatMap((r) => (r.preview.airflowBasis ? [r.preview.airflowBasis] : []))
+  if (bases.length === 0) return null
+  const range = (temps: readonly number[]): string => {
+    const f = temps.map((c) => Math.round(convert(c, 'degC', 'degF')))
+    const low = Math.min(...f)
+    const high = Math.max(...f)
+    return low === high ? `${low} °F` : `${low} to ${high} °F`
+  }
+  return `${range(bases.map((b) => b.coolingSupplyTempC))} supply air in cooling and ${range(bases.map((b) => b.heatingSupplyTempC))} in heating`
 }
 
 const FMT_INT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
@@ -326,57 +367,58 @@ function computeConditionPsychrometrics(
   barometricPressurePa: number,
 ): ThermalConditionPsychrometrics {
   const candidates: Array<() => PsychrometricState> = []
+  const { enthalpyKJPerKg, dewPointC, wetBulbC, relativeHumidity } = condition
 
-  if (condition.basis === 'peak_enthalpy' && condition.enthalpyKJPerKg !== undefined) {
+  if (condition.basis === 'peak_enthalpy' && enthalpyKJPerKg !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        enthalpyKJPerKg,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.basis === 'peak_dew_point' && condition.dewPointC !== undefined) {
+  if (condition.basis === 'peak_dew_point' && dewPointC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        dewPointC: condition.dewPointC!,
+        dewPointC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.wetBulbC !== undefined) {
+  if (wetBulbC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        wetBulbC: condition.wetBulbC!,
+        wetBulbC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.enthalpyKJPerKg !== undefined) {
+  if (enthalpyKJPerKg !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        enthalpyKJPerKg: condition.enthalpyKJPerKg!,
+        enthalpyKJPerKg,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.dewPointC !== undefined) {
+  if (dewPointC !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        dewPointC: condition.dewPointC!,
+        dewPointC,
         barometricPressurePa,
       }),
     )
   }
-  if (condition.relativeHumidity !== undefined) {
+  if (relativeHumidity !== undefined) {
     candidates.push(() =>
       psychrometricState({
         dryBulbC: condition.dryBulbC,
-        relativeHumidity: Math.max(0.01, Math.min(1, condition.relativeHumidity!)),
+        relativeHumidity: Math.max(0.01, Math.min(1, relativeHumidity)),
         barometricPressurePa,
       }),
     )
@@ -418,6 +460,9 @@ function computeConditionPsychrometrics(
   }
 }
 
+/** On a roof near noon on a clear summer day: a round figure, as the walls' are, whichever way the roof slopes. */
+const PEAK_ROOF_SOLAR_W_PER_M2 = 800
+
 function peakSolarIrradianceWPerM2(azimuthDeg: number): number {
   const az = ((azimuthDeg % 360) + 360) % 360
   if (az < 45 || az >= 315) return 140 // North
@@ -428,13 +473,19 @@ function peakSolarIrradianceWPerM2(azimuthDeg: number): number {
 function readPersistedSpaceLoads(
   elements: ModelState['elements'],
   spaceId: ElementId,
-): { readonly existingLoadPointId: ElementId | null; readonly persisted: SpaceThermalLoads | null; readonly count: number } {
+): {
+  readonly existingLoadPointId: ElementId | null
+  readonly persisted: SpaceThermalLoads | null
+  readonly airflowOutOfDate: boolean
+  readonly count: number
+} {
   let coolingSensibleBtuh = 0
   let coolingLatentBtuh = 0
   let coolingTotalBtuh = 0
   let heatingTotalBtuh = 0
   let supplyCfm = 0
   let hasThermalData = false
+  let airflowOutOfDate = false
   let existingLoadPointId: ElementId | null = null
   let count = 0
 
@@ -459,7 +510,8 @@ function readPersistedSpaceLoads(
     const lpLat = lat ? measureIn(lat, 'Btu/h') : 0
     const lpTot = tot ? measureIn(tot, 'Btu/h') : lpSens + lpLat
     const lpHeat = heat ? measureIn(heat, 'Btu/h') : 0
-    const lpCfm = lp.values.cfm ?? 0
+    const airflow = bagChannel(lp.values, THERMAL_WRITEBACK_CHANNELS.supplyAirflow)
+    const lpCfm = airflow ? measureIn(airflow, 'cfm') : lp.values.cfm ?? 0
 
     const carriesThermal = Boolean(sens || lat || tot || heat)
     if (!carriesThermal) continue
@@ -471,18 +523,20 @@ function readPersistedSpaceLoads(
     coolingTotalBtuh += lpTot
     heatingTotalBtuh += lpHeat
     supplyCfm += lpCfm
+    if (lpCfm > 0 && savedAirflowIsOutOfDate(lp)) airflowOutOfDate = true
 
-    if (!existingLoadPointId && (lp.basis === 'calc' || lp.source?.ref.startsWith('thermal-loads'))) {
+    if (!existingLoadPointId && isCalculatedRoomLoad(lp)) {
       existingLoadPointId = lp.id
     }
   }
 
   if (!hasThermalData) {
-    return { existingLoadPointId: null, persisted: null, count: 0 }
+    return { existingLoadPointId: null, persisted: null, airflowOutOfDate: false, count: 0 }
   }
 
   return {
     existingLoadPointId,
+    airflowOutOfDate,
     count,
     persisted: {
       coolingSensibleBtuh: Math.round(coolingSensibleBtuh),
@@ -539,7 +593,6 @@ function computeSpaceDesignDayLoads(
   outdoorHeating: PsychrometricState,
   indoorCooling: PsychrometricState,
   indoorHeating: PsychrometricState,
-  sensibleFactorIp: number,
   ventEngine: ReturnType<typeof ventilationEngine>,
 ): { readonly loads: SpaceThermalLoads; readonly occupants: number; readonly oaM3PerS: number } {
   const deltaTCoolK = Math.max(0, outdoorCooling.dryBulbC - indoorCooling.dryBulbC)
@@ -554,10 +607,16 @@ function computeSpaceDesignDayLoads(
       surf.uValue?.parsedNumericSi ??
       (surf.rValue?.parsedNumericSi && surf.rValue.parsedNumericSi > 0 ? 1 / surf.rValue.parsedNumericSi : undefined)
 
-    if (surf.category === 'exterior_wall') {
+    // A hole with nothing in it conducts like the wall around it and lets no sun in.
+    const wallAreaM2 = surf.subSurfaces.reduce((sum, sub) => sum + (isUnfilledOpening(sub) ? sub.grossAreaM2 : 0), surf.netAreaM2)
+    if (surf.category === 'exterior_wall' && surf.glazedWall) {
+      const glass = glazedWallFenestration(model, surf)
+      envCoolSensibleW += glass.uSi * wallAreaM2 * deltaTCoolK + surf.netAreaM2 * glass.shgc * peakSolarIrradianceWPerM2(surf.azimuthDeg)
+      envHeatW += glass.uSi * wallAreaM2 * deltaTHeatK
+    } else if (surf.category === 'exterior_wall') {
       const u = uFromSurface ?? DEFAULT_EXTERIOR_WALL_U_SI
-      envCoolSensibleW += u * surf.netAreaM2 * (deltaTCoolK + 4)
-      envHeatW += u * surf.netAreaM2 * deltaTHeatK
+      envCoolSensibleW += u * wallAreaM2 * (deltaTCoolK + 4)
+      envHeatW += u * wallAreaM2 * deltaTHeatK
     } else if (surf.category === 'roof') {
       const u = uFromSurface ?? DEFAULT_ROOF_U_SI
       envCoolSensibleW += u * surf.netAreaM2 * (deltaTCoolK + 10)
@@ -578,23 +637,26 @@ function computeSpaceDesignDayLoads(
         envCoolSensibleW += uDoor * sub.grossAreaM2 * deltaTCoolK
         envHeatW += uDoor * sub.grossAreaM2 * deltaTHeatK
       } else {
-        const uWin = sub.uValue.parsedNumericSi ?? DEFAULT_WINDOW_U_SI
-        const shgc = sub.shgc.parsedNumericSi ?? DEFAULT_WINDOW_SHGC
-        const solarWPerM2 = peakSolarIrradianceWPerM2(surf.azimuthDeg)
+        const storefront = storefrontFenestration(model, sub)
+        const uWin = storefront?.uSi ?? sub.uValue.parsedNumericSi ?? DEFAULT_WINDOW_U_SI
+        const shgc = storefront?.shgc ?? sub.shgc.parsedNumericSi ?? DEFAULT_WINDOW_SHGC
+        const solarWPerM2 = surf.category === 'roof' ? PEAK_ROOF_SOLAR_W_PER_M2 : peakSolarIrradianceWPerM2(surf.azimuthDeg)
         envCoolSensibleW += uWin * sub.grossAreaM2 * deltaTCoolK + sub.grossAreaM2 * shgc * solarWPerM2
         envHeatW += uWin * sub.grossAreaM2 * deltaTHeatK
       }
     }
   }
 
-  const basis = spaceEl ? spaceBasis(model.elements, spaceEl) : null
-  const occupants =
-    basis?.occupants !== null && basis?.occupants !== undefined && basis.occupants > 0
-      ? basis.occupants
-      : Math.max(1, Math.round(sp.floorAreaM2 / DEFAULT_AREA_PER_OCCUPANT_M2))
-
-  const internalSensibleW = sp.floorAreaM2 * DEFAULT_INTERNAL_SENSIBLE_W_PER_M2 + occupants * DEFAULT_OCCUPANT_SENSIBLE_W
-  const internalLatentW = occupants * DEFAULT_OCCUPANT_LATENT_W
+  // The same people, lights and equipment as the EnergyPlus model, all at full.
+  const room = spaceEl ? resolveSpaceInternalLoads(model, spaceEl, sp.floorAreaM2) : null
+  const { people, equipment } = room?.gains ?? resolveRoomGainInputs(undefined, undefined)
+  const personW = personSensibleW(people.heatW.value, indoorCooling.dryBulbC, people.sensibleFraction.value)
+  const equipmentW = room?.equipmentW ?? 0
+  const equipmentLatentW = equipmentW * equipment.latentFraction.value
+  const occupants = room?.occupants ?? 0
+  const internalSensibleW =
+    occupants * personW + (room?.lightingW ?? 0) + equipmentW * (1 - equipment.ventedFraction.value) - equipmentLatentW
+  const internalLatentW = occupants * (people.heatW.value - personW) + equipmentLatentW
 
   let oaM3PerS = occupants * DEFAULT_OA_M3_PER_S_PER_PERSON + sp.floorAreaM2 * DEFAULT_OA_M3_PER_S_PER_M2
   try {
@@ -620,6 +682,16 @@ function computeSpaceDesignDayLoads(
     oaHeatSensibleW = Math.max(0, oaHeat.sensibleWatts)
   }
 
+  const roomCoolingSensibleW = envCoolSensibleW + internalSensibleW
+  // The outdoor air is cooled and heated at the coil, so it adds to the coil's load and never to the room's airflow.
+  const airflow = roomSupplyAirflow({
+    roomCoolingSensibleW,
+    roomHeatingW: envHeatW,
+    outdoorAirM3PerS: oaM3PerS,
+    airDensityKgPerM3: 1 / indoorCooling.specificVolumeM3PerKg,
+    roomCoolingTempC: indoorCooling.dryBulbC,
+    roomHeatingTempC: indoorHeating.dryBulbC,
+  })
   const coolingSensibleW = envCoolSensibleW + internalSensibleW + oaCoolSensibleW
   const coolingLatentW = internalLatentW + oaCoolLatentW
   const heatingTotalW = envHeatW + oaHeatSensibleW
@@ -628,10 +700,7 @@ function computeSpaceDesignDayLoads(
   const coolingLatentBtuh = Math.round(convert(coolingLatentW, 'W', 'Btu/h'))
   const coolingTotalBtuh = coolingSensibleBtuh + coolingLatentBtuh
   const heatingTotalBtuh = Math.round(convert(heatingTotalW, 'W', 'Btu/h'))
-  const supplyCfm =
-    coolingSensibleBtuh > 0 && sensibleFactorIp > 0
-      ? Math.max(10, Math.round(coolingSensibleBtuh / (sensibleFactorIp * SUPPLY_DELTA_T_F)))
-      : 0
+  const supplyCfm = Math.round(convert(airflow.m3PerS, 'm3/s', 'cfm'))
 
   return {
     occupants,
@@ -643,6 +712,7 @@ function computeSpaceDesignDayLoads(
       coolingTons: convert(coolingTotalBtuh, 'Btu/h', 'ton_r'),
       heatingTotalBtuh,
       supplyCfm,
+      airflowBasis: airflow.basis,
     },
   }
 }
@@ -702,7 +772,6 @@ export function computeThermalPanelSnapshot(
     relativeHumidity: 0.9,
     barometricPressurePa,
   })
-  const referenceCoil = coilProcess(indoorCooling, supplyCooling, 1)
 
   // --- #304 Envelope & convexity audit
   const extracted = extractModelAnalyticalBoundaries(model)
@@ -830,12 +899,14 @@ export function computeThermalPanelSnapshot(
     }
   }
 
+  const unfilledOpenings = unfilledExteriorOpenings(scopedExtractedSpaces)
   const totalIssueCount =
     nonConvexSpaces.length +
     unclosedSpaces.length +
     ambiguousHeightSpaces.length +
     legacyThermalValues.length +
-    openingGeometryIssues.length
+    openingGeometryIssues.length +
+    unfilledOpenings.length
 
   const floorAreaFt2 = convert(floorAreaM2, 'm2', 'ft2')
   const exteriorWallGrossAreaFt2 = convert(exteriorWallGrossAreaM2, 'm2', 'ft2')
@@ -857,6 +928,7 @@ export function computeThermalPanelSnapshot(
     ambiguousHeightSpaces,
     legacyThermalValues,
     openingGeometryIssues,
+    unfilledOpenings,
     totalIssueCount,
     ready: scopedExtractedSpaces.length > 0 && totalIssueCount === 0,
   }
@@ -880,7 +952,6 @@ export function computeThermalPanelSnapshot(
       outdoorHeating,
       indoorCooling,
       indoorHeating,
-      referenceCoil.sensibleFactorIp,
       ventEngine,
     )
     totalOaM3PerS += computed.oaM3PerS
@@ -891,6 +962,7 @@ export function computeThermalPanelSnapshot(
       occupants: computed.occupants,
       existingLoadPointId: persistedRead.existingLoadPointId,
       persisted: persistedRead.persisted,
+      persistedAirflowOutOfDate: persistedRead.airflowOutOfDate,
       preview: computed.loads,
     })
   }
@@ -933,9 +1005,7 @@ export function computeThermalPanelSnapshot(
       servingUnitIds.add(z.servedBy)
     }
   }
-  const spaceSupplyById = new Map<ElementId, number>(
-    spaceRows.map((r) => [r.spaceId, r.persisted?.supplyCfm ?? r.preview.supplyCfm]),
-  )
+  const roomsById = new Map(spaceRows.map((row) => [row.spaceId, row]))
   const multiZoneSystems: MultiZoneSystemSummary[] = [...servingUnitIds]
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     .map((unitId) => {
@@ -947,25 +1017,26 @@ export function computeThermalPanelSnapshot(
       if (direct.ev !== null) {
         return { unitId, result: direct }
       }
-      const zoneAirflows: Record<string, number> = {}
-      for (const z of zonesServedBy(model.elements, unitId)) {
-        let sumCfm = 0
-        for (const sp of spacesOfZone(model.elements, z.id)) {
-          sumCfm += spaceSupplyById.get(sp.id) ?? 0
-        }
-        if (sumCfm > 0) zoneAirflows[z.id] = sumCfm
-      }
-      if (Object.keys(zoneAirflows).length === 0) {
-        return { unitId, result: direct }
-      }
+      // Keep one operating point throughout. A partial set of saved room
+      // flows mixed with estimates can turn an undecided check into a pass.
+      const zones = zonesServedBy(model.elements, unitId)
+      const saved = zoneAirflowsFromRooms(model.elements, zones, (id) => {
+        const room = roomsById.get(id)
+        return room?.persistedAirflowOutOfDate ? null : room?.persisted?.supplyCfm
+      })
+      const zoneAirflows = saved ?? zoneAirflowsFromRooms(model.elements, zones, (id) => roomsById.get(id)?.preview.supplyCfm)
+      if (!zoneAirflows) return { unitId, result: direct }
+      const estimate = evaluateMultiZoneSystemFromModel(model.elements, unitId, {
+        engine: ventEngine,
+        standard: 'ashrae_62_1',
+        method: 'appendix_a',
+        zoneAirflows,
+      })
+      if (estimate.votCfm === null) return { unitId, result: direct }
       return {
         unitId,
-        result: evaluateMultiZoneSystemFromModel(model.elements, unitId, {
-          engine: ventEngine,
-          standard: 'ashrae_62_1',
-          method: 'appendix_a',
-          zoneAirflows,
-        }),
+        result: direct,
+        scenario: { source: saved ? 'saved' as const : 'preview' as const, votCfm: estimate.votCfm },
       }
     })
 
@@ -1001,31 +1072,40 @@ export function computeThermalPanelSnapshot(
   }
 }
 
-function setThermalChannelSafe(bag: QuantityBag | undefined, channel: TypedCustomChannel, btuh: number): QuantityBag {
-  const m = measure('thermal_power', Math.max(0, btuh), 'Btu/h')
-  if (Math.abs(btuh) <= MAX_CUSTOM_QUANTITY_VALUE) {
-    return setBagChannel(bag, channel, m)
-  }
-  return setBagMeasure(bag, channel.name, m, 'MBH', channel.add)
+function buildThermalBag(loads: SpaceThermalLoads): QuantityBag {
+  const watts = (btuh: number): number => convert(Math.max(0, btuh), 'Btu/h', 'W')
+  return thermalLoadBag({
+    coolingSensibleW: watts(loads.coolingSensibleBtuh),
+    coolingLatentW: watts(loads.coolingLatentBtuh),
+    coolingTotalW: watts(loads.coolingTotalBtuh),
+    heatingTotalW: watts(loads.heatingTotalBtuh),
+    supplyAirflowM3PerS: convert(loads.supplyCfm, 'cfm', 'm3/s'),
+    ...(loads.airflowBasis ? { airflowBasis: loads.airflowBasis } : {}),
+  })
 }
 
-function buildThermalBag(loads: SpaceThermalLoads): QuantityBag {
-  let bag: QuantityBag = loads.supplyCfm > 0 ? { cfm: loads.supplyCfm } : {}
-  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingSensible, loads.coolingSensibleBtuh)
-  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingLatent, loads.coolingLatentBtuh)
-  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.coolingTotal, loads.coolingTotalBtuh)
-  bag = setThermalChannelSafe(bag, THERMAL_LOAD_CHANNELS.heatingTotal, loads.heatingTotalBtuh)
-  return bag
+/** What applying the previewed loads would do, room by room. */
+export interface ThermalLoadSavePlan {
+  readonly commands: readonly Command[]
+  /** Rooms the commands save a load for. */
+  readonly savedRooms: number
+  /** Rooms that keep an EnergyPlus or typed load, which a quick estimate doesn't replace unless asked. */
+  readonly kept: readonly { readonly spaceId: ElementId; readonly keptLoad: KeptLoadKind; readonly reason: string }[]
+  /** EnergyPlus and typed loads the commands replace. Empty unless `replaceSavedLoads` is set. */
+  readonly replaced: readonly { readonly spaceId: ElementId; readonly keptLoad: KeptLoadKind }[]
 }
 
 /**
- * Builds valid kernel `create_load` / `edit_load_point` commands to persist
- * computed `basis: "calc"` thermal loads for every space in `snapshot`.
+ * Plans valid kernel `create_load` / `edit_load_point` commands to persist
+ * computed `basis: "calc"` thermal loads for the spaces in `snapshot`.
  */
-export function buildThermalLoadCommands(model: ModelState, snapshot: ThermalPanelSnapshot): readonly Command[] {
+export function planThermalLoadCommands(model: ModelState, snapshot: ThermalPanelSnapshot, opts: { readonly replaceSavedLoads?: boolean } = {}): ThermalLoadSavePlan {
   const conditionId = snapshot.site.selectedConditionId ?? 'default-design-day'
   const conditionLabel = snapshot.site.selectedPsychrometrics?.condition.label ?? 'ASHRAE default design day'
-  const source = { kind: 'calc' as const, ref: `thermal-loads:${conditionId}`.slice(0, 200) }
+  const sourceOf = (loads: SpaceThermalLoads) => ({
+    kind: 'calc' as const,
+    ref: `${loads.engine ? `thermal:${loads.engine}` : 'thermal-loads'}:${conditionId}`.slice(0, 200),
+  })
   const note = `Design-day HVAC loads (${conditionLabel})`.slice(0, 200)
 
   const commands: Command[] = []
@@ -1039,28 +1119,35 @@ export function buildThermalLoadCommands(model: ModelState, snapshot: ThermalPan
     readonly note: string
   }> = []
 
+  const kept: { spaceId: ElementId; keptLoad: KeptLoadKind; reason: string }[] = []
+  const replaced: { spaceId: ElementId; keptLoad: KeptLoadKind }[] = []
+  const targetFor = thermalLoadTargets(model, opts)
   for (const row of snapshot.spaces) {
+    const source = sourceOf(row.preview)
+    const target = targetFor(row.spaceId, source)
+    if ('reason' in target) {
+      if (!target.keptLoad) throw new Error(target.reason)
+      kept.push({ spaceId: row.spaceId, keptLoad: target.keptLoad, reason: target.reason })
+      continue
+    }
     const values = buildThermalBag(row.preview)
-    if (row.existingLoadPointId) {
+    if (target.replaces) replaced.push({ spaceId: row.spaceId, keptLoad: target.replaces })
+    if (target.existing) {
+      // Already holds this load: an edit that changes nothing is refused and would stop the other rooms.
+      if (roomLoadIsSaved(target.existing, { values, source, note, service: 'heat_gain' })) continue
       commands.push({
         type: 'edit_load_point',
-        loadId: row.existingLoadPointId,
+        loadId: target.id,
         service: 'heat_gain',
         basis: 'calc',
         values,
         source,
         note,
+        ...(target.replaces ? { replaceSavedLoads: true } : {}),
       })
     } else {
-      const baseId = `lp:thermal:${row.spaceId}`
-      let candidateId = baseId
-      let suffix = 1
-      while (model.elements[asElementId(candidateId)]) {
-        suffix += 1
-        candidateId = `${baseId}:${suffix}`
-      }
       newLoads.push({
-        id: candidateId,
+        id: target.id,
         anchor: { kind: 'space', id: row.spaceId },
         service: 'heat_gain',
         basis: 'calc',
@@ -1078,7 +1165,27 @@ export function buildThermalLoadCommands(model: ModelState, snapshot: ThermalPan
     })
   }
 
-  return commands
+  return { commands, savedRooms: snapshot.spaces.length - kept.length, kept, replaced }
+}
+
+const LISTED_ROOMS = 6
+
+/** The first rooms, then how many more: a whole building's list doesn't fit the panel. */
+function firstFew(items: readonly string[], separator: string): string {
+  const rest = items.length - LISTED_ROOMS
+  return rest > 0 ? `${items.slice(0, LISTED_ROOMS).join(separator)}${separator}and ${rest} more` : items.join(separator)
+}
+
+/** "101 Office keeps its EnergyPlus load. 102 Lab keeps its typed load." */
+function keptRoomsText(kept: ThermalLoadSavePlan['kept']): string {
+  const rest = kept.length - LISTED_ROOMS
+  const text = kept.slice(0, LISTED_ROOMS).map((k) => k.reason).join(' ')
+  return rest > 0 ? `${text} So ${rest === 1 ? 'does' : 'do'} ${rest} more.` : text
+}
+
+/** The commands of `planThermalLoadCommands`: rooms that keep their saved load get none. */
+export function buildThermalLoadCommands(model: ModelState, snapshot: ThermalPanelSnapshot): readonly Command[] {
+  return planThermalLoadCommands(model, snapshot).commands
 }
 
 /**
@@ -1104,10 +1211,17 @@ export function ThermalLoadsPanel({
   onRunSolver,
 }: ThermalLoadsPanelProps) {
   const [selectedConditionId, setSelectedConditionId] = useState<string | undefined>(undefined)
-  const [hasPreview, setHasPreview] = useState(false)
-  const [solverOverride, setSolverOverride] = useState<{
-    readonly engineLabel: string
-    readonly bySpaceId: ReadonlyMap<string, SpaceThermalLoads>
+  // Preview visibility, solver provenance and permission to apply belong to
+  // the same snapshot. A failed run may show local estimates, never save them.
+  const [lastRun, setLastRun] = useState<{
+    readonly source: ThermalPanelSnapshot
+    readonly failure?: string
+    readonly status?: string
+    readonly result?: {
+      readonly native: boolean
+      readonly engineLabel: string
+      readonly bySpaceId: ReadonlyMap<string, SpaceThermalLoads>
+    }
   } | null>(null)
   const [running, setRunning] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -1138,6 +1252,8 @@ export function ThermalLoadsPanel({
     [model],
   )
 
+  const currentRun = lastRun?.source === baseSnapshot ? lastRun : null
+  const solverOverride = currentRun?.result ?? null
   const snapshot = useMemo<ThermalPanelSnapshot | null>(() => {
     if (!baseSnapshot || !solverOverride || solverOverride.bySpaceId.size === 0) return baseSnapshot
     const mergedSpaces = baseSnapshot.spaces.map((row) => {
@@ -1230,43 +1346,48 @@ export function ThermalLoadsPanel({
   }
 
   const handleRunLoads = async () => {
-    if (!model) return
+    if (!model || !baseSnapshot) return
     setActionError(null)
     setActionStatus(null)
     setRunning(true)
+    setLastRun(null)
     try {
       if (onRunSolver) {
         await onRunSolver(model)
+        setLastRun({ source: baseSnapshot })
       } else if (typeof fetch === 'function') {
         try {
           const qs = new URLSearchParams({ model: model.modelId })
           if (projectId) qs.set('projectId', projectId)
           const resp = await fetch(`/api/thermal/run?${qs.toString()}`, { method: 'POST' })
-          if (resp.ok) {
-            const payload = (await resp.json()) as {
-              mode?: string
-              engineVersion?: string
-              counts?: { zones?: number; surfaces?: number; fenestrations?: number; designDays?: number }
-              result?: {
-                engine?: string
-                engineVersion?: string
-                durationMs?: number
-                spaces?: readonly {
-                  spaceId: string
-                  coolingSensibleW: number
-                  coolingLatentW: number
-                  coolingTotalW: number
-                  heatingTotalW: number
-                  supplyAirflowM3PerS: number
-                }[]
-              }
+          if (!resp.ok) {
+            setLastRun({ source: baseSnapshot, failure: `Load calculation failed (HTTP ${resp.status}).` })
+          } else {
+            const read = loadRunSchema.safeParse(await resp.json())
+            if (!read.success) {
+              console.error('[ThermalLoadsPanel] unexpected load calculation answer', read.error.issues.slice(0, 3))
+              setLastRun({ source: baseSnapshot, failure: 'Could not read the load calculation from the server.' })
+              return
             }
-            const eng = payload.mode === 'energyplus_native' || payload.mode === 'http_worker'
+            const payload = read.data
+            const native = payload.mode === 'energyplus_native' || payload.mode === 'http_worker'
+            if (payload.ok === false || (payload.result?.status !== undefined && payload.result.status !== 'succeeded') ||
+                (!native && payload.mode !== 'ashrae_design_day_reference') || !Array.isArray(payload.result?.spaces)) {
+              setLastRun({ source: baseSnapshot, failure: 'The solver did not return a successful load calculation.' })
+              return
+            }
+            const eng = native
               ? `EnergyPlus ${payload.engineVersion ?? payload.result?.engineVersion ?? '26.x'}`
-              : 'ASHRAE Design-Day Reference (epJSON 26.1 validated)'
-            if (Array.isArray(payload.result?.spaces) && payload.result.spaces.length > 0) {
-              const bySpaceId = new Map<string, SpaceThermalLoads>()
+              : 'the built-in quick estimate, not EnergyPlus'
+            // A solved row replaces the preview only when it is the same kind of load: the coil load with
+            // outdoor air and a solved latent part. A room-only or partly solved row is left out, and said so.
+            const bySpaceId = new Map<string, SpaceThermalLoads>()
+            if (Array.isArray(payload.result?.spaces)) {
               for (const s of payload.result.spaces) {
+                if (s.loadBasis !== 'coil_with_ventilation' || !solved(s.coolingSensibleW) || !solved(s.coolingLatentW) || !solved(s.coolingTotalW) ||
+                  !solved(s.heatingTotalW) || !solved(s.supplyAirflowM3PerS) || !solved(s.outdoorAirM3PerS)) {
+                  continue
+                }
                 const coolingSensibleBtuh = Math.round(convert(Math.max(0, s.coolingSensibleW), 'W', 'Btu/h'))
                 const coolingLatentBtuh = Math.round(convert(Math.max(0, s.coolingLatentW), 'W', 'Btu/h'))
                 const coolingTotalBtuh = Math.round(convert(Math.max(0, s.coolingTotalW), 'W', 'Btu/h'))
@@ -1280,34 +1401,62 @@ export function ThermalLoadsPanel({
                   coolingTons,
                   heatingTotalBtuh,
                   supplyCfm,
+                  ...(native ? { engine: 'energyplus_native' as const } : {}),
+                  ...(s.airflowBasis ? { airflowBasis: s.airflowBasis } : {}),
                 })
               }
-              setSolverOverride({ engineLabel: eng, bySpaceId })
             }
+            const notAdopted = baseSnapshot?.spaces.filter((row) => !bySpaceId.has(row.spaceId)).length ?? 0
             const c = payload.counts
             const dur = typeof payload.result?.durationMs === 'number' ? ` in ${Math.round(payload.result.durationMs)} ms` : ''
             const geo = c ? ` · ${c.zones ?? 0} zones, ${c.surfaces ?? 0} surfaces, ${c.designDays ?? 0} design days` : ''
-            setActionStatus(`Solved via ${eng}${dur}${geo}.`)
+            const kept =
+              notAdopted > 0
+                ? ` ${notAdopted} space${notAdopted === 1 ? '' : 's'} lacked complete coil loads or outdoor air data. The quick estimate for these spaces will stay out of the model update.`
+                : ''
+            setLastRun({
+              source: baseSnapshot,
+              result: { engineLabel: eng, native, bySpaceId },
+              status: `Solved via ${eng}${dur}${geo}.${kept}`,
+            })
           }
         } catch {
-          // Offline / standalone host without /api/thermal/run — instant local ASHRAE preview still renders.
+          setLastRun({ source: baseSnapshot, failure: 'Could not read the load calculation from the server.' })
         }
+      } else {
+        setLastRun({ source: baseSnapshot, failure: 'The load solver is unavailable here.' })
       }
-      setHasPreview(true)
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err))
+      setLastRun({ source: baseSnapshot, failure: err instanceof Error && err.message ? err.message : 'Load calculation failed.' })
     } finally {
       setRunning(false)
     }
   }
 
-  const handleApplyToModel = async () => {
-    if (!model || !snapshot || !canEdit || !onCommand || snapshot.spaces.length === 0) return
+  const canApply = !!currentRun && !currentRun.failure && !running && !applying &&
+    !!snapshot?.spaces.some(row => !solverOverride || solverOverride.bySpaceId.has(row.spaceId))
+  const applySnapshot = useMemo(
+    () => (canApply && snapshot ? { ...snapshot, spaces: snapshot.spaces.filter((row) => !solverOverride || solverOverride.bySpaceId.has(row.spaceId)) } : null),
+    [canApply, snapshot, solverOverride],
+  )
+  // What Apply would leave alone, and what replacing it on purpose would do. A conflict is said when the person applies.
+  const keepPlan = useMemo(() => {
+    if (!model || !applySnapshot) return null
+    try {
+      const plan = planThermalLoadCommands(model, applySnapshot)
+      if (plan.kept.length === 0) return null
+      return { ...plan, replaced: planThermalLoadCommands(model, applySnapshot, { replaceSavedLoads: true }).replaced }
+    } catch {
+      return null
+    }
+  }, [model, applySnapshot])
+  const handleApplyToModel = async (replaceSavedLoads = false) => {
+    if (!model || !applySnapshot || !canEdit || !onCommand) return
     setActionError(null)
     setActionStatus(null)
     setApplying(true)
     try {
-      const cmds = buildThermalLoadCommands(model, snapshot)
+      const { commands: cmds, savedRooms, kept } = planThermalLoadCommands(model, applySnapshot, { replaceSavedLoads })
       for (const cmd of cmds) {
         const label =
           cmd.type === 'create_load'
@@ -1320,7 +1469,7 @@ export function ThermalLoadsPanel({
         }
       }
       setActionStatus(
-        `Applied design-day loads to ${snapshot.spaces.length} space${snapshot.spaces.length === 1 ? '' : 's'}.`,
+        `Applied design-day loads to ${savedRooms} space${savedRooms === 1 ? '' : 's'}.${kept.length > 0 ? ` ${keptRoomsText(kept)}` : ''}`,
       )
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -1385,9 +1534,13 @@ export function ThermalLoadsPanel({
     )
   }
 
-  const showPreview = hasPreview
+  const showPreview = !!currentRun
+  const status = actionStatus ?? currentRun?.status
   const hasPersisted = snapshot.persistedLoadPointCount > 0
   const activeTotals = showPreview ? snapshot.previewTotals : hasPersisted ? snapshot.persistedTotals : null
+  const supplyAirAssumption = supplyAirAssumptionText(snapshot.spaces)
+  const outOfDateAirflows = showPreview ? 0 : snapshot.spaces.filter((row) => row.persistedAirflowOutOfDate).length
+  const savedAirflows = snapshot.spaces.filter((row) => row.persisted !== null).length
   const psychro = snapshot.site.selectedPsychrometrics
 
   return (
@@ -1407,9 +1560,9 @@ export function ThermalLoadsPanel({
         </Alert>
       ) : null}
 
-      {actionStatus ? (
+      {status && !actionError ? (
         <p className="text-xs text-success-700" role="status" data-testid="thermal-action-status">
-          {actionStatus}
+          {status}
         </p>
       ) : null}
 
@@ -1530,7 +1683,7 @@ export function ThermalLoadsPanel({
                     size="xs"
                     variant="outline"
                     disabled={applying}
-                    onClick={handleSetDefaultConditions}
+                    onClick={() => void handleSetDefaultConditions()}
                     data-testid="thermal-set-default-conditions"
                   >
                     Set default design days
@@ -1715,6 +1868,29 @@ export function ThermalLoadsPanel({
                   </Badge>
                 </Button>
               ))}
+
+              {snapshot.envelope.unfilledOpenings.map((item) => (
+                <Button
+                  key={`unfilled:${item.hostSurfaceId}:${item.elementId}`}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => selectElement(item.elementId)}
+                  className="h-auto w-full justify-between gap-2 rounded-md border border-border bg-card px-2 py-1.5 text-left text-xs font-normal hover:bg-muted/60"
+                  data-testid={`thermal-finding-unfilled-${item.elementId}`}
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium">{item.elementId}</span>
+                    <span className="text-muted-foreground">
+                      {' '}
+                      — {FMT_DEC1.format(convert(item.areaM2, 'm2', 'ft2'))} ft² open to outdoors, counted as {item.in}
+                    </span>
+                  </span>
+                  <Badge variant="outline" className="shrink-0 text-[10px] text-warning-700">
+                    Empty opening
+                  </Badge>
+                </Button>
+              ))}
             </div>
           ) : null}
         </CardContent>
@@ -1763,8 +1939,8 @@ export function ThermalLoadsPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
-                  onClick={handleRunLoads}
-                  disabled={running}
+                  onClick={() => void handleRunLoads()}
+                  disabled={running || applying}
                   data-testid="thermal-run-loads-btn"
                 >
                   <Play className="size-3.5" aria-hidden="true" />
@@ -1774,8 +1950,8 @@ export function ThermalLoadsPanel({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={applying || !showPreview}
-                    onClick={handleApplyToModel}
+                    disabled={!canApply || keepPlan?.savedRooms === 0}
+                    onClick={() => void handleApplyToModel()}
                     data-testid="thermal-apply-loads-btn"
                   >
                     <Save className="size-3.5" aria-hidden="true" />
@@ -1795,12 +1971,61 @@ export function ThermalLoadsPanel({
                 ) : null}
               </div>
 
+              {canEdit && onCommand && keepPlan ? (
+                <Alert data-testid="thermal-kept-loads">
+                  <CircleAlert />
+                  <AlertTitle>
+                    {keepPlan.kept.length === 1 ? '1 room keeps its saved load' : `${keepPlan.kept.length} rooms keep their saved loads`}
+                  </AlertTitle>
+                  <AlertDescription className="flex flex-col items-start gap-2">
+                    <span>{keptRoomsText(keepPlan.kept)} A quick estimate doesn’t replace {keepPlan.kept.length === 1 ? 'it' : 'them'} unless you choose to.</span>
+                    {keepPlan.replaced.length > 0 ? (
+                      <ConfirmAction
+                        title={`Replace ${keptLoadCounts(keepPlan.replaced.map((r) => r.keptLoad))}?`}
+                        description={`The quick estimate takes ${keepPlan.replaced.length === 1 ? 'its' : 'their'} place in ${firstFew(keepPlan.replaced.map((r) => roomName(model.elements, r.spaceId)), ', ')}.${keepPlan.savedRooms > 0 ? ' The other rooms are saved too.' : ''}`}
+                        confirmLabel={keepPlan.replaced.length === 1 ? 'Replace load' : `Replace ${keepPlan.replaced.length} loads`}
+                        destructive
+                        onConfirm={() => handleApplyToModel(true)}
+                      >
+                        <Button size="sm" variant="outline" data-testid="thermal-replace-loads-btn">
+                          Replace…
+                        </Button>
+                      </ConfirmAction>
+                    ) : null}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {outOfDateAirflows > 0 ? (
+                <Alert data-testid="thermal-airflow-out-of-date">
+                  <AlertTriangle className="text-warning-700" />
+                  <AlertTitle>Saved airflow is out of date</AlertTitle>
+                  <AlertDescription>{outOfDateAirflowMessage(outOfDateAirflows, savedAirflows)}</AlertDescription>
+                </Alert>
+              ) : null}
+
+              {currentRun?.failure && (
+                <p role="alert" data-testid="thermal-run-error" className="text-xs text-destructive">
+                  {currentRun.failure} Quick estimate only. Run again successfully before applying loads.
+                </p>
+              )}
+
               {/* Totals & Coil Check */}
               {activeTotals ? (
                 <div
                   className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-2 text-xs tabular-nums"
                   data-testid="thermal-totals-card"
                 >
+                  {showPreview && solverOverride?.native && solverOverride.bySpaceId.size > 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      Totals sum individual space peaks, which can occur at different times. EnergyPlus coil loads exclude sizing factors. CFM comes from zone sizing.
+                    </p>
+                  ) : null}
+                  {showPreview && supplyAirAssumption ? (
+                    <p className="text-[11px] text-muted-foreground" data-testid="thermal-supply-air-assumption">
+                      CFM comes from each room&apos;s own load, without outdoor air. It assumes {supplyAirAssumption}. Check it against the selected unit.
+                    </p>
+                  ) : null}
                   <div className="grid grid-cols-3 gap-1.5">
                     <div>
                       <span className="block text-[10px] text-muted-foreground">Total Cooling</span>
@@ -1853,7 +2078,7 @@ export function ThermalLoadsPanel({
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground" data-testid="thermal-no-loads-yet">
-                  No thermal load points persisted yet. Click <strong>Run Design-Day Loads</strong> to preview ASHRAE space loads.
+                  No thermal load points persisted yet. Click <strong>Run Design-Day Loads</strong> to work out the space loads.
                 </p>
               )}
 
@@ -1886,6 +2111,7 @@ export function ThermalLoadsPanel({
                             </Button>
                             <span className="block text-[10px] tabular-nums text-muted-foreground">
                               {FMT_INT.format(row.floorAreaFt2)} ft²
+                              {showPreview && solverOverride ? ` · ${solverOverride.bySpaceId.has(row.spaceId) ? solverOverride.engineLabel : 'Quick estimate'}` : ''}
                             </span>
                           </TableCell>
                           <TableCell className="px-1.5 py-1.5 text-right align-top text-xs tabular-nums">
@@ -1905,6 +2131,11 @@ export function ThermalLoadsPanel({
                           </TableCell>
                           <TableCell className="px-1.5 py-1.5 text-right align-top text-xs tabular-nums">
                             {loads ? FMT_INT.format(loads.supplyCfm) : '—'}
+                            {!showPreview && row.persistedAirflowOutOfDate ? (
+                              <span className="block text-[10px] text-warning-700">Out of date</span>
+                            ) : loads?.airflowBasis ? (
+                              <span className="block text-[10px] text-muted-foreground">{AIRFLOW_SET_BY[loads.airflowBasis.governedBy]}</span>
+                            ) : null}
                           </TableCell>
                         </TableRow>
                       )
@@ -1924,7 +2155,7 @@ export function ThermalLoadsPanel({
                   <Wind className="size-3.5" aria-hidden="true" />
                   Multi-Zone 62.1 System Efficiency (Ev)
                 </div>
-                {snapshot.multiZoneSystems.map(({ unitId, result }) => (
+                {snapshot.multiZoneSystems.map(({ unitId, result, scenario }) => (
                   <div
                     key={unitId}
                     className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-2 text-xs tabular-nums"
@@ -1948,9 +2179,11 @@ export function ThermalLoadsPanel({
                           ? 'OA meets Vot'
                           : result.unitComparison === 'short'
                             ? 'OA short'
-                            : result.ev !== null
-                              ? `Ev ${FMT_RATIO.format(result.ev)}`
-                              : 'Needs airflow'}
+                            : result.unitComparison === 'insufficient_data'
+                              ? 'Insufficient zone data'
+                              : result.ev !== null
+                                ? `Ev ${FMT_RATIO.format(result.ev)}`
+                                : 'Needs airflow'}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
@@ -1966,6 +2199,23 @@ export function ThermalLoadsPanel({
                         </span>
                       ) : null}
                     </div>
+                    {result.unitCheck?.atLeast && result.unitCheck.coolVotCfm !== null && (
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Cooling requires at least {FMT_INT.format(result.unitCheck.coolVotCfm)} cfm of outdoor air.
+                      </div>
+                    )}
+                    {result.unitCheck?.heating && (
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Heating OA {FMT_INT.format(result.unitCheck.heating.outdoorCfm)} cfm · {result.unitCheck.heating.comparison === 'short'
+                          ? 'short'
+                          : result.unitCheck.heating.comparison === 'meets' ? 'meets' : 'needs verification'}
+                      </div>
+                    )}
+                    {scenario && (
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Room-flow estimate ({scenario.source}) {FMT_INT.format(scenario.votCfm)} cfm. Verify actual zone supply.
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2086,7 +2336,7 @@ export function ThermalLoadsPanel({
             <div className="text-[10px] text-muted-foreground">
               Solar: <strong className="text-foreground">{envelopeReport.simulationBasis.solarDistribution}</strong> · Sizing:{' '}
               <strong className="text-foreground">
-                {FMT_DEC2.format(envelopeReport.simulationBasis.coolingSizingFactor)} / {FMT_DEC2.format(envelopeReport.simulationBasis.heatingSizingFactor)}
+                {FMT_DEC2.format(envelopeReport.simulationBasis.coolingSizingFactor)} cooling / {FMT_DEC2.format(envelopeReport.simulationBasis.heatingSizingFactor)} heating
               </strong>{' '}
               · {envelopeReport.simulationBasis.solverProvenance.label}
             </div>

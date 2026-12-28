@@ -31,7 +31,11 @@ interface ColumnDefBase {
   readonly total?: boolean;
   readonly hideWhenEmpty?: boolean;
   readonly width?: number;
+  /** Where its cells' text sits on paper. Absent: centered. */
+  readonly align?: ColumnAlign;
 }
+
+export type ColumnAlign = "left" | "center" | "right";
 
 export type ScheduleColumnDef =
   | (ColumnDefBase & { readonly kind: "field"; readonly path: string })
@@ -40,28 +44,23 @@ export type ScheduleColumnDef =
   | (ColumnDefBase & { readonly kind: "aggregate"; readonly fn: AggregateFn; readonly relationship: string; readonly path?: string })
   | (ColumnDefBase & { readonly kind: "expand"; readonly relationship: string; readonly columns: readonly string[]; readonly paper: ExpandPaper });
 
-export type ScheduleSource =
-  | { readonly kind: "classes"; readonly classes: readonly string[]; readonly includeSubclasses: boolean }
-  | { readonly kind: "related"; readonly from: ElementId; readonly relationship: string; readonly depth?: number }
-  | { readonly kind: "catalog"; readonly catalog: string }
-  | {
-      readonly kind: "static";
-      readonly columns: readonly {
-        readonly key: string;
-        readonly label: string;
-        readonly align?: "left" | "center" | "right";
-        readonly widthMm?: number;
-      }[];
-      readonly rows: readonly Readonly<Record<string, string | number | boolean | null>>[];
-    };
+/** Use the kernel's wire shape, including measured static cells and class scopes. */
+export type ScheduleSource = import("@permitzip/bim-kernel").ScheduleSource;
 
-export type FilterOp = "equals" | "not_equals" | "contains" | "greater_than" | "less_than" | "present" | "absent";
-
-export interface ScheduleFilter {
+export interface ScheduleValueFilter {
   readonly path: string;
-  readonly op: FilterOp;
+  readonly op: "equals" | "not_equals" | "contains" | "greater_than" | "less_than" | "present" | "absent";
   readonly value?: string;
 }
+
+export interface ScheduleListFilter {
+  readonly path: string;
+  readonly op: "in" | "not_in";
+  readonly value: readonly string[];
+}
+
+export type ScheduleFilter = ScheduleValueFilter | ScheduleListFilter;
+export type FilterOp = ScheduleFilter["op"];
 
 export interface ScheduleSort {
   readonly path: string;
@@ -84,6 +83,8 @@ export interface ScheduleDefinitionV2 {
   readonly groups: readonly ScheduleGroup[];
   readonly grandTotals: boolean;
   readonly itemize: boolean;
+  /** False omits the automatic Count on combined rows. Explicit count fields are always kept. */
+  readonly showAutoCount?: boolean;
   readonly presentation: { readonly kind: "list" } | { readonly kind: "form"; readonly template: string };
   readonly display: { readonly profile?: string; readonly textSizeMm: number; readonly emptyText: string };
 }
@@ -100,10 +101,13 @@ export type ScheduleColumnStep =
   | { readonly op: "rename_column"; readonly columnId: ColumnId; readonly heading: string | null }
   | { readonly op: "filter"; readonly filters: readonly ScheduleFilter[] }
   | { readonly op: "sort"; readonly sort: readonly ScheduleSort[] }
+  | { readonly op: "auto_count"; readonly show: boolean }
   | { readonly op: "group"; readonly groups: readonly ScheduleGroup[] }
   | { readonly op: "totals"; readonly columnId?: ColumnId; readonly show: boolean }
   /** A column's paper width, mm (dragged where the schedule sits on a sheet); null sizes it to its text again. */
-  | { readonly op: "resize_column"; readonly columnId: ColumnId; readonly widthMm: number | null };
+  | { readonly op: "resize_column"; readonly columnId: ColumnId; readonly widthMm: number | null }
+  /** Where a column's text sits on paper; null centers it again. */
+  | { readonly op: "align_column"; readonly columnId: ColumnId; readonly align: ColumnAlign | null };
 
 // ---------------------------------------------------------------- rows (E, §6)
 
@@ -249,6 +253,8 @@ export interface CellEdit extends CellRef {
 }
 
 export interface CellEditBatch {
+  /** Exact plan shown to the user. Compared locally after waiting for other editors. */
+  readonly previewKey?: string;
   readonly source: "type" | "paste" | "fill_down" | "clear";
   readonly edits: readonly CellEdit[];
 }
@@ -260,8 +266,9 @@ export interface TypeScopeImpact {
   readonly columnHeading: string;
 }
 
-/** What an instance-scope edit on a grouped (`itemize: false`) row touches: every item combined into that row. */
+/** What an instance-scope edit on a grouped (`itemize: false`) row touches, including how many locked items stay unchanged. */
 export interface GroupedRowImpact {
+  readonly lockedCount?: number;
   readonly rowKey: RowKey;
   readonly itemCount: number;
   readonly columnHeading: string;
@@ -269,6 +276,7 @@ export interface GroupedRowImpact {
 }
 
 export interface EditPreview {
+  readonly previewKey?: string;
   readonly typeScope: readonly TypeScopeImpact[];
   readonly groupedRows?: readonly GroupedRowImpact[];
   readonly refusals: readonly (CellRef & { readonly reason: string })[];

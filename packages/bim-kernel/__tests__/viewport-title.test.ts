@@ -13,6 +13,12 @@ import {
   executeCommand,
   frameForViewport,
   layoutSheet,
+  printedIntersection,
+  sheetDrawingArea,
+  sheetProof,
+  sheetViewportOverhangs,
+  sheetViewportOverlaps,
+  viewTitleBubbleCenter,
   toDocumentRecord,
   viewportHasTitle,
   viewportTitleLayout,
@@ -58,6 +64,49 @@ function withTitle(title: ViewportTitle): ModelState {
 describe("viewport title types", () => {
   const base = run(placed, () => true);
   const usualLines = wideLines(base);
+
+  it("keeps the title and its pick area inside the sheet when a fitted plan's empty margin extends past the left edge", () => {
+    const model = run([
+      placed[0]!,
+      {
+        type: "add_architecture", levelId: "L1", openings: [], rooms: [], casework: [],
+        walls: [{ wallId: "w", start: { x: 0, y: 0 }, end: { x: 15000, y: 4800 }, heightMm: 3000, thicknessMm: 150 }],
+      },
+      { type: "create_view", viewId: "v-1", name: "Assembly plan", viewType: "floor_plan", props: { level: "Level 1", scale: 24 } },
+      placed[2]!,
+      { type: "place_viewport", viewportId: "vp-1", sheetId: "sh-1", viewId: "v-1", center: { x: 400, y: 250 } },
+    ], () => true);
+    const vp = model.elements["vp-1"];
+    const sheet = model.elements["sh-1"];
+    const view = model.elements["v-1"];
+    if (vp?.kind !== "viewport" || view?.kind !== "view" || sheet?.kind !== "sheet") throw new Error("Missing placed view");
+    const frame = frameForViewport(model, vp, view);
+    const left = frame.center.x - frame.size.x / 2;
+    // A 625 mm wall fits. The extra 127 mm on both ends of the fitted crop does not.
+    expect(left).toBeCloseTo(-39.5);
+    expect(sheetViewportOverhangs(model, sheet.id)).toHaveLength(1);
+    const layout = viewportTitleLayout(frame, vp, view.name, false);
+    const edge = sheetDrawingArea(sheet).min.x;
+    expect(layout.left).toBeCloseTo(edge);
+    expect(layout.titleOffsetMm).toEqual({ x: edge - left, y: 0 });
+    expect(layout.hitRect.x).toBeGreaterThan(12.7);
+    expect(viewTitleBubbleCenter(frame)).toEqual(viewportTitleLayout(frame, vp, view.name, true).bubbleCenter);
+    const scene = buildSheetSceneFor(model, sheet.id, { projectName: "P" });
+    expect(scene.primitives).toContainEqual(expect.objectContaining({
+      kind: "text", text: "1  ASSEMBLY PLAN", at: { x: layout.textX, y: layout.titleY },
+    }));
+    expect(layout.northArrowCenter.x).toBeCloseTo(layout.ruleEndX + 14);
+    expect(scene.primitives.some(p => p.kind === "text" && p.text === "N" && p.at.x === layout.northArrowCenter.x)).toBe(true);
+
+    // Explicit offsets stay relative to the actual frame, including after a manual move.
+    const moved = viewportTitleLayout(frame, { titleOffsetMm: { x: 100, y: -9 }, northArrowOffsetMm: { x: 3, y: 5 } }, view.name, false);
+    expect(moved.titleOffsetMm).toEqual({ x: 100, y: -9 });
+    expect(moved.left).toBeCloseTo(left + 100);
+    expect(moved.titleY).toBeCloseTo(layout.titleY - 9);
+    expect(moved.northArrowCenter.x).toBeCloseTo(moved.ruleEndX + 14 + 3);
+    expect(moved.northArrowCenter.y).toBeCloseTo(moved.titleY + 7 + 5);
+    expect(viewportTitleLayout(frame, { titleOffsetMm: { x: 0, y: 0 } }, view.name, false).left).toBeCloseTo(left);
+  });
 
   it("prints the usual title until one is chosen", () => {
     const open = sheetTexts(base);
@@ -258,5 +307,45 @@ describe("viewport title types", () => {
     const noTitleLayout = layoutSheet(noTitleRes.model, "sh-b", { mode: "pack", fitScales: true });
     expect(noTitleLayout.moves[0]?.scale).toBeUndefined();
     expect(noTitleLayout.unplaced).toEqual([]);
+  });
+});
+
+describe("on-paper viewport annotations", () => {
+  const plan = (id: string, y: number): Command[] => [
+    { type: "create_view", viewId: id, name: id, viewType: "floor_plan", crop: { min: { x: 0, y: 0 }, max: { x: 9600, y: 4800 } }, props: { level: "Level 1", scale: 48, cropView: true } },
+    { type: "place_viewport", viewportId: "vp-" + id, viewId: id, sheetId: "sh-1", center: { x: 300, y }, scale: 48 },
+  ];
+  const pair = [placed[0]!, placed[2]!, ...plan("upper", 150), ...plan("lower", 255)];
+  const hideArrow: Command = { type: "set_viewport_north_arrow", viewportId: "vp-upper", show: false };
+  const hideTitle: Command = { type: "set_viewport_title", viewportId: "vp-upper", title: "none" };
+
+  it("reports one overlap for a 5 mm gap, including the title or arrow alone", () => {
+    for (const extra of [[], [hideTitle], [hideArrow]]) {
+      const model = run([...pair, ...extra], () => true);
+      expect(sheetViewportOverlaps(model, "sh-1")).toMatchObject([{ viewportIds: ["vp-upper", "vp-lower"] }]);
+    }
+    expect(sheetViewportOverlaps(run([...pair, hideTitle, hideArrow], () => true), "sh-1")).toEqual([]);
+  });
+
+  it("counts shared paper once when moved annotations overlap their frame", () => {
+    const frame = { min: { x: 0, y: 0 }, max: { x: 10, y: 10 } };
+    const title = { min: { x: 5, y: 8 }, max: { x: 15, y: 12 } };
+    const other = { min: { x: 0, y: 0 }, max: { x: 15, y: 12 } };
+    // 100 + 40 minus the 5 x 2 shared region. The first marker stays on the frame.
+    expect(printedIntersection([frame, title], [other])).toEqual({ ...frame, areaMm2: 130 });
+    expect(printedIntersection([other], [title, frame])).toEqual({ ...title, areaMm2: 130 });
+  });
+
+  it("checks moved titles and arrows against the border without filling the gap to the frame", () => {
+    const moved: Command = { type: "set_viewport_title", viewportId: "vp-upper", titleOffsetMm: { x: 0, y: 440 } };
+    const model = run([...pair, hideArrow, moved], () => true);
+    expect(sheetViewportOverhangs(model, "sh-1")).toMatchObject([{ viewportId: "vp-upper", message: expect.stringContaining("Move the title inside") }]);
+    expect(sheetViewportOverlaps(model, "sh-1")).toEqual([]);
+    const arrow = run([...pair, hideTitle, { type: "set_viewport_north_arrow", viewportId: "vp-upper", offsetMm: { x: -400, y: 0 } }], () => true);
+    expect(sheetViewportOverhangs(arrow, "sh-1")).toMatchObject([{ viewportId: "vp-upper", message: expect.stringContaining("Move the north arrow inside") }]);
+    expect(sheetViewportOverlaps(arrow, "sh-1")).toEqual([]);
+    const marker = (m: ModelState) => sheetProof(m, "sh-1").findings.find(f => f.kind === "viewport_overhang")?.at;
+    expect(marker(model)).toEqual({ x: 260, y: 649 });
+    expect(marker(arrow)).toEqual({ x: -66, y: 212 });
   });
 });

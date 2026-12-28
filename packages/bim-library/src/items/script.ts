@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { isRegistryIdShape, readAuthorRef, type AuthorRef } from "@permitzip/bim-kernel";
-import { KIND_IDS, UNIT_CODES } from "@permitzip/bim-units";
+import { CONTENT_DIGEST_RE, isRegistryIdShape, readAuthorRef, type AuthorRef } from "@permitzip/bim-kernel";
+import { KIND_IDS, UNIT_CODES, unitAllowed } from "@permitzip/bim-units";
 import { itemBase, semver, spdxExpression, text } from "../item-base";
 
 /**
@@ -41,6 +41,9 @@ const quantityParameter = z.object({
   default: z.number().finite().optional(),
   min: z.number().finite().optional(),
   max: z.number().finite().optional(),
+}).refine(({ kind, unit }) => unitAllowed(kind, unit), {
+  path: ["unit"],
+  error: "Choose a display unit that matches the quantity kind",
 });
 
 export const scriptParameterSchema = z.discriminatedUnion("type", [
@@ -53,6 +56,20 @@ export const scriptParameterSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("part_type"), label, description: z.string().max(400).optional(), category: registryId.optional() }),
 ]);
 export type ScriptParameter = z.infer<typeof scriptParameterSchema>;
+
+const variantId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+const variantPin = z.object({ lineageId: variantId, versionId: variantId, revision: z.number().int().nonnegative().safe() }).strict();
+const orderedVariants = z.object({
+  base: variantPin,
+  order: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(12),
+  selected: z.array(variantId).max(12),
+}).strict();
+const compareToBase = z.object({
+  base: variantPin,
+  options: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(6),
+  elementIds: z.array(text(200)).min(1).max(500),
+  interfaces: z.array(z.object({ id: variantId, label: text(120), elementIds: z.array(text(200)).min(1).max(500) }).strict()).max(12).optional(),
+}).strict();
 
 /**
  * What a script reads of the model. Hosts serialise only this slice; a read
@@ -84,6 +101,70 @@ export const scriptReadsSchema = z
     footprint: z.boolean().optional(),
     /** Linked IFC/architectural reference geometry (`ctx.model.linkedWalls`, `linkedOpenings`, `linkedSpaces`, `linkedElements`, `snapToLinkedWall`). */
     linked: z.boolean().optional(),
+    /**
+     * Pins a working copy's read of Main's linked models to this complete revision set, for a report or an edit.
+     * Optional: `linked` alone reads them as registered, and the preview names the revisions it read.
+     * A revision is the host's: a tagged content digest, or the 64 hex digits hosted models have used.
+     */
+    linkedRevisions: z.array(z.string().refine((v) => /^[a-f0-9]{64}$/.test(v) || CONTENT_DIGEST_RE.test(v), "isn't a linked model revision (copy it from ctx.model.linkedModels() or a preview's linked_revisions)")).min(1).max(8).optional(),
+    /** Hosted model pull requests. true lists visible summaries. A UUID requests one full discussion. */
+    pullRequests: z.union([z.literal(true), z.string().uuid()]).optional(),
+    /**
+     * Questions and replies on the model's other branches (`branches.questions`): true for Main and the
+     * newest open branches, or the branches to read by id or name ("main" for Main).
+     */
+    branchQuestions: z.union([z.literal(true), z.array(text(80)).min(1).max(20)]).optional(),
+    /** Only saved pins. The authenticated host supplies the model family. */
+    orderedVariants: orderedVariants.optional(),
+    /**
+     * Options against the saved base they were branched from (`branches.compareToBase`, #2353): saved pins
+     * on Main or a branch, the element ids to review and optional named interface groups. The host reads
+     * each branch as the caller; the authenticated host supplies the model family.
+     */
+    compareToBase: compareToBase.optional(),
+    /** Vertical mesh samples at explicit world XY points in mm. The host samples before the script runs. */
+    linkedPoints: z.array(z.object({ xMm: z.number().finite(), yMm: z.number().finite() }).strict()).min(1).max(32).optional(),
+    /**
+     * Linked point clouds (#2272): `true` reads every cloud the host links to the model, or name them by link id.
+     * The host checks each file against its digest and sends a bounded sample (`building.scanSlice`, `fitWalls`).
+     */
+    pointClouds: z.union([z.literal(true), z.array(z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, "a point cloud link id such as site-scan")).min(1).max(8)]).optional(),
+    /**
+     * History for `ctx.edit({ type: "undo", revision })` (#1335): a revision number reads this
+     * branch's history from that revision on; `true` reads its recent history (the last 100 saves).
+     * The host reads it on the script's branch; the slice also holds every element it touched.
+     */
+    issuedAgain: z.literal(true).optional(),
+    undo: z.union([z.number().int().min(1), z.literal(true)]).optional(),
+    /**
+     * The quantity change between two saved versions of this model (`cost.versionDelta`, #2274): each a
+     * version id or its exact name from the Versions panel, earlier first. The host reads it before the
+     * script runs, from the model's history; quantities only, never a price.
+     */
+    versionDelta: z.object({
+      from: text(100),
+      to: text(100),
+      /** Every measure, not only each class's primary one. */
+      all: z.boolean().optional(),
+      /** Group by this classification system's codes. */
+      system: text(100).optional(),
+    }).strict().optional(),
+    /**
+     * Which construction stage some elements were in at saved revisions of this model (`schedule.stageAt`, #2350):
+     * the element ids (the first 40 are read; the rest are reported as not assessed) and each revision as a saved
+     * version's id or exact name from the Versions panel, or a revision number. The host reads them before the
+     * script runs, from the model's history; it never restores a version.
+     */
+    stageAt: z.object({
+      ids: z.array(text(200)).min(1).max(1000),
+      at: z.array(z.union([text(100), z.number().int().min(0)])).min(1).max(10),
+    }).strict().optional(),
+    /**
+     * Draft from the shared view only: the host leaves every private note out
+     * of what the script reads, as an outside reader would see the model, even
+     * when the person running it may read them.
+     */
+    sharedOnly: z.boolean().optional(),
   })
   .strict();
 export type ScriptReads = z.infer<typeof scriptReadsSchema>;
@@ -187,33 +268,112 @@ export function scriptSourceFindings(source: string): ScriptSourceFinding[] {
   return out.sort((a, b) => a.line - b.line);
 }
 
+/** Code for source diagnostics, preserving all offsets and newlines. Comments become
+ * whitespace. A string or regexp keeps its opening delimiter, not its contents. */
+export function scriptCodeAtSourceOffsets(source: string): string {
+  return stripCommentsAndStrings(source, true);
+}
+
+/** A diagnostic that reads annotations needs real line comments and static
+ * strings, with their source offsets. Keep expressions in template strings
+ * visible only in this mode. The runner's export scan still masks them. */
+export function scriptSourceParts(source: string): {
+  readonly code: string;
+  readonly lineComments: ReadonlyMap<number, string>;
+  readonly strings: ReadonlyMap<number, string>;
+} {
+  const parts = { lineComments: new Map<number, string>(), strings: new Map<number, string>() };
+  const code = stripCommentsAndStrings(source, true, parts);
+  return { code, ...parts };
+}
+
+/** Locate both keywords without confusing a label or a comment with code.
+ * The checker and runner use these same offsets so a comment or line break
+ * between the tokens neither breaks binding nor moves later diagnostics. */
+export function scriptDefaultExport(source: string): { readonly exportAt: number; readonly defaultAt: number; readonly definesScript: boolean } | null {
+  const code = scriptCodeAtSourceOffsets(source);
+  const match = /(?:^|;)[ \t]*export\s+default\b/m.exec(code);
+  if (!match) return null;
+  const end = match.index + match[0].length;
+  return {
+    exportAt: match.index + match[0].indexOf("export"),
+    defaultAt: end - "default".length,
+    definesScript: /^\s*defineScript\s*\(/.test(code.slice(end)),
+  };
+}
+
+/** In the export scan, skip a regexp literal where an expression can start.
+ * A slash after an ordinary operand is division. Never scan past the line. */
+function patternEnd(source: string, slash: number, previous: number): number {
+  if (previous >= 0 && !"=([{,:;!?&|~^%*<>".includes(source.charAt(previous))
+    && !/\breturn$/.test(source.slice(Math.max(0, previous - 6), previous + 1))) return slash;
+  let inClass = false;
+  for (let i = slash + 1; i < source.length; i++) {
+    const c = source[i];
+    if (c === "\n" || c === "\r") return i;
+    if (c === "\\" && source[i + 1] !== "\n" && source[i + 1] !== "\r") i++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return i + 1;
+  }
+  // Leave malformed literals to syntax checking without rescanning their contents.
+  return source.length;
+}
+
 /** Source with comments and string bodies blanked, so a word inside a label never trips a rule (an import's module name is read from the raw text). Newlines stay, so lines keep their numbers. */
-function stripCommentsAndStrings(source: string): string {
+function stripCommentsAndStrings(source: string, keepOffsets = false, parts?: { lineComments: Map<number, string>; strings: Map<number, string> }): string {
+  const templates: number[] = []; // unmatched braces inside each nested template expression
   let out = "";
   let i = 0;
+  let previous = -1;
   const skip = (to: number) => {
-    for (; i < to && i < source.length; i++) if (source[i] === "\n") out += "\n";
+    for (; i < to && i < source.length; i++) if (!keepOffsets && source[i] === "\n") out += "\n";
   };
   while (i < source.length) {
+    const start = i;
     const c = source[i];
     const next = source[i + 1];
     if (c === "/" && next === "/") {
       while (i < source.length && source[i] !== "\n") i++;
+      parts?.lineComments.set(start, source.slice(start, i));
     } else if (c === "/" && next === "*") {
       const end = source.indexOf("*/", i + 2);
       skip(end < 0 ? source.length : end + 2);
-    } else if (c === '"' || c === "'" || c === "`") {
-      const quote = c;
-      out += " ";
+    } else if (c === '"' || c === "'" || c === "`" || (c === "}" && templates.at(-1) === 0)) {
+      const continuation = c === "}";
+      if (continuation) templates.pop();
+      const quote = continuation ? "`" : c;
+      if (!keepOffsets) out += " ";
       i++;
       while (i < source.length && source[i] !== quote) {
-        if (source[i] === "\n") out += "\n";
+        if (parts && quote === "`" && source[i] === "$" && source[i + 1] === "{") {
+          templates.push(0);
+          i++;
+          break;
+        }
+        if (!keepOffsets && source[i] === "\n") out += "\n";
         i += source[i] === "\\" ? 2 : 1;
       }
+      if (!continuation && source[i] === quote) parts?.strings.set(start, source.slice(start + 1, i));
       i++;
+      previous = i - 1;
     } else {
-      out += c;
-      i++;
+      const depth = templates.at(-1);
+      if (depth !== undefined && (c === "{" || c === "}")) templates[templates.length - 1] = depth + (c === "{" ? 1 : -1);
+      if (keepOffsets && c === "/") i = patternEnd(source, i, previous);
+      if (i === start) {
+        if (keepOffsets && !/\s/.test(c ?? "")) previous = i;
+        out += c;
+        i++;
+        continue;
+      }
+      previous = i - 1;
+    }
+    if (keepOffsets) {
+      // Comments count as whitespace. A literal is still a value: default "x"
+      // followed by a separate defineScript call must fail the shape check.
+      const blank = source.slice(start, i).replace(/[^\n]/g, " ");
+      out += (c === "/" && (next === "/" || next === "*")) || (parts && c === "}") ? blank : c + blank.slice(1);
     }
   }
   return out;

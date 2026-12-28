@@ -1,10 +1,13 @@
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { DEFAULT_SETTINGS, executeCommand, type ModelState } from "@permitzip/bim-kernel";
 import { RUNNER_CONTRACT } from "@permitzip/bim-script";
 import { ContainerScriptRunner } from "@permitzip/bim-script-runner/container";
 import { CONTAINER_RUNS_WHERE, createLocalHost, LOCAL_RUNS_WHERE, type LocalHost, type LocalHostOptions } from "./local/host";
+import { bringsHere, localFigures } from "./local/figures";
 import { installLocalOptInAddOns } from "./local/opt-in";
+import { devServerLinkedSurfaces } from "./local/linked-surfaces";
 import { remoteModelServer, startInMemoryModelServer, type LocalModelServer } from "./local/model-server";
+import { starterModel } from "./local/starter-model";
+import { renderServiceRenderer } from "./render/service";
 import { LOCAL_SCHEMAS } from "./schemas";
 import { createBimToolServer, familySlug, TOOL_FAMILIES, type BimToolPack } from "./server";
 import { serveHttp, serveStdio } from "./transports";
@@ -20,6 +23,8 @@ import { serveHttp, serveStdio } from "./transports";
  *   mutinybim-mcp --read-only                      reads and previews only
  *   mutinybim-mcp --no-scripts                     scripts refused
  *   mutinybim-mcp --runner container               each script in a fresh sealed Docker container (no network)
+ *   MUTINYBIM_RENDER_SECRET=… mutinybim-mcp --render-url http://127.0.0.1:3200
+ *                                                  presentation renders on a render machine (its secret from the environment)
  *   mutinybim-mcp --packs drafting,electrical       [DEPRECATED] the core plus those legacy tool families from the start
  *   mutinybim-mcp --packs all --files ./mutinybim-files
  *                                                  [DEPRECATED] the core plus every legacy add-on tool family; prefer @permitzip/bim-script
@@ -46,10 +51,12 @@ export interface CliOptions {
   readonly packs: "none" | "all" | readonly string[];
   /** Where printed sheets, issued sets and saved pictures are written. */
   readonly files: string;
+  /** A render machine for presentation renders (its secret: MUTINYBIM_RENDER_SECRET); null renders on this computer. */
+  readonly renderUrl: string | null;
 }
 
 export const USAGE =
-  "usage: mutinybim-mcp [--http [--port 3333] [--host 127.0.0.1]] [--model-server ws://host:port/sync] [--model <id> ...] [--approve ask|auto] [--read-only] [--no-scripts] [--runner local|container [--runner-image <tag>]] [--packs none|all|<family,…>] [--files <dir>]";
+  "usage: mutinybim-mcp [--http [--port 3333] [--host 127.0.0.1]] [--model-server ws://host:port/sync] [--model <id> ...] [--approve ask|auto] [--read-only] [--no-scripts] [--runner local|container [--runner-image <tag>]] [--packs none|all|<family,…>] [--files <dir>] [--render-url <url>]";
 
 export function parseArgs(argv: readonly string[]): CliOptions | { readonly error: string } {
   let transport: CliOptions["transport"] = "stdio";
@@ -64,6 +71,7 @@ export function parseArgs(argv: readonly string[]): CliOptions | { readonly erro
   let runnerImage: string | null = null;
   let packs: CliOptions["packs"] = "none";
   let files = "mutinybim-files";
+  let renderUrl: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
@@ -99,6 +107,7 @@ export function parseArgs(argv: readonly string[]): CliOptions | { readonly erro
           packs = names.map((n) => familySlug(n) ?? n);
         }
       } else if (arg === "--files") files = value();
+      else if (arg === "--render-url") renderUrl = value();
       else return { error: `Unknown option ${arg}. ${USAGE}` };
     } catch (err) {
       return { error: `${err instanceof Error ? err.message : String(err)} ${USAGE}` };
@@ -106,16 +115,10 @@ export function parseArgs(argv: readonly string[]): CliOptions | { readonly erro
   }
   if (!Number.isInteger(port) || port < 0 || port > 65535) return { error: `--port is a port number. ${USAGE}` };
   if (runnerImage !== null && runner !== "container") return { error: `--runner-image needs --runner container. ${USAGE}` };
-  return { transport, port, host, modelServer, models: models.length > 0 ? models : ["demo"], approve, readOnly, scripts, runner, runnerImage, packs, files };
+  return { transport, port, host, modelServer, models: models.length > 0 ? models : ["demo"], approve, readOnly, scripts, runner, runnerImage, packs, files, renderUrl };
 }
 
-/** An empty model with one level, so a first script has somewhere to put things. */
-export function starterModel(modelId: string): ModelState {
-  const empty: ModelState = { modelId, revision: 0 as ModelState["revision"], elements: {}, connections: [], settings: DEFAULT_SETTINGS };
-  const made = executeCommand(empty, { type: "create_level", levelId: "level-1", name: "Level 1", elevationMm: 0 });
-  if (!made.ok) throw new Error(`The starter model couldn't be made: ${made.error.message}`);
-  return { ...made.model, revision: 0 as ModelState["revision"] };
-}
+export { starterModel };
 
 export interface CliScriptRunner {
   /** The runner for the host; undefined keeps the host's local process runner. */
@@ -158,6 +161,18 @@ export interface CliTransportOverrides {
   readonly serveStdio?: typeof serveStdio;
 }
 
+/**
+ * Where a script's linked IFC reads come from: the launcher's own links, else the local dev server's (the files a
+ * person linked in its editor) when the model server is on this computer, else none. The in-memory server this
+ * command starts has nowhere to register a link, so it can say there are none; a launcher that gave its own server
+ * without links hasn't said so.
+ */
+export function cliLinkedSurfaces(options: Pick<CliOptions, "modelServer">, given?: GivenModelServer): LocalHostOptions["linkedSurfaces"] {
+  if (given) return given.linkedSurfaces;
+  if (options.modelServer) return devServerLinkedSurfaces(options.modelServer);
+  return async () => ({ sources: [], note: null, registrationEmpty: true });
+}
+
 export async function startCli(
   options: CliOptions,
   repoRoot: string,
@@ -187,13 +202,19 @@ async function serveLocal(
 ): Promise<Started> {
   // The kernel carries no trade: duct, pipe and wire are first-party add-ons, installed before any model is decided.
   installFirstPartyAddOns();
-  const server = given ? given.server : options.modelServer ? remoteModelServer(options.modelServer, options.models) : startInMemoryModelServer();
+  const figures = await localFigures();
+  const server = given ? given.server : options.modelServer ? remoteModelServer(options.modelServer, options.models) : startInMemoryModelServer({ bringFiles: bringsHere(figures) });
   if (!given && !options.modelServer) for (const id of options.models) await server.seed(starterModel(id));
   const scriptRunner = cliScriptRunner(options);
+  // The secret comes from the environment, never the command line (which other users of the computer can read).
+  const renderer = options.renderUrl ? renderServiceRenderer({ url: options.renderUrl, secret: process.env.MUTINYBIM_RENDER_SECRET ?? "", log: (line) => process.stderr.write(`[mutinybim-mcp] ${line}\n`) }) : undefined;
+  const linkedSurfaces = cliLinkedSurfaces(options, given);
   const host = createLocalHost({
     server, repoRoot, approve: options.approve, readOnly: options.readOnly, scripts: options.scripts,
-    ...(given?.linkedSurfaces ? { linkedSurfaces: given.linkedSurfaces } : {}),
+    figures,
+    ...(linkedSurfaces ? { linkedSurfaces } : {}),
     ...(scriptRunner.runner ? { runner: scriptRunner.runner } : {}),
+    ...(renderer ? { renderer } : {}),
   });
   const where = given ? given.where : options.modelServer ? `the model server at ${redactAddress(options.modelServer)}` : "an in-memory model server (nothing is kept after it stops)";
   const instructions =
@@ -218,9 +239,9 @@ async function serveLocal(
     const startStdio = transportsOverride?.serveStdio ?? serveStdio;
     const mcp = await startStdio(() => make());
     log(`serving on stdio; models ${options.models.join(", ")} on ${where}`);
-    return { server, close: async () => { await mcp.close(); await server.close(); } };
+    return { server, close: async () => { host.dispose(); await mcp.close(); await server.close(); } };
   }
   const http = await serveHttp(make, { port: options.port, host: options.host, families: TOOL_FAMILIES });
   log(`serving streamable HTTP at ${http.url}; models ${options.models.join(", ")} on ${where}`);
-  return { server, url: http.url, close: async () => { await http.close(); await server.close(); } };
+  return { server, url: http.url, close: async () => { host.dispose(); await http.close(); await server.close(); } };
 }

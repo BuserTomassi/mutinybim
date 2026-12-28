@@ -1,20 +1,27 @@
-import { disciplineLabel, listDisciplines } from '@permitzip/bim-kernel'
+import { disciplineOnDrawings, listDisciplines, suggestSheetDiscipline } from '@permitzip/bim-kernel'
 
 /** Select value for a sheet with no discipline. The kernel stores that as an absent field (`null` on edit). */
 export const SHEET_DISCIPLINE_NONE = '__none__'
 
 /**
  * The word a view or sheet discipline shows in the browser.
- * Architecture and structure keep the headings the sidebar already uses;
- * every registered discipline uses its registry label (`disciplineLabel`),
- * and an id this model does not know is read from its own words.
+ * A drawing index prints the same words (`disciplineOnDrawings`), and an id
+ * this model does not know is read from its own words.
  */
 export function disciplineDisplayLabel(raw: string | undefined): string {
   const d = raw?.trim().toLowerCase()
   if (!d) return 'Coordination / All'
-  if (d === 'architecture' || d === 'architectural') return 'Architectural'
-  if (d === 'structure') return 'Structural'
-  return disciplineLabel(d)
+  return disciplineOnDrawings(d)
+}
+
+/** In By discipline, only a matching display heading and one named child opt into nesting. */
+export function viewSubfolder(discipline: string | undefined, group: string | undefined): string | undefined {
+  const label = group?.trim()
+  if (!discipline?.trim() || !label?.includes(' / ')) return
+  const prefix = disciplineDisplayLabel(discipline) + ' / '
+  if (!label.startsWith(prefix)) return
+  const child = label.slice(prefix.length).trim()
+  return child && !child.includes(' / ') ? child : undefined
 }
 
 /**
@@ -30,28 +37,7 @@ export function sheetGroupLabel(group: string | undefined, discipline: string | 
   return disciplineDisplayLabel(d)
 }
 
-/**
- * Discipline a sheet number suggests, from each registered discipline's
- * `sheetPrefixes`. The longest prefix wins, so ED stays with the discipline
- * that owns ED when another owns E. Null when no registered prefix matches.
- */
-export function suggestSheetDiscipline(number: string): string | null {
-  const letters = number.trim().toUpperCase().match(/^[A-Z]+/)?.[0]
-  if (!letters) return null
-  let bestLength = 0
-  let bestId: string | null = null
-  for (const row of listDisciplines()) {
-    for (const raw of row.sheetPrefixes ?? []) {
-      const prefix = raw.trim().toUpperCase()
-      if (!prefix || prefix.length <= bestLength) continue
-      if (letters === prefix || letters.startsWith(prefix)) {
-        bestLength = prefix.length
-        bestId = row.id
-      }
-    }
-  }
-  return bestId
-}
+export { suggestSheetDiscipline }
 
 export interface SheetDisciplineChoice {
   readonly value: string

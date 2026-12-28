@@ -1,3 +1,4 @@
+import { signedPolygonArea } from "../placement/area-pieces";
 import type { Vec2 } from "../types";
 
 /**
@@ -7,15 +8,13 @@ import type { Vec2 } from "../types";
 
 const EPS = 1e-6;
 
-/** Signed area (positive for CCW, negative for CW). */
-export function signedPolygonArea(poly: readonly Vec2[]): number {
-  let area = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
-    area += a.x * b.y - b.x * a.y;
-  }
-  return area / 2;
+export { signedPolygonArea };
+
+/** A ring's corner at an index inside it. A damaged outline stops here, since leaving a corner out would clip to the wrong shape. */
+function cornerAt(ring: readonly Vec2[], i: number): Vec2 {
+  const corner = ring[i];
+  if (!corner) throw new Error("An outline is missing one of its corners.");
+  return corner;
 }
 
 /** Axis-aligned bounding box of a polygon, or null when empty. */
@@ -25,7 +24,8 @@ export function polygonBounds(poly: readonly Vec2[]): { readonly min: Vec2; read
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const p of poly) {
+  for (let i = 0; i < poly.length; i++) {
+    const p = cornerAt(poly, i);
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
@@ -37,19 +37,23 @@ export function polygonBounds(poly: readonly Vec2[]): { readonly min: Vec2; read
 /** Remove consecutive duplicate vertices and collinear redundant vertices from a closed polygon. */
 export function cleanPolygon(poly: readonly Vec2[], eps = 0.5): Vec2[] {
   const dedup: Vec2[] = [];
-  for (const p of poly) {
+  for (let i = 0; i < poly.length; i++) {
+    const p = cornerAt(poly, i);
     const prev = dedup[dedup.length - 1];
     if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > eps) dedup.push(p);
   }
-  while (dedup.length > 1 && Math.hypot(dedup[0]!.x - dedup[dedup.length - 1]!.x, dedup[0]!.y - dedup[dedup.length - 1]!.y) <= eps) {
+  const first = dedup[0];
+  let last = dedup[dedup.length - 1];
+  while (dedup.length > 1 && first && last && Math.hypot(first.x - last.x, first.y - last.y) <= eps) {
     dedup.pop();
+    last = dedup[dedup.length - 1];
   }
   if (dedup.length < 3) return dedup;
   const out: Vec2[] = [];
   for (let i = 0; i < dedup.length; i++) {
-    const a = dedup[(i - 1 + dedup.length) % dedup.length]!;
-    const b = dedup[i]!;
-    const c = dedup[(i + 1) % dedup.length]!;
+    const a = cornerAt(dedup, (i - 1 + dedup.length) % dedup.length);
+    const b = cornerAt(dedup, i);
+    const c = cornerAt(dedup, (i + 1) % dedup.length);
     const abx = b.x - a.x;
     const aby = b.y - a.y;
     const bcx = c.x - b.x;
@@ -96,18 +100,22 @@ function pointToSegmentDistSq(p: Vec2, a: Vec2, b: Vec2): number {
 /** Point-in-polygon test (even-odd rule, inclusive of boundary within `boundaryTol`). */
 export function pointInPolygon(p: Vec2, poly: readonly Vec2[], boundaryTol = 1e-3): boolean {
   if (poly.length < 3) return false;
+  let a = cornerAt(poly, poly.length - 1);
   const tolSq = boundaryTol * boundaryTol;
   let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[j]!;
-    const b = poly[i]!;
-    if (pointToSegmentDistSq(p, a, b) <= tolSq) return true;
+  let boundary = false;
+  for (let i = 0; i < poly.length; i++) {
+    const b = cornerAt(poly, i);
+    // A point on an early edge does not make a damaged ring valid. Keep checking the remaining corners.
+    if (boundary) continue;
+    if (pointToSegmentDistSq(p, a, b) <= tolSq) boundary = true;
     if (a.y > p.y !== b.y > p.y) {
       const xHit = ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x;
       if (p.x < xHit) inside = !inside;
     }
+    a = b;
   }
-  return inside;
+  return boundary || inside;
 }
 
 /**
@@ -122,9 +130,11 @@ export function clipSegmentToPolygon(a: Vec2, b: Vec2, poly: readonly Vec2[]): A
   if (segLen < EPS) return pointInPolygon(a, poly) ? [[a, b]] : [];
 
   const ts: number[] = [0, 1];
+  let corner = cornerAt(poly, poly.length - 1);
   for (let i = 0; i < poly.length; i++) {
-    const c = poly[i]!;
-    const d = poly[(i + 1) % poly.length]!;
+    const d = cornerAt(poly, i);
+    const c = corner;
+    corner = d;
     const ex = d.x - c.x;
     const ey = d.y - c.y;
     const denom = dx * ey - dy * ex;
@@ -148,16 +158,13 @@ export function clipSegmentToPolygon(a: Vec2, b: Vec2, poly: readonly Vec2[]): A
     }
   }
   ts.sort((x, y) => x - y);
-  const uniq: number[] = [ts[0]!];
-  for (let i = 1; i < ts.length; i++) {
-    if (ts[i]! - uniq[uniq.length - 1]! > 1e-5) uniq.push(ts[i]!);
-  }
 
+  // The cuts start at 0. One within 1e-5 of the last one kept is the same cut.
   const out: Array<[Vec2, Vec2]> = [];
   let runStart: number | null = null;
-  for (let i = 0; i + 1 < uniq.length; i++) {
-    const t0 = uniq[i]!;
-    const t1 = uniq[i + 1]!;
+  let t0 = 0;
+  for (const t1 of ts) {
+    if (t1 - t0 <= 1e-5) continue;
     const tm = (t0 + t1) / 2;
     const mid = { x: a.x + dx * tm, y: a.y + dy * tm };
     if (pointInPolygon(mid, poly, 1e-3)) {
@@ -169,12 +176,12 @@ export function clipSegmentToPolygon(a: Vec2, b: Vec2, poly: readonly Vec2[]): A
       ]);
       runStart = null;
     }
+    t0 = t1;
   }
   if (runStart !== null) {
-    const tEnd = uniq[uniq.length - 1]!;
     out.push([
       { x: a.x + dx * runStart, y: a.y + dy * runStart },
-      { x: a.x + dx * tEnd, y: a.y + dy * tEnd },
+      { x: a.x + dx * t0, y: a.y + dy * t0 },
     ]);
   }
   return out;
@@ -200,72 +207,81 @@ function ensureCcw(poly: readonly Vec2[]): Vec2[] {
 
 /**
  * Triangulate a simple (possibly non-convex) polygon via ear clipping.
- * Returns CCW triangles; empty if degenerate.
+ * Returns CCW triangles; empty if degenerate. Drawing outlines normally
+ * drop tiny details. A solid cap must keep the original corners to meet
+ * its side faces, even on a very thin return.
  */
-export function triangulateSimplePolygon(poly: readonly Vec2[]): Array<[Vec2, Vec2, Vec2]> {
-  const verts = ensureCcw(poly);
+export function triangulateSimplePolygon(poly: readonly Vec2[], preserveCorners = false): Array<[Vec2, Vec2, Vec2]> {
+  const verts = preserveCorners ? (signedPolygonArea(poly) < 0 ? [...poly].reverse() : poly) : ensureCcw(poly);
   if (verts.length < 3) return [];
-  const idx = verts.map((_, i) => i);
+  const ring = [...verts];
   const tris: Array<[Vec2, Vec2, Vec2]> = [];
   let guard = verts.length * verts.length + 10;
-  while (idx.length > 3 && guard-- > 0) {
+  while (ring.length > 3 && guard-- > 0) {
     let clipped = false;
-    for (let i = 0; i < idx.length; i++) {
-      const ia = idx[(i - 1 + idx.length) % idx.length]!;
-      const ib = idx[i]!;
-      const ic = idx[(i + 1) % idx.length]!;
-      const a = verts[ia]!;
-      const b = verts[ib]!;
-      const c = verts[ic]!;
+    for (let i = 0; i < ring.length; i++) {
+      const before = (i - 1 + ring.length) % ring.length;
+      const after = (i + 1) % ring.length;
+      const a = cornerAt(ring, before);
+      const b = cornerAt(ring, i);
+      const c = cornerAt(ring, after);
       if (cross2(a, b, c) <= EPS) continue;
       let containsAny = false;
-      for (let j = 0; j < idx.length; j++) {
-        const ij = idx[j]!;
-        if (ij === ia || ij === ib || ij === ic) continue;
-        if (pointInTriangle(verts[ij]!, a, b, c)) {
+      for (let j = 0; j < ring.length; j++) {
+        if (j === before || j === i || j === after) continue;
+        if (pointInTriangle(cornerAt(ring, j), a, b, c)) {
           containsAny = true;
           break;
         }
       }
       if (!containsAny) {
         tris.push([a, b, c]);
-        idx.splice(i, 1);
+        ring.splice(i, 1);
         clipped = true;
         break;
       }
     }
     if (!clipped) break;
   }
-  if (idx.length === 3) {
-    const a = verts[idx[0]!]!;
-    const b = verts[idx[1]!]!;
-    const c = verts[idx[2]!]!;
+  if (ring.length === 3) {
+    const a = cornerAt(ring, 0);
+    const b = cornerAt(ring, 1);
+    const c = cornerAt(ring, 2);
     if (cross2(a, b, c) > EPS) tris.push([a, b, c]);
   }
   return tris;
 }
 
-/** Sutherland–Hodgman clip of `subject` against a CCW convex polygon `clip`. */
-export function clipPolygonToConvex(subject: readonly Vec2[], clip: readonly Vec2[]): Vec2[] {
+/** Clip against a CCW convex polygon, optionally moving each edge inward by `inset` in drawing units. */
+export function clipPolygonToConvex(subject: readonly Vec2[], clip: readonly Vec2[], inset = 0): Vec2[] {
   let out = [...subject];
   for (let i = 0; i < clip.length; i++) {
     if (out.length === 0) break;
-    const e0 = clip[i]!;
-    const e1 = clip[(i + 1) % clip.length]!;
+    const first = cornerAt(out, 0);
+    const e0 = cornerAt(clip, i);
+    const e1 = cornerAt(clip, (i + 1) % clip.length);
+    // The cross product is signed distance times edge length.
+    const offset = inset === 0 ? 0 : inset * Math.hypot(e1.x - e0.x, e1.y - e0.y);
     const next: Vec2[] = [];
-    for (let j = 0; j < out.length; j++) {
-      const a = out[j]!;
-      const b = out[(j + 1) % out.length]!;
-      const da = cross2(e0, e1, a);
-      const db = cross2(e0, e1, b);
+    const firstDist = cross2(e0, e1, first) - offset;
+    let a = first;
+    let da = firstDist;
+    // The last step closes the ring back to its first corner.
+    for (let j = 1; j <= out.length; j++) {
+      const b = j < out.length ? cornerAt(out, j) : first;
+      const db = j < out.length ? cross2(e0, e1, b) - offset : firstDist;
       if (da >= -EPS) next.push(a);
-      if ((da >= -EPS) !== (db >= -EPS)) {
+      // Tolerance can retain a nearby endpoint even though the entire
+      // segment lies outside. Its extension alone would meet the line.
+      if ((da >= -EPS) !== (db >= -EPS) && !(da < 0 && db < 0)) {
         const denom = da - db;
         if (Math.abs(denom) > 1e-12) {
           const t = da / denom;
           next.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
         }
       }
+      a = b;
+      da = db;
     }
     out = next;
   }
@@ -295,9 +311,9 @@ export function decomposePolygonConvex(poly: readonly Vec2[]): ConvexClipPiece[]
   // Fast path: already convex!
   let convex = true;
   for (let i = 0; i < ccw.length; i++) {
-    const a = ccw[i]!;
-    const b = ccw[(i + 1) % ccw.length]!;
-    const c = ccw[(i + 2) % ccw.length]!;
+    const a = cornerAt(ccw, i);
+    const b = cornerAt(ccw, (i + 1) % ccw.length);
+    const c = cornerAt(ccw, (i + 2) % ccw.length);
     if (cross2(a, b, c) < -EPS) {
       convex = false;
       break;
@@ -308,8 +324,10 @@ export function decomposePolygonConvex(poly: readonly Vec2[]): ConvexClipPiece[]
   }
 
   const outerEdges = new Set<string>();
-  for (let i = 0; i < ccw.length; i++) {
-    outerEdges.add(edgeKey(ccw[i]!, ccw[(i + 1) % ccw.length]!));
+  let from = ccw[ccw.length - 1];
+  for (const to of ccw) {
+    if (from) outerEdges.add(edgeKey(from, to));
+    from = to;
   }
   const tris = triangulateSimplePolygon(ccw);
   return tris.map((tri) => ({
@@ -331,18 +349,22 @@ export function clipPolygonToPieces(subject: readonly Vec2[], pieces: readonly C
     const n = piece.vertices.length;
     for (let i = 0; i < n; i++) {
       if (out.length === 0) break;
-      const e0 = piece.vertices[i]!;
-      const e1 = piece.vertices[(i + 1) % n]!;
+      const e0 = cornerAt(piece.vertices, i);
+      const e1 = cornerAt(piece.vertices, (i + 1) % n);
       const len = Math.hypot(e1.x - e0.x, e1.y - e0.y);
       if (len < EPS) continue;
       // Only relax internal diagonal half-planes slightly; outer crop edges stay 100% exact.
       const pad = piece.internalEdge[i] ? internalSeamPad * len : 0;
       const next: Vec2[] = [];
-      for (let j = 0; j < out.length; j++) {
-        const a = out[j]!;
-        const b = out[(j + 1) % out.length]!;
-        const da = cross2(e0, e1, a) + pad;
-        const db = cross2(e0, e1, b) + pad;
+      const count = out.length;
+      const first = cornerAt(out, 0);
+      const firstDist = cross2(e0, e1, first) + pad;
+      let a = first;
+      let da = firstDist;
+      // The last step closes the ring back to its first corner.
+      for (let j = 1; j <= count; j++) {
+        const b = j < count ? cornerAt(out, j) : first;
+        const db = j < count ? cross2(e0, e1, b) + pad : firstDist;
         if (da >= -EPS) next.push(a);
         if ((da >= -EPS) !== (db >= -EPS)) {
           const denom = da - db;
@@ -351,6 +373,8 @@ export function clipPolygonToPieces(subject: readonly Vec2[], pieces: readonly C
             next.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
           }
         }
+        a = b;
+        da = db;
       }
       out = next;
     }
@@ -359,4 +383,65 @@ export function clipPolygonToPieces(subject: readonly Vec2[], pieces: readonly C
     }
   }
   return results;
+}
+
+/**
+ * The uncovered part of a simple polygon as CCW triangles and trapezoids.
+ * Cuts may touch one another and the outline. They must not overlap or
+ * extend outside it. Return null instead of repairing ambiguous geometry.
+ * Unlike a triangulated ring with holes, this handles shared edges too.
+ */
+export function uncoveredPolygonPieces(outline: readonly Vec2[], cuts: readonly (readonly Vec2[])[]): Vec2[][] | null {
+  type Edge = { low: Vec2; high: Vec2 };
+  const starts = new Map<number, Edge[]>();
+  const stops = new Set<number>();
+  for (const ring of [outline, ...cuts]) {
+    if (ring.length < 3) return null;
+    let prev = ring.at(-1);
+    if (!prev) return null;
+    for (const point of ring) {
+      if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+      stops.add(point.y);
+      if (point.y !== prev.y) {
+        const [low, high] = point.y < prev.y ? [point, prev] : [prev, point];
+        const edges = starts.get(low.y) ?? [];
+        edges.push({ low, high });
+        starts.set(low.y, edges);
+      }
+      prev = point;
+    }
+  }
+  const pieces: Vec2[][] = [];
+  const xAt = ({ low, high }: Edge, y: number) => low.x + ((high.x - low.x) * (y - low.y)) / (high.y - low.y);
+  // Between consecutive vertex levels all edge orders are fixed. Taking
+  // alternating spans subtracts each covered interval regardless of winding.
+  let active: Edge[] = [];
+  let y0: number | undefined;
+  for (const y1 of [...stops].sort((a, b) => a - b)) {
+    if (y0 !== undefined) {
+      const bottom = y0;
+      const xs = active.map((e) => ({ lo: xAt(e, bottom), hi: xAt(e, y1) })).sort((a, b) => (a.lo + a.hi) - (b.lo + b.hi));
+      if (xs.length % 2) return null;
+      for (let i = 1; i < xs.length; i++) {
+        const l = xs[i - 1];
+        const r = xs[i];
+        if (!l || !r || l.lo > r.lo + EPS || l.hi > r.hi + EPS) return null;
+        if (i % 2 === 0) continue;
+        const piece = [{ x: l.lo, y: bottom }];
+        if (r.lo > l.lo + EPS) piece.push({ x: r.lo, y: bottom });
+        piece.push({ x: r.hi, y: y1 });
+        if (r.hi > l.hi + EPS) piece.push({ x: l.hi, y: y1 });
+        if (piece.length > 2) pieces.push(piece);
+      }
+    }
+    active = active.filter((e) => e.high.y > y1);
+    active.push(...(starts.get(y1) ?? []));
+    y0 = y1;
+  }
+  // Even-odd spans would add back overlaps or include an exterior cut.
+  // Reject either case by requiring conservation of the original area.
+  const area = Math.abs(signedPolygonArea(outline));
+  const covered = cuts.reduce((sum, ring) => sum + Math.abs(signedPolygonArea(ring)), 0);
+  const remaining = pieces.reduce((sum, ring) => sum + signedPolygonArea(ring), 0);
+  return area > EPS && Math.abs(covered + remaining - area) <= Math.max(EPS, area * 1e-10) ? pieces : null;
 }

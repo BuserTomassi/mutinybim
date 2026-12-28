@@ -1,8 +1,11 @@
 import { z } from "zod";
 import type { Primitive } from "../drawing/sheet";
+import { estimateTextWidthMm, fitTextToWidth } from "../drawing/table-blocks";
 import { defineExtensionPoint } from "../packs/contract";
-import { activePackSet } from "../packs/scope";
+import { activePackSet, withDefaultModelStatePacks, type ModelPackState } from "../packs/scope";
+import { missingAddOnWords } from "../organization/setup";
 import type { ModelState, Vec2 } from "../types";
+import { SHEET_IMAGE_MAX_URI_CHARS, readInlinePicture } from "../drawing/inline-picture";
 
 /**
  * Figures on a sheet: a live chart drawn from the model at every print, the
@@ -14,12 +17,40 @@ import type { ModelState, Vec2 } from "../types";
  * not colour.
  */
 
-export const SHEET_FIGURE_KINDS = ["chart", "image"] as const;
+export const SHEET_FIGURE_KINDS = ["chart", "image", "pdf"] as const;
 
 /** Picture formats a sheet prints (embedded as they are in the PDF). */
 export const SHEET_IMAGE_MIMES = ["image/png", "image/jpeg"] as const;
 
+export const SHEET_PDF_FEATURE = "documents:sheet_pdf";
+export const PDF_URI_LIMIT = 1_000_000;
+
+const trimFraction = z.number().finite().min(0).max(0.99);
+export const pdfCropSchema = z.object({
+  left: trimFraction, top: trimFraction, right: trimFraction, bottom: trimFraction,
+}).strict().refine(c => c.left + c.right < 1 && c.top + c.bottom < 1, "Keep part of the page visible.");
+export const FULL_PDF_PAGE = { left: 0, top: 0, right: 0, bottom: 0 } as const;
+
+/** Margins are fractions of the rotated, visible page, measured inward from each edge. */
+export const sheetPdfSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  page: z.number().int().positive(),
+  /** A portable single-page copy records its original page number separately. */
+  originalPage: z.number().int().positive().optional(),
+  fileId: z.string().trim().min(1).max(400).optional(),
+  uri: z.string().max(PDF_URI_LIMIT).regex(/^data:application\/pdf;base64,JVBERi0[A-Za-z0-9+/]+={0,2}$/, "Choose a valid PDF file."),
+  aspect: z.number().finite().positive(),
+  crop: pdfCropSchema,
+}).strict();
+export type SheetPdf = z.infer<typeof sheetPdfSchema>;
+
+export function pdfAspect(pdf: Pick<SheetPdf, "aspect" | "crop">): number {
+  const { left, top, right, bottom } = pdf.crop;
+  return pdf.aspect * (1 - left - right) / (1 - top - bottom);
+}
+
 export const sheetFigureSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("pdf"), pdf: sheetPdfSchema }).strict(),
   z
     .object({
       kind: z.literal("chart"),
@@ -36,27 +67,66 @@ export const sheetFigureSchema = z.discriminatedUnion("kind", [
       kind: z.literal("image"),
       image: z
         .object({
-          /** Where the host keeps the picture: the host's workspace file id, a file path in standalone. */
-          fileId: z.string().trim().min(1).max(400),
+          /** Where the host keeps the picture: the host's workspace file id, a file path in standalone. Absent: the picture is `uri`. */
+          fileId: z.string().trim().min(1).max(400).optional(),
+          /**
+           * The picture kept in the model (`inline-picture.ts`): a `data:image/png;base64,…` or
+           * `data:image/jpeg;base64,…` URI of at most `SHEET_IMAGE_MAX_URI_CHARS`. A script places one
+           * this way; it prints with no workspace file. Give `fileId` or `uri`, not both.
+           */
+          uri: z.string().min(1).max(SHEET_IMAGE_MAX_URI_CHARS).optional(),
           /** What it is called, for the properties panel and a picture that can't be loaded. */
           name: z.string().trim().min(1).max(200),
           mime: z.enum(SHEET_IMAGE_MIMES),
         })
-        .strict(),
+        .strict()
+        .superRefine((image, ctx) => {
+          if ((image.fileId === undefined) === (image.uri === undefined)) {
+            ctx.addIssue({ code: "custom", message: "A picture needs its workspace file (fileId) or the picture itself (uri), not both." });
+            return;
+          }
+          if (image.uri === undefined) return;
+          const read = readInlinePicture(image.uri);
+          if ("problem" in read) ctx.addIssue({ code: "custom", path: ["uri"], message: read.problem });
+          else if (read.mime !== image.mime) ctx.addIssue({ code: "custom", path: ["mime"], message: `The picture is a ${read.mime === "image/png" ? "PNG" : "JPEG"}; set mime to ${read.mime}.` });
+        }),
     })
     .strict(),
 ]);
+
+/** Whether a figure keeps its picture in the model (gated behind `SHEET_INLINE_IMAGES_FEATURE`). */
+export function figureNeedsInlineImages(figure: SheetFigureSpec | undefined): boolean {
+  return figure?.kind === "image" && figure.image.uri !== undefined;
+}
 
 export type SheetFigureSpec = z.infer<typeof sheetFigureSchema>;
 
 /** A picture placed on a sheet, in paper mm; the host supplies the bytes (screen: a URL, print: `ImageSource`). */
 export interface SheetImage {
+  /** On a traced sheet, the viewport that owns this picture, if any. */
+  readonly viewportId?: string;
   readonly itemId: string;
   readonly fileId: string;
   readonly name: string;
-  readonly mime: (typeof SHEET_IMAGE_MIMES)[number];
+  readonly mime: (typeof SHEET_IMAGE_MIMES)[number] | "application/pdf";
+  readonly pdf?: SheetPdf;
+  /** Top-left of the picture's paper-axis bounding box. */
   readonly at: Vec2;
   readonly size: Vec2;
+  /**
+   * A picture the model points at directly (a site aerial: `https://`, `/...`
+   * or a `data:image/...` URI) instead of a host workspace file. Screens show
+   * it as is; print reads its bytes from the URI.
+   */
+  readonly uri?: string;
+  /** A turned picture's paper corners (top-left, top-right, bottom-left of the picture). Absent: it fills `at`/`size` square to the paper. */
+  readonly corners?: { readonly tl: Vec2; readonly tr: Vec2; readonly bl: Vec2 };
+  /** Paper-mm polygon the picture is cut to (a plan viewport's crop). Absent: not cut. */
+  readonly clip?: readonly Vec2[];
+  /** 0.1–1. Absent: 1. A screened picture over white paper prints lighter. */
+  readonly opacity?: number;
+  /** Print and show it in greys (a halftone site aerial). */
+  readonly grayscale?: boolean;
 }
 
 /** A figure's frame from its two points, top-left and size. */
@@ -115,34 +185,26 @@ export const CHART_KIND_POINT = defineExtensionPoint<ChartKind>({
   builtins: () => [],
 });
 
-const kinds = new Map<string, ChartKind>();
-
-/** A host adds the chart kinds it offers (a host may register bim-calc's). Registering an id again replaces it. */
-export function registerChartKind(kind: ChartKind): void {
-  kinds.set(kind.id, kind);
+/**
+ * The chart kind with this id, from the add-ons in force. Pass the model when
+ * calling outside an edit or a drawing (a dialog, a tool): its own add-ons then
+ * count, not only the ones every model has.
+ */
+export function chartKind(id: string, model?: ModelPackState): ChartKind | null {
+  return chartKinds(model).find((kind) => kind.id === id) ?? null;
 }
 
-export function chartKind(id: string): ChartKind | null {
-  const host = kinds.get(id);
-  if (host) return host;
-  for (const item of activePackSet().items(CHART_KIND_POINT)) {
-    if (item.id === id) return item;
-  }
-  return null;
-}
-
-export function chartKinds(): readonly ChartKind[] {
-  const merged = new Map<string, ChartKind>();
-  for (const item of activePackSet().items(CHART_KIND_POINT)) merged.set(item.id, item);
-  for (const [id, item] of kinds) merged.set(id, item);
-  return [...merged.values()].sort((a, b) => a.label.localeCompare(b.label));
+/** Every chart kind the add-ons in force offer, by label. `model`: as for `chartKind`. */
+export function chartKinds(model?: ModelPackState): readonly ChartKind[] {
+  const read = () => [...activePackSet().items(CHART_KIND_POINT)].sort((a, b) => a.label.localeCompare(b.label));
+  return model ? withDefaultModelStatePacks(model, read) : read();
 }
 
 /** A figure's chart now, or why not. */
 export function evaluateFigure(model: ModelState, figure: Extract<SheetFigureSpec, { kind: "chart" }>): ChartData | { readonly reason: string } {
-  const kind = chartKind(figure.chart);
-  if (!kind) return { reason: `This MutinyBIM has no "${figure.chart}" chart` };
-  const data = kind.evaluate(model, figure.params ?? {});
+  const kind = chartKind(figure.chart, model);
+  if (!kind) return { reason: missingAddOnWords(model, figure.chart, "chart") };
+  const data = withDefaultModelStatePacks(model, () => kind.evaluate(model, figure.params ?? {}));
   return "reason" in data || !figure.title ? data : { ...data, title: figure.title };
 }
 
@@ -151,14 +213,6 @@ const TITLE_MM = 3;
 const LABEL_MM = 2;
 const SMALL_MM = 1.6;
 const DASHES: ReadonlyArray<readonly number[] | undefined> = [undefined, [3, 1.5], [1, 1], [4, 1.5, 1, 1.5], [6, 2]];
-
-/** Helvetica's average glyph width as a share of cap height (a fit estimate; nothing here measures fonts). */
-const GLYPH_PER_CAP = 0.62;
-const textWidth = (text: string, size: number) => text.length * size * GLYPH_PER_CAP;
-const fitText = (text: string, size: number, width: number) => {
-  const max = Math.max(1, Math.floor(width / (size * GLYPH_PER_CAP)));
-  return text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
-};
 
 /** The part of segment a→b inside the box (Liang–Barsky), or null when none of it is. */
 function clipSegment(a: Vec2, b: Vec2, x0: number, x1: number, y0: number, y1: number): [Vec2, Vec2] | null {
@@ -191,7 +245,7 @@ export function chartPrimitives(data: ChartData, min: Vec2, max: Vec2): Primitiv
   const w = max.x - min.x;
   const h = max.y - min.y;
   out.push({ kind: "rect", at: min, size: { x: w, y: h }, pen: "thin" });
-  const titleSize = Math.min(TITLE_MM, (w - 10) / Math.max(1, data.title.length * GLYPH_PER_CAP));
+  const titleSize = Math.min(TITLE_MM, (w - 10) / Math.max(1, estimateTextWidthMm(data.title, 1, true)));
   out.push({ kind: "text", at: { x: min.x + w / 2, y: min.y + TITLE_MM + 2 }, text: data.title, size: titleSize, anchor: "middle", bold: true });
   const left = min.x + LABEL_MM * 5;
   const right = max.x - 3;
@@ -235,7 +289,7 @@ export function chartPrimitives(data: ChartData, min: Vec2, max: Vec2): Primitiv
   });
   // Legend: inside the plot's top-left corner on a white backing, drawn before markers so operating points & labels stay unobstructed.
   const sample = 6;
-  const legendWidth = Math.min((right - left) * 0.6, sample + 2 + Math.max(0, ...data.series.map((s) => textWidth(s.label, SMALL_MM))) + 2);
+  const legendWidth = Math.min((right - left) * 0.6, sample + 2 + Math.max(0, ...data.series.map((s) => estimateTextWidthMm(s.label, SMALL_MM))) + 2);
   const rowH = SMALL_MM + 1.5;
   const rows = Math.max(0, Math.min(data.series.length, Math.floor((bottom - top - 4) / rowH)));
   let legendBox: { x0: number; y0: number; x1: number; y1: number } | null = null;
@@ -250,7 +304,7 @@ export function chartPrimitives(data: ChartData, min: Vec2, max: Vec2): Primitiv
       const dash = DASHES[i % DASHES.length];
       const y = ly + 1 + i * rowH + SMALL_MM / 2 + 0.5;
       out.push({ kind: "line", a: { x: lx + 1, y }, b: { x: lx + 1 + sample, y }, pen: s.emphasis ? "wide" : "thin", ...(dash ? { dash } : {}) });
-      out.push({ kind: "text", at: { x: lx + sample + 2, y: y + SMALL_MM / 2 }, text: fitText(s.label, SMALL_MM, legendWidth - sample - 3), size: SMALL_MM, anchor: "start" });
+      out.push({ kind: "text", at: { x: lx + sample + 2, y: y + SMALL_MM / 2 }, text: fitTextToWidth(s.label, SMALL_MM, legendWidth - sample - 3), size: SMALL_MM, anchor: "start" });
     });
   }
   const inside = (p: Vec2) => p.x >= data.x.min - 1e-9 && p.x <= data.x.max + 1e-9 && p.y >= data.y.min - 1e-9 && p.y <= data.y.max + 1e-9;
@@ -271,8 +325,8 @@ export function chartPrimitives(data: ChartData, min: Vec2, max: Vec2): Primitiv
       else ly = Math.min(bottom - 1.5, legendBox.y1 + SMALL_MM + 1.5);
     }
     const room = toLeft ? lx - left - 1 : right - lx - 1;
-    const label = fitText(m.label, SMALL_MM, room);
-    const lw = textWidth(label, SMALL_MM);
+    const label = fitTextToWidth(m.label, SMALL_MM, room, true);
+    const lw = estimateTextWidthMm(label, SMALL_MM, true);
     const x0 = toLeft ? lx - lw : lx;
     const x1 = toLeft ? lx : lx + lw;
     for (let attempt = 0; attempt < 12; attempt++) {
@@ -297,16 +351,29 @@ export function chartPrimitives(data: ChartData, min: Vec2, max: Vec2): Primitiv
     });
     out.push({ kind: "text", at: { x: lx, y: ly }, text: label, size: SMALL_MM, anchor: toLeft ? "end" : "start", bold: true });
   }
-  if (data.note) out.push({ kind: "text", at: { x: min.x + 2, y: max.y - 1.5 }, text: fitText(data.note, SMALL_MM * 0.8, w - 4), size: SMALL_MM * 0.8, anchor: "start", tone: "halftone" });
+  if (data.note) out.push({ kind: "text", at: { x: min.x + 2, y: max.y - 1.5 }, text: fitTextToWidth(data.note, SMALL_MM * 0.8, w - 4), size: SMALL_MM * 0.8, anchor: "start", tone: "halftone" });
   return out;
+}
+
+/** A reason broken between words, so it stays inside the frame. */
+function reasonLines(text: string, width: number): string[] {
+  const lines: string[] = [];
+  for (const word of text.split(" ")) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && estimateTextWidthMm(`${last} ${word}`, LABEL_MM) <= width) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+  }
+  return lines;
 }
 
 /** A chart figure in its frame: the chart, or a framed note saying why it can't be drawn (never a blank box). */
 export function figurePrimitives(model: ModelState, figure: Extract<SheetFigureSpec, { kind: "chart" }>, min: Vec2, max: Vec2): Primitive[] {
   const data = evaluateFigure(model, figure);
   if (!("reason" in data)) return chartPrimitives(data, min, max);
+  const lines = reasonLines(data.reason, max.x - min.x - 2 * LABEL_MM);
+  const top = (min.y + max.y) / 2 - ((lines.length - 1) / 2) * LABEL_MM * 1.5;
   return [
     { kind: "rect", at: min, size: { x: max.x - min.x, y: max.y - min.y }, pen: "thin" },
-    { kind: "text", at: { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 }, text: data.reason, size: LABEL_MM, anchor: "middle" },
+    ...lines.map((text, i): Primitive => ({ kind: "text", at: { x: (min.x + max.x) / 2, y: top + i * LABEL_MM * 1.5 }, text, size: LABEL_MM, anchor: "middle" })),
   ];
 }

@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { CONTENT_DIGEST_RE } from "../authorship/canonical";
 import { canonicalJson } from "../canonical";
 import { finish, guard, refuse, type AuthoredWrite, type ExecuteResult } from "../command-core";
 import { documentIndex } from "../commands/views";
 import { TrackedReader } from "../model";
-import { draftElements, elementOrder, elementValues, isFrozenElements } from "../store";
+import { draftElements, elementsById, elementValues, isFrozenElements } from "../store";
 import { organizationMembersOf } from "./members";
-import { phaseName, phaseOrderProblem } from "./phase-order";
+import { laterPhaseWork, laterPhaseWorkWarning, phaseName, phaseOrderProblem } from "./phase-order";
 import { isLockableCategory, LOCKABLE_CATEGORIES, nearestLockableCategory } from "../categories/locks";
 import { operatingScheduleIssues, operatingScheduleSchema, performanceCurveIssues, performanceCurveSchema } from "../performance";
 import { routingZoneRuleProblems, routingZoneRuleSchema } from "../policy/routing-zones";
@@ -23,6 +24,7 @@ import {
   TAG_LEADER_ENDS,
   TAG_STYLE_BOXES,
   TAG_STYLE_CATEGORIES,
+  TAG_STYLE_CATEGORIES_SLAB,
   TAG_STYLE_ORIENTATIONS,
   TAG_STYLE_UNITS,
   TEXT_STYLE_BACKGROUNDS,
@@ -37,6 +39,10 @@ import {
   organizationOf,
   phaseCreatedOf,
   phaseDemolishedOf,
+  GRAPHIC_FILL_MODES,
+  GRAPHIC_STYLES_FEATURE,
+  type GraphicStyleEntry,
+  type GraphicStyleSetEntry,
   type GroupEntry,
   type Organization,
   type OrganizationElementRecord,
@@ -54,17 +60,21 @@ import {
 } from "./model";
 import { MAX_TYPICAL_COPIES, arrayCopies } from "./typicals";
 import { ORG_FIELDS, organizationFieldValue } from "./fields";
-import { DOCUMENTS_PRINT_BLACK_ONLY_FEATURE, ORGANIZATION_ELEMENT_LOCKS_FEATURE, TAGS_MASK_LEADER_FEATURE, TAGS_SLOPE_ARROW_FEATURE, TAG_STYLE_ARROWS, TAG_STYLE_CATEGORIES_B16, TYPICALS_MIRROR_FEATURE, type TypicalCopy, type TypicalSpec } from "./model";
+import { DRAFTING_CAD_STANDARDS_FEATURE } from "../annotation/detailing";
+import { GRAPHIC_PEN_NAMES, GRAPHIC_TONES, HATCH_PATTERNS, LINE_PATTERNS, graphicStyleBindingProblem, graphicStyleNeedsCadStandards, graphicStyleProblem, referencesToGraphicStyle, referencesToGraphicStyleSet } from "./graphic-style-rules";
+import { keepFallbackLine, unresolvableTagStyleFields } from "../annotation/tag-types";
+import { DOCUMENTS_PRINT_CAPITALS_FEATURE, DOCUMENTS_PRINT_BLACK_ONLY_FEATURE, ORGANIZATION_ELEMENT_LOCKS_FEATURE, TAGS_MASK_LEADER_FEATURE, TAGS_SLOPE_ARROW_FEATURE, TAGS_SLAB_STYLES_FEATURE, TAGS_STRUCTURAL_STYLES_FEATURE, TAG_STYLE_ARROWS, TAG_STYLE_CATEGORIES_B16, TAG_STYLE_CATEGORIES_STRUCTURAL, TYPICALS_MIRROR_FEATURE, VIEW_TITLE_TEXT_STYLE_FEATURE, type TypicalCopy, type TypicalSpec } from "./model";
 import { ORGANIZATION_SETUP_FEATURE, addonSetupId, disciplineSetupId, modelSetupHostPacks, setupProblems, setupWithFirm, setupWithSwitch } from "./setup";
 import { peerReads } from "../elements/feature";
-import { lockOf } from "../elements/read";
 import { partitionMembers } from "../partition";
 import { disciplineLabel, isRegisteredDiscipline } from "../disciplines/registry";
 import type { DisciplineDef } from "../disciplines/types";
 import { firstPartyPackName, isFirstPartyPackId } from "../packs/first-party/manifests";
 import { withModelStatePacks } from "../packs/scope";
 import { PACKS_OUTSIDE_PINS_FEATURE, isPackDigest } from "../packs/pin";
-import { lockRefusal } from "./rules";
+import { organizationLockWords, organizationLocksForWrite } from "./rules";
+import { recordPayloadKeyOf } from "../graph/record-bedrock";
+import { lockedRefusal } from "../elements/lock";
 import {
   PARAMETER_VALUE_TYPES,
   PROJECT_PARAMETER_KEY,
@@ -76,6 +86,15 @@ import {
   type ProjectParameterDef,
 } from "../project-parameters";
 import type { ProjectParameterEntry } from "./model";
+import {
+  PROJECT_PUBLICATION_FEATURE,
+  isPublicationRegistryKey,
+  preparePublicationReview,
+  projectPublicationClaimsSchema,
+  publicationDraftSchema,
+  publicationRegistryKey,
+} from "../project-publication";
+import { ELEMENT_ID_MAX_LENGTH } from "../ids";
 
 /**
  * Commands that edit groups, phases and phase filters, set the active group
@@ -85,7 +104,7 @@ import type { ProjectParameterEntry } from "./model";
  * `deleted` flag so undo brings it back with its id.
  */
 
-const id = z.string().min(1).max(200);
+const id = z.string().min(1).max(ELEMENT_ID_MAX_LENGTH);
 const name = z.string().trim().min(1).max(80);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Colours are #rrggbb");
 const MAX_ORGANIZATION_IDS = 50000;
@@ -112,7 +131,7 @@ const tagStyleExtras = {
   /** Opaque paper-white background mask behind the tag head. */
   mask: z.boolean().optional(),
   /** Model Text Type id; "" clears on update. */
-  textStyleId: z.string().max(200).optional(),
+  textStyleId: z.string().max(ELEMENT_ID_MAX_LENGTH).optional(),
   /** Side-by-side compartment templates (e.g. `["{mark}", "{value}"]`); [] clears on update. */
   columns: z.array(z.string().trim().min(1).max(120)).max(6).readonly().optional(),
 };
@@ -143,6 +162,42 @@ const firmDisciplineSchema = z
 function tagStyleKindsStored(kinds: readonly TagStyleCategory[]): void {
   if (kinds.some((k) => TAG_STYLE_CATEGORIES_B16.includes(k)) && !peerReads(TAGS_MASK_LEADER_FEATURE)) {
     refuse("invalid_value", "Room and space tag styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+  }
+}
+
+/** Beam, column and footing tag styles are stored only by peers that read them; say so before an older one refuses the shape. */
+function tagStyleStructuralKindsStored(kinds: readonly TagStyleCategory[]): void {
+  if (kinds.some((k) => TAG_STYLE_CATEGORIES_STRUCTURAL.includes(k)) && !peerReads(TAGS_STRUCTURAL_STYLES_FEATURE)) {
+    refuse("invalid_value", "Beam, column and footing tag styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+  }
+}
+
+/** Slab tag styles are stored only by peers that read them; say so before an older one refuses the shape. */
+function tagStyleSlabKindsStored(kinds: readonly TagStyleCategory[]): void {
+  if (kinds.some((k) => TAG_STYLE_CATEGORIES_SLAB.includes(k)) && !peerReads(TAGS_SLAB_STYLES_FEATURE)) {
+    refuse("invalid_value", "Slab tag styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+  }
+}
+
+/** View titles take a text style only on peers that read the role; say so before an older one refuses the shape. */
+function textStyleRolesStored(roles: readonly TextStyleRole[] | undefined): void {
+  if (roles?.includes("view_title") && !peerReads(VIEW_TITLE_TEXT_STYLE_FEATURE)) {
+    refuse("invalid_value", "A text style for view titles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+  }
+}
+
+/** A line may not name a dotted field no add-on in force answers: it would print nothing, or its fallback, whatever the element. */
+function tagStyleFieldsKnown(lines: readonly string[] | undefined, columns: readonly string[] | undefined): void {
+  const unknown = unresolvableTagStyleFields([...(lines ?? []), ...(columns ?? [])]);
+  if (unknown.length > 0) {
+    refuse("invalid_value", `No add-on in this model answers the field ${unknown.map((f) => `{${f}}`).join(", ")}. Check the spelling, or switch on the add-on that provides it`, []);
+  }
+}
+
+/** A line that keeps a fallback-only line (`!{field|text}`) is stored only by peers that read it. */
+function tagStyleKeepLinesStored(lines: readonly string[] | undefined, columns: readonly string[] | undefined): void {
+  if ([...(lines ?? []), ...(columns ?? [])].some((l) => keepFallbackLine(l).keep) && !peerReads(TAGS_STRUCTURAL_STYLES_FEATURE)) {
+    refuse("invalid_value", "A line that keeps its fallback text can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
   }
 }
 
@@ -254,6 +309,39 @@ export const organizationCommandSchemas = [
     defaultFor: textStyleDefaults.optional(),
   }),
   z.object({ type: z.literal("delete_text_style"), styleId: id }),
+  /** A reusable graphical appearance. Immutable once written: a change is a new style id. Every setting is optional; an absent one inherits. */
+  z.object({
+    type: z.literal("create_graphic_style"),
+    styleId: id,
+    name,
+    fill: z.enum(GRAPHIC_FILL_MODES).optional(),
+    hatch: z.enum(HATCH_PATTERNS).optional(),
+    hatchSpacingMm: z.number().finite().min(0.3).max(50).optional(),
+    tone: z.enum(GRAPHIC_TONES).optional(),
+    grey: z.number().finite().min(0).max(1).optional(),
+    cutPen: z.enum(GRAPHIC_PEN_NAMES).optional(),
+    projectionPen: z.enum(GRAPHIC_PEN_NAMES).optional(),
+    linePattern: z.enum(LINE_PATTERNS).optional(),
+  }).strict(),
+  /** An immutable, versioned list of bindings from element identity to a style. Version 1 has no `supersedes`; a later version supersedes the one before it. */
+  z.object({
+    type: z.literal("create_graphic_style_set"),
+    setId: id,
+    name,
+    version: z.number().int().min(1).max(10000),
+    supersedes: id.optional(),
+    bindings: z.array(z.object({
+      match: z.object({
+        classIds: z.array(z.string().trim().min(1).max(120)).max(64).optional(),
+        elementCategories: z.array(z.string().trim().min(1).max(120)).max(64).optional(),
+      }).strict(),
+      styleId: id,
+    }).strict()).min(1).max(256),
+  }).strict(),
+  /** Refused while a style set binds the style or a drawing item names it. */
+  z.object({ type: z.literal("delete_graphic_style"), styleId: id }).strict(),
+  /** Refused while a view or view template names the set, or a newer version supersedes it. */
+  z.object({ type: z.literal("delete_graphic_style_set"), setId: id }).strict(),
   /** Make a group a typical (unit 001 repeated): copies listed, or laid out with `array`. Fields left out keep their value. */
   z.object({
     type: z.literal("set_group_typical"),
@@ -270,6 +358,8 @@ export const organizationCommandSchemas = [
   z.object({ type: z.literal("clear_group_typical"), groupId: id }),
   /** How many typical types the contract covers; more is a warning (STATUS decision 15). */
   z.object({ type: z.literal("set_typical_cap"), cap: z.number().int().min(1).max(MAX_TYPICAL_COPIES) }),
+  /** Draw and measure lettering in capitals while retaining the original text. */
+  z.object({ type: z.literal("set_print_capitals"), capitals: z.boolean() }),
   /** The project's sheets print black only (true) or in colour (false). */
   z.object({ type: z.literal("set_print_black_only"), blackOnly: z.boolean() }),
   /** Lock or unlock individual model elements against edits (move, parameter edit, delete). */
@@ -309,6 +399,13 @@ export const organizationCommandSchemas = [
       )
       .max(40)
       .optional(),
+  }),
+  z.object({
+    type: z.literal("set_project_publication"),
+    claims: projectPublicationClaimsSchema,
+    draft: publicationDraftSchema.optional(),
+    expectedRevision: z.number().int().min(0),
+    reviewDigest: z.string().regex(CONTENT_DIGEST_RE),
   }),
   /** Save or update a project-embedded operating schedule (`organization:performance_data_1`). */
   z.object({
@@ -351,10 +448,16 @@ export { ORG_FIELDS, organizationFieldValue };
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+function noGroupOrPhase(el: BimElement): string {
+  return `A ${el.kind.replace(/_/g, " ")} has no group or phase. Select model elements such as walls or parts.`;
+}
+
 function uniqueName<E extends OrganizationEntry & { name: string }>(list: readonly Resolved<E>[], wanted: string, self: string | null, what: string): void {
   const clash = list.find((x) => x.id !== self && sameName(x.entry.name, wanted));
   if (clash) refuse("already_exists", `There is already a ${what} named "${clash.entry.name}". Pick another name.`, [asElementId(clash.id)]);
 }
+
+const GRAPHIC_STYLES_UNREAD = "Graphic styles can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.";
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -406,14 +509,16 @@ class Edit {
     const kept = stored?.type === "settings" ? stored : null;
     // Every stored setting is kept; only the ones named change.
     const cap = kept?.typicalCap !== undefined ? { typicalCap: kept.typicalCap } : {};
+    const letters = kept?.printCapitals === true ? { printCapitals: true as const } : {};
     const black = kept?.printBlackOnly === true ? { printBlackOnly: true as const } : {};
     const lockedEls = kept?.lockedElementIds && kept.lockedElementIds.length > 0 ? { lockedElementIds: kept.lockedElementIds } : {};
     const lockedCats = kept?.lockedCategories && kept.lockedCategories.length > 0 ? { lockedCategories: kept.lockedCategories } : {};
-    const merged: OrganizationSettingsEntry = { type: "settings", activeGroupId: this.org.activeGroupId, activePhaseId: this.org.activePhaseId, ...cap, ...black, ...lockedEls, ...lockedCats, ...change };
+    const merged: OrganizationSettingsEntry = { type: "settings", activeGroupId: this.org.activeGroupId, activePhaseId: this.org.activePhaseId, ...cap, ...black, ...letters, ...lockedEls, ...lockedCats, ...change };
     // Defaults are omitted rather than stored as false/empty.
-    const { printBlackOnly: blackNow, lockedElementIds: idsNow, lockedCategories: catsNow, ...rest } = merged;
+    const { printCapitals, printBlackOnly: blackNow, lockedElementIds: idsNow, lockedCategories: catsNow, ...rest } = merged;
     const next: OrganizationSettingsEntry = {
       ...rest,
+      ...(printCapitals ? { printCapitals: true as const } : {}),
       ...(blackNow ? { printBlackOnly: true as const } : {}),
       ...(idsNow && idsNow.length > 0 ? { lockedElementIds: idsNow } : {}),
       ...(catsNow && catsNow.length > 0 ? { lockedCategories: catsNow } : {}),
@@ -430,7 +535,7 @@ class Edit {
       seen.add(raw);
       const el = this.reader.find(asElementId(raw));
       if (!el || ("deleted" in el && el.deleted)) refuse("element_not_found", `${raw} no longer exists. Someone may have removed it; select again.`, [asElementId(raw)]);
-      if (!isOrganized(el)) refuse("wrong_kind", `A ${el.kind.replace(/_/g, " ")} has no group or phase; only model elements (ducts, pipes, parts, walls…) do.`, [el.id]);
+      if (!isOrganized(el)) refuse("wrong_kind", noGroupOrPhase(el), [el.id]);
       const next = change(el);
       if (!next || next === el) continue;
       this.write(next);
@@ -489,28 +594,28 @@ function phaseOrderAfter(org: Organization, after: string | null | undefined, se
   return orderBetween(others[i]?.entry.order, others[i + 1]?.entry.order);
 }
 
+/** The live phase right before `order`, skipping `self`. */
+function phaseJustBefore(org: Organization, order: number, self: string | null): { readonly id: string; readonly name: string } | undefined {
+  let best: Resolved<PhaseEntry> | undefined;
+  for (const p of org.phases) if (p.id !== self && p.entry.order < order) best = p;
+  return best ? { id: best.id, name: best.entry.name } : undefined;
+}
+
 /** Elements that would be demolished before (or without being) created; a plain refusal if any. */
 function checkPhaseOrder(org: Organization, el: BimElement, created: string, demolished: string | null): void {
   const message = phaseOrderProblem(org, created, demolished);
   if (message) refuse("invalid_value", message, [el.id]);
 }
 
-/** `ids` as elements in model order; null when the record can't be ordered without sealing it (an unconfirmed prediction). */
-function inModelOrder(model: ModelState, ids: Iterable<ElementId>): BimElement[] | null {
-  if (!isFrozenElements(model.elements)) return null;
-  const order = elementOrder(model.elements);
-  const out: BimElement[] = [];
-  for (const id of ids) {
-    const el = model.elements[id];
-    if (el) out.push(el);
-  }
-  return out.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+/** Unconfirmed edits still need the full membership check. */
+function inModelOrder(model: ModelState, ids: ReadonlySet<ElementId>): BimElement[] | null {
+  return isFrozenElements(model.elements) ? elementsById(model.elements, ids) : null;
 }
 
 function membersOfGroup(model: ModelState, org: Organization, groupId: string): BimElement[] {
   const member = (el: BimElement) => isOrganized(el) && !("deleted" in el && el.deleted) && groupIdOf(org, el) === groupId;
   // Elements in a named group store its id; the default group also holds everything that names none.
-  const candidates = groupId === DEFAULT_GROUP_ID ? null : inModelOrder(model, organizationMembersOf(model.elements).byGroup.get(groupId) ?? []);
+  const candidates = groupId === DEFAULT_GROUP_ID ? null : inModelOrder(model, organizationMembersOf(model.elements).byGroup.get(groupId) ?? new Set<ElementId>());
   if (candidates) return candidates.filter(member);
   const out: BimElement[] = [];
   for (const el of elementValues(model.elements)) if (member(el)) out.push(el);
@@ -628,6 +733,12 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
         edit.putEntry(g.id, rest);
         return edit.done([`"${g.entry.name}" is no longer a typical: its copies are gone and its loads count once`]);
       }
+      case "set_print_capitals": {
+        if (!peerReads(DOCUMENTS_PRINT_CAPITALS_FEATURE)) refuse("invalid_value", "Update the model server before changing drawing lettering", []);
+        if (org.printCapitals === command.capitals) return edit.done(["Drawing lettering is unchanged"]);
+        edit.setSettings({ printCapitals: command.capitals });
+        return edit.done([command.capitals ? "Sheets now print in capitals. Check wrapping and fit before issue." : "Sheets now use the original lettering"]);
+      }
       case "set_print_black_only": {
         if (!peerReads(DOCUMENTS_PRINT_BLACK_ONLY_FEATURE)) refuse("invalid_value", "Black-only printing can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         if (org.printBlackOnly === command.blackOnly) return edit.done([command.blackOnly ? "Sheets already print black only" : "Sheets already print in colour"]);
@@ -678,8 +789,11 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       case "create_phase": {
         mustBeNewId(edit, command.phaseId);
         uniqueName(org.phases, command.name, null, "phase");
-        edit.putEntry(command.phaseId, { type: "phase", name: command.name, order: phaseOrderAfter(org, command.after, null) });
-        return edit.done();
+        const order = phaseOrderAfter(org, command.after, null);
+        edit.putEntry(command.phaseId, { type: "phase", name: command.name, order });
+        // Saved either way (a later phase holding new work is normal); said, so nobody is surprised by a view that draws less.
+        const hidden = laterPhaseWorkWarning(command.name, laterPhaseWork(model, org, command.phaseId, order), phaseJustBefore(org, order, null));
+        return edit.done(hidden ? [hidden] : []);
       }
       case "update_phase": {
         const p = livePhase(org, command.phaseId);
@@ -687,7 +801,11 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
         const order = command.after === undefined ? p.entry.order : phaseOrderAfter(org, command.after, p.id);
         if (order !== p.entry.order) checkReorder(model, org, p.id, order);
         edit.putEntry(p.id, { ...p.entry, ...(command.name !== undefined ? { name: command.name } : {}), order });
-        return edit.done();
+        if (order >= p.entry.order) return edit.done();
+        // Moved earlier: only the phases it now comes before are news.
+        const wasLater = new Set(org.phases.filter((q) => q.entry.order > p.entry.order).map((q) => q.id));
+        const hidden = laterPhaseWorkWarning(command.name ?? p.entry.name, laterPhaseWork(model, org, p.id, order, wasLater), phaseJustBefore(org, order, p.id));
+        return edit.done(hidden ? [hidden] : []);
       }
       case "delete_phase": {
         const p = livePhase(org, command.phaseId);
@@ -709,12 +827,15 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       case "set_element_phases": {
         if (command.phaseCreated !== undefined) livePhase(org, command.phaseCreated);
         if (command.phaseDemolished) livePhase(org, command.phaseDemolished);
+        const fields: ("phaseCreated" | "phaseDemolished")[] = [];
+        if (command.phaseCreated !== undefined) fields.push("phaseCreated");
+        if (command.phaseDemolished !== undefined) fields.push("phaseDemolished");
         const n = edit.members(command.ids, (el) => {
           const created = command.phaseCreated ?? phaseCreatedOf(org, el);
           const demolished = command.phaseDemolished === undefined ? phaseDemolishedOf(org, el) : command.phaseDemolished;
           checkPhaseOrder(org, el, created, demolished);
-          return withPhases(el, created, demolished);
-        }, ["phaseCreated", "phaseDemolished"]);
+          return withPhases(el, command.phaseCreated, command.phaseDemolished);
+        }, fields);
         return edit.done(n === 0 ? ["Nothing changed: the phases were already set"] : []);
       }
       case "demolish_elements": {
@@ -723,12 +844,12 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
         const n = edit.members(command.ids, (el) => {
           const created = phaseCreatedOf(org, el);
           checkPhaseOrder(org, el, created, p.id);
-          return withPhases(el, created, p.id);
+          return withPhases(el, undefined, p.id);
         }, ["phaseDemolished"]);
         return edit.done([`${plural(n, "element")} demolished in "${p.entry.name}"`]);
       }
       case "undemolish_elements": {
-        const n = edit.members(command.ids, (el) => withPhases(el, phaseCreatedOf(org, el), null), ["phaseDemolished"]);
+        const n = edit.members(command.ids, (el) => withPhases(el, undefined, null), ["phaseDemolished"]);
         return edit.done([n === 0 ? "Nothing was demolished" : `${plural(n, "element")} no longer demolished`]);
       }
       case "create_phase_filter": {
@@ -759,12 +880,16 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       }
       case "create_tag_style": {
         tagStyleKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleStructuralKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleSlabKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleFieldsKnown(command.lines, command.columns);
+        tagStyleKeepLinesStored(command.lines, command.columns);
         tagStyleArrowStored(command.arrow);
         if ((command.mask !== undefined || (command.textStyleId !== undefined && command.textStyleId !== "")) && !peerReads(ANNOTATION_TEXT_STYLES_FEATURE)) {
-          refuse("invalid_value", "Tag style text types and masks can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+          refuse("invalid_value", "Text styles and masks on tag styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         }
         if (command.textStyleId && !org.textStyleById.has(command.textStyleId)) {
-          refuse("element_not_found", `There is no text type "${command.textStyleId}".`, [asElementId(command.textStyleId)]);
+          refuse("element_not_found", `There is no text style "${command.textStyleId}".`, [asElementId(command.textStyleId)]);
         }
         mustBeNewId(edit, command.styleId);
         uniqueName(org.tagStyles, command.name, null, "tag style");
@@ -787,12 +912,16 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       }
       case "update_tag_style": {
         tagStyleKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleStructuralKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleSlabKindsStored([...(command.defaultFor ?? []), ...(command.appliesTo ?? [])]);
+        tagStyleFieldsKnown(command.lines, command.columns);
+        tagStyleKeepLinesStored(command.lines, command.columns);
         tagStyleArrowStored(command.arrow);
         if ((command.mask !== undefined || (command.textStyleId !== undefined && command.textStyleId !== "")) && !peerReads(ANNOTATION_TEXT_STYLES_FEATURE)) {
-          refuse("invalid_value", "Tag style text types and masks can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+          refuse("invalid_value", "Text styles and masks on tag styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         }
         if (command.textStyleId && !org.textStyleById.has(command.textStyleId)) {
-          refuse("element_not_found", `There is no text type "${command.textStyleId}".`, [asElementId(command.textStyleId)]);
+          refuse("element_not_found", `There is no text style "${command.textStyleId}".`, [asElementId(command.textStyleId)]);
         }
         const s = liveTagStyle(org, command.styleId);
         if (command.name !== undefined) uniqueName(org.tagStyles, command.name, s.id, "tag style");
@@ -821,10 +950,11 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       }
       case "create_text_style": {
         if (!peerReads(ANNOTATION_TEXT_STYLES_FEATURE)) {
-          refuse("invalid_value", "Text types can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+          refuse("invalid_value", "Text styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         }
+        textStyleRolesStored(command.defaultFor);
         mustBeNewId(edit, command.styleId);
-        uniqueName(org.textStyles, command.name, null, "text type");
+        uniqueName(org.textStyles, command.name, null, "text style");
         const defaultFor = command.defaultFor ?? [];
         const summary = takeTextDefaults(edit, org, command.styleId, defaultFor);
         const last = org.textStyles[org.textStyles.length - 1]?.entry.order;
@@ -845,10 +975,11 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       }
       case "update_text_style": {
         if (!peerReads(ANNOTATION_TEXT_STYLES_FEATURE)) {
-          refuse("invalid_value", "Text types can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+          refuse("invalid_value", "Text styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         }
         const s = liveTextStyle(org, command.styleId);
-        if (command.name !== undefined) uniqueName(org.textStyles, command.name, s.id, "text type");
+        textStyleRolesStored(command.defaultFor ?? s.entry.defaultFor);
+        if (command.name !== undefined) uniqueName(org.textStyles, command.name, s.id, "text style");
         const summary = command.defaultFor ? takeTextDefaults(edit, org, s.id, command.defaultFor) : [];
         const fontFamily = command.fontFamily !== undefined ? command.fontFamily : s.entry.fontFamily;
         const colorVal = command.color !== undefined ? command.color : s.entry.color;
@@ -872,12 +1003,69 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
       }
       case "delete_text_style": {
         if (!peerReads(ANNOTATION_TEXT_STYLES_FEATURE)) {
-          refuse("invalid_value", "Text types can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
+          refuse("invalid_value", "Text styles can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated", []);
         }
         const s = liveTextStyle(org, command.styleId);
-        if (org.textStyles.length <= 1) refuse("invalid_value", "Keep at least one text type in the model.", [asElementId(s.id)]);
+        if (org.textStyles.length <= 1) refuse("invalid_value", "Keep at least one text style in the model.", [asElementId(s.id)]);
         const tagUsers = org.tagStyles.filter((ts) => ts.entry.textStyleId === s.id).length;
         if (tagUsers > 0) refuse("in_use", `${plural(tagUsers, "tag style")} ${tagUsers === 1 ? "uses" : "use"} "${s.entry.name}". Switch them first.`, [asElementId(s.id)]);
+        edit.putEntry(s.id, s.entry, true);
+        return edit.done();
+      }
+      case "create_graphic_style": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        mustBeNewId(edit, command.styleId);
+        const { type: _t, styleId: _s, ...fields } = command;
+        const entry: GraphicStyleEntry = { type: "graphic_style", ...fields };
+        const problem = graphicStyleProblem(entry);
+        if (problem) refuse("invalid_value", problem, [asElementId(command.styleId)]);
+        if (graphicStyleNeedsCadStandards(entry) && !peerReads(DRAFTING_CAD_STANDARDS_FEATURE)) {
+          refuse("invalid_value", "Extended hatch patterns and tones can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [asElementId(command.styleId)]);
+        }
+        edit.putEntry(command.styleId, entry);
+        return edit.done();
+      }
+      case "create_graphic_style_set": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        mustBeNewId(edit, command.setId);
+        if (command.version === 1) {
+          if (command.supersedes !== undefined) refuse("invalid_value", "Version 1 of a style set supersedes nothing.", [asElementId(command.setId)]);
+        } else {
+          if (command.supersedes === undefined) refuse("invalid_value", `Version ${command.version} must say which version it supersedes. A first version is 1.`, [asElementId(command.setId)]);
+          const prior = org.graphicStyleSetById.get(command.supersedes);
+          if (!prior) refuse("element_not_found", `There is no style set "${command.supersedes}" to supersede.`, [asElementId(command.supersedes)]);
+          if (command.version !== prior.entry.version + 1) refuse("invalid_value", `A new version must follow "${prior.entry.name}" v${prior.entry.version} directly: it has to be version ${prior.entry.version + 1}, not ${command.version}.`, [asElementId(command.setId)]);
+          const sibling = [...org.graphicStyleSetById.values()].find((o) => o.entry.supersedes === prior.id);
+          if (sibling) refuse("invalid_value", `"${prior.entry.name}" v${prior.entry.version} is already superseded by ${sibling.id}. Supersede the latest version instead of branching.`, [asElementId(command.setId)]);
+        }
+        command.bindings.forEach((b, i) => {
+          const problem = graphicStyleBindingProblem(b, (sid) => org.graphicStyleById.has(sid));
+          if (problem) refuse("invalid_value", `Binding ${i + 1}: ${problem}`, [asElementId(command.setId)]);
+        });
+        edit.putEntry(command.setId, {
+          type: "graphic_style_set",
+          name: command.name,
+          version: command.version,
+          ...(command.supersedes !== undefined ? { supersedes: command.supersedes } : {}),
+          bindings: command.bindings.map((b) => ({ match: { ...(b.match.classIds ? { classIds: [...b.match.classIds] } : {}), ...(b.match.elementCategories ? { elementCategories: [...b.match.elementCategories] } : {}) }, styleId: b.styleId })),
+        } satisfies GraphicStyleSetEntry);
+        return edit.done();
+      }
+      case "delete_graphic_style": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        const s = org.graphicStyleById.get(command.styleId);
+        if (!s) refuse("element_not_found", `There is no graphic style "${command.styleId}". It may have been deleted.`, [asElementId(command.styleId)]);
+        const users = referencesToGraphicStyle(model, s.id);
+        if (users.length > 0) refuse("in_use", `"${s.entry.name}" is still used by ${users.slice(0, 5).join(", ")}${users.length > 5 ? ` and ${users.length - 5} more` : ""}. Remove those first.`, [asElementId(s.id)]);
+        edit.putEntry(s.id, s.entry, true);
+        return edit.done();
+      }
+      case "delete_graphic_style_set": {
+        if (!peerReads(GRAPHIC_STYLES_FEATURE)) refuse("invalid_value", GRAPHIC_STYLES_UNREAD, []);
+        const s = org.graphicStyleSetById.get(command.setId);
+        if (!s) refuse("element_not_found", `There is no graphic style set "${command.setId}". It may have been deleted.`, [asElementId(command.setId)]);
+        const users = referencesToGraphicStyleSet(model, s.id);
+        if (users.length > 0) refuse("in_use", `"${s.entry.name}" is still used by ${users.slice(0, 5).join(", ")}${users.length > 5 ? ` and ${users.length - 5} more` : ""}. Remove those first.`, [asElementId(s.id)]);
         edit.putEntry(s.id, s.entry, true);
         return edit.done();
       }
@@ -889,6 +1077,8 @@ export function executeOrganizationCommand(model: ModelState, command: Organizat
         return unpinFirmDiscipline(edit, command);
       case "set_project_parameters":
         return setProjectParameters(edit, command);
+      case "set_project_publication":
+        return setProjectPublication(edit, command);
       case "upsert_operating_schedule":
         return upsertOperatingSchedule(edit, command);
       case "delete_operating_schedule":
@@ -990,6 +1180,7 @@ function setProjectParameters(edit: Edit, command: Extract<OrganizationCommand, 
   if (entries.length === 0) refuse("invalid_value", "Say which project facts to set", []);
   for (const [key, raw] of entries) {
     const recordId = projectParameterId(key);
+    if (isPublicationRegistryKey(key)) refuse("invalid_value", "Use the reviewed publication metadata command for this field", [asElementId(recordId)]);
     const own = defined.get(key);
     const standard = standardProjectParameter(key);
     if (own && standard) refuse("invalid_value", `${standard.label} is a standard project fact; it can't be redefined`, [asElementId(recordId)]);
@@ -1013,6 +1204,34 @@ function setProjectParameters(edit: Edit, command: Extract<OrganizationCommand, 
     summary.push(`${def.label}: ${parsed.value}`);
   }
   return edit.done(summary);
+}
+
+function setProjectPublication(edit: Edit, command: Extract<OrganizationCommand, { type: "set_project_publication" }>): ExecuteResult {
+  if (!peerReads(PROJECT_PARAMETERS_FEATURE) || !peerReads(PROJECT_PUBLICATION_FEATURE)) {
+    refuse("invalid_value", "This model server does not keep publication evidence yet", []);
+  }
+  if (edit.model.revision !== command.expectedRevision) refuse("invalid_value", "The model changed after this publication review. Review it again", []);
+  const prepared = (() => {
+    try { return preparePublicationReview(edit.model, command); }
+    catch (error) { return refuse("invalid_value", error instanceof Error ? error.message : "The publication review could not be read", []); }
+  })();
+  if (prepared.report.digest !== command.reviewDigest) refuse("invalid_value", "The publication facts or target draft changed after review", []);
+  if (!prepared.claims.length && !prepared.report.draft) refuse("invalid_value", "Review at least one publication field or a new draft", []);
+  for (const claim of prepared.claims) {
+    const key = publicationRegistryKey(claim.field);
+    const recordId = projectParameterId(key);
+    const prior = edit.model.elements[recordId];
+    if (prior && (prior.kind !== "organization" || prior.entry.type !== "project_parameter" || prior.entry.key !== key || prior.entry.publication?.field !== claim.field)) {
+      refuse("already_exists", "Another project record already uses this publication field. Resolve the conflict before saving.", [asElementId(recordId)]);
+    }
+    const record = ((): ProjectParameterEntry => {
+      if (claim.state !== "confirmed") return { type: "project_parameter", key, value: "", publication: claim };
+      const { value, ...publication } = claim;
+      return { type: "project_parameter", key, value, publication };
+    })();
+    if (!prior || prior.deleted || canonicalJson(prior.entry) !== canonicalJson(record)) edit.putEntry(recordId, record);
+  }
+  return edit.done(["Recorded reviewed publication evidence"]);
 }
 
 /** Setup entries go only to peers that store them (mixed-version: tolerant readers, strict writers). */
@@ -1150,11 +1369,11 @@ function tagStyleExtrasFrom(was: TagStyleEntry | undefined, c: TagStyleExtrasInp
 
 function liveTextStyle(org: Organization, styleId: string): Resolved<TextStyleEntry> {
   const s = org.textStyleById.get(styleId);
-  if (!s) refuse("element_not_found", `There is no text type "${styleId}". It may have been deleted; reopen Text types.`, [asElementId(styleId)]);
+  if (!s) refuse("element_not_found", `There is no text style "${styleId}". It may have been deleted; reopen Text styles.`, [asElementId(styleId)]);
   return s;
 }
 
-/** A role is the default of one text type: the roles `styleId` now takes come off every other text type. */
+/** A role is the default of one text style: the roles `styleId` now takes come off every other text style. */
 function takeTextDefaults(edit: Edit, org: Organization, styleId: string, roles: readonly TextStyleRole[]): string[] {
   const taking = new Set(roles);
   const summary: string[] = [];
@@ -1162,6 +1381,7 @@ function takeTextDefaults(edit: Edit, org: Organization, styleId: string, roles:
     if (other.id === styleId) continue;
     const kept = other.entry.defaultFor.filter((r) => !taking.has(r));
     if (kept.length === other.entry.defaultFor.length) continue;
+    textStyleRolesStored(kept);
     edit.putEntry(other.id, { ...other.entry, defaultFor: kept });
     summary.push(`"${other.entry.name}" is no longer the default for ${other.entry.defaultFor.filter((r) => taking.has(r)).map((r) => r.replace(/_/g, " ")).join(", ")}`);
   }
@@ -1211,6 +1431,16 @@ function moveToGroup(el: BimElement, groupId: string): BimElement | null {
   return { ...el, groupId };
 }
 
+/** How one selected record fares in a bulk review: changed by the command, or left out and why. */
+export type BulkReviewStatus = "eligible" | "already_set" | "locked" | "unavailable" | "phase_order";
+
+/** One selected record in a bulk review; `reason` says in words why it is left out. */
+export interface BulkReviewRow {
+  readonly id: string;
+  readonly status: BulkReviewStatus;
+  readonly reason?: string;
+}
+
 export type GroupAssignmentReview =
   | {
       readonly ok: true;
@@ -1219,9 +1449,82 @@ export type GroupAssignmentReview =
       readonly unchanged: number;
       readonly unavailable: number;
       readonly locked: number;
+      /** Each selected record once, in selection order. */
+      readonly rows: readonly BulkReviewRow[];
       readonly command: Extract<OrganizationCommand, { type: "assign_elements_to_group" }> | null;
     }
   | { readonly ok: false; readonly message: string };
+
+/** Validate explicit ids without ever treating a string as an iterable selection. */
+function reviewSelection(selectedIds: readonly string[], field: string): Set<string> | { message: string } {
+  const invalid = { message: "Select a list of nonblank element ids." };
+  if (!Array.isArray(selectedIds)) return invalid;
+  const selection = new Set<string>();
+  for (let i = 0; i < selectedIds.length; i++) {
+    const value: unknown = selectedIds[i];
+    if (typeof value !== "string" || !value.trim() || value.length > ELEMENT_ID_MAX_LENGTH) return invalid;
+    selection.add(value);
+    if (selection.size > MAX_ORGANIZATION_IDS) return { message: `Select at most ${MAX_ORGANIZATION_IDS.toLocaleString("en-US")} elements to change ${field} at once.` };
+  }
+  return selection;
+}
+
+type MemberIssue = { readonly status: "already_set" | "phase_order"; readonly reason: string };
+
+interface MemberReview {
+  readonly accepted: ElementId[];
+  readonly rows: BulkReviewRow[];
+  readonly count: (status: BulkReviewStatus) => number;
+}
+
+/**
+ * Sort a selection into records the command may change and records it must
+ * leave alone, with the reason for each. Uses the same element lock and
+ * group, category and element locks the command's own edit checks, so the
+ * command it builds is not refused for a lock.
+ */
+function reviewMembers(model: ModelState, selection: ReadonlySet<string>, issueFor: (el: BimElement) => MemberIssue | null): MemberReview {
+  const rows = new Map<string, BulkReviewRow>();
+  const changed: ElementId[] = [];
+  for (const id of selection) {
+    const el = Object.hasOwn(model.elements, id) ? model.elements[id] : undefined;
+    if (!el || ("deleted" in el && el.deleted)) {
+      rows.set(id, { id, status: "unavailable", reason: `${id} no longer exists.` });
+      continue;
+    }
+    // Administrative and project records are not physical members, even when
+    // their wrapper has an id like a wall. Do not inspect their private payload.
+    if (el.kind === "service_catalog" || recordPayloadKeyOf(el.kind) !== null) {
+      rows.set(id, { id, status: "unavailable", reason: "Select a model element instead of a project record." });
+      continue;
+    }
+    if (!isOrganized(el)) {
+      rows.set(id, { id, status: "unavailable", reason: noGroupOrPhase(el) });
+      continue;
+    }
+    const issue = issueFor(el);
+    if (issue?.status === "already_set") {
+      rows.set(id, { id, ...issue });
+      continue;
+    }
+    // A lock is the first reason given: nothing else about a locked record can change.
+    const pinned = lockedRefusal(el);
+    if (pinned) {
+      rows.set(id, { id, status: "locked", reason: `${pinned}.` });
+      continue;
+    }
+    changed.push(el.id);
+    rows.set(id, issue ? { id, ...issue } : { id, status: "eligible" });
+  }
+  // The destination group was checked separately. These are all existing records.
+  for (const lock of organizationLocksForWrite(model.elements, changed)) rows.set(lock.elementId, { id: lock.elementId, status: "locked", reason: organizationLockWords(lock) });
+  const list = [...rows.values()];
+  return {
+    accepted: changed.filter((id) => rows.get(id)?.status === "eligible"),
+    rows: list,
+    count: (status) => list.reduce((n, r) => (r.status === status ? n + 1 : n), 0),
+  };
+}
 
 /** Review a single group change on explicit selected ids, without saving anything. */
 export function previewGroupAssignment(model: ModelState, selectedIds: readonly string[], groupId: string): GroupAssignmentReview {
@@ -1229,49 +1532,101 @@ export function previewGroupAssignment(model: ModelState, selectedIds: readonly 
     const org = organizationOf(model);
     const group = org.groupById.get(groupId);
     if (!group || group.entry.locked) return { ok: false, message: group ? `"${group.entry.name}" is locked. Choose an unlocked group.` : "That group is no longer available." };
-    const selection = new Set(selectedIds);
-    if (selection.size > MAX_ORGANIZATION_IDS) return { ok: false, message: `Select at most ${MAX_ORGANIZATION_IDS.toLocaleString("en-US")} elements to change their group at once.` };
-    const changed: ElementId[] = [];
-    const proposed: Record<string, BimElement> = Object.create(null) as Record<string, BimElement>;
-    let unchanged = 0;
-    let unavailable = 0;
-    let pinned = 0;
-    for (const id of selection) {
-      const el = model.elements[id];
-      if (!el || !isOrganized(el) || ("deleted" in el && el.deleted)) {
-        unavailable++;
-        continue;
-      }
-      const next = groupIdOf(org, el) === groupId ? null : moveToGroup(el, groupId);
-      if (!next) unchanged++;
-      else if (lockOf(el) !== null) pinned++;
-      else {
-        proposed[id] = next;
-        changed.push(el.id);
-      }
-    }
-    // Same lock check as the authoritative edit, with only proposed member
-    // changes. It sees the source member's existing category and group.
-    const locked = new Set(lockRefusal(model, proposed, changed)?.elementIds);
-    const accepted = changed.filter((id) => !locked.has(id));
+    const selection = reviewSelection(selectedIds, "their group");
+    if ("message" in selection) return { ok: false, message: selection.message };
+    const review = reviewMembers(model, selection, (el) => groupIdOf(org, el) === groupId
+      ? { status: "already_set", reason: `It is already in "${group.entry.name}".` }
+      : null);
     return {
       ok: true,
       total: selection.size,
       groupName: group.entry.name,
-      unchanged,
-      unavailable,
-      locked: locked.size + pinned,
-      command: accepted.length ? { type: "assign_elements_to_group", groupId, ids: accepted } : null,
+      unchanged: review.count("already_set"),
+      unavailable: review.count("unavailable"),
+      locked: review.count("locked"),
+      rows: review.rows,
+      command: review.accepted.length ? { type: "assign_elements_to_group", groupId, ids: review.accepted } : null,
     };
   });
 }
 
-function withPhases(el: BimElement, created: string, demolished: string | null): BimElement | null {
-  const nowCreated = el.phaseCreated ?? DEFAULT_PHASE_ID;
-  const nowDemolished = el.phaseDemolished ?? null;
-  if (nowCreated === created && nowDemolished === demolished) return null;
-  const { phaseCreated: _c, phaseDemolished: _d, ...rest } = el;
-  return { ...rest, ...(created !== DEFAULT_PHASE_ID ? { phaseCreated: created } : {}), ...(demolished !== null ? { phaseDemolished: demolished } : {}) } as BimElement;
+/** Read-only review of one phase field (Built in or Demolished in) on a mixed selection. */
+export type PhaseFieldReview =
+  | {
+      readonly ok: true;
+      readonly total: number;
+      readonly field: "phaseCreated" | "phaseDemolished";
+      /** The phase's name, or "Not demolished" when clearing Demolished in. */
+      readonly phaseName: string;
+      readonly eligible: number;
+      readonly unchanged: number;
+      readonly unavailable: number;
+      readonly locked: number;
+      /** Left out because it would be demolished before it is created. */
+      readonly phaseOrder: number;
+      /** Each selected record once, in selection order. */
+      readonly rows: readonly BulkReviewRow[];
+      /** Sets only the reviewed field on the eligible records; null when none can change. */
+      readonly command: Extract<OrganizationCommand, { type: "set_element_phases" }> | null;
+    }
+  | { readonly ok: false; readonly message: string };
+
+/** Review setting only Built in on explicit selected ids, keeping each one's Demolished in. Changes nothing. */
+export function previewCreationPhase(model: ModelState, selectedIds: readonly string[], phaseId: string): PhaseFieldReview {
+  return withModelStatePacks(model, () => reviewPhaseField(model, organizationOf(model), selectedIds, "phaseCreated", phaseId));
+}
+
+/** Review setting (or, with null, clearing) only Demolished in on explicit selected ids, keeping each one's Built in. Changes nothing. */
+export function previewDemolitionPhase(model: ModelState, selectedIds: readonly string[], phaseId: string | null): PhaseFieldReview {
+  return withModelStatePacks(model, () => reviewPhaseField(model, organizationOf(model), selectedIds, "phaseDemolished", phaseId));
+}
+
+function reviewPhaseField(model: ModelState, org: Organization, selectedIds: readonly string[], field: "phaseCreated" | "phaseDemolished", phaseId: string | null): PhaseFieldReview {
+  if (phaseId === null && field === "phaseCreated") return { ok: false, message: "Every element is built in some phase. Choose a phase." };
+  if (phaseId !== null && !org.phaseIndex.has(phaseId)) return { ok: false, message: "That phase is no longer available." };
+  const words = field === "phaseCreated" ? "Built in" : "Demolished in";
+  const selection = reviewSelection(selectedIds, words);
+  if ("message" in selection) return { ok: false, message: selection.message };
+  const target = phaseId === null ? "Not demolished" : phaseName(org, phaseId);
+  const review = reviewMembers(model, selection, (el) => {
+    // The same values set_element_phases works out for each record.
+    const created = field === "phaseCreated" && phaseId !== null ? phaseId : phaseCreatedOf(org, el);
+    const demolished = field === "phaseDemolished" ? phaseId : phaseDemolishedOf(org, el);
+    const now = field === "phaseCreated" ? phaseCreatedOf(org, el) : phaseDemolishedOf(org, el);
+    if (now === phaseId) return { status: "already_set", reason: phaseId === null ? "It is not demolished." : `${words} is already "${target}".` };
+    const order = phaseOrderProblem(org, created, demolished);
+    return order ? { status: "phase_order", reason: order } : null;
+  });
+  return {
+    ok: true,
+    total: selection.size,
+    field,
+    phaseName: target,
+    eligible: review.accepted.length,
+    unchanged: review.count("already_set"),
+    unavailable: review.count("unavailable"),
+    locked: review.count("locked"),
+    phaseOrder: review.count("phase_order"),
+    rows: review.rows,
+    command: review.accepted.length ? { type: "set_element_phases", ids: review.accepted, ...(field === "phaseCreated" && phaseId !== null ? { phaseCreated: phaseId } : { phaseDemolished: phaseId }) } : null,
+  };
+}
+
+/** Only normalize a field the command sets. Omitted fields keep their exact stored value. */
+function withPhases(el: BimElement, created: string | undefined, demolished: string | null | undefined): BimElement | null {
+  const changeCreated = created !== undefined && (el.phaseCreated ?? DEFAULT_PHASE_ID) !== created;
+  const changeDemolished = demolished !== undefined && (el.phaseDemolished ?? null) !== demolished;
+  if (!changeCreated && !changeDemolished) return null;
+  const next = { ...el };
+  if (changeCreated) {
+    if (created === DEFAULT_PHASE_ID) delete next.phaseCreated;
+    else next.phaseCreated = created;
+  }
+  if (changeDemolished) {
+    if (demolished === null) delete next.phaseDemolished;
+    else next.phaseDemolished = demolished;
+  }
+  return next;
 }
 
 /** Moving a phase in time must not leave anything demolished before it is created. */

@@ -18,6 +18,7 @@ import {
   type ScheduleDayType,
   type ScheduleValueType,
 } from "@permitzip/bim-kernel";
+import { lookupInLibrary } from "./library";
 
 /**
  * Deterministic EnergyPlus 26.1 epJSON compilers for shared kernel performance
@@ -200,15 +201,6 @@ function mapExtrapolationMethod(method?: "clamp" | "linear"): "Constant" | "Line
 
 const DEFAULT_MIN_INPUT = -1e10;
 const DEFAULT_MAX_INPUT = 1e10;
-
-function lookupInLibrary<T>(
-  library: ReadonlyMap<string, T> | Readonly<Record<string, T>> | undefined,
-  key: string,
-): T | undefined {
-  if (!library) return undefined;
-  if (library instanceof Map) return library.get(key);
-  return (library as Readonly<Record<string, T>>)[key];
-}
 
 // ---------------------------------------------------------------- curves
 
@@ -699,7 +691,7 @@ export function compilePartSectionsToEpJson(
     const sched = lookupInLibrary(options?.scheduleLibrary, key);
     if (!sched) return undefined;
     const compiled = compileOperatingScheduleToEpJson(sched);
-    fragments.push(compiled.epJson as unknown as Readonly<Record<string, unknown>>);
+    fragments.push({ ...compiled.epJson });
     for (const w of compiled.warnings) warnings.push(`${compiled.scheduleName}: ${w}`);
     compiledScheduleByKey.set(key, compiled.scheduleName);
     return compiled.scheduleName;
@@ -707,11 +699,11 @@ export function compilePartSectionsToEpJson(
 
   const topLevelCurves: Record<string, CompiledCurveRef> = {};
   if (partType.curves) {
-    for (const key of Object.keys(partType.curves).sort(byLex)) {
+    for (const [key, curve] of Object.entries(partType.curves).sort(([a], [b]) => byLex(a, b))) {
       topLevelCurves[key] = compileCurveRef(
         safePartName,
         key,
-        partType.curves[key]!,
+        curve,
         options,
         fragments,
         warnings,
@@ -725,11 +717,11 @@ export function compilePartSectionsToEpJson(
   const sections: CompiledPartSectionManifestEntry[] = ordered.map((section, idx) => {
     const sectionCurves: Record<string, CompiledCurveRef> = {};
     if (section.curves) {
-      for (const key of Object.keys(section.curves).sort(byLex)) {
+      for (const [key, curve] of Object.entries(section.curves).sort(([a], [b]) => byLex(a, b))) {
         sectionCurves[key] = compileCurveRef(
           `${safePartName}_${section.id}`,
           key,
-          section.curves[key]!,
+          curve,
           options,
           fragments,
           warnings,

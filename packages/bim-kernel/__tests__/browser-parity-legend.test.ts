@@ -60,6 +60,24 @@ function makePartTypeDef(overrides: Partial<PartTypeDefinition> & { familyName: 
 }
 
 describe("Batch 1: Browser+PDF parity for calc tables, plan crossing breaks, and live dynamic Legend", () => {
+  it("keeps pipe-separated values and uneven note rows literal beside a titled table", () => {
+    const notes = {
+      values: ["A1: 200 A | 208 V", "B1: 100 A | 240 V", "C1: 60 A | 208 V"],
+      uneven: ["Item | Length", "A | 10", "B | 20 | Verify on site"],
+      table: ["Item | Length", "A | 10", "B | 20"],
+    };
+    let m = run(makeEmptyModel("note-columns"), { type: "create_sheet", sheetId: "s-1", number: "A-101", name: "Notes" });
+    for (const [i, [itemId, lines]] of Object.entries(notes).entries()) {
+      m = run(m, {
+        type: "create_text_note", itemId, ownerId: "s-1", at: { x: 60, y: 60 + 100 * i }, width: 150,
+        paragraphs: [{ runs: [{ text: "SUMMARY", bold: true }] }, ...lines.map((text) => ({ runs: [{ text }] }))],
+      });
+    }
+    const scene = buildSheetSceneFor(m, "s-1", { projectName: "Notes" });
+    expect(scene.textBlocks?.map((b) => b.itemId).sort()).toEqual(["uneven", "values"]);
+    expect(scene.primitives.some((p) => p.kind === "rect" && p.noteId === "table")).toBe(true);
+  });
+
   it("parses empty pipe delimiters cleanly and expands structured calc tables in buildSheetSceneFor with itemBounds", () => {
     const rawWithEmptyUnits = [
       "Line | Value | Unit | How",
@@ -357,6 +375,24 @@ describe("Batch 1: Browser+PDF parity for calc tables, plan crossing breaks, and
     const blkSpec = (model.elements[asElementId("blk-legend-p001")] as { block: Parameters<typeof renderFieldBlock>[1] }).block;
     const summary1 = renderFieldBlock(model, blkSpec);
     expect(summary1.text).toContain("Storage Water Heater (Qty 2)");
+
+    // An excluded study leaves no system or transition samples, even if
+    // it is the only one. Another system of the same service still appears.
+    const scoped = run(model, {
+      type: "edit_field_block", itemId: "blk-legend-p001",
+      table: { kind: "legend", discipline: "plumbing", excludeSystemIds: ["sys-cw"] },
+    });
+    const labels = (m: ModelState) => buildSheetSceneFor(m, "sheet-p001", { projectName: "Legend Test" }).primitives
+      .flatMap((p) => p.noteId === "blk-legend-p001" && p.kind === "text" ? [p.text] : []);
+    expect(labels(scoped)).not.toContain("Domestic Cold Water");
+    const added = run(scoped, {
+      type: "route_run", idPrefix: "new-cw", levelId: "L1", domain: "pipe",
+      size: { shape: "pipe", nominalMm: 32, material: "copper" }, elevationMm: 500,
+      system: { id: "sys-cw-2", kind: "domestic_cold_water", name: "New cold water" },
+      points: [{ x: 0, y: 3500 }, { x: 3000, y: 3500 }],
+    });
+    expect(labels(added)).toContain("New cold water");
+    expect(labels(added)).not.toContain("Domestic Cold Water");
 
     // 2. Delete BOTH water heaters -> Storage Water Heater disappears IMMEDIATELY from the rendered Legend!
     const withoutWh = run(model, { type: "delete_elements", ids: ["wh-1", "wh-2"], policy: "disconnect" });

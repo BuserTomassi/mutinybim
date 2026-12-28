@@ -1,5 +1,3 @@
-import { PARAMETER_SET_POINT, type PackParameter } from "../fields/pack-parameters";
-import { activePackSet } from "../packs/scope";
 import { activeClassRegistry, buildClassIndex } from "../registry/index";
 import type { ClassIndex, Registry } from "../registry/types";
 import { spaceOf } from "../spaces/space-index";
@@ -235,6 +233,11 @@ export class GraphAux {
     return [...out];
   }
 
+  /** Every instance of a class (and its subclasses), in a space or not. */
+  instancesOf(classId: string): readonly BimElement[] {
+    return this.classIndex().index.elementsOf(classId);
+  }
+
   /** Instances of a class (and its subclasses) placed in a space. */
   instancesIn(spaceId: ElementId, classId: string): readonly ElementId[] {
     const { index } = this.classIndex();
@@ -253,14 +256,4 @@ export class GraphAux {
     }
     return bySpace.get(spaceId) ?? [];
   }
-}
-
-/** Pack parameters by key in the set in force (built once per set). */
-export function packParameterByKey(): ReadonlyMap<string, PackParameter> {
-  const set = activePackSet();
-  return set.memo("graph.parameters_by_key", () => {
-    const out = new Map<string, PackParameter>();
-    for (const ps of set.items(PARAMETER_SET_POINT)) for (const p of ps.parameters) out.set(p.key, p);
-    return out;
-  });
 }

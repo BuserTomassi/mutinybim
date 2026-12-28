@@ -3,7 +3,7 @@
 import { Fragment, useLayoutEffect, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import type { ViewElement } from '@permitzip/bim-kernel'
 import { Alert, AlertDescription, AlertTitle, Button } from '@permitzip/bim-ui'
-import { RotateCw } from 'lucide-react'
+import RotateCw from 'lucide-react/icons/rotate-cw'
 import { useContributionsVersion } from './AddonComponent'
 import {
   isStaleChunkError,
@@ -15,6 +15,7 @@ import {
 import { componentContributions, isAddonActive, isStaleChunkLoadState, loadState, retryContribution, type LoadState } from './registry'
 import { WORKFLOW_HOST } from './slots'
 import type { AddonAvailability, AddonId, AddonInput, ComponentContribution, WorkflowData, WorkflowServices, WorkflowShared, WorkflowView } from './types'
+import { objectIdentity } from '../object-identity'
 import type { ModelStore } from '../model-store'
 import { ModelFromStore } from '../state/model-from-store'
 
@@ -38,17 +39,6 @@ export { isStaleChunkError }
 
 // ---- Outlet
 
-const ids = new WeakMap<object, number>()
-let nextId = 1
-function idOf(value: object): number {
-  let id = ids.get(value)
-  if (id === undefined) {
-    id = nextId++
-    ids.set(value, id)
-  }
-  return id
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const proto: unknown = Object.getPrototypeOf(value)
@@ -59,7 +49,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function signatureOf(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) => {
     if (typeof v === 'function') return undefined
-    if (typeof v === 'object' && v !== null && !Array.isArray(v) && !isPlainObject(v)) return `#${idOf(v)}`
+    if (typeof v === 'object' && v !== null && !Array.isArray(v) && !isPlainObject(v)) return `#${objectIdentity(v)}`
     return v
   })
 }
@@ -73,12 +63,17 @@ function readPath(root: unknown, path: readonly string[]): unknown {
   return at
 }
 
+// Arguments come from the matching workflow path. The host forwards them unchanged.
+function isWorkflowCommand(value: unknown): value is (...args: unknown[]) => unknown {
+  return typeof value === 'function'
+}
+
 /** `value` with every function (in plain objects, any depth) replaced by one that calls the same path on `latest()` when called. */
 function withLatestFunctions(value: unknown, latest: () => unknown, path: readonly string[]): unknown {
   if (typeof value === 'function') {
     return (...args: unknown[]): unknown => {
       const fn = readPath(latest(), path)
-      if (typeof fn !== 'function') {
+      if (!isWorkflowCommand(fn)) {
         console.error('[building-model] an add-on command is gone since the ribbon was drawn', { path: path.join('.') })
         return undefined
       }

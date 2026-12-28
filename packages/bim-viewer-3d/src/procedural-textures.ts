@@ -1,12 +1,16 @@
 import * as THREE from "three";
+import { isMesh } from "./scene-objects";
 import type { MaterialPattern } from "@permitzip/bim-kernel";
+import { boardUVs, chance } from "./board-grain";
 import { getDeviceBudgets } from "./device-profile";
 
 /**
  * Deterministic, zero-asset procedural PBR texture maps (`map` + `bumpMap`)
  * for architectural and building materials. Generated once per (pattern, color)
- * on an offscreen HTMLCanvasElement and LRU-bounded so long multi-model
- * sessions never accumulate GPU/canvas backing stores indefinitely.
+ * on an offscreen HTMLCanvasElement. A pattern lasts as long as a material
+ * draws with it. Unused ones are kept for reuse up to a limit, oldest out
+ * first, so long multi-model sessions never accumulate GPU/canvas backing
+ * stores indefinitely.
  * Safe in headless/Node environments (returns null when `document` is absent).
  */
 
@@ -17,6 +21,12 @@ export interface ProceduralMaps {
 }
 
 const CACHE = new Map<string, ProceduralMaps | null>();
+/** How many materials, not yet disposed, draw with each pattern. */
+const USES = new WeakMap<ProceduralMaps, number>();
+
+/** A tile material laid as half-round roof courses (barrel, mission or Spanish tile), not a flat grid. */
+export const BARREL_TILE_ID = /(barrel|mission|spanish)[_ -]?(roof[_ -]?)?tile|clay[_ -]barrel/i;
+
 
 function disposeProceduralMaps(maps: ProceduralMaps | null): void {
   if (!maps) return;
@@ -30,15 +40,49 @@ function disposeProceduralMaps(maps: ProceduralMaps | null): void {
   }
 }
 
+/** Patterns kept before unused ones are released. Those in use are never released, even past it. */
+function patternLimit(): number {
+  return getDeviceBudgets().tier === "constrained" ? 32 : 64;
+}
+
+/** Release unused patterns, oldest first, until at most `limit` are left or the rest are in use. */
+function releaseUnusedPatterns(limit: number, keep?: ProceduralMaps): void {
+  if (CACHE.size <= limit) return;
+  for (const [key, maps] of CACHE) {
+    if (maps && (maps === keep || USES.has(maps))) continue;
+    CACHE.delete(key);
+    disposeProceduralMaps(maps);
+    if (CACHE.size <= limit) return;
+  }
+}
+
+/** Keep a pattern's images until `material`, which draws with them, is disposed. */
+export function holdProceduralMaps(maps: ProceduralMaps, material: THREE.Material): void {
+  USES.set(maps, (USES.get(maps) ?? 0) + 1);
+  const release = () => {
+    material.removeEventListener("dispose", release);
+    const left = (USES.get(maps) ?? 1) - 1;
+    if (left > 0) USES.set(maps, left);
+    else USES.delete(maps);
+    releaseUnusedPatterns(patternLimit());
+  };
+  material.addEventListener("dispose", release);
+}
+
+/** More patterns are kept than the limit allows, so materials that are no longer drawn should be disposed. */
+export function proceduralPatternsOverLimit(): boolean {
+  return CACHE.size > patternLimit();
+}
+
+/** Release every pattern that no material draws with. */
 export function clearProceduralTextureCache(): void {
-  for (const maps of CACHE.values()) disposeProceduralMaps(maps);
-  CACHE.clear();
+  releaseUnusedPatterns(0);
 }
 
 function hexToRgb(hex: string): [number, number, number] {
-  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
-  if (!m) return [210, 206, 198];
-  const n = parseInt(m[1]!, 16);
+  const digits = /^#([0-9a-fA-F]{6})$/.exec(hex)?.[1];
+  if (digits === undefined) return [210, 206, 198];
+  const n = parseInt(digits, 16);
   return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
 }
 
@@ -114,11 +158,12 @@ function fillFineGrain(
 }
 
 export function proceduralMaterialMaps(pattern: MaterialPattern | undefined, colorHex: string, materialId?: string): ProceduralMaps | null {
-  if (!pattern || pattern === "solid" || pattern === "glass") return null;
+  if (!pattern || pattern === "solid" || pattern === "glass" || pattern === "water") return null;
   const isStandingSeam = pattern === "metal" && Boolean(materialId && /(standing|roof|cladding|zinc)/i.test(materialId));
+  const isBarrelTile = pattern === "tile" && Boolean(materialId && BARREL_TILE_ID.test(materialId));
   const constrained = getDeviceBudgets().tier === "constrained";
   const size = constrained ? 256 : 512;
-  const key = `${pattern}:${isStandingSeam ? "seam" : "flat"}:${colorHex.toLowerCase()}:${size}`;
+  const key = `${pattern}:${isStandingSeam ? "seam" : isBarrelTile ? "barrel" : "flat"}:${colorHex.toLowerCase()}:${size}`;
   if (CACHE.has(key)) {
     const existing = CACHE.get(key) ?? null;
     // Touch LRU order.
@@ -321,6 +366,44 @@ export function proceduralMaterialMaps(pattern: MaterialPattern | undefined, col
       break;
     }
     case "tile": {
+      if (isBarrelTile) {
+        // Half-round clay roof courses: six barrels across, four courses down, a shadow under each course's butt.
+        bumpScale = 0.02;
+        const cols = 6;
+        const rows = 4;
+        const cw = size / cols;
+        const rh = size / rows;
+        for (let row = 0; row < rows; row++) {
+          for (let col = 0; col < cols; col++) {
+            const x0 = col * cw;
+            const y0 = row * rh;
+            const tone = (hash2(col + 3, row + 41, 811) - 0.5) * 30;
+            const grad = ac.createLinearGradient(x0, 0, x0 + cw, 0);
+            grad.addColorStop(0, rgbCss(r * 0.45, g * 0.45, b * 0.45));
+            grad.addColorStop(0.18, rgbCss(r * 0.85, g * 0.85, b * 0.85, tone));
+            grad.addColorStop(0.5, rgbCss(r * 1.06, g * 1.06, b * 1.06, tone));
+            grad.addColorStop(0.82, rgbCss(r * 0.85, g * 0.85, b * 0.85, tone));
+            grad.addColorStop(1, rgbCss(r * 0.45, g * 0.45, b * 0.45));
+            ac.fillStyle = grad;
+            ac.fillRect(x0, y0, cw, rh);
+            const bgrad = bc.createLinearGradient(x0, 0, x0 + cw, 0);
+            bgrad.addColorStop(0, "rgb(40,40,40)");
+            bgrad.addColorStop(0.5, "rgb(230,230,230)");
+            bgrad.addColorStop(1, "rgb(40,40,40)");
+            bc.fillStyle = bgrad;
+            bc.fillRect(x0, y0, cw, rh);
+          }
+          // The next course laps over this one: a soft shadow along its top edge.
+          const shadow = ac.createLinearGradient(0, row * rh, 0, row * rh + rh * 0.12);
+          shadow.addColorStop(0, "rgba(0,0,0,0.42)");
+          shadow.addColorStop(1, "rgba(0,0,0,0)");
+          ac.fillStyle = shadow;
+          ac.fillRect(0, row * rh, size, rh * 0.12);
+          bc.fillStyle = "rgba(30,30,30,0.6)";
+          bc.fillRect(0, row * rh, size, 3);
+        }
+        break;
+      }
       bumpScale = 0.012;
       // Single canonical acoustic ceiling / architectural tile cell (1x1 so UV scaling matches exact real-world grid dimensions!)
       fillFineGrain(ac, bc, size, r, g, b, 7, 1.1, 113);
@@ -352,14 +435,7 @@ export function proceduralMaterialMaps(pattern: MaterialPattern | undefined, col
     bumpScale,
   };
   CACHE.set(key, maps);
-  const maxEntries = constrained ? 32 : 64;
-  while (CACHE.size > maxEntries) {
-    const oldest = CACHE.keys().next();
-    if (oldest.done) break;
-    const evicted = CACHE.get(oldest.value) ?? null;
-    CACHE.delete(oldest.value);
-    disposeProceduralMaps(evicted);
-  }
+  releaseUnusedPatterns(patternLimit(), maps);
   return maps;
 }
 
@@ -420,6 +496,70 @@ export function ensureBoxUVs(geometry: THREE.BufferGeometry, tileMetres = 1.5): 
   geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
 }
 
+/**
+ * Lays a box or a pipe (`THREE.BoxGeometry`, `THREE.CylinderGeometry`) at real
+ * size, as `ensureBoxUVs` does other shapes. three.js gives them one picture
+ * over each whole side, however large it is.
+ */
+export function layPrimitiveAtRealSize(geometry: THREE.BufferGeometry, tileMetres = 1.5): void {
+  if (!(geometry instanceof THREE.CylinderGeometry)) {
+    geometry.deleteAttribute("uv");
+    ensureBoxUVs(geometry, tileMetres);
+    return;
+  }
+  const { attributes: { uv, normal } } = geometry;
+  if (!uv || !normal) return;
+  const { radiusTop, height } = geometry.parameters;
+  for (let i = 0; i < uv.count; i++) {
+    const end = Math.abs(normal.getY(i)) > 0.5;
+    uv.setXY(i, uv.getX(i) * (end ? 2 : 2 * Math.PI) * radiusTop / tileMetres, uv.getY(i) * (end ? 2 * radiusTop : height) / tileMetres);
+  }
+}
+
+/**
+ * A copy of any mesh laid at real size, each triangle by the way it faces.
+ * On a top the picture's up runs along the mesh's longer side, so a table's
+ * grain follows its length. `scale` is the size the mesh is drawn at.
+ */
+export function laidAtRealSize(geometry: THREE.BufferGeometry, scale = 1, tileMetres = 1.5): THREE.BufferGeometry {
+  const laid = geometry.index ? geometry.toNonIndexed() : geometry.clone();
+  const { position } = laid.attributes;
+  if (!position) return laid;
+  laid.computeBoundingBox();
+  const size = laid.boundingBox?.getSize(new THREE.Vector3()) ?? new THREE.Vector3();
+  const longX = size.x > size.z;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const uvs = new Float32Array(position.count * 2);
+  const per = scale / tileMetres;
+  for (let i = 0; i + 2 < position.count; i += 3) {
+    a.fromBufferAttribute(position, i);
+    b.fromBufferAttribute(position, i + 1).sub(a);
+    c.fromBufferAttribute(position, i + 2).sub(a);
+    const n = b.cross(c);
+    const [nx, ny, nz] = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
+    const top = ny >= nx && ny >= nz;
+    for (let k = i; k < i + 3; k++) {
+      const [x, y, z] = [position.getX(k), position.getY(k), position.getZ(k)];
+      uvs[k * 2] = per * (top ? (longX ? z : x) : nx >= nz ? z : x);
+      uvs[k * 2 + 1] = per * (top ? (longX ? x : z) : y);
+    }
+  }
+  laid.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+  return laid;
+}
+
+/** Lays wood on a shape board by board (`boardUVs`). A pipe is one board, with its grain along it already. */
+export function layBoards(geometry: THREE.BufferGeometry, seed: number): void {
+  const { position, normal, uv } = geometry.attributes;
+  if (geometry instanceof THREE.CylinderGeometry) {
+    if (uv) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + chance(seed, 0), uv.getY(i) + chance(seed, 1));
+    return;
+  }
+  if (!position || !normal) return;
+  const index = geometry.index?.array ?? Uint32Array.from({ length: position.count }, (_, i) => i);
+  geometry.setAttribute("uv", new THREE.BufferAttribute(boardUVs({ positions: position.array, normals: normal.array, index }, seed), 2));
+}
+
 /** Apply per-element/type UV scale, offset, and rotation (degrees) in-place on a BufferGeometry's `uv` attribute. */
 export function applyMaterialUvTransform(
   geometry: THREE.BufferGeometry,
@@ -444,163 +584,6 @@ export function applyMaterialUvTransform(
     attr.setXY(i, ru * uv.scaleU + uv.offsetU, rv * uv.scaleV + uv.offsetV);
   }
   attr.needsUpdate = true;
-}
-
-/**
- * Architectural feature-edge extractor: like `THREE.EdgesGeometry`, but also splits
- * collinear edges at T-junction breakpoints and cancels opposing coplanar faces where
- * abutting sub-prisms touch (such as full-height wall piers meeting shorter door lintels
- * or window sills). Eliminates unnatural vertical seam lines above/below openings while
- * preserving every real opening jamb, sill, head, and corner edge.
- */
-export function cleanEdgesGeometry(geometry: THREE.BufferGeometry, thresholdDeg = 30): THREE.BufferGeometry {
-  const pos = geometry.getAttribute("position");
-  if (!pos) return new THREE.BufferGeometry();
-  const idx = geometry.getIndex();
-  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-  const cosThreshold = Math.cos((thresholdDeg * Math.PI) / 180);
-
-  interface CollinearSeg {
-    t0: number;
-    t1: number;
-    nx: number;
-    ny: number;
-    nz: number;
-  }
-  interface LineGroup {
-    ox: number; oy: number; oz: number;
-    dx: number; dy: number; dz: number;
-    segs: CollinearSeg[];
-  }
-  const lines = new Map<string, LineGroup>();
-
-  const qDir = (v: number): number => Math.round(v * 100);
-  const qPos = (v: number): number => Math.round(v * 200); // 5 mm quantization in meters
-
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const c = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const n = new THREE.Vector3();
-
-  const addEdge = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, nx: number, ny: number, nz: number) => {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let dz = bz - az;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-6) return;
-    dx /= len;
-    dy /= len;
-    dz /= len;
-    // Canonical direction sign so opposite-order edges hash to the same infinite line
-    if (dx < -1e-4 || (Math.abs(dx) <= 1e-4 && (dy < -1e-4 || (Math.abs(dy) <= 1e-4 && dz < 0)))) {
-      dx = -dx;
-      dy = -dy;
-      dz = -dz;
-    }
-    const ta = ax * dx + ay * dy + az * dz;
-    const tb = bx * dx + by * dy + bz * dz;
-    const ox = ax - dx * ta;
-    const oy = ay - dy * ta;
-    const oz = az - dz * ta;
-    const key = `${qDir(dx)},${qDir(dy)},${qDir(dz)}|${qPos(ox)},${qPos(oy)},${qPos(oz)}`;
-    let grp = lines.get(key);
-    if (!grp) {
-      grp = { ox, oy, oz, dx, dy, dz, segs: [] };
-      lines.set(key, grp);
-    }
-    const t0 = Math.min(ta, tb);
-    const t1 = Math.max(ta, tb);
-    grp.segs.push({ t0, t1, nx, ny, nz });
-  };
-
-  for (let t = 0; t < triCount; t++) {
-    const i0 = idx ? idx.getX(t * 3) : t * 3;
-    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
-    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-    a.fromBufferAttribute(pos, i0);
-    b.fromBufferAttribute(pos, i1);
-    c.fromBufferAttribute(pos, i2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    n.crossVectors(ab, ac);
-    const len = n.length();
-    if (len < 1e-10) continue;
-    n.divideScalar(len);
-    addEdge(a.x, a.y, a.z, b.x, b.y, b.z, n.x, n.y, n.z);
-    addEdge(b.x, b.y, b.z, c.x, c.y, c.z, n.x, n.y, n.z);
-    addEdge(c.x, c.y, c.z, a.x, a.y, a.z, n.x, n.y, n.z);
-  }
-
-  const out: number[] = [];
-  const EPS_T = 0.002; // 2 mm in meters
-  lines.forEach((grp) => {
-    const breaks: number[] = [];
-    for (const s of grp.segs) {
-      breaks.push(s.t0, s.t1);
-    }
-    breaks.sort((u, v) => u - v);
-    const uniq: number[] = [];
-    for (const v of breaks) {
-      if (uniq.length === 0 || v - uniq[uniq.length - 1]! > EPS_T) uniq.push(v);
-    }
-    for (let bi = 0; bi + 1 < uniq.length; bi++) {
-      const s0 = uniq[bi]!;
-      const s1 = uniq[bi + 1]!;
-      const mid = (s0 + s1) * 0.5;
-      const normals: number[] = [];
-      for (const s of grp.segs) {
-        if (s.t0 <= mid && s.t1 >= mid) normals.push(s.nx, s.ny, s.nz);
-      }
-      const count = normals.length / 3;
-      if (count === 0) continue;
-      const cancelled = new Uint8Array(count);
-      // Cancel opposing face normals (abutting internal sub-prism caps like lintel/sill-to-pier seams).
-      for (let i = 0; i < count; i++) {
-        if (cancelled[i]) continue;
-        const ix = normals[i * 3]!, iy = normals[i * 3 + 1]!, iz = normals[i * 3 + 2]!;
-        for (let j = i + 1; j < count; j++) {
-          if (cancelled[j]) continue;
-          const dot = ix * normals[j * 3]! + iy * normals[j * 3 + 1]! + iz * normals[j * 3 + 2]!;
-          if (dot < -0.98) {
-            cancelled[i] = 1;
-            cancelled[j] = 1;
-            break;
-          }
-        }
-      }
-      const exposed: number[] = [];
-      for (let i = 0; i < count; i++) {
-        if (!cancelled[i]) exposed.push(normals[i * 3]!, normals[i * 3 + 1]!, normals[i * 3 + 2]!);
-      }
-      const expCount = exposed.length / 3;
-      if (expCount === 0) continue;
-      let sharp = expCount === 1;
-      if (!sharp) {
-        for (let i = 0; i < expCount && !sharp; i++) {
-          const ix = exposed[i * 3]!, iy = exposed[i * 3 + 1]!, iz = exposed[i * 3 + 2]!;
-          for (let j = i + 1; j < expCount; j++) {
-            const dot = ix * exposed[j * 3]! + iy * exposed[j * 3 + 1]! + iz * exposed[j * 3 + 2]!;
-            if (dot <= cosThreshold) {
-              sharp = true;
-              break;
-            }
-          }
-        }
-      }
-      if (sharp) {
-        out.push(
-          grp.ox + grp.dx * s0, grp.oy + grp.dy * s0, grp.oz + grp.dz * s0,
-          grp.ox + grp.dx * s1, grp.oy + grp.dy * s1, grp.oz + grp.dz * s1,
-        );
-      }
-    }
-  });
-
-  const edgeGeo = new THREE.BufferGeometry();
-  edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(out, 3));
-  return edgeGeo;
 }
 
   /** Inflate a geometry outward along triangle face normals by `offsetM` meters so hover/selection overlays never z-fight with batched meshes. */
@@ -637,7 +620,7 @@ const ENV_RENDER_TARGETS = new WeakMap<THREE.Texture, THREE.WebGLRenderTarget>()
 
 function disposeEnvScene(envScene: THREE.Scene): void {
   envScene.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
+    if (isMesh(obj)) {
       obj.geometry.dispose();
       if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
       else obj.material.dispose();
@@ -658,50 +641,104 @@ export function disposeEnvironmentTexture(tex: THREE.Texture | null | undefined)
   }
 }
 
+function studioEnvironmentScene(): THREE.Scene {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0xcde0f2);
+  // Sky zenith dome
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(24, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 0xb7d4ee, side: THREE.BackSide }),
+  );
+  envScene.add(sky);
+  // Bright crisp architectural horizon band (gives glass curtain walls realistic horizon reflection)
+  const horizon = new THREE.Mesh(
+    new THREE.CylinderGeometry(21, 21, 10, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xf4f7fb, side: THREE.BackSide }),
+  );
+  horizon.position.y = 1.5;
+  envScene.add(horizon);
+  // Warm sunlit softbox panel
+  const sunPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xfff6e5, side: THREE.DoubleSide }),
+  );
+  sunPanel.position.set(12, 14, 9);
+  sunPanel.lookAt(0, 0, 0);
+  envScene.add(sunPanel);
+  // Cool opposite sky fill bounce
+  const coolPanel = new THREE.Mesh(
+    new THREE.PlaneGeometry(14, 10),
+    new THREE.MeshBasicMaterial({ color: 0xdceafb, side: THREE.DoubleSide }),
+  );
+  coolPanel.position.set(-14, 8, -10);
+  coolPanel.lookAt(0, 0, 0);
+  envScene.add(coolPanel);
+  // Warm neutral architectural ground bounce
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 40),
+    new THREE.MeshBasicMaterial({ color: 0x9aa0a6, side: THREE.DoubleSide }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -4;
+  envScene.add(ground);
+  return envScene;
+}
+
 /** Build a rich architectural daylight studio environment texture for authentic glass & metal reflections. */
 export function buildStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture | null {
+  return bakeEnvironment(renderer, studioEnvironmentScene, 0.035);
+}
+
+/** Build a tailored PMREM reflection environment for day, evening twilight, or night scenes. */
+export function buildMoodEnvironment(
+  renderer: THREE.WebGLRenderer,
+  mood: "day" | "evening" | "night",
+): THREE.Texture | null {
+  if (mood === "day") return buildStudioEnvironment(renderer);
+  return bakeEnvironment(renderer, () => moodEnvironmentScene(mood), 0.05);
+}
+
+function moodEnvironmentScene(mood: "day" | "evening" | "night"): THREE.Scene {
+  if (mood === "day") return studioEnvironmentScene();
+  const envScene = new THREE.Scene();
+  const isEvening = mood === "evening";
+  envScene.background = new THREE.Color(isEvening ? 0x1e2c44 : 0x0b1220);
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(24, 24, 16),
+    new THREE.MeshBasicMaterial({ color: isEvening ? 0x223454 : 0x0c1424, side: THREE.BackSide }),
+  );
+  envScene.add(sky);
+  const horizon = new THREE.Mesh(
+    new THREE.CylinderGeometry(21, 21, 8, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: isEvening ? 0x5c4b5e : 0x162238, side: THREE.BackSide }),
+  );
+  horizon.position.y = 1.2;
+  envScene.add(horizon);
+  if (isEvening) {
+    // Low warm sunset horizon glow for dusk glass reflections
+    const duskPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(18, 9),
+      new THREE.MeshBasicMaterial({ color: 0xd97d4c, side: THREE.DoubleSide }),
+    );
+    duskPanel.position.set(-16, 4, 2);
+    duskPanel.lookAt(0, 0, 0);
+    envScene.add(duskPanel);
+  }
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(40, 40),
+    new THREE.MeshBasicMaterial({ color: isEvening ? 0x1a1f2b : 0x0a0d14, side: THREE.DoubleSide }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -4;
+  envScene.add(ground);
+  return envScene;
+}
+
+function bakeEnvironment(renderer: THREE.WebGLRenderer, make: () => THREE.Scene, blur: number): THREE.Texture | null {
   try {
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0xcde0f2);
-    // Sky zenith dome
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(24, 24, 16),
-      new THREE.MeshBasicMaterial({ color: 0xb7d4ee, side: THREE.BackSide }),
-    );
-    envScene.add(sky);
-    // Bright crisp architectural horizon band (gives glass curtain walls realistic horizon reflection)
-    const horizon = new THREE.Mesh(
-      new THREE.CylinderGeometry(21, 21, 10, 24, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xf4f7fb, side: THREE.BackSide }),
-    );
-    horizon.position.y = 1.5;
-    envScene.add(horizon);
-    // Warm sunlit softbox panel
-    const sunPanel = new THREE.Mesh(
-      new THREE.PlaneGeometry(16, 16),
-      new THREE.MeshBasicMaterial({ color: 0xfff6e5, side: THREE.DoubleSide }),
-    );
-    sunPanel.position.set(12, 14, 9);
-    sunPanel.lookAt(0, 0, 0);
-    envScene.add(sunPanel);
-    // Cool opposite sky fill bounce
-    const coolPanel = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 10),
-      new THREE.MeshBasicMaterial({ color: 0xdceafb, side: THREE.DoubleSide }),
-    );
-    coolPanel.position.set(-14, 8, -10);
-    coolPanel.lookAt(0, 0, 0);
-    envScene.add(coolPanel);
-    // Warm neutral architectural ground bounce
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(40, 40),
-      new THREE.MeshBasicMaterial({ color: 0x9aa0a6, side: THREE.DoubleSide }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -4;
-    envScene.add(ground);
-    const rt = pmrem.fromScene(envScene, 0.035);
+    const envScene = make();
+    const rt = pmrem.fromScene(envScene, blur);
     disposeEnvScene(envScene);
     pmrem.dispose();
     ENV_RENDER_TARGETS.set(rt.texture, rt);
@@ -711,51 +748,45 @@ export function buildStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Tex
   }
 }
 
-/** Build a tailored PMREM reflection environment for day, evening twilight, or night scenes. */
-export function buildMoodEnvironment(
-  renderer: THREE.WebGLRenderer,
-  mood: "day" | "evening" | "night",
-): THREE.Texture | null {
-  if (mood === "day") return buildStudioEnvironment(renderer);
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    const isEvening = mood === "evening";
-    envScene.background = new THREE.Color(isEvening ? 0x1e2c44 : 0x0b1220);
-    const sky = new THREE.Mesh(
-      new THREE.SphereGeometry(24, 24, 16),
-      new THREE.MeshBasicMaterial({ color: isEvening ? 0x223454 : 0x0c1424, side: THREE.BackSide }),
-    );
-    envScene.add(sky);
-    const horizon = new THREE.Mesh(
-      new THREE.CylinderGeometry(21, 21, 8, 24, 1, true),
-      new THREE.MeshBasicMaterial({ color: isEvening ? 0x5c4b5e : 0x162238, side: THREE.BackSide }),
-    );
-    horizon.position.y = 1.2;
-    envScene.add(horizon);
-    if (isEvening) {
-      // Low warm sunset horizon glow for dusk glass reflections
-      const duskPanel = new THREE.Mesh(
-        new THREE.PlaneGeometry(18, 9),
-        new THREE.MeshBasicMaterial({ color: 0xd97d4c, side: THREE.DoubleSide }),
-      );
-      duskPanel.position.set(-16, 4, 2);
-      duskPanel.lookAt(0, 0, 0);
-      envScene.add(duskPanel);
-    }
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(40, 40),
-      new THREE.MeshBasicMaterial({ color: isEvening ? 0x1a1f2b : 0x0a0d14, side: THREE.DoubleSide }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -4;
-    envScene.add(ground);
-    const rt = pmrem.fromScene(envScene, 0.05);
-    disposeEnvScene(envScene);
-    pmrem.dispose();
-    ENV_RENDER_TARGETS.set(rt.texture, rt);
-    return rt.texture;
-  } catch {
-    return null;
+/** The light an environment throws on a surface facing straight up, and on one facing straight down (linear RGB). */
+export interface EnvironmentLight {
+  readonly up: THREE.Color;
+  readonly down: THREE.Color;
+}
+
+const ENVIRONMENT_LIGHT = new Map<"day" | "evening" | "night", EnvironmentLight>();
+/** Directions looked in, spread evenly over the sphere. */
+const ENVIRONMENT_LIGHT_SAMPLES = 256;
+
+/**
+ * What `buildMoodEnvironment`'s picture lights a surface with, measured from the
+ * same scene without a GPU. A view that draws without that picture gives this
+ * back through its sky light, so it isn't darker for the lack of it.
+ * Worked out once per mood: 256 rays against at most five shapes.
+ */
+export function environmentLight(mood: "day" | "evening" | "night"): EnvironmentLight {
+  const known = ENVIRONMENT_LIGHT.get(mood);
+  if (known) return known;
+  const scene = moodEnvironmentScene(mood);
+  scene.updateMatrixWorld(true);
+  const ray = new THREE.Raycaster();
+  const dir = new THREE.Vector3();
+  const seen = new THREE.Color();
+  const up = new THREE.Color(0, 0, 0);
+  const down = new THREE.Color(0, 0, 0);
+  for (let i = 0; i < ENVIRONMENT_LIGHT_SAMPLES; i++) {
+    const y = 1 - (2 * (i + 0.5)) / ENVIRONMENT_LIGHT_SAMPLES;
+    const around = i * Math.PI * (3 - Math.sqrt(5));
+    const flat = Math.sqrt(1 - y * y);
+    ray.set(scene.position, dir.set(Math.cos(around) * flat, y, Math.sin(around) * flat));
+    const hit = ray.intersectObjects(scene.children, false)[0];
+    const material = hit && (hit.object as THREE.Mesh).material;
+    seen.copy(material instanceof THREE.MeshBasicMaterial ? material.color : (scene.background as THREE.Color));
+    // Each direction stands for 4π / samples of the sphere, weighted by how squarely it falls on the surface.
+    (y > 0 ? up : down).add(seen.multiplyScalar((Math.abs(y) * 4 * Math.PI) / ENVIRONMENT_LIGHT_SAMPLES));
   }
+  disposeEnvScene(scene);
+  const light = { up, down };
+  ENVIRONMENT_LIGHT.set(mood, light);
+  return light;
 }

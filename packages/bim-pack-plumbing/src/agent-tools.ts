@@ -6,6 +6,13 @@
  * edit spine behind an approval. Names, titles, descriptions and argument
  * schemas are frozen.
  */
+import { reviewIndirectWaste } from "./drainage/discharge-review";
+import { reviewExpansionTank } from "./plumbing/expansion-tank-review";
+import { reviewApplianceVent } from "./vents/appliance-vent-review";
+import { reviewCombustionAir } from "./plumbing/combustion-air-review";
+import { reviewHotWaterLoop } from "./plumbing/hot-water-loop-review";
+import { reviewRoofDrainage } from "./drainage/roof-review";
+import type { PackReadScope } from "@permitzip/bim-kernel/packs";
 import { z } from "zod";
 import { IFGC_EDITIONS, IPC_EDITIONS } from "@permitzip/bim-calc";
 import type { AgentToolDescriptor, JsonSchemaObject } from "@permitzip/bim-pack/runtime";
@@ -30,7 +37,7 @@ import { projectPipeTypes, projectPlumbingSettings } from "./routing/pipe/plumbi
 export interface PlumbingPackRead {
   readonly id: string;
   readonly label: string;
-  run(model: ModelState, input: unknown): unknown;
+  run(model: ModelState, input: unknown, scope?: PackReadScope): unknown;
 }
 
 function objectInput(shape: z.ZodRawShape): JsonSchemaObject {
@@ -190,7 +197,15 @@ export function plumbingCatalog(model: ModelState) {
   };
 }
 
-export const PLUMBING_PACK_READS: readonly PlumbingPackRead[] = [{ id: "bim_plumbing_catalog", label: "Pipe types, pipe systems' looks and sizing", run: (model) => ({ ...plumbingCatalog(model), ...stacksRead(model) }) }];
+export const PLUMBING_PACK_READS: readonly PlumbingPackRead[] = [
+  { id: "plumbing.review_indirect_waste", label: "Review indirect waste discharge", run: reviewIndirectWaste },
+  { id: "plumbing.review_expansion_tank", label: "Review a thermal expansion tank", run: reviewExpansionTank },
+  { id: "plumbing.review_appliance_vent", label: "Review an appliance's exhaust and combustion air pipes", run: reviewApplianceVent },
+  { id: "plumbing.review_combustion_air", label: "Review the air a room gives its gas appliances", run: reviewCombustionAir },
+  { id: "plumbing.review_hot_water_loop", label: "Review a water heater's return and the pipe to each outlet", run: reviewHotWaterLoop },
+  { id: "plumbing.review_roof_drainage", label: "Review a roof's drains and overflow", run: reviewRoofDrainage },
+  { id: "bim_plumbing_catalog", label: "Pipe types, pipe systems' looks and sizing", run: (model) => ({ ...plumbingCatalog(model), ...stacksRead(model) }) },
+];
 
 /**
  * The pipe systems' command families a host tool advertises in short form

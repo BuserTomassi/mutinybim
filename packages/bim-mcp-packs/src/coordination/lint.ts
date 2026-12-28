@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { activeLintRules, lintConfigSchema, LintDeadline, rulesTurnedOff, RULESETS, SNAPSHOT_MODES, blockFinding, type Finding, type LintConfig, type LintEngine } from "@permitzip/bim-lint";
-import { checkRuleOverridesSchema, elementsOfKind, type ModelState } from "@permitzip/bim-kernel";
+import { activeLintRules, findingIdElementIds, lintConfigSchema, LintDeadline, rulesTurnedOff, RULESETS, SNAPSHOT_MODES, blockFinding, notCheckedWords, type Finding, type LintConfig, type LintEngine } from "@permitzip/bim-lint";
+import { checkRuleOverridesSchema, elementsOfKind, sheetReferenceMatches, type ModelState } from "@permitzip/bim-kernel";
 import { summarizeModel } from "@permitzip/bim-sync";
 import { withPinnedPacks } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
 import { acceptanceReasonProblem } from "./acceptance-reason";
@@ -56,20 +56,6 @@ const settingsInput = {
   rule_overrides: checkRuleOverridesSchema.optional().describe("Per-rule settings replace this thread's overrides over firm/project defaults: { <rule id>: { enabled?, severity?, params? } }."),
 };
 
-/**
- * Our element ids a finding id names (`rule:a|b|linked:G|subject:S`, see findingId).
- * A shortened id (`…#hash`) loses its tail, so its last, cut part is dropped.
- */
-export function findingIdElementIds(findingId: string): string[] {
-  const colon = findingId.indexOf(":");
-  if (colon <= 0) return [];
-  const shortened = /#[0-9a-f]{1,8}$/.test(findingId);
-  const body = shortened ? findingId.slice(colon + 1, findingId.lastIndexOf("#")) : findingId.slice(colon + 1);
-  const parts = body.split("|");
-  if (shortened) parts.pop();
-  return parts.filter((p) => p.length > 0 && !p.startsWith("linked:") && !p.startsWith("subject:"));
-}
-
 export type FindingLookup = { readonly status: "found"; readonly finding: Finding } | { readonly status: "missing" } | { readonly status: "unconfirmed" };
 
 /**
@@ -88,15 +74,15 @@ export function lookupCurrentFinding(engine: LintEngine, model: ModelState, base
   const ids = findingIdElementIds(findingId).filter((id) => model.elements[id] !== undefined);
   if (ids.length > 0) {
     for (const config of configs) {
-      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, ids })).find((f) => f.id === findingId);
-      if (hit) return { status: "found", finding: hit };
+      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, ids })).find((f) => f.id === findingId || f.previousGroupId === findingId);
+      if (hit) return { status: "found", finding: hit.id === findingId ? hit : { ...hit, id: findingId } };
     }
   }
   const deadline = performance.now() + budgetMs;
   try {
     for (const config of configs) {
-      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, deadline })).find((f) => f.id === findingId);
-      if (hit) return { status: "found", finding: hit };
+      const hit = withPinnedPacks(model, () => engine.check({ config, accepted: none, includeAccepted: true, deadline })).find((f) => f.id === findingId || f.previousGroupId === findingId);
+      if (hit) return { status: "found", finding: hit.id === findingId ? hit : { ...hit, id: findingId } };
     }
   } catch (err) {
     if (!(err instanceof LintDeadline)) throw err;
@@ -191,23 +177,24 @@ export function registerBimLintTools(server: McpServer, caller: ResolveBimCaller
           const level = args.level === undefined ? null : resolveAreaLevel(model, args.level);
           if (level && !level.ok) return failure(level.message);
           const levelName = level?.name;
+          const coverage = linkedCoverage(linked, cfg.include_linked);
           const engine = engineForCheck(`${args.project_id}:${args.model_id}`, model, linked.models);
           let findings: Finding[];
           let partial = false;
           try {
-            findings = withPinnedPacks(model, () => engine.check({ config: cfg, accepted, includeAccepted: args.include_accepted ?? false, deadline: performance.now() + CHECK_BUDGET_MS, ...(levelName ? { level: levelName } : {}), ...(args.ids ? { ids: args.ids } : {}) }));
+            findings = withPinnedPacks(model, () => engine.check({ config: cfg, accepted, linkedGap: coverage.short ? "not_read" : null, includeAccepted: args.include_accepted ?? false, deadline: performance.now() + CHECK_BUDGET_MS, ...(levelName ? { level: levelName } : {}), ...(args.ids ? { ids: args.ids } : {}) }));
           } catch (err) {
             if (!(err instanceof LintDeadline)) throw err;
             partial = true;
-            findings = withPinnedPacks(model, () => engine.check({ config: cfg, accepted, includeAccepted: args.include_accepted ?? false, ids: args.ids ?? [], ...(levelName ? { level: levelName } : {}) }));
+            findings = withPinnedPacks(model, () => engine.check({ config: cfg, accepted, linkedGap: coverage.short ? "not_read" : null, includeAccepted: args.include_accepted ?? false, ids: args.ids ?? [], ...(levelName ? { level: levelName } : {}) }));
           }
           const offset = args.offset ?? 0;
           const page = findings.slice(offset, offset + PAGE);
           const scope = args.ids ? `around ${args.ids.length} element(s)` : levelName ? `on ${levelName}` : "on the whole model";
-          const coverage = linkedCoverage(linked, cfg.include_linked);
+          const failed = notCheckedWords(findings);
           return text({
-            status: partial || coverage.short ? "partial" : "checked",
-            message: `${findings.length === 0 ? "No findings" : `${summary(findings).errors} errors, ${summary(findings).warnings} warnings`} ${scope} at Rev ${model.revision}, ruleset ${cfg.ruleset}, ${cfg.tolerance_in} in. tolerance, ${coverage.words}.${partial ? " The whole-model check ran past its time; narrow it by level or ids." : ""}`,
+            status: partial || coverage.short || failed ? "partial" : "checked",
+            message: `${findings.length === 0 ? "No findings" : `${summary(findings).errors} errors, ${summary(findings).warnings} warnings`} ${scope} at Rev ${model.revision}, ruleset ${cfg.ruleset}, ${cfg.tolerance_in} in. tolerance, ${coverage.words}.${partial ? " The whole-model check ran past its time; narrow it by level or ids." : ""}${failed ? ` ${failed}` : ""}`,
             revision: model.revision,
             ruleset: cfg.ruleset,
             tolerance_in: cfg.tolerance_in,
@@ -254,21 +241,25 @@ export function registerBimLintTools(server: McpServer, caller: ResolveBimCaller
           let findings: Finding[] = [];
           let partial = false;
           try {
-            findings = withPinnedPacks(model, () => engine.check({ config, accepted, deadline: performance.now() + CHECK_BUDGET_MS }));
+            findings = withPinnedPacks(model, () => engine.check({ config, accepted, linkedGap: coverage.short ? "not_read" : null, deadline: performance.now() + CHECK_BUDGET_MS }));
           } catch (err) {
             if (!(err instanceof LintDeadline)) throw err;
             partial = true;
           }
           const resolveIds = (names: readonly string[] | undefined, kind: "view" | "sheet") => {
-            // One indexed read per kind (elementsOfKind) instead of a full
-            // model scan per name — the no-full-model-scan guard's contract.
-            const candidates = elementsOfKind(model.elements, kind);
-            return (names ?? []).map((n) => candidates.find((e) => e.id === n || (e.kind === "view" ? e.name === n : e.number === n || e.title === n))?.id ?? n);
+            if (kind === "sheet") return (names ?? []).map(n => {
+              const hits = sheetReferenceMatches(model, n, true);
+              if (hits.length > 1) throw new Error(`Sheet "${n}" is ambiguous. Pass a sheet ID.`);
+              return hits[0]?.id ?? n;
+            });
+            const candidates = elementsOfKind(model.elements, "view");
+            return (names ?? []).map(n => candidates.find(v => v.id === n || v.name === n)?.id ?? n);
           };
           const pictures = await host.pictures(model, edits.flatMap((e) => e.changed), args.max_images ?? 3, { views: resolveIds(args.views, "view"), sheets: resolveIds(args.sheets, "sheet") });
           return { model, findings, partial, pictures };
         });
         const sum = summary(out.findings);
+        const failed = notCheckedWords(out.findings);
         const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
           {
             type: "text",
@@ -279,7 +270,7 @@ export function registerBimLintTools(server: McpServer, caller: ResolveBimCaller
                 counts: summarizeModel(out.model),
                 findings: out.partial
                   ? { status: "partial", message: "The whole-model check ran past its time; use bim_lint_check by level", ...coverage.fields }
-                  : { ...sum, ruleset: config.ruleset, tolerance_in: config.tolerance_in, accepted_hidden: accepted.size, ...coverage.fields, ...(coverage.short ? { status: "partial", message: `Counts ${coverage.words}.` } : {}) },
+                  : { ...sum, ruleset: config.ruleset, tolerance_in: config.tolerance_in, accepted_hidden: accepted.size, ...coverage.fields, ...(coverage.short || failed ? { status: "partial", message: [coverage.short ? `Counts ${coverage.words}.` : null, failed].filter(Boolean).join(" ") } : {}) },
                 last_edits: edits.slice(-10).map((e) => ({ tool: e.tool, rev: e.revision, changed: e.changed.slice(0, 8), at: e.at })),
                 pictures: out.pictures.map((p) => p.meta),
               },
@@ -333,7 +324,7 @@ export function registerBimLintTools(server: McpServer, caller: ResolveBimCaller
         if (args.check_only === true) {
           return text({ status: "checked", message: `${finding.id} is a current finding (${finding.message}); it can be accepted. Nothing saved.` });
         }
-        const saved = await stores.accept(extra, args.project_id, args.model_id, { findingId: finding.id, rule: finding.rule, reason: args.reason });
+        const saved = await stores.accept(extra, args.project_id, args.model_id, { findingId: finding.id, rule: finding.rule, reason: args.reason, elementIds: finding.elementIds });
         return text({ status: "saved", message: `Accepted ${finding.id} (${finding.message}): ${saved.reason}`, acceptance: saved });
       } catch (err) {
         return explain(err, "bim_lint_accept_finding");

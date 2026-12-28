@@ -1,4 +1,5 @@
 import { paramValue, resolveConnectors, serviceLabel, systemKindsWithAdapter, type BimElement, type MemberCandidate, type PartInstance, type SourceInfo, type TradeAdapter } from "@permitzip/bim-kernel";
+import { isHydronicSystemKind } from "./couplings";
 
 type Elements = Readonly<Record<string, BimElement>>;
 
@@ -34,6 +35,7 @@ interface AirConnector {
   readonly id: string;
   readonly systemKind: string;
   readonly out: boolean;
+  readonly openAsDesigned: boolean;
 }
 
 function airConnectors(elements: Elements, part: PartInstance): AirConnector[] {
@@ -42,7 +44,7 @@ function airConnectors(elements: Elements, part: PartInstance): AirConnector[] {
   const air = airServices();
   return resolveConnectors(def, part.values)
     .filter((c) => c.domain === "duct" && air.has(c.systemKind))
-    .map((c) => ({ id: c.id, systemKind: c.systemKind, out: def.connectors.find((d) => d.id === c.id)?.flowDirection === "out" }));
+    .map((c) => ({ id: c.id, systemKind: c.systemKind, openAsDesigned: c.openAsDesigned === true, out: def.connectors.find((d) => d.id === c.id)?.flowDirection === "out" }));
 }
 
 function isRole(v: unknown): v is AirSourceRole {
@@ -75,6 +77,35 @@ export const mechanicalAdapter: TradeAdapter = {
 
   connectors(elements, part) {
     return airConnectors(elements, part).map((c) => c.id);
+  },
+
+  sourcePort(elements, source, port, design) {
+    const def = typeOf(elements, source);
+    const outlet = def && resolveConnectors(def, source.values, port)[0];
+    if (outlet?.domain !== "pipe" || (!isHydronicSystemKind(outlet.systemKind) && outlet.systemKind !== "condensate")) return null;
+    const service = outlet.systemKind;
+    const specified = design && typeof design === "object" && "service" in design ? design.service : undefined;
+    const refusal = outlet.flowDirection !== "out"
+      ? `${name(source)}'s ${port} is not a water outlet. Choose an outgoing pipe connector.`
+      : specified !== undefined && specified !== service
+        ? `${name(source)}'s ${port} carries ${service}. Use that service or choose a different outlet.`
+        : undefined;
+    return {
+      service,
+      ...(refusal ? { refusal } : {}),
+      connectors(member) {
+        const type = typeOf(elements, member);
+        return type ? resolveConnectors(type, member.values)
+          .filter((c) => c.domain === "pipe" && c.systemKind === service && c.flowDirection !== "out")
+          .map((c) => c.id) : [];
+      },
+    };
+  },
+
+  inferMemberConnector(elements, source, member) {
+    const offered = new Set(airConnectors(elements, source).map((c) => c.systemKind));
+    const candidates = airConnectors(elements, member).filter((c) => !c.openAsDesigned && offered.has(c.systemKind));
+    return candidates.length === 1 ? candidates[0]?.id : undefined;
   },
 
   positionsNeeded() {

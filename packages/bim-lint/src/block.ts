@@ -1,6 +1,10 @@
 import { partLabelOf, routingIssues, runLabel, type ModelState, type RunIssue } from "@permitzip/bim-kernel";
+import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
 import type { Aabb } from "./geometry/convex";
+import { findingAccepted } from "./rules/registry";
+import { isNotChecked, notCheckedWords } from "./rules/not-checked";
 import { INCOMPLETE_TRAVEL_COVERAGE } from "./rules/packs/spatial";
+import { partBodyRole } from "./shapes";
 import { LintDeadline, type LintEngine, type LintRunOptions } from "./engine";
 import type { Finding, LintConfig } from "./types";
 
@@ -9,13 +13,13 @@ import type { Finding, LintConfig } from "./types";
  * returns: what the edit newly clashes with or broke, what it fixed, and
  * what is around it. Capped (8 findings, 6 nearby things, 160-character
  * messages, 2 KB serialized) so a big model's old findings never flood a
- * tool result; `bim_lint_check` is the full read.
+ * tool result. Use `checks.clashes` for the full read.
  */
 
 const MM_PER_FT = 304.8;
 export const LINT_BLOCK_MAX_BYTES = 2048;
 const MAX_NEAR = 6;
-/** Past this the block is skipped, never the save: the next call or bim_lint_check picks it up. */
+/** Past this the block is skipped, never the save: the next call or checks.clashes picks it up. */
 export const LINT_BUDGET_MS = 50;
 
 export interface LintBlockFinding {
@@ -41,15 +45,23 @@ export interface LintBlock {
   /** Errors open around the edit now: clashes involving what it changed, and other findings in its scope (new and old). */
   readonly open_errors: number;
   readonly truncated: boolean;
-  /** Why the run deferred, or a travel whose coverage remained incomplete after this edit. */
+  /** Why the run deferred, or what it could not check after this edit: a travel's coverage, a sheet whose check crashed. */
   readonly reason?: string;
+}
+
+/** A placed part the coordination rules read as structure (`partBodyRole`): an obstacle that starts no clash pair. */
+function isStructuralPart(model: ModelState, id: string): boolean {
+  const el = model.elements[id];
+  if (el?.kind !== "part") return false;
+  const type = model.elements[el.typeId];
+  return type?.kind === "part_type" && partBodyRole(model.elements, el, type) === "structure";
 }
 
 export function blockFinding(f: Finding): LintBlockFinding {
   return {
     rule: f.rule,
     sev: f.severity,
-    ids: [...f.elementIds, ...(f.linked ?? []).map((l) => `linked:${l.globalId}`)],
+    ids: [...f.elementIds, ...(f.linked ?? []).slice(0, 20).map((l) => `linked:${l.globalId}`)],
     msg: f.message.length > 160 ? `${f.message.slice(0, 159)}…` : f.message,
     ...(f.fix ? { fix: `${f.fix.tool}: ${f.fix.hint}` } : {}),
     ...(f.severityFrom ? { sev_from: f.severityFrom, set_by: f.setBy ?? [] } : {}),
@@ -91,32 +103,43 @@ export interface LintEditInput {
  */
 export function lintEdit(engine: LintEngine, input: LintEditInput): LintBlock {
   const t0 = performance.now();
+  // Scope edit planning and pair-rule discovery together. The engine resolves
+  // each model snapshot when it crosses from before to after.
+  return withDefaultModelStatePacks(input.before, () => lintModelEdit(engine, input, t0));
+}
+
+function lintModelEdit(engine: LintEngine, input: LintEditInput, t0: number): LintBlock {
   const { before, after, changedIds, options } = input;
   const config = options.config;
   const budget = input.budgetMs ?? LINT_BUDGET_MS;
   const deadline = t0 + budget;
   const radius = config.scope_radius_ft * MM_PER_FT;
   if (engine.revision !== before.revision) engine.build(before);
+  // What a shape file changed is on both sides of the edit, and is not the edit's doing.
+  else engine.readNewShapes();
   // A changed part_type or element_type moves/resizes its indexed instances as both clearance owners and obstacles.
   const moved = engine.withTypedInstances(changedIds, before, after);
   const obstacleEditBoxes: Aabb[] = [];
   const beforeBoxes = engine.boxesIn(before, moved, obstacleEditBoxes);
   const afterBoxes = engine.boxesIn(after, moved, obstacleEditBoxes);
-  // When an obstacle that doesn't emit pair clashes itself (e.g. a beam, column, wall, slab, or its
-  // element_type) moves or resizes, include nearby pair-speaking elements (runs, parts) in `pairsFrom`
-  // so newly introduced and resolved clashes against that obstacle appear in `lintEdit`.
-  const nonSpeakerIds = moved.filter((id) => {
-    const k = before.elements[id]?.kind ?? after.elements[id]?.kind;
-    return k !== undefined && !engine.isPairSpeakerKind(k);
+  // A changed subject can also be an obstacle for a different pair rule.
+  // Cover both sides of a kind replacement, including deleted obstacles.
+  const obstacles = engine.pairObstacleScope();
+  const wakesNeighbors = (kind: string | undefined) => kind !== undefined && (obstacles.kinds.has(kind) || !engine.isPairSpeakerKind(kind));
+  const obstacleIds = moved.filter((id) => {
+    const was = before.elements[id]?.kind;
+    const now = after.elements[id]?.kind;
+    // A part in the structure role starts no pair of its own, as a column or beam: the services near it speak, on either side of the edit.
+    return wakesNeighbors(was) || (was !== now && wakesNeighbors(now)) || isStructuralPart(before, id) || isStructuralPart(after, id);
   });
-  const pairPadMm = Math.max(config.soft_clearance_in, config.structure_clearance_in, config.tolerance_in, 1) * 25.4;
-  const nonSpeakerBoxes = nonSpeakerIds.length === moved.length
+  const pairPadMm = Math.max(Math.max(config.soft_clearance_in, config.structure_clearance_in, 1) * 25.4, config.tolerance_in * 25.4 + obstacles.paddingMm);
+  const pairObstacleBoxes = obstacleIds.length === moved.length
     ? [...beforeBoxes, ...afterBoxes]
-    : nonSpeakerIds.length > 0
-      ? [...engine.boxesIn(before, nonSpeakerIds), ...engine.boxesIn(after, nonSpeakerIds)]
+    : obstacleIds.length > 0
+      ? [...engine.boxesIn(before, obstacleIds), ...engine.boxesIn(after, obstacleIds)]
       : [];
-  const pairsFrom = nonSpeakerBoxes.length > 0
-    ? [...new Set([...moved, ...engine.nearbyPairSpeakers(nonSpeakerBoxes, pairPadMm)])]
+  const pairsFrom = pairObstacleBoxes.length > 0
+    ? [...new Set([...moved, ...engine.nearbyPairSpeakers(pairObstacleBoxes, pairPadMm)])]
     : moved;
   const docKinds = new Set(["view", "sheet", "viewport", "drawing_item"]);
   const base = engine.scopeFor(moved, beforeBoxes, afterBoxes, radius);
@@ -143,44 +166,52 @@ export function lintEdit(engine: LintEngine, input: LintEditInput): LintBlock {
     truncated: false,
     reason,
   });
+  const overBudget = () => deferred(`Over the ${budget} ms lint budget. Run checks.clashes(ctx, { ruleset: "${config.ruleset}" }) with reads: { all: true }. Add ids for a local check.`);
   let beforeFindings: Finding[];
   try {
     beforeFindings = engine.run(scope, { ...options, deadline, previous: null, editedByAgent: false });
   } catch (err) {
     engine.advance(after, changedIds);
-    if (err instanceof LintDeadline) return deferred(`Over the ${budget} ms lint budget; call bim_lint_check for this area`);
+    // not skipped: the block says the check was deferred and why
+    if (err instanceof LintDeadline) return overBudget();
     throw err;
   }
   engine.advance(after, changedIds);
-  let afterFindings: Finding[];
+  let allAfter: Finding[];
   try {
-    afterFindings = engine.run(scope, { ...options, deadline, previous: before, editedByAgent: options.editedByAgent ?? true });
+    allAfter = engine.run(scope, { ...options, includeAccepted: true, deadline, previous: before, editedByAgent: options.editedByAgent ?? true });
   } catch (err) {
-    if (err instanceof LintDeadline) return deferred(`Over the ${budget} ms lint budget; call bim_lint_check for this area`);
+    // not skipped: the block says the check was deferred and why
+    if (err instanceof LintDeadline) return overBudget();
     throw err;
   }
+  const afterFindings = options.includeAccepted ? allAfter : allAfter.filter((f) => !findingAccepted(f, options.accepted));
   const had = new Set(beforeFindings.map((f) => f.id));
   const has = new Set(afterFindings.map((f) => f.id));
   const box = scope.box;
   const cx = box ? (box.min.x + box.max.x) / 2 : 0;
   const cy = box ? (box.min.y + box.max.y) / 2 : 0;
   const fresh = byNearness(afterFindings.filter((f) => !had.has(f.id)), cx, cy);
-  const near = engine.near(changedIds, radius, MAX_NEAR);
+  const near = engine.near(changedIds, radius, MAX_NEAR, config.include_linked);
   // A standing coverage warning is still material to this obstacle edit,
   // even though its finding id is present on both sides of the delta.
   const coverage = obstacleEditBoxes.length ? afterFindings.find((f) =>
     f.rule === "clearance-intrusion" && f.message.startsWith(INCOMPLETE_TRAVEL_COVERAGE)) : undefined;
+  // A check that crashed after the edit proves nothing, accepted or not: what it found before is unknown now, not resolved.
+  const crashed = allAfter.filter(isNotChecked);
+  const unknown = (f: Finding) => crashed.some((c) => c.rule === f.rule && c.elementIds.every((id) => f.elementIds.includes(id)));
+  const reason = [coverage?.message, notCheckedWords(afterFindings)].filter(Boolean).join(" ");
   const block: LintBlock = {
     status: "ok",
     ruleset: config.ruleset,
     rev: after.revision,
     ms: 0,
     new: fresh.slice(0, config.max_findings).map(blockFinding),
-    resolved: beforeFindings.filter((f) => !has.has(f.id)).map((f) => f.id).sort(),
+    resolved: beforeFindings.filter((f) => !has.has(f.id) && !unknown(f)).map((f) => f.id).sort(),
     near: { level: near.level, room: near.room, host: near.host, radius_ft: config.scope_radius_ft, within: near.within.map((w) => `${w.name} (${w.distanceFt} ft ${w.direction})`) },
     open_errors: afterFindings.filter((f) => f.severity === "error").length,
     truncated: fresh.length > config.max_findings,
-    ...(coverage ? { reason: coverage.message } : {}),
+    ...(reason ? { reason } : {}),
   };
   const capped = capBlock(block);
   return { ...capped, ms: Math.round((performance.now() - t0) * 10) / 10 };

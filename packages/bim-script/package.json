@@ -17,6 +17,10 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./model-files": "./src/model-files.ts",
+    "./examples": "./src/examples.ts",
+    "./offered-figures": "./src/offered-figures.ts",
+    "./lookup": "./src/lookup.ts",
     "./cli": "./src/cli.ts"
   },
   "scripts": {
@@ -28,9 +32,17 @@
     "@permitzip/bim-library": "*",
     "@permitzip/bim-lint": "*",
     "@permitzip/bim-pack-architecture": "*",
+    "@permitzip/bim-pack-development": "*",
+    "@permitzip/bim-pack-electrical": "*",
     "@permitzip/bim-pack-structural": "*",
     "@permitzip/bim-pack-thermal": "*",
     "@permitzip/bim-units": "*",
-    "zod": "^4.0.0"
+    "zod": "^4.0.0",
+    "@permitzip/bim-moves": "*"
+  },
+  "peerDependenciesMeta": {
+    "@permitzip/bim-moves": {
+      "optional": true
+    }
   }
 }

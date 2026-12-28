@@ -1,31 +1,45 @@
 import { parameterUnit, fromSI, isLegacyParamUnit, isUnitCode, kindsOfUnit, unitAllowed, LEGACY_PARAM_UNIT_SUFFIXES, LEGACY_PARAM_UNITS, PARAM_UNIT_BINDINGS, toSI, UNITS, type Kind, type UnitBinding, type UnitCode } from "@permitzip/bim-units";
+import { PART_HOSTING_MODES, type PartHostingMode } from "./part-hosting-modes";
+export { PART_HOSTING_MODES, PARTS_HUNG_HOSTING_FEATURE, isHungHosting, knownHostingMode, type PartHostingMode } from "./part-hosting-modes";
+import { rotatePlanVector } from "./geometry";
 import { z } from "zod";
 import type { ClassId, ParameterDef } from "./registry/types";
 import type { Discipline, ParamValue, PartInstance, PartTypeElement, Vec2 } from "./types";
 import { dimSchema, PARAM_NAME, type Dim } from "./part-dim";
 import { evaluateFormula, FormulaError, formulaNames, parseFormula, PARTS_FORMULA_INVERSE_TRIG_FEATURE, usesInverseTrig } from "./part-model/formula";
-import { modelDims, resolvePartModel } from "./part-model/resolve";
+import { featureBoxes, modelDims, resolvePartModel } from "./part-model/resolve";
 import { apply, boxCorners, modelDims2 } from "./part-model/resolve-2";
+import { GEOMETRY_PART_SKIN_1_FEATURE, GEOMETRY_PART_SKIN_2_FEATURE } from "./part-model/schema-2";
 import { posePreparedPartModel3, preparePartModel3, resolvePartModel3 } from "./part-model/resolve-3";
 import type { DetailLevel } from "./part-model/schema";
 import { sizeNameCollision } from "./part-model/types-table";
-import { anyPartModelSchema, isPartModel3, isSolidProgramModel } from "./part-model/schema-3";
-import { importedBodyGeometryKey } from "./part-model/bodies";
+import { anyPartModelSchema, GROUND_BODY, isPartModel2, isPartModel3, isSolidProgramModel } from "./part-model/schema-3";
+import { fileShapeKeys, shapesFromFiles } from "./part-model/bodies";
 import { encloseSweptMeshes, escapingRestBounds, foot, largestTurnDeg, MAX_TURN_PER_STEP_DEG, sweepStates, sweptBounds, type RestBounds, type SweepRefusal, type SweepState, type SweptBounds } from "./part-model/motion";
 import { bodiesMeshKey, partMeshProvider, partMeshProviderGeneration } from "./part-model/mesh-provider";
 import { dimAffine } from "./part-model/affine";
 import { float32Ulp } from "./part-model/resolve-common";
 import type { PartModel3 } from "./part-model/schema-3";
 import type { PartSweep } from "./part-model/clearance";
-import type { UnitSystem } from "./display-units";
+import { lengthText, type UnitSystem } from "./display-units";
 import { canonicalJson } from "./canonical";
+import { PARAM_TEXT_DEFAULT_MAX, PARAM_TEXT_LONG_MAX } from "./text-limits";
 import { clearanceZoneIssues, clearanceZonesSchema, partPositionIssues, partPositionsSchema } from "./part-model/clearance";
 import { INTAKE_KINDS, type IntakeKind } from "./part-model/intake-hood";
 import { mountedGeometry } from "./part-mount";
+import { lyingCorners } from "./part-lying";
+import { signedPolygonArea } from "./placement/area-pieces";
+import { MIN_AREA_MM2, outlineProblem, unionRegion } from "./placement/outline-union";
 import { BUILTIN_CONNECTOR_IDS, BUILTIN_SYSTEM_KIND_IDS } from "./services/builtin";
 import { isRegistryIdShape, REGISTRY_ID_MAX_LENGTH, REGISTRY_ID_PATTERN } from "./ids";
-import { GEOMETRY_PART_MECHANISM_1_FEATURE, partModelSchemaVersion } from "./part-model/schema-3";
+import { GEOMETRY_PART_MECHANISM_1_FEATURE, partModelHasFileSkins, partModelHasSkins, partModelSchemaVersion } from "./part-model/schema-3";
 import { PARTS_POSITION_VALUES_FEATURE } from "./part-model/clearance";
+import { PARTS_INTERACTION_GRIPS_FEATURE } from "./part-model/grips";
+import { partBehaviorIssues, partBehaviorsSchema } from "./part-model/behavior-point";
+import { MATERIALS_PAINT_2_FEATURE } from "./materials/painting";
+import { isPartMaterialRef, materialsNeedPaint2, partBodyMaterials, PARTS_MATERIALS_FEATURE, partMaterialsSchema, partOwnMaterial } from "./materials/part-materials";
+import { PARTS_BEHAVIORS_FEATURE, type PartBehaviorSubject } from "./part-model/behaviors";
+import { CARRY_TRIGGER, interactionNeedsFeature2, interactionNeedsFeature3, PARTS_INTERACTIONS_2_FEATURE, PARTS_INTERACTIONS_3_FEATURE, PARTS_INTERACTIONS_FEATURE, partInteractionsSchema } from "./part-model/interactions";
 import { PARTS_SECTIONS_FEATURE, partSectionCurveRefSchema, partSectionIssues, partSectionLinkSchema, partSectionLinksIssues, partSectionSchema } from "./part-model/sections";
 import { PARTS_SCHEMATIC_FEATURE, partSchematicIssues, partSchematicSchema } from "./part-model/schematic";
 
@@ -115,10 +129,7 @@ export const PARAM_UNITS = LEGACY_PARAM_UNITS;
 /** @deprecated The stored v1 name; the meaning is `paramUnitBinding(unit)`. */
 export type ParamUnit = (typeof PARAM_UNITS)[number];
 
-/** Default text parameter character limit (kept for older peers without `parts:long_text_values`). */
-export const PARAM_TEXT_DEFAULT_MAX = 400;
-/** Maximum text parameter character limit for structured text payloads when a field opts into `maxLength`. */
-export const PARAM_TEXT_LONG_MAX = 65_536;
+export { PARAM_TEXT_DEFAULT_MAX, PARAM_TEXT_LONG_MAX };
 
 const paramValueSchema = z.union([z.number().finite(), z.string().max(PARAM_TEXT_LONG_MAX), z.boolean()]);
 
@@ -233,12 +244,28 @@ export function paramStorageConversion(p: ParamDef): { readonly kind: Kind; read
 const dim3Schema = z.tuple([dimSchema, dimSchema, dimSchema]);
 const dim2Schema = z.tuple([dimSchema, dimSchema]);
 const primitiveMaterialSchema = z.string().trim().min(1).max(120).optional();
+/** Holds the part up (a hanger wire, rod or bracket): `clearanceBounds` leaves it out. */
+const primitiveSupportSchema = z.boolean().optional();
 
 export const primitiveSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("box"), center: dim3Schema, size: dim3Schema, material: primitiveMaterialSchema }),
-  z.object({ kind: z.literal("cylinder"), center: dim3Schema, radius: dimSchema, height: dimSchema, axis: z.enum(["x", "y", "z"]), material: primitiveMaterialSchema }),
+  z.object({ kind: z.literal("box"), center: dim3Schema, size: dim3Schema, material: primitiveMaterialSchema, support: primitiveSupportSchema }),
+  z.object({ kind: z.literal("cylinder"), center: dim3Schema, radius: dimSchema, height: dimSchema, axis: z.enum(["x", "y", "z"]), material: primitiveMaterialSchema, support: primitiveSupportSchema }),
   /** A plan profile pushed up from `z` by `height`. */
-  z.object({ kind: z.literal("extrusion"), profile: z.array(dim2Schema).min(3).max(64), z: dimSchema, height: dimSchema, material: primitiveMaterialSchema }),
+  z.object({ kind: z.literal("extrusion"), profile: z.array(dim2Schema).min(3).max(64), z: dimSchema, height: dimSchema, material: primitiveMaterialSchema, support: primitiveSupportSchema }),
+  /**
+   * An outline pushed along its own direction `axis` (a railing's level or sloped rail, a raked baluster): as
+   * `extrusion` in the frame whose z is `axis`, whose x (`orientedExtrusionFrame`) is level and square across it (+x
+   * when `axis` is plumb), and whose y is z × x, all from the part's own point. Straight up, it is an `extrusion`.
+   */
+  z.object({
+    kind: z.literal("oriented_extrusion"),
+    profile: z.array(dim2Schema).min(3).max(64),
+    z: dimSchema,
+    height: dimSchema,
+    axis: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]).refine((v) => Math.hypot(...v) > 1e-9, "axis must have a direction"),
+    material: primitiveMaterialSchema,
+    support: primitiveSupportSchema,
+  }),
 ]);
 export type PartPrimitive = z.infer<typeof primitiveSchema>;
 
@@ -249,7 +276,8 @@ const ASSET_DIGEST_RE = /^(?:sha384|sha512|sha256):[0-9a-f]{64,128}$/;
  * Optional high-fidelity visual mesh representation (glTF 2.0 / binary GLB with full
  * PBR materials, UVs, and textures) attached beside the part's parametric/clash body.
  * Kept strictly visual: clash checks, schedules, 2D plans, and clearances always read
- * the parametric geometry and connectors.
+ * the parametric geometry and connectors. A glTF material whose `extras.finish` names
+ * a material id wears that material, at its real size, in a Realistic view.
  */
 export const partVisualAssetSchema = z.object({
   format: z.enum(["glb", "gltf"]),
@@ -458,7 +486,7 @@ export const partSourceSchema = z.discriminatedUnion("kind", [
    */
   z.object({ kind: z.literal("script"), key: z.string().min(1).max(120).optional(), version: z.string().min(1).max(40).optional() }),
   /**
-   * Brought in from a linked IFC model (import/): the entity and type name it was, as a box of its extent, and its
+   * Brought in from a linked IFC model (import/): the source entity and type name, and its
    * effective predefined type when the file says one. Only a checked exact generic import opts into
    * retaining the class on export. Other imports and old files carry provenance alone.
    */
@@ -468,17 +496,121 @@ export const partSourceSchema = z.discriminatedUnion("kind", [
     predefinedType: z.string().min(1).max(80).optional(),
     exportClass: partExportClassSchema.optional(),
     typeName: z.string().min(1).max(200),
-    boundingBoxGeometry: z.literal(true),
+    /** Older IFC imports stored only true. A measured native primitive requires a compatible peer. */
+    boundingBoxGeometry: z.boolean(),
   }),
 ]);
 
-/** Default mounting/hosting behavior declared by a part type (discipline-neutral). */
-export const PART_HOSTING_MODES = ["free", "wall_face", "ceiling", "floor"] as const;
-export type PartHostingMode = (typeof PART_HOSTING_MODES)[number];
+/** A part made to share a filled opening, such as a sill pan or a frame
+ * anchor. Store this as a type parameter so the editor, schedules and
+ * scripts can all read it. The host and physical fit still need checking. */
+export const OPENING_ACCESSORY_PARAM = {
+  name: "opening_accessory", label: "Opening accessory", kind: "boolean",
+} as const satisfies ParamDef;
+
+export function isOpeningAccessory(def: PartTypeDefinition): boolean {
+  const key = OPENING_ACCESSORY_PARAM.name;
+  const param = paramNamed(def, key);
+  return param?.kind === "boolean" && def.typeParams.includes(param) && (def.typeValues[key] ?? param.default) === true;
+}
+
+/** A rectangular pocket at the part station on a wall face. Its
+ * explicit type lengths describe the install, never a void for other parts. */
+export const WALL_RECESS_PARAMS = [
+  { name: "wall_recess_width", label: "Recess width", kind: "length", unit: "mm" },
+  { name: "wall_recess_height", label: "Recess height", kind: "length", unit: "mm" },
+  { name: "wall_recess_depth", label: "Recess depth", kind: "length", unit: "mm" },
+] as const satisfies readonly ParamDef[];
+
+/** Signed local Z from the insertion point to the recess centre. */
+export const WALL_RECESS_OFFSET = {
+  name: "wall_recess_offset", label: "Recess centre above insertion", kind: "length", unit: "mm", default: 0,
+} as const satisfies ParamDef;
+
+/** A plain length a type states: null when it is missing, worked by a formula or not above zero. */
+function statedLength(def: PartTypeDefinition, { name }: ParamDef): number | null {
+  const param = def.typeParams.find(p => p.name === name);
+  if (param?.kind !== "length" || param.formula) return null;
+  const value = def.typeValues[name] ?? param.default;
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** A plain length either side of zero: 0 when the type has no such parameter, null when it can't be read. */
+function statedOffset(def: PartTypeDefinition, { name }: ParamDef): number | null {
+  const param = def.typeParams.find(p => p.name === name);
+  if (!param) return 0;
+  if (param.kind !== "length" || param.formula) return null;
+  const value = def.typeValues[name] ?? param.default;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function wallRecessOf(def: PartTypeDefinition) {
+  if (def.hosting !== "wall_face") return null;
+  const [widthMm, heightMm, depthMm] = WALL_RECESS_PARAMS.map(p => statedLength(def, p));
+  const offsetMm = statedOffset(def, WALL_RECESS_OFFSET);
+  return widthMm && heightMm && depthMm && offsetMm !== null ? { widthMm, heightMm, depthMm, offsetMm } : null;
+}
+
+/** A frame that stands in a wall opening and wraps its edge: the wall runs past
+ * the edge of the hole into the frame's throat. The hole is centred on the
+ * insertion along the part's x and starts at its base. These say what the frame
+ * is made for, so a check can say which of them is wrong. They never excuse a
+ * clash: the clash check reads the solid itself against the wall. */
+export const OPENING_WRAP_PARAMS = [
+  { name: "opening_wrap_width", label: "Hole width", kind: "length", unit: "mm" },
+  { name: "opening_wrap_height", label: "Hole height", kind: "length", unit: "mm" },
+  { name: "opening_wrap_throat", label: "Throat", kind: "length", unit: "mm" },
+] as const satisfies readonly ParamDef[];
+
+/** Signed local y from the insertion point to the middle of the throat. */
+export const OPENING_WRAP_OFFSET = {
+  name: "opening_wrap_offset", label: "Throat middle from insertion", kind: "length", unit: "mm", default: 0,
+} as const satisfies ParamDef;
+
+export function openingWrapOf(def: PartTypeDefinition) {
+  const [widthMm, heightMm, throatMm] = OPENING_WRAP_PARAMS.map(p => statedLength(def, p));
+  const offsetMm = statedOffset(def, OPENING_WRAP_OFFSET);
+  return widthMm && heightMm && throatMm && offsetMm !== null ? { widthMm, heightMm, throatMm, offsetMm } : null;
+}
+
+export const PARTS_DATUM_FRAMES_FEATURE = "parts:datum_frames";
+
+/** A part-owned datum: authored local point plus an upright orientation, never a face index. */
+export const partDatumNameSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,47}$/);
+export const partDatumFramesSchema = z.array(z.object({
+  name: partDatumNameSchema,
+  originMm: dim3Schema,
+  yawDeg: z.number().finite().min(-360).max(360),
+}).strict()).max(24).refine(frames => new Set(frames.map(f => f.name)).size === frames.length, "Frame names must be unique within a part type");
+
+/** Older editors only accept IFC types whose source describes a bounding box. */
+export const PARTS_IFC_MEASURED_GEOMETRY_FEATURE = "parts:ifc_measured_geometry_1";
+export function hasMeasuredIfcSource(def: PartTypeDefinition): boolean {
+  return def.source.kind === "ifc" && def.source.boundingBoxGeometry === false;
+}
+
+/** Maximum number of physical connectors on an authored or imported part type, regardless of load capacity. */
+export const PART_CONNECTOR_LIMIT = 96;
+export const LEGACY_PART_CONNECTOR_LIMIT = 24;
+export const PARTS_EXTENDED_CONNECTORS_FEATURE = "parts:extended_connectors";
+
+/** Maximum number of simple solids in a part type: a part assembled from many pieces keeps each piece's own shape. */
+export const PART_GEOMETRY_LIMIT = 256;
+export const LEGACY_PART_GEOMETRY_LIMIT = 64;
+export const PARTS_EXTENDED_GEOMETRY_FEATURE = "parts:extended_geometry";
+
+/** The protocol feature for a solid marked `support` (left out of the box clearance zones are measured from). A peer without it drops the mark. */
+export const PARTS_SUPPORT_SOLIDS_FEATURE = "parts:support_solids_1";
 
 export const partTypeDefinitionSchema = z.object({
   familyName: z.string().min(1).max(200),
   typeName: z.string().min(1).max(200),
+  /** An opt-in dimension in a generated type label. A custom name always wins. */
+  dimensionLabel: z.object({
+    originalName: z.string().min(1).max(200),
+    parameter: z.string().min(1).max(100),
+    suffix: z.string().max(100),
+  }).optional(),
   /** Optional standard AEC Type Mark shared by every instance of this type (e.g. "SD-1", "RG-1", "F1", "WC-1"). */
   typeMark: z.string().trim().max(48).optional(),
   category: z.enum(PART_CATEGORIES),
@@ -488,9 +620,9 @@ export const partTypeDefinitionSchema = z.object({
   typeParams: z.array(paramDefSchema).max(80),
   typeValues: z.record(z.string(), paramValueSchema),
   instanceParams: z.array(paramDefSchema).max(80),
-  connectors: z.array(connectorSchema).max(24),
+  connectors: z.array(connectorSchema).max(PART_CONNECTOR_LIMIT),
   /** Simple primitives. May be empty when `model` draws the part. */
-  geometry: z.array(primitiveSchema).max(64),
+  geometry: z.array(primitiveSchema).max(PART_GEOMETRY_LIMIT),
   /** Plan symbol lines. May be empty when `model` draws the part in plans. */
   symbol: z.array(symbolSchema).max(64),
   /** What a tag on this part shows, in order: parameter names, or "mark" / "type_name". */
@@ -500,10 +632,18 @@ export const partTypeDefinitionSchema = z.object({
   model: anyPartModelSchema.optional(),
   /** Optional high-fidelity visual glTF/GLB asset rendered in 3D beside the parametric/clash body. */
   visualAsset: partVisualAssetSchema.optional(),
+  /** Stable names travel with this definition, independently of its display mesh and type name. */
+  datumFrames: partDatumFramesSchema.optional(),
   /** Space the part needs kept clear (service, combustibles, economizer, NEC 110.26 working space); never solid (part-model/clearance.ts). */
   clearances: clearanceZonesSchema.optional(),
   /** Named positions of a part that moves (open, closed, travel) and the space each takes; read like clearances (part-model/clearance.ts). */
   positions: partPositionsSchema.optional(),
+  /** What a person can do with the part while walking through the model (`parts:interactions_1`, part-model/interactions.ts). An empty list: nothing. */
+  interactions: partInteractionsSchema.optional(),
+  /** What else it does while someone walks through the model, one entry a kind: be driven, be worn, or what an add-on adds (`parts:behaviors_1`, part-model/behaviors.ts). */
+  behaviors: partBehaviorsSchema.optional(),
+  /** Materials the part brings with it, which its bodies name as `part.<word>` (`parts:materials_1`, materials/part-materials.ts). */
+  materials: partMaterialsSchema.optional(),
   /** Ordered internal sections / sub-components along a flow or assembly path (`parts:sections_1`). */
   sections: z.array(partSectionSchema).max(64).optional(),
   /** Directed internal links between external connectors and internal section ports (`parts:schematic_1`). */
@@ -517,17 +657,35 @@ export const partTypeDefinitionSchema = z.object({
 });
 export type PartTypeDefinition = z.infer<typeof partTypeDefinitionSchema>;
 
-/** For reading a stored definition (a firm part, a model's pinned type): the writer schema with any registry-shaped category kept (`readPartCategory`). */
+/** For stored library definitions: accept any registry-shaped category (`readPartCategory`) and any mounting (`knownHostingMode`). Read accumulated model types with `mergedPartTypeDefinitionSchema` instead. */
 export const storedPartTypeDefinitionSchema = partTypeDefinitionSchema.extend({
+  hosting: z.string().optional(),
   category: z.custom<string>(isRegistryIdShape, { message: "a part category is a lower-case registry id (generic, plumbing_fixture, struct.connection_plate, …)" }),
 });
 export type StoredPartTypeDefinition = z.infer<typeof storedPartTypeDefinitionSchema>;
+
+/**
+ * For reading a definition a model already holds: the stored schema without the limit on how many parameters one save
+ * sends. Edits add to both lists without that limit: `save_part_types` keeps earlier instance parameters
+ * (`preserveInstanceParams`), and `set_parameters` adds type parameters. Everything else is checked as it is for a save.
+ */
+export const mergedPartTypeDefinitionSchema = storedPartTypeDefinitionSchema.extend({
+  typeParams: z.array(paramDefSchema),
+  instanceParams: z.array(paramDefSchema),
+});
+
+/** For listing a library's parts: the writer schema, except that a part whose mounting a newer version wrote is still read, with that mounting as saved. Ask `knownHostingMode` or `partHosting` what it means. */
+export const readablePartTypeDefinitionSchema = partTypeDefinitionSchema.extend({
+  hosting: z.custom<PartHostingMode>((v) => typeof v === "string").optional(),
+});
 
 export { paramValueSchema };
 
 // ------------------------------------------------------------------ checks
 
 export interface PartIssue {
+  /** Clients can offer parameter-specific guidance without parsing the diagnostic text. */
+  readonly code?: "unknown_instance_parameter";
   readonly field: string;
   readonly message: string;
 }
@@ -564,15 +722,37 @@ function drawingDimensions(def: PartTypeDefinition): Dim[] {
   return out;
 }
 
-function referencedParams(def: PartTypeDefinition): Set<string> {
-  const out = new Set<string>();
-  const each = (dims: readonly Dim[]) => dims.forEach((d) => dimParams(d, out));
-  each(drawingDimensions(def));
+/** Writers, the part editor, scripts and the peer feature check must see the
+ * same dimensions. A broken link in a service clearance can otherwise silently
+ * resolve to zero and remove the space from coordination. */
+function visitPartDimensions(def: PartTypeDefinition, visit: (field: string, dim: Dim) => void): void {
+  for (const frame of def.datumFrames ?? []) for (const dim of frame.originMm) visit(frame.name, dim);
   for (const c of def.connectors) {
-    each([...c.position]);
-    for (const d of [c.width, c.height, c.diameter, c.flow, c.voltage]) if (d !== undefined) dimParams(d, out);
+    for (const d of [...c.position, c.width, c.height, c.diameter, c.flow, c.voltage, c.motorHp]) {
+      if (d !== undefined) visit(c.id, d);
+    }
   }
-  if (def.model) each(modelDims(def.model));
+  if (def.model) for (const d of modelDims(def.model)) visit("model", d);
+  for (const d of drawingDimensions(def)) visit("geometry", d);
+  for (const zone of [...(def.clearances ?? []), ...(def.positions ?? []).flatMap((p) => p.envelopes)]) {
+    for (const d of [zone.depth, zone.width, zone.height, zone.offset]) {
+      if (d !== undefined) visit(`clearances.${zone.id}`, d);
+    }
+  }
+  for (const { id, grip } of def.interactions ?? []) {
+    if (grip) for (const d of [...grip.at, grip.thicknessMm, grip.depthMm]) if (d !== undefined) visit(`interactions.${id}.grip`, d);
+  }
+  if (def.model && "symbols" in def.model) {
+    for (const symbol of def.model.symbols) for (const label of symbol.texts ?? []) {
+      for (const d of label.at) visit(symbol.id, d);
+    }
+  }
+}
+
+/** The parameters a definition's shape, mechanism and connections read. */
+export function referencedParams(def: PartTypeDefinition): Set<string> {
+  const out = new Set<string>();
+  visitPartDimensions(def, (_field, dim) => dimParams(dim, out));
   return out;
 }
 
@@ -580,12 +760,9 @@ function referencedParams(def: PartTypeDefinition): Set<string> {
 function definitionFormulas(def: PartTypeDefinition): Array<{ field: string; formula: string }> {
   const out: Array<{ field: string; formula: string }> = [];
   for (const p of [...def.typeParams, ...def.instanceParams]) if (p.formula) out.push({ field: p.name, formula: p.formula });
-  const dims: Array<{ field: string; d: Dim }> = [];
-  def.connectors.forEach((c) => {
-    for (const d of [...c.position, c.width, c.height, c.diameter, c.flow, c.voltage]) if (d !== undefined) dims.push({ field: c.id, d });
+  visitPartDimensions(def, (field, d) => {
+    if (typeof d !== "number" && "formula" in d) out.push({ field, formula: d.formula });
   });
-  if (def.model) for (const d of modelDims(def.model)) dims.push({ field: "model", d });
-  for (const { field, d } of dims) if (typeof d !== "number" && "formula" in d) out.push({ field, formula: d.formula });
   return out;
 }
 
@@ -613,9 +790,30 @@ export function checkParamValue(def: ParamDef, value: ParamValue): string | null
   }
 }
 
+/** Whether any solid is marked as a support. */
+export function marksSupports(def: PartTypeDefinition): boolean {
+  return def.geometry.some((p) => p.support) || Boolean(def.model?.features.some((f) => "support" in f && f.support));
+}
+
+/** Supports that leave clearance zones nothing to measure from, or that aren't solids. */
+function supportIssues(def: PartTypeDefinition): PartIssue[] {
+  const issues: PartIssue[] = [];
+  const solids: boolean[] = def.model ? [] : def.geometry.map((p) => p.support === true);
+  for (const f of def.model?.features ?? []) {
+    if (!("operation" in f)) continue;
+    if (f.operation === "join") solids.push(f.support === true);
+    else if (f.support) issues.push({ field: f.id, message: `"${f.name}" removes material, so it can't be a support; mark the solids that hold the part up` });
+  }
+  if (solids.length > 0 && solids.every(Boolean)) issues.push({ field: "geometry", message: "Every solid is marked as a support, so clearance zones have nothing to measure from; leave the part's body unmarked" });
+  return issues;
+}
+
 /** Everything wrong with a type definition, beyond its JSON shape. Empty when it is usable. */
 /** Why a part type can't be saved, in plain words; lengths in `units` (the model's, `unitSystemOf`), feet and inches without one. */
 export function partTypeIssues(def: PartTypeDefinition, units?: UnitSystem): PartIssue[] {
+  // Typed callers can save or place a type without passing through the wire schema.
+  if (def.geometry.length > PART_GEOMETRY_LIMIT)
+    return [{ field: "geometry", message: `Use at most ${PART_GEOMETRY_LIMIT} simple solids in a part type.` }];
   const issues: PartIssue[] = [];
   const all = [...def.typeParams, ...def.instanceParams];
   const names = new Set<string>();
@@ -628,6 +826,9 @@ export function partTypeIssues(def: PartTypeDefinition, units?: UnitSystem): Par
       const why = checkParamValue(p, p.default);
       if (why) issues.push({ field: p.name, message: `Default: ${why}` });
     }
+  }
+  for (const ref of partBodyMaterials(def)) {
+    if (isPartMaterialRef(ref) && !partOwnMaterial(def, ref)) issues.push({ field: "materials", message: `A body names ${ref}, which isn't one of the part's own materials` });
   }
   const typeNames = new Map(def.typeParams.map((p) => [p.name, p]));
   for (const [name, value] of Object.entries(def.typeValues)) {
@@ -665,10 +866,14 @@ export function partTypeIssues(def: PartTypeDefinition, units?: UnitSystem): Par
   if (!def.model && def.geometry.length === 0) issues.push({ field: "geometry", message: "The part has no shape: add geometry or a model" });
   if (!def.model && def.symbol.length === 0) issues.push({ field: "symbol", message: "The part has no plan symbol" });
   if (def.model?.planDisplay === "symbol" && def.symbol.length === 0 && !(isSolidProgramModel(def.model) && def.model.symbols.some((s) => s.view === "plan"))) issues.push({ field: "symbol", message: "Plans show only the symbol, but the part has no symbol lines" });
-  if (def.model && issues.length === 0) issues.push(...modelIssues(def, units));
+  const poses = def.model && isPartModel3(def.model) ? typePoses(def, def.model, units) : null;
+  if (def.model && issues.length === 0) issues.push(...modelIssues(def, units, poses));
+  issues.push(...supportIssues(def));
   issues.push(...clearanceZoneIssues(def.clearances));
   issues.push(...partPositionIssues(def.positions));
   issues.push(...positionMotionIssues(def, issues.length === 0, units));
+  issues.push(...interactionIssues(def, issues.length === 0 ? poses : null));
+  issues.push(...partBehaviorIssues(def, behaviorSubject(def, issues.length === 0, units, poses)));
   for (const f of def.tagFields) {
     if (f !== "mark" && f !== "type_mark" && f !== "type_name" && !names.has(f)) issues.push({ field: f, message: `Tag field ${f} is not a parameter` });
   }
@@ -783,6 +988,106 @@ function positionMotionIssues(def: PartTypeDefinition, pose: boolean, units: Uni
   return issues;
 }
 
+/**
+ * What a type's interactions say about its parameters and bodies. Each state
+ * must be one a placed part can stand in and reach by its joints alone, so
+ * using a part in a walk never redraws its solid. With `poses` (the type has
+ * no other issue) the part is also posed at each state.
+ */
+function interactionIssues(def: PartTypeDefinition, poses: TypePoses | null): PartIssue[] {
+  const issues: PartIssue[] = [];
+  if (!def.interactions) return issues;
+  const model = def.model && isPartModel3(def.model) ? def.model : null;
+  const bodies = new Set(model ? [GROUND_BODY, ...model.bodies.map((b) => b.id)] : []);
+  const seen = new Set<string>();
+  const moved = new Set(def.interactions.flatMap((i) => i.moves ?? []));
+  for (const i of def.interactions) {
+    const at = `interactions.${i.id}`;
+    if (seen.has(i.id)) issues.push({ field: at, message: `Interaction ${i.id} is defined twice` });
+    seen.add(i.id);
+    if (i.body !== undefined && !bodies.has(i.body)) issues.push({ field: `${at}.body`, message: `${i.name} names the body ${i.body}, which the part doesn't have${bodies.size > 0 ? ` (it has ${[...bodies].join(", ")})` : "; give the part bodies and joints"}` });
+    if (!i.states && !i.level && i.bounceMm === undefined && i.signal === undefined && !i.moves && i.trigger !== "climb" && i.trigger !== CARRY_TRIGGER) issues.push({ field: at, message: `${i.name} does nothing; give it states to move between, a level to turn, a bounce, a signal or something it moves` });
+    if (i.states && i.level) issues.push({ field: `${at}.level`, message: `${i.name} has both states and a level; give it one of them` });
+    if (i.level && modelShapeParams(def).has(i.level.param)) issues.push({ field: `${at}.level`, message: `${i.name}: ${i.level.param} changes a body's drawn shape rather than only moving its joints; a level sets a joint parameter, or a name of its own` });
+    if (i.how !== undefined && i.mover === undefined) issues.push({ field: `${at}.how`, message: `${i.name} says how to move but not what moves it; name a mover` });
+    if (i.bounceMm !== undefined && i.trigger !== "stand") issues.push({ field: `${at}.bounceMm`, message: `${i.name} throws a person standing on it, so its trigger is stand` });
+    if (i.returnAfterSeconds !== undefined && !i.states) issues.push({ field: `${at}.returnAfterSeconds`, message: `${i.name} has no states to go back to` });
+    if (i.trigger === "signal" && ((i.signal === undefined && !moved.has(i.id)) || !i.states)) issues.push({ field: `${at}.signal`, message: `${i.name} answers a signal, so it names the states it moves between, and the signal parameter unless another interaction of the part moves it` });
+    for (const id of i.moves ?? []) {
+      const other = def.interactions.find((o) => o.id === id);
+      const why = !other ? `${id}, which the part doesn't have (it has ${def.interactions.map((o) => o.id).join(", ")})`
+        : other === i ? "itself"
+        : !other.states ? `${other.name}, which has no states to move between`
+        : other.trigger === "run" || other.trigger === "follow" ? `${other.name}, which moves only while the part runs` : null;
+      if (why) issues.push({ field: `${at}.moves`, message: `${i.name} moves ${why}; name another interaction of the part that has states` });
+    }
+    if (i.signal !== undefined) {
+      const link = [...def.instanceParams, ...def.typeParams].find((p) => p.name === i.signal);
+      if (!link || (link.kind !== "text" && link.kind !== "choice")) issues.push({ field: `${at}.signal`, message: `${i.name}'s signal is ${i.signal}, which ${link ? "isn't a text parameter" : "isn't a parameter of the part"}; name a text parameter, whose value is shared by the parts that work together` });
+    }
+    if ((i.trigger === "run" || i.trigger === "follow") && !i.states) issues.push({ field: `${at}.states`, message: `${i.name} moves while the part runs, so it names the states it moves between` });
+    if (i.turns && !i.states && !i.level) issues.push({ field: `${at}.turns`, message: `${i.name} turns something on and off, so give it states to move between, or a level` });
+    if (i.turns?.off !== undefined && i.states && !i.states.some((s) => s.name === i.turns?.off)) issues.push({ field: `${at}.turns`, message: `${i.name} is off in its state "${i.turns.off}", which it doesn't have (it has ${i.states.map((s) => s.name).join(", ")})` });
+    if (i.grip && i.trigger !== "use" && i.trigger !== "climb" && i.trigger !== CARRY_TRIGGER) issues.push({ field: `${at}.grip`, message: `${i.name} isn't used by hand, so it takes no grip; its trigger would be use, climb or carry` });
+    if (i.grip && !i.grip.along && i.trigger === "climb") issues.push({ field: `${at}.grip`, message: `Hands go along ${i.name} as a person climbs it; say which way its grip runs, such as along: [0, 0, 1]` });
+    if (i.trigger === CARRY_TRIGGER && !i.grip) issues.push({ field: `${at}.grip`, message: `${i.name} is about carrying the part, so it says where a hand holds it; give it a grip` });
+    if (i.grip?.kind === "hook" && !i.grip.free) issues.push({ field: `${at}.grip`, message: `${i.name} is held by an edge; say which way its free side is, such as free: [1, 0, 0]` });
+    // Another add-on's mover draws it, so its values are that mover's and not the part's joints.
+    if (i.mover !== undefined) continue;
+    if (i.states && !model) {
+      issues.push({ field: `${at}.states`, message: `${i.name} moves the part, and a part moves by its bodies and joints; this part has none` });
+      continue;
+    }
+    for (const s of i.states ?? []) {
+      issues.push(...jointPoseIssues(def, s.values, `${at}.states`, `${i.name}, ${s.name}`, poses));
+    }
+  }
+  return issues;
+}
+
+/** Scoped to one validation of one definition. Default solids can be posed at every
+ * joint setting, while explicit size rows and shape-changing positions get their own solve. */
+function typePoses(def: PartTypeDefinition, model: PartModel3, units: UnitSystem | undefined) {
+  let prepared: ReturnType<typeof preparePartModel3> | undefined;
+  let initial: ReturnType<typeof posePreparedPartModel3> | undefined;
+  const defaults = (d: Dim) => resolveDim(def, {}, d);
+  const solids = () => prepared ??= preparePartModel3(model, defaults, { units });
+  return {
+    atRest: () => initial ??= posePreparedPartModel3(solids(), defaults, { units }),
+    problem: (values: Readonly<Record<string, ParamValue>>) =>
+      posePreparedPartModel3(solids(), (d) => resolveDim(def, values, d), { units }, false).issues[0]?.message,
+  };
+}
+type TypePoses = ReturnType<typeof typePoses>;
+
+/** Whether a placed part can stand at these values, and get there by its joints alone. `at` says which pose this is; `poses` is null when the type has other issues to fix first. */
+function jointPoseIssues(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>, field: string, at: string, poses: TypePoses | null): PartIssue[] {
+  const named = Object.keys(values);
+  const redraws = named.find((name) => modelShapeParams(def).has(name));
+  if (redraws !== undefined) return [{ field, message: `${at}: ${redraws} changes a body's drawn shape rather than only moving its joints; a state sets joint parameters` }];
+  const bad = instanceValueIssues(def, values).filter((issue) => named.includes(issue.field));
+  if (bad.length > 0) return bad.map((issue) => ({ field, message: `${at}: ${issue.message}` }));
+  const why = poses?.problem(values);
+  return why ? [{ field, message: `${at}: the part can't be put there: ${why}` }] : [];
+}
+
+/** The part type as its behaviours' checks ask about it. Skip geometry if the definition already has issues. */
+function behaviorSubject(def: PartTypeDefinition, pose: boolean, units: UnitSystem | undefined, poses: TypePoses | null): PartBehaviorSubject {
+  const model = def.model && isPartModel3(def.model) ? def.model : null;
+  return {
+    definition: def,
+    moves: model !== null,
+    redraws: (param) => modelShapeParams(def).has(param),
+    standsAt: (values, field, what) => jointPoseIssues(def, values, field, what, pose ? poses : null),
+    spanMm: () => {
+      if (!pose || !def.model) return null;
+      const bounds = (poses?.atRest() ?? resolvePartModel(def.model, (d) => resolveDim(def, {}, d), { units })).featureBounds;
+      return Math.max(0, ...[0, 1, 2].map((k) => Math.max(...bounds.map((b) => b.max[k] ?? 0)) - Math.min(...bounds.map((b) => b.min[k] ?? 0))));
+    },
+    length: (mm) => lengthText(mm, units),
+  };
+}
+
 /** A part taken through a sweep: every tested state, and the box its bodies pass through. */
 export interface PartSweepResult {
   readonly states: readonly SweepState[];
@@ -806,8 +1111,8 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
   const moves = (dims: readonly Dim[]): boolean => paramsOfDims(def, dims).has(driver);
   const jointOf = new Map(model.joints.map((j) => [j.child, j]));
   const posed = new Map(first.joints.map((j) => [j.id, j]));
-  const min = [...bounds.min];
-  const max = [...bounds.max];
+  const min: [number, number, number] = [...bounds.min];
+  const max: [number, number, number] = [...bounds.max];
   let drawnMagnitude = 0;
   for (const body of first.bodies) {
     const bodyBounds = represented?.get(body.id) ?? body.drawnBounds;
@@ -816,7 +1121,8 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
     // A point on the axis of each moving joint from this body down to the fixed piece, and each slide's travel. Any point
     // on an axis stays put in the bodies either side of it; the one level with the body's middle keeps the sum small.
     const corners = bodyBounds.flatMap((b) => boxCorners(b)).map((c) => apply(body.transform, c));
-    const mid = [0, 1, 2].map((a) => corners.reduce((t, c) => t + (c[a] ?? 0), 0) / corners.length) as unknown as Vec3;
+    const middle = (a: 0 | 1 | 2) => corners.reduce((t, c) => t + c[a], 0) / corners.length;
+    const mid: Vec3 = [middle(0), middle(1), middle(2)];
     const points: Vec3[] = [];
     let reach = 0;
     for (let j = jointOf.get(body.id), n = 0; j && n <= model.joints.length; j = jointOf.get(j.parent), n++) {
@@ -843,7 +1149,7 @@ function uncertifiedReach(def: PartTypeDefinition, model: PartModel3, driver: st
   const magnitude = Math.max(drawnMagnitude, ...min.map(Math.abs), ...max.map(Math.abs));
   if (!Number.isFinite(Math.fround(magnitude))) return null;
   const pad = 2 * float32Ulp(magnitude);
-  return { min: [min[0]! - pad, min[1]! - pad, min[2]! - pad], max: [max[0]! + pad, max[1]! + pad, max[2]! + pad] };
+  return { min: [min[0] - pad, min[1] - pad, min[2] - pad], max: [max[0] + pad, max[1] + pad, max[2] + pad] };
 }
 
 /** Certification requires bounded joint travel, fixed axes and stops, and a proof for each closure. */
@@ -923,6 +1229,7 @@ const SWEEPS_KEPT_PER_TYPE = 256;
 
 const modelParamNames = new WeakMap<PartTypeDefinition, readonly string[]>();
 const shapeParamNames = new WeakMap<PartTypeDefinition, ReadonlySet<string>>();
+const drawnParamNames = new WeakMap<PartTypeDefinition, readonly string[]>();
 
 /** Every parameter `dims` read, directly or transitively through parameter formulas. */
 export function paramsOfDims(def: PartTypeDefinition, dims: readonly Dim[]): ReadonlySet<string> {
@@ -970,6 +1277,17 @@ export function modelShapeParams(def: PartTypeDefinition): ReadonlySet<string> {
   const names = def.model && isPartModel3(def.model) ? paramsOfDims(def, modelDims2(def.model)) : new Set<string>();
   shapeParamNames.set(def, names);
   return names;
+}
+
+/** The parameters a type's drawn shape and plan symbol read, in a fixed order: two parts of the type that agree on these are the same size. */
+export function drawnShapeParams(def: PartTypeDefinition): readonly string[] {
+  const hit = drawnParamNames.get(def);
+  if (hit) return hit;
+  const names = new Set(paramsOfDims(def, [...(def.model ? modelDims(def.model) : []), ...drawingDimensions(def)]));
+  for (const s of def.symbol) if (s.when) names.add(s.when.param);
+  const out = [...names].sort();
+  drawnParamNames.set(def, out);
+  return out;
 }
 
 /** Check that written values can make every travel, including closure feasibility. */
@@ -1020,9 +1338,10 @@ export function partSweep(def: PartTypeDefinition, values: Readonly<Record<strin
     }
   }
   // A model with no detail-level features and no imported bodies poses the same at every detail level: one run serves all.
-  const detailBlind = !model.features.some((f) => f.kind === "imported" || ("visibility" in f && f.visibility !== undefined));
+  const files = shapesFromFiles(model.features);
+  const detailBlind = files.length === 0 && !model.features.some((f) => "visibility" in f && f.visibility !== undefined);
   // Keep only results for the effective geometry, including a fine mesh used as a fallback.
-  const loaded = model.features.flatMap((f) => (f.kind === "imported" ? [importedBodyGeometryKey(f.body, detail)] : []));
+  const loaded = fileShapeKeys(files, detail);
   const base = { param: sweep.param, from: sweep.from, to: sweep.to, steps: sweep.steps ?? null, detail: detailBlind ? null : detail, resolved, ...(loaded.length > 0 ? { loaded } : {}), ...(partMeshProvider ? { mesh: partMeshProviderGeneration } : {}) };
   // The units only say a refusal: a sweep that goes through is the same for every caller (the write check, clearance, lint).
   const shared = canonicalJson(base);
@@ -1097,16 +1416,39 @@ export function partSweep(def: PartTypeDefinition, values: Readonly<Record<strin
   return out;
 }
 
+/** What a placed part of this type can hold, for a refusal: "it takes a, b" or how to add one. */
+function takesText(def: PartTypeDefinition): string {
+  const names = def.instanceParams.filter((p) => !p.formula).map((p) => p.name);
+  if (names.length === 0) return "it takes no values per placement; add an instance parameter to the type to set one";
+  return `it takes ${names.slice(0, 20).join(", ")}${names.length > 20 ? ", …" : ""}; add an instance parameter to the type to set another`;
+}
+
+/** What a part of this type may hold without its type declaring it. */
+export function implicitInstanceParam(def: PartTypeDefinition, name: string): ParamDef | undefined {
+  return name === CONNECTION_TYPE_PARAM.name && canNameConnectionType(def) ? CONNECTION_TYPE_PARAM : undeclaredEquipmentParam(def, name);
+}
+
+// Pack parameters and element keynotes are checked when written, independently of the part definition.
+const externalInstanceValue = (name: string): boolean => PACK_PARAMETER_KEY.test(name) || name === "keynote";
+
+/** Names a library reload actually retires. A value still supported by the
+ * category or another owner must survive removal of its explicit declaration. */
+export function retiredInstanceParams(before: PartTypeDefinition, after: PartTypeDefinition): ReadonlySet<string> {
+  const kept = new Set(after.instanceParams.map((p) => p.name));
+  return new Set(before.instanceParams.map((p) => p.name).filter((name) => !kept.has(name) && !externalInstanceValue(name) && !implicitInstanceParam(after, name)));
+}
+
 export function instanceValueIssues(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): PartIssue[] {
   const byName = new Map(def.instanceParams.map((p) => [p.name, p]));
   const issues: PartIssue[] = [];
   for (const [name, value] of Object.entries(values)) {
-    // A pack parameter (`civil.invert_elevation`) or element-level keynote (`KEYNOTE_FIELD` in annotation/keynotes.ts): checked when written (elements/commands.ts), kept as stored here.
-    if (PACK_PARAMETER_KEY.test(name) || name === "keynote") continue;
-    const p = byName.get(name) ?? (name === CONNECTION_TYPE_PARAM.name && canNameConnectionType(def) ? CONNECTION_TYPE_PARAM : undefined) ?? undeclaredEquipmentParam(def, name);
+    if (externalInstanceValue(name)) continue;
+    const p = byName.get(name) ?? implicitInstanceParam(def, name);
     if (!p) {
       const isType = def.typeParams.some((t) => t.name === name);
-      issues.push({ field: name, message: isType ? `${name} is a type parameter; change it with Edit type` : `${def.typeName} has no parameter ${name}` });
+      issues.push(isType
+        ? { field: name, message: `${name} is a type parameter; change it with Edit type` }
+        : { field: name, code: "unknown_instance_parameter", message: `${def.typeName} has no parameter ${name} (${takesText(def)})` });
       continue;
     }
     if (p.formula) {
@@ -1151,7 +1493,7 @@ function formulaCycle(def: PartTypeDefinition, start: string): string[] | null {
  * values when the table is empty): sketches solve, profiles close, features
  * have depth, formulas evaluate.
  */
-function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined): PartIssue[] {
+function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined, poses: TypePoses | null): PartIssue[] {
   const model = def.model;
   if (!model) return [];
   const issues: PartIssue[] = [];
@@ -1177,7 +1519,7 @@ function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined): Pa
     }
     if (!rowOk) continue;
     const sized: PartTypeDefinition = { ...def, typeValues: { ...def.typeValues, ...row.values } };
-    const resolved = resolvePartModel(model, (d) => resolveDim(sized, {}, d), { units });
+    const resolved = poses && !model.types.length ? poses.atRest() : resolvePartModel(model, (d) => resolveDim(sized, {}, d), { units });
     for (const issue of resolved.issues) issues.push({ field: issue.field, message: `${label}${issue.message}` });
   }
   return issues;
@@ -1250,10 +1592,53 @@ export function resolveDim(def: PartTypeDefinition, values: Readonly<Record<stri
 
 export type Vec3 = readonly [number, number, number];
 
-export type ResolvedPrimitive =
+/** `support`: the solid holds the part up, so clearance zones aren't measured from it (`clearanceBounds`). */
+export type ResolvedPrimitive = { readonly support?: true } & (
   | { readonly kind: "box"; readonly center: Vec3; readonly size: Vec3; readonly material?: string }
   | { readonly kind: "cylinder"; readonly center: Vec3; readonly radius: number; readonly height: number; readonly axis: "x" | "y" | "z"; readonly material?: string }
-  | { readonly kind: "extrusion"; readonly profile: readonly Vec2[]; readonly z: number; readonly height: number; readonly material?: string };
+  | { readonly kind: "extrusion"; readonly profile: readonly Vec2[]; readonly z: number; readonly height: number; readonly material?: string }
+  /**
+   * A prism lying along x: its cross-section, in the (y, z) plane, runs from x = `x` for `length`. Only made by
+   * `mountedGeometry`, for an upright extrusion stood on its side; never stored. Its own kind (and field names), so
+   * every reader says how it draws one instead of drawing it upright by mistake.
+   */
+  | { readonly kind: "lying_extrusion"; readonly section: readonly LyingPoint[]; readonly x: number; readonly length: number; readonly frame?: PrimitiveFrame; readonly material?: string }
+);
+
+/**
+ * A turn of a solid about the part's own point (`lying_extrusion.frame`): the part's point for the solid's own
+ * (a, b, c) is a·x + b·y + c·z. Unit, square and right-handed. Absent: the part's own axes.
+ */
+export interface PrimitiveFrame {
+  readonly x: Vec3;
+  readonly y: Vec3;
+  readonly z: Vec3;
+}
+
+/** How near a direction must be to straight up to be it (cosine): an `oriented_extrusion` that close is upright. */
+const PLUMB_COS = 1 - 1e-12;
+
+/**
+ * The frame an `oriented_extrusion` with this `axis` lies along, as a `lying_extrusion` reads it: its x the push
+ * (`axis`), its y the outline's x (level and square across the push, or +x when the push is plumb), its z the outline's
+ * y. Null when the push is straight up: then it is an upright extrusion, drawn as one.
+ */
+export function orientedExtrusionFrame(axis: readonly [number, number, number]): PrimitiveFrame | null {
+  const length = Math.hypot(axis[0], axis[1], axis[2]);
+  if (!(length > 0) || !Number.isFinite(length)) return null;
+  const along: Vec3 = [axis[0] / length, axis[1] / length, axis[2] / length];
+  if (along[2] >= PLUMB_COS) return null;
+  const plan = Math.hypot(along[0], along[1]);
+  const across: Vec3 = plan > 1e-12 ? [-along[1] / plan, along[0] / plan, 0] : [1, 0, 0];
+  const up: Vec3 = [along[1] * across[2] - along[2] * across[1], along[2] * across[0] - along[0] * across[2], along[0] * across[1] - along[1] * across[0]];
+  return { x: along, y: across, z: up };
+}
+
+/** A point of a lying extrusion's cross-section. */
+export interface LyingPoint {
+  readonly y: number;
+  readonly z: number;
+}
 
 export type SymbolUnits = "model" | "paper";
 export type SymbolPen = "thin" | "medium" | "wide" | "heavy";
@@ -1275,7 +1660,59 @@ export type ResolvedSymbol =
   | ({ readonly kind: "polyline"; readonly points: readonly Vec2[]; readonly closed: boolean; readonly fill?: SymbolFill } & ResolvedSymbolCommon)
   | ({ readonly kind: "text"; readonly at: Vec2; readonly text: string; readonly heightMm: number; readonly anchor?: "start" | "middle" | "end"; readonly uprightOffset?: readonly [number, number]; readonly mask?: boolean; readonly orientation?: "upright" | "with_part" } & ResolvedSymbolCommon);
 
+/** Every edge of the ring keeps all its other corners strictly on one side, so it is convex and never crosses itself. */
+function strictlyConvexRing(ring: readonly Vec2[]): boolean {
+  let side = 0;
+  return ring.length >= 3 && ring.every((a, i) => {
+    const next = (i + 1) % ring.length, b = ring[next];
+    return b !== undefined && ring.every((q, k) => {
+      if (k === i || k === next) return true;
+      const turn = (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+      side ||= Math.sign(turn);
+      return turn * side > 1e-6;
+    });
+  });
+}
+
+/** Exact upright joins from a solid program: a box for a rectangle square to the part (as PartBuilder.box
+ * emits), an extrusion for any other convex outline. Prove both the authored straight edges and the resolved
+ * outline. A chorded curve, void, hidden step or pattern must never be upgraded from bounds to material. */
+export function resolvedModelPrisms(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): ResolvedPrimitive[] | null {
+  const model = def.model;
+  if (!model || !isPartModel2(model) || def.geometry.length || !model.features.length) return null;
+  const sketches = new Map(model.sketches.map(sketch => [sketch.id, sketch]));
+  const profiles = new Map(model.profiles.map(profile => [profile.id, profile]));
+  for (const feature of model.features) {
+    if (feature.kind !== "extrude" || feature.operation !== "join" || feature.visibility) return null;
+    const profile = profiles.get(feature.profile);
+    if (!profile || profile.holes?.length || profile.outer.edges.length < 3) return null;
+    const sketch = sketches.get(profile.sketch);
+    if (!sketch || !profile.outer.edges.every(id => sketch.entities.find(e => e.id === id)?.kind === "line")) return null;
+  }
+  const resolved = resolvePartModel(model, d => resolveDim(def, values, d), { detail: "fine" });
+  if (resolved.issues.length || resolved.unloaded?.length || resolved.program.steps.length !== model.features.length) return null;
+  const prisms: ResolvedPrimitive[] = [];
+  for (const { op, transform, operation } of resolved.program.steps) {
+    if (operation !== "join" || transform || op.kind !== "extrude" || op.loops.length !== 1 ||
+        op.frame.uAxis[0] !== 1 || op.frame.vAxis[1] !== 1 || op.frame.normal[2] !== 1 || !(op.end > op.start)) return null;
+    const [x, y, z] = op.frame.origin;
+    const ring = (op.loops[0] ?? []).map(([u, v]) => ({ x: x + u, y: y + v }));
+    if (!strictlyConvexRing(ring)) return null;
+    const [first, second, opposite, fourth] = op.loops[0] ?? [];
+    if (!first || !second || !opposite) return null;
+    const [x0, y0] = first, [x1, y1] = opposite;
+    // For a rectangle, the other two corners must complete this diagonal, in either winding.
+    const across = second[0] === x1 && second[1] === y0 && fourth?.[0] === x0 && fourth[1] === y1;
+    const along = second[0] === x0 && second[1] === y1 && fourth?.[0] === x1 && fourth[1] === y0;
+    if (ring.length !== 4 || !across && !along) prisms.push({ kind: "extrusion", profile: ring, z: z + op.start, height: op.end - op.start });
+    else prisms.push({ kind: "box", center: [x + (x0+x1)/2, y + (y0+y1)/2, z + (op.start+op.end)/2],
+      size: [Math.abs(x1-x0), Math.abs(y1-y0), op.end-op.start] });
+  }
+  return prisms;
+}
+
 export interface ResolvedConnector {
+  readonly flowDirection?: PartConnector["flowDirection"];
   readonly id: string;
   readonly label: string;
   readonly domain: ConnectorDomain;
@@ -1301,27 +1738,56 @@ export interface ResolvedConnector {
   readonly endType?: string;
 }
 
+/** What one modeled type's boxes hang on besides its record, and the boxes worked out so far. */
+interface TypeBoxes {
+  /** What of it is shaped by a file: one that loads later makes new boxes. */
+  readonly files: ReturnType<typeof shapesFromFiles>;
+  readonly boxes: Map<string, readonly ResolvedPrimitive[]>;
+}
+
+const typeBoxes = new WeakMap<PartTypeDefinition, TypeBoxes>();
+const BOXES_KEPT_PER_TYPE = 1024;
+
+/**
+ * A modeled part's feature boxes. Working them out solves every sketch of its model, and a plan asks several times for
+ * each part it draws, so parts of a type share them while the values and files the model reads are the same.
+ */
+function modelBoxes(def: PartTypeDefinition, model: NonNullable<PartTypeDefinition["model"]>, values: Readonly<Record<string, ParamValue>>): readonly ResolvedPrimitive[] {
+  let held = typeBoxes.get(def);
+  if (!held) typeBoxes.set(def, (held = { files: shapesFromFiles(model.features), boxes: new Map() }));
+  const own = modelParams(def).map((name) => `${typeof values[name]}:${values[name]}`);
+  const key = JSON.stringify([own, fileShapeKeys(held.files, "fine")]);
+  const hit = held.boxes.get(key);
+  if (hit) return hit;
+  const boxes = featureBoxes(model, resolvePartModel(model, (d) => resolveDim(def, values, d)));
+  if (held.boxes.size >= BOXES_KEPT_PER_TYPE) held.boxes.clear();
+  held.boxes.set(key, boxes);
+  return boxes;
+}
+
 /**
  * The type's 3D primitives with every parameter resolved, in the local frame.
- * A modeled part answers with one box per solid feature (its bounds), so
- * footprints, snapping and picking work without the geometry engine; drawing
- * and rendering use the real mesh (part-model/engine.ts).
+ * A modeled part answers with one box per solid feature (its bounds), in that
+ * feature's material, so footprints, snapping, picking and a stand-in drawing
+ * work without the geometry engine; drawing and rendering use the real mesh
+ * (part-model/engine.ts).
  */
 export function resolveGeometry(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}): ResolvedPrimitive[] {
-  if (def.model) {
-    return resolvePartModel(def.model, (d) => resolveDim(def, values, d)).featureBounds.map((b) => ({
-      kind: "box",
-      center: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2],
-      size: [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]],
-    }));
-  }
+  if (def.model) return [...modelBoxes(def, def.model, values)];
   const r = (d: Dim) => resolveDim(def, values, d);
   const v3 = (t: readonly [Dim, Dim, Dim]): Vec3 => [r(t[0]), r(t[1]), r(t[2])];
   return def.geometry.map((p): ResolvedPrimitive => {
-    const mat = p.material !== undefined ? { material: p.material } : {};
+    const mat = { ...(p.material !== undefined ? { material: p.material } : {}), ...(p.support ? { support: true as const } : {}) };
     if (p.kind === "box") return { kind: "box", center: v3(p.center), size: v3(p.size), ...mat };
     if (p.kind === "cylinder") return { kind: "cylinder", center: v3(p.center), radius: r(p.radius), height: r(p.height), axis: p.axis, ...mat };
-    return { kind: "extrusion", profile: p.profile.map(([x, y]) => ({ x: r(x), y: r(y) })), z: r(p.z), height: r(p.height), ...mat };
+    const profile = p.profile.map(([x, y]) => ({ x: r(x), y: r(y) }));
+    if (p.kind === "oriented_extrusion") {
+      const frame = orientedExtrusionFrame(p.axis);
+      // Pushed straight up, it is the upright extrusion; any other way, the prism along x of its own frame.
+      if (!frame) return { kind: "extrusion", profile, z: r(p.z), height: r(p.height), ...mat };
+      return { kind: "lying_extrusion", section: profile.map((q) => ({ y: q.x, z: q.y })), x: r(p.z), length: r(p.height), frame, ...mat };
+    }
+    return { kind: "extrusion", profile, z: r(p.z), height: r(p.height), ...mat };
   });
 }
 
@@ -1389,9 +1855,10 @@ export function resolveSymbol(def: PartTypeDefinition, values: Readonly<Record<s
   return out;
 }
 
-export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}): ResolvedConnector[] {
+/** Every connector with its sizes worked out, or the one named `only`, so another's formula with no value can't stop it. */
+export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>> = {}, only?: string): ResolvedConnector[] {
   const r = (d: Dim | undefined) => (d === undefined ? undefined : resolveDim(def, values, d));
-  return def.connectors.map((c) => ({
+  return (only === undefined ? def.connectors : def.connectors.filter((c) => c.id === only)).map((c) => ({
     id: c.id,
     label: c.label,
     domain: c.domain,
@@ -1403,6 +1870,7 @@ export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Reco
     ...(c.height !== undefined ? { height: r(c.height) } : {}),
     ...(c.diameter !== undefined ? { diameter: r(c.diameter) } : {}),
     ...(c.flow !== undefined ? { flow: r(c.flow) } : {}),
+    ...(c.flowDirection !== undefined ? { flowDirection: c.flowDirection } : {}),
     ...(c.voltage !== undefined ? { voltage: r(c.voltage) } : {}),
     ...(c.poles !== undefined ? { poles: c.poles } : {}),
     ...(c.loadClass !== undefined ? { loadClass: c.loadClass } : {}),
@@ -1419,6 +1887,140 @@ export function resolveConnectors(def: PartTypeDefinition, values: Readonly<Reco
 export interface LocalBox {
   readonly min: Vec3;
   readonly max: Vec3;
+}
+
+/**
+ * A simple solid's plan symbol, as an imported part draws it: an upright extrusion its outline, an upright cylinder its
+ * circle, a box or a round bar lying along x or y the rectangle it covers, and an outline pushed along its own
+ * direction the outline of everything it covers in plan (the hull of its corners). Fixed numbers only: a parameter's
+ * dimension reads as its number.
+ */
+export function primitivePlanSymbol(solid: PartPrimitive): SymbolPrimitive {
+  const n = (d: Dim) => (typeof d === "number" ? d : Number.NaN);
+  if (solid.kind === "cylinder" && solid.axis === "z") return { kind: "circle", center: [solid.center[0], solid.center[1]], radius: solid.radius };
+  if (solid.kind === "cylinder") {
+    // A round bar lying along x or y: the rectangle it covers in plan.
+    const [l, d] = [n(solid.height), 2 * n(solid.radius)];
+    return { kind: "rect", center: [solid.center[0], solid.center[1]], size: solid.axis === "x" ? [l, d] : [d, l] };
+  }
+  if (solid.kind === "extrusion") return { kind: "polyline", points: solid.profile.map((p) => [p[0], p[1]]), closed: true };
+  if (solid.kind === "oriented_extrusion") {
+    const f = orientedExtrusionFrame(solid.axis);
+    const [z0, h] = [n(solid.z), n(solid.height)];
+    const [start, end] = [z0, z0 + h].map((t) => solid.profile.map(([a, b]): Vec2 => {
+      const [u, v] = [n(a), n(b)];
+      return f ? { x: t * f.x[0] + u * f.y[0] + v * f.z[0], y: t * f.x[1] + u * f.y[1] + v * f.z[1] } : { x: u, y: v };
+    })) as [Vec2[], Vec2[]];
+    // A convex profile covers its hull; one with an inside corner covers less, which the hull would fill in.
+    const convex = isConvex(solid.profile.map(([a, b]) => ({ x: n(a), y: n(b) })));
+    const outline = convex ? null : pushedOutline(start, end);
+    return { kind: "polyline", points: outline ?? atMost(planHull([...start, ...end]), SYMBOL_POLYLINE_MAX), closed: true };
+  }
+  return { kind: "rect", center: [solid.center[0], solid.center[1]], size: [solid.size[0], solid.size[1]] };
+}
+
+/** Whether a closed outline turns one way only at every corner (corners in line with their neighbours aside). */
+function isConvex(ring: readonly Vec2[]): boolean {
+  let sign = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [a, b, c] = [ring[i], ring[(i + 1) % ring.length], ring[(i + 2) % ring.length]] as [Vec2, Vec2, Vec2];
+    const turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(turn) <= 1e-9 * (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(c.x - b.x, c.y - b.y))) continue;
+    if (sign === 0) sign = Math.sign(turn);
+    else if (Math.sign(turn) !== sign) return false;
+  }
+  return true;
+}
+
+/** Ends of a push closer than this in plan draw as one end: within a millimetre that is the shadow, and joining ends that close isn't reliable. */
+const PUSH_ONE_END_MM = 1;
+
+/**
+ * The plan outline of a profile pushed from `start` to `end` (the same profile at its two ends, in plan): both ends
+ * and the band each edge sweeps, joined. Never less than the shape: null, so the caller draws the hull, when either end
+ * can't be drawn (seen edge-on, or crossing itself), when the joined outline isn't one simple piece (a hole, pieces
+ * apart) or covers less than an end does, or when thinning it to `SYMBOL_POLYLINE_MAX` corners would make it cross itself.
+ */
+function pushedOutline(start: readonly Vec2[], end: readonly Vec2[]): [number, number][] | null {
+  const area = (ring: readonly Vec2[]) => Math.abs(signedPolygonArea(ring));
+  const drawable = (ring: readonly Vec2[]) => area(ring) >= MIN_AREA_MM2 && outlineProblem(ring) === null;
+  if (!drawable(start) || !drawable(end)) return null;
+  if (start.every((a, i) => { const b = end[i]; return b !== undefined && Math.hypot(a.x - b.x, a.y - b.y) < PUSH_ONE_END_MM; })) return symbolRing(start);
+  const bands = start.map((a, i) => {
+    const j = (i + 1) % start.length;
+    return [a, start[j], end[j], end[i]] as Vec2[];
+  });
+  const joined = unionRegion([start, end, ...bands.filter(drawable)]);
+  if (!joined.ok || joined.pieces.length !== 1) return null;
+  const piece = joined.pieces[0] ?? [];
+  // A join that went wrong (ends a hair apart, a doubled corner) can come out smaller than the shape: never draw that.
+  const largest = Math.max(area(start), area(end));
+  if (area(piece) < largest * (1 - 1e-6) - MIN_AREA_MM2) return null;
+  return symbolRing(piece);
+}
+
+/** An outline rounded to a millionth of a mm and thinned to what a symbol holds; null when thinning makes it cross itself. */
+function symbolRing(outline: readonly Vec2[]): [number, number][] | null {
+  const ring = outline.map((p): [number, number] => [Math.round(p.x * 1e6) / 1e6 + 0, Math.round(p.y * 1e6) / 1e6 + 0]);
+  if (ring.length < 3) return null;
+  const thinned = atMost(ring, SYMBOL_POLYLINE_MAX);
+  // Thinning was made for convex outlines: one that now crosses itself or cuts a corner off isn't drawn.
+  if (thinned.length !== ring.length && outlineProblem(thinned.map(([x, y]) => ({ x, y }))) !== null) return null;
+  return thinned;
+}
+
+/** The most points a symbol polyline holds (`symbolSchema`). */
+const SYMBOL_POLYLINE_MAX = 64;
+
+/**
+ * A closed outline cut down to `max` corners: the non-extreme corner that adds the least area goes first, again and again (a sloped
+ * 64-sided bar's plan hull has 66; remove two shallow bends). Its far ends and full width stay.
+ */
+function atMost(ring: readonly [number, number][], max: number): [number, number][] {
+  const out = [...ring];
+  if (out.length <= max) return out;
+  // Keep one vertex on each side of the bounding box. Uneven sampling can
+  // otherwise make an endpoint the cheapest vertex to remove.
+  const keep = new Set<[number, number]>();
+  for (const axis of [0, 1] as const) {
+    keep.add(out.reduce((a, b) => a[axis] <= b[axis] ? a : b));
+    keep.add(out.reduce((a, b) => a[axis] >= b[axis] ? a : b));
+  }
+  const area = (i: number) => {
+    const a = out[(i + out.length - 1) % out.length];
+    const b = out[i];
+    const c = out[(i + 1) % out.length];
+    if (a === undefined || b === undefined || c === undefined || keep.has(b)) return Infinity;
+    return Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+  };
+  while (out.length > max) {
+    let least = 0;
+    for (let i = 1; i < out.length; i++) if (area(i) < area(least)) least = i;
+    out.splice(least, 1);
+  }
+  return out;
+}
+
+/** The convex hull of plan points, counter-clockwise, to a millionth of a millimetre. */
+function planHull(points: readonly Vec2[]): [number, number][] {
+  const r = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
+  const pts = [...new Map(points.map((p) => [`${r(p.x)},${r(p.y)}`, { x: r(p.x), y: r(p.y) }])).values()].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return pts.map((p) => [p.x, p.y]);
+  const turn = (o: Vec2, a: Vec2, b: Vec2) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list: Vec2[]) => {
+    const out: Vec2[] = [];
+    for (const p of list) {
+      while (out.length >= 2) {
+        const before = out[out.length - 2];
+        const last = out[out.length - 1];
+        if (before === undefined || last === undefined || !(turn(before, last, p) <= 0)) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(pts), ...half([...pts].reverse())].map((p) => [p.x, p.y]);
 }
 
 /** Local bounding box of the 3D primitives. */
@@ -1442,6 +2044,8 @@ export function localBounds(prims: readonly ResolvedPrimitive[]): LocalBox {
       const ext: Vec3 = p.axis === "x" ? [h, p.radius, p.radius] : p.axis === "y" ? [p.radius, h, p.radius] : [p.radius, p.radius, h];
       grow(p.center[0] - ext[0], p.center[1] - ext[1], p.center[2] - ext[2]);
       grow(p.center[0] + ext[0], p.center[1] + ext[1], p.center[2] + ext[2]);
+    } else if (p.kind === "lying_extrusion") {
+      for (const q of lyingCorners(p)) grow(q[0], q[1], q[2]);
     } else {
       for (const q of p.profile) {
         grow(q.x, q.y, p.z);
@@ -1453,12 +2057,22 @@ export function localBounds(prims: readonly ResolvedPrimitive[]): LocalBox {
   return { min: [min[0] ?? 0, min[1] ?? 0, min[2] ?? 0], max: [max[0] ?? 0, max[1] ?? 0, max[2] ?? 0] };
 }
 
+/**
+ * The part's box as its clearance zones measure it: every solid but its
+ * supports (hanger wires, rods and brackets marked `support`), so a zone on
+ * the top of a hung part starts at its housing and not at the structure its
+ * wires reach. A part with no supports marked, or nothing else to measure,
+ * gives its whole box (`localBounds`). Pass what `resolveGeometry` answers.
+ */
+export function clearanceBounds(prims: readonly ResolvedPrimitive[]): LocalBox {
+  const body = prims.filter((p) => !p.support);
+  return localBounds(body.length > 0 ? body : prims);
+}
+
 /** Local plan point → world plan point for a placed part. */
 export function partToWorld(part: Pick<PartInstance, "position" | "rotationDeg">, local: Vec2): Vec2 {
-  const a = (part.rotationDeg * Math.PI) / 180;
-  const c = Math.cos(a);
-  const s = Math.sin(a);
-  return { x: part.position.x + local.x * c - local.y * s, y: part.position.y + local.x * s + local.y * c };
+  const q = rotatePlanVector(local, part.rotationDeg);
+  return { x: part.position.x + q.x, y: part.position.y + q.y };
 }
 
 /** Plan footprint corners (world) of a placed part's 3D bounds, for snapping, picking and selection boxes. */
@@ -1573,17 +2187,7 @@ export function withPartGroupName(def: PartTypeDefinition, name: string): PartTy
 
 /** Every formula a part type stores, wherever it is (parameters, connectors, geometry, symbol, model): the strings a peer must evaluate to read it. */
 export function storedFormulas(def: PartTypeDefinition): string[] {
-  const out = definitionFormulas(def).map((entry) => entry.formula);
-  const dims = drawingDimensions(def);
-  for (const c of def.connectors) if (c.motorHp !== undefined) dims.push(c.motorHp);
-  for (const zone of [...(def.clearances ?? []), ...(def.positions ?? []).flatMap((p) => p.envelopes)]) {
-    for (const d of [zone.depth, zone.width, zone.height, zone.offset]) if (d !== undefined) dims.push(d);
-  }
-  if (def.model && "symbols" in def.model) {
-    for (const symbol of def.model.symbols) for (const label of symbol.texts ?? []) dims.push(...label.at);
-  }
-  for (const d of dims) if (typeof d !== "number" && "formula" in d) out.push(d.formula);
-  return out;
+  return definitionFormulas(def).map((entry) => entry.formula);
 }
 
 /**
@@ -1594,9 +2198,22 @@ export function storedFormulas(def: PartTypeDefinition): string[] {
  */
 export function partTypeProtocolFeatures(def: PartTypeDefinition): string[] {
   const out: string[] = [];
+  if (hasMeasuredIfcSource(def)) out.push(PARTS_IFC_MEASURED_GEOMETRY_FEATURE);
+  if (def.connectors.length > LEGACY_PART_CONNECTOR_LIMIT) out.push(PARTS_EXTENDED_CONNECTORS_FEATURE);
+  if (def.geometry.length > LEGACY_PART_GEOMETRY_LIMIT) out.push(PARTS_EXTENDED_GEOMETRY_FEATURE);
+  if (marksSupports(def)) out.push(PARTS_SUPPORT_SOLIDS_FEATURE);
   if (storedFormulas(def).some(usesInverseTrig)) out.push(PARTS_FORMULA_INVERSE_TRIG_FEATURE);
   if (def.model && partModelSchemaVersion(def.model) === 3) out.push(GEOMETRY_PART_MECHANISM_1_FEATURE);
+  if (partModelHasSkins(def.model)) out.push(GEOMETRY_PART_SKIN_1_FEATURE);
+  if (partModelHasFileSkins(def.model)) out.push(GEOMETRY_PART_SKIN_2_FEATURE);
   if (def.positions?.some((p) => p.values !== undefined || p.sweep !== undefined)) out.push(PARTS_POSITION_VALUES_FEATURE);
+  if (def.interactions) out.push(PARTS_INTERACTIONS_FEATURE);
+  if (def.interactions?.some((i) => i.grip)) out.push(PARTS_INTERACTION_GRIPS_FEATURE);
+  if (def.interactions?.some(interactionNeedsFeature2)) out.push(PARTS_INTERACTIONS_2_FEATURE);
+  if (def.interactions?.some(interactionNeedsFeature3)) out.push(PARTS_INTERACTIONS_3_FEATURE);
+  if (def.behaviors) out.push(PARTS_BEHAVIORS_FEATURE);
+  if (def.materials) out.push(PARTS_MATERIALS_FEATURE);
+  if (materialsNeedPaint2(def.materials)) out.push(MATERIALS_PAINT_2_FEATURE);
   if ((def.sections && def.sections.length > 0) || (def.curves && Object.keys(def.curves).length > 0) || def.scheduleKey) {
     out.push(PARTS_SECTIONS_FEATURE);
   }

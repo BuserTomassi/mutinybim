@@ -1,12 +1,14 @@
-import { localBounds, partToWorld, type ResolvedSymbol } from "../parts";
+import { localBounds, paramValue, paramsOfDims, partToWorld, referencedParams, type Dim, type ResolvedSymbol } from "../parts";
 import { placedGeometry, placedSymbol } from "../part-placed";
-import { elementSymbolId } from "../categories/element";
+import { elementLook, elementSymbolId } from "../categories/element";
+import { resolveViewElement } from "../documents";
 import { symbolById } from "../categories/symbol-registry";
 import { planDisplayFor } from "../categories/symbols";
-import type { DetailLevel } from "../part-model/schema";
+import { DETAIL_LEVELS, type DetailLevel } from "../part-model/schema";
 import { isSolidProgramModel } from "../part-model/schema-3";
 import { partSymbolLines } from "../part-model/symbols";
-import type { ModelState, PartInstance, Vec2 } from "../types";
+import type { ModelState, PartInstance, PartTypeElement, Vec2, ViewElement } from "../types";
+import { pageIsSquare, UNTURNED, type PageAxes } from "./page-axes";
 
 /**
  * Pure plan symbol / outline resolution for placed parts. Kept free of routing,
@@ -20,6 +22,60 @@ export const DEFAULT_SYMBOL_SCALE = 48;
 export interface PartLabelBox {
   readonly min: Vec2;
   readonly max: Vec2;
+  /** Printed words (a mark, a tag, a size label, a room name), not linework: a label may cross a symbol or wall as a last resort, never words. */
+  readonly words?: boolean;
+  /**
+   * On a plan turned off square, the box along the model's axes of what this
+   * is a box on the page of. A wall turned 30 degrees takes a far bigger box
+   * on the page than the wall itself: a label is on it only where it meets both.
+   */
+  readonly inModel?: { readonly min: Vec2; readonly max: Vec2 };
+}
+
+/** A label box with room left around it. */
+export function paddedLabelBox(box: PartLabelBox, pad: number): PartLabelBox {
+  const wider = ({ min, max }: Pick<PartLabelBox, "min" | "max">) => ({ min: { x: min.x - pad, y: min.y - pad }, max: { x: max.x + pad, y: max.y + pad } });
+  return { ...box, ...wider(box), ...(box.inModel ? { inModel: wider(box.inModel) } : {}) };
+}
+
+type Extent = { minX: number; minY: number; maxX: number; maxY: number };
+
+/** What is drawn in a plan, boxed on its page. */
+export class PageExtent {
+  readonly onPage: Extent = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  private readonly inModel: Extent | null;
+
+  constructor(readonly page: PageAxes = UNTURNED) {
+    this.inModel = pageIsSquare(page) ? null : { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  }
+
+  /** Take in a model point, or a circle around it. */
+  grow(q: Vec2, radius = 0): void {
+    const mid = this.page.to(q);
+    growBox(this.onPage, { x: mid.x - radius, y: mid.y - radius });
+    growBox(this.onPage, { x: mid.x + radius, y: mid.y + radius });
+    if (!this.inModel) return;
+    growBox(this.inModel, { x: q.x - radius, y: q.y - radius });
+    growBox(this.inModel, { x: q.x + radius, y: q.y + radius });
+  }
+
+  growAll(outline: readonly PlanOutline[]): void {
+    for (const o of outline) {
+      if (o.kind === "circle") {
+        this.grow(o.c, o.r);
+      } else {
+        this.grow(o.a);
+        this.grow(o.b);
+      }
+    }
+  }
+
+  box(): PartLabelBox | null {
+    const [b, m] = [this.onPage, this.inModel];
+    if (!Number.isFinite(b.minX)) return null;
+    const box = { min: { x: b.minX, y: b.minY }, max: { x: b.maxX, y: b.maxY } };
+    return m && Number.isFinite(m.minX) ? { ...box, inModel: { min: { x: m.minX, y: m.minY }, max: { x: m.maxX, y: m.maxY } } } : box;
+  }
 }
 
 /** One boundary piece of a placed part's plan representation, in model millimetres. */
@@ -64,8 +120,7 @@ function scaleSymbolPrimitive(s: ResolvedSymbol, k: number): ResolvedSymbol {
 function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: number, symbolScale: number): readonly ResolvedSymbol[] {
   let maxFloorPaper = 0;
   let hasPaper = false;
-  for (let i = 0; i < rawSymbols.length; i++) {
-    const s = rawSymbols[i]!;
+  for (const s of rawSymbols) {
     if (s.units === "paper") {
       hasPaper = true;
     } else if (s.minPaperMm !== undefined && s.minPaperMm > maxFloorPaper) {
@@ -78,8 +133,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (let i = 0; i < rawSymbols.length; i++) {
-      const s = rawSymbols[i]!;
+    for (const s of rawSymbols) {
       if (s.units === "paper") continue;
       switch (s.kind) {
         case "rect": {
@@ -119,8 +173,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
           break;
         }
         case "polyline":
-          for (let j = 0; j < s.points.length; j++) {
-            const pt = s.points[j]!;
+          for (const pt of s.points) {
             if (pt.x < minX) minX = pt.x;
             if (pt.x > maxX) maxX = pt.x;
             if (pt.y < minY) minY = pt.y;
@@ -141,12 +194,7 @@ function scaleLocalSymbols(rawSymbols: readonly ResolvedSymbol[], viewScale: num
   }
   const paperK = viewScale * symbolScale;
   if (modelBoost === 1 && (!hasPaper || paperK === 1)) return rawSymbols;
-  const out: ResolvedSymbol[] = new Array(rawSymbols.length);
-  for (let i = 0; i < rawSymbols.length; i++) {
-    const s = rawSymbols[i]!;
-    out[i] = scaleSymbolPrimitive(s, s.units === "paper" ? paperK : modelBoost);
-  }
-  return out;
+  return rawSymbols.map((s) => scaleSymbolPrimitive(s, s.units === "paper" ? paperK : modelBoost));
 }
 
 export function lineEndpoints(s: Extract<ResolvedSymbol, { kind: "line" }>, w: (q: Vec2) => Vec2): readonly [Vec2, Vec2] {
@@ -164,17 +212,12 @@ export function growBox(box: { minX: number; minY: number; maxX: number; maxY: n
   if (p.y > box.maxY) box.maxY = p.y;
 }
 
-export function resolvePartPlan(
-  model: ModelState,
-  part: PartInstance,
-  planSymbol: boolean | null,
-  detail: DetailLevel,
-  viewScale: number,
-  symbolScale = 1,
-): { readonly symbols: readonly ResolvedSymbol[]; readonly planDisplay: "symbol" | "model" | "both"; readonly bodyOutline: PlanOutline[]; readonly bodyBounds: PartLabelBox | null } | null {
-  if (part.planned !== undefined) return null;
-  const type = model.elements[part.typeId];
-  if (type?.kind !== "part_type") return null;
+function symbolAtDetail(symbol: Pick<ResolvedSymbol, "detailLevels">, detail: DetailLevel): boolean {
+  return !symbol.detailLevels || symbol.detailLevels.includes(detail);
+}
+
+/** Shared class, detail and instance lines for drawing and symbol checks. */
+function planLines(model: Pick<ModelState, "elements">, part: PartInstance, type: PartTypeElement, detail: DetailLevel) {
   const classSymbolId = elementSymbolId(model.elements, part);
   const classSymbol = classSymbolId === null ? null : symbolById(classSymbolId);
   const solidProgram = type.definition.model !== undefined && isSolidProgramModel(type.definition.model);
@@ -188,9 +231,99 @@ export function resolvePartPlan(
         : levelSymbol
       : null;
   const rawSymbols = placedSymbol(symbolSource ? { ...type, definition: { ...type.definition, symbol: symbolSource } } : type, part);
-  const filteredSymbols = rawSymbols.filter((s) => !s.detailLevels || s.detailLevels.includes(detail));
-  const ownSymbols = scaleLocalSymbols(filteredSymbols, viewScale, symbolScale);
+  const filteredSymbols = rawSymbols.filter((s) => symbolAtDetail(s, detail));
   const typeDisplay = solidProgram && !classSymbol && levelSymbol === null && directSymbol.length === 0 ? "model" : type.definition.model?.planDisplay;
+  return { filteredSymbols, typeDisplay };
+}
+
+/** A dimension can collapse when instance parameters resolve. A blank label
+ * or a path consisting of one repeated point contributes no visible symbol. */
+function drawsPlanMark(s: ResolvedSymbol): boolean {
+  switch (s.kind) {
+    case "text": return s.text.trim().length > 0;
+    case "line": return s.from.x !== s.to.x || s.from.y !== s.to.y;
+    case "polyline": {
+      const first = s.points[0];
+      return !!first && s.points.some(p => p.x !== first.x || p.y !== first.y);
+    }
+    case "rect": return s.size.x !== 0 || s.size.y !== 0;
+    case "circle": return s.radius > 0;
+    case "arc": return s.radius > 0 && s.sweepDeg !== 0;
+  }
+}
+
+/** Can a plan draw a symbol at any detail level, without projecting the body?
+ * A view can request symbols even for a type that normally draws its model. */
+export function hasPartPlanSymbol(model: ModelState, part: PartInstance): boolean {
+  const type = model.elements[part.typeId];
+  return part.planned === undefined && type?.kind === "part_type" &&
+    DETAIL_LEVELS.some(detail => planLines(model, part, type, detail).filteredSymbols.some(drawsPlanMark));
+}
+
+/** A length that belongs only to this placement's plan rectangle, in model mm. */
+export interface SymbolSizeAxis {
+  readonly name: string;
+  readonly mm: number;
+  readonly min: number;
+  readonly max: number;
+}
+
+/** Only offer independent symbol edits. Never infer an editable dimension from
+ * a parameter label or the projected bounds of the physical body. */
+export function planSymbolResize(model: ModelState, view: ViewElement, part: PartInstance, scale: number) {
+  const type = model.elements[part.typeId];
+  if (type?.kind !== "part_type" || part.planned || part.mount) return null;
+  if (view.deleted || (view.viewType !== "floor_plan" && view.viewType !== "ceiling_plan") || !Number.isFinite(scale) || scale <= 0) return null;
+  const def = type.definition;
+  const [rect] = def.symbol;
+  if (def.symbol.length !== 1 || rect?.kind !== "rect" || rect.units === "paper" || rect.when || rect.upright) return null;
+  if (rect.center[0] !== 0 || rect.center[1] !== 0) return null;
+  const axis = (d: Dim): SymbolSizeAxis | null => {
+    if (typeof d === "number" || !("param" in d) || (d.scale ?? 1) !== 1 || (d.add ?? 0) !== 0) return null;
+    const p = def.instanceParams.find(candidate => candidate.name === d.param);
+    if (p?.kind !== "length" || p.formula !== undefined) return null;
+    const mm = paramValue(def, part.values, p.name);
+    if (typeof mm !== "number" || !Number.isFinite(mm) || mm <= 0) return null;
+    const min = Math.max(0.01, p.min ?? 0);
+    const max = p.max ?? Infinity;
+    if (min >= max || mm < min || mm > max) return null;
+    return { name: p.name, mm, min, max };
+  };
+  const width = axis(rect.size[0]);
+  const depth = axis(rect.size[1]);
+  if (!width || !depth || width.name === depth.name) return null;
+  // Exclude the plan rectangle and follow formula dependencies of the remaining
+  // dimensions, including connectors, clearances, sketches and primitive solids.
+  const roots = referencedParams({ ...def, symbol: [] });
+  const physical = paramsOfDims(def, Array.from(roots, param => ({ param })));
+  if (physical.has(width.name) || physical.has(depth.name)) return null;
+
+  const plan = view === model.elements[view.id] ? resolveViewElement(model.elements, view) : view;
+  const look = elementLook(model, plan, part);
+  const detail = look.detailLevel ?? plan.props?.detailLevel ?? "medium";
+  // A model's registry symbol may supply a different rectangle at this detail.
+  if (!symbolAtDetail(rect, detail)) return null;
+  const symbolScale = plan.props?.symbolScale ?? 1;
+  const classId = elementSymbolId(model.elements, part);
+  if (classId !== null && symbolById(classId)) return null;
+  const drawn = resolvePartPlan(model, part, look.planSymbol, detail, scale, symbolScale);
+  if (drawn?.symbols.length !== 1 || drawn.symbols[0]?.kind !== "rect") return null;
+  return { width, depth, minSpan: (rect.minPaperMm ?? 0) * scale * symbolScale };
+}
+
+export function resolvePartPlan(
+  model: Pick<ModelState, "elements">,
+  part: PartInstance,
+  planSymbol: boolean | null,
+  detail: DetailLevel,
+  viewScale: number,
+  symbolScale = 1,
+): { readonly symbols: readonly ResolvedSymbol[]; readonly planDisplay: "symbol" | "model" | "both"; readonly bodyOutline: PlanOutline[]; readonly bodyBounds: PartLabelBox | null } | null {
+  if (part.planned !== undefined) return null;
+  const type = model.elements[part.typeId];
+  if (type?.kind !== "part_type") return null;
+  const { filteredSymbols, typeDisplay } = planLines(model, part, type, detail);
+  const ownSymbols = scaleLocalSymbols(filteredSymbols, viewScale, symbolScale);
   const planDisplay = planDisplayFor(planSymbol, { typeDisplay, hasSymbol: ownSymbols.length > 0, hasBody: type.definition.model !== undefined });
   const symbols = planDisplay === "model" ? [] : ownSymbols;
   const bodyOutline: PlanOutline[] = [];
@@ -208,12 +341,14 @@ export function resolvePartPlan(
           growBox(bb, { x: c.x + p.radius, y: c.y + p.radius });
         } else if (p.kind === "extrusion" && p.profile.length >= 3) {
           const pts = p.profile.map(w);
-          for (let i = 0; i < pts.length; i++) {
-            const a = pts[i]!;
-            const b = pts[(i + 1) % pts.length]!;
-            bodyOutline.push({ kind: "seg", a, b });
-            growBox(bb, a);
+          const [first] = pts;
+          let from: Vec2 | undefined;
+          for (const to of pts) {
+            if (from) bodyOutline.push({ kind: "seg", a: from, b: to });
+            growBox(bb, to);
+            from = to;
           }
+          if (from && first) bodyOutline.push({ kind: "seg", a: from, b: first });
         } else {
           const b = localBounds([p]);
           if (Number.isFinite(b.min[0]) && Number.isFinite(b.max[0])) {
@@ -223,9 +358,11 @@ export function resolvePartPlan(
               w({ x: b.max[0], y: b.max[1] }),
               w({ x: b.min[0], y: b.max[1] }),
             ];
-            for (let i = 0; i < 4; i++) {
-              bodyOutline.push({ kind: "seg", a: corners[i]!, b: corners[(i + 1) % 4]! });
-              growBox(bb, corners[i]!);
+            for (const [i, a] of corners.entries()) {
+              const b = corners[(i + 1) % 4];
+              if (!b) continue;
+              bodyOutline.push({ kind: "seg", a, b });
+              growBox(bb, a);
             }
           }
         }
@@ -242,9 +379,9 @@ export function resolvePartPlan(
  * drawing, view-graphics line trimming, and label/tag collision avoidance.
  */
 export function partPlanOutline(
-  model: ModelState,
+  model: Pick<ModelState, "elements">,
   part: PartInstance,
-  opts: { readonly detail?: DetailLevel; readonly scale?: number; readonly symbolScale?: number; readonly planSymbol?: boolean | null } = {},
+  opts: { readonly detail?: DetailLevel; readonly scale?: number; readonly symbolScale?: number; readonly planSymbol?: boolean | null; /** The page `bounds` is square to (default: a plan that isn't turned). */ readonly page?: PageAxes; readonly includeTextBounds?: boolean } = {},
 ): { readonly outline: PlanOutline[]; readonly bounds: PartLabelBox | null } {
   const viewScale = opts.scale ?? DEFAULT_SYMBOL_SCALE;
   const symScale = opts.symbolScale ?? 1;
@@ -252,14 +389,15 @@ export function partPlanOutline(
   if (!resolved) return { outline: [], bounds: null };
   const w = (q: Vec2) => partToWorld(part, q);
   const outline: PlanOutline[] = [];
-  const bb = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  const extent = new PageExtent(opts.page);
+  const grow = (q: Vec2) => extent.grow(q);
   const addRect = (c: Vec2, hx: number, hy: number) => {
     const corners = [w({ x: c.x - hx, y: c.y - hy }), w({ x: c.x + hx, y: c.y - hy }), w({ x: c.x + hx, y: c.y + hy }), w({ x: c.x - hx, y: c.y + hy })];
     for (let i = 0; i < 4; i++) {
       const a = corners[i] ?? c;
       const b = corners[(i + 1) % 4] ?? c;
       outline.push({ kind: "seg", a, b });
-      growBox(bb, a);
+      grow(a);
     }
   };
   for (const s of resolved.symbols) {
@@ -270,34 +408,42 @@ export function partPlanOutline(
       case "circle": {
         const c = w(s.center);
         outline.push({ kind: "circle", c, r: s.radius });
-        growBox(bb, { x: c.x - s.radius, y: c.y - s.radius });
-        growBox(bb, { x: c.x + s.radius, y: c.y + s.radius });
+        extent.grow(c, s.radius);
         break;
       }
       case "arc": {
         const pts = arcPolyline(s.center, s.radius, s.startDeg, s.sweepDeg).map(w);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          outline.push({ kind: "seg", a: pts[i]!, b: pts[i + 1]! });
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        let from: Vec2 | undefined;
+        for (const to of pts) {
+          if (from) {
+            outline.push({ kind: "seg", a: from, b: to });
+            grow(from);
+            grow(to);
+          }
+          from = to;
         }
         break;
       }
       case "line": {
         const [a, b] = lineEndpoints(s, w);
         outline.push({ kind: "seg", a, b });
-        growBox(bb, a);
-        growBox(bb, b);
+        grow(a);
+        grow(b);
         break;
       }
       case "polyline": {
         const pts = s.points.map(w);
-        for (let i = 0; i + 1 < pts.length; i++) {
-          outline.push({ kind: "seg", a: pts[i]!, b: pts[i + 1]! });
-          growBox(bb, pts[i]!);
-          growBox(bb, pts[i + 1]!);
+        const [first] = pts;
+        let from: Vec2 | undefined;
+        for (const to of pts) {
+          if (from) {
+            outline.push({ kind: "seg", a: from, b: to });
+            grow(from);
+            grow(to);
+          }
+          from = to;
         }
-        if (s.closed && pts.length > 2) outline.push({ kind: "seg", a: pts[pts.length - 1]!, b: pts[0]! });
+        if (s.closed && pts.length > 2 && from && first) outline.push({ kind: "seg", a: from, b: first });
         break;
       }
       case "text": {
@@ -307,18 +453,28 @@ export function partPlanOutline(
   }
   if (resolved.bodyOutline.length > 0 && (resolved.planDisplay === "model" || resolved.planDisplay === "both" || outline.length === 0)) {
     outline.push(...resolved.bodyOutline);
-    if (resolved.bodyBounds) {
-      growBox(bb, resolved.bodyBounds.min);
-      growBox(bb, resolved.bodyBounds.max);
-    }
+    if (resolved.bodyBounds) extent.growAll(resolved.bodyOutline);
   }
-  if (outline.length === 0) {
+  if (outline.length === 0 && opts.includeTextBounds !== false) {
     for (const s of resolved.symbols) {
       if (s.kind !== "text") continue;
       const half = 0.6 * (s.units === "paper" ? s.heightMm : 2) * viewScale;
       addRect(s.at, half, half);
     }
   }
-  const bounds: PartLabelBox | null = Number.isFinite(bb.minX) ? { min: { x: bb.minX, y: bb.minY }, max: { x: bb.maxX, y: bb.maxY } } : null;
-  return { outline, bounds };
+  return { outline, bounds: extent.box() };
+}
+
+/** Leaders and attachment grips follow the same category overrides as the drawn part.
+ * Text bounds can anchor an ordinary leader, but have no face to snap to. */
+export function partTagOutline(model: Pick<ModelState, "elements">, view: ViewElement, part: PartInstance, mode: "attachment" | "face" = "attachment") {
+  const plan = view === model.elements[view.id] ? resolveViewElement(model.elements, view) : view;
+  const look = elementLook(model, plan, part);
+  return partPlanOutline(model, part, {
+    detail: look.detailLevel ?? plan.props?.detailLevel,
+    planSymbol: look.planSymbol,
+    scale: plan.props?.scale,
+    symbolScale: plan.props?.symbolScale,
+    includeTextBounds: mode === "attachment",
+  });
 }

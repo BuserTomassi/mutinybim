@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { annualProfiles } from "./annual-profiles";
 import { execFile as nodeExecFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,7 +13,8 @@ import { join } from "node:path";
  *
  * Writes `in.epJSON` (and optional `in.epw`) to an isolated temporary directory,
  * runs the native `energyplus` CLI with a strict timeout, parses tabular JSON/CSV
- * summary output plus `.err` diagnostics, and removes the temporary directory in
+ * summary output plus `.err` diagnostics, returns the report-variable time series
+ * (`eplusout.eso`) when the run wrote one, and removes the temporary directory in
  * a `finally` block.
  */
 
@@ -21,15 +23,24 @@ export const DEFAULT_TIMEOUT_MS = 60_000;
 export const DEFAULT_MAX_TIMEOUT_MS = 300_000;
 export const DEFAULT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 export const VERSION_CHECK_TIMEOUT_MS = 5_000;
+/**
+ * Largest `eplusout.eso` the worker returns. A design-day run writes about
+ * 45 KB per zone (six rates, three design days, four timesteps an hour), so
+ * the default covers about 90 zones and keeps the response under a 6 MB
+ * function-response limit. Raise it with `THERMAL_WORKER_MAX_ESO_BYTES`.
+ */
+export const DEFAULT_MAX_ESO_BYTES = 4 * 1024 * 1024;
 
 export interface ThermalWorkerRunOptions {
+  readonly annualProfiles?: unknown;
   readonly inputFingerprint?: string;
   readonly indoorCoolingTempC?: number;
   readonly indoorHeatingTempC?: number;
   readonly indoorRelativeHumidity?: number;
   readonly supplyAirDeltaTC?: number;
+  readonly supplyAirHeatingDeltaTC?: number;
   readonly infiltrationAch?: number;
-  /** Force `--design-day` even when an EPW weather file is provided. */
+  /** True forces `--design-day`, false requires EPW text. Omit to infer from the file. */
   readonly designDayOnly?: boolean;
   /** Per-request timeout override in milliseconds (clamped to `maxTimeoutMs`). */
   readonly timeoutMs?: number;
@@ -66,6 +77,15 @@ export interface ThermalWorkerRunResponse {
   readonly runMode?: "design_day" | "weather_file";
   readonly summaryJson?: unknown;
   readonly tabularCsv?: string;
+  /**
+   * Text of `eplusout.eso`, present only when the document asked for report
+   * variables (`Output:Variable`) and the file is within the size limit. The
+   * caller reads the ideal-loads coil and outdoor-air rates from it; without
+   * it a design-day result is the room's sensible load only.
+   */
+  readonly variablesEso?: string;
+  /** One bounded series per requested profile, null when the data is incomplete. */
+  readonly annualProfiles?: readonly (number[] | null)[];
   readonly errText?: string;
   readonly durationMs: number;
   readonly warnings: readonly string[];
@@ -121,6 +141,8 @@ export interface EnergyPlusRunnerOptions {
   readonly execFileFn?: ExecFileFn;
   /** Skip the `--version` pre-flight check (ENOENT is still detected on execution). */
   readonly skipVersionCheck?: boolean;
+  /** Largest `eplusout.eso` returned, in bytes (default `process.env.THERMAL_WORKER_MAX_ESO_BYTES ?? 4 MiB`). */
+  readonly maxEsoBytes?: number;
 }
 
 export interface ParsedEnergyPlusErrLog {
@@ -293,6 +315,44 @@ async function readOptionalUtf8(filePath: string): Promise<string | undefined> {
   }
 }
 
+function resolveMaxEsoBytes(custom?: number): number {
+  if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) return Math.floor(custom);
+  const fromEnv = Number((process.env.THERMAL_WORKER_MAX_ESO_BYTES ?? "").trim() || Number.NaN);
+  return Number.isFinite(fromEnv) && fromEnv >= 0 ? Math.floor(fromEnv) : DEFAULT_MAX_ESO_BYTES;
+}
+
+/**
+ * Whether the document asks EnergyPlus for report variables. Only then is
+ * `eplusout.eso` part of the answer; without them the file holds no series.
+ */
+function requestsReportVariables(epJson: Record<string, unknown>): boolean {
+  const variables = epJson["Output:Variable"];
+  return isPlainRecord(variables) && Object.keys(variables).length > 0;
+}
+
+/** `eplusout.eso` when the run wrote one within the size limit; otherwise the reason it is left out. */
+async function readReportVariables(
+  filePath: string,
+  maxBytes: number,
+): Promise<{ readonly text?: string; readonly warning?: string }> {
+  let sizeBytes: number;
+  try {
+    sizeBytes = (await stat(filePath)).size;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return { warning: "EnergyPlus wrote no eplusout.eso although the document asked for report variables; coil and outdoor-air loads are not returned." };
+    }
+    throw err;
+  }
+  if (sizeBytes > maxBytes) {
+    return {
+      warning: `eplusout.eso is ${sizeBytes} bytes, over the ${maxBytes}-byte limit (THERMAL_WORKER_MAX_ESO_BYTES); it is not returned, so coil and outdoor-air loads are not returned.`,
+    };
+  }
+  const text = await readOptionalUtf8(filePath);
+  return text !== undefined && text.trim().length > 0 ? { text } : {};
+}
+
 interface ExecErrorLike extends Error {
   code?: string | number;
   killed?: boolean;
@@ -330,6 +390,25 @@ function classifyExecFailure(
  * Execute an epJSON simulation using the native "EnergyPlus version 26.1.0" software CLI
  * inside an isolated temporary working directory.
  */
+/** A run request from outside, or what is wrong with it. Only what a run reads is checked. */
+export function readRunRequest(value: unknown): { readonly request: ThermalWorkerRunRequest } | { readonly error: string } {
+  if (!isPlainRecord(value) || !isPlainRecord(value.epJson)) return { error: "Request JSON must include an `epJson` object." };
+  const { epJson, epw, options = {} } = value;
+  if (epw !== undefined && typeof epw !== "string") return { error: "Optional `epw` field must be a string." };
+  if (!isPlainRecord(options)) return { error: "Optional `options` field must be an object." };
+  const { designDayOnly, timeoutMs, ...rest } = options;
+  // A design day and a weather file give different loads, so "false" as text must not pick one silently.
+  if (designDayOnly !== undefined && typeof designDayOnly !== "boolean") return { error: "Optional `options.designDayOnly` field must be true or false." };
+  if (timeoutMs !== undefined && typeof timeoutMs !== "number") return { error: "Optional `options.timeoutMs` field must be a number." };
+  return {
+    request: {
+      epJson,
+      ...(epw !== undefined ? { epw } : {}),
+      options: { ...rest, ...(designDayOnly !== undefined ? { designDayOnly } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+    },
+  };
+}
+
 export async function runEnergyPlusEpJson(
   req: ThermalWorkerRunRequest,
   opts?: EnergyPlusRunnerOptions,
@@ -337,7 +416,8 @@ export async function runEnergyPlusEpJson(
   const startMs = Date.now();
   const elapsed = (): number => Math.max(0, Date.now() - startMs);
 
-  if (!isPlainRecord(req) || !isPlainRecord(req.epJson)) {
+  const read = readRunRequest(req);
+  if ("error" in read) {
     return {
       ok: false,
       status: "failed",
@@ -346,11 +426,12 @@ export async function runEnergyPlusEpJson(
       durationMs: elapsed(),
       warnings: [],
       code: "invalid_request",
-      error: "Request must include an `epJson` object.",
+      error: read.error,
     };
   }
 
-  if (req.epw !== undefined && typeof req.epw !== "string") {
+  const hasEpw = typeof req.epw === "string" && req.epw.trim().length > 0;
+  if (req.options?.designDayOnly === false && !hasEpw) {
     return {
       ok: false,
       status: "failed",
@@ -359,7 +440,7 @@ export async function runEnergyPlusEpJson(
       durationMs: elapsed(),
       warnings: [],
       code: "invalid_request",
-      error: "Optional `epw` field must be a string.",
+      error: "A weather-file run needs an EPW file. Supply the weather data or set designDayOnly to true for sizing.",
     };
   }
 
@@ -412,10 +493,9 @@ export async function runEnergyPlusEpJson(
     const inputBytes = Buffer.from(`${JSON.stringify(req.epJson, null, 2)}\n`, "utf8");
     await writeFile(epJsonPath, inputBytes);
 
-    const hasEpw = typeof req.epw === "string" && req.epw.trim().length > 0;
     const epwPath = join(workDir, "in.epw");
     if (hasEpw) {
-      await writeFile(epwPath, req.epw!, "utf8");
+      await writeFile(epwPath, req.epw, "utf8");
     }
 
     const args: string[] = [];
@@ -502,6 +582,21 @@ export async function runEnergyPlusEpJson(
       };
     }
 
+    let profiles: (number[] | null)[] | undefined;
+    if (!designDayOnly && req.options?.annualProfiles !== undefined) {
+      try {
+        profiles = await annualProfiles(join(workDir, "eplusout.sql"), req.options.annualProfiles);
+      } catch {
+        warnings.push("Could not read the requested annual charts. Check SQLite output and the worker version.");
+      }
+    }
+    let variablesEso: string | undefined;
+    if (requestsReportVariables(req.epJson)) {
+      const series = await readReportVariables(join(workDir, "eplusout.eso"), resolveMaxEsoBytes(opts?.maxEsoBytes));
+      variablesEso = series.text;
+      if (series.warning) warnings.push(series.warning);
+    }
+
     return {
       ok: true,
       status: "succeeded",
@@ -511,6 +606,8 @@ export async function runEnergyPlusEpJson(
       engineVersion,
       ...(summaryJson !== undefined ? { summaryJson } : {}),
       ...(tabularCsv !== undefined ? { tabularCsv } : {}),
+      ...(profiles ? { annualProfiles: profiles } : {}),
+      ...(variablesEso !== undefined ? { variablesEso } : {}),
       ...(errText !== undefined ? { errText } : {}),
       durationMs: elapsed(),
       warnings,

@@ -38,6 +38,8 @@ const DEF: ScheduleDefinitionV2 = {
   display: { textSizeMm: 2.5, emptyText: "NONE" },
 };
 
+const SHEET_FIELDS = ["Discipline", "Set order"].map((label) => ({ path: label.toLowerCase().replace(" ", "_"), label, valueType: "text", editable: false, aggregation: "none" }) as const);
+
 function open(overrides: Partial<Parameters<typeof ScheduleColumnsSheet>[0]> = {}) {
   const steps: ScheduleColumnStep[] = [];
   const onStep = jest.fn((step: ScheduleColumnStep) => {
@@ -74,6 +76,37 @@ describe("sc15 Columns panel: one step per change", () => {
     expect(within(panel).getByTestId("schedule-columns-feedback")).toHaveTextContent("Removed INPUT. Undo (Ctrl+Z) puts it back.");
   });
 
+  it("puts a column's text left or right on paper, and centers it again", () => {
+    const { steps, panel } = open({ definition: { ...DEF, columns: DEF.columns.map((c) => (c.id === "level" ? { ...c, align: "right" as const } : c)) } });
+    const mark = within(panel).getByRole("combobox", { name: "Text of Mark on paper" });
+    expect(mark).toHaveDisplayValue("Centered");
+    fireEvent.change(mark, { target: { value: "left" } });
+    expect(within(panel).getByTestId("schedule-columns-feedback")).toHaveTextContent("Mark: text on the left on paper. Undo (Ctrl+Z) puts it back.");
+    const level = within(panel).getByRole("combobox", { name: "Text of Level on paper" });
+    expect(level).toHaveDisplayValue("Right");
+    fireEvent.change(level, { target: { value: "center" } });
+    expect(steps).toEqual([
+      { op: "align_column", columnId: "mark", align: "left" },
+      { op: "align_column", columnId: "level", align: null },
+    ]);
+  });
+
+  it("groups a list with nothing to total under headings only", () => {
+    const { steps, panel } = open({ fields: SHEET_FIELDS, definition: { ...DEF, source: { kind: "classes", classes: ["doc.sheet"], includeSubclasses: true }, columns: [{ id: "discipline", kind: "field", path: "discipline" }] } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Group" }));
+    expect(steps).toEqual([{ op: "group", groups: [{ path: "discipline", header: true, footer: false, totals: false }] }]);
+  });
+
+  it("shows a typed-in table's own alignment, and can center over it", () => {
+    const { steps, panel } = open({
+      definition: { ...DEF, source: { kind: "static", columns: [{ key: "item", label: "Item", align: "left" }], rows: [{ item: "Snow" }] }, columns: [{ id: "item", kind: "field", path: "item", heading: "Item" }], groups: [], sort: [] },
+    });
+    const item = within(panel).getByRole("combobox", { name: "Text of Item on paper" });
+    expect(item).toHaveDisplayValue("Left");
+    fireEvent.change(item, { target: { value: "center" } });
+    expect(steps).toEqual([{ op: "align_column", columnId: "item", align: "center" }]);
+  });
+
   it("says why a text column has no total and why the last column stays; shows a refusal in words", () => {
     const { panel } = open({ definition: { ...DEF, columns: [DEF.columns[0] ?? { id: "mark", kind: "field", path: "mark" }] }, onStep: () => "the model server is offline" });
     const mark = within(panel).getByTestId("schedule-column-mark");
@@ -107,4 +140,22 @@ describe("sc15 Columns panel: one step per change", () => {
     render(<ScheduleGrid connection={connection} target={{ viewId: "sched-water-heaters" }} title="Water heater schedule" onOpenColumns={() => undefined} />);
     expect(await screen.findByText(/No items in the model match this schedule/)).toHaveTextContent("Change what it lists with Columns › What it lists, formulas and paper.");
   });
+});
+
+it("lets combined rows hide the automatic Count with a single step", () => {
+  const onStep = jest.fn(() => null);
+  const props = { open: true, onOpenChange: () => undefined, fields: [], onStep };
+  const combined = { ...DEF, itemize: false };
+  const { rerender } = render(<ScheduleColumnsSheet {...props} definition={combined} />);
+  const count = () => screen.queryByRole("checkbox", { name: "Show automatic Count column" });
+  expect(count()).toBeChecked();
+  fireEvent.click(screen.getByLabelText("Show automatic Count column"));
+  expect(onStep).toHaveBeenCalledWith({ op: "auto_count", show: false }, expect.any(String));
+  rerender(<ScheduleColumnsSheet {...props} definition={{ ...combined, showAutoCount: false }} blocked="Read only" />);
+  expect(count()).not.toBeChecked();
+  expect(count()).toBeDisabled();
+  rerender(<ScheduleColumnsSheet {...props} definition={DEF} />);
+  expect(count()).toBeNull();
+  rerender(<ScheduleColumnsSheet {...props} definition={{ ...combined, columns: [{ id: "qty", kind: "field", path: "count" }] }} />);
+  expect(count()).toBeNull();
 });

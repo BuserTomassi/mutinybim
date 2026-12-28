@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
+import { showcaseTakeoffSchedule } from "./showcase-takeoff";
+import { CAMPUS_KEY_PLAN } from "./showcase-campus-labels";
 import { pinSpaceUse, pinnedUseForCommand } from "@permitzip/bim-calc";
-import { elementValues, payloadDigest, takeoffScheduleDefinition, utf8Bytes, type Command, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { elementValues, OPENING_SILL_KEY, payloadDigest, utf8Bytes, type Command, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import { spaceUseCatalog, spaceUseRateTargets } from "@permitzip/bim-library";
 import { SITE_LAYOUT_CLASS, SITE_LAYOUT_PARAM, UTILITY_MATERIAL, UTILITY_SERVICE } from "@permitzip/bim-pack-civil";
 import { ROOF_ORDINARY_USE } from "@permitzip/bim-pack-structural";
+import { RACK_XFMR, RACK_RPP, RACK_TAP, RACK_FIBER } from "./showcase-rack-distribution";
+import { rackPower } from "./showcase-rack-power";
 import { SHOWCASE_EXTERIOR_SCONCE, SHOWCASE_TROFFER_2X4 } from "./showcase-parts";
 import {
   DC_ARCH_LOUVER_SCREEN,
@@ -139,7 +143,7 @@ export function showcaseDataHall(): readonly Command[] {
     })),
   ];
 
-  // 24 Steel Columns + 24 Reinforced Concrete Pad Footings
+  // 24 Steel Columns + 23 Pad Footings and a Pile Cap
   const structCmds: Command[] = [];
   const shellStageIds: string[] = [
     "slab-dh-l1",
@@ -182,11 +186,19 @@ export function showcaseDataHall(): readonly Command[] {
     "w-dh-yard-e",
   ];
 
+  // The S-151 note and its geometry use the same stored millimetres.
+  const pileDiameterMm = Math.round(16 * IN);
+  const pileLengthMm = Math.round(40 * FT);
+  const matThicknessMm = Math.round(10 * IN);
+  const yardThicknessMm = Math.round(12 * IN);
   for (const gx of gxDefs) {
     for (const gy of gyDefs) {
       const colId = `col-dh-${gx.key}-${gy.key}`;
       const ftgId = `ftg-dh-${gx.key}-${gy.key}`;
       const isCornerOrEdge = gx.key === "D1" || gx.key === "D6" || gy.key === "DA" || gy.key === "DD";
+      // Column D3-DC stands on a pile cap over four 16" piles, 40'-0" long (idea bank #78); the rest on pad footings.
+      const onPiles = gx.key === "D3" && gy.key === "DC";
+      const footingTopMm = -Math.round(1.5 * FT);
       shellStageIds.push(colId, ftgId);
       structCmds.push(
         {
@@ -199,7 +211,7 @@ export function showcaseDataHall(): readonly Command[] {
           label: "W10x33",
           placement: { kind: "point", position: pt(gx.x, gy.y) },
           size: { widthMm: 254, depthMm: 254 },
-          baseOffsetMm: 0,
+          baseOffsetMm: onPiles ? footingTopMm : 0,
           topLevelId: "L2",
           topOffsetMm: -Math.round(4 * IN),
           values: { mark: `CD-${gx.key}${gy.key}` },
@@ -210,23 +222,43 @@ export function showcaseDataHall(): readonly Command[] {
           levelId: "L1",
           kind: "component",
           category: "footing",
-          classId: "struct.footing_pad",
-          typeId: isCornerOrEdge ? "type-ftg-5x5" : "type-ftg-6x6",
-          label: isCornerOrEdge ? "5'-0\" x 5'-0\" x 1'-6\" Footing" : "6'-0\" x 6'-0\" x 1'-6\" Footing",
+          classId: onPiles ? "struct.pile_cap" : "struct.footing_pad",
+          typeId: onPiles ? "type-pile-cap-6x6" : isCornerOrEdge ? "type-ftg-5x5" : "type-ftg-6x6",
+          label: onPiles ? "6'-0\" x 6'-0\" Pile Cap" : isCornerOrEdge ? "5'-0\" x 5'-0\" x 1'-6\" Footing" : "6'-0\" x 6'-0\" x 1'-6\" Footing",
           placement: { kind: "point", position: pt(gx.x, gy.y) },
-          size: { widthMm: Math.round((isCornerOrEdge ? 5 : 6) * FT), depthMm: Math.round((isCornerOrEdge ? 5 : 6) * FT), heightMm: Math.round(1.5 * FT) },
-          baseOffsetMm: -Math.round(1.5 * FT),
+          size: { widthMm: Math.round((isCornerOrEdge ? 5 : 6) * FT), depthMm: Math.round((isCornerOrEdge ? 5 : 6) * FT), heightMm: onPiles ? Math.round(20 * IN) : Math.round(1.5 * FT) },
+          baseOffsetMm: footingTopMm,
           values: { mark: `FD-${gx.key}${gy.key}` },
         },
       );
+      if (onPiles) {
+        // Each pile's top 6" into the cap: the cap's top is 1'-6" down and its type makes it 20" deep.
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy], i) => {
+          const pileId = `pile-dh-${gx.key}-${gy.key}-${i + 1}`;
+          shellStageIds.push(pileId);
+          structCmds.push({
+            type: "create_element",
+            elementId: pileId,
+            levelId: "L1",
+            kind: "component",
+            category: "pile",
+            classId: "struct.pile",
+            label: "16\" Pile",
+            placement: { kind: "point", position: pt(gx.x + (sx ?? 0) * 21 * IN, gy.y + (sy ?? 0) * 21 * IN) },
+            size: { widthMm: pileDiameterMm, depthMm: pileDiameterMm },
+            baseOffsetMm: -Math.round(32 * IN),
+            values: { mark: `PD-${gx.key}${gy.key}-${i + 1}`, "struct.pile_length_mm": pileLengthMm },
+          });
+        });
+      }
     }
   }
 
   // Primary E-W Girders (20) & Secondary N-S Beams (18) — every end lands directly on a grid column
   for (const gy of gyDefs) {
-    for (let i = 0; i < gxDefs.length - 1; i++) {
-      const a = gxDefs[i]!;
-      const b = gxDefs[i + 1]!;
+    for (const [i, a] of gxDefs.entries()) {
+      const b = gxDefs[i + 1];
+      if (!b) break; // the last line of columns starts no girder
       const bmId = `bm-dh-ew-${gy.key}-${i + 1}`;
       shellStageIds.push(bmId);
       structCmds.push({
@@ -244,9 +276,9 @@ export function showcaseDataHall(): readonly Command[] {
     }
   }
   for (const gx of gxDefs) {
-    for (let i = 0; i < gyDefs.length - 1; i++) {
-      const a = gyDefs[i]!;
-      const b = gyDefs[i + 1]!;
+    for (const [i, a] of gyDefs.entries()) {
+      const b = gyDefs[i + 1];
+      if (!b) break; // the last line of columns starts no beam
       const bmId = `bm-dh-ns-${gx.key}-${i + 1}`;
       shellStageIds.push(bmId);
       structCmds.push({
@@ -319,11 +351,11 @@ export function showcaseDataHall(): readonly Command[] {
       typeId: DC_SERVER_RACK_42U.id,
       levelId: "L1",
       discipline: "electrical",
-      position: pt((164 + i * 3) * FT, 38 * FT),
+      position: pt((164 + i * 3) * FT, 41 * FT),
       offsetMm: 0,
       rotationDeg: 180,
       mark: `MMR-${i + 1}`,
-      values: { row: "MMR-Core", aisle: "Fiber Spine" },
+      values: { row: "MMR-Core", aisle: "Fiber Spine", busway_a: "BW-A2", busway_b: "BW-B1" },
     });
   }
 
@@ -369,64 +401,55 @@ export function showcaseDataHall(): readonly Command[] {
   );
 
   // =========================================================================
-  // FULL-SCALE MULTI-ROW OVERHEAD DATA CENTER MEP ROUTES (ZERO CLASHES)
+  // FULL-SCALE MULTI-ROW OVERHEAD DATA CENTER MEP ROUTES
   // Vertical stratification below 11'-4" steel framing:
   //   Chilled-Water / Liquid Cooling Supply : 2,500 mm (8'-2.5")
   //   Chilled-Water / Liquid Cooling Return : 2,680 mm (8'-9.5")
   //   Open Data Cable Tray Grid (18"×4")    : 2,900 mm (9'-6")
-  //   2N Enclosed Busway A & B (8"×5")      : 3,150 mm (10'-4")
+  //   2N Enclosed Busway A & B (8"×5")      : 3,150 / 3,285 mm
   // =========================================================================
   const traySize = { shape: "rect" as const, width: 450, height: 100, openWallMm: 2 };
-  const busSize = { shape: "rect" as const, width: 200, height: 120 };
   const pipeSize = { shape: "pipe" as const, nominalMm: 101.6, material: "steel" as const, spec: "sch40" as const };
   const branchPipeSize = { shape: "pipe" as const, nominalMm: 50.8, material: "steel" as const, spec: "sch40" as const };
 
   const traySysA = { id: "show-hall-tray", kind: "electrical.data_tray", name: "Data Hall 01 Open Cable Tray Grid" };
   const traySysB = { id: "show-hall-tray-dh2", kind: "electrical.data_tray", name: "Data Hall 02 Open Cable Tray Grid" };
-  const busSysA = { id: "show-hall-busway", kind: "electrical.busway_path", name: "2N Busway A — Overhead Power (Elec A)" };
-  const busSysB = { id: "show-hall-busway-b", kind: "electrical.busway_path", name: "2N Busway B — Overhead Power (Elec B)" };
   const supSys = { id: "show-hall-supply", kind: "chilled_water_supply", name: "Data Hall Liquid Cooling Supply" };
   const retSys = { id: "show-hall-return", kind: "chilled_water_return", name: "Data Hall Liquid Cooling Return" };
 
   const runs: ReadonlyArray<Pick<Route, "domain" | "size" | "system"> & { prefix: string; elevationMm: number; points: readonly Vec2[] }> = [
     // Open Data Cable Trays (MMR -> Spine -> All 4 rows in Data Hall 01 + All 4 rows in Data Hall 02)
-    { prefix: "tray", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(166 * FT, 41 * FT), pt(120 * FT, 41 * FT), pt(120 * FT, 5 * FT)] },
-    { prefix: "tray-r2", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 29 * FT), pt(120 * FT, 29 * FT)] },
-    { prefix: "tray-r3", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 17 * FT), pt(120 * FT, 17 * FT)] },
-    { prefix: "tray-r4", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 5 * FT), pt(122 * FT, 5 * FT)] },
-    { prefix: "tray-dh2-main", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(170 * FT, 41 * FT), pt(204 * FT, 41 * FT), pt(204 * FT, 5 * FT)] },
-    { prefix: "tray-dh2-r2", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 29 * FT), pt(202 * FT, 29 * FT)] },
-    { prefix: "tray-dh2-r3", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 17 * FT), pt(202 * FT, 17 * FT)] },
-    { prefix: "tray-dh2-r4", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 5 * FT), pt(202 * FT, 5 * FT)] },
-
-    // 2N Enclosed Busway A (Elec Room A SWBD-A -> Overhead down all DH1 + DH2 rows)
-    { prefix: "busway", elevationMm: 3150, domain: "profile", size: busSize, system: busSysA, points: [pt(124 * FT, 68 * FT), pt(124 * FT, 43 * FT), pt(152 * FT, 43 * FT)] },
-    { prefix: "busway-a-r2", elevationMm: 3150, domain: "profile", size: busSize, system: busSysA, points: [pt(126 * FT, 60 * FT), pt(126 * FT, 31 * FT), pt(152 * FT, 31 * FT)] },
-    { prefix: "busway-a-r3", elevationMm: 3150, domain: "profile", size: busSize, system: busSysA, points: [pt(128 * FT, 60 * FT), pt(128 * FT, 19 * FT), pt(152 * FT, 19 * FT)] },
-    { prefix: "busway-a-r4", elevationMm: 3150, domain: "profile", size: busSize, system: busSysA, points: [pt(130 * FT, 60 * FT), pt(130 * FT, 7 * FT), pt(152 * FT, 7 * FT)] },
-    { prefix: "busway-a-dh2", elevationMm: 3150, domain: "profile", size: busSize, system: busSysA, points: [pt(134 * FT, 62 * FT), pt(180 * FT, 62 * FT), pt(180 * FT, 43 * FT), pt(204 * FT, 43 * FT)] },
-
-    // 2N Enclosed Busway B (Elec Room B SWBD-B -> Overhead down all DH2 + DH1 rows, offset 2' south of Busway A)
-    { prefix: "busway-b-main", elevationMm: 3150, domain: "profile", size: busSize, system: busSysB, points: [pt(198 * FT, 68 * FT), pt(198 * FT, 39 * FT), pt(180 * FT, 39 * FT)] },
-    { prefix: "busway-b-r2", elevationMm: 3150, domain: "profile", size: busSize, system: busSysB, points: [pt(196 * FT, 60 * FT), pt(196 * FT, 27 * FT), pt(180 * FT, 27 * FT)] },
-    { prefix: "busway-b-r3", elevationMm: 3150, domain: "profile", size: busSize, system: busSysB, points: [pt(194 * FT, 60 * FT), pt(194 * FT, 15 * FT), pt(180 * FT, 15 * FT)] },
-    { prefix: "busway-b-r4", elevationMm: 3150, domain: "profile", size: busSize, system: busSysB, points: [pt(192 * FT, 60 * FT), pt(192 * FT, 3 * FT), pt(180 * FT, 3 * FT)] },
-    { prefix: "busway-b-dh1", elevationMm: 3150, domain: "profile", size: busSize, system: busSysB, points: [pt(190 * FT, 64 * FT), pt(150 * FT, 64 * FT), pt(150 * FT, 3 * FT), pt(120 * FT, 3 * FT)] },
+    { prefix: "tray", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(168 * FT, 41 * FT), pt(118 * FT, 41 * FT), pt(118 * FT, 5 * FT)] },
+    { prefix: "tray-r2", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 29 * FT), pt(118 * FT, 29 * FT)] },
+    { prefix: "tray-r3", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 17 * FT), pt(118 * FT, 17 * FT)] },
+    { prefix: "tray-r4", elevationMm: 2900, domain: "profile", size: traySize, system: traySysA, points: [pt(152 * FT, 5 * FT), pt(118 * FT, 5 * FT)] },
+    { prefix: "tray-dh2-main", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(168 * FT, 41 * FT), pt(209 * FT, 41 * FT), pt(209 * FT, 5 * FT)] },
+    { prefix: "tray-dh2-r2", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 29 * FT), pt(209 * FT, 29 * FT)] },
+    { prefix: "tray-dh2-r3", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 17 * FT), pt(209 * FT, 17 * FT)] },
+    { prefix: "tray-dh2-r4", elevationMm: 2900, domain: "profile", size: traySize, system: traySysB, points: [pt(180 * FT, 5 * FT), pt(209 * FT, 5 * FT)] },
 
     // Chilled-Water / Direct Liquid Cooling Supply & Return Headers (Outdoor Chillers CH-1/CH-2 -> CDU/CRAH -> Data Hall 01 & 02)
     { prefix: "supply", elevationMm: 2500, domain: "pipe", size: pipeSize, system: supSys, points: [pt(162 * FT, 81 * FT), pt(162 * FT, 66 * FT), pt(146 * FT, 66 * FT), pt(146 * FT, 57 * FT)] },
     { prefix: "supply-dh1", elevationMm: 2500, domain: "pipe", size: branchPipeSize, system: supSys, points: [pt(154 * FT, 64 * FT), pt(154 * FT, 35 * FT), pt(118 * FT, 35 * FT), pt(118 * FT, 11 * FT)] },
     { prefix: "supply-dh2", elevationMm: 2500, domain: "pipe", size: branchPipeSize, system: supSys, points: [pt(170 * FT, 67 * FT), pt(170 * FT, 62 * FT), pt(182 * FT, 62 * FT), pt(182 * FT, 11 * FT), pt(206 * FT, 11 * FT)] },
     { prefix: "return", elevationMm: 2680, domain: "pipe", size: pipeSize, system: retSys, points: [pt(182 * FT, 81 * FT), pt(182 * FT, 69 * FT), pt(154 * FT, 69 * FT), pt(154 * FT, 57 * FT)] },
-    { prefix: "return-dh1", elevationMm: 2680, domain: "pipe", size: branchPipeSize, system: retSys, points: [pt(156 * FT, 67 * FT), pt(156 * FT, 37 * FT), pt(120 * FT, 37 * FT), pt(120 * FT, 13 * FT)] },
+    // Keep the return between the 120 ft and 124 ft rack drops in rows B and C.
+    { prefix: "return-dh1", elevationMm: 2680, domain: "pipe", size: branchPipeSize, system: retSys, points: [pt(156 * FT, 67 * FT), pt(156 * FT, 37 * FT), pt(122 * FT, 37 * FT), pt(122 * FT, 13 * FT)] },
     { prefix: "return-dh2", elevationMm: 2680, domain: "pipe", size: branchPipeSize, system: retSys, points: [pt(172 * FT, 67 * FT), pt(172 * FT, 60 * FT), pt(186 * FT, 60 * FT), pt(186 * FT, 13 * FT), pt(206 * FT, 13 * FT)] },
   ];
 
   // =========================================================================
-  // Building B UPS-Backed LED Luminaires (passing IES normal + NFPA 101 egress across all 10 rooms)
+  // Building B Battery-Backed LED Luminaires (passing IES normal + NFPA 101 egress across all 10 rooms)
   // Every luminaire kept >= 750 mm (2.5') clear of all structural columns!
   // =========================================================================
-  const led = (id: string, xFt: number, yFt: number, mark: string): Command => ({
+  // Fictional ratings preserve the demonstration's initial output and 90-minute preview.
+  const demoBattery = {
+    "electrical.emergency_mode": "battery_pack",
+    "electrical.emergency_runtime_min": 90,
+    "electrical.emergency_end_factor": 0.6,
+  };
+  type Placement = Extract<Command, { type: "place_part" }>;
+  const led = (id: string, xFt: number, yFt: number, mark: string): Placement => ({
     type: "place_part",
     partId: id,
     typeId: SHOWCASE_TROFFER_2X4.id,
@@ -437,14 +460,18 @@ export function showcaseDataHall(): readonly Command[] {
     values: { control_type: "0-10v", emergency: true, emergency_mode: "unswitched", type_mark: "F2E" },
   });
 
-  const luminaires: Command[] = [
+  const luminaires: Placement[] = [
     // Data Hall 01 (x=112..160, y=-4..52): 5×5 grid centered squarely over the open aisles (passes IES normal + NFPA 101 egress)
     ...[115.5, 125.5, 136, 146.5, 156.5].flatMap((x, xi) =>
       [-0.5, 11, 20.5, 35, 48.5].map((y, yi) => led(`lt-dc-dh1-${xi}-${yi}`, x, y, `FD1-${xi * 5 + yi + 1}`)),
     ),
     // Data Hall 02 (x=176..212, y=-4..52): 4×5 grid + south-east corner egress balance (passes IES normal + NFPA 101 egress)
     ...[179, 188.5, 198.5, 208.5].flatMap((x, xi) =>
-      [0, 11, 21.5, 35, 48.5].map((y, yi) => led(`lt-dc-dh2-${xi}-${yi}`, x, y, `FD2-${xi * 5 + yi + 1}`)),
+      [0, 11, 21.5, 35, 48.5].map((y, yi) => {
+        // Centre the east aisle light on the gap between racks 5 and 6 so the upper banks do not shadow the exit path.
+        const centreX = x === 208.5 && y === 35 ? 205 : x;
+        return led(`lt-dc-dh2-${xi}-${yi}`, centreX, y, `FD2-${xi * 5 + yi + 1}`);
+      }),
     ),
     led("lt-dc-dh2-eg1", 204.5, 5, "FD2-21"),
     // Elec Room A (x=112..140, y=52..76): 3×3 uniform grid with tight corner uniformity
@@ -471,14 +498,16 @@ export function showcaseDataHall(): readonly Command[] {
     ...[164, 172].flatMap((x, xi) =>
       [1, 10, 19].map((y, yi) => led(`lt-dc-mt-${xi}-${yi}`, x, y, `FMT-${xi * 3 + yi + 1}`)),
     ),
-    // NOC / Operations Center (x=212..232, y=24..52): 2×4 uniform office-level grid (>= 25 fc avg)
+    // NOC / Operations Center (x=212..232, y=24..52): 2×5 grid for the office target of its use (>= 30 fc avg), clear of the return grille at y=39
     ...[217, 227].flatMap((x, xi) =>
-      [28, 35, 42, 48].map((y, yi) => led(`lt-dc-noc-${xi}-${yi}`, x, y, `FNC-${xi * 4 + yi + 1}`)),
+      [26.8, 31.2, 35.6, 42.4, 49.2].map((y, yi) => led(`lt-dc-noc-${xi}-${yi}`, x, y, `FNC-${xi * 5 + yi + 1}`)),
     ),
     // Ops Office & Break Room (x=212..232, y=-4..24): 2×4 uniform office-level grid (>= 25 fc avg)
     ...[217, 227].flatMap((x, xi) =>
       [0, 7, 14, 20].map((y, yi) => led(`lt-dc-off-${xi}-${yi}`, x, y, `FOF-${xi * 4 + yi + 1}`)),
     ),
+  ];
+  const sconces: Placement[] = [
     // Exterior emergency exit-discharge sconces above all 4 exterior doors (NFPA 101 §7.9.2.1; >= 20' inside parcel PL!)
     { type: "place_part", partId: "lt-dh-ext-1", typeId: SHOWCASE_EXTERIOR_SCONCE.id, levelId: "L1", position: pt(168 * FT, DC_Y0 - 0.6 * FT), offsetMm: Math.round(9.0 * FT), rotationDeg: 270, mark: "XFD-1", values: { emergency: true, emergency_mode: "unswitched", type_mark: "F4E" } },
     { type: "place_part", partId: "lt-dh-ext-2", typeId: SHOWCASE_EXTERIOR_SCONCE.id, levelId: "L1", position: pt(DC_X0 - 0.6 * FT, 10 * FT), offsetMm: Math.round(9.0 * FT), rotationDeg: 180, mark: "XFD-2", values: { emergency: true, emergency_mode: "unswitched", type_mark: "F4E" } },
@@ -631,15 +660,16 @@ export function showcaseDataHall(): readonly Command[] {
 
     // Campus East & Generator-Yard Screening Trees & Shrubs (C-104 Unified Landscape Plan)
     ...([
-      { id: "plant-dc-ev-1", typeId: "civil-tree-evergreen", x: 118, y: 98, z: -60, mark: "TO-4", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-2", typeId: "civil-tree-evergreen", x: 134, y: 98, z: -60, mark: "TO-5", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-3", typeId: "civil-tree-evergreen", x: 150, y: 98, z: -60, mark: "TO-6", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-4", typeId: "civil-tree-evergreen", x: 166, y: 98, z: -60, mark: "TO-7", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-5", typeId: "civil-tree-evergreen", x: 182, y: 98, z: -60, mark: "TO-8", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-6", typeId: "civil-tree-evergreen", x: 198, y: 98, z: -60, mark: "TO-9", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-7", typeId: "civil-tree-evergreen", x: 214, y: 98, z: -60, mark: "TO-10", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-ev-8", typeId: "civil-tree-evergreen", x: 230, y: 98, z: -60, mark: "TO-11", bot: "Thuja occidentalis", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
-      { id: "plant-dc-tr-1", typeId: "civil-tree-deciduous", x: 101, y: 2, z: -60, mark: "AR-3", bot: "Acer rubrum", com: "Red Maple", cat: "shade_tree", cal: 2.5, ht: 12, spr: 20, qty: 1, cont: "B&B", role: "interior_parking" },
+      { id: "plant-dc-ev-1", typeId: "civil-tree-evergreen", x: 118, y: 98, z: -60, mark: "TO-4", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-2", typeId: "civil-tree-evergreen", x: 134, y: 98, z: -60, mark: "TO-5", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-3", typeId: "civil-tree-evergreen", x: 150, y: 98, z: -60, mark: "TO-6", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-4", typeId: "civil-tree-evergreen", x: 166, y: 98, z: -60, mark: "TO-7", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-5", typeId: "civil-tree-evergreen", x: 182, y: 98, z: -60, mark: "TO-8", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-6", typeId: "civil-tree-evergreen", x: 198, y: 98, z: -60, mark: "TO-9", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-7", typeId: "civil-tree-evergreen", x: 214, y: 98, z: -60, mark: "TO-10", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      { id: "plant-dc-ev-8", typeId: "civil-tree-evergreen", x: 230, y: 98, z: -60, mark: "TO-11", bot: "Thuja standishii × plicata", com: "Green Giant Arborvitae", cat: "evergreen_tree", cal: 2.0, ht: 10, spr: 10, qty: 1, cont: "B&B", role: "street_buffer" },
+      // The mature 20 ft canopy must stay west of the DC2 exit discharge and its wall light.
+      { id: "plant-dc-tr-1", typeId: "civil-tree-deciduous", x: 95, y: 2, z: -60, mark: "AR-3", bot: "Acer rubrum", com: "Red Maple", cat: "shade_tree", cal: 2.5, ht: 12, spr: 20, qty: 1, cont: "B&B", role: "interior_parking" },
       { id: "plant-dc-tr-2", typeId: "civil-tree-deciduous", x: 101, y: 26, z: -60, mark: "AR-4", bot: "Acer rubrum", com: "Red Maple", cat: "shade_tree", cal: 2.5, ht: 12, spr: 20, qty: 1, cont: "B&B", role: "interior_parking" },
       { id: "plant-dc-tr-3", typeId: "civil-tree-deciduous", x: 136, y: -33, z: -220, mark: "QR-8", bot: "Quercus rubra", com: "Northern Red Oak", cat: "shade_tree", cal: 2.5, ht: 12, spr: 25, qty: 1, cont: "B&B", role: "street_buffer" },
       { id: "plant-dc-tr-4", typeId: "civil-tree-deciduous", x: 174, y: -33, z: -220, mark: "QR-9", bot: "Quercus rubra", com: "Northern Red Oak", cat: "shade_tree", cal: 2.5, ht: 12, spr: 25, qty: 1, cont: "B&B", role: "street_buffer" },
@@ -649,7 +679,8 @@ export function showcaseDataHall(): readonly Command[] {
       { id: "plant-dc-sh-1", typeId: "civil-shrub-mass", x: 146, y: -11, z: -130, mark: "IG-4", bot: "Ilex glabra", com: "Inkberry Holly", cat: "shrub", cal: 0, ht: 2.5, spr: 3, qty: 8, cont: "#3 Cont.", role: "foundation" },
       { id: "plant-dc-sh-2", typeId: "civil-shrub-mass", x: 196, y: -11, z: -130, mark: "IG-5", bot: "Ilex glabra", com: "Inkberry Holly", cat: "shrub", cal: 0, ht: 2.5, spr: 3, qty: 8, cont: "#3 Cont.", role: "foundation" },
     ] as const).flatMap((pl): Command[] => [
-      { type: "place_part", partId: pl.id, typeId: pl.typeId, levelId: "L1", discipline: "civil", position: pt(pl.x * FT, pl.y * FT), offsetMm: pl.z, rotationDeg: 0, mark: pl.mark },
+      { type: "place_part", partId: pl.id, typeId: pl.typeId, levelId: "L1", discipline: "civil", position: pt(pl.x * FT, pl.y * FT), offsetMm: pl.z, rotationDeg: 0, mark: pl.mark,
+        values: { plant_height: pl.ht * FT, canopy_width: pl.spr * FT, ...(pl.cal > 0 ? { trunk_caliper: pl.cal * 25.4 } : {}) } },
       { type: "set_element_class", elementIds: [pl.id], classId: SITE_LAYOUT_CLASS.plant },
       {
         type: "set_element_values",
@@ -700,11 +731,35 @@ export function showcaseDataHall(): readonly Command[] {
   const coolingSheetDigest = payloadDigest(utf8Bytes("campus-b:cooling-loads-xlsx:rev1"));
   const geotechScanDigest = payloadDigest(utf8Bytes("campus-b:geotech-boring-scan-png:rev1"));
 
+  // Keep the overhead routes sized on paper. Label source equipment with
+  // live tags instead of printing every tap and fiber ID over its rack.
+  const routingLabels = {
+    part_marks: { visible: false }, space_labels: { visible: false }, opening_tags: { visible: false },
+    "struct.footing": { visible: false }, lighting_fixtures: { visible: false },
+  } as const;
+  const rackCommands = rackPower(equipmentCmds);
+  // The floor plan cuts below the overhead drops. Keep the rack marks on that
+  // plan and the tap and fiber terminations on the overhead routing plan.
+  const overhead = rackCommands.flatMap(c => c.type === "batch_edits" ? c.commands.flatMap(edit =>
+    edit.type === "place_part" && (edit.typeId === RACK_TAP.id || edit.typeId === RACK_FIBER.id) ? [edit.partId] : [],
+  ) : []);
+  const equipmentMarks = equipmentCmds.flatMap((cmd): Command[] => {
+    if (cmd.type !== "place_part") return [];
+    const electrical = [DC_SWITCHBOARD_4000A, DC_UPS_1000KVA, DC_GENERATOR_2MW, DC_TRANSFORMER_2500KVA].some(t => t.id === cmd.typeId);
+    const mechanical = [DC_CRAH_UNIT, DC_CDU_LIQUID, DC_CHILLER_AIR].some(t => t.id === cmd.typeId);
+    if (!electrical && !mechanical) return [];
+    return [{
+      type: "add_drawing_item", shape: "tag", itemId: "tag-plant-" + cmd.partId,
+      ownerId: electrical ? "view-data-hall-electrical" : "view-data-hall-mechanical",
+      points: [pt(cmd.position.x, cmd.position.y + 4 * FT)],
+      tag: { elementId: cmd.partId, template: "mark", textSizeMm: 2, leader: false, mask: true },
+    }];
+  });
   return [
-    // Register all 10 Tier III Data Center 3D + 2D equipment part definitions
+    // Register hall equipment and project power and data terminations
     {
       type: "save_part_types",
-      types: SHOWCASE_DATA_HALL_PART_TYPES.map((p) => ({ typeId: p.id, definition: p.definition })),
+      types: [...SHOWCASE_DATA_HALL_PART_TYPES, RACK_XFMR, RACK_RPP, RACK_TAP, RACK_FIBER].map((p) => ({ typeId: p.id, definition: p.definition })),
     },
 
     // Design Phase 2 (Building B Data Center) + Unified 4D Construction Stages & Milestones (all Gantt CPM edge cases!)
@@ -745,7 +800,7 @@ export function showcaseDataHall(): readonly Command[] {
       viewId: "view-sched-campus-takeoff",
       name: "Campus Quantity Takeoff (QTO by Cost Code & Stage)",
       viewType: "schedule",
-      props: { discipline: "general", scheduleV2: takeoffScheduleDefinition("Campus Quantity Takeoff (QTO by Cost Code & Stage)") },
+      props: { discipline: "general", scheduleV2: showcaseTakeoffSchedule("Campus Quantity Takeoff (QTO by Cost Code & Stage)") },
     },
 
     // Architectural Data Center Exterior Wall Types (Fluted Precast, Natural Cedar, Weathered Corten, Charcoal Metal — ASHRAE 90.1 CZ4A insulated thermal-mass assemblies)
@@ -754,7 +809,7 @@ export function showcaseDataHall(): readonly Command[] {
     { type: "create_element_type", typeId: "type-wall-dc-corten", name: "Exterior Wall — Weathered Corten Architectural Steel", forKinds: ["wall"], values: { "material.id": "architecture.corten_steel", "architecture.is_external": true, "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.23, "architecture.r_value": 4.18 } },
     { type: "create_element_type", typeId: "type-wall-dc-charcoal", name: "Exterior Wall — Charcoal Matte Metal Portal Cladding", forKinds: ["wall"], values: { "material.id": "architecture.charcoal_metal", "architecture.is_external": true, "architecture.wall_function": "EXTERIOR", "architecture.thermal_transmittance": 0.23, "architecture.r_value": 4.18 } },
     { type: "create_element_type", typeId: "type-slab-dc-canopy", name: "Architectural Entry Canopy — Dark Bronze Metal", forKinds: ["slab"], values: { "material.id": "architecture.bronze_mullion" } },
-    { type: "create_element_type", typeId: "type-slab-dc-sog", name: 'Data Hall Ground Slab — 10" Reinforced Concrete (R-10 Perim.)', forKinds: ["slab"], values: { "material.id": "architecture.concrete_slab", "architecture.thermal_transmittance": 0.42, "architecture.r_value": 1.76 } },
+    { type: "create_element_type", typeId: "type-slab-dc-sog", name: 'Data Hall Ground Slab — Reinforced Concrete (R-10 Perim.)', forKinds: ["slab"], values: { "material.id": "architecture.concrete_slab", "architecture.thermal_transmittance": 0.42, "architecture.r_value": 1.76 } },
 
     // Building B Slabs, Honed Limestone Entry Plaza, Cantilevered Dark-Bronze Entry Canopy & Outdoor Yard Pad
     {
@@ -764,7 +819,7 @@ export function showcaseDataHall(): readonly Command[] {
       kind: "slab",
       typeId: "type-slab-dc-sog",
       placement: { kind: "area", outline: [pt(DC_X0 - HALF_EXT, DC_Y0 - HALF_EXT), pt(DC_X1 + HALF_EXT, DC_Y0 - HALF_EXT), pt(DC_X1 + HALF_EXT, DC_Y1 + HALF_EXT), pt(DC_X0 - HALF_EXT, DC_Y1 + HALF_EXT)] },
-      size: { thicknessMm: Math.round(10 * IN) },
+      size: { thicknessMm: matThicknessMm },
     },
     {
       type: "create_element",
@@ -794,7 +849,7 @@ export function showcaseDataHall(): readonly Command[] {
       typeId: "type-slab-concrete",
       baseOffsetMm: -80,
       placement: { kind: "area", outline: [pt(DC_X0, DC_Y1 + HALF_EXT), pt(DC_X1, DC_Y1 + HALF_EXT), pt(DC_X1, 93 * FT), pt(DC_X0, 93 * FT)] },
-      size: { thicknessMm: Math.round(12 * IN) },
+      size: { thicknessMm: yardThicknessMm },
     },
     {
       type: "create_element",
@@ -811,7 +866,6 @@ export function showcaseDataHall(): readonly Command[] {
       elementId: "roof-dh-flat",
       levelId: "L2",
       kind: "architecture.roof",
-      name: "Building B Data Center Flat TPO Roof",
       placement: {
         kind: "area",
         outline: [
@@ -828,9 +882,9 @@ export function showcaseDataHall(): readonly Command[] {
         "architecture.roof_thickness_mm": 220,
         "architecture.roof_base_offset_mm": 0,
       },
-    } as unknown as Command,
+    },
 
-    // Grids, Columns, Pad Footings & Structural Steel Framing
+    // Grids, Columns, Foundations & Structural Steel Framing
     ...gridCmds,
     ...structCmds,
 
@@ -905,7 +959,9 @@ export function showcaseDataHall(): readonly Command[] {
     {
       type: "set_element_values",
       elementIds: ["win-dh-lobby-w", "win-dh-lobby-e", "win-dh-noc-s1", "win-dh-noc-s2", "win-dh-noc-e1", "win-dh-noc-e2"],
-      values: { "architecture.window_partitioning": "TRIPLE_PANEL_VERTICAL", "architecture.sill_height": Math.round(1.0 * FT), "material.id": "architecture.bronze_mullion" },
+      // The sill the model reads is opening.sill_mm (else 900 mm). At 1 ft the 9 ft
+      // glazing heads out at the NOC and office's 10 ft ceilings instead of above them.
+      values: { "architecture.window_partitioning": "TRIPLE_PANEL_VERTICAL", [OPENING_SILL_KEY]: Math.round(1.0 * FT), "material.id": "architecture.bronze_mullion" },
     },
 
     // 10 Real Mission-Critical Data Center Program Spaces
@@ -921,15 +977,39 @@ export function showcaseDataHall(): readonly Command[] {
         { spaceId: "sp-216", levelId: "L1", number: "216", name: "SECURITY MANTRAP", use: storageUse, ceilingHeightMm: 3353, outline: [pt(160 * FT, -4 * FT), pt(176 * FT, -4 * FT), pt(176 * FT, 24 * FT), pt(160 * FT, 24 * FT)] },
         { spaceId: "sp-217", levelId: "L1", number: "217", name: "DATA HALL 02 (EAST POD)", use: storageUse, ceilingHeightMm: 3353, outline: [pt(176 * FT, -4 * FT), pt(212 * FT, -4 * FT), pt(212 * FT, 52 * FT), pt(176 * FT, 52 * FT)] },
         { spaceId: "sp-218", levelId: "L1", number: "218", name: "NOC / OPERATIONS CENTER", use: officeUse, ceilingHeightMm: 3048, outline: [pt(212 * FT, 24 * FT), pt(232 * FT, 24 * FT), pt(232 * FT, 52 * FT), pt(212 * FT, 52 * FT)] },
-        { spaceId: "sp-219", levelId: "L1", number: "219", name: "OPS OFFICE & BREAK", use: officeUse, ceilingHeightMm: 3048, outline: [pt(212 * FT, -4 * FT), pt(232 * FT, -4 * FT), pt(232 * FT, 24 * FT), pt(212 * FT, 24 * FT)] },
       ],
     },
+
+    // A-103. Keep office 219's identity, use and ceiling height. Trace its
+    // inside faces and split the lit room without adding another enclosure.
+    // The wall below the slab does not divide the office above it.
+    { type: "create_element", elementId: "w-dh-office-stem", levelId: "L1", kind: "wall",
+      placement: { kind: "line", start: pt(222 * FT, DC_Y0), end: pt(222 * FT, 24 * FT) },
+      baseOffsetMm: -600, size: { thicknessMm: 250, heightMm: 450 } },
+    { type: "place_space_in_walls", levelId: "L1", spaceId: "sp-219", number: "219", name: "OPS OFFICE & BREAK", use: officeUse, seed: pt(217 * FT, 8 * FT) },
+    { type: "edit_space", spaceId: "sp-219", ceilingHeightMm: 3048 },
+    { type: "split_space", spaceId: "sp-219", separatorId: "sp-219-line", childIds: ["sp-219a", "sp-219b"],
+      line: { start: pt(211 * FT, 10 * FT), end: pt(233 * FT, 10 * FT) } },
+    { type: "create_zone", zoneId: "dc-zone-219-lights", name: "219 office and break lights", purpose: "lighting_control", spaceIds: ["sp-219a", "sp-219b"] },
 
     // All 48 IT Racks + 2N Switchboards/UPS/Batteries + CRAHs/CDUs + NOC + Outdoor Generators/Transformers/Chillers
     ...equipmentCmds,
 
-    // UPS-Backed Interior + Exterior Egress Luminaires
+    // E-201 distinguishes the designer's declaration on this instance from its three type-recognized peers.
+    { type: "set_element_values", elementIds: ["dc-ups-a1"], values: { "electrical.standby_role": "ups" } },
+    // Keep wiring on the part and assign the electrical pack ratings after placement.
     ...luminaires,
+    ...sconces,
+    {
+      type: "set_element_values",
+      elementIds: luminaires.map((light) => light.partId),
+      values: { ...demoBattery, "electrical.photometric_profile": "troffer_2x4_led", "electrical.emergency_lumens": 1400 },
+    },
+    {
+      type: "set_element_values",
+      elementIds: sconces.map((light) => light.partId),
+      values: { ...demoBattery, "electrical.photometric_profile": "exterior_wall_pack_led", "electrical.emergency_lumens": 1200 },
+    },
 
     // Full Multi-Row Overhead Data Hall MEP Routes (Cable Tray Grid, 2N Busway A/B, Liquid Cooling Supply/Return)
     ...runs.map(({ prefix, elevationMm, points, ...spec }): Route => ({
@@ -940,6 +1020,8 @@ export function showcaseDataHall(): readonly Command[] {
       elevationMm,
       points: [...points],
     })),
+
+    ...rackCommands,
 
     // Unified Campus Civil Drives, Parking, Loading Apron, Fire Main Extension, Landscaping & Dark-Sky Site Poles
     ...campusCivilCmds,
@@ -1020,7 +1102,9 @@ export function showcaseDataHall(): readonly Command[] {
       name: "Building B — Tier III Data Center Floor Plan & Equipment Yard",
       viewType: "floor_plan",
       crop: { min: pt(DC_X0 - 8 * FT, DC_Y0 - 10 * FT), max: pt(DC_X1 + 10 * FT, 98 * FT) },
-      props: { level: "Level 1", scale: 120, cutHeightMm: 1400, discipline: "architecture", phaseId: "phase-2-data-center" },
+      props: { level: "Level 1", scale: 120, cutHeightMm: 1400, discipline: "architecture", phaseId: "phase-2-data-center",
+        hiddenElementIds: overhead, showClearanceLabels: false,
+        categoryOverrides: { run_labels: { visible: false }, opening_tags: { visible: false }, "struct.footing": { visible: false }, lighting_fixtures: { visible: false } } },
     },
     {
       type: "create_view",
@@ -1028,7 +1112,7 @@ export function showcaseDataHall(): readonly Command[] {
       name: "Unified Campus Overall Plan (Building A Studio + Building B Data Center)",
       viewType: "floor_plan",
       crop: { min: pt(-48 * FT, -40 * FT), max: pt(260 * FT, 108 * FT) },
-      props: { level: "Level 1", scale: 360, cutHeightMm: 1400, discipline: "architecture", phaseId: "phase-2-data-center", phaseFilterId: "pf-complete" },
+      props: { level: "Level 1", scale: 360, cutHeightMm: 1400, discipline: "architecture", ...CAMPUS_KEY_PLAN, phaseId: "phase-2-data-center", phaseFilterId: "pf-complete" },
     },
     { type: "create_sheet", sheetId: "sheet-a151", number: "A-151", name: "BUILDING B — TIER III DATA CENTER PLAN & CAMPUS CONTEXT", discipline: "architecture", group: "Architectural", sortOrder: 151 },
     { type: "place_viewport", viewportId: "vp-plan-dh-l1", sheetId: "sheet-a151", viewId: "view-plan-dh-l1", center: { x: 255, y: 295 } },
@@ -1046,7 +1130,7 @@ export function showcaseDataHall(): readonly Command[] {
       ],
     },
 
-    // Sheet S-151: Building B Structural Steel Framing & Pad Footing Plan
+    // Sheet S-151: Building B Structural Steel Framing and Foundation Notes
     {
       type: "create_view",
       viewId: "view-struct-dh",
@@ -1064,8 +1148,8 @@ export function showcaseDataHall(): readonly Command[] {
       at: { x: 41, y: 58 },
       width: 680,
       paragraphs: [
-        { runs: [{ text: "BUILDING B — STRUCTURAL STEEL FRAMING (6×4 GRID: 24× W10×49 COLUMNS, W18×35 GIRDERS, W14×22 INFILL)", bold: true }] },
-        { runs: [{ text: "All 24 steel columns bear on 5'-0\" / 6'-0\" reinforced concrete pad footings; 10\" heavy-duty data hall mat slab & 12\" exterior generator/chiller yard pad." }] },
+        { runs: [{ text: "BUILDING B — STRUCTURAL STEEL FRAMING (6×4 GRID: 24× W10×33 COLUMNS, W18×35 GIRDERS, W14×22 INFILL)", bold: true }] },
+        { runs: [{ text: `D3-DC bears on pile cap FD-D3DC over four ${pileDiameterMm} mm diameter piles, each ${pileLengthMm / 1000} m long. The other 23 columns bear on concrete pads. See S-101 for foundation sizes. Data hall mat ${matThicknessMm} mm, yard pad ${yardThicknessMm} mm.` }] },
       ],
     },
 
@@ -1076,7 +1160,7 @@ export function showcaseDataHall(): readonly Command[] {
       name: "Building B — Overhead Open Cable Tray Grid & 2N Busway A/B Plan",
       viewType: "floor_plan",
       crop: { min: pt(DC_X0 - 6 * FT, DC_Y0 - 6 * FT), max: pt(DC_X1 + 6 * FT, 94 * FT) },
-      props: { level: "Level 1", scale: 120, cutHeightMm: 3400, discipline: "electrical", phaseId: "phase-2-data-center" },
+      props: { level: "Level 1", scale: 120, cutHeightMm: 3400, discipline: "electrical", showClearanceLabels: false, categoryOverrides: routingLabels, phaseId: "phase-2-data-center", circuitGraphics: { style: "off" } },
     },
     { type: "create_sheet", sheetId: "sheet-e152", number: "E-152", name: "BUILDING B — DATA HALL CABLE TRAY & 2N BUSWAY PLAN", discipline: "electrical", group: "Electrical", sortOrder: 352 },
     { type: "place_viewport", viewportId: "vp-data-hall-electrical", sheetId: "sheet-e152", viewId: "view-data-hall-electrical", center: { x: 430, y: 315 } },
@@ -1088,7 +1172,7 @@ export function showcaseDataHall(): readonly Command[] {
       width: 680,
       paragraphs: [
         { runs: [{ text: "BUILDING B — DATA HALL OVERHEAD CABLE TRAY GRID & 2N REDUNDANT BUSWAY A/B", bold: true }] },
-        { runs: [{ text: "Open 18\"×4\" fiber/data cable tray grid @ 9'-6\" AFF from MMR/NetPOP over all 8 IT rack rows (48 cabinets); independent 2N enclosed busways A (Elec A) & B (Elec B) @ 10'-4\" AFF." }] },
+        { runs: [{ text: "Open 18\"×4\" data tray at 9'-6\" AFF. A/B busways at 3,150 / 3,285 mm AFF serve 48 hall and 4 MMR racks. Verify tap protection, cord reach and fiber termination in the field." }] },
       ],
     },
 
@@ -1099,7 +1183,7 @@ export function showcaseDataHall(): readonly Command[] {
       name: "Building B — Data Hall Liquid Cooling & Chilled-Water Plan",
       viewType: "floor_plan",
       crop: { min: pt(DC_X0 - 6 * FT, DC_Y0 - 6 * FT), max: pt(DC_X1 + 6 * FT, 94 * FT) },
-      props: { level: "Level 1", scale: 135, cutHeightMm: 3400, discipline: "mechanical", phaseId: "phase-2-data-center" },
+      props: { level: "Level 1", scale: 128, cutHeightMm: 3400, discipline: "mechanical", showClearanceLabels: false, categoryOverrides: routingLabels, phaseId: "phase-2-data-center" },
     },
     {
       type: "create_view",
@@ -1113,8 +1197,8 @@ export function showcaseDataHall(): readonly Command[] {
           source: { kind: "classes", classes: ["mep.mechanical_equipment"], includeSubclasses: true },
           columns: [
             { id: "mark", kind: "field", path: "mark", heading: "MARK", widthMm: 22 },
-            { id: "own.manufacturer", kind: "parameter", path: "manufacturer", heading: "MANUFACTURER", widthMm: 28 },
-            { id: "own.model", kind: "parameter", path: "model", heading: "MODEL", widthMm: 38 },
+            { id: "own.manufacturer", kind: "parameter", path: "manufacturer", heading: "MANUFACTURER", widthMm: 40 },
+            { id: "own.model", kind: "parameter", path: "model", heading: "MODEL", widthMm: 42 },
             { id: "own.sensible_kw", kind: "parameter", path: "sensible_kw", heading: "SENSIBLE kW", widthMm: 24 },
             { id: "own.supply_cfm", kind: "parameter", path: "supply_cfm", heading: "SUPPLY CFM", widthMm: 26 },
             { id: "own.serves", kind: "parameter", path: "serves", heading: "SERVES", widthMm: 62 },
@@ -1142,7 +1226,7 @@ export function showcaseDataHall(): readonly Command[] {
       },
     },
     { type: "create_sheet", sheetId: "sheet-m152", number: "M-152", name: "BUILDING B — DATA HALL ROUTING & CRAH SCHEDULE", discipline: "mechanical", group: "Mechanical", sortOrder: 452 },
-    { type: "place_viewport", viewportId: "vp-data-hall-mechanical", sheetId: "sheet-m152", viewId: "view-data-hall-mechanical", center: { x: 405, y: 242 } },
+    { type: "place_viewport", viewportId: "vp-data-hall-mechanical", sheetId: "sheet-m152", viewId: "view-data-hall-mechanical", center: { x: 405, y: 242 }, titleOffsetMm: { x: 0, y: 18 }, titleRuleMm: 174 },
     { type: "place_viewport", viewportId: "vp-sched-dc-crah", sheetId: "sheet-m152", viewId: "view-sched-dc-crah", center: { x: 405, y: 465 } },
     {
       type: "create_text_note",
@@ -1156,6 +1240,7 @@ export function showcaseDataHall(): readonly Command[] {
         { runs: [{ text: "Wet-below-electrical vertical stratification keeps cooling headers strictly below overhead open cable trays (9'-6\") and 2N busways (10'-4\")." }] },
       ],
     },
+    ...equipmentMarks,
   ];
 }
 
@@ -1210,6 +1295,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
   );
 
   const buswayIds = idsBy((el) => el.kind === "run_segment" && el.id.startsWith("show-hall-busway"));
+  const [firstBuswayId] = buswayIds;
   const crahIds = idsBy((el) => el.kind === "part" && el.id.startsWith("dc-crah-"));
 
   return [
@@ -1244,7 +1330,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
     ...classify("firm:uniformat_ii", "D30", coolingIds),
     ...classify("firm:uniformat_ii", "D50", powerGearIds),
     // Live Construction Admin: Showcase RFI (Q-101) + Approved-as-Noted Submittal with Cut-Sheet Divergence (SUB-26-01)
-    ...(buswayIds.length > 0
+    ...(firstBuswayId !== undefined
       ? [
           {
             type: "add_question" as const,
@@ -1255,7 +1341,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
                 number: "RFI-101",
                 text: "Confirm 2N Overhead Busway (10'-4\" AFF) maintains 18\" vertical clearance above Data Hall 01 Cold Aisle Containment top plenum after CRAH coil submittal revision.",
                 askOf: "MEP & Structural EOR",
-                anchor: { elementIds: buswayIds.slice(0, 4) },
+                anchor: { elementIds: buswayIds.slice(0, 4), documentRefs: [{ kind: "sheet" as const, id: "sheet-e152" }, { kind: "view" as const, id: "view-data-hall-electrical" }] },
                 blocksIssue: false,
                 closeBy: "2026-10-15",
               },
@@ -1295,7 +1381,7 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
           {
             type: "record_determination" as const,
             determinationId: "det-campus-busway-basis",
-            subject: { kind: "element" as const, id: buswayIds[0]! },
+            subject: { kind: "element" as const, id: firstBuswayId },
             key: "firm:data_hall.tier3_2n_busway",
             title: "Tier III 2N Overhead Busway Elevation & Clearance Basis",
             value: "10'-4\" AFF / 2N Concurrently Maintainable",
@@ -1449,11 +1535,126 @@ export function assignDataHallMepStageCommands(model: ModelState): readonly Comm
               { key: "instrument", value: "IBC" },
               { key: "edition", value: "2024" },
               { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
             ],
             reasoning: "Governs steel framing, equipment pads, and nonstructural seismic anchorage (Ip = 1.5) for critical MEP systems.",
             decidedBy: "K. Example, PE",
             decidedAt: "2026-09-01T12:00:00Z",
             edition: "2024",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-asce7",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.asce7",
+            title: "Structural Code of Record — ASCE 7-22",
+            value: "ASCE 7 2022",
+            inputs: [
+              { key: "instrument", value: "ASCE 7" },
+              { key: "edition", value: "2022" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active load standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2022",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-aisc360",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.aisc360",
+            title: "Structural Code of Record — AISC 360-22",
+            value: "AISC 360 2022",
+            inputs: [
+              { key: "instrument", value: "AISC 360" },
+              { key: "edition", value: "2022" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active design standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2022",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-aci318",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.aci318",
+            title: "Structural Code of Record — ACI 318-19",
+            value: "ACI 318 2019",
+            inputs: [
+              { key: "instrument", value: "ACI 318" },
+              { key: "edition", value: "2019" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active design standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2019",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-nds",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.nds",
+            title: "Structural Code of Record — NDS 2018",
+            value: "NDS 2018",
+            inputs: [
+              { key: "instrument", value: "NDS" },
+              { key: "edition", value: "2018" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active design standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2018",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-sdpws",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.sdpws",
+            title: "Structural Code of Record — SDPWS 2021",
+            value: "SDPWS 2021",
+            inputs: [
+              { key: "instrument", value: "SDPWS" },
+              { key: "edition", value: "2021" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active design standard setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2021",
+            confidence: "high" as const,
+          },
+          {
+            type: "record_determination" as const,
+            determinationId: "det-code-structural-irc",
+            subject: { kind: "model" as const },
+            key: "code_of_record.structural.irc",
+            title: "Structural Code of Record — IRC 2021",
+            value: "IRC 2021",
+            inputs: [
+              { key: "instrument", value: "IRC" },
+              { key: "edition", value: "2021" },
+              { key: "jurisdiction", value: "US-VA" },
+              { key: "source_reference", value: "Synthetic Showcase Data Hall Code Study record; illustrative only" },
+            ],
+            reasoning: "Illustrative Structural Code of Record fixture; not a verified adoption record or an active code setting.",
+            decidedBy: "K. Example, PE",
+            decidedAt: "2026-09-01T12:00:00Z",
+            edition: "2021",
             confidence: "high" as const,
           },
           {

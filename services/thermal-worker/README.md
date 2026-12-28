@@ -35,6 +35,8 @@ Accepts the JSON payload produced by `HttpThermalSolver` (up to 10 MB):
 }
 ```
 
+Set `options.designDayOnly` to `true` for sizing, even when supplying an EPW file. Set it to `false` for a weather-file run and supply both a nonempty `epw` and an epJSON run period. Omitting the flag retains the default behavior of sizing without an EPW and running with weather when one is supplied. The response reports the selected mode in `runMode` (`design_day` or `weather_file`). The HTTP solver requires the worker to confirm that mode whenever weather is involved.
+
 Returns JSON directly consumable by `HttpThermalSolver` and `parseEnergyPlusSummaryOutput`:
 
 ```json
@@ -45,6 +47,7 @@ Returns JSON directly consumable by `HttpThermalSolver` and `parseEnergyPlusSumm
   "engineVersion": "26.1.0",
   "summaryJson": { "HVACSizingSummary": { "...": "..." } },
   "tabularCsv": "...",
+  "variablesEso": "...",
   "errText": "...",
   "durationMs": 420,
   "warnings": [],
@@ -52,10 +55,14 @@ Returns JSON directly consumable by `HttpThermalSolver` and `parseEnergyPlusSumm
 }
 ```
 
+`variablesEso` is the text of `eplusout.eso`. It is returned only when the document asks for report variables (`Output:Variable`), as a design-day ideal-loads document from `@permitzip/bim-pack-thermal` does. The caller reads each zone's coil loads and outdoor air from it: sensible, latent and the outdoor-air flow at the cooling peak. Without it the caller has the sizing tables only, which hold the room's sensible load, so it reports the latent load as unknown and does not write the result back.
+
+The file is left out, with a warning, when it is larger than `THERMAL_WORKER_MAX_ESO_BYTES` (default 4 MiB, about 90 zones on three design days). Raise the limit for larger models where the host's response size allows it (an AWS Lambda response is limited to 6 MB).
+
 | Status | Meaning |
 | --- | --- |
 | `200` | Simulation completed and produced `eplustbl.json` and/or `eplustbl.csv`. |
-| `400` | Invalid JSON body or missing `epJson` object. |
+| `400` | Invalid JSON body, missing `epJson` object or weather-file run without EPW data. |
 | `401` | Missing or invalid Bearer token (when `THERMAL_WORKER_API_KEY` or `THERMAL_WORKER_REQUIRE_AUTH=true` is configured). |
 | `413` | Request body exceeded the 10 MB limit. |
 | `500` | Simulation exited non-zero, timed out, or failed to emit tabular output. |
@@ -95,7 +102,7 @@ Point `bim-devserver` at a running worker container:
 THERMAL_WORKER_URL=http://127.0.0.1:8090 npm run demo
 ```
 
-When `THERMAL_WORKER_URL` is unset, hosts can also use `detectEnergyPlusBinary()` from `@permitzip/thermal-worker` to check for a locally installed `energyplus` binary (`engine: "energyplus_native"`) and fall back gracefully to `AnalyticalDesignDaySolver` (`engine: "ashrae_design_day_reference"`).
+When `THERMAL_WORKER_URL` is unset, hosts can also use `detectEnergyPlusBinary()` from `@permitzip/thermal-worker` to check for a locally installed `energyplus` binary (`engine: "energyplus_native"`) and fall back to the built-in quick estimate, which is not a heat balance, `AnalyticalDesignDaySolver` (`engine: "ashrae_design_day_reference"`).
 
 ## Cloud Deployment
 
@@ -153,3 +160,61 @@ fly deploy --dockerfile services/thermal-worker/Dockerfile
 
 - This service (`@permitzip/thermal-worker`) is licensed under the **Apache License, Version 2.0** (see [`LICENSE`](./LICENSE)).
 - This worker invokes `"EnergyPlus version 26.1.0" software`, distributed under a BSD-3-Clause license by the Alliance for Sustainable Energy, LLC and the U.S. Department of Energy. Neither the U.S. Department of Energy nor the Alliance for Sustainable Energy endorses or sponsors this service.
+
+## Annual charts on sheets
+
+A chart can opt into EnergyPlus updates through its table source. This example uses
+one zone. Substitute the exact EnergyPlus zone key and the prior monthly values
+for your study. The illustrative seed stays visible as typed data until a full
+annual run has been saved.
+
+```ts
+const periods = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const profile = (mode: string) => ({
+  op: "energy", inputs: [["ZONE_101_OFFICE", "Zone Air System Sensible " + mode + " Energy"]],
+});
+const view = charts.create(ctx, {
+  name: "Monthly sensible energy",
+  data: { source: "table", params: {
+    columns: [{ id: "period", label: "Month" }, { id: "heat", label: "Heating", unit: "kWh" },
+      { id: "cool", label: "Cooling", unit: "kWh" }],
+    rows: periods.map(month => [month, 1, 1]),
+    annualStudy: { version: 1, zones: 1, digits: 1, profiles: [profile("Heating"), profile("Cooling")] },
+  } },
+  layers: [
+    { mark: "bar", fields: { x: "period", y: "heat" }, label: "Heating" },
+    { mark: "bar", fields: { x: "period", y: "cool" }, label: "Cooling" },
+  ],
+});
+```
+
+Run `thermal.runEnergyPlus` with annual weather and writeback enabled. On approval,
+the chart links to `thermal.annual_series`. Later saves replace its analysis record.
+The worker needs Node with `node:sqlite` enabled (22.13+ on Node 22). Deploy the
+worker, script host and chart reader together. Allow time for the simulation and
+SQLite reduction in the HTTP client. The worker returns only the requested points.
+
+Each input is a pair of output key and variable name. An empty key denotes a meter.
+For a calendar year, use two profiles with the same unit and period labels.
+
+| Operation | Source and reported value |
+| --- | --- |
+| energy | Sum hourly joules as monthly kWh |
+| hourlyPeak | Largest combined hourly mean kW each month |
+| duration | Combined hourly means ranked high to low, 41 points from 0 to 8760 hours in 219-hour steps, ordinary years only |
+| coolingPeak | Peak combined timestep cooling rate in MBH, from watts |
+| hoursAbove | Hours with one percentage reading strictly above the specified limit |
+| netDrying | Monthly kg from room humidity ratio followed by pairs of supply mass flow and humidity ratio. Negative means net moisture added. |
+
+The optional energy share scales both series. Cost charts specify two areas with
+direct and ideal energy, their shares of common energy, a monthly fixed fee, rate
+and COP. The fee is split by usage in each scenario. The second series adds ideal
+energy divided by COP. This is an estimate using the supplied tariff assumptions.
+
+Billing charts instead require one billEnergy or billDemand profile for
+Electricity:Facility, 13 bill boundary dates (end exclusive), 12 observed values
+and the exact historical zone names. Use a separate historical run with 15-minute
+timesteps, matching weather dates and month labels based on the end dates.
+Only simulated kWh or peak interval kW change. A sizing day, incomplete timeline,
+missing output, incompatible zone count or mismatched bill period leaves the
+affected chart alone. Check the warnings before publishing.

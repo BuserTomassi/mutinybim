@@ -5,6 +5,7 @@ import {
   buildSheetSceneFor,
   buildViewScene,
   detailItemBounds,
+  unitSystemOf,
   documentIndex,
   elementsAabb,
   frameForViewport,
@@ -14,6 +15,7 @@ import {
   sheetViewports,
   viewMapping,
   type DrawingItem,
+  type LinkedSurfaceSource,
   type ModelState,
   type SheetScene,
   type Vec2,
@@ -68,8 +70,8 @@ function unionPaperBoxes(boxes: readonly PaperBox[]): PaperBox | null {
   };
 }
 
-function drawnItemBox(item: DrawingItem, toPaper: (p: Vec2) => Vec2): PaperBox | null {
-  return detailItemBounds(item, toPaper) ?? unionPaperBoxes(item.points.map((p) => toPaper(p)).map((p) => ({ min: p, max: p })));
+function drawnItemBox(model: ModelState, item: DrawingItem, toPaper: (p: Vec2) => Vec2): PaperBox | null {
+  return detailItemBounds(item, toPaper, unitSystemOf(model)) ?? unionPaperBoxes(item.points.map((p) => toPaper(p)).map((p) => ({ min: p, max: p })));
 }
 
 function corners3d(box: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }) {
@@ -111,7 +113,7 @@ function highlightBoxesForView(model: ModelState, view: ViewElement, frame: View
   for (const id of ids) {
     const item = drawn.get(id);
     if (item && !item.deleted && item.points.length > 0) {
-      const box = drawnItemBox(item, (p) => modelToPaper(frame, p));
+      const box = drawnItemBox(model, item, (p) => modelToPaper(frame, p));
       if (box) {
         boxes.push({ min: { x: box.min.x - 1.5, y: box.min.y - 1.5 }, max: { x: box.max.x + 1.5, y: box.max.y + 1.5 } });
         continue;
@@ -213,7 +215,7 @@ function highlightBoxesForSheet(model: ModelState, sheetId: string, ids: readonl
     }
     const item = ownItems.get(id);
     if (item && !item.deleted && item.points.length > 0) {
-      const b = drawnItemBox(item, (p) => p);
+      const b = drawnItemBox(model, item, (p) => p);
       if (b) {
         boxes.push({ min: { x: b.min.x - 1.5, y: b.min.y - 1.5 }, max: { x: b.max.x + 1.5, y: b.max.y + 1.5 } });
         continue;
@@ -236,7 +238,7 @@ function highlightBoxesForSheet(model: ModelState, sheetId: string, ids: readonl
   return boxes;
 }
 
-type ResvgModule = {
+export type ResvgModule = {
   Resvg: new (
     svg: string,
     options?: {
@@ -314,7 +316,7 @@ export function resolveRenderFontFiles(opts: {
   return [...cachedDefaultFontFiles];
 }
 
-async function loadResvg(): Promise<ResvgModule | null> {
+export async function loadResvg(): Promise<ResvgModule | null> {
   if (!resvgLoader) {
     // Dynamic runtime import so @permitzip/bim-mcp keeps zero mandatory native deps in edge/lightweight builds.
     const pkgName = "@resvg/resvg-js";
@@ -382,8 +384,20 @@ export interface RenderScriptRequestsOptions {
    * Optional lazy loader for linked-model backgrounds. Invoked once per
    * `renderScriptRequests` call with the deduplicated list of views touched by
    * the requests (standalone views and every viewport's view on requested sheets).
+   * When drawing apart, the signal stops further reads on timeout or cancellation.
    */
-  readonly loadBackgrounds?: (views: readonly ViewElement[]) => Promise<ViewBackgrounds>;
+  readonly loadBackgrounds?: (views: readonly ViewElement[], signal?: AbortSignal) => Promise<ViewBackgrounds>;
+  /**
+   * Linked models (the host's linked index) drawn as halftone context in saved
+   * 3D views, inside each view's crop box (`linked-3d.ts` in the kernel). A
+   * request with `linkedModels: false` leaves them out.
+   */
+  readonly linked3d?: readonly LinkedSurfaceSource[];
+}
+
+/** Whether a render shows a saved 3D view (itself, or on a sheet), so the host loads linked models for it. */
+export function renderNeedsLinked3d(model: ModelState, requests: readonly ScriptRenderRequest[]): boolean {
+  return requests.some((req) => req.linkedModels !== false && collectTargetViews(model, [req]).some((v) => v.viewType === "three_d" && !!v.props?.camera3d));
 }
 
 function collectTargetViews(model: ModelState, requests: readonly ScriptRenderRequest[]): ViewElement[] {
@@ -404,10 +418,19 @@ function collectTargetViews(model: ModelState, requests: readonly ScriptRenderRe
   return [...seen.values()];
 }
 
+/** The linked-plan backgrounds these requests draw: the ones given, and the ones the host loads for their views. */
+export async function renderBackgrounds(model: ModelState, requests: readonly ScriptRenderRequest[], opts: Pick<RenderScriptRequestsOptions, "backgrounds" | "loadBackgrounds">): Promise<ViewBackgrounds> {
+  const targetViews = opts.loadBackgrounds ? collectTargetViews(model, requests.filter(r => r.linkedModels !== false)) : [];
+  const loaded = opts.loadBackgrounds && targetViews.length > 0 ? await opts.loadBackgrounds(targetViews) : undefined;
+  return { ...loaded, ...opts.backgrounds };
+}
+
 /**
  * Default host-side image renderer for `bim_run_script` (`ctx.render` / `markups.renderSheet`).
  * Renders each requested sheet or view at the requested region/DPI using `@permitzip/bim-kernel`
- * SVG output + `@resvg/resvg-js` when available.
+ * SVG output + `@resvg/resvg-js` when available. It draws on the calling
+ * thread: a server calls `renderViewsApart` (`../render/views`) instead, which
+ * runs this in a process with limits.
  */
 export async function renderScriptRequests(
   model: ModelState,
@@ -417,27 +440,32 @@ export async function renderScriptRequests(
   if (requests.length === 0) return [];
   const fontDirs = opts.fontDirs ?? [];
   const fontFiles = resolveRenderFontFiles({ fontFiles: opts.fontFiles, fontDirs });
-  const targetViews = opts.loadBackgrounds ? collectTargetViews(model, requests) : [];
-  const loadedBackgrounds = opts.loadBackgrounds && targetViews.length > 0 ? await opts.loadBackgrounds(targetViews) : undefined;
-  const backgrounds: ViewBackgrounds = loadedBackgrounds
-    ? { ...loadedBackgrounds, ...(opts.backgrounds ?? {}) }
-    : (opts.backgrounds ?? {});
+  const backgrounds = await renderBackgrounds(model, requests, opts);
   const hasBackgrounds = Object.keys(backgrounds).length > 0;
+  const linked3d = opts.linked3d ?? [];
   const out: ScriptRenderedImage[] = [];
   for (const req of requests) {
     if (req.kind === "sheet") {
       const sheet = model.elements[req.targetId];
       if (!sheet || sheet.kind !== "sheet" || sheet.deleted) continue;
       const scene = buildSheetSceneFor(model, sheet.id, {
-        projectName: model.modelId || "Building Model",
-        projectNumber: "",
-        firmName: "",
-        ...(hasBackgrounds ? { backgrounds } : {}),
+        // The kernel resolves project and sheet fields. This preview has no host-supplied name.
+        projectName: "",
+        ...(hasBackgrounds && req.linkedModels !== false ? { backgrounds } : {}),
         includeMarkups: req.includeMarkups ?? true,
         includeResolvedMarkups: req.includeResolvedMarkups ?? false,
+        ...(linked3d.length > 0 && req.linkedModels !== false ? { linked3d } : {}),
       });
       const rendered = await rasterizeScene(scene, req, highlightBoxesForSheet(model, sheet.id, req.highlightIds), fontFiles, fontDirs);
+      // This SVG path has no PDF preview resolver. Count only frames in the
+      // final crop, including any expansion for review labels.
+      const { min, max } = rendered.region;
+      let pdfPlaceholderCount = 0;
+      for (const { pdf, at, size } of scene.images ?? []) {
+        if (pdf && at.x < max.x && at.y < max.y && at.x + size.x > min.x && at.y + size.y > min.y) pdfPlaceholderCount++;
+      }
       out.push({
+        ...(pdfPlaceholderCount ? { pdfPlaceholderCount } : {}),
         label: req.label,
         kind: "sheet",
         targetId: sheet.id,
@@ -452,7 +480,7 @@ export async function renderScriptRequests(
     } else {
       const view = model.elements[req.targetId];
       if (!view || view.kind !== "view" || view.deleted) continue;
-      const { scene, frame } = buildViewScene(model, view.id, backgrounds[view.id] ?? []);
+      const { scene, frame } = buildViewScene(model, view.id, req.linkedModels === false ? [] : backgrounds[view.id] ?? [], req.linkedModels !== false && linked3d.length > 0 ? { linked3d } : {});
       const region = viewRenderRegion(model, view, frame, scene, req);
       const rendered = await rasterizeScene(scene, req, highlightBoxesForView(model, view, frame, req.highlightIds), fontFiles, fontDirs, region);
       out.push({

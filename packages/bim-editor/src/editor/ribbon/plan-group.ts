@@ -1,4 +1,9 @@
-import { BrickWall, ClipboardList, ListTodo, ScanSearch, SquareDashedMousePointer, SquareSplitHorizontal } from 'lucide-react'
+import BrickWall from 'lucide-react/icons/brick-wall'
+import ClipboardList from 'lucide-react/icons/clipboard-list'
+import ListTodo from 'lucide-react/icons/list-todo'
+import ScanSearch from 'lucide-react/icons/scan-search'
+import SquareDashedMousePointer from 'lucide-react/icons/square-dashed-mouse-pointer'
+import SquareSplitHorizontal from 'lucide-react/icons/square-split-horizontal'
 import { addonTabsWith } from '../contributions/registry'
 import type { EquipmentListTrade } from '../equipment-list/EquipmentListDialog'
 import type { RibbonCommand, RibbonGroup, RibbonTab } from './types'
@@ -81,7 +86,7 @@ export function planCommands(tabId: string, trade: PlanTrade, p: RibbonPlan): Ri
       label: 'Spaces',
       icon: SquareDashedMousePointer,
       description: 'The rooms and zones you design for: make them from the architect’s rooms or trace them over a PDF or CAD drawing, then give them area loads',
-      keywords: ['space', 'zone', 'room', 'area load', 'trace', 'underlay', 'density'],
+      keywords: ['space', 'zone', 'room', 'area load', 'trace', 'underlay', 'density', 'link cad', 'reload drawing', 'dwg', 'dxf', 'pdf'],
       disabledReason: p.spaces.blocked,
       run: p.spaces.open,
       testId: `ribbon-${tabId}-spaces`,

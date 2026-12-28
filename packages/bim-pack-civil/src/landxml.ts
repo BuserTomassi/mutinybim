@@ -1,5 +1,6 @@
 import { qty, type UnitFor } from "@permitzip/bim-units";
 import type { GradingSurface, SurfaceRole, TinFace, TinVertex } from "./surfaces";
+import { duplicateTinFootprint, overlappingTinFaces } from "./tin-face-footprints";
 
 /**
  * LandXML 1.2 TIN import (Pnts + Faces only).
@@ -338,18 +339,20 @@ function readSurface(node: XmlNode, unit: FileUnit, roles: LandXmlOptions["roles
       return null;
     }
     const nums = numbersOf(p.text);
-    if (!nums || nums.length !== 3) {
+    const [n, e, z] = nums ?? [];
+    if (nums?.length !== 3 || n === undefined || e === undefined || z === undefined) {
       problems.push(`${name}: point ${id} should be northing, easting and elevation. It says "${p.text}".`);
       return null;
     }
-    const northing = nums[0]! * scale;
-    const easting = nums[1]! * scale;
-    const elevation = nums[2]! * scale;
+    const northing = n * scale;
+    const easting = e * scale;
+    const elevation = z * scale;
     byId.set(id, points.length);
     const u = unit.linearUnit;
     points.push({ id, easting: qty("length", easting, u), northing: qty("length", northing, u), elevation: qty("length", elevation, u) });
   }
   const faces: TinFace[] = [];
+  const sourceFaceNumbers: number[] = [];
   let invisible = 0;
   for (const [index, f] of faceNodes.entries()) {
     // LandXML 1.2 marks hidden/trimmed TIN faces (boundary cutouts, voids) with i="1".
@@ -362,19 +365,25 @@ function readSurface(node: XmlNode, unit: FileUnit, roles: LandXmlOptions["roles
       problems.push(`${name}: face ${index + 1} should be three point ids. It says "${f.text}".`);
       return null;
     }
-    const ids = raw.map((part) => byId.get(part));
-    if (ids.some((n) => n === undefined)) {
+    const [a, b, c] = raw.map((part) => byId.get(part));
+    if (a === undefined || b === undefined || c === undefined) {
       const missing = raw.find((part) => !byId.has(part));
       problems.push(`${name}: face ${index + 1} names point ${missing}, which isn't in that surface.`);
       return null;
     }
-    faces.push({ a: ids[0]!, b: ids[1]!, c: ids[2]! });
+    faces.push({ a, b, c });
+    sourceFaceNumbers.push(index + 1);
   }
   if (invisible > 0) {
     notes.push(`${name}: skipped ${invisible} invisible ${invisible === 1 ? "face" : "faces"} (i="1").`);
   }
   if (faces.length < 1) {
     problems.push(`${name} has no visible triangles.`);
+    return null;
+  }
+  const repeated = duplicateTinFootprint(points, faces, sourceFaceNumbers) ?? overlappingTinFaces(points, faces, sourceFaceNumbers);
+  if (repeated) {
+    problems.push(`${name}: ${repeated}`);
     return null;
   }
   if (planArea(points, faces) <= 0) {

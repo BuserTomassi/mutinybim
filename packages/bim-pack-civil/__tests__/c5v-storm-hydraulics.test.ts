@@ -12,6 +12,7 @@
  *   underground chamber routing (attenuation + volume conservation), HEC-14 riprap
  *   apron sizing, detention calc plugin, and EPA SWMM 5 `.inp` adapter export.
  */
+import { runInNewContext } from "node:vm";
 import { runPackLint } from "@permitzip/bim-pack";
 import { isCalcUnit, type CalcContext } from "@permitzip/bim-pack/runtime";
 import {
@@ -268,6 +269,11 @@ describe("hec22: partial flow, multi-branch backwater HGL/EGL, profile series, a
     expect(hglOnly[0]).toMatchObject({ label: "10-YR HGL", style: "dashed", pen: "medium" });
     expect(hglOnly[0]!.points.length).toBeGreaterThanOrEqual(4);
 
+    expect(stormProfileHydraulicSeries(res, Object.fromEntries(stations), { returnPeriodYr: 10 })).toEqual(hglOnly);
+    const otherRealm = runInNewContext("new Map(stations)", { stations });
+    expect(stormProfileHydraulicSeries(res, otherRealm, { returnPeriodYr: 10 })).toEqual(hglOnly);
+    expect(stormProfileHydraulicSeries(res, Object.create(Object.fromEntries(stations)))).toEqual([]);
+
     const withEgl = stormProfileHydraulicSeries(res, stations, { returnPeriodYr: 10, includeEgl: true });
     expect(withEgl).toHaveLength(2);
     expect(withEgl[1]).toMatchObject({ label: "10-YR EGL", style: "halftone", pen: "thin" });
@@ -347,6 +353,40 @@ describe("inlets: HEC-22 gutter spread, sag/on-grade capacity, standard curves, 
     // 50% clogging halves capacity cleanly.
     const clogged = evaluateGrateInletSag(1.2, 2.0, 6.0, 0.5);
     expect(clogged.capacityCfs).toBeCloseTo(orifice.capacityCfs * 0.5, 6);
+  });
+
+  it.each<Record<string, number | boolean>>([{}, { autoZoom: false }, { maxHeadFt: 0.4, maxFlowCfs: 3 }])("keeps every inlet curve and marker at the same physical head and flow: %j", (params) => {
+    const model = syntheticSiteModel("c5v-inlet-chart-metric");
+    const metric = { ...model, settings: { ...model.settings, unitSystem: "metric" as const } };
+    const us = INLET_CAPACITY_CHART_KIND.evaluate(model, params);
+    const si = INLET_CAPACITY_CHART_KIND.evaluate(metric, params);
+    if ("reason" in us || "reason" in si) throw new Error("Expected an inlet chart in both systems");
+    expect(us.x.label).toBe("Head above grate (ft)");
+    expect(us.y.label).toBe("Inlet capacity (cfs)");
+    expect(si.x.label).toBe("Head above grate (mm)");
+    expect(si.y.label).toBe("Inlet capacity (L/s)");
+    for (const key of ["max", "step"] as const) {
+      expect(si.x[key]).toBeCloseTo(us.x[key] * 304.8, 9);
+      expect(si.y[key]).toBeCloseTo(us.y[key] * 28.316846592, 9);
+    }
+    expect(si.note).toContain(" mm");
+    expect(si.series[0]?.label).toBe("609.6 × 609.6 mm Grate (sag)");
+    expect(si.series[3]?.label).toBe("1828.8 mm Combo Inlet (sag)");
+    for (const [i, curve] of us.series.entries()) {
+      const plotted = si.series[i]!;
+      expect(plotted.id).toBe(curve.id);
+      expect(plotted.points).toHaveLength(curve.points.length);
+      for (const [j, pt] of curve.points.entries()) {
+        expect(plotted.points[j]!.x).toBeCloseTo(pt.x * 304.8, 9);
+        expect(plotted.points[j]!.y).toBeCloseTo(pt.y * 28.316846592, 9);
+      }
+    }
+    for (const [i, marker] of us.markers.entries()) {
+      const plotted = si.markers[i]!;
+      expect(plotted.at.x).toBeCloseTo(marker.at.x * 304.8, 9);
+      expect(plotted.at.y).toBeCloseTo(marker.at.y * 28.316846592, 9);
+      expect(plotted.label).toContain(`${plotted.at.y.toFixed(1)} L/s @ ${plotted.at.x.toFixed(1)} mm`);
+    }
   });
 
   it("evaluates on-grade and sag inlets, standard 1D curves, calc plugin, and INLET_CAPACITY_CHART_KIND", () => {

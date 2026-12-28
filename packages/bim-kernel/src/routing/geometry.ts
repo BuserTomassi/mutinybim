@@ -1,3 +1,4 @@
+import { withoutOpenEndMark } from "../connections/open-end-keys";
 import { partToWorld, resolveConnectors, type ResolvedConnector } from "../parts";
 import { mountPoint } from "../part-mount";
 import type { BimElement, ElementId, PartInstance, PartTypeElement } from "../types";
@@ -12,6 +13,12 @@ export const scale3 = (a: RunPoint, k: number): RunPoint => ({ x: a.x * k, y: a.
 export const dot3 = (a: RunPoint, b: RunPoint): number => a.x * b.x + a.y * b.y + a.z * b.z;
 export const len3 = (a: RunPoint): number => Math.hypot(a.x, a.y, a.z);
 export const dist3 = (a: RunPoint, b: RunPoint): number => len3(sub3(a, b));
+
+/** A flat oval is the sweep of a circle along the longer section axis.
+ * Both the preview and a fitting ring may present the long axis upright. */
+export function flatOvalSection(halfWidth: number, halfHeight: number) {
+  return { wide: halfWidth >= halfHeight, radius: Math.min(halfWidth, halfHeight), halfStraight: Math.abs(halfWidth - halfHeight) };
+}
 
 export function unit3(a: RunPoint): RunPoint {
   const l = len3(a);
@@ -53,12 +60,50 @@ export function isPlumbLeg(delta: RunPoint): boolean {
   return Math.hypot(delta.x, delta.y) < 0.01 && Math.abs(delta.z) >= 0.01;
 }
 
+const PLUMB_PLAN_TOLERANCE = 1e-6;
+
+/** Use the same centreline tolerance when moving a riser in plan or changing a network's elevation. */
+export function isPlumbRiserSegment(seg: Pick<RunSegment, "start" | "end">): boolean {
+  const dx = seg.end.x - seg.start.x;
+  const dy = seg.end.y - seg.start.y;
+  const dz = seg.end.z - seg.start.z;
+  return Math.abs(dz) > PLUMB_PLAN_TOLERANCE && Math.hypot(dx, dy) <= PLUMB_PLAN_TOLERANCE * Math.max(1, Math.abs(dz));
+}
+
 export function segmentAxis(seg: Pick<RunSegment, "start" | "end">): RunPoint {
   return unit3(sub3(seg.end, seg.start));
 }
 
 export function segmentLength3(seg: Pick<RunSegment, "start" | "end">): number {
   return dist3(seg.start, seg.end);
+}
+
+/** Full 3D centreline before fitting cutbacks. A flex segment follows its stored path. */
+export function segmentAxisLengthMm(seg: Pick<RunSegment, "start" | "end" | "flex">): number {
+  if (!seg.flex) return segmentLength3(seg);
+  let previous = seg.start;
+  let length = 0;
+  for (const point of seg.flex.path) {
+    length += dist3(previous, point);
+    previous = point;
+  }
+  return length + dist3(previous, seg.end);
+}
+
+/** Halfway along the stored 3D centreline, with height relative to the segment's level. */
+export function segmentAxisMidpoint(seg: Pick<RunSegment, "start" | "end" | "flex">): RunPoint {
+  if (!seg.flex) return scale3(add3(seg.start, seg.end), 0.5);
+  let remaining = segmentAxisLengthMm(seg) / 2;
+  let from = seg.start;
+  const path = seg.flex.path;
+  for (let i = 0; i <= path.length; i++) {
+    const to = path[i] ?? seg.end;
+    const length = dist3(from, to);
+    if (length > 0 && remaining <= length) return add3(from, scale3(sub3(to, from), remaining / length));
+    remaining -= length;
+    from = to;
+  }
+  return seg.end;
 }
 
 /** A part connector in model coordinates: plan from the part's insertion point and rotation, height above the level. */
@@ -69,7 +114,9 @@ export interface WorldConnector {
 }
 
 export function partConnector(part: PartInstance, type: PartTypeElement, connectorId: string): WorldConnector | null {
-  const c = resolveConnectors(type.definition, part.values).find((x) => x.id === connectorId);
+  // An omitted filter resolves every connector. A failed ID lookup must never select the first one.
+  if (typeof connectorId !== "string" || !connectorId) return null;
+  const c = resolveConnectors(type.definition, part.values, connectorId)[0];
   if (!c) return null;
   return worldConnector(part, c);
 }
@@ -175,6 +222,20 @@ export function portInfo(elements: Elements, ref: PortRef): PortInfo | null {
   }
 }
 
+/** Read one stored link without resolving the connector geometry. */
+export function linkAt(el: BimElement, port: string): PortRef | undefined {
+  switch (el.kind) {
+    case "run_segment":
+      return port === "start" ? el.links.start : port === "end" ? el.links.end : undefined;
+    case "run_fitting":
+      return el.ports.find((p) => p.id === port)?.link;
+    case "part":
+      return el.links?.[port];
+    default:
+      return undefined;
+  }
+}
+
 /** Every linked port of an element: [own port, what it meets]. */
 export function linksOf(el: BimElement): Array<[string, PortRef]> {
   switch (el.kind) {
@@ -203,7 +264,7 @@ export function withLink(el: BimElement, port: string, link: PortRef | null): Bi
       const links = { ...el.links };
       if (link) links[port] = link;
       else delete links[port];
-      return { ...el, links };
+      return { ...withoutOpenEndMark(el, port), links };
     }
     case "run_fitting": {
       if (!el.ports.some((p) => p.id === port)) return null;

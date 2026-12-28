@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, asRevision, commandSchema, elementsOfKind, executeCommand, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, asElementId, asRevision, commandSchema, elementsOfKind, executeCommand, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { ELECTRICAL_LINT_RULES, deriveCircuitGraphics, electricalDiagramGraph, electricalStarterTypes, previewWireCurve } from "../src";
 
@@ -35,7 +35,7 @@ describe("Nov 24 huddle electrical features", () => {
     let model = emptyModel("m-sld");
     model = run(model, { type: "create_level", levelId: "lvl-1", name: "Level 1", elevationMm: 0 });
     const types = electricalStarterTypes("1.0.0");
-    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@2")!.definition;
+    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@3")!.definition;
     const rtuDef = {
       familyName: "Rooftop unit",
       typeName: "RTU",
@@ -140,7 +140,7 @@ describe("Nov 24 huddle electrical features", () => {
     model = run(model, { type: "create_level", levelId: "l1", name: "Level 1", elevationMm: 0 });
     model = run(model, { type: "create_level", levelId: "roof", name: "Roof", elevationMm: 4000 });
     const types = electricalStarterTypes("1.0.0");
-    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-480@2")!.definition;
+    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-480@3")!.definition;
     const discDef = types.find((t) => t.id === "builtin:disconnect-nf-30-480@1")!.definition;
     const rtuDef = {
       familyName: "Rooftop unit",
@@ -190,6 +190,13 @@ describe("Nov 24 huddle electrical features", () => {
     };
     expect(check(model).some((f) => f.elementIds.includes("rtu-1"))).toBe(true);
 
+    // A room sensor can also feed a remote unit, but that signal carries no power.
+    const { ["ckt-direct"]: circuit, ...others } = model.elements;
+    if (circuit?.kind !== "service_link") throw new Error("Missing test circuit");
+    const signal = { ...circuit, adapter: "mechanical", id: asElementId("signal") };
+    expect(check({ ...model, elements: { ...others, signal } })).toHaveLength(0);
+    expect(check({ ...model, elements: { ...others, signal, "ckt-direct": circuit } }).some((f) => f.elementIds.includes("rtu-1"))).toBe(true);
+
     // Insert local disconnect on the roof and re-circuit HP-1 -> SD-RTU-1 -> RTU-1.
     model = run(model, { type: "place_part", partId: "sd-rtu-1", typeId: "pt-disc", partType: discDef, levelId: "roof", position: { x: 19000, y: 0 }, mark: "SD-RTU-1" });
     model = run(model, { type: "delete_elements", ids: ["ckt-direct"], policy: "cascade" });
@@ -222,7 +229,7 @@ describe("Nov 24 huddle electrical features", () => {
     let model = emptyModel("wall-fillet-test");
     model = run(model, { type: "create_level", levelId: "l1", name: "Level 1", elevationMm: 0 });
     const types = electricalStarterTypes("1.0.0");
-    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@2")!.definition;
+    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@3")!.definition;
     const dupDef = types.find((t) => t.id === "builtin:gfci-receptacle@1")!.definition;
     model = run(model, {
       type: "add_architecture",
@@ -333,7 +340,7 @@ describe("Nov 24 huddle electrical features", () => {
     let model = emptyModel("m-feeder-loads");
     model = run(model, { type: "create_level", levelId: "l1", name: "Level 1", elevationMm: 0 });
     const types = electricalStarterTypes("1.0.0");
-    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@2")!.definition;
+    const panelDef = types.find((t) => t.id === "builtin:panelboard-225-mcb@3")!.definition;
     const recDef = types.find((t) => t.id === "builtin:gfci-receptacle@1")!.definition;
     model = run(model, { type: "place_part", partId: "mdp", typeId: "pt-mdp", partType: panelDef, levelId: "l1", position: { x: 0, y: 0 }, mark: "MDP" });
     model = run(model, { type: "place_part", partId: "lp1", typeId: "pt-lp1", partType: panelDef, levelId: "l1", position: { x: 5000, y: 0 }, mark: "LP-1" });

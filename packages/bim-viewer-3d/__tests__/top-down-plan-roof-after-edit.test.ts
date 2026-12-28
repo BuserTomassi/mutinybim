@@ -17,6 +17,8 @@ import { MM } from "../src/coords";
 import { DEFAULT_ELEVATIONS, modelSolids } from "../src/native-geometry";
 import { solidsTopMm } from "../src/live-view";
 import { ModelViewer3D } from "../src/viewer";
+import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 installFirstPartyAddOns();
 
@@ -45,7 +47,6 @@ function house(): Log {
 /** The viewer's drawing state, without a WebGL canvas: the real setAuthored, plan cut and native drawing. */
 function viewer(): ModelViewer3D {
   const v = Object.create(ModelViewer3D.prototype) as ModelViewer3D;
-  const line = new THREE.LineBasicMaterial();
   const noop = () => undefined;
   Object.assign(v, {
     mode: "3d",
@@ -59,11 +60,9 @@ function viewer(): ModelViewer3D {
     positionPreview: null,
     nativeEntries: [],
     nativeEntriesByElement: new Map(),
-    instanceSlotsByElement: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     lastSolids: [],
     selectedRoot: new THREE.Group(),
-    instanceLookup: new Map(),
-    batchedIds: new Set(),
     solidsById: new Map(),
     hiddenGroups: new Set(),
     hiddenElements: new Set(),
@@ -76,7 +75,7 @@ function viewer(): ModelViewer3D {
     groundShadowPlane: null,
     markers: new Map(),
     isolatedLevel: null,
-    palette: { edge: line, selectedEdge: line, selected: new THREE.MeshBasicMaterial(), provisional: new THREE.MeshBasicMaterial(), groupSelected: new THREE.MeshBasicMaterial() },
+    palette: new ViewerPalette(),
     material: () => new THREE.MeshStandardMaterial(),
     markPlanFootprintsStale: noop,
     drawHighlight: noop,

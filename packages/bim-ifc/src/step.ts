@@ -14,11 +14,13 @@ export type StepValue =
   | StepRef
   | { readonly str: string }
   | { readonly enum: string }
-  | { readonly real: number }
+  | { readonly real: number; /** Written in full (the shortest digits that read back as the same number), not to 15. */ readonly exact?: true }
   | { readonly int: number }
   | { readonly bool: boolean }
   | { readonly typed: string; readonly value: StepValue }
   | { readonly list: readonly StepValue[] }
+  /** Pre-formatted STEP fragment (e.g. dense vertex/index lists) to avoid millions of wrapper objects. */
+  | { readonly raw: string }
   /** `*`: a value derived by the schema in a subtype. */
   | { readonly derived: true };
 
@@ -57,12 +59,19 @@ export const real = (n: number): StepValue => {
   if (typeof n !== "number" || !Number.isFinite(n)) throw new StepValueError("real", `STEP real must be finite, got ${String(n)}`);
   return { real: n };
 };
+
+/** A real written in full: read back, it is the same float64 (a mesh file's corners, so an export reads back exactly). */
+export const realExact = (n: number): StepValue => {
+  if (typeof n !== "number" || !Number.isFinite(n)) throw new StepValueError("real", `STEP real must be finite, got ${String(n)}`);
+  return { real: n, exact: true };
+};
 export const int = (n: number): StepValue => {
   if (!Number.isInteger(n)) throw new StepValueError("int", `STEP integer must be whole, got ${String(n)}`);
   return { int: n };
 };
 export const bool = (b: boolean): StepValue => ({ bool: b });
 export const list = (items: readonly StepValue[]): StepValue => ({ list: items });
+export const raw = (text: string): StepValue => ({ raw: text });
 export const typed = (type: string, value: StepValue): StepValue => ({ typed: type, value });
 export const opt = (s: string | null | undefined): StepValue => (s === null || s === undefined || s === "" ? null : str(s));
 
@@ -156,9 +165,9 @@ export interface StepHeader {
 }
 
 /**
- * A STEP string literal: apostrophe and backslash doubled, and every character
- * outside printable ASCII as `\X2\…\X0\` (UTF-16 code units in hex), so the
- * file is pure ASCII.
+ * A STEP string literal uses doubled apostrophes and backslashes. Encode
+ * nonprintable and non-ASCII BMP characters in X2 runs and supplementary
+ * characters as X4 scalars. Readers can discard surrogate pairs inside X2.
  */
 export function stepString(s: string): string {
   let out = "'";
@@ -167,12 +176,15 @@ export function stepString(s: string): string {
     if (wide) out += `\\X2\\${wide}\\X0\\`;
     wide = "";
   };
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
+  for (const ch of s) {
+    const code = ch.codePointAt(0);
+    if (code === undefined) continue;
     if (code >= 0x20 && code <= 0x7e) {
       flush();
-      const ch = s.charAt(i);
       out += ch === "'" ? "''" : ch === "\\" ? "\\\\" : ch;
+    } else if (code > 0xffff) {
+      flush();
+      out += `\\X4\\${code.toString(16).toUpperCase().padStart(8, "0")}\\X0\\`;
     } else {
       wide += code.toString(16).toUpperCase().padStart(4, "0");
     }
@@ -181,11 +193,12 @@ export function stepString(s: string): string {
   return `${out}'`;
 }
 
-/** A STEP real: always a decimal point, exponents as `E±dd`, at most 15 significant digits, no negative zero. */
-export function stepReal(n: number): string {
+/** A STEP real: always a decimal point, exponents as `E±dd`, at most 15 significant digits (`exact`: in full), no negative zero. */
+export function stepReal(n: number, exact = false): string {
   if (!Number.isFinite(n)) throw new Error(`STEP real must be finite, got ${n}`);
   if (Object.is(n, -0) || n === 0) return "0.";
-  const rounded = Number(n.toPrecision(15));
+  // `String` gives the shortest digits that read back as the same number (at most 17).
+  const rounded = exact ? n : Number(n.toPrecision(15));
   const text = String(rounded);
   const exp = /^(-?)(\d+)(?:\.(\d+))?e([+-])(\d+)$/.exec(text);
   if (exp) {
@@ -203,7 +216,7 @@ export function stepValue(v: StepValue): string {
     if (!/^[A-Z][A-Z0-9_]*$/.test(v.enum)) throw new Error(`STEP enumeration ".${v.enum}." must be upper case`);
     return `.${v.enum}.`;
   }
-  if ("real" in v) return stepReal(v.real);
+  if ("real" in v) return stepReal(v.real, v.exact === true);
   if ("int" in v) {
     if (!Number.isInteger(v.int)) throw new Error(`STEP integer must be whole, got ${v.int}`);
     return String(v.int);
@@ -211,6 +224,7 @@ export function stepValue(v: StepValue): string {
   if ("bool" in v) return v.bool ? ".T." : ".F.";
   if ("typed" in v) return `${v.typed}(${stepValue(v.value)})`;
   if ("list" in v) return `(${v.list.map(stepValue).join(",")})`;
+  if ("raw" in v) return v.raw;
   return "*";
 }
 

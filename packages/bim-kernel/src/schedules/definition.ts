@@ -1,5 +1,8 @@
+import { isReadonlyArray } from "../is-readonly-array";
+import { runSizeSchema, type RunSize } from "../routing/types";
+import { lengthLabelSchema, type LengthLabel } from "../length-label";
 import { z } from "zod";
-import type { Precision, UnitCode } from "@permitzip/bim-units";
+import { UNITS, type Precision, type UnitCode } from "@permitzip/bim-units";
 import type { SheetTableGraphics } from "../drawing/table-graphics";
 import { PART_CATEGORY_LABELS } from "../parts";
 import type { FormScheduleDefinition } from "./forms/types";
@@ -86,6 +89,13 @@ export type ScheduleColumnKind = "field" | "formula" | "aggregate" | "expand" | 
 export type ExpandPaper = "nested" | "summary" | "hidden";
 export type AggregateFn = "sum" | "count" | "min" | "max" | "avg" | "list";
 
+/** Where a column's text sits in its cells on paper. */
+export const SCHEDULE_COLUMN_ALIGNMENTS = ["left", "center", "right"] as const;
+export type StaticScheduleAlign = (typeof SCHEDULE_COLUMN_ALIGNMENTS)[number];
+
+/** Peers that take a column's `align` (`align_column`). A peer without it still draws the schedule, every cell centered. */
+export const SCHEDULES_COLUMN_ALIGN_FEATURE = "schedules:column_align";
+
 /** A conditional highlight: a boolean formula over the row (`{load} > 0.8 * {capacity_a}`) with the reason shown in a tooltip. */
 export interface ColumnHighlight {
   readonly when: string;
@@ -95,9 +105,14 @@ export interface ColumnHighlight {
 
 interface ColumnDefBase {
   readonly id: ScheduleColumnId;
-  /** Absent: the field's label. */
+  /** Absent: the field's label. `{unit}` names the unit the cells show: `LENGTH ({unit})` prints `LENGTH (FT)` or `LENGTH (M)`. */
   readonly heading?: string;
-  /** Display unit, overriding the profile for this column. */
+  /**
+   * Display unit, overriding the profile for this column. A unit from the
+   * other system than the profile's reads in its pair, with `precision`
+   * moved to match: a template's `ft` at 2 places prints `m` at 3 on a
+   * metric model (`unitForProfile`, `precisionForUnit` in bim-units).
+   */
   readonly unit?: UnitCode;
   readonly precision?: Precision;
   /** Show a total in group footers and the grand total. Refused when the kind or relationship can't add. */
@@ -107,6 +122,8 @@ interface ColumnDefBase {
   readonly width?: number;
   /** Paper width, mm. Absent: sized to its longest text. */
   readonly widthMm?: number;
+  /** Where its cells' text sits on paper. Absent: centered (a typed-in table: as its own column says). Headings stay centered. */
+  readonly align?: StaticScheduleAlign;
   readonly highlights?: readonly ColumnHighlight[];
 }
 
@@ -129,8 +146,8 @@ export interface ScheduleScope {
   readonly links?: boolean;
 }
 
-export type StaticScheduleAlign = "left" | "center" | "right";
-export type StaticScheduleCellValue = string | number | boolean | null;
+/** Preserve a catalogue size as data: a trade designation like DN50 is not a measured length. */
+export type StaticScheduleCellValue = string | number | boolean | LengthLabel | { readonly kind: "run_size"; readonly size: RunSize } | null;
 
 export interface StaticScheduleColumn {
   readonly key: string;
@@ -147,16 +164,22 @@ export interface StaticScheduleSource {
   readonly rows: readonly StaticScheduleRow[];
 }
 
+/** A static table column's paper width bounds, mm (the same as a list schedule column's stored `widthMm`). */
+export const STATIC_TABLE_COLUMN_MIN_MM = 8;
+export const STATIC_TABLE_COLUMN_MAX_MM = 200;
+
 export const staticScheduleColumnSchema = z
   .object({
     key: z.string().trim().min(1).max(80),
     label: z.string().trim().min(1).max(120),
-    align: z.enum(["left", "center", "right"]).optional(),
-    widthMm: z.number().finite().min(8).max(200).optional(),
+    align: z.enum(SCHEDULE_COLUMN_ALIGNMENTS).optional(),
+    widthMm: z.number().finite().min(STATIC_TABLE_COLUMN_MIN_MM).max(STATIC_TABLE_COLUMN_MAX_MM).optional(),
   })
   .strict();
 
 export const staticScheduleCellValueSchema = z.union([
+  lengthLabelSchema,
+  z.object({ kind: z.literal("run_size"), size: runSizeSchema }).strict(),
   z.string().max(2000),
   z.number().finite(),
   z.boolean(),
@@ -179,13 +202,26 @@ export type ScheduleSource =
   | { readonly kind: "catalog"; readonly catalog: string }
   | StaticScheduleSource;
 
-export type FilterOp = "equals" | "not_equals" | "contains" | "greater_than" | "less_than" | "present" | "absent";
+/** The conditions that take one value, or none (`present`, `absent`). */
+export const SCHEDULE_VALUE_FILTER_OPS = ["equals", "not_equals", "contains", "greater_than", "less_than", "present", "absent"] as const;
+/** The conditions that take a list of values. */
+export const SCHEDULE_LIST_FILTER_OPS = ["in", "not_in"] as const;
+export type FilterOp = (typeof SCHEDULE_VALUE_FILTER_OPS)[number] | (typeof SCHEDULE_LIST_FILTER_OPS)[number];
 
-export interface ScheduleFilter {
+export interface ScheduleValueFilter {
   readonly path: string;
-  readonly op: FilterOp;
+  readonly op: (typeof SCHEDULE_VALUE_FILTER_OPS)[number];
   readonly value?: string;
 }
+
+/** `in`: the field is any of the values. `not_in`: it is none of them (a blank field is none of them, as with `not_equals`). */
+export interface ScheduleListFilter {
+  readonly path: string;
+  readonly op: (typeof SCHEDULE_LIST_FILTER_OPS)[number];
+  readonly value: readonly string[];
+}
+
+export type ScheduleFilter = ScheduleValueFilter | ScheduleListFilter;
 
 export interface ScheduleSort {
   readonly path: string;
@@ -227,6 +263,14 @@ const FILTER_OP_ALIASES: Readonly<Record<string, FilterOp>> = {
   ">": "greater_than",
   lt: "less_than",
   "<": "less_than",
+  one_of: "in",
+  any_of: "in",
+  is_one_of: "in",
+  "not in": "not_in",
+  nin: "not_in",
+  none_of: "not_in",
+  not_one_of: "not_in",
+  is_not_one_of: "not_in",
   exists: "present",
   not_empty: "present",
   is_not_empty: "present",
@@ -292,7 +336,7 @@ export function normalizeScheduleDefinitionV2(raw: unknown): unknown {
         },
       ];
     });
-  } else if (Array.isArray(rec.columns)) {
+  } else if (isReadonlyArray(rec.columns)) {
     next.columns = rec.columns.map((col) => {
       if (!col || typeof col !== "object" || Array.isArray(col)) return col;
       const c = { ...(col as Record<string, unknown>) };
@@ -322,7 +366,7 @@ export function normalizeScheduleDefinitionV2(raw: unknown): unknown {
     });
   }
 
-  if (Array.isArray(rec.filters)) {
+  if (isReadonlyArray(rec.filters)) {
     next.filters = rec.filters.map((f) => {
       if (!f || typeof f !== "object" || Array.isArray(f)) return f;
       const fr = { ...(f as Record<string, unknown>) };
@@ -334,7 +378,7 @@ export function normalizeScheduleDefinitionV2(raw: unknown): unknown {
     });
   }
 
-  if (Array.isArray(rec.sort)) {
+  if (isReadonlyArray(rec.sort)) {
     next.sort = rec.sort.map((s) => {
       if (!s || typeof s !== "object" || Array.isArray(s)) return s;
       const sr = { ...(s as Record<string, unknown>) };
@@ -347,7 +391,7 @@ export function normalizeScheduleDefinitionV2(raw: unknown): unknown {
   }
 
   const promotedSort: Array<{ path: string; direction: "asc" | "desc" }> = [];
-  if (Array.isArray(rec.groups)) {
+  if (isReadonlyArray(rec.groups)) {
     next.groups = rec.groups.map((g) => {
       if (typeof g === "string") {
         return { path: g, header: true, footer: false, totals: false };
@@ -373,10 +417,10 @@ export function normalizeScheduleDefinitionV2(raw: unknown): unknown {
   }
 
   if (promotedSort.length > 0) {
-    const existingSort = Array.isArray(next.sort) ? [...next.sort] : [];
+    const existingSort = isReadonlyArray(next.sort) ? [...next.sort] : [];
     const existingPaths = new Set(
       existingSort
-        .map((s) => (s && typeof s === "object" && "path" in s && typeof (s as { path?: unknown }).path === "string" ? (s as { path: string }).path : null))
+        .map((s) => (s && typeof s === "object" && "path" in s && typeof s.path === "string" ? s.path : null))
         .filter((p): p is string => p !== null),
     );
     const additions = promotedSort.filter((s) => !existingPaths.has(s.path));
@@ -397,6 +441,8 @@ export type SchedulePresentation =
       readonly form?: FormScheduleDefinition;
     };
 
+export const SCHEDULE_AUTO_COUNT_FEATURE = "schedules:auto_count";
+
 export interface ScheduleDefinitionV2 {
   readonly name: string;
   readonly source: ScheduleSource;
@@ -407,9 +453,22 @@ export interface ScheduleDefinitionV2 {
   readonly grandTotals: boolean;
   /** False: rows whose shown values all match combine into one, with a count. */
   readonly itemize: boolean;
+  /** False omits the automatic Count on combined rows. Explicit count fields are always kept. */
+  readonly showAutoCount?: boolean;
   readonly presentation: SchedulePresentation;
   readonly display: { readonly profile?: string; readonly textSizeMm: number; readonly emptyText: string; readonly graphics?: SheetTableGraphics };
   readonly pins?: readonly SchedulePin[];
   /** Optional general notes rendered below the table / grand totals on sheets. */
   readonly footerNotes?: readonly string[];
+}
+
+/**
+ * An old field column may pin its unit only in the heading ("WIDTH (FT)").
+ * Accept only a final parenthesized symbol matching the field's storage unit.
+ * Never guess from a name, free text or a different quantity's symbol.
+ */
+export function scheduleColumnPin(def: ScheduleColumnDef | undefined, fieldUnit: UnitCode | undefined): UnitCode | undefined {
+  if (def?.unit !== undefined || !fieldUnit || !def?.heading) return def?.unit;
+  const symbol = UNITS[fieldUnit]?.symbol.toUpperCase();
+  return symbol && def.heading.trimEnd().endsWith(`(${symbol})`) ? fieldUnit : undefined;
 }

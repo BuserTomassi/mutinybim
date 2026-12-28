@@ -256,6 +256,63 @@ describe("runEnergyPlusEpJson (#306)", () => {
     expect(existsSync(capturedDir)).toBe(false);
   });
 
+  describe("report variables (eplusout.eso)", () => {
+    const ESO = "Program Version,EnergyPlus\nEnd of Data Dictionary\nEnd of Data\n";
+    const WITH_VARIABLES = {
+      Version: { "Version 1": { version_identifier: "26.1" } },
+      "Output:Variable": { "IdealLoadsReport 1": { key_value: "*", variable_name: "Zone Ideal Loads Supply Air Latent Cooling Rate", reporting_frequency: "Timestep" } },
+    };
+    const run = (epJson: Record<string, unknown>, files: Readonly<Record<string, string>>, maxEsoBytes?: number) =>
+      runEnergyPlusEpJson(
+        { epJson },
+        {
+          ...(maxEsoBytes !== undefined ? { maxEsoBytes } : {}),
+          execFileFn: makeFakeEnergyPlusExec({
+            onRun: async (_args, outDir) => {
+              await writeFile(join(outDir, "eplustbl.csv"), "Zone Sensible Cooling\n", "utf8");
+              await writeFile(join(outDir, "eplusout.err"), SAMPLE_ERR_OK, "utf8");
+              for (const [name, text] of Object.entries(files)) await writeFile(join(outDir, name), text, "utf8");
+            },
+          }),
+        },
+      );
+
+    it("returns the time series when the document asked for report variables", async () => {
+      const result = await run(WITH_VARIABLES, { "eplusout.eso": ESO });
+      expect(result.ok).toBe(true);
+      expect(result.variablesEso).toBe(ESO);
+      expect(result.warnings).toHaveLength(1);
+    });
+
+    it("leaves the file out when the document asked for none", async () => {
+      const result = await run({ Version: { "Version 1": { version_identifier: "26.1" } } }, { "eplusout.eso": ESO });
+      expect(result.ok).toBe(true);
+      expect(result).not.toHaveProperty("variablesEso");
+      expect(result.warnings).toHaveLength(1);
+    });
+
+    it("leaves an oversized file out and says the coil loads are not returned", async () => {
+      const result = await run(WITH_VARIABLES, { "eplusout.eso": ESO }, 8);
+      expect(result.ok).toBe(true);
+      expect(result).not.toHaveProperty("variablesEso");
+      expect(result.warnings.join(" ")).toMatch(/over the 8-byte limit \(THERMAL_WORKER_MAX_ESO_BYTES\).*coil and outdoor-air loads are not returned/);
+    });
+
+    it("says so when EnergyPlus wrote no time series at all", async () => {
+      const result = await run(WITH_VARIABLES, {});
+      expect(result.ok).toBe(true);
+      expect(result).not.toHaveProperty("variablesEso");
+      expect(result.warnings.join(" ")).toMatch(/wrote no eplusout.eso/);
+    });
+  });
+
+  it.each([undefined, "  "])("refuses a weather-file run without usable EPW text (%p) before launching EnergyPlus", async (epw) => {
+    const execFileFn = jest.fn(makeFakeEnergyPlusExec({}));
+    const result = await runEnergyPlusEpJson({ epJson: {}, epw, options: { designDayOnly: false } }, { execFileFn });
+    expect(result).toMatchObject({ ok: false, code: "invalid_request", error: expect.stringMatching(/EPW/) });
+    expect(execFileFn).not.toHaveBeenCalled();
+  });
+
   it("writes in.epw and passes -w when weather file text is supplied", async () => {
     let sawWeatherArg = false;
     let capturedEpw = "";
@@ -342,6 +399,17 @@ describe("runEnergyPlusEpJson (#306)", () => {
     expect(existsSync(capturedDir)).toBe(false);
   });
 
+  it.each([
+    [{ epJson: {}, epw: "weather", options: { designDayOnly: "false" } }, "Optional `options.designDayOnly` field must be true or false."],
+    [{ epJson: {}, options: { timeoutMs: "5000" } }, "Optional `options.timeoutMs` field must be a number."],
+    [{ epJson: {}, options: "fast" }, "Optional `options` field must be an object."],
+  ])("refuses options it would otherwise misread: %j", async (body, error) => {
+    const handler = createLambdaHandler({ execFileFn: makeFakeEnergyPlusExec({ unavailable: true }) });
+    const res = await handler({ requestContext: { http: { method: "POST", path: "/v1/run" } }, rawPath: "/v1/run", body: JSON.stringify(body) } as never);
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toMatchObject({ code: "invalid_request", error });
+  });
+
   it("rejects malformed requests without spawning EnergyPlus", async () => {
     const res = await runEnergyPlusEpJson(
       { epJson: null as unknown as Record<string, unknown> },
@@ -407,6 +475,43 @@ async function nodeHttpFetch(url: string | URL | Request, init?: RequestInit): P
 }
 
 describe("End-to-end HTTP server + HttpThermalSolver + parseEnergyPlusSummaryOutput", () => {
+  it("keeps the compiled period and native CLI mode in step, even with an EPW on a design day", async () => {
+    const model = makeOfficeModel();
+    const calls: { args: readonly string[]; period: unknown }[] = [];
+    const server = createThermalWorkerServer({
+      execFileFn: makeFakeEnergyPlusExec({
+        onRun: async (args, dir) => {
+          const doc = JSON.parse(await readFile(join(dir, "in.epJSON"), "utf8"));
+          calls.push({ args, period: doc.RunPeriod });
+          await writeFile(join(dir, "eplustbl.json"), JSON.stringify({ spaces: [] }));
+        },
+      }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const solver = new HttpThermalSolver({ endpoint: `http://127.0.0.1:${port}`, fetchFn: nodeHttpFetch });
+      const epwText = "LOCATION,Richmond,VA,USA,TMY3,724010,37.50,-77.33,-5.0,50.0";
+      const sizing = await solver.solve({ model, epwText, compileOptions: { runWeatherFilePeriod: false } });
+      expect(sizing.status).toBe("succeeded");
+      expect(calls[0]?.args).toEqual(expect.arrayContaining(["--design-day", "-w"]));
+      expect(calls[0]?.period).toBeUndefined();
+
+      const weather = await solver.solve({ model, epwText });
+      expect(weather.status).toBe("succeeded");
+      expect(calls[1]?.args).toContain("-w");
+      expect(calls[1]?.args).not.toContain("--design-day");
+      expect(calls[1]?.period).toMatchObject({ Annual: { begin_month: 1, end_month: 12 } });
+
+      const missing = await solver.solve({ model, compileOptions: { runWeatherFilePeriod: true } });
+      expect(missing.status).toBe("failed");
+      expect(missing.error).toMatch(/400.*EPW/);
+      expect(calls).toHaveLength(2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("runs HttpThermalSolver against createThermalWorkerServer with eplustbl.json output", async () => {
     const model = makeOfficeModel();
     const compiled = compileModelToEpJson(model);

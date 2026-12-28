@@ -1,7 +1,7 @@
-import { elementsOfKind, findLevelByName, type BimElement, type ElementKind, type ModelState, type Room, type Space } from "@permitzip/bim-kernel";
+import { elementsOfKind, findLevelByName, storedFields, type BimElement, type ElementKind, type ModelState, type Room, type Space } from "@permitzip/bim-kernel";
 import type { RuleContext, RuleDef } from "@permitzip/bim-lint";
-import { evaluateEgressPhotometrics, evaluateNormalPhotometrics } from "../photometrics/calc";
-import { evaluateExteriorSitePhotometrics } from "../photometrics/exterior";
+import { egressGridUse, evaluateEgressPhotometrics, evaluateNormalPhotometrics, photometricOccupancyHint } from "../photometrics/calc";
+import { evaluateExteriorSitePhotometrics, spillFcText } from "../photometrics/exterior";
 import { isEgressSpace } from "../photometrics/standards";
 
 /**
@@ -16,6 +16,8 @@ import { isEgressSpace } from "../photometrics/standards";
  *   `evaluateNormalPhotometrics` / `evaluateEgressPhotometrics`, so evaluating N rooms
  *   on a level computes once per revision.
  */
+
+const RATING_HINT = "Verify source, output, runtime and maintained output at connected load with electrical.setLuminaireIes.";
 
 const LEVEL_HAS_LIGHTS = new WeakMap<ModelState["elements"], ReadonlySet<string>>();
 const COVERED_ROOM_IDS = new WeakMap<ModelState["elements"], ReadonlySet<string>>();
@@ -77,17 +79,17 @@ function levelIdOfSpatial(model: ModelState, el: Space | Room): string | null {
   return levels[0]?.id ?? null;
 }
 
+const textOf = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
 function stairLevelIds(model: ModelState, el: BimElement): { readonly baseId: string | null; readonly topId: string | null } {
-  const raw = el as unknown as {
-    readonly levelId?: string;
-    readonly topLevelId?: string;
-    readonly placement?: { readonly levelId?: string };
-  };
+  // Stairs come from the architecture add-on, so this one reads their stored fields by name.
+  const { levelId, topLevelId, placement } = storedFields(el);
+  const placedOn = typeof placement === "object" && placement !== null ? storedFields(placement).levelId : undefined;
   const levels = [...elementsOfKind(model.elements, "level")].sort((a, b) => a.elevationMm - b.elevationMm);
-  const baseId = raw.levelId ?? raw.placement?.levelId ?? levels[0]?.id ?? null;
+  const baseId = textOf(levelId) ?? textOf(placedOn) ?? levels[0]?.id ?? null;
   const baseLvl = baseId ? levels.find((l) => l.id === baseId) : undefined;
   const topId =
-    raw.topLevelId ??
+    textOf(topLevelId) ??
     (baseLvl ? levels.find((l) => l.elevationMm > baseLvl.elevationMm + 500)?.id ?? null : null);
   return { baseId, topId };
 }
@@ -95,7 +97,7 @@ function stairLevelIds(model: ModelState, el: BimElement): { readonly baseId: st
 export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
   {
     id: "photometrics-normal-illuminance",
-    version: 1,
+    version: 2,
     pack: "electrical",
     severity: "warning",
     title: "Space normal illuminance or LPD fails IES / ASHRAE 90.1 target",
@@ -126,10 +128,14 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
           y_ft: pt ? Math.round((pt.yMm / 304.8) * 10) / 10 : 0,
           z_ft: Math.round(((summary.levelElevationMm + summary.workplaneHeightIn * 25.4) / 304.8) * 10) / 10,
         },
-        message: `${summary.name}: ${summary.failReasons.join("; ")} (avg ${summary.avgFc} fc, min ${summary.minFc} fc, LPD ${summary.lpdWPerSqFt} W/ft²).`.slice(0, 160),
+        message: summary.status === "not_checked"
+          ? `${summary.name}: Normal lighting not checked. Inferred photometry for ${summary.inferredFixtureIds.join(", ")}.`.slice(0, 160)
+          : `${summary.name}: ${summary.failReasons.join("; ")} (avg ${summary.avgFc} fc, min ${summary.minFc} fc, LPD ${summary.lpdWPerSqFt} W/ft²).`.slice(0, 160),
         fix: {
           tool: "bim_run_script",
-          hint: summary.passAvg && summary.passMin && summary.passUniformity
+          hint: summary.status === "not_checked"
+            ? "Assign matching distributions with electrical.setLuminaireIes and verify input watts."
+            : summary.passAvg && summary.passMin && summary.passUniformity
             ? "Reduce fixture wattage or count to meet ASHRAE 90.1 Space-by-Space LPD."
             : "Add luminaires, assign a higher-lumen IES profile, or adjust spacing with electrical.setLuminaireIes.",
         },
@@ -138,7 +144,7 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
   },
   {
     id: "photometrics-egress-compliance",
-    version: 1,
+    version: 2,
     pack: "electrical",
     severity: "error",
     title: "Egress path fails NFPA 101 §7.9.2.1 / IBC §1008.3.5 emergency lighting criteria",
@@ -174,7 +180,9 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
             : `${path.name}: ${path.failReasons.join("; ")} (init ${path.avgFc}/${path.minFc} fc; 90m ${path.avgFc90Min}/${path.minFc90Min} fc).`.slice(0, 160),
           fix: {
             tool: "bim_run_script",
-            hint: "Add emergency stairwell luminaires or assign battery/generator emergency lumens with electrical.setLuminaireIes.",
+            hint: egressGridUse(path) === "preview"
+              ? RATING_HINT
+              : "Add emergency stairwell luminaires or assign battery/generator emergency lumens with electrical.setLuminaireIes.",
           },
         });
         return;
@@ -184,8 +192,8 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
       const lvlId = levelIdOfSpatial(ctx.model, el);
       if (!lvlId || !litLevels.has(lvlId)) return;
       if (el.kind === "room" && coveredRoomIds(ctx.model).has(el.id)) return;
-      const occHint = el.kind === "space" ? (el.use?.useId ?? el.use?.name) : undefined;
-      if (!isEgressSpace(occHint, el.name)) return;
+      const occHint = el.kind === "space" ? photometricOccupancyHint(el) : undefined;
+      if (!isEgressSpace(occHint, el.name || el.number || el.id)) return;
 
       const res = evaluateEgressPhotometrics(ctx.model, { level: lvlId, gridSpacingFt: 2, workplaneHeightIn: 0 });
       const path = res.paths.find((p) => p.pathId === el.id);
@@ -207,7 +215,9 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
             : `${path.name}: ${path.failReasons.join("; ")} (init ${path.avgFc}/${path.minFc} fc; 90m ${path.avgFc90Min}/${path.minFc90Min} fc).`.slice(0, 160),
         fix: {
           tool: "bim_run_script",
-          hint: "Assign emergency battery packs or generator circuits via electrical.setLuminaireIes, or add an exit/emergency combo unit.",
+          hint: egressGridUse(path) === "preview"
+            ? RATING_HINT
+            : "Assign emergency battery packs or generator circuits via electrical.setLuminaireIes, or add an exit/emergency combo unit.",
         },
       });
     },
@@ -228,8 +238,8 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
       const litLevels = levelsWithLightingFixtures(ctx.model);
       if (litLevels.size === 0) return;
       const res = evaluateExteriorSitePhotometrics(ctx.model, { gridSpacingFt: 10, propertyLineSpacingFt: 10, maxPropertyLineFc: 0.5 });
-      if (res.totalExteriorLuminaires === 0 || res.passSpillLight) return;
-      const worst = res.propertyLinePoints.reduce((acc, p) => (p.fc > acc.fc ? p : acc), res.propertyLinePoints[0]!);
+      if (res.totalExteriorLuminaires === 0 || res.spillViolations === 0) return;
+      const worst = res.propertyLinePoints.reduce((acc, p) => (p.fc > acc.fc ? p : acc));
       ctx.emit({
         rule: "electrical.site_spill_light",
         severity: "warning",
@@ -240,7 +250,7 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
           y_ft: Math.round((worst.yMm / 304.8) * 10) / 10,
           z_ft: Math.round((worst.zMm / 304.8) * 10) / 10,
         },
-        message: `Property-line spill light reaches ${res.maxSpillFc.toFixed(2)} fc (limit ${res.maxPropertyLineFc.toFixed(2)} fc) at ${res.spillViolations} perimeter point(s).`.slice(0, 160),
+        message: `Property-line spill light reaches ${spillFcText(res.maxSpillFc, res.maxPropertyLineFc)} fc (limit ${res.maxPropertyLineFc.toFixed(2)} fc) at ${res.spillViolations} perimeter point(s).`.slice(0, 160),
         fix: {
           tool: "bim_run_script",
           hint: "Use full-cutoff Type III pole luminaires with house-side shielding, aim inward, or pull poles back from the property line.",

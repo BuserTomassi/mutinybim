@@ -25,6 +25,9 @@ import {
   divergencesIn,
   elementsOfKind,
   organizationOf,
+  privateNotePartiesOf,
+  PROJECT_TEAM_PARTY,
+  sheetsByNumber,
   sheetsShowingElements,
   stageMembersOf,
   submittalsIn,
@@ -40,11 +43,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../ui/table'
 import { PriceWith } from '../schedules/PriceWith'
 import { newId, type ProjectHubSection, type SubmitCommand } from '../views-sheets/types'
+import { partyLabel } from './party-label'
 import { InteractiveGantt } from './InteractiveGantt'
 import { UnifiedStorybookBoard } from './UnifiedStorybookBoard'
-import { ChangeOrdersHubSection, type HubChangeOrderRow } from './ChangeOrdersHubSection'
+import { fetchResponsibilitiesFrom } from '../../contracts/bim/responsibilities/client'
+import type { ResponsibilityItem } from '../../contracts/bim/responsibilities/api'
+import { ChangeOrdersHubSection, fetchHubChangeOrders, type HubChangeOrderRow } from './ChangeOrdersHubSection'
 import { CodesGovernanceHubSection } from './CodesGovernanceHubSection'
+import { useHubRead } from './HubRead'
 import { BranchHistoryGraph } from './BranchHistoryGraph'
+import { PullRequestDesk, type PullRequestActions } from '../pull-requests/PullRequestDesk'
 import type { BranchChannel } from '../branches/useBranches'
 
 export type HubDialogRequest =
@@ -57,21 +65,24 @@ export type HubDialogRequest =
   | 'change_orders'
   | 'coordination'
 
-interface Props {
+interface Props extends PullRequestActions {
   readonly projectId: string
   readonly projectName: string
   readonly model: ModelState | null
   readonly section: ProjectHubSection
+  readonly privateNotesVisible?: boolean
   readonly onSectionChange: (section: ProjectHubSection) => void
   readonly canEdit: boolean
   readonly blockedReason: string
   readonly submit: SubmitCommand
   readonly selectedIds: readonly string[]
   readonly focusRecordId?: string | null
-  readonly onShowInModel: (ids: readonly string[], label?: string) => void
-  readonly onOpenSheet: (sheetId: string) => void
+  readonly onShowInModel: (ids: readonly string[], label?: string, pullId?: string) => void
+  readonly onOpenSheet: (sheetId: string, pullId?: string) => void
   readonly onOpenView: (viewId: string) => void
   readonly onOpenDialog: (dialog: HubDialogRequest) => void
+  /** The change order window is open over the hub; the list is read again when it closes. */
+  readonly changeOrdersOpen?: boolean
   /** Live branch/version/history graph wiring for `Versions & Groups`. */
   readonly branchChannel?: BranchChannel | null
   readonly connected?: boolean
@@ -106,13 +117,8 @@ interface DivergenceRecord {
   readonly elementIds: readonly string[]
 }
 
-interface LocalResponsibilityRow {
-  readonly id: string
-  readonly discipline: string
-  readonly assigneeLabel?: string
-  readonly scopeLabel?: string
-  readonly state?: string
-}
+const NO_ORDERS: readonly HubChangeOrderRow[] = []
+const NO_RESPONSIBILITIES: readonly ResponsibilityItem[] = []
 
 function readSubmittalsAndDivergences(model: ModelState | null): {
   readonly submittals: readonly SubmittalRecord[]
@@ -152,11 +158,21 @@ function readSubmittalsAndDivergences(model: ModelState | null): {
  * Full-width Procore-style Project Hub workspace tab.
  * Navigation lives in the main collapsible left rail (`SurfaceRail` › Project Hub) so there is never a double sidebar.
  */
-export function ProjectHubSurface({
+export function ProjectHubSurface(props: Props) {
+  // Pull requests have their own access-scoped feed. Neither the demo privacy
+  // selector nor the other hub sections' model scans participate in review.
+  if (props.section === 'pull-requests') {
+    return <PullRequestDesk key={props.projectId} {...props} />
+  }
+  return <ProjectRecords {...props} />
+}
+
+function ProjectRecords({
   projectId,
   projectName,
   model,
   section,
+  privateNotesVisible = true,
   onSectionChange,
   canEdit,
   blockedReason,
@@ -167,6 +183,7 @@ export function ProjectHubSurface({
   onOpenSheet,
   onOpenView,
   onOpenDialog,
+  changeOrdersOpen = false,
   branchChannel = null,
   connected = false,
   branches = [],
@@ -184,7 +201,7 @@ export function ProjectHubSurface({
   const org = useMemo(() => (model ? organizationOf(model) : null), [model])
   const questions = useMemo(() => (model ? elementsOfKind(model.elements, 'question') : []), [model])
   const { submittals, divergences } = useMemo(() => readSubmittalsAndDivergences(model), [model])
-  const sheets = useMemo(() => (model ? elementsOfKind(model.elements, 'sheet').filter((s) => !s.deleted) : []), [model])
+  const sheets = useMemo(() => (model ? sheetsByNumber(elementsOfKind(model.elements, 'sheet').filter((s) => !s.deleted)) : []), [model])
   const views = useMemo(() => (model ? elementsOfKind(model.elements, 'view').filter((v) => !v.deleted) : []), [model])
   const codes = useMemo(() => (model ? currentCodesFor(model).codesOfRecord : []), [model])
 
@@ -203,48 +220,22 @@ export function ProjectHubSurface({
     [views],
   )
 
-  const [changeOrders, setChangeOrders] = useState<readonly HubChangeOrderRow[]>([])
-  const [coReloadNonce, setCoReloadNonce] = useState(0)
-  const [responsibilities, setResponsibilities] = useState<readonly LocalResponsibilityRow[]>([])
-
-  useEffect(() => {
-    let live = true
-    const coPort = host.data.changeOrders
-    if (coPort) {
-      coPort
-        .list({ projectId }, {})
-        .then((r) => r.json())
-        .then((body) => {
-          if (!live || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly orders?: readonly HubChangeOrderRow[] }).orders ?? []
-          setChangeOrders(rows)
-        })
-        .catch(() => {})
-    }
-    const respPort = host.data.responsibilities
-    if (respPort) {
-      respPort
-        .list({ projectId }, {})
-        .then((r) => r.json())
-        .then((body) => {
-          if (!live || typeof body !== 'object' || body === null) return
-          const rows = (body as { readonly responsibilities?: readonly LocalResponsibilityRow[] }).responsibilities ?? []
-          setResponsibilities(rows)
-        })
-        .catch(() => {})
-    }
-    return () => {
-      live = false
-    }
-  }, [host.data.changeOrders, host.data.responsibilities, projectId, coReloadNonce])
+  const { changeOrders: orderPort, responsibilities: responsibilityPort } = host.data
+  const orders = useHubRead(useMemo(() => (orderPort ? (signal: AbortSignal) => fetchHubChangeOrders(orderPort, projectId, signal) : null), [orderPort, projectId]))
+  const reloadOrders = orders.reload
+  useEffect(() => (changeOrdersOpen ? reloadOrders : undefined), [changeOrdersOpen, reloadOrders])
+  const responsible = useHubRead(
+    useMemo(() => (responsibilityPort ? (signal: AbortSignal) => fetchResponsibilitiesFrom(responsibilityPort, projectId, signal) : null), [responsibilityPort, projectId]),
+  )
 
   const g721 = sheetByNumber('G-721')
   const g901 = sheetByNumber('G-901')
   const g902 = sheetByNumber('G-902')
-  const [privacyParty, setPrivacyParty] = useState<string>('firm:mep-eor')
+  const [privacyParty, setPrivacyParty] = useState<string>('*')
+  const noteParties = useMemo(() => (model && privateNotesVisible ? privateNotePartiesOf(model.elements) : []), [model, privateNotesVisible])
   const [localFocusId, setLocalFocusId] = useState<string | null>(null)
   const effectiveFocusRecordId = localFocusId ?? focusRecordId ?? null
-  const readerPartyId = privacyParty === '__public__' ? null : privacyParty
+  const readerPartyId = !privateNotesVisible || privacyParty === '__public__' ? null : privacyParty
 
   const handleFocusRecord = (nextSection: ProjectHubSection, recordId: string) => {
     setLocalFocusId(recordId)
@@ -271,23 +262,28 @@ export function ProjectHubSurface({
               {projectName} · Commercial firewall active (prices &amp; Change Orders stay separate from engineering records)
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          {privateNotesVisible ? <div className="flex items-center gap-2">
             <span className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
               {readerPartyId ? <Lock className="size-3" aria-hidden /> : <Globe className="size-3" aria-hidden />}
               Privacy View:
             </span>
             <Select value={privacyParty} onValueChange={setPrivacyParty}>
-              <SelectTrigger className="h-7 w-52 text-xs" data-testid="hub-privacy-perspective-select">
+              <SelectTrigger className="h-7 w-52 text-xs" aria-label="Privacy view" data-testid="hub-privacy-perspective-select">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="__public__">Public External (0 private notes)</SelectItem>
-                <SelectItem value="firm:mep-eor">Firm: MEP EOR (firm:mep-eor)</SelectItem>
-                <SelectItem value="firm:gc">Firm: General Contractor (firm:gc)</SelectItem>
-                <SelectItem value="*">All Internal Parties (Demo)</SelectItem>
+                <SelectItem value="*">All private notes</SelectItem>
+                {[...new Set([PROJECT_TEAM_PARTY, ...noteParties, ...(readerPartyId && readerPartyId !== '*' ? [readerPartyId] : [])])].map((party) => (
+                  <SelectItem key={party} value={party}>{partyLabel(party)}</SelectItem>
+                ))}
+                <SelectItem value="__public__">Public (no private notes)</SelectItem>
               </SelectContent>
             </Select>
-          </div>
+          </div> : (
+            <span className="flex items-center gap-1 text-muted-foreground">
+              <Lock className="size-3" aria-hidden /> Only the model owner can see private notes.
+            </span>
+          )}
         </div>
         {section === 'schedule' && (
           <section className="flex flex-col gap-5" data-testid="hub-section-schedule">
@@ -378,8 +374,14 @@ export function ProjectHubSurface({
               </div>
             </div>
             <UnifiedStorybookBoard
+              projectId={projectId}
+              userId={host.identity.userId}
+              authorName={host.identity.displayName}
+              sampleTemplates={host.data.sampleDecisionTemplates === true}
+              lineageId={currentBranch?.branchId ?? 'main'}
               model={model}
               readerPartyId={readerPartyId}
+              privateNotesVisible={privateNotesVisible}
               canEdit={canEdit}
               blockedReason={blockedReason}
               submit={submit}
@@ -414,8 +416,11 @@ export function ProjectHubSurface({
             projectId={projectId}
             model={model}
             port={host.data.changeOrders}
-            orders={changeOrders}
-            onOrdersChanged={() => setCoReloadNonce((n) => n + 1)}
+            orders={orders.data?.orders ?? NO_ORDERS}
+            canOpen={orders.data?.canOpen ?? false}
+            loadState={orders.state}
+            onOrdersChanged={orders.reload}
+            onMeasureChange={() => onOpenDialog('change_orders')}
             onShowInModel={onShowInModel}
             onFocusRecord={handleFocusRecord}
           />
@@ -425,7 +430,9 @@ export function ProjectHubSurface({
           <CodesGovernanceHubSection
             model={model}
             codes={codes}
-            responsibilities={responsibilities}
+            responsibilities={responsible.data?.responsibilities ?? NO_RESPONSIBILITIES}
+            responsibilitiesState={responsible.state}
+            onReloadResponsibilities={responsible.reload}
             selectedElementIds={selectedIds}
             canEdit={canEdit}
             blockedReason={blockedReason}

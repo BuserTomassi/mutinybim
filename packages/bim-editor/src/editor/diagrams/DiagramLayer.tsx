@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
-import { diagramSelectionIndex, evaluateDiagram, type DiagramNodeBox, type DiagramTextBox, type ModelState, type Vec2, type ViewElement } from '@permitzip/bim-kernel'
+import { diagramSelectionIndex, evaluateDiagram, unitSystemOf, type DiagramNodeBox, type DiagramTextBox, type ModelState, type Vec2, type ViewElement } from '@permitzip/bim-kernel'
+import { withModelStatePacks } from '@permitzip/bim-kernel/packs'
 import { Button } from '../../ui/button'
 import type { SubmitCommand } from '../views-sheets/types'
 import { pinCommand, resetTextCommand, textLeaderCommand, textOffsetCommand } from './diagram-commands'
@@ -31,6 +32,7 @@ interface Props {
 
 /** A press on a target: equipment can be dragged to a new place; a piece of pipe only selects; a block of text or its leader elbow/anchor moves on its own. */
 type Drag = {
+  readonly pointerId: number
   readonly id: string
   readonly name: string
   readonly pipe: boolean
@@ -222,8 +224,15 @@ function rectOf(b: Pick<DiagramNodeBox, 'min' | 'max'>, toPaper: (p: Vec2) => Ve
  * words still come from the model and a leader goes back when it is moved
  * well away. Esc cancels a drag.
  */
-export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selectedIds, canEdit, blockedReason, submit, onSelect, hint }: Props) {
-  const evaluation = useMemo(() => evaluateDiagram(model.elements, view), [model.elements, view])
+export function DiagramLayer(props: Props) {
+  // The canvas can switch drawings without unmounting. A press or a label menu
+  // must never carry over to a different drawing or edit permission.
+  return <DiagramInteractions key={JSON.stringify([props.model.modelId, props.view.id, props.canEdit])} {...props} />
+}
+
+function DiagramInteractions({ model, view, toPaper, toDrawing, paperOf, selectedIds, canEdit, blockedReason, submit, onSelect, hint }: Props) {
+  const units = unitSystemOf(model)
+  const evaluation = useMemo(() => withModelStatePacks(model, () => evaluateDiagram(model.elements, view, units)), [model, view, units])
   const [drag, setDrag] = useState<Drag | null>(null)
   const [hover, setHover] = useState<number | null>(null)
   const [hoverText, setHoverText] = useState<string | null>(null)
@@ -348,6 +357,8 @@ export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selecte
   const snapFor = (d: Drag): { readonly delta: Vec2; readonly guides: readonly DiagramAlignmentGuide[] } => {
     const raw = { x: d.to.x - d.from.x, y: d.to.y - d.from.y }
     if (!d.rect || d.pipe || d.textKey) return { delta: raw, guides: [] }
+    // A nearby alignment guide must never turn a click into a move.
+    if (Math.hypot(raw.x, raw.y) < CLICK_MM) return { delta: { x: 0, y: 0 }, guides: [] }
     const snapped = snapDiagramDrag(d.rect, raw, snapSiblings, { disabled: d.free === true })
     return { delta: snapped.delta, guides: snapped.guides }
   }
@@ -356,25 +367,38 @@ export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selecte
   useEffect(() => {
     if (!drag) return
     const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== drag.pointerId) return
       const at = paperAt(drag.root, e.clientX, e.clientY)
       if (at) setDrag((d) => (d ? { ...d, to: at, free: e.altKey } : d))
     }
     const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== drag.pointerId) return
       const at = paperAt(drag.root, e.clientX, e.clientY)
       const nextDrag = at ? { ...drag, to: at, free: e.altKey } : { ...drag, free: e.altKey }
       const { delta } = snapFor(nextDrag)
       finish(nextDrag, delta)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
+    const cancel = () => {
       setDrag(null)
       hint('Move cancelled; nothing changed.')
     }
+    const onCancel = (e: PointerEvent) => {
+      if (e.pointerId === drag.pointerId) cancel()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      cancel()
+    }
+    // The flat-view navigator cancels the original press when a chord takes over.
+    window.addEventListener('pointercancel', onCancel, true)
+    window.addEventListener('blur', cancel)
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('keydown', onKey, true)
     return () => {
+      window.removeEventListener('pointercancel', onCancel, true)
+      window.removeEventListener('blur', cancel)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('keydown', onKey, true)
@@ -384,31 +408,30 @@ export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selecte
   if (!evaluation) return null
   // Bigger boxes first, so a node's own target sits over the bus of what feeds it (and a run over the floor it crosses).
   const boxes = evaluation.boxes.map((b, i) => ({ b, i })).sort((x, y) => (y.b.max.x - y.b.min.x) * (y.b.max.y - y.b.min.y) - (x.b.max.x - x.b.min.x) * (x.b.max.y - x.b.min.y) || x.i - y.i)
-  const paperRects = boxes.map(({ b }) => rectOf(b, toPaper))
+    .map(({ b, i }) => ({ b, i, paper: rectOf(b, toPaper) }))
   const warned = new Set(evaluation.warnings.map((w) => w.elementId))
   // Keep every node, standalone, moved, and selected-owner label directly draggable in one gesture, while letting an unselected run take clicks before its own unmoved callout label.
   const isUnselectedOwnRunCallout = (t: DiagramTextBox) => {
     if (t.elementId === null || t.moved) return false
     const ownerId = t.elementId
     const tr = rectOf(t, toPaper)
-    return boxes.some(({ b, i }, idx) => {
+    return boxes.some(({ b, i, paper: br }) => {
       if (!b.pipe || lit.has(i)) return false
       if (b.elementId !== ownerId && !b.pipe.elementIds.includes(ownerId)) return false
-      const br = paperRects[idx]!
       const cx = br.x + br.w / 2
       const cy = br.y + br.h / 2
       return cx >= tr.x - 0.5 && cx <= tr.x + tr.w + 0.5 && cy >= tr.y - 0.5 && cy <= tr.y + tr.h + 0.5
     })
   }
   const movableTexts = evaluation.texts.filter((t) => t.text.trim() !== '' && !isUnselectedOwnRunCallout(t))
-  const startDrag = (e: React.PointerEvent<SVGElement>, d: Omit<Drag, 'from' | 'to' | 'root'>) => {
+  const startDrag = (e: React.PointerEvent<SVGElement>, d: Omit<Drag, 'from' | 'to' | 'root' | 'pointerId'>) => {
     // Left button only (a right-click opens the menu).
-    if (e.button > 0) return
+    if (e.button > 0 || drag) return
     e.stopPropagation()
     const root = e.currentTarget.ownerSVGElement
     const at = paperOf(e)
     if (!at || !root) return
-    setDrag({ ...d, from: at, to: at, root })
+    setDrag({ ...d, pointerId: e.pointerId, from: at, to: at, root })
   }
   const textRect = (t: DiagramTextBox) => {
     const r = rectOf(t, toPaper)
@@ -590,8 +613,7 @@ export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selecte
 
   return (
     <g data-testid="diagram-layer" data-diagram-kind={evaluation.kind}>
-      {boxes.map(({ b, i }, idx) => {
-        const r = paperRects[idx]!
+      {boxes.map(({ b, i, paper: r }, idx) => {
         const pipe = b.pipe !== undefined
         // Clamp the 1 mm click halo against adjacent sibling nodes so stacked targets never overlap each other.
         let padL = pipe ? 0 : 1
@@ -600,8 +622,9 @@ export function DiagramLayer({ model, view, toPaper, toDrawing, paperOf, selecte
         let padB = pipe ? 0 : 1
         if (!pipe) {
           for (let j = 0; j < boxes.length; j++) {
-            if (j === idx || boxes[j]!.b.pipe !== undefined) continue
-            const o = paperRects[j]!
+            const other = boxes[j]
+            if (!other || j === idx || other.b.pipe !== undefined) continue
+            const o = other.paper
             if (o.x < r.x + r.w && r.x < o.x + o.w) {
               if (o.y + o.h <= r.y) padT = Math.min(padT, Math.max(0, (r.y - (o.y + o.h)) / 2))
               if (r.y + r.h <= o.y) padB = Math.min(padB, Math.max(0, (o.y - (r.y + r.h)) / 2))

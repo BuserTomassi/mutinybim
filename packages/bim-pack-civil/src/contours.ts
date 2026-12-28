@@ -13,6 +13,12 @@ const FT_MM = 304.8;
 const M_MM = 1000;
 
 export interface GradingContourOptions {
+  /**
+   * The model's units: they decide the label units and default intervals
+   * (1 ft / 5 ft imperial, 0.25 m / 1 m metric). Absent: the surface's own
+   * linear unit, as an imported LandXML file declares it.
+   */
+  readonly units?: "imperial" | "metric";
   /** Minor contour elevation step in mm (default 1 ft = 304.8 mm imperial, 0.25 m = 250 mm metric). */
   readonly minorIntervalMm?: number;
   /** Number of minor intervals per major index contour (default 5 imperial -> 5 ft, 4 metric -> 1.0 m). */
@@ -29,10 +35,20 @@ export interface GradingContourOptions {
   readonly minLabelChainLengthMm?: number;
   /** Label only major contours when true; default false (labels majors and sufficiently long minors). */
   readonly labelMajorsOnly?: boolean;
+  /**
+   * Added to the surface's model elevations before contours are chosen and
+   * labelled (mm): project zero's reading in the site's vertical datum
+   * (`civilElevationFrame`). Contours then fall on whole datum feet or metres
+   * and labels print datum elevations. Default 0: project elevations.
+   */
+  readonly elevationOffsetMm?: number;
 }
 
 export interface GradingContourChain {
+  /** The contour's model elevation (mm above project zero). */
   readonly elevationMm: number;
+  /** The elevation its label prints (mm): `elevationMm` plus `elevationOffsetMm`. */
+  readonly labelElevationMm: number;
   readonly isMajor: boolean;
   readonly label: string;
   readonly points: readonly Vec2[];
@@ -80,13 +96,27 @@ export function uprightRotationDeg(dx: number, dy: number): number {
 
 function contourLevelSegments(pts: readonly PointMm[], faces: readonly TinFace[], zLevel: number): [Vec2, Vec2][] {
   const out: [Vec2, Vec2][] = [];
-  const interp = (p: PointMm, q: PointMm): Vec2 | null => {
-    const dp = p.z - zLevel;
-    const dq = q.z - zLevel;
+  // Snap unit-conversion noise in elevation without changing XY chaining.
+  const levelOffset = (p: PointMm): number => {
+    const dz = p.z - zLevel;
+    return Math.abs(dz) < 1e-6 ? 0 : dz;
+  };
+  const edgesOnLevel = new Set<string>();
+  const xy = (p: PointMm): Vec2 => ({ x: p.x, y: p.y });
+  const emitLevelEdge = (i: number, j: number, p: PointMm, q: PointMm): void => {
+    if (Math.hypot(p.x - q.x, p.y - q.y) < 1e-2) return;
+    // An index pair is the TIN edge, not an approximate geometric match.
+    const [lo, hi] = i < j ? [i, j] : [j, i];
+    const key = `${lo}:${hi}`;
+    if (edgesOnLevel.has(key)) return;
+    edgesOnLevel.add(key);
+    out.push(i < j ? [xy(p), xy(q)] : [xy(q), xy(p)]);
+  };
+  const interp = (p: PointMm, q: PointMm, dp: number, dq: number): Vec2 | null => {
+    if (dp === 0) return xy(p);
+    if (dq === 0) return xy(q);
     if ((dp > 0 && dq > 0) || (dp < 0 && dq < 0)) return null;
-    const denom = q.z - p.z;
-    if (Math.abs(denom) < 1e-6) return null;
-    const t = (zLevel - p.z) / denom;
+    const t = -dp / (q.z - p.z);
     if (t < 0 || t > 1) return null;
     return { x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y) };
   };
@@ -95,13 +125,27 @@ function contourLevelSegments(pts: readonly PointMm[], faces: readonly TinFace[]
     const b = pts[f.b];
     const c = pts[f.c];
     if (!a || !b || !c) continue;
+    const da = levelOffset(a), db = levelOffset(b), dc = levelOffset(c);
+    if (da === 0 && db === 0) {
+      // Flat triangle interiors do not define a contour.
+      if (dc !== 0) emitLevelEdge(f.a, f.b, a, b);
+      continue;
+    }
+    if (db === 0 && dc === 0) {
+      emitLevelEdge(f.b, f.c, b, c);
+      continue;
+    }
+    if (dc === 0 && da === 0) {
+      emitLevelEdge(f.c, f.a, c, a);
+      continue;
+    }
     const hits: Vec2[] = [];
-    for (const [p, q] of [
-      [a, b],
-      [b, c],
-      [c, a],
+    for (const [p, q, dp, dq] of [
+      [a, b, da, db],
+      [b, c, db, dc],
+      [c, a, dc, da],
     ] as const) {
-      const h = interp(p, q);
+      const h = interp(p, q, dp, dq);
       if (h && !hits.some((prev) => Math.hypot(prev.x - h.x, prev.y - h.y) < 1e-2)) hits.push(h);
     }
     if (hits.length === 2 && hits[0] && hits[1]) {
@@ -125,11 +169,10 @@ function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly poi
     else adj.set(k, [idx]);
   };
 
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
+  segments.forEach((seg, i) => {
     addAdj(ptKey(seg[0]), i);
     addAdj(ptKey(seg[1]), i);
-  }
+  });
 
   const used = new Uint8Array(segments.length);
   const chains: { readonly points: Vec2[]; readonly closed: boolean }[] = [];
@@ -138,8 +181,8 @@ function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly poi
     const candidates = adj.get(ptKey(endPt));
     if (!candidates) return null;
     for (const idx of candidates) {
-      if (used[idx]) continue;
-      const seg = segments[idx]!;
+      const seg = segments[idx];
+      if (used[idx] || !seg) continue;
       const d0 = Math.hypot(seg[0].x - endPt.x, seg[0].y - endPt.y);
       const d1 = Math.hypot(seg[1].x - endPt.x, seg[1].y - endPt.y);
       if (d0 <= 2) return { segIdx: idx, nextPt: seg[1] };
@@ -149,21 +192,21 @@ function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly poi
   };
 
   for (let i = 0; i < segments.length; i++) {
-    if (used[i]) continue;
+    const seed = segments[i];
+    if (used[i] || !seed) continue;
     used[i] = 1;
-    const seed = segments[i]!;
-    const pts: Vec2[] = [seed[0], seed[1]];
+    let [head, tail] = seed;
+    const pts: Vec2[] = [head, tail];
 
     for (;;) {
-      const tail = pts[pts.length - 1]!;
       const step = nextFrom(tail);
       if (!step) break;
       used[step.segIdx] = 1;
       pts.push(step.nextPt);
+      tail = step.nextPt;
     }
 
     const prefix: Vec2[] = [];
-    let head = pts[0]!;
     for (;;) {
       const step = nextFrom(head);
       if (!step) break;
@@ -173,9 +216,7 @@ function chainContourSegments(segments: readonly [Vec2, Vec2][]): { readonly poi
     }
 
     const full = prefix.length > 0 ? [...prefix.reverse(), ...pts] : pts;
-    const first = full[0]!;
-    const last = full[full.length - 1]!;
-    const closed = full.length >= 4 && Math.hypot(first.x - last.x, first.y - last.y) <= 2;
+    const closed = full.length >= 4 && Math.hypot(head.x - tail.x, head.y - tail.y) <= 2;
     if (closed) full.pop();
     chains.push({ points: full, closed });
   }
@@ -188,23 +229,19 @@ function chaikinSmooth(points: readonly Vec2[], closed: boolean, passes: number)
   let curr = [...points];
   for (let pass = 0; pass < passes; pass++) {
     const next: Vec2[] = [];
-    const n = curr.length;
-    if (closed) {
-      for (let i = 0; i < n; i++) {
-        const a = curr[i]!;
-        const b = curr[(i + 1) % n]!;
-        next.push({ x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y });
-        next.push({ x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y });
+    const [first] = curr;
+    // An open line keeps both of its ends.
+    if (!closed && first) next.push(first);
+    for (let i = 0; i < curr.length; i++) {
+      const a = curr[i];
+      if (!a) break;
+      const b = curr[i + 1] ?? (closed ? first : undefined);
+      if (!b) {
+        next.push(a);
+        break;
       }
-    } else {
-      next.push(curr[0]!);
-      for (let i = 0; i < n - 1; i++) {
-        const a = curr[i]!;
-        const b = curr[i + 1]!;
-        next.push({ x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y });
-        next.push({ x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y });
-      }
-      next.push(curr[n - 1]!);
+      next.push({ x: 0.75 * a.x + 0.25 * b.x, y: 0.75 * a.y + 0.25 * b.y });
+      next.push({ x: 0.25 * a.x + 0.75 * b.x, y: 0.25 * a.y + 0.75 * b.y });
     }
     curr = next;
   }
@@ -214,10 +251,10 @@ function chaikinSmooth(points: readonly Vec2[], closed: boolean, passes: number)
 function polylineLength(points: readonly Vec2[], closed: boolean): number {
   if (points.length < 2) return 0;
   let total = 0;
-  const count = closed ? points.length : points.length - 1;
-  for (let i = 0; i < count; i++) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[i + 1] ?? (closed ? points[0] : undefined);
+    if (!a || !b) break;
     total += Math.hypot(b.x - a.x, b.y - a.y);
   }
   return total;
@@ -231,9 +268,10 @@ function pointAndTangentAtDistance(
   if (points.length < 2) return null;
   const count = closed ? points.length : points.length - 1;
   let acc = 0;
-  for (let i = 0; i < count; i++) {
-    const a = points[i]!;
-    const b = points[(i + 1) % points.length]!;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[i + 1] ?? (closed ? points[0] : undefined);
+    if (!a || !b) break;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
@@ -278,18 +316,21 @@ export function extractGradingContourChains(
   options?: GradingContourOptions,
 ): readonly GradingContourChain[] {
   if (surface.points.length === 0 || surface.faces.length === 0) return [];
-  const imperial = isImperialSurface(surface);
+  const imperial = options?.units !== undefined ? options.units === "imperial" : isImperialSurface(surface);
   const minorIntervalMm = options?.minorIntervalMm ?? (imperial ? FT_MM : 250);
   if (!Number.isFinite(minorIntervalMm) || minorIntervalMm <= 1e-3) return [];
   const majorEvery = Math.max(1, Math.round(options?.majorEvery ?? (imperial ? 5 : 4)));
   const smoothPasses = Math.max(0, Math.min(3, Math.round(options?.smoothPasses ?? 1)));
 
   const pts = surfacePointsMm(surface);
+  const offsetMm = Number.isFinite(options?.elevationOffsetMm) ? (options?.elevationOffsetMm ?? 0) : 0;
+  // Contour levels are chosen on the printed (datum) elevations, then cut at the model elevation underneath.
   let minZ = Infinity;
   let maxZ = -Infinity;
   for (const p of pts) {
-    if (p.z < minZ) minZ = p.z;
-    if (p.z > maxZ) maxZ = p.z;
+    const z = p.z + offsetMm;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
   if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return [];
 
@@ -300,18 +341,20 @@ export function extractGradingContourChains(
 
   const chains: GradingContourChain[] = [];
   for (let idx = firstIdx; idx <= lastIdx; idx++) {
-    const zMm = idx * minorIntervalMm;
+    const labelZMm = idx * minorIntervalMm;
+    const zMm = labelZMm - offsetMm;
     const isMajor = ((idx % majorEvery) + majorEvery) % majorEvery === 0;
     const segs = contourLevelSegments(pts, surface.faces, zMm);
     if (segs.length === 0) continue;
     const rawChains = chainContourSegments(segs);
-    const label = formatContourLabel(zMm, imperial, isExisting);
+    const label = formatContourLabel(labelZMm, imperial, isExisting);
     for (const raw of rawChains) {
       const smoothed = chaikinSmooth(raw.points, raw.closed, smoothPasses);
       const len = polylineLength(smoothed, raw.closed);
       if (len < 1e-3) continue;
       chains.push({
         elevationMm: zMm,
+        labelElevationMm: labelZMm,
         isMajor,
         label,
         points: smoothed,

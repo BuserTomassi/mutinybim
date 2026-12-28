@@ -1,8 +1,10 @@
 import type { MaterialDef } from "@permitzip/bim-pack/runtime";
+import { FINISH_SCANS } from "./finish-scans";
 
 /**
  * Starter architectural & building materials contributed to `kernel.material`.
  * Each material defines both 2D plan/section poché and 3D surface appearance.
+ * One that states no `planCutHatch` is hatched by its `pattern` where a section fills cuts by material.
  */
 export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
   {
@@ -13,8 +15,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.88,
     metalness: 0,
     pattern: "gypsum",
+    textures: FINISH_SCANS.stucco,
     planCutFill: "#d6d3cc",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 0.16,
     densityKgPerM3: 800,
     specificHeatJPerKgK: 1090,
@@ -28,6 +30,7 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.92,
     metalness: 0,
     pattern: "concrete",
+    textures: FINISH_SCANS.block,
     planCutFill: "#a8a59e",
     planCutHatch: "diagonal",
     thermalConductivityWPerMK: 0.85,
@@ -43,6 +46,7 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.88,
     metalness: 0,
     pattern: "brick",
+    textures: FINISH_SCANS.brick,
     planCutFill: "#9e8880",
     planCutHatch: "diagonal",
     surfaceHatch: "brick",
@@ -59,8 +63,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.85,
     metalness: 0,
     pattern: "concrete",
+    textures: FINISH_SCANS.concrete,
     planCutFill: "#b5b3ac",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 1.7,
     densityKgPerM3: 2400,
     specificHeatJPerKgK: 880,
@@ -76,8 +80,30 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     clearcoat: 0.22,
     clearcoatRoughness: 0.32,
     pattern: "wood",
+    textures: FINISH_SCANS.oak,
     planCutFill: "#c8b9a6",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, timber 700 kg/m³.
+    thermalConductivityWPerMK: 0.18,
+    densityKgPerM3: 700,
+    specificHeatJPerKgK: 1600,
+    reflectance: 0.32,
+  },
+  {
+    id: "architecture.wood_oak_planks",
+    name: "Oak Floor, Wide Planks",
+    category: "finish",
+    color: "#b88c5a",
+    roughness: 0.56,
+    metalness: 0,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.32,
+    pattern: "wood",
+    textures: FINISH_SCANS.planks,
+    planCutFill: "#c8b9a6",
+    // Thermal properties: ISO 10456:2007 Table 3, timber 700 kg/m³.
+    thermalConductivityWPerMK: 0.18,
+    densityKgPerM3: 700,
+    specificHeatJPerKgK: 1600,
     reflectance: 0.32,
   },
   {
@@ -90,8 +116,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     clearcoat: 0.25,
     clearcoatRoughness: 0.3,
     pattern: "wood",
+    textures: FINISH_SCANS.oak,
     planCutFill: "#c4b4a2",
-    planCutHatch: "solid",
     reflectance: 0.19,
   },
   {
@@ -103,7 +129,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.78,
     pattern: "metal",
     planCutFill: "#757c82",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, aluminium alloys.
+    thermalConductivityWPerMK: 160,
+    densityKgPerM3: 2800,
+    specificHeatJPerKgK: 880,
     reflectance: 0.14,
   },
   {
@@ -144,9 +173,14 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.38,
     metalness: 0.05,
     pattern: "tile",
+    textures: FINISH_SCANS.tile,
     planCutFill: "#cfccc4",
     planCutHatch: "solid",
     surfaceHatch: "grid_600",
+    // Thermal properties: ISO 10456:2007 Table 3, ceramic/porcelain tiles.
+    thermalConductivityWPerMK: 1.3,
+    densityKgPerM3: 2300,
+    specificHeatJPerKgK: 840,
     reflectance: 0.62,
   },
   {
@@ -158,7 +192,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.86,
     pattern: "metal",
     planCutFill: "#9aa2aa",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, steel.
+    thermalConductivityWPerMK: 50,
+    densityKgPerM3: 7800,
+    specificHeatJPerKgK: 450,
   },
   {
     id: "architecture.painted_steel",
@@ -169,7 +206,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.42,
     pattern: "metal",
     planCutFill: "#88929b",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, steel.
+    thermalConductivityWPerMK: 50,
+    densityKgPerM3: 7800,
+    specificHeatJPerKgK: 450,
   },
   {
     id: "architecture.concrete",
@@ -179,8 +219,12 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.9,
     metalness: 0,
     pattern: "concrete",
+    textures: FINISH_SCANS.concrete,
     planCutFill: "#a2a09a",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, reinforced concrete (1 % steel).
+    thermalConductivityWPerMK: 2.3,
+    densityKgPerM3: 2300,
+    specificHeatJPerKgK: 1000,
   },
   {
     id: "architecture.steel",
@@ -191,7 +235,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.75,
     pattern: "metal",
     planCutFill: "#707a84",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, steel.
+    thermalConductivityWPerMK: 50,
+    densityKgPerM3: 7800,
+    specificHeatJPerKgK: 450,
   },
   {
     id: "architecture.standing_seam_metal",
@@ -202,7 +249,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.72,
     pattern: "metal",
     planCutFill: "#68737d",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, steel.
+    thermalConductivityWPerMK: 50,
+    densityKgPerM3: 7800,
+    specificHeatJPerKgK: 450,
   },
   {
     id: "architecture.curtain_wall_glass",
@@ -230,7 +280,6 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.78,
     pattern: "metal",
     planCutFill: "#4a4039",
-    planCutHatch: "solid",
   },
   {
     id: "architecture.cedar_siding",
@@ -240,8 +289,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.74,
     metalness: 0,
     pattern: "wood",
+    textures: FINISH_SCANS.slats,
     planCutFill: "#b5967a",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 0.12,
     densityKgPerM3: 480,
     specificHeatJPerKgK: 1630,
@@ -255,7 +304,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0,
     pattern: "concrete",
     planCutFill: "#aba496",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, limestone, hard.
+    thermalConductivityWPerMK: 1.7,
+    densityKgPerM3: 2200,
+    specificHeatJPerKgK: 1000,
   },
   {
     id: "architecture.terrazzo",
@@ -267,10 +319,13 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     clearcoat: 0.35,
     clearcoatRoughness: 0.24,
     pattern: "stone",
+    textures: FINISH_SCANS.terrazzo,
     planCutFill: "#d6d3cb",
     planCutHatch: "none",
     thermalConductivityWPerMK: 1.6,
     densityKgPerM3: 2300,
+    // Specific heat: ISO 10456:2007 Table 3, concrete.
+    specificHeatJPerKgK: 1000,
     reflectance: 0.68,
   },
   {
@@ -285,6 +340,26 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     planCutHatch: "diagonal",
     thermalConductivityWPerMK: 0.17,
     densityKgPerM3: 1120,
+    // Specific heat: ISO 10456:2007 Table 3, bitumen/asphalt.
+    specificHeatJPerKgK: 1000,
+  },
+  {
+    // Interlocking half-round clay tiles laid in courses down the slope (mission, Spanish or barrel tile).
+    // The viewer draws a "tile" pattern on a barrel-tile id as rounded courses, not a flat grid.
+    id: "architecture.clay_barrel_tile",
+    name: "Clay Barrel Roof Tile",
+    category: "roof",
+    color: "#b5643c",
+    roughness: 0.82,
+    metalness: 0,
+    pattern: "tile",
+    planCutFill: "#c8a08a",
+    planCutHatch: "diagonal",
+    // Thermal properties: ISO 10456:2007 Table 3, clay tiles.
+    thermalConductivityWPerMK: 1,
+    densityKgPerM3: 2000,
+    specificHeatJPerKgK: 800,
+    reflectance: 0.24,
   },
   {
     id: "architecture.batt_insulation",
@@ -308,8 +383,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.82,
     metalness: 0,
     pattern: "gypsum",
+    textures: FINISH_SCANS.stucco,
     planCutFill: "#b8b6b0",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 0.72,
     densityKgPerM3: 1850,
     specificHeatJPerKgK: 840,
@@ -323,8 +398,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.78,
     metalness: 0.02,
     pattern: "concrete",
+    textures: FINISH_SCANS.formedConcrete,
     planCutFill: "#9e9c96",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 1.7,
     densityKgPerM3: 2400,
     specificHeatJPerKgK: 880,
@@ -339,7 +414,6 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.25,
     pattern: "metal",
     planCutFill: "#5c6268",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 50,
     densityKgPerM3: 7850,
     specificHeatJPerKgK: 490,
@@ -376,7 +450,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.92,
     pattern: "metal",
     planCutFill: "#b8c0c8",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, stainless steel.
+    thermalConductivityWPerMK: 17,
+    densityKgPerM3: 7900,
+    specificHeatJPerKgK: 500,
   },
   {
     id: "architecture.vitreous_china",
@@ -430,8 +507,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.62,
     metalness: 0.48,
     pattern: "metal",
+    textures: FINISH_SCANS.corten,
     planCutFill: "#8b4527",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 45,
     densityKgPerM3: 7850,
     specificHeatJPerKgK: 490,
@@ -446,7 +523,6 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.02,
     pattern: "concrete",
     planCutFill: "#b5afa4",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 1.65,
     densityKgPerM3: 2350,
     specificHeatJPerKgK: 880,
@@ -461,7 +537,6 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.72,
     pattern: "metal",
     planCutFill: "#59473a",
-    planCutHatch: "solid",
     reflectance: 0.18,
   },
   {
@@ -474,8 +549,12 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     clearcoat: 0.34,
     clearcoatRoughness: 0.28,
     pattern: "wood",
+    textures: FINISH_SCANS.walnut,
     planCutFill: "#7a5d48",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, timber 700 kg/m³.
+    thermalConductivityWPerMK: 0.18,
+    densityKgPerM3: 700,
+    specificHeatJPerKgK: 1600,
     reflectance: 0.14,
   },
   {
@@ -489,7 +568,10 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     clearcoatRoughness: 0.16,
     pattern: "stone",
     planCutFill: "#dddad2",
-    planCutHatch: "solid",
+    // Thermal properties: ISO 10456:2007 Table 3, marble.
+    thermalConductivityWPerMK: 3.5,
+    densityKgPerM3: 2800,
+    specificHeatJPerKgK: 1000,
     reflectance: 0.78,
   },
   {
@@ -500,8 +582,8 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     roughness: 0.86,
     metalness: 0,
     pattern: "gypsum",
+    textures: FINISH_SCANS.plaster,
     planCutFill: "#d4cdc1",
-    planCutHatch: "solid",
     thermalConductivityWPerMK: 0.5,
     densityKgPerM3: 1550,
     specificHeatJPerKgK: 1000,
@@ -517,6 +599,7 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     sheen: 0.65,
     sheenColor: "#f7f3eb",
     pattern: "fabric",
+    textures: FINISH_SCANS.boucle,
     planCutFill: "#cec6b8",
     planCutHatch: "none",
     reflectance: 0.66,
@@ -533,6 +616,7 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     sheen: 0.25,
     sheenColor: "#b87a4e",
     pattern: "fabric",
+    textures: FINISH_SCANS.leather,
     planCutFill: "#9d6847",
     planCutHatch: "none",
     reflectance: 0.16,
@@ -546,7 +630,6 @@ export const ARCHITECTURE_MATERIALS: readonly MaterialDef[] = [
     metalness: 0.92,
     pattern: "metal",
     planCutFill: "#b59656",
-    planCutHatch: "solid",
     reflectance: 0.48,
   },
 ];

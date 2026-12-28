@@ -1,5 +1,5 @@
-import { elementsOfKind, spaceAreaM2, type ModelState, type Space } from "@permitzip/bim-kernel";
-import { defineCalc, type CalcOutput } from "@permitzip/bim-pack/runtime";
+import { elementsOfKind, isReadonlyArray, spaceAreaM2, type ModelState, type Space } from "@permitzip/bim-kernel";
+import { defineCalc, harmonPeakingFactor, type CalcOutput } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
 import { MANNING_EQUATION, type CivilCitation } from "./citations";
 import { circularPartialFlow, type PartialFlowResult } from "./hec22";
@@ -32,7 +32,7 @@ const FT2_PER_M2 = 10.763910416709722;
 const MIN_PER_DAY = 1440;
 
 export const UTILITY_CALC_REVIEW_NOTICE =
-  "A licensed civil engineer has not reviewed this site utility calculation. Needs licensed review before permit, bid, or construction use.";
+  "Preliminary site utility calculation. Not for permit, bid or construction: check the inputs, the method and the result first.";
 
 export const ISO_IFC_FIRE_FLOW_CITATION: CivilCitation = {
   source: "code",
@@ -472,15 +472,10 @@ function inferUseTypeFromSpace(space: Space, fallback: UtilityUseType): UtilityU
 
 /**
  * Harmon peaking factor `PF = 1 + 14 / (4 + sqrt(P))` where `population` is
- * equivalent persons (converted to thousands `P = population / 1000`).
+ * equivalent persons; the shared method from the add-on contract (one peak
+ * factor for one population, whichever add-on asks).
  */
-export function harmonPeakingFactor(population: number): { readonly raw: number; readonly clamped: number } {
-  const safePop = Math.max(1, population);
-  const pThousands = safePop / 1000;
-  const raw = 1 + 14 / (4 + Math.sqrt(pThousands));
-  const clamped = Math.min(4.0, Math.max(1.5, raw));
-  return { raw, clamped };
-}
+export { harmonPeakingFactor };
 
 /**
  * Computes site potable water and sanitary sewer average/peak demands from
@@ -578,11 +573,11 @@ export function computeUtilityDemand(
         const rooms = elementsOfKind(model.elements, "room");
         for (const rm of rooms) {
           let areaM2 = typeof rm.areaSqM === "number" && Number.isFinite(rm.areaSqM) && rm.areaSqM > 0 ? rm.areaSqM : 0;
-          if (areaM2 <= 0 && Array.isArray(rm.outline) && rm.outline.length >= 3) {
+          if (areaM2 <= 0 && isReadonlyArray(rm.outline) && rm.outline.length >= 3) {
             let areaMm2 = 0;
-            for (let i = 0; i < rm.outline.length; i++) {
-              const a = rm.outline[i]!;
-              const b = rm.outline[(i + 1) % rm.outline.length]!;
+            for (const [i, a] of rm.outline.entries()) {
+              const b = rm.outline[i + 1] ?? rm.outline[0];
+              if (!b) break;
               areaMm2 += a.x * b.y - b.x * a.y;
             }
             areaM2 = Math.abs(areaMm2) * 0.5 / 1e6;

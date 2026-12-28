@@ -1,9 +1,11 @@
+import { lineLevelId } from "../../joins/rows";
 import { activePackSet, withPackSet } from "../../packs/scope";
 import { packSetReadsRecorded, type PackSet } from "../../packs/set";
 import { ratingOf } from "../../registry/rating-kind-point";
 import { registerRevisionCarry } from "../../revision-carry";
 import { recordsOfKinds } from "../../store";
 import type { BimElement, ElementId, Vec2 } from "../../types";
+import { cellRange, type CellRange } from "../cell-range";
 import { boxOf, type Box } from "../space-geometry";
 import { BOUNDING_ELEMENT_POINT, boundingElementRow, boundsRooms, type BoundarySegment } from "./rows";
 
@@ -15,7 +17,8 @@ import { BOUNDING_ELEMENT_POINT, boundingElementRow, boundsRooms, type BoundaryS
  * each one changed: an element's segments are re-asked only when it, its
  * type or a neighbour it joins changed.
  *
- * One grid per lens: the room-bounding lens (elements that bound rooms) and
+ * One grid per lens: the room-bounding lens (elements that bound rooms), the
+ * standing lens (those that are built, whether or not they bound rooms) and
  * one rated lens per rating kind (elements rated of that kind, whether or not
  * they bound rooms, so route checks see a rated wall set not to bound rooms).
  */
@@ -35,6 +38,9 @@ interface Lens {
 
 const BOUNDING_LENS: Lens = { key: "bounds_rooms", admits: boundsRooms };
 
+/** A separation line is only a line: nothing stands there. */
+const STANDING_LENS: Lens = { key: "stands", admits: (el) => el.kind !== "space_separator" };
+
 const ratedLenses = new Map<string, Lens>();
 function ratedLens(ratingKind: string): Lens {
   let lens = ratedLenses.get(ratingKind);
@@ -50,6 +56,8 @@ interface LevelBoundary {
   readonly cells: Map<string, Set<ElementId>>;
   readonly cellsOf: Map<ElementId, readonly string[]>;
   readonly wide: Set<ElementId>;
+  /** In the all-storey grid these need a level-specific query, e.g. an add-on boundary. */
+  readonly levelSpecific: Set<ElementId>;
   /** Covers every segment ever placed here; it only grows, so it is a bound, not an exact extent. */
   extent: Box | null;
 }
@@ -59,7 +67,8 @@ interface BoundaryIndexState {
   readonly set: PackSet;
   readonly lens: Lens;
   readonly kinds: readonly string[];
-  readonly levels: Map<ElementId, LevelBoundary>;
+  /** null indexes rated walls across storeys, with each wall evaluated on its own level. */
+  readonly levels: Map<ElementId | null, LevelBoundary>;
   /** A type's id → the bounding elements that take values from it, so a type's room-bounding switch or rating re-asks them. */
   readonly ofType: Map<ElementId, Set<ElementId>>;
   levelBuilds: number;
@@ -81,14 +90,29 @@ function cellKey(ix: number, iy: number): string {
 }
 
 function cellsOfBox(box: Box): string[] | null {
-  const x0 = Math.floor(box.minX / BOUNDARY_GRID_MM);
-  const x1 = Math.floor(box.maxX / BOUNDARY_GRID_MM);
-  const y0 = Math.floor(box.minY / BOUNDARY_GRID_MM);
-  const y1 = Math.floor(box.maxY / BOUNDARY_GRID_MM);
-  if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS) return null;
+  const { x0, x1, y0, y1, count } = cellRange(box, BOUNDARY_GRID_MM);
+  // Those at the edge of what can be counted stay in the wide list, which every read includes.
+  if (count > MAX_CELLS || ![x0, x1, y0, y1].every(Number.isSafeInteger)) return null;
   const out: string[] = [];
   for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push(cellKey(x, y));
   return out;
+}
+
+/** The elements in a range of cells, plus the level's wide ones. */
+function idsIn(level: LevelBoundary, { x0, x1, y0, y1, count }: CellRange): Set<ElementId> {
+  const ids = new Set<ElementId>(level.wide);
+  if (count <= level.cells.size) {
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const id of level.cells.get(cellKey(x, y)) ?? []) ids.add(id);
+  } else {
+    // A wide box over a spread-out level (a trace that finds no room) is mostly empty cells: go through the full ones.
+    for (const [key, cell] of level.cells) {
+      const comma = key.indexOf(",");
+      const x = Number(key.slice(0, comma));
+      const y = Number(key.slice(comma + 1));
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) for (const id of cell) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 const finite = (p: Vec2): boolean => Number.isFinite(p.x) && Number.isFinite(p.y);
@@ -134,6 +158,7 @@ function indexFor(elements: Elements, lens: Lens = BOUNDING_LENS): BoundaryIndex
 function unplace(level: LevelBoundary, id: ElementId): void {
   level.segs.delete(id);
   level.wide.delete(id);
+  level.levelSpecific.delete(id);
   for (const c of level.cellsOf.get(id) ?? []) level.cells.get(c)?.delete(id);
   level.cellsOf.delete(id);
 }
@@ -150,15 +175,25 @@ function noteType(state: BoundaryIndexState, el: BimElement): void {
 }
 
 /** An element's edge pieces on a level from its bounding row, whatever the lens (empty with no row or off the level). */
-function rowSegments(el: BimElement, elements: Elements, levelId: ElementId): BoundarySegment[] {
+function rowSegments(el: BimElement, elements: Elements, levelId: ElementId | null): BoundarySegment[] {
+  if (levelId === null) {
+    if (el.kind !== "wall") return [];
+    const own = lineLevelId(el, elements);
+    if (!own) return [];
+    levelId = own;
+  }
   const row = boundingElementRow(el.kind);
   if (!row) return [];
   return row.segments(el, elements, levelId).filter((s) => finite(s.start) && finite(s.end) && (s.start.x !== s.end.x || s.start.y !== s.end.y));
 }
 
-function place(state: BoundaryIndexState, level: LevelBoundary, levelId: ElementId, elements: Elements, el: BimElement): void {
+function place(state: BoundaryIndexState, level: LevelBoundary, levelId: ElementId | null, elements: Elements, el: BimElement): void {
   unplace(level, el.id);
   if (!boundingElementRow(el.kind) || !state.lens.admits(el, elements)) return;
+  if (levelId === null && el.kind !== "wall") {
+    level.levelSpecific.add(el.id);
+    return;
+  }
   const segs = rowSegments(el, elements, levelId);
   if (segs.length === 0) return;
   level.segs.set(el.id, segs);
@@ -180,10 +215,10 @@ function place(state: BoundaryIndexState, level: LevelBoundary, levelId: Element
   }
 }
 
-function levelFor(state: BoundaryIndexState, levelId: ElementId): LevelBoundary {
+function levelFor(state: BoundaryIndexState, levelId: ElementId | null): LevelBoundary {
   const held = state.levels.get(levelId);
   if (held) return held;
-  const level: LevelBoundary = { segs: new Map(), cells: new Map(), cellsOf: new Map(), wide: new Set(), extent: null };
+  const level: LevelBoundary = { segs: new Map(), cells: new Map(), cellsOf: new Map(), wide: new Set(), levelSpecific: new Set(), extent: null };
   state.levels.set(levelId, level);
   state.levelBuilds += 1;
   for (const el of recordsOfKinds(state.bound, state.kinds)) {
@@ -200,18 +235,8 @@ function segsBox(segs: readonly BoundarySegment[] | undefined): Box | null {
   return segs && segs.length > 0 ? boxOf(segs.flatMap((x) => [x.start, x.end])) : null;
 }
 
-function idsNear(level: LevelBoundary, box: Box): Set<ElementId> {
-  const out = new Set<ElementId>(level.wide);
-  const x0 = Math.floor((box.minX - NEIGHBOUR_MM) / BOUNDARY_GRID_MM);
-  const x1 = Math.floor((box.maxX + NEIGHBOUR_MM) / BOUNDARY_GRID_MM);
-  const y0 = Math.floor((box.minY - NEIGHBOUR_MM) / BOUNDARY_GRID_MM);
-  const y1 = Math.floor((box.maxY + NEIGHBOUR_MM) / BOUNDARY_GRID_MM);
-  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const id of level.cells.get(cellKey(x, y)) ?? []) out.add(id);
-  return out;
-}
-
 /** Where a changed element was or is on a level: its indexed pieces, else (it isn't in this lens) its row's pieces in that revision. */
-function placeBox(state: BoundaryIndexState, level: LevelBoundary, levelId: ElementId, elements: Elements, id: ElementId): Box | null {
+function placeBox(state: BoundaryIndexState, level: LevelBoundary, levelId: ElementId | null, elements: Elements, id: ElementId): Box | null {
   const held = segsBox(level.segs.get(id));
   if (held) return held;
   const el = elements[id];
@@ -236,7 +261,7 @@ function advance(state: BoundaryIndexState, to: Elements, changedIds: readonly s
         noteType(state, el);
         place(state, level, levelId, to, el);
       } else unplace(level, id);
-      for (const box of [before, placeBox(state, level, levelId, to, id)]) if (box) for (const n of idsNear(level, box)) near.add(n);
+      for (const box of [before, placeBox(state, level, levelId, to, id)]) if (box) for (const n of idsIn(level, cellRange(box, BOUNDARY_GRID_MM, NEIGHBOUR_MM))) near.add(n);
     }
     for (const id of near) {
       if (touched.has(id)) continue;
@@ -285,13 +310,7 @@ function byElementId(a: BoundarySegment, b: BoundarySegment): number {
 }
 
 function segmentsNear(level: LevelBoundary, box: Box): BoundarySegment[] {
-  const ids = new Set<ElementId>(level.wide);
-  const x0 = Math.floor(box.minX / BOUNDARY_GRID_MM);
-  const x1 = Math.floor(box.maxX / BOUNDARY_GRID_MM);
-  const y0 = Math.floor(box.minY / BOUNDARY_GRID_MM);
-  const y1 = Math.floor(box.maxY / BOUNDARY_GRID_MM);
-  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const id of level.cells.get(cellKey(x, y)) ?? []) ids.add(id);
-  return [...ids].flatMap((id) => level.segs.get(id) ?? []).sort(byElementId);
+  return [...idsIn(level, cellRange(box, BOUNDARY_GRID_MM))].flatMap((id) => level.segs.get(id) ?? []).sort(byElementId);
 }
 
 /** Every room-bounding segment on a level, by element id. */
@@ -305,9 +324,26 @@ export function boundarySegmentsNear(elements: Elements, levelId: ElementId, box
   return segmentsNear(levelFor(indexFor(elements), levelId), box);
 }
 
+/** The segments of every element built on a level that can bound a room, whether or not it is set to, whose cells meet `box`. */
+export function standingSegmentsNear(elements: Elements, levelId: ElementId, box: Box): BoundarySegment[] {
+  return segmentsNear(levelFor(indexFor(elements, STANDING_LENS), levelId), box);
+}
+
 /** The segments of every element rated of `ratingKind` (room-bounding or not) whose cells meet `box` on a level. */
 export function ratedSegmentsNearIn(elements: Elements, levelId: ElementId, box: Box, ratingKind: string): BoundarySegment[] {
   return segmentsNear(levelFor(indexFor(elements, ratedLens(ratingKind)), levelId), box);
+}
+
+/** A route's level is an elevation datum. Search one shared plan grid for
+ * rated walls on all storeys, then test their vertical spans at the crossing.
+ * Other bounding rows retain their level-specific segment contract. */
+export function ratedRouteSegmentsNear(elements: Elements, levelId: ElementId, box: Box, ratingKind: string): BoundarySegment[] {
+  const state = indexFor(elements, ratedLens(ratingKind));
+  const all = levelFor(state, null);
+  const walls = segmentsNear(all, box);
+  if (!all.levelSpecific.size) return walls;
+  const others = segmentsNear(levelFor(state, levelId), box).filter(seg => elements[seg.elementId]?.kind !== "wall");
+  return walls.concat(others);
 }
 
 /** Every segment on a level of the elements rated of `ratingKind` (room-bounding or not), by element id. */

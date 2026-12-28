@@ -54,6 +54,27 @@ function answerOf(promise: Promise<CommitOutcome>): { outcome: CommitOutcome | n
 }
 
 describe("SavedInMemoryCommitStore behind a sequencer", () => {
+  it.each([true, false])("settled waits for an edit submitted before the barrier (grouped: %s)", async (grouped) => {
+    const start = createDemoModel("site-1");
+    const host = await InMemoryBranchHost.start(start, {}, null, {}, undefined, grouped ? { save: async () => {} } : null);
+    const { sequencer } = host.main;
+    expect(sequencer.groupCommit()).toBe(grouped);
+    const gate = Promise.withResolvers<void>();
+    const sent = sequencer.submit(cfm("barrier-edit", start.revision, 500), {
+      recheck: async () => { await gate.promise; return null; },
+    });
+    // No event-loop turn between submit and settled. A grouped edit can
+    // still be awaiting its prior-outcome read outside the decision queue.
+    let returned = false;
+    const barrier = sequencer.settled().then(() => { returned = true; });
+    await settle();
+    expect(returned).toBe(false);
+    gate.resolve();
+    await barrier;
+    expect((await sequencer.head()).revision).toBe(start.revision + 1);
+    expect((await sent).status).toBe("committed");
+  });
+
   it("shows an edit at once and calls it durable only after the save lands", async () => {
     const held = heldSave();
     const start = createDemoModel("site-1");
@@ -184,7 +205,11 @@ describe("an in-memory host started with a save function", () => {
     await settle();
     expect(onMain.outcome).toMatchObject({ status: "committed" });
 
-    const branch = await host.registry.create({ baseModelId: "site-1", name: "Option B", baseRevision: start.revision + 1, createdBy: avery.id });
+    const creating = host.registry.create({ baseModelId: "site-1", name: "Option B", baseRevision: start.revision + 1, createdBy: avery.id });
+    await settle();
+    expect(await host.registry.list("site-1")).toHaveLength(0);
+    held.land();
+    const branch = await creating;
     const copy = await host.open(branch.modelId);
     if (!copy) throw new Error("copy not served");
     expect(copy.sequencer.groupCommit()).toBe(true);
@@ -207,7 +232,11 @@ describe("an in-memory host started with a save function", () => {
 
   it("drain waits for the saves of Main and of every open copy", async () => {
     const { host, held, start } = await startSaved();
-    const branch = await host.registry.create({ baseModelId: "site-1", name: "Option B", baseRevision: start.revision, createdBy: avery.id });
+    const creating = host.registry.create({ baseModelId: "site-1", name: "Option B", baseRevision: start.revision, createdBy: avery.id });
+    await settle();
+    expect(await host.registry.list("site-1")).toHaveLength(0);
+    held.land();
+    const branch = await creating;
     const copy = await host.open(branch.modelId);
     if (!copy) throw new Error("copy not served");
     const onMain = answerOf(host.main.sequencer.submit(cfm("k-main", start.revision, 500)));

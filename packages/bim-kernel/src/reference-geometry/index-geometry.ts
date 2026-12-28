@@ -1,5 +1,7 @@
+import { convexHullCcw } from "../geometry";
 import type { ElementId, Vec2 } from "../types";
 import type { BoundarySegment } from "../spaces/boundaries/rows";
+import { cellRange } from "../spaces/cell-range";
 import { linkedReferenceRules, type LinkedReferenceRule, type LinkedReferenceRules } from "./linked-reference-point";
 
 /**
@@ -19,9 +21,11 @@ export interface LinkedReferenceElement {
   readonly globalId: string;
   readonly name: string;
   readonly ifcClass: string;
+  /** What the host read it as (`ifcOccurrenceKind`): "roof" for a slab that is a roof. Absent: its class says. */
+  readonly kind?: string;
   /** [minX, minY, minZ, maxX, maxY, maxZ], model mm. */
   readonly box: readonly [number, number, number, number, number, number];
-  /** Plan convex hull, model mm, flat [x0, y0, x1, y1, …]. Absent: the box's footprint. */
+  /** Plan convex hull, model mm, flat [x0, y0, x1, y1, …]. Absent, or not all real numbers: the box's footprint. */
   readonly hull?: readonly number[];
 }
 
@@ -60,6 +64,8 @@ export interface ReferenceItem {
   readonly sourceLabel: string;
   readonly name: string;
   readonly ifcClass: string;
+  /** What the host read it as, when it said (`LinkedReferenceElement.kind`). */
+  readonly kind?: string;
   readonly rule: LinkedReferenceRule;
   readonly minZ: number;
   readonly maxZ: number;
@@ -108,34 +114,12 @@ export function parseLinkedElementKey(key: string): LinkedElementRef | null {
 
 const cellKey = (ix: number, iy: number): string => `${ix},${iy}`;
 
-function cross(o: Vec2, a: Vec2, b: Vec2): number {
-  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-}
-
-/** Counter-clockwise convex hull (monotone chain); duplicates dropped. */
-export function convexHullCcw(points: readonly Vec2[]): Vec2[] {
-  const pts = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
-  if (pts.length < 3) return pts;
-  const lower: Vec2[] = [];
-  for (const p of pts) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2] as Vec2, lower[lower.length - 1] as Vec2, p) <= 0) lower.pop();
-    lower.push(p);
-  }
-  const upper: Vec2[] = [];
-  for (let i = pts.length - 1; i >= 0; i--) {
-    const p = pts[i] as Vec2;
-    while (upper.length >= 2 && cross(upper[upper.length - 2] as Vec2, upper[upper.length - 1] as Vec2, p) <= 0) upper.pop();
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return [...lower, ...upper];
-}
+export { convexHullCcw } from "../geometry";
 
 function outlineOf(el: LinkedReferenceElement): Vec2[] {
   const [x0, y0, , x1, y1] = el.box;
   const pts: Vec2[] = [];
-  if (el.hull && el.hull.length >= 6) for (let i = 0; i + 1 < el.hull.length; i += 2) pts.push({ x: el.hull[i] as number, y: el.hull[i + 1] as number });
+  if (el.hull && el.hull.length >= 6 && el.hull.every(Number.isFinite)) for (let i = 0; i + 1 < el.hull.length; i += 2) pts.push({ x: el.hull[i] as number, y: el.hull[i + 1] as number });
   const hull = pts.length >= 3 ? convexHullCcw(pts) : [];
   return hull.length >= 3 ? hull : [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
 }
@@ -210,13 +194,10 @@ function cellsOf(outline: readonly Vec2[]): string[] | null {
     if (p.x > x1) x1 = p.x;
     if (p.y > y1) y1 = p.y;
   }
-  const cx0 = Math.floor(x0 / REFERENCE_GRID_MM);
-  const cx1 = Math.floor(x1 / REFERENCE_GRID_MM);
-  const cy0 = Math.floor(y0 / REFERENCE_GRID_MM);
-  const cy1 = Math.floor(y1 / REFERENCE_GRID_MM);
-  if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS) return null;
+  const cells = cellRange({ minX: x0, minY: y0, maxX: x1, maxY: y1 }, REFERENCE_GRID_MM);
+  if (cells.count > MAX_CELLS) return null;
   const out: string[] = [];
-  for (let x = cx0; x <= cx1; x++) for (let y = cy0; y <= cy1; y++) out.push(cellKey(x, y));
+  for (let x = cells.x0; x <= cells.x1; x++) for (let y = cells.y0; y <= cells.y1; y++) out.push(cellKey(x, y));
   return out;
 }
 
@@ -236,7 +217,8 @@ export function buildLinkedReferenceIndex(models: readonly LinkedReferenceModel[
   for (const model of models) {
     let count = 0;
     for (const el of model.elements) {
-      const rule = rules.rules[el.ifcClass.toUpperCase()];
+      // A slab that is a roof follows the rule for roofs. With none in force, its own class's.
+      const rule = (el.kind === "roof" ? rules.rules.IFCROOF : undefined) ?? rules.rules[el.ifcClass.toUpperCase()];
       if (!rule || !finiteBox(el.box)) continue;
       const outline = outlineOf(el);
       const item: ReferenceItem = {
@@ -246,6 +228,7 @@ export function buildLinkedReferenceIndex(models: readonly LinkedReferenceModel[
         sourceLabel: model.label,
         name: el.name,
         ifcClass: el.ifcClass.toUpperCase(),
+        ...(el.kind ? { kind: el.kind } : {}),
         rule,
         minZ: el.box[2],
         maxZ: el.box[5],
@@ -281,11 +264,8 @@ export function linkedReferenceItem(index: LinkedReferenceIndex, ref: LinkedElem
 export function linkedItemsNear(index: LinkedReferenceIndex, box: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number }, zMm: number | null): ReferenceItem[] {
   linkedReferenceStats.queries += 1;
   const seen = new Set<number>(index.wide);
-  const x0 = Math.floor(box.minX / REFERENCE_GRID_MM);
-  const x1 = Math.floor(box.maxX / REFERENCE_GRID_MM);
-  const y0 = Math.floor(box.minY / REFERENCE_GRID_MM);
-  const y1 = Math.floor(box.maxY / REFERENCE_GRID_MM);
-  if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS * 16) {
+  const { x0, x1, y0, y1, count } = cellRange(box, REFERENCE_GRID_MM);
+  if (count > MAX_CELLS * 16) {
     for (let i = 0; i < index.items.length; i++) seen.add(i);
   } else {
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) for (const i of index.cells.get(cellKey(x, y)) ?? []) seen.add(i);

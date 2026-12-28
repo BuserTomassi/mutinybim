@@ -439,7 +439,7 @@ describe("project library and placement", () => {
     const cutFirst = (m: AnyPartModel): AnyPartModel => {
       if (isSolidProgramModel(m)) {
         const third = m.features[2];
-        if (!third || !("operation" in third)) throw new Error("the example's third feature must be a body");
+        if (!third || !("operation" in third) || third.kind === "skin") throw new Error("the example's third feature must be a body");
         return { ...m, features: [{ ...third, operation: "cut" }, ...m.features.slice(0, 2)] };
       }
       const third = m.features[2];
@@ -527,6 +527,18 @@ describe("connectors that can't take a run (bug log #23)", () => {
     expect(connectorPlacementWarnings("5 ton", box, downflow, [curb, cabinet])).toEqual([]);
     // The example's openings sit at the curb's top (the cabinet's bottom face), facing down into the open curb.
     expect(partConnectorWarnings(exampleRooftopUnit())).toEqual([]);
+  });
+
+  it("checks an offset horizontal cylinder against its round wall and end caps", () => {
+    const barrel = { min: [-800, 100, 50], max: [400, 300, 250], cylinderAxis: "x" as const };
+    const check = (position: number[], direction: number[]) =>
+      connectorPlacementWarnings("Drum", barrel, [{ label: "Water", position, direction }], [barrel]);
+    expect(check([0, 260, 230], [0, 0.6, 0.8])).toEqual([]);
+    expect(check([0, 260, 230], [0, -0.6, -0.8])[0]).toMatch(/faces into/);
+    expect(check([0, 230, 190], [0, 0.6, 0.8])[0]).toMatch(/inside.*1.97 in/);
+    expect(check([0, 295, 245], [0, 1, 1])[0]).toMatch(/off the part/);
+    expect(check([400, 200, 150], [1, 0, 0])).toEqual([]);
+    expect(check([-800, 200, 150], [1, 0, 0])[0]).toMatch(/faces into/);
   });
 
   it("flags a connector inside the cabinet, facing out or in, with how deep it is", () => {

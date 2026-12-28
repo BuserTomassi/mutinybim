@@ -1,4 +1,5 @@
 import { add, scale, sub, unit } from "./geometry";
+import { QUERY_READ, storyReadKey, type StoryRead } from "./story-reads";
 import { networkOf } from "./network";
 import { connectorEndsTable, endsKeptAsStored } from "./kinds/ends";
 import { kindAnchorOf } from "./kinds/anchor";
@@ -11,6 +12,7 @@ import type {
   ConnectorRef,
   ElementId,
   ModelState,
+  Opening,
   Vec2,
   Wall,
 } from "./types";
@@ -21,7 +23,8 @@ import type {
  * the commit must re-verify; callers never supply it.
  */
 export class TrackedReader {
-  private readonly reads = new Map<ElementId, number>();
+  readonly resolvedStoreys: StoryRead[] = [];
+  private readonly reads = new Map<string, number>();
 
   constructor(readonly model: ModelState) {}
 
@@ -36,6 +39,15 @@ export class TrackedReader {
     const el = this.model.elements[id];
     if (el) this.reads.set(id, el.version);
     return el;
+  }
+
+  /** Track the record and, when inferred, the query that selected it. */
+  trackPlacementRead(id: ElementId, span?: Omit<StoryRead, "topId">): void {
+    const top = this.find(id);
+    if (!span) return;
+    this.resolvedStoreys.push({ ...span, topId: id });
+    const base = this.model.elements[span.baseId];
+    if (span.inferred && base?.kind === "level" && top?.kind === "level") this.reads.set(storyReadKey(this.model, base.elevationMm, top), QUERY_READ);
   }
 
   connectionsOf(id: ElementId): readonly Connection[] {
@@ -155,9 +167,21 @@ export function anchorOf(el: BimElement): Vec2 | null {
 const kernelRowOf = kernelKindRow;
 const addOnAnchorOf = kindAnchorOf;
 
-/** World position of an opening's centre given its host wall and offset. */
-export function openingPosition(host: Wall, offset: number): Vec2 {
-  return add(host.start, scale(unit(sub(host.end, host.start)), offset));
+/** The fill can stand away from its wall's axis. The void always cuts the wall. */
+export const OPENING_FILL_OFFSET_KEY = "opening.fill_offset_mm";
+
+/** Signed distance to the left of the host axis. A measured zero is distinct from an unspecified fill. */
+export function openingFillOffsetMm(el: Pick<Opening, "values">): number | null {
+  const across = el.values?.[OPENING_FILL_OFFSET_KEY];
+  return typeof across === "number" && Number.isFinite(across) ? across : null;
+}
+
+/** Without a fill this returns the point on the wall axis, as used for the cut. */
+export function openingPosition(host: Wall, offset: number, fill?: Pick<Opening, "values">): Vec2 {
+  const u = unit(sub(host.end, host.start));
+  const at = add(host.start, scale(u, offset));
+  const across = fill ? openingFillOffsetMm(fill) : 0;
+  return across ? { x: at.x - u.y * across, y: at.y + u.x * across } : at;
 }
 
 export function wallLength(wall: Wall): number {

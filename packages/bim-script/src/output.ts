@@ -1,6 +1,10 @@
 import { z } from "zod";
-import { MAX_EDIT_BATCH_STEPS, SHEET_SETS_NOT_BUILT, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, isSheetSetCommand, localRuleElementId, partTypeDefinitionSchema, type EditBatchCommand, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { jsonBytes } from "./json-bytes";
+import { scriptPullCommentSchema, type ScriptPullComment } from "./pull-requests";
+import { type SiteZoneFeature, SITE_ZONE_KINDS, MAX_SITE_ZONE_FEATURES, MAX_SITE_ZONE_VERTICES, MAX_BCF_TOPICS, MAX_METRICS, type MetricSet, MAX_EDIT_BATCH_STEPS, mergeResolutionInputSchema, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema, MAX_ELEMENT_IDS_PER_EDIT, SHEET_SETS_NOT_BUILT, type BranchBase, type Changeset, type Command, type CommandContext, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, isSheetSetCommand, localRuleElementId, partTypeDefinitionSchema, type EditBatchCommand, type ParamValue, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
+import { presentationRenderSchema, renderExportIssue, type PresentationRenderJob } from "./render-job";
+import { MAX_EXPORT_RECORD_EVIDENCE_IDS } from "@permitzip/bim-kernel/formats";
 
 /**
  * What a script produces (SCRIPTING-PROPOSAL §5.1): ordinary `batch_edits`
@@ -29,7 +33,11 @@ export interface ScriptRenderRequest {
   readonly kind: "sheet" | "view";
   readonly targetId: string;
   readonly label: string;
-  /** Optional crop region in paper millimetres from the top-left corner (sheets and views alike). */
+  /**
+   * Optional crop of the image in PAPER millimetres from the top-left corner of
+   * the printed page (a sheet) or of the view's own frame (a view) — not model
+   * millimetres. A first render answers with its `region_mm` (the whole page).
+   */
   readonly regionMm?: { readonly min: { readonly x: number; readonly y: number }; readonly max: { readonly x: number; readonly y: number } };
   /** View renders: a crop in model millimetres (plan x/y, optional z), placed on the view's paper by the host. */
   readonly modelRegionMm?: { readonly min: { readonly x: number; readonly y: number; readonly z?: number }; readonly max: { readonly x: number; readonly y: number; readonly z?: number } };
@@ -45,8 +53,45 @@ export interface ScriptRenderRequest {
   readonly monochromeSheet?: boolean;
   /** Element or markup ids to outline with a focus frame on the rendered image. */
   readonly highlightIds?: readonly string[];
+  /** Draw the linked models (an architect's IFC) as halftone context in saved 3D views, as each view's linked-model display allows (default true; the host must hold the linked models). */
+  readonly linkedModels?: boolean;
   readonly dpi?: number;
   readonly maxPx?: number;
+}
+
+/** One point of a layout point file: a name, a code (`grid`, `wall`, `sleeve`, `anchor`...) and its model position in millimetres. */
+export interface ScriptLayoutPoint {
+  readonly name: string;
+  readonly code: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+const metricSetShape = z.looseObject({ id: z.string().min(1).max(64), metrics: z.array(z.looseObject({ id: z.string(), read: z.string() })).min(1).max(MAX_METRICS) });
+
+/** At most this many topics in one BCF file (the kernel's `MAX_BCF_TOPICS`). */
+export const MAX_SCRIPT_BCF_TOPICS = MAX_BCF_TOPICS;
+
+/** At most this many points in one layout point file. */
+export const MAX_SCRIPT_LAYOUT_POINTS = 5000;
+
+/** One site safety zone of a `site-zones-geojson` file (`civil.safetyZones`): outlines in model millimetres, floor range as project elevations in mm. */
+export type ScriptSiteZone = SiteZoneFeature;
+
+/** At most this many zones in one site zone file. */
+export const MAX_SCRIPT_SITE_ZONES = MAX_SITE_ZONE_FEATURES;
+
+/** A plain copy of a zone with only the fields a zone file reads. */
+export function scriptSiteZoneCopy(z: ScriptSiteZone): ScriptSiteZone {
+  return {
+    id: z.id, name: z.name, kind: z.kind, levelId: z.levelId, levelName: z.levelName,
+    polygons: z.polygons.map((ring) => ring.map((p) => ({ x: p.x, y: p.y }))),
+    bottomMm: z.bottomMm, topMm: z.topMm,
+    ...(z.window ? { window: { ...(z.window.from !== undefined ? { from: z.window.from } : {}), ...(z.window.to !== undefined ? { to: z.window.to } : {}) } } : {}),
+    ...(z.stage ? { stage: { id: z.stage.id, name: z.stage.name } } : {}),
+    sourceIds: [...z.sourceIds],
+  };
 }
 
 /** One 3D, CAD, or file export a script asks the host to run through `EXPORT_TARGET_POINT` (`ctx.export` / `documents.exportModel`). */
@@ -58,9 +103,16 @@ export interface ScriptExportRequest {
     | { readonly kind: "level"; readonly levelId: string }
     | { readonly kind: "elements"; readonly ids: readonly string[] }
     | { readonly kind: "view"; readonly viewId: string }
-    | { readonly kind: "sheet"; readonly sheetId: string };
+    | { readonly kind: "sheet"; readonly sheetId: string }
+    | { readonly kind: "sheets"; readonly sheetIds: readonly string[] };
   readonly label: string;
   readonly fileName?: string;
+  /** For full saved IFC exports, ask for exact native-record emission by ID. */
+  readonly recordEvidenceIds?: readonly string[];
+  /** IFC only. IFC4 requires the whole model and a supported coordination profile. Defaults to IFC4X3_ADD2. */
+  readonly schema?: "IFC4" | "IFC4X3_ADD2";
+  /** IFC only, the whole model in IFC4X3_ADD2: also write the construction stages as a work schedule (tasks, dates, links and assigned elements). `metadata.counts` gains `tasks`, `milestones`, `taskSequences` and `taskAssignments`. */
+  readonly include4d?: boolean;
   /** Geometry detail level for 3D mesh/CAD exports (default `"fine"` for mesh, `"medium"` for CAD). */
   readonly detail?: "fine" | "medium" | "coarse";
   /** Center horizontal bounds at `(0, 0)` with base at `z = 0` (defaults to true for single-element/part-type exports). */
@@ -69,10 +121,30 @@ export interface ScriptExportRequest {
   readonly unit?: "m" | "mm" | "in" | "ft";
   /** Up-axis for OBJ exports (`"y"` default, or `"z"`). */
   readonly upAxis?: "y" | "z";
-  /** AutoCAD release version for DWG/DXF exports (`"AC1015"` R2000 | `"AC1018"` R2004 default | `"AC1024"` R2010 | `"AC1032"` R2018). */
+  /** File version for DWG/DXF exports (`"AC1015"` R2000 | `"AC1018"` R2004 default | `"AC1024"` R2010 | `"AC1032"` R2018). */
   readonly version?: "AC1015" | "AC1018" | "AC1024" | "AC1032";
   /** CAD export mode for model/level/elements scopes: `"3d"` (default) or `"2d"` (flat XY plan projection). */
   readonly mode?: "3d" | "2d";
+  /** Package a DWG or DXF sheet or view with its embedded pictures and PDF pages. Defaults to R2018. Extract together before opening. */
+  readonly zip?: boolean;
+  /** Fraction used for ideal-loads dehumidification in an epJSON export. */
+  readonly indoorRelativeHumidity?: number;
+  /** The points of a `layout-points-csv` file, model millimetres (`documents.layoutPoints`). */
+  readonly points?: readonly ScriptLayoutPoint[];
+  /** Coordinate column order of a `layout-points-csv` file (default `"northing_easting"`). */
+  readonly columns?: "northing_easting" | "easting_northing";
+  /** The zones of a `site-zones-geojson` file (`civil.safetyZones`). */
+  readonly zones?: readonly ScriptSiteZone[];
+  /** The questions a `bcf` file writes as topics, by id or number (`documents.exportModel` format `"bcf"`). Absent: every question. */
+  readonly questions?: readonly string[];
+  /** The metric set a `metrics-json` file computes on the saved revision (`documents.exportModel` format `"metrics-json"`, `documents.metricsPackage`). */
+  readonly metrics?: MetricSet;
+  /**
+   * A presentation render instead of a model file (`target` `"still"` or `"flythrough"`):
+   * the host path traces the saved revision in a render job (`rendering.renderStill`,
+   * `rendering.renderFlythrough`). Scope is the model or a saved 3D view.
+   */
+  readonly render?: PresentationRenderJob;
 }
 
 /** At most this many reports per run. */
@@ -85,6 +157,42 @@ export const MAX_SCRIPT_RENDERS = 6;
 export const MAX_MARKUP_CROP_IDS = 5000;
 /** At most this many file exports requested per run. */
 export const MAX_SCRIPT_EXPORTS = 6;
+/** Bound the combined page work across all PDF files in a run. */
+export const MAX_SCRIPT_PDF_SHEETS = 32;
+
+/** A ZIP can include original images. Only an explicit boolean may opt in. */
+export function cadZipIssue({ zip, target, scope, render }: Pick<ScriptExportRequest, "target" | "scope" | "render"> & { readonly zip?: unknown }) {
+  if (zip === undefined || zip === false) return null;
+  if (zip !== true) return { kind: "invalid_zip_flag", message: "Use true or false for zip." } as const;
+  if (render || (target !== "dwg" && target !== "dxf") || (scope.kind !== "sheet" && scope.kind !== "view")) {
+    return { kind: "unsupported_zip_scope", message: "Use zip with a DWG or DXF sheet or view." } as const;
+  }
+  return null;
+}
+
+/** Ordinary sheets and the PDF pages of CAD drawings share the same printer. */
+export function printLimitIssue(pages: number) {
+  return pages > MAX_SCRIPT_PDF_SHEETS
+    ? { kind: "pdf_page_limit", pages, limit: MAX_SCRIPT_PDF_SHEETS, message: `Print at most ${MAX_SCRIPT_PDF_SHEETS} PDF sheets per run, including CAD references. Split the set across runs.` } as const
+    : null;
+}
+
+export function pdfExportIssue(requests: readonly Pick<ScriptExportRequest, "target" | "scope">[], companionPages = 0): string | null {
+  let total = companionPages;
+  for (const { target, scope } of requests) {
+    if (scope.kind === "sheets") {
+      if (target !== "pdf") return "A sheet set requires PDF format.";
+      const ids = scope.sheetIds;
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id.trim())) {
+        return "Choose at least one sheet and remove blank sheet references.";
+      }
+      if (new Set(ids).size !== ids.length) return "Choose each sheet only once in a PDF set.";
+      total += ids.length;
+    } else if (target === "pdf" && scope.kind === "sheet") total++;
+  }
+  return printLimitIssue(total)?.message ?? null;
+}
+
 /** At most this many host-executed external simulation / analysis requests in one script output. */
 export const MAX_SCRIPT_ANALYSES = 8;
 
@@ -137,14 +245,33 @@ export interface ScriptBranchRebaseResolution {
   readonly value?: unknown;
 }
 
+export type ScriptBranchMergeIntoResolution = ScriptBranchRebaseResolution | { readonly choose: "ours"; readonly elementIds: readonly string[] };
+
 /** A hosted branch lifecycle action requested by a script (`branches.create`, `branches.checkout`, `branches.proposeMerge`, `branches.rebaseFromMain`, `branches.close`). */
 export type ScriptBranchAction =
-  | { readonly action: "create"; readonly name: string; readonly fromRevision?: number }
+  | ScriptPullComment
+  /** `from` (#1339): the branch to start from (id or exact name), or "main"; absent: the thread's current branch (Main when on Main). */
+  | { readonly action: "create"; readonly name: string; readonly fromRevision?: number; readonly from?: string }
   | { readonly action: "checkout"; readonly target: string }
   | { readonly action: "propose_merge"; readonly summary?: string }
   | { readonly action: "rebase_from_main"; readonly summary?: string; readonly resolutions?: readonly ScriptBranchRebaseResolution[] }
   /** Close a branch (by id, composite `<model>~<id>` or exact name): it keeps its history and becomes read-only. Never a delete. */
-  | { readonly action: "close"; readonly target: string; readonly reason?: string };
+  | { readonly action: "close"; readonly target: string; readonly reason?: string }
+  /** #1339: pull the parent's (or Main's) latest changes into the current branch. `onto` absent: the parent. */
+  | { readonly action: "rebase"; readonly onto?: "parent" | "main"; readonly summary?: string; readonly resolutions?: readonly ScriptBranchRebaseResolution[] }
+  /**
+   * #1339: merge branch `source` (absent: the current branch) into branch `target` (ids or exact names). Never Main:
+   * Main only changes through `branches.proposeMerge`. `ours` = target, `theirs` = source. Approval is required unless Main's owner allows unattended work on development branches.
+   */
+  | {
+      readonly action: "merge_into";
+      readonly source?: string;
+      readonly target: string;
+      readonly summary?: string;
+      readonly resolutions?: readonly ScriptBranchMergeIntoResolution[];
+      readonly includeIds?: readonly string[];
+      readonly closeSource?: boolean;
+    };
 
 export type ScriptOutput =
   | {
@@ -199,6 +326,7 @@ const renderRequestSchema = z
     includeResolvedMarkups: z.boolean().optional(),
     monochromeSheet: z.boolean().optional(),
     highlightIds: z.array(z.string().min(1).max(200)).max(50).optional(),
+    linkedModels: z.boolean().optional(),
     dpi: z.number().min(20).max(400).optional(),
     maxPx: z.number().int().min(200).max(2400).optional(),
   })
@@ -206,27 +334,88 @@ const renderRequestSchema = z
 const rendersSchema = z.array(renderRequestSchema).max(MAX_SCRIPT_RENDERS).optional();
 
 const exportScopeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("sheets"), sheetIds: z.array(z.string().min(1).max(200).refine(id => id.trim().length > 0)).min(1).max(MAX_SCRIPT_PDF_SHEETS) }).strict(),
   z.object({ kind: z.literal("model") }).strict(),
   z.object({ kind: z.literal("level"), levelId: z.string().min(1).max(200) }).strict(),
   z.object({ kind: z.literal("elements"), ids: z.array(z.string().min(1).max(200)).min(1).max(500) }).strict(),
   z.object({ kind: z.literal("view"), viewId: z.string().min(1).max(200) }).strict(),
   z.object({ kind: z.literal("sheet"), sheetId: z.string().min(1).max(200) }).strict(),
 ]);
+export const RECORD_EVIDENCE_SCOPE_ERROR = "Record evidence applies only to a full IFC export or an IFC element selection.";
+export function acceptsRecordEvidence(target: string, scope: string): boolean {
+  return target === "ifc" && (scope === "model" || scope === "elements");
+}
+export const WORK_SCHEDULE_SCOPE_ERROR = "include4d writes the construction stages into a whole-model IFC4X3_ADD2 export only.";
+/** The construction stages go out as an IFC work schedule in a whole-model IFC 4.3 export only (#2306). */
+export function acceptsWorkSchedule(target: string, scope: string, schema?: string): boolean {
+  return target === "ifc" && scope === "model" && schema !== "IFC4";
+}
+
 const exportRequestSchema = z
   .object({
     target: z.string().trim().min(1).max(80),
     scope: exportScopeSchema,
     label: z.string().trim().min(1).max(160),
     fileName: z.string().trim().min(1).max(160).optional(),
+    schema: z.enum(["IFC4", "IFC4X3_ADD2"]).optional(),
+    include4d: z.boolean().optional(),
+    recordEvidenceIds: z.array(z.string().min(1).max(200).refine((id) => id.trim() === id)).min(1).max(MAX_EXPORT_RECORD_EVIDENCE_IDS).optional(),
     detail: z.enum(["fine", "medium", "coarse"]).optional(),
     centerAtOrigin: z.boolean().optional(),
     unit: z.enum(["m", "mm", "in", "ft"]).optional(),
     upAxis: z.enum(["y", "z"]).optional(),
     version: z.enum(["AC1015", "AC1018", "AC1024", "AC1032"]).optional(),
     mode: z.enum(["3d", "2d"]).optional(),
+    zip: z.boolean().optional(),
+    indoorRelativeHumidity: z.number().gt(0).lt(1).optional(),
+    points: z.array(z.object({
+      name: z.string().min(1).max(40),
+      code: z.string().min(1).max(16),
+      x: z.number().finite(),
+      y: z.number().finite(),
+      z: z.number().finite(),
+    }).strict()).min(1).max(MAX_SCRIPT_LAYOUT_POINTS).optional(),
+    columns: z.enum(["northing_easting", "easting_northing"]).optional(),
+    zones: z.array(z.object({
+      id: z.string().min(1).max(200),
+      name: z.string().min(1).max(120),
+      kind: z.enum(SITE_ZONE_KINDS),
+      levelId: z.string().min(1).max(200),
+      levelName: z.string().max(200),
+      polygons: z.array(z.array(z.object({ x: z.number().finite(), y: z.number().finite() }).strict()).min(3).max(MAX_SITE_ZONE_VERTICES)).min(1).max(500),
+      bottomMm: z.number().finite(),
+      topMm: z.number().finite().nullable(),
+      window: z.object({ from: z.string().max(40).optional(), to: z.string().max(40).optional() }).strict().optional(),
+      stage: z.object({ id: z.string().min(1).max(200), name: z.string().max(200) }).strict().optional(),
+      sourceIds: z.array(z.string().min(1).max(200)).min(1).max(500),
+    }).strict()).min(1).max(MAX_SCRIPT_SITE_ZONES).optional(),
+    questions: z.array(z.string().trim().min(1).max(200)).min(1).max(MAX_SCRIPT_BCF_TOPICS).optional(),
+    // Checked in full by metricSetProblem where the add-ons are in force; here only its outer shape and size.
+    metrics: z.custom<MetricSet>((v) => metricSetShape.safeParse(v).success, "Give the metric set as { id, metrics: [{ id, read, ... }] }").optional(),
+    render: presentationRenderSchema.optional(),
   })
-  .strict();
-const exportsSchema = z.array(exportRequestSchema).max(MAX_SCRIPT_EXPORTS).optional();
+  .strict()
+  .refine((r) => r.schema === undefined || (r.target === "ifc" && (r.schema !== "IFC4" || r.scope.kind === "model")), {
+    message: "schema is for IFC exports only. IFC4 requires the whole model.", path: ["schema"],
+  })
+  .refine((r) => r.recordEvidenceIds === undefined || acceptsRecordEvidence(r.target, r.scope.kind), {
+    message: RECORD_EVIDENCE_SCOPE_ERROR, path: ["recordEvidenceIds"],
+  })
+  .refine((r) => r.include4d !== true || acceptsWorkSchedule(r.target, r.scope.kind, r.schema), {
+    message: WORK_SCHEDULE_SCOPE_ERROR, path: ["include4d"],
+  });
+const exportsSchema = z.array(exportRequestSchema).max(MAX_SCRIPT_EXPORTS).superRefine((requests, ctx) => {
+  const issue = pdfExportIssue(requests);
+  if (issue) ctx.addIssue({ code: "custom", message: issue });
+  let count = 0;
+  requests.forEach((request, index) => {
+    const zipIssue = cadZipIssue(request);
+    if (zipIssue) ctx.addIssue({ code: "custom", path: [index, "zip"], message: zipIssue.message });
+    const message = renderExportIssue(request, count);
+    if (message) ctx.addIssue({ code: "custom", path: [index, "render"], message });
+    if (request.render) count++;
+  });
+}).optional();
 
 const impactFields = z
   .object({
@@ -288,24 +477,37 @@ const branchSummaryText = z
   .refine((v) => !hasControlChars(v), "must not contain control characters")
   .optional();
 
-export const scriptBranchRebaseResolutionSchema = z
-  .object({
-    elementId: z.string().min(1).max(200),
-    field: z.string().min(1).max(200).optional(),
-    choose: z.enum(["ours", "theirs", "custom"]),
-    value: z.unknown().optional(),
-  })
-  .strict();
+export const scriptBranchRebaseResolutionSchema = mergeResolutionInputSchema;
 
 export const scriptBranchActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("create"), name: branchLabelText, fromRevision: z.number().int().min(0).optional() }).strict(),
+  scriptPullCommentSchema,
+  z.object({ action: z.literal("create"), name: branchLabelText, fromRevision: z.number().int().min(0).optional(), from: branchLabelText.optional() }).strict(),
   z.object({ action: z.literal("checkout"), target: branchLabelText }).strict(),
   z.object({ action: z.literal("propose_merge"), summary: branchSummaryText }).strict(),
   z
     .object({
       action: z.literal("rebase_from_main"),
       summary: branchSummaryText,
-      resolutions: z.array(scriptBranchRebaseResolutionSchema).max(500).optional(),
+      resolutions: mergeResolutionsInputSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("rebase"),
+      onto: z.enum(["parent", "main"]).optional(),
+      summary: branchSummaryText,
+      resolutions: mergeResolutionsInputSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("merge_into"),
+      source: branchLabelText.optional(),
+      target: branchLabelText.refine((v) => v.toLowerCase() !== "main", "Main only changes through branches.proposeMerge; name a branch"),
+      summary: branchSummaryText,
+      resolutions: mergeIntoResolutionsInputSchema.optional(),
+      includeIds: mergeIncludeIdsSchema.optional(),
+      closeSource: z.boolean().optional(),
     })
     .strict(),
   z
@@ -386,6 +588,48 @@ export function stepRefusal(step: { readonly type: string }): string | null {
   return null;
 }
 
+/** The kernel's bare `undo` a script's one-step undo batch lands as, or null for any other batch (#1335). */
+export function undoOfBatch(batch: { readonly commands: readonly { readonly type: string }[] }): { readonly type: "undo"; readonly revision: number } | null {
+  const [only] = batch.commands;
+  if (batch.commands.length !== 1 || only?.type !== "undo") return null;
+  const revision = (only as { readonly revision?: unknown }).revision;
+  return typeof revision === "number" ? { type: "undo", revision } : null;
+}
+
+/** The kernel's bare `discard_branch_changes` a script's one-step discard batch lands as, or null for any other batch (#1335). */
+export function discardOfBatch(batch: { readonly commands: readonly { readonly type: string }[] }): { readonly type: "discard_branch_changes"; readonly ids: readonly string[]; readonly reason?: string } | null {
+  const [only] = batch.commands;
+  if (batch.commands.length !== 1 || only?.type !== "discard_branch_changes") return null;
+  const { ids, reason } = only as { readonly ids?: unknown; readonly reason?: unknown };
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return null;
+  return { type: "discard_branch_changes", ids: ids as string[], ...(typeof reason === "string" ? { reason } : {}) };
+}
+
+/** The bare command a script's one-step undo or discard batch lands as (the kernel batches neither), or null. */
+export function bareOfBatch(batch: { readonly commands: readonly { readonly type: string }[] }): Command | null {
+  return (undoOfBatch(batch) ?? discardOfBatch(batch)) as Command | null;
+}
+
+/** What the host read for a batch that lands bare: the history an undo is decided on, Main's base a discard is decided on. */
+export interface LandingReads {
+  readonly undo?: { readonly actorId: string; readonly history: readonly Changeset[] } | { readonly refused: string };
+  readonly branchBase?: BranchBase;
+}
+
+/**
+ * The command a script batch is decided and landed as, and its context: a
+ * one-step undo or discard batch is the kernel's bare command (the kernel
+ * never batches either), decided on what the host read for it (`reads`);
+ * every other batch as it is, in `base`. The server decides it again on its own reads.
+ */
+export function landingOf<C extends CommandContext>(batch: EditBatch, base: C, reads: LandingReads = {}): { readonly command: Command; readonly context: CommandContext } {
+  const undo = undoOfBatch(batch);
+  if (undo) return { command: undo, context: reads.undo && "history" in reads.undo ? { ...base, history: reads.undo.history, actorId: reads.undo.actorId } : base };
+  const discard = discardOfBatch(batch);
+  if (discard) return { command: discard as Command, context: reads.branchBase ? { ...base, branchBase: reads.branchBase } : base };
+  return { command: batch, context: base };
+}
+
 /** Steps as `batch_edits` of at most 500 (the kernel's limit), labelled "label (part i of n)" when there are several. */
 export function chunkEdits(label: string, steps: readonly EditStep[]): EditBatch[] {
   const n = Math.ceil(steps.length / MAX_EDIT_BATCH_STEPS);
@@ -396,6 +640,21 @@ export function chunkEdits(label: string, steps: readonly EditStep[]): EditBatch
     out.push({ type: "batch_edits", label: `${label.slice(0, 160 - part.length)}${part}`, commands });
   }
   return out;
+}
+
+/** Element ids in runs of at most `MAX_ELEMENT_IDS_PER_EDIT` (the kernel's limit on one element edit), in order. */
+export function chunkElementIds<T>(ids: readonly T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < ids.length; i += MAX_ELEMENT_IDS_PER_EDIT) out.push(ids.slice(i, i + MAX_ELEMENT_IDS_PER_EDIT));
+  return out;
+}
+
+/** One `set_element_values` per run of `chunkElementIds`, so a kit helper takes any number of ids; the output batches them under one approval. */
+export function editElementValues(ctx: { edit(command: Command): void }, elementIds: readonly string[], values: Readonly<Record<string, ParamValue | null>>): void {
+  // Send an empty selection through the normal kernel check too. Silently
+  // skipping it would let the script's other edits through on their own.
+  const chunks = elementIds.length === 0 ? [[]] : chunkElementIds(elementIds);
+  for (const chunk of chunks) ctx.edit({ type: "set_element_values", elementIds: chunk, values: { ...values } } as Command);
 }
 
 /**
@@ -467,7 +726,4 @@ function checkedReport(report: readonly { readonly label: string; readonly value
   return out;
 }
 
-/** The UTF-8 size of a value's JSON. */
-export function jsonBytes(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value) ?? "").length;
-}
+export { jsonBytes };

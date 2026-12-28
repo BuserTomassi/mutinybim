@@ -110,7 +110,7 @@ export function usePublicationReview({ access, fallback, onComparison }: Props) 
         }
         if (!previous) setState(next)
         previous = snapshot
-        if ('choice' in next || ('choices' in next && next.choices.length)) timer = setTimeout(refresh, 15_000)
+        if ('choice' in next || ('choices' in next && next.choices.length)) timer = setTimeout(() => void refresh(), 15_000)
       } catch {
         if (!controller.signal.aborted && !submitting.current) setState({ error: denied })
       } finally {
@@ -200,7 +200,7 @@ export function usePublicationReview({ access, fallback, onComparison }: Props) 
         </Button>
         <p>Inspect Before and After, then return here to confirm these changes and recipient firms.</p>
       </div>}
-      <SharedSheet detail={state.detail} title={state.choice.title} invalidate={() => setState({ error: denied })} />
+      <SharedSheet detail={state.detail} title={state.choice.title} />
       <div className="grid gap-1">
         <h4 className="font-semibold">Recipient firms</h4>
         <ul className="grid gap-1">

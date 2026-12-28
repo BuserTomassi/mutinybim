@@ -1,6 +1,7 @@
 export * from "./adapters";
 export * from "./codes";
 export * from "./dimension";
+export * from "./duration-text";
 export * from "./errors";
 export * from "./format";
 export * from "./kinds";
@@ -10,6 +11,8 @@ export * from "./parse";
 export * from "./profiles";
 export * from "./quantity";
 export * from "./survey";
+export * from "./systems";
 export * from "./types";
 export * from "./units";
+export { pointForComma, readsBothWays } from "./decimal-comma";
 export { numberIn } from "./number-in";

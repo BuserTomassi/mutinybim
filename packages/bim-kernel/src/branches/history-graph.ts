@@ -3,7 +3,7 @@
  *
  * Unifies `Changeset` history, `BranchRef` / working copies, and `SavedVersion`
  * checkpoints into one deterministic, host-independent Git-style DAG layout:
- *   - Lane 0 is always `main`.
+ *   - Lane 0 is the base history (Main or the active branch’s parent).
  *   - Lanes 1..N are open/closed working copies sorted by recency & name.
  *   - Every node carries its `(laneIndex, rowIndex)`, commit metadata,
  *     attached branch tips, saved version tags, and fork/head markers.
@@ -27,8 +27,10 @@ export interface HistoryCommitSummary {
   readonly changedIds: readonly string[];
   readonly rebased: boolean;
   readonly synthetic?: boolean;
-  /** Source branch id when this Main commit landed a branch merge (`merge_branch_part`). */
+  /** Source branch id when this commit landed a branch merge (`merge_branch_part`), on Main or on another branch (#1339). */
   readonly mergedFromBranchId?: string;
+  /** The source branch's head when this part was merged. */
+  readonly mergedFromRevision?: number;
   /** Discipline landed by a partial or full branch merge commit, when recorded. */
   readonly mergedDiscipline?: string;
   /** All disciplines landed atomically when a merge commit combined a strongly-connected group. */
@@ -47,6 +49,8 @@ export interface HistoryLane {
   readonly aheadCount: number;
   readonly behindCount: number;
   readonly isMain: boolean;
+  /** The lane this branch forked from (#1339): `"main"`, or a parent branch's id. */
+  readonly parentLineageId?: string;
   readonly createdBy?: string;
   readonly createdAt?: string;
 }
@@ -67,7 +71,7 @@ export interface HistoryGraphNode {
   readonly isForkPoint: boolean;
   /** True when this node is the live head of the active session's lineage. */
   readonly isActiveHead: boolean;
-  /** True when this node landed a full or partial branch merge into Main. */
+  /** True when this node landed a full or partial merge from another branch. */
   readonly isMergeCommit?: boolean;
 }
 
@@ -100,6 +104,10 @@ export interface BuildHistoryGraphInput {
   readonly branchCommits: Readonly<Record<string, readonly HistoryCommitSummary[]>>;
   readonly versions: readonly SavedVersion[];
   readonly activeLineageId?: string;
+  /** The sync session serves the current branch's immediate parent as its base history. */
+  readonly rootBranch?: Pick<BranchRef, "branchId" | "name">;
+  /** Labels outside this page preserve parent identity without adding hidden lanes. */
+  readonly branchLabels?: ReadonlyMap<string, string>;
 }
 
 const LANE_COLORS = [
@@ -113,11 +121,11 @@ const LANE_COLORS = [
 ] as const;
 
 function laneColor(index: number): string {
-  return LANE_COLORS[index % LANE_COLORS.length]!;
+  return LANE_COLORS[index % LANE_COLORS.length] ?? LANE_COLORS[0];
 }
 
 /** Human-readable one-line summary of a kernel `Changeset` without building-discipline coupling. */
-export function summarizeChangeset(cs: Changeset, lineageId: string): HistoryCommitSummary {
+export function summarizeChangeset(cs: Changeset, lineageId: string, readableSources?: ReadonlySet<string>): HistoryCommitSummary {
   const touchedSet = new Set<string>();
   for (const el of cs.elements) touchedSet.add(el.id);
   for (const id of cs.removedIds ?? []) touchedSet.add(id);
@@ -125,13 +133,22 @@ export function summarizeChangeset(cs: Changeset, lineageId: string): HistoryCom
 
   const cmd = cs.command as Record<string, unknown>;
   const cmdType = typeof cmd.type === "string" ? cmd.type : "edit";
-  const summary = formatCommandSummary(cmdType, cmd, cs);
+  let summary = formatCommandSummary(cmdType, cmd, cs);
   let mergedFromBranchId: string | undefined;
   let mergedDiscipline: string | undefined;
   let mergedDisciplines: readonly string[] | undefined;
+  let mergedFromRevision: number | undefined;
   if (cmdType === "merge_branch_part") {
+    if (typeof cmd.sourceRevision === "number" && Number.isInteger(cmd.sourceRevision)) mergedFromRevision = cmd.sourceRevision;
     if (typeof cmd.branchModelId === "string") {
       mergedFromBranchId = parseBranchModelId(cmd.branchModelId)?.branchId;
+    }
+    // A landing belongs to its readable target, but the source may be a
+    // restricted copy. Its free-form label can include the private name.
+    if (readableSources && (!mergedFromBranchId || !readableSources.has(mergedFromBranchId))) {
+      mergedFromBranchId = undefined;
+      mergedFromRevision = undefined;
+      summary = "Merged changes";
     }
     if (typeof cmd.discipline === "string" && cmd.discipline.trim().length > 0) {
       mergedDiscipline = cmd.discipline.trim();
@@ -154,6 +171,7 @@ export function summarizeChangeset(cs: Changeset, lineageId: string): HistoryCom
     changedIds: changedIds.slice(0, 64),
     rebased: cs.rebased,
     ...(mergedFromBranchId ? { mergedFromBranchId } : {}),
+    ...(mergedFromRevision !== undefined ? { mergedFromRevision } : {}),
     ...(mergedDiscipline ? { mergedDiscipline } : {}),
     ...(mergedDisciplines ? { mergedDisciplines } : {}),
   };
@@ -206,7 +224,9 @@ function nodeIdOf(lineageId: string, revision: number): string {
 
 /** Builds a deterministic GitKraken-style commit & branch DAG from Main commits, branches, branch commits, and saved versions. */
 export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
-  const activeLineageId = input.activeLineageId ?? HISTORY_MAIN_LINEAGE_ID;
+  const rootId = input.rootBranch?.branchId ?? HISTORY_MAIN_LINEAGE_ID;
+  const rootName = input.rootBranch?.name ?? "Main";
+  const activeLineageId = input.activeLineageId ?? rootId;
   const ownCommitsOf = (b: BranchRef): HistoryCommitSummary[] => {
     const raw = input.branchCommits[b.branchId] ?? input.branchCommits[b.modelId] ?? [];
     const byRev = new Map<number, HistoryCommitSummary>();
@@ -216,37 +236,47 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
     return [...byRev.values()].sort((a, c) => a.revision - c.revision);
   };
 
-  const sortedBranches = [...input.branches].sort((a, b) => {
+  const visible = input.branches.filter(b => b.branchId !== rootId);
+  const commitsById = new Map(visible.map(b => [b.branchId, ownCommitsOf(b)]));
+  const commitsOn = (b: BranchRef): readonly HistoryCommitSummary[] => commitsById.get(b.branchId) ?? ownCommitsOf(b);
+  const ownHeads = new Map(visible.map(b => [b.branchId, { revision: commitsById.get(b.branchId)?.at(-1)?.revision ?? b.baseRevision }]));
+  const heads = new Map([...ownHeads].map(([id, { revision }]) => [id, revision]));
+  heads.set(rootId, input.mainHead);
+  // An older client may supply only the lanes, in which case an unknown parent still falls back to Main.
+  const parentLaneOf = (b: BranchRef): string => b.parentBranchId && (heads.has(b.parentBranchId) || input.branchLabels?.has(b.parentBranchId))
+    ? b.parentBranchId : HISTORY_MAIN_LINEAGE_ID;
+  const sortedBranches = visible.sort((a, b) => {
     const aOpen = a.state === "open" ? 0 : 1;
     const bOpen = b.state === "open" ? 0 : 1;
     if (aOpen !== bOpen) return aOpen - bOpen;
-    const aLen = ownCommitsOf(a).length;
-    const bLen = ownCommitsOf(b).length;
+    const aLen = commitsOn(a).length;
+    const bLen = commitsOn(b).length;
     if (aLen !== bLen) return bLen - aLen;
     return a.name.localeCompare(b.name);
   });
 
-  const lanes: HistoryLane[] = [
-    {
-      lineageId: HISTORY_MAIN_LINEAGE_ID,
-      modelId: input.mainModelId,
-      label: "Main",
-      laneIndex: 0,
-      colorToken: laneColor(0),
-      state: "open",
-      baseRevision: null,
-      headRevision: input.mainHead,
-      aheadCount: 0,
-      behindCount: 0,
-      isMain: true,
-    },
-  ];
+  const rootLane: HistoryLane = {
+    lineageId: rootId,
+    modelId: input.mainModelId,
+    label: rootName,
+    laneIndex: 0,
+    colorToken: laneColor(0),
+    state: "open",
+    baseRevision: null,
+    headRevision: input.mainHead,
+    aheadCount: 0,
+    behindCount: 0,
+    isMain: !input.rootBranch,
+  };
+  const lanes: HistoryLane[] = [rootLane];
 
-  const laneById = new Map<string, HistoryLane>([[HISTORY_MAIN_LINEAGE_ID, lanes[0]!]]);
+  const laneById = new Map<string, HistoryLane>([[rootId, rootLane]]);
 
   sortedBranches.forEach((b, idx) => {
-    const own = ownCommitsOf(b);
-    const maxRev = own.reduce((m, c) => Math.max(m, c.revision), b.baseRevision);
+    const own = commitsOn(b);
+    const head = ownHeads.get(b.branchId);
+    if (!head) throw new Error(`Branch ${b.branchId} has no head in the history graph.`);
+    const parent = parentLaneOf(b);
     const lane: HistoryLane = {
       lineageId: b.branchId,
       modelId: b.modelId,
@@ -255,10 +285,11 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
       colorToken: laneColor(idx + 1),
       state: b.state,
       baseRevision: b.baseRevision,
-      headRevision: maxRev,
+      headRevision: head.revision,
       aheadCount: own.length,
-      behindCount: Math.max(0, input.mainHead - b.baseRevision),
+      behindCount: Math.max(0, (heads.get(parent) ?? b.baseRevision) - b.baseRevision),
       isMain: false,
+      parentLineageId: parent,
       createdBy: b.createdBy,
       createdAt: b.createdAt,
     };
@@ -269,14 +300,14 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
   // Collect all unique commits across Main + every branch, plus synthetic anchor nodes for mainHead, branch baseRevisions, and saved versions.
   const mainCommitByRev = new Map<number, HistoryCommitSummary>();
   for (const c of input.mainCommits) {
-    mainCommitByRev.set(c.revision, { ...c, lineageId: HISTORY_MAIN_LINEAGE_ID });
+    mainCommitByRev.set(c.revision, { ...c, lineageId: rootId });
   }
 
   const ensureMainRev = (rev: number, label: string, at: string): void => {
     if (!mainCommitByRev.has(rev)) {
       mainCommitByRev.set(rev, {
         revision: rev,
-        lineageId: HISTORY_MAIN_LINEAGE_ID,
+        lineageId: rootId,
         actorName: "Model record",
         actorKind: "system",
         committedAt: at,
@@ -290,15 +321,17 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
     }
   };
 
-  ensureMainRev(input.mainHead, `Main head (Rev ${input.mainHead})`, new Date(0).toISOString());
-  const forkPointsOnMain = new Set<number>();
+  ensureMainRev(input.mainHead, `${rootName} head (Rev ${input.mainHead})`, new Date(0).toISOString());
+  const forkPoints = new Set<string>();
   for (const b of sortedBranches) {
-    forkPointsOnMain.add(b.baseRevision);
+    const parent = parentLaneOf(b);
+    forkPoints.add(nodeIdOf(parent, b.baseRevision));
+    if (parent !== rootId) continue;
     ensureMainRev(b.baseRevision, `Baseline Rev ${b.baseRevision}`, b.createdAt);
   }
   const versionsByMainRev = new Map<number, SavedVersion[]>();
   for (const v of input.versions) {
-    if (v.modelId === input.mainModelId || !v.modelId.includes("~")) {
+    if (v.modelId === input.mainModelId || (!input.rootBranch && !v.modelId.includes("~"))) {
       ensureMainRev(v.revision, `Saved version: ${v.name}`, v.savedAt);
       const list = versionsByMainRev.get(v.revision) ?? [];
       list.push(v);
@@ -316,38 +349,38 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
     readonly sortTime: number;
     readonly branchTips: string[];
     readonly tags: SavedVersion[];
-    readonly isForkPoint: boolean;
   };
 
   const rawNodes: RawNode[] = [];
-  const mainRevsAsc = [...mainCommitByRev.keys()].sort((a, b) => a - b);
+  const mainCommitsAsc = [...mainCommitByRev].sort(([a], [b]) => a - b);
 
-  for (const rev of mainRevsAsc) {
-    const commit = mainCommitByRev.get(rev)!;
+  for (const [rev, commit] of mainCommitsAsc) {
     const tips: string[] = [];
-    if (rev === input.mainHead) tips.push(HISTORY_MAIN_LINEAGE_ID);
-    // Branches with 0 own commits sit visually at their own lane tip or share base — we render an explicit branch tip node for branches with 0 commits ONLY if they are open? Better: keep zero-commit branch tip on its own lane at baseRevision so every open branch has a clickable lane!
+    if (rev === input.mainHead) tips.push(rootId);
     rawNodes.push({
-      id: nodeIdOf(HISTORY_MAIN_LINEAGE_ID, rev),
+      id: nodeIdOf(rootId, rev),
       revision: rev,
-      lineageId: HISTORY_MAIN_LINEAGE_ID,
+      lineageId: rootId,
       laneIndex: 0,
       commit,
       sortRev: rev,
       sortTime: Date.parse(commit.committedAt) || 0,
       branchTips: tips,
       tags: versionsByMainRev.get(rev) ?? [],
-      isForkPoint: forkPointsOnMain.has(rev),
     });
   }
 
-  // Add branch nodes (commits strictly above baseRevision; if a branch has 0 commits yet, place a lightweight branch-tip node right above its baseRevision on its own lane so users can click/compare/open it!)
   const branchChains = new Map<string, RawNode[]>();
   for (const b of sortedBranches) {
-    const lane = laneById.get(b.branchId)!;
-    const own = ownCommitsOf(b);
+    const lane = laneById.get(b.branchId);
+    if (!lane) throw new Error(`Branch ${b.branchId} has no lane in the history graph.`);
+    const own = commitsOn(b);
     const chain: RawNode[] = [];
-    if (own.length === 0) {
+    // An untouched branch needs a selectable tip. Keep that same revision
+    // as a fork point if a child predates the parent's first actual edit.
+    if (own.length === 0 || forkPoints.has(nodeIdOf(b.branchId, b.baseRevision))) {
+      const parent = parentLaneOf(b);
+      const parentName = parent === HISTORY_MAIN_LINEAGE_ID ? "Main" : `"${laneById.get(parent)?.label ?? input.branchLabels?.get(parent) ?? parent}"`;
       const tipNode: RawNode = {
         id: nodeIdOf(b.branchId, b.baseRevision),
         revision: b.baseRevision,
@@ -359,7 +392,7 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
           actorName: b.createdBy,
           actorKind: "human",
           committedAt: b.createdAt,
-          summary: `Branched "${b.name}" from Main Rev ${b.baseRevision} (no edits yet)`,
+          summary: `Branched "${b.name}" from ${parentName} Rev ${b.baseRevision}${own.length ? "" : " (no edits yet)"}`,
           commandType: "branch_create",
           elementCount: 0,
           changedIds: [],
@@ -368,13 +401,13 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
         },
         sortRev: b.baseRevision + 0.01 * lane.laneIndex,
         sortTime: Date.parse(b.createdAt) || 0,
-        branchTips: [b.branchId],
+        branchTips: own.length ? [] : [b.branchId],
         tags: [],
-        isForkPoint: false,
       };
       chain.push(tipNode);
       rawNodes.push(tipNode);
-    } else {
+    }
+    if (own.length) {
       own.forEach((c, i) => {
         const isTip = i === own.length - 1;
         const n: RawNode = {
@@ -387,7 +420,6 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
           sortTime: Date.parse(c.committedAt) || 0,
           branchTips: isTip ? [b.branchId] : [],
           tags: [],
-          isForkPoint: false,
         };
         chain.push(n);
         rawNodes.push(n);
@@ -404,19 +436,21 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
   });
 
   const nodes: HistoryGraphNode[] = rawNodes.map((n, rowIndex) => {
-    const lane = laneById.get(n.lineageId)!;
     const isActiveHead = n.lineageId === activeLineageId && n.branchTips.includes(activeLineageId);
-    const isMergeCommit = n.lineageId === HISTORY_MAIN_LINEAGE_ID && (n.commit.mergedFromBranchId !== undefined || n.commit.commandType === "merge_branch_part");
+    // On a branch lane, only a landing from another branch is a merge (a rebase lands the branch's own records).
+    const isMergeCommit = n.lineageId === HISTORY_MAIN_LINEAGE_ID
+      ? n.commit.mergedFromBranchId !== undefined || n.commit.commandType === "merge_branch_part"
+      : n.commit.mergedFromBranchId !== undefined && n.commit.mergedFromBranchId !== n.lineageId;
     return {
       id: n.id,
       revision: n.revision,
       lineageId: n.lineageId,
-      laneIndex: lane.laneIndex,
+      laneIndex: n.laneIndex,
       rowIndex,
       commit: n.commit,
       branchTips: n.branchTips,
       tags: n.tags,
-      isForkPoint: n.isForkPoint,
+      isForkPoint: forkPoints.has(n.id),
       isActiveHead,
       ...(isMergeCommit ? { isMergeCommit: true } : {}),
     };
@@ -424,11 +458,12 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const edges: HistoryGraphEdge[] = [];
-
   // 1. Main commit chain edges (parent -> child)
-  for (let i = 1; i < mainRevsAsc.length; i++) {
-    const from = nodeById.get(nodeIdOf(HISTORY_MAIN_LINEAGE_ID, mainRevsAsc[i - 1]!));
-    const to = nodeById.get(nodeIdOf(HISTORY_MAIN_LINEAGE_ID, mainRevsAsc[i]!));
+  let earlier: HistoryGraphNode | undefined;
+  for (const [rev] of mainCommitsAsc) {
+    const from = earlier;
+    const to = nodeById.get(nodeIdOf(rootId, rev));
+    earlier = to;
     if (from && to) {
       edges.push({
         id: `${from.id}->${to.id}`,
@@ -439,7 +474,7 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
         fromRow: from.rowIndex,
         toRow: to.rowIndex,
         kind: "commit",
-        lineageId: HISTORY_MAIN_LINEAGE_ID,
+        lineageId: rootId,
         colorToken: laneColor(0),
       });
     }
@@ -447,11 +482,13 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
 
   // 2. Branch fork edge (main@baseRevision -> branch first node) + branch commit chain edges
   for (const b of sortedBranches) {
-    const lane = laneById.get(b.branchId)!;
-    const chain = branchChains.get(b.branchId) ?? [];
-    if (chain.length === 0) continue;
-    const baseNode = nodeById.get(nodeIdOf(HISTORY_MAIN_LINEAGE_ID, b.baseRevision));
-    const firstBranchNode = nodeById.get(chain[0]!.id);
+    const lane = laneById.get(b.branchId);
+    const [first, ...later] = branchChains.get(b.branchId) ?? [];
+    if (!lane || !first) continue;
+    const parentLane = parentLaneOf(b);
+    // A fork outside the visible window must not attach to a later parent commit.
+    const baseNode = nodeById.get(nodeIdOf(parentLane, b.baseRevision));
+    const firstBranchNode = nodeById.get(first.id);
     if (baseNode && firstBranchNode) {
       edges.push({
         id: `fork:${baseNode.id}->${firstBranchNode.id}`,
@@ -466,9 +503,11 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
         colorToken: lane.colorToken,
       });
     }
-    for (let i = 1; i < chain.length; i++) {
-      const from = nodeById.get(chain[i - 1]!.id);
-      const to = nodeById.get(chain[i]!.id);
+    let previous = firstBranchNode;
+    for (const { id } of later) {
+      const from = previous;
+      const to = nodeById.get(id);
+      previous = to;
       if (from && to) {
         edges.push({
           id: `${from.id}->${to.id}`,
@@ -486,77 +525,92 @@ export function buildHistoryGraph(input: BuildHistoryGraphInput): HistoryGraph {
     }
   }
 
-  // 3. Merge edges (branch commit -> Main merge commit) for both partial and full merges
-  const mergedBranchesLinked = new Set<string>();
-  for (const rev of mainRevsAsc) {
-    const mainNode = nodeById.get(nodeIdOf(HISTORY_MAIN_LINEAGE_ID, rev));
-    if (!mainNode) continue;
-    const sourceBranchId = mainNode.commit.mergedFromBranchId;
-    if (!sourceBranchId) continue;
-    const lane = laneById.get(sourceBranchId);
-    const chain = branchChains.get(sourceBranchId);
-    if (!lane || !chain || chain.length === 0) continue;
-    const mergeTime = Date.parse(mainNode.commit.committedAt) || 0;
-    // Choose the newest branch commit at or before the merge commit's timestamp; fall back to the branch tip.
-    let sourceRaw = chain[chain.length - 1]!;
-    if (mergeTime > 0) {
-      for (let i = chain.length - 1; i >= 0; i--) {
-        const candidate = chain[i]!;
-        if (candidate.sortTime > 0 && candidate.sortTime <= mergeTime) {
-          sourceRaw = candidate;
-          break;
-        }
-      }
+  // Resolve recorded landings on any visible lane, including a session's parent.
+  // Older merges to Main recorded only the source branch and timestamp.
+  for (const target of nodes) {
+    const source = target.commit.mergedFromBranchId;
+    if (!source || !target.isMergeCommit) continue;
+    const lane = laneById.get(source);
+    if (!lane) continue;
+    const at = target.commit.mergedFromRevision;
+    let sourceNode: HistoryGraphNode | undefined;
+    if (at !== undefined) {
+      // An exact source outside the loaded page must not pull in later edits.
+      sourceNode = nodeById.get(nodeIdOf(source, at));
+      if (sourceNode?.commit.synthetic) continue;
+    } else {
+      const chain = branchChains.get(source);
+      if (!chain?.length) continue;
+      const time = Date.parse(target.commit.committedAt);
+      // Never substitute a newer tip or an empty branch's synthetic fork.
+      const prior = chain.findLast(n => !n.commit.synthetic && n.sortTime > 0 && n.sortTime <= time);
+      if (prior) sourceNode = nodeById.get(prior.id);
     }
-    const sourceNode = nodeById.get(sourceRaw.id);
     if (!sourceNode) continue;
-    mergedBranchesLinked.add(sourceBranchId);
     edges.push({
-      id: `merge:${sourceNode.id}->${mainNode.id}`,
+      id: `merge:${sourceNode.id}->${target.id}`,
       fromNodeId: sourceNode.id,
-      toNodeId: mainNode.id,
+      toNodeId: target.id,
       fromLane: sourceNode.laneIndex,
-      toLane: mainNode.laneIndex,
+      toLane: target.laneIndex,
       fromRow: sourceNode.rowIndex,
-      toRow: mainNode.rowIndex,
+      toRow: target.rowIndex,
       kind: "merge",
-      lineageId: sourceBranchId,
+      lineageId: source,
       colorToken: lane.colorToken,
     });
   }
 
-  // Fallback for already-merged branches whose merge commit predated the fetched history window:
-  // connect the branch tip to the earliest Main node strictly above its baseRevision so merged lanes still visually close back into Main.
-  for (const b of sortedBranches) {
-    if (b.state !== "merged" || mergedBranchesLinked.has(b.branchId)) continue;
-    const lane = laneById.get(b.branchId);
-    const chain = branchChains.get(b.branchId);
-    if (!lane || !chain || chain.length === 0) continue;
-    const tipNode = nodeById.get(chain[chain.length - 1]!.id);
-    if (!tipNode) continue;
-    const targetRev = mainRevsAsc.find((r) => r > b.baseRevision);
-    const targetNode = targetRev !== undefined ? nodeById.get(nodeIdOf(HISTORY_MAIN_LINEAGE_ID, targetRev)) : undefined;
-    if (!targetNode) continue;
-    edges.push({
-      id: `merge:${tipNode.id}->${targetNode.id}`,
-      fromNodeId: tipNode.id,
-      toNodeId: targetNode.id,
-      fromLane: tipNode.laneIndex,
-      toLane: targetNode.laneIndex,
-      fromRow: tipNode.rowIndex,
-      toRow: targetNode.rowIndex,
-      kind: "merge",
-      lineageId: b.branchId,
-      colorToken: lane.colorToken,
-    });
-  }
-
+  // A merged state alone doesn't identify a landing or even its destination.
   return {
     lanes,
-    nodes,
-    edges,
+    ...orderHistoryRows(nodes, edges),
     mainHead: input.mainHead,
     totalCommits: nodes.filter((n) => !n.commit.synthetic).length,
+  };
+}
+
+/** Revision numbers are local to a lane. Preserve the default row order
+ * where possible, but visit all successors (including landings on slower
+ * lanes) before their source. Iterative postorder keeps long histories safe. */
+function orderHistoryRows(nodes: HistoryGraphNode[], edges: HistoryGraphEdge[]) {
+  if (edges.every(e => e.fromRow > e.toRow)) return { nodes, edges };
+  const successors = nodes.map((): HistoryGraphNode[] => []);
+  for (const edge of edges) {
+    const from = successors[edge.fromRow];
+    const to = nodes[edge.toRow];
+    if (!from || !to) throw new Error("History edge references an unknown row");
+    from.push(to);
+  }
+  const seen = new Set<number>();
+  const rows = new Map<number, number>();
+  const ordered: HistoryGraphNode[] = [];
+  for (const node of nodes) {
+    if (seen.has(node.rowIndex)) continue;
+    const stack = [node];
+    while (stack.length) {
+      const current = stack.at(-1);
+      if (!current) break;
+      const index = current.rowIndex;
+      seen.add(index);
+      const next = successors[index]?.pop();
+      if (next !== undefined) {
+        if (!seen.has(next.rowIndex)) stack.push(next);
+        continue;
+      }
+      stack.pop();
+      rows.set(index, ordered.length);
+      ordered.push({ ...current, rowIndex: ordered.length });
+    }
+  }
+  return {
+    nodes: ordered,
+    edges: edges.map(e => {
+      const fromRow = rows.get(e.fromRow);
+      const toRow = rows.get(e.toRow);
+      if (fromRow === undefined || toRow === undefined) throw new Error("History edge lost an endpoint");
+      return { ...e, fromRow, toRow };
+    }),
   };
 }
 
@@ -630,7 +684,8 @@ export function collapseHistoryRows(
 
   let i = 0;
   while (i < nodes.length) {
-    const start = nodes[i]!;
+    const start = nodes[i];
+    if (!start) throw new Error(`The history has no node at row ${i}.`);
     if (!isCollapsible(start)) {
       const rowIndex = rows.length;
       rows.push({ kind: "node", id: start.id, rowIndex, node: start });
@@ -640,11 +695,15 @@ export function collapseHistoryRows(
     }
     const key = runKey(start);
     let j = i + 1;
-    while (j < nodes.length && isCollapsible(nodes[j]!) && runKey(nodes[j]!) === key) {
-      j += 1;
+    let last = start;
+    for (; j < nodes.length; j += 1) {
+      const node = nodes[j];
+      if (!node) throw new Error(`The history has no node at row ${j}.`);
+      if (!isCollapsible(node) || runKey(node) !== key) break;
+      last = node;
     }
     const slice = nodes.slice(i, j);
-    const groupId = `group:${start.lineageId}:${slice[slice.length - 1]!.revision}-${start.revision}`;
+    const groupId = `group:${start.lineageId}:${last.revision}-${start.revision}`;
     if (slice.length < minRun || expanded?.has(groupId)) {
       for (const node of slice) {
         const rowIndex = rows.length;

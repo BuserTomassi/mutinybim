@@ -44,6 +44,13 @@ export interface EditorReferenceInfo {
   readonly source?: "fixture" | "linked";
   /** Key for this reference's element parameters; absent when it has none to offer. */
   readonly parametersSource?: string;
+  /**
+   * Every version id of this link (the ones converted elements name in
+   * `provenance.source`), so a converted element hides its linked copy only in
+   * the link it came from. Without version history only a record carrying this
+   * link’s stable reference id can hide a copy.
+   */
+  readonly versionIds?: readonly string[];
 }
 
 /** What opening a model needs: its references and where its model server is. */
@@ -126,6 +133,8 @@ export interface EditorPreferenceState<T extends Record<string, EditorPreference
   readonly values: T;
   /** False until the stored values have answered: a first-use hint waits for this, so it never flashes for someone who has seen it. */
   readonly loaded: boolean;
+  /** The store answered but the preferences were unavailable, rather than unset. */
+  readonly readUnavailable?: boolean;
   /** Rejects when it could not be saved; the caller says so. */
   set<K extends keyof T & string>(key: K, value: T[K]): Promise<void>;
 }
@@ -167,9 +176,16 @@ export interface EditorHostCapabilities {
   readonly requireWriteGrant?: boolean;
   /** True only when the host exposes the local dev proposal queue endpoint (/api/dev/proposals). */
   readonly devProposalQueue?: boolean;
+  /**
+   * Where a person's private "reviewed up to here" marker is kept: this tab, this browser, or the
+   * signed-in account. Omit when the host can't tell people apart; the marker is then not offered.
+   */
+  readonly reviewerProgress?: "tab" | "browser" | "account";
+  /** Omit when all model scopes can use the account store. Other scopes stay tab-only. */
+  readonly accountReviewModelId?: string;
   /** Plain name of the host, in messages ("this computer", the embedding app's name). */
   readonly hostName: string;
-  /** Where a person connects storage or an AI, in words ("Settings › Integrations"); null when the host has no such place. */
+  /** Where to connect missing services (for example, "Settings › Integrations"). Leave null if only an AI assistant can be connected. */
   readonly connectHint: string | null;
   /** The script tools' workspace id when it is different from the editor's project reference. */
   readonly agentProjectId?: string;
@@ -177,6 +193,8 @@ export interface EditorHostCapabilities {
 
 /** Everything the editor asks of its host. */
 export interface EditorHost {
+  /** Optional isolated part preview. The host receives no model or project reference. */
+  readonly previewPartScript?: (source: string, values: Readonly<Record<string, number | string | boolean>>, signal: AbortSignal) => Promise<unknown>
   /** Server requests, one optional port per capability. */
   readonly data: EditorDataHost;
   /** The host's frame: settings layout, header slot, asset addresses. */

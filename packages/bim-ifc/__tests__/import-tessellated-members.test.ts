@@ -10,7 +10,7 @@
  * Fails on main: every one of these stayed linked as "its shape is a mesh".
  */
 import { landImport, signedArea, type Column, type Slab } from "@permitzip/bim-kernel";
-import { importIfc } from "../src";
+import { importIfc, readIfcSource } from "../src";
 import { hostModel, IfcText } from "./i9-fixtures";
 
 const opts = { model: hostModel(), referenceId: "ref", sourceKey: "v1", sourceId: "ver-1", label: "Mesh", disciplines: ["architecture", "structure"] };
@@ -82,6 +82,27 @@ function start(): IfcText {
 const tessellation = (f: IfcText, items: readonly number[]) => f.body(items, "Body", "Tessellation");
 
 describe("a member or slab written as a closed triangulated or polygonal face set", () => {
+  it.each(["IFCBRIDGE", "IFCRAILWAY"])("retains face winding in %s while fitting its building-storey twin", (kind) => {
+    const f = start();
+    const placement = f.place(null, f.axis3([0, 0, 0]));
+    const facility = f.add(kind, `${f.guid()},$,'Facility',$,$,#${placement},$,$,.ELEMENT.,.NOTDEFINED.`);
+    f.add("IFCRELAGGREGATES", `${f.guid()},$,$,$,#${f.project},(#${facility})`);
+    f.storeys.set("Facility", facility);
+    f.storeyPlacements.set("Facility", placement);
+    const prism = triangulatedTube(f, upward([0, 3000], [[0, 0], [400, 0], [400, 300], [0, 300]]));
+    const body = tessellation(f, [prism]);
+    f.product("Facility", "IFCCOLUMN", "Pier", [5000, 0, 0], body, ".COLUMN.");
+    f.product("Level 1", "IFCCOLUMN", "Post", [0, 0, 0], body, ".COLUMN.");
+    const source = readIfcSource(f.text().replace("('IFC4')", "('IFC4X3_ADD2')"), opts);
+    const pier = source.products.find((p) => p.name === "Pier")?.geometry;
+    const post = source.products.find((p) => p.name === "Post")?.geometry;
+    expect(pier?.meshes?.[0]?.indices).toHaveLength(36);
+    expect(Array.from(pier?.meshes?.[0]?.indices ?? []).slice(0, 3)).toEqual([0, 1, 5]);
+    expect(pier?.extrusions).toHaveLength(0);
+    expect(post?.extrusions).toHaveLength(1);
+    expect(post?.meshes).toBeUndefined();
+  });
+
   it.each([
     { form: "triangles", closed: ".F.", converts: false },
     { form: "polygons", closed: ".F.", converts: false },
@@ -112,7 +133,10 @@ describe("a member or slab written as a closed triangulated or polygonal face se
     f.product("Level 1", "IFCCOLUMN", "C1", [0, 0, 0], tessellation(f, [set]), ".COLUMN.");
     const plan = importIfc(f.text(), opts);
     expect(plan.records.filter((r) => r.kind === "column")).toHaveLength(converts ? 1 : 0);
-    expect(linkedReasons(plan)).toEqual(converts ? [] : ["its shape is a mesh"]);
+    // A malformed item cannot even supply a fallback mesh. Keep it distinct
+    // from intact faces that the file explicitly declines to call a solid.
+    const malformed = form === "four indices per triangle" || form === "missing void loops";
+    expect(linkedReasons(plan)).toEqual(converts ? [] : [malformed ? "its shape is an incomplete mesh" : "its shape is a mesh"]);
   });
 
   it.each(["IFCBEAM", "IFCCOLUMN"])("keeps a rectangular %s linked when a separate opening cuts it", (entity) => {
@@ -153,7 +177,7 @@ describe("a member or slab written as a closed triangulated or polygonal face se
     expect(JSON.stringify(slab)).toContain("6000");
   });
 
-  it.each(["Tessellation", "SweptSolid"])("keeps a %s slab linked when only a separate opening cuts its shaft", (kind) => {
+  it.each(["Tessellation", "SweptSolid"])("brings in a %s slab with the shaft a separate opening cuts, as its hole", (kind) => {
     const f = start();
     const outline = [[0, 0], [4000, 0], [4000, 3000], [0, 3000]] as const;
     const floor = (name: string, y: number) => {
@@ -162,7 +186,7 @@ describe("a member or slab written as a closed triangulated or polygonal face se
         : f.body([f.extrude(f.polygon(outline), 200)]);
       return f.product("Level 1", "IFCSLAB", name, [0, y, -200], body, ".FLOOR.");
     };
-    // Filling the shaft would bring in 2.4 m³ of material instead of 2.2 m³.
+    // Filling the shaft would bring in 2.4 m³ of material instead of 2.2 m³: the shaft comes in as the slab's hole.
     const cut = floor("Floor with shaft", 0);
     floor("Uncut floor", 4000);
     const shape = f.body([f.extrude(f.rect(1000, 1000), 220)]);
@@ -174,8 +198,10 @@ describe("a member or slab written as a closed triangulated or polygonal face se
     const landed = landImport(opts.model, plan.records);
     expect(landed.dropped).toEqual([]);
     const slabs = Object.values(landed.model.elements).filter((r): r is Slab => r.kind === "slab");
-    expect(slabs.map((s) => Math.min(...s.outline.map((q) => q.y)))).toEqual([4000]);
-    expect(linkedReasons(plan)).toEqual(["the file cuts openings separately, so importing the slab outline alone would fill them in"]);
+    expect(slabs.map((s) => Math.min(...s.outline.map((q) => q.y))).sort((a, b) => a - b)).toEqual([0, 4000]);
+    const holes = slabs.flatMap((s) => (s.placement?.kind === "area" ? s.placement.holes ?? [] : []));
+    expect(holes.map((h) => h.map((q) => `${q.x},${q.y}`).sort())).toEqual([["1500,1000", "1500,2000", "2500,1000", "2500,2000"]]);
+    expect(linkedReasons(plan)).toEqual([]);
   });
 
   it("a slab written as an IfcPolygonalFaceSet converts", () => {

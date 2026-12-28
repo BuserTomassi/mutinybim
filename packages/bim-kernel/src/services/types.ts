@@ -45,6 +45,9 @@ export interface ServiceIfc {
   /** `IfcDistributionSystemEnum` member, or USERDEFINED with `objectType`. */
   readonly predefinedType: string;
   readonly objectType?: string;
+  /** A specialized service sharing a standard port classification requires
+   * one of these words in the port name to distinguish it from the default. */
+  readonly portKeywords?: readonly string[];
   /** Profile-path products: explicit IFC occurrence class and predefined type. */
   readonly routeProfile?: {
     readonly segment: import("../registry/types").ObjectClassIfc;
@@ -63,6 +66,8 @@ export interface ServiceLineStyle {
 }
 
 export interface ServiceDef {
+  /** Straight pipe reaches may follow a surveyed bearing. Elbow angles still apply. */
+  readonly arbitraryPipeHeadings?: boolean;
   readonly id: ServiceId;
   /** What a person reads in pickers and schedules ("Grease waste"). */
   readonly label: string;
@@ -93,6 +98,8 @@ export interface ServiceDef {
   readonly feature?: string;
   /** Source node roles that serve it ("water_heater" serves domestic hot water; a grease interceptor serves sanitary and grease waste). */
   readonly sourceRoles?: readonly string[];
+  /** Optional root direction for a directed network between peers. Explicit roles, couplings and inline paths take precedence. */
+  readonly sourceDirection?: "in" | "out";
   /**
    * The adapter's method id (`hunter`, `dfu`, `gas_longest_length`; later
    * `hazen_williams`). Open string; the adapter interprets it. The flow unit is

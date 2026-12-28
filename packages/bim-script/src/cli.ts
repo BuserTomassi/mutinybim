@@ -1,4 +1,5 @@
-import { assemblePackage, contentHashOf, makeItem, markRegistryVersion, packPackageTgz, parseItem, publishToRegistry, type PackageCodec, type RegistryStore } from "@permitzip/bim-library";
+import { assemblePackage, contentHashOf, makeItem, markRegistryVersion, checkPackageDraft, PACKAGE_MANIFEST_PATH, readManifestJson, packPackageTgz, parseItem, publishToRegistry, type PackageCodec, type RegistryStore, type ScriptValue } from "@permitzip/bim-library";
+import type { Measure } from "@permitzip/bim-units";
 import { checkScriptOutput } from "./check";
 import { runScript } from "./context";
 import { resolveValues, type ScriptDefinition } from "./define";
@@ -80,6 +81,22 @@ function registryFolder(io: CliIo, dir: string | undefined): RegistryStore {
 
 const stamp = (io: CliIo) => (io.now ? io.now() : new Date().toISOString());
 
+const isMeasure = (v: unknown): v is Measure =>
+  typeof v === "object" && v !== null && "kind" in v && typeof v.kind === "string" && "value" in v && typeof v.value === "number";
+
+/** `--values`: each parameter's value by name. A measure (`{ kind, value }`) reads as it does from a script; null leaves the default. */
+function givenValues(text: string | undefined): Record<string, ScriptValue | Measure | null> {
+  const raw: unknown = JSON.parse(text ?? "{}");
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("--values takes a JSON object with each value by its parameter's name.");
+  const out: Record<string, ScriptValue | Measure | null> = {};
+  for (const [name, value] of Object.entries(raw) as readonly (readonly [string, unknown])[]) {
+    if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[name] = value;
+    else if (isMeasure(value)) out[name] = value;
+    else throw new Error(`--values: ${name} is text, a number, true or false, or a measure such as {"kind":"length","value":3}.`);
+  }
+  return out;
+}
+
 /** Runs one CLI command; resolves with the exit code. Errors are written to stderr in words. */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   const [command, ...rest] = argv;
@@ -92,7 +109,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (!parsed.ok || parsed.item.type !== "script") throw new Error(`${path} isn't a library script item.`);
       const script = parsed.item.body;
       const definition = await io.loadScript(script.source);
-      const values = resolveValues(definition.manifest, named.has("values") ? (JSON.parse(named.get("values") ?? "{}") as Record<string, string | number | boolean>) : {}, named.get("preset"));
+      const values = resolveValues(definition.manifest, givenValues(named.get("values")), named.get("preset"));
       const output = await runScript(definition, { slice: await readSlice(io, named.get("slice")), values, scriptHash: contentHashOf(makeItem("script", script)) });
       const out = named.get("out");
       if (out) await io.writeFile(out, jsonBytes(output));
@@ -112,10 +129,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (!dir) throw new Error(USAGE);
       const files = new Map<string, Uint8Array>();
       for (const rel of await io.listFiles(dir)) files.set(rel, await io.readFile(`${dir}/${rel}`));
-      const draft = files.get("mutinybim.json");
-      if (!draft) throw new Error(`${dir} has no mutinybim.json.`);
-      const assembled = assemblePackage(JSON.parse(text(draft)), files);
-      const manifest = JSON.parse(text(assembled.get("mutinybim.json") ?? new Uint8Array())) as { name: string; version: string };
+      if (!files.has(PACKAGE_MANIFEST_PATH)) throw new Error(`${dir} has no ${PACKAGE_MANIFEST_PATH}.`);
+      const draft = readManifestJson(files);
+      if (!draft.ok) throw new Error(`${dir}/${draft.reason}`);
+      const manifest = draft.json;
+      checkPackageDraft(manifest, `${dir}/${PACKAGE_MANIFEST_PATH}`);
+      const assembled = assemblePackage(manifest, files);
       const out = named.get("out") ?? `${manifest.name.replace(/^@/, "").replace("/", "-")}-${manifest.version}.tgz`;
       await io.writeFile(out, await packPackageTgz(assembled, io.codec));
       io.stdout(`Packed ${manifest.name} ${manifest.version} → ${out} (unsigned: a person signs it to publish).`);

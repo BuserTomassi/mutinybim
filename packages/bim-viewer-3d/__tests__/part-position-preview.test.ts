@@ -5,12 +5,15 @@
  * when the preview clears.
  */
 import * as THREE from "three";
-import { DEFAULT_SETTINGS, executeCommand, exampleFoldingLeaves, partClearances, setPartMeshProvider, withUpgradePolicy, type ModelState, type PartInstance } from "@permitzip/bim-kernel";
+import { asElementId, DEFAULT_SETTINGS, executeCommand, exampleFoldingLeaves, partClearances, setPartMeshProvider, withUpgradePolicy, type ModelState, type PartInstance } from "@permitzip/bim-kernel";
 import { MeshCache } from "@permitzip/bim-geometry";
 import { nodeManifoldEngine } from "../../bim-geometry/testing/node-manifold";
-import { DEFAULT_ELEVATIONS, elementSolids } from "../src/native-geometry";
+import { DEFAULT_ELEVATIONS, elementSolids, type Solid } from "../src/native-geometry";
+import { SolidBatch } from "../src/solid-batch";
 import { kernelToScene } from "../src/coords";
 import { ModelViewer3D } from "../src/viewer";
+import { ViewerPalette } from "../src/viewer-colors";
+import { KeptDraws } from "../src/kept-draws";
 
 let model: ModelState;
 let part: PartInstance;
@@ -70,19 +73,14 @@ function viewerStub() {
     positionPreview: null,
     nativeEntries: [...savedObjects.map(object => ({ object, elementId: part.id })), { object: other, elementId: "other" }],
     nativeEntriesByElement: new Map([[part.id, savedObjects.map(object => ({ object, elementId: part.id }))]]),
-    instanceSlotsByElement: new Map(),
-    instanceLookup: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     solidsById: new Map([[part.id, originalSolids]]),
     hiddenElements: new Set(),
     hiddenGroups: new Set(),
     authoredLevels: null,
     elevations: DEFAULT_ELEVATIONS,
-    palette: {
-      selected: new THREE.MeshBasicMaterial(),
-      selectedEdge: new THREE.LineBasicMaterial(),
-      hover: new THREE.MeshBasicMaterial({ color: "#31a4df" }),
-      edge: new THREE.LineBasicMaterial({ color: "#243348" }),
-    },
+    palette: new ViewerPalette({ hover: "#31a4df", edges: "#243348" }),
+    material: () => new THREE.MeshStandardMaterial(),
     keepInPlanCut: jest.fn(),
     invalidateShadows: jest.fn(),
   });
@@ -102,7 +100,6 @@ function rayViewerStub() {
   const previewRoot = new THREE.Group();
   const normal = new THREE.MeshBasicMaterial({ color: 0x555555 });
   const selected = new THREE.MeshBasicMaterial({ color: 0x3366ff });
-  const selectedEdge = new THREE.LineBasicMaterial({ color: 0x2244aa });
   const originalSolids = elementSolids(part, DEFAULT_ELEVATIONS, model);
   const savedObjects = originalSolids.map((solid) => {
     const geometry = new THREE.BufferGeometry();
@@ -132,13 +129,13 @@ function rayViewerStub() {
       ...savedObjects.map((object) => ({ object, elementId: part.id })),
     ],
     nativeEntriesByElement: new Map([[part.id, savedObjects.map((object) => ({ object, elementId: part.id }))]]),
-    instanceSlotsByElement: new Map(),
-    instanceLookup: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(),
     hiddenGroups: new Set(),
     hiddenElements: new Set(),
     solidsById: solidById,
     elevations: DEFAULT_ELEVATIONS,
-    palette: { selected, selectedEdge, edge: new THREE.LineBasicMaterial(), groupSelected: selected, provisional: selected },
+    palette: new ViewerPalette(),
+    material: () => selected,
     renderer: { domElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 1000 }) }, clippingPlanes: [] },
     raycaster: new THREE.Raycaster(),
     mode: "3d",
@@ -158,30 +155,25 @@ function screenAt(camera: THREE.Camera, xMm: number, yMm: number) {
 
 function savedAndInstancedLookupViewer() {
   const { viewer } = viewerStub();
-  const instance = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 3);
-  const matrices = [
-    new THREE.Matrix4().makeTranslation(3, 1, 0),
-    new THREE.Matrix4().makeTranslation(0, 1, 0),
-    new THREE.Matrix4().makeTranslation(-3, 1, 0),
-  ];
-  matrices.forEach((matrix, index) => instance.setMatrixAt(index, matrix));
-  instance.instanceMatrix.needsUpdate = true;
-  const slots = [{ object: instance, index: 1 }];
-  const owners = ["unrelated-a", part.id, "unrelated-b"] as string[] & { forEach: (callback: (value: string, index: number) => void) => void };
-  owners.forEach = () => { throw new Error("unrelated instance slots were scanned"); };
+  const solids: Solid[] = ["unrelated-a", part.id, "unrelated-b"].map((id, i) => (
+    { shape: "box", group: "equipment", elementId: asElementId(id), version: 1, center: [3 - 3 * i, 1, 0], size: [1, 1, 1], yaw: 0, pitch: 0 }
+  ));
+  const shape = new THREE.BoxGeometry();
+  const pieces = solids.map((solid) => ({ solid, shape, matrix: new THREE.Matrix4().makeTranslation(...solid.center) }));
+  const batch = new SolidBatch(pieces, new THREE.MeshBasicMaterial(), new THREE.LineBasicMaterial());
+  // Every other piece stays unread.
+  batch.solids.forEach = () => { throw new Error("unrelated pieces were scanned"); };
   Object.assign(viewer, {
-    nativeEntries: [{ object: instance, elementId: part.id }],
-    instanceLookup: new Map([[instance, owners]]),
-    nativeEntriesByElement: new Map([[part.id, [{ object: instance, elementId: part.id }]]]),
-    instanceSlotsByElement: new Map([[part.id, slots]]),
+    nativeEntries: [{ object: batch, elementId: solids[0]?.elementId, solids }],
+    nativeEntriesByElement: new Map(),
+    piecesByElement: new Map([[part.id, [{ batch, piece: 1 }]]]),
   });
-  return { viewer, instance, matrices };
+  return { viewer, batch };
 }
 
 function authoredViewerStub() {
   const viewer = Object.create(ModelViewer3D.prototype) as ModelViewer3D;
   const normal = new THREE.MeshBasicMaterial({ color: 0x555555 });
-  const selected = new THREE.MeshBasicMaterial({ color: 0x3366ff });
   Object.assign(viewer, {
     lastAuthored: null,
     positionPreviewRoot: new THREE.Group(),
@@ -192,12 +184,11 @@ function authoredViewerStub() {
     nativeRoot: new THREE.Group(),
     nativeEntries: [],
     nativeEntriesByElement: new Map(),
-    instanceSlotsByElement: new Map(),
-    instanceLookup: new Map(),
+    piecesByElement: new Map(), keptDraws: new KeptDraws(), solidsById: new Map(),
     hiddenGroups: new Set(),
     hiddenElements: new Set(),
     elevations: DEFAULT_ELEVATIONS,
-    palette: { normal, selected, selectedEdge: new THREE.LineBasicMaterial(), edge: new THREE.LineBasicMaterial(), groupSelected: selected, provisional: selected },
+    palette: new ViewerPalette(),
     groupRoot: new THREE.Group(),
     highlightRoot: new THREE.Group(),
     selectedRoot: new THREE.Group(),
@@ -302,24 +293,13 @@ it("hides the selected mesh using its id index without scanning unrelated native
   expect(savedObjects.every((object) => object.visible)).toBe(true);
 });
 
-it("hides the selected instance slot without scanning unrelated instance owners", () => {
-  const { viewer, instance, matrices } = savedAndInstancedLookupViewer();
-  const before = new THREE.Matrix4();
-  instance.getMatrixAt(1, before);
-
+it("hides the selected piece of a batch without scanning the others", () => {
+  const { viewer, batch } = savedAndInstancedLookupViewer();
+  const shown = () => [0, 1, 2].map((piece) => batch.getVisibleAt(piece));
   expect(viewer.setPositionPreview(part.id, { values: { fold_q: 0.5 } })).toBeNull();
-  const hidden = new THREE.Matrix4();
-  instance.getMatrixAt(1, hidden);
-  expect(hidden.elements).not.toEqual(matrices[1]?.elements);
-  const unrelated = [new THREE.Matrix4(), new THREE.Matrix4()];
-  instance.getMatrixAt(0, unrelated[0]!);
-  instance.getMatrixAt(2, unrelated[1]!);
-  expect(unrelated.map((matrix) => matrix.elements)).toEqual([matrices[0]?.elements, matrices[2]?.elements]);
-
+  expect(shown()).toEqual([true, false, true]);
   viewer.setPositionPreview(part.id, null);
-  const restored = new THREE.Matrix4();
-  instance.getMatrixAt(1, restored);
-  expect(restored.elements).toEqual(before.elements);
+  expect(shown()).toEqual([true, true, true]);
 });
 
 it("rebuilds the selected-id preview index when authored solids redraw", () => {

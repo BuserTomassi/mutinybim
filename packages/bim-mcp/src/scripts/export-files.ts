@@ -1,12 +1,23 @@
 import { createHash } from "node:crypto";
-import { asElementId, projectModelForAudience, type ModelState } from "@permitzip/bim-kernel";
+import { asElementId, documentIndex, type ModelState, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
 import {
+  describeExport,
+  projectModelForExport,
+  ExportTargetError,
+  exportTargets,
   exportTo,
+  type ExportScopeKind,
+  type ExportTargetInput,
   type ExportedArtifact,
   type ExportScope,
 } from "@permitzip/bim-kernel/formats";
-import type { ScriptExportRequest } from "@permitzip/bim-script";
+import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
+import { storedZip, type ZipEntry } from "@permitzip/bim-kernel/stored-zip";
+import { cadZipIssue, pdfExportIssue, printLimitIssue, type ScriptExportRequest } from "@permitzip/bim-script";
 import type { ScriptExportedFile } from "../host";
+import { preflightRenders, renderPresentation, type PresentationRenderArtifact, type PresentationRenderOptions, type PresentationRenderer } from "../render/job";
+import { reportLongCallProgress } from "./apply-ledger";
+import { printPdfsHere, requireActivePrint, type PdfPrintJob, type PdfPrinter } from "./print-pdf";
 
 export interface ExportArtifactToPersist {
   readonly request: ScriptExportRequest;
@@ -20,16 +31,37 @@ export interface ExportArtifactToPersist {
 
 export interface PersistedExportLocation {
   readonly downloadUrl?: string;
+  /** How a client fetches `downloadUrl` without a browser, in words. */
+  readonly downloadAuth?: string;
   readonly filePath?: string;
 }
 
 export interface ExportScriptRequestsOptions {
   /** Called for each exported file so the host can save it and return a download URL or file path. */
   readonly persist?: (artifact: ExportArtifactToPersist) => Promise<PersistedExportLocation | void>;
-  /** Project metadata passed to `EXPORT_TARGET_POINT` writers. */
-  readonly project?: { readonly id: string; readonly name: string; readonly number?: string };
+  /**
+   * Authorized plan cuts for the visible sheet viewports. Failure stops the entire batch before storage.
+   * When printing apart, the signal stops further reads on timeout or cancellation.
+   */
+  readonly loadBackgrounds?: (views: readonly ViewElement[], signal?: AbortSignal) => Promise<ViewBackgrounds>;
+  /**
+   * Who draws PDFs: `printPdfsApart` (`../render/views`) for a server that has
+   * other people to answer, or, by default, this process, on the calling thread.
+   */
+  readonly pdfPrinter?: PdfPrinter;
+  /** Aborts when nobody waits for the files any more. A host leaves it out once a person approved the export. */
+  readonly signal?: AbortSignal;
+  /** Project metadata passed to `EXPORT_TARGET_POINT` writers. Omit the name when only an ID is known. */
+  readonly project?: { readonly id: string; readonly name?: string; readonly number?: string };
   /** ISO 8601 timestamp passed to deterministic export writers (defaults to current time). */
   readonly timeStamp?: string;
+  /** Threads and time limit for render requests (`rendering.renderStill` / `renderFlythrough`). */
+  readonly render?: PresentationRenderOptions;
+  /**
+   * Who makes render requests: a render machine's client (`renderServiceRenderer`)
+   * or, by default, a render job on this machine (`renderPresentation`).
+   */
+  readonly renderer?: PresentationRenderer;
 }
 
 const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
@@ -38,8 +70,11 @@ const MIME_EXTENSIONS: Readonly<Record<string, string>> = {
   "model/stl": ".stl",
   "application/x-step": ".ifc",
   "model/ifc": ".ifc",
+  "application/pdf": ".pdf",
   "image/vnd.dwg": ".dwg",
   "image/vnd.dxf": ".dxf",
+  "image/png": ".png",
+  "application/zip": ".zip",
 };
 
 function sanitizeFileName(raw: string, fallbackStem: string, mime: string): string {
@@ -53,6 +88,7 @@ function sanitizeFileName(raw: string, fallbackStem: string, mime: string): stri
     .replace(/^[.-]+/, "")
     .slice(0, 100);
   const base = cleaned || fallbackStem;
+  if (ext === ".pdf") return base.replace(/\.pdf$/i, "").slice(0, 96) + ext;
   if (ext && !base.toLowerCase().endsWith(ext)) return `${base}${ext}`;
   return base;
 }
@@ -60,8 +96,8 @@ function sanitizeFileName(raw: string, fallbackStem: string, mime: string): stri
 function defaultFileStem(model: ModelState, req: ScriptExportRequest): string {
   const modelPart = (typeof model.modelId === "string" && model.modelId ? model.modelId : "model").replace(/[^A-Za-z0-9._-]/g, "-");
   if (req.scope.kind === "elements") {
-    if (req.scope.ids.length === 1) {
-      const id = req.scope.ids[0]!;
+    const [id] = req.scope.ids;
+    if (id !== undefined && req.scope.ids.length === 1) {
       const el = model.elements[id];
       if (el && el.kind === "part" && el.mark.trim()) return el.mark.trim();
       if (el && el.kind === "part_type" && el.definition.typeName.trim()) return el.definition.typeName.trim();
@@ -79,6 +115,7 @@ function defaultFileStem(model: ModelState, req: ScriptExportRequest): string {
     const name = v && v.kind === "view" ? v.name : req.scope.viewId;
     return `${modelPart}-${name}`;
   }
+  if (req.render) return `${modelPart}-${req.render.kind}`;
   if (req.scope.kind === "sheet") {
     const s = model.elements[req.scope.sheetId];
     const name = s && s.kind === "sheet" ? s.number : req.scope.sheetId;
@@ -91,12 +128,15 @@ function toKernelScope(scope: ScriptExportRequest["scope"]): ExportScope {
   if (scope.kind === "model") return { kind: "model" };
   if (scope.kind === "level") return { kind: "level", levelId: asElementId(scope.levelId) };
   if (scope.kind === "view") return { kind: "view", viewId: asElementId(scope.viewId) };
+  // A PDF set names an ordered selection of sheet elements. Only the script printer consumes it.
+  if (scope.kind === "sheets") return { kind: "elements", ids: scope.sheetIds.map(id => asElementId(id)) };
   if (scope.kind === "sheet") return { kind: "sheet", sheetId: asElementId(scope.sheetId) };
   return { kind: "elements", ids: scope.ids.map((id) => asElementId(id)) };
 }
 
 async function ensureTargetLoaded(target: string): Promise<void> {
-  if (target === "ifc" || target.endsWith(".ifc")) {
+  // bim-ifc registers the IFC writer and the BCF writer that reads its GlobalIds.
+  if (target === "ifc" || target.endsWith(".ifc") || target === "bcf") {
     try {
       // Optional built-in IFC target registration when @permitzip/bim-ifc is installed.
       const modName = "@permitzip/bim-ifc";
@@ -116,14 +156,102 @@ async function ensureTargetLoaded(target: string): Promise<void> {
   }
 }
 
+const isPdfRequest = (req: ScriptExportRequest) => !req.render && (req.scope.kind === "sheets" || req.target === "pdf");
+
+const SCOPE_WORDS: Readonly<Record<ExportScopeKind, { readonly writes: string; readonly asked: string }>> = {
+  model: { writes: "the whole model", asked: "the whole model" },
+  level: { writes: "one level", asked: "one level" },
+  elements: { writes: "chosen elements", asked: "chosen elements" },
+  view: { writes: "one view", asked: "one view" },
+  sheet: { writes: "a sheet", asked: "one sheet" },
+};
+
+async function loadExportTargets(requests: readonly ScriptExportRequest[]): Promise<void> {
+  for (const req of requests) if (!req.render && !isPdfRequest(req)) await ensureTargetLoaded(req.target);
+}
+
+/** A selection check sees the same outside-reader projection as the file, at most once per batch. */
+function sharedProjection(model: ModelState): () => ModelState {
+  let projected: ModelState | undefined;
+  return () => (projected ??= projectModelForExport(model));
+}
+
+/**
+ * The first request its format can never write (IFC of one level), in words
+ * that name it; null when every one can be tried. Reads each format's own
+ * `scopes` and builds nothing, so a preview can refuse the request before
+ * anyone approves an edit, and a batch before its first file (#1958).
+ *
+ * A format this server doesn't know is not judged here: the host that writes
+ * the files may know it, and `exportTo` refuses it by name otherwise.
+ */
+export async function exportScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[], projectId: string = defaultExportProjectId(model)): Promise<string | null> {
+  await loadExportTargets(requests);
+  return loadedScopeIssue(model, requests, sharedProjection(model), projectId);
+}
+
+/** The project ID `exportScriptRequests` gives writers when the host names none. Generated IFC GlobalIds depend on it. */
+export function defaultExportProjectId(model: ModelState): string {
+  return model.modelId || "model";
+}
+
+/**
+ * `exportScopeIssue` once every format the requests name is loaded. `projectId` is the one the files will be
+ * written under: a chosen-pieces IFC can then refuse a generated GlobalId an import already holds (#2786).
+ */
+function loadedScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[], shared: () => ModelState, projectId: string): string | null {
+  return withModelStatePacks(model, () => {
+    const targets = exportTargets();
+    const bySheet = new Map<string, number>();
+    let companionPages = 0;
+    for (const req of requests) {
+      const zipIssue = cadZipIssue(req);
+      if (zipIssue) return zipIssue.message;
+      // Each live PDF figure on a sheet costs one page in each archive. Use
+      // the checked drawing index without building a scene or opening files.
+      if (req.zip && req.scope.kind === "sheet") {
+        const { sheetId } = req.scope;
+        let count = bySheet.get(sheetId);
+        if (count === undefined) {
+          count = 0;
+          for (const item of documentIndex(model).itemsByOwner.get(sheetId) ?? []) {
+            if (item.figure?.kind === "pdf") count++;
+          }
+          bySheet.set(sheetId, count);
+        }
+        companionPages += count;
+      }
+      if (req.render || req.scope.kind === "sheets") continue; // `pdfExportIssue` checks a sheet set.
+      const def = req.target === "pdf" ? { label: "PDF", scopes: ["sheet"] as const } : targets.find((d) => d.id === req.target);
+      const asked: ExportScopeKind = req.scope.kind;
+      if (!def) continue;
+      if (def.scopes.some((scope) => scope === asked)) {
+        if (asked === "elements" && "checkSelection" in def && def.checkSelection) {
+          try {
+            def.checkSelection({ model: shared(), scope: toKernelScope(req.scope), project: { id: projectId } });
+          } catch (err) {
+            if (!(err instanceof ExportTargetError)) throw err;
+            return `File request ${JSON.stringify(req.label)} can't be written: ${err.message.replace(/ Nothing was written\.$/, "")}`;
+          }
+        }
+        continue;
+      }
+      const writes = req.target === "pdf" ? "requires a sheet scope" : `writes ${def.scopes.map((scope) => SCOPE_WORDS[scope].writes).join(" or ")}`;
+      return `File request ${JSON.stringify(req.label)} can't be written: ${def.label} ${writes}, not ${SCOPE_WORDS[asked].asked}.`;
+    }
+    return pdfExportIssue(requests, companionPages);
+  });
+}
+
 /**
  * Default host-side exporter for `bim_run_script` (`ctx.export` / `documents.exportModel`).
  * Runs each queued export through `EXPORT_TARGET_POINT` (`glb`, `obj`, `stl`, `ifc`,
  * or any registered add-on export target), hashes the output, and invokes `opts.persist`
  * when supplied so the host can return a download link or local file path.
  *
- * Every request is built before any is persisted, so a request the target refuses
- * (an unknown target, a scope it can't write) stops the batch with no file written,
+ * A scope a format can't write is refused before the first file is built. Every
+ * request is built before any is persisted, so any other refusal (an unknown
+ * target, a sheet that isn't there) also stops the batch with no file written,
  * and the refusal's "Nothing was written" stays true (#800).
  */
 export async function exportScriptRequests(
@@ -132,37 +260,99 @@ export async function exportScriptRequests(
   opts: ExportScriptRequestsOptions = {},
 ): Promise<readonly ScriptExportedFile[]> {
   if (requests.length === 0) return [];
+  // A batch of PDFs alone loads nothing, so it joins the print queue without waiting.
+  const projectShared = sharedProjection(model);
+  const pdfIssue = pdfExportIssue(requests);
+  if (!pdfIssue && !requests.every(isPdfRequest)) await loadExportTargets(requests);
+  const project = opts.project ?? { id: defaultExportProjectId(model) };
+  const issue = pdfIssue ?? loadedScopeIssue(model, requests, projectShared, project.id);
+  if (issue) throw new Error(issue + " Nothing was written.");
+  preflightRenders(requests);
   const timeStamp = opts.timeStamp ?? new Date().toISOString();
-  const project = opts.project ?? { id: model.modelId || "model", name: model.modelId || "Building Model" };
   const out: ScriptExportedFile[] = [];
   // Exported files leave the model's audience: export the outside-reader projection (no private notes).
-  const shared = projectModelForAudience(model);
-  const built: { readonly req: ScriptExportRequest; readonly artifact: ExportedArtifact }[] = [];
+  const shared = projectShared();
+  const jobs: PdfPrintJob[] = [];
+  const built: { readonly req: ScriptExportRequest; readonly artifact: ExportedArtifact | AfterPrint; readonly render?: PresentationRenderArtifact }[] = [];
+  const renders = requests.filter((r) => r.render).length;
+  let rendered = 0;
+  const inputOf = (req: ScriptExportRequest): ExportTargetInput => ({
+    model: shared,
+    // Interchange writers use the model ID as a default name. Never print that fallback on a sheet.
+    project: { ...project, name: opts.project?.name ?? (isPdfRequest(req) ? "" : model.modelId || "Building Model") },
+    timeStamp,
+    scope: toKernelScope(req.scope),
+    ...(req.fileName !== undefined ? { fileName: req.fileName } : {}),
+    options: {
+      ...(req.schema !== undefined ? { schema: req.schema } : {}),
+      ...(req.include4d === true ? { include4d: true } : {}),
+      ...(req.recordEvidenceIds !== undefined ? { recordEvidenceIds: req.recordEvidenceIds } : {}),
+      ...(req.detail !== undefined ? { detail: req.detail } : {}),
+      ...(req.centerAtOrigin !== undefined ? { centerAtOrigin: req.centerAtOrigin } : {}),
+      ...(req.unit !== undefined ? { unit: req.unit } : {}),
+      ...(req.upAxis !== undefined ? { upAxis: req.upAxis } : {}),
+      ...(req.version !== undefined ? { version: req.version } : {}),
+      ...(req.mode !== undefined ? { mode: req.mode } : {}),
+      ...(req.indoorRelativeHumidity !== undefined ? { indoorRelativeHumidity: req.indoorRelativeHumidity } : {}),
+      ...(req.points !== undefined ? { points: req.points } : {}),
+      ...(req.columns !== undefined ? { columns: req.columns } : {}),
+      ...(req.zones !== undefined ? { zones: req.zones } : {}),
+      ...(req.questions !== undefined ? { questions: req.questions } : {}),
+      ...(req.metrics !== undefined ? { metrics: req.metrics } : {}),
+    },
+  });
   for (const req of requests) {
+    if (req.render) {
+      // A presentation render: path traced in a render job from this saved revision, not written by an export target.
+      // Its progress reaches a long tool call (pending answers, MCP progress notifications) and the host's own hook.
+      const nth = rendered++;
+      const what = `${req.render.kind} ${JSON.stringify(req.label)}${renders > 1 ? ` (${nth + 1} of ${renders})` : ""}`;
+      const onProgress = (fraction: number) => {
+        reportLongCallProgress({ done: (nth + fraction) / renders, message: `Rendering ${what} on the server: ${Math.floor(fraction * 100)}% traced.` });
+        opts.render?.onProgress?.(fraction);
+      };
+      const render = await (opts.renderer ?? renderPresentation)(shared, req, { ...opts.render, onProgress });
+      built.push({ req, artifact: renderArtifact(shared, req, render, timeStamp), render });
+      continue;
+    }
+    const input = inputOf(req);
+    if (isPdfRequest(req)) {
+      const { model: _model, ...settings } = input;
+      const index = jobs.length;
+      jobs.push({ input: settings, ...(req.scope.kind === "sheets" ? { sheetIds: req.scope.sheetIds } : {}) });
+      built.push({ req, artifact: pages => {
+        const page = pages[index];
+        if (!page) throw new Error("A PDF is missing from the print. Nothing was written.");
+        return page;
+      } });
+      continue;
+    }
     await ensureTargetLoaded(req.target);
-    const artifact = exportTo(req.target, {
-      model: shared,
-      project,
-      timeStamp,
-      scope: toKernelScope(req.scope),
-      ...(req.fileName !== undefined ? { fileName: req.fileName } : {}),
-      options: {
-        ...(req.detail !== undefined ? { detail: req.detail } : {}),
-        ...(req.centerAtOrigin !== undefined ? { centerAtOrigin: req.centerAtOrigin } : {}),
-        ...(req.unit !== undefined ? { unit: req.unit } : {}),
-        ...(req.upAxis !== undefined ? { upAxis: req.upAxis } : {}),
-        ...(req.version !== undefined ? { version: req.version } : {}),
-        ...(req.mode !== undefined ? { mode: req.mode } : {}),
-      },
-    });
+    if (req.zip) requireActivePrint(opts.signal);
+    const artifact = req.zip ? await prepareCadZip(req.target, input, jobs) : exportTo(req.target, input);
     built.push({ req, artifact });
   }
-  for (const { req, artifact } of built) {
+  // One printer invocation shares the model, time limit and page budget across sheets and CAD companions.
+  let printed: readonly ExportedArtifact[] = [];
+  if (jobs.length) {
+    const sheets = jobs.reduce((n, job) => n + (job.sheetIds?.length ?? 1), 0);
+    const limit = printLimitIssue(sheets);
+    if (limit) throw new Error(limit.message + " Nothing was written.");
+    reportLongCallProgress({ done: rendered / Math.max(1, renders), message: `Printing ${sheets} sheet${sheets === 1 ? "" : "s"} to PDF on the server.` });
+    printed = await (opts.pdfPrinter ?? printPdfsHere)(shared, jobs, {
+      ...(opts.loadBackgrounds ? { loadBackgrounds: opts.loadBackgrounds } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+  }
+  // Finish every archive and check for cancellation before the first write, never between files.
+  if (jobs.length || requests.some(r => r.zip)) requireActivePrint(opts.signal);
+  const ready = built.map(({ req, artifact, render }) => ({ req, artifact: typeof artifact === "function" ? artifact(printed) : artifact, render }));
+  for (const { req, artifact, render } of ready) {
     const bytes = artifact.bytes;
     const mime = artifact.row.mediaType;
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const fallbackStem = defaultFileStem(model, req);
-    const fileName = sanitizeFileName(req.fileName ?? artifact.row.fileName ?? fallbackStem, fallbackStem, mime);
+    const fileName = sanitizeFileName(req.zip ? artifact.row.fileName : req.fileName ?? artifact.row.fileName ?? fallbackStem, fallbackStem, mime);
     const persisted = opts.persist
       ? await opts.persist({
           request: req,
@@ -175,6 +365,7 @@ export async function exportScriptRequests(
         })
       : undefined;
     const downloadUrl = persisted && typeof persisted === "object" ? persisted.downloadUrl : undefined;
+    const downloadAuth = downloadUrl && persisted && typeof persisted === "object" ? persisted.downloadAuth : undefined;
     const filePath = persisted && typeof persisted === "object" ? persisted.filePath : undefined;
     out.push({
       label: req.label,
@@ -186,14 +377,74 @@ export async function exportScriptRequests(
       revision: model.revision,
       scope: req.scope,
       ...(downloadUrl ? { downloadUrl } : {}),
+      ...(downloadAuth ? { downloadAuth } : {}),
       ...(filePath ? { filePath } : {}),
       metadata: {
         summary: artifact.row.summary,
         counts: artifact.row.counts,
+        // The same, by the file's own entity names (IFC: "IfcWall": 12), so a reader can check the counts against the file.
+        ...(artifact.row.byEntity ? { by_entity: artifact.row.byEntity } : {}),
+        ...(render ? render.metadata : {}),
         ...(artifact.row.meshManifest ? { mesh_manifest: artifact.row.meshManifest } : {}),
+        ...(artifact.row.recordEvidence ? { record_evidence: artifact.row.recordEvidence } : {}),
         ...(artifact.row.warnings.length > 0 ? { warnings: artifact.row.warnings } : {}),
+        // What the writer left out of the file, by kind, with why (IFC: views, sheets, types, decisions...).
+        ...(artifact.row.skipped && artifact.row.skipped.length > 0 ? { skipped: artifact.row.skipped } : {}),
       },
     });
   }
   return out;
+}
+
+/** Build all companions before persistence so a failed page cannot leave a broken drawing. */
+type AfterPrint = (pages: readonly ExportedArtifact[]) => ExportedArtifact;
+async function prepareCadZip(format: string, input: ExportTargetInput, jobs: PdfPrintJob[]): Promise<AfterPrint> {
+  const { scope } = input;
+  if ((format !== "dwg" && format !== "dxf") || (scope.kind !== "sheet" && scope.kind !== "view")) {
+    throw new Error("CAD ZIP preflight accepted an incompatible request.");
+  }
+  const { exportCadWithReferences } = await import("@permitzip/bim-cad");
+  const drawing = exportCadWithReferences(format, { ...input, scope });
+  const entries: ZipEntry[] = [{ name: drawing.fileName, data: drawing.bytes }];
+  const first = jobs.length;
+  const { model: _model, ...settings } = input;
+  for (const ref of drawing.references) {
+    if ("data" in ref) entries.push(ref);
+    else jobs.push({ input: { ...settings, fileName: ref.name }, cadPage: ref.page });
+  }
+  const end = jobs.length;
+  return pages => {
+    for (let i = first; i < end; i++) {
+      const page = pages[i];
+      if (!page || page.row.fileName !== jobs[i]?.input.fileName) throw new Error("A CAD reference page is missing. Nothing was written.");
+      entries.push({ name: page.row.fileName, data: page.bytes });
+    }
+    return describeExport({ id: format, label: format.toUpperCase() + " ZIP", mediaType: "application/zip" }, input, {
+      fileName: drawing.fileName.replace(/\.(dwg|dxf)$/i, ".zip"), bytes: storedZip(entries),
+      summary: drawing.summary + ". Extract all files together before opening the drawing.",
+      warnings: drawing.warnings, counts: { ...drawing.counts, references: drawing.references.length },
+    });
+  };
+}
+
+/** A render described as an export row, so it is hashed, named, persisted and listed like every other export. */
+function renderArtifact(model: ModelState, req: ScriptExportRequest, render: PresentationRenderArtifact, timeStamp: string): ExportedArtifact {
+  return {
+    bytes: render.bytes,
+    row: {
+      target: req.target,
+      targetLabel: req.render?.kind === "flythrough" ? "Flythrough frames (ZIP of PNG)" : "Still (PNG)",
+      modelId: model.modelId,
+      revision: model.revision,
+      scope: toKernelScope(req.scope),
+      fileName: `${defaultFileStem(model, req)}${render.extension}`,
+      mediaType: render.mime,
+      byteLength: render.bytes.byteLength,
+      digest: `sha256:${createHash("sha256").update(render.bytes).digest("hex")}`,
+      timeStamp,
+      summary: render.summary,
+      warnings: render.warnings,
+      counts: render.counts,
+    },
+  };
 }

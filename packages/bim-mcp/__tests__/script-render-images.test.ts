@@ -1,12 +1,33 @@
 /**
  * @jest-environment node
  */
-import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
+import { withShowcaseFixture } from "../../bim-first-party/testing/showcase";
 import { buildSheetSceneFor, DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ModelState, type Revision, sheetViewports, type SheetReference, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
 import { defineScript, documents, markups, parseScriptOutput, runScript, sliceModel } from "@permitzip/bim-script";
 import { renderScriptRequests, resolveRenderFontFiles } from "../src/scripts/render-images";
 
+const freshShowcase = withShowcaseFixture();
+
 describe("bim_run_script sheet markup PNG rendering", () => {
+  it("reports PDF placeholders only in PNGs that include the placement", async () => {
+    const model = freshShowcase("showcase-pdf-render");
+    // G-075 has a PDF from (230,184) to (320,220) and a separate PNG logo.
+    const script = defineScript({
+      kind: "layout", reads: { kinds: ["sheet"] }, parameters: {},
+      run(ctx) {
+        documents.renderSheet(ctx, "G-075", { maxPx: 600 });
+        markups.renderSheet(ctx, "G-075", { regionMm: { min: { x: 220, y: 180 }, max: { x: 245, y: 192 } } });
+        documents.renderSheet(ctx, "G-075", { regionMm: { min: { x: 20, y: 20 }, max: { x: 230, y: 220 } } });
+      },
+    });
+    const output = await runScript(script, { slice: sliceModel(model, script.manifest.reads), values: {}, scriptHash: "pdf-crop" });
+    if (output.kind !== "edits") throw new Error("Expected sheet renders");
+    const [full, partial, outside] = await renderScriptRequests(model, output.renders!);
+    expect(full).toMatchObject({ pdfPlaceholderCount: 1 });
+    expect(partial).toMatchObject({ pdfPlaceholderCount: 1 });
+    expect(outside).not.toHaveProperty("pdfPlaceholderCount");
+  });
+
   it("keeps a displaced note inside a partial-read auto crop and leaves a manual crop untouched", async () => {
     let model: ModelState = { modelId: "review", revision: 0 as Revision, connections: [], elements: {}, settings: DEFAULT_SETTINGS };
     function add(command: Command) {
@@ -44,7 +65,7 @@ describe("bim_run_script sheet markup PNG rendering", () => {
   });
 
   it("renders marked showcase sheet M-101 to valid PNG buffers for agent inspection", async () => {
-    const model = createShowcaseDemoModel("showcase-markup-render-test");
+    const model = freshShowcase("showcase-markup-render-test");
     const script = defineScript({
       kind: "layout",
       reads: { kinds: ["sheet", "viewport", "view", "drawing_item"] },
@@ -77,7 +98,7 @@ describe("bim_run_script sheet markup PNG rendering", () => {
   });
 
   it("honors highlightIds for model elements on both sheet and view renders", async () => {
-    const model = createShowcaseDemoModel("showcase-highlight-render-test");
+    const model = freshShowcase("showcase-highlight-render-test");
     const firstPart = Object.values(model.elements).find((e) => e.kind === "part");
     const firstPlan = Object.values(model.elements).find((e) => e.kind === "view" && !e.deleted && e.viewType === "floor_plan");
     expect(firstPart).toBeDefined();
@@ -104,7 +125,7 @@ describe("bim_run_script sheet markup PNG rendering", () => {
   });
 
   it("loads and renders linked architectural backgrounds for both sheet viewports and standalone views", async () => {
-    const model = createShowcaseDemoModel("showcase-linked-bg-render-test");
+    const model = freshShowcase("showcase-linked-bg-render-test");
     const sheet = model.elements["sheet-m101"];
     expect(sheet?.kind).toBe("sheet");
     if (!sheet || sheet.kind !== "sheet") return;
@@ -172,6 +193,14 @@ describe("bim_run_script sheet markup PNG rendering", () => {
     expect(Buffer.compare(plainImages[0]!.png, bgImages[0]!.png)).not.toBe(0);
     expect(Buffer.compare(plainImages[1]!.png, bgImages[1]!.png)).not.toBe(0);
 
+    const hidden = requests.map(r => ({ ...r, linkedModels: false }));
+    const mixed = await renderScriptRequests(model, [...requests, ...hidden], { loadBackgrounds });
+    expect(mixed[2]!.png.equals(plainImages[0]!.png)).toBe(true);
+    expect(mixed[3]!.png.equals(plainImages[1]!.png)).toBe(true);
+    const unused = jest.fn(async () => ({}));
+    await renderScriptRequests(model, hidden, { loadBackgrounds: unused });
+    expect(unused).not.toHaveBeenCalled();
+
     // Direct `backgrounds` option also works without `loadBackgrounds`
     const directImages = await renderScriptRequests(model, [requests[1]!], {
       backgrounds: { [planView.id]: [makeBackground(planView)] },
@@ -187,7 +216,7 @@ describe("bim_run_script sheet markup PNG rendering", () => {
 
     // Prove that changing a sheet's text produces visibly different PNG bytes
     // (if fonts failed to load, both renders would drop every glyph to blank and be byte-identical).
-    const model = createShowcaseDemoModel("showcase-font-glyph-test");
+    const model = freshShowcase("showcase-font-glyph-test");
     const sheet = model.elements["sheet-m101"];
     expect(sheet && sheet.kind === "sheet").toBe(true);
     if (!sheet || sheet.kind !== "sheet") return;

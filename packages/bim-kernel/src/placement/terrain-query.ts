@@ -1,6 +1,7 @@
 import { elementKindTable, kernelKindRow, kernelKindRowKinds } from "../registry/element-kind-point";
-import type { KindSurfaceQueryFace, SurfaceEvaluator, SurfaceSample } from "../registry/kind-row-faces";
-import { recordsOfKinds } from "../store";
+import type { KindSurfaceQueryFace, SurfaceEvaluator, SurfaceProfilePiece, SurfaceSample } from "../registry/kind-row-faces";
+import { combineSurfaceProfiles, PROFILE_EPS_MM } from "../surfaces/profile";
+import { isLiveElement, recordsOfKinds } from "../store";
 import type { BimElement, ElementId, Vec2 } from "../types";
 
 /**
@@ -70,7 +71,7 @@ function candidateRecords(
 ): readonly BimElement[] {
   if (opts?.elementId !== undefined) {
     const el = elements[opts.elementId];
-    if (!el || !faces.has(el.kind)) return [];
+    if (!isLiveElement(el) || !faces.has(el.kind)) return [];
     if (opts.kinds && !opts.kinds.includes(el.kind)) return [];
     if (opts.filter && !opts.filter(el)) return [];
     return [el];
@@ -78,7 +79,14 @@ function candidateRecords(
   const kinds = opts?.kinds ? allKinds.filter((k) => opts.kinds?.includes(k)) : allKinds;
   if (kinds.length === 0) return [];
   const records = recordsOfKinds(elements, kinds);
-  return opts?.filter ? records.filter(opts.filter) : records;
+  const filter = opts?.filter;
+  return filter ? records.filter(el => isLiveElement(el) && filter(el)) : records.filter(isLiveElement);
+}
+
+/** Compare the gap itself. Adding the allowance to a large survey
+ * coordinate can round it up beyond the one-nanometre cap. */
+function greaterBeyondRoundoffMm(a: number, b: number): boolean {
+  return a > b && a - b > Math.min(1e-6, 2 * Number.EPSILON * Math.max(1, Math.abs(a), Math.abs(b)));
 }
 
 function sampleFromCandidates(
@@ -98,7 +106,10 @@ function sampleFromCandidates(
     const evaluator = getEvaluator(elements, el, face);
     if (!evaluator) continue;
     const b = evaluator.boundsMm();
-    if (xMm < b.minX || xMm > b.maxX || yMm < b.minY || yMm > b.maxY) continue;
+    // Equivalent unit conversions can differ by a few bits. Keep the
+    // original point so the evaluator still decides coverage.
+    if (greaterBeyondRoundoffMm(b.minX, xMm) || greaterBeyondRoundoffMm(xMm, b.maxX) ||
+        greaterBeyondRoundoffMm(b.minY, yMm) || greaterBeyondRoundoffMm(yMm, b.maxY)) continue;
     const z = evaluator.elevationAt(xMm, yMm);
     if (z === null || !Number.isFinite(z)) continue;
     if (pick === "highest" && best !== null && z <= best.elevationMm) continue;
@@ -135,6 +146,29 @@ export function querySurfaceElevation(
   const records = candidateRecords(elements, faces, kinds, opts);
   if (records.length === 0) return null;
   return sampleFromCandidates(elements, records, faces, xMm, yMm, opts?.pick ?? "highest", opts?.includeSlope !== false);
+}
+
+/**
+ * Query a batch against one immutable elements map and the current pack scope.
+ * Keep the same overlap/tie/empty semantics as querySurfaceElevation; reuse
+ * candidate selection only for this synchronous call, not across edits.
+ */
+export function querySurfaceElevations(
+  elements: Elements,
+  points: readonly Vec2[],
+  opts?: Omit<SurfaceQueryOptions, "filter">,
+): (SurfaceSample | null)[] {
+  if (points.length === 0) return [];
+  const { kinds, faces } = queryableSurfaceFaces();
+  const records = candidateRecords(elements, faces, kinds, opts);
+  if (records.length === 0) return points.map(() => null);
+  const pick = opts?.pick ?? "highest";
+  const includeSlope = opts?.includeSlope !== false;
+  return points.map(({ x, y }) =>
+    Number.isFinite(x) && Number.isFinite(y)
+      ? sampleFromCandidates(elements, records, faces, x, y, pick, includeSlope)
+      : null,
+  );
 }
 
 /**
@@ -192,6 +226,52 @@ export function sampleSurfaceAlongPath(
     emit(b.x, b.y, cumStation);
   }
   return out;
+}
+
+/** A line drawn on a surface's outer edge can round to just outside its box. The surface itself decides whether it is on it. */
+const BOX_PAD_MM = 1e-3;
+
+/**
+ * The ground along the straight plan line from `a` to `b`, without sampling:
+ * pieces in order, none overlapping, split where one surface passes another
+ * under `pick`. A stretch between pieces has no surface. Conflicting faces of
+ * one surface keep the first face's heights but flag the affected stretch.
+ * Null for a zero-length line or a nearby point-only evaluator.
+ */
+export function surfaceProfileAlong(
+  surfaces: readonly SurfaceEvaluator[],
+  a: Vec2,
+  b: Vec2,
+  pick: "highest" | "lowest" | "first" = "highest",
+): readonly SurfaceProfilePiece[] | null {
+  const lengthMm = Math.hypot(b.x - a.x, b.y - a.y);
+  if (!(lengthMm > PROFILE_EPS_MM && Number.isFinite(lengthMm))) return null;
+  const profiles: (readonly SurfaceProfilePiece[])[] = [];
+  for (const evaluator of surfaces) {
+    const box = evaluator.boundsMm();
+    if (Math.max(a.x, b.x) < box.minX - BOX_PAD_MM || Math.min(a.x, b.x) > box.maxX + BOX_PAD_MM) continue;
+    if (Math.max(a.y, b.y) < box.minY - BOX_PAD_MM || Math.min(a.y, b.y) > box.maxY + BOX_PAD_MM) continue;
+    if (!evaluator.profileAlong) return null;
+    profiles.push(evaluator.profileAlong(a, b));
+  }
+  return combineSurfaceProfiles(profiles, lengthMm, pick);
+}
+
+/** `surfaceProfileAlong` over the model's indexed `surfaceQuery` elements, chosen as `querySurfaceElevation` chooses them. */
+export function querySurfaceProfile(
+  elements: Elements,
+  a: Vec2,
+  b: Vec2,
+  opts?: Omit<SurfaceQueryOptions, "includeSlope">,
+): readonly SurfaceProfilePiece[] | null {
+  const { kinds, faces } = queryableSurfaceFaces();
+  const surfaces: SurfaceEvaluator[] = [];
+  for (const el of candidateRecords(elements, faces, kinds, opts)) {
+    const face = faces.get(el.kind);
+    const evaluator = face ? getEvaluator(elements, el, face) : null;
+    if (evaluator) surfaces.push(evaluator);
+  }
+  return surfaceProfileAlong(surfaces, a, b, opts?.pick);
 }
 
 export type { SurfaceSample };

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { isLineSegments } from "./scene-objects";
 import {
   allUnderlays,
   underlayWorldGeometry,
@@ -7,6 +8,7 @@ import {
   type UnderlayColorMode,
 } from "@permitzip/bim-kernel";
 import { kernelToScene } from "./coords";
+import { drawOnFace } from "./depth-ties";
 
 export interface VectorUnderlayBatch {
   readonly underlayId: string;
@@ -16,6 +18,8 @@ export interface VectorUnderlayBatch {
   readonly colors: Float32Array;
   readonly opacity: number;
   readonly foreground: boolean;
+  /** The plane the lines are drawn on, facing `normal` (scene axes, unit length). */
+  readonly normal: readonly [number, number, number];
 }
 
 function hexToRgb01(hex: string | undefined, fallback: readonly [number, number, number]): readonly [number, number, number] {
@@ -59,11 +63,11 @@ export function buildVectorUnderlayBatches(
   const batches: VectorUnderlayBatch[] = [];
 
   for (const u of underlays) {
-    if (u.hidden || !u.vectors || u.vectors.segments.length === 0) continue;
+    if (u.hidden || !u.vectors) continue;
     if (opts.hidden?.(u.id)) continue;
     if (u.viewOnlyId) {
       if (opts.mode === "3d") continue;
-      if (opts.activeViewId && u.viewOnlyId !== opts.activeViewId) continue;
+      if (u.viewOnlyId !== opts.activeViewId) continue;
     }
     const world = underlayWorldGeometry(elements, u);
     if (!world || world.segments.length === 0) continue;
@@ -75,11 +79,10 @@ export function buildVectorUnderlayBatches(
     // Tiny lift (2 mm) on horizontal planes prevents Z-fighting with coincident floor slabs
     const liftMm = world.frame.orientation === "horizontal" ? 2 : 0;
 
-    for (let i = 0; i < count; i++) {
-      const seg = world.segments[i]!;
+    let pOff = 0;
+    for (const seg of world.segments) {
       const [ax, ay, az] = kernelToScene(seg.a.x, seg.a.y, seg.a.z + liftMm);
       const [bx, by, bz] = kernelToScene(seg.b.x, seg.b.y, seg.b.z + liftMm);
-      const pOff = i * 6;
       positions[pOff] = ax;
       positions[pOff + 1] = ay;
       positions[pOff + 2] = az;
@@ -94,6 +97,7 @@ export function buildVectorUnderlayBatches(
       colors[pOff + 3] = r;
       colors[pOff + 4] = g;
       colors[pOff + 5] = b;
+      pOff += 6;
     }
 
     batches.push({
@@ -104,16 +108,22 @@ export function buildVectorUnderlayBatches(
       colors,
       opacity: Math.max(0.1, Math.min(1, (u.opacityPct ?? 55) / 100)),
       foreground: u.displayMode === "foreground",
+      normal: [world.frame.normal.x, world.frame.normal.z, -world.frame.normal.y],
     });
   }
   return batches;
 }
 
+function planeOf(batch: VectorUnderlayBatch): THREE.Plane {
+  const point = new THREE.Vector3().fromArray(batch.positions);
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(...batch.normal), point);
+}
+
 /** Materialize `VectorUnderlayBatch` items into Three.js `LineSegments` children under `root`. */
-export function mountVectorUnderlays(root: THREE.Group, batches: readonly VectorUnderlayBatch[], foregroundRenderOrder: number): number {
+export function mountVectorUnderlays(root: THREE.Group, batches: readonly VectorUnderlayBatch[], foregroundRenderOrder: number, adapt: (material: THREE.LineBasicMaterial) => THREE.LineBasicMaterial = (m) => m): number {
   for (const child of [...root.children]) {
     root.remove(child);
-    if (child instanceof THREE.LineSegments) {
+    if (isLineSegments(child)) {
       child.geometry.dispose();
       const mat = child.material;
       if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
@@ -125,16 +135,17 @@ export function mountVectorUnderlays(root: THREE.Group, batches: readonly Vector
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(batch.positions, 3));
     geometry.setAttribute("color", new THREE.BufferAttribute(batch.colors, 3));
-    const material = new THREE.LineBasicMaterial({
+    const material = adapt(new THREE.LineBasicMaterial({
       vertexColors: true,
-      transparent: batch.opacity < 0.99,
+      transparent: true,
       opacity: batch.opacity,
       depthTest: !batch.foreground,
       depthWrite: false,
-    });
+    }));
     const lines = new THREE.LineSegments(geometry, material);
     lines.name = `cad-underlay:${batch.underlayId}`;
     lines.renderOrder = batch.foreground ? foregroundRenderOrder : 1;
+    if (!batch.foreground) drawOnFace(lines, planeOf(batch));
     lines.userData.underlayId = batch.underlayId;
     lines.userData.cadSegments = batch.segmentCount;
     root.add(lines);

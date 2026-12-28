@@ -1,5 +1,7 @@
+import type { LinePattern } from "../annotation/detailing";
 import type { OneLineDevice, OneLineKind, OneLineTextLine } from "../layout/one-line";
 import { defineExtensionPoint } from "../packs/contract";
+import type { UnitSystem } from "../display-units";
 import type { BimElement, ElementId } from "../types";
 import type { DiagramHints, DiagramLabelKind } from "./definition";
 
@@ -34,6 +36,14 @@ export interface DiagramEdge {
   readonly invert?: string;
   /** Piping: the piece rises or falls more than it runs (a stack or riser). */
   readonly vertical?: boolean;
+  /**
+   * Piping, additive: the numbers the printed `label`, `slope` and length stand for, so a
+   * layout reads a size or slope as a number (a capacity check) and prints a length in the
+   * drawing's units, never parsing text. Nominal size in mm as stored (3" is 76.2).
+   */
+  readonly nominalMm?: number;
+  readonly slopeInPerFt?: number;
+  readonly lengthMm?: number;
 }
 
 /** Piping: what a node is on its line. A branch starts a line of its own; a device sits on the line; a terminal ends it. */
@@ -71,7 +81,8 @@ export interface DiagramNode {
   readonly planned?: boolean;
   /** Visual tone driven by phase (e.g. "halftone" for existing equipment). */
   readonly tone?: "ink" | "halftone";
-  /** Draw the node and its feed dashed (e.g. demolished equipment). */
+  /** Stroke pattern for the node and its incoming feed. Takes precedence over dashed. */
+  readonly pattern?: LinePattern;
   readonly dashed?: boolean;
   /** Bus equipment with a main breaker (drawn ahead of its bus). */
   readonly mainBreaker?: boolean;
@@ -129,15 +140,31 @@ export interface DiagramGraph {
   readonly edges?: readonly DiagramLinkEdge[];
 }
 
+/** Visit each node before its children, with emergency sources after their switch.
+ * Reject missing branches here so no drawing or load calculation silently skips a leg. */
+export function visitDiagramNodes(graph: Pick<DiagramGraph, "roots">, visit: (node: DiagramNode) => void): void {
+  const walk = (n: DiagramNode) => {
+    // Held apart from the check: Array.isArray turns a readonly list into any[].
+    const { children } = n;
+    if (!Array.isArray(n.children)) throw new Error(`The diagram is missing the branches for ${n.name}.`);
+    visit(n);
+    if (n.emergency) walk(n.emergency);
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!child) throw new Error(`Branch ${i + 1} after ${n.name} is missing.`);
+      walk(child);
+    }
+  };
+  for (const root of graph.roots) {
+    if (!root) throw new Error("The diagram is missing a root.");
+    walk(root);
+  }
+}
+
 /** Every node of a graph, parents before children (emergency sources after their switch). */
 export function diagramNodes(graph: Pick<DiagramGraph, "roots">): DiagramNode[] {
   const out: DiagramNode[] = [];
-  const walk = (n: DiagramNode) => {
-    out.push(n);
-    if (n.emergency) walk(n.emergency);
-    for (const c of n.children) walk(c);
-  };
-  for (const r of graph.roots) walk(r);
+  visitDiagramNodes(graph, (node) => out.push(node));
   return out;
 }
 
@@ -150,6 +177,8 @@ export interface DiagramScopePreset {
 
 /** Optional UI metadata declared by the add-on that owns a diagram kind. */
 export interface DiagramGraphUi {
+  /** Views generated as part of a bound set use the add-on workflow instead of standalone layout controls. */
+  readonly drawingSetInstructions?: string;
   /** True when the diagram draws a source-to-load tree supporting load visibility and sibling reordering. */
   readonly treeOrdering?: boolean;
   /** True when the diagram supports composable schematic hints (`showInternalSections`, `showControls`, `systemScope`). */
@@ -165,13 +194,22 @@ export interface DiagramGraphUi {
  * that owns the kind. `roots` decorates the graph's roots before layout (a
  * utility node above each service); absent, the roots are drawn as built.
  */
+/**
+ * What a diagram's graph is built for, beside the model and the hints: the
+ * units its printed text uses (the model's unit system). Contract 1.x,
+ * additive: a builder that ignores it prints imperial text as before.
+ */
+export interface DiagramBuildContext {
+  readonly units: UnitSystem;
+}
+
 export interface DiagramGraphDef {
   /** The stored diagram kind (`DiagramDefinition.kind`). */
   readonly kind: string;
   /** Optional editor UI capabilities contributed by the owning add-on. */
   readonly ui?: DiagramGraphUi;
-  build(elements: Readonly<Record<string, BimElement>>, hints: DiagramHints): DiagramGraph;
-  roots?(elements: Readonly<Record<string, BimElement>>, graph: DiagramGraph, hints: DiagramHints): readonly DiagramNode[];
+  build(elements: Readonly<Record<string, BimElement>>, hints: DiagramHints, context: DiagramBuildContext): DiagramGraph;
+  roots?(elements: Readonly<Record<string, BimElement>>, graph: DiagramGraph, hints: DiagramHints, context: DiagramBuildContext): readonly DiagramNode[];
 }
 
 /** Diagram graph builders, by stored diagram kind (bare: kinds are stored). */

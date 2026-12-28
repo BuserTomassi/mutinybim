@@ -1,13 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { definitionTypes, PART_CATEGORY_LABELS, partTypeDefinitionSchema, type PartTypeDefinition } from '@permitzip/bim-kernel'
-import type { EditorDataAnswer, EditorDataHost, EditorHostCapabilities } from '@permitzip/bim-editor-host'
+import { definitionTypes, PART_CATEGORY_LABELS, partWithoutPictures, readablePartTypeDefinitionSchema, type PartTypeDefinition } from '@permitzip/bim-kernel'
+import type { EditorDataHost, EditorHostCapabilities } from '@permitzip/bim-editor-host'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { unavailableWords } from '@permitzip/bim-editor/host/unavailable'
 import { partItemSizes, type LibraryPartTypeEntry } from '../../contracts/bim/firm-part-versions'
 import type { CatalogEntry } from '../model-session'
-import { fetchLibraryPartTypesFrom, LibraryReadError } from './part-type-library'
+import { fetchLibraryPartTypesFrom, libraryErrorText, LibraryReadError } from './part-type-library'
 
 /**
  * The firm part library for the Building Model: every size of every firm part
@@ -34,20 +34,11 @@ function parseLibrary(body: unknown): Loaded {
   if (!Array.isArray(parts)) throw new Error('The firm library answered without its parts')
   const definitions: { definition: PartTypeDefinition }[] = []
   for (const p of parts) {
-    const parsed = partTypeDefinitionSchema.safeParse(typeof p === 'object' && p !== null ? Reflect.get(p, 'definition') : null)
+    const parsed = readablePartTypeDefinitionSchema.safeParse(typeof p === 'object' && p !== null ? Reflect.get(p, 'definition') : null)
     if (parsed.success) definitions.push({ definition: parsed.data })
     else console.error('[firm-library] a part did not parse; leaving it out', parsed.error.issues[0])
   }
   return { canWrite, parts: definitions }
-}
-
-async function errorText(res: EditorDataAnswer): Promise<string> {
-  const body: unknown = await res.json().catch((err: unknown) => {
-    console.error('[firm-library] error body unreadable', err)
-    return null
-  })
-  const message = typeof body === 'object' && body !== null ? Reflect.get(body, 'error') : null
-  return typeof message === 'string' ? message : `HTTP ${res.status}`
 }
 
 export function useFirmPartLibrary(wanted: boolean) {
@@ -61,7 +52,7 @@ async function readParts(port: NonNullable<EditorDataHost['firmLibrary']>): Prom
     return { canWrite: canPublish, parts: partTypes, itemsById: new Map(partTypes.map(p => [p.id, p])) }
   }
   const res = await port.firmParts()
-  if (!res.ok) throw new LibraryReadError(await errorText(res), res.status)
+  if (!res.ok) throw new LibraryReadError(await libraryErrorText(res), res.status)
   return parseLibrary(await res.json())
 }
 
@@ -129,8 +120,8 @@ export function useFirmPartLibraryFrom(port: EditorDataHost['firmLibrary'], want
   const save = useCallback(
     async (definition: PartTypeDefinition): Promise<string | null> => {
       if (!port) return `Not saved to the firm library: ${unavailableWords(FIRM_PART_LIBRARY, capabilities)}`
-      const res = await port.importPartType({ definition })
-      if (!res.ok) return `Not saved to the firm library: ${await errorText(res)}`
+      const res = await port.importPartType({ definition: partWithoutPictures(definition).definition })
+      if (!res.ok) return `Not saved to the firm library: ${await libraryErrorText(res)}`
       return fetchLibrary()
     },
     [port, capabilities, fetchLibrary],

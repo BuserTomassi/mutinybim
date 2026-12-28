@@ -19,6 +19,7 @@ import {
   equipmentRequirementBaselineOf,
   normalizeMultiDisciplineRow,
   parseEquipmentRequirements,
+  parseLoadAmps,
   type BuildingType,
   type MultiDisciplineEquipmentRow,
   type NormalizedEquipmentValues,
@@ -258,7 +259,7 @@ const text = (n: number | null): string => (n === null ? '' : String(n))
 export function readDraft(nec: NecEdition | null, text: string, buildingType?: BuildingType): EquipmentDraftRow[] {
   if (!text.trim()) return []
   const multi = parseEquipmentRequirements(text, { nec, ...(buildingType ? { buildingType } : {}) })
-  const mappedSet = new Set(Object.values(multi.mappedFields))
+  const mappedSet = new Set<string>(Object.values(multi.mappedFields))
   const hasExtendedField = [
     'operatingWeightLb',
     'fla',
@@ -278,7 +279,7 @@ export function readDraft(nec: NecEdition | null, text: string, buildingType?: B
     'location',
     'manufacturer',
     'modelNumber',
-  ].some((f) => mappedSet.has(f as never))
+  ].some((f) => mappedSet.has(f))
   if (hasExtendedField && multi.rows.length > 0) {
     return multi.rows.map((r) => draftRowFromMultiDiscipline(r))
   }
@@ -336,7 +337,8 @@ function toMultiDisciplineRow(row: EquipmentDraftRow): MultiDisciplineEquipmentR
     phase: row.phase,
     load: row.load,
     fla: row.fla ?? '',
-    mca: row.mca ?? '',
+    // The MCA has a grid column of its own once the sheet names it: what is typed there counts.
+    mca: row.extras?.mca ?? row.mca ?? '',
     mocp: row.mocp ?? '',
     connection: row.connection,
     gasMbh: row.gasMbh,
@@ -439,7 +441,7 @@ export function checkDraftRow(nec: NecEdition | null, row: EquipmentDraftRow, ta
 
   // Only horsepower reads a code table; kW, VA and amps read the same under any edition.
   const load =
-    nec === null && /\bhp\b/i.test(row.load)
+    nec === null && /hp\b|horsepower/i.test(row.load)
       ? { va: null, vaBasis: '', problem: 'Horsepower needs the NEC edition to read its table current: set it in the project’s Code Study, or give the amps.' }
       : loadFromText(nec ?? UNIT_READING_EDITION, row.load, voltageV, phases)
   if (load.problem) problems.push(load.problem)
@@ -484,9 +486,11 @@ export function checkDraftRow(nec: NecEdition | null, row: EquipmentDraftRow, ta
       problems.push(`The column for ${name} isn't a parameter this list knows any more; choose another or Not used.`)
       continue
     }
-    const read = parseParameterText(p, raw)
-    if ('problem' in read) problems.push(read.problem)
-    else if (read.value !== null) extras[name] = read.value
+    const read = name === 'mca' && p.valueType === 'quantity' ? parseLoadAmps(raw, 'MCA') : parseParameterText(p, raw)
+    const problem = 'problem' in read ? read.problem : undefined
+    if (problem) {
+      if (!problems.includes(problem)) problems.push(problem)
+    } else if ('value' in read && read.value !== null) extras[name] = read.value
   }
 
   const { cls } = suggestLoadClass(`${row.description} ${mark}`)

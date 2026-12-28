@@ -6,6 +6,8 @@ import { distributionOf, hotConductors, PHASE_NAMES, type DistributionInfo } fro
 import { feederTypeField } from "../fields/electrical-resolver";
 import { feederTypeRows } from "../fields/feeder-types";
 import { hasIncompleteLoad } from "../connections/engine";
+import { notTheRecordedCode } from "@permitzip/bim-calc";
+import { modelCodeOutsideNec } from "../connections/recorded-code";
 import { electricalEngineForNode, electricalNodeDisplayReport } from "../fields/rules-registry";
 import { CONNECTION_TYPES_TEMPLATE, EQUIPMENT_CONNECTIONS_TEMPLATE, FEEDER_TEMPLATE, LIGHTING_CONTROLS_TEMPLATE, PANEL_TEMPLATE, SWITCHBOARD_TEMPLATE } from "./distribution-templates";
 import { PHOTOMETRIC_FORM_ROWS } from "../photometrics/schedules";
@@ -115,11 +117,12 @@ function summaryOf(model: Pick<ModelState, "elements">, def: FormScheduleDefinit
   if (!report) return { summary: null, totals: [], footer: "" };
   // A profile can add allowances or replace modeled loads. Keep connected and phase totals physical.
   const incomplete = hasIncompleteLoad(report);
+  const hold = report.demand.sizingHold;
   const showDemand = !refused && !incomplete;
   const separateBasis = kva(report.demand.connectedVa) !== kva(report.connectedVa);
   const summary = showDemand && s?.loadClasses
     ? {
-        headings: ["LOAD CLASS", separateBasis ? "BASIS (kVA)" : "CONNECTED (kVA)", "DEMAND FACTOR", "DEMAND (kVA)"],
+        headings: ["LOAD CLASS", separateBasis ? "BASIS (kVA)" : "CONNECTED (kVA)", hold ? "FACTOR" : "DEMAND FACTOR", hold ? "SUBTOTAL (kVA)" : "DEMAND (kVA)"],
         // An adder (largest motor +25%) has demand but no connected load of its own.
         rows: report.demand.lines.map((l) => [l.label.toUpperCase(), l.connectedVa > 0 ? kva(l.connectedVa) : "", l.connectedVa > 0 ? `${Math.round(l.factor * 1000) / 10}%` : "", kva(l.demandVa)]),
       }
@@ -129,13 +132,19 @@ function summaryOf(model: Pick<ModelState, "elements">, def: FormScheduleDefinit
   if (s?.totals) {
     totals.push({ label: incomplete ? "RECORDED LOAD ONLY" : "TOTAL CONNECTED LOAD", value: `${kva(report.connectedVa)} kVA   ${amps(report.connectedA)}` });
     if (showDemand && separateBasis) totals.push({ label: "PROFILE BASIS", value: `${kva(report.demand.connectedVa)} kVA` });
-    if (showDemand) totals.push({ label: "TOTAL DEMAND LOAD", value: `${kva(report.demand.demandVa)} kVA   ${amps(report.demandA)}` });
+    if (showDemand) totals.push({ label: hold ? "INVENTORY SUBTOTAL" : "TOTAL DEMAND LOAD", value: `${kva(report.demand.demandVa)} kVA   ${amps(report.demandA)}` });
     if (showDemand && report.capacity.limitedBy) totals.push({ label: "AVAILABLE CAPACITY", value: `${amps(report.capacity.limitedBy.amps)} (${report.capacity.limitedBy.description})` });
     totals.push({ label: "SPARES / SPACES", value: `${spareCount} / ${spaceCount}` });
   }
   // A saved profile that can't be used keeps its own words (what is wrong with it), not the general no-edition line.
-  const footer = !report.rules.placeholder ? `Demand: ${report.rules.label}` : refused ? report.rules.label : "Connected loads only: no code edition chosen for demand factors";
-  const choice = override ? `${footer}${/[.!?]$/.test(footer) ? "" : "."} ${override.says}` : footer;
+  // A project recorded under a code MutinyBIM has no tables for: connected loads say so in the rules' own words, and NEC figures somebody asked for say they aren't that code's.
+  const outsideNec = modelCodeOutsideNec(model);
+  const footer = hold ? `${hold.message} ${report.rules.label}` : !report.rules.placeholder ? `Demand: ${report.rules.label}` : refused || outsideNec ? report.rules.label : "Connected loads only: no code edition chosen for demand factors";
+  const sentence = (text: string, next: string) => `${text}${/[.!?]$/.test(text) ? "" : "."} ${next}`;
+  const chosen = override ? sentence(footer, override.says) : footer;
+  const choice = outsideNec && !report.rules.placeholder
+    ? sentence(override?.used ? `Advisory comparison. ${chosen}` : chosen, notTheRecordedCode(outsideNec))
+    : chosen;
   const warning = incomplete ? "INCOMPLETE LOADS. Verify circuits and feeders before sizing. " : "";
   const area = report.demand.areaBasis;
   return { summary, totals, footer: warning + (area ? `${choice} · ${area.review}` : choice) };
@@ -425,8 +434,7 @@ function evaluateLightingControls(model: Pick<ModelState, "elements">, def: Form
     });
   };
 
-  for (const leg of [...byLeg.keys()].sort((a, b) => COLLATOR.compare(a, b))) {
-    const bucket = byLeg.get(leg)!;
+  for (const [leg, bucket] of [...byLeg].sort(([a], [b]) => COLLATOR.compare(a, b))) {
     pushZoneRow(leg.toUpperCase(), bucket.controllers, bucket.loads, false);
   }
   if (unswitchedEm.length > 0) {

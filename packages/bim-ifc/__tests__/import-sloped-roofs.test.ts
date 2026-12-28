@@ -11,7 +11,8 @@
  * linked as "it isn't flat (sloped or shaped)".
  */
 import { asRoof, roofFaceAt } from "@permitzip/bim-pack-architecture";
-import type { BimElement } from "@permitzip/bim-kernel";
+import { IFC_IMPORT_RULE_POINT, type BimElement } from "@permitzip/bim-kernel";
+import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { importIfc } from "../src";
 import { hostModel, IfcText } from "./i9-fixtures";
 
@@ -92,6 +93,7 @@ describe("#925 a sloped roof made of its slabs comes in as a roof", () => {
     expect(linked).toEqual([]);
     expect(slabs).toEqual([]);
     expect(roofs).toHaveLength(1);
+    expect(roofs[0]).toHaveProperty("provenance.ifcPartGlobalIds", [expect.any(String), expect.any(String)]);
     const roof = asRoof(roofs[0] as BimElement);
     expect(roof).toMatchObject({ levelId: "L1", form: "gable", thicknessMm: 40, baseOffsetMm: 2400 });
     expect(roof?.slope?.rise).toBeCloseTo(RISE, 6);
@@ -104,6 +106,27 @@ describe("#925 a sloped roof made of its slabs comes in as a roof", () => {
     expect(roofFaceAt(roof, host.elements, { x: 6000, y: 8000 })?.underside).toBeCloseTo(2400, 3);
     // The roof and both its slabs are counted as brought in.
     expect(plan.report.classes.reduce((s, c) => s + c.converted, 0)).toBe(3);
+  });
+
+  it.each(["throws", "declined", "eligible"])("keeps the primary refusal when a fallback cannot convert (%s)", (gate) => {
+    const text = roofFile([
+      { box: [0, 12_000, 0, 4000], up: 1, eaves: 0 },
+      { box: [0, 12_000, 4000, 8000], up: -1, eaves: 0 },
+    ], 40, 2400, "roof");
+    const expected = run(text).plan.report.classes;
+    let calls = 0;
+    let conversions = 0;
+    const plan = importIfc(text, {
+      model: hostModel(), referenceId: "ref", sourceKey: "v1", sourceId: "ver-1", label: "Sloped roofs", disciplines: ["architecture"],
+      rules: [...activePackSet().items(IFC_IMPORT_RULE_POINT), {
+        id: "test.throw", label: "Faulty eligibility", fallbackForEntities: ["IfcRoof"],
+        canFallback() { calls++; if (gate === "throws") throw new Error("broken gate"); return gate === "eligible"; },
+        convert() { conversions++; return { ok: false, reason: "also unsupported" }; },
+      }],
+    });
+    expect(calls).toBe(1);
+    expect(conversions).toBe(gate === "eligible" ? 1 : 0);
+    expect(plan.report.classes).toEqual(expected);
   });
 
   it.each(["slab", "roof"] as const)("keeps a gable linked when a separate opening cuts the %s", (cut) => {
@@ -151,6 +174,7 @@ describe("#925 a sloped roof made of its slabs comes in as a roof", () => {
     ]));
     expect(linked).toEqual([]);
     expect(slabs).toEqual([]);
+    for (const roof of roofs) expect(roof).not.toHaveProperty("provenance.ifcPartGlobalIds");
     expect(roofs.map((r) => asRoof(r)?.form)).toEqual(["shed", "shed"]);
     expect(roofs.map((r) => asRoof(r)?.baseOffsetMm)).toEqual([2400, 2650]);
     expect(roofs.map((r) => asRoof(r)?.slope?.directionDeg)).toEqual([90, 270]);

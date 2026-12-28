@@ -33,27 +33,37 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { WebSocketServer } from "ws";
-import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, parseBranchModelId, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
+import { asRevision, branchModelId, buildSheetScene, buildSheetSceneFor, definitionTypes, demoSheetDefinition, documentIndex, elementValues, exampleRooftopUnit, executeCommand, isBranchId, isPartialApplySelection, parseBranchModelId, PICTURE_LIMITS, type Command, type DrawingItem, type ModelState, type RunSegment } from "@permitzip/bim-kernel";
 import { createDemoModel, createPlacedDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { captureSnapshot, issueFromSnapshot, renderSheetPdf } from "@permitzip/bim-sheets";
-import { InMemoryBranchHost, kernelScheduleEvaluator, type SyncHub } from "@permitzip/bim-sync";
+import { eachInTurn, InMemoryBranchHost, kernelScheduleEvaluator, presenceSender, type SyncHub } from "@permitzip/bim-sync";
+import { readRequestBody } from "./request-body";
+import { LocalMerges, proposeLocalBranch } from "./local-merges";
 import { seedShowcaseCopies } from "./showcase-copies";
+import { seedShowcaseMergedParent } from "./showcase-merged-parent";
+import { seedShowcaseHistory } from "./showcase-history";
 import { DevProposalQueue, seedShowcaseProposals, type EnqueueProposalInput } from "./showcase-proposals";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
+import { createShowcaseDemoModel, SHOWCASE_PROPOSED_BRANCH } from "@permitzip/bim-first-party/seed";
 import { installOptInPacks } from "@permitzip/bim-editor/contracts/building-model/installed-packs";
 import { loadLocalOptInAddOns } from "../../bim-mcp/src/local/opt-in";
-import { AnalyticalDesignDaySolver, compileModelToEpJson, extractThermalEnvelopeAndAssumptions, HttpThermalSolver, validateEpJsonDocument } from "../../bim-pack-thermal/src";
+import { starterModel } from "../../bim-mcp/src/local/starter-model";
+import { AnalyticalDesignDaySolver, compileModelToEpJson, extractThermalEnvelopeAndAssumptions, HttpThermalSolver, preflightEpJson } from "../../bim-pack-thermal/src";
 import { buildSampleMarketGas } from "../../bim-kernel/__tests__/fixtures/sample-market-gas";
 import { createEditorDemo, type EditorDemo } from "../../bim-editor/demo/server";
 import { createElectricalDemoModel } from "./electrical-demo";
 import { createArchOverhaulDemoModel } from "./arch-overhaul-demo";
 import { enlargedPlansDemoModel } from "./enlarged-plans-demo";
 import { createMechanicalDetailsDemoModel } from "./mechanical-details-demo";
+import { createWinterSiteDemoModel } from "./winter-site-demo";
 import type { LocalFirmParts } from "./firm-parts";
 import type { localDrawingSets } from "./drawing-sets";
-import { createLocalLibraryHandler } from "./local-library";
-import { createLocalSiteContextHandler } from "./local-site-context";
+import { createLocalLibraryHandler, localLookBringer } from "./local-library";
+import { createLocalSiteContextHandler } from "./site-context";
+import { handleSkinFiles } from "./skin-files";
+import { figureFolder, withPeople } from "@permitzip/bim-library/node";
+import { figuresFrom } from "@permitzip/bim-script/offered-figures";
+import { sendWalkPeople, WALK_PEOPLE_ROUTE } from "./walk-people";
 
 // The kernel carries no trade: gas, plumbing and air systems are first-party add-ons, installed before any model is built.
 installFirstPartyAddOns();
@@ -115,6 +125,8 @@ if (optInAddOns.length) installOptInPacks(optInAddOns);
 const startingModel =
   process.env.BIM_DEV_MODEL === "showcase"
     ? createShowcaseDemoModel("showcase-demo", { optIn: optInAddOns, ...(process.env.BIM_DEV_UNITS === "metric" ? { unitSystem: "metric" as const } : {}) })
+    : process.env.BIM_DEV_MODEL === "winter-site"
+      ? createWinterSiteDemoModel("winter-site-demo")
     : process.env.BIM_DEV_MODEL === "arch-overhaul"
       ? createArchOverhaulDemoModel("arch-overhaul-demo")
       : process.env.BIM_DEV_MODEL === "electrical-plan"
@@ -131,12 +143,33 @@ const startingModel =
                   ? enlargedPlansDemoModel()
                   : process.env.BIM_DEV_MODEL === "firm-parts-a" || process.env.BIM_DEV_MODEL === "firm-parts-b"
                     ? firmPartsDemo(process.env.BIM_DEV_MODEL)
-                    : createDemoModel("f-a-demo");
+                    : process.env.BIM_DEV_MODEL === "blank"
+                      ? starterModel("blank-demo")
+                      : createDemoModel("f-a-demo");
 // Main plus branches, versions and copies, all in memory (bim-sync's in-memory branch host).
-const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() });
+const localMerges = process.env.BIM_DEV_AUTHORITY_URL ? null : new LocalMerges(startingModel.modelId);
+/** The model's mesh files on this computer (`mesh-files.ts`), once the editor is served. */
+let meshFiles: import("./mesh-files").LocalMeshFiles | null = null;
+const ownFigures = process.env.MUTINYBIM_FIGURES_DIR ? figureFolder(process.env.MUTINYBIM_FIGURES_DIR) : null;
+const figures = await figuresFrom(ownFigures, withPeople(ownFigures ?? undefined));
+const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges, {
+  // Somebody placed by name brings a file, kept with this computer's other mesh files.
+  bringFiles: eachInTurn((modelId, digests) => figures.bring(digests, async (files) => {
+    if (!meshFiles) return "This server keeps no files, so nobody can be placed by name. Nothing was changed.";
+    for (const { digest, read } of files) await meshFiles.put(digest, await read(), modelId);
+    return null;
+  }), localLookBringer(LOCAL_LIBRARY_DIR, () => meshFiles)),
+});
 // The Showcase Campus opens with working copies (a private MEP option, a contractor coordination copy, an owner review copy).
 if (process.env.BIM_DEV_MODEL === "showcase" && process.env.BIM_DEV_SHOWCASE_COPIES !== "0") {
   const copies = await seedShowcaseCopies(models);
+  // G-708 step 11: an open branch whose parent already merged into Main.
+  await seedShowcaseMergedParent(models);
+  if (localMerges && process.env.BIM_DEV_SHOWCASE_HISTORY !== "0") {
+    await seedShowcaseHistory(models);
+    // Showcase G-709: one seeded branch waits for merge approval, so the Branch menu shows its badge.
+    await proposeLocalBranch(models, localMerges, SHOWCASE_PROPOSED_BRANCH, { id: "jo", name: "Jo Patel", kind: "human" });
+  }
   if (copies.length > 0) console.log("[bim-devserver] showcase working copies", copies.map((c) => `${c.name} (${c.modelId})`));
 }
 const { sequencer, hub } = models.main;
@@ -258,9 +291,9 @@ async function exportPdf(res: ServerResponse) {
 }
 
 /** Which model server the editor page opens, and the sign-in it presents there. */
-async function demoConfig(res: ServerResponse, url: URL, firmParts: LocalFirmParts | null, drawingSets: boolean): Promise<void> {
+async function demoConfig(res: ServerResponse, url: URL, firmParts: LocalFirmParts | null, drawingSets: boolean, linkedModels: boolean): Promise<void> {
   if (nativeSignIn) return send(res, 200, "application/json", JSON.stringify({ authority: "native", authorityUrl: externalAuthority }));
-  if (!externalAuthority || !signInUrl) return send(res, 200, "application/json", JSON.stringify({ authority: "in-process", firmPartsId: firmParts?.id, drawingSets }));
+  if (!externalAuthority || !signInUrl) return send(res, 200, "application/json", JSON.stringify({ authority: "in-process", firmPartsId: firmParts?.id, drawingSets, linkedModels }));
   const name = (url.searchParams.get("name") ?? "You").slice(0, 60);
   const answer = await fetch(`${signInUrl}/token?name=${encodeURIComponent(name)}`);
   if (!answer.ok) {
@@ -281,23 +314,17 @@ async function serveFirmParts(req: IncomingMessage, res: ServerResponse, url: UR
     return json(403, { error: "Open the local editor on this computer to use its catalog." });
   }
   if (url.searchParams.get("library") !== catalog.id) return json(412, { error: "The editor is connected to a different parts catalog." });
+  if (url.pathname.endsWith("/pictures")) return serveFirmPictures(req, res, url, catalog);
   if (req.method === "GET") return json(200, catalog.list());
   if (req.method !== "POST") return json(405, { error: "Use GET to list parts or POST to publish." });
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return json(415, { error: "The publish request must be JSON." });
 
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    length += chunk.length;
-    if (length > 8 * 1024 * 1024) {
-      req.resume();
-      return json(413, { error: "The part definition exceeds the 8 MiB local catalog limit." });
-    }
-    chunks.push(chunk);
-  }
+  const bytes = await readRequestBody(req, 8 * 1024 * 1024);
+  if (bytes === "too large") return json(413, { error: "The part definition exceeds the 8 MiB local catalog limit." });
+  if (bytes === "invalid") return json(400, { error: "The publish request could not be read as JSON." });
   let request: unknown;
   try {
-    request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    request = JSON.parse(bytes.toString("utf8"));
   } catch {
     return json(400, { error: "The publish request could not be read as JSON." });
   }
@@ -305,8 +332,43 @@ async function serveFirmParts(req: IncomingMessage, res: ServerResponse, url: UR
   return json(result.status, result.body);
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () => Promise<string>, css: string, firmParts: LocalFirmParts | null, drawingSets: ReturnType<typeof localDrawingSets> | null) {
+/** The catalog's own copies of the pictures its parts are painted with. */
+async function serveFirmPictures(req: IncomingMessage, res: ServerResponse, url: URL, catalog: LocalFirmParts) {
+  const json = (status: number, body: unknown) => send(res, status, "application/json", JSON.stringify(body));
+  if (req.method === "GET") {
+    const found = catalog.picture(url.searchParams.get("digest") ?? "");
+    if (!found) return json(404, { error: "This library keeps no such picture." });
+    return send(res, 200, found.mime, found.bytes, { "x-content-type-options": "nosniff" });
+  }
+  if (req.method !== "POST") return json(405, { error: "Use GET to read a picture or POST to keep one." });
+  if (req.headers["content-type"] !== "application/octet-stream") return json(415, { error: "Send the picture's bytes as they are." });
+  const bytes = await readRequestBody(req, PICTURE_LIMITS.bytes);
+  if (bytes === "too large") return json(413, { error: `The picture is over ${PICTURE_LIMITS.bytes / 1024 ** 2} MB.` });
+  if (bytes === "invalid") return json(400, { error: "The picture didn't arrive whole." });
+  const result = catalog.keepPicture(bytes);
+  return json(result.status, result.body);
+}
+
+type LinkedModelsHandler = ReturnType<import("./linked-models").LocalLinkedModels["handler"]>;
+
+async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () => Promise<string>, css: string, firmParts: LocalFirmParts | null, drawingSets: ReturnType<typeof localDrawingSets> | null, linkedModels: LinkedModelsHandler | null, proposeChanges: LinkedModelsHandler | null) {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  if (url.pathname === "/api/part-preview") {
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("content-type", "application/json");
+    const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+    if (!drawingSets || !loopback || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      || !req.headers["x-part-user"] || req.headers.host !== url.host || req.headers.origin !== url.origin) {
+      res.statusCode = 403;
+      res.end(JSON.stringify({ error: "Preview requires the local editor on localhost." }));
+      return;
+    }
+    const { localPartPreview } = await import("./part-preview");
+    const answer = await localPartPreview(req, root);
+    res.statusCode = answer.status;
+    res.end(JSON.stringify(answer.body));
+    return;
+  }
   if (nativeSignIn && req.method === "GET" && url.pathname === "/auth/native/callback" && editor) {
     res.setHeader("referrer-policy", "no-referrer");
     res.setHeader("cache-control", "no-store");
@@ -328,11 +390,28 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     req.pipe(forward);
     return;
   }
-  if (req.method === "GET" && url.pathname === "/demo-config.json") return demoConfig(res, url, firmParts, drawingSets !== null);
-  if (firmParts && url.pathname === "/api/bim/library/part-types") return serveFirmParts(req, res, url, firmParts);
+  if (meshFiles && (await meshFiles.handle(req, res, url))) return;
+  if (req.method === "GET" && url.pathname === WALK_PEOPLE_ROUTE) return sendWalkPeople(figures, res, url);
+  if (meshFiles && (await handleSkinFiles(req, res, url, { files: meshFiles, openModel: async (id) => (await models.open(id ?? mainModelId))?.sequencer ?? null }))) return;
+  if (req.method === "GET" && url.pathname === "/demo-config.json") return demoConfig(res, url, firmParts, drawingSets !== null, linkedModels !== null);
+  if (localMerges && url.pathname === "/api/dev/merges" && req.method === "POST") {
+    const answer = (status: number, data: unknown) => send(res, status, "application/json", JSON.stringify(data));
+    if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") return answer(415, { error: "Use JSON to review a merge." });
+    const bytes = await readRequestBody(req, 16 * 1024 * 1024);
+    if (bytes === "too large") return answer(413, { error: "The proposal exceeds the local review limit." });
+    if (bytes === "invalid") return answer(400, { error: "Could not read the merge request." });
+    try {
+      return answer(200, localMerges.handle(JSON.parse(bytes.toString("utf8"))));
+    } catch (err) {
+      return answer(400, { error: err instanceof Error ? err.message.slice(0, 350) : "Could not review this merge." });
+    }
+  }
+  if (firmParts && ["/api/bim/library/part-types", "/api/bim/library/pictures"].includes(url.pathname)) return serveFirmParts(req, res, url, firmParts);
   if (await localLibraryHandler(req, res, url)) return;
   if (await localSiteContextHandler(req, res, url)) return;
   if (drawingSets && await drawingSets(req, res, url)) return;
+  if (linkedModels && await linkedModels(req, res, url)) return;
+  if (proposeChanges && await proposeChanges(req, res, url)) return;
   if (req.method === "GET" && url.pathname === "/feasibility") return send(res, 200, "text/html; charset=utf-8", INDEX_HTML);
   if (req.method === "GET" && url.pathname === "/feasibility/client.js") return send(res, 200, "text/javascript", await clientJs());
   if (req.method === "GET" && url.pathname === "/feasibility/viewer.css") return send(res, 200, "text/css", css);
@@ -361,6 +440,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     const { readFile } = await import("node:fs/promises");
     const png = await readFile(path.join(root, "packages/bim-viewer/assets", brand[1]));
     return send(res, 200, "image/png", png, { "cache-control": "public, max-age=86400" });
+  }
+  if (req.method === "GET" && url.pathname === "/media/showcase-flythrough-theme.ogg") {
+    // The Showcase flythrough's synthetic soundtrack (packages/bim-devserver/assets/README.md).
+    const { readFile } = await import("node:fs/promises");
+    const ogg = await readFile(path.join(root, "packages/bim-devserver/assets/showcase-flythrough-theme.ogg"));
+    return send(res, 200, "audio/ogg", ogg, { "cache-control": "public, max-age=86400" });
   }
   if (req.method === "GET" && url.pathname === "/favicon.ico") {
     const { readFile } = await import("node:fs/promises");
@@ -393,15 +478,20 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     return send(res, 200, "application/json", JSON.stringify({ proposals }));
   }
   if (url.pathname === "/api/dev/proposals" && req.method === "POST") {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const bytes = await readRequestBody(req);
+    if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
     try {
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Partial<EnqueueProposalInput>;
+      const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+      const body: { readonly [K in keyof EnqueueProposalInput]?: unknown } = typeof parsed === "object" && parsed !== null ? parsed : {};
       if (!body.title || !body.agent || !Array.isArray(body.commands) || body.commands.length === 0) {
         return send(res, 400, "application/json", JSON.stringify({ error: "Provide title, agent, and at least one command." }));
       }
+      const id = body.id || undefined;
+      if (id !== undefined && typeof id !== "string") {
+        return send(res, 400, "application/json", JSON.stringify({ error: "Give the proposal's id as text, or leave it out." }));
+      }
       const created = await proposalQueue.enqueue({
-        ...(body.id ? { id: body.id } : {}),
+        ...(id ? { id } : {}),
         title: String(body.title),
         summary: String(body.summary ?? body.title),
         agent: String(body.agent),
@@ -415,45 +505,50 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       return send(res, 400, "application/json", JSON.stringify({ error: err instanceof Error ? err.message : "Could not enqueue proposal." }));
     }
   }
-  const proposalAction = /^\/api\/dev\/proposals\/([^/]+)\/(approve|rebase|return|decline)$/.exec(url.pathname);
-  if (proposalAction && req.method === "POST") {
+  const [, rawId, action] = /^\/api\/dev\/proposals\/([^/]+)\/(approve|keep|plan|rebase|return|decline)$/.exec(url.pathname) ?? [];
+  if (rawId !== undefined && action !== undefined && req.method === "POST") {
     let id: string;
     try {
-      id = decodeURIComponent(proposalAction[1]!);
+      id = decodeURIComponent(rawId);
     } catch {
       return send(res, 400, "application/json", JSON.stringify({ error: "Invalid proposal id." }));
     }
-    const action = proposalAction[2]!;
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    let body: Record<string, unknown> = {};
-    if (chunks.length > 0) {
+    const bytes = await readRequestBody(req);
+    if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
+    let body: { readonly [K in "reviewVersion" | "actor" | "overrideDeterminationIds" | "note" | "elementId" | "keep"]?: unknown } = {};
+    if (bytes.length > 0) {
       try {
-        body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+        if (typeof parsed === "object" && parsed !== null) body = parsed;
       } catch {
         return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
       }
     }
-    if (action === "approve") {
-      const result = await proposalQueue.approve(id, typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "Reviewer");
-      return send(res, result.ok ? 200 : 409, "application/json", JSON.stringify(result));
+    if (typeof body.reviewVersion !== "string" || !body.reviewVersion) {
+      return send(res, 409, "application/json", JSON.stringify({ ok: false, message: "Reload the review queue to get the current proposal version." }));
     }
-    if (action === "rebase") {
-      const overrides = Array.isArray(body.overrideDeterminationIds)
-        ? body.overrideDeterminationIds.filter((v): v is string => typeof v === "string" && v.length > 0)
-        : undefined;
-      const result = await proposalQueue.rebase(id, { ...(overrides ? { overrideDeterminationIds: overrides } : {}) });
-      return send(res, result.ok ? 200 : 409, "application/json", JSON.stringify(result));
+    const keep = isPartialApplySelection(body.keep) ? body.keep : null;
+    const actor = typeof body.actor === "string" && body.actor.trim() ? body.actor.trim() : "Reviewer";
+    if (action === "keep" || action === "plan") {
+      if (!keep) return send(res, 400, "application/json", JSON.stringify({ ok: false, message: "List the ids of the changes to keep." }));
+      if (action === "plan") {
+        // A check only: nothing lands, so it doesn't wait for or block a decision.
+        const planned = await proposalQueue.planKept(id, body.reviewVersion, keep);
+        return send(res, planned.ok ? 200 : 409, "application/json", JSON.stringify(planned));
+      }
     }
-    if (action === "return") {
-      const result = await proposalQueue.returnForChanges(
-        id,
-        typeof body.note === "string" ? body.note : "",
-        typeof body.elementId === "string" ? body.elementId : undefined,
-      );
-      return send(res, result.ok ? 200 : 400, "application/json", JSON.stringify(result));
-    }
-    const result = await proposalQueue.decline(id);
+    const result = await proposalQueue.decide(id, body.reviewVersion,
+      action === "approve" ? { action, actor }
+      : action === "keep" ? { action, actor, keep: keep ?? [], ...(typeof body.note === "string" ? { note: body.note } : {}) }
+      : action === "rebase" ? {
+        action, ...(Array.isArray(body.overrideDeterminationIds)
+          ? { overrideDeterminationIds: body.overrideDeterminationIds.filter((v): v is string => typeof v === "string" && v.length > 0) } : {}),
+      }
+      : action === "return" ? {
+        action, note: typeof body.note === "string" ? body.note : "",
+        ...(typeof body.elementId === "string" ? { elementId: body.elementId } : {}),
+      }
+      : { action: "decline" });
     return send(res, result.ok ? 200 : 409, "application/json", JSON.stringify(result));
   }
   if (req.method === "POST" && url.pathname === "/api/thermal/run") {
@@ -462,9 +557,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     if (!served) return send(res, 404, "application/json", JSON.stringify({ error: "No such model or branch here." }));
     const head = await served.sequencer.head();
     const compiled = compileModelToEpJson(head);
-    const validation = validateEpJsonDocument(compiled.epJson);
+    const validation = preflightEpJson(compiled);
     if (!validation.ok) {
-      return send(res, 422, "application/json", JSON.stringify({ ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: compiled.warnings }));
+      return send(res, 422, "application/json", JSON.stringify({ ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: validation.warnings }));
     }
     let remoteUrl = process.env.THERMAL_WORKER_URL?.trim();
     if (!remoteUrl) {
@@ -472,11 +567,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       try {
         const probe = await fetch("http://127.0.0.1:8090/health", { signal: AbortSignal.timeout(300) });
         if (probe.ok) {
-          const info = (await probe.json()) as { energyPlusAvailable?: boolean };
-          if (info.energyPlusAvailable) remoteUrl = "http://127.0.0.1:8090";
+          const info = (await probe.json()) as { energyPlusAvailable?: unknown } | null;
+          if (info?.energyPlusAvailable === true) remoteUrl = "http://127.0.0.1:8090";
         }
       } catch {
-        // No local thermal worker running on :8090 — fall back to built-in ASHRAE design-day reference.
+        // No local thermal worker running on :8090 — fall back to built-in quick estimate.
       }
     }
     if (remoteUrl) {
@@ -487,7 +582,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
 
     const refSolver = new AnalyticalDesignDaySolver();
     const solved = await refSolver.solve({ model: head });
-    return send(res, 200, "application/json", JSON.stringify({ ok: solved.status === "succeeded", mode: "ashrae_design_day_reference", result: solved, counts: compiled.counts, note: "Native EnergyPlus binary not found on host; set THERMAL_WORKER_URL=http://127.0.0.1:8090 (services/thermal-worker) for native EnergyPlus 26.1.0 execution." }));
+    return send(res, 200, "application/json", JSON.stringify({ ok: solved.status === "succeeded", mode: "ashrae_design_day_reference", result: solved, counts: compiled.counts, note: "This is the built-in quick estimate, not EnergyPlus. Native EnergyPlus binary not found on host; set THERMAL_WORKER_URL=http://127.0.0.1:8090 (services/thermal-worker) for native EnergyPlus 26.1.0 execution." }));
   }
   if (req.method === "GET" && url.pathname === "/api/thermal/epjson") {
     const targetModelId = url.searchParams.get("model") ?? mainModelId;
@@ -613,7 +708,7 @@ async function main() {
   const { readFile } = await import("node:fs/promises");
   const css = await readFile(path.join(root, "packages/bim-viewer/src/viewer.css"), "utf8");
   let cached: string | null = null;
-  const clientJs = async () => {
+  const rebuildViewer = async () => {
     // Rebuild on each request in dev so edits show up on reload.
     try {
       cached = await bundleClient();
@@ -623,25 +718,56 @@ async function main() {
     }
     return cached;
   };
-  await clientJs();
+  // The editor never requests /feasibility/client.js. Keep its unrelated
+  // build off the startup path, and share it between simultaneous viewers.
+  let viewerBuild: Promise<string> | undefined;
+  const clientJs = () => viewerBuild ??= rebuildViewer().finally(() => { viewerBuild = undefined; });
 
   const catalogPath = process.env.BIM_DEV_FIRM_PARTS_DB;
   const firmParts = catalogPath && !externalAuthority ? new (await import("./firm-parts")).LocalFirmParts(catalogPath) : null;
   // Keep the standalone project's saved sets across starts, separate from other checkouts' demos.
   const drawingSetsDir = process.env.BIM_DEV_DRAWING_SETS_DIR ?? path.join(tmpdir(), "mutinybim-drawing-sets", createHash("sha256").update(root).digest("hex").slice(0, 16));
   const drawingSets = editor && !externalAuthority
-    ? (await import("./drawing-sets")).localDrawingSets(drawingSetsDir, mainModelId, async (id) => Boolean(await models.open(id)))
+    ? (await import("./drawing-sets")).localDrawingSets(drawingSetsDir, mainModelId, (id) => models.open(id))
+    : null;
+  // Linked IFC files and their 3D conversions, kept in one folder per checkout (BIM_DEV_LINKED_DIR to choose it).
+  const linkedDir = process.env.BIM_DEV_LINKED_DIR ?? path.join(tmpdir(), "mutinybim-linked-models", createHash("sha256").update(root).digest("hex").slice(0, 16));
+  const linkedStore = editor && !externalAuthority
+    ? new (await import("./linked-models")).LocalLinkedModels({ dir: linkedDir, servesProject: (id) => id === mainModelId })
+    : null;
+  // A folder that can't be set up turns linking off (the store logs why); the rest of the demo runs.
+  const linkedModels = linkedStore && await linkedStore.available() ? linkedStore.handler() : null;
+  if (linkedModels) console.log(`[bim-devserver] linked IFC files are kept in ${linkedDir} (unlinking keeps them and nothing there is deleted automatically; delete the folder to free the space)`);
+  // Mesh files (an imported object's exact shape) beside the linked files, served to the editor by digest.
+  meshFiles = editor && !externalAuthority ? (await import("./mesh-files")).localMeshFiles(linkedDir) : null;
+  // Propose changes from a linked file: read it, then land what converts on a new branch of Main (as the model server does).
+  const proposeChanges = linkedStore && linkedModels
+    ? new (await import("./local-proposals")).LocalProposals({
+      source: (projectId, referenceId) => linkedStore.proposalSource(projectId, referenceId),
+      servesProject: (id) => id === mainModelId,
+      mainHead: () => models.main.sequencer.head(),
+      landDeps: () => ({
+        createBranch: (input) => models.registry.create({ baseModelId: mainModelId, ...input }),
+        closeBranch: async (id) => void (await models.registry.close(id)),
+        openBranch: async (id) => {
+          const served = await models.open(id);
+          if (!served) throw new Error(`branch ${id} isn't served`);
+          return served.sequencer;
+        },
+        ...(meshFiles ? { meshFiles } : {}),
+      }),
+    }).handler()
     : null;
   const server = createServer((req, res) => {
-    handle(req, res, clientJs, css, firmParts, drawingSets).catch((err) => {
+    handle(req, res, clientJs, css, firmParts, drawingSets, linkedModels, proposeChanges).catch((err: unknown) => {
       console.error("[bim-devserver] request failed", { path: req.url?.split("?")[0], err });
       send(res, 500, "text/plain", "Server error: see devserver log");
     });
   });
 
   const wss = new WebSocketServer({ server, path: "/sync", maxPayload: 8 * 1024 * 1024 });
-  wss.on("connection", (socket) => {
-    const conn = { id: randomUUID(), send: (data: string) => socket.send(data) };
+  wss.on("connection", (socket, request) => {
+    const conn = { id: randomUUID(), send: presenceSender(socket, request.socket), yieldAfterWalkJoin: true };
     // One address serves Main and every branch (as the model server does): the first hello names the model.
     let joined: SyncHub | null = null;
     let queue: Promise<void> = Promise.resolve();

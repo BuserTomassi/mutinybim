@@ -296,6 +296,7 @@ export const CIVIL_UTILITY_SERVICES: readonly ServiceRow[] = [
     medium: "liquid",
     regime: "pressure",
     connector: "pipe",
+    arbitraryPipeHeadings: true,
     quantities: [],
     asSystem: true,
     asLoad: false,
@@ -311,6 +312,7 @@ export const CIVIL_UTILITY_SERVICES: readonly ServiceRow[] = [
     medium: "liquid",
     regime: "pressure",
     connector: "pipe",
+    arbitraryPipeHeadings: true,
     quantities: [],
     asSystem: true,
     asLoad: false,
@@ -326,6 +328,7 @@ export const CIVIL_UTILITY_SERVICES: readonly ServiceRow[] = [
     medium: "liquid",
     regime: "gravity",
     connector: "pipe",
+    arbitraryPipeHeadings: true,
     quantities: [],
     asSystem: true,
     asLoad: false,
@@ -341,6 +344,7 @@ export const CIVIL_UTILITY_SERVICES: readonly ServiceRow[] = [
     medium: "gas",
     regime: "pressure",
     connector: "pipe",
+    arbitraryPipeHeadings: true,
     quantities: [],
     asSystem: true,
     asLoad: false,
@@ -385,6 +389,9 @@ export const CIVIL_UTILITY_PIPE_MATERIALS: readonly PipeMaterialRow[] = [
     label: "Ductile iron pipe (DIP)",
     fallback: "steel",
     description: "Cement-mortar lined ductile iron pipe, AWWA C151 / C104",
+    // McWane TYTON, nominal sizes in the thickness-class table. Designations only.
+    // https://www.mcwaneductile.com/api/documents/download?d=import-ductile-tyton-joint-pipe-3-36-thickness-class-submittal&a=en
+    dnSizesIn: [3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 24, 30, 36],
   },
   {
     id: UTILITY_MATERIAL.pvcC900,

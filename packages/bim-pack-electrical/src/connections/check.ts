@@ -1,7 +1,9 @@
+import { notTheRecordedCode } from "@permitzip/bim-calc";
 import { electricalNodeDisplayReport } from "../fields/rules-registry";
 import { pushTo, elementValues, type ElementId, type ModelState, connectionTypeOf, linkServing } from "@permitzip/bim-kernel";
 import type { ElectricalLoadEngine, FindingKind } from "./engine";
 import { distributionOf, electricalConnectorIds, electricalName, isElectricalCircuitConnector } from "./systems";
+import { circuitThroughHost } from "./host-supply";
 
 /**
  * The Electrical tab's Check list: what needs the engineer's attention across
@@ -12,7 +14,7 @@ import { distributionOf, electricalConnectorIds, electricalName, isElectricalCir
  * a connection type the catalog doesn't have.
  */
 
-export type CheckKind = FindingKind | "demand_unavailable" | "uncircuited" | "missing_connection_type";
+export type CheckKind = FindingKind | "demand_override" | "demand_unavailable" | "uncircuited" | "missing_connection_type";
 
 export interface CheckItem {
   readonly kind: CheckKind;
@@ -70,7 +72,7 @@ function scan(model: Pick<ModelState, "elements">): Scan {
       connectors = electricalConnectorIds(els, el);
     }
     if (connectors.length === 0) continue;
-    if (connectors.every((c) => linkServing(els, el.id, c) === null)) open.push({ id: el.id, name: electricalName(els, el) });
+    if (connectors.every((c) => linkServing(els, el.id, c) === null) && circuitThroughHost(els, el) === null) open.push({ id: el.id, name: electricalName(els, el) });
   }
   open.sort((a, b) => NATURAL.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { open, missing };
@@ -109,10 +111,17 @@ export function electricalCheck(engine: ElectricalLoadEngine, model: Pick<ModelS
   const items: CheckItem[] = [];
   const nodes = options.panelId ? nodesBelow(engine, model, options.panelId) : engine.distribution(model);
   for (const nodeId of nodes) {
-    const { report, refused } = electricalNodeDisplayReport(model, nodeId, engine, options.followNodes);
+    const { report, refused, override } = electricalNodeDisplayReport(model, nodeId, engine, options.followNodes);
     if (!report) continue;
+    if (engine.rules.outsideNec && override?.used) {
+      items.push({ kind: "demand_override", severity: "info", elementIds: [nodeId], panelId: nodeId,
+        message: `Advisory comparison for ${report.name} under ${report.rules.label}. ${override.says}. ${notTheRecordedCode(engine.rules.outsideNec)}` });
+    }
     if (refused) {
       items.push({ kind: "demand_unavailable", severity: "error", message: `${report.name}: ${refused}`, elementIds: [nodeId], panelId: nodeId });
+    }
+    if (report.demand.sizingHold) {
+      items.push({ kind: "demand_unavailable", severity: "info", message: `${report.name}: ${report.demand.sizingHold.message}`, elementIds: [nodeId], panelId: nodeId });
     }
     for (const f of report.findings) items.push({ kind: f.kind, severity: f.severity, message: f.message, elementIds: f.elementIds, panelId: nodeId });
   }

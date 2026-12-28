@@ -44,8 +44,10 @@ it("blocks exact located disallowed and unresolved evidence and stages only a re
   const withDetachedStream = await PDFDocument.create();
   withDetachedStream.addPage([180, 90]).drawText("Reviewed synthetic plan", { x: 10, y: 30 });
   const detached = withDetachedStream.context.register(withDetachedStream.context.flateStream("SYNTHETIC DETACHED TEXT"));
+  // Include cents so the private amount cannot occur in an artifact's hexadecimal digest.
+  const privatePrice = "12345.67";
   const input = {
-    notes: strToU8("Approved exterior description\nPrivate price: 12345\nClient address: None but restricted\nCoffee placeholder [TODO]"),
+    notes: strToU8(`Approved exterior description\nPrivate price: ${privatePrice}\nClient address: None but restricted\nCoffee placeholder [TODO]`),
     estimate: pack(true), drawing: await x.save(), clean: pack(false), cleanPlan: await cleanPdf.save(), detachedPdf: await withDetachedStream.save(),
   };
   const expected = Object.fromEntries(await Promise.all(Object.entries(input).map(async ([id, bytes]) => {
@@ -78,7 +80,9 @@ it("blocks exact located disallowed and unresolved evidence and stages only a re
     { artifactId: "estimate", at: "Worksheet 2 cell B9", code: "old_supplier_code", ruleId: "obsolete-supplier" },
     { artifactId: "missing", at: "Original artifact bytes", code: "source_missing" },
   ]) } });
-  expect(JSON.stringify(blocked.report)).not.toMatch(/12345|ORANGE-OLD-117|Violet synthetic|unavailable.txt|synthetic-attachment.txt|SYNTHETIC DETACHED TEXT/);
+  const report = JSON.stringify(blocked.report);
+  expect(report).not.toContain(privatePrice);
+  expect(report).not.toMatch(/Private price|ORANGE-OLD-117|Violet synthetic|unavailable.txt|synthetic-attachment.txt|SYNTHETIC DETACHED TEXT/);
   const out = at("preflight-out");
   const detachedOnly = { audience: "submission", rules: [], files: [expected.detachedPdf] };
   const detachedReview = await invoke(detachedOnly);
@@ -100,3 +104,25 @@ it("blocks exact located disallowed and unresolved evidence and stages only a re
   expect(new Uint8Array(await readFile(join(out, "clean.xlsx")))).toEqual(input.clean);
   expect(new Uint8Array(await readFile(join(out, "cleanPlan.pdf")))).toEqual(input.cleanPlan);
 }, 90_000);
+
+it("reviews original files even when the model add-ons are unavailable", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "mutiny-preflight-files-"));
+  const request = join(folder, "request.json");
+  const bytes = strToU8("Approved scope");
+  await writeFile(join(folder, "scope.txt"), bytes);
+  await writeFile(request, JSON.stringify({ audience: "submission", rules: [],
+    files: [{ id: "scope", file: "scope.txt", kind: "txt", sha256: payloadDigest(bytes) }] }));
+  const moduleUrl = (source: string) => "data:text/javascript," + encodeURIComponent(source);
+  const loader = moduleUrl(`
+    export function load(name, context, next) {
+      if (name.includes("/bim-first-party/src/")) throw new Error("Model add-ons unavailable");
+      return next(name, context);
+    }
+  `);
+  const preload = moduleUrl(`import { register } from "node:module"; register(${JSON.stringify(loader)});`);
+  const answer = spawnSync(process.execPath, ["--import", preload, resolve("packages/bim-cli/bin/mutiny.mjs"),
+    "audience-preflight", request, "--json"], { encoding: "utf8", timeout: 20_000 });
+  expect(answer.error).toBeUndefined();
+  expect(answer.status).toBe(0);
+  expect(JSON.parse(answer.stdout)).toMatchObject({ status: "reviewable", findings: [] });
+});

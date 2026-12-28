@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { NEC_EDITIONS, derivedDemandProfileProblems, isDerivedDemandProfile, validateDemandProfile, type DemandProfile, type StoredDemandProfile } from "@permitzip/bim-calc";
+import { DEMAND_RULE_MAX_DEPTH, NEC_EDITIONS, derivedDemandProfileProblems, isDerivedDemandProfile, validateDemandProfile, type StoredDemandProfile } from "@permitzip/bim-calc";
 import { hasRegisteredElectricalRules } from "../fields/rule-sets";
 import { catalogEntryOf, catalogRecords, type BimElement, type CatalogEntryTypeRow, type ModelState } from "@permitzip/bim-kernel";
 
@@ -20,21 +20,20 @@ import { catalogEntryOf, catalogRecords, type BimElement, type CatalogEntryTypeR
 const text = (max: number) => z.string().trim().max(max);
 const key = (max: number) => z.string().trim().min(1).max(max);
 
+/** What is wrong with a profile's record, in words; none when it can be saved. */
+function profileProblems(profile: Readonly<Record<string, unknown>>): readonly string[] {
+  if (typeof profile.id !== "string" || profile.id.trim() === "") return ["the profile needs an id"];
+  return isDerivedDemandProfile(profile) ? derivedDemandProfileProblems(profile) : validateDemandProfile(profile);
+}
+
 // A plain record at run time (so the tool list can describe it), read as a stored profile once it has passed the checks below.
-const storedProfile = z
+const storedProfile: z.ZodType<StoredDemandProfile> = z
   .record(z.string(), z.unknown())
   .superRefine((profile, ctx) => {
-    const stored = profile as unknown as StoredDemandProfile;
-    if (typeof profile.id !== "string" || profile.id.trim() === "") {
-      ctx.addIssue({ code: "custom", message: "the profile needs an id" });
-      return;
-    }
-    if (typeof profile.base === "string") {
-      for (const problem of derivedDemandProfileProblems(profile)) ctx.addIssue({ code: "custom", message: problem });
-      return;
-    }
-    for (const problem of validateDemandProfile(stored as DemandProfile)) ctx.addIssue({ code: "custom", message: problem });
-  }) as unknown as z.ZodType<StoredDemandProfile>;
+    for (const problem of profileProblems(profile)) ctx.addIssue({ code: "custom", message: problem });
+  })
+  // Only types what the check above passed: `when` keeps a refused profile from reaching it.
+  .refine((_profile): _profile is Record<string, unknown> & StoredDemandProfile => true, { when: ({ issues }) => issues.length === 0 });
 
 export const demandProfileEntrySchema = z
   .object({
@@ -123,3 +122,17 @@ export const DEMAND_PROFILE_ROW: CatalogEntryTypeRow = {
   },
   trade: () => "electrical",
 };
+
+/** The record and every project record it derives from, nearest first. */
+export function demandProfileChain(model: Pick<ModelState, "elements">, entry: DemandProfileEntry, track?: (name: string) => void): DemandProfileEntry[] {
+  const chain = [entry];
+  for (let at = entry; isDerivedDemandProfile(at.profile) && chain.length <= DEMAND_RULE_MAX_DEPTH + 8; ) {
+    if (hasRegisteredElectricalRules(at.profile.base)) break;
+    track?.(at.profile.base);
+    const base = demandProfileEntryOf(model.elements, at.profile.base);
+    if (!base || hasRegisteredElectricalRules(base.name) || chain.includes(base)) break;
+    chain.push(base);
+    at = base;
+  }
+  return chain;
+}

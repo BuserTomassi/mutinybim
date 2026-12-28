@@ -1,10 +1,15 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, Copy, Download, Plus, Trash2, Upload } from 'lucide-react'
+import { AlignmentGuides } from './AlignmentGuides'
+import { Checkbox } from '../../ui/checkbox'
 import { toast } from 'sonner'
 import {
+  DEFAULT_ALIGNMENT_GUIDES,
+  sheetAlignmentGuides,
   TONE_GREY,
+  baselineDropMm,
   buildTitleBlockPreviewScene,
   fillGrey,
   lineWidthMm,
@@ -112,6 +117,7 @@ export function TitleBlockSvgPreview({
     [definition, showDrawingArea],
   )
   const fontById = useMemo(() => new Map((scene.fonts ?? []).map((f) => [f.id, f])), [scene.fonts])
+  const clipBase = useId().replace(/[^a-zA-Z0-9_-]/g, '')
 
   const renderPrimitive = (p: Primitive, idx: number) => {
     switch (p.kind) {
@@ -165,7 +171,7 @@ export function TitleBlockSvgPreview({
       case 'text': {
         const face = p.font ? fontById.get(p.font) : undefined
         const fontSize = p.size / (face?.capHeight ?? 0.72)
-        const baselineY = p.vAlign === 'middle' ? p.at.y + p.size * 0.35 : p.at.y
+        const baselineY = p.at.y + baselineDropMm(p)
         return (
           <text
             key={idx}
@@ -205,7 +211,32 @@ export function TitleBlockSvgPreview({
         style={{ background: 'var(--mutiny-viewer-plan-background)' }}
       >
         <rect x={0} y={0} width={scene.paper.x} height={scene.paper.y} fill="var(--mutiny-viewer-plan-background)" />
+        {/* Graphic panels' pictures sit under the linework, cut to their slot, as the sheet prints them. */}
+        {(scene.images ?? []).map((im, idx) =>
+          im.uri ? (
+            <g key={`img-${idx}`}>
+              {im.clip && (
+                <clipPath id={`tb-${clipBase}-clip-${idx}`}>
+                  <polygon points={im.clip.map((q) => `${q.x},${q.y}`).join(' ')} />
+                </clipPath>
+              )}
+              <image
+                href={im.uri}
+                x={im.at.x}
+                y={im.at.y}
+                width={im.size.x}
+                height={im.size.y}
+                preserveAspectRatio="none"
+                clipPath={im.clip ? `url(#tb-${clipBase}-clip-${idx})` : undefined}
+                filter={monochrome ? 'grayscale(1)' : undefined}
+              />
+            </g>
+          ) : null,
+        )}
         {scene.primitives.map(renderPrimitive)}
+        {!compact && definition.alignmentGuides && <AlignmentGuides grid={sheetAlignmentGuides({
+          props: { titleBlockRow: { id: 'preview', name: 'Preview', revision: 1, definition }, showAlignmentGuides: true },
+        })} />}
       </svg>
     </div>
   )
@@ -587,6 +618,66 @@ export function TitleBlockGraphicDialog({
                   <Input id="tb-name" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
                 </Field>
 
+                <fieldset className="flex flex-col gap-2">
+                  <legend className="text-sm font-medium">Printed borders</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['left', 'top', 'right', 'bottom', 'strip'] as const).map(edge => (
+                      <Field key={edge}>
+                        <Label htmlFor={'tb-border-' + edge}>{edge === 'strip' ? 'Title strip' : edge.charAt(0).toUpperCase() + edge.slice(1)}</Label>
+                        <NativeSelect id={'tb-border-' + edge} value={draft.borderStyles?.[edge] ?? 'solid'}
+                          onChange={event => {
+                            const style = event.target.value
+                            if (style !== 'solid' && style !== 'dashed' && style !== 'hidden') return
+                            setDraft(prev => {
+                              const borderStyles = { ...prev.borderStyles }
+                              if (style === 'solid') delete borderStyles[edge]
+                              else borderStyles[edge] = style
+                              const { borderStyles: _previous, ...rest } = prev
+                              return Object.keys(borderStyles).length ? { ...rest, borderStyles } : rest
+                            })
+                          }}>
+                          <option value="solid">Solid</option>
+                          <option value="dashed">Dashed</option>
+                          <option value="hidden">Hidden</option>
+                        </NativeSelect>
+                      </Field>
+                    ))}
+                  </div>
+                </fieldset>
+
+                <fieldset className="flex flex-col gap-2">
+                  <legend className="text-sm font-medium">Alignment guides</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['columns', 'rows'] as const).map(axis => (
+                      <Field key={axis}>
+                        <Label htmlFor={'tb-' + axis}>{axis === 'columns' ? 'Columns' : 'Rows'}</Label>
+                        <NativeSelect id={'tb-' + axis} value={(draft.alignmentGuides ?? DEFAULT_ALIGNMENT_GUIDES)[axis]}
+                          onChange={event => {
+                            const count = Number(event.target.value)
+                            setDraft(prev => ({ ...prev, alignmentGuides: { ...(prev.alignmentGuides ?? DEFAULT_ALIGNMENT_GUIDES), [axis]: count } }))
+                          }}>
+                          {Array.from({ length: 24 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+                        </NativeSelect>
+                      </Field>
+                    ))}
+                  </div>
+                  <Label>
+                    <Checkbox checked={(draft.alignmentGuides ?? DEFAULT_ALIGNMENT_GUIDES).centerlines}
+                      onCheckedChange={value => setDraft(prev => ({ ...prev, alignmentGuides: { ...(prev.alignmentGuides ?? DEFAULT_ALIGNMENT_GUIDES), centerlines: value === true } }))} />
+                    Include centerlines
+                  </Label>
+                  <Field>
+                    <Label htmlFor="tb-header-offset">Header guide below each row top (mm)</Label>
+                    <Input id="tb-header-offset" type="number" min={0} max={3000} step="any" placeholder="Off"
+                      value={draft.alignmentGuides?.headerOffsetMm ?? ''}
+                      onChange={event => {
+                        const offset = Number(event.target.value)
+                        setDraft(prev => ({ ...prev, alignmentGuides: { ...(prev.alignmentGuides ?? DEFAULT_ALIGNMENT_GUIDES), headerOffsetMm: offset || undefined } }))
+                      }} />
+                    <p className="text-xs text-muted-foreground">Leave blank to hide. Guides appear where the offset fits inside a row.</p>
+                  </Field>
+                  <p className="text-xs text-muted-foreground">Four columns on ARCH D show 7″ of clear width per column when space allows. Turn on guides in sheet properties to snap to them. They never print.</p>
+                </fieldset>
                 <div className="grid grid-cols-2 gap-2">
                   <Field>
                     <Label htmlFor="tb-preset">Paper preset</Label>
@@ -732,7 +823,7 @@ export function TitleBlockGraphicDialog({
                               onChange={(e) =>
                                 setDraft((prev) => ({ ...prev, colors: { ...prev.colors, [key]: e.target.value.toUpperCase() } }))
                               }
-                              className="h-9 w-9 shrink-0 cursor-pointer rounded-(--mutiny-radius) border border-(--mutiny-border) bg-transparent p-0.5"
+                              className="h-9 w-9 shrink-0 cursor-pointer rounded-(--mutiny-radius) border border-(--mutiny-control-border) bg-transparent p-0.5"
                             />
                           )}
                         </div>
@@ -786,9 +877,10 @@ export function TitleBlockGraphicDialog({
                             disabled={idx === 0}
                             onClick={() => {
                               updateSlots((slots) => {
-                                const tmp = slots[idx - 1]!
-                                slots[idx - 1] = slots[idx]!
-                                slots[idx] = tmp
+                                const above = slots[idx - 1], moved = slots[idx]
+                                if (!above || !moved) return slots
+                                slots[idx - 1] = moved
+                                slots[idx] = above
                                 return slots
                               })
                               setSelectedSlotIdx(idx - 1)
@@ -804,9 +896,10 @@ export function TitleBlockGraphicDialog({
                             disabled={idx === draft.slots.length - 1}
                             onClick={() => {
                               updateSlots((slots) => {
-                                const tmp = slots[idx + 1]!
-                                slots[idx + 1] = slots[idx]!
-                                slots[idx] = tmp
+                                const below = slots[idx + 1], moved = slots[idx]
+                                if (!below || !moved) return slots
+                                slots[idx + 1] = moved
+                                slots[idx] = below
                                 return slots
                               })
                               setSelectedSlotIdx(idx + 1)
@@ -999,7 +1092,8 @@ export function TitleBlockGraphicDialog({
                                     const key = e.target.value
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      const cur = texts[ti]!
+                                      const cur = texts[ti]
+                                      if (!cur) return g
                                       if (key) {
                                         const { template: _tpl, ...rest } = cur
                                         texts[ti] = { ...rest, field: key }
@@ -1041,7 +1135,9 @@ export function TitleBlockGraphicDialog({
                                     const val = e.target.value
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      const { template: _tpl, ...rest } = texts[ti]!
+                                      const current = texts[ti]
+                                      if (!current) return g
+                                      const { template: _tpl, ...rest } = current
                                       texts[ti] = { ...rest, text: val }
                                       return { ...g, texts }
                                     })
@@ -1058,7 +1154,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      texts[ti] = { ...texts[ti]!, x: Math.max(0, numOr(e.target.value, texts[ti]!.x)) }
+                                      const current = texts[ti]
+                                      if (!current) return g
+                                      texts[ti] = { ...current, x: Math.max(0, numOr(e.target.value, current.x)) }
                                       return { ...g, texts }
                                     })
                                   }
@@ -1072,7 +1170,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      texts[ti] = { ...texts[ti]!, y: Math.max(0, numOr(e.target.value, texts[ti]!.y)) }
+                                      const current = texts[ti]
+                                      if (!current) return g
+                                      texts[ti] = { ...current, y: Math.max(0, numOr(e.target.value, current.y)) }
                                       return { ...g, texts }
                                     })
                                   }
@@ -1086,7 +1186,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      texts[ti] = { ...texts[ti]!, capMm: Math.max(0.5, numOr(e.target.value, texts[ti]!.capMm)) }
+                                      const current = texts[ti]
+                                      if (!current) return g
+                                      texts[ti] = { ...current, capMm: Math.max(0.5, numOr(e.target.value, current.capMm)) }
                                       return { ...g, texts }
                                     })
                                   }
@@ -1097,7 +1199,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const texts = [...(g.texts ?? [])]
-                                      texts[ti] = { ...texts[ti]!, anchor: e.target.value as 'start' | 'middle' | 'end' }
+                                      const current = texts[ti]
+                                      if (!current) return g
+                                      texts[ti] = { ...current, anchor: e.target.value as 'start' | 'middle' | 'end' }
                                       return { ...g, texts }
                                     })
                                   }
@@ -1148,7 +1252,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const rects = [...(g.rects ?? [])]
-                                      rects[ri] = { ...rects[ri]!, [prop]: Math.max(0, numOr(e.target.value, rects[ri]![prop])) }
+                                      const current = rects[ri]
+                                      if (!current) return g
+                                      rects[ri] = { ...current, [prop]: Math.max(0, numOr(e.target.value, current[prop])) }
                                       return { ...g, rects }
                                     })
                                   }
@@ -1209,7 +1315,9 @@ export function TitleBlockGraphicDialog({
                                   onChange={(e) =>
                                     updateGraphicSlot(selectedSlotIdx, (g) => {
                                       const lines = [...(g.lines ?? [])]
-                                      lines[li] = { ...lines[li]!, [prop]: Math.max(0, numOr(e.target.value, lines[li]![prop])) }
+                                      const current = lines[li]
+                                      if (!current) return g
+                                      lines[li] = { ...current, [prop]: Math.max(0, numOr(e.target.value, current[prop])) }
                                       return { ...g, lines }
                                     })
                                   }

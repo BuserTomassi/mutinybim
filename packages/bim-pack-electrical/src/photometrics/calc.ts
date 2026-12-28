@@ -1,15 +1,28 @@
 import {
+  areaPlacementMatchesOutline,
   elementsOfKind,
   findLevelByName,
+  geometryAt,
   normalizeLevelName,
   outlineAreaMm2,
+  partHosting,
+  planRings,
+  pointInPolygon2D,
+  polygonOverlapAreaMm2,
+  segmentInsidePlanRings,
+  slabTopRange,
+  roomsOfSpace,
   type Level,
   type ModelState,
   type Opening,
   type PartInstance,
+  type PartTypeDefinition,
   type Room,
+  type Slab,
   type Space,
   type Vec2,
+  type Wall,
+  spaceRoleOf,
 } from "@permitzip/bim-kernel";
 import { DEG, sampleCandelaDirection, sampleTiltFactor } from "./ies-parser";
 import {
@@ -25,6 +38,8 @@ import { solveRoomPatchRadiosity, type RadiosityLuminaireSource, type RoomRadios
 import { extractStairs3D, type ResolvedStair3D } from "./stairs";
 import {
   DEFAULT_BATTERY_90MIN_DERATE,
+  emergencyEvidenceGaps,
+  type EmergencyEvidenceGap,
   findEmergencyCircuitParts,
   indexPhotometricCatalog,
   resolveLuminairePhotometrics,
@@ -34,6 +49,7 @@ import {
   DEFAULT_ROOM_REFLECTANCES,
   NFPA101_IBC_EGRESS_THRESHOLDS,
   isEgressSpace,
+  roomWords,
   resolveNormalLightingTarget,
   type NormalLightingTarget,
   type RoomReflectances,
@@ -165,6 +181,12 @@ export interface EgressPhotometricsOptions {
   readonly egressPaths?: readonly ExplicitEgressPath[];
   /** When true and `egressPaths` is provided, skip auto-derived corridor/stair/exit-discharge zones. */
   readonly explicitOnly?: boolean;
+  /**
+   * The doors designated as exits. Given, exit discharge pads are made only at these doors; other exterior doors are
+   * left out. A listed door that isn't an exterior ground-floor door is reported in `coverage.uncheckedRoutes`, never
+   * dropped. Absent: every exterior ground-floor door gets a pad, as before.
+   */
+  readonly exitDoorIds?: readonly string[];
 }
 
 export interface SurfacePhotometricSummary {
@@ -242,6 +264,10 @@ export interface SpacePhotometricSummary {
   readonly reflectancesUsed?: DerivedRoomReflectances;
   readonly lpdWPerSqFt: number;
   readonly target: NormalLightingTarget;
+  /** Numeric comparisons below remain preview values when the space is not checked. */
+  readonly status: "pass" | "fail" | "not_checked";
+  readonly inferredFixtureIds: readonly string[];
+  readonly inferredWattFixtureIds: readonly string[];
   readonly passAvg: boolean;
   readonly passMin: boolean;
   readonly passUniformity: boolean;
@@ -278,6 +304,8 @@ export interface PhotometricsNormalResult {
   readonly overallMinFc: number;
   readonly overallMaxFc: number;
   readonly overallLpdWPerSqFt: number;
+  readonly status: SpacePhotometricSummary["status"];
+  readonly uncheckedSpaces: number;
   readonly passingSpaces: number;
   readonly failingSpaces: number;
   readonly pass: boolean;
@@ -293,10 +321,12 @@ export interface PhotometricsNormalResult {
 export type EgressCoverageStatus = "pass" | "fail" | "not_checked";
 type EgressPathEvidence =
   | { readonly status: "pass" | "fail"; readonly candidateFixtureIds: readonly string[] }
-  | { readonly status: "not_checked"; readonly candidateFixtureIds: readonly string[]; readonly reason: "no_eligible_fixture" | "no_samples" };
+  | { readonly status: "not_checked"; readonly candidateFixtureIds: readonly string[]; readonly reason: "no_eligible_fixture" | "no_samples" }
+  | { readonly status: "not_checked"; readonly candidateFixtureIds: readonly string[]; readonly reason: "unverified_emergency_output";
+      readonly unverifiedFixtures: readonly { readonly id: string; readonly missing: readonly EmergencyEvidenceGap[] }[] };
 export type UncheckedEgressRoute = {
   readonly pathId: string;
-  readonly reason: "invalid_outline" | "unresolved_level" | "duplicate_path_id" | "no_samples";
+  readonly reason: "invalid_outline" | "unresolved_level" | "duplicate_path_id" | "no_samples" | "exit_door_not_found" | "exit_door_not_exterior" | "exit_discharge_disabled";
 };
 
 export interface EgressPathSummary {
@@ -334,6 +364,12 @@ export interface EgressPathSummary {
   readonly gridPoints: readonly PhotometricGridPoint[];
 }
 
+/** A sampled but unrated path has useful projections, never a verified pass/fail map. */
+export function egressGridUse(path: EgressPathSummary): "checked" | "preview" | "none" {
+  if (path.evidence.status !== "not_checked") return "checked";
+  return path.evidence.reason === "unverified_emergency_output" ? "preview" : "none";
+}
+
 export interface PhotometricsEgressResult {
   readonly mode: "egress";
   readonly gridSpacingFt: number;
@@ -348,6 +384,8 @@ export interface PhotometricsEgressResult {
     readonly uncheckedRoutes: readonly UncheckedEgressRoute[];
     readonly checkedPaths: number;
     readonly uncheckedPaths: number;
+    /** Which doors got an exit discharge pad: the designated exits given (`exitDoorIds`), or every exterior ground-floor door. */
+    readonly exitDoors: { readonly source: "designated" | "exterior_doors"; readonly designated: readonly string[]; readonly sampled: readonly string[] };
   };
   readonly thresholds: typeof NFPA101_IBC_EGRESS_THRESHOLDS;
   readonly emergencyFixtureCount: number;
@@ -388,6 +426,8 @@ export interface PlacedLuminaire {
 }
 
 interface EvaluationPolygon {
+  /** The owning Space when its rooms have independent sensor grids. */
+  readonly parentSpaceId?: string;
   readonly id: string;
   readonly name: string;
   readonly number: string;
@@ -404,6 +444,13 @@ interface EvaluationPolygon {
   readonly egressKind?: EgressPathSummary["kind"];
 }
 
+/** The light already worked out for one grid point. */
+function lightAt(values: Float64Array, index: number): number {
+  const fc = values[index];
+  if (fc === undefined) throw new RangeError(`Grid point ${index + 1} of ${values.length} has no light level.`);
+  return fc;
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -412,27 +459,11 @@ function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
-function pointInPolygon(px: number, py: number, outline: readonly Vec2[]): boolean {
-  const n = outline.length;
-  if (n < 3) return false;
-  let inside = false;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = outline[i]!.x;
-    const yi = outline[i]!.y;
-    const xj = outline[j]!.x;
-    const yj = outline[j]!.y;
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
 function polygonPerimeterMm(outline: readonly Vec2[]): number {
   let p = 0;
   for (let i = 0; i < outline.length; i++) {
-    const a = outline[i]!;
-    const b = outline[(i + 1) % outline.length]!;
+    const a = geometryAt(outline, i);
+    const b = geometryAt(outline, (i + 1) % outline.length);
     p += Math.hypot(b.x - a.x, b.y - a.y);
   }
   return p;
@@ -464,11 +495,13 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
 
 function distToPolygonEdges(px: number, py: number, outline: readonly Vec2[]): number {
   let best = Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const a = outline[i]!;
-    const b = outline[(i + 1) % outline.length]!;
-    const d = distToSegment(px, py, a.x, a.y, b.x, b.y);
-    if (d < best) best = d;
+  let a = outline[outline.length - 1];
+  for (const b of outline) {
+    if (a) {
+      const d = distToSegment(px, py, a.x, a.y, b.x, b.y);
+      if (d < best) best = d;
+    }
+    a = b;
   }
   return best;
 }
@@ -480,9 +513,9 @@ function bufferPolyline(polyline: readonly Vec2[], widthMm: number): Vec2[] {
   const left: Vec2[] = [];
   const right: Vec2[] = [];
   for (let i = 0; i < polyline.length; i++) {
-    const prev = polyline[Math.max(0, i - 1)]!;
-    const curr = polyline[i]!;
-    const next = polyline[Math.min(polyline.length - 1, i + 1)]!;
+    const prev = geometryAt(polyline, Math.max(0, i - 1));
+    const curr = geometryAt(polyline, i);
+    const next = geometryAt(polyline, Math.min(polyline.length - 1, i + 1));
     let dx = next.x - prev.x;
     let dy = next.y - prev.y;
     const len = Math.hypot(dx, dy);
@@ -526,63 +559,69 @@ export function collectPlacedLuminaires(model: ModelState, battery90MinDerate = 
   return collectLuminaires(model, battery90MinDerate);
 }
 
+/** Fixtures that contribute useful light in normal operation. */
+export function emitsNormalLight(lum: PlacedLuminaire): boolean {
+  return !lum.photo.isEmergencyOnly && !lum.photo.isExitSignOnly;
+}
+
 export function collectLuminaires(model: ModelState, battery90MinDerate: number): PlacedLuminaire[] {
-  const levels = resolveLevels(model).byId;
   const catalog = indexPhotometricCatalog(model);
   const emParts = findEmergencyCircuitParts(model);
   const out: PlacedLuminaire[] = [];
-
-  for (const part of elementsOfKind(model.elements, "part") as Iterable<PartInstance>) {
+  for (const part of elementsOfKind(model.elements, "part")) {
     const pt = model.elements[part.typeId];
     if (pt?.kind !== "part_type" || pt.definition.category !== "lighting_fixture") continue;
-    const level = levels.get(part.levelId);
-    const levelElevationMm = level?.elevationMm ?? 0;
-    const photo = resolveLuminairePhotometrics(model, part, pt.definition, catalog, emParts, battery90MinDerate);
-    const rotationDeg = part.rotationDeg ?? 0;
-    const rotRad = rotationDeg * DEG;
-    const tiltRad = photo.tiltDeg * DEG;
-    const label = `${pt.definition.familyName} ${pt.definition.typeName}`.toLowerCase();
-    const mountKind: "ceiling" | "wall" | "pendant" | "pole" | "bollard" =
-      /\b(pole|area\s*light|site\s*light|parking\s*light|shoebox)\b/.test(label)
-        ? "pole"
-        : /\b(bollard)\b/.test(label)
-          ? "bollard"
-          : pt.definition.hosting === "wall_face" || /\b(wall|sconce|pack|exit)\b/.test(label)
-            ? "wall"
-            : /\b(pendant|suspended|linear)\b/.test(label)
-              ? "pendant"
-              : "ceiling";
-    out.push({
-      id: part.id,
-      mark: part.mark || part.id,
-      levelId: part.levelId,
-      levelElevationMm,
-      xMm: part.position.x,
-      yMm: part.position.y,
-      zMm: levelElevationMm + (part.offsetMm ?? 2700),
-      rotationDeg,
-      mountKind,
-      cosRot: Math.cos(rotRad),
-      sinRot: Math.sin(rotRad),
-      cosTilt: Math.cos(tiltRad),
-      sinTilt: Math.sin(tiltRad),
-      tiltFactor: sampleTiltFactor(photo.web, photo.tiltDeg),
-      photo,
-    });
+    out.push(placedLuminaire(model.elements, part, pt.definition, catalog, emParts, battery90MinDerate));
   }
   return out;
 }
 
-/** Resolve a Space's outline polygon (supports `outline`, `bounded`, and `rooms` bounds). */
-function spaceOutline(model: ModelState, space: Space): readonly Vec2[] | null {
-  if (space.bounds.kind === "outline" || space.bounds.kind === "bounded") {
-    return space.bounds.outline.length >= 3 ? space.bounds.outline : null;
-  }
-  if (space.bounds.kind === "rooms" && space.bounds.roomIds.length > 0) {
-    const first = model.elements[space.bounds.roomIds[0]!];
-    if (first?.kind === "room" && first.outline.length >= 3) return first.outline;
-  }
-  return null;
+/** One placed fixture, from its own record, its type and its level. */
+export function placedLuminaire(
+  elements: ModelState["elements"],
+  part: PartInstance,
+  def: PartTypeDefinition,
+  catalog: ReturnType<typeof indexPhotometricCatalog>,
+  emergencyParts: ReadonlySet<string>,
+  battery90MinDerate = DEFAULT_BATTERY_90MIN_DERATE,
+): PlacedLuminaire {
+  const level = elements[part.levelId];
+  const levelElevationMm = level?.kind === "level" ? level.elevationMm : 0;
+  const photo = resolveLuminairePhotometrics({ elements }, part, def, catalog, emergencyParts, battery90MinDerate);
+  const rotationDeg = part.rotationDeg ?? 0;
+  const rotRad = rotationDeg * DEG;
+  const tiltRad = photo.tiltDeg * DEG;
+  const label = `${def.familyName} ${def.typeName}`.toLowerCase();
+  const mounts = partHosting(part.typeId, def)?.mode;
+  const mountKind: "ceiling" | "wall" | "pendant" | "pole" | "bollard" =
+    mounts === "suspended"
+      ? "pendant"
+      : /\b(pole|area\s*light|site\s*light|parking\s*light|shoebox)\b/.test(label)
+        ? "pole"
+        : /\b(bollard)\b/.test(label)
+          ? "bollard"
+          : mounts === "wall_face" || /\b(wall|sconce|pack|exit)\b/.test(label)
+            ? "wall"
+            : /\b(pendant|suspended|linear)\b/.test(label)
+              ? "pendant"
+              : "ceiling";
+  return {
+    id: part.id,
+    mark: part.mark || part.id,
+    levelId: part.levelId,
+    levelElevationMm,
+    xMm: part.position.x,
+    yMm: part.position.y,
+    zMm: levelElevationMm + (part.offsetMm ?? 2700),
+    rotationDeg,
+    mountKind,
+    cosRot: Math.cos(rotRad),
+    sinRot: Math.sin(rotRad),
+    cosTilt: Math.cos(tiltRad),
+    sinTilt: Math.sin(tiltRad),
+    tiltFactor: sampleTiltFactor(photo.web, photo.tiltDeg),
+    photo,
+  };
 }
 
 function levelOfRoom(room: Room, levels: { readonly byId: ReadonlyMap<string, Level>; readonly all: readonly Level[] }): Level | undefined {
@@ -598,50 +637,79 @@ function levelOfRoom(room: Room, levels: { readonly byId: ReadonlyMap<string, Le
   return levels.all[0];
 }
 
+/** A firm can use a different id for a built-in use or reuse one for another purpose. */
+export function photometricOccupancyHint(space: Space): string | undefined {
+  return space.use?.builtinUseId ?? space.use?.useId ?? space.use?.name ??
+    (typeof space.values?.occupancy === "string" ? space.values.occupancy : undefined);
+}
+
+/** Preserve even undrawn records so room reports can explain why they have no grid. */
+export function photometricRoomSources(model: ModelState) {
+  const levels = resolveLevels(model);
+  const covered = new Map<string, Space>();
+  const spaces = elementsOfKind(model.elements, "space").map(space => {
+    if (space.bounds.kind === "rooms") {
+      for (const rid of space.bounds.roomIds) covered.set(rid, space);
+    }
+    if (space.origin.kind === "from_room") covered.set(space.origin.roomId, space);
+    const level = (space.levelId ? levels.byId.get(space.levelId) : undefined) ??
+      (space.partition?.level ? findLevelByName(levels.all, space.partition.level) : undefined) ?? levels.all[0];
+    return { element: space, level };
+  });
+  const rooms = elementsOfKind(model.elements, "room").map(room => ({ element: room, level: levelOfRoom(room, levels) }));
+  return { spaces, rooms, covered };
+}
+
 /** Discover active Spaces (and fallback Rooms not already wrapped by a Space). */
 export function collectModelSpaces(
   model: ModelState,
   levelFilter?: string,
   spaceIdFilter?: readonly string[],
+  sources = photometricRoomSources(model),
 ): EvaluationPolygon[] {
-  const levels = resolveLevels(model);
   const idSet = spaceIdFilter && spaceIdFilter.length > 0 ? new Set(spaceIdFilter) : null;
-  const coveredRoomIds = new Set<string>();
   const out: EvaluationPolygon[] = [];
 
-  for (const space of elementsOfKind(model.elements, "space") as Iterable<Space>) {
-    if (space.bounds.kind === "rooms") {
-      for (const rid of space.bounds.roomIds) coveredRoomIds.add(rid);
+  for (const { element: space, level } of sources.spaces) {
+    // Keep each grid and its reflected light inside one physical room. A
+    // multi-room Space selects all its grids, ordered independently of roomIds.
+    if (spaceRoleOf(space) === "plenum" || !matchesLevelFilter(level, levelFilter)) continue;
+    // Bounded spaces keep their last outline so the broken edge can be
+    // located, but it no longer encloses a workplane for any light study.
+    if (space.bounds.kind === "bounded" && space.bounds.open) continue;
+    const grouped = space.bounds.kind === "rooms" && new Set(space.bounds.roomIds).size > 1;
+    if (idSet && !idSet.has(space.id) && !grouped) continue;
+    const pieces = space.bounds.kind === "rooms"
+      ? [...new Map(roomsOfSpace(model.elements, space).map(room => [room.id, room])).values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      : space.bounds.kind === "outline" || space.bounds.kind === "bounded" ? [{ ...space, outline: space.bounds.outline }] : [];
+    const occHint = photometricOccupancyHint(space);
+    for (const piece of pieces) {
+      if (idSet && !idSet.has(space.id) && !idSet.has(piece.id)) continue;
+      const outline = piece.outline;
+      if (outline.length < 3) continue;
+      const areaMm2 = outlineAreaMm2(outline);
+      if (areaMm2 < 10_000) continue;
+      out.push({
+        id: grouped ? piece.id : space.id,
+        ...(grouped ? { parentSpaceId: space.id } : {}),
+        name: (grouped && piece.name) || space.name || space.number || space.id,
+        number: (grouped && piece.number) || space.number || "",
+        levelId: level?.id ?? "",
+        levelName: level?.name ?? space.partition?.level ?? "Level 1",
+        levelElevationMm: level?.elevationMm ?? 0,
+        outline,
+        areaSqFt: areaMm2 / SQMM_PER_SQFT,
+        perimeterFt: polygonPerimeterMm(outline) / MM_PER_FT,
+        ceilingHeightMm: space.ceilingHeightMm ?? 2743,
+        ...(occHint ? { occupancyHint: occHint } : {}),
+      });
     }
-    if (space.origin.kind === "from_room") coveredRoomIds.add(space.origin.roomId);
-    if (idSet && !idSet.has(space.id)) continue;
-    const outline = spaceOutline(model, space);
-    if (!outline) continue;
-    const level = (space.levelId ? levels.byId.get(space.levelId) : undefined) ?? (space.partition?.level ? findLevelByName(levels.all, space.partition.level) : undefined) ?? levels.all[0];
-    if (!matchesLevelFilter(level, levelFilter)) continue;
-    const areaMm2 = outlineAreaMm2(outline);
-    if (areaMm2 < 10_000) continue;
-    const occHint = space.use?.useId ?? space.use?.name ?? (typeof space.values?.occupancy === "string" ? space.values.occupancy : undefined);
-    out.push({
-      id: space.id,
-      name: space.name || space.number || space.id,
-      number: space.number || "",
-      levelId: level?.id ?? "",
-      levelName: level?.name ?? space.partition?.level ?? "Level 1",
-      levelElevationMm: level?.elevationMm ?? 0,
-      outline,
-      areaSqFt: areaMm2 / SQMM_PER_SQFT,
-      perimeterFt: polygonPerimeterMm(outline) / MM_PER_FT,
-      ceilingHeightMm: space.ceilingHeightMm ?? 2743,
-      ...(occHint ? { occupancyHint: occHint } : {}),
-    });
   }
 
-  for (const room of elementsOfKind(model.elements, "room") as Iterable<Room>) {
-    if (coveredRoomIds.has(room.id)) continue;
+  for (const { element: room, level } of sources.rooms) {
+    if (sources.covered.has(room.id)) continue;
     if (idSet && !idSet.has(room.id)) continue;
     if (room.outline.length < 3) continue;
-    const level = levelOfRoom(room, levels);
     if (!matchesLevelFilter(level, levelFilter)) continue;
     const areaMm2 = outlineAreaMm2(room.outline);
     if (areaMm2 < 10_000) continue;
@@ -663,15 +731,25 @@ export function collectModelSpaces(
   return out;
 }
 
+/** Preserve the legacy automatic search, but never guess the floor of a requested exit. */
+function dischargeLevel(host: Wall, levels: ReturnType<typeof resolveLevels>, requested: boolean): Level | undefined {
+  if (host.placement && "levelId" in host.placement) {
+    const placed = levels.byId.get(host.placement.levelId);
+    if (placed || requested) return placed;
+  }
+  const named = host.partition?.level ? findLevelByName(levels.all, host.partition.level) : undefined;
+  return named ?? (requested ? undefined : levels.all[0]);
+}
+
 /** Auto-derive egress polygons: egress spaces (corridors, lobbies, stairs) + exterior exit discharge pads at exterior doors. */
-function collectAutoEgressZones(model: ModelState, levelFilter?: string): EvaluationPolygon[] {
+function collectAutoEgressZones(model: ModelState, levelFilter?: string, exitDoors?: ReadonlySet<string>, padded?: Set<string>): EvaluationPolygon[] {
   const levels = resolveLevels(model);
   const allSpaces = collectModelSpaces(model, levelFilter);
   const out: EvaluationPolygon[] = [];
 
   for (const sp of allSpaces) {
     if (isEgressSpace(sp.occupancyHint, sp.name)) {
-      const isStair = /\b(stair|stairwell)\b/i.test(`${sp.occupancyHint ?? ""} ${sp.name}`);
+      const isStair = /\b(stair|stairwell)\b/i.test(roomWords(sp.occupancyHint, sp.name));
       out.push({
         ...sp,
         egressKind: isStair ? "stair" : "corridor_space",
@@ -684,15 +762,8 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string): Evalua
 
   // Detect exterior exit doors (doors hosted on walls where one side is outside all spaces on that level)
   // and create a 6 ft wide × 6 ft deep exit discharge pad immediately outside the exterior exit door.
-  const spacesByLevel = new Map<string, readonly EvaluationPolygon[]>();
-  for (const sp of allSpaces) {
-    const arr = spacesByLevel.get(sp.levelId);
-    if (arr) (arr as EvaluationPolygon[]).push(sp);
-    else spacesByLevel.set(sp.levelId, [sp]);
-  }
-
   // Also include slab footprints to distinguish building interior vs exterior reliably
-  const slabsByLevel = new Map<string, readonly (readonly Vec2[])[]>();
+  const slabsByLevel = new Map<string, Slab[]>();
   for (const slab of elementsOfKind(model.elements, "slab")) {
     if (slab.outline.length < 3) continue;
     if (slab.partition?.discipline === "civil") continue;
@@ -703,30 +774,38 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string): Evalua
       levels.all[0];
     if (!lvl) continue;
     const arr = slabsByLevel.get(lvl.id);
-    if (arr) (arr as (readonly Vec2[])[]).push(slab.outline);
-    else slabsByLevel.set(lvl.id, [slab.outline]);
+    if (arr) arr.push(slab);
+    else slabsByLevel.set(lvl.id, [slab]);
   }
 
   // Only add exterior exit discharge pads on ground level (lowest elevation level) where exterior exit doors exist
   const groundLevel = levels.all[0];
   if (groundLevel && matchesLevelFilter(groundLevel, levelFilter)) {
-    const groundSpaces = spacesByLevel.get(groundLevel.id) ?? [];
-    const groundSlabs = slabsByLevel.get(groundLevel.id) ?? [];
-    const isInsideBuilding = (x: number, y: number): boolean => {
-      for (const sp of groundSpaces) if (pointInPolygon(x, y, sp.outline)) return true;
-      for (const sl of groundSlabs) if (pointInPolygon(x, y, sl)) return true;
-      return false;
-    };
+    const footprint = (outline: readonly Vec2[]) => ({ outline, ...boundingBoxOf(outline) });
+    const groundSpaces = allSpaces.filter(sp => sp.levelId === groundLevel.id)
+      .map(({ outline }) => footprint(outline));
+    const slabs = (slabsByLevel.get(groundLevel.id) ?? []).map((slab) => {
+      const p = slab.placement;
+      const resolved = exitDoors && p?.kind === "area" && p.levelId === groundLevel.id && Number.isFinite(p.offsetMm)
+        && areaPlacementMatchesOutline(slab.outline, p)
+        && (!p.slope || (Number.isFinite(p.slope.directionDeg) && Number.isFinite(p.slope.rise)))
+        && ["top", "center", "bottom"].includes(p.vertical) && Number.isFinite(slab.thickness) && slab.thickness > 0;
+      const range = resolved ? slabTopRange(slab) : undefined;
+      const floor = range?.lowMm === 0 && range.highMm === 0;
+      return { ...footprint(slab.outline), high: range?.highMm, rings: floor ? planRings(slab) : null, thickness: slab.thickness };
+    });
+    const allFootprints = groundSpaces.concat(slabs);
+    const hasLowerSlabs = slabs.some((s) => s.high !== undefined && s.high < 0);
+    const contains = (f: ReturnType<typeof footprint>, x: number, y: number) =>
+      x >= f.minX && x <= f.maxX && y >= f.minY && y <= f.maxY && pointInPolygon2D(x, y, f.outline);
 
     for (const op of elementsOfKind(model.elements, "opening") as Iterable<Opening>) {
       if (op.openingType !== "door") continue;
+      // Idea 68: with designated exits given, only those doors get a discharge pad.
+      if (exitDoors && !exitDoors.has(op.id)) continue;
       const host = model.elements[op.hostId];
       if (!host || host.kind !== "wall") continue;
-      const wallLevel =
-        (host.placement && "levelId" in host.placement ? levels.byId.get(host.placement.levelId) : undefined) ??
-        (host.partition?.level ? findLevelByName(levels.all, host.partition.level) : undefined) ??
-        groundLevel;
-      if (wallLevel.id !== groundLevel.id) continue;
+      if (dischargeLevel(host, levels, exitDoors !== undefined)?.id !== groundLevel.id) continue;
 
       const wx = host.end.x - host.start.x;
       const wy = host.end.y - host.start.y;
@@ -737,11 +816,46 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string): Evalua
       const nx = -ty;
       const ny = tx;
 
+      // A slab entirely below the supporting floor cannot define this exit's interior.
+      // Require a room and a continuous level slab behind the marked exit. Retain
+      // shallow transitions, touching slabs and uncertain elevations as conflicts.
+      const markedExit = exitDoors && op.values?.["architecture.is_external"] === true && host.values?.["architecture.is_external"] === true;
+      const probe = (mm: number) => ({ x: op.position.x + nx * mm, y: op.position.y + ny * mm });
+      const backingProbes = (side: number) => [probe(side * 900), probe(side * 1200)] as const;
+      const roomBehind = (side: number) => {
+        const probes = backingProbes(side);
+        return groundSpaces.some((f) => probes.every((p) => contains(f, p.x, p.y)));
+      };
+      let footprints = allFootprints;
+      if (markedExit && hasLowerSlabs) {
+        const a = roomBehind(1);
+        if (a !== roomBehind(-1)) {
+          const [near, far] = backingProbes(a ? 1 : -1);
+          let depth = 0;
+          for (const f of slabs) {
+            if (!f.rings || !contains(f, near.x, near.y)) continue;
+            // A notch or shaft between probes breaks continuity. A remote opening does not.
+            if (!segmentInsidePlanRings(f.rings, near, far)) continue;
+            depth = Math.max(depth, f.thickness);
+          }
+          if (depth > 0) footprints = groundSpaces.concat(slabs.filter((s) => s.high === undefined || !Number.isFinite(s.high) || s.high >= -depth));
+        }
+      }
+      const isInsideBuilding = (x: number, y: number) => footprints.some((f) => contains(f, x, y));
       // Probe 600 mm on both sides of the door to identify exterior side
       const probeMm = 600;
-      const sideAIn = isInsideBuilding(op.position.x + nx * probeMm, op.position.y + ny * probeMm);
+      let sideAIn = isInsideBuilding(op.position.x + nx * probeMm, op.position.y + ny * probeMm);
       const sideBIn = isInsideBuilding(op.position.x - nx * probeMm, op.position.y - ny * probeMm);
-      if (sideAIn === sideBIn) continue; // Interior door (both inside) or isolated wall (both outside)
+      if (sideAIn && sideBIn) continue; // Interior door, even if marked external.
+      const beyondFootprint = !sideAIn && !sideBIn;
+      if (beyondFootprint) {
+        // A shallow projecting entrance can put both 600 mm probes outside. Only
+        // extend the search for a selected exit with explicit envelope evidence.
+        // Require the same room at both distances. A detached slab cannot orient a door.
+        if (!markedExit) continue;
+        sideAIn = roomBehind(1);
+        if (sideAIn === roomBehind(-1)) continue;
+      }
 
       const outX = sideAIn ? -nx : nx;
       const outY = sideAIn ? -ny : ny;
@@ -761,6 +875,13 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string): Evalua
         { x: c1x + tx * halfWidthMm, y: c1y + ty * halfWidthMm },
         { x: c1x - tx * halfWidthMm, y: c1y - ty * halfWidthMm },
       ];
+      if (exitDoors) {
+        // Even a one-sided probe can point back into the room when a detached
+        // slab touches the outside probe. Check the full designated pad.
+        const box = boundingBoxOf(padOutline);
+        if (footprints.some((f) => box.maxX > f.minX && box.minX < f.maxX && box.maxY > f.minY && box.minY < f.maxY &&
+            polygonOverlapAreaMm2(padOutline, f.outline) > 0)) continue;
+      }
       const padArea = outlineAreaMm2(padOutline) / SQMM_PER_SQFT;
 
       out.push({
@@ -778,6 +899,7 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string): Evalua
         workplaneHeightIn: 0,
         egressKind: "exit_discharge",
       });
+      padded?.add(op.id);
     }
   }
 
@@ -961,7 +1083,7 @@ function buildPolygonGrid(outline: readonly Vec2[], spacingMm: number): SampledG
     const y = originYMm + row * spacingMm;
     for (let col = 0; col < gridCols; col++) {
       const x = originXMm + col * spacingMm;
-      if (!pointInPolygon(x, y, outline)) continue;
+      if (!pointInPolygon2D(x, y, outline)) continue;
       if (distToPolygonEdges(x, y, outline) < wallInsetMm && widthMm > 600 && heightMm > 600) continue;
       points.push({ xMm: x, yMm: y, col, row });
     }
@@ -1074,9 +1196,9 @@ function buildTaskSurfaceGrid(surface: ExtractedTaskSurface): readonly SampledPo
   const cellSizeMm = Math.min(dx, dy) * 0.94;
 
   // Reconstruct center & axes from surface outline corners [c0(minX,minY), c1(maxX,minY), c2(maxX,maxY), c3(minX,maxY)]
-  const c0 = surface.outline[0]!;
-  const c1 = surface.outline[1]!;
-  const c3 = surface.outline[3]!;
+  const c0 = geometryAt(surface.outline, 0);
+  const c1 = geometryAt(surface.outline, 1);
+  const c3 = geometryAt(surface.outline, 3);
   const ux = (c1.x - c0.x) / Math.max(1, surface.widthMm);
   const uy = (c1.y - c0.y) / Math.max(1, surface.widthMm);
   const vx = (c3.x - c0.x) / Math.max(1, surface.depthMm);
@@ -1243,9 +1365,7 @@ export function evaluateNormalPhotometrics(
 
   // Normal-mode illumination excludes pure exit signage and emergency-only flood units (which stay OFF during normal operation)
   const allLuminaires = includeElectric
-    ? collectLuminaires(model, DEFAULT_BATTERY_90MIN_DERATE).filter(
-        (lum) => !lum.photo.isEmergencyOnly && !lum.photo.isExitSignOnly,
-      )
+    ? collectLuminaires(model, DEFAULT_BATTERY_90MIN_DERATE).filter(emitsNormalLight)
     : [];
   const occlusion = occlusionIndexOf(model);
   const spacingMm = gridSpacingFt * MM_PER_FT;
@@ -1278,10 +1398,18 @@ export function evaluateNormalPhotometrics(
 
     // Fixtures physically inside this space on this level (for LPD & inter-reflectance)
     const insideFixtures = candidates.filter(
-      (lum) => lum.levelId === poly.levelId && pointInPolygon(lum.xMm, lum.yMm, poly.outline),
+      (lum) => lum.levelId === poly.levelId && pointInPolygon2D(lum.xMm, lum.yMm, poly.outline),
     );
     let spaceWatts = 0;
-    for (const lum of insideFixtures) spaceWatts += lum.photo.watts;
+    // Include assigned loads and actual spill light, not every fixture in the candidate radius.
+    const inferred = new Set<string>();
+    const inferredWattFixtureIds: string[] = [];
+    for (const lum of insideFixtures) {
+      spaceWatts += lum.photo.watts;
+      if (!lum.photo.inferredProfile) continue;
+      inferred.add(lum.id);
+      if (lum.photo.wattBasis === "ies_header") inferredWattFixtureIds.push(lum.id);
+    }
 
     // 1. Direct illuminance (electric + optional CIE sky/solar daylight) at every walkable/unoccupied grid point
     const activePts = grid.points.filter((pt) => !occlusion.isPointInsideSolid(pt.xMm, pt.yMm, evalZMm, rayOpts));
@@ -1294,16 +1422,14 @@ export function evaluateNormalPhotometrics(
       let ptsMaxX = -Infinity;
       let ptsMinY = Infinity;
       let ptsMaxY = -Infinity;
-      for (let i = 0; i < evalPts.length; i++) {
-        const pt = evalPts[i]!;
+      for (const pt of evalPts) {
         if (pt.xMm < ptsMinX) ptsMinX = pt.xMm;
         if (pt.xMm > ptsMaxX) ptsMaxX = pt.xMm;
         if (pt.yMm < ptsMinY) ptsMinY = pt.yMm;
         if (pt.yMm > ptsMaxY) ptsMaxY = pt.yMm;
       }
       const visible: PlacedLuminaire[] = [];
-      for (let li = 0; li < candidates.length; li++) {
-        const lum = candidates[li]!;
+      for (const lum of candidates) {
         if (!occlusion.isBoxOccludedFromPoint(ptsMinX, ptsMaxX, ptsMinY, ptsMaxY, evalZMm, evalZMm, lum.xMm, lum.yMm, lum.zMm)) {
           visible.push(lum);
         }
@@ -1312,22 +1438,24 @@ export function evaluateNormalPhotometrics(
     }
 
     const directElectricValues = new Float64Array(evalPts.length);
-    const directDaylightValues = skyDome ? new Float64Array(evalPts.length) : null;
+    const directDaylightValues = new Float64Array(skyDome ? evalPts.length : 0);
     let directSum = 0;
     let daylightSum = 0;
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
+    let directIndex = 0;
+    for (const pt of evalPts) {
       let elecFc = 0;
-      for (let li = 0; li < directCandidates.length; li++) {
-        elecFc += directIlluminanceFromLuminaire(directCandidates[li]!, pt.xMm, pt.yMm, evalZMm, 1, occlusion, rayOpts);
+      for (const lum of directCandidates) {
+        const fc = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, evalZMm, 1, occlusion, rayOpts);
+        if (lum.photo.inferredProfile && fc > 0) inferred.add(lum.id);
+        elecFc += fc;
       }
-      directElectricValues[i] = elecFc;
       let dlFc = 0;
-      if (skyDome && directDaylightValues) {
+      if (skyDome) {
         dlFc = evaluateDaylightAtPoint(skyDome, pt.xMm, pt.yMm, evalZMm, 0, 0, 1, occlusion, rayOpts);
-        directDaylightValues[i] = dlFc;
+        directDaylightValues[directIndex] = dlFc;
         daylightSum += dlFc;
       }
+      directElectricValues[directIndex++] = elecFc;
       directSum += elecFc + dlFc;
     }
     const directAvg = evalPts.length > 0 ? directSum / evalPts.length : 0;
@@ -1357,9 +1485,7 @@ export function evaluateNormalPhotometrics(
     let radiosityField: RoomRadiosityField | null = null;
     let uniformReflectedFc = 0;
 
-    const isOutdoorArea = /\b(balcony|terrace|patio|exterior|outdoor|porch|plaza|courtyard|rooftop)\b/i.test(
-      `${poly.name} ${poly.occupancyHint ?? ""}`,
-    );
+    const isOutdoorArea = /\b(balcony|terrace|patio|exterior|outdoor|porch|plaza|courtyard|rooftop)\b/i.test(roomWords(poly.occupancyHint, poly.name));
 
     if (interReflectance) {
       if (radiosityMethod === "patch_radiosity" && !isOutdoorArea && (candidates.length > 0 || skyDome !== null)) {
@@ -1367,8 +1493,11 @@ export function evaluateNormalPhotometrics(
           xMm: lum.xMm,
           yMm: lum.yMm,
           zMm: lum.zMm,
-          directIlluminanceOnSurface: (px, py, pz, nx, ny, nz) =>
-            directIlluminanceOnOrientedSurface(lum, px, py, pz, nx, ny, nz, 1, occlusion, rayOpts),
+          directIlluminanceOnSurface: (px, py, pz, nx, ny, nz) => {
+            const fc = directIlluminanceOnOrientedSurface(lum, px, py, pz, nx, ny, nz, 1, occlusion, rayOpts);
+            if (lum.photo.inferredProfile && fc > 0) inferred.add(lum.id);
+            return fc;
+          },
         }));
         radiosityField = solveRoomPatchRadiosity({
           outline: poly.outline,
@@ -1408,10 +1537,11 @@ export function evaluateNormalPhotometrics(
     let failingPoints = 0;
     const spaceGridPoints: PhotometricGridPoint[] = [];
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
-      const elecFc = directElectricValues[i]!;
-      const dlFc = directDaylightValues ? directDaylightValues[i]! : 0;
+    let resultIndex = 0;
+    for (const pt of evalPts) {
+      const elecFc = lightAt(directElectricValues, resultIndex);
+      const dlFc = skyDome ? lightAt(directDaylightValues, resultIndex) : 0;
+      resultIndex++;
       const directFc = elecFc + dlFc;
       const pointIndirectFc = radiosityField
         ? radiosityField.gatherIndirectFc(pt.xMm, pt.yMm, evalZMm, 0, 0, 1, occlusion, rayOpts)
@@ -1455,7 +1585,8 @@ export function evaluateNormalPhotometrics(
     const passMin = minFc >= target.targetMinFc - 1e-4;
     const passUniformity = maxMinRatio <= target.maxToMinRatio + 1e-4;
     const passLpd = lpdWPerSqFt <= target.maxLpdWPerSqFt + 1e-4;
-    const pass = passAvg && passMin && passUniformity && passLpd;
+    const pass = !inferred.size && passAvg && passMin && passUniformity && passLpd;
+    const status = inferred.size ? "not_checked" : pass ? "pass" : "fail";
 
     const failReasons: string[] = [];
     if (!passAvg) failReasons.push(`Average ${round2(avgFc)} fc < target ${target.targetAvgFc} fc`);
@@ -1464,7 +1595,7 @@ export function evaluateNormalPhotometrics(
     if (!passLpd) failReasons.push(`LPD ${round3(lpdWPerSqFt)} W/ft² > ASHRAE 90.1 limit ${target.maxLpdWPerSqFt} W/ft²`);
 
     if (pass) passingSpaces++;
-    else failingSpaces++;
+    else if (status === "fail") failingSpaces++;
 
     sumWeightedAvg += avgFc * poly.areaSqFt;
     if (daylightFactorPct !== undefined) sumWeightedDaylightDf += daylightFactorPct * poly.areaSqFt;
@@ -1510,6 +1641,9 @@ export function evaluateNormalPhotometrics(
       reflectancesUsed,
       lpdWPerSqFt: round3(lpdWPerSqFt),
       target,
+      status,
+      inferredFixtureIds: [...inferred],
+      inferredWattFixtureIds,
       passAvg,
       passMin,
       passUniformity,
@@ -1539,7 +1673,7 @@ export function evaluateNormalPhotometrics(
       const cx = (box.minX + box.maxX) * 0.5;
       const cy = (box.minY + box.maxY) * 0.5;
       const hostSpace = interReflectance
-        ? spaceRadiosityLookup.find((sp) => sp.levelId === surf.levelId && pointInPolygon(cx, cy, sp.outline))
+        ? spaceRadiosityLookup.find((sp) => sp.levelId === surf.levelId && pointInPolygon2D(cx, cy, sp.outline))
         : undefined;
 
       const surfRayOpts: RayQueryOptions = {
@@ -1554,8 +1688,8 @@ export function evaluateNormalPhotometrics(
       const pts: PhotometricGridPoint[] = [];
       for (const pt of samplePts) {
         let directFc = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          directFc += directIlluminanceFromLuminaire(candidates[li]!, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, surfRayOpts);
+        for (const lum of candidates) {
+          directFc += directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, surfRayOpts);
         }
         const dlFc = skyDome ? evaluateDaylightAtPoint(skyDome, pt.xMm, pt.yMm, pt.zMm, 0, 0, 1, occlusion, surfRayOpts) : 0;
         const surfReflectedFc = hostSpace
@@ -1647,8 +1781,8 @@ export function evaluateNormalPhotometrics(
       const pts: PhotometricGridPoint[] = [];
       for (const pt of stairGrid.points) {
         let directFc = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          directFc += directIlluminanceFromLuminaire(candidates[li]!, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, rayOpts);
+        for (const lum of candidates) {
+          directFc += directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, 1, occlusion, rayOpts);
         }
         sumFc += directFc;
         if (directFc < minFc) minFc = directFc;
@@ -1727,7 +1861,9 @@ export function evaluateNormalPhotometrics(
     overallLpdWPerSqFt: totalAreaSqFt > 0 ? round3(totalWatts / totalAreaSqFt) : 0,
     passingSpaces,
     failingSpaces,
-    pass: spaces.length > 0 && failingSpaces === 0,
+    uncheckedSpaces: spaces.length - passingSpaces - failingSpaces,
+    status: !spaces.length || spaces.length !== passingSpaces + failingSpaces ? "not_checked" : failingSpaces ? "fail" : "pass",
+    pass: spaces.length > 0 && spaces.length === passingSpaces,
     spaces,
     surfaceSummaries,
     stairSummaries,
@@ -1747,11 +1883,46 @@ export function evaluateNormalPhotometrics(
   return result;
 }
 
-function egressPathEvidence(pass: boolean, points: number, candidates: readonly PlacedLuminaire[]): EgressPathEvidence {
+/** Both floor samples and stair treads use the same supply and photometric checks.
+ * A nearby fixture behind an opaque wall is not evidence for or against this path. */
+function egressPathDecision(
+  points: number, candidates: readonly PlacedLuminaire[], contributors: ReadonlySet<PlacedLuminaire>,
+  avgInit: number, minInit: number, maxMinRatio: number, avg90: number, min90: number, maxMinRatio90: number,
+): Pick<EgressPathSummary, "evidence" | "passInitial" | "pass90Min" | "pass" | "failReasons"> {
+  const T = NFPA101_IBC_EGRESS_THRESHOLDS;
   const candidateFixtureIds = [...new Set(candidates.map((fixture) => fixture.id))].sort();
-  if (!points) return { status: "not_checked", candidateFixtureIds, reason: "no_samples" };
-  if (!candidateFixtureIds.length) return { status: "not_checked", candidateFixtureIds, reason: "no_eligible_fixture" };
-  return { status: pass ? "pass" : "fail", candidateFixtureIds };
+  const unverifiedFixtures = [...contributors].flatMap(({ id, photo }) => {
+    const missing = emergencyEvidenceGaps(photo.emergencyRating, T.durationMin);
+    return missing.length ? [{ id, missing }] : [];
+  }).sort((a, b) => a.id.localeCompare(b.id));
+  const initialMeetsLimits =
+    avgInit >= T.initialAvgFc - 1e-4 &&
+    minInit >= T.initialMinFc - 1e-4 &&
+    maxMinRatio <= T.maxToMinRatio + 1e-4;
+  const endMeetsLimits =
+    avg90 >= T.end90MinAvgFc - 1e-4 &&
+    min90 >= T.end90MinMinFc - 1e-4 &&
+    maxMinRatio90 <= T.maxToMinRatio + 1e-4;
+
+  const failReasons: string[] = [];
+  if (avgInit < T.initialAvgFc - 1e-4) failReasons.push(`Initial avg ${round2(avgInit)} fc < ${T.initialAvgFc} fc (NFPA 101 §7.9.2.1)`);
+  if (minInit < T.initialMinFc - 1e-4) failReasons.push(`Initial min ${round2(minInit)} fc < ${T.initialMinFc} fc (NFPA 101 §7.9.2.1)`);
+  if (maxMinRatio > T.maxToMinRatio + 1e-4) failReasons.push(`Initial max:min ${round2(maxMinRatio)}:1 > ${T.maxToMinRatio}:1`);
+  if (avg90 < T.end90MinAvgFc - 1e-4) failReasons.push(`90-min avg ${round2(avg90)} fc < ${T.end90MinAvgFc} fc (NFPA 101 §7.9.2.1)`);
+  if (min90 < T.end90MinMinFc - 1e-4) failReasons.push(`90-min min ${round2(min90)} fc < ${T.end90MinMinFc} fc (NFPA 101 §7.9.2.1)`);
+  if (maxMinRatio90 > T.maxToMinRatio + 1e-4) failReasons.push(`90-min max:min ${round2(maxMinRatio90)}:1 > ${T.maxToMinRatio}:1`);
+
+  const sampled = points > 0 && candidateFixtureIds.length > 0;
+  const passInitial = sampled && initialMeetsLimits && !unverifiedFixtures.some(({ missing }) =>
+    missing.includes("source") || missing.includes("output"));
+  const pass90Min = sampled && endMeetsLimits && !unverifiedFixtures.length;
+  const pass = passInitial && pass90Min;
+  const evidence: EgressPathEvidence = !sampled
+    ? { status: "not_checked", candidateFixtureIds, reason: points ? "no_eligible_fixture" : "no_samples" }
+    : unverifiedFixtures.length
+      ? { status: "not_checked", candidateFixtureIds, reason: "unverified_emergency_output", unverifiedFixtures }
+      : { status: pass ? "pass" : "fail", candidateFixtureIds };
+  return { evidence, passInitial, pass90Min, pass, failReasons };
 }
 
 /**
@@ -1783,6 +1954,7 @@ export function evaluateEgressPhotometrics(
         ir: options.interReflectance ?? false,
         d: options.battery90MinDerate ?? DEFAULT_BATTERY_90MIN_DERATE,
         xo: options.explicitOnly ?? false,
+        ex: options.exitDoorIds ? [...options.exitDoorIds].sort() : null,
         r: [options.reflectances?.ceiling, options.reflectances?.wall, options.reflectances?.floor],
       })
     : "";
@@ -1809,8 +1981,25 @@ export function evaluateEgressPhotometrics(
   const explicitCounts = new Map<string, number>();
   for (const ep of options.egressPaths ?? []) explicitCounts.set(ep.id, (explicitCounts.get(ep.id) ?? 0) + 1);
   const notedDuplicates = new Set<string>();
+  const exitDoors = options.exitDoorIds ? new Set(options.exitDoorIds) : undefined;
+  const padded = new Set<string>();
   if (!options.explicitOnly) {
-    zones.push(...collectAutoEgressZones(model, options.level));
+    zones.push(...collectAutoEgressZones(model, options.level, exitDoors, padded));
+  }
+  // Account for every requested exit even when automatic sampling was disabled.
+  for (const id of [...(exitDoors ?? [])].sort()) {
+    if (padded.has(id)) continue;
+    const el = model.elements[id];
+    const pathId = `egress_discharge:${id}`;
+    if (el?.kind !== "opening" || el.openingType !== "door") uncheckedRoutes.push({ pathId, reason: "exit_door_not_found" });
+    else if (options.explicitOnly) uncheckedRoutes.push({ pathId, reason: "exit_discharge_disabled" });
+    else {
+      const host = model.elements[el.hostId];
+      const level = host?.kind === "wall" ? dischargeLevel(host, levels, true) : undefined;
+      if (!level) uncheckedRoutes.push({ pathId, reason: "unresolved_level" });
+      else if (!matchesLevelFilter(level, options.level)) ignoredByLevelFilter.push(pathId);
+      else uncheckedRoutes.push({ pathId, reason: "exit_door_not_exterior" });
+    }
   }
   if (options.egressPaths) {
     for (const ep of options.egressPaths) {
@@ -1893,7 +2082,7 @@ export function evaluateEgressPhotometrics(
 
     const insideFixtures = candidates.filter((lum) => {
       if (lum.levelId !== poly.levelId) return false;
-      if (pointInPolygon(lum.xMm, lum.yMm, poly.outline)) return true;
+      if (pointInPolygon2D(lum.xMm, lum.yMm, poly.outline)) return true;
       // Exterior wall packs sit on the exterior wall face right beside the exit discharge pad
       return poly.egressKind === "exit_discharge" && distToPolygonEdges(lum.xMm, lum.yMm, poly.outline) < 1200;
     });
@@ -1909,16 +2098,14 @@ export function evaluateEgressPhotometrics(
       let ptsMaxX = -Infinity;
       let ptsMinY = Infinity;
       let ptsMaxY = -Infinity;
-      for (let i = 0; i < evalPts.length; i++) {
-        const pt = evalPts[i]!;
+      for (const pt of evalPts) {
         if (pt.xMm < ptsMinX) ptsMinX = pt.xMm;
         if (pt.xMm > ptsMaxX) ptsMaxX = pt.xMm;
         if (pt.yMm < ptsMinY) ptsMinY = pt.yMm;
         if (pt.yMm > ptsMaxY) ptsMaxY = pt.yMm;
       }
       const visible: PlacedLuminaire[] = [];
-      for (let li = 0; li < candidates.length; li++) {
-        const lum = candidates[li]!;
+      for (const lum of candidates) {
         if (!occlusion.isBoxOccludedFromPoint(ptsMinX, ptsMaxX, ptsMinY, ptsMaxY, evalZMm, evalZMm, lum.xMm, lum.yMm, lum.zMm)) {
           visible.push(lum);
         }
@@ -1926,25 +2113,26 @@ export function evaluateEgressPhotometrics(
       visibleCandidates = visible;
     }
 
-    const directInit = new Float64Array(evalPts.length);
-    const direct90 = new Float64Array(evalPts.length);
+    const contributors = new Set<PlacedLuminaire>();
+    const directInitValues = new Float64Array(evalPts.length);
+    const direct90Values = new Float64Array(evalPts.length);
     let sumDirectInit = 0;
     let sumDirect90 = 0;
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
+    let directIndex = 0;
+    for (const pt of evalPts) {
       let fcInit = 0;
       let fc90 = 0;
-      for (let li = 0; li < visibleCandidates.length; li++) {
-        const lum = visibleCandidates[li]!;
+      for (const lum of visibleCandidates) {
         const eInit = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, evalZMm, lum.photo.emergencyScale, occlusion, rayOpts);
         if (eInit > 0) {
+          contributors.add(lum);
           fcInit += eInit;
           fc90 += eInit * lum.photo.endOfDischargeFactor;
         }
       }
-      directInit[i] = fcInit;
-      direct90[i] = fc90;
+      directInitValues[directIndex] = fcInit;
+      direct90Values[directIndex++] = fc90;
       sumDirectInit += fcInit;
       sumDirect90 += fc90;
     }
@@ -1961,6 +2149,10 @@ export function evaluateEgressPhotometrics(
         ? computeInterReflectanceFc(insideFixtures, poly.areaSqFt, poly.perimeterFt, cavityHeightFt, avgDirect90, reflectances, (l) => l.photo.emergencyScale * l.photo.endOfDischargeFactor)
         : 0;
 
+    if (reflInit > 0 || refl90 > 0) {
+      for (const lum of insideFixtures) contributors.add(lum);
+    }
+
     let sumInit = 0;
     let minInit = Infinity;
     let maxInit = 0;
@@ -1970,10 +2162,12 @@ export function evaluateEgressPhotometrics(
     let failingPoints = 0;
     const pathGridPoints: PhotometricGridPoint[] = [];
 
-    for (let i = 0; i < evalPts.length; i++) {
-      const pt = evalPts[i]!;
-      const fcInit = directInit[i]! + reflInit;
-      const fc90 = direct90[i]! + refl90;
+    let resultIndex = 0;
+    for (const pt of evalPts) {
+      const directInit = lightAt(directInitValues, resultIndex);
+      const fcInit = directInit + reflInit;
+      const fc90 = lightAt(direct90Values, resultIndex) + refl90;
+      resultIndex++;
       sumInit += fcInit;
       sum90 += fc90;
       if (fcInit < minInit) minInit = fcInit;
@@ -1989,7 +2183,7 @@ export function evaluateEgressPhotometrics(
         col: pt.col,
         row: pt.row,
         fc: round2(fcInit),
-        directFc: round2(directInit[i]!),
+        directFc: round2(directInit),
         fc90Min: round2(fc90),
         fail: pointFail,
         surfaceKind: "workplane",
@@ -2009,26 +2203,9 @@ export function evaluateEgressPhotometrics(
     const maxMinRatio = minInit > 1e-4 ? maxInit / minInit : maxInit > 0 ? 999 : 0;
     const maxMinRatio90 = min90 > 1e-4 ? max90 / min90 : max90 > 0 ? 999 : 0;
 
-    const passInitial =
-      avgInit >= T.initialAvgFc - 1e-4 &&
-      minInit >= T.initialMinFc - 1e-4 &&
-      maxMinRatio <= T.maxToMinRatio + 1e-4;
-    const pass90Min =
-      avg90 >= T.end90MinAvgFc - 1e-4 &&
-      min90 >= T.end90MinMinFc - 1e-4 &&
-      maxMinRatio90 <= T.maxToMinRatio + 1e-4;
-    const pass = passInitial && pass90Min;
-
-    const failReasons: string[] = [];
-    if (avgInit < T.initialAvgFc - 1e-4) failReasons.push(`Initial avg ${round2(avgInit)} fc < ${T.initialAvgFc} fc (NFPA 101 §7.9.2.1)`);
-    if (minInit < T.initialMinFc - 1e-4) failReasons.push(`Initial min ${round2(minInit)} fc < ${T.initialMinFc} fc (NFPA 101 §7.9.2.1)`);
-    if (maxMinRatio > T.maxToMinRatio + 1e-4) failReasons.push(`Initial max:min ${round2(maxMinRatio)}:1 > ${T.maxToMinRatio}:1`);
-    if (avg90 < T.end90MinAvgFc - 1e-4) failReasons.push(`90-min avg ${round2(avg90)} fc < ${T.end90MinAvgFc} fc (NFPA 101 §7.9.2.1)`);
-    if (min90 < T.end90MinMinFc - 1e-4) failReasons.push(`90-min min ${round2(min90)} fc < ${T.end90MinMinFc} fc (NFPA 101 §7.9.2.1)`);
-    if (maxMinRatio90 > T.maxToMinRatio + 1e-4) failReasons.push(`90-min max:min ${round2(maxMinRatio90)}:1 > ${T.maxToMinRatio}:1`);
-
-    if (pass) passingPaths++;
-    else failingPaths++;
+    const decision = egressPathDecision(n, candidates, contributors, avgInit, minInit, maxMinRatio, avg90, min90, maxMinRatio90);
+    if (decision.evidence.status === "pass") passingPaths++;
+    if (decision.evidence.status === "fail") failingPaths++;
 
     totalAreaSqFt += poly.areaSqFt;
     sumWeightedInit += avgInit * poly.areaSqFt;
@@ -2053,7 +2230,7 @@ export function evaluateEgressPhotometrics(
       gridOriginXMm: grid.originXMm,
       gridOriginYMm: grid.originYMm,
       emergencyFixtureCount: insideFixtures.length,
-      evidence: egressPathEvidence(pass, n, candidates),
+      ...decision,
       avgFc: round2(avgInit),
       minFc: round2(minInit),
       maxFc: round2(maxInit),
@@ -2063,11 +2240,7 @@ export function evaluateEgressPhotometrics(
       minFc90Min: round2(min90),
       maxFc90Min: round2(max90),
       maxMinRatio90Min: round2(maxMinRatio90),
-      passInitial,
-      pass90Min,
-      pass,
       failingPoints,
-      failReasons,
       gridPoints: pathGridPoints,
     });
   }
@@ -2114,15 +2287,16 @@ export function evaluateEgressPhotometrics(
       let min90 = Infinity;
       let max90 = 0;
       let failingPoints = 0;
+      const contributors = new Set<PlacedLuminaire>();
       const stairPoints: PhotometricGridPoint[] = [];
 
       for (const pt of stairGrid.points) {
         let fcInit = 0;
         let fc90 = 0;
-        for (let li = 0; li < candidates.length; li++) {
-          const lum = candidates[li]!;
+        for (const lum of candidates) {
           const eInit = directIlluminanceFromLuminaire(lum, pt.xMm, pt.yMm, pt.zMm, lum.photo.emergencyScale, occlusion, rayOpts);
           if (eInit > 0) {
+            contributors.add(lum);
             fcInit += eInit;
             fc90 += eInit * lum.photo.endOfDischargeFactor;
           }
@@ -2160,26 +2334,9 @@ export function evaluateEgressPhotometrics(
       const maxMinRatio = minInit > 1e-4 ? maxInit / minInit : maxInit > 0 ? 999 : 0;
       const maxMinRatio90 = min90 > 1e-4 ? max90 / min90 : max90 > 0 ? 999 : 0;
 
-      const passInitial =
-        avgInit >= T.initialAvgFc - 1e-4 &&
-        minInit >= T.initialMinFc - 1e-4 &&
-        maxMinRatio <= T.maxToMinRatio + 1e-4;
-      const pass90Min =
-        avg90 >= T.end90MinAvgFc - 1e-4 &&
-        min90 >= T.end90MinMinFc - 1e-4 &&
-        maxMinRatio90 <= T.maxToMinRatio + 1e-4;
-      const pass = passInitial && pass90Min;
-
-      const failReasons: string[] = [];
-      if (avgInit < T.initialAvgFc - 1e-4) failReasons.push(`Initial avg ${round2(avgInit)} fc < ${T.initialAvgFc} fc (NFPA 101 §7.9.2.1)`);
-      if (minInit < T.initialMinFc - 1e-4) failReasons.push(`Initial min ${round2(minInit)} fc < ${T.initialMinFc} fc (NFPA 101 §7.9.2.1)`);
-      if (maxMinRatio > T.maxToMinRatio + 1e-4) failReasons.push(`Initial max:min ${round2(maxMinRatio)}:1 > ${T.maxToMinRatio}:1`);
-      if (avg90 < T.end90MinAvgFc - 1e-4) failReasons.push(`90-min avg ${round2(avg90)} fc < ${T.end90MinAvgFc} fc (NFPA 101 §7.9.2.1)`);
-      if (min90 < T.end90MinMinFc - 1e-4) failReasons.push(`90-min min ${round2(min90)} fc < ${T.end90MinMinFc} fc (NFPA 101 §7.9.2.1)`);
-      if (maxMinRatio90 > T.maxToMinRatio + 1e-4) failReasons.push(`90-min max:min ${round2(maxMinRatio90)}:1 > ${T.maxToMinRatio}:1`);
-
-      if (pass) passingPaths++;
-      else failingPaths++;
+      const decision = egressPathDecision(n, candidates, contributors, avgInit, minInit, maxMinRatio, avg90, min90, maxMinRatio90);
+      if (decision.evidence.status === "pass") passingPaths++;
+      if (decision.evidence.status === "fail") failingPaths++;
 
       const nearbyCount = candidates.filter((lum) => lum.xMm >= minX - 1800 && lum.xMm <= maxX + 1800 && lum.yMm >= minY - 1800 && lum.yMm <= maxY + 1800).length;
 
@@ -2206,7 +2363,7 @@ export function evaluateEgressPhotometrics(
         gridOriginXMm: stairGrid.originXMm,
         gridOriginYMm: stairGrid.originYMm,
         emergencyFixtureCount: nearbyCount,
-        evidence: egressPathEvidence(pass, n, candidates),
+        ...decision,
         avgFc: round2(avgInit),
         minFc: round2(minInit),
         maxFc: round2(maxInit),
@@ -2216,11 +2373,7 @@ export function evaluateEgressPhotometrics(
         minFc90Min: round2(min90),
         maxFc90Min: round2(max90),
         maxMinRatio90Min: round2(maxMinRatio90),
-        passInitial,
-        pass90Min,
-        pass,
         failingPoints,
-        failReasons,
         gridPoints: stairPoints,
       });
     }
@@ -2230,8 +2383,10 @@ export function evaluateEgressPhotometrics(
   const overallMin90Final = Number.isFinite(overallMin90) ? overallMin90 : 0;
   const overallMaxMin = overallMinInitFinal > 1e-4 ? overallMaxInit / overallMinInitFinal : overallMaxInit > 0 ? 999 : 0;
   const overallMaxMin90 = overallMin90Final > 1e-4 ? overallMax90 / overallMin90Final : overallMax90 > 0 ? 999 : 0;
-  const passInitial = paths.length > 0 && paths.every((p) => p.passInitial);
-  const pass90Min = paths.length > 0 && paths.every((p) => p.pass90Min);
+  const missingExits = exitDoors?.size === 0 && !options.explicitOnly;
+  const complete = !missingExits && !uncheckedRoutes.length && paths.length > 0;
+  const passInitial = complete && paths.every((p) => p.passInitial);
+  const pass90Min = complete && paths.every((p) => p.pass90Min);
   const elapsedMs = round2(performance.now() - t0);
 
   const uncheckedPaths = paths.filter((p) => p.evidence.status === "not_checked").length + uncheckedRoutes.length;
@@ -2243,9 +2398,12 @@ export function evaluateEgressPhotometrics(
     interReflectance,
     battery90MinDerate,
     coverage: {
-      status: checkedPaths === 0 || uncheckedPaths > 0 ? "not_checked" : passInitial && pass90Min ? "pass" : "fail",
+      status: missingExits || checkedPaths === 0 || uncheckedPaths > 0 ? "not_checked" : passInitial && pass90Min ? "pass" : "fail",
       scope: options.explicitOnly ? "explicit_only" : "model_and_explicit",
       levelFilter: options.level ?? null, ignoredByLevelFilter, uncheckedRoutes, checkedPaths, uncheckedPaths,
+      exitDoors: exitDoors
+        ? { source: "designated", designated: [...exitDoors].sort(), sampled: [...padded].sort() }
+        : { source: "exterior_doors", designated: [], sampled: [...padded].sort() },
     },
     thresholds: T,
     emergencyFixtureCount: emergencyLuminaires.length,

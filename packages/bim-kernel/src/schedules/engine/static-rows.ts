@@ -1,12 +1,15 @@
+import { sizeLabel } from "../../routing/rules";
+import { lengthLabelText } from "../../length-label";
+import type { UnitSystem } from "../../display-units";
 import type { Kind, Measure } from "@permitzip/bim-units";
 import type {
   ScheduleColumnDef,
   ScheduleDefinitionV2,
-  ScheduleFilter,
   StaticScheduleColumn,
   StaticScheduleRow,
   StaticScheduleSource,
 } from "../definition";
+import { compileScheduleFilter, filterValueProblem } from "../filter-list";
 import type { CellEditPlan, ScheduleCellEdit } from "./edit";
 import type { ScheduleEngineContext, ScheduleSession } from "./session";
 import {
@@ -144,35 +147,6 @@ function compareKeys(
   return 0;
 }
 
-function passesStaticFilter(raw: CellValue, filter: ScheduleFilter): boolean {
-  if (filter.op === "present") return raw !== null && raw !== "";
-  if (filter.op === "absent") return raw === null || raw === "";
-  const want = (filter.value ?? "").trim();
-  if (typeof raw === "number") {
-    const target = Number(want);
-    if (Number.isFinite(target)) {
-      if (filter.op === "greater_than") return raw > target;
-      if (filter.op === "less_than") return raw < target;
-      if (filter.op === "equals") return Math.abs(raw - target) <= 1e-9 * Math.max(1, Math.abs(target));
-      if (filter.op === "not_equals") return Math.abs(raw - target) > 1e-9 * Math.max(1, Math.abs(target));
-    }
-  }
-  const text = cellText(raw).toLowerCase();
-  const w = want.toLowerCase();
-  switch (filter.op) {
-    case "equals":
-      return text === w;
-    case "not_equals":
-      return text !== w;
-    case "contains":
-      return text.includes(w);
-    case "greater_than":
-      return COLLATOR.compare(text, w) > 0;
-    case "less_than":
-      return COLLATOR.compare(text, w) < 0;
-  }
-}
-
 function planStaticSchedule(definition: ScheduleDefinitionV2): {
   readonly plans: readonly StaticColumnPlan[];
   readonly countColumn: number;
@@ -308,7 +282,11 @@ function planStaticSchedule(definition: ScheduleDefinitionV2): {
       problems.push({ code: "unknown_field", message: `"${path}" isn't a column key in this static table.` });
     }
   };
-  for (const f of definition.filters) checkPath(f.path);
+  for (const f of definition.filters) {
+    checkPath(f.path);
+    const why = filterValueProblem(f);
+    if (why) problems.push({ code: "filter_value", message: why });
+  }
   for (const s of definition.sort) checkPath(s.path);
   for (const g of definition.groups) checkPath(g.path);
 
@@ -326,6 +304,7 @@ class StaticScheduleSession implements ScheduleSession {
     readonly definition: ScheduleDefinitionV2 & { readonly source: StaticScheduleSource },
     private readonly viewId: string,
     revision: number,
+    units?: UnitSystem,
   ) {
     this.revision = revision;
     const { plans, countColumn, sourceByKey, problems } = planStaticSchedule(definition);
@@ -341,26 +320,33 @@ class StaticScheduleSession implements ScheduleSession {
     const desc = sortSpecs.map((s) => s.direction === "desc");
 
     const rows: StaticInternalRow[] = [];
+    const filters = definition.filters.map((f) => ({ path: f.path, passes: compileScheduleFilter(f, cellText, (n) => n) }));
     const srcRows = definition.source.rows;
     for (let idx = 0; idx < srcRows.length; idx++) {
       const rawRow = srcRows[idx] ?? {};
+      // Resolve before filtering and grouping so grid, print and export share the same label.
+      const value = (key: string): CellValue => {
+        if (key === "count" && !sourceByKey.has(key)) return 1;
+        const raw = rawRow[key] ?? null;
+        if (!raw || typeof raw !== "object") return raw;
+        return raw.kind === "run_size" ? sizeLabel(raw.size, units) : lengthLabelText(raw, units);
+      };
       let ok = true;
-      for (const f of definition.filters) {
-        const val = f.path === "count" && !sourceByKey.has("count") ? 1 : (rawRow[f.path] ?? null);
-        if (!passesStaticFilter(val, f)) {
+      for (const f of filters) {
+        if (!f.passes(value(f.path))) {
           ok = false;
           break;
         }
       }
       if (!ok) continue;
 
-      const cells = plans.map((p) => (p.isCount ? 1 : coerceCell(rawRow[p.key], p.storage)));
+      const cells = plans.map((p) => (p.isCount ? 1 : coerceCell(value(p.key), p.storage)));
       const sortKeys = sortSpecs.map((s) => {
-        const v = s.path === "count" && !sourceByKey.has("count") ? 1 : (rawRow[s.path] ?? null);
+        const v = value(s.path);
         return typeof v === "number" ? v : v === null ? null : typeof v === "boolean" ? (v ? "YES" : "NO") : String(v);
       });
       const groupKeys = groupPaths.map((p) => {
-        const v = p === "count" && !sourceByKey.has("count") ? 1 : (rawRow[p] ?? null);
+        const v = value(p);
         return cellText(v);
       });
       rows.push({ key: `static:${idx}`, index: idx, cells, sortKeys, groupKeys });
@@ -517,11 +503,11 @@ export function validateStaticScheduleDefinition(definition: ScheduleDefinitionV
 }
 
 /** Open a static custom table as a standard `ScheduleSession`. */
-export function openStaticSchedule(definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext): ScheduleSession {
+export function openStaticSchedule(definition: ScheduleDefinitionV2, ctx: ScheduleEngineContext, units?: UnitSystem): ScheduleSession {
   if (!isStaticScheduleDefinition(definition)) {
     throw new ScheduleDefinitionError([{ code: "unsupported_source", message: "Expected a static schedule source." }]);
   }
-  return new StaticScheduleSession(definition, ctx.viewId, ctx.revision);
+  return new StaticScheduleSession(definition, ctx.viewId, ctx.revision, units);
 }
 
 /** Evaluate a static custom table directly into a `RowSet`. */

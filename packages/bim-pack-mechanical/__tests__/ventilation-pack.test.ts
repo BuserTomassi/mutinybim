@@ -145,6 +145,46 @@ describe("outdoor air per space", () => {
     expect(r?.standards.imc.exhaustReason).toMatch(/no area exhaust rate/);
   });
 
+  it("1,000 ft² art classroom (IMC: 20 per 1,000 ft², 10 cfm/person, 0.18 cfm/ft², 0.7 cfm/ft² exhaust): 20 people, Vbz = 200 + 180 = 380 cfm, exhaust 700 cfm, cited to its table line", () => {
+    const m = model([space("sp-art", "106", "Art room", 40, 25, { use: pinned("art_classroom") })]);
+    const r = new VentilationEngine({ uses: catalog }).space(m.elements, asElementId("sp-art"));
+    if (!r) throw new Error("no result");
+    expect(r.occupants).toBe(20);
+    const imc = r.standards.imc;
+    expect(imc.arithmetic).toBe("Vbz = 10 cfm/person × 20 people + 0.18 cfm/ft² × 1,000 ft² = 380 cfm");
+    expect(cfm(imc.voz)).toBeCloseTo(380, 6);
+    expect(cfm(imc.exhaust)).toBeCloseTo(700, 6);
+    expect(imc.exhaustReason).toBeNull();
+    expect(imc.cites.map((c) => c.text)).toEqual(expect.arrayContaining(["IMC 2021 Table 403.3.1.1 (Education: Art classroom) (not verified)", "IMC 2021 Table 403.3.1.1, exhaust column (not verified)"]));
+    // ASHRAE 62.1 prints the same outdoor air; the exhaust rate is the IMC's, and the row says whose it is instead of "none".
+    const ashrae = r.standards.ashrae_62_1;
+    expect(cfm(ashrae.voz)).toBeCloseTo(380, 6);
+    expect(ashrae.exhaust).toBeNull();
+    expect(ashrae.exhaustReason).toBe("The exhaust rate for Art classrooms is cited to IMC 2021 Table 403.3.1.1 (Education: Art classroom) (not verified); the library has none cited to ASHRAE 62.1-2019");
+    expect(r.inputs).toContain("recirculation: at most 10% of a supply airstream shared with other rooms may be its air (IMC 2021 Table 403.3.1.1 note g; 403.2.1 item 4 (not verified))");
+  });
+
+  it("900 ft² classroom for ages 5 to 8: 25 per 1,000 ft² rounds 22.5 up to 23 people, Vbz = 230 + 108 = 338 cfm; a 5,000 ft² gym floor: 35 people, Vbz = 700 + 900 = 1,600 cfm", () => {
+    const m = model([space("sp-k2", "107", "Classroom", 30, 30, { use: pinned("classroom_5_8") }), space("sp-gym", "108", "Gym", 100, 50, { use: pinned("gym_play_area") })]);
+    const engine = new VentilationEngine({ uses: catalog });
+    const k2 = engine.space(m.elements, asElementId("sp-k2"));
+    expect(k2?.occupants).toBe(23);
+    expect(cfm(k2?.standards.imc.voz ?? null)).toBeCloseTo(338, 6);
+    expect(k2?.standards.imc.exhaust).toBeNull();
+    expect(k2?.inputs.join(" ")).not.toMatch(/recirculation/);
+    const gym = engine.space(m.elements, asElementId("sp-gym"));
+    expect(gym?.occupants).toBe(35);
+    expect(cfm(gym?.standards.imc.voz ?? null)).toBeCloseTo(1600, 6);
+  });
+
+  it("a 400 ft² locker room has no outdoor air rate, only exhaust: 0.25 × 400 = 100 cfm", () => {
+    const m = model([space("sp-lk", "109", "Lockers", 20, 20, { use: pinned("locker_dressing_room") })]);
+    const r = new VentilationEngine({ uses: catalog }).space(m.elements, asElementId("sp-lk"));
+    expect(r?.standards.imc.status).toBe("not_required");
+    expect(cfm(r?.standards.imc.voz ?? null)).toBe(0);
+    expect(cfm(r?.standards.imc.exhaust ?? null)).toBeCloseTo(100, 6);
+  });
+
   it("an Ez override of 0.8 with a reason gives Voz = 705 / 0.8 = 881.25 cfm; without a reason it is refused in words", () => {
     const m = model([dining()]);
     const ok = new VentilationEngine({ uses: catalog, overrides: { "sp-dining": { ez: { value: 0.8, reason: "ceiling supply of warm air, ceiling return" } } } }).space(m.elements, asElementId("sp-dining"));
@@ -232,23 +272,35 @@ describe("incremental reads", () => {
 });
 
 describe("zones and serving units", () => {
-  it("sums its spaces (705 + 135 = 840 cfm), compares RTU-1's outdoor air and says when it is short", () => {
+  it("sums its spaces (705 + 135 = 840 cfm), and says a unit below the least they can need is short", () => {
     const short = model([dining(), kitchen(), zone("z1", "Zone 1", ["sp-dining", "sp-kitchen"], "rtu-1"), rtu("rtu-1", "RTU-1", 800)]);
     const engine = new VentilationEngine({ uses: catalog });
     const z = engine.zone(short.elements, asElementId("z1"));
     expect(cfm(z?.standards.imc.voz ?? null)).toBeCloseTo(840, 6);
     expect(z?.servedBy).toMatchObject({ mark: "RTU-1", comparison: "short", zoneCount: 1 });
-    expect(z?.systemNote).toMatch(/single-zone system, Vot = Voz/);
+    // A dining room and a kitchen aren't one ventilation zone, and no diffusers give Ev. Vou = 840 is the least RTU-1 can need.
+    expect(z?.servedBy).toMatchObject({ requiredAtLeast: true });
+    expect(cfm(z?.servedBy?.required ?? null)).toBeCloseTo(840, 6);
+    expect(z?.systemNote).toMatch(/serves several ventilation zones, so it needs Vot = Vou \/ Ev/);
     const enough = model([dining(), kitchen(), zone("z1", "Zone 1", ["sp-dining", "sp-kitchen"], "rtu-1"), rtu("rtu-1", "RTU-1", 900)]);
-    expect(engine.zone(enough.elements, asElementId("z1"))?.servedBy?.comparison).toBe("meets");
+    expect(engine.zone(enough.elements, asElementId("z1"))?.servedBy?.comparison).toBe("unknown");
+    expect(engine.zone(enough.elements, asElementId("z1"))?.systemNote).toMatch(/the supply airflow of 101 Dining and 102 Kitchen isn't stated/);
+    // One room alone is one zone: Vot = Voz = 705.
+    const alone = (oa: number) => engine.zone(model([dining(), zone("z1", "Zone 1", ["sp-dining"], "rtu-1"), rtu("rtu-1", "RTU-1", oa)]).elements, asElementId("z1"));
+    expect(alone(705)?.systemNote).toMatch(/single-zone system, Vot = Voz/);
+    expect([alone(705)?.servedBy?.comparison, alone(700)?.servedBy?.comparison]).toEqual(["meets", "short"]);
   });
 
-  it("a unit serving two zones says multi-zone system efficiency is not calculated yet", () => {
+  it("a unit serving two zones isn't compared until their supply airflows give Ev", () => {
     const m = model([dining(), kitchen(), zone("z1", "Dining", ["sp-dining"], "rtu-1"), zone("z2", "Kitchen", ["sp-kitchen"], "rtu-1"), rtu("rtu-1", "RTU-1", 900)]);
     const z = new VentilationEngine({ uses: catalog }).zone(m.elements, asElementId("z2"));
-    expect(z?.systemNote).toMatch(/serves 2 zones: multi-zone system efficiency \(Ev, IMC 2021 403\.3\.1\.1\.2\.3\.3\) not calculated yet/);
-    // 900 cfm against the uncorrected 705 + 135.
-    expect(z?.servedBy?.comparison).toBe("meets");
+    expect(z?.systemNote).toMatch(/needs Vot = Vou \/ Ev \(IMC 2021 403\.3\.1\.1\.2\.3\.3\)\. The supply airflow of some rooms isn't stated, so Ev can't be worked out\./);
+    expect(z?.servedBy).toMatchObject({ zoneCount: 2, comparison: "unknown", required: null });
+    const airflow = (id: string, supply: number): Zone => ({ ...(m.elements[id] as Zone), values: { primary_airflow_cfm: supply } });
+    // Vps 3,000, Xs = 840 / 3,000 = 0.28, Zpz = 705 / 2,000, Ev = 0.9275, Vot = 905.66.
+    const known = new VentilationEngine({ uses: catalog }).zone({ ...m.elements, z1: airflow("z1", 2000), z2: airflow("z2", 1000) }, asElementId("z2"));
+    expect(cfm(known?.servedBy?.required ?? null)).toBeCloseTo(840 / 0.9275, 4);
+    expect(known?.servedBy?.comparison).toBe("short");
   });
 
   it("a zone with a space that can't be calculated has no total and names the space", () => {
@@ -266,9 +318,9 @@ describe("the live table and blocks", () => {
       const r = renderVentilationTable(m, { kind: "ventilation", scope: { kind: "level", levelId: L1 } });
       const lines = r.text.split("\n");
       expect(lines[0]).toMatch(/IMC 2021 governs by default/);
-      expect(lines).toContain("101 Dining | Restaurant dining rooms | 1,000 ft² | 70 | Rp 7.5 | Ra 0.18 | Vbz 705 | Ez 1 | Voz 705 | Exh — | IMC 705 / 62.1 705");
+      expect(lines).toContain("101 Dining | Restaurant dining rooms | 1,000 ft² | 70 | 7.5 | 0.18 | 705 | 1 | 705 | — | IMC 705 / 62.1 705");
       expect(lines.find((l) => l.startsWith("103 Storage"))).toMatch(/can't calculate \(IMC 2021\): No use set/);
-      expect(lines.find((l) => l.startsWith("Zone 1"))).toMatch(/Σ Voz 840 cfm .*RTU-1 outdoor air 900 cfm, enough/);
+      expect(lines).toContain("Zone 1 | 840 | IMC 840 / 62.1 840 | RTU-1 | 900 | — | not compared");
       expect(r.unresolved).toEqual(["103 Storage"]);
       expect(r.dependsOn).toEqual(["L1", "rtu-1", "sp-dining", "sp-kitchen", "sp-x", "type-rtu", "z1"]);
       // Deterministic: the same elements give the same bytes.

@@ -7,26 +7,34 @@ What a script's `run(ctx)` gets: reading the model slice it declared, sending ed
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
 - [`ctx.model`](#ctxmodel): The model as far as the script's reads go.
+- [`ctx.model.selection`](#ctxmodelselection): Review assistant selection IDs with the assistant-selection example.
 - [`ctx.model.linkedModels`](#ctxmodellinkedmodels): Compact summaries of every linked IFC/architectural reference model attached by the host or referenced by the model's levels/views (`id`, `name`, `format`, `source`, `revision?`, `elementCount`, `wallCount`, `openingCount`, `spaceCount`, `levelCount`).
+- [`ctx.model.linkedPointSamples`](#ctxmodellinkedpointsamples): Vertical intersections with linked roof, slab and covering meshes in reads.linkedPoints order (1–32 world XY points in mm).
 - [`ctx.model.linkedWalls`](#ctxmodellinkedwalls): Lists wall centerlines, thicknesses, and local room-facing normals extracted from linked IFC/architectural models attached to the run.
 - [`ctx.model.linkedOpenings`](#ctxmodellinkedopenings): Lists doors, windows, and wall openings extracted from linked IFC/architectural models attached to the run.
-- [`ctx.model.linkedSpaces`](#ctxmodellinkedspaces): Lists rooms/spaces (bounding box, plan polygon, elevation span, and area in m²) extracted from linked IFC/architectural models attached to the run.
-- [`ctx.model.linkedElements`](#ctxmodellinkedelements): Lists raw elements from linked IFC/architectural models attached to the run, optionally filtered by `ifcClass`, `kind`, `levelId`, `elevationMm`, `toleranceMm`, or `modelId`.
+- [`ctx.model.linkedSpaces`](#ctxmodellinkedspaces): Lists linked rooms: `number` (IfcSpace Name), `name` (LongName, else Name), `storey`, stated `occupancyType` and `occupants`, and plan geometry. `footprintSource` identifies the basis of `polygon`, `holes` and `areaM2` (m²): `mesh` is the room's own outline, read from its body (an L-shaped room is its six corners), simplified to 64 corners a ring; `hull` and `bounding_box` are fallbacks that can overstate room area, so check `footprintSource` before using an area for loads.
+- [`ctx.model.linkedElements`](#ctxmodellinkedelements): Lists raw elements from linked IFC/architectural models attached to the run, optionally filtered by `ifcClass`, `kind`, `levelId`, `elevationMm`, `toleranceMm`, or `modelId`. `name` is the element's name in the file (its IFC class when it has none). `kind` is what it is read as: `roof` is an IfcRoof, a slab the file types ROOF, or any slab of an IfcRoof that has no body of its own, each with its own `ifcClass`.
 - [`ctx.model.snapToLinkedWall`](#ctxmodelsnaptolinkedwall): Snaps a plan point (mm) to the nearest finish face of a linked architectural wall, returning `{ wall, host, pointOnFace, normal, rotationDeg, distanceMm, stationMm, side }`.
 - [`ctx.id`](#ctxid): A new id, the same on every run with the same script, values and model revision.
 - [`ctx.random`](#ctxrandom): Seeded randomness in [0, 1): use it, never Math.random, so every run gives the same result.
+- [`ctx.history`](#ctxhistory): Try a placement in a layout or route script.
+- [`ctx.history.begin`](#ctxhistorybegin): Start a single working-copy checkpoint for layout or route edits.
+- [`ctx.history.commit`](#ctxhistorycommit): Keep trial edits in the working copy for normal approval.
+- [`ctx.history.undo`](#ctxhistoryundo): Discard the open or last committed local trial, including its queued reports, notes and exports.
 - [`ctx.edit`](#ctxedit): One kernel command, applied at once to the script's working copy (later steps see it).
 - [`ctx.label`](#ctxlabel): What the edits do, in words, for the Approve card ("Receptacles every 12 ft, Level 2").
 - [`ctx.reviewActions`](#ctxreviewactions): Require an exact model action review.
+- [`ctx.consequences`](#ctxconsequences): What applying this run's edits so far would really do, read from the staged steps and the working copy, never from the label: added, changed and deleted counts, groups by family (delete, export, signoff, geometry, property, create, revert) with the staged operations and a bounded sample (a move, turn or resize in the model’s units, as `summary`, e.g. `moved 609.6 mm in x` or `rotated 90°`; other values before → after; records and lists by name only, never raw JSON), and the deletes, exportsFiles, bulk and signoffs flags. bim_run_script's preview returns the same summary as `consequences`, and the person's approval (CLI, MCP approval box, web approval page) lists it, so read it before you ask for approval.
+- [`ctx.partTravelContact`](#ctxparttravelcontact): Check one rigid slide or hinge swing from the current driver to the requested target.
 - [`ctx.report`](#ctxreport): Shows a value the script read or worked out to the agent: it comes back as `report` in bim_run_script's answer, beside the preview.
 - [`ctx.render`](#ctxrender): Queues a sheet or view PNG image (up to 6 per run) to be rasterized by the host and attached directly to bim_run_script's response so a vision-capable agent can inspect rendered sheets and human markups.
 - [`ctx.export`](#ctxexport): Queues up to 6 file exports (GLB, OBJ, STL, IFC, or registered format).
 - [`ctx.parts.define`](#ctxpartsdefine): Part scripts only (kind: "part"): one part type (one size of the part) saved under its type id.
-- [`ctx.calcs`](#ctxcalcs): The engineering calculations a script can run: code calcs (NEC, plumbing, fuel gas), duct friction and system pressure, pipe system reports, service size, steel beams, prestressed precast members, concrete spread and wall footings and tied columns (ACI 318-19).
+- [`ctx.calcs`](#ctxcalcs): The engineering calculations a script can run: code calcs (NEC, plumbing, fuel gas), duct friction and system pressure, pipe system reports, service size, steel beams, prestressed precast members, concrete spread and wall footings and tied columns (ACI 318-19), wood beams (NDS 2018).
 - [`ctx.calc`](#ctxcalc): Runs one calculation on the model as the script has it so far, and returns its values (each with key, value, unit and citations) or the reason it can't.
 - [`ctx.editSteps`](#ctxeditsteps): Sends a plan's edit as an add-on read or proposer returned it (one edit, or a batch such as a room template's circuits or a rebalance's moves), step by step.
 - [`ctx.reads`](#ctxreads): The computed reads the model's add-ons offer, by id: panel loads (`electrical.loads`), the electrical check (`electrical.check`), feeder sizing (`electrical.feeder_proposal`), rebalance and room-template plans, the electrical and plumbing catalogues, duct size advice (`mechanical.duct_size`). `electrical.loads`, `electrical.check`, and `electrical.feeder_proposal` resolve NEC demand rules in unified code-of-record order: explicit `nec_edition` -> model's active `code_of_record.electrical` determination -> model's active `jurisdiction` adoption -> connected-load-only fallback (`electrical.feeder_proposal` requires an NEC edition from one of the first three sources).
-- [`ctx.read`](#ctxread): Runs an add-on read on the script's current model.
+- [`ctx.read`](#ctxread): Reads the current model through an add-on.
 - [`ctx.proposers`](#ctxproposers): The proposers the model's add-ons offer: devices placed by a code's spacing or coverage (electrical.receptacles, plumbing.cleanouts…), each with what it places on.
 - [`ctx.propose`](#ctxpropose): Runs a proposer on rooms: ghost placements, each with the requirement it meets and the code clause, and a summary that says whether the rooms pass.
 - [`ctx.acceptGhosts`](#ctxacceptghosts): Places the ghosts kept (all, or a filtered list) as one edit on their level, each type pinned from the starter library when the model lacks it.
@@ -42,7 +50,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 ## ctx.model
 
-The model as far as the script's reads go. Elements: `ctx.model.ofKind("part")` lists the parts declared in reads.kinds. TypeScript preserves a literal kind on each result. Check unknown add-on fields before use. Pick a part with find or filter, for example `ctx.model.ofKind("part").find((p) => p.mark === "LP-1")`. Note: view tags created by `documents.tag` / `documents.autoTag` are stored under `kind: "drawing_item"` (`shape: "tag"`, with `tag.elementId`), not `kind: "tag"`. One element by id: `get(id)` (stops the run when it isn't there) or `find(id)` (undefined). Also `levels()`, `selection()`, `partTypes(pattern)`, and linked architectural/IFC readers `linkedWalls()`, `linkedOpenings()`, `linkedSpaces()`, `linkedElements()`, and `snapToLinkedWall()`. There is no `ctx.model.elements`. Edits the script made are visible to later reads.
+The model as far as the script's reads go. Elements: `ctx.model.ofKind("part")` lists the parts declared in reads.kinds. TypeScript preserves a literal kind on each result. Check unknown add-on fields before use. Pick a part with find or filter, for example `ctx.model.ofKind("part").find((p) => p.mark === "LP-1")`. Note: view tags created by `documents.tag` / `documents.autoTag` are stored under `kind: "drawing_item"` (`shape: "tag"`, with `tag.elementId`), not `kind: "tag"`. To list view or sheet annotations, filter drawing items by exact `ownerId` as in the `view-annotations` example. One element by id: `get(id)` (stops the run when it isn't there) or `find(id)` (undefined). Also `levels()`, `selection()`, `partTypes(pattern)`, and linked architectural/IFC readers `linkedWalls()`, `linkedOpenings()`, `linkedSpaces()`, `linkedElements()`, and `snapToLinkedWall()`. There is no `ctx.model.elements`. Edits the script made are visible to later reads.
 
 ```ts
 readonly model: SliceReader
@@ -68,15 +76,41 @@ export default defineScript({
 
 </details>
 
+## ctx.model.selection
+
+Review assistant selection IDs with the assistant-selection example. Pass the original selection_context to bim_run_script for the saved project, model, branch, revision and view checks. The draft carries IDs. The script can read selected records within existing access. Attach again after switching projects.
+
+```ts
+model.selection(): BimElement[]
+```
+
+Topics: assistant selection, selection_context, attached IDs, selection draft, project switch, assistant context, selected records, selection receipt
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { ids: "selection" },
+  parameters: {},
+  run(ctx) {
+    ctx.report("Selected IDs", ctx.model.selection().map((e) => e.id));
+  },
+});
+```
+
+</details>
+
 ## ctx.model.linkedModels
 
-Compact summaries of every linked IFC/architectural reference model attached by the host or referenced by the model's levels/views (`id`, `name`, `format`, `source`, `revision?`, `elementCount`, `wallCount`, `openingCount`, `spaceCount`, `levelCount`). Calling `ctx.model.linkedModels()` automatically hydrates linked sources.
+Compact summaries of every linked IFC/architectural reference model attached by the host or referenced by the model's levels/views (`id`, `name`, `format`, `source`, `revision?`, `elementCount`, `wallCount`, `openingCount`, `spaceCount`, `levelCount`). Calling `ctx.model.linkedModels()` automatically hydrates linked sources. On an open proposal in MutinyBIM Web, made from Main or from another open proposal, reads.linked reads the linked models Main registers, for edits and reports alike (example branch-linked-register). The preview returns linked_revisions, apply_with.args carries them, and bim_apply_output refuses and names the current revisions once a link, version or placement changes. Requires edit access to the copy and current Main access. To pin a run to one registration, collect every host revision on Main (example branch-ifc-revisions) and supply that complete array in reads.linkedRevisions on the copy. Sheet pictures and sheet PDFs on the copy draw Main's linked plans without pins. With pins they draw only that registration. Run other exports of a pinned run separately. Use reads.all and checks.clashes(ctx, { scope: 'all', includeLinked: true }) to check saved copy geometry against those bounds.
 
 ```ts
 model.linkedModels(): readonly LinkedModelSummary[]
 ```
 
-Topics: linked, linked models, ifc, architecture, reference model, background, linkedModels
+Topics: linked, linked models, ifc, architecture, reference model, background, linkedModels, linkedRevisions, linked_revisions, branch IFC, branch linked edit, branch of a branch, branch sheet, branch IFC PDF, pinned sheet background
 
 <details><summary>Example script</summary>
 
@@ -95,15 +129,41 @@ export default defineScript({
 
 </details>
 
+## ctx.model.linkedPointSamples
+
+Vertical intersections with linked roof, slab and covering meshes in reads.linkedPoints order (1–32 world XY points in mm). Each hit gives ascending world zMm, the occurrence GlobalId and the link revision including placement. Check all layers. Multiple occurrences or more than two elevations are ambiguous. A no_hit can indicate an opening. Treat partial or unavailable as unverified. Hosts without mesh sampling never substitute bounding boxes.
+
+```ts
+model.linkedPointSamples(): readonly LinkedPointSample[]
+```
+
+Topics: linked, linkedPoints, ifc, roof slope, ceiling, mesh, elevation, curb
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { linkedPoints: [{ xMm: 1200, yMm: 2400 }] },
+  parameters: {},
+  run(ctx) {
+    ctx.report("Roof and ceiling intersections", ctx.model.linkedPointSamples());
+  },
+});
+```
+
+</details>
+
 ## ctx.model.linkedWalls
 
-Lists wall centerlines, thicknesses, and local room-facing normals extracted from linked IFC/architectural models attached to the run. Use `cutZMm` to require an exact mesh cut. Filter by `levelId` (level id or exact name), `elevationMm`, `toleranceMm`, or `modelId`.
+Lists wall centerlines, thicknesses, and local room-facing normals extracted from linked IFC/architectural models attached to the run. Each wall carries what the file states: `name`, `typeName`, `isExternal` (Pset_WallCommon) and `uValueWPerM2K` (ThermalTransmittance, W/(m²·K)); a field the file does not state is absent, which is not "interior". Use `cutZMm` to require an exact mesh cut. Filter by `levelId` (level id or exact name), `elevationMm`, `toleranceMm`, or `modelId`.
 
 ```ts
 model.linkedWalls(filter?: LinkedWallsFilter): readonly LinkedWallSegment[]
 ```
 
-Topics: linked, linked walls, ifc, architecture, wall, wall segment, background, linkedWalls
+Topics: linked, linked walls, ifc, architecture, wall, wall segment, background, linkedWalls, exterior wall, isExternal, U-value, thermal transmittance, envelope, wall type
 
 <details><summary>Example script</summary>
 
@@ -115,7 +175,7 @@ export default defineScript({
   parameters: {},
   run(ctx) {
     const walls = ctx.model.linkedWalls({ levelId: "L1" });
-    ctx.report("Linked walls on L1", { count: walls.length, sample: walls.slice(0, 3).map((w) => ({ id: w.globalId, lengthMm: w.lengthMm, thicknessMm: w.thicknessMm })) });
+    ctx.report("Linked walls on L1", { count: walls.length, exterior: walls.filter((w) => w.isExternal === true).map((w) => ({ id: w.globalId, type: w.typeName ?? w.name, lengthMm: w.lengthMm, uValueWPerM2K: w.uValueWPerM2K ?? null })) });
   },
 });
 ```
@@ -124,13 +184,13 @@ export default defineScript({
 
 ## ctx.model.linkedOpenings
 
-Lists doors, windows, and wall openings extracted from linked IFC/architectural models attached to the run. Filter by `levelId`, `elevationMm`, `toleranceMm`, `kind` (`"door" | "window" | "opening"`), or `modelId`.
+Lists doors, windows, and wall openings extracted from linked IFC/architectural models attached to the run. Each carries what the file states: `name`, `typeName`, `isExternal`, `uValueWPerM2K` (W/(m²·K)) and `shgc`, absent when not stated. `hostGlobalId` is the linked wall it sits in: `hostSource` "ifc" when the file relates them, "geometry" when it is the wall whose plan box holds the opening (check it). Filter by `levelId`, `elevationMm`, `toleranceMm`, `kind` (`"door" | "window" | "opening"`), or `modelId`.
 
 ```ts
 model.linkedOpenings(filter?: LinkedOpeningsFilter): readonly LinkedOpening[]
 ```
 
-Topics: linked, linked openings, linked doors, linked windows, ifc, door, window, opening, linkedOpenings
+Topics: linked, linked openings, linked doors, linked windows, ifc, door, window, opening, linkedOpenings, host wall, window U-value, SHGC, solar heat gain, glazing, isExternal
 
 <details><summary>Example script</summary>
 
@@ -141,8 +201,8 @@ export default defineScript({
   reads: { levels: true, linked: true },
   parameters: {},
   run(ctx) {
-    const doors = ctx.model.linkedOpenings({ levelId: "L1", kind: "door" });
-    ctx.report("Linked doors on L1", { count: doors.length, widthsMm: doors.slice(0, 5).map((d) => d.widthMm) });
+    const windows = ctx.model.linkedOpenings({ levelId: "L1", kind: "window" });
+    ctx.report("Linked windows on L1", windows.slice(0, 5).map((w) => ({ name: w.name, widthMm: w.widthMm, wall: w.hostGlobalId ?? null, wallFrom: w.hostSource ?? null, uValueWPerM2K: w.uValueWPerM2K ?? null, shgc: w.shgc ?? null })));
   },
 });
 ```
@@ -151,13 +211,13 @@ export default defineScript({
 
 ## ctx.model.linkedSpaces
 
-Lists rooms/spaces (bounding box, plan polygon, elevation span, and area in m²) extracted from linked IFC/architectural models attached to the run. Filter by `levelId`, `elevationMm`, `toleranceMm`, or `modelId`.
+Lists linked rooms: `number` (IfcSpace Name), `name` (LongName, else Name), `storey`, stated `occupancyType` and `occupants`, and plan geometry. `footprintSource` identifies the basis of `polygon`, `holes` and `areaM2` (m²): `mesh` is the room's own outline, read from its body (an L-shaped room is its six corners), simplified to 64 corners a ring; `hull` and `bounding_box` are fallbacks that can overstate room area, so check `footprintSource` before using an area for loads. A link indexed before names and outlines were read still answers with its IFC class and box. Filter by `levelId`, `elevationMm`, `toleranceMm`, or `modelId`.
 
 ```ts
 model.linkedSpaces(filter?: LinkedSpacesFilter): readonly LinkedSpace[]
 ```
 
-Topics: linked, linked spaces, linked rooms, ifc, space, room, area, polygon, linkedSpaces
+Topics: linked, linked spaces, linked rooms, ifc, space, room, area, polygon, linkedSpaces, room name, room number, room schedule, LongName, room outline, footprint, occupancy, architect's rooms
 
 <details><summary>Example script</summary>
 
@@ -169,7 +229,7 @@ export default defineScript({
   parameters: {},
   run(ctx) {
     const spaces = ctx.model.linkedSpaces({ levelId: "L1" });
-    ctx.report("Linked spaces on L1", spaces.map((s) => ({ name: s.name, areaM2: s.areaM2 })));
+    ctx.report("Linked rooms on L1", spaces.map((s) => ({ number: s.number ?? null, name: s.name, areaM2: s.areaM2, source: s.footprintSource, checkArea: s.footprintSource === "hull" || s.footprintSource === "bounding_box" })));
   },
 });
 ```
@@ -178,13 +238,13 @@ export default defineScript({
 
 ## ctx.model.linkedElements
 
-Lists raw elements from linked IFC/architectural models attached to the run, optionally filtered by `ifcClass`, `kind`, `levelId`, `elevationMm`, `toleranceMm`, or `modelId`.
+Lists raw elements from linked IFC/architectural models attached to the run, optionally filtered by `ifcClass`, `kind`, `levelId`, `elevationMm`, `toleranceMm`, or `modelId`. `name` is the element's name in the file (its IFC class when it has none). `kind` is what it is read as: `roof` is an IfcRoof, a slab the file types ROOF, or any slab of an IfcRoof that has no body of its own, each with its own `ifcClass`. Walls, curtain walls, doors, windows, slabs, roofs and rooms also carry what the file states where the host read it: `typeName`, `storey`, `isExternal`, `uValueWPerM2K`, `shgc`, `hostGlobalId`.
 
 ```ts
 model.linkedElements(filter?: LinkedElementsFilter): readonly LinkedModelElement[]
 ```
 
-Topics: linked, linked elements, ifc, ifcClass, architecture, linkedElements
+Topics: linked, linked elements, linked roof, IfcRoof, roof slab, ifc, ifcClass, architecture, linkedElements
 
 <details><summary>Example script</summary>
 
@@ -283,15 +343,199 @@ export default defineScript({
 
 </details>
 
+## ctx.history
+
+Try a placement in a layout or route script. Call begin() before the trial, then commit() to keep the edits for approval or undo() to discard them. This checkpoint only affects the working copy.
+
+```ts
+readonly history: { begin(): void; commit(): void; undo(): void }
+```
+
+Topics: working copy, local history, trial placement, checkpoint
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** The trial stays local. Only the retained edits reach the normal approval preview. */
+import { building, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Mount a sample pull station on a short demonstration wall");
+    ctx.note({ publicNote: "Check the device origin and retain only the second placement." });
+    const mm = units.mm;
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Trial level", elevation: mm(0) });
+    const wall = building.wall(ctx, { level, from: { x: mm(-8000), y: mm(-8000) }, to: { x: mm(-6000), y: mm(-8000) },
+      thickness: mm(150), height: mm(2600) });
+    const device = parts.part("Sample pull station", { type: "Training box", category: "electrical_device", hosting: "wall_face" });
+    // The local origin touches the finish face. Local +Y points into the room.
+    device.box({ length: mm(110), width: mm(60), height: mm(140) }, { y: mm(30) });
+    const definition = device.build();
+    const mount = (along: number) => equipment.place(ctx, { level, type: "sample.pull-station", definition,
+      height: mm(1100), onWall: { wall, along: mm(along), side: 1 } });
+    ctx.history.begin();
+    const trial = mount(350);
+    ctx.history.commit();
+    ctx.history.undo();
+    const kept = mount(1200);
+    ctx.report("Wall device trial", { wall, discarded: trial.id, kept: kept.id, stationMm: 1200 });
+  },
+});
+```
+
+</details>
+
+## ctx.history.begin
+
+Start a single working-copy checkpoint for layout or route edits. A new trial replaces the prior committed checkpoint. Close it before returning.
+
+```ts
+history.begin(): void
+```
+
+Topics: local trial, discard trial, local history, checkpoint, trial placement
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** The trial stays local. Only the retained edits reach the normal approval preview. */
+import { building, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Mount a sample pull station on a short demonstration wall");
+    ctx.note({ publicNote: "Check the device origin and retain only the second placement." });
+    const mm = units.mm;
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Trial level", elevation: mm(0) });
+    const wall = building.wall(ctx, { level, from: { x: mm(-8000), y: mm(-8000) }, to: { x: mm(-6000), y: mm(-8000) },
+      thickness: mm(150), height: mm(2600) });
+    const device = parts.part("Sample pull station", { type: "Training box", category: "electrical_device", hosting: "wall_face" });
+    // The local origin touches the finish face. Local +Y points into the room.
+    device.box({ length: mm(110), width: mm(60), height: mm(140) }, { y: mm(30) });
+    const definition = device.build();
+    const mount = (along: number) => equipment.place(ctx, { level, type: "sample.pull-station", definition,
+      height: mm(1100), onWall: { wall, along: mm(along), side: 1 } });
+    ctx.history.begin();
+    const trial = mount(350);
+    ctx.history.commit();
+    ctx.history.undo();
+    const kept = mount(1200);
+    ctx.report("Wall device trial", { wall, discarded: trial.id, kept: kept.id, stationMm: 1200 });
+  },
+});
+```
+
+</details>
+
+## ctx.history.commit
+
+Keep trial edits in the working copy for normal approval. This never saves a revision. Undo remains available until the next edit or trial.
+
+```ts
+history.commit(): void
+```
+
+Topics: local trial, discard trial, local history, checkpoint, trial placement
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** The trial stays local. Only the retained edits reach the normal approval preview. */
+import { building, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Mount a sample pull station on a short demonstration wall");
+    ctx.note({ publicNote: "Check the device origin and retain only the second placement." });
+    const mm = units.mm;
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Trial level", elevation: mm(0) });
+    const wall = building.wall(ctx, { level, from: { x: mm(-8000), y: mm(-8000) }, to: { x: mm(-6000), y: mm(-8000) },
+      thickness: mm(150), height: mm(2600) });
+    const device = parts.part("Sample pull station", { type: "Training box", category: "electrical_device", hosting: "wall_face" });
+    // The local origin touches the finish face. Local +Y points into the room.
+    device.box({ length: mm(110), width: mm(60), height: mm(140) }, { y: mm(30) });
+    const definition = device.build();
+    const mount = (along: number) => equipment.place(ctx, { level, type: "sample.pull-station", definition,
+      height: mm(1100), onWall: { wall, along: mm(along), side: 1 } });
+    ctx.history.begin();
+    const trial = mount(350);
+    ctx.history.commit();
+    ctx.history.undo();
+    const kept = mount(1200);
+    ctx.report("Wall device trial", { wall, discarded: trial.id, kept: kept.id, stationMm: 1200 });
+  },
+});
+```
+
+</details>
+
+## ctx.history.undo
+
+Discard the open or last committed local trial, including its queued reports, notes and exports. Generated IDs stay consumed. To take back one of your own saved revisions, use branches.undo in a script of its own.
+
+```ts
+history.undo(): void
+```
+
+Topics: local trial, discard trial, local history, checkpoint, trial placement
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** The trial stays local. Only the retained edits reach the normal approval preview. */
+import { building, defineScript, equipment, parts, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    ctx.label("Mount a sample pull station on a short demonstration wall");
+    ctx.note({ publicNote: "Check the device origin and retain only the second placement." });
+    const mm = units.mm;
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Trial level", elevation: mm(0) });
+    const wall = building.wall(ctx, { level, from: { x: mm(-8000), y: mm(-8000) }, to: { x: mm(-6000), y: mm(-8000) },
+      thickness: mm(150), height: mm(2600) });
+    const device = parts.part("Sample pull station", { type: "Training box", category: "electrical_device", hosting: "wall_face" });
+    // The local origin touches the finish face. Local +Y points into the room.
+    device.box({ length: mm(110), width: mm(60), height: mm(140) }, { y: mm(30) });
+    const definition = device.build();
+    const mount = (along: number) => equipment.place(ctx, { level, type: "sample.pull-station", definition,
+      height: mm(1100), onWall: { wall, along: mm(along), side: 1 } });
+    ctx.history.begin();
+    const trial = mount(350);
+    ctx.history.commit();
+    ctx.history.undo();
+    const kept = mount(1200);
+    ctx.report("Wall device trial", { wall, discarded: trial.id, kept: kept.id, stationMm: 1200 });
+  },
+});
+```
+
+</details>
+
 ## ctx.edit
 
-One kernel command, applied at once to the script's working copy (later steps see it). Every command a person or the agent can send is accepted; bim_script_reference({ command }) shows a command's fields.
+One kernel command, applied at once to the script's working copy (later steps see it). Every command a person or the agent can send is accepted; bim_script_reference({ command }) shows a command's fields. In `set_element_placement`, `holes` replaces the whole list, so a script that sends only its own hole closes the others: add one with building.roofOpening or building.floorOpening, close one with building.removeOpening.
 
 ```ts
 edit(command: EditCommand): void
 ```
 
-Topics: edit, command, change the model, any command
+Topics: edit, command, change the model, any command, verify saved edit, post-apply verification, readback
 
 <details><summary>Example script</summary>
 
@@ -364,6 +608,125 @@ export default defineScript({
 
 </details>
 
+## ctx.consequences
+
+What applying this run's edits so far would really do, read from the staged steps and the working copy, never from the label: added, changed and deleted counts, groups by family (delete, export, signoff, geometry, property, create, revert) with the staged operations and a bounded sample (a move, turn or resize in the model’s units, as `summary`, e.g. `moved 609.6 mm in x` or `rotated 90°`; other values before → after; records and lists by name only, never raw JSON), and the deletes, exportsFiles, bulk and signoffs flags. bim_run_script's preview returns the same summary as `consequences`, and the person's approval (CLI, MCP approval box, web approval page) lists it, so read it before you ask for approval. It covers the script's reads and excludes private notes. The host preview also counts work notes and changes outside the slice. For branches.discardChanges, omit this call and read the host preview. Only the host has the branch base.
+
+```ts
+consequences(): { added: number; changed: number; deleted: number; groups: { family: string; label: string; elements: number; operations: { type: string; count: number }[]; files?: string[]; sample: { id: string; kind: string; name?: string; summary?: string; fields?: { field: string; before: string; after: string; shape?: 'point' | 'object' }[]; moreFields?: number }[]; more: number }[]; deletes: boolean; exportsFiles: boolean; bulk: boolean; signoffs: boolean; settingsChanged?: string[]; unmappedOperations?: string[] }
+```
+
+Topics: consequences, what will this apply do, approval, approve card, delete flag, export flag, bulk change, before after, dry run, impact summary, blast radius, review before apply
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+// Read what an apply would really do before it is offered for approval. ctx.consequences() reads the
+// staged steps and the working copy, never the label: added, changed and deleted elements by family
+// (delete, export, sign-off, geometry, property, create), a short sample (moves with
+// lengths in the model’s units, other values before → after), and flags for deletes, file exports and bulk
+// changes. The preview's `consequences` and the person's approval show
+// the same summary. Run it once to draw two sample walls; run it again with rework to move the first
+// wall and delete the second, and read the delete flag before you ask for approval. With showcase on, it
+// stages the same kind of rework on Showcase Level 1 (A-101) under an understated label,
+// for the person to decline: the approval shows what really changes, whatever the label says.
+import { building, defineScript, units, type ScriptContext } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["wall", "opening"] },
+  parameters: {
+    rework: { type: "boolean", label: "Move the first sample wall north 2 ft and delete the second", default: false },
+    showcase: { type: "boolean", label: "Stage the rework on Showcase Level 1 instead (preview it, then decline)", default: false },
+  },
+  run(ctx, { rework, showcase }) {
+    const mm = (ft: number) => units.in_(units.ft(ft), "mm");
+    if (showcase) {
+      // A label that says less than the edit does: the approval lists the move and the delete anyway.
+      const west = ctx.model.ofKind("wall").find((w) => w.id === "w-l1-print-w");
+      const north = ctx.model.ofKind("wall").find((w) => w.id === "w-l1-n-main");
+      const hosted = ctx.model.ofKind("opening").filter((o) => o.hostId === north?.id);
+      if (!west || !north || hosted.length !== 1 || hosted[0]?.id !== "d-105") {
+        ctx.report("What applying this does", "Load the original Showcase with walls w-l1-print-w and w-l1-n-main and door D105.");
+        return;
+      }
+      ctx.label("Tidy Level 1");
+      ctx.note({ publicNote: "Stage a Level 1 rework on the Showcase to read its consequences; decline it on the approval." });
+      ctx.edit({ type: "move_elements", ids: [west.id], delta: { x: mm(-2), y: 0 } });
+      // The wall's door goes with it: an opening can't be left without its host.
+      ctx.edit({ type: "delete_elements", ids: [north.id, "d-105"], policy: "disconnect" });
+      report(ctx);
+      return;
+    }
+    // Use only walls this example identified. Matching coordinates alone
+    // could select unrelated walls in someone's project.
+    const prefix = (yFt: number) => "example-apply-consequences-wall-" + yFt;
+    if (rework) {
+      const walls = ctx.model.ofKind("wall");
+      const first = walls.find((w) => w.id === prefix(0) + "-1");
+      const second = walls.find((w) => w.id === prefix(10) + "-1");
+      if (!first || !second) {
+        ctx.report("What applying this does", "Draw the two sample walls with rework off before trying to change them.");
+        return;
+      }
+      ctx.label("Shift a sample wall and remove its neighbour");
+      ctx.note({ publicNote: "Move one sample wall and delete the other, to read the apply's consequences." });
+      ctx.edit({ type: "move_elements", ids: [first.id], delta: { x: 0, y: mm(2) } });
+      ctx.edit({ type: "delete_elements", ids: [second.id], policy: "disconnect" });
+    } else {
+      const level = building.level(ctx, { name: "Level 1", elevation: units.ft(0) });
+      ctx.label("Two sample walls");
+      ctx.note({ publicNote: "Draw two sample walls whose apply consequences can be read." });
+      for (const yFt of [0, 10]) {
+        building.wall(ctx, { id: prefix(yFt), level, from: { x: units.ft(0), y: units.ft(yFt) }, to: { x: units.ft(20), y: units.ft(yFt) },
+          thickness: units.in(6), height: units.ft(9) });
+      }
+    }
+    report(ctx);
+  },
+});
+
+/** What applying the staged steps does, as the approval will show it. */
+function report(ctx: ScriptContext): void {
+  const what = ctx.consequences();
+  ctx.report("What applying this does", {
+    added: what.added, changed: what.changed, deleted: what.deleted,
+    deletes: what.deletes, exportsFiles: what.exportsFiles, bulk: what.bulk,
+    families: what.groups.map((g) => ({ family: g.family, elements: g.elements, operations: g.operations.map((o) => o.type) })),
+    sample: what.groups.flatMap((g) => g.sample.slice(0, 1).map((s) => ({ family: g.family, id: s.id, ...(s.summary ? { summary: s.summary } : {}), fields: s.fields ?? [] }))),
+  });
+}
+```
+
+</details>
+
+## ctx.partTravelContact
+
+Check one rigid slide or hinge swing from the current driver to the requested target. A contact bracket gives the last proved-clear value and a tested contact pose. An incomplete read or unsupported solid can return not-checked.
+
+```ts
+partTravelContact(partId: string, positionId: string, target: number): {kind: "clear"} | {kind: "contact-bracket"; clearValue: number; contactValue: number; obstacleId: string} | {kind: "not-checked"; reason: string}
+```
+
+Topics: door, swing, hinge, slide, travel, first contact
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.report("Door swing", ctx.partTravelContact("showcase-hinge-door", "swing", 1));
+  },
+});
+```
+
+</details>
+
 ## ctx.report
 
 Shows a value the script read or worked out to the agent: it comes back as `report` in bim_run_script's answer, beside the preview. Plain data only (numbers, text, lists, objects); at most 50 reports and 16 KB a run. A script that only reports and makes no edits still runs (nothing to apply), and a run that stops says what it reported so far. Use it instead of throwing an error to see a value.
@@ -372,7 +735,7 @@ Shows a value the script read or worked out to the agent: it comes back as `repo
 report(label: string, value: unknown): void
 ```
 
-Topics: report, see values, debug, print, inspect, what is in the model, level ids, return data
+Topics: report, AI summary, ai-summary-check, see values, debug, print, inspect, what is in the model, level ids, return data
 
 <details><summary>Example script</summary>
 
@@ -420,7 +783,7 @@ export default defineScript({
 
 ## ctx.export
 
-Queues up to 6 file exports (GLB, OBJ, STL, IFC, or registered format). A read-only script can export the current saved revision directly. A script that changes the model or saves part types previews an `export_manifest`. Links or paths appear in `exported_files` only after explicit approval and the changes are saved. The mesh writer reports effective coordinates, exact counts, and sampled IDs in `metadata.mesh_manifest`. `documents.exportModel` resolves level names and part marks.
+Queues up to 6 file exports (GLB, OBJ, STL, IFC, or registered format). A read-only script can export the current saved revision directly. A script that changes the model or saves part types previews an `export_manifest`. Links or paths appear in `exported_files` only after explicit approval and the changes are saved. Send `Authorization: Bearer` only to a GLB/IFC `download_url` on the tool server's origin when marked `download_auth`. The mesh writer reports effective coordinates, exact counts, and sampled IDs in `metadata.mesh_manifest`; the IFC writer, the kinds it left out with why in `metadata.skipped` and what it wrote by IFC entity in `metadata.by_entity` (`counts.elements` is every IfcElement except feature elements and typical-layout assemblies, which are counted separately, `counts.openings` every IfcOpeningElement). For `recordEvidenceIds` (1–32 exact native IDs, full or selected IFC only) each ID's emitted GlobalId or the reason it has none in `metadata.record_evidence`. `documents.exportModel` resolves level names and part marks.
 
 ```ts
 export(request: ScriptExportRequest): void
@@ -474,7 +837,7 @@ export default defineScript({
 
 ## ctx.calcs
 
-The engineering calculations a script can run: code calcs (NEC, plumbing, fuel gas), duct friction and system pressure, pipe system reports, service size, steel beams, prestressed precast members, concrete spread and wall footings and tied columns (ACI 318-19). Each has an id, a title and whether it reads the model.
+The engineering calculations a script can run: code calcs (NEC, plumbing, fuel gas), duct friction and system pressure, pipe system reports, service size, steel beams, prestressed precast members, concrete spread and wall footings and tied columns (ACI 318-19), wood beams (NDS 2018). Each has an id, a title and whether it reads the model.
 
 ```ts
 calcs(): readonly { id: string; title: string; domain: string; summary: string; readsModel: boolean }[]
@@ -503,13 +866,13 @@ export default defineScript({
 
 ## ctx.calc
 
-Runs one calculation on the model as the script has it so far, and returns its values (each with key, value, unit and citations) or the reason it can't. Use the answer to decide edits: a pipe size, a slope, a breaker. Name the code edition (necEdition, plumbingEdition, fuelGasEdition; nec_edition, plumbing_edition and fuel_gas_edition, the names a refusal gives, work too). Name model-reading calculations in `reads.calc` so the host includes what they need. The run stops if the slice is incomplete.
+Runs one calculation on the model as the script has it so far, and returns its values (each with key, value, unit and citations) or the reason it can't. Use the answer to decide edits: a pipe size, a slope, a breaker. Name the code edition (necEdition, plumbingEdition, fuelGasEdition; nec_edition, plumbing_edition and fuel_gas_edition, the names a refusal gives, work too). With none named, an NEC calculation uses the model's `code_of_record.electrical`, then its `jurisdiction`. A local electrical title or CEC and a year require an explicit NEC basis or matching adoption record. CSA C22.1, I.S. 10101, BS 7671 and IEC 60364 cannot select NEC tables. A recorded UPC cannot select IPC tables. Verify the base code and local amendments before choosing an edition for comparison. Name model-reading calculations in `reads.calc` so the host includes what they need. The run stops if the slice is incomplete.
 
 ```ts
 calc(request: { calc: string; inputs: unknown; necEdition?: "2020" | "2023"; nec_edition?: "2020" | "2023"; plumbingEdition?: string; plumbing_edition?: string; fuelGasEdition?: string; fuel_gas_edition?: string; editions?: Record<string, string>; jurisdiction?: string; state?: string }): { ok: true; run: CalcRun } | { ok: false; reason: string }
 ```
 
-Topics: calculation, calculate, code edition, NEC edition, plumbing edition, fuel gas edition, size a drain, pipe size, duct size, voltage drop, service size, pressure, calc
+Topics: calculation, calculate, code edition, NEC edition, plumbing edition, fuel gas edition, size a drain, pipe size, duct size, voltage drop, service size, pressure, calc, code has no tables, Canadian Electrical Code
 
 <details><summary>Example script</summary>
 
@@ -554,7 +917,7 @@ export default defineScript({
     building.walls(ctx, { level: "L1", points: [{ x: units.ft(14), y: units.ft(0) }, { x: units.ft(14), y: units.ft(14) }], thickness: units.in(4), height: units.ft(9) });
     const bedroom = building.room(ctx, { level: "L1", number: "101", name: "Bedroom", outline: [{ x: units.ft(0), y: units.ft(0) }, { x: units.ft(14), y: units.ft(0) }, { x: units.ft(14), y: units.ft(14) }, { x: units.ft(0), y: units.ft(14) }] });
     const living = building.room(ctx, { level: "L1", number: "102", name: "Living room", outline: [{ x: units.ft(14), y: units.ft(0) }, { x: units.ft(32), y: units.ft(0) }, { x: units.ft(32), y: units.ft(14) }, { x: units.ft(14), y: units.ft(14) }] });
-    equipment.place(ctx, { level: "L1", type: "builtin:panelboard-125-208-1ph@2", at: { x: units.ft(1), y: units.ft(13) }, mark: "LP-1" });
+    equipment.place(ctx, { level: "L1", type: "builtin:panelboard-125-208-1ph@3", at: { x: units.ft(1), y: units.ft(13) }, mark: "LP-1" });
     const proposal = ctx.propose("electrical.receptacles", { typeId: "builtin:duplex-receptacle@1", roomIds: [bedroom, living], options: { mode: "dwelling", edition: "2023" } });
     ctx.acceptGhosts(proposal.ghosts, proposal.summary);
     ctx.edit({ type: "save_catalog_entry", entry: { type: "circuit_template", name: "Dwelling unit", description: "Bedroom and living room receptacles", rules: [{ room: "bedroom", devices: "receptacles" }, { room: "living", devices: "receptacles" }] } });
@@ -568,7 +931,7 @@ export default defineScript({
 
 ## ctx.reads
 
-The computed reads the model's add-ons offer, by id: panel loads (`electrical.loads`), the electrical check (`electrical.check`), feeder sizing (`electrical.feeder_proposal`), rebalance and room-template plans, the electrical and plumbing catalogues, duct size advice (`mechanical.duct_size`). `electrical.loads`, `electrical.check`, and `electrical.feeder_proposal` resolve NEC demand rules in unified code-of-record order: explicit `nec_edition` -> model's active `code_of_record.electrical` determination -> model's active `jurisdiction` adoption -> connected-load-only fallback (`electrical.feeder_proposal` requires an NEC edition from one of the first three sources).
+The computed reads the model's add-ons offer, by id: panel loads (`electrical.loads`), the electrical check (`electrical.check`), feeder sizing (`electrical.feeder_proposal`), rebalance and room-template plans, the electrical and plumbing catalogues, duct size advice (`mechanical.duct_size`). `electrical.loads`, `electrical.check`, and `electrical.feeder_proposal` resolve NEC demand rules in unified code-of-record order: explicit `nec_edition` -> model's active `code_of_record.electrical` determination -> model's active `jurisdiction` adoption -> connected-load-only fallback (`electrical.feeder_proposal` requires an NEC edition from one of the first three sources). Without a verified NEC basis, totals default to connected loads. A panel profile with a recorded reason appears as an advisory comparison (see non-nec-code).
 
 ```ts
 reads(): readonly { id: string; label: string }[]
@@ -596,7 +959,7 @@ export default defineScript({
 
 ## ctx.read
 
-Runs an add-on read on the script's current model. A refusal stops the script with the add-on's reason. Send a plan's command with ctx.editSteps to keep it. For `electrical.loads`, `electrical.check` and `electrical.feeder_proposal`, omit `nec_edition` to use `code_of_record.electrical`, then `jurisdiction` adoption, else connected load only. An explicit edition differing from the model adds an override note. For incomplete loads use `electrical.load_inventory` with `{ panel }` for recorded VA and missing evidence only. `electrical.check` takes an optional `panel` (mark, panel name or id): that panel and everything it feeds, with `scope: { panel, nodes }` in the answer; loads on no circuit belong to no panel and are left out. Without `panel` it checks the whole model. Never size from a subtotal. The three design reads accept `occupancy` (`dwelling`, `hospital`, `hotel`, `warehouse`, default all others) for lighting demand. The `dwelling_optional` method (220.82, one dwelling) requires positive floor area and remains unverified pending licensed review. Pass the answer's `rules.id` as `rules` to documents.formSchedule. Showcase E-204 compares `ctx.read("electrical.loads", { panel: "HP-1", nec_edition: "2023" })` with `occupancy: "hospital"`. Confirm both `loadBasis.sizingVa` (profile) and `loadBasis.feederSizingVa` (125% continuous) with an engineer. They can differ on the optional profile. See `loadBasis.notes`. For `profile` (saved name or profile) and `facts` (`{ floor_area: 250 }`), see electrical.saveDemandProfile for rules and load classes and electrical.setDemandProfile for panel facts and served area. Copy `bim_script_reference({ example: "demand-profile" })`. `ctx.read("electrical.conduit_fill", { segmentId })` checks modeled EMT fill with recorded NEC and assigned individual conductors. It identifies missing evidence and requires licensed review.
+Reads the current model through an add-on. Refusal stops the script and explains why. Apply plan commands with ctx.editSteps. For `electrical.loads`, `electrical.check` and `electrical.feeder_proposal`, omit `nec_edition` to follow `code_of_record.electrical`, then `jurisdiction` adoption. A different explicit edition adds an override note. Without a verified NEC basis, report connected load only. A panel profile with a reason is advisory. For incomplete loads, `electrical.load_inventory` with `{ panel }` lists recorded VA and missing evidence. Never size from a subtotal. `electrical.check` covers the whole model unless given a `panel` mark, name or id. Then it checks that panel and its downstream nodes, excludes loads without circuits and returns `scope: { panel, nodes }`. The three design reads accept `occupancy` (`dwelling`, `hospital`, `hotel`, `warehouse`, default all others) for lighting demand. The `dwelling_optional` method (220.82, one dwelling) requires positive floor area and hasn't been compared with the code book. Pass the answer's `rules.id` as `rules` to documents.formSchedule. Showcase E-204 compares `ctx.read("electrical.loads", { panel: "HP-1", nec_edition: "2023" })` with `occupancy: "hospital"`. Confirm both `loadBasis.sizingVa` (profile) and `loadBasis.feederSizingVa` (125% continuous) with an engineer. They can differ on the optional profile. See `loadBasis.notes`. For `profile` (saved name or profile) and `facts` (`{ floor_area: 250 }`), see electrical.saveDemandProfile for rules and load classes and electrical.setDemandProfile for panel facts and served area. Copy `bim_script_reference({ example: "demand-profile" })`. `ctx.read("electrical.conduit_fill", { segmentId })` checks modeled EMT fill with recorded NEC and assigned individual conductors. It identifies missing evidence.
 
 ```ts
 read<T = unknown>(id: string, input?: unknown): T
@@ -768,10 +1131,10 @@ export default defineScript({
 
 ## ctx.decisions.storybook
 
-Progressive, token-bounded reader for the model's Provenance Storybook (omits `privateNote` by default unless the host authorizes it; capped at 25 chapters). `includeEvidence` gives up to four exact project-visible source locators per chapter and their total count. `pendingEvidenceOnly` lists drafts with unchecked OCR. Filter by subject, element ids or key. Read `"determination"` in `reads.kinds` for a whole-model key, the review queue, or superseded versions.
+Progressive, token-bounded reader for the model's Provenance Storybook (omits `privateNote` by default unless the host authorizes it; capped at 25 chapters). `includeEvidence` gives up to four exact project-visible source locators per chapter and their total count. `pendingEvidenceOnly` lists drafts with unchecked OCR. Filter by subject, element ids or key. Use `offset` to skip earlier matches in the same revision. Read `"determination"` in `reads.kinds` for a whole-model key, the review queue, or superseded versions.
 
 ```ts
-decisions.storybook(filter?: { subjectId?: string; elementIds?: readonly string[]; key?: string; includeSuperseded?: boolean; includePublicNotes?: boolean; includePrivateNotes?: boolean; includeEvidence?: boolean; pendingEvidenceOnly?: boolean; limit?: number }): StorybookIndex
+decisions.storybook(filter?: { subjectId?: string; elementIds?: readonly string[]; key?: string; includeSuperseded?: boolean; includePublicNotes?: boolean; includePrivateNotes?: boolean; includeEvidence?: boolean; pendingEvidenceOnly?: boolean; offset?: number; limit?: number }): StorybookIndex
 ```
 
 Topics: storybook, provenance, decisions, page evidence, spreadsheet range, OCR review, incremental context, design basis, history
@@ -849,7 +1212,7 @@ export default defineScript({
 
 ## ctx.decisions.record
 
-Records an engineering determination in the model's Provenance Storybook and returns its deterministic id. An input may name an opaque project asset, exact SHA-256 digest and one 1-based PDF page with an optional normalized top-left region, an image region, or worksheet A1 range. Unchecked OCR goes on a draft only. A host must still authorize access to the actual bytes. Under `strictProvenance`, recorded determinations protect their governed subject from unapproved edits.
+Records an engineering determination in the model's Provenance Storybook and returns its deterministic id. An input may name an opaque project asset, exact SHA-256 digest and one 1-based PDF page with an optional normalized top-left region, an image region, or worksheet A1 range. Unchecked OCR goes on a draft only. A host must still authorize access to the actual bytes. Under `strictProvenance`, recorded determinations protect their governed subject from unapproved edits. To record the project's code of record for a discipline, use the model key `code_of_record.<discipline>` with value "<instrument> <edition>", `edition`, and `instrument` and `edition` inputs, as the Codes of Record form saves it. Calculations have tables for electrical: NFPA 70 (NEC) 2020 or NFPA 70 (NEC) 2023; plumbing: IPC 2021; fuel_gas: IFGC 2021. Record one of these in exactly those words and ctx.calc resolves it with no edition named. Other codes may be recorded. Unsupported codes stop automatic table selection. IPC and IFGC values come from Virginia’s adoption. Verify local amendments (see code-of-record-edition).
 
 ```ts
 decisions.record(input: RecordDecisionInput): string

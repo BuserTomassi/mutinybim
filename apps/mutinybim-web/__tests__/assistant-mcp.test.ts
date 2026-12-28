@@ -8,17 +8,25 @@
  * change asking the person (in the assistant, or on the approvals page),
  * and a model shared view-only staying view-only.
  */
-import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CORE_TOOLS, CORE_TOOL_BUDGET, PACK_CONTROL_TOOL, toolFamily } from "@permitzip/bim-mcp";
 import { AgentSession } from "@permitzip/bim-sync";
 import { WebSocket } from "ws";
+import { createUploads } from "../src/uploads";
+import { ifcReferences, placement, withIfcVersion } from "../src/ifc-references";
+import { managedFiles } from "../src/managed-files";
+import { webRest } from "../src/db-supabase";
+import type { Fetch } from "../src/oauth";
+import type { IfcReference } from "@permitzip/bim-script/model-files";
 import { createApp, type App } from "../src/app";
+import { createLocalWebStorage } from "../src/web-storage";
 import { approvalTitle } from "../src/assistant-approvals";
 import { checkAuthorize, redirectUriMatches } from "../src/assistant-auth";
 import { HOSTED_PROJECT_ID } from "../src/assistant-tools";
@@ -113,12 +121,15 @@ async function signInAssistant(cookie: string, resource = `${base}/mcp`, scope =
   return { clientId: registered.client_id, access: tokens.access_token, refresh: tokens.refresh_token, consentHtml };
 }
 
-async function connect(access: string, pathname = "/mcp", elicit?: (message: string) => "accept" | "decline" | Promise<"accept" | "decline">): Promise<Client> {
+/** What the assistant's approval box answers. "cancel": closed without a choice. "unticked": sent with Approve off. */
+type BoxAnswer = "accept" | "decline" | "cancel" | "unticked";
+
+async function connect(access: string, pathname = "/mcp", elicit?: (message: string) => BoxAnswer | Promise<BoxAnswer>): Promise<Client> {
   const client = new Client({ name: "test-assistant", version: "1.0.0" }, elicit ? { capabilities: { elicitation: {} } } : {});
   if (elicit) {
     client.setRequestHandler(ElicitRequestSchema, async (request) => {
       const said = await elicit(String(request.params.message));
-      return said === "accept" ? { action: "accept", content: { approve: true } } : { action: "decline" };
+      return said === "accept" || said === "unticked" ? { action: "accept", content: { approve: said === "accept" } } : { action: said };
     });
   }
   await client.connect(new StreamableHTTPClientTransport(new URL(pathname, base), { requestInit: { headers: { authorization: `Bearer ${access}` } } }));
@@ -223,6 +234,58 @@ test("tokens: refresh rotates, a reused refresh token ends the sign-in, and sign
   await post(`/connect/assistants/${grantId}/delete`, {}, cookie);
   expect((await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${second.access}`, "content-type": "application/json" }, body: "{}" })).status).toBe(401);
 });
+
+test("records that don't answer in time end a tool call in words, not the site's error page", async () => {
+  const cookie = await signUp("late-records@example.test", "Late records");
+  const { access } = await signInAssistant(cookie);
+  const client = await connect(access);
+  const late = () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const grants = jest.spyOn(app!.db, "assistantGrantByAccess").mockImplementation(late);
+
+  const ended = await client.callTool({ name: "bim_script_reference", arguments: {} });
+  expect(ended.isError).toBe(true);
+  expect(textOf(ended)).toBe("The server's records didn't answer in time, so this call wasn't run and nothing changed. Send it again.");
+  grants.mockRestore();
+  // The same call again, in the same session, is answered.
+  expect((await client.callTool({ name: "bim_script_reference", arguments: {} })).isError).not.toBe(true);
+
+  // Any other message gets a plain protocol error it can try again after.
+  jest.spyOn(app!.db, "assistantGrantByAccess").mockImplementationOnce(late);
+  const start = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) });
+  expect(start.status).toBe(503);
+  expect(start.headers.get("retry-after")).toBe("2");
+  expect(await start.json()).toMatchObject({ jsonrpc: "2.0", error: { code: -32000, message: "The server's records didn't answer in time, so this request wasn't run and nothing changed. Send it again." } });
+  await client.close();
+}, 60_000);
+
+test("a message the tool server already has is never said not to have run", async () => {
+  const cookie = await signUp("handed-over@example.test", "Handed over");
+  const { access } = await signInAssistant(cookie);
+  const send = (body: unknown, session?: string) => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}) }, body: JSON.stringify(body) });
+  const start = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
+  const late = () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  jest.spyOn(console, "error").mockImplementation(() => {});
+  const opened = await send(start);
+  const session = opened.headers.get("mcp-session-id") ?? "";
+  expect(session).not.toBe("");
+  await opened.text();
+
+  // Several calls in one message, then a person's answer to an approval box: it has an id but names no method.
+  for (const body of [[{ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "bim_script_reference", arguments: {} } }], { jsonrpc: "2.0", id: 3, result: { action: "accept" } }]) {
+    const handled = jest.spyOn(WebStandardStreamableHTTPServerTransport.prototype, "handleRequest").mockImplementationOnce(late);
+    const answer = await send(body, session);
+    expect(handled).toHaveBeenCalled();
+    expect(answer.status).toBe(500);
+    expect(await answer.text()).not.toContain("wasn't run");
+    handled.mockRestore();
+  }
+  // A session that started, but whose record wasn't saved.
+  const saved = jest.spyOn(app!.db, "saveAssistantSession").mockImplementationOnce(late);
+  const unsaved = await send(start);
+  expect(saved).toHaveBeenCalled();
+  expect(await unsaved.text()).not.toContain("wasn't run");
+}, 60_000);
 
 test("shutdown drains a running MCP tool after its response stream disconnects", async () => {
   const cookie = await signUp("sam@example.com", "Sam Example");
@@ -334,6 +397,162 @@ test("every change asks first: the assistant's own box, or the approvals page; a
   await plain.close();
 }, 30_000);
 
+test.each(["decline", "unticked"] as const)("a box answered %s is the person's no: nothing changes and no request is left waiting", async (said) => {
+  const cookie = await signUp("sam@example.com", "Sam Example");
+  const modelId = await makeModel(cookie, "Sample Warehouse");
+  const { access } = await signInAssistant(cookie);
+  const client = await connect(access, `/packs/${EDIT_FAMILY}/mcp`, () => new Promise((r) => setTimeout(() => r(said), 1_700)));
+  try {
+    const before = await app!.models.head(modelId);
+    const words = textOf(await client.callTool({ name: "bim_create_level", arguments: { project_id: HOSTED_PROJECT_ID, model_id: modelId, name: "Level 2", elevation_ft: 12 } }));
+    expect(words).toContain("not_approved");
+    expect(words).toContain("Sam Example declined it");
+    expect(await app!.models.head(modelId)).toEqual(before);
+    expect(await (await fetch(`${base}/api/hosted/approvals/waiting`, { headers: { cookie } })).json()).toEqual({ waiting: [] });
+  } finally { await client.close(); }
+}, 30_000);
+
+test("a box closed without an answer is not a decline: the change waits on the approvals page and lands only once approved there", async () => {
+  const cookie = await signUp("sam@example.com", "Sam Example");
+  const modelId = await makeModel(cookie, "Sample Warehouse");
+  const { access } = await signInAssistant(cookie);
+  const client = await connect(access, `/packs/${EDIT_FAMILY}/mcp`, () => new Promise((r) => setTimeout(() => r("cancel"), 1_700)));
+  try {
+    const before = await app!.models.head(modelId);
+    const words = textOf(await client.callTool({ name: "bim_create_level", arguments: { project_id: HOSTED_PROJECT_ID, model_id: modelId, name: "Level 2", elevation_ft: 12 } }));
+    expect(words).toContain("awaiting_approval");
+    expect(words).not.toContain("declined");
+    expect(await app!.models.head(modelId)).toEqual(before);
+    const id = words.match(/\/approvals\/([0-9a-f-]{36})/)?.[1];
+    expect(await (await post(`/approvals/${id}`, { decision: "approve" }, cookie)).text()).toContain("Approved and applied");
+    expect(Object.values((await app!.models.head(modelId)).elements).filter((e) => e.kind === "level")).toHaveLength(2);
+  } finally { await client.close(); }
+}, 30_000);
+
+test.each([false, true])("a change approved as the call stops waiting respects the originating grant (revoked: %s)", async revoked => {
+  const cookie = await signUp("sam@example.com", "Sam Example");
+  const modelId = await makeModel(cookie, "Sample Warehouse");
+  const { access } = await signInAssistant(cookie);
+  const levels = async () => Object.values((await app?.models.head(modelId))?.elements ?? {}).filter((e) => e.kind === "level").length;
+  const plain = await connect(access, `/packs/${EDIT_FAMILY}/mcp`);
+  const call = plain.callTool({ name: "bim_create_level", arguments: { project_id: HOSTED_PROJECT_ID, model_id: modelId, name: "Level 2", elevation_ft: 12 } });
+  let id: string | undefined;
+  for (let i = 0; i < 40 && !id; i += 1) {
+    await new Promise((r) => setTimeout(r, 50));
+    id = (await (await fetch(`${base}/approvals`, { headers: { cookie } })).text()).match(/ action="\/approvals\/([0-9a-f-]{36})"/)?.[1];
+  }
+  // A hosted account database answers over the network: hold its answer to the approval until the call has given up.
+  const db = app!.db;
+  const write = db.updateAssistantApproval.bind(db);
+  const recorded = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  jest.spyOn(db, "updateAssistantApproval").mockImplementationOnce(async (...args) => {
+    const saved = await write(...args);
+    recorded.resolve();
+    await answer.promise;
+    return saved;
+  });
+  const approved = post(`/approvals/${id}`, { decision: "approve" }, cookie);
+  await recorded.promise;
+  expect(textOf(await call)).toContain("awaiting_approval");
+  if (revoked) {
+    await fetch(`${base}/oauth/revoke`, { method: "POST", body: new URLSearchParams({ token: access }) });
+    await signInAssistant(cookie); // A new connection under the same name cannot inherit the old request.
+  }
+  answer.resolve();
+  const words = revoked ? "disconnected" : "Approved and applied";
+  expect(await (await approved).text()).toContain(words);
+  expect(await (await fetch(`${base}/approvals/${id}`, { headers: { cookie } })).text()).toContain(words);
+  expect(await levels()).toBe(revoked ? 1 : 2);
+  await plain.close();
+}, 30_000);
+
+test("a direct edit rechecks the assistant grant when the page answers a waiting call", async () => {
+  const cookie = await signUp("sam@example.com", "Sam Example");
+  const modelId = await makeModel(cookie, "Sample Warehouse");
+  const { access } = await signInAssistant(cookie);
+  const user = await app!.db.userByEmail("sam@example.com");
+  const client = await connect(access, `/packs/${EDIT_FAMILY}/mcp`);
+  try {
+    const call = client.callTool({ name: "bim_create_level", arguments: { project_id: HOSTED_PROJECT_ID, model_id: modelId, name: "Level 2", elevation_ft: 12 } });
+    let id: string | undefined;
+    for (let i = 0; i < 40 && !id; i++) {
+      await new Promise(r => setTimeout(r, 50));
+      id = (await (await fetch(`${base}/approvals`, { headers: { cookie } })).text()).match(/ action="\/approvals\/([0-9a-f-]{36})"/)?.[1];
+    }
+    expect(id).toBeTruthy();
+    await app!.db.deleteAssistantGrantsOf(user!.id);
+    await post(`/approvals/${id}`, { decision: "approve" }, cookie);
+    const result = await call;
+    expect(textOf(result)).toContain("disconnected");
+    expect(Object.values((await app!.models.head(modelId)).elements).filter(e => e.kind === "level")).toHaveLength(1);
+  } finally { await client.close(); }
+}, 30_000);
+
+test("an approved direct edit without a saved revision never reads Applied after restart", async () => {
+  const cookie = await signUp("save-failure@example.test", "Sam Example");
+  const owner = await app!.db.userByEmail("save-failure@example.test");
+  if (!owner) throw new Error("Missing test owner");
+  const modelId = "snapshot-fault";
+  await app!.models.create(modelId, "blank");
+  await app!.db.createModel({ id: modelId, ownerId: owner.id, name: "Snapshot fault" });
+  await app!.models.host(modelId);
+  const { access } = await signInAssistant(cookie);
+  const client = await connect(access, `/packs/${EDIT_FAMILY}/mcp`);
+  const target = path.join(dataDir, "models", modelId + ".json");
+  const before = await app!.models.head(modelId);
+  const parked = target + ".before";
+  const logs = jest.spyOn(console, "error").mockImplementation(() => {});
+  let id: string | undefined;
+  try {
+    await rename(target, parked);
+    await mkdir(target);
+    const call = client.callTool({ name: "bim_create_level", arguments: {
+      project_id: HOSTED_PROJECT_ID, model_id: modelId, name: "Unsaved floor", elevation_ft: 12,
+    } });
+    for (let i = 0; i < 40 && !id; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const page = await fetch(base + "/api/hosted/approvals/waiting", { headers: { cookie } });
+      id = ((await page.json()) as { waiting: { id: string }[] }).waiting[0]?.id;
+    }
+    expect(id).toBeTruthy();
+    expect((await post("/approvals/" + id, { decision: "approve" }, cookie)).status).toBe(200);
+    expect(textOf(await call)).toContain("not_saved_yet");
+    const page = await (await fetch(base + "/approvals/" + id, { headers: { cookie } })).text();
+    expect(page).not.toContain(">Applied<");
+    expect(page).toContain("confirmed it yet");
+    await client.close();
+    await app!.close();
+    await rename(target, target + ".blocked");
+    await rename(parked, target);
+    await start();
+    expect((await app!.models.head(modelId)).revision).toBe(before.revision);
+    const reopened = await (await fetch(base + "/approvals/" + id, { headers: { cookie } })).text();
+    expect(reopened).toContain("confirmed it yet");
+    expect(reopened).not.toContain(">Applied<");
+  } finally {
+    logs.mockRestore();
+    await client.close();
+  }
+}, 55_000);
+
+test("the editor can tell whether a person has an assistant at all, and only about themselves", async () => {
+  const [sam, pat] = [await signUp("sam@example.com", "Sam Example"), await signUp("pat@example.com", "Pat Example")];
+  const connected = async (cookie: string) => (await fetch(`${base}/api/hosted/assistants`, { headers: { cookie } })).json();
+  expect(await connected(sam)).toEqual({ connected: false });
+  await signInAssistant(sam);
+  expect(await connected(sam)).toEqual({ connected: true });
+  expect(await connected(pat)).toEqual({ connected: false });
+  await post("/connect/keys", { label: "Desk" }, pat);
+  expect(await connected(pat)).toEqual({ connected: true });
+  // One whose sign-in ran out has to be connected again.
+  const user = await app!.db.userByEmail("sam@example.com");
+  const [grant] = await app!.db.assistantGrantsOf(user!.id);
+  jest.spyOn(app!.db, "assistantGrantsOf").mockResolvedValueOnce([{ ...grant!, refresh_expires_at: "2020-01-01T00:00:00.000Z" }]);
+  expect(await connected(sam)).toEqual({ connected: false });
+  expect((await fetch(`${base}/api/hosted/assistants`)).status).toBe(401);
+});
+
 test("a waiting change shows on every signed-in page and to the editor, only to its person, and reads Applied once it landed", async () => {
   const sam = await signUp("sam@example.com", "Sam Example");
   const pat = await signUp("pat@example.com", "Pat Example");
@@ -405,6 +624,7 @@ test("a waiting change shows on every signed-in page and to the editor, only to 
 test("an approval's title names the model and what changes, never the model's id", () => {
   const modelId = "m-0123456789abcdef0123";
   expect(approvalTitle({ summary: `land "Mechanical: supply ductwork" in model ${modelId} as one undo step: 319 new, 0 changed, 0 deleted`, modelId, modelName: "Sample Project" })).toBe("Mechanical: supply ductwork — 319 new, 0 changed, 0 deleted, in “Sample Project”");
+  expect(approvalTitle({ summary: `land "Mechanical: supply ductwork" (the agent's description) in model ${modelId} as one undo step: 319 new, 0 changed, 0 deleted`, modelId, modelName: "Sample Project" })).toBe("Mechanical: supply ductwork — 319 new, 0 changed, 0 deleted, in “Sample Project”");
   expect(approvalTitle({ summary: `make the edit "create_level" in model ${modelId}`, modelId, modelName: "Sample Project" })).toBe("Make the edit \"create_level\" in “Sample Project”");
   expect(approvalTitle({ summary: "save 2 part types (Fan, Coil) and the script version to the library", modelId: "", modelName: "your script library" })).toBe("Save 2 part types (Fan, Coil) and the script version to the library");
 });
@@ -597,6 +817,174 @@ test("two teams, an overlapping member and an invited reviewer keep their exact 
     await Promise.all(assistants.map((client) => client.close()));
   }
 }, 30_000);
+
+test("hosted IFC placement pins Main, link, version and adjustment through approval and Update file", async () => {
+  await app?.close();
+  const referenceId = randomUUID(), expectedVersionId = randomUUID();
+  const file = { id: expectedVersionId, fileId: randomUUID(), number: 1, bytes: 9, fragBytes: 8, originalFileName: "Entry.ifc",
+    createdAt: "2026-01-01", suppliedBy: { name: "Test", organization: null } };
+  const before = { x: 1, y: 2, z: 3, rotationDeg: 0 }, after = { x: -1.5, y: 0, z: 4, rotationDeg: 90 };
+  let reference: IfcReference = { id: referenceId, currentVersionId: expectedVersionId, versions: [file],
+    label: "Entry", disciplines: ["architecture"], contributor: null, adjustment: before, adjustedAt: null };
+  let revision = 1, saves = 0, model = "";
+  const fetchImpl: Fetch = async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/rpc/web_upload_usage")) return Response.json({ quota: 1000, used: 9, reserved: 0, categories: { ifc: 9 } });
+    if (url.pathname.endsWith("/web_ifc_references") && url.searchParams.get("model_id") === "eq." + model) {
+      return Response.json([{ revision, data: reference }]);
+    }
+    if (url.pathname.endsWith("/rpc/web_save_ifc")) {
+      const body = JSON.parse(String(init?.body));
+      if (body.p_revision !== revision || body.p_id !== referenceId || body.p_model !== model) return Response.json(false);
+      saves++;
+      revision++;
+      reference = body.p_data;
+      return Response.json(true);
+    }
+    return Response.json([]);
+  };
+  const backend = { url: "https://example.test", secretKey: "test", fetchImpl };
+  const db = webRest(backend), managed = managedFiles(backend), uploads = createUploads(db, { id: "test", managed });
+  const ifc = ifcReferences(db, uploads, managed);
+  app = createApp(config(Number(new URL(base).port)), {
+    editor: false, approvalWaitMs: 500, storage: context => ({ ...createLocalWebStorage(context), uploads, ifc }),
+  });
+  await app.listen();
+  const owner = await signUp("owner@example.com", "Owner");
+  model = await makeModel(owner, "Entry model");
+  const viewer = await signUp("viewer@example.com", "Viewer");
+  const ownerId = (await app.db.userByEmail("owner@example.com"))?.id;
+  const viewerId = (await app.db.userByEmail("viewer@example.com"))?.id;
+  if (!ownerId || !viewerId) throw new Error("Missing synthetic accounts");
+  expect(await app.db.share({ modelId: model, userId: viewerId, invitedBy: ownerId, role: "view" })).toBe(true);
+  const asked: string[] = [];
+  let onApprove: (() => void) | undefined;
+  let boxCloses = false;
+  const client = await connect((await signInAssistant(owner)).access, "/mcp", message => {
+    asked.push(message);
+    onApprove?.();
+    return boxCloses ? "cancel" : "accept";
+  });
+  const reader = await connect((await signInAssistant(viewer)).access);
+  try {
+    const tools = (await client.listTools()).tools;
+    expect(tools.length).toBeLessThanOrEqual(CORE_TOOL_BUDGET);
+    for (const name of ["bim_run_script", "bim_apply_output"]) {
+      const schema = tools.find(t => t.name === name)?.inputSchema;
+      expect(Object.keys(schema?.properties ?? {})).toEqual(expect.arrayContaining(["script", "values", "branch"]));
+      expect(JSON.stringify(schema).includes("ifc-placement")).toBe(true);
+    }
+    const call = async (name: string, args: Record<string, unknown>, who = client) =>
+      JSON.parse(textOf(await who.callTool({ name, arguments: args })));
+    const { script } = await call("bim_script_reference", { topic: "ifc-placement" });
+    const target = { branch: "main", model_id: model, script };
+    expect(await call("bim_check_output", target)).toMatchObject({ ok: true });
+    expect(await call("bim_run_script", target, reader)).toMatchObject({ canEdit: false, references: [
+      { referenceId, currentVersionId: expectedVersionId, referenceRevision: 1, adjustment: before },
+    ] });
+    const privateModel = await makeModel(owner, "Private entry");
+    expect(await call("bim_run_script", { ...target, model_id: privateModel }, reader)).toMatchObject({ status: "refused" });
+    const values = { referenceId, expectedVersionId, expectedReferenceRevision: 1, ...after };
+    const preview = { ...target, values };
+    for (const args of [{ ...preview, branch: "other" }, { ...preview, values: { ...values, x: 1e7 } },
+      { ...preview, values: { ...values, expectedVersionId: randomUUID() } }]) {
+      expect(await call("bim_run_script", args)).toMatchObject({ status: "refused" });
+    }
+    expect(await call("bim_run_script", preview, reader)).toMatchObject({ status: "refused" });
+    const result = await call("bim_run_script", preview);
+    expect(result).toMatchObject({ status: "preview", before, after });
+    const { tool, args } = result.apply_with;
+    expect(await call(tool, args, reader)).toMatchObject({ status: "refused" });
+    expect(await call(tool, { ...args, values: { ...values, y: 3 } })).toMatchObject({ status: "refused" });
+    expect(asked).toHaveLength(0);
+    // A box closed without an answer moves nothing and declines nothing: the request waits on the approvals page.
+    boxCloses = true;
+    const unanswered = await call(tool, args);
+    expect(unanswered).toMatchObject({ status: "refused", message: expect.stringContaining("/approvals/") });
+    expect(unanswered.message).not.toContain("declined");
+    expect(saves).toBe(0);
+    expect(reference.adjustment).toEqual(before);
+    boxCloses = false;
+    asked.length = 0;
+    onApprove = () => { reference.adjustment = { ...before, x: 0 }; };
+    expect(await call(tool, args)).toMatchObject({ status: "refused" });
+    reference.adjustment = before;
+    onApprove = () => { reference.currentVersionId = randomUUID(); };
+    expect(await call(tool, args)).toMatchObject({ status: "refused" });
+    reference.currentVersionId = expectedVersionId;
+    onApprove = () => { revision++; };
+    expect(await call(tool, args)).toMatchObject({ status: "refused" });
+    expect(saves).toBe(0);
+    onApprove = undefined;
+    const next = await call("bim_run_script", { ...target, values: { ...values, expectedReferenceRevision: revision } });
+    expect(await call(tool, next.apply_with.args)).toMatchObject({ status: "saved", referenceId, adjustment: after });
+    expect(asked).toHaveLength(4);
+    expect(asked[3]).toContain(referenceId);
+    expect(asked[3]).toContain(JSON.stringify(after));
+    expect(await call(tool, next.apply_with.args)).toMatchObject({ status: "refused" });
+    expect(saves).toBe(1);
+    const updated = { ...file, number: 2, id: randomUUID(), fileId: randomUUID() };
+    reference = withIfcVersion(reference, referenceId, { action: "link", referenceId, label: "Entry", fileId: updated.fileId,
+      discipline: "architecture" }, updated);
+    expect(reference).toMatchObject({ id: referenceId, currentVersionId: updated.id, versions: [updated, file], adjustment: after });
+    expect(await ifc.session(model)).toMatchObject([{ id: referenceId, ifcPlacement: placement(after) }]);
+    expect(await call("bim_run_script", target, reader)).toMatchObject({ references: [
+      { referenceId, currentVersionId: updated.id, adjustment: after },
+    ] });
+
+    // Revoking this assistant while the final model revision loads must still prevent the write.
+    const undo = await call("bim_run_script", { ...target, values: {
+      ...values, ...before, expectedVersionId: updated.id, expectedReferenceRevision: revision,
+    } });
+    const host = app;
+    const change = ifc.change.bind(ifc);
+    jest.spyOn(ifc, "change").mockImplementationOnce(async (...args) => {
+      const head = host.models.headFor.bind(host.models);
+      jest.spyOn(host.models, "headFor").mockImplementationOnce(async (...ids) => {
+        const current = await head(...ids);
+        await host.db.deleteAssistantGrantsOf(ownerId);
+        return current;
+      });
+      return change(...args);
+    });
+    const revoked = await call(tool, undo.apply_with.args);
+    expect(saves).toBe(1);
+    expect(revoked).toMatchObject({ status: "refused", nothing_changed: true });
+    expect(reference.adjustment).toEqual(after);
+  } finally { await client.close(); await reader.close(); }
+}, 120000);
+
+test("hosted IFC summaries use each authorized model even during concurrent reads", async () => {
+  await app?.close();
+  const read = jest.fn(async (model: string, allowed: () => Promise<boolean>) => {
+    if (!await allowed()) throw new Error("Access denied.");
+    return { sources: [{ modelId: "link-" + model, label: "reference-" + model, elements: [] }], note: "Viewer bounds only." };
+  });
+  app = createApp(config(Number(new URL(base).port)), {
+    editor: false,
+    storage: context => ({
+      ...createLocalWebStorage(context),
+      ifc: { registrationEmpty: async () => false, revisions: async () => [], plans: async () => ({ backgrounds: [], skipped: [] }), surfaces: read, open: async () => null, reap: async () => {}, change: async () => null,
+        isCurrentSource: async () => false,
+        panel: async () => { throw new Error("Unexpected panel read"); }, session: async () => [] },
+    }),
+  });
+  await app.listen();
+  const owner = await signUp("owner@example.com", "Example Owner");
+  const a = await makeModel(owner, "A");
+  const b = await makeModel(owner, "B");
+  const other = await makeModel(await signUp("other@example.com", "Example Other"), "Other");
+  const client = await connect((await signInAssistant(owner)).access);
+  try {
+    const summary = (model_id: string) => client.callTool({ name: "bim_model_summary", arguments: { model_id } });
+    const [first, second, denied] = await Promise.all([summary(a), summary(b), summary(other)]);
+    expect(textOf(first)).toContain("reference-" + a);
+    expect(textOf(first)).not.toContain("reference-" + b);
+    expect(textOf(second)).toContain("reference-" + b);
+    expect(denied.isError).toBe(true);
+    expect(read.mock.calls.map(c => c[0]).sort()).toEqual([a, b].sort());
+  } finally { await client.close(); }
+}, 30000);
 
 test("a model shared view-only: the assistant reads it but can't change it, and is never asked to approve", async () => {
   const sam = await signUp("sam@example.com", "Sam Example");

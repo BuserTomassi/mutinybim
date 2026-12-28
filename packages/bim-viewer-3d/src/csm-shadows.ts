@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CSM, type CSMParameters } from "three/examples/jsm/csm/CSM.js";
+import { readRoomLight } from "./room-shader";
 
 /**
  * Cascaded Shadow Maps (CSM) controller for directional sunlight in realistic
@@ -39,6 +40,16 @@ export interface SunCsmSyncOptions {
   readonly maxFarM: number;
   readonly shadowMapSize: number;
   readonly enabled: boolean;
+  /**
+   * Directional lights the cascades stand in for (the scene's single sun).
+   * Three's CSM shader reads `CSM_cascades[i]` for every shadow-casting
+   * directional light, and that array holds exactly `CSM_CASCADES` entries,
+   * so while CSM is on only its own cascade lights may cast directional
+   * shadows. The controller keeps these lights shadowless and dark on every
+   * sync and before every frame; whoever owns them restores them once CSM is
+   * off.
+   */
+  readonly replacesLights?: readonly THREE.DirectionalLight[];
 }
 
 export type CsmFactory = (params: CSMParameters) => CSM;
@@ -53,6 +64,20 @@ const MIN_MAX_FAR_M = 25;
 const MAX_MAX_FAR_M = 400;
 const DEFAULT_SHADOW_BIAS = -0.00015;
 const DEFAULT_SHADOW_NORMAL_BIAS = 0.025;
+/**
+ * Each cascade covers this much more than the camera needs, on every side, as
+ * a share of its width. It is drawn again only once the camera has used that up
+ * (some metres of walking for the nearest one), not on every frame of a walk.
+ */
+const HOLD_MARGIN = 0.12;
+/** The nearest cascade's map is at least this many texels a side: it draws what thin steel throws on itself, a few steps from the eye. */
+const NEAREST_MAP_SIZE = 2048;
+const NEAREST_RADIUS = 2.5;
+
+interface HeldCascade {
+  readonly position: THREE.Vector3;
+  readonly target: THREE.Vector3;
+}
 
 function clampCascades(value: number | undefined, maxTextures: number): number {
   const raw = value !== undefined && Number.isFinite(value) ? Math.round(value) : DEFAULT_CSM_CASCADES;
@@ -118,12 +143,19 @@ export class SunCsmController {
   private lastCamFov = Number.NaN;
   private lastCamNear = Number.NaN;
   private lastCamFar = Number.NaN;
+  /** Where each cascade was when it was last drawn, null before its first. */
+  private held: (HeldCascade | null)[] = [];
   private readonly scratchLightDir = new THREE.Vector3(-0.5, -0.75, -0.4).normalize();
+  private replacedLights: readonly THREE.DirectionalLight[] = [];
   private failed = false;
   private disposed = false;
 
   constructor(options?: SunCsmControllerOptions) {
-    this.csmFactory = options?.csmFactory ?? ((params) => new CSM(params));
+    this.csmFactory = options?.csmFactory ?? ((params) => {
+      const csm = new CSM(params);
+      readRoomLight();
+      return csm;
+    });
   }
 
   private computeLightDirection(sunDirection: THREE.Vector3): THREE.Vector3 {
@@ -162,7 +194,7 @@ export class SunCsmController {
 
   private snapshotCamera(camera: THREE.PerspectiveCamera): void {
     this.lastCamAspect = camera.aspect;
-    this.lastCamFov = camera.fov;
+    this.lastCamFov = camera.getEffectiveFOV();
     this.lastCamNear = camera.near;
     this.lastCamFar = camera.far;
   }
@@ -178,6 +210,8 @@ export class SunCsmController {
     this.lastCamNear = Number.NaN;
     this.lastCamFar = Number.NaN;
     this.patchedMaterials = new WeakSet<THREE.Material>();
+    this.replacedLights = [];
+    this.held = [];
 
     if (!csm) return;
 
@@ -235,6 +269,7 @@ export class SunCsmController {
       Math.min(4096, Math.round(Number.isFinite(opts.shadowMapSize) ? opts.shadowMapSize : 1024)),
     );
     const lightDir = this.computeLightDirection(opts.sunDirection);
+    const replacesLights = opts.replacesLights ?? [];
 
     const needsRebuild =
       this.csm === null ||
@@ -260,7 +295,11 @@ export class SunCsmController {
           lightMargin: Math.max(50, Math.min(200, maxFarM)),
         });
         csm.fade = true;
-        csm.updateFrustums();
+        const nearest = csm.lights[0]?.shadow;
+        nearest?.mapSize?.setScalar(Math.max(shadowMapSize, NEAREST_MAP_SIZE));
+        // A little wider, so a thin flange's shadow has a soft edge and no teeth.
+        if (nearest) nearest.radius = NEAREST_RADIUS;
+        this.fitCascades(csm);
         this.configureLights(csm, opts.sunColorHex, opts.sunIntensity);
 
         this.csm = csm;
@@ -269,8 +308,11 @@ export class SunCsmController {
         this.cascades = cascades;
         this.maxFarM = maxFarM;
         this.shadowMapSize = shadowMapSize;
+        this.replacedLights = replacesLights;
+        this.suppressReplacedLights();
         this.snapshotCamera(opts.camera);
-        csm.update();
+        this.placeCascades(csm);
+        this.invalidate();
         return true;
       } catch {
         this.teardownCsm();
@@ -297,12 +339,15 @@ export class SunCsmController {
 
       csm.lightDirection.copy(lightDir);
       this.configureLights(csm, opts.sunColorHex, opts.sunIntensity);
+      this.replacedLights = replacesLights;
 
       if (frustumsDirty) {
         this.snapshotCamera(opts.camera);
-        csm.updateFrustums();
+        this.fitCascades(csm);
       }
       this.update();
+      // The sun or its settings may have changed: the next frame draws every cascade again.
+      this.invalidate();
       return true;
     } catch {
       this.teardownCsm();
@@ -314,6 +359,9 @@ export class SunCsmController {
   /**
    * Patch `material` for CSM cascade lookup at most once in O(1) time via
    * `WeakSet` tracking so repeated frames never trigger shader recompiles.
+   * A cascade-count change rebuilds CSM and clears the set (the old CSM's
+   * `dispose` strips its defines), so every material is patched again with
+   * the live `CSM_CASCADES` and flagged for recompile.
    */
   setupMaterial(material: THREE.Material): void {
     if (this.disposed || !this.csm) return;
@@ -321,6 +369,15 @@ export class SunCsmController {
     this.patchedMaterials.add(material);
     try {
       this.csm.setupMaterial(material);
+      // The rig sets its hook on the material, over the one of the material's class. That one still runs.
+      const own = (Object.getPrototypeOf(material) as THREE.Material).onBeforeCompile;
+      if (own !== THREE.Material.prototype.onBeforeCompile) {
+        const cascades = material.onBeforeCompile;
+        material.onBeforeCompile = (shader, renderer) => {
+          own.call(material, shader, renderer);
+          cascades.call(material, shader, renderer);
+        };
+      }
       material.needsUpdate = true;
     } catch {
       // Ignore unsupported material types in non-WebGL or mock environments.
@@ -329,27 +386,91 @@ export class SunCsmController {
 
   /**
    * Advance cascade light frustums for the current frame. Recomputes cascade
-   * splits only when camera `aspect`, `fov`, `near`, or `far` actually changed;
-   * performs zero per-frame object allocations.
+   * splits only when camera `aspect`, field of view (zoom included), `near`, or `far` actually changed;
+   * allocates only when a cascade moves. True when one did, so the shadow
+   * maps need drawing: only the ones that moved are marked.
    */
-  update(): void {
+  update(): boolean {
     const csm = this.csm;
     const cam = this.camera;
-    if (this.disposed || !csm || !cam) return;
+    if (this.disposed || !csm || !cam) return false;
+    this.suppressReplacedLights();
 
     try {
       if (
         cam.aspect !== this.lastCamAspect ||
-        cam.fov !== this.lastCamFov ||
+        cam.getEffectiveFOV() !== this.lastCamFov ||
         cam.near !== this.lastCamNear ||
         cam.far !== this.lastCamFar
       ) {
         this.snapshotCamera(cam);
-        csm.updateFrustums();
+        this.fitCascades(csm);
       }
-      csm.update();
+      return this.placeCascades(csm);
     } catch {
       // Never throw inside animation loop.
+      return false;
+    }
+  }
+
+  /** Something that casts a shadow moved, came or went: draw every cascade again on the next frame. */
+  invalidate(): void {
+    this.held.fill(null);
+  }
+
+  /** Something moved: draw the nearest `count` cascades again on the next frame, and leave the others as they are. */
+  refresh(count: number): void {
+    this.held.fill(null, 0, count);
+  }
+
+  private fitCascades(csm: CSM): void {
+    csm.updateFrustums();
+    for (const light of csm.lights) {
+      const box = light.shadow?.camera;
+      if (!box) continue;
+      const grow = 1 + 2 * HOLD_MARGIN;
+      box.left *= grow;
+      box.right *= grow;
+      box.top *= grow;
+      box.bottom *= grow;
+      box.updateProjectionMatrix();
+    }
+    this.invalidate();
+  }
+
+  /** O(cascades). Leaves a cascade where it was drawn while it still covers what the camera sees. */
+  private placeCascades(csm: CSM): boolean {
+    csm.update();
+    let outOfDate = false;
+    for (let i = 0; i < csm.lights.length; i++) {
+      const light = csm.lights[i];
+      if (!light?.shadow) continue;
+      light.shadow.autoUpdate = false;
+      const held = this.held[i];
+      const box = light.shadow.camera;
+      const spare = ((box.right - box.left) * HOLD_MARGIN) / (1 + 2 * HOLD_MARGIN);
+      if (held && light.position.distanceToSquared(held.position) <= spare * spare) {
+        light.position.copy(held.position);
+        light.target.position.copy(held.target);
+        continue;
+      }
+      this.held[i] = { position: light.position.clone(), target: light.target.position.clone() };
+      light.shadow.needsUpdate = true;
+      outOfDate = true;
+    }
+    return outOfDate;
+  }
+
+  /**
+   * O(k) for the k replaced lights (one sun): another caller may have turned
+   * the sun's shadow back on since the last sync (a shadows toggle, a lighting
+   * preset, a camera moving into a room). Without this, the next compile sees
+   * `CSM_CASCADES + 1` shadow-casting directional lights.
+   */
+  private suppressReplacedLights(): void {
+    for (const light of this.replacedLights) {
+      if (light.castShadow) light.castShadow = false;
+      if (light.intensity !== 0) light.intensity = 0;
     }
   }
 

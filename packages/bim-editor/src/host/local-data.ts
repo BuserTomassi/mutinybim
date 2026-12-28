@@ -1,3 +1,5 @@
+import { hubChangeOrderMoves } from '../contracts/bim/change-orders/model'
+import { loadAddOns } from '../contracts/building-model/add-ons'
 import type {
   EditorChangeOrdersPort,
   EditorCostSourcePort,
@@ -13,7 +15,8 @@ import type {
   EditorTitleBlocksPort,
   EditorViewPrefsPort,
 } from '@permitzip/bim-editor-host'
-import type { FileLibraryProvider, LibraryQuery } from '@permitzip/bim-library'
+import type { FileLibraryProvider, LibraryQuery, LibraryStorage } from '@permitzip/bim-library'
+import type { CodeCheckView, SignoffEntriesResponse, SigningKeysResponse } from '../contracts/bim/signing/api'
 
 /**
  * The standalone app's server requests: what one computer can answer by
@@ -42,47 +45,115 @@ function refusal(message: string): EditorDataAnswer {
 
 const BUILTIN = 'builtin'
 
-/** The built-in catalog as a library provider, loaded the first time the library is opened. */
-function builtinLibrary(): () => Promise<FileLibraryProvider> {
-  let loaded: Promise<FileLibraryProvider> | null = null
-  return () => {
-    loaded ??= Promise.all([import('@permitzip/bim-library'), import('@permitzip/bim-library/bim-formula'), import('@permitzip/bim-library/bim-calc')])
-      .then(([{ FileLibraryProvider: Provider, builtinLibrarySource }, { bimFormulaEngine, bimUnitsCatalog }, { bimDemandProfileCheck }]) => new Provider({ env: { formula: bimFormulaEngine, units: bimUnitsCatalog, checkDemandProfile: bimDemandProfileCheck }, sources: [builtinLibrarySource()] }))
-      .catch((err: unknown) => {
-        console.error('[local-data] the built-in library could not be loaded', err)
-        loaded = null
-        throw err
-      })
-    return loaded
+const LOCAL_FIRM = 'firm:local'
+const projectScopeOf = (projectId: string): string => `project:${projectId}`
+
+/** Browser storage for the libraries on this computer; a plain in-memory map where there is none (tests, private windows that refuse it). */
+function libraryStorage(): LibraryStorage {
+  try {
+    const stored = globalThis.localStorage as LibraryStorage | undefined
+    if (stored) return stored
+  } catch {
+    // Storage can throw when a browser blocks it; the in-memory copy below is used instead.
+  }
+  return memoryLibraryStorage
+}
+const memoryData = new Map<string, string>()
+const memoryLibraryStorage: LibraryStorage = {
+  get length() {
+    return memoryData.size
+  },
+  getItem: (key) => memoryData.get(key) ?? null,
+  setItem: (key, value) => void memoryData.set(key, value),
+  key: (index) => [...memoryData.keys()][index] ?? null,
+}
+
+/**
+ * The libraries this computer can read and write: the built-in catalog, this
+ * computer's own library (shared by every project opened here) and, when a
+ * project is open, that project's library. Each is a `.mutinylib.json` file
+ * in browser storage, read and written by the same `FileLibraryProvider` a
+ * firm uses. Built fresh for each request so a save is seen at once; the
+ * built-in layer is checked once and reused.
+ */
+function localLibrary(): (projectId?: string) => Promise<FileLibraryProvider> {
+  let modules: Promise<[typeof import('@permitzip/bim-library'), typeof import('@permitzip/bim-library/bim-formula'), typeof import('@permitzip/bim-library/bim-calc')]> | null = null
+  return async (projectId) => {
+    modules ??= Promise.all([import('@permitzip/bim-library'), import('@permitzip/bim-library/bim-formula'), import('@permitzip/bim-library/bim-calc')]).catch((err: unknown) => {
+      console.error('[local-data] the built-in library could not be loaded', err)
+      modules = null
+      throw err
+    })
+    // Limits and lookup tables can be requested before the model opens.
+    // The built-in catalog needs the trades' classes and disciplines at construction.
+    const [providers] = await Promise.all([modules, loadAddOns()])
+    const [{ FileLibraryProvider: Provider, builtinLibrarySource, storageLibraryFileSystem }, { bimFormulaEngine, bimUnitsCatalog }, { bimDemandProfileCheck }] = providers
+    const projectSource = projectId
+      ? [{ scope: { id: projectScopeOf(projectId), kind: 'project' as const, name: 'This project' }, kind: 'folder' as const, path: `project/${encodeURIComponent(projectId)}` }]
+      : []
+    return new Provider({
+      env: { formula: bimFormulaEngine, units: bimUnitsCatalog, checkDemandProfile: bimDemandProfileCheck },
+      sources: [...projectSource, { scope: { id: LOCAL_FIRM, kind: 'firm' as const, name: 'My library (this computer)' }, kind: 'folder' as const, path: 'firm' }, builtinLibrarySource()],
+      fs: storageLibraryFileSystem(libraryStorage()),
+    })
   }
 }
 
-export type LocalFirmPartsPort = Required<Pick<EditorFirmLibraryPort, 'partTypes' | 'publishPartTypeAtRevision'>>
+/** The project a scope id names (`project:<id>`); undefined for any other scope. */
+const projectOfScope = (scope: string): string | undefined => (scope.startsWith('project:') ? scope.slice('project:'.length) : undefined)
+
+export type LocalFirmPartsPort = Required<Pick<EditorFirmLibraryPort, 'partTypes' | 'publishPartTypeAtRevision'>> & Pick<EditorFirmLibraryPort, 'keepPicture' | 'picture'>
+
+const ONLY_DETAILS_HERE = 'This computer can keep reusable details in its own library. Other kinds of library items need a connected firm library to save to.'
 
 function localFirmLibrary(parts?: LocalFirmPartsPort): EditorFirmLibraryPort {
-  const library = builtinLibrary()
+  const library = localLibrary()
   const items = async (query: { readonly scope: string; readonly type?: string; readonly text?: string; readonly includeDeprecated?: boolean }): Promise<EditorDataAnswer> => {
-    // The firm's and a project's scopes are empty here: only the built-in catalog exists on this computer.
-    if (query.scope !== BUILTIN) return jsonAnswer({ items: [] })
-    const provider = await library()
+    const provider = await library(projectOfScope(query.scope))
     const { scope, ...filters } = query
     // The type is the item type the editor asked for; an unknown one simply lists nothing.
-    const listed = await provider.list(scope, filters as LibraryQuery)
+    const listed = await provider.list(scope, filters as LibraryQuery).catch((err: unknown) => {
+      // A scope this computer doesn't keep (another project's) has nothing to list.
+      if (err instanceof Error && 'code' in err && err.code === 'unknown_scope') return []
+      throw err
+    })
     return jsonAnswer({ items: listed })
   }
   return {
-    async scopes() {
-      const provider = await library()
+    async scopes(input) {
+      const provider = await library(input?.projectId)
       const scopes = await provider.scopes()
-      const capabilities = await Promise.all(scopes.map(async (s) => ({ scope: s.id, ...(await provider.capabilities(s.id)), publish: false, reason: NO_FIRM_LIBRARY })))
+      const capabilities = await Promise.all(
+        scopes.map(async (s) => {
+          const base = await provider.capabilities(s.id)
+          return { scope: s.id, ...base, ...(s.id === BUILTIN ? { reason: NO_FIRM_LIBRARY } : {}) }
+        }),
+      )
       return jsonAnswer({ scopes, capabilities })
+    },
+    async get(input) {
+      const provider = await library(input.projectId)
+      try {
+        return jsonAnswer({ item: await provider.get(input.id, input.revision) })
+      } catch (err) {
+        return jsonAnswer({ error: err instanceof Error ? err.message : 'That library item could not be read.' }, 404)
+      }
     },
     listOfType: ({ scope, type }) => items({ scope, type }),
     search: (query) => items(query),
-    publish: async () => refusal(NO_FIRM_LIBRARY),
+    async publish({ scope, item, baseRevision }) {
+      const candidate = item as { readonly type?: unknown }
+      if (candidate.type !== 'detail_assembly') return refusal(ONLY_DETAILS_HERE)
+      const provider = await library(projectOfScope(scope))
+      if (!provider.publish) return refusal(NO_FIRM_LIBRARY)
+      const result = await provider.publish(scope, item as Parameters<typeof provider.publish>[1], baseRevision)
+      return jsonAnswer(result, result.ok ? 200 : result.code === 'conflict' ? 409 : result.code === 'invalid' ? 422 : 403)
+    },
     fields: async () => jsonAnswer({ fields: [], project: { allowed: false, reason: NO_FIRM_LIBRARY } }),
     partTypes: parts ? () => parts.partTypes() : async () => jsonAnswer({ canPublish: false, partTypes: [] }),
     ...(parts && { publishPartTypeAtRevision: (input) => parts.publishPartTypeAtRevision(input) }),
+    ...(parts?.keepPicture && { keepPicture: parts.keepPicture }),
+    ...(parts?.picture && { picture: parts.picture }),
     publishPartType: async () => refusal(NO_FIRM_LIBRARY),
     importPartType: async () => refusal(NO_FIRM_LIBRARY),
     // Only older hosts have a separate catalog for Place part.
@@ -160,7 +231,7 @@ function memoryViewPrefs(): EditorViewPrefsPort {
   const displays = new Map<string, Map<string, 'model' | 'drawing'>>()
   const of = <V>(byProject: Map<string, Map<string, V>>, projectId: string): Map<string, V> => {
     let m = byProject.get(projectId)
-    if (!m) byProject.set(projectId, (m = new Map()))
+    if (!m) byProject.set(projectId, (m = new Map<string, V>()))
     return m
   }
   return {
@@ -278,7 +349,7 @@ function memoryCostSource(seedShowcase = false): EditorCostSourcePort {
         description: 'Data hall chilled-water & liquid cooling headers ($320/lf)',
       },
       {
-        system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 6_800_000,
+        system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, classId: 'mep.mechanical_equipment', measure: 'qto.count', unit: 'ea', unitRateMinor: 6_800_000,
         breakdown: { materialMinor: 4_350_000, laborHoursPerUnit: 96, laborRateMinor: 12_200, crew: 'Q-16 Chiller Rigging', equipmentMinor: 245_000, indirectPct: 10, markupPct: 8 },
         description: 'Air-cooled chillers, CRAHs & liquid-cooling CDUs ($68,000/ea)',
       },
@@ -309,7 +380,7 @@ function memoryCostSource(seedShowcase = false): EditorCostSourcePort {
       { system: 'firm:csi_2018', code: '22 30 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 900_000, breakdown: { materialMinor: 510_000, laborHoursPerUnit: 20, laborRateMinor: 11_500, crew: 'Apex Q-1', equipmentMinor: 16_000, indirectPct: 9, markupPct: 7 }, description: 'Apex plumbing equipment' },
       { system: 'firm:csi_2018', code: '23 74 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 2_380_000, breakdown: { materialMinor: 1_450_000, laborHoursPerUnit: 42, laborRateMinor: 11_800, crew: 'Apex Q-9', equipmentMinor: 68_000, indirectPct: 9, markupPct: 7 }, description: 'Apex RTU & exhaust' },
       { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 33_500, breakdown: { materialMinor: 16_400, laborHoursPerUnit: 0.96, laborRateMinor: 12_200, crew: 'Apex Q-15', equipmentMinor: 1_500, indirectPct: 9, markupPct: 7 }, description: 'Apex chilled-water piping' },
-      { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 6_650_000, breakdown: { materialMinor: 4_250_000, laborHoursPerUnit: 92, laborRateMinor: 12_200, crew: 'Apex Q-16', equipmentMinor: 230_000, indirectPct: 9, markupPct: 7 }, description: 'Apex chillers, CRAHs & CDUs' },
+      { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, classId: 'mep.mechanical_equipment', measure: 'qto.count', unit: 'ea', unitRateMinor: 6_650_000, breakdown: { materialMinor: 4_250_000, laborHoursPerUnit: 92, laborRateMinor: 12_200, crew: 'Apex Q-16', equipmentMinor: 230_000, indirectPct: 9, markupPct: 7 }, description: 'Apex chillers, CRAHs & CDUs' },
       { system: 'firm:csi_2018', code: '26 24 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 8_250_000, breakdown: { materialMinor: 5_250_000, laborHoursPerUnit: 118, laborRateMinor: 12_800, crew: 'Apex R-3', equipmentMinor: 250_000, indirectPct: 9, markupPct: 7 }, description: 'Apex 2N critical power gear' },
       { system: 'firm:csi_2018', code: '26 25 00', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 40_500, breakdown: { materialMinor: 23_000, laborHoursPerUnit: 0.80, laborRateMinor: 12_500, crew: 'Apex Busway', equipmentMinor: 1_300, indirectPct: 9, markupPct: 7 }, description: 'Apex 2N overhead busway' },
       { system: 'firm:csi_2018', code: '27 05 36', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 17_200, breakdown: { materialMinor: 7_600, laborHoursPerUnit: 0.58, laborRateMinor: 11_400, crew: 'Apex Comms', equipmentMinor: 600, indirectPct: 9, markupPct: 7 }, description: 'Apex overhead fiber tray' },
@@ -322,7 +393,7 @@ function memoryCostSource(seedShowcase = false): EditorCostSourcePort {
       { system: 'firm:csi_2018', code: '22 30 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 960_000, breakdown: { materialMinor: 540_000, laborHoursPerUnit: 24, laborRateMinor: 11_800, crew: 'Summit Q-1', equipmentMinor: 18_000, indirectPct: 8, markupPct: 6 }, description: 'Summit plumbing' },
       { system: 'firm:csi_2018', code: '23 74 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 2_500_000, breakdown: { materialMinor: 1_530_000, laborHoursPerUnit: 46, laborRateMinor: 12_000, crew: 'Summit Q-9', equipmentMinor: 75_000, indirectPct: 8, markupPct: 6 }, description: 'Summit RTU' },
       { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 29_500, breakdown: { materialMinor: 14_200, laborHoursPerUnit: 0.85, laborRateMinor: 11_800, crew: 'Summit Q-15', equipmentMinor: 1_200, indirectPct: 8, markupPct: 6 }, description: 'Summit cooling headers' },
-      { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 6_450_000, breakdown: { materialMinor: 4_100_000, laborHoursPerUnit: 88, laborRateMinor: 12_000, crew: 'Summit Q-16', equipmentMinor: 220_000, indirectPct: 8, markupPct: 6 }, description: 'Summit chillers & CDUs' },
+      { system: 'firm:csi_2018', code: '23 64 26', stageId: null, typeKey: null, classId: 'mep.mechanical_equipment', measure: 'qto.count', unit: 'ea', unitRateMinor: 6_450_000, breakdown: { materialMinor: 4_100_000, laborHoursPerUnit: 88, laborRateMinor: 12_000, crew: 'Summit Q-16', equipmentMinor: 220_000, indirectPct: 8, markupPct: 6 }, description: 'Summit chillers & CDUs' },
       { system: 'firm:csi_2018', code: '26 24 00', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 8_850_000, breakdown: { materialMinor: 5_650_000, laborHoursPerUnit: 130, laborRateMinor: 13_000, crew: 'Summit R-3', equipmentMinor: 270_000, indirectPct: 8, markupPct: 6 }, description: 'Summit 2N critical power' },
       { system: 'firm:csi_2018', code: '26 25 00', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 44_000, breakdown: { materialMinor: 25_000, laborHoursPerUnit: 0.90, laborRateMinor: 12_800, crew: 'Summit Busway', equipmentMinor: 1_500, indirectPct: 8, markupPct: 6 }, description: 'Summit 2N busway' },
       { system: 'firm:csi_2018', code: '27 11 16', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 1_190_000, breakdown: { materialMinor: 745_000, laborHoursPerUnit: 18, laborRateMinor: 11_200, crew: 'Summit IT', equipmentMinor: 35_000, indirectPct: 8, markupPct: 6 }, description: 'Summit IT cabinets' },
@@ -330,7 +401,7 @@ function memoryCostSource(seedShowcase = false): EditorCostSourcePort {
     'dev-schematic-2026': [
       { system: 'firm:uniformat_ii', code: 'A10', stageId: null, typeKey: null, measure: 'qto.volume', unit: 'yd3', unitRateMinor: 72_000, description: 'UniFormat II A10 — Foundations & Slab-on-Grade ($720/yd³ schematic)' },
       { system: 'firm:uniformat_ii', code: 'B10', stageId: null, typeKey: null, measure: 'qto.length', unit: 'ft', unitRateMinor: 15_500, description: 'UniFormat II B10 — Superstructure Framing ($155/lf schematic)' },
-      { system: 'firm:uniformat_ii', code: 'D30', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 6_200_000, description: 'UniFormat II D30 — HVAC & Mission-Critical Cooling Allowance' },
+      { system: 'firm:uniformat_ii', code: 'D30', stageId: null, typeKey: null, classId: 'mep.mechanical_equipment', measure: 'qto.count', unit: 'ea', unitRateMinor: 6_200_000, description: 'UniFormat II D30 — HVAC & Mission-Critical Cooling Allowance' },
       { system: 'firm:uniformat_ii', code: 'D50', stageId: null, typeKey: null, measure: 'qto.count', unit: 'ea', unitRateMinor: 8_900_000, description: 'UniFormat II D50 — 2N Electrical & Critical Power Allowance' },
     ],
   }
@@ -417,13 +488,13 @@ function memoryResponsibilities(seedShowcase = false): EditorResponsibilitiesPor
       }),
     name: async () => jsonAnswer({ id: `resp-${Date.now()}` }),
     take: async () => jsonAnswer({ id: `resp-${Date.now()}`, outcome: 'taken', signoffSeq: 3, already: false, sentTo: [] }),
-    decideRequest: async () => jsonAnswer({ ok: true }),
-    remove: async () => jsonAnswer({ ok: true }),
-    accept: async () => jsonAnswer({ ok: true, signoffSeq: 4 }),
+    decideRequest: async ({ id, input }) => jsonAnswer({ id, granted: (input as { grant?: unknown } | null)?.grant === true }),
+    remove: async ({ id }) => jsonAnswer({ id }),
+    accept: async ({ id }) => jsonAnswer({ id, acceptedAt: new Date().toISOString(), signoffSeq: 4 }),
     merges: async ({ projectId }) => jsonAnswer({ modelId: projectId, viewerId, powers, proposals: [] }),
-    proposeMerge: async () => jsonAnswer({ id: `proposal-${Date.now()}` }),
-    decideMergePart: async () => jsonAnswer({ ok: true }),
-    recordLanded: async () => jsonAnswer({ ok: true }),
+    proposeMerge: async () => jsonAnswer({ id: `proposal-${Date.now()}`, refreshed: false }),
+    decideMergePart: async () => jsonAnswer({ error: 'There are no merge proposals to review on this computer.' }, 404),
+    recordLanded: async () => jsonAnswer({ error: 'There are no merge proposals to review on this computer.' }, 404),
   }
 }
 
@@ -433,7 +504,7 @@ function memoryResponsibilities(seedShowcase = false): EditorResponsibilitiesPor
  */
 function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
   const viewerId = 'local-owner-1'
-  const orders: Array<Record<string, unknown>> = seedShowcase
+  const sampleOrders: Array<Record<string, unknown>> = seedShowcase
     ? [
     {
       id: 'pco-campus-001',
@@ -506,7 +577,7 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
     },
   ]
     : []
-  const eventsByOrder = new Map<string, Array<Record<string, unknown>>>(
+  const sampleEvents = new Map<string, Array<Record<string, unknown>>>(
     seedShowcase
       ? [
           [
@@ -525,6 +596,31 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
         ]
       : [],
   )
+  const companies = seedShowcase
+    ? [
+        { kind: 'organization', id: '00000000-0000-4000-8000-000000000002', label: 'Apex Critical Infrastructure (GC Bid A)', detail: 'General Contractor' },
+        { kind: 'organization', id: '00000000-0000-4000-8000-000000000003', label: 'Summit Mission Critical (GC Bid B)', detail: 'General Contractor' },
+      ]
+    : []
+  // One local host can open several projects, including the same sample ids in each.
+  const projects = new Map<string, { orders: typeof sampleOrders; eventsByOrder: typeof sampleEvents }>()
+  function project(projectId: string) {
+    let data = projects.get(projectId)
+    if (!data) {
+      const orders = sampleOrders.map((order) => ({ ...order }))
+      const eventsByOrder = new Map([...sampleEvents].map(([id, events]) => [id, [...events]]))
+      data = { orders, eventsByOrder }
+      projects.set(projectId, data)
+    }
+    return data
+  }
+
+  // The sample orders and a new order's request don't name the model: it is always the open project's.
+  const forProject = (order: Record<string, unknown>, projectId: string) => ({
+    ...order,
+    target: { ...(order.target as object), modelId: projectId },
+    canReviewScope: order.contractTrack === 'construction_co',
+  })
   return {
     significance: async ({ projectId }) => jsonAnswer({ modelId: projectId, viewerId, current: [], mine: [] }),
     classify: async () => jsonAnswer({ id: `sig-${Date.now()}`, targetKey: 'local', kind: 'design_change' }),
@@ -532,14 +628,17 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
       jsonAnswer({
         modelId: projectId,
         powers: { canOpen: true, canInvite: false, onProject: true },
-        orders,
+        orders: project(projectId).orders.map((o) => forProject(o, projectId)),
       }),
-    read: async ({ id }) => {
+    read: async ({ projectId, id }) => {
+      const { orders, eventsByOrder } = project(projectId)
       const order = orders.find((o) => o.id === id)
-      return order ? jsonAnswer({ order, events: eventsByOrder.get(id) ?? [] }) : jsonAnswer({ error: 'Change order not found.' }, 404)
+      return order ? jsonAnswer({ order: forProject(order, projectId), events: eventsByOrder.get(id) ?? [] }) : jsonAnswer({ error: 'Change order not found.' }, 404)
     },
-    open: async ({ body }) => {
+    open: async ({ projectId, body }) => {
+      const { orders, eventsByOrder } = project(projectId)
       const b = body as Record<string, unknown>
+      const addressee = b.addressee as { readonly id?: string } | undefined
       const track = b.contractTrack === 'design_asr' ? 'design_asr' : 'construction_co'
       const prefix = track === 'design_asr' ? 'ASR' : 'PCO'
       const num = String(orders.length + 1).padStart(3, '0')
@@ -559,7 +658,10 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
         targetWords: typeof b.targetWords === 'string' && b.targetWords.trim() ? b.targetWords.trim() : 'Working revision range',
         title: String(b.title ?? `${prefix}-${num} — New Change Order`),
         description: typeof b.description === 'string' ? b.description : null,
-        addressee: (b.addressee as Record<string, unknown>) ?? { kind: 'organization', id: '00000000-0000-4000-8000-000000000001', label: 'Owner / Developer' },
+        // A picked contact or company arrives by id only.
+        addressee: addressee
+          ? { label: companies.find((c) => c.id === addressee.id)?.label ?? 'The addressed party', ...addressee }
+          : { kind: 'organization', id: '00000000-0000-4000-8000-000000000001', label: 'Owner / Developer' },
         status: 'draft',
         statusKnown: 'draft',
         statusWords: 'Draft',
@@ -584,11 +686,19 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
       eventsByOrder.set(id, [{ from: null, to: 'draft', reason: `Opened by ${openedByLabel}`, citation: typeof b.citation === 'string' ? b.citation : null, at: now }])
       return jsonAnswer({ id })
     },
-    setStatus: async ({ id, input }) => {
+    setStatus: async ({ projectId, id, input }) => {
+      const { orders, eventsByOrder } = project(projectId)
       const order = orders.find((o) => o.id === id)
       if (!order) return jsonAnswer({ error: 'Change order not found.' }, 404)
       const body = input as { status: string; reason?: string; citation?: string }
       const prev = String(order.status)
+      const moves = hubChangeOrderMoves({
+        status: prev,
+        iOpenedIt: order.iOpenedIt === true,
+        iAmAddressee: order.iAmAddressee === true,
+        canReviewScope: order.contractTrack === 'construction_co',
+      })
+      if (!moves.some((move) => move === body.status)) return jsonAnswer({ error: 'This action is unavailable. Check the current status of this change order.' }, 409)
       const statusLabels: Record<string, string> = {
         draft: 'Draft',
         sent: 'Submitted · Awaiting EOR review & Owner approval',
@@ -609,18 +719,9 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
       const list = eventsByOrder.get(id) ?? []
       list.push({ from: prev, to: body.status, reason: body.reason ?? `Status changed to ${body.status}`, citation: body.citation ?? null, at: now })
       eventsByOrder.set(id, list)
-      return jsonAnswer({ id, status: body.status, order, events: list })
+      return jsonAnswer({ id, status: body.status, order: forProject(order, projectId), events: list })
     },
-    searchAddressees: async () =>
-      jsonAnswer({
-        options: seedShowcase
-          ? [
-              { kind: 'organization', id: '00000000-0000-4000-8000-000000000002', label: 'Apex Critical Infrastructure (GC Bid A)', detail: 'General Contractor' },
-              { kind: 'organization', id: '00000000-0000-4000-8000-000000000003', label: 'Summit Mission Critical (GC Bid B)', detail: 'General Contractor' },
-            ]
-          : [],
-        note: null,
-      }),
+    searchAddressees: async () => jsonAnswer({ options: companies, note: null }),
     invite: async () => refusal(NO_FIRM_LIBRARY),
     linkInvite: async () => refusal(NO_FIRM_LIBRARY),
     forMe: async () => jsonAnswer({ orders: [] }),
@@ -630,19 +731,20 @@ function memoryChangeOrders(seedShowcase = false): EditorChangeOrdersPort {
 /** Local standalone signing ledger: answers cleanly so Responsibilities & Sign-off screens never show host-unavailable errors. */
 function memorySigning(): EditorSigningPort {
   const localMsg = 'Local standalone preview — hardware/PQC passkey enrolment is available when connected to a signing host.'
+  const noCodes = { ok: false, reason: localMsg, locked: false } satisfies CodeCheckView
   return {
-    keys: async () => jsonAnswer({ keys: [], totpEnrolled: false }),
+    keys: async () => jsonAnswer({ keys: [], rpId: 'localhost', totp: { state: 'none', addedAt: null, lastUsedAt: null, lockedUntil: null }, attachWindowMinutes: 0 } satisfies SigningKeysResponse),
     beginPasskey: async () => refusal(localMsg),
     addPasskey: async () => refusal(localMsg),
     renamePasskey: async () => refusal(localMsg),
     removePasskey: async () => refusal(localMsg),
-    entries: async () => jsonAnswer({ entries: [] }),
+    entries: async () => jsonAnswer({ entries: [], attachWindowMinutes: 0, keyLogs: [] } satisfies SignoffEntriesResponse),
     attachSignature: async () => refusal(localMsg),
     attachVerification: async () => refusal(localMsg),
     beginTotp: async () => refusal(localMsg),
-    confirmTotp: async () => jsonAnswer({ ok: false, error: localMsg }),
-    removeTotp: async () => jsonAnswer({ ok: false, error: localMsg }),
-    checkTotp: async () => jsonAnswer({ ok: false, error: localMsg }),
+    confirmTotp: async () => jsonAnswer(noCodes),
+    removeTotp: async () => jsonAnswer(noCodes),
+    checkTotp: async () => jsonAnswer(noCodes),
   }
 }
 
@@ -659,6 +761,7 @@ export function createLocalDataHost(
 ): EditorDataHost {
   const seedShowcase = Boolean(options?.showcaseSeed)
   return {
+    ...(seedShowcase && { sampleDecisionTemplates: true }),
     firmLibrary: localFirmLibrary(parts),
     ...(drawingSets && { drawingSets }),
     titleBlocks: localTitleBlocks,

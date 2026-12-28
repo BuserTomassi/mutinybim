@@ -1,7 +1,10 @@
+import { partDisplayName } from "../part-display-name";
 import { formatParam, paramsOfDims, resolveConnectors, type ParamDef, type PartTypeDefinition, type SystemKind } from "../parts";
 import { DEFAULT_PARTITION, DEFAULT_SETTINGS, asRevision, type BimElement, type ModelSettings, type ModelState, type ParamValue, type RunSegment } from "../types";
 import { lengthText, unitSystemOf, type UnitSystem } from "../display-units";
-import type { MepSystem } from "../routing/types";
+import { measuredRunPiece } from "../routing/fittings/geometry";
+import { segmentAxisLengthMm } from "../routing/geometry";
+import { AIR_RUN_DOMAIN, type MepSystem } from "../routing/types";
 import { runAirway, runOuterSize, insulationLabel, linerSurface, thicknessLabel } from "../routing/run-insulation";
 import { pipeDims, specOfSize } from "../routing/pipe/specs";
 import { activePackSet } from "../packs/scope";
@@ -114,11 +117,12 @@ export function elementRecord(model: RecordModel, el: BimElement, levels: LevelN
     const type = model.elements[el.typeId];
     if (type?.kind !== "part_type") return null;
     const def = type.definition;
+    const name = partDisplayName(def, unitSystemOf(model));
     const values: Record<string, string> = {
       mark: el.mark,
       family: def.familyName,
-      type: def.typeName,
-      type_name: def.typeName,
+      type: name,
+      type_name: name,
       ...(def.typeMark ? { type_mark: def.typeMark } : {}),
       level: levels.get(el.levelId) ?? "",
     };
@@ -153,15 +157,32 @@ const textOf = (el: object, name: string): string => {
 /** Which air a part's CFM is: what it supplies, else what it exhausts, returns or takes in. */
 const AIRFLOW_ORDER: readonly SystemKind[] = ["supply_air", "exhaust_air", "return_air", "outside_air"];
 
-/** A part's airflow from its duct connectors' design flow (the CFM column), null when it moves no air. */
+/** Prefer legacy services. For add-on ports use the first service with the same registered quantity. */
+function serviceOrder(preferred: readonly SystemKind[], ports: readonly { systemKind: SystemKind }[]): readonly SystemKind[] {
+  if (ports.every((p) => preferred.includes(p.systemKind))) return preferred;
+  const first = preferred[0];
+  if (first === undefined) return preferred;
+  const quantity = serviceById(first)?.quantities[0];
+  if (!quantity) return preferred;
+  const order = new Set(preferred);
+  for (const { systemKind } of ports) {
+    if (!order.has(systemKind) && serviceById(systemKind)?.quantities[0] === quantity) order.add(systemKind);
+  }
+  return [...order];
+}
+
+/** A part's flow from its duct connectors' design flow (the CFM column), null when it moves no air. */
 function partAirflowCfm(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): number | null {
   const air = def.connectors.filter((c) => c.domain === "duct");
   if (!air.length) return null;
-  if (!air.some((c) => c.flow !== undefined)) return packAirflow(def, air, values);
+  const order = serviceOrder(AIRFLOW_ORDER, air);
+  if (!air.some((c) => c.flow !== undefined)) return packAirflow(def, air, values, order);
+  // Extensions depend on the active pack registry. Only cache the fixed priority set by type.
+  if (order !== AIRFLOW_ORDER) return airflowOf(def, values, order);
   // Most flows read type values only: work those out once per type, not once per placed part.
   const known = typeAirflow.get(def);
   if (known !== undefined) return known;
-  const cfm = airflowOf(def, values);
+  const cfm = airflowOf(def, values, order);
   const inputs = paramsOfDims(def, air.flatMap((c) => c.flow !== undefined ? [c.flow] : []));
   if (!def.instanceParams.some((p) => inputs.has(p.name))) typeAirflow.set(def, cfm);
   return cfm;
@@ -169,9 +190,9 @@ function partAirflowCfm(def: PartTypeDefinition, values: Readonly<Record<string,
 
 const typeAirflow = new WeakMap<PartTypeDefinition, number | null>();
 
-function airflowOf(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>): number | null {
+function airflowOf(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>, order: readonly SystemKind[]): number | null {
   const ducts = resolveConnectors(def, values).filter((c) => c.domain === "duct" && c.flow !== undefined && c.flow > 0);
-  for (const kind of AIRFLOW_ORDER) {
+  for (const kind of order) {
     const of = ducts.filter((c) => c.systemKind === kind);
     if (of.length > 0) return of.reduce((sum, c) => sum + (c.flow ?? 0), 0);
   }
@@ -179,8 +200,8 @@ function airflowOf(def: PartTypeDefinition, values: Readonly<Record<string, Para
 }
 
 /** Air connectors that declare no flow: the design value the part keeps in the pack parameter carrying its air's load (`packConnectorLoad`), the run's flow reads the same. */
-function packAirflow(def: PartTypeDefinition, air: PartTypeDefinition["connectors"], values: Readonly<Record<string, ParamValue>>): number | null {
-  for (const kind of AIRFLOW_ORDER) {
+function packAirflow(def: PartTypeDefinition, air: PartTypeDefinition["connectors"], values: Readonly<Record<string, ParamValue>>, order: readonly SystemKind[]): number | null {
+  for (const kind of order) {
     if (!air.some((c) => c.systemKind === kind)) continue;
     const v = packConnectorLoad(def, values, serviceById(kind)?.quantities[0]);
     if (v !== null) return v;
@@ -219,9 +240,11 @@ function runPerformance(model: Pick<ModelState, "elements">, el: RunSegment, des
 }
 
 function ductRecord(model: RecordModel, el: RunSegment, levels: LevelNames): Record_ {
+  const units = unitSystemOf(model);
   const system = model.elements[el.systemId];
   const design = system?.kind === "mep_system" ? system.design : undefined;
-  const lengthMm = Math.hypot(el.end.x - el.start.x, el.end.y - el.start.y, el.end.z - el.start.z);
+  // Straight material after a measured tap's depth (a flex run is left whole), along its stored curve when flex.
+  const lengthMm = segmentAxisLengthMm({ ...el, ...measuredRunPiece(model.elements, el) });
   const perf = el.flow > 0 ? runPerformance(model, el, design) : null;
   const r = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d;
   const values: Record<string, string> = {
@@ -230,12 +253,12 @@ function ductRecord(model: RecordModel, el: RunSegment, levels: LevelNames): Rec
     type: SHAPE_WORD[el.size.shape] ?? el.size.shape,
     level: levels.get(el.levelId) ?? (el.partition ?? DEFAULT_PARTITION).level,
     system: system?.kind === "mep_system" ? system.name : "",
-    size: sizeLabel(el.size),
+    size: sizeLabel(el.size, units),
     insulation: el.insulation ? insulationLabel(el.insulation) : "",
     liner_surface: LINER_SURFACE_WORD[linerSurface(el.insulation) ?? "none"] ?? "",
-    inside_size: sizeLabel(runAirway(el.size, el.insulation)),
-    outside_size: sizeLabel(runOuterSize(el.size, el.insulation)),
-    length: runLengthLabel(lengthMm, unitSystemOf(model)),
+    inside_size: sizeLabel(runAirway(el.size, el.insulation), units),
+    outside_size: sizeLabel(runOuterSize(el.size, el.insulation), units),
+    length: runLengthLabel(lengthMm, units),
     cfm: el.flow > 0 ? String(Math.round(el.flow)) : "",
     velocity_fpm: perf ? String(Math.round(perf.velocityFpm)) : "",
     friction_in_per_100ft: perf ? String(r(perf.frictionInPer100Ft, 3)) : "",
@@ -257,7 +280,7 @@ function pipeRecord(model: RecordModel, el: RunSegment, levels: LevelNames): Rec
     type: spec?.name ?? "",
     level: levels.get(el.levelId) ?? (el.partition ?? DEFAULT_PARTITION).level,
     system: system?.kind === "mep_system" ? system.name : "",
-    size: sizeLabel(el.size),
+    size: sizeLabel(el.size, units),
     material: spec?.name ?? "",
     insulation: el.insulation ? insulationLabel(el.insulation) : "",
     insulation_thickness: el.insulation ? thicknessLabel(el.insulation.thicknessMm) : "",
@@ -325,7 +348,13 @@ export function legacyScheduleRecord(
   if (!base) return null;
   const reads = [el.id];
   if (el.kind === "part") reads.push(el.typeId, el.levelId);
-  else if (el.kind === "run_segment") reads.push(el.levelId, el.systemId);
+  else if (el.kind === "run_segment") {
+    reads.push(el.levelId, el.systemId);
+    // A takeoff edit can change straight material without moving either end.
+    if (el.domain === AIR_RUN_DOMAIN) {
+      for (const link of [el.links.start, el.links.end]) if (link) reads.push(link.elementId);
+    }
+  }
   const rec = relationshipFields.length > 0 && (el.kind === "part" || el.kind === "service_link") ? withRelationshipFields(model, el.id, base, relationshipFields) : base;
   return { values: rec.values, numbers: rec.numbers, reads };
 }

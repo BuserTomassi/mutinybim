@@ -29,6 +29,7 @@ import {
   type ReferenceLabel,
   type ReferenceLayer,
   type ReferencePlan,
+  seenCut,
 } from "@permitzip/bim-kernel";
 import {
   apply,
@@ -108,6 +109,8 @@ export interface PlanCutOptions {
   readonly underlayBelow?: boolean;
   /** The view's detail level. Default medium. */
   readonly detail?: "coarse" | "medium" | "fine";
+  /** IFC GlobalIds of elements the view hides one by one (`ReferenceDisplay.hiddenElements`): left out with their parts, before the cut merges linework. */
+  readonly skipGlobalIds?: readonly string[];
 }
 
 export interface PlanCutStats {
@@ -184,7 +187,41 @@ function line(api: IfcApi, modelId: number, id: number): unknown {
 }
 
 function typeName(api: IfcApi, modelId: number, id: number): string {
-  return api.GetNameFromTypeCode(api.GetLineType(modelId, id)).toUpperCase();
+  const code: unknown = api.GetLineType(modelId, id);
+  if (typeof code !== "number" || !Number.isInteger(code)) throw new Error(`Invalid IFC type code for line #${id}.`);
+  return api.GetNameFromTypeCode(code).toUpperCase();
+}
+
+/**
+ * The express ids a view hides one by one: each GlobalId's element and the
+ * parts it is made of (IfcRelAggregates, nested). Null when it hides none, so
+ * the cut does no lookup. Layers merge linework across elements, so this has
+ * to happen before the cut, not on the finished plan.
+ */
+export function skippedExpressIds(api: IfcApi, modelId: number, globalIds: readonly string[] | undefined): ReadonlySet<number> | null {
+  if (!globalIds || globalIds.length === 0) return null;
+  const out = new Set<number>();
+  for (const globalId of globalIds) {
+    const id = api.GetExpressIdFromGuid(modelId, globalId);
+    if (typeof id === "number") out.add(id);
+  }
+  if (out.size === 0) return out;
+  const parts = new Map<number, number[]>();
+  const rels = api.GetLineIDsWithType(modelId, WebIFC.IFCRELAGGREGATES);
+  for (let i = 0; i < rels.size(); i++) {
+    const rel = line(api, modelId, rels.get(i));
+    const whole = refOf(field(rel, "RelatingObject"));
+    if (whole === undefined) continue;
+    const children = parts.get(whole) ?? [];
+    for (const related of listOf(field(rel, "RelatedObjects"))) {
+      const part = refOf(related);
+      if (part !== undefined) children.push(part);
+    }
+    parts.set(whole, children);
+  }
+  // Set iteration visits newly added descendants once, even for cyclic input.
+  for (const whole of out) for (const part of parts.get(whole) ?? []) out.add(part);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +323,8 @@ export function deriveModelFrame(api: IfcApi, modelId: number): IfcModelFrame {
   }
   const samples: Sample[] = [];
   const sampleType = (type: number, limit: number, directOnly = false): void => {
-    const ids = api.GetLineIDsWithType(modelId, type);
+    // Include products such as IfcWallStandardCase. web-ifc defaults to exact class matches.
+    const ids = api.GetLineIDsWithType(modelId, type, true);
     const count = directOnly ? Math.min(ids.size(), 60) : ids.size();
     for (let i = 0; i < count && samples.length < limit; i++) {
       const id = ids.get(i);
@@ -857,7 +895,8 @@ export function cutIfcPlan(api: IfcApi, modelId: number, opts: PlanCutOptions): 
     }
   };
 
-  const wallCuts: Record<string, number[]> = Object.create(null);
+  const wallCuts: Record<string, number[]> = {};
+  Object.setPrototypeOf(wallCuts, null);
   const cutWalls: LinkedSurfaceElement[] = [];
   const drawFromMesh = (id: number, category: string, tris: readonly Tri[], minZ: number, maxZ: number, underlay = false): void => {
     if (minZ < cutZ && maxZ > cutZ) {
@@ -907,8 +946,10 @@ export function cutIfcPlan(api: IfcApi, modelId: number, opts: PlanCutOptions): 
     }
   };
 
+  const hiddenOnes = skippedExpressIds(api, modelId, opts.skipGlobalIds);
   api.StreamAllMeshes(modelId, (mesh) => {
     elementsWithGeometry += 1;
+    if (hiddenOnes?.has(mesh.expressID)) return;
     const category = typeName(api, modelId, mesh.expressID);
     const rule = opts.display.rules[category];
     if (!rule) {
@@ -1219,10 +1260,12 @@ export interface SectionCutOptions {
   readonly hiddenLines?: boolean;
   /** Leave out elements beyond the cut smaller than this across, mm. Default 0. */
   readonly minObjectMm?: number;
+  /** IFC GlobalIds of elements the view hides one by one, left out with their parts. */
+  readonly skipGlobalIds?: readonly string[];
 }
 
 export interface SectionCutResult {
-  /** Linework in the section's drawing frame: x = distance along the cut from its start, y = elevation (host mm). */
+  /** Linework in the section's drawing frame: x = distance along the cut from the end at the viewer's left (`seenCut`), y = elevation (host mm). */
   readonly plan: ReferencePlan;
   readonly stats: { readonly elementsWithGeometry: number; readonly cut: number; readonly beyond: number; readonly skipped: number; readonly small: number; readonly hiddenStretches: number; readonly ms: number };
 }
@@ -1239,20 +1282,19 @@ export function cutIfcSection(api: IfcApi, modelId: number, opts: SectionCutOpti
   const t0 = performance.now();
   const frame = deriveModelFrame(api, modelId);
   const meshToHostMm = multiply(scaleMat(1000), multiply(opts.ifcToHostMetres, frame.meshToIfcMetres));
-  const { start, end, direction, depthMm } = opts.cut;
+  const { start, end, depthMm } = seenCut(opts.cut);
   const len = Math.hypot(end.x - start.x, end.y - start.y);
   if (!(len > 0)) throw new Error("The section cut line has no length");
   const ax = (end.x - start.x) / len;
   const ay = (end.y - start.y) / len;
-  const lx = -ay * direction;
-  const ly = ax * direction;
-  // (u, v, -w): u along the cut, v up, w away from the viewer. A section that looks to the right mirrors the frame, so its triangles flip.
+  const lx = -ay;
+  const ly = ax;
+  // (u, v, -w): u along the cut from the viewer's left, v up, w away from the viewer.
   const toSection = (p: Vec3): Vec3 => {
     const dx = p[0] - start.x;
     const dy = p[1] - start.y;
     return [dx * ax + dy * ay, p[2], -(dx * lx + dy * ly)];
   };
-  const mirrored = direction === -1;
   const layers = new Map<string, { kind: "cut" | "projection"; category: string; segments: number[] }>();
   const push = (kind: "cut" | "projection", category: string, segs: readonly number[]) => {
     if (!segs.length) return;
@@ -1270,8 +1312,10 @@ export function cutIfcSection(api: IfcApi, modelId: number, opts: SectionCutOpti
   const hidden = new LinkedHiddenLines();
   const heldCategory = new Map<number, string>();
   const minObject = opts.minObjectMm ?? 0;
+  const hiddenOnes = skippedExpressIds(api, modelId, opts.skipGlobalIds);
   api.StreamAllMeshes(modelId, (mesh) => {
     elementsWithGeometry += 1;
+    if (hiddenOnes?.has(mesh.expressID)) return;
     const category = typeName(api, modelId, mesh.expressID);
     if (!SECTION_CATEGORIES.has(category)) {
       skipped += 1;
@@ -1307,7 +1351,7 @@ export function cutIfcSection(api: IfcApi, modelId: number, opts: SectionCutOpti
         const a = pts[idx[k] ?? 0];
         const b = pts[idx[k + 1] ?? 0];
         const c = pts[idx[k + 2] ?? 0];
-        if (a && b && c) tris.push(mirrored ? [a, c, b] : [a, b, c]);
+        if (a && b && c) tris.push([a, b, c]);
       }
       geom.delete();
     }

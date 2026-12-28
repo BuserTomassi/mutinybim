@@ -5,13 +5,13 @@ import type { SavedVersion } from '@permitzip/bim-kernel'
 import { versionEntries, type IssuedSet, type VersionEntry } from '../../contracts/building-model/branch-versions'
 import { useEditorHost } from '@permitzip/bim-editor/host'
 import { EditorServiceUnavailableError } from '@permitzip/bim-editor/host/unavailable'
-import { fetchSetStatusFrom } from '../views-sheets/drawing-set-client'
+import { fetchIssueHistoryFrom } from '../views-sheets/drawing-set-client'
 import { ask, type BranchChannel } from '../branches/useBranches'
 
 export type VersionsState =
   | { readonly status: 'loading' }
   | { readonly status: 'error'; readonly message: string }
-  | { readonly status: 'ready'; readonly entries: readonly VersionEntry[]; readonly issuedError: string | null }
+  | { readonly status: 'ready'; readonly entries: readonly VersionEntry[]; readonly issuedError: string | null; readonly savedListStale?: boolean }
 
 const MAX_TRANSIENT_RETRIES = 2
 const RETRY_BASE_MS = 1200
@@ -70,8 +70,8 @@ export function useVersions(input: { readonly channel: BranchChannel | null; rea
     const load = (attempt: number) => {
       const issued: Promise<{ readonly sets: readonly IssuedSet[]; readonly error: string | null }> = !drawingSets
         ? Promise.resolve({ sets: [], error: null })
-        : fetchSetStatusFrom(drawingSets, projectId, modelId).then(
-            (status) => ({ sets: status.history.issues, error: null }),
+        : fetchIssueHistoryFrom(drawingSets, projectId, modelId).then(
+            (history) => ({ sets: history.issues, error: null }),
             (err: unknown) => {
               const transient = isTransientVersionsError(err)
               if (err instanceof EditorServiceUnavailableError) {
@@ -127,6 +127,7 @@ export function useVersions(input: { readonly channel: BranchChannel | null; rea
                 status: 'ready',
                 entries: cached.entries,
                 issuedError: 'Version history could not be refreshed right now; showing the last loaded list.',
+                savedListStale: true,
               },
             })
             return

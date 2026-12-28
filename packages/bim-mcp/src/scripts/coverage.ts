@@ -1,3 +1,4 @@
+import { serverMember } from "../server-member";
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { stringifyToolJson } from "../answers";
 
@@ -33,7 +34,7 @@ export const LEGACY_TOOL_SCRIPT_EQUIVALENTS: Readonly<Record<string, string>> = 
   bim_lint_check: "checks.clashes(ctx, { ruleset, onlyRules })",
 
   // drafting (17 covered)
-  bim_list_view_annotations: "bim_query_elements (drawing items of a view)",
+  bim_list_view_annotations: "view-annotations example: filter ctx.model.ofKind(\"drawing_item\") by ownerId for stored ids and shapes",
   bim_add_dimension: "documents.dimension (or ctx.edit: add_drawing_item)",
   bim_auto_dimension: "documents.autoDimension(ctx, { view, elements, mode })",
   bim_add_tag: "documents.tag (or ctx.edit: add_drawing_item)",
@@ -46,7 +47,7 @@ export const LEGACY_TOOL_SCRIPT_EQUIVALENTS: Readonly<Record<string, string>> = 
   bim_save_tag_style: "documents.tagStyle(ctx, { preset } | { name, lines }), documents.setTagStyle, documents.deleteTagStyle",
   bim_apply_tag_style: "documents.assignTagStyle(ctx, tagIds, styleId)",
   bim_list_detail_components: "documents.detailLibrary(ctx)",
-  bim_draw_detail: "ctx.edit: add_drawing_item",
+  bim_draw_detail: "drafting.* (regions take a solid `grey`, 0 black to 1 white); documents.placeImage for a picture kept in the model; ctx.edit: add_drawing_item",
   bim_modify_detail: "ctx.edit: update_drawing_item",
   bim_copy_detail_items: "ctx.edit: copy_drawing_items",
   bim_set_detail_group: "ctx.edit: update_drawing_item",
@@ -110,10 +111,10 @@ export const LEGACY_TOOL_SCRIPT_EQUIVALENTS: Readonly<Record<string, string>> = 
   bim_set_sheet_properties: "documents.setSheet (or ctx.edit: set_sheet_properties)",
   bim_delete_sheet: "ctx.edit: delete_sheet",
   bim_place_viewport: "documents.place (or ctx.edit: place_viewport)",
-  bim_edit_viewport: "documents.setViewportTitle; ctx.edit: move_viewport, resize_viewport, set_viewport_scale, set_viewport_north_arrow, set_viewport_title, remove_viewport",
+  bim_edit_viewport: "documents.setViewportTitle, documents.moveViewport (or ctx.edit: move_viewport); ctx.edit: resize_viewport, set_viewport_scale, set_viewport_north_arrow, set_viewport_title, remove_viewport",
   bim_preview_sheet_layout: "documents.packSheet in bim_run_script",
   bim_auto_layout_sheet: "documents.packSheet(ctx, sheet, { mode, fitScales })",
-  bim_add_sheet_note: "ctx.edit: create_text_note",
+  bim_add_sheet_note: "drafting.note with view: the sheet id (or ctx.edit: create_text_note)",
   bim_edit_text_note: "drafting.editNote (or ctx.edit: edit_text_note); ctx.edit: resize_text_note",
   bim_create_3d_view: "documents.view3d(ctx, spec)",
   bim_set_3d_view_camera: "documents.setCamera3d(ctx, view, camera)",
@@ -139,14 +140,14 @@ export const LEGACY_TOOL_SCRIPT_EQUIVALENTS: Readonly<Record<string, string>> = 
   bim_delete_group: "ctx.edit: delete_group",
   bim_assign_to_group: "ctx.edit: assign_elements_to_group",
   bim_set_active_group_and_phase: "ctx.edit: set_active_group, set_active_phase",
-  bim_create_phase: "ctx.edit: create_phase",
+  bim_create_phase: "building.createPhase (reports work the new phase's views won't draw) or ctx.edit: create_phase",
   bim_update_phase: "ctx.edit: update_phase",
-  bim_set_element_phases: "ctx.edit: set_element_phases, demolish_elements",
+  bim_set_element_phases: "building.setPhases, building.phaseStatus, or ctx.edit: set_element_phases, demolish_elements",
   bim_set_view_organization: "ctx.edit: set_view_properties",
   bim_set_phase_filter: "ctx.edit: create_phase_filter, update_phase_filter",
   bim_delete_phase: "ctx.edit: delete_phase",
   bim_delete_phase_filter: "ctx.edit: delete_phase_filter",
-  bim_set_element: "ctx.edit: set_element_class, set_element_type (building.setType), set_element_values",
+  bim_set_element: "ctx.edit: set_element_class (equipment.setClass for parts), set_element_type (building.setType), set_element_values",
 
   // parts (6 covered)
   bim_part_definition_example: "bim_script_reference (Part definition recipe)",
@@ -275,8 +276,7 @@ export function withLegacyToolNudge(server: McpServer): McpServer {
           return register(name, ...rest);
         };
       }
-      const value: unknown = Reflect.get(target, prop, receiver);
-      return typeof value === "function" ? value.bind(target) : value;
+      return serverMember(target, prop, receiver);
     },
   });
 }

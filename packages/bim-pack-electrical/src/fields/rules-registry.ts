@@ -1,10 +1,11 @@
 import { ElectricalLoadEngine, hasIncompleteLoad, type ElectricalNodeReport } from "../connections/engine";
 import { distributionOf } from "../connections/systems";
-import { CONNECTED_LOAD_ONLY, type ElectricalRules } from "../connections/rules";
+import { NODE_DEMAND_PROFILE_KEY, NODE_DEMAND_REASON_KEY, CONNECTED_LOAD_ONLY, connectedLoadsOnly, type ElectricalRules } from "../connections/rules";
+import { modelCodeOutsideNec } from "../connections/recorded-code";
 import type { ModelState } from "@permitzip/bim-kernel";
-import { DEMAND_RULE_MAX_DEPTH, DemandProfileError, isDerivedDemandProfile } from "@permitzip/bim-calc";
+import { DemandProfileError } from "@permitzip/bim-calc";
 import { electricalRulesForProfile, necElectricalRules } from "../calc/aggregation-rules";
-import { demandProfileEntries, demandProfileEntryLabel, demandProfileEntryOf, type DemandProfileEntry } from "../catalog/demand-profiles";
+import { demandProfileChain, demandProfileEntries, demandProfileEntryLabel, demandProfileEntryOf, type DemandProfileEntry } from "../catalog/demand-profiles";
 import { DEMAND_RULE_SET_POINT, hasRegisteredElectricalRules, ruleTable } from "./rule-sets";
 
 export { DEMAND_RULE_SET_POINT, hasRegisteredElectricalRules };
@@ -45,25 +46,12 @@ interface ProjectRules {
 }
 const PROJECT_RULES = new WeakMap<DemandProfileEntry, ProjectRules>();
 
-/** The record and every project record it derives from, nearest first. */
-function chainOf(model: Model, entry: DemandProfileEntry): DemandProfileEntry[] {
-  const chain = [entry];
-  for (let at = entry; isDerivedDemandProfile(at.profile) && chain.length <= DEMAND_RULE_MAX_DEPTH + 8; ) {
-    if (hasRegisteredElectricalRules(at.profile.base)) break;
-    const base = demandProfileEntryOf(model.elements, at.profile.base);
-    if (!base || hasRegisteredElectricalRules(base.name) || chain.includes(base)) break;
-    chain.push(base);
-    at = base;
-  }
-  return chain;
-}
-
 function projectRules(model: Model, id: string): ProjectRules | null {
   const entry = demandProfileEntryOf(model.elements, id);
   // Catalog keys fold case and whitespace. An alias must not revive a
   // reserved project record that the picker and named reads both reject.
   if (!entry || hasRegisteredElectricalRules(entry.name)) return null;
-  const chain = chainOf(model, entry);
+  const chain = demandProfileChain(model, entry);
   const known = PROJECT_RULES.get(entry);
   if (known && known.chain.length === chain.length && known.chain.every((e, i) => e === chain[i])) return known;
   let rules: ElectricalRules;
@@ -89,12 +77,14 @@ export function registeredElectricalRules(model?: Model): Array<{ readonly id: s
 /**
  * The rules for an id: a registered rule set, else a profile saved in the
  * model under that name; connected loads only when the id is absent or
- * neither has it. A registered id always wins, so a project record can't
+ * neither has it, naming the model's recorded code when MutinyBIM has no
+ * tables for it. A registered id always wins, so a project record can't
  * quietly replace a code method.
  */
 export function electricalRulesById(id: string | null | undefined, model?: Model): ElectricalRules {
-  if (!id) return CONNECTED_LOAD_ONLY;
-  return ruleTable().byId.get(id) ?? (model ? projectRules(model, id)?.rules : undefined) ?? CONNECTED_LOAD_ONLY;
+  const fallback = () => connectedLoadsOnly(model ? modelCodeOutsideNec(model) : null);
+  if (!id) return fallback();
+  return ruleTable().byId.get(id) ?? (model ? projectRules(model, id)?.rules : undefined) ?? fallback();
 }
 
 /**
@@ -110,18 +100,15 @@ export function electricalEngineFor(id: string | null | undefined, model?: Model
     const project = projectRules(model, id);
     if (project) return (project.engine ??= new ElectricalLoadEngine(project.rules));
   }
-  const rules = registered ?? CONNECTED_LOAD_ONLY;
-  const known = table.engines.get(rules.id);
-  if (known && known.rules === rules) return known;
+  const rules = registered ?? connectedLoadsOnly(model ? modelCodeOutsideNec(model) : null);
+  const known = table.engines.get(rules);
+  if (known) return known;
   const engine = new ElectricalLoadEngine(rules);
-  table.engines.set(rules.id, engine);
+  table.engines.set(rules, engine);
   return engine;
 }
 
-/** The value on a panel, switchboard or transformer that names the demand profile it is calculated under. */
-export const NODE_DEMAND_PROFILE_KEY = "electrical.demand_profile";
-/** Why: required. A profile named without a reason is not used, and the schedule says so. */
-export const NODE_DEMAND_REASON_KEY = "electrical.demand_profile_reason";
+export { NODE_DEMAND_PROFILE_KEY, NODE_DEMAND_REASON_KEY } from "../connections/rules";
 
 /** What a node says about its own demand profile, and whether it holds. */
 export interface NodeDemandOverride {
@@ -193,7 +180,7 @@ const REFUSED_ENGINES = new WeakMap<ElectricalRules, Map<string, ElectricalLoadE
 const REFUSED_PER_RULES = 64;
 function refusedEngine(rules: ElectricalRules, error: DemandProfileError): ElectricalLoadEngine {
   let byReason = REFUSED_ENGINES.get(rules);
-  if (!byReason) REFUSED_ENGINES.set(rules, (byReason = new Map()));
+  if (!byReason) REFUSED_ENGINES.set(rules, (byReason = new Map<string, ElectricalLoadEngine>()));
   const known = byReason.get(error.message);
   if (known) return known;
   if (byReason.size >= REFUSED_PER_RULES) byReason.clear();
@@ -233,6 +220,7 @@ export function electricalNodeDisplayReport(model: Model, nodeId: string, id?: s
 export function electricalNodeSizingReport(...args: Parameters<typeof electricalNodeDisplayReport>) {
   const result = electricalNodeDisplayReport(...args);
   const { report, refused } = result;
+  if (!refused && report?.demand.sizingHold) return { ...result, refused: report.demand.sizingHold.message };
   if (refused || !report || !hasIncompleteLoad(report)) return result;
   return { ...result, refused: `${report.name} has incomplete loads. Check its circuits and downstream feeders before sizing.` };
 }

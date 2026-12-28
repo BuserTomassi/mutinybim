@@ -12,6 +12,8 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY packages/bim-kernel /app/packages/bim-kernel
 COPY packages/bim-sync /app/packages/bim-sync
+# The kernel's signatures, provenance and content digests.
+COPY packages/bim-authorship /app/packages/bim-authorship
 # The kernel's schedule engine evaluates formulas with typed units at runtime.
 COPY packages/bim-units /app/packages/bim-units
 COPY packages/bim-formula /app/packages/bim-formula
@@ -28,6 +30,7 @@ COPY packages/bim-pack-mechanical /app/packages/bim-pack-mechanical
 COPY packages/bim-pack-thermal /app/packages/bim-pack-thermal
 COPY packages/bim-pack-structural /app/packages/bim-pack-structural
 COPY packages/bim-pack-civil /app/packages/bim-pack-civil
+COPY packages/bim-pack-development /app/packages/bim-pack-development
 COPY packages/bim-pack-architecture /app/packages/bim-pack-architecture
 # Linked-model imports (Propose changes to this model) read IFC on this server.
 COPY packages/bim-ifc /app/packages/bim-ifc

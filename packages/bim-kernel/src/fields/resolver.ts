@@ -1,10 +1,16 @@
 import type { UnitSystem } from "../display-units";
+import { LIBRARY_ROWS_POINT } from "../library/rows-point";
+import type { Registry } from "../registry/types";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
+import { OCCUPANCY_COLUMNS, occupancyColumnValue } from "../spaces/occupancy-fields";
 import type { BimElement, ElementId } from "../types";
 import { isParamFieldPath, resolveParamField } from "./params";
 import { PIPE_FIELD_PATHS, resolvePipingField } from "./piping";
+import { RECORD_FIELDS } from "./records";
 import { fillTemplate, parseFieldTemplate } from "./template";
+import { ANCHOR_POINTS_FIELD_RESOLVER } from "../anchor-points-sheet";
+import { SPOOL_FIELD_RESOLVER } from "../qto/spool-fields";
 
 /**
  * Field paths: the one place that says what a value printed on a drawing
@@ -42,12 +48,36 @@ export interface FieldOptions {
   readonly supplyFrom?: string;
 }
 
-export interface FieldPathInfo {
+export type FieldPathInfo = {
   readonly path: string;
   readonly label: string;
-  /** What the path starts from. */
-  readonly on: "device" | "panel" | "circuit" | "feeder" | "any" | "load_point" | "pipe";
   readonly example: string;
+} & (
+  | { readonly on: "device" | "panel" | "circuit" | "feeder" | "any" | "load_point" | "pipe" }
+  /** Record fields resolve by element kind because questions and decisions have no physical class. */
+  | { readonly on: "record"; readonly kinds: readonly [string, ...string[]] }
+  /** Pack-owned fields only apply to the stated classes. A formatted tag can name its underlying field. */
+  | { readonly on: "class"; readonly classes: readonly [string, ...string[]]; readonly sourcePath?: string }
+);
+
+/**
+ * Tags can format a provider field or a field contributed to the built-in
+ * library. The picker also runs before the library layers are loaded. Index
+ * their declared targets once per pack set, without creating shadow fields.
+ */
+export function hasFieldSource(registry: Registry, classId: string, path: string): boolean {
+  if (registry.field(classId, path)) return true;
+  const targets = activePackSet().memo("kernel.field_resolver#libraryTargets", (set) => {
+    const byPath = new Map<string, Set<string>>();
+    for (const { section, item } of set.items(LIBRARY_ROWS_POINT)) {
+      if (section !== "fields" || typeof item.key !== "string" || !Array.isArray(item.appliesTo)) continue;
+      const classes = byPath.get(item.key) ?? new Set<string>();
+      for (const id of item.appliesTo) if (typeof id === "string") classes.add(id);
+      byPath.set(item.key, classes);
+    }
+    return byPath;
+  }).get(path);
+  return !!targets && registry.ancestors(classId).some((id) => targets.has(id));
 }
 
 /**
@@ -80,6 +110,18 @@ const PIPING: FieldResolverDef = {
   resolve: (elements, elementId, path, opts) => resolvePipingField(elements, elementId, path, opts.unitSystem),
 };
 
+/** A space's people beside its use's table count, for tags and templates (schedules read the same columns from the registry). */
+const OCCUPANCY: FieldResolverDef = {
+  id: "occupancy",
+  resolveRank: 25,
+  listRank: 25,
+  paths: OCCUPANCY_COLUMNS.map((c) => ({ path: c.path, label: c.label, example: c.example, on: "class", classes: ["gen.space"] })),
+  resolve: (elements, elementId, path) => {
+    const value = occupancyColumnValue(elements, elementId, path);
+    return value === undefined ? null : { value, text: value === null ? "" : String(value) };
+  },
+};
+
 /** `param.<name>` on a part, for every trade: after the pack rows that answer their own prefixes, before the hop rows. */
 const PARAMS: FieldResolverDef = {
   id: "params",
@@ -90,8 +132,8 @@ const PARAMS: FieldResolverDef = {
   resolvable: isParamFieldPath,
 };
 
-/** Field resolvers (v1). The built-in rows answer pipe paths and `param.<name>`; each trade's are its pack's. */
-export const FIELD_RESOLVER_POINT = defineExtensionPoint<FieldResolverDef>({ id: "kernel.field_resolver", version: 1, label: "Field resolvers", idOf: (r) => r.id, builtins: () => [PIPING, PARAMS] });
+/** Field resolvers (v1). The built-in rows answer pipe paths, a space's people, a support’s anchor points, `param.<name>` and what a log prints of a question, determination or decision (`record.*`); each trade's are its pack's. */
+export const FIELD_RESOLVER_POINT = defineExtensionPoint<FieldResolverDef>({ id: "kernel.field_resolver", version: 1, label: "Field resolvers", idOf: (r) => r.id, builtins: () => [PIPING, OCCUPANCY, ANCHOR_POINTS_FIELD_RESOLVER, SPOOL_FIELD_RESOLVER, RECORD_FIELDS, PARAMS] });
 
 interface ResolverTable {
   readonly byResolve: readonly FieldResolverDef[];
@@ -131,6 +173,11 @@ export function resolveField(elements: Elements, elementId: string, path: string
 /** `resolveField(...).text`. */
 export function fieldText(elements: Elements, elementId: string, path: string, opts: FieldOptions = {}): string {
   return resolveFieldAt(elements, elementId, path, opts, 0).text;
+}
+
+/** Whether a pack lists this path, so its resolver owns the answer: an empty one is final, not a cue to read a stored value of the same name. */
+export function isListedFieldPath(path: string): boolean {
+  return table().listed.has(path);
 }
 
 /** Whether a tag or column field name is a relationship or computed field a resolver answers (not a plain parameter). */

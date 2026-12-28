@@ -3,7 +3,9 @@ import {
   DEFAULT_HIGHLIGHTER_WIDTH_MM,
   DEFAULT_MARKER_COLOR,
   DEFAULT_MARKER_WIDTH_MM,
+  MARKUP_STATUSES,
   buildSheetBaseScene,
+  copyPlainData,
   documentIndex,
   layoutMarkupLabels,
   markupBounds,
@@ -11,6 +13,8 @@ import {
   markupOwnerWarning,
   markupViewportContext,
   sheetPaperSize,
+  sheetViewports,
+  viewFrameSource,
   type DrawingItem,
   type MarkupLabel,
   type MarkupKind,
@@ -26,8 +30,13 @@ import {
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { MAX_MARKUP_CROP_IDS, MAX_SCRIPT_RENDERS, type ScriptRenderRequest } from "./output";
-import { ScriptReadError } from "./slice";
-import { onCompleteWorking, onWorking, queueWorkingRender, sliceOf } from "./working";
+import { assertKnownOptions, knownOptionKeys } from "./option-keys";
+import { resolveSheetElement } from "./sheet-reference";
+import { ScriptReadError, sliceHoldsAll } from "./slice";
+import { comparingResults, onCompleteWorking, onWorking, queuedRenderCount, queueWorkingRender, reportKeys, sliceOf } from "./working";
+
+type ClearOptions = { readonly status?: MarkupStatus };
+const CLEAR_OPTIONS = knownOptionKeys<ClearOptions>({ status: true });
 
 const MM_PER_IN = 25.4;
 const MM_PER_FT = 304.8;
@@ -45,21 +54,35 @@ function toPaperMm(p: PaperPointInput): Vec2 {
   return { x: r2(x), y: r2(y) };
 }
 
-function resolveSheet(model: ModelState, ref: string): Sheet {
-  const trimmed = ref.trim();
-  const direct = model.elements[trimmed];
-  if (direct && direct.kind === "sheet" && !direct.deleted) return direct;
-  const lower = trimmed.toLowerCase();
-  for (const sheet of documentIndex(model).sheets) {
-    if (sheet.number.toLowerCase() === lower || sheet.title.toLowerCase() === lower) return sheet;
-  }
-  throw new ScriptRunError(`Sheet "${ref}" was not found. Pass a sheet id or sheet number (like "M-101").`);
+function resolveSheet(ctx: ScriptContext, model: ModelState, ref: string): Sheet {
+  return resolveSheetElement(ctx, model, ref, ' Pass a sheet id or sheet number (like "M-101").');
 }
 
 function sheetMarkupsOf(model: ModelState, sheetId: string, status: MarkupStatus | "all" = "all"): readonly DrawingItem[] {
   const items = documentIndex(model).markupsBySheet.get(sheetId) ?? [];
   if (status === "all") return items;
   return items.filter((item) => (item.markup?.status ?? "open") === status);
+}
+
+// A partial read can still locate fixed frames, and ordinary fitted
+// details when it includes all their drawing items.
+function markupHitsOnSheet(ctx: ScriptContext, model: ModelState, sheet: Sheet) {
+  const hits = (item: DrawingItem) => markupViewportContext(model, sheet.id, item);
+  const slice = sliceOf(ctx);
+  if (!slice || (slice.complete && !slice.areaOnly)) return hits;
+  const placed = sheetViewports(model, sheet);
+  const omitted = new Set<string>();
+  for (const { viewport, view } of placed) {
+    const source = viewFrameSource(view);
+    if (source === "model" || (source === "drawing_items" && !sliceHoldsAll(slice, "drawing_item"))) omitted.add(viewport.id);
+  }
+  if (!omitted.size) return hits;
+  const seen = reportKeys(ctx);
+  if (!comparingResults(ctx) && !seen.has("partial-markup-frames")) {
+    ctx.report("Markup viewport coverage", "Some viewport locations were omitted because their frames depend on missing model geometry or drawing items. Use reads: { all: true } without a level or zone filter to include them.");
+    seen.add("partial-markup-frames");
+  }
+  return (item: DrawingItem) => omitted.size === placed.length ? [] : markupViewportContext(model, sheet.id, item, omitted);
 }
 
 function unionBounds(items: readonly DrawingItem[], labels: readonly MarkupLabel[] = []): { readonly min: Vec2; readonly max: Vec2 } | null {
@@ -104,12 +127,13 @@ function paddedRegion(
   };
 }
 
-function samplePoints<T>(points: readonly T[], maxCount: number): readonly T[] {
+function samplePoints<T extends object>(points: readonly T[], maxCount: number): readonly T[] {
   if (points.length <= maxCount) return points;
   const out: T[] = [];
   const step = (points.length - 1) / (maxCount - 1);
   for (let i = 0; i < maxCount; i++) {
-    out.push(points[Math.round(i * step)]!);
+    const point = points[Math.round(i * step)];
+    if (point !== undefined) out.push(point);
   }
   return out;
 }
@@ -133,6 +157,8 @@ export interface SheetMarkupSummary {
   readonly revision?: MarkupRevisionSpec;
   readonly revisionStatus?: MarkupRevisionStatus;
   readonly pointCount: number;
+  /** All stored stroke points in drawing order, in paper mm, when includePaperPoints is true. */
+  readonly paperPointsMm?: readonly Vec2[];
   readonly boundsMm: { readonly min: Vec2; readonly max: Vec2 } | null;
   readonly boundsIn: { readonly min: Vec2; readonly max: Vec2 } | null;
   readonly viewports: readonly {
@@ -166,7 +192,7 @@ export interface RenderSheetMarkupOptions {
   readonly label?: string;
   /** Zoom/crop tightly around these specific markup ids on the sheet. */
   readonly focusMarkupIds?: readonly string[];
-  /** Zoom/crop tightly around all markups on this sheet with this status ("open" | "addressed" | "all"). */
+  /** Zoom/crop tightly around all markups on this sheet with this status ("open" | "addressed" | "resolved" | "all"). */
   readonly focusStatus?: MarkupStatus | "all";
   /** Padding around auto-focused markups in paper mm (default 45 mm). */
   readonly padMm?: number;
@@ -176,7 +202,7 @@ export interface RenderSheetMarkupOptions {
   readonly regionIn?: { readonly min: Vec2; readonly max: Vec2 };
   /** Draw sheet review markups on top of the sheet (default true). */
   readonly includeMarkups?: boolean;
-  /** Include resolved markups when `includeMarkups` is true (default false). */
+  /** Include resolved markups. Defaults to true only when focusing by status "resolved" or "all". */
   readonly includeResolvedMarkups?: boolean;
   /** Print underlying sheet linework monochrome B&W so red/purple/yellow marker ink pops clearly (default true). */
   readonly monochromeSheet?: boolean;
@@ -193,7 +219,7 @@ export interface RenderAllMarkedSheetsOptions {
   readonly status?: MarkupStatus | "all";
   /** "full": full sheet only. "crop": zoomed crop around markups only. "both": full sheet + zoomed crop when budget allows (default "both"). */
   readonly mode?: "full" | "crop" | "both";
-  /** Maximum images to queue (default 6, capped at MAX_SCRIPT_RENDERS). */
+  /** Maximum images to queue, limited to the slots left in this run. All matching sheets are still listed. */
   readonly maxImages?: number;
   readonly padMm?: number;
   readonly monochromeSheet?: boolean;
@@ -306,6 +332,13 @@ export interface CommentMarkupSpec {
   readonly revisionStatus?: MarkupRevisionStatus;
 }
 
+function requiredReviewText(kind: "comment" | "callout", text: unknown): string {
+  if (typeof text !== "string" || !text.trim()) {
+    throw new ScriptRunError(`markups.${kind} requires non-empty text. Add a review note or use markups.add for a bare stroke.`);
+  }
+  return text;
+}
+
 function buildArrowPoints(from: Vec2, to: Vec2, headLengthMm = 6): Vec2[] {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
@@ -349,16 +382,12 @@ function buildCloudPoints(min: Vec2, max: Vec2, scallopMm = 8): Vec2[] {
   const maxScallops = 96;
   const effectiveStep = Math.max(step, perim / maxScallops);
 
-  const corners: readonly Vec2[] = [
-    { x: x0, y: y0 },
-    { x: x1, y: y0 },
-    { x: x1, y: y1 },
-    { x: x0, y: y1 },
-  ];
+  const topLeft: Vec2 = { x: x0, y: y0 };
+  const topRight: Vec2 = { x: x1, y: y0 };
+  const bottomRight: Vec2 = { x: x1, y: y1 };
+  const bottomLeft: Vec2 = { x: x0, y: y1 };
   const pts: Vec2[] = [];
-  for (let e = 0; e < 4; e++) {
-    const a = corners[e]!;
-    const b = corners[(e + 1) % 4]!;
+  for (const [a, b] of [[topLeft, topRight], [topRight, bottomRight], [bottomRight, bottomLeft], [bottomLeft, topLeft]] as const) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const edgeLen = Math.hypot(dx, dy);
@@ -396,27 +425,12 @@ function buildCommentPinPoints(at: Vec2, radiusMm = 4): Vec2[] {
   ];
 }
 
-function assertMarkupSliceReadable(ctx: ScriptContext, helper: string, sheetRef?: string): void {
-  const slice = sliceOf(ctx);
-  if (!slice || slice.complete === true || slice.reads.all === true) return;
-  const kinds = slice.reads.kinds ?? [];
-  if (kinds.includes("sheet") || kinds.includes("drawing_item")) return;
-  if (sheetRef !== undefined) {
-    const trimmed = sheetRef.trim();
-    const direct = slice.elements[trimmed];
-    if (direct?.kind === "sheet" && !direct.deleted) return;
-  }
-  throw new ScriptReadError(
-    `${helper} reads sheet markups, which this partial slice didn't request. Add "sheet" or "drawing_item" to reads.kinds (or set reads: { all: true }) and run the script again.`,
-  );
-}
-
 /**
  * `markups`: sheet review markups (felt-tip marker and highlighter strokes drawn
  * on sheets) and visual inspection helpers. Agents use `markups.sheetsWithMarkups`,
  * `markups.list`, and `markups.renderSheet` / `markups.renderAllMarkedSheets` to
- * inspect human redlines as actual rendered sheet PNG images plus exact model
- * coordinates, then `markups.markAddressed` to yellow-line them after modelling.
+ * inspect human redlines as rendered sheet PNG images and sampled model
+ * points, then `markups.markAddressed` to yellow-line them after modelling.
  */
 export const markups = {
   /** Whole-model preflight. Orphans cannot be found by enumerating active sheets. */
@@ -426,7 +440,11 @@ export const markups = {
 
   /** Lists every sheet in the set that has review markups matching `status` (default "open"). */
   sheetsWithMarkups(ctx: ScriptContext, opts: { readonly status?: MarkupStatus | "all" } = {}): readonly MarkedSheetSummary[] {
-    assertMarkupSliceReadable(ctx, "markups.sheetsWithMarkups");
+    const slice = sliceOf(ctx);
+    // Reading drawing items alone does not load their parent sheets.
+    if (slice && !sliceHoldsAll(slice, "sheet")) {
+      throw new ScriptReadError('markups.sheetsWithMarkups needs all sheets. Add "sheet" to reads.kinds and run the script again.');
+    }
     const status = opts.status ?? "open";
     return onWorking(ctx, "markups.sheetsWithMarkups", (model) => {
       const idx = documentIndex(model);
@@ -445,9 +463,10 @@ export const markups = {
         }
         const matched = status === "all" ? all : all.filter((item) => (item.markup?.status ?? "open") === status);
         if (matched.length === 0) continue;
+        const hitsFor = markupHitsOnSheet(ctx, model, sheet);
         const vpMap = new Map<string, { readonly viewportId: string; readonly viewId: string; readonly viewName: string; readonly scale: number }>();
         for (const item of matched) {
-          for (const hit of markupViewportContext(model, sheet.id, item)) {
+          for (const hit of hitsFor(item)) {
             if (!vpMap.has(hit.viewportId)) {
               vpMap.set(hit.viewportId, { viewportId: hit.viewportId, viewId: hit.viewId, viewName: hit.viewName, scale: hit.scale });
             }
@@ -471,13 +490,14 @@ export const markups = {
     });
   },
 
-  /** Lists review markups on one sheet (by id or sheet number), including exact model coordinates for every viewport each stroke sits over. */
-  list(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus | "all" } = {}): readonly SheetMarkupSummary[] {
-    assertMarkupSliceReadable(ctx, "markups.list", sheetRef);
+  /** Lists review markups on one sheet (by id or sheet number), including sampled model coordinates for each viewport the ink touches. */
+  list(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus | "all"; readonly includePaperPoints?: boolean } = {}): readonly SheetMarkupSummary[] {
     const status = opts.status ?? "all";
     return onWorking(ctx, "markups.list", (model) => {
-      const sheet = resolveSheet(model, sheetRef);
+      const sheet = resolveSheet(ctx, model, sheetRef);
       const items = sheetMarkupsOf(model, sheet.id, status);
+      if (!items.length) return [];
+      const hitsFor = markupHitsOnSheet(ctx, model, sheet);
       return items.map((item): SheetMarkupSummary => {
         const spec = item.markup;
         const b = markupBounds(item);
@@ -487,7 +507,7 @@ export const markups = {
               max: { x: r2(b.max.x / MM_PER_IN), y: r2(b.max.y / MM_PER_IN) },
             }
           : null;
-        const hits = markupViewportContext(model, sheet.id, item).map((hit) => ({
+        const hits = hitsFor(item).map((hit) => ({
           viewportId: hit.viewportId,
           viewId: hit.viewId,
           viewName: hit.viewName,
@@ -522,6 +542,7 @@ export const markups = {
           ...(spec?.revision ? { revision: spec.revision } : {}),
           ...(spec?.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),
           pointCount: item.points.length,
+          ...(opts.includePaperPoints === true ? { paperPointsMm: item.points.map(({ x, y }) => ({ x, y })) } : {}),
           boundsMm: b ? { min: { x: r1(b.min.x), y: r1(b.min.y) }, max: { x: r1(b.max.x), y: r1(b.max.y) } } : null,
           boundsIn,
           viewports: hits,
@@ -534,7 +555,7 @@ export const markups = {
   renderSheet(ctx: ScriptContext, sheetRef: string, opts: RenderSheetMarkupOptions = {}): ScriptRenderRequest {
     let crop: ((model: ModelState) => ScriptRenderRequest["regionMm"]) | undefined;
     const req = onWorking(ctx, "markups.renderSheet", (model): ScriptRenderRequest => {
-      const sheet = resolveSheet(model, sheetRef);
+      const sheet = resolveSheet(ctx, model, sheetRef);
       let markupCrop: ScriptRenderRequest["markupCrop"];
       let regionMm = opts.regionMm;
       if (!regionMm && opts.regionIn) {
@@ -543,13 +564,15 @@ export const markups = {
           max: { x: r1(opts.regionIn.max.x * MM_PER_IN), y: r1(opts.regionIn.max.y * MM_PER_IN) },
         };
       }
+      // Use the same visibility for the crop's label bounds and the final image.
+      const includeResolved = opts.includeResolvedMarkups ??
+        (!regionMm && !opts.focusMarkupIds?.length && (opts.focusStatus === "resolved" || opts.focusStatus === "all"));
       if (!regionMm && (opts.focusMarkupIds?.length || opts.focusStatus)) {
         // Keep the selected strokes, even if a later edit changes their status.
         // Reuse the whole-sheet label layout so changes to nearby notes count too.
         const sheetId = sheet.id;
         const ids = new Set(opts.focusMarkupIds?.length ? opts.focusMarkupIds : sheetMarkupsOf(model, sheetId, opts.focusStatus).map((item) => item.id));
         const pad = opts.padMm ?? 45;
-        const includeResolved = opts.includeResolvedMarkups;
         crop = (current) => {
           const target = current.elements[sheetId];
           if (target?.kind !== "sheet" || target.deleted) return undefined;
@@ -559,7 +582,7 @@ export const markups = {
           if (!matched.length) return undefined;
           // Match the printable scene used by the host. A label may have
           // moved past a table beyond the crop of the original strokes.
-          const base = buildSheetBaseScene(current, sheetId, { projectName: current.modelId || "Building Model", projectNumber: "", firmName: "" });
+          const base = buildSheetBaseScene(current, sheetId, { projectName: "" });
           const bounds = unionBounds(matched, layoutMarkupLabels(items, paper, { includeResolved, base }));
           return bounds ? paddedRegion(bounds, paper, pad) : undefined;
         };
@@ -580,7 +603,7 @@ export const markups = {
         ...(regionMm ? { regionMm } : {}),
         ...(markupCrop ? { markupCrop } : {}),
         includeMarkups: opts.includeMarkups ?? true,
-        ...(opts.includeResolvedMarkups ? { includeResolvedMarkups: true } : {}),
+        ...(includeResolved ? { includeResolvedMarkups: true } : {}),
         monochromeSheet: opts.monochromeSheet ?? true,
         ...(opts.highlightIds && opts.highlightIds.length > 0 ? { highlightIds: [...opts.highlightIds] } : {}),
         dpi: opts.dpi ?? (regionMm ? 220 : 150),
@@ -597,12 +620,15 @@ export const markups = {
     opts: RenderAllMarkedSheetsOptions = {},
   ): { readonly sheets: readonly MarkedSheetSummary[]; readonly queuedRenders: readonly ScriptRenderRequest[] } {
     const status = opts.status ?? "open";
-    const maxImages = Math.max(1, Math.min(MAX_SCRIPT_RENDERS, opts.maxImages ?? MAX_SCRIPT_RENDERS));
+    const remaining = MAX_SCRIPT_RENDERS - queuedRenderCount(ctx);
+    const requested = opts.maxImages ?? remaining;
+    const maxImages = Number.isFinite(requested) ? Math.min(remaining, Math.max(1, Math.floor(requested))) : remaining;
     const sheets = markups.sheetsWithMarkups(ctx, { status });
     if (sliceOf(ctx)?.complete) {
       const warning = markupOwnerWarning(markups.orphaned(ctx).filter(m => status === "all" || m.status === status));
       if (warning) ctx.report("Omitted review markups", warning);
     }
+    const includeResolvedMarkups = status === "resolved" || status === "all";
     const queued: ScriptRenderRequest[] = [];
     const wantBoth = (opts.mode ?? "both") === "both" && sheets.length * 2 <= maxImages;
     const effectiveMode = opts.mode === "crop" ? "crop" : opts.mode === "full" ? "full" : wantBoth ? "both" : "full";
@@ -612,6 +638,7 @@ export const markups = {
       if (effectiveMode === "full" || effectiveMode === "both") {
         queued.push(
           markups.renderSheet(ctx, sheet.sheetId, {
+            includeResolvedMarkups,
             monochromeSheet: opts.monochromeSheet ?? true,
             dpi: opts.dpi ?? 150,
             maxPx: opts.maxPx ?? 1800,
@@ -622,6 +649,7 @@ export const markups = {
       if (effectiveMode === "crop" || effectiveMode === "both") {
         queued.push(
           markups.renderSheet(ctx, sheet.sheetId, {
+            includeResolvedMarkups,
             focusStatus: status,
             padMm: opts.padMm ?? 45,
             monochromeSheet: opts.monochromeSheet ?? true,
@@ -636,7 +664,7 @@ export const markups = {
 
   /** Adds a sheet review markup stroke (marker or highlighter) in paper coordinates on `sheetRef`. */
   add(ctx: ScriptContext, sheetRef: string, spec: AddSheetMarkupSpec): string {
-    const sheetId = onWorking(ctx, "markups.add", (model) => resolveSheet(model, sheetRef).id);
+    const sheetId = onWorking(ctx, "markups.add", (model) => resolveSheet(ctx, model, sheetRef).id);
     const itemId = spec.id ?? ctx.id("markup");
     const markupSpec = {
       ...(spec.tool ? { tool: spec.tool } : {}),
@@ -673,7 +701,7 @@ export const markups = {
       widthMm: spec.widthMm ?? 1.8,
       ...(spec.status ? { status: spec.status } : {}),
       ...(spec.author ? { author: spec.author } : {}),
-      note: spec.text,
+      note: requiredReviewText("callout", spec.text),
       markupKind: "callout",
       ...(spec.revision ? { revision: spec.revision } : {}),
       ...(spec.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),
@@ -753,7 +781,7 @@ export const markups = {
       widthMm: spec.widthMm ?? 1.6,
       ...(spec.status ? { status: spec.status } : {}),
       ...(spec.author ? { author: spec.author } : {}),
-      note: spec.text,
+      note: requiredReviewText("comment", spec.text),
       markupKind: "comment",
       ...(spec.revision ? { revision: spec.revision } : {}),
       ...(spec.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),
@@ -816,16 +844,22 @@ export const markups = {
   markAddressed(
     ctx: ScriptContext,
     markupIds: string | readonly string[],
-    opts: { readonly note?: string; readonly addressedColor?: string } = {},
+    opts: {
+      readonly note?: string;
+      readonly addressedColor?: string;
+      /** Alias from the original script reference. An explicit addressedColor takes precedence. */
+      readonly highlightColor?: string;
+    } = {},
   ): void {
     const ids = typeof markupIds === "string" ? [markupIds] : markupIds;
+    const addressedColor = opts.addressedColor ?? opts.highlightColor;
     for (const itemId of ids) {
       ctx.edit({
         type: "update_sheet_markup",
         itemId,
         status: "addressed",
         ...(opts.note ? { addressedNote: opts.note } : {}),
-        ...(opts.addressedColor ? { addressedColor: opts.addressedColor } : {}),
+        ...(addressedColor ? { addressedColor } : {}),
       });
     }
   },
@@ -870,12 +904,26 @@ export const markups = {
   },
 
   /** Deletes review markups on `sheetRef`, optionally only those matching `status` ("open" | "addressed" | "resolved"). */
-  clear(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus } = {}): void {
-    const sheetId = onWorking(ctx, "markups.clear", (model) => resolveSheet(model, sheetRef).id);
+  clear(ctx: ScriptContext, sheetRef: string, opts: ClearOptions = {}): void {
+    // The kernel treats an omitted statuses list as permission to clear every mark.
+    if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+      throw new ScriptRunError("markups.clear expects an options object. Omit it to clear every markup on the sheet.");
+    }
+    // A Map can have no enumerable keys despite containing a filter. Validate
+    // the script's record across realms and only read the inspected data.
+    const filter = copyPlainData(opts, () => {
+      throw new ScriptRunError("markups.clear expects a plain options record. Omit it to clear every markup on the sheet.");
+    });
+    assertKnownOptions(filter, CLEAR_OPTIONS, "markups.clear");
+    const status = filter.status;
+    if (status !== undefined && !MARKUP_STATUSES.includes(status)) {
+      throw new ScriptRunError(`markups.clear expects status to be one of ${MARKUP_STATUSES.join(", ")}. Omit it to clear every markup on the sheet.`);
+    }
+    const sheetId = onWorking(ctx, "markups.clear", (model) => resolveSheet(ctx, model, sheetRef).id);
     ctx.edit({
       type: "clear_sheet_markups",
       sheetId,
-      ...(opts.status ? { statuses: [opts.status] } : {}),
+      ...(status === undefined ? {} : { statuses: [status] }),
     });
   },
 };

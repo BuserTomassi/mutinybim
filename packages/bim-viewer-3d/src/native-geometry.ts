@@ -7,12 +7,24 @@
  * its floor), and a floor only for a model with no level records.
  */
 import {
+  forEachRingEdge,
+  signedPolygonArea,
   beamDimensions,
+  beamSectionMesh,
+  columnSectionHolePlan,
+  columnSectionPlan,
+  uprightSectionMesh,
+  componentBaseMm,
+  componentHeightMm,
   rectangularBeamPrism,
-  colourNumber,
+  rolledBeamMesh,
   columnVerticalSpan,
   slabTop,
   FITTING_FAMILY_POINT,
+  faceOpeningMesh,
+  isFaceConnection,
+  cutsStraightEnd,
+  drawsLibraryBody,
   fittingBody,
   fittingMesh,
   openSectionTubes,
@@ -20,16 +32,28 @@ import {
   insulationEnvelope,
   nextStoryLevel,
   partGeometryReady,
+  partShapeSources,
+  partModelReady,
+  importedBodiesEpoch,
+  fileShapesLoaded,
   partMaterialMeshes,
+  partDrawnMeshes,
+  partDrawnSkins,
+  partSkinSteps,
+  partModelHasSkins,
+  type PartDrawnSkin,
+  type Steps,
+  partFeatureMeshes,
   partMesh,
+  lyingMesh,
   mountedPositions,
   partToWorld,
+  partVisual,
   placedGeometry,
   placedIntakePrimitives,
   routeJoinFace,
   segmentRings,
   straightPiece,
-  styleOfSystemId,
   drawnWidth,
   sizeHeight,
   sizeWidth,
@@ -37,10 +61,13 @@ import {
   type ElementId,
   type FittingFamilyRow,
   type FittingMesh,
+  type MaterialDef,
   type ModelState,
-  type PartCategory,
   type PartInstance,
+  type PhaseStanding,
+  type PartTypeDefinition,
   type PartTypeElement,
+  type PartDrawnMesh,
   type PartVisualAsset,
   type Partition,
   type Profile,
@@ -50,57 +77,53 @@ import {
   type RunFitting,
   type RunPoint,
   type RunSegment,
-  elementEntries, elementTypeValue, elementsOfKind,
+  elementEntries, elementsOfKind, elementValues,
   levelOf as kernelLevelOf,
-  KNOWN_COMPONENT_CATEGORIES,
   asCeiling,
+  ceilingBody,
+  hostElevation,
   hostSolidBlocks,
-  lineJoinsOf,
-  wallBaseAtMm,
   wallBodyProfile,
   hostVoidsOf,
   kindRowOf,
   activeClassRegistry,
   classSolidsOf,
   hasClassSolids,
+  asElementId,
+  fittingsShowingFinishOf,
+  partMaterial,
+  partOwnMaterial,
   MATERIAL_ID_KEY,
-  materialOf,
+  GROUND_BODY,
   resolveElementFaceMaterials,
-  resolveElementMaterial,
+  resolveElementSurfaceMaterial,
+  elementSurfaces,
+  surfaceGroupOfPart,
+  surfaceGroupOfClassPart,
+  surfaceGroupOfRun,
+  surfaceGroupOfShape,
+  usualRunMaterial,
+  wallExteriorSide,
+  type SurfaceGroup,
+  tessellateSweptDisk,
   type ClassSolidPart,
   type KindSolidShape,
   type Level,
   type Vec2,
+  wholePlates,
+  withModelInForce,
 } from "@permitzip/bim-kernel";
 import { activePackSet, withModelPacks } from "@permitzip/bim-kernel/packs";
 import { kernelToScene, MM, planAngleToSceneYaw, type Vec3Tuple } from "./coords";
 import { buildProfileRunSolids } from "./cable-tray-geometry";
-import { clipHalfPlane2d, prismsSolid, type PrismBlock } from "./prism-mesh";
+import type { PaintSurface } from "./paint-uvs";
+import { clipHalfPlane2d, prismsSolid, type PrismBlock, type TravelRange } from "./prism-mesh";
+import { wallPlateSolid } from "./wall-plate";
 
 export type SolidShape = "box" | "cylinder" | "mesh";
 
 /** Render groups: one material per group, so the scene draws a handful of instanced batches. */
-export type RenderGroup =
-  | "duct"
-  | "duct_fitting"
-  | "terminal"
-  | "equipment"
-  | "pipe"
-  | "electrical"
-  | "sprinkler"
-  | "wall"
-  | "slab"
-  | "structure"
-  | "riser"
-  | "furnishing"
-  /** The outside face of wrapped duct, drawn see-through over the metal. */
-  | "insulation"
-  /** A mounting plane: see-through, and a surface parts are placed on. */
-  | "mounting_plane"
-  /** What fills a host's void by its class body (frames, leaves, sills, louvre blades). */
-  | "filler"
-  /** A class body's `glazing` parts: see-through. */
-  | "glazing";
+export type RenderGroup = SurfaceGroup;
 
 export interface Solid {
   readonly elementId: ElementId;
@@ -125,15 +148,24 @@ export interface Solid {
     readonly uvs?: Float32Array;
     /** Exclusive index limits of closed prisms. Arbitrary meshes (terrain, sheet metal) may be open. */
     readonly prismEnds?: readonly number[];
+    readonly travel?: readonly TravelRange[];
+    /** A rounded body, none of whose creases is an edge to draw a line along. */
+    readonly soft?: true;
   };
   /** 0xRRGGBB: the run's system colour, over the group's (pipe and duct runs on a system). */
   readonly tint?: number;
   /** Registered `kernel.material` id for PBR color, roughness, metalness and procedural texture. */
   readonly materialId?: string;
+  /** The material itself, when a part type brings its own: no registry or model holds it. */
+  readonly finish?: MaterialDef;
+  /** Shape "mesh": the bodies it joins, each as drawn, in the part's frame (`PartMaterialMesh.drawn`), so what is painted on one stays put as its joints move. */
+  readonly drawn?: readonly PaintSurface[];
+  /** The plan turn of the part it belongs to, radians, when its sides are to be named in that part's frame rather than its own. */
+  readonly partYaw?: number;
   /** Optional high-fidelity visual glTF/GLB asset mounted in 3D shaded/realistic modes instead of the fallback solid. */
   readonly visualAsset?: PartVisualAsset;
-  /** Anchor position (scene metres) & plan yaw (radians) for mounting `visualAsset` at the part's true insertion point. */
-  readonly visualAnchor?: { readonly position: Vec3Tuple; readonly yaw: number };
+  /** Anchor position (scene metres), plan yaw (radians) and how the part sits, for mounting `visualAsset` at the part's true insertion point. */
+  readonly visualAnchor?: { readonly position: Vec3Tuple; readonly yaw: number; readonly mount?: PartInstance["mount"] };
 }
 
 export interface ElevationRules {
@@ -194,58 +226,56 @@ function networkGroup(el: { readonly service?: string }, fallback: RenderGroup):
   }
 }
 
-const PART_GROUP: Readonly<Record<PartCategory, RenderGroup>> = {
-  mechanical_equipment: "equipment",
-  air_terminal: "terminal",
-  duct_accessory: "duct_fitting",
-  pipe_accessory: "pipe",
-  plumbing_fixture: "pipe",
-  electrical_equipment: "electrical",
-  electrical_device: "electrical",
-  lighting_fixture: "electrical",
-  generic: "furnishing",
-};
-
 /**
  * A placed part's solids from its type's primitives: boxes and cylinders as
- * they are, extrusions as their bounding box (the renderer draws boxes and
- * cylinders only). Heights are the level's elevation plus the part's offset.
+ * they are, extrusions as their outline pushed up (a mesh). Heights are the
+ * level's elevation plus the part's offset.
  */
 export function partSolids(part: PartInstance, type: PartTypeElement, levelElevationMm: number): Solid[] {
-  const group = PART_GROUP[type.definition.category];
-  // Check Schema-1/Schema-2 feature material names so scripted parts inherit real materials automatically.
-  let featureMaterialId: string | undefined;
-  const defModel = type.definition.model;
-  if (defModel && "features" in defModel && Array.isArray(defModel.features)) {
-    for (const f of defModel.features) {
-      if (f && typeof f === "object" && "material" in f && typeof f.material === "string") {
-        const resolved = materialOf(f.material);
-        if (resolved) {
-          featureMaterialId = resolved.id;
-          break;
-        }
-      }
-    }
-  }
-  const base = { elementId: part.id, version: part.version, group, ...(featureMaterialId ? { materialId: featureMaterialId } : {}) };
+  const group = surfaceGroupOfPart(type.definition.category);
+  // Keep unnamed pieces unpainted so elementSolids can apply the type's finish.
+  const base = { elementId: part.id, version: part.version, group };
   // Until the geometry engine has loaded, a modeled part draws as its features' bounding boxes (below); the session says so and redraws once it is ready.
+  // A part that takes a shape from a file this host hasn't loaded draws nothing (the session says which), never a box.
+  if (partModelReady(type.definition) && !fileShapesLoaded(type.definition.model?.features)) return [];
   const out =
-    type.definition.model && partGeometryReady()
-      ? [...modeledPartSolids(part, type, levelElevationMm, base), ...primitiveSolids(part, placedIntakePrimitives(type, part), levelElevationMm, base)]
-      : primitiveSolids(part, placedGeometry(type, part), levelElevationMm, base);
-  const visualAsset = type.definition.visualAsset;
+    type.definition.model && partModelReady(type.definition)
+      ? [...modeledPartSolids(part, type, levelElevationMm, base), ...primitiveSolids(part, type.definition, placedIntakePrimitives(type, part), levelElevationMm, base)]
+      : primitiveSolids(part, type.definition, placedGeometry(type, part), levelElevationMm, base);
+  const visualAsset = partVisual(type.definition, part);
   if (visualAsset && out.length > 0 && out[0]) {
     const visualAnchor = {
       position: kernelToScene(part.position.x, part.position.y, levelElevationMm + part.offsetMm),
       yaw: (part.rotationDeg * Math.PI) / 180,
+      ...(part.mount ? { mount: part.mount } : {}),
     };
     out[0] = { ...out[0], visualAsset, visualAnchor };
   }
   return out;
 }
 
-/** Boxes and cylinders as they are, extrusions as their bounding box, placed with the part. */
-function primitiveSolids(part: PartInstance, prims: readonly ResolvedPrimitive[], levelElevationMm: number, base: { elementId: ElementId; version: number; group: RenderGroup; materialId?: string }): Solid[] {
+/** Whether a modeled part's own solids can be drawn now: the engine and the files this model has for its shapes have loaded. */
+const drawsNow = (def: PartTypeDefinition, modelId: ModelState["modelId"]) => partModelReady(def) && withModelInForce(modelId, () => fileShapesLoaded(def.model?.features));
+
+/** What every solid of a part starts from; its finish is the body's, when that names one. */
+interface PartSolidBase {
+  readonly elementId: ElementId;
+  readonly version: number;
+  readonly group: RenderGroup;
+  readonly materialId?: string;
+  readonly finish?: MaterialDef;
+  readonly partYaw?: number;
+}
+
+/** The material a body names, as a solid carries it. */
+function bodyFinish(definition: PartTypeDefinition, ref: string | undefined): { readonly materialId?: string; readonly finish?: MaterialDef } {
+  if (!ref) return {};
+  const own = partOwnMaterial(definition, ref);
+  return own ? { materialId: own.id, finish: own } : { materialId: partMaterial(definition, ref)?.id ?? ref };
+}
+
+/** Boxes, cylinders and extrusions as they are, placed with the part. */
+function primitiveSolids(part: PartInstance, definition: PartTypeDefinition, prims: readonly ResolvedPrimitive[], levelElevationMm: number, base: PartSolidBase): Solid[] {
   const yaw = (part.rotationDeg * Math.PI) / 180;
   const at = (lx: number, ly: number, lz: number) => {
     const w = partToWorld(part, { x: lx, y: ly });
@@ -253,8 +283,8 @@ function primitiveSolids(part: PartInstance, prims: readonly ResolvedPrimitive[]
   };
   const out: Solid[] = [];
   for (const prim of prims) {
-    const primMat = prim.material ? (materialOf(prim.material)?.id ?? prim.material) : undefined;
-    const solidBase = primMat ? { ...base, materialId: primMat } : base;
+    const finish = bodyFinish(definition, prim.material);
+    const solidBase = { ...base, ...finish, partYaw: yaw };
     if (prim.kind === "box") {
       const [sx, sy, sz] = prim.size;
       if (sx <= 0 || sy <= 0 || sz <= 0) continue;
@@ -265,21 +295,52 @@ function primitiveSolids(part: PartInstance, prims: readonly ResolvedPrimitive[]
       const center = at(prim.center[0], prim.center[1], prim.center[2]);
       if (prim.axis === "z") out.push({ ...solidBase, shape: "cylinder", center, size: [prim.height * MM, d, d], yaw, vertical: true });
       else out.push({ ...solidBase, shape: "cylinder", center, size: [prim.height * MM, d, d], yaw: prim.axis === "x" ? yaw : yaw + Math.PI / 2 });
+    } else if (prim.kind === "lying_extrusion") {
+      // Stood on its side: its cross-section pushed along the part's x, notches and all (its box if it can't be meshed).
+      const shape = lyingMesh(prim);
+      if (shape.indices.length) out.push(partFrameMeshSolid(shape, part, levelElevationMm, solidBase));
     } else {
-      const xs = prim.profile.map((q) => q.x);
-      const ys = prim.profile.map((q) => q.y);
-      const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-      if (maxX <= minX || maxY <= minY || prim.height <= 0) continue;
-      out.push({
-        ...solidBase,
-        shape: "box",
-        center: at((minX + maxX) / 2, (minY + maxY) / 2, prim.z + prim.height / 2),
-        size: [(maxX - minX) * MM, prim.height * MM, (maxY - minY) * MM],
-        yaw,
-      });
+      // Its outline pushed up, notches and all, as walls are drawn.
+      if (prim.profile.length < 3 || prim.height <= 0) continue;
+      const z0 = levelElevationMm + part.offsetMm + prim.z;
+      const solid = prismsSolid(base.elementId, base.version, base.group, [{ outline: prim.profile.map((q) => partToWorld(part, q)), z0, z1: z0 + prim.height }]);
+      if (solid) out.push({ ...solid, ...(base.materialId ? { materialId: base.materialId } : {}), ...finish, partYaw: yaw });
     }
   }
   return out;
+}
+
+/** A mesh in the part's own frame (mm, already mounted), placed with the part like a modeled part's mesh. */
+function partFrameMeshSolid(
+  local: { readonly positions: ArrayLike<number>; readonly indices: Uint32Array },
+  part: PartInstance,
+  levelElevationMm: number,
+  base: PartSolidBase,
+): Solid {
+  const positions = new Float32Array(local.positions.length);
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < local.positions.length; i += 3) {
+    const x = local.positions[i] ?? 0;
+    const y = local.positions[i + 1] ?? 0;
+    const z = local.positions[i + 2] ?? 0;
+    positions[i] = x * MM;
+    positions[i + 1] = z * MM;
+    positions[i + 2] = -y * MM;
+    [x, y, z].forEach((v, k) => {
+      lo[k] = Math.min(lo[k] ?? v, v);
+      hi[k] = Math.max(hi[k] ?? v, v);
+    });
+  }
+  const span = (k: number) => (Number.isFinite(lo[k]) ? (hi[k] ?? 0) - (lo[k] ?? 0) : 0);
+  return {
+    ...base,
+    shape: "mesh",
+    center: kernelToScene(part.position.x, part.position.y, levelElevationMm + part.offsetMm),
+    size: [span(0) * MM, span(2) * MM, span(1) * MM],
+    yaw: (part.rotationDeg * Math.PI) / 180,
+    mesh: { positions, indices: local.indices },
+  };
 }
 
 interface SceneMesh {
@@ -295,7 +356,8 @@ function localMeshToSceneSolid(
   local: { readonly positions: Float32Array; readonly indices: Uint32Array },
   part: PartInstance,
   levelElevationMm: number,
-  base: { elementId: ElementId; version: number; group: RenderGroup; materialId?: string },
+  base: PartSolidBase,
+  drawn?: readonly PaintSurface[],
 ): Solid {
   const key = part.mount ?? "as_drawn";
   let byMount = sceneMeshes.get(local);
@@ -332,6 +394,7 @@ function localMeshToSceneSolid(
     size: scene.size,
     yaw: (part.rotationDeg * Math.PI) / 180,
     mesh: { positions: scene.positions, indices: scene.indices },
+    ...(drawn ? { drawn } : {}),
   };
 }
 
@@ -340,19 +403,130 @@ function localMeshToSceneSolid(
  * in the part's own frame (mounted, then rotated by `yaw` when drawn), so the
  * buffers are shared by every part of the same size and mount.
  */
-function modeledPartSolids(part: PartInstance, type: PartTypeElement, levelElevationMm: number, base: { elementId: ElementId; version: number; group: RenderGroup; materialId?: string }): Solid[] {
+function modeledPartSolids(part: PartInstance, type: PartTypeElement, levelElevationMm: number, base: PartSolidBase): Solid[] {
   const buckets = partMaterialMeshes(type.definition, part.values, "fine");
   if (buckets.length <= 1) {
     const single = buckets[0];
-    const matId = single?.material ? (materialOf(single.material)?.id ?? single.material) : base.materialId;
     const local = single ? single.mesh : partMesh(type.definition, part.values, "fine");
-    return [localMeshToSceneSolid(local, part, levelElevationMm, matId ? { ...base, materialId: matId } : base)];
+    return [localMeshToSceneSolid(local, part, levelElevationMm, { ...base, ...bodyFinish(type.definition, single?.material) }, single?.drawn)];
   }
-  return buckets.map((bucket) => {
-    const matId = bucket.material ? (materialOf(bucket.material)?.id ?? bucket.material) : base.materialId;
-    return localMeshToSceneSolid(bucket.mesh, part, levelElevationMm, matId ? { ...base, materialId: matId } : base);
+  return buckets.map((bucket) => localMeshToSceneSolid(bucket.mesh, part, levelElevationMm, { ...base, ...bodyFinish(type.definition, bucket.material) }, bucket.drawn));
+}
+
+/** One body of a placed part in one finish, drawn as its joints leave it at 0. */
+export interface PartBodySolid {
+  readonly bodyId: string;
+  /** The one drawn feature this is, when it was asked for feature by feature. */
+  readonly feature?: string;
+  readonly solid: Solid;
+}
+
+/**
+ * A placed part that moves, body by body, in the finishes `elementSolids`
+ * gives it. Its buffers are shared by every part of the same size and mount.
+ * Empty for a part with no bodies and joints, or before the geometry engine
+ * has loaded.
+ */
+export function partBodySolids(part: PartInstance, rules: ElevationRules, model: ModelState): PartBodySolid[] {
+  const type = model.elements[part.typeId];
+  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition, model.modelId)) return [];
+  const floor = floorOf(part, rules, model);
+  const base = { elementId: part.id, version: part.version, group: surfaceGroupOfPart(type.definition.category) };
+  return withModelPacks(model.modelId, () => partDrawnMeshes(type.definition, part.values, "fine").flatMap(({ bodyId, material, mesh, drawn }) => {
+    const solid = localMeshToSceneSolid(mesh, part, floor, { ...base, ...bodyFinish(type.definition, material) }, drawn);
+    return finishedSolids(part, [solid], model).map((finished) => ({ bodyId, solid: finished }));
+  }));
+}
+
+/** A placed part to carry about, whatever its type: body by body when it moves, else in one piece by finish. */
+export function partCarriedSolids(part: PartInstance, rules: ElevationRules, model: ModelState): PartBodySolid[] {
+  const bodies = partBodySolids(part, rules, model);
+  return bodies.length > 0 ? bodies : elementSolids(part, rules, model).map((solid) => ({ bodyId: GROUND_BODY, solid }));
+}
+
+/** Where a placed part's own axes stand: a solid with nothing in it. */
+export function partPlace(part: PartInstance, rules: ElevationRules, model: ModelState): Solid {
+  const nothing = { positions: new Float32Array(), indices: new Uint32Array(), triangleCount: 0, bounds: { min: [0, 0, 0], max: [0, 0, 0] } } as const;
+  return localMeshToSceneSolid(nothing, part, floorOf(part, rules, model), { elementId: part.id, version: part.version, group: "equipment" });
+}
+
+/** A placed part feature by feature, so solids that touch can move apart. Empty for a part no solid model draws. */
+export function partFeatureSolids(part: PartInstance, rules: ElevationRules, model: ModelState): PartBodySolid[] {
+  const type = model.elements[part.typeId];
+  if (part.planned !== undefined || type?.kind !== "part_type" || !type.definition.model || !drawsNow(type.definition, model.modelId)) return [];
+  const floor = floorOf(part, rules, model);
+  const base = { elementId: part.id, version: part.version, group: surfaceGroupOfPart(type.definition.category) };
+  return withModelPacks(model.modelId, () => partFeatureMeshes(type.definition, part.values, "fine").flatMap(({ bodyId, feature, material, mesh, drawn }) => {
+    const solid = localMeshToSceneSolid(mesh, part, floor, { ...base, ...bodyFinish(type.definition, material) }, drawn);
+    return finishedSolids(part, [solid], model).map((finished) => ({ bodyId, feature, solid: finished }));
+  }));
+}
+
+/** One body of a part type in one finish, in the part's own frame (millimetres, Z up), drawn as its joints leave it at 0. */
+export interface PartTypeMesh {
+  readonly bodyId: string;
+  readonly group: RenderGroup;
+  readonly materialId?: string;
+  /** As on `Solid`. */
+  readonly finish?: MaterialDef;
+  readonly mesh: PartDrawnMesh["mesh"];
+}
+
+/** A part type's solids body by body, for a host that draws it where no part stands (its skins: `partTypeSkins`). Empty before the geometry engine or a body's file has loaded. */
+export function partTypeMeshes(definition: PartTypeDefinition, modelId: ModelState["modelId"]): PartTypeMesh[] {
+  if (!definition.model || !drawsNow(definition, modelId)) return [];
+  const group = surfaceGroupOfPart(definition.category);
+  const own = definition.typeValues[MATERIAL_ID_KEY] ?? definition.typeValues.material_id;
+  return withModelPacks(modelId, () => {
+    const drawn = partDrawnMeshes(definition);
+    const still = drawn.length > 0 || partModelHasSkins(definition.model) ? [] : partMaterialMeshes(definition).map((m) => ({ ...m, bodyId: GROUND_BODY }));
+    return [...drawn, ...still].map(({ bodyId, material, mesh }) => {
+      const finish = material ?? (typeof own === "string" && own ? own : undefined);
+      return { bodyId, group, mesh, ...bodyFinish(definition, finish) };
+    });
   });
 }
+
+/** One skin of a part type (a smooth surface that follows several bodies), in the part's own frame (millimetres, Z up), every joint at 0. */
+export interface PartTypeSkin {
+  readonly group: RenderGroup;
+  /** What its vertices' body numbers count in. */
+  readonly bodies: readonly string[];
+  /** The box of the points that follow each body. */
+  readonly boxes: PartDrawnSkin["boxes"];
+  /** Fine, medium, coarse: the same surface with fewer points. */
+  readonly levels: readonly (Omit<PartDrawnSkin["surface"], "parts"> & { readonly parts: readonly { readonly materialId?: string; /** As on `Solid`. */ readonly finish?: MaterialDef; readonly indices: Uint32Array }[] })[];
+}
+
+/** A part type's skins, for a host that moves them. Solids are in `partTypeMeshes`. */
+export function partTypeSkins(definition: PartTypeDefinition, modelId: ModelState["modelId"], values: PartInstance["values"] = {}): PartTypeSkin[] {
+  if (!partModelHasSkins(definition.model) || !drawsNow(definition, modelId)) return [];
+  const group = surfaceGroupOfPart(definition.category);
+  const own = definition.typeValues[MATERIAL_ID_KEY] ?? definition.typeValues.material_id;
+  return withModelPacks(modelId, () => {
+    const levels = SKIN_LEVELS.map((detail) => partDrawnSkins(definition, values, detail));
+    // One shown only at some levels keeps the finest it has at the rest.
+    const byId = new Map(levels.flat().map((s) => [s.id, s]).reverse() as [string, PartDrawnSkin][]);
+    return Array.from(byId.values(), ({ id, bodies, boxes }) => ({
+      group, bodies, boxes,
+      levels: levels.flatMap((skins) => skins.find((s) => s.id === id) ?? []).map(({ surface }) => ({
+        ...surface,
+        parts: surface.parts.map(({ material, indices }) => {
+          const finish = material ?? (typeof own === "string" && own ? own : undefined);
+          return { indices, ...bodyFinish(definition, finish) };
+        }),
+      })),
+    }));
+  });
+}
+
+/** What `partTypeSkins` builds, in small steps: after the last, it finds them built. */
+export function* partTypeSkinSteps(definition: PartTypeDefinition, modelId: ModelState["modelId"], values: PartInstance["values"] = {}): Steps<void> {
+  if (!partModelHasSkins(definition.model) || !drawsNow(definition, modelId)) return;
+  const steps = partSkinSteps(definition, values, SKIN_LEVELS);
+  while (!withModelPacks(modelId, () => steps.next()).done) yield;
+}
+const SKIN_LEVELS = ["fine", "medium", "coarse"] as const;
 
 /** A library fitting as sheet metal: its body triangulated, in scene metres around its insertion point. */
 function fittingMeshSolid(el: RunFitting, elements: ModelState["elements"], levelElevationMm: number, group: RenderGroup): Solid | null {
@@ -411,9 +585,17 @@ function scaleBy(v: RunPoint, k: number): RunPoint {
  */
 export function runSolids(el: RunSegment | RunFitting, levelElevationMm: number, model?: ModelState): Solid[] {
   const base = { elementId: el.id, version: el.version };
-  const group: RenderGroup = el.domain === "duct" ? (el.kind === "run_segment" ? "duct" : "duct_fitting") : el.domain === "conduit" || el.domain === "profile" ? "electrical" : "pipe";
-  // Library fittings, including swept bends, draw their own body.
-  if (el.kind === "run_fitting" && model && el.family !== undefined) {
+  const group = surfaceGroupOfRun(el);
+  if (model && el.kind === "run_fitting" && isFaceConnection(model.elements, el)) return [];
+  if (model && el.kind === "run_segment" && el.branches.length) {
+    const cut = faceOpeningMesh(model.elements, el, { splitCreases: true });
+    if (cut) {
+      const solid = meshSolid(el, cut, el.start, levelElevationMm, group);
+      return solid ? [solid] : [];
+    }
+  }
+  // Includes the source-depth plates and takeoffs on imported runs.
+  if (el.kind === "run_fitting" && model && drawsLibraryBody(el)) {
     const solid = fittingMeshSolid(el, model.elements, levelElevationMm, group);
     if (solid) return [solid];
   }
@@ -424,7 +606,7 @@ export function runSolids(el: RunSegment | RunFitting, levelElevationMm: number,
   if (el.kind === "run_segment") {
     const libraryEnds = model !== undefined && [el.links.start, el.links.end].some((l) => {
       const f = l ? model.elements[l.elementId] : undefined;
-      return f?.kind === "run_fitting" && f.family !== undefined;
+      return f?.kind === "run_fitting" && cutsStraightEnd(f);
     });
     const piece = libraryEnds && model ? straightPiece(model.elements, el) : null;
     if (piece && piece.lengthMm <= 0) return [];
@@ -437,7 +619,7 @@ export function runSolids(el: RunSegment | RunFitting, levelElevationMm: number,
     const len = Math.hypot(planLen, dz);
     if (len === 0) return [];
     if (el.domain === "profile" && el.size.shape === "rect") {
-      const profileSolids = buildProfileRunSolids(el, from, to, levelElevationMm, group, defaultRunMaterialId(el));
+      const profileSolids = buildProfileRunSolids(el, from, to, levelElevationMm, group, usualRunMaterial(el));
       if (profileSolids.length > 0) return profileSolids;
       if (el.size.openWallMm !== undefined) {
         const rings = segmentRings(model?.elements ?? {}, el);
@@ -476,90 +658,37 @@ export function insulationSolids(el: RunSegment | RunFitting, levelElevationMm: 
   if (el.insulation?.kind !== "wrap") return [];
   const tubes = insulationEnvelope(model, el);
   if (tubes.length === 0) return [];
-  const solid = meshSolid(el, fittingMesh({ family: null, tubes, plates: [], faces: {}, takeoffs: {} }), el.kind === "run_segment" ? el.start : el.position, levelElevationMm, "insulation");
+  const cut = el.kind === "run_segment" && el.branches.length && tubes[0]?.rings[0]
+    ? faceOpeningMesh(model.elements, el, { splitCreases: true, profile: tubes[0].rings[0] }) : null;
+  const solid = meshSolid(el, cut ?? fittingMesh({ family: null, tubes, plates: [], faces: {}, takeoffs: {} }), el.kind === "run_segment" ? el.start : el.position, levelElevationMm, "insulation");
   return solid ? [solid] : [];
 }
 
+const NO_MODEL: Pick<ModelState, "elements"> = { elements: {} };
+
 /** An element's solids, read with its model's add-ons in force (`withModelPacks`) when the model is given. */
-export function elementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVATIONS, model?: ModelState): Solid[] {
-  if (!model) return rawElementSolids(el, rules);
-  return withModelPacks(model.modelId, () => {
-    const raw = rawElementSolids(el, rules, model);
-    if (raw.length === 0) return raw;
-    const mat = resolveElementMaterial(model, el);
-    if (!mat) return raw;
-    // Distinguish an explicit instance-level `el.values["material.id"]` override
-    // from default/type materials: when the user explicitly overrides a part, run,
-    // roof, stair, railing, or other element's material on the instance, that
-    // override must take precedence over default feature/run/class materials
-    // (preserving glazing, insulation, and wall/slab per-face splits).
-    const directValues = (el as { readonly values?: Readonly<Record<string, unknown>> }).values;
-    const directRef = directValues?.[MATERIAL_ID_KEY] ?? directValues?.material_id;
-    const hasInstanceOverride =
-      el.kind !== "wall" &&
-      el.kind !== "slab" &&
-      typeof directRef === "string" &&
-      materialOf(directRef) !== null;
-    return raw.map((s) => {
-      if (s.group === "glazing" || s.group === "insulation") return s;
-      if (hasInstanceOverride) {
-        const { tint: _dropSystemTint, ...rest } = s;
-        return { ...rest, materialId: mat.id };
-      }
-      return s.materialId ? s : { ...s, materialId: mat.id };
-    });
+export function elementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVATIONS, model?: ModelState, standing?: PhaseStanding): Solid[] {
+  if (!model) return finishedSolids(el, rawElementSolids(el, rules), NO_MODEL);
+  return withModelPacks(model.modelId, () => finishedSolids(el, rawElementSolids(el, rules, model, standing), model));
+}
+
+/** The surface the kernel gives each solid (`elementSurfaces`), as printed 3D views and exports have it. */
+function finishedSolids(el: BimElement, raw: Solid[], model: Pick<ModelState, "elements">): Solid[] {
+  if (raw.length === 0) return raw;
+  const surfaceOf = elementSurfaces(model, el);
+  return raw.map((s) => {
+    const { materialId, tint, finish } = surfaceOf(s);
+    if (s.materialId === materialId && s.tint === tint) return s;
+    const { materialId: _own, tint: _tint, finish: _finish, ...body } = s;
+    return { ...body, ...(tint !== undefined ? { tint } : {}), ...(materialId ? { materialId } : {}), ...(finish ? { finish } : {}) };
   });
 }
 
-function defaultRunMaterialId(el: RunSegment | RunFitting): string | undefined {
-  let candidate: string | undefined;
-  const vals = "values" in el ? el.values : undefined;
-  if (el.domain === "profile") {
-    const size = el.kind === "run_segment" ? el.size : el.ports[0]?.size;
-    candidate = size?.shape === "rect" && size.openWallMm !== undefined
-      ? "electrical.cable_tray_aluminum"
-      : "electrical.switchgear_ansi61";
-  } else if (el.domain === "conduit") {
-    const size = el.kind === "run_segment" ? el.size : el.ports[0]?.size;
-    const spec = String(vals?.["conduitType"] ?? vals?.["racewayType"] ?? (size?.shape === "conduit" ? size.conduitType : "")).toLowerCase();
-    candidate = spec.includes("pvc")
-      ? "electrical.pvc_conduit"
-      : spec.includes("rmc") || spec.includes("imc") || spec.includes("rigid")
-        ? "electrical.rmc_conduit"
-        : "electrical.emt_conduit";
-  } else if (el.domain === "duct") {
-    const size = el.kind === "run_segment" ? el.size : el.ports[0]?.size;
-    candidate = size?.shape === "round" ? "mechanical.spiral_duct" : "mechanical.galvanized_duct";
-  } else if (el.domain === "pipe") {
-    const matHint = String(vals?.["pipeMaterial"] ?? vals?.["material"] ?? "").toLowerCase();
-    if (matHint.includes("cast") || matHint.includes("ci")) candidate = "plumbing_gas.cast_iron_dwv";
-    else if (matHint.includes("pvc") || matHint.includes("cpvc")) candidate = "plumbing_gas.pvc_white";
-    else if (matHint.includes("pex")) candidate = matHint.includes("hot") || matHint.includes("red") ? "plumbing_gas.pex_red" : "plumbing_gas.pex_blue";
-    else if (matHint.includes("steel") || matHint.includes("gas") || matHint.includes("black")) candidate = "plumbing_gas.black_steel";
-    else candidate = "plumbing_gas.copper_type_l";
-  }
-  return candidate && materialOf(candidate) ? candidate : undefined;
-}
-
-function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVATIONS, model?: ModelState): Solid[] {
+function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVATIONS, model?: ModelState, standing?: PhaseStanding): Solid[] {
   const floor = floorOf(el, rules, model);
   if (el.kind === "run_segment" || el.kind === "run_fitting") {
-    const style = model && el.domain !== "conduit" ? styleOfSystemId(model.elements, el.systemId) : null;
-    const tint = style ? colourNumber(style.colour) : undefined;
-    const runMatId = defaultRunMaterialId(el);
-    const solids = runSolids(el, floor, model).map((s) => ({
-      ...s,
-      ...(tint !== undefined ? { tint } : {}),
-      ...(runMatId && !s.materialId ? { materialId: runMatId } : {}),
-    }));
-    if (model && el.insulation) {
-      const insMatId = el.domain === "duct"
-        ? (materialOf("mechanical.duct_insulation_fsk") ? "mechanical.duct_insulation_fsk" : undefined)
-        : (materialOf("mechanical.pipe_insulation_elastomeric") ? "mechanical.pipe_insulation_elastomeric" : undefined);
-      const ins = insulationSolids(el, floor, model).map((s) => (insMatId && !s.materialId ? { ...s, materialId: insMatId } : s));
-      return [...solids, ...ins];
-    }
-    return solids;
+    const solids = runSolids(el, floor, model);
+    return model && el.insulation ? [...solids, ...insulationSolids(el, floor, model)] : solids;
   }
   if (el.kind === "part") {
     // Not placed yet: it exists (schedules, one-line) but has no location to draw at.
@@ -569,7 +698,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
     return partSolids(el, type, floor);
   }
   // A class with a body (an add-on's filler for the kernel's hosted void, a louvre) draws it, whatever the kind.
-  const byClass = model && hasClassSolids() ? classSolidsOf(el, { elements: model.elements, floorMm: floor }, activeClassRegistry()) : null;
+  const byClass = model && hasClassSolids() ? classSolidsOf(el, { elements: model.elements, floorMm: floor, ...(standing ? { standing } : {}) }, activeClassRegistry()) : null;
   if (byClass) return classBodySolids(el, byClass);
   const base = { elementId: el.id, version: el.version };
   switch (el.kind) {
@@ -651,52 +780,6 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       const dy = el.end.y - el.start.y;
       const len = Math.hypot(dx, dy);
       if (len === 0) return [];
-      // Architectural storefront / curtain wall: 3D dark-bronze mullions, transoms & recessed sky-reflective glazing.
-      const rawWallFn = model ? elementTypeValue(model.elements, el, "architecture.wall_function") : el.values?.["architecture.wall_function"];
-      const wallFn = typeof rawWallFn === "string" ? rawWallFn : undefined;
-      if (wallFn === "CURTAIN") {
-        const ux = dx / len;
-        const uy = dy / len;
-        const nx = -uy;
-        const ny = ux;
-        const pt = (s: number, d: number): Vec2 => ({ x: el.start.x + ux * s + nx * d, y: el.start.y + uy * s + ny * d });
-        const boxBlock = (s0: number, s1: number, d0: number, d1: number, z0: number, z1: number): PrismBlock => ({
-          outline: [pt(s0, d0), pt(s1, d0), pt(s1, d1), pt(s0, d1)],
-          z0,
-          z1,
-        });
-        const halfD = Math.max(el.thickness / 2, 55);
-        const mulW = 55;
-        const h = el.height;
-        const zBot = floor + wallBaseAtMm(el, len / 2);
-        const zTop = zBot + h;
-        const frameBlocks: PrismBlock[] = [
-          // Bottom sill track & top head track
-          boxBlock(0, len, -halfD, halfD, zBot, zBot + 70),
-          boxBlock(0, len, -halfD, halfD, zTop - 70, zTop),
-        ];
-        // Horizontal transom rail at 2400 mm (8'-0") when wall is tall enough
-        if (h > 2700) {
-          frameBlocks.push(boxBlock(0, len, -halfD, halfD, zBot + 2400 - 30, zBot + 2400 + 30));
-        }
-        // Rhythmic vertical mullions every ~1200 mm (4'-0")
-        const bays = Math.max(1, Math.round(len / 1200));
-        for (let k = 0; k <= bays; k++) {
-          const s = (len * k) / bays;
-          const s0 = Math.max(0, s - mulW / 2);
-          const s1 = Math.min(len, s + mulW / 2);
-          frameBlocks.push(boxBlock(s0, s1, -halfD, halfD, zBot, zTop));
-        }
-        const out: Solid[] = [];
-        const rawMulMat = model ? elementTypeValue(model.elements, el, "architecture.mullion_material") : el.values?.["architecture.mullion_material"];
-        const mullionMat = typeof rawMulMat === "string" ? rawMulMat : "architecture.bronze_mullion";
-        const frameSolid = prismsSolid(el.id, el.version, "filler", frameBlocks);
-        if (frameSolid) out.push({ ...frameSolid, materialId: mullionMat });
-        // Recessed continuous glazing pane inside the bronze mullion grid
-        const glassSolid = prismsSolid(el.id, el.version, "glazing", [boxBlock(mulW / 2, len - mulW / 2, -9, 9, zBot + 70, zTop - 70)]);
-        if (glassSolid) out.push(glassSolid);
-        return out;
-      }
       // A wall something joins or is hosted in is the kernel's body, the one sections draw: its ends joined
       // (clean corners, no overlap) and cut round its doors and windows. The viewer batches those per level.
       // A wall nothing joins or cuts stays an instanced box, so a large model draws in few batches.
@@ -709,9 +792,8 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           const inset = Math.max(el.thickness / 2 + 5, 50);
           const mx = (el.start.x + el.end.x) / 2;
           const my = (el.start.y + el.end.y) / 2;
-          const allSlabs = getInteriorFootprintIndex(model, rules).allSlabs;
-          for (let si = 0; si < allSlabs.length; si++) {
-            const slab = allSlabs[si]!;
+          const allSlabs = getOverheadIndex(model, rules).allSlabs;
+          for (const slab of allSlabs) {
             if (Math.abs(slab.floor - nextZ) > 50) continue;
             // Strictly interior wall (both endpoints & midpoint inset inside slab footprint) stops at slab underside.
             if (mx > slab.minX + inset && mx < slab.maxX - inset && my > slab.minY + inset && my < slab.maxY - inset) {
@@ -721,54 +803,29 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           }
         }
       }
-      // A wall whose top or base follows a surface is drawn from its body profile (sloped under a pitched roof).
-      const blocks = model ? hostSolidBlocks(model.elements, el, effectiveHeight, profile) : null;
       const faces = model ? resolveElementFaceMaterials(model, el) : null;
       const splitWallFaces = Boolean(faces?.exterior && faces?.interior && faces.exterior.id !== faces.interior.id);
       const singleWallMatId = faces?.exterior?.id ?? faces?.interior?.id ?? faces?.primary?.id;
-      if (blocks) {
-        // A constant-depth elevation can be meshed in one pass. This keeps
-        // hidden station faces from bleeding through around small bores.
-        if (model && !profile?.length && blocks.some((b) => b.tilt0 || b.tilt1)) {
-          const joins = lineJoinsOf(model.elements, el.id)?.faces;
-          if (joins && joins.startLeft === joins.startRight && joins.endLeft === joins.endRight) {
-            const holes = hostVoidsOf(model.elements, el.id).map((v) => v.profile);
-            const a = joins.startLeft, b = joins.endLeft;
-            if (holes.every((ring) => ring.every(p => p.x > a && p.x < b && p.y > 0 && p.y < effectiveHeight))) {
-              const outline = [{ x: a, y: 0 }, { x: b, y: 0 }, { x: b, y: effectiveHeight }, { x: a, y: effectiveHeight }];
-              const half = el.thickness / 2;
-              const ux = dx / len, uy = dy / len;
-              const wallLayer = (z0: number, z1: number): Solid | null => {
-                const solid = prismsSolid(el.id, el.version, "wall", [{ outline, holes, z0, z1 }]);
-                if (!solid?.mesh) return null;
-                // Local plan X is station, Y is elevation, and Z points to the right.
-                const [station, depth, down] = solid.center;
-                const center: Vec3Tuple = [el.start.x * MM + ux * station + uy * depth,
-                  floor * MM - down, -el.start.y * MM - uy * station + ux * depth];
-                const points = solid.mesh.positions;
-                for (let i = 0; i < points.length; i += 3) {
-                  const x = points[i]!, y = points[i+1]!, z = points[i+2]!;
-                  points[i] = ux * x + uy * y;
-                  points[i+1] = -z;
-                  points[i+2] = -uy * x + ux * y;
-                }
-                const [width, thickness, height] = solid.size;
-                return { ...solid, center, size: [Math.abs(ux)*width + Math.abs(uy)*thickness, height, Math.abs(uy)*width + Math.abs(ux)*thickness] };
-              };
-              if (splitWallFaces && faces?.exterior && faces?.interior) {
-                const left = wallLayer(-half, 0), right = wallLayer(0, half);
-                const exteriorLeft = wallExteriorSideSign(model, el, floor, rules) === 1;
-                if (left && right) return [
-                  { ...left, materialId: exteriorLeft ? faces.exterior.id : faces.interior.id },
-                  { ...right, materialId: exteriorLeft ? faces.interior.id : faces.exterior.id },
-                ];
-              } else {
-                const whole = wallLayer(-half, half);
-                if (whole) return [whole];
-              }
-            }
-          }
+      // A cut wall is one body with holes in it. Its blocks would leave their sides inside the wall where they touch.
+      // One whose top or base follows a surface is drawn from its body profile (sloped under a pitched roof).
+      const elevation = model ? hostElevation(model.elements, el, effectiveHeight, profile, standing) : null;
+      if (model && elevation) {
+        const half = elevation.joins.widthMm / 2;
+        const plate = (d0: number, d1: number) => wallPlateSolid(el.id, el.version, elevation, floor, d0, d1);
+        if (splitWallFaces && faces?.exterior && faces?.interior) {
+          const right = plate(-half, 0), left = plate(0, half);
+          const [exterior, interior] = wallExteriorSide(model, el) === "left" ? [left, right] : [right, left];
+          if (exterior && interior) return [
+            { ...exterior, materialId: faces.exterior.id },
+            { ...interior, materialId: faces.interior.id },
+          ];
+        } else {
+          const whole = plate(-half, half);
+          if (whole) return [{ ...whole, ...(singleWallMatId ? { materialId: singleWallMatId } : {}) }];
         }
+      }
+      const blocks = model ? hostSolidBlocks(model.elements, el, effectiveHeight, profile, standing) : null;
+      if (blocks) {
         const prismBlocks: PrismBlock[] = blocks.map((b) => ({
           outline: b.outline,
           z0: floor + b.z0,
@@ -777,7 +834,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           ...(b.tilt1 ? { tilt1: b.tilt1 } : {}),
         }));
         if (splitWallFaces && faces?.exterior && faces?.interior && model) {
-          const extSign = wallExteriorSideSign(model, el, floor, rules);
+          const extSign = wallExteriorSide(model, el) === "left" ? 1 : -1;
           const ux = dx / len;
           const uy = dy / len;
           // Left normal is (-uy, ux); `extSign = +1` means left side is exterior, `-1` means right side is exterior.
@@ -789,8 +846,8 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
           for (const blk of prismBlocks) {
             const extPoly = clipHalfPlane2d(blk.outline, distance);
             const intPoly = clipHalfPlane2d(blk.outline, (p) => -distance(p));
-            if (extPoly.length >= 3 && polyArea2(extPoly) > 10) extBlocks.push({ ...blk, outline: extPoly });
-            if (intPoly.length >= 3 && polyArea2(intPoly) > 10) intBlocks.push({ ...blk, outline: intPoly });
+            if (extPoly.length >= 3 && Math.abs(signedPolygonArea(extPoly)) > 10) extBlocks.push({ ...blk, outline: extPoly });
+            if (intPoly.length >= 3 && Math.abs(signedPolygonArea(intPoly)) > 10) intBlocks.push({ ...blk, outline: intPoly });
           }
           const out: Solid[] = [];
           const extSolid = extBlocks.length > 0 ? prismsSolid(el.id, el.version, "wall", extBlocks) : null;
@@ -803,7 +860,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
         return solid ? [{ ...solid, ...(singleWallMatId ? { materialId: singleWallMatId } : {}) }] : [];
       }
       if (splitWallFaces && faces?.exterior && faces?.interior && model) {
-        const extSign = wallExteriorSideSign(model, el, floor, rules);
+        const extSign = wallExteriorSide(model, el) === "left" ? 1 : -1;
         const ux = dx / len;
         const uy = dy / len;
         const nx = -uy * extSign;
@@ -963,6 +1020,11 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
         }
       }
       const rotDeg = el.placement?.kind === "point" ? el.placement.rotationDeg : 0;
+      // A column with its own section (an imported I or H) is that outline over the same span; picked by its box.
+      const ownPlan = columnSectionPlan(el);
+      const ownMesh = ownPlan && uprightSectionMesh(ownPlan, baseZ, baseZ + colH, columnSectionHolePlan(el));
+      const ownSolid = ownMesh && kindShapeSolids(el, { form: "mesh", ...ownMesh, category: "structure", role: "architecture" }, "structure")[0];
+      if (ownSolid) return [{ ...ownSolid, planFootprint: { halfLength: (el.size.x / 2) * MM, halfWidth: (el.size.y / 2) * MM, yaw: ((rotDeg ?? 0) * Math.PI) / 180 } }];
       return [
         {
           ...base,
@@ -982,6 +1044,23 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       const { widthMm: width, depthMm: depth } = beamDimensions(model?.elements ?? {}, el);
       const p = el.placement?.kind === "line" ? el.placement : null;
       const yaw = planAngleToSceneYaw(dx, dy);
+      // A beam with its own section (an imported I, L or angle) is that outline swept along its line; picked by its box.
+      const ownMesh = beamSectionMesh(el, floor);
+      const ownSolid = ownMesh && kindShapeSolids(el, { form: "mesh", ...ownMesh, category: "structure", role: "architecture" }, "structure")[0];
+      if (ownSolid) return [{ ...ownSolid, planFootprint: { halfLength: (planLen / 2) * MM, halfWidth: (width / 2) * MM, yaw } }];
+      const rolled = rolledBeamMesh(el, { elements: model?.elements ?? {}, floorMm: floor });
+      if (rolled) {
+        const solid = kindMeshSolid(el, rolled, "structure");
+        if (!solid) return [];
+        // Pick around the mesh centre. A sloping axis can move the corners
+        // beyond the nominal ends as well as beyond the original width.
+        const ring = rolled.convex[0].r0;
+        const span = (x: number, y: number) => {
+          const offsets = ring.map(q => ((q.x - el.start.x) * x + (q.y - el.start.y) * y) / planLen);
+          return Math.max(...offsets) - Math.min(...offsets);
+        };
+        return [{ ...solid, planFootprint: { halfLength: (planLen + span(dx, dy)) * MM / 2, halfWidth: span(-dy, dx) * MM / 2, yaw } }];
+      }
       if (p && Math.abs(p.endOffsetMm - p.startOffsetMm) > 1e-6) {
         // Pitching a box would rotate the end faces and change the vertical depth.
         const block = rectangularBeamPrism(el, { elements: model?.elements ?? {}, floorMm: floor });
@@ -1021,9 +1100,9 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
       ];
     }
     case "component": {
-      const height = componentHeightMm(el.category);
+      const height = componentHeightMm(el);
       if (height === null) return [];
-      const z = el.category === "ceiling" ? rules.ceilingAboveFloorMm : el.category === "floor_finish" ? 0 : height / 2;
+      const z = el.category === "ceiling" ? rules.ceilingAboveFloorMm : el.category === "floor_finish" ? 0 : componentBaseMm(el) + height / 2;
       return [
         {
           ...base,
@@ -1051,25 +1130,25 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
     case "ceiling": {
       const c = asCeiling(el);
       const level = c ? model?.elements[c.levelId] : undefined;
-      if (!c) return [];
       const baseZ = level?.kind === "level" ? level.elevationMm : floor;
-      const z = baseZ + c.heightMm;
-      const blocks: PrismBlock[] = [{ outline: c.outline, holes: c.holes ?? [], z0: z, z1: z + CEILING_THICKNESS_MM }];
+      // The kernel's one body, as sections and the mesh export have it: up from its underside, along its slope, less its holes.
+      const body = c ? ceilingBody(c, baseZ) : null;
+      if (!c || !body) return [];
+      const tilt = body.tilt;
+      const blocks: PrismBlock[] = [{ outline: body.outline, holes: body.holes, z0: body.z0, z1: body.z1, ...(tilt ? { tilt0: tilt, tilt1: tilt } : {}) }];
       // Architectural soffit ceiling (`form: "soffit"`): close the drop edge vertically up to the underside of structure above.
-      if (c.form === "soffit" && c.outline.length >= 3) {
+      if (c.form === "soffit") {
         const nextLevelZ = nextLevelAboveMm(model, baseZ) ?? baseZ + rules.floorToFloorMm;
         const cx = c.outline.reduce((s, p) => s + p.x, 0) / c.outline.length;
         const cy = c.outline.reduce((s, p) => s + p.y, 0) / c.outline.length;
         const undersideZ = overheadSlabUndersideMm(model, rules, cx, cy, nextLevelZ);
-        const skirtTop = Math.max(z + CEILING_THICKNESS_MM, undersideZ);
+        const skirtTop = Math.max(body.z1, undersideZ);
         const skirtThick = 75;
-        for (let i = 0; i < c.outline.length; i++) {
-          const a = c.outline[i]!;
-          const b = c.outline[(i + 1) % c.outline.length]!;
+        forEachRingEdge(c.outline, (a, b) => {
           const dx = b.x - a.x;
           const dy = b.y - a.y;
           const len = Math.hypot(dx, dy);
-          if (len < 10) continue;
+          if (len < 10) return;
           const nx = (-dy / len) * (skirtThick / 2);
           const ny = (dx / len) * (skirtThick / 2);
           blocks.push({
@@ -1079,25 +1158,37 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
               { x: b.x - nx, y: b.y - ny },
               { x: a.x - nx, y: a.y - ny },
             ],
-            z0: z,
+            z0: body.z0,
             z1: skirtTop,
+            ...(tilt ? { tilt0: tilt } : {}),
           });
-        }
+        });
       }
       const solid = prismsSolid(el.id, el.version, "slab", blocks);
       return solid ? [solid] : [];
     }
     default: {
       // An add-on kind with a body (a stair, a roof, another firm's kind) draws the body its row gives.
-      const face = model ? kindRowOf(el.kind)?.solid : undefined;
-      const shape = face && model ? face(el, { elements: model.elements, floorMm: floor }) : null;
+      const kind = model ? kindRowOf(el.kind) : undefined;
+      const ctx = model ? { elements: model.elements, floorMm: floor, ...(standing ? { standing } : {}) } : null;
+      const shape = ctx ? kind?.solid?.(el, ctx) : null;
       if (!shape) return [];
-      if (String(el.kind) !== "architecture.stair" || !model || shape.form !== "prisms") return kindShapeSolids(el, shape);
+      if (kind?.surfaceQuery) return kindShapeSolids(el, shape, "ground");
+      if (!ctx || String(el.kind) !== "architecture.stair" || shape.form !== "prisms") return kindShapeSolids(el, shape);
+      const supplement = kind?.displaySupplement?.(el, ctx);
+      if (supplement?.form !== "prisms") return kindShapeSolids(el, shape);
 
-      const details = stairDetails(el, floor, model);
-      if (!details) return kindShapeSolids(el, shape);
-      const solids = kindShapeSolids(el, { ...shape, blocks: [...shape.blocks, ...details.topRisers] });
-      if (solids.length && details.rails) solids.push(details.rails);
+      // Use the same accessory prisms as Moves. The pack identifies which
+      // pieces share the stair finish without changing the interchange body.
+      const body = [...shape.blocks];
+      const guards: PrismBlock[] = [];
+      for (const block of supplement.blocks) {
+        if (block.finishRole === "body") body.push(block);
+        else guards.push(block);
+      }
+      const solids = kindShapeSolids(el, { ...shape, blocks: body });
+      const rails = prismsSolid(el.id, el.version, "filler", guards);
+      if (solids.length && rails) solids.push({ ...rails, materialId: "architecture.bronze_mullion" });
       return solids;
     }
   }
@@ -1106,7 +1197,7 @@ function rawElementSolids(el: BimElement, rules: ElevationRules = DEFAULT_ELEVAT
 /** Find the elevation of the lowest building story strictly above `zMm` (skipping non-story datums like ceiling levels unless no story exists above), or null. */
 function nextLevelAboveMm(model: ModelState | undefined, zMm: number, rules: ElevationRules = DEFAULT_ELEVATIONS): number | null {
   if (!model) return null;
-  const levels = getInteriorFootprintIndex(model, rules).levels;
+  const levels = getOverheadIndex(model, rules).levels;
   return nextStoryLevel(levels, zMm)?.elevationMm ?? null;
 }
 
@@ -1114,44 +1205,14 @@ function nextLevelAboveMm(model: ModelState | undefined, zMm: number, rules: Ele
 function overheadSlabUndersideMm(model: ModelState | undefined, rules: ElevationRules, x: number, y: number, topLevelZ: number): number {
   if (!model) return topLevelZ;
   let underside = topLevelZ;
-  const allSlabs = getInteriorFootprintIndex(model, rules).allSlabs;
-  for (let i = 0; i < allSlabs.length; i++) {
-    const slab = allSlabs[i]!;
+  const allSlabs = getOverheadIndex(model, rules).allSlabs;
+  for (const slab of allSlabs) {
     if (Math.abs(slab.floor - topLevelZ) > 50) continue;
     if (x >= slab.minX && x <= slab.maxX && y >= slab.minY && y <= slab.maxY) {
       underside = Math.min(underside, topLevelZ - slab.thickness);
     }
   }
   return underside;
-}
-
-/** Ray-casting 2D point-in-polygon check. */
-function pointInPolygon2d(x: number, y: number, poly: readonly Vec2[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i]!.x;
-    const yi = poly[i]!.y;
-    const xj = poly[j]!.x;
-    const yj = poly[j]!.y;
-    const hit = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
-    if (hit) inside = !inside;
-  }
-  return inside;
-}
-
-/**
- * Determine which side of a wall is exterior: `+1` = left normal `(-uy, ux)`, `-1` = right normal `(uy, -ux)`.
- * Honors explicit `material.exterior_side` (`"left"` / `"right"`), otherwise tests points 300 mm off
- * either side against same-level rooms, spaces, and building slabs so exterior cladding always faces out
- * regardless of wall draw direction.
- */
-interface IndexedFootprint {
-  readonly floor: number;
-  readonly minX: number;
-  readonly maxX: number;
-  readonly minY: number;
-  readonly maxY: number;
-  readonly outline: readonly Vec2[];
 }
 
 interface IndexedSlab {
@@ -1163,343 +1224,32 @@ interface IndexedSlab {
   readonly maxY: number;
 }
 
-interface InteriorFootprintIndex {
+/** The storeys and floor slabs overhead, read once per model. */
+interface OverheadIndex {
   readonly rules: ElevationRules;
   readonly levels: readonly Level[];
   readonly allSlabs: readonly IndexedSlab[];
-  readonly rooms: Map<string, IndexedFootprint[]>;
-  readonly spaces: Map<string, IndexedFootprint[]>;
-  readonly slabs: Map<string, IndexedFootprint[]>;
 }
 
-const FOOTPRINT_CELL_MM = 8000;
-const interiorIndexCache = new WeakMap<ModelState["elements"], InteriorFootprintIndex>();
+const overheadIndexCache = new WeakMap<ModelState["elements"], OverheadIndex>();
 
-function footprintCellKey(cx: number, cy: number): string {
-  return `${cx},${cy}`;
-}
-
-function insertFootprint(grid: Map<string, IndexedFootprint[]>, floor: number, outline: readonly Vec2[]): IndexedFootprint | null {
-  if (outline.length < 3) return null;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < outline.length; i++) {
-    const p = outline[i]!;
-    if (p.x < minX) minX = p.x;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
-  }
-  if (!Number.isFinite(minX)) return null;
-  const entry: IndexedFootprint = { floor, minX, maxX, minY, maxY, outline };
-  const cx0 = Math.floor(minX / FOOTPRINT_CELL_MM);
-  const cx1 = Math.floor(maxX / FOOTPRINT_CELL_MM);
-  const cy0 = Math.floor(minY / FOOTPRINT_CELL_MM);
-  const cy1 = Math.floor(maxY / FOOTPRINT_CELL_MM);
-  for (let cx = cx0; cx <= cx1; cx++) {
-    for (let cy = cy0; cy <= cy1; cy++) {
-      const k = footprintCellKey(cx, cy);
-      let bucket = grid.get(k);
-      if (!bucket) {
-        bucket = [];
-        grid.set(k, bucket);
-      }
-      bucket.push(entry);
-    }
-  }
-  return entry;
-}
-
-function getInteriorFootprintIndex(model: ModelState, rules: ElevationRules): InteriorFootprintIndex {
-  const cached = interiorIndexCache.get(model.elements);
+function getOverheadIndex(model: ModelState, rules: ElevationRules): OverheadIndex {
+  const cached = overheadIndexCache.get(model.elements);
   if (cached && cached.rules === rules) return cached;
-  const levels: Level[] = [];
-  for (const el of elementsOfKind(model.elements, "level")) {
-    levels.push(el);
-  }
   const allSlabs: IndexedSlab[] = [];
-  const rooms = new Map<string, IndexedFootprint[]>();
-  const spaces = new Map<string, IndexedFootprint[]>();
-  const slabs = new Map<string, IndexedFootprint[]>();
-  for (const el of elementsOfKind(model.elements, "room")) {
-    if (el.outline.length >= 3) insertFootprint(rooms, floorOf(el, rules, model), el.outline);
-  }
-  for (const el of elementsOfKind(model.elements, "space")) {
-    const outline = el.bounds.kind === "outline" || el.bounds.kind === "bounded" ? el.bounds.outline : null;
-    if (outline && outline.length >= 3) insertFootprint(spaces, floorOf(el, rules, model), outline);
-  }
   for (const el of elementsOfKind(model.elements, "slab")) {
-    if (el.outline.length >= 3) {
-      const floor = floorOf(el, rules, model);
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (let i = 0; i < el.outline.length; i++) {
-        const p = el.outline[i]!;
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-      if (Number.isFinite(minX)) {
-        allSlabs.push({ floor, thickness: el.thickness, minX, maxX, minY, maxY });
-      }
-      if (el.partition?.discipline !== "civil") {
-        insertFootprint(slabs, floor, el.outline);
-      }
-    }
+    if (el.outline.length < 3) continue;
+    const xs = el.outline.map((p) => p.x);
+    const ys = el.outline.map((p) => p.y);
+    const box = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+    if (Number.isFinite(box.minX)) allSlabs.push({ floor: floorOf(el, rules, model), thickness: el.thickness, ...box });
   }
-  const index: InteriorFootprintIndex = { rules, levels, allSlabs, rooms, spaces, slabs };
-  interiorIndexCache.set(model.elements, index);
+  const index: OverheadIndex = { rules, levels: elementsOfKind(model.elements, "level"), allSlabs };
+  overheadIndexCache.set(model.elements, index);
   return index;
 }
 
-function pointInsideIndexed(
-  grid: Map<string, IndexedFootprint[]>,
-  px: number,
-  py: number,
-  floor: number,
-  floorTol: number,
-): boolean {
-  const bucket = grid.get(footprintCellKey(Math.floor(px / FOOTPRINT_CELL_MM), Math.floor(py / FOOTPRINT_CELL_MM)));
-  if (!bucket) return false;
-  for (let i = 0; i < bucket.length; i++) {
-    const f = bucket[i]!;
-    if (Math.abs(f.floor - floor) > floorTol) continue;
-    if (px < f.minX || px > f.maxX || py < f.minY || py > f.maxY) continue;
-    if (pointInPolygon2d(px, py, f.outline)) return true;
-  }
-  return false;
-}
-
-function wallExteriorSideSign(
-  model: ModelState,
-  el: Extract<BimElement, { readonly kind: "wall" }>,
-  floor: number,
-  rules: ElevationRules,
-): 1 | -1 {
-  const explicit = el.values?.["material.exterior_side"];
-  if (explicit === "left") return 1;
-  if (explicit === "right") return -1;
-  const dx = el.end.x - el.start.x;
-  const dy = el.end.y - el.start.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 1e-3) return -1;
-  const nx = -dy / len;
-  const ny = dx / len;
-  const mx = (el.start.x + el.end.x) / 2;
-  const my = (el.start.y + el.end.y) / 2;
-  const probe = Math.max(el.thickness * 0.75, 300);
-  const lx = mx + nx * probe;
-  const ly = my + ny * probe;
-  const rx = mx - nx * probe;
-  const ry = my - ny * probe;
-
-  const index = getInteriorFootprintIndex(model, rules);
-  const checks: ReadonlyArray<readonly [Map<string, IndexedFootprint[]>, number]> = [
-    [index.rooms, 150],
-    [index.spaces, 150],
-    [index.slabs, 200],
-  ];
-  for (let i = 0; i < checks.length; i++) {
-    const [grid, tol] = checks[i]!;
-    const leftInside = pointInsideIndexed(grid, lx, ly, floor, tol);
-    const rightInside = pointInsideIndexed(grid, rx, ry, floor, tol);
-    if (leftInside !== rightInside) return leftInside ? -1 : 1;
-  }
-  return -1;
-}
-
-function polyArea2(poly: readonly Vec2[]): number {
-  let s = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const a = poly[i]!;
-    const b = poly[(i + 1) % poly.length]!;
-    s += a.x * b.y - b.x * a.y;
-  }
-  return Math.abs(s) / 2;
-}
-
-/** Viewer-only details. Each flight's top riser shares the stair finish, while the rails and posts share a separate mesh. */
-function stairDetails(el: BimElement, floor: number, model: ModelState): { topRisers: PrismBlock[]; rails: Solid | null } | null {
-  const r = el as unknown as {
-    readonly start?: Vec2;
-    readonly end?: Vec2;
-    readonly widthMm?: number;
-    readonly levelId?: string;
-    readonly topLevelId?: string;
-    readonly risers?: number;
-    readonly flight1Risers?: number;
-    readonly form?: string;
-    readonly turn?: string;
-    readonly landingDepthMm?: number;
-    readonly wellGapMm?: number;
-    readonly values?: Readonly<Record<string, unknown>>;
-  };
-  if (!r.start || !r.end || typeof r.widthMm !== "number") return null;
-  const dx = r.end.x - r.start.x;
-  const dy = r.end.y - r.start.y;
-  const dist = Math.hypot(dx, dy);
-  if (dist < 100) return null;
-  const baseLvl = typeof r.levelId === "string" ? model.elements[r.levelId] : undefined;
-  const z0 = baseLvl?.kind === "level" ? baseLvl.elevationMm : floor;
-  const topLvl = typeof r.topLevelId === "string" ? model.elements[r.topLevelId] : undefined;
-  const zTop = topLvl?.kind === "level" ? topLvl.elevationMm : nextLevelAboveMm(model, z0);
-  if (zTop === null || zTop <= z0) return null;
-
-  const rise = zTop - z0;
-  const w = r.widthMm;
-  const halfW = w / 2;
-  const u: Vec2 = { x: dx / dist, y: dy / dist };
-  const nL: Vec2 = { x: -u.y, y: u.x };
-  const rawForm = (typeof r.values?.["architecture.stair_form"] === "string" ? String(r.values["architecture.stair_form"]) : typeof r.form === "string" ? r.form : "straight").toLowerCase();
-  const rawTurn = (typeof r.values?.["architecture.stair_turn"] === "string" ? String(r.values["architecture.stair_turn"]) : typeof r.turn === "string" ? r.turn : "right").toLowerCase();
-  const landingDepthMm = typeof r.values?.["architecture.landing_depth_mm"] === "number" ? Number(r.values["architecture.landing_depth_mm"]) : typeof r.landingDepthMm === "number" ? r.landingDepthMm : undefined;
-  const wellGapMm = typeof r.values?.["architecture.well_gap_mm"] === "number" ? Number(r.values["architecture.well_gap_mm"]) : typeof r.wellGapMm === "number" ? r.wellGapMm : 150;
-  const turnSign = rawTurn === "left" ? 1 : -1;
-  const nT: Vec2 = { x: nL.x * turnSign, y: nL.y * turnSign };
-  const add = (p: Vec2, v: Vec2, k = 1): Vec2 => ({ x: p.x + v.x * k, y: p.y + v.y * k });
-
-  const rawRisers = typeof r.values?.["architecture.risers"] === "number" ? r.values["architecture.risers"] : r.risers;
-  const risers = typeof rawRisers === "number" && rawRisers >= 2 ? Math.round(rawRisers) : Math.max(2, Math.ceil(rise / 178));
-  const rawFlight1 = typeof r.values?.["architecture.flight1_risers"] === "number" ? r.values["architecture.flight1_risers"] : r.flight1Risers;
-  const flight1Risers = typeof rawFlight1 === "number" && rawFlight1 >= 2 ? Math.round(rawFlight1) : undefined;
-  const flights: Array<{ start: Vec2; u: Vec2; n: Vec2; run: number; z0: number; z1: number }> = [];
-  const railEdges: Array<{ a: Vec2; b: Vec2; z: number }> = [];
-
-  if (rawForm === "straight" && !(landingDepthMm && landingDepthMm > 0)) {
-    flights.push({ start: r.start, u, n: nL, run: dist, z0, z1: zTop });
-  } else {
-    const defaultR1 = Math.max(2, Math.ceil(risers / 2));
-    const r1 = flight1Risers !== undefined && risers >= 4 ? Math.min(risers - 2, Math.max(2, flight1Risers)) : defaultR1;
-    const r2 = Math.max(2, risers - r1);
-    const t1 = Math.max(1, r1 - 1);
-    const t2 = Math.max(1, r2 - 1);
-    const riserMm = rise / (r1 + r2);
-    const zMid = z0 + r1 * riserMm;
-    const landingD = Math.max(landingDepthMm ?? Math.max(w, 1120), w);
-    if (rawForm === "straight") {
-      const treadMm = Math.max(280, (Math.max(dist, (t1 + t2) * 280 + landingD) - landingD) / (t1 + t2));
-      const run1 = t1 * treadMm;
-      const run2 = t2 * treadMm;
-      const f1End = add(r.start, u, run1);
-      const f2Start = add(f1End, u, landingD);
-      flights.push({ start: r.start, u, n: nL, run: run1, z0, z1: zMid });
-      flights.push({ start: f2Start, u, n: nL, run: run2, z0: zMid, z1: zTop });
-      railEdges.push({ a: add(f1End, nL, halfW), b: add(f2Start, nL, halfW), z: zMid });
-      railEdges.push({ a: add(f1End, nL, -halfW), b: add(f2Start, nL, -halfW), z: zMid });
-    } else if (rawForm === "l_shape") {
-      const treadMm = Math.max(280, Math.min(330, dist / t1));
-      const run1 = t1 * treadMm;
-      const run2 = t2 * treadMm;
-      const f1End = add(r.start, u, run1);
-      const cA = add(f1End, nT, -halfW);
-      const cB = add(f1End, nT, halfW);
-      const cC = add(cB, u, landingD);
-      const cD = add(cA, u, landingD);
-      const u2 = nT;
-      const n2: Vec2 = { x: -u2.y, y: u2.x };
-      const f2Start = add(add(f1End, u, landingD / 2), nT, halfW);
-      flights.push({ start: r.start, u, n: nL, run: run1, z0, z1: zMid });
-      flights.push({ start: f2Start, u: u2, n: n2, run: run2, z0: zMid, z1: zTop });
-      railEdges.push({ a: cC, b: cD, z: zMid }, { a: cD, b: cA, z: zMid });
-    } else {
-      // u_shape 180° switchback
-      const treadMm = Math.max(280, Math.min(330, dist / t1));
-      const run1 = t1 * treadMm;
-      const run2 = t2 * treadMm;
-      const f1End = add(r.start, u, run1);
-      const wellGap = Math.max(0, wellGapMm);
-      const cA = add(f1End, nT, -halfW);
-      const cB = add(f1End, nT, halfW + wellGap + w);
-      const cC = add(cB, u, landingD);
-      const cD = add(cA, u, landingD);
-      const u2: Vec2 = { x: -u.x, y: -u.y };
-      const n2: Vec2 = { x: -u2.y, y: u2.x };
-      const f2Start = add(f1End, nT, w + wellGap);
-      flights.push({ start: r.start, u, n: nL, run: run1, z0, z1: zMid });
-      flights.push({ start: f2Start, u: u2, n: n2, run: run2, z0: zMid, z1: zTop });
-      railEdges.push({ a: cB, b: cC, z: zMid }, { a: cC, b: cD, z: zMid }, { a: cD, b: cA, z: zMid });
-      if (wellGap > 20) railEdges.push({ a: add(f1End, nT, halfW), b: add(f1End, nT, halfW + wellGap), z: zMid });
-    }
-  }
-
-  const railH = 915; // 36" code handrail height
-  const barHalf = 18;
-  const topRisers: PrismBlock[] = [];
-  const blocks: PrismBlock[] = [];
-
-  for (const f of flights) {
-    const fRise = f.z1 - f.z0;
-    const pitch = fRise / Math.max(1, f.run);
-    const tilt = { at: f.start, rise: { x: f.u.x * pitch, y: f.u.y * pitch } };
-    const railW = Math.min(36 / Math.max(1, halfW), 0.09);
-    const at = (d: number, side: number): Vec2 => ({
-      x: f.start.x + f.u.x * d + f.n.x * halfW * side,
-      y: f.start.y + f.u.y * d + f.n.y * halfW * side,
-    });
-    // Close the top riser solidly up to f.z1 in 3D (flush with the landing / upper floor slab)
-    // without adding an extra block to the kernel/IFC body so IFC round-trip preserves exact step counts.
-    const capMm = Math.min(60, f.run * 0.05);
-    if (capMm > 1) {
-      topRisers.push({
-        outline: [at(f.run - capMm, 1), at(f.run, 1), at(f.run, -1), at(f.run - capMm, -1)],
-        z0: Math.max(f.z0, f.z1 - 215),
-        z1: f.z1,
-      });
-    }
-    for (const side of [-1, 1] as const) {
-      const sOut = side;
-      const sIn = side * (1 - railW * 2);
-      blocks.push({ outline: [at(0, sOut), at(f.run, sOut), at(f.run, sIn), at(0, sIn)], z0: f.z0 + railH - 42, z1: f.z0 + railH, tilt0: tilt, tilt1: tilt });
-      blocks.push({ outline: [at(0, sOut), at(f.run, sOut), at(f.run, sIn), at(0, sIn)], z0: f.z0 + railH * 0.52 - 16, z1: f.z0 + railH * 0.52 + 16, tilt0: tilt, tilt1: tilt });
-      const posts = Math.max(3, Math.round(f.run / 1100) + 1);
-      const stepDrop = Math.min(200, fRise / Math.max(2, Math.round(f.run / 280) + 1));
-      for (let i = 0; i < posts; i++) {
-        const frac = i / (posts - 1);
-        const d0 = Math.max(0, frac * f.run - barHalf);
-        const d1 = Math.min(f.run, d0 + barHalf * 2);
-        const baseZ = f.z0 + frac * fRise;
-        blocks.push({ outline: [at(d0, sOut), at(d1, sOut), at(d1, sIn), at(d0, sIn)], z0: Math.max(f.z0, baseZ - stepDrop - 20), z1: baseZ + railH - 36 });
-      }
-    }
-  }
-
-  for (const edge of railEdges) {
-    const ex = edge.b.x - edge.a.x;
-    const ey = edge.b.y - edge.a.y;
-    const elen = Math.hypot(ex, ey);
-    if (elen < 40) continue;
-    const eux = ex / elen;
-    const euy = ey / elen;
-    const enx = -euy * barHalf;
-    const eny = eux * barHalf;
-    const rect = (d0: number, d1: number): Vec2[] => [
-      { x: edge.a.x + eux * d0 + enx, y: edge.a.y + euy * d0 + eny },
-      { x: edge.a.x + eux * d1 + enx, y: edge.a.y + euy * d1 + eny },
-      { x: edge.a.x + eux * d1 - enx, y: edge.a.y + euy * d1 - eny },
-      { x: edge.a.x + eux * d0 - enx, y: edge.a.y + euy * d0 - eny },
-    ];
-    blocks.push({ outline: rect(0, elen), z0: edge.z + railH - 42, z1: edge.z + railH });
-    blocks.push({ outline: rect(0, elen), z0: edge.z + railH * 0.52 - 16, z1: edge.z + railH * 0.52 + 16 });
-    const posts = Math.max(2, Math.round(elen / 1100) + 1);
-    for (let i = 0; i < posts; i++) {
-      const d = (i / (posts - 1)) * elen;
-      const d0 = Math.max(0, d - barHalf);
-      const d1 = Math.min(elen, d0 + barHalf * 2);
-      blocks.push({ outline: rect(d0, d1), z0: edge.z - 20, z1: edge.z + railH - 36 });
-    }
-  }
-
-  const solid = prismsSolid(el.id, el.version, "filler", blocks);
-  return { topRisers, rails: solid ? { ...solid, materialId: "architecture.bronze_mullion" } : null };
-}
-
 /** A ceiling's board, drawn up from its height. */
-const CEILING_THICKNESS_MM = 20;
 
 function isAxisRectangle(outline: readonly Vec2[]): boolean {
   if (outline.length !== 4) return false;
@@ -1508,37 +1258,29 @@ function isAxisRectangle(outline: readonly Vec2[]): boolean {
   return xs.size === 2 && ys.size === 2;
 }
 
-function groupOfKindShape(shape: KindSolidShape): RenderGroup {
-  if (shape.category === "walls") return "wall";
-  if (shape.role === "architecture") return "structure";
-  return shape.role === "equipment" ? "equipment" : "pipe";
-}
-
-function groupOfClassPart(part: ClassSolidPart): RenderGroup {
-  if (part.look === "glazing") return "glazing";
-  if (part.shape.role === "architecture") return part.shape.category === "walls" ? "wall" : "filler";
-  return part.shape.role === "equipment" ? "equipment" : "pipe";
-}
-
-/** A class body as solids: its prisms merged into one mesh per look and role (a frame, its leaf, its glass), runs with their section along their own direction, meshes directly. */
+/** A class body as solids: its prisms merged into one mesh per look, role and finish (a frame, its leaf, its glass), runs with their section along their own direction, meshes and swept disks directly. */
 export function classBodySolids(el: BimElement, parts: readonly ClassSolidPart[]): Solid[] {
-  const blocks = new Map<RenderGroup, PrismBlock[]>();
+  const merged = new Map<string, { readonly group: RenderGroup; readonly materialId?: string; readonly blocks: PrismBlock[] }>();
   const out: Solid[] = [];
   for (const part of parts) {
-    const group = groupOfClassPart(part);
+    const group = surfaceGroupOfClassPart(part);
+    const finish = part.materialId ? { materialId: part.materialId } : {};
     const shape = part.shape;
-    if (shape.form === "run" || shape.form === "mesh") {
-      out.push(...kindShapeSolids(el, shape, group));
+    if (shape.form === "run" || shape.form === "mesh" || shape.form === "swept_disk") {
+      out.push(...kindShapeSolids(el, shape, group).map((s) => (s.materialId ? s : { ...s, ...finish })));
       continue;
     }
-    const list = blocks.get(group) ?? [];
-    if (shape.form === "prism") list.push({ outline: shape.outline, z0: shape.z0, z1: shape.z1 });
+    const key = `${group}|${part.materialId ?? ""}`;
+    const into = merged.get(key) ?? { group, ...finish, blocks: [] };
+    merged.set(key, into);
+    const list = into.blocks;
+    if (shape.form === "prism") list.push({ outline: shape.outline, z0: shape.z0, z1: shape.z1, motion: part.openMotion });
+    else if (part.openMotion) for (const block of shape.blocks) list.push({ ...block, motion: part.openMotion });
     else list.push(...shape.blocks);
-    blocks.set(group, list);
   }
-  for (const [group, list] of blocks) {
-    const solid = prismsSolid(el.id, el.version, group, list);
-    if (solid) out.push(solid);
+  for (const { group, materialId, blocks } of merged.values()) {
+    const solid = prismsSolid(el.id, el.version, group, blocks);
+    if (solid) out.push(materialId ? { ...solid, materialId } : solid);
   }
   return out;
 }
@@ -1546,7 +1288,12 @@ export function classBodySolids(el: BimElement, parts: readonly ClassSolidPart[]
 /** A `KindSolidShape` of form `"mesh"` (world mm) as one mesh solid in scene metres around its centre. */
 function kindMeshSolid(
   el: BimElement,
-  shape: Extract<KindSolidShape, { readonly form: "mesh" }>,
+  shape: {
+    readonly positionsMm: ArrayLike<number>;
+    readonly indices: ArrayLike<number>;
+    readonly uvs?: readonly number[];
+    readonly materialId?: string;
+  },
   group: RenderGroup,
 ): Solid | null {
   const vertexCount = Math.floor(shape.positionsMm.length / 3);
@@ -1624,36 +1371,25 @@ function runShapeSolids(el: BimElement, shape: Extract<KindSolidShape, { readonl
   return [{ ...base, shape: round ? "cylinder" : "box", center, size: [len * MM, height * MM, width * MM], yaw: planAngleToSceneYaw(dx, dy), ...(pitch !== 0 ? { pitch } : {}) }];
 }
 
-function kindShapeSolids(el: BimElement, shape: KindSolidShape, group: RenderGroup = groupOfKindShape(shape)): Solid[] {
+function kindShapeSolids(el: BimElement, shape: KindSolidShape, group: RenderGroup = surfaceGroupOfShape(shape)): Solid[] {
   if (shape.form === "run") return runShapeSolids(el, shape, group);
   if (shape.form === "mesh") {
     const solid = kindMeshSolid(el, shape, group);
     return solid ? [solid] : [];
   }
-  const blocks = shape.form === "prism" ? [{ outline: shape.outline, z0: shape.z0, z1: shape.z1 }] : shape.blocks;
+  if (shape.form === "swept_disk") {
+    const built = tessellateSweptDisk(shape.paths, { radialSegments: shape.radialSegments ?? 8 });
+    const solid = kindMeshSolid(el, built, group);
+    return solid ? [solid] : [];
+  }
+  // A body divided round its openings (a roof) is its whole plates again, so no edge draws where two blocks meet.
+  const blocks = shape.form === "prism" ? [{ outline: shape.outline, z0: shape.z0, z1: shape.z1 }] : shape.divided ? wholePlates(shape.blocks) : shape.blocks;
   const solid = prismsSolid(el.id, el.version, group, blocks);
   return solid ? [solid] : [];
 }
 
 /** Thin enough to read as a plane, thick enough to pick; its top is at the plane's height. */
 const MOUNTING_PLANE_THICKNESS_MM = 10;
-
-/** Box height per known component category; null is not drawn in 3D yet. */
-const COMPONENT_HEIGHT_MM: Record<(typeof KNOWN_COMPONENT_CATEGORIES)[number], number | null> = {
-  furniture: 760,
-  casework: 900,
-  ceiling: 20,
-  floor_finish: 10,
-  curtain_panel: null,
-  mullion: null,
-  footing: null,
-};
-const COMPONENT_HEIGHTS: ReadonlyMap<string, number | null> = new Map(Object.entries(COMPONENT_HEIGHT_MM));
-
-/** A newer peer's category (`paving`, `curb`) is kept in the model but not drawn in 3D yet. */
-function componentHeightMm(category: string): number | null {
-  return COMPONENT_HEIGHTS.get(category) ?? null;
-}
 
 export interface SolidsDiff {
   readonly added: Solid[];
@@ -1668,6 +1404,8 @@ interface SolidMemo {
   readonly dep1: unknown;
   readonly dep2: unknown;
   readonly dep3: unknown;
+  /** A slide changes the hosted port even when the run record stays identical. */
+  readonly branches?: readonly (BimElement | undefined)[];
   readonly solids: readonly Solid[];
 }
 
@@ -1678,6 +1416,11 @@ interface SolidMemo {
  * connected fittings' memoised bodies) matches by identity.
  */
 const elementSolidsMemo = new WeakMap<BimElement, SolidMemo>();
+
+/** The kinds `cachedElementSolids` remembers. The rest are read with what stands beside them, each time. */
+const REMEMBERED_KINDS: ReadonlySet<string> = new Set([
+  "run_segment", "run_fitting", "part", "duct_segment", "elbow", "tap", "terminal", "equipment", "slab", "beam", "riser_segment", "component", "mounting_plane",
+]);
 
 function fastFloorOf(
   el: BimElement,
@@ -1721,14 +1464,15 @@ function fastMaterialId(model: ModelState, el: BimElement): string | undefined {
   // material values nor a type reference; avoids scanning the active pack set.
   const hasValues = "values" in el && el.values !== undefined;
   const hasType = "typeId" in el && el.typeId !== undefined;
-  if (!hasValues && !hasType && el.kind !== "ceiling" && el.kind !== "column") {
+  // A run fitting with neither still takes the finish of the runs it joins.
+  if (!hasValues && !hasType && el.kind !== "ceiling" && el.kind !== "column" && el.kind !== "run_fitting") {
     return undefined;
   }
   if (el.kind === "slab" || el.kind === "wall") {
     const f = resolveElementFaceMaterials(model, el);
     return `${f.primary?.id ?? ""}|${f.exterior?.id ?? ""}|${f.interior?.id ?? ""}|${f.top?.id ?? ""}|${f.bottom?.id ?? ""}`;
   }
-  return resolveElementMaterial(model, el)?.id;
+  return resolveElementSurfaceMaterial(model, el)?.id;
 }
 
 function cachedElementSolids(
@@ -1739,6 +1483,7 @@ function cachedElementSolids(
   hasLevels: boolean,
   classRegistry: unknown,
   fittingFamilies: readonly FittingFamilyRow[],
+  standing: PhaseStanding | undefined,
 ): readonly Solid[] {
   const kind = el.kind;
 
@@ -1751,12 +1496,12 @@ function cachedElementSolids(
     let dep2: unknown;
     let dep3: unknown;
     if (kind === "run_fitting") {
-      dep2 = el.family !== undefined ? fittingBody(model.elements, el) : undefined;
+      dep2 = drawsLibraryBody(el) ? fittingBody(model.elements, el) : undefined;
     } else {
       const startF = el.links.start ? model.elements[el.links.start.elementId] : undefined;
       const endF = el.links.end ? model.elements[el.links.end.elementId] : undefined;
-      dep2 = startF?.kind === "run_fitting" && startF.family !== undefined ? fittingBody(model.elements, startF) : startF;
-      dep3 = endF?.kind === "run_fitting" && endF.family !== undefined ? fittingBody(model.elements, endF) : endF;
+      dep2 = startF?.kind === "run_fitting" && cutsStraightEnd(startF) ? fittingBody(model.elements, startF) : startF;
+      dep3 = endF?.kind === "run_fitting" && cutsStraightEnd(endF) ? fittingBody(model.elements, endF) : endF;
     }
     const hit = elementSolidsMemo.get(el);
     if (
@@ -1766,7 +1511,8 @@ function cachedElementSolids(
       hit.matId === matId &&
       hit.dep1 === dep1 &&
       hit.dep2 === dep2 &&
-      hit.dep3 === dep3
+      hit.dep3 === dep3 &&
+      (kind !== "run_segment" || el.branches.every((id, i) => hit.branches?.[i] === model.elements[id]))
     ) {
       return hit.solids;
     }
@@ -1779,6 +1525,7 @@ function cachedElementSolids(
       dep1,
       dep2,
       dep3,
+      ...(kind === "run_segment" && el.branches.length ? { branches: el.branches.map(id => model.elements[id]) } : {}),
       solids,
     });
     return solids;
@@ -1791,7 +1538,7 @@ function cachedElementSolids(
     if (typeEl?.kind !== "part_type") return [];
     const floor = fastFloorOf(el, rules, model, levelElevByKey, hasLevels);
     const matId = fastMaterialId(model, el);
-    const ready = partGeometryReady();
+    const ready = partShapeSources(typeEl.definition.model);
     const hit = elementSolidsMemo.get(el);
     if (
       hit &&
@@ -1890,7 +1637,7 @@ function cachedElementSolids(
   }
 
   // 5. Host/neighbor-dependent kinds (wall, column, ceiling, opening, add-on kinds)
-  return elementSolids(el, rules, model);
+  return elementSolids(el, rules, model, standing);
 }
 
 interface ModelSolidsSnapshot {
@@ -1901,12 +1648,16 @@ interface ModelSolidsSnapshot {
   readonly classRegistry: unknown;
   readonly fittingFamilies: readonly FittingFamilyRow[];
   readonly hasClass: boolean;
-  readonly partReady: boolean;
+  readonly partReady: string;
+  /** `PhaseStanding.key` of the phase its walls were joined and cut in. */
+  readonly standing: string | undefined;
   readonly byId: Map<string, readonly Solid[]>;
 }
 
 let lastModelSolids: ModelSolidsSnapshot | null = null;
 
+// A room or space can change which side of a wall faces outside. Like slab
+// edits, those edits invalidate the footprint index and dependent walls.
 const LOCAL_ONLY_KINDS = new Set<string>([
   "duct_segment",
   "elbow",
@@ -1924,8 +1675,6 @@ const LOCAL_ONLY_KINDS = new Set<string>([
   "dimension",
   "viewport",
   "drawing_item",
-  "room",
-  "space",
   "zone",
   "grid",
   "view",
@@ -1949,10 +1698,31 @@ function collectRunLinkIds(el: BimElement, into: Set<string>): void {
     if (el.links.start) into.add(el.links.start.elementId);
     if (el.links.end) into.add(el.links.end.elementId);
   } else if (el.kind === "run_fitting") {
+    if (el.host) into.add(el.host.segmentId);
     for (const port of el.ports) {
       if (port.link) into.add(port.link.elementId);
     }
   }
+}
+
+/** The fittings that look different because a run piece they join was painted, joined or taken away, past the links `modelSolids` already follows (a tap on a painted trunk). */
+function repaintedFittings(changed: Iterable<string>, before: ModelState["elements"], now: ModelState["elements"]): Set<string> {
+  const out = new Set<string>();
+  const checked = new Set<string>();
+  for (const id of changed) {
+    for (const elements of [before, now]) {
+      const el = elements[id];
+      if (el?.kind !== "run_segment" && el?.kind !== "run_fitting") continue;
+      for (const fittingId of fittingsShowingFinishOf(elements, el.id)) {
+        if (checked.has(fittingId)) continue;
+        checked.add(fittingId);
+        const was = before[fittingId];
+        const is = now[fittingId];
+        if (was && is && resolveElementSurfaceMaterial({ elements: before }, was)?.id !== resolveElementSurfaceMaterial({ elements: now }, is)?.id) out.add(fittingId);
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -1966,17 +1736,24 @@ function collectRunLinkIds(el: BimElement, into: Set<string>): void {
  * Read with the model's add-ons in force (`withModelPacks`): a class body an
  * add-on the model pins contributes (a louvre, a door's hardware) draws like a
  * built-in one, and the packs it was read with are part of the reuse check.
+ *
+ * With `standing`, walls are joined and cut only by what stands in that phase.
+ * It still returns every element: the display hides what the phase doesn't show.
  */
-export function modelSolids(model: ModelState, rules: ElevationRules = DEFAULT_ELEVATIONS, levels?: ReadonlySet<string>): Solid[] {
-  return withModelPacks(model.modelId, () => modelSolidsInScope(model, rules, levels));
+export function modelSolids(model: ModelState, rules: ElevationRules = DEFAULT_ELEVATIONS, levels?: ReadonlySet<string>, standing?: PhaseStanding): Solid[] {
+  return withModelPacks(model.modelId, () => modelSolidsInScope(model, rules, levels, standing));
 }
 
-function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: ReadonlySet<string> | undefined): Solid[] {
+function noRecord(id: string): Error {
+  return new Error(`The model lists element ${id} but has no record for it, so its 3D view can't be drawn.`);
+}
+
+function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: ReadonlySet<string> | undefined, standing: PhaseStanding | undefined): Solid[] {
   const hasClass = hasClassSolids();
   const classRegistry = activeClassRegistry();
   // Fitting-only add-ons can share a class registry. PackSet caches these rows until the base changes.
   const fittingFamilies = activePackSet().packItems(FITTING_FAMILY_POINT);
-  const partReady = partGeometryReady();
+  const partReady = `${partGeometryReady()}:${importedBodiesEpoch()}`;
   const elements = model.elements;
 
   const snap = lastModelSolids;
@@ -1987,13 +1764,15 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
     snap.fittingFamilies === fittingFamilies &&
     snap.hasClass === hasClass &&
     snap.partReady === partReady &&
+    snap.standing === standing?.key &&
     sameLevelSet(snap.levels, levels)
   ) {
     if (snap.elements === elements) {
       const out: Solid[] = [];
       for (const list of snap.byId.values()) {
-        if (list.length === 1) out.push(list[0]!);
-        else if (list.length > 1) out.push(...list);
+        const only = list[0];
+        if (list.length === 1 && only !== undefined) out.push(only);
+        else out.push(...list);
       }
       return out;
     }
@@ -2008,10 +1787,11 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
     for (const id in elements) {
       if (!Object.prototype.hasOwnProperty.call(elements, id)) continue;
       totalNow++;
-      const el = elements[id]!;
+      const el = elements[id];
       const prev = prevElements[id];
       if (prev !== undefined) existingInNow++;
       if (prev === el) continue;
+      if (el === undefined) throw noRecord(id);
       if (!LOCAL_ONLY_KINDS.has(el.kind) || (prev !== undefined && !LOCAL_ONLY_KINDS.has(prev.kind))) {
         allLocal = false;
         break;
@@ -2023,7 +1803,8 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
       for (const id in prevElements) {
         if (!Object.prototype.hasOwnProperty.call(prevElements, id)) continue;
         if (id in elements) continue;
-        const prev = prevElements[id]!;
+        const prev = prevElements[id];
+        if (prev === undefined) throw noRecord(id);
         if (!LOCAL_ONLY_KINDS.has(prev.kind)) {
           allLocal = false;
           break;
@@ -2034,6 +1815,7 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
 
     // Only take the incremental path when a small fraction changed (saves copying the map on whole-model swaps).
     if (allLocal && dirtyIds.size + removedIds.length <= Math.max(64, totalNow >> 3)) {
+      const repainted = repaintedFittings([...dirtyIds, ...removedIds], prevElements, elements);
       // Expand routed-link neighbours by 2 hops so fittingBody, segmentCutback
       // and insulationEnvelope always reflect neighbouring segment/fitting edits.
       const frontier = new Set<string>();
@@ -2056,8 +1838,10 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
       for (const id of hop2) {
         if (id in elements) dirtyIds.add(id);
       }
+      for (const id of repainted) dirtyIds.add(id);
 
-      const nextById = new Map(snap.byId);
+      // A new elements container with identical records needs no Map copy.
+      const nextById = dirtyIds.size || removedIds.length ? new Map(snap.byId) : snap.byId;
       for (const id of removedIds) nextById.delete(id);
       for (const id of dirtyIds) {
         const el = elements[id];
@@ -2065,7 +1849,7 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
           nextById.delete(id);
           continue;
         }
-        const solids = elementSolids(el, rules, model);
+        const solids = elementSolids(el, rules, model, standing);
         if (solids.length > 0) nextById.set(id, solids);
         else nextById.delete(id);
       }
@@ -2079,12 +1863,14 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
         fittingFamilies,
         hasClass,
         partReady,
+        standing: standing?.key,
         byId: nextById,
       };
       const out: Solid[] = [];
       for (const list of nextById.values()) {
-        if (list.length === 1) out.push(list[0]!);
-        else if (list.length > 1) out.push(...list);
+        const only = list[0];
+        if (list.length === 1 && only !== undefined) out.push(only);
+        else out.push(...list);
       }
       return out;
     }
@@ -2093,24 +1879,20 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
   // Full pass (cold model, level/wall/type/system edit, or whole-model swap).
   const out: Solid[] = [];
   const byId = new Map<string, readonly Solid[]>();
-  const levelElevByKey = new Map<string, number>();
-  let hasLevels = false;
-  for (const lvl of elementsOfKind(elements, "level")) {
-    hasLevels = true;
-    levelElevByKey.set(lvl.id, lvl.elevationMm);
-    levelElevByKey.set(lvl.name, lvl.elevationMm);
-  }
+  const { levelElevByKey, hasLevels } = floorsOf(elements);
   const fullClassReg = hasClass ? classRegistry : null;
   let elementCount = 0;
   for (const id in elements) {
     if (!Object.prototype.hasOwnProperty.call(elements, id)) continue;
     elementCount++;
-    const el = elements[id]!;
+    const el = elements[id];
+    if (el === undefined) throw noRecord(id);
     if (levels && !levels.has(levelOf(el.partition))) continue;
-    const solids = cachedElementSolids(el, rules, model, levelElevByKey, hasLevels, fullClassReg, fittingFamilies);
+    const solids = cachedElementSolids(el, rules, model, levelElevByKey, hasLevels, fullClassReg, fittingFamilies, standing);
     if (solids.length > 0) {
       byId.set(id, solids);
-      if (solids.length === 1) out.push(solids[0]!);
+      const only = solids[0];
+      if (solids.length === 1 && only !== undefined) out.push(only);
       else out.push(...solids);
     }
   }
@@ -2123,9 +1905,48 @@ function modelSolidsInScope(model: ModelState, rules: ElevationRules, levels: Re
     fittingFamilies,
     hasClass,
     partReady,
+    standing: standing?.key,
     byId,
   };
   return out;
+}
+
+/** Each level's elevation, by its id and by its name. */
+function floorsOf(elements: ModelState["elements"]): { readonly levelElevByKey: Map<string, number>; readonly hasLevels: boolean } {
+  const levelElevByKey = new Map<string, number>();
+  let hasLevels = false;
+  for (const lvl of elementsOfKind(elements, "level")) {
+    hasLevels = true;
+    levelElevByKey.set(lvl.id, lvl.elevationMm);
+    levelElevByKey.set(lvl.name, lvl.elevationMm);
+  }
+  return { levelElevByKey, hasLevels };
+}
+
+/**
+ * Work out the solids `modelSolids` remembers for each element, some at a time, so the drawing that needs them all
+ * finds them. Call the result until it says it is done; it goes on while `more` says so, by one element at least.
+ */
+export function solidsAhead(model: ModelState, rules: ElevationRules = DEFAULT_ELEVATIONS, levels?: ReadonlySet<string>): (more: () => boolean) => boolean {
+  const { elements } = model;
+  const left = elementValues(elements).filter((el) => REMEMBERED_KINDS.has(el.kind) && (!levels || levels.has(levelOf(el.partition))));
+  const { levelElevByKey, hasLevels } = floorsOf(elements);
+  // Shapes made before the part engine or an imported file came are no use after it.
+  const readyWith = () => `${partGeometryReady()}:${importedBodiesEpoch()}`;
+  let at = 0, ready = readyWith();
+  return (more) => withModelPacks(model.modelId, () => {
+    const classes = hasClassSolids() ? activeClassRegistry() : null;
+    const families = activePackSet().packItems(FITTING_FAMILY_POINT);
+    do {
+      const el = left[at++];
+      if (el) cachedElementSolids(el, rules, model, levelElevByKey, hasLevels, classes, families, undefined);
+    } while (at < left.length && more());
+    if (ready !== readyWith()) {
+      ready = readyWith();
+      at = 0;
+    }
+    return at >= left.length;
+  });
 }
 
 /** Element ids whose shape must be rebuilt going from `before` to `after` (id + version identity). */
@@ -2157,5 +1978,10 @@ export function changedElements(before: ModelState | null, after: ModelState): {
     }
   }
   if (before) for (const [id, el] of elementEntries(before.elements)) if (!(id in after.elements)) removed.push(el.id);
+  // A fitting without a finish of its own takes the one its runs share.
+  if (before) {
+    const listed = new Set(changed);
+    for (const id of repaintedFittings([...changed, ...removed], before.elements, after.elements)) if (!listed.has(asElementId(id))) changed.push(asElementId(id));
+  }
   return { changed, removed };
 }

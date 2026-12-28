@@ -1,5 +1,7 @@
+import { drawingText, layoutCharacters } from "./drawing-caps";
 import { NOTE_FONT_CODEPOINTS, NOTE_FONT_FACES } from "./font-metrics.generated";
-import { DEFAULT_NOTE_SIZE_MM, LINE_BREAK, type NoteAlign, type NoteParagraph, type NoteRun } from "./rich-text";
+import { fractionFallback } from "./glyph-fallback";
+import { DEFAULT_NOTE_SIZE_MM, LINE_BREAK, sameStyle, type NoteAlign, type NoteParagraph, type NoteRun } from "./rich-text";
 
 /**
  * The one text layout engine for notes. The screen (SVG) and the PDF both draw
@@ -17,6 +19,14 @@ import { DEFAULT_NOTE_SIZE_MM, LINE_BREAK, type NoteAlign, type NoteParagraph, t
  * All lengths are paper mm, relative to the box's top-left corner, unrotated.
  */
 
+/** An angle on paper (degrees, clockwise) turned so words never read upside down or downward: within [-90, 90). */
+export function readableAngleDeg(deg: number): number {
+  let a = ((deg % 360) + 360) % 360;
+  if (a >= 270) a -= 360;
+  if (a >= 90) a -= 180;
+  return Math.round(a * 100) / 100;
+}
+
 export type NoteFace = keyof typeof NOTE_FONT_FACES;
 
 /** Line height as a multiple of the font size (em), before the note's line spacing. */
@@ -31,8 +41,8 @@ const INDEX: ReadonlyMap<number, number> = new Map(NOTE_FONT_CODEPOINTS.map((cp,
 const QUESTION = INDEX.get(0x3f) ?? 0;
 /** Font tables describe fixed fractions of an em. Keep those fractions once per face. */
 function fractionsOf(face: NoteFace): readonly number[] {
-  const metrics = NOTE_FONT_FACES[face];
-  return Array.from(metrics.widths, (width) => width / metrics.unitsPerEm);
+  const { widths, unitsPerEm } = NOTE_FONT_FACES[face];
+  return Array.from(widths, (width) => width / unitsPerEm);
 }
 const FRACTIONS: Readonly<Record<NoteFace, readonly number[]>> = {
   regular: fractionsOf("regular"),
@@ -46,6 +56,12 @@ const CAP_RATIO = REGULAR.capHeight / REGULAR.unitsPerEm;
 const ASCENT_RATIO = REGULAR.ascent / REGULAR.unitsPerEm;
 const DESCENT_RATIO = -REGULAR.descent / REGULAR.unitsPerEm;
 
+/** How far a line of text of this cap height rises above its baseline (the cap height) and falls below it (the font's descent), paper mm. */
+export function glyphVerticalExtents(capHeightMm: number): { readonly capMm: number; readonly descentMm: number } {
+  const em = capHeightMm / CAP_RATIO;
+  return { capMm: capHeightMm, descentMm: em * DESCENT_RATIO };
+}
+
 /** The em (font size) in paper mm for a cap height in paper mm. */
 export function emForCapHeight(capHeightMm: number): number {
   return capHeightMm / CAP_RATIO;
@@ -55,26 +71,49 @@ export function faceOf(run: Pick<NoteRun, "bold" | "italic">): NoteFace {
   return run.bold ? (run.italic ? "boldItalic" : "bold") : run.italic ? "italic" : "regular";
 }
 
-/** What a character prints as: itself, or "?" when the note font has no glyph for it. */
-export function printable(ch: string): string {
-  return INDEX.has(ch.codePointAt(0) ?? -1) ? ch : "?";
+/**
+ * What a character prints as: itself; a fraction the note font has no glyph for as plain digits (`7/8`, or `-7/8`
+ * after the digit `previous`); anything else it lacks as "?".
+ */
+export function printable(ch: string, previous = ""): string {
+  if (INDEX.has(ch.codePointAt(0) ?? -1)) return ch;
+  return fractionFallback(ch, previous) ?? "?";
 }
 
-/** Advance of one character in paper mm. */
-export function advance(face: NoteFace, ch: string, em: number): number {
-  const i = INDEX.get(ch.codePointAt(0) ?? -1) ?? QUESTION;
-  return (FRACTIONS[face][i] ?? 0) * em;
+/**
+ * Advance of one character in paper mm, of what it prints as after `previous`. `printed` is the character a drawing
+ * puts there: its capital (`ß` is two), or itself in a symbol whose case matters (`layoutCharacters`).
+ */
+export function advance(face: NoteFace, ch: string, em: number, previous = "", printed = drawingText(ch)): number {
+  const words = INDEX.has(ch.codePointAt(0) ?? -1) ? printed : fractionFallback(ch, previous) ?? "?";
+  return widthOf(face, words) * em;
 }
 
-export function textWidth(face: NoteFace, text: string, em: number): number {
+/** The glyphs of `printed` as they stand, as a fraction of the em. */
+function widthOf(face: NoteFace, printed: string): number {
+  const fractions = FRACTIONS[face];
   let w = 0;
-  for (const ch of text) w += advance(face, ch, em);
+  for (const c of printed) w += fractions[INDEX.get(c.codePointAt(0) ?? -1) ?? QUESTION] ?? 0;
   return w;
 }
 
-/** Contiguous text in one style at natural spacing; the writers draw each piece from `x` on `baseline`. */
+export function textWidth(face: NoteFace, text: string, em: number): number {
+  const printed = layoutCharacters(text);
+  let w = 0;
+  let previous = "";
+  let i = 0;
+  for (const ch of text) {
+    w += advance(face, ch, em, previous, printed[i++]);
+    previous = ch;
+  }
+  return w;
+}
+
+/** Contiguous text in one style at natural spacing, as typed; the writers draw each piece as `pieceWords` says from `x` on `baseline`. */
 export interface GlyphPiece {
   readonly text: string;
+  /** What prints, where the piece alone doesn't say: a unit symbol split by a style change or a narrow box (`m` then `A`). */
+  readonly printed?: readonly string[];
   readonly x: number;
   readonly baseline: number;
   readonly width: number;
@@ -86,6 +125,13 @@ export interface GlyphPiece {
   /** List number or bullet. */
   readonly marker?: true;
 }
+
+/** A piece's words as a drawing prints them. */
+export const pieceWords = (piece: Pick<GlyphPiece, "text" | "printed">): string => piece.printed?.join("") ?? piece.text;
+/** One entry per original code point, even when one letter prints as two. */
+export const pieceCharacters = (piece: Pick<GlyphPiece, "text" | "printed">): readonly string[] => piece.printed ?? [...piece.text];
+/** A piece's words, with what prints only where that isn't what the words alone give. */
+export const wordsOfPiece = (text: string, printed: readonly string[]): Pick<GlyphPiece, "text" | "printed"> => (printed.join("") === text ? { text } : { text, printed });
 
 /** Underline: a filled bar from x0 to x1, its top at `y`. */
 export interface UnderlineBar {
@@ -129,6 +175,7 @@ export interface LayoutOptions {
 
 interface Glyph {
   readonly ch: string;
+  readonly printed: string;
   readonly run: number;
   readonly w: number;
 }
@@ -150,27 +197,38 @@ function tokenize(text: { run: number; text: string }[], styles: readonly Styled
     if (current) tokens.push(current);
     current = null;
   };
+  // A style change can split a mixed number, or a unit symbol, across runs within the same word.
+  const drawn = layoutCharacters(text.map((part) => part.text).join(""));
+  let at = 0;
+  let previous = "";
   for (const part of text) {
     const style = styles[part.run];
-    if (!style) continue;
-    const fractions = FRACTIONS[style.face];
+    if (!style) {
+      at += [...part.text].length;
+      continue;
+    }
     for (const raw of part.text) {
+      const printed = drawn[at++];
       if (raw === LINE_BREAK) {
         flush();
         tokens.push({ kind: "break" });
+        previous = "";
         continue;
       }
-      const printed = raw === "\t" ? " " : raw;
-      const index = INDEX.get(printed.codePointAt(0) ?? -1);
-      const ch = index === undefined ? "?" : printed;
-      const kind = ch === " " ? "space" : "word";
-      if (!current || current.kind !== kind) {
-        flush();
-        current = { kind, glyphs: [], width: 0 };
+      // A character prints as itself, a fraction the font lacks as plain digits (`15-7/8`), anything else as "?".
+      for (const ch of printable(raw === "\t" ? " " : raw, previous)) {
+        const kind = ch === " " ? "space" : "word";
+        if (!current || current.kind !== kind) {
+          flush();
+          current = { kind, glyphs: [], width: 0 };
+        }
+        // Itself, or its place in what the font has no glyph for.
+        const as = ch === raw && printed !== undefined ? printed : ch;
+        const w = widthOf(style.face, as) * style.em;
+        current.glyphs.push({ ch, printed: as, run: part.run, w });
+        current.width += w;
       }
-      const w = (fractions[index ?? QUESTION] ?? 0) * style.em;
-      current.glyphs.push({ ch, run: part.run, w });
-      current.width += w;
+      previous = raw;
     }
   }
   flush();
@@ -320,8 +378,7 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       while (end > 0 && glyphs[end - 1]?.ch === " ") end--;
       let natural = 0;
       let spaces = 0;
-      for (let i = 0; i < end; i++) {
-        const g = glyphs[i]!;
+      for (const g of glyphs.slice(0, end)) {
         natural += g.w;
         if (g.ch === " ") spaces++;
       }
@@ -333,11 +390,11 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       let above = strut.above;
       let below = strut.below;
       let prevRun = -1;
-      for (let i = 0; i < glyphs.length; i++) {
-        const run = glyphs[i]!.run;
+      for (const { run } of glyphs) {
         if (run !== prevRun) {
           prevRun = run;
-          const e = styles[run]!.vertical;
+          const e = styles[run]?.vertical;
+          if (!e) throw new Error("A piece of this note names a text style the note doesn't have.");
           above = Math.max(above, e.above);
           below = Math.max(below, e.below);
         }
@@ -351,21 +408,29 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
       const underlines: UnderlineBar[] = [];
       let x = indent + offset;
       const left = x;
-      let piece: { text: string; x: number; width: number; run: number } | null = null;
+      let piece: { text: string; printed: string[]; x: number; width: number; run: number } | null = null;
       const pushPiece = () => {
         const s = piece ? styles[piece.run] : undefined;
-        if (piece && s && piece.text.length > 0) pieces.push({ text: piece.text, x: piece.x, baseline, width: piece.width, face: s.face, em: s.em, color: s.color });
+        if (piece && s && piece.text.length > 0) pieces.push({ ...wordsOfPiece(piece.text, piece.printed), x: piece.x, baseline, width: piece.width, face: s.face, em: s.em, color: s.color });
         piece = null;
       };
       for (let i = 0; i < glyphs.length; i++) {
         const g = glyphs[i];
         if (!g) continue;
         // A justified space ends the piece: the writers place each piece, so stretched gaps stay exact.
+        // Keep a measurement editable as its own run, but print consecutive
+        // words in one piece when the style stays the same.
+        if (piece && piece.run !== g.run) {
+          const prior = paragraph.runs[piece.run];
+          const next = paragraph.runs[g.run];
+          if (prior && next && sameStyle(prior, next)) piece.run = g.run;
+        }
         if (!piece || piece.run !== g.run) {
           pushPiece();
-          piece = { text: "", x, width: 0, run: g.run };
+          piece = { text: "", printed: [], x, width: 0, run: g.run };
         }
         piece.text += g.ch;
+        piece.printed.push(g.printed);
         piece.width += g.w;
         x += g.w;
         if (g.ch === " " && i < end) {
@@ -404,7 +469,7 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
         const first = paragraph.runs[0];
         const em = emForCapHeight(first?.size ?? noteSize);
         const mw = textWidth("regular", marker, em);
-        pieces.unshift({ text: marker, x: indent - em * MARKER_GAP_EM - mw, baseline, width: mw, face: "regular", em, color: first?.color ?? null, marker: true });
+        pieces.unshift({ ...wordsOfPiece(marker, layoutCharacters(marker)), x: indent - em * MARKER_GAP_EM - mw, baseline, width: mw, face: "regular", em, color: first?.color ?? null, marker: true });
       }
       lines.push({ paragraph: pi, top, height, baseline, left, right, pieces, underlines });
     });
@@ -416,13 +481,32 @@ export function layoutNote(paragraphs: readonly NoteParagraph[], opts: LayoutOpt
   return { width, height, contentHeight, lines: fitting, overflow: fitting.length < lines.length };
 }
 
+/** A rendered piece now has one character per printed glyph, including both letters of SS. */
+export function printedPiece(piece: GlyphPiece): GlyphPiece {
+  const text = pieceWords(piece);
+  if (text === piece.text) return piece;
+  const { printed: _characters, ...rest } = piece;
+  return { ...rest, text };
+}
+
 /** Each character's x in a piece (the screen positions every glyph, so the browser never re-spaces a run). */
 export function pieceCharX(piece: GlyphPiece): number[] {
   const xs: number[] = [];
   let x = piece.x;
-  for (const ch of piece.text) {
+  const printed = pieceCharacters(piece);
+  for (const [i, ch] of [...piece.text].entries()) {
     xs.push(x);
-    x += advance(piece.face, ch, piece.em);
+    x += advance(piece.face, ch, piece.em, "", printed[i]);
   }
   return xs;
+}
+
+/** How far below its anchor a printed text's baseline sits, on paper: nothing, or 0.35 of its height when it is set by its middle. The screen, the PDF and CAD files all place text by this. */
+export function baselineDropMm(text: { readonly size: number; readonly vAlign?: "baseline" | "middle" }): number {
+  return text.vAlign === "middle" ? text.size * 0.35 : 0;
+}
+
+/** Text width on paper (the PDF's Helvetica runs a little wider than the note font's metrics). */
+export function paperTextWidth(text: string, capHeightMm: number, bold = false): number {
+  return textWidth(bold ? "bold" : "regular", text, emForCapHeight(capHeightMm)) * 1.08;
 }

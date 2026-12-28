@@ -1,6 +1,6 @@
-import type { ComponentType, ReactNode } from 'react'
+import type { Component, ComponentType, FunctionComponent, ReactNode } from 'react'
 import type { Command, ElementId, IntakeChoice, ModelState, PartInstance, PartMount, PartTypeDefinition, RunFitting, RunSegment, RunSize, Sheet, StoredDiagramKind, Vec2, ViewElement } from '@permitzip/bim-kernel'
-import type { ScalarHeatmapOverlay, SceneLightEmitter, SceneLightingPreset } from '@permitzip/bim-viewer-3d'
+import type { ModelViewer3D, ScalarHeatmapOverlay, SceneLightingPreset } from '@permitzip/bim-viewer-3d'
 import type { BuildingModelRibbonContext } from '../building-model-ribbon'
 import type { ClickHandler, ProposalGhost } from '../model-session'
 import type { RibbonCommand, RibbonGroup, RibbonTab } from '../ribbon/types'
@@ -49,6 +49,10 @@ export interface RibbonTabContribution extends ContributionBase {
   readonly plan?: string
   /** What New schedule… starts on from this tab. */
   readonly scheduleStart?: string
+  /** The discipline (a class registry discipline id) the tab is for: the Focused layout shows it only when the model has elements of that discipline. */
+  readonly discipline?: string
+  /** A secondary tab can offer its own analysis commands. */
+  readonly inheritAnalyze?: boolean
 }
 
 /** Existing ribbon groups an add-on can add a command to. */
@@ -97,6 +101,14 @@ export interface ComponentContribution<P> extends ContributionBase {
 }
 
 /**
+ * A contribution whose slot isn't known yet; `componentContributions` finds one slot's, with their props. React's own
+ * `ComponentType` can't stand for "some slot's props", because a class's statics use them both ways.
+ */
+export type AnyComponentContribution = Omit<ComponentContribution<never>, 'load'> & {
+  readonly load: () => Promise<FunctionComponent<never> | (new (props: never) => Component<unknown, unknown>)>
+}
+
+/**
  * What a section of a routed run's Properties is given (`run-section`): the
  * run piece, and the run's own resize and command callbacks. A section shows
  * nothing (null) for a piece it isn't for.
@@ -136,7 +148,11 @@ export interface FlexCandidate {
 export interface PartSectionProps {
   readonly part: PartInstance
   readonly type: PartTypeDefinition
+  /** The model as saved and predicted; null until it is read. */
+  readonly model: ModelState | null
   readonly canEdit: boolean
+  /** One undoable edit; what stopped it, or null. */
+  readonly onCommand: (command: Command, label?: string) => string | null
   readonly onMount: (mount: 'as_drawn' | PartMount) => string | null
   readonly onIntake: (connectorId: string, choice: IntakeChoice | null) => string | null
   readonly flexCandidates: () => readonly FlexCandidate[]
@@ -158,6 +174,8 @@ export interface RailSectionProps {
   /** The level the open plan shows; null: the whole model. */
   readonly levelId: ElementId | null
   readonly levelName: string | null
+  /** What is selected in the model, so a section can open on it. */
+  readonly selectedIds?: readonly string[]
   readonly onSelectSpace: (spaceId: ElementId) => void
   readonly onOpenSpaces: () => void
   /** Opens a schedule or model view directly in the center pane (e.g. an editable spreadsheet schedule). */
@@ -188,6 +206,8 @@ export type TablePlacer = (sheet: Sheet, submit: SubmitCommand, levelId: Element
  * own workflow's input in its own folder; the surface builds it once.
  */
 export interface WorkflowServices {
+  /** The active editing context. A branch can be replaced without changing its revision number. */
+  readonly modelCopy?: { readonly scope: string; readonly generation?: string }
   /** The host project (its Code Study). */
   readonly projectId: string
   readonly model: ModelState | null
@@ -218,10 +238,10 @@ export interface WorkflowServices {
   readonly openDiagram: (kind: StoredDiagramKind) => string | null
   /** Show proposed parts as ghosts in the plan (null clears). */
   readonly previewParts: (ghosts: readonly ProposalGhost[] | null) => void
+  /** Project world points onto the active 3D canvas. Overlays do not own the camera. */
+  readonly view3d?: Pick<ModelViewer3D, 'canvasPointOf' | 'onProjectionChange'>
   /** Display or clear a trade-agnostic 3D false-color scalar heatmap overlay over floors/workplanes. */
   readonly setScalarHeatmap?: (overlay: ScalarHeatmapOverlay | null) => void
-  /** Set active 3D scene light emitters (glowing emitter lenses + physical spotlights rendered in evening/night/blackout presets). */
-  readonly setLightEmitters?: (emitters: readonly SceneLightEmitter[]) => void
   /** Switch 3D time-of-day lighting preset (`morning`, `noon`, `afternoon`, `evening`, `night`, `night_blackout`, `no_shadows`). */
   readonly setLightingPreset?: (preset: SceneLightingPreset) => void
   /** Current 3D time-of-day lighting preset. */
@@ -295,7 +315,7 @@ export type RibbonContribution = RibbonTabContribution | RibbonCommandContributi
 export interface AddonContributions {
   readonly ribbon: readonly RibbonContribution[]
   /** Component contributions of any slot; read back typed through `componentContributions(slot)`. */
-  readonly components: readonly ComponentContribution<never>[]
+  readonly components: readonly AnyComponentContribution[]
 }
 
 /** Which add-ons the open model has, as the screens need it. */
@@ -321,6 +341,10 @@ export interface AddonUiManifest {
     readonly plan?: string
     /** What New schedule… starts on from this tab. */
     readonly scheduleStart?: string
+    /** The discipline the tab is for (`ObjectClass.discipline`); a tab with none is always shown in the Focused layout. */
+    readonly discipline?: string
+    /** A secondary tab can offer its own analysis commands. */
+    readonly inheritAnalyze?: boolean
   }[]
   readonly commands: readonly {
     readonly id: string

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { resolveNecEdition, type ProjectCodeAdoption, type ProjectElectricalAdoption } from "@permitzip/bim-calc";
 import { readActiveCodeAdoptions, type ModelState } from "@permitzip/bim-kernel";
 import type { BimToolPack } from "@permitzip/bim-mcp";
@@ -36,18 +36,18 @@ function usStateFromJurisdiction(jurisdiction: string | null): string | null {
  */
 export function readModelCodeAdoptions(model: Pick<ModelState, "elements">): ModelCodeAdoptionsSnapshot {
   const { jurisdiction, byDomain } = readActiveCodeAdoptions(model, {
-    electrical: "NEC",
+    electrical: "Electrical",
     plumbing: "IPC",
     fuel_gas: "IFGC",
   });
   let electrical: ProjectElectricalAdoption | null = byDomain.electrical
-    ? { codeName: byDomain.electrical.codeName, edition: byDomain.electrical.edition, status: byDomain.electrical.status }
+    ? { codeName: byDomain.electrical.codeName, edition: byDomain.electrical.edition, status: byDomain.electrical.status, ...(byDomain.electrical.instrument ? { instrument: byDomain.electrical.instrument } : {}), ...(jurisdiction ? { jurisdiction } : {}) }
     : null;
   const plumbing: ProjectCodeAdoption | null = byDomain.plumbing
-    ? { codeName: byDomain.plumbing.codeName, edition: byDomain.plumbing.edition, status: byDomain.plumbing.status }
+    ? { codeName: byDomain.plumbing.codeName, edition: byDomain.plumbing.edition, status: byDomain.plumbing.status, ...(byDomain.plumbing.instrument ? { instrument: byDomain.plumbing.instrument } : {}) }
     : null;
   const fuelGas: ProjectCodeAdoption | null = byDomain.fuel_gas
-    ? { codeName: byDomain.fuel_gas.codeName, edition: byDomain.fuel_gas.edition, status: byDomain.fuel_gas.status }
+    ? { codeName: byDomain.fuel_gas.codeName, edition: byDomain.fuel_gas.edition, status: byDomain.fuel_gas.status, ...(byDomain.fuel_gas.instrument ? { instrument: byDomain.fuel_gas.instrument } : {}) }
     : null;
 
   if (!electrical && jurisdiction) {
@@ -111,7 +111,7 @@ function localModelCodeAdoptions(caller: ResolveBimCaller, base: ProjectCodeAdop
 
 function withLocalModelCodeScope(server: McpServer, caller: ResolveBimCaller): McpServer {
   return new Proxy(server, {
-    get(target, prop, receiver) {
+    get(target, prop, receiver): unknown {
       if (prop !== "registerTool") return Reflect.get(target, prop, receiver);
       return (name: string, config: unknown, handler: (...callArgs: unknown[]) => unknown) => {
         const wrapped = async (...callArgs: unknown[]) => {
@@ -191,8 +191,9 @@ export function localToolPacksHost(local: { readonly caller: ResolveBimCaller; r
 /** The tool names a registration makes, without serving anything. */
 function namesOf(register: (server: McpServer) => void): string[] {
   const names: string[] = [];
-  const recorder = { registerTool: (name: string) => (names.push(name), recorder) };
-  register(recorder as unknown as McpServer);
+  register(new Proxy(new McpServer({ name: "tool-names", version: "0.0.0" }), {
+    get: (target, key, receiver: unknown): unknown => (key === "registerTool" ? (name: string) => (names.push(name), receiver) : Reflect.get(target, key, receiver)),
+  }));
   return names;
 }
 

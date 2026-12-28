@@ -1,5 +1,5 @@
 import type { Pen } from "../drawing/sheet";
-import type { OneLineItem } from "../layout/one-line";
+import { ONE_LINE_TEXT_MM, oneLineTextWidth, type OneLineItem } from "../layout/one-line";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
 import type { PartTypeDefinition } from "../parts";
@@ -42,6 +42,8 @@ export interface SchematicRoleGlyphDef {
   readonly defaultWidthMm: number;
   readonly defaultHeightMm: number;
   render(section: PartSection, box: SchematicBox, ctx: SchematicGlyphContext): readonly OneLineItem[];
+  /** Its symbol inside one continuous casing (`composeCasingSchematic`), across a stream that runs `ctx.flow`. Absent: a named box. */
+  renderInCasing?(section: PartSection, box: SchematicBox, ctx: SchematicGlyphContext & { readonly flow: "horizontal" | "vertical" }): readonly OneLineItem[];
 }
 
 export const SCHEMATIC_ROLE_GLYPH_POINT = defineExtensionPoint<SchematicRoleGlyphDef>({
@@ -236,12 +238,36 @@ function inferPortSide(direction: string | undefined, idx: number, total: number
   return idx < Math.ceil(total / 2) ? "top" : "bottom";
 }
 
+/** The least room between two port stubs on one side, paper mm: a tag's height above its line, and a gap. */
+const PORT_PITCH_MM = 6;
+
+/** Automatic side ports get a row each, in compact blocks and cutaway cabinets alike.
+ * Keep authored port positions and fixed heights, including compact boxes sized by the caller. */
+function sideRowsOf(def: PartTypeDefinition, fixedHeight: number | undefined) {
+  if (fixedHeight != null || def.schematic?.ports?.length) return { pitch: 0, height: 0 };
+  let incoming = 0, outgoing = 0;
+  for (const c of def.connectors ?? []) {
+    if (c.flowDirection === "in") incoming++;
+    if (c.flowDirection === "out") outgoing++;
+  }
+  return { pitch: PORT_PITCH_MM, height: PORT_PITCH_MM * Math.max(incoming, outgoing) };
+}
+
+/** The spot nearest `want` on a side `spanMm` long, about its middle, that stands clear of the ports already there. The lower or left spot on a tie. */
+function clearPortSpot(want: number, taken: readonly number[], spanMm: number): number {
+  const clear = (at: number): boolean => taken.every((t) => Math.abs(t - at) >= PORT_PITCH_MM - 0.01);
+  if (clear(want)) return want;
+  const spots = taken.flatMap((t) => [t - PORT_PITCH_MM, t + PORT_PITCH_MM]).filter((at) => Math.abs(at) <= spanMm / 2 && clear(at));
+  return spots.sort((a, b) => Math.abs(a - want) - Math.abs(b - want) || a - b)[0] ?? want;
+}
+
 function buildPortAnchors(
   def: PartTypeDefinition,
   center: Vec2,
   widthMm: number,
   heightMm: number,
   schematic?: PartSchematic,
+  minSidePitchMm = 0,
 ): Map<string, ComposedPortAnchor> {
   const anchors = new Map<string, ComposedPortAnchor>();
   for (const explicit of schematic?.ports ?? []) {
@@ -270,16 +296,24 @@ function buildPortAnchors(
   const hh = heightMm / 2;
   for (const side of ["left", "right", "top", "bottom"] as const) {
     const list = bySide[side];
+    const upright = side === "left" || side === "right";
+    const spanMm = upright ? heightMm : widthMm;
+    // The ports the part type places itself keep their spots: the rest stand clear of them.
+    const taken = [...anchors.values()].filter((a) => a.side === side).map((a) => (upright ? a.point.y - center.y : a.point.x - center.x));
+    const placed = taken.length > 0;
+    const pitch = Math.max(upright ? minSidePitchMm : 0, (spanMm * 0.72) / (list.length + 1));
     list.forEach((entry, i) => {
-      const frac = (i + 1) / (list.length + 1) - 0.5;
+      const even = (i - (list.length - 1) / 2) * pitch;
+      const along = placed ? clearPortSpot(even, taken, spanMm) : even;
+      if (placed) taken.push(along);
       const point =
         side === "left"
-          ? pt(center.x - hw, center.y + frac * (heightMm * 0.72))
+          ? pt(center.x - hw, center.y + along)
           : side === "right"
-            ? pt(center.x + hw, center.y + frac * (heightMm * 0.72))
+            ? pt(center.x + hw, center.y + along)
             : side === "top"
-              ? pt(center.x + frac * (widthMm * 0.72), center.y + hh)
-              : pt(center.x + frac * (widthMm * 0.72), center.y - hh);
+              ? pt(center.x + along, center.y + hh)
+              : pt(center.x + along, center.y - hh);
       anchors.set(entry.id, { connectorId: entry.id, point, side, label: entry.label });
     });
   }
@@ -295,33 +329,81 @@ function shortPortLabel(label: string, maxChars = 18): string {
   return `${trimmed.slice(0, maxChars - 1)}…`;
 }
 
+/** Port tags on one top or bottom side closer than this (paper mm, between estimated text widths) read as one phrase. */
+const TAG_CLEAR_MM = 1.5;
+/** How far a tag that still crowds its neighbour steps out to the next row, paper mm (2.4 mm text and its gap). */
+const TAG_ROW_MM = 3.4;
+
+/** Keep the usual padding, but allow for wide capitals such as CWS at the printed text size. */
+function tagTextWidth(tag: string): number {
+  const width = oneLineTextWidth([{ text: tag }], Infinity, ONE_LINE_TEXT_MM);
+  return Math.max(tag.length * 2 + 1, Math.ceil(width * 100) / 100 + 0.1);
+}
+
+/**
+ * Where each top/bottom port tag sits along its side. Tags centre on their stubs. Where two would run together
+ * ("In" and "North" on a tank's top read as "In North"), the first steps left of its stub and the last right of its
+ * stub, so each reads beside its own stub; a tag that still crowds a neighbour steps out one row.
+ */
+function sideTagSlots(entries: readonly { readonly id: string; readonly x: number; readonly tag: string }[]): Map<string, { readonly left: number; readonly align: "left" | "center"; readonly row: number }> {
+  const sorted = [...entries].sort((a, b) => a.x - b.x);
+  const centred = sorted.map((e) => ({ id: e.id, left: e.x - tagTextWidth(e.tag) / 2, right: e.x + tagTextWidth(e.tag) / 2 }));
+  const crowded = centred.some((c, i) => {
+    const before = centred[i - 1];
+    return before !== undefined && c.left < before.right + TAG_CLEAR_MM;
+  });
+  const out = new Map<string, { left: number; align: "left" | "center"; row: number }>();
+  if (!crowded) return out;
+  const rowRight: number[] = [];
+  sorted.forEach((e, i) => {
+    const w = tagTextWidth(e.tag);
+    const left = i === 0 ? e.x - 0.8 - w : i === sorted.length - 1 ? e.x + 0.8 : e.x - w / 2;
+    let row = 0;
+    while ((rowRight[row] ?? Number.NEGATIVE_INFINITY) > left - TAG_CLEAR_MM) row += 1;
+    rowRight[row] = left + w;
+    out.set(e.id, { left, align: i === 0 || i === sorted.length - 1 ? "left" : "center", row });
+  });
+  return out;
+}
+
 function stubItems(anchors: ReadonlyMap<string, ComposedPortAnchor>, nodeId: string): OneLineItem[] {
   const out: OneLineItem[] = [];
   const stubLen = 3.2;
+  const slots = new Map<string, { readonly left: number; readonly align: "left" | "center"; readonly row: number }>();
+  for (const side of ["top", "bottom"] as const) {
+    const onSide = [...anchors.values()].filter((a) => a.side === side).map((a) => ({ id: a.connectorId, x: a.point.x, tag: shortPortLabel(a.label) }));
+    for (const [id, slot] of sideTagSlots(onSide)) slots.set(id, slot);
+  }
   for (const a of anchors.values()) {
     const dx = a.side === "left" ? -stubLen : a.side === "right" ? stubLen : 0;
     const dy = a.side === "top" ? stubLen : a.side === "bottom" ? -stubLen : 0;
     const tip = pt(a.point.x + dx, a.point.y + dy);
     out.push({ shape: "line", points: [a.point, tip], weight: "thin", nodeId });
     const shortTag = shortPortLabel(a.label);
-    // Size the tag box to its text (≈2.0 mm per character) so a tag never wraps mid-word.
-    const tagW = Math.max(6, shortTag.length * 2.0 + 1);
+    const slot = slots.get(a.connectorId);
+    // A tag moved beside its stub keeps a box just its text's width, so it ends (or starts) at the stub.
+    const tagW = slot?.align === "left" ? tagTextWidth(shortTag) : Math.max(6, tagTextWidth(shortTag));
     const tx =
-      a.side === "left"
-        ? tip.x - tagW - 0.8
-        : a.side === "right"
-          ? tip.x + 1.0
-          : tip.x - tagW / 2;
+      slot !== undefined
+        ? slot.align === "left"
+          ? slot.left
+          : tip.x - tagW / 2
+        : a.side === "left"
+          ? tip.x - tagW - 0.8
+          : a.side === "right"
+            ? tip.x + 1.0
+            : tip.x - tagW / 2;
+    const rowShift = (slot?.row ?? 0) * TAG_ROW_MM;
     // Left/right tags sit cleanly above the horizontal stub line (cap height 2.4 mm hangs down from `at.y`)
     // so an attached horizontal run never strikes through the label.
-    const ty = a.side === "bottom" ? tip.y - 0.8 : a.side === "top" ? tip.y + 3.6 : tip.y + 4.2;
+    const ty = a.side === "bottom" ? tip.y - 0.8 - rowShift : a.side === "top" ? tip.y + 3.6 + rowShift : tip.y + 4.2;
     out.push({
       shape: "text",
       at: pt(tx, ty),
       widthMm: tagW,
       lines: [{ text: shortTag }],
       nodeId,
-      align: a.side === "left" || a.side === "right" ? "left" : "center",
+      align: slot?.align ?? (a.side === "left" || a.side === "right" ? "left" : "center"),
     });
   }
   return out;
@@ -398,7 +480,8 @@ export function composePartSchematic(
     const innerW = measured.reduce((sum, m) => sum + m.w, 0) + gap * Math.max(0, measured.length - 1);
     const maxSecH = measured.reduce((m, x) => Math.max(m, x.h), 10);
     const widthMm = Math.max(schematic?.widthMm ?? 0, innerW + padX * 2, 24);
-    const heightMm = Math.max(schematic?.heightMm ?? 0, maxSecH + padTop + padBottom, 21);
+    const rows = sideRowsOf(def, schematic?.heightMm);
+    const heightMm = Math.max(schematic?.heightMm ?? 0, maxSecH + padTop + padBottom, 21, rows.height);
 
     // Outer cutaway cabinet enclosure (dashed outline + solid top header band)
     items.push({
@@ -461,7 +544,7 @@ export function composePartSchematic(
       }
     }
 
-    const ports = buildPortAnchors(def, center, widthMm, heightMm, schematic);
+    const ports = buildPortAnchors(def, center, widthMm, heightMm, schematic, rows.pitch);
 
     // Draw internal sectionLinks edge-to-edge between section borders so lines never strike through glyphs.
     const links = def.sectionLinks ?? [];
@@ -479,24 +562,28 @@ export function composePartSchematic(
         const a = fromBox ? boxBorderFacing(fromBox, rawB) : rawA;
         const b = toBox ? boxBorderFacing(toBox, rawA) : rawB;
         const isDashed = link.kind === "control" || link.kind === "bypass" || link.kind === "thermal_coupling";
-        items.push({
-          shape: "line",
-          points: [a, b],
-          weight: "thin",
-          nodeId,
-          ...(isDashed ? { dashed: true } : {}),
-        });
+        // Two sections on different rows are joined square, as the parts between them run, not by a diagonal.
+        const square = fromBox !== undefined && toBox !== undefined && a.x !== b.x && a.y !== b.y;
+        const midX = (a.x + b.x) / 2;
+        const dashed = isDashed ? { dashed: true } : {};
+        items.push(
+          square
+            ? { shape: "polyline", points: [a, pt(midX, a.y), pt(midX, b.y), b], weight: "thin", nodeId, ...dashed }
+            : { shape: "line", points: [a, b], weight: "thin", nodeId, ...dashed },
+        );
       }
     } else {
-      for (let i = 0; i + 1 < sectionBoxes.length; i++) {
-        const left = sectionBoxes[i]!;
-        const right = sectionBoxes[i + 1]!;
-        items.push({
-          shape: "line",
-          points: [pt(left.max.x, left.center.y), pt(right.min.x, right.center.y)],
-          weight: "thin",
-          nodeId,
-        });
+      let left: ComposedSectionBox | undefined;
+      for (const right of sectionBoxes) {
+        if (left) {
+          items.push({
+            shape: "line",
+            points: [pt(left.max.x, left.center.y), pt(right.min.x, right.center.y)],
+            weight: "thin",
+            nodeId,
+          });
+        }
+        left = right;
       }
     }
 
@@ -513,7 +600,9 @@ export function composePartSchematic(
 
   // Compact named block fallback
   const widthMm = schematic?.widthMm ?? options.compactWidthMm ?? 30;
-  const heightMm = schematic?.heightMm ?? options.compactHeightMm ?? 14;
+  const fixedHeight = schematic?.heightMm ?? options.compactHeightMm;
+  const rows = sideRowsOf(def, fixedHeight);
+  const heightMm = fixedHeight ?? Math.max(14, rows.height);
   items.push({
     shape: "polyline",
     points: rectPoints(center, widthMm, heightMm),
@@ -529,7 +618,7 @@ export function composePartSchematic(
     nodeId,
     align: "center",
   });
-  const ports = buildPortAnchors(def, center, widthMm, heightMm, schematic);
+  const ports = buildPortAnchors(def, center, widthMm, heightMm, schematic, rows.pitch);
   items.push(...stubItems(ports, nodeId));
   return {
     items,

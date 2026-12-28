@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { studioTheme, type StudioPreset } from "./studio";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { mergeTheme, themeProblems, themeToCssVars, type MutinyTheme, type MutinyThemeOverrides } from "./theme";
 import { defaultComponents, type MutinyComponents } from "./components";
 import { MutinyContext, useMutinyContext, useMutinyPortalContainer, type MutinyContextValue } from "./mutiny-context";
@@ -49,7 +50,31 @@ export { useMutinyPortalContainer };
 
 const noAdapter: MutinyThemeAdapter = () => undefined;
 
+export interface StudioAppearance {
+  readonly preset: StudioPreset;
+  /**
+   * CSS variables for the Studio header and tool dock when standalone paints an
+   * independent dark chrome (`studioTheme(preset, "dark")`). Undefined when
+   * embedded so Studio chrome inherits the host's resolved theme and light/dark
+   * scheme directly from the provider root.
+   */
+  readonly headerVars?: CSSProperties;
+  /** True when Studio chrome pins dark mode independently of the page scheme (standalone). */
+  readonly darkChrome: boolean;
+  /** True when the in-editor palette switcher should be shown (standalone only; embedded hosts own Appearance). */
+  readonly allowPaletteSwitch: boolean;
+  readonly resolved: MutinyResolvedScheme;
+  readonly choose: (preset: StudioPreset) => void;
+}
+
+const StudioContext = createContext<StudioAppearance | null>(null);
+export function useStudioAppearance() {
+  return useContext(StudioContext);
+}
+
 export interface MutinyThemeProviderProps {
+  /** Opt into the editor appearance switcher. Like the memory scheme adapter this is per window. */
+  readonly initialStudioPreset?: StudioPreset;
   readonly children: ReactNode;
   /** Explicit overrides, applied after the adapter. */
   readonly theme?: MutinyThemeOverrides;
@@ -96,6 +121,7 @@ export interface MutinyThemeProviderProps {
  */
 export function MutinyThemeProvider({
   children,
+  initialStudioPreset,
   theme: overrides,
   adapter,
   presentation = "embedded",
@@ -113,7 +139,22 @@ export function MutinyThemeProvider({
   const useAdapter = adapter ?? noAdapter;
   const adapted = useAdapter();
   const scheme = useColorSchemeState({ presentation, controlledScheme, colorSchemeAdapter, initialColorScheme, initialSystemScheme });
-  const theme = useMemo(() => mergeTheme(mergeTheme(baseThemeFor(scheme.resolved), adapted), overrides), [scheme.resolved, adapted, overrides]);
+  const [preset, choose] = useState(initialStudioPreset);
+  const studio = useMemo<StudioAppearance | null>(() => {
+    if (!preset) return null;
+    if (presentation === "embedded") {
+      return { preset, choose, darkChrome: false, allowPaletteSwitch: false, resolved: scheme.resolved };
+    }
+    const header = studioTheme(preset, "dark");
+    const headerVars = { ...themeToCssVars(header), ...hostVars?.(header) } as CSSProperties;
+    return { preset, choose, headerVars, darkChrome: true, allowPaletteSwitch: true, resolved: scheme.resolved };
+  }, [preset, presentation, hostVars, scheme.resolved]);
+  const theme = useMemo(() => {
+    const base = preset && presentation === "standalone"
+      ? studioTheme(preset, scheme.resolved)
+      : baseThemeFor(scheme.resolved);
+    return mergeTheme(mergeTheme(base, adapted), overrides);
+  }, [scheme.resolved, preset, presentation, adapted, overrides]);
   const vars = useMemo(() => ({ ...themeToCssVars(theme), ...(hostVars ? hostVars(theme) : {}) }), [theme, hostVars]);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
 
@@ -170,7 +211,7 @@ export function MutinyThemeProvider({
         className={scheme.resolved === "dark" ? (className ? `${className} dark` : "dark") : className}
         style={{ ...(vars as CSSProperties), colorScheme: scheme.resolved, fontFamily: "var(--mutiny-font-body)", color: "var(--mutiny-text)", ...style }}
       >
-        {children}
+        <StudioContext.Provider value={studio}>{children}</StudioContext.Provider>
       </div>
     </MutinyContext.Provider>
   );

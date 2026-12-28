@@ -1,7 +1,9 @@
 import type { Command } from "../commands";
 import { defineExtensionPoint } from "../packs/contract";
 import { activePackSet } from "../packs/scope";
-import type { TagLeaderEnd, TagStyleArrow, TagStyleBox, TagStyleCategory, TagStyleOrientation, TagStyleUnits } from "../organization/model";
+import { isResolvableFieldPath } from "../fields/resolver";
+import { parseFieldTemplate } from "../fields/template";
+import { setPackTagStyleDefaults, type PackTagStyleDefaults, type TagLeaderEnd, type TagStyleArrow, type TagStyleBox, type TagStyleCategory, type TagStyleEntry, type TagStyleOrientation, type TagStyleUnits } from "../organization/model";
 
 /**
  * Tag style presets: ready-made tag looks a trade contributes, that a person
@@ -25,7 +27,7 @@ export interface TagStylePreset {
   /** The name the style gets (a number is added if the project already has one). */
   readonly name: string;
   /** Which trade offers it, for grouping in the picker. */
-  readonly trade: "general" | "mechanical" | "plumbing" | "electrical" | "gas" | "fire";
+  readonly trade: "general" | "mechanical" | "plumbing" | "electrical" | "gas" | "fire" | "structural";
   /** One sentence a person reads in the picker. */
   readonly description: string;
   readonly lines: readonly string[];
@@ -38,6 +40,12 @@ export interface TagStylePreset {
   readonly prefix?: string;
   readonly suffix?: string;
   readonly appliesTo?: readonly TagStyleCategory[];
+  /**
+   * Kinds of element this preset is the default tag style for, in every model the pack is in force for: new tags on
+   * them take it with nothing to set up. It is built in, so nothing is stored; a style the model itself makes the
+   * default for a kind keeps that kind, and editing or deleting this one in the model overrides it.
+   */
+  readonly defaultFor?: readonly TagStyleCategory[];
   /** An arrow along the labelled run, towards its lower or higher end (`TagStyleEntry.arrow`). */
   readonly arrow?: TagStyleArrow;
   /** Optional side-by-side compartment templates (`TagStyleEntry.columns`), rendered with vertical dividers. */
@@ -110,6 +118,38 @@ function presetTable(): ReadonlyMap<string, TagStylePreset> {
   });
 }
 
+/** The built-in styles the presets marked `defaultFor` make, one per preset, in picker order. */
+function packDefaultStyles(): PackTagStyleDefaults {
+  const set = activePackSet();
+  return set.memo("kernel.tag_style_preset#defaults", () => {
+    const styles = [...presetTable().values()]
+      .filter((p) => p.defaultFor !== undefined && p.defaultFor.length > 0)
+      .map((p, i): { id: string; entry: TagStyleEntry } => ({
+        id: `tst-pack-${p.id.replace(/[._]/g, "-")}`,
+        entry: {
+          type: "tag_style",
+          name: p.name,
+          lines: [...p.lines],
+          textSizeMm: p.textSizeMm ?? 2.4,
+          leader: p.leader ?? false,
+          box: p.box ?? "none",
+          defaultFor: [...(p.defaultFor ?? [])],
+          order: 1000 + i,
+          ...(p.appliesTo ? { appliesTo: [...p.appliesTo] } : {}),
+          ...(p.orientation ? { orientation: p.orientation } : {}),
+          ...(p.units ? { units: p.units } : {}),
+          ...(p.leaderEnd ? { leaderEnd: p.leaderEnd } : {}),
+          ...(p.prefix ? { prefix: p.prefix } : {}),
+          ...(p.suffix ? { suffix: p.suffix } : {}),
+          ...(p.arrow ? { arrow: p.arrow } : {}),
+          ...(p.columns ? { columns: [...p.columns] } : {}),
+        },
+      }));
+    return { key: {}, styles };
+  });
+}
+setPackTagStyleDefaults(packDefaultStyles);
+
 /** Every preset of the set in force, grouped by trade (by rank). */
 export function tagStylePresets(): readonly TagStylePreset[] {
   return [...presetTable().values()];
@@ -141,4 +181,24 @@ export function createTagStyleFromPreset(preset: TagStylePreset, styleId: string
     ...(preset.arrow ? { arrow: preset.arrow } : {}),
     ...(preset.columns && preset.columns.length > 0 ? { columns: [...preset.columns] } : {}),
   };
+}
+
+/**
+ * A style line that starts `!` right before a field or group (`!{struct.grade|GRADE ?}`) is kept when it is made only of
+ * fallbacks, so a missing value that matters shows on the sheet. Every other line drops when no field in it has a value.
+ * Returns the line without the mark, and whether it had one.
+ */
+export function keepFallbackLine(line: string): { readonly template: string; readonly keep: boolean } {
+  return /^!(?=[{[])/.test(line) ? { template: line.slice(1), keep: true } : { template: line, keep: false };
+}
+
+/** Field paths a style line names that no resolver answers: a dotted path outside every pack in force. Bare names depend on the element, so they are judged per element by `tagStyleResolution`. */
+export function unresolvableTagStyleFields(lines: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const line of lines) {
+    const parsed = parseFieldTemplate(keepFallbackLine(line).template);
+    if (!parsed.ok) continue;
+    for (const path of parsed.fields) if (path.includes(".") && !isResolvableFieldPath(path)) out.add(path);
+  }
+  return [...out];
 }

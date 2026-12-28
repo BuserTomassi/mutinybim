@@ -16,7 +16,7 @@
  * permissions and the project lead are the host's.
  */
 import { disciplineAncestors } from "../disciplines/registry";
-import type { ScheduleFilter } from "../schedules/definition";
+import type { ScheduleValueFilter } from "../schedules/definition";
 import type { BimElement, ElementId } from "../types";
 
 /** Peers that read and store `responsibility` records. Never advertised in round 8 step 8a. */
@@ -57,7 +57,7 @@ export interface ResponsibilityScope {
   /** Element or part type ids. */
   readonly types?: readonly string[];
   /** Field filters, as schedules write them. */
-  readonly where?: readonly ScheduleFilter[];
+  readonly where?: readonly ScheduleValueFilter[];
 }
 
 export interface Responsibility {
@@ -90,7 +90,7 @@ export type ApprovalRule = "each" | "any_one";
  * the model.
  */
 export interface CoverageContext {
-  /** The element's stored discipline (its partition's). */
+  /** The element's discipline for assigning review responsibility. */
   disciplineOf(el: BimElement): string;
   classOf(el: BimElement): string | undefined;
   /** Whether `classId` is `ancestor` or one of its subclasses. */
@@ -102,7 +102,7 @@ export interface CoverageContext {
   /** Sheet ids the element appears on. */
   sheetsOf(el: BimElement): readonly string[];
   /** A field filter's verdict for the element. */
-  matches(el: BimElement, filter: ScheduleFilter): boolean;
+  matches(el: BimElement, filter: ScheduleValueFilter): boolean;
 }
 
 function typeIdOf(el: BimElement): string | undefined {

@@ -5,10 +5,12 @@
  * strictProvenance blocking_decisions, reference index, and linked-detail
  * staleness paths across bim-mcp + bim-script + bim-kernel.
  */
+import { RUNNER_CONTRACT } from "@permitzip/bim-script";
+import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
+import { cutTo, withShowcaseFixture } from "../../bim-first-party/testing/showcase";
 import { createBimToolServer, LOCAL_SCHEMAS } from "../src/index";
 import { createLocalHost, LOCAL_RUNS_WHERE, startInMemoryModelServer } from "../src/local/index";
 import { outputHash } from "../src/scripts/change-summary";
@@ -40,11 +42,20 @@ describe("script governance coordination (MCP + bim-script + bim-kernel)", () =>
     "determination",
   ];
 
-  async function openShowcaseClient() {
+  const freshShowcase = withShowcaseFixture();
+  // Compile once for this suite. Each call still runs in its own capped process
+  // with a fresh host and model for each test, as in the private-note suite.
+  const runner = new LocalScriptRunner({ repoRoot: process.cwd(), limits: RUNNER_CONTRACT });
+  beforeAll(async () => {
+    expect(await runner.availability()).toMatchObject({ ok: true });
+  });
+  afterAll(() => runner.dispose());
+
+  async function openShowcaseClient(only?: readonly string[]) {
     const models = startInMemoryModelServer();
-    const showcase = createShowcaseDemoModel();
+    const showcase = only ? cutTo(freshShowcase(), only) : freshShowcase();
     await models.seed(showcase);
-    const host = createLocalHost({ server: models, repoRoot: process.cwd(), approve: "auto" });
+    const host = createLocalHost({ runner, server: models, repoRoot: process.cwd(), approve: "auto" });
     const server = createBimToolServer({ host, schemas: LOCAL_SCHEMAS, runsWhere: LOCAL_RUNS_WHERE });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "script-governance-test", version: "1.0.0" });
@@ -55,6 +66,7 @@ describe("script governance coordination (MCP + bim-script + bim-kernel)", () =>
       client,
       models,
       close: async () => {
+        host.dispose();
         await client.close();
         await models.close();
       },
@@ -74,11 +86,14 @@ describe("script governance coordination (MCP + bim-script + bim-kernel)", () =>
       expect(rules.provenance).toContain("ctx.decisions.supersede");
 
       const tasks = index.tasks as Record<string, string>;
-      expect(tasks["provenance and decisions"]).toBe("Provenance, locked decisions and detail staleness");
-
-      const { body: topic } = await callJson(env.client, "bim_script_reference", {
-        topic: "Provenance, locked decisions and detail staleness",
-      });
+      // The index may advertise a shorter lookup topic to fit the tool budget.
+      const lookup = tasks["provenance and decisions"];
+      expect(lookup).toEqual(expect.any(String));
+      const { body: topic } = await callJson(env.client, "bim_script_reference", { topic: lookup });
+      const name = "Provenance, locked decisions and detail staleness";
+      expect(topic).toMatchObject({ kind: "recipe", name, task: "provenance and decisions" });
+      const { body: canonical } = await callJson(env.client, "bim_script_reference", { topic: name });
+      expect(topic).toEqual(canonical);
       expect(JSON.stringify(topic)).toContain("ctx.decisions.supersede");
       expect(JSON.stringify(topic)).toContain("documents.linkedDetails");
     } finally {
@@ -153,7 +168,7 @@ export default defineScript({
   });
 
   it("previews and applies atomic supersede + linked detail staleness cleanly without privateNote leakage", async () => {
-    const env = await openShowcaseClient();
+    const env = await openShowcaseClient(["fco-1", "view-detail-fco"]);
     try {
       const { text: prevText, body: prev } = await callJson(env.client, "bim_run_script", {
         model_id: env.modelId,

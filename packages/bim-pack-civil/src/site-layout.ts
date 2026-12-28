@@ -1,6 +1,7 @@
 import {
   partTypeDefinitionSchema,
   type ElementKind,
+  type ExistingConditionsRow,
   type PartTypeDefinition,
   type ZonePurposeDef,
 } from "@permitzip/bim-kernel";
@@ -90,8 +91,21 @@ export const CIVIL_SITE_ZONE_PURPOSES: readonly ZonePurposeDef[] = [
   { id: SITE_LAYOUT_CLASS.landscapeBed, label: "Landscape bed", ifc: { entity: "IfcSpatialZone", predefinedType: "USERDEFINED", objectType: "SITE_LANDSCAPE_BED" } },
 ];
 
+/**
+ * Site context that exists before construction, on `EXISTING_CONDITIONS_POINT`:
+ * a parcel, setback or easement zone and an existing-ground surface are
+ * created in the model's first phase (Existing), so a plan of any later phase
+ * still draws the property line and the existing contours (#5).
+ */
+export const CIVIL_EXISTING_CONDITIONS: readonly ExistingConditionsRow[] = [
+  { id: "civil.parcel_lines", label: "Parcels, setbacks and easements", kind: "zone", field: "purpose", values: [SITE_LAYOUT_CLASS.parcel, SITE_LAYOUT_CLASS.setback, SITE_LAYOUT_CLASS.easement] },
+  { id: "civil.existing_ground", label: "Existing ground surfaces", kind: "civil.grading_surface", field: "role", values: ["existing"] },
+];
+
 export const SITE_LAYOUT_PARAM = {
   // Parcel & zoning
+  /** Explicit reference to the conceptual lot of an alternative study, also stored on that lot. */
+  massingStudy: "civil.massing_study",
   parcelNumber: "civil.parcel_number",
   zoningDistrict: "civil.zoning_district",
   deedRef: "civil.deed_ref",

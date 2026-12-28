@@ -6,8 +6,11 @@
  * app self-contained while letting hosted deployments store accounts, sessions,
  * shares and assistant state in managed Postgres instead of a single SQLite file.
  */
+import { isReadonlyArray } from "@permitzip/bim-kernel";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import {
+  isMainReviewMarker,
   shareRole,
   toAgentKey,
   toApproval,
@@ -30,6 +33,7 @@ import {
   type WebStore,
 } from "./db";
 import type { Fetch } from "./oauth";
+import { withinLimit } from "./answer-limit";
 import { invitationAnswer, invitationCard, invitationRow, normalizeInviteEmail } from "./model-invitations";
 import { modelFileId, modelFileRow, recordedFile } from "./model-files";
 import { transferResult, transferRow } from "./model-transfers";
@@ -62,7 +66,18 @@ export interface SupabaseStoreOptions {
   readonly fetchImpl?: Fetch;
 }
 
-export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
+/** The database answered with an error. `code` is PostgREST's or Postgres's own, or "" when it gave none. */
+export class RestError extends Error {
+  constructor(message: string, readonly code: string) { super(message); }
+}
+const restFailure = z.looseObject({ code: z.string() });
+function failureCode(text: string): string {
+  try { return restFailure.safeParse(JSON.parse(text)).data?.code ?? ""; }
+  catch { return ""; }
+}
+
+export type WebRest = ReturnType<typeof webRest>;
+export function webRest(options: SupabaseStoreOptions) {
   const baseUrl = options.url.replace(/\/$/, "");
   const fetchImpl = options.fetchImpl ?? fetch;
 
@@ -81,15 +96,17 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     };
     if (init.prefer) headers.prefer = init.prefer;
     if (init.body !== undefined) headers["content-type"] = "application/json";
-    const response = await fetchImpl(`${baseUrl}${pathAndQuery}`, {
-      method: init.method ?? "GET",
-      headers,
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-      signal: AbortSignal.timeout(REST_TIMEOUT_MS),
+    const { response, text } = await withinLimit(REST_TIMEOUT_MS, async (signal) => {
+      const response = await fetchImpl(`${baseUrl}${pathAndQuery}`, {
+        method: init.method ?? "GET",
+        headers,
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+        signal,
+      });
+      return { response, text: init.method === "HEAD" ? "" : await response.text() };
     });
-    const text = init.method === "HEAD" ? "" : await response.text();
     if (!response.ok) {
-      throw new Error(`[mutinybim-web supabase-db] ${init.method ?? "GET"} ${pathAndQuery.split("?")[0]} failed (${response.status}): ${text.slice(0, 300)}`);
+      throw new RestError(`[mutinybim-web supabase-db] ${init.method ?? "GET"} ${pathAndQuery.split("?")[0]} failed (${response.status}): ${text.slice(0, 300)}`, failureCode(text));
     }
     let data: unknown = null;
     if (text) {
@@ -102,10 +119,10 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     return { data, contentRange: response.headers.get("content-range") };
   }
 
-  async function selectRows(table: string, params: Record<string, string>): Promise<unknown[]> {
+  async function selectRows(table: string, params: Record<string, string>): Promise<readonly unknown[]> {
     const query = new URLSearchParams(params).toString();
     const { data } = await request(`/rest/v1/${table}${query ? `?${query}` : ""}`);
-    return Array.isArray(data) ? data : [];
+    return isReadonlyArray(data) ? data : [];
   }
 
   async function selectOne(table: string, params: Record<string, string>): Promise<unknown> {
@@ -127,6 +144,11 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     return data;
   }
 
+  return { request, selectRows, selectOne, countRows, rpc };
+}
+
+export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
+  const { request, selectRows, selectOne, countRows, rpc } = webRest(options);
   const userById = async (id: string) => toUser(await selectOne("users", { select: "*", id: eq(id) }));
 
   return {
@@ -203,7 +225,7 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
         prefer: "return=representation",
         body: { id: input.id, email: input.email.toLowerCase(), display_name: input.displayName, password_hash: input.passwordHash, created_at: now() },
       });
-      const user = toUser(Array.isArray(data) ? data[0] : data);
+      const user = toUser(isReadonlyArray(data) ? data[0] : data);
       if (!user) throw new Error("[mutinybim-web supabase-db] the new account was not saved");
       return user;
     },
@@ -220,6 +242,16 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     },
     async setColorScheme(id, scheme) {
       await request(`/rest/v1/users?${new URLSearchParams({ id: eq(id) })}`, { method: "PATCH", body: { color_scheme: scheme } });
+    },
+    async mainReviewMarker(userId, modelId) {
+      const row = await selectOne("main_review_markers", { select: "versionId:version_id,revision", user_id: eq(userId), model_id: eq(modelId) });
+      return isMainReviewMarker(row) ? { versionId: row.versionId, revision: row.revision } : null;
+    },
+    async setMainReviewMarker(userId, modelId, marker) {
+      await request("/rest/v1/main_review_markers?on_conflict=user_id,model_id", {
+        method: "POST", prefer: "resolution=merge-duplicates",
+        body: { user_id: userId, model_id: modelId, version_id: marker.versionId, revision: marker.revision },
+      });
     },
 
     async userByIdentity(provider, subject) {
@@ -369,7 +401,7 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
         prefer: "return=representation",
         body: { id: input.id, owner_id: input.ownerId, name: input.name, created_at: at, updated_at: at },
       });
-      const model = toModel(Array.isArray(data) ? data[0] : data);
+      const model = toModel(isReadonlyArray(data) ? data[0] : data);
       if (!model) throw new Error("[mutinybim-web supabase-db] the new model was not saved");
       return model;
     },
@@ -402,6 +434,11 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
         { method: "PATCH", body: { name, updated_at: now() }, prefer: "return=representation" });
       return Array.isArray(data) && data.length === 1;
     },
+    async markTemplate(id, ownerId) {
+      const { data } = await request(`/rest/v1/models?${new URLSearchParams({ id: eq(id), owner_id: eq(ownerId), select: "id" })}`,
+        { method: "PATCH", body: { is_template: true }, prefer: "return=representation" });
+      return Array.isArray(data) && data.length === 1;
+    },
     async touchModel(id) {
       await request(`/rest/v1/models?${new URLSearchParams({ id: eq(id) })}`, { method: "PATCH", body: { updated_at: now() } });
     },
@@ -418,6 +455,34 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
       const rows = await rpc("web_shared_with", { p_user: userId });
       if (!Array.isArray(rows)) throw new Error("[mutinybim-web supabase-db] expected a shared model list");
       return rows.flatMap((r) => toSharedModel(r) ?? []);
+    },
+    async modelEditors(modelId) {
+      // The same union as web_access_to. PostgREST cannot embed users in a
+      // UNION view, so fetch names only for ids granted edit on this model.
+      const editors: { id: string; display_name: string }[] = [];
+      let after: string | undefined;
+      const pageSize = 50;
+      for (;;) {
+        const rows = await selectRows("model_share_sources", {
+          select: "user_id", model_id: eq(modelId), role: eq("edit"), order: "user_id.asc", limit: String(pageSize),
+          ...(after ? { user_id: `gt.${after}` } : {}),
+        });
+        if (!rows.length) break;
+        const ids = new Set(rows.flatMap(r => isRecord(r) ? [str(r, "user_id")] : []));
+        if (!ids.size) break;
+        const people = await selectRows("users", {
+          select: "id,display_name", id: `in.(${Array.from(ids, id => JSON.stringify(id)).join(",")})`, order: "id.asc",
+        });
+        for (const person of people) {
+          if (!isRecord(person)) continue;
+          const id = str(person, "id");
+          if (ids.has(id)) editors.push({ id, display_name: str(person, "display_name") });
+        }
+        if (rows.length < pageSize) break;
+        // A person may be in many teams. Skip every grant for this last id.
+        after = [...ids].at(-1);
+      }
+      return editors;
     },
     async sharesOf(modelId) {
       const rows = await selectRows("model_shares", {
@@ -541,7 +606,7 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     },
     async takeAssistantCode(codeHash): Promise<AssistantCodeRow | null> {
       const data = await rpc("web_take_assistant_code", { p_code_hash: codeHash });
-      const row = Array.isArray(data) ? data[0] : data;
+      const row = isReadonlyArray(data) ? data[0] : data;
       if (!isRecord(row)) return null;
       return {
         client_id: str(row, "client_id"),
@@ -632,8 +697,9 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
         },
       });
     },
-    async updateAssistantApproval(row, expected) {
+    async updateAssistantApproval(row, expected, expectedOutcome) {
       const params = new URLSearchParams({ id: eq(row.id), user_id: eq(row.user_id), state: eq(expected), select: "id" });
+      if (expectedOutcome !== undefined) params.set("outcome", eq(expectedOutcome));
       const { data } = await request(`/rest/v1/assistant_approvals?${params}`, {
         method: "PATCH", prefer: "return=representation", body: { state: row.state, outcome: row.outcome, landing: row.landing ?? null },
       });
@@ -751,7 +817,7 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
         open_url: r.openUrl ?? "",
       }));
       const data = await rpc("web_replace_linked_models", { p_user_id: userId, p_provider: provider, p_rows: payload });
-      return Array.isArray(data) ? data.flatMap((r) => toLinkedModel(r) ?? []) : [];
+      return isReadonlyArray(data) ? data.flatMap((r) => toLinkedModel(r) ?? []) : [];
     },
     async linkedOfferAnswered(userId, provider) {
       return (await selectOne("linked_offers", { select: "user_id", user_id: eq(userId), provider: eq(provider) })) !== null;
@@ -773,7 +839,7 @@ export function openSupabaseStore(options: SupabaseStoreOptions): WebStore {
     },
     async takeOAuthState(state): Promise<OAuthStateRow | null> {
       const data = await rpc("web_take_oauth_state", { p_state: state });
-      const row = Array.isArray(data) ? data[0] : data;
+      const row = isReadonlyArray(data) ? data[0] : data;
       if (!isRecord(row)) return null;
       return {
         state: str(row, "state"),

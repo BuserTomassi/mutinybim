@@ -94,7 +94,8 @@ function cellKey(cx: number, cy: number): string {
 function buildSegGrid(segs: readonly PlaneSeg[]): Map<string, number[]> {
   const grid = new Map<string, number[]>();
   for (let i = 0; i < segs.length; i++) {
-    const s = segs[i]!;
+    const s = segs[i];
+    if (s === undefined) throw new Error("The drawing linework has a missing line.");
     const minCx = Math.floor(Math.min(s.a.x, s.b.x) / GRID_CELL_MM);
     const maxCx = Math.floor(Math.max(s.a.x, s.b.x) / GRID_CELL_MM);
     const minCy = Math.floor(Math.min(s.a.y, s.b.y) / GRID_CELL_MM);
@@ -262,7 +263,8 @@ function queryNearest(
   const inspect = (idx: number) => {
     if (visited.has(idx)) return;
     visited.add(idx);
-    const s = segs[idx]!;
+    const s = segs[idx];
+    if (s === undefined) throw new Error("The drawing linework has a missing line.");
     const hit = nearestPointOnSeg(pt, s);
     if (hit.dist > radiusMm) return;
     const ang = axis2d ? angleDiffParallel(axis2d, s.dir) : null;
@@ -305,35 +307,25 @@ function queryNearest(
   return { faceDist: bestFaceDist, rawDist: bestRawDist, nearestPt: bestPt, layer: bestLayer, angleDiffDeg: bestAngle };
 }
 
-/**
- * Verify how accurately native model elements align with a calibrated vector
- * CAD/PDF underlay in its 3D plane (floor plan, reference plane, or section/elevation).
- */
-export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId, opts: UnderlayAlignmentOptions = {}): UnderlayAlignmentReport {
-  const raw = model.elements[underlayId];
-  if (!raw || raw.kind !== "drawing_underlay") {
-    throw new Error(`Underlay "${underlayId}" was not found in the model.`);
-  }
-  const underlay: DrawingUnderlay = raw;
-  if (!isCalibrated(underlay)) {
-    throw new Error(`${underlay.source.name} is not calibrated yet. Calibrate it before checking alignment.`);
-  }
-  if (!underlay.vectors) {
-    throw new Error(`${underlay.source.name} has no vector geometry. Link a DWG, DXF, or vector PDF to check alignment.`);
-  }
-  const frame = resolveUnderlayFrame(model.elements, underlay);
-  if (!frame) {
-    throw new Error(`${underlay.source.name}'s host plane could not be resolved.`);
-  }
+interface AlignmentGrid {
+  readonly key: string;
+  readonly planeSegs: readonly PlaneSeg[];
+  readonly grid: ReadonlyMap<string, number[]>;
+}
+
+// An immutable drawing owns its linework, calibration and visibility. Its host can
+// move independently. Keep one projection per drawing, never a model or its probes.
+const projectionCache = new WeakMap<DrawingUnderlay, AlignmentGrid>();
+
+function alignmentGrid(model: ModelState, underlay: DrawingUnderlay, frame: ResolvedUnderlayFrame, opts: UnderlayAlignmentOptions): AlignmentGrid {
+  const key = JSON.stringify([frame.origin, frame.uAxis, frame.vAxis, frame.normal, opts.layers]);
+  const cached = projectionCache.get(underlay);
+  if (cached?.key === key) return cached;
   const world = underlayWorldGeometry(model.elements, underlay);
   if (!world) {
     throw new Error(`${underlay.source.name} is hidden or has no visible vector geometry.`);
   }
 
-  const toleranceMm = Math.max(1, opts.toleranceMm ?? 50);
-  const angleToleranceDeg = Math.max(0.5, opts.angleToleranceDeg ?? 3);
-  const searchRadiusMm = Math.max(toleranceMm, opts.searchRadiusMm ?? 600);
-  const planeTolMm = Math.max(50, opts.planeToleranceMm ?? (frame.orientation === "horizontal" ? 4000 : 1500));
   const layerFilter = opts.layers && opts.layers.length > 0 ? new Set(opts.layers.map((l) => l.toLowerCase())) : null;
 
   // Project all visible CAD segments into the underlay's local (u, v) millimetres.
@@ -354,34 +346,43 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
       layer: s.layer,
     });
   }
-  const grid = buildSegGrid(planeSegs);
+  const result = { key, planeSegs, grid: buildSegGrid(planeSegs) };
+  projectionCache.set(underlay, result);
+  return result;
+}
 
-  const candidates: BimElement[] = [];
-  if (opts.elementIds && opts.elementIds.length > 0) {
-    for (const id of opts.elementIds) {
-      const el = model.elements[id];
-      if (el && !("deleted" in el && el.deleted)) candidates.push(el);
-    }
-  } else {
-    const kinds = opts.kinds && opts.kinds.length > 0 ? opts.kinds : DEFAULT_CHECK_KINDS;
-    for (const el of recordsOfKinds(model.elements, kinds)) {
-      if (!("deleted" in el && el.deleted)) candidates.push(el);
-    }
+/** Prepare the drawing once and measure only the supplied elements. Never retain the query across model revisions. */
+export function prepareUnderlayAlignment(model: ModelState, underlayId: ElementId, opts: Omit<UnderlayAlignmentOptions, "elementIds" | "kinds"> = {}) {
+  const raw = model.elements[underlayId];
+  if (!raw || raw.kind !== "drawing_underlay") {
+    throw new Error(`Underlay "${underlayId}" was not found in the model.`);
   }
+  const underlay: DrawingUnderlay = raw;
+  if (!isCalibrated(underlay)) {
+    throw new Error(`${underlay.source.name} is not calibrated yet. Calibrate it before checking alignment.`);
+  }
+  if (!underlay.vectors) {
+    throw new Error(`${underlay.source.name} has no vector geometry. Link a DWG, DXF, or vector PDF to check alignment.`);
+  }
+  const frame = resolveUnderlayFrame(model.elements, underlay);
+  if (!frame) {
+    throw new Error(`${underlay.source.name}'s host plane could not be resolved.`);
+  }
+  const { planeSegs, grid } = alignmentGrid(model, underlay, frame, opts);
+  const toleranceMm = Math.max(1, opts.toleranceMm ?? 50);
+  const angleToleranceDeg = Math.max(0.5, opts.angleToleranceDeg ?? 3);
+  const searchRadiusMm = Math.max(toleranceMm, opts.searchRadiusMm ?? 600);
+  const planeTolMm = Math.max(50, opts.planeToleranceMm ?? (frame.orientation === "horizontal" ? 4000 : 1500));
 
-  const items: UnderlayAlignmentItem[] = [];
-  let alignedCount = 0;
-  let shiftedCount = 0;
-  let unmatchedCount = 0;
-
-  for (const el of candidates) {
+  const measure = (el: BimElement): UnderlayAlignmentItem | null => {
+    if ("deleted" in el && el.deleted) return null;
     const probe = probeElement(model, el);
-    if (!probe || probe.points.length === 0) continue;
+    if (!probe || probe.points.length === 0) return null;
 
     // Filter to elements near this underlay's 3D plane.
     const projected = probe.points.map((p) => model3dToUnderlayPlane(frame, p));
     const minPlaneDist = Math.min(...projected.map((p) => Math.abs(p.d)));
-    if (minPlaneDist > planeTolMm) continue;
+    if (minPlaneDist > planeTolMm) return null;
 
     // Project element axis onto the underlay plane if it has one.
     let axis2d: Vec2 | null = null;
@@ -439,14 +440,14 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
     const wholeMatched = projected.length > 0 && matchedHits.length === projected.length;
     const wholeAligned = wholeMatched && alignedPoints === projected.length;
 
-    if (!wholeMatched) {
-      unmatchedCount += 1;
+    const [firstHit] = matchedHits;
+    if (!wholeMatched || !firstHit) {
       const uSys = unitSystemOf(model);
       const hint =
         matchedHits.length > 0
           ? `Only ${matchedHits.length} of ${projected.length} check points matched parallel CAD linework within ${lengthText(searchRadiusMm, uSys)} on ${underlay.source.name}; a partial match is not whole-element alignment.`
           : `No CAD linework found within ${lengthText(searchRadiusMm, uSys)} on ${underlay.source.name}.`;
-      items.push({
+      return {
         elementId: el.id,
         kind: el.kind,
         label: probe.label,
@@ -456,12 +457,11 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
         angleDiffDeg: null,
         nearestLayer: null,
         hint,
-      });
-      continue;
+      };
     }
 
     // Whole-element worst offset across all probe points, and average rigid shift across probe points.
-    let worstHit = matchedHits[0]!;
+    let worstHit = firstHit;
     let sumShiftU = 0;
     let sumShiftV = 0;
     for (const h of matchedHits) {
@@ -487,8 +487,7 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
     };
 
     if (isAligned) {
-      alignedCount += 1;
-      items.push({
+      return {
         elementId: el.id,
         kind: el.kind,
         label: probe.label,
@@ -498,11 +497,10 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
         angleDiffDeg: worstHit.angleDiffDeg,
         nearestLayer: worstHit.layer,
         hint: `Aligned with layer "${worstHit.layer}" (${fineLengthText(offsetMm, uSys)} offset).`,
-      });
+      };
     } else {
-      shiftedCount += 1;
       const fmtDelta = (v: number) => `${v < 0 ? "-" : ""}${fineLengthText(Math.abs(v), uSys)}`;
-      items.push({
+      return {
         elementId: el.id,
         kind: el.kind,
         label: probe.label,
@@ -512,8 +510,43 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
         angleDiffDeg: worstHit.angleDiffDeg,
         nearestLayer: worstHit.layer,
         hint: `Offset ${fineLengthText(offsetMm, uSys)} from layer "${worstHit.layer}" (shift by dx=${fmtDelta(deltaMm.x)}, dy=${fmtDelta(deltaMm.y)}, dz=${fmtDelta(deltaMm.z)}).`,
-      });
+      };
     }
+  };
+  return { underlay, frame, toleranceMm, searchRadiusMm, cadSegmentCount: planeSegs.length, measure };
+}
+
+/**
+ * Verify how accurately native model elements align with a calibrated vector
+ * CAD/PDF underlay in its 3D plane (floor plan, reference plane, or section/elevation).
+ */
+export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId, opts: UnderlayAlignmentOptions = {}): UnderlayAlignmentReport {
+  const { underlay, frame, toleranceMm, searchRadiusMm, cadSegmentCount, measure } = prepareUnderlayAlignment(model, underlayId, opts);
+  const candidates: BimElement[] = [];
+  if (opts.elementIds && opts.elementIds.length > 0) {
+    for (const id of opts.elementIds) {
+      const el = model.elements[id];
+      if (el && !("deleted" in el && el.deleted)) candidates.push(el);
+    }
+  } else {
+    const kinds = opts.kinds && opts.kinds.length > 0 ? opts.kinds : DEFAULT_CHECK_KINDS;
+    for (const el of recordsOfKinds(model.elements, kinds)) {
+      if (!("deleted" in el && el.deleted)) candidates.push(el);
+    }
+  }
+
+  const items: UnderlayAlignmentItem[] = [];
+  let alignedCount = 0;
+  let shiftedCount = 0;
+  let unmatchedCount = 0;
+
+  for (const el of candidates) {
+    const item = measure(el);
+    if (!item) continue;
+    items.push(item);
+    if (item.status === "aligned") alignedCount++;
+    else if (item.status === "shifted") shiftedCount++;
+    else unmatchedCount++;
   }
 
   const uSys = unitSystemOf(model);
@@ -532,7 +565,7 @@ export function checkUnderlayAlignment(model: ModelState, underlayId: ElementId,
     orientation: frame.orientation,
     toleranceMm,
     searchRadiusMm,
-    cadSegmentCount: planeSegs.length,
+    cadSegmentCount,
     checkedCount,
     alignedCount,
     shiftedCount,

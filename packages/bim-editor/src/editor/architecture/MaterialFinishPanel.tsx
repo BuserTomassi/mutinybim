@@ -1,13 +1,19 @@
 'use client'
 
 import {
+  activeClassRegistry,
   allMaterialLayerSets,
   allMaterials,
+  assemblyMissingLayerWords,
   assemblyThermalSummary,
+  classSolidsOf,
+  GLAZING_CATEGORY,
+  instanceMaterial,
   layerSetOf,
   layerSetThicknessMm,
   MATERIAL_BOTTOM_ID_KEY,
   MATERIAL_EXTERIOR_ID_KEY,
+  MATERIAL_GLAZING_ID_KEY,
   MATERIAL_ID_KEY,
   MATERIAL_INTERIOR_ID_KEY,
   MATERIAL_LAYER_SET_KEY,
@@ -18,12 +24,20 @@ import {
   MATERIAL_UV_SCALE_U_KEY,
   MATERIAL_UV_SCALE_V_KEY,
   isIdentityMaterialUvTransform,
-  materialOf,
+  isProjectAssetRef,
+  libraryMaterialBody,
+  paintPictures,
+  picturesLeftWords,
+  materialIn,
   partVisualAssetSchema,
+  projectAssetProvenance,
+  projectLayerSets,
+  projectMaterials,
   resolveElementFaceMaterials,
   resolveElementMaterial,
   resolveElementMaterialUvTransform,
   type BimElement,
+  type ClassSolidPart,
   type MaterialDef,
   type MaterialLayerSet,
   type ModelState,
@@ -31,7 +45,7 @@ import {
   type PartTypeElement,
   type PartVisualAsset,
 } from '@permitzip/bim-kernel'
-import { Box, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { Box, Brush, Check, ChevronDown, ChevronRight, Layers, Palette, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -57,10 +71,14 @@ export interface MaterialFinishPanelProps {
   readonly submit: SubmitCommand
   readonly editBlocked: string | null
   readonly notify: (message: string, kind?: 'info' | 'error') => void
+  /** Material library API base for "Save to my library" (the hosted app's and the dev server's `/api/library`). */
+  readonly libraryApiBase?: string
+  /** Opens the window to draw on this part. */
+  readonly onDraw?: (() => void) | undefined
 }
 
 interface FaceSpec {
-  readonly id: 'exterior' | 'interior' | 'top' | 'bottom'
+  readonly id: 'exterior' | 'interior' | 'top' | 'bottom' | 'glazing'
   readonly label: string
   readonly key: string
   readonly resolved: MaterialDef | null
@@ -242,11 +260,28 @@ function SwatchChip({ mat, className }: { readonly mat: MaterialDef | null; read
   )
 }
 
+/** The drawn body of an element that can hold glass: an opening or a wall. */
+function glazedBodyParts(model: ModelState, el: BimElement): readonly ClassSolidPart[] {
+  if (el.kind !== 'opening' && el.kind !== 'wall') return []
+  return classSolidsOf(el, { elements: model.elements, floorMm: 0 }, activeClassRegistry()) ?? []
+}
+
+/**
+ * The finish an opening's drawn body names for its frame and leaf, such as a storefront's for the doors and windows
+ * in it. Null when the opening has its own material, which is drawn instead, or when its body names none.
+ */
+function drawnFrameMaterial(model: ModelState, el: BimElement, parts: readonly ClassSolidPart[]): MaterialDef | null {
+  if (el.kind !== 'opening' || instanceMaterial(model, el)) return null
+  const named = new Set(parts.filter((part) => part.look !== 'glazing').map((part) => part.materialId))
+  const [id] = named
+  return named.size === 1 && id !== undefined ? materialIn(model.elements, id) : null
+}
+
 /**
  * Compact, trade-agnostic inspector panel for element finishes:
  * - Primary PBR material swatch picker (with search & category filters)
  * - Layered assembly (`material.layer_set`) selector with layer-stack bar & R-value
- * - Per-face finish overrides (Exterior/Interior for walls, Top/Bottom for slabs/ceilings/roofs)
+ * - Per-face finish overrides (Exterior/Interior for walls, Top/Bottom for slabs/ceilings/roofs, Glass for what has panes)
  * - Optional glTF/GLB visual asset attachment for placed `part` elements (`save_part_types`)
  */
 export function MaterialFinishPanel({
@@ -256,9 +291,20 @@ export function MaterialFinishPanel({
   submit,
   editBlocked,
   notify,
+  libraryApiBase = '/api/library',
+  onDraw,
 }: MaterialFinishPanelProps): ReactNode {
-  const materials = allMaterials()
-  const layerSets = allMaterialLayerSets()
+  // The add-ons' materials and layer sets, then the model's own project ones (catalog records).
+  const registeredMaterials = allMaterials()
+  const registeredLayerSets = allMaterialLayerSets()
+  const materials = useMemo(() => {
+    const own = projectMaterials(model)
+    return own.length > 0 ? [...registeredMaterials, ...own] : registeredMaterials
+  }, [registeredMaterials, model])
+  const layerSets = useMemo(() => {
+    const own = projectLayerSets(model)
+    return own.length > 0 ? [...registeredLayerSets, ...own] : registeredLayerSets
+  }, [registeredLayerSets, model])
   const rawPartType = el.kind === 'part' ? model.elements[el.typeId] : undefined
   const partType: PartTypeElement | null = rawPartType?.kind === 'part_type' ? rawPartType : null
 
@@ -267,6 +313,7 @@ export function MaterialFinishPanel({
   const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORIES)
   const [facesOpen, setFacesOpen] = useState(false)
   const [uvOpen, setUvOpen] = useState(false)
+  const [savingToLibrary, setSavingToLibrary] = useState(false)
 
   const currentAsset = partType?.definition.visualAsset
   const [draftKey, setDraftKey] = useState<string | null>(partType?.id ?? null)
@@ -304,6 +351,8 @@ export function MaterialFinishPanel({
     })
   }, [materials, searchQuery, selectedCategory])
 
+  const bodyParts = useMemo(() => glazedBodyParts(model, el), [el, model])
+  const frameMaterial = useMemo(() => drawnFrameMaterial(model, el, bodyParts), [bodyParts, el, model])
   const currentUv = useMemo(() => resolveElementMaterialUvTransform(model, el), [el, model])
 
   if (materials.length === 0 && !partType) return null
@@ -311,12 +360,39 @@ export function MaterialFinishPanel({
   const blocked = editBlocked !== null
   const directValues = directValuesOf(el)
   const ownPrimaryId = stringValue(directValues, MATERIAL_ID_KEY)
-  const activeMaterial = resolveElementMaterial(model, el)
+  // What hides a drawing on the part's own finishes hides the reason to make one.
+  const drawBlocked = editBlocked ?? (currentAsset ? 'This part shows a 3D file, which has its own look. Remove the file to draw on the part.'
+    : ownPrimaryId ? 'This part wears one material all over, which would hide a drawing. Clear the material to draw on the part.' : null)
+  const activeMaterial = frameMaterial ?? resolveElementMaterial(model, el)
+  const ownProvenance = activeMaterial ? projectAssetProvenance(model.elements, activeMaterial.id) : null
+
+  // Promote a project material to the person's own library (all their projects). The click is the approval;
+  // the host decides which scopes a person may write, and shared scopes are refused until it allows them.
+  const saveToMyLibrary = async (mat: MaterialDef) => {
+    if (!libraryApiBase || typeof fetch !== 'function') {
+      notify('No material library is connected here.', 'error')
+      return
+    }
+    setSavingToLibrary(true)
+    try {
+      const body = libraryMaterialBody(mat, { scope: 'personal', provenance: projectAssetProvenance(model.elements, mat.id) })
+      const res = await fetch(`${libraryApiBase}/materials`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      if (res.ok) notify(`Saved ${mat.name} to your library.${picturesLeftWords(mat.textures?.paint ? paintPictures(mat.textures.paint).length : 0)}`)
+      else {
+        const answer = (await res.json().catch(() => null)) as { readonly error?: unknown } | null
+        notify(typeof answer?.error === 'string' && answer.error ? answer.error : `The library didn't take ${mat.name} (${res.status}).`, 'error')
+      }
+    } catch {
+      notify('The material library could not be reached.', 'error')
+    } finally {
+      setSavingToLibrary(false)
+    }
+  }
 
   const showLayerSet = supportsLayerSet(el.kind) && layerSets.length > 0
   const ownLayerSetId = stringValue(directValues, MATERIAL_LAYER_SET_KEY)
   const activeLayerSet = showLayerSet ? layerSetOf(model.elements, el) : null
-  const layerSetThermal = activeLayerSet ? assemblyThermalSummary(activeLayerSet) : null
+  const layerSetThermal = activeLayerSet ? assemblyThermalSummary(activeLayerSet, { elements: model.elements }) : null
   const layerSetTotalMm = activeLayerSet ? layerSetThicknessMm(activeLayerSet) : 0
 
   const faceMaterials = resolveElementFaceMaterials(model, el)
@@ -324,7 +400,7 @@ export function MaterialFinishPanel({
     activeLayerSet !== null &&
     activeLayerSet.layers.length > 0 &&
     !(ownPrimaryId !== null && ownLayerSetId === null)
-  const faceSpecs: readonly FaceSpec[] =
+  const surfaceFaces: readonly FaceSpec[] =
     materials.length === 0
       ? []
       : el.kind === 'wall'
@@ -366,6 +442,18 @@ export function MaterialFinishPanel({
               },
             ]
           : []
+  const pane = bodyParts.find((part) => part.look === 'glazing')
+  const glassFace: FaceSpec | null = pane
+    ? {
+        id: 'glazing',
+        label: 'Glass',
+        key: MATERIAL_GLAZING_ID_KEY,
+        resolved: pane.materialId === undefined ? null : materialIn(model.elements, pane.materialId),
+        ownId: stringValue(directValues, MATERIAL_GLAZING_ID_KEY),
+        fromAssembly: false,
+      }
+    : null
+  const faceSpecs = glassFace ? [...surfaceFaces, glassFace] : surfaceFaces
 
   const faceOverrideCount = faceSpecs.filter((f) => f.ownId !== null).length
 
@@ -507,7 +595,7 @@ export function MaterialFinishPanel({
                       {activeMaterial ? activeMaterial.name : 'Default material'}
                     </span>
                     <span className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
-                      {ownPrimaryId === null ? <span>Type default</span> : <span>Instance override</span>}
+                      <span>{ownPrimaryId !== null ? 'Instance override' : frameMaterial ? 'From its wall' : el.kind !== 'run_fitting' ? 'Type default' : activeMaterial ? 'From the runs it joins' : 'System color'}</span>
                       {activeMaterial ? (
                         <>
                           <span>·</span>
@@ -620,11 +708,31 @@ export function MaterialFinishPanel({
                   onClick={() => submitElementValue(MATERIAL_ID_KEY, null, `Reset ${what} material to default`)}
                 >
                   <RotateCcw className="size-3" />
-                  Use type default
+                  {el.kind === 'run_fitting' ? 'Follow the runs it joins' : 'Use type default'}
                 </Button>
               </div>
             </CollapsibleContent>
           </Collapsible>
+          {activeMaterial && isProjectAssetRef(activeMaterial.id) ? (
+            <div className="flex items-center justify-between gap-2" data-testid="material-project-row">
+              <FieldDescription className="min-w-0 truncate">
+                Saved in this model as <code>{activeMaterial.id}</code>
+                {ownProvenance?.author ? ` · by ${ownProvenance.author}` : ''}
+                {ownProvenance?.license ? ` · ${ownProvenance.license}` : ''}
+              </FieldDescription>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="material-save-to-library"
+                disabled={savingToLibrary}
+                onClick={() => void saveToMyLibrary(activeMaterial)}
+              >
+                <Upload className="size-3" />
+                Save to my library
+              </Button>
+            </div>
+          ) : null}
           {el.kind === 'ceiling' ? (
             <FieldDescription>
               Form:{' '}
@@ -685,7 +793,7 @@ export function MaterialFinishPanel({
                 className="flex h-4 w-full overflow-hidden rounded border border-border bg-muted"
               >
                 {activeLayerSet.layers.map((layer, idx) => {
-                  const layerMat = materialOf(layer.materialId)
+                  const layerMat = materialIn(model.elements, layer.materialId)
                   const weight = Math.max(layer.thicknessMm, 2)
                   return (
                     <div
@@ -707,13 +815,25 @@ export function MaterialFinishPanel({
                   Total: <strong className="font-medium text-foreground">{Math.round(layerSetTotalMm)} mm</strong> (
                   {activeLayerSet.layers.length} layers)
                 </span>
-                <Badge variant="secondary" data-testid="material-layer-rvalue" className="px-1.5 py-0 text-[10px]">
-                  R-{layerSetThermal.rImperial.toFixed(1)}
-                </Badge>
+                {layerSetThermal.rImperial !== null ? (
+                  <Badge variant="secondary" data-testid="material-layer-rvalue" className="px-1.5 py-0 text-[10px]">
+                    R-{layerSetThermal.rImperial.toFixed(1)}
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="outline"
+                    data-testid="material-layer-rvalue"
+                    className="px-1.5 py-0 text-[10px]"
+                    title={layerSetThermal.missingLayers.map(assemblyMissingLayerWords).join("; ")}
+                  >
+                    R not known: {layerSetThermal.missingThermalMaterials.length} material
+                    {layerSetThermal.missingThermalMaterials.length === 1 ? "" : "s"} without conductivity
+                  </Badge>
+                )}
               </div>
               <ul className="space-y-0.5 text-[10px] text-muted-foreground">
                 {activeLayerSet.layers.map((layer, idx) => {
-                  const layerMat = materialOf(layer.materialId)
+                  const layerMat = materialIn(model.elements, layer.materialId)
                   return (
                     <li key={`${layer.materialId}-legend-${idx}`} className="flex items-center justify-between gap-2">
                       <span className="flex min-w-0 items-center gap-1.5">
@@ -770,7 +890,11 @@ export function MaterialFinishPanel({
                     ? 'Override'
                     : face.fromAssembly
                       ? 'From assembly'
-                      : 'Primary'
+                      : face.id !== 'glazing'
+                        ? 'Primary'
+                        : face.resolved
+                          ? 'Inherited'
+                          : 'Usual glass'
                 return (
                   <Field key={face.id} className="gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -810,7 +934,7 @@ export function MaterialFinishPanel({
                               : 'Auto (inherit)'}
                           </SelectItem>
                           <SelectSeparator />
-                          {materials.map((m) => (
+                          {(face.id === 'glazing' ? materials.filter((m) => m.category === GLAZING_CATEGORY) : materials).map((m) => (
                             <SelectItem key={m.id} value={m.id}>
                               {m.name}
                             </SelectItem>
@@ -843,6 +967,16 @@ export function MaterialFinishPanel({
             </CollapsibleContent>
           </Collapsible>
         </div>
+      ) : null}
+
+      {partType && onDraw ? (
+        <Field className="gap-1.5">
+          <Button type="button" variant="outline" size="sm" data-testid="draw-on-part" disabled={drawBlocked !== null} aria-describedby={drawBlocked ? 'draw-on-part-why' : undefined} onClick={onDraw}>
+            <Brush aria-hidden="true" className="size-3.5" />
+            Draw on it
+          </Button>
+          {drawBlocked ? <FieldDescription id="draw-on-part-why">{drawBlocked}</FieldDescription> : null}
+        </Field>
       ) : null}
 
       {partType ? (

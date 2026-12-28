@@ -1,7 +1,9 @@
 import { loadPointAt } from "../load-points/model";
+import type { ValidationCoverage } from "../validate";
 import type { BimElement, ElementId } from "../types";
-import { linksOf } from "./geometry";
-import type { PortRef, RunFitting, RunSegment } from "./types";
+import { isPlumbRiserSegment, linksOf } from "./geometry";
+import { collectRiserSpine } from "./run-direction";
+import { RUN_FACE_PORT, TAP_FITTING, type PortRef, type RunFitting, type RunSegment } from "./types";
 
 type Elements = Readonly<Record<string, BimElement>>;
 
@@ -11,6 +13,12 @@ export type OrphanedFittingReason = "zero_links" | "dead_branch_takeoff" | "fitt
 /** True for branch takeoffs hosted on a continuous trunk (every hosted fitting except inline accessories). */
 export function isBranchTakeoff(el: RunFitting): boolean {
   return el.host !== undefined && el.fittingType !== "accessory";
+}
+
+/** A face-mounted part is served at the tap itself, without a downstream segment. */
+export function isFaceConnection(elements: Elements, f: RunFitting): boolean {
+  const link = f.ports[0]?.link;
+  return !!f.host && f.fittingType === TAP_FITTING && f.ports.length === 1 && f.ports[0]?.id === RUN_FACE_PORT && !!link && elements[link.elementId]?.kind === "part";
 }
 
 /** True for an inline accessory (`accessory`) still hosted on an existing run segment. */
@@ -38,6 +46,7 @@ function portHasLiveLoadPoint(
 interface FittingComponentAnalysis {
   readonly component: RunFitting[];
   readonly anchored: boolean;
+  readonly incomplete: boolean;
 }
 
 /**
@@ -63,11 +72,13 @@ function analyzeFittingComponent(
   const seen = new Set<ElementId>([seed.id]);
   const queue: RunFitting[] = [seed];
   let hasRunOrLoadAnchor = false;
+  let incomplete = false;
   const partConnectorAnchors = new Set<string>();
 
   while (queue.length > 0) {
     const cur = queue.shift() as RunFitting;
     component.push(cur);
+    if (cur.host && !elements[cur.host.segmentId]) incomplete = true;
     if (isHostedAccessory(elements, cur, excluded)) {
       hasRunOrLoadAnchor = true;
     }
@@ -78,10 +89,14 @@ function analyzeFittingComponent(
       const link = p.link;
       if (!link || excluded?.has(link.elementId)) continue;
       const target = elements[link.elementId];
-      if (!target) continue;
+      if (!target) {
+        incomplete = true;
+        continue;
+      }
       if (target.kind === "run_segment" || target.kind === "load_point") {
         hasRunOrLoadAnchor = true;
       } else if (target.kind === "part") {
+        if (cur.host && isFaceConnection(elements, cur) && !excluded?.has(cur.host.segmentId) && elements[cur.host.segmentId]?.kind === "run_segment") hasRunOrLoadAnchor = true;
         partConnectorAnchors.add(`${target.id}:${link.port}`);
       } else if (target.kind === "run_fitting" && !seen.has(target.id)) {
         seen.add(target.id);
@@ -93,9 +108,9 @@ function analyzeFittingComponent(
   const anchored =
     hasRunOrLoadAnchor ||
     partConnectorAnchors.size >= 2 ||
-    (partConnectorAnchors.size === 1 && component.length === 1 && component[0]!.fittingType === "cap");
+    (partConnectorAnchors.size === 1 && component.length === 1 && component[0]?.fittingType === "cap");
 
-  return { component, anchored };
+  return { component, anchored, incomplete };
 }
 
 /**
@@ -109,11 +124,13 @@ export function orphanedFittingReason(
   elements: Elements,
   el: RunFitting,
   excluded?: ReadonlySet<ElementId>,
+  coverage: ValidationCoverage = "whole-model",
 ): OrphanedFittingReason | null {
   if (isHostedAccessory(elements, el, excluded)) return null;
 
   const liveLinks: PortRef[] = [];
   for (const p of el.ports) {
+    if (coverage === "visible-slice" && p.link && !elements[p.link.elementId]) return null;
     if (p.link && !excluded?.has(p.link.elementId) && elements[p.link.elementId]) {
       liveLinks.push(p.link);
     } else if (portHasLiveLoadPoint(elements, el, p.id, excluded)) {
@@ -128,7 +145,9 @@ export function orphanedFittingReason(
     return "zero_links";
   }
 
-  const { anchored } = analyzeFittingComponent(elements, el, excluded);
+  const { anchored, incomplete } = analyzeFittingComponent(elements, el, excluded);
+  // The only segment anchoring a chain of fittings can be on the next floor.
+  if (incomplete && coverage === "visible-slice") return null;
   return anchored ? null : "fitting_only_island";
 }
 
@@ -279,6 +298,31 @@ export function collectBranchElements(
   };
 }
 
+/**
+ * An in-line fitting (not hosted on a trunk, not a cap) that loses at least one
+ * side to `removed` and keeps at most one side joined to something (a piece, a
+ * part, a load point): it no longer joins anything to anything.
+ */
+function isOneSidedAfter(elements: Elements, el: RunFitting, removed: ReadonlySet<ElementId>): boolean {
+  if (el.host || el.fittingType === "cap" || el.fittingType === "accessory") return false;
+  let lost = false;
+  let kept = 0;
+  for (const p of el.ports) {
+    if (p.link && removed.has(p.link.elementId)) {
+      lost = true;
+      continue;
+    }
+    if ((p.link && elements[p.link.elementId]) || portHasLiveLoadPoint(elements, el, p.id, removed)) kept += 1;
+  }
+  return lost && kept <= 1;
+}
+
+/** What `collectRunElements` takes `prefix` to mean: a run's id (`cd-1a-dis` for `cd-1a-dis-s1`), with or without a trailing hyphen. */
+export function runPrefixMatches(id: string, prefix: string): boolean {
+  const run = prefix.replace(/-+$/, "");
+  return run.length > 0 && (id === run || id.startsWith(`${run}-`));
+}
+
 export interface RunCollection {
   readonly elementIds: readonly ElementId[];
   readonly segmentIds: readonly ElementId[];
@@ -316,9 +360,8 @@ export function collectRunElements(
   const includeSubBranches = spec.includeSubBranches ?? true;
 
   if (spec.prefix) {
-    const head = `${spec.prefix}-`;
     for (const el of Object.values(elements)) {
-      if ((el.kind === "run_segment" || el.kind === "run_fitting") && (el.id === spec.prefix || el.id.startsWith(head))) {
+      if ((el.kind === "run_segment" || el.kind === "run_fitting") && runPrefixMatches(el.id, spec.prefix)) {
         removed.add(el.id);
       }
     }
@@ -365,6 +408,15 @@ export function collectRunElements(
   }
   for (const orphanId of findOrphanedFittingsAfterDelete(elements, removed, cutNeighbors)) {
     removed.add(orphanId);
+  }
+  // An in-line fitting (an elbow, a transition, a tee) the run left with one side or none joined goes too, so the
+  // piece it still holds ends open and can be routed to again. Repeat: taking one off can leave the next one-sided.
+  for (let queue = [...cutNeighbors]; queue.length > 0; ) {
+    const id = queue.shift() as ElementId;
+    const el = elements[id];
+    if (removed.has(id) || el?.kind !== "run_fitting" || !isOneSidedAfter(elements, el, removed)) continue;
+    removed.add(id);
+    for (const [, link] of linksOf(el)) if (!removed.has(link.elementId)) queue.push(link.elementId);
   }
 
   const segmentIds: ElementId[] = [];
@@ -415,23 +467,14 @@ export interface RiserCollection {
   readonly position: { readonly x: number; readonly y: number } | null;
 }
 
-const PLUMB_PLAN_TOLERANCE = 1e-6;
-
-function isPlumb(seg: RunSegment): boolean {
-  const dx = seg.end.x - seg.start.x;
-  const dy = seg.end.y - seg.start.y;
-  const dz = seg.end.z - seg.start.z;
-  return Math.abs(dz) > PLUMB_PLAN_TOLERANCE && Math.hypot(dx, dy) <= PLUMB_PLAN_TOLERANCE * Math.max(1, Math.abs(dz));
-}
-
 /** The plumb piece `seed` names or hangs on: itself, the trunk of a takeoff, or the trunk a stub leaves from. */
 function plumbSeed(elements: Elements, seed: ElementId): RunSegment | null {
   const el = elements[seed];
-  if (el?.kind === "run_segment" && isPlumb(el)) return el;
+  if (el?.kind === "run_segment" && isPlumbRiserSegment(el)) return el;
   const hostOf = (f: BimElement | undefined): RunSegment | null => {
     if (f?.kind !== "run_fitting" || !f.host) return null;
     const host = elements[f.host.segmentId];
-    return host?.kind === "run_segment" && isPlumb(host) ? host : null;
+    return host?.kind === "run_segment" && isPlumbRiserSegment(host) ? host : null;
   };
   if (el?.kind === "run_fitting") return hostOf(el);
   if (el?.kind === "run_segment") {
@@ -456,29 +499,7 @@ export function collectRiserElements(elements: Elements, seed: ElementId): Riser
   const first = plumbSeed(elements, seed);
   if (!first) return { elementIds: [], segmentIds: [], fittingIds: [], takeoffIds: [], stubIds: [], connectedTakeoffIds: [], position: null };
 
-  const segments = new Map<ElementId, RunSegment>([[first.id, first]]);
-  const inline = new Set<ElementId>();
-  const queue: RunSegment[] = [first];
-  const joinPlumb = (ref: PortRef | undefined, via?: ElementId): void => {
-    const next = ref ? elements[ref.elementId] : undefined;
-    if (next?.kind !== "run_segment" || !isPlumb(next)) return;
-    if (via) inline.add(via);
-    if (segments.has(next.id)) return;
-    segments.set(next.id, next);
-    queue.push(next);
-  };
-  while (queue.length > 0) {
-    const seg = queue.shift() as RunSegment;
-    for (const [, link] of linksOf(seg)) {
-      const other = elements[link.elementId];
-      if (other?.kind === "run_segment") joinPlumb(link);
-      else if (other?.kind === "run_fitting" && !other.host && other.ports.length === 2) {
-        // In line only when the piece past it is plumb too (an elbow at the foot is not).
-        joinPlumb(other.ports.find((p) => p.id !== link.port)?.link, other.id);
-      }
-    }
-  }
-
+  const { segments, inline } = collectRiserSpine(elements, first);
   const riser = new Set<ElementId>([...segments.keys(), ...inline]);
   const takeoffIds: ElementId[] = [];
   const stubIds: ElementId[] = [];

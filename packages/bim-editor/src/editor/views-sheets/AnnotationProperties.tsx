@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { DIMENSION_UNITS, TAG_TEMPLATES, TERMINATORS, clearSpotForTag, detailsLinkedToElement, dimensionLabels, documentIndex, formatSeeDetailRef, organizationOf, styleOf, tagHasLeader, tagLines, tagLinkedDetail, tagSituation, tagStyleCategoryOf, tagStyleName, unitSystemOf, type DimSpec, type DrawingItem, type ModelState, type TagSpec, type UnitSystem, type Vec2, type ViewElement } from '@permitzip/bim-kernel'
+import { DIMENSION_UNITS, TAG_TEMPLATES, TERMINATORS, clearSpotForTag, detailsLinkedToElement, dimensionLabels, dimensionUnitStyle, dimensionUnitsOf, documentIndex, formatSeeDetailRef, organizationOf, styleOf, tagHasLeader, tagLines, tagLinkedDetail, tagSituation, tagStyleCategoryOf, tagStyleName, unitSystemOf, type DimSpec, type DrawingItem, type ModelState, type TagSpec, type UnitSystem, type Vec2, type ViewElement } from '@permitzip/bim-kernel'
 import { CopyPlus, ExternalLink } from 'lucide-react'
 import { Button } from '../../ui/button'
 import { Field, FieldDescription, FieldLabel } from '../../ui/field'
@@ -127,6 +127,8 @@ export function AnnotationProperties({
 function DimensionFields({ dim, prints, units, canEdit, onDim }: { dim: DimSpec; prints: readonly string[]; units: UnitSystem; canEdit: boolean; onDim: (dim: DimSpec) => void }) {
   // A style that names no units shows the model's (mm on a metric model), as the dimension prints.
   const style = styleOf(dim, units)
+  // A dimension that keeps its own units (`fixedUnits`) shows them beside the model's.
+  const unitChoices = DIMENSION_UNITS.filter((u) => u === style.units || dimensionUnitsOf(units).includes(u))
   const follows = (dim.refs ?? []).filter((r) => r).length
   const set = (patch: Partial<DimSpec>) => onDim({ ...dim, ...patch })
   const without = (key: 'textOverride' | 'prefix' | 'suffix', value: string) => {
@@ -157,13 +159,17 @@ function DimensionFields({ dim, prints, units, canEdit, onDim }: { dim: DimSpec;
       </div>
       <Field>
         <FieldLabel htmlFor="dim-units">Units</FieldLabel>
-        <Select value={style.units} onValueChange={(v) => set({ style: { ...dim.style, units: DIMENSION_UNITS.find((u) => u === v) ?? style.units } })} disabled={!canEdit}>
+        <Select value={style.units} onValueChange={(v) => {
+          const next = unitChoices.find((u) => u === v)
+          const { fixedUnits: _gone, ...own } = dim.style ?? {}
+          if (next && next !== style.units) set({ style: { ...own, ...dimensionUnitStyle(next, style) } })
+        }} disabled={!canEdit}>
           <SelectTrigger id="dim-units" size="sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
-              {DIMENSION_UNITS.map((u) => (
+              {unitChoices.map((u) => (
                 <SelectItem key={u} value={u}>
                   {UNIT_LABEL[u]}
                 </SelectItem>
@@ -183,6 +189,35 @@ function DimensionFields({ dim, prints, units, canEdit, onDim }: { dim: DimSpec;
         </ToggleGroup>
         <FieldDescription>Text is {(style.textSizeMm / 25.4).toFixed(3)}&quot; tall on paper at any view scale.</FieldDescription>
       </Field>
+      <Field orientation="horizontal">
+        <Switch
+          id="dim-mask"
+          checked={dim.mask === true}
+          disabled={!canEdit}
+          onCheckedChange={(checked) => {
+            const { mask: _was, ...rest } = dim
+            onDim(checked ? { ...rest, mask: true } : rest)
+          }}
+          data-testid="dim-mask"
+        />
+        <FieldLabel htmlFor="dim-mask">Opaque background</FieldLabel>
+      </Field>
+      <FieldDescription>Hides the lines behind the dimension&apos;s text, on screen and in print.</FieldDescription>
+      {dim.textMoves && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={!canEdit}
+          onClick={() => {
+            const { textMoves: _moved, ...rest } = dim
+            onDim(rest)
+          }}
+          data-testid="dim-text-reset"
+        >
+          Put the text back
+        </Button>
+      )}
     </>
   )
 }

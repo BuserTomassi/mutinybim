@@ -9,7 +9,8 @@
  * S-102 keeps printing each beam's size (a placed tag replaces the plan's
  * own label, so the marks have their own plan).
  */
-import { annotationBoxes, buildSheetSceneFor, documentIndex, paperMapping, planAutoTags, sceneToSvg, tagLines, tagSituation, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { annotationBoxes, buildSheetSceneFor, documentIndex, paperMapping, planAutoTags, planGraphicsContext, planGraphicsOf, sceneToSvg, sheetProof, tagLines, tagSituation, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { STEEL_BEAM_PLAN_GRAPHICS } from "@permitzip/bim-pack-structural";
 import { createShowcaseDemoModel } from "../src/seed";
 import { SHOWCASE_PIECE_MARK_PLAN } from "../src/seed/showcase";
 
@@ -83,11 +84,41 @@ describe("S-103 Level 2 piece-mark plan (#1238)", () => {
     expect(plan.alreadyTagged).toBe(generated(showcase).length);
   });
 
+  it("draws the terrace deck as its outline alone and keeps both ties legible on the framing plans", () => {
+    const deck = showcase.elements["slab-l2-terrace"];
+    if (deck?.kind !== "slab") throw new Error("Missing terrace deck");
+    for (const [sheet, scale] of [["sheet-s102", 64], [sheetId, 48]] as const) {
+      const opts = { projectName: "Showcase" };
+      const svg = sceneToSvg(buildSheetSceneFor(showcase, sheet, opts));
+      expect(svg).not.toContain("PSF LL)");
+      expect(svg).not.toContain("BALCONY TERRACE");
+      expect(svg).toContain("S-201");
+      if (sheet === sheetId) {
+        for (const mark of ["T2-BW", "T2-BE", "B2-S1"]) expect(svg).toContain(`>${mark}</text>`);
+      } else {
+        expect(svg.match(/>W8x10<\/text>/g)).toHaveLength(2);
+      }
+      const affected = new Set(["sp-204", "bm-l2-bal-w", "bm-l2-bal-e", "bm-l2-s1", "slab-l2-terrace"]);
+      expect(sheetProof(showcase, sheet, opts).findings.filter(f => f.ids.some(id => affected.has(id)))).toEqual([]);
+      const ctx = planGraphicsContext(showcase, { scale, levelId: "L2", detail: "medium", drawing: "view", discipline: "structure" });
+      const tie = showcase.elements["bm-l2-bal-e"];
+      if (tie?.kind !== "beam") throw new Error("Missing east tie");
+      for (const member of [tie, { ...tie, start: tie.end, end: tie.start }]) {
+        const tag = STEEL_BEAM_PLAN_GRAPHICS.planKey?.(member, ctx)?.find(g => g.form === "tag_place");
+        if (!tag || tag.form !== "tag_place") throw new Error("Missing east tie size label");
+        // Above the line as a vertical beam is read, whichever end it was drawn from.
+        expect(tag.at.x).toBeLessThan(member.start.x);
+      }
+      // No load label and no span arrow of its own: a deck's direction is read from the deck symbol.
+      expect((planGraphicsOf(deck, ctx) ?? []).filter((g) => g.form !== "polyline")).toEqual([]);
+    }
+  });
+
   it("S-103 prints the marks; S-102 still prints the sizes", () => {
     const texts = (sheet: string) => [...sceneToSvg(buildSheetSceneFor(showcase, sheet, { projectName: "Showcase" })).matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]!);
     const s103 = texts(sheetId);
     expect(s103).toEqual(expect.arrayContaining(["B2-A3", "LEVEL 2 FRAMING PIECE-MARK PLAN"]));
-    expect(s103.some((t) => t.startsWith("W18×"))).toBe(false);
-    expect(texts("sheet-s102")).toContain("W18×35");
+    expect(s103.some((t) => t.startsWith("W18x"))).toBe(false);
+    expect(texts("sheet-s102")).toContain("W18x35");
   });
 });

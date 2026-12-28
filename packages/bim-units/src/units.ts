@@ -12,7 +12,9 @@ const FT = 0.3048;
 const FT_US = 1200 / 3937;
 const IN = 0.0254;
 const LB = 0.45359237;
-const LBF = 4.4482216152605;
+/** Conventional standard acceleration of gravity in m/s² (ISO 80000-3). */
+export const STANDARD_GRAVITY = 9.80665;
+const LBF = LB * STANDARD_GRAVITY;
 const PSI = LBF / (IN * IN);
 const GAL = 3.785411784e-3;
 const FT2 = FT * FT;
@@ -25,11 +27,13 @@ const LENGTH = dim({ L: 1 });
 const AREA = dim({ L: 2 });
 const VOLUME = dim({ L: 3 });
 const SECOND_MOMENT = dim({ L: 4 });
+const WARPING = dim({ L: 6 });
 const MASS = dim({ M: 1 });
 const TIME = dim({ T: 1 });
 const ANGLE = dim({ A: 1 });
 const FORCE = dim({ M: 1, L: 1, T: -2 });
 const TORQUE = dim({ M: 1, L: 2, T: -2 });
+const ANGULAR_STIFFNESS = dim({ M: 1, L: 2, T: -2, A: -1 });
 const PRESSURE = dim({ M: 1, L: -1, T: -2 });
 const LINE_LOAD = dim({ M: 1, T: -2 });
 const DENSITY = dim({ M: 1, L: -3 });
@@ -87,7 +91,8 @@ const LIST: readonly UnitDefinition[] = [
   unit("1", "Unitless", DIMENSIONLESS, 1, "", { ucum: "1", aliases: ["none", "ratio"] }),
   unit("%", "Percent", DIMENSIONLESS, 0.01, "%", { ucum: "%", aliases: ["pct", "percent"] }),
   unit("in/ft", "Inches per foot", DIMENSIONLESS, 1 / 12, "in/ft", { aliases: ["in per ft", "\"/ft", "in_per_ft"] }),
-  unit("ft/ft", "Feet per foot", DIMENSIONLESS, 1, "ft/ft", { ucum: "[ft_i]/[ft_i]", aliases: ["ft per ft", "ft_per_ft", "m/m"] }),
+  unit("ft/ft", "Feet per foot", DIMENSIONLESS, 1, "ft/ft", { ucum: "[ft_i]/[ft_i]", aliases: ["ft per ft", "ft_per_ft"] }),
+  unit("m/m", "Metres per metre", DIMENSIONLESS, 1, "m/m", { ucum: "m/m", aliases: ["m per m", "m_per_m"] }),
   unit("ea", "Each", COUNT, 1, "ea", { ucum: "{each}", ifc: ["COUNTUNIT", "EACH"], aliases: ["EA", "each", "count", "no."] }),
   unit("ls", "Lump sum", COUNT, 1, "LS", { aliases: ["LS", "lump sum"] }),
   unit("occ", "Occupants", COUNT, 1, "occ", { aliases: ["occupants", "persons", "people"] }),
@@ -124,6 +129,9 @@ const LIST: readonly UnitDefinition[] = [
   unit("mm4", "Millimetres to the fourth", SECOND_MOMENT, 1e-12, "mm⁴", { ucum: "mm4", aliases: ["mm^4", "mm⁴"] }),
   unit("cm4", "Centimetres to the fourth", SECOND_MOMENT, 1e-8, "cm⁴", { ucum: "cm4", aliases: ["cm^4", "cm⁴"] }),
   unit("in4", "Inches to the fourth", SECOND_MOMENT, IN ** 4, "in⁴", { ucum: "[in_i]4", aliases: ["in^4", "in⁴"] }),
+  unit("mm6", "Millimetres to the sixth", WARPING, 1e-18, "mm⁶", { ucum: "mm6", aliases: ["mm^6", "mm⁶"] }),
+  unit("cm6", "Centimetres to the sixth", WARPING, 1e-12, "cm⁶", { ucum: "cm6", aliases: ["cm^6", "cm⁶"] }),
+  unit("in6", "Inches to the sixth", WARPING, IN ** 6, "in⁶", { ucum: "[in_i]6", aliases: ["in^6", "in⁶"] }),
 
   unit("kg", "Kilograms", MASS, 1, "kg", { ucum: "kg", ifc: ["MASSUNIT", "KILO GRAM"] }),
   unit("g", "Grams", MASS, 1e-3, "g", { ucum: "g", ifc: ["MASSUNIT", "GRAM"] }),
@@ -148,6 +156,8 @@ const LIST: readonly UnitDefinition[] = [
   unit("lbf.in", "Pound-force inches", TORQUE, LBF * IN, "lb-in", { ucum: "[lbf_av].[in_i]", aliases: ["lb-in", "in-lb", "lbf-in"] }),
   unit("lbf.ft", "Pound-force feet", TORQUE, LBF * FT, "lb-ft", { ucum: "[lbf_av].[ft_i]", aliases: ["lb-ft", "ft-lb", "lbf-ft"] }),
   unit("kip.in", "Kip inches", TORQUE, 1000 * LBF * IN, "kip-in", { aliases: ["kip-in", "k-in", "in-kip"] }),
+  unit("N.m/rad", "Newton metres per radian", ANGULAR_STIFFNESS, 1, "N·m/rad", { aliases: ["Nm/rad", "N·m/rad"] }),
+  unit("lbf.ft/rad", "Pound-force feet per radian", ANGULAR_STIFFNESS, LBF * FT, "lb-ft/rad", { aliases: ["lbf-ft/rad"] }),
   unit("kip.ft", "Kip feet", TORQUE, 1000 * LBF * FT, "kip-ft", { aliases: ["kip-ft", "k-ft", "ft-kip"] }),
 
   unit("Pa", "Pascals", PRESSURE, 1, "Pa", { ucum: "Pa", ifc: ["PRESSUREUNIT", "PASCAL"], aliases: ["pascal", "pascals"] }),
@@ -163,6 +173,8 @@ const LIST: readonly UnitDefinition[] = [
   unit("inHg", "Inches of mercury", PRESSURE, 3386.389, "in. Hg", { ucum: "[in_i'Hg]", aliases: ["in Hg", "in. Hg", "\"Hg"] }),
   unit("N/m", "Newtons per metre", LINE_LOAD, 1, "N/m", { ucum: "N/m", ifc: ["LINEARFORCEUNIT", "NEWTON PER METRE"] }),
   unit("kN/m", "Kilonewtons per metre", LINE_LOAD, 1e3, "kN/m", { ucum: "kN/m" }),
+  unit("N/mm", "Newtons per millimetre", LINE_LOAD, 1e3, "N/mm", { ucum: "N/mm" }),
+  unit("lbf/in", "Pounds force per inch", LINE_LOAD, LBF / IN, "lbf/in", { ucum: "[lbf_av]/[in_i]" }),
   unit("plf", "Pounds per linear foot", LINE_LOAD, LBF / FT, "plf", { aliases: ["PLF", "lb/ft", "lb/lf"] }),
   unit("klf", "Kips per linear foot", LINE_LOAD, (1000 * LBF) / FT, "klf", { aliases: ["KLF", "kip/ft"] }),
   unit("kg/m3", "Kilograms per cubic metre", DENSITY, 1, "kg/m³", { ucum: "kg/m3", ifc: ["MASSDENSITYUNIT", "KILOGRAM PER CUBIC METRE"], aliases: ["kg/m^3", "kg/m³"] }),

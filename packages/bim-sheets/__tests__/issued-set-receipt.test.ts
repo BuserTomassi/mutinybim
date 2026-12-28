@@ -51,6 +51,17 @@ async function expectPdfMatchesPages(bytes: Uint8Array, revision: number) {
   expect(compact!.height).toBeCloseTo(11 * 72, 4);
 }
 
+it("prints exact sheet IDs ahead of matching sheet numbers and keeps number lookup case insensitive", async () => {
+  const made = executeCommand(fixture(), { type: "create_sheet", sheetId: "A-101", number: "B-202", name: "Another drawing" });
+  if (!made.ok) throw new Error(made.error.message);
+  const printed = await renderDrawingSet(made.model, {
+    ...opts, sheets: ["A-101", "a-101", "B-202"], snapshotSha256: sha(canonicalJson(made.model)),
+  });
+  expect(printed.sheetPdfs.map(({ sheetId, number }) => [sheetId, number])).toEqual([
+    ["A-101", "B-202"], ["compact", "A-101"],
+  ]);
+});
+
 it("binds rendered and issued receipts to one PDF page per selected sheet in actual page order", async () => {
   const model = fixture();
   const captured = canonicalJson(model);
@@ -157,6 +168,23 @@ it("captures a shareable single-sheet snapshot and will not issue an older raw o
     await writeFile(path.join(otherDir, path.basename(captured.file)), raw);
     await expect(captureSnapshot(otherDir, model)).rejects.toThrow("does not match the saved revision");
     expect(await readFile(path.join(otherDir, path.basename(captured.file)), "utf8")).toBe(raw);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses a damaged snapshot before rendering either a set or a single sheet", async () => {
+  const raw = JSON.stringify({ ...fixture(), connections: {} });
+  const render = jest.fn();
+  await expect(issueDrawingSet(raw, issueOptions, render)).rejects.toThrow(/drawing set snapshot/i);
+  expect(render).not.toHaveBeenCalled();
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), "mutinybim-bad-snapshot-"));
+  try {
+    const file = path.join(dir, "damaged.json");
+    await writeFile(file, raw);
+    await expect(issueFromSnapshot(dir, file, demoSheetDefinition(), "test", issueOptions.capturedAt)).rejects.toThrow(/damaged\.json/);
+    expect(await readdir(dir)).toEqual(["damaged.json"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

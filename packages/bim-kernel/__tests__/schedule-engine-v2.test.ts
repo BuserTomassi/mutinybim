@@ -10,7 +10,7 @@
  * category, untyped strings, and a full re-index of the model on every edit.
  */
 import { toSI } from "@permitzip/bim-units";
-import { asElementId, builtinRegistryBuilder, draftElements, drawScheduleV2, elementValues, evaluateScheduleV2, freezeElements, scheduleV2Paper, type BimElement, type FieldProvider, type ModelState, type PartTypeDefinition, type Primitive, type Registry, type ScheduleDefinitionV2, type SchedulePin } from "../src";
+import { asElementId, builtinRegistryBuilder, DEFAULT_SETTINGS, draftElements, drawScheduleV2, elementValues, evaluateScheduleV2, freezeElements, scheduleV2Paper, type BimElement, type FieldProvider, type ModelState, type PartTypeDefinition, type Primitive, type Registry, type ScheduleDefinitionV2, type SchedulePin } from "../src";
 import { applyRowPatch, buildRowSet, openSchedule, validateScheduleDefinition, type RowSet, type ScheduleChange } from "../src/schedules/engine";
 import { foldTotal } from "../src/schedules/engine/session";
 
@@ -34,6 +34,7 @@ const provider: FieldProvider = {
       return typeof v === "number" ? v : null;
     } },
     { path: "load.wsfu", label: "WSFU", classes: ["mep.plumbing_fixture"], valueType: "quantity", kind: "fixture_units_supply", unit: "WSFU", writer: { kind: "parameter", scope: "instance", name: "wsfu" }, read: (el) => (typeof partValue(el, "wsfu") === "number" ? (partValue(el, "wsfu") as number) : null) },
+    { path: "own.length", label: "LENGTH", classes: ["mep.water_heater"], valueType: "quantity", kind: "length", unit: "mm", writer: { kind: "parameter", scope: "instance", name: "length_mm" }, read: (el) => (typeof partValue(el, "length_mm") === "number" ? (partValue(el, "length_mm") as number) : null) },
     { path: "zone", label: "ZONE", classes: ["mep.equipment"], valueType: "text", writer: { kind: "parameter", scope: "instance", name: "zone" }, read: (el) => (typeof partValue(el, "zone") === "string" ? (partValue(el, "zone") as string) : null) },
   ],
   resolvers: {
@@ -166,6 +167,47 @@ describe("schedule engine v2", () => {
     expect(btuh).toMatchObject({ writer: null, unit: "Btu/h", source: { kind: "formula" } });
     expect(cells(rows, "btuh")[1]).toBeCloseTo(toSI(199, "MBH"), 6);
     expect(rows.totals?.get("mbh")).toEqual({ kind: "flow_gas_energy", value: toSI(299, "MBH") });
+  });
+
+  it.each([false, true])("keeps each distinct served fixture in combined rows (grouped=%s), on paper and after edits", grouped => {
+    const def: ScheduleDefinitionV2 = {
+      ...HEATERS_AND_PUMPS,
+      source: { kind: "classes", classes: ["mep.water_heater"], includeSubclasses: true },
+      columns: [
+        { id: "zone", kind: "field", path: "zone" },
+        { id: "serves", kind: "expand", relationship: "serves", columns: ["mark", "load.wsfu"], paper: "nested" },
+      ],
+      groups: grouped ? [{ path: "zone", header: false, footer: false, totals: false }] : [],
+      itemize: false, showAutoCount: false, grandTotals: false,
+    };
+    const elements = commit(sample(), [
+      part("wh-1", "t-wh", "WH-1", { zone: "West", serves_ids: "f-1,f-2" }),
+      part("wh-2", "t-wh", "WH-2", { zone: "West", serves_ids: "f-2,f-3" }),
+      part("f-3", "t-fix", "S-1", { wsfu: 2.5 }),
+    ], []);
+    const session = openSchedule({ elements, connections: [] }, def, ctx(1, registry));
+    const rows = session.rows();
+    expect(rows.rowElementIds).toEqual([["wh-1", "wh-2"]]);
+    const sublist = (set: RowSet) => {
+      const sub = set.children.get("serves")?.get(set.rowKeys[0] ?? "");
+      if (!sub) throw new Error("missing combined fixture list");
+      return sub;
+    };
+    expect(sublist(rows).elementIds).toEqual(["f-1", "f-2", "f-3"]);
+    expect(cells(sublist(rows), "mark")).toEqual(["L-1", "S-1", "S-1"]);
+    expect(cells(sublist(rows), "load.wsfu")).toEqual([1, 1.5, 2.5]);
+    expect(evaluateScheduleV2(rows, def).elementIds).toEqual([["wh-1", "wh-2"], ["f-1"], ["f-2"], ["f-3"]]);
+    const summary: ScheduleDefinitionV2 = {
+      ...def, showAutoCount: true,
+      columns: def.columns.map(c => c.kind === "expand" ? { ...c, paper: "summary" } : c),
+    };
+    const counted = buildRowSet({ elements, connections: [] }, summary, ctx(1, registry));
+    expect(evaluateScheduleV2(counted, summary).rows).toEqual([["West", "3", "2 ea"]]);
+
+    const next = commit(elements, [part("f-3", "t-fix", "WC-2", { wsfu: 3 })], []);
+    const updated = applyRowPatch(rows, session.apply({ model: { elements: next, connections: [] }, revision: 2, changedIds: ["f-3"] }));
+    expect(cells(sublist(updated), "mark")).toEqual(["L-1", "S-1", "WC-2"]);
+    expect(cells(sublist(updated), "load.wsfu")).toEqual([1, 1.5, 3]);
   });
 
   it("a Serves sub-list yields the served fixtures as child rows, and its aggregate sums them", () => {
@@ -703,5 +745,84 @@ describe("combined rows (itemize off) show the aggregate of total columns", () =
     expect(fold("max", [3, 9, 4])).toBe(9);
     expect(fold("min", [3, 9, 4])).toBe(3);
     expect(fold("max", [])).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- values that print the same are the same
+
+describe("combined and grouped rows compare what a cell prints", () => {
+  const registry = testRegistry();
+  /** 31'-2" worked out from two different start points: the stored numbers differ in their last bits. */
+  const [A, B] = [9499.599999999999, 9499.600000000002];
+
+  const pieces = (list: readonly (readonly [mark: string, lengthMm: number])[]): Elements => {
+    const r = baseRecord();
+    list.forEach(([mark, length_mm], i) => (r[`p-${i + 1}`] = part(`p-${i + 1}`, "t-wh", mark, { length_mm })));
+    return freeze(r);
+  };
+  const open = (elements: Elements, def: ScheduleDefinitionV2, unitSystem: "imperial" | "metric" = "imperial", revision = 1) =>
+    openSchedule({ elements, connections: [], settings: { ...DEFAULT_SETTINGS, unitSystem } }, def, ctx(revision, registry));
+  const printed = (rows: RowSet, def: ScheduleDefinitionV2, unitSystem?: "imperial" | "metric") => evaluateScheduleV2(rows, def, unitSystem).rows;
+
+  const BY_MARK: ScheduleDefinitionV2 = {
+    ...HEATERS_AND_PUMPS,
+    source: { kind: "classes", classes: ["mep.water_heater"], includeSubclasses: true },
+    columns: [{ id: "mark", kind: "field", path: "mark" }, { id: "length", kind: "field", path: "own.length" }],
+    sort: [],
+    groups: [{ path: "mark", header: false, footer: false, totals: false }],
+    grandTotals: false,
+    itemize: false,
+  };
+
+  it.each([
+    ["imperial", `31'-2"`, `31'-3"`],
+    ["metric", "9 500 mm", "9 525 mm"],
+  ] as const)("prints one length for a mark whose lengths are a rounding error apart (%s)", (unitSystem, length, longer) => {
+    const rows = open(pieces([["P-1", A], ["P-1", B], ["P-2", A], ["P-2", 9525], ["P-3", 9525]]), BY_MARK, unitSystem).rows();
+    expect(printed(rows, BY_MARK, unitSystem)).toEqual([["P-1", length, "2 ea"], ["P-2", "<varies>", "2 ea"], ["P-3", longer, "1 ea"]]);
+    expect(rows.varying?.get("length")).toEqual(new Set(["grouped:P-2"]));
+  });
+
+  it("compares at the column's own precision, with a row group and without one", () => {
+    // 0.4 mm apart: one length in sixteenths, two at three decimals of a foot.
+    const elements = pieces([["P-1", 9499.6], ["P-1", 9500]]);
+    const decimal: ScheduleDefinitionV2 = { ...BY_MARK, columns: [{ id: "mark", kind: "field", path: "mark" }, { id: "length", kind: "field", path: "own.length", unit: "ft", precision: { kind: "decimals", digits: 3 } }] };
+    expect(printed(open(elements, BY_MARK).rows(), BY_MARK)).toEqual([["P-1", `31'-2"`, "2 ea"]]);
+    expect(printed(open(elements, decimal).rows(), decimal)).toEqual([["P-1", "<varies>", "2 ea"]]);
+    const ungrouped = { ...decimal, groups: [] };
+    expect(printed(open(elements, ungrouped).rows(), ungrouped)).toEqual([["P-1", "31.167 ft", "1 ea"], ["P-1", "31.168 ft", "1 ea"]]);
+  });
+
+  it("groups by a length as it prints, and keeps the groups inside it whole", () => {
+    // By stored length the marks run P-1, P-2, P-1: P-1 would be two groups in one length.
+    const elements = pieces([["P-1", A], ["P-2", B], ["P-1", 9499.600000000004], ["P-1", 9525]]);
+    const def: ScheduleDefinitionV2 = {
+      ...BY_MARK,
+      columns: [{ id: "mark", kind: "field", path: "mark" }, { id: "length", kind: "field", path: "own.length", total: true }],
+      groups: [{ path: "own.length", header: true, footer: true, totals: true }, { path: "mark", header: true, footer: false, totals: false }],
+      itemize: true,
+    };
+    const rows = open(elements, def).rows();
+    expect(rows.rowKeys).toEqual(["p-1", "p-3", "p-2", "p-4"]);
+    expect(rows.groups?.map((g) => [g.depth, g.label, g.count])).toEqual([[0, `LENGTH: 31'-2"`, 3], [1, "MARK: P-1", 2], [1, "MARK: P-2", 1], [0, `LENGTH: 31'-3"`, 1], [1, "MARK: P-1", 1]]);
+    expect(rows.groups?.[0]?.totals?.length?.value).toBeCloseTo(28.4988, 9);
+
+    const combined: ScheduleDefinitionV2 = { ...def, groups: [def.groups[0]!], itemize: false };
+    expect(open(elements, combined).rows().rowElementIds).toEqual([["p-1", "p-2", "p-3"], ["p-4"]]);
+  });
+
+  it("follows an edit that starts or ends a real difference, as a rebuild does", () => {
+    let elements = pieces([["P-1", A], ["P-1", B]]);
+    const session = open(elements, BY_MARK);
+    let rows = session.rows();
+    for (const [k, [length_mm, varies]] of ([[9525, true], [9499.6, false]] as const).entries()) {
+      const put = part("p-2", "t-wh", "P-1", { length_mm }, k + 2);
+      elements = commit(elements, [put], []);
+      rows = applyRowPatch(rows, session.apply({ model: { elements, connections: [] }, revision: k + 2, changedIds: [put.id], removedIds: [] }));
+      const rebuilt = open(elements, BY_MARK, "imperial", k + 2).rows();
+      expect(comparable(rows)).toEqual(comparable(rebuilt));
+      expect(varyingOf(rows)).toEqual(varyingOf(rebuilt));
+      expect(rows.varying?.get("length")?.has("grouped:P-1") ?? false).toBe(varies);
+    }
   });
 });

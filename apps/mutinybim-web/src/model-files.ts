@@ -26,7 +26,20 @@ export const SQLITE_MODEL_FILES_SCHEMA = `
 `;
 
 /** The kinds written today. The column is an open string, so later kinds (single sheets and views) need no schema change. */
-export type ModelFileKind = "printed_set" | "issued_set" | "export_3d" | "export_ifc";
+export type ModelFileKind = "printed_set" | "issued_set" | "export_3d" | "export_ifc" | "export_render" | "export_pdf";
+
+export function modelExportKind(target: string): ModelFileKind {
+  // A script's presentation renders (rendering.renderStill / renderFlythrough): a PNG still or a ZIP of PNG frames.
+  if (target === "still" || target === "flythrough") return "export_render";
+  if (target === "pdf") return "export_pdf";
+  return target === "ifc" || target.endsWith(".ifc") ? "export_ifc" : "export_3d";
+}
+
+/** Storage groups several formats under export_3d. Only GLB and IFC accept a model token; renders, like printed sets, open in the signed-in browser. */
+export function isBearerExport(kind: string, contentType: string): boolean {
+  return (kind === "export_3d" && contentType === "model/gltf-binary") ||
+    (kind === "export_ifc" && (contentType === "application/x-step" || contentType === "model/ifc"));
+}
 
 export interface ModelFile {
   readonly id: string;
@@ -142,6 +155,8 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
   issued_set: "Issued set",
   export_3d: "3D export",
   export_ifc: "IFC export",
+  export_render: "Render",
+  export_pdf: "Sheet PDF",
 };
 
 /** A kind in words. A kind this release doesn't know is shown as it is stored. */
@@ -155,7 +170,9 @@ export function fileKindHint(file: Pick<ModelFile, "kind" | "revision">): string
   if (file.kind === "issued_set") return `Issued set: drawn from a capture of the model${at} and kept as issued. Later edits never change it.`;
   if (file.kind === "printed_set") return `Printed set: a check print of the saved model${at}, for review. It has not been issued.`;
   if (file.kind === "export_3d") return `3D export: GLB, OBJ, or STL mesh exported from the model${at} for SketchUp, Blender, Rhino, or CAD.`;
+  if (file.kind === "export_pdf") return `Review print of a single sheet${at}. It has not been issued.`;
   if (file.kind === "export_ifc") return `IFC export: IFC 4.3 coordination file exported from the model${at}.`;
+  if (file.kind === "export_render") return `Render: a path-traced still (PNG) or flythrough frames (ZIP of PNG) made from the saved model${at}.`;
   return fileKindLabel(file.kind);
 }
 
@@ -172,6 +189,84 @@ export interface ModelFileSheet {
 export interface ModelFileDetail {
   readonly sheets: readonly ModelFileSheet[];
   readonly madeWith: string | null;
+  /** Complete sheet numbers from a manifest that matches the exact stored main-model issue. */
+  readonly issueSheetNumbers?: readonly string[];
+}
+
+/** A later issued set that issued some of an earlier set's sheets again. */
+export interface IssuedAgain {
+  readonly file: Pick<ModelFile, "id" | "name" | "created_at" | "revision">;
+  /** The earlier set's sheet numbers this set issued next, in the earlier set's order. */
+  readonly sheets: readonly string[];
+}
+
+/** What later issued sets did to one issued set's sheets. The set itself, its row and its bytes never change. */
+export interface LaterIssues {
+  /** True when every sheet of the set was issued again later. */
+  readonly every: boolean;
+  /** The next issue of each sheet, grouped by the set it was in, oldest first. */
+  readonly later: readonly IssuedAgain[];
+}
+
+/**
+ * For each issued set, the sheets a later issued set of the same model issued
+ * again, by sheet number, read only from the sets' own records. Each sheet is
+ * credited to its next issue. Only verified, complete main-model issue lists
+ * count; nothing is inferred from file names, nearby revisions or print records.
+ */
+export function laterIssues(files: readonly ModelFile[], details: ReadonlyMap<string, ModelFileDetail>): Map<string, LaterIssues> {
+  const issued = files.flatMap((file) => {
+    const time = Date.parse(file.created_at);
+    const detail = details.get(file.id);
+    const numbers = detail?.issueSheetNumbers;
+    if (file.kind !== "issued_set" || !Number.isFinite(time) || !detail || !numbers?.length) return [];
+    // The notice describes the sheets displayed on the card. Do not mix conflicting records.
+    const displayed = new Set(detail.sheets.map((sheet) => sheet.number));
+    if (displayed.size !== detail.sheets.length || displayed.size !== numbers.length || new Set(numbers).size !== numbers.length || numbers.some((number) => !displayed.has(number))) return [];
+    return [{ file, time, numbers: displayed }];
+  }).sort((a, b) => a.time - b.time || a.file.id.localeCompare(b.file.id));
+  const result = new Map<string, LaterIssues>();
+  // Work backwards. Reading a whole instant before indexing it prevents
+  // simultaneous issues from hiding a genuinely later issue of the same sheet.
+  const byModel = new Map<string, Map<string, number>>();
+  for (let end = issued.length; end > 0;) {
+    let start = end - 1;
+    while (start > 0 && issued[start - 1]?.time === issued[start]?.time) start--;
+    for (let i = start; i < end; i++) {
+      const issue = issued[i];
+      if (!issue) continue;
+      const next = byModel.get(issue.file.model_id);
+      if (!next) continue;
+      const matches = new Map<number, string[]>();
+      let every = true;
+      for (const number of issue.numbers) {
+        const at = next.get(number);
+        if (at === undefined) {
+          every = false;
+          continue;
+        }
+        const group = matches.get(at);
+        if (group) group.push(number);
+        else matches.set(at, [number]);
+      }
+      const later: IssuedAgain[] = [];
+      for (const [at, sheets] of [...matches].sort(([a], [b]) => a - b)) {
+        const file = issued[at]?.file;
+        if (file) later.push({ file: { id: file.id, name: file.name, created_at: file.created_at, revision: file.revision }, sheets });
+      }
+      if (later.length > 0) result.set(issue.file.id, { every, later });
+    }
+    // Within an instant retain the first file in the same deterministic id order.
+    for (let i = end - 1; i >= start; i--) {
+      const issue = issued[i];
+      if (!issue) continue;
+      const next = byModel.get(issue.file.model_id) ?? new Map<string, number>();
+      for (const number of issue.numbers) next.set(number, i);
+      byModel.set(issue.file.model_id, next);
+    }
+    end = start;
+  }
+  return result;
 }
 
 export interface ModelFileGroup {
@@ -185,7 +280,9 @@ const GROUPS: readonly { readonly kind: string; readonly title: string; readonly
   { kind: "issued_set", title: "Issued sets", about: "The record of what went out. Each is drawn from a capture of the model and never changes." },
   { kind: "printed_set", title: "Printed sets", about: "Check prints of the saved model, for review. They are not issued." },
   { kind: "export_3d", title: "3D exports", about: "High-detail GLB, OBJ, and STL exports ready for SketchUp, Blender, Rhino, and CAD." },
+  { kind: "export_pdf", title: "Sheet PDFs", about: "Single sheets printed for review." },
   { kind: "export_ifc", title: "IFC exports", about: "IFC 4.3 coordination exports for BIM software." },
+  { kind: "export_render", title: "Renders", about: "Path-traced stills and flythrough frames a script made from the saved model." },
 ];
 
 /** A model's files by kind, issued sets first, each group in the order given (newest first). Kinds with no file are left out. */
@@ -209,11 +306,14 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   "application/pdf": "pdf",
   "application/json": "json",
   "image/png": "png",
+  "image/vnd.dwg": "dwg",
+  "image/vnd.dxf": "dxf",
   "model/gltf-binary": "glb",
   "model/obj": "obj",
   "model/stl": "stl",
   "application/x-step": "ifc",
   "model/ifc": "ifc",
+  "application/zip": "zip",
 };
 
 /** The name a download is saved under: the model, the file and its revision, in characters every file system takes. */

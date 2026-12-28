@@ -1,10 +1,11 @@
 import { catalogKey, connectionTypeOf, loadTemplateOf } from "../catalog/model";
 import type { ConnectionTypeEntry } from "../catalog/types";
 import type { SystemKind } from "../parts";
-import { mergeBags, totalsOf, type QuantityBag, type QuantityKey, type QuantityTotals } from "../quantities";
+import { isQuantityKey, mergeBags, totalsOf, type QuantityBag, type QuantityKey, type QuantityTotals } from "../quantities";
 import type { RunPoint } from "../routing/types";
 import { devicePartOf, legacyLoadId, runEndOf, type LoadRecord } from "../requirements/anchor";
 import { loadIndexOf } from "../requirements/load-index";
+import { primaryQuantityKeyOf, serviceById } from "../services/registry";
 import { elementValues } from "../store";
 import type { BimElement, ElementId } from "../types";
 import { templateBagFor } from "./template";
@@ -137,9 +138,15 @@ function joinedSystemKind(elements: Elements, lp: LoadRecord): SystemKind | null
  * The one number a load point adds to a run of this system kind: drainage
  * fixture units on sanitary, cold or hot water fixture units on water, gas
  * input on gas, airflow on duct, fixed flow on hydronic and condensate.
- * Null for systems that carry nothing to size (vent).
+ * Null for systems that carry nothing to size (vent). The kind's service row
+ * says which; the list below answers only for a kind with no row here (its
+ * add-on isn't installed).
  */
 export function primaryQuantity(kind: SystemKind | null): QuantityKey | null {
+  if (kind !== null && serviceById(kind)) {
+    const key = primaryQuantityKeyOf(kind);
+    return key !== null && isQuantityKey(key) ? key : null;
+  }
   switch (kind) {
     case "sanitary":
       return "dfu";
@@ -178,10 +185,15 @@ export function primaryQuantity(kind: SystemKind | null): QuantityKey | null {
   }
 }
 
+/** Distinguish an explicitly zero service quantity from a missing demand. */
+export function declaredLoadPointDemand(elements: Elements, lp: LoadRecord): number | null {
+  const q = primaryQuantity(loadPointSystemKind(elements, lp));
+  return q ? loadPointQuantities(elements, lp)[q] ?? null : null;
+}
+
 /** What this point adds to the run it sits on (0 when lost). */
 export function loadPointLoad(elements: Elements, lp: LoadRecord): number {
-  const q = primaryQuantity(loadPointSystemKind(elements, lp));
-  return q ? loadPointTotals(elements, lp)[q] : 0;
+  return declaredLoadPointDemand(elements, lp) ?? 0;
 }
 
 /** Which fixture a point belongs to, for pairing its cold and hot sides: the attached part, else its mark. */

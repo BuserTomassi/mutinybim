@@ -37,6 +37,13 @@ describe("part parameter units: unit codes beside the v1 names", () => {
       expect(canonicalJson(partTypeDefinitionSchema.parse(def))).toBe(canonicalJson(def));
       for (const p of [...def.typeParams, ...def.instanceParams]) {
         const unit = p.unit ?? "none";
+        // New illustrated roof trusses use the slope code from the shop drawing.
+        if (p.name === "truss_slope" && typeof def.typeValues.truss_data === "string") {
+          expect(p).toMatchObject({ kind: "number", unit: "ft/ft" });
+          expect(paramUnitBinding(p.unit)).toEqual({ kind: "slope", unit: "ft/ft" });
+          expect(formatParam(p, 0.5)).toBe("0.5 ft/ft");
+          continue;
+        }
         expect(isLegacyParamUnit(unit)).toBe(true);
         if (!isLegacyParamUnit(unit)) continue;
         expect(paramUnitBinding(p.unit)).toEqual(PARAM_UNIT_BINDINGS[unit]);
@@ -81,7 +88,7 @@ describe("pack parameters on parts", () => {
     const tries: [unknown, string][] = [
       [{ type: "set_element_values", elementIds: ["mh1"], values: { "civtest.cover": "plastic" } }, "Cover is one of solid, grate"],
       [{ type: "set_element_values", elementIds: ["mh1"], values: { "civtest.invert_elevation": "low" } }, "Invert is a number in mm"],
-      [{ type: "set_element_values", elementIds: ["mh1"], values: { inlet_capacity: 3 } }, "inlet_capacity is a parameter of Part MH-1's type; set it with set_parameters"],
+      [{ type: "set_element_values", elementIds: ["mh1"], values: { inlet_capacity: 3 } }, 'inlet_capacity is an instance parameter of Part MH-1\'s type: each part keeps its own value. Set it with set_parameters { id: "mh1", scope: "instance", values: { inlet_capacity: … } }'],
       [{ type: "set_parameters", id: "mh1", scope: "instance", values: { "civtest.cover": "grate" } }, "civtest.cover is a pack parameter, not one of the part type's; set it with set_element_values"],
     ];
     for (const [cmd, why] of tries) {

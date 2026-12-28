@@ -6,10 +6,12 @@
  * Return with a note/pin, or Decline — landing approved changes atomically on
  * the live model server.
  */
+import { randomUUID } from "node:crypto";
 import {
   asRevision,
   executeCommand,
   noteContentFingerprint,
+  partialApplyPlan,
   rebaseCommands,
   withoutPrivateNote,
   withUpgradePolicy,
@@ -18,6 +20,8 @@ import {
   type DrawingItem,
   type ModelDiffSummary,
   type ModelState,
+  type PartialApplyDependency,
+  type PartialApplyPlan,
   type RebaseConflict,
 } from "@permitzip/bim-kernel";
 import type { InMemoryBranchHost } from "@permitzip/bim-sync";
@@ -32,6 +36,7 @@ export interface DevProposalFeedback {
 }
 
 export interface DevProposalRecord {
+  reviewVersion: string;
   readonly id: string;
   readonly title: string;
   readonly summary: string;
@@ -45,9 +50,24 @@ export interface DevProposalRecord {
   status: DevProposalStatus;
   landedRevision?: number;
   feedback?: DevProposalFeedback;
+  /** Approved in part (#2267): the changes that landed and the ones dropped in review. */
+  keptIds?: readonly string[];
+  droppedIds?: readonly string[];
+}
+
+/** What keeping only some changes would do, as the review panel reads it (#2267). Never lands anything. */
+export interface DevKeepPlanView {
+  readonly ok: boolean;
+  readonly same: boolean;
+  readonly kept: readonly string[];
+  readonly dropped: readonly string[];
+  readonly unknown: readonly string[];
+  readonly missingDependencies: readonly PartialApplyDependency[];
+  readonly problem?: string;
 }
 
 export interface DevProposalView {
+  readonly reviewVersion: string;
   readonly id: string;
   readonly title: string;
   readonly summary: string;
@@ -67,6 +87,8 @@ export interface DevProposalView {
   readonly status: DevProposalStatus;
   readonly landedRevision?: number;
   readonly feedback?: DevProposalFeedback;
+  readonly keptIds?: readonly string[];
+  readonly droppedIds?: readonly string[];
   readonly stepCount: number;
   readonly diff: ModelDiffSummary;
   readonly beforeElements: Readonly<Record<string, BimElement | null>>;
@@ -84,6 +106,8 @@ export interface EnqueueProposalInput {
 }
 
 const FT = 304.8;
+/** Front of CRAH-1B's top coil section: the unit stands at y = 69 ft and the section is 940 mm deep. */
+const CRAH_1B_FACE_Y = Math.round(69 * FT) - 480;
 
 function previewCommands(head: ModelState, commands: readonly Command[]): { readonly ok: true; readonly after: ModelState } | { readonly ok: false; readonly message: string } {
   return withUpgradePolicy(() => true, () => {
@@ -97,7 +121,15 @@ function previewCommands(head: ModelState, commands: readonly Command[]): { read
   });
 }
 
+type ReviewDecision =
+  | { action: "approve"; actor: string }
+  | { action: "keep"; actor: string; keep: readonly string[]; note?: string }
+  | { action: "rebase"; overrideDeterminationIds?: readonly string[] }
+  | { action: "return"; note: string; elementId?: string }
+  | { action: "decline" };
+
 export class DevProposalQueue {
+  private readonly deciding = new Set<string>();
   private readonly items: DevProposalRecord[] = [];
   private seq = 0;
 
@@ -110,9 +142,10 @@ export class DevProposalQueue {
     const checked = previewCommands(head, input.commands);
     if (!checked.ok) throw new Error(`Proposal preview refused: ${checked.message}`);
     const id = input.id?.trim() || `prop-${++this.seq}`;
+    if (this.deciding.has(id)) throw new Error("This proposal is being reviewed. Wait for the decision before replacing it.");
     const existing = this.items.findIndex((p) => p.id === id);
     const rec: DevProposalRecord = {
-      id,
+      id, reviewVersion: randomUUID(),
       title: input.title,
       summary: input.summary,
       agent: input.agent,
@@ -189,7 +222,7 @@ export class DevProposalQueue {
       afterElements[id] = a ? withoutPrivateNote(a, null) : null;
     }
     return {
-      id: rec.id,
+      id: rec.id, reviewVersion: rec.reviewVersion,
       title: rec.title,
       summary: rec.summary,
       agent: rec.agent,
@@ -206,6 +239,8 @@ export class DevProposalQueue {
       status: rec.status,
       ...(rec.landedRevision !== undefined ? { landedRevision: rec.landedRevision } : {}),
       ...(rec.feedback ? { feedback: rec.feedback } : {}),
+      ...(rec.keptIds ? { keptIds: rec.keptIds } : {}),
+      ...(rec.droppedIds ? { droppedIds: rec.droppedIds } : {}),
       stepCount: rec.commands.length,
       diff,
       beforeElements,
@@ -213,10 +248,32 @@ export class DevProposalQueue {
     };
   }
 
+  /** A client decision applies only to its displayed proposal. An agent can
+   * replace a proposal under the same id, even in the same millisecond. */
+  async decide(id: string, reviewVersion: string, decision: ReviewDecision) {
+    const rec = this.items.find(p => p.id === id);
+    if (!rec || rec.reviewVersion !== reviewVersion) {
+      return { ok: false, message: "The proposal changed. Review the current proposal before deciding." } as const;
+    }
+    if (this.deciding.has(id)) return { ok: false, message: "A decision is already in progress." } as const;
+    this.deciding.add(id);
+    try {
+      switch (decision.action) {
+        case "approve": return await this.approve(id, decision.actor);
+        case "keep": return await this.approveKept(id, decision.actor, decision.keep, decision.note);
+        case "rebase": return await this.rebase(id, decision);
+        case "return": return await this.returnForChanges(id, decision.note, decision.elementId);
+        case "decline": return await this.decline(id);
+      }
+    } finally {
+      this.deciding.delete(id);
+    }
+  }
+
   async rebase(
     id: string,
     options: { readonly overrideDeterminationIds?: readonly string[] } = {},
-  ): Promise<{ readonly ok: true; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string; readonly conflicts?: readonly RebaseConflict[] }> {
+  ): Promise<{ readonly ok: true; readonly proposal: DevProposalView | null } | { readonly ok: false; readonly message: string; readonly conflicts?: readonly RebaseConflict[] }> {
     const rec = this.items.find((p) => p.id === id);
     if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
@@ -238,11 +295,12 @@ export class DevProposalQueue {
     rec.baseRevision = Number(head.revision);
     rec.baseSnapshot = head;
     rec.commands = rebased.rebasedCommands;
+    rec.reviewVersion = randomUUID();
     const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: view };
   }
 
-  async approve(id: string, actorName = "Reviewer"): Promise<{ readonly ok: true; readonly revision: number; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string }> {
+  async approve(id: string, actorName = "Reviewer"): Promise<{ readonly ok: true; readonly revision: number; readonly proposal: DevProposalView | null } | { readonly ok: false; readonly message: string }> {
     const rec = this.items.find((p) => p.id === id);
     if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
@@ -255,14 +313,15 @@ export class DevProposalQueue {
       return { ok: false, message: `Rebase conflict at Rev ${head.revision}: ${rebased.conflicts[0]?.message ?? "Could not apply proposal."}` };
     }
     const cmds = rebased.rebasedCommands;
-    const command: Command = cmds.length === 1
-      ? cmds[0]!
+    const [only] = cmds;
+    const command: Command = only && cmds.length === 1
+      ? only
       : ({ type: "batch_edits", commands: [...cmds] } as Command);
     const outcome = await withUpgradePolicy(() => true, () => served.sequencer.submit({
-      idempotencyKey: `dev-proposal-${rec.id}-${head.revision}`,
+      idempotencyKey: `dev-proposal-${rec.reviewVersion}-${head.revision}`,
       baseRevision: asRevision(Number(head.revision)),
       actor: { id: `reviewer:${actorName}`, name: actorName, kind: "human" },
-      clientSessionId: "dev-proposal-queue",
+      clientSessionId: `dev-proposal-${randomUUID()}`,
       command,
     }));
     if (outcome.status !== "committed") {
@@ -274,10 +333,92 @@ export class DevProposalQueue {
     rec.status = "approved";
     rec.landedRevision = Number(outcome.revision);
     const view = await this.describe(rec);
-    return { ok: true, revision: Number(outcome.revision), proposal: view! };
+    return { ok: true, revision: Number(outcome.revision), proposal: view };
   }
 
-  async returnForChanges(id: string, note: string, elementId?: string): Promise<{ readonly ok: true; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string }> {
+  /** The kept changes' plan against the current head: the proposal rebased onto head, then only the kept records (#2267). */
+  private async keepPlan(rec: DevProposalRecord, keep: readonly string[]): Promise<{ readonly ok: true; readonly head: ModelState; readonly plan: PartialApplyPlan } | { readonly ok: false; readonly message: string }> {
+    const served = await this.host.open(rec.modelId);
+    if (!served) return { ok: false, message: `Model "${rec.modelId}" is no longer available.` };
+    const head = await served.sequencer.head();
+    const rebased = withUpgradePolicy(() => true, () => rebaseCommands(rec.baseSnapshot, head, rec.commands));
+    if (rebased.status === "conflict" || !rebased.rebasedAfter || !rebased.rebasedDiff) {
+      return { ok: false, message: `Update the proposal onto Rev ${head.revision} before keeping some of its changes: ${rebased.conflicts[0]?.message ?? "it no longer applies."}` };
+    }
+    const after = rebased.rebasedAfter;
+    const changedIds = rebased.rebasedDiff.changedIds;
+    const plan = withUpgradePolicy(() => true, () => partialApplyPlan({ before: head, after, keep, changedIds }));
+    return { ok: true, head, plan };
+  }
+
+  /** Check keeping only some of a pending proposal's changes, without landing anything (#2267). */
+  async planKept(id: string, reviewVersion: string, keep: readonly string[]): Promise<{ readonly ok: true; readonly plan: DevKeepPlanView } | { readonly ok: false; readonly message: string }> {
+    const rec = this.items.find((p) => p.id === id);
+    if (!rec || rec.reviewVersion !== reviewVersion) return { ok: false, message: "The proposal changed. Review the current proposal before deciding." };
+    if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
+    const checked = await this.keepPlan(rec, keep);
+    if (!checked.ok) return checked;
+    const { ok, same, kept, dropped, unknown, missingDependencies, problem } = checked.plan;
+    return { ok: true, plan: { ok, same, kept, dropped, unknown, missingDependencies, ...(problem ? { problem } : {}) } };
+  }
+
+  /**
+   * Land only the kept changes as one revision, held to the kernel's checks
+   * like a merged part. Keeping every change is the same as approving. The
+   * dropped changes go back to the agent on the proposal (`droppedIds` and a
+   * note pinned to the first one), as a return would send them.
+   */
+  async approveKept(id: string, actorName: string, keep: readonly string[], note?: string): Promise<
+    | { readonly ok: true; readonly revision: number; readonly proposal: DevProposalView | null }
+    | { readonly ok: false; readonly message: string; readonly missingDependencies?: readonly PartialApplyDependency[] }
+  > {
+    const rec = this.items.find((p) => p.id === id);
+    if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
+    if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
+    const checked = await this.keepPlan(rec, keep);
+    if (!checked.ok) return checked;
+    const { head, plan } = checked;
+    if (!plan.ok || !plan.landing) {
+      return { ok: false, message: plan.problem ?? "The kept changes can't be applied.", ...(plan.missingDependencies.length ? { missingDependencies: plan.missingDependencies } : {}) };
+    }
+    if (plan.same) return this.approve(id, actorName);
+    const served = await this.host.open(rec.modelId);
+    if (!served) return { ok: false, message: `Model "${rec.modelId}" is no longer available.` };
+    const landing = plan.landing;
+    const outcome = await withUpgradePolicy(() => true, () => served.sequencer.submit(
+      {
+        idempotencyKey: `dev-proposal-kept-${rec.reviewVersion}-${head.revision}`,
+        baseRevision: asRevision(Number(head.revision)),
+        actor: { id: `reviewer:${actorName}`, name: actorName, kind: "human" },
+        clientSessionId: `dev-proposal-${randomUUID()}`,
+        command: {
+          type: "merge_branch_part",
+          branchModelId: rec.modelId,
+          discipline: "review",
+          label: `Kept ${plan.kept.length} of ${plan.kept.length + plan.dropped.length} changes: ${rec.title}`.slice(0, 160),
+        } as Command,
+      },
+      { mergeLanding: { writes: landing.writes, add: landing.add, remove: landing.remove } },
+    ));
+    if (outcome.status !== "committed") return { ok: false, message: `Could not apply the kept changes: ${outcome.error.message}` };
+    const reviewerNote = note?.trim();
+    rec.baseRevision = Number(head.revision);
+    rec.baseSnapshot = head;
+    rec.status = "approved";
+    rec.landedRevision = Number(outcome.revision);
+    rec.keptIds = plan.kept;
+    rec.droppedIds = plan.dropped;
+    rec.feedback = {
+      note: (`Kept ${plan.kept.length} of ${plan.kept.length + plan.dropped.length} changes. Dropped: ${plan.dropped.join(", ")}.` + (reviewerNote ? ` ${reviewerNote}` : "")).slice(0, 500),
+      ...(plan.dropped[0] ? { elementId: plan.dropped[0] } : {}),
+      at: this.now(),
+    };
+    const view = await this.describe(rec);
+    if (!view) return { ok: false, message: `Model "${rec.modelId}" is no longer available.` };
+    return { ok: true, revision: Number(outcome.revision), proposal: view };
+  }
+
+  async returnForChanges(id: string, note: string, elementId?: string): Promise<{ readonly ok: true; readonly proposal: DevProposalView | null } | { readonly ok: false; readonly message: string }> {
     const rec = this.items.find((p) => p.id === id);
     if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
@@ -286,7 +427,7 @@ export class DevProposalQueue {
     rec.status = "returned";
     rec.feedback = { note: cleanNote.slice(0, 500), ...(elementId?.trim() ? { elementId: elementId.trim() } : {}), at: this.now() };
     const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: view };
   }
 
   async headOf(modelId: string): Promise<ModelState | null> {
@@ -294,13 +435,13 @@ export class DevProposalQueue {
     return served ? served.sequencer.head() : null;
   }
 
-  async decline(id: string): Promise<{ readonly ok: true; readonly proposal: DevProposalView } | { readonly ok: false; readonly message: string }> {
+  async decline(id: string): Promise<{ readonly ok: true; readonly proposal: DevProposalView | null } | { readonly ok: false; readonly message: string }> {
     const rec = this.items.find((p) => p.id === id);
     if (!rec) return { ok: false, message: `Proposal "${id}" was not found.` };
     if (rec.status !== "pending") return { ok: false, message: `Proposal "${id}" is already ${rec.status}.` };
     rec.status = "declined";
     const view = await this.describe(rec);
-    return { ok: true, proposal: view! };
+    return { ok: true, proposal: view };
   }
 }
 
@@ -309,10 +450,10 @@ export async function seedShowcaseProposals(queue: DevProposalQueue, mainModelId
   made.push(await queue.enqueue({
     id: "prop-mep-crah-standby",
     title: "Add standby CRAH-1B & update CRAH-1 cooling redundancy",
-    summary: "Places standby 150 kW perimeter CRAH-1B across the Data Hall 01 cooling gallery and records the 2N redundancy basis on CRAH-1.",
+    summary: "Places standby 150 kW perimeter CRAH-1B across the cooling gallery from CRAH-1, pipes it to the primary chilled-water mains at the recorded 8'-2\" and 8'-9.5\" elevations, and records the N+1 redundancy basis on CRAH-1.",
     agent: "MEP Sizing Agent",
     modelId: mainModelId,
-    publicNote: "Proposed 2N cooling standby CRAH-1B for Data Hall 01 per Tier III redundancy review.",
+    publicNote: "Proposed N+1 cooling standby CRAH-1B for Data Hall 01 per Tier III redundancy review.",
     commands: [
       {
         type: "place_part",
@@ -320,26 +461,72 @@ export async function seedShowcaseProposals(queue: DevProposalQueue, mainModelId
         typeId: "showcase:dc-crah-unit@1",
         levelId: "L1",
         discipline: "mechanical",
-        position: { x: Math.round(178 * FT), y: Math.round(69 * FT) },
+        position: { x: Math.round(146 * FT), y: Math.round(69 * FT) },
         offsetMm: 0,
         rotationDeg: 0,
         mark: "CRAH-1B",
-        values: { serves: "Data Hall 01 (2N Standby)", chw_loop: "Secondary CHW" },
+        values: { serves: "Data Hall 01 (N+1 standby)", chw_loop: "Primary CHW" },
+      } as Command,
+      // Tap both mains in the gallery and end each branch at the front of the unit's coil section.
+      // Both taps keep the elevations in the engineer's cooling separation basis, so the batch acknowledges it.
+      {
+        type: "batch_edits",
+        label: "Pipe CRAH-1B to the primary chilled-water mains",
+        overrideDeterminationIds: ["det-campus-b-cooling"],
+        commands: [
+          {
+            type: "route_run",
+            idPrefix: "dc-crah-1b-chws",
+            levelId: "L1",
+            domain: "pipe",
+            discipline: "mechanical",
+            size: { shape: "pipe", nominalMm: 50.8, material: "steel", spec: "sch40" },
+            elevationMm: Math.round(FT * (8 + 2 / 12)),
+            system: { id: "show-hall-supply", kind: "chilled_water_supply", name: "Data Hall Liquid Cooling Supply" },
+            from: { kind: "run_branch", segmentId: "show-hall-supply-s2" },
+            points: [{ x: Math.round(148 * FT), y: Math.round(66 * FT) }, { x: Math.round(148 * FT), y: CRAH_1B_FACE_Y }],
+          },
+          {
+            type: "route_run",
+            idPrefix: "dc-crah-1b-chwr",
+            levelId: "L1",
+            domain: "pipe",
+            discipline: "mechanical",
+            size: { shape: "pipe", nominalMm: 50.8, material: "steel", spec: "sch40" },
+            elevationMm: Math.round(FT * (8 + 9.5 / 12)),
+            system: { id: "show-hall-return", kind: "chilled_water_return", name: "Data Hall Liquid Cooling Return" },
+            from: { kind: "run_branch", segmentId: "show-hall-return-s3" },
+            points: [{ x: Math.round(154 * FT), y: Math.round(66.8 * FT) }, { x: Math.round(144 * FT), y: Math.round(66.8 * FT) }, { x: Math.round(144 * FT), y: CRAH_1B_FACE_Y }],
+          },
+          {
+            type: "set_element_phases",
+            ids: ["dc-crah-1b-proposed", "dc-crah-1b-chws-f1", "dc-crah-1b-chws-s1", "dc-crah-1b-chwr-f1", "dc-crah-1b-chwr-s1", "dc-crah-1b-chwr-f2", "dc-crah-1b-chwr-s2"],
+            phaseCreated: "phase-2-data-center",
+          },
+        ],
+      } as Command,
+      {
+        type: "add_drawing_item",
+        shape: "tag",
+        itemId: "tag-plant-dc-crah-1b",
+        ownerId: "view-data-hall-mechanical",
+        points: [{ x: Math.round(146 * FT), y: Math.round(73 * FT) }],
+        tag: { elementId: "dc-crah-1b-proposed", template: "mark", textSizeMm: 2, leader: false, mask: true },
       } as Command,
       {
         type: "set_parameters",
         id: "dc-crah-1",
         scope: "instance",
-        values: { serves: "Data Hall 01 (Primary, paired w/ CRAH-1B)" },
+        values: { serves: "Data Hall 01 (duty, CRAH-1B standby)" },
       } as Command,
       {
         type: "record_determination",
         determinationId: "det-prop-crah-1b",
         subject: { kind: "element", id: "dc-crah-1" },
         key: "cooling_redundancy_proposal",
-        title: "Data Hall 01 2N Standby CRAH-1B",
-        value: "Add CRAH-1B on Secondary CHW loop",
-        reasoning: "Adds N+1/2N standby sensible capacity facing CRAH-1/CRAH-2 in the Cooling Plant gallery.",
+        title: "Data Hall 01 N+1 Standby CRAH-1B",
+        value: "Add CRAH-1B on the primary CHW loop",
+        reasoning: "CRAH-1 and CRAH-2 carry Data Hall 01. A third equal unit across the gallery keeps full capacity with any one unit down (N+1).",
         publicNote: "Proposed by MEP Sizing Agent; pending EOR visual review.",
         decidedBy: "MEP Sizing Agent",
         confidence: "high",
@@ -440,6 +627,50 @@ export async function seedShowcaseProposals(queue: DevProposalQueue, mainModelId
     modelId: mainModelId,
     publicNote: "Addendum 1 schedule, specification note, and plumbing detail update.",
     commands: addendumCommands,
+  }));
+
+  // Several independent changes and one pair that stands together (a new door in a new partition),
+  // so a reviewer can step through, keep some and see a refusal (#2267, Showcase sheet G-731).
+  const IN = 25.4;
+  const at = (x: number, y: number) => ({ x: Math.round(x), y: Math.round(y) });
+  made.push(await queue.enqueue({
+    id: "prop-fitout-phone-room",
+    title: "Studio phone room and glazing pass",
+    summary: "Adds a phone room partition with door D108 in the Design Studio, flips door D104's swing, lowers the solar heat gain of restroom windows W101 and W102, and notes the phone room on G-731.",
+    agent: "Fit-out Agent",
+    modelId: mainModelId,
+    publicNote: "Proposed studio phone room and west glazing update for review one change at a time.",
+    commands: [
+      {
+        type: "create_element",
+        elementId: "w-prop-phone-room",
+        levelId: "L1",
+        kind: "wall",
+        typeId: "type-wall-interior",
+        placement: { kind: "line", start: at(40 * FT, 20.5 * FT), end: at(47 * FT, 20.5 * FT) },
+        size: { thicknessMm: Math.round(5 * IN), heightMm: Math.round(12 * FT) },
+      } as Command,
+      {
+        type: "add_architecture",
+        levelId: "L1",
+        walls: [],
+        rooms: [],
+        casework: [],
+        openings: [{ openingId: "d-prop-phone-room", wallId: "w-prop-phone-room", kind: "door", offsetMm: Math.round(3.5 * FT), widthMm: Math.round(3 * FT), heightMm: Math.round(7 * FT), mark: "D108" }],
+      } as Command,
+      { type: "set_element_values", elementIds: ["d-104"], values: { "architecture.door_operation": "SINGLE_SWING_LEFT" } } as Command,
+      { type: "set_element_values", elementIds: ["win-101"], values: { "architecture.shgc": 0.28 } } as Command,
+      { type: "set_element_values", elementIds: ["win-102"], values: { "architecture.shgc": 0.28 } } as Command,
+      {
+        type: "create_text_note",
+        itemId: "note-g731-phone-room",
+        ownerId: "sheet-g731-change-review",
+        at: { x: 28, y: 150 },
+        width: 200,
+        textSize: 3.2,
+        paragraphs: [{ runs: [{ text: "PROPOSED: PHONE ROOM 104A WITH DOOR D108 (FIT-OUT AGENT).", bold: true }] }],
+      } as Command,
+    ],
   }));
 
   return made;

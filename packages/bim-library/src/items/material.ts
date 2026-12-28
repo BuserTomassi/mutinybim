@@ -1,10 +1,14 @@
 import { z } from "zod";
 import {
+  CLEARANCE_FACES,
   MATERIAL_CUT_HATCHES,
   MATERIAL_PATTERNS,
+  MATERIAL_RIPPLES,
   MATERIAL_SURFACE_HATCHES,
+  PAINT_FITS,
   REGISTRY_ID_MAX_LENGTH,
   REGISTRY_ID_PATTERN,
+  materialPaintSchema,
   type MaterialDef,
   type MaterialTextureMaps,
 } from "@permitzip/bim-kernel";
@@ -44,6 +48,14 @@ export const materialTextureMapsSchema = z
     tileHeightMm: z.number().finite().positive().optional(),
     rotationDeg: z.number().finite().optional(),
     normalScale: z.number().finite().min(0).max(4).optional(),
+    scan: z.literal(true).optional(),
+    tufts: z.object({ stem: z.string().min(1).max(REGISTRY_ID_MAX_LENGTH).optional() }).strict().optional(),
+    scanColor: hexColor.optional(),
+    topped: z.string().min(1).max(REGISTRY_ID_MAX_LENGTH).optional(),
+    paint: materialPaintSchema.optional(),
+    fit: z.enum(PAINT_FITS).optional(),
+    faces: z.array(z.enum(CLEARANCE_FACES)).min(1).max(6).optional(),
+    cutout: z.number().finite().gt(0).max(1).optional(),
   })
   .strict();
 
@@ -70,6 +82,8 @@ export const materialItemSchema = z
     opacity: z.number().finite().gt(0).max(1).optional(),
     /** Procedural surface texture pattern for 3D rendering. */
     pattern: z.enum(MATERIAL_PATTERNS).optional(),
+    ripples: z.enum(MATERIAL_RIPPLES).optional(),
+    supportsPlacement: z.boolean().optional(),
     /** 2D plan/section cut poché fill: `#rrggbb` hex or greyscale shade in [0, 1]. */
     planCutFill: z.union([hexColor, z.number().finite().min(0).max(1)]).optional(),
     /** 2D cut hatch style (default `"solid"`). */
@@ -86,6 +100,8 @@ export const materialItemSchema = z
     shgc: z.number().finite().gt(0).max(1).optional(),
     /** Diffuse visible Light Reflectance Value (LRV) in [0, 1]. */
     reflectance: z.number().finite().min(0).max(1).optional(),
+    /** `true`: the colour is only how it looks, not a measured surface (`MaterialDef.displayColorOnly`). */
+    displayColorOnly: z.literal(true).optional(),
     /** Visible light transmittance (T_vis) in [0, 1]. */
     visibleTransmittance: z.number().finite().min(0).max(1).optional(),
     /** Optional physical PBR clearcoat layer strength in [0, 1]. */
@@ -129,6 +145,13 @@ function copyTextureMaps(t: NonNullable<MaterialItem["textures"]>): MaterialText
     ...(t.tileHeightMm !== undefined ? { tileHeightMm: t.tileHeightMm } : {}),
     ...(t.rotationDeg !== undefined ? { rotationDeg: t.rotationDeg } : {}),
     ...(t.normalScale !== undefined ? { normalScale: t.normalScale } : {}),
+    ...(t.scan !== undefined ? { scan: t.scan } : {}),
+    ...(t.tufts !== undefined ? { tufts: t.tufts.stem === undefined ? {} : { stem: t.tufts.stem } } : {}),
+    ...(t.scanColor !== undefined ? { scanColor: t.scanColor } : {}),
+    ...(t.topped !== undefined ? { topped: t.topped } : {}),
+    ...(t.paint !== undefined ? { paint: t.paint } : {}),
+    ...(t.fit !== undefined ? { fit: t.fit } : {}),
+    ...(t.faces !== undefined ? { faces: t.faces } : {}),
   };
 }
 
@@ -143,6 +166,8 @@ export function materialDefFromItem(item: MaterialItem): MaterialDef {
     ...(item.metalness !== undefined ? { metalness: item.metalness } : {}),
     ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
     ...(item.pattern !== undefined ? { pattern: item.pattern } : {}),
+    ...(item.ripples !== undefined ? { ripples: item.ripples } : {}),
+    ...(item.supportsPlacement !== undefined ? { supportsPlacement: item.supportsPlacement } : {}),
     ...(item.planCutFill !== undefined ? { planCutFill: item.planCutFill } : {}),
     ...(item.planCutHatch !== undefined ? { planCutHatch: item.planCutHatch } : {}),
     ...(item.surfaceHatch !== undefined ? { surfaceHatch: item.surfaceHatch } : {}),
@@ -155,6 +180,7 @@ export function materialDefFromItem(item: MaterialItem): MaterialDef {
       : {}),
     ...(item.shgc !== undefined ? { shgc: item.shgc } : {}),
     ...(item.reflectance !== undefined ? { reflectance: item.reflectance } : {}),
+    ...(item.displayColorOnly === true ? { displayColorOnly: true as const } : {}),
     ...(item.visibleTransmittance !== undefined
       ? { visibleTransmittance: item.visibleTransmittance }
       : {}),

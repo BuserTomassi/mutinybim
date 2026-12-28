@@ -45,15 +45,31 @@ export interface ModelRow {
   readonly name: string;
   readonly created_at: string;
   readonly updated_at: string;
+  /** Its owner starts new models from it. It opens and edits like any other model. */
+  readonly is_template: boolean;
+}
+
+export interface MainReviewMarker {
+  readonly versionId: string;
+  readonly revision: number;
+}
+
+export function isMainReviewMarker(value: unknown): value is MainReviewMarker {
+  if (!value || typeof value !== "object") return false;
+  const { versionId, revision } = value as Partial<MainReviewMarker>;
+  return typeof versionId === "string" && versionId.length > 0 && versionId.length <= 160 &&
+    typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0;
 }
 
 export type ShareRole = "view" | "edit";
+/** What a creation form asked for. A template form also says which model it copies and how much of it. */
+export type CreationStart = "blank" | "sample" | `${"template" | "setup" | "everything"}:${string}`;
 export interface ModelCreation {
   readonly owner_id: string;
   readonly creation_key: string;
   readonly model_id: string;
   readonly name: string;
-  readonly starter: "blank" | "sample";
+  readonly starter: CreationStart;
   readonly starter_hash: string;
   readonly state: "reserved" | "ready" | "abandoned";
 }
@@ -263,6 +279,14 @@ CREATE TABLE IF NOT EXISTS models (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS main_review_markers (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  model_id TEXT NOT NULL REFERENCES models(id) ON DELETE CASCADE,
+  version_id TEXT NOT NULL CHECK (length(version_id) BETWEEN 1 AND 160),
+  revision INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 9007199254740991),
+  PRIMARY KEY (user_id, model_id)
+);
+CREATE INDEX IF NOT EXISTS main_review_markers_model ON main_review_markers (model_id);
 CREATE INDEX IF NOT EXISTS models_owner ON models(owner_id, updated_at);
 CREATE TABLE IF NOT EXISTS agent_keys (
   id TEXT PRIMARY KEY,
@@ -425,6 +449,8 @@ export interface WebStore {
   userById(id: string): Promise<UserRow | null>;
   renameUser(id: string, displayName: string): Promise<void>;
   setColorScheme(id: string, scheme: ColorScheme): Promise<void>;
+  mainReviewMarker(userId: string, modelId: string): Promise<MainReviewMarker | null>;
+  setMainReviewMarker(userId: string, modelId: string, marker: MainReviewMarker): Promise<void>;
 
   userByIdentity(provider: string, subject: string): Promise<UserRow | null>;
   linkIdentity(provider: string, subject: string, userId: string): Promise<void>;
@@ -485,11 +511,15 @@ export interface WebStore {
   modelById(id: string): Promise<ModelRow | null>;
   countModelsOf(userId: string): Promise<number>;
   renameModel(id: string, name: string, ownerId: string): Promise<boolean>;
+  /** Lists a model among its owner's templates. False when it is not theirs. */
+  markTemplate(id: string, ownerId: string): Promise<boolean>;
   touchModel(id: string): Promise<void>;
   deleteModel(id: string, ownerId: string): Promise<boolean>;
 
   accessTo(userId: string, modelId: string): Promise<{ readonly model: ModelRow; readonly access: ModelAccess } | null>;
   sharedWith(userId: string): Promise<readonly SharedModelRow[]>;
+  /** Editor grants on this model, including team grants. Never a directory or a handover grant. */
+  modelEditors(modelId: string): Promise<readonly Pick<UserRow, "id" | "display_name">[]>;
   /** Personal grants only. A model handover offer binds to one of these grants. */
   sharesOf(modelId: string): Promise<readonly ShareRow[]>;
   changeShareRole(modelId: string, userId: string, ownerId: string, grantId: string, role: ShareRole): Promise<boolean>;
@@ -524,8 +554,8 @@ export interface WebStore {
   assistantGrantExists(id: string): Promise<boolean>;
 
   saveAssistantApproval(row: AssistantApprovalRow): Promise<void>;
-  /** Change an approval's mutable fields only if it still has the expected state. */
-  updateAssistantApproval(row: AssistantApprovalRow, expected: AssistantApprovalState): Promise<boolean>;
+  /** Change an approval only if its state and any supplied prior outcome still match. */
+  updateAssistantApproval(row: AssistantApprovalRow, expected: AssistantApprovalState, expectedOutcome?: string): Promise<boolean>;
   assistantApproval(id: string): Promise<AssistantApprovalRow | null>;
   assistantApprovalsOf(userId: string): Promise<readonly AssistantApprovalRow[]>;
   expireAssistantApprovals(cutoff: number, dropBefore: number, outcome: string): Promise<void>;
@@ -583,7 +613,8 @@ export function toUser(row: unknown): UserRow | null {
 
 export function toModel(row: unknown): ModelRow | null {
   if (!isRecord(row)) return null;
-  return { id: str(row, "id"), owner_id: str(row, "owner_id"), name: str(row, "name"), created_at: str(row, "created_at"), updated_at: str(row, "updated_at") };
+  return { id: str(row, "id"), owner_id: str(row, "owner_id"), name: str(row, "name"), created_at: str(row, "created_at"), updated_at: str(row, "updated_at"),
+    is_template: row.is_template === true || row.is_template === 1 };
 }
 
 export function toModelAccess(row: unknown, userId: string): { model: ModelRow; access: ModelAccess } | null {
@@ -599,11 +630,15 @@ export function toSharedModel(row: unknown): SharedModelRow | null {
   return { ...model, role: shareRole(row.role), owner_name: str(row, "owner_name"), team_names: stringList(parseJsonValue(row.team_names)) };
 }
 
+function isCreationStart(value: unknown): value is CreationStart {
+  return value === "blank" || value === "sample" || (typeof value === "string" && /^(?:template|setup|everything):./.test(value));
+}
+
 export function toModelCreation(row: unknown): ModelCreation {
   if (!isRecord(row)) throw new Error("Missing model creation record");
   const starter = row.starter;
   const state = row.state;
-  if ((starter !== "blank" && starter !== "sample") || (state !== "reserved" && state !== "ready" && state !== "abandoned")) {
+  if (!isCreationStart(starter) || (state !== "reserved" && state !== "ready" && state !== "abandoned")) {
     throw new Error("Invalid model creation record");
   }
   return { owner_id: str(row, "owner_id"), creation_key: str(row, "creation_key"), model_id: str(row, "model_id"),
@@ -759,6 +794,23 @@ const UPGRADES: readonly string[] = [
   "ALTER TABLE assistant_clients ADD COLUMN secret_hash TEXT",
   SQLITE_TRANSFER_SCHEMA,
   SQLITE_TEAM_SCHEMA,
+  "ALTER TABLE models ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1))",
+  // SQLite can't change a CHECK in place, so the receipts move to a table that also takes a template's copy.
+  `CREATE TABLE model_creations_next (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    creation_key TEXT NOT NULL,
+    model_id TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    starter TEXT NOT NULL CHECK (starter IN ('blank', 'sample') OR starter GLOB 'template:?*' OR starter GLOB 'setup:?*' OR starter GLOB 'everything:?*'),
+    starter_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'ready', 'abandoned')),
+    PRIMARY KEY (owner_id, creation_key)
+  );
+  INSERT INTO model_creations_next (owner_id, creation_key, model_id, name, starter, starter_hash, state)
+    SELECT owner_id, creation_key, model_id, name, starter, starter_hash, state FROM model_creations;
+  DROP TABLE model_creations;
+  ALTER TABLE model_creations_next RENAME TO model_creations;
+  CREATE INDEX model_creations_pending ON model_creations(owner_id) WHERE state = 'reserved';`,
 ];
 
 // This account upgrade can run before or after the numbered model and team upgrades.
@@ -883,6 +935,15 @@ export function openDb(file: string): WebStore {
     },
     async setColorScheme(id, scheme) {
       db.prepare("UPDATE users SET color_scheme = ? WHERE id = ?").run(scheme, id);
+    },
+    async mainReviewMarker(userId, modelId) {
+      const marker = db.prepare("SELECT version_id AS versionId, revision FROM main_review_markers WHERE user_id = ? AND model_id = ?").get(userId, modelId);
+      return isMainReviewMarker(marker) ? { versionId: marker.versionId, revision: marker.revision } : null;
+    },
+    async setMainReviewMarker(userId, modelId, marker) {
+      db.prepare(`INSERT INTO main_review_markers (user_id, model_id, version_id, revision) VALUES (?, ?, ?, ?)
+        ON CONFLICT (user_id, model_id) DO UPDATE SET version_id = excluded.version_id, revision = excluded.revision`)
+        .run(userId, modelId, marker.versionId, marker.revision);
     },
 
     async userByIdentity(provider, subject) {
@@ -1113,6 +1174,9 @@ export function openDb(file: string): WebStore {
     async renameModel(id, name, ownerId) {
       return db.prepare("UPDATE models SET name = ?, updated_at = ? WHERE id = ? AND owner_id = ?").run(name, now(), id, ownerId).changes === 1;
     },
+    async markTemplate(id, ownerId) {
+      return db.prepare("UPDATE models SET is_template = 1 WHERE id = ? AND owner_id = ?").run(id, ownerId).changes === 1;
+    },
     async touchModel(id) {
       db.prepare("UPDATE models SET updated_at = ? WHERE id = ?").run(now(), id);
     },
@@ -1125,6 +1189,11 @@ export function openDb(file: string): WebStore {
     },
     async sharedWith(userId) {
       return db.prepare(SQLITE_SHARED_MODELS).all(userId, userId).flatMap((r) => toSharedModel(r) ?? []);
+    },
+    async modelEditors(modelId) {
+      return db.prepare(`SELECT DISTINCT u.id, u.display_name FROM model_share_sources s
+        JOIN users u ON u.id = s.user_id WHERE s.model_id = ? AND s.role = 'edit' ORDER BY u.id`)
+        .all(modelId).map(r => ({ id: str(r, "id"), display_name: str(r, "display_name") }));
     },
     async sharesOf(modelId) {
       return db
@@ -1276,9 +1345,9 @@ export function openDb(file: string): WebStore {
         "INSERT INTO assistant_approvals (id, user_id, client_name, model_id, model_name, summary, details, kind, key, state, outcome, landing, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state, outcome = excluded.outcome, landing = excluded.landing",
       ).run(row.id, row.user_id, row.client_name, row.model_id, row.model_name, row.summary, JSON.stringify(row.details), row.kind, row.key, row.state, row.outcome, row.landing === null || row.landing === undefined ? null : JSON.stringify(row.landing), row.created_at);
     },
-    async updateAssistantApproval(row, expected) {
-      return db.prepare("UPDATE assistant_approvals SET state = ?, outcome = ?, landing = ? WHERE id = ? AND user_id = ? AND state = ?")
-        .run(row.state, row.outcome, row.landing == null ? null : JSON.stringify(row.landing), row.id, row.user_id, expected).changes === 1;
+    async updateAssistantApproval(row, expected, expectedOutcome) {
+      return db.prepare("UPDATE assistant_approvals SET state = ?, outcome = ?, landing = ? WHERE id = ? AND user_id = ? AND state = ? AND (? IS NULL OR outcome = ?)")
+        .run(row.state, row.outcome, row.landing == null ? null : JSON.stringify(row.landing), row.id, row.user_id, expected, expectedOutcome ?? null, expectedOutcome ?? null).changes === 1;
     },
     async assistantApproval(id) {
       return toApproval(db.prepare("SELECT * FROM assistant_approvals WHERE id = ?").get(id));

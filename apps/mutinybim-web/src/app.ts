@@ -5,6 +5,13 @@
  * and an optional quote link.
  * One Node process, no framework; see README.md.
  */
+import { GuestLinks, guestClosing, type Admission } from "./guest-links";
+import { GUEST_CLOSED, GUEST_LINE, personAsked, shapeAsked } from "./walk-contract";
+import { byteRange, mediaType, uploadInput } from "./uploads";
+import { copyMeshFiles, GUEST_FILE_READS, hasMeshFile, MESH_FILE_READS, meshFilesToCopy, MeshFileReads, namedMeshFile, type ModelMeshFiles } from "./model-mesh-files";
+import { showcaseMeshFile } from "@permitzip/bim-first-party/seed";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -17,51 +24,60 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import postcss from "postcss";
 import { WebSocketServer, type WebSocket } from "ws";
-import { parseAgentSubject, parseBranchModelId } from "@permitzip/bim-kernel";
-import { createDefaultThermalAnalysisRunner, resolveThermalWorkerEnv, TOOL_FAMILIES } from "@permitzip/bim-mcp";
+import { meshFileNamed, parseAgentSubject, parseBranchModelId, timedWork } from "@permitzip/bim-kernel";
+import { CHILD_SHARES, childMemory, createDefaultThermalAnalysisRunner, RenderJobError, renderServiceRenderer, resolveThermalWorkerEnv, scriptMachineRunner, TOOL_FAMILIES, type PresentationRenderer, type RenderServiceClientOptions, type ScriptMachineClientOptions } from "@permitzip/bim-mcp";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import {
   AnalyticalDesignDaySolver,
   HttpThermalSolver,
   compileModelToEpJson,
   extractThermalEnvelopeAndAssumptions,
-  validateEpJsonDocument,
+  preflightEpJson,
 } from "@permitzip/bim-pack-thermal";
+import { previewPart } from "@permitzip/bim-script-runner";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
-import { principalForAgentKey, readClientMessage, type HubConnection } from "@permitzip/bim-sync";
+import { presenceSender, principalForAgentKey, readClientMessage, type ClientMessage, type HubConnection } from "@permitzip/bim-sync";
 import { createEditorDemo, type EditorDemo } from "../../../packages/bim-editor/demo/server";
+import { PlanCutFailure } from "./ifc-plan-backgrounds";
 import { hostedEditorInputs } from "./editor-inputs";
 import { BODY_LIMIT } from "./body-limit";
+import { errorSummary, mergeLogin, MergeRefusal, mergeRequest } from "./hosted-merges";
 import { parseHostedApprovalDetail, parseHostedApprovalList, parseHostedApprovalSubmission, type HostedApprovalProvider, type HostedApprovalSubmission } from "./hosted-approvals";
-import { ApprovalBook, approvalTitle } from "./assistant-approvals";
-import { approveAuthorize, checkAuthorize, errorRedirect, type AssistantAuthOptions } from "./assistant-auth";
+import { ApprovalBook, approvalTitle, needsReviewAccess } from "./assistant-approvals";
+import { approveAuthorize, checkAuthorize, errorRedirect, verifyAccessToken, type AssistantAuthOptions } from "./assistant-auth";
 import { createAssistantTools, type AttachModel, type ModelEndpoint } from "./assistant-tools";
 import type { OAuthProviderConfig, WebConfig } from "./config";
-import { DEFAULT_RUNNER_DIR, localScripts, ScriptSandbox, scriptsOff, sealedScripts, type HostedScripts } from "./script-sandbox";
-import { isColorScheme, openDb, type Db, type ModelAccess, type ModelRow, type ShareRole, type UserRow } from "./db";
+import { DEFAULT_RUNNER_DIR, localScripts, ScriptSandbox, scriptMachineIssue, scriptMachineScripts, scriptsOff, sealedScripts, type HostedScripts } from "./script-sandbox";
+import { isColorScheme, isMainReviewMarker, openDb, type Db, type ModelAccess, type ModelRow, type ShareRole, type UserRow } from "./db";
 import { withoutInternalNotesOnWire } from "./internal-note-wire";
 import { NotePublication } from "./note-publication";
 import { openSupabaseStore } from "./db-supabase";
 import { createThermalWorkerFetch } from "./thermal-fetch";
+import { messagesNamed, startRequest } from "./loop-delay";
 import { esc, formatWhen, setWaitingApprovals, type Flash } from "./ui";
-import { DEFAULT_STARTER, type ModelStore, isStarterKind, previewOfStarter, summarize } from "./models";
+import { DEFAULT_STARTER, type ModelStore, isStarterKind, previewOfStarter, TEMPLATE_START } from "./models";
+import { summarize } from "./model-summary";
+import { ModelsBusy } from "./open-models";
 import { createLocalWebStorage, type WebModelHub, type WebModels, type WebStorage, type WebStorageFactory } from "./web-storage";
 import { watchReview } from "./review-watch";
 import { parseReviewPublicationRequest, parseReviewPublicationResponse } from "./model-reviews";
 import { parseReviewAlternativeRequest, parseReviewAlternativeResponse, parseReviewProposal } from "./model-reviews";
 import { comparisonContextAvailable } from "./review-comparison";
 import { parseReviewList, parseReviewListRequest, parseModelReviews, parseReviewDetail, parseReviewDetailRequest, parseReviewContext, parseReviewSelection, ReviewAccessDenied, ReviewContextChanged, type ModelReview, type ModelReviewProvider, type ReviewContext } from "./model-reviews";
-import { createSiteContextHandler } from "./site-context-handler";
+import { createSiteContextHandler } from "@permitzip/bim-site-context";
 import type { StoredObject } from "@permitzip/bim-object-store";
 import type { ObjectStoreError } from "@permitzip/bim-object-store/errors";
 import type { Result } from "@permitzip/bim-object-store/result";
-import { downloadName } from "./model-files";
+import { downloadName, isBearerExport } from "./model-files";
 import { finishSignIn, SignInError, startSignIn, type Fetch } from "./oauth";
 import { createLinkedHosts, LINK_STATE_PREFIX, linkedReturnFor, readLinkKeys, type LinkedProvider, type LinkKeys } from "./linked-hosts";
-import { readReviewFeedback, requestedPlanReview, returnedPlanReview } from "./approval-feedback";
+import { readReviewFeedback, requestedPlanReview } from "./approval-feedback";
+import { earlyAccessPage, invitationStatus, readChoice, type EarlyAccessProvider } from "./early-access";
 import { approvalPlanMode } from "./approval-plan-view";
-import { approvalPlanEvidence } from "./approval-plan";
-import { hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, modelsPage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedModelsView, type LinkedSwitch } from "./pages";
+import { approvalPlanEvidence, approvalStanding, outdatedWords, type ApprovalPlanEvidence, type ApprovalStanding } from "./approval-plan";
+import type { LargeModelFile } from "./model-file-size";
+import { hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
+import { modelsPage, type LinkedModelsView } from "./my-models";
 import { confirmMail, EMAIL_SHAPE, invitationMail, resetMail, smtpMailer, type Mailer } from "./mailer";
 import { INVITATION_DAYS, normalizeInviteEmail, type InvitationRole } from "./model-invitations";
 import { bindOAuthState, CONFIRM_LINK_HOURS, digest, hashPassword, issueEmailConfirmation, issuePasswordReset, pkcePair, randomToken, verifyPassword } from "./secrets";
@@ -148,6 +164,8 @@ export interface AppOptions<Models extends WebModels = ModelStore> {
   readonly reviews?: ModelReviewProvider;
   /** Optional human checkpoints in the existing Approvals pages; absent in personal deployments. */
   readonly approvalProvider?: HostedApprovalProvider;
+  /** Optional host contact list. Personal deployments have no invitation or signup routes. */
+  readonly earlyAccess?: EarlyAccessProvider;
   /** Used by tests to answer the sign-in provider's addresses. */
   readonly fetchImpl?: Fetch;
   /** Skip the editor bundle (tests that only need accounts and sync). */
@@ -156,6 +174,8 @@ export interface AppOptions<Models extends WebModels = ModelStore> {
   readonly resolveHost?: (hostname: string) => Promise<readonly string[]>;
   /** How long an assistant's change waits on the approvals page inside its tool call (tests shorten it). */
   readonly approvalWaitMs?: number;
+  /** How long an assistant's bim_apply_output works before it answers pending (tests shorten it; default from bim-mcp). */
+  readonly applyAnswerMs?: number;
   /** Where assistants' scripts run (tests pass a runner on this computer); default from the config. */
   readonly scripts?: HostedScripts;
   /** The key linked-host passes are kept under (tests); default MUTINYBIM_WEB_LINK_KEY. null: linked hosts off. */
@@ -164,15 +184,67 @@ export interface AppOptions<Models extends WebModels = ModelStore> {
   readonly mailer?: Mailer | null;
 }
 
-/** The scripts setting as a runner: the sealed box (default), off, or this computer's own runner (loopback servers only). */
-function scriptsFor(config: WebConfig): HostedScripts {
+/**
+ * Who makes presentation renders: the render machine when one is configured,
+ * else (undefined) a render job on this machine, as before. A render machine
+ * that can't be reached refuses the render in words unless the operator chose
+ * MUTINYBIM_WEB_RENDER_FALLBACK=local: rendering here instead would load the
+ * shared machine the render machine exists to spare, and hide the outage.
+ */
+export function renderMachineFor(
+  config: Pick<WebConfig, "render">,
+  log: (line: string) => void = (line) => console.warn(`[mutinybim-web] ${line}`),
+  /** Tests shorten how long a stopped render machine is waited for. */
+  client: Pick<RenderServiceClientOptions, "wakeMs"> = {},
+): PresentationRenderer | undefined {
+  const chosen = config.render;
+  if (!chosen) return undefined;
+  if ("issue" in chosen) {
+    log(chosen.issue);
+    return async () => {
+      throw new RenderJobError(chosen.issue);
+    };
+  }
+  return renderServiceRenderer({ ...client, url: chosen.url, secret: chosen.secret, fallback: chosen.fallback, ...(chosen.build ? { build: chosen.build } : {}), log });
+}
+
+/**
+ * Sealed scripts on the script machine when one is configured, else
+ * (undefined) in this machine's box, as before. A script machine that can't
+ * be reached refuses the script in words unless the operator chose
+ * MUTINYBIM_WEB_SCRIPT_FALLBACK=local: running here instead would load the
+ * shared machine the script machine exists to spare, and hide the outage.
+ */
+export function scriptMachineFor(
+  config: Pick<WebConfig, "scriptMachine" | "scripts">,
+  /** This machine's own box: used only for MUTINYBIM_WEB_SCRIPT_FALLBACK=local. */
+  local: () => Pick<ScriptSandbox, "runHere">,
+  log: (line: string) => void = (line) => console.warn(`[mutinybim-web] ${line}`),
+  /** Tests shorten how long a stopped script machine is waited for. */
+  client: Pick<ScriptMachineClientOptions, "wakeMs"> = {},
+): HostedScripts | undefined {
+  const chosen = config.scriptMachine;
+  if (!chosen || (config.scripts?.mode ?? "sealed") !== "sealed") return undefined;
+  if ("issue" in chosen) {
+    log(chosen.issue);
+    return scriptMachineIssue(chosen.issue);
+  }
+  const box = chosen.fallback === "local" ? local() : null;
+  const machine = scriptMachineRunner({ ...client, url: chosen.url, secret: chosen.secret, fallback: chosen.fallback, ...(box ? { local: { run: (request) => box.runHere(request) } } : {}), ...(chosen.build ? { build: chosen.build } : {}), log });
+  return scriptMachineScripts(machine, { ...(config.scripts?.maxRunning ? { maxRunning: config.scripts.maxRunning } : {}) });
+}
+
+/** The scripts setting as a runner: the sealed box (default; on the script machine when one is set), off, or this computer's own runner (loopback servers only). */
+function scriptsFor(config: WebConfig): { readonly scripts: HostedScripts; readonly dispose?: () => void } {
   const chosen = config.scripts ?? { mode: "sealed" };
-  if (chosen.mode === "off") return scriptsOff("Scripts are off on this server. Turn on a tool family with bim_enable_pack and use its tools, or run the script with the open-source kit on your own computer and send its output to bim_apply_output.");
+  if (chosen.mode === "off") return { scripts: scriptsOff("Scripts are off on this server. Turn on a tool family with bim_enable_pack and use its tools, or run the script with the open-source kit on your own computer and send its output to bim_apply_output.") };
   if (chosen.mode === "local") {
     console.warn("[mutinybim-web] scripts run in plain local processes (MUTINYBIM_WEB_SCRIPTS=local): for one person's own computer only");
-    return localScripts(new LocalScriptRunner({ repoRoot: path.resolve(APP_DIR, "../..") }));
+    const runner = new LocalScriptRunner({ repoRoot: path.resolve(APP_DIR, "../..") });
+    return { scripts: localScripts(runner), dispose: () => runner.dispose() };
   }
-  return sealedScripts(new ScriptSandbox({ runnerDir: chosen.runnerDir ?? DEFAULT_RUNNER_DIR, workDir: path.join(os.tmpdir(), "mutinybim-script-requests"), ...(chosen.maxRunning ? { maxRunning: chosen.maxRunning } : {}) }));
+  const box = () => new ScriptSandbox({ runnerDir: chosen.runnerDir ?? DEFAULT_RUNNER_DIR, workDir: path.join(os.tmpdir(), "mutinybim-script-requests"), holdMemory: () => childMemory.take(CHILD_SHARES.script), ...(chosen.maxRunning ? { maxRunning: chosen.maxRunning } : {}) });
+  return { scripts: scriptMachineFor(config, box) ?? sealedScripts(box()) };
 }
 
 export interface App<Models extends WebModels = ModelStore> {
@@ -201,10 +273,16 @@ function openedOrRefuse<T>(opened: Result<T, ObjectStoreError>, fileId: string):
   throw new Refusal(503, "The file store isn't answering right now. Try the download again in a minute.");
 }
 
+/** RFC 8187 attr-char excludes these four characters left by encodeURIComponent. */
+function uploadAttachment(name: string): string {
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, ch => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
+  return "attachment; filename*=UTF-8''" + encoded;
+}
+
 /** Send an opened stored file as a private download. Its stream is cancelled when the response can't start. */
-async function sendStored(res: ServerResponse, stored: StoredObject, headers: Record<string, string>): Promise<void> {
+async function sendStored(res: ServerResponse, stored: StoredObject, headers: Record<string, string>, status = 200): Promise<void> {
   try {
-    res.writeHead(200, { "content-length": String(stored.info.sizeBytes), "cache-control": "private, no-store", "x-content-type-options": "nosniff", ...headers });
+    res.writeHead(status, { "content-length": String(stored.info.sizeBytes), "cache-control": "private, no-store", "x-content-type-options": "nosniff", ...headers });
   } catch (error) {
     await stored.body.cancel().catch(() => undefined);
     throw error;
@@ -222,14 +300,23 @@ function send(res: ServerResponse, status: number, type: string, body: string | 
   res.end(body);
 }
 
-function html(res: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void {
+function html(res: ServerResponse, status: number, body: string, headers: Record<string, string> = {}, uploadOrigin?: string): void {
+  // Allow an explicitly configured local development bucket on upload pages only.
+  const local = uploadOrigin && /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(uploadOrigin) ? " " + uploadOrigin : "";
   send(res, status, "text/html; charset=utf-8", body, {
-    "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https:; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https:",
+    "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: https:" + local + "; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https:",
     "x-content-type-options": "nosniff",
     "referrer-policy": "same-origin",
     ...headers,
   });
 }
+
+function uploadPage(url: URL) {
+  const raw = url.searchParams.get("page");
+  return raw && /^[0-9]{1,6}$/.test(raw) ? Number(raw) : 0;
+}
+
+const compress = promisify(gzip);
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   send(res, status, "application/json", JSON.stringify(body));
@@ -268,16 +355,20 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(await readBody(req));
 }
 
-/** The `scheme` of a small JSON body (the editor's theme toggle), or null. */
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const text = await readBody(req);
   try {
-    const parsed: unknown = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null && "scheme" in parsed ? parsed.scheme : null;
-  } catch (err) {
-    console.error("[mutinybim-web] a JSON body didn't parse", { err });
+    return JSON.parse(text) as unknown;
+  } catch {
+    console.error("[mutinybim-web] a JSON body didn't parse");
     return null;
   }
+}
+
+/** The `scheme` of a small JSON body (the editor's theme toggle), or null. */
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const parsed = await readJsonBody(req);
+  return typeof parsed === "object" && parsed !== null && "scheme" in parsed ? parsed.scheme : null;
 }
 
 /** The path of the page a form was posted from, when it was this app. */
@@ -313,8 +404,26 @@ function errorCode(err: unknown): string {
   return typeof err;
 }
 
+/** Relay access outlives most meetings. The editor asks again before it runs out. */
+const MEETING_RELAY_MS = 2 * 60 * 60_000;
+/** A guest's page asks again when this runs out. */
+const GUEST_RELAY_MS = 30 * 60_000;
+/** What a guest may have sent that hasn't been read yet, while their building is being made. */
+const GUEST_WAITING = { messages: 400, chars: 512 * 1024 };
+/** A guest whose line is this far behind is let go: what they are owed is kept in memory until they take it. */
+const GUEST_BEHIND_BYTES = 32 * 1024 * 1024;
+
 function baseModelOf(modelId: string): string {
   return parseBranchModelId(modelId)?.baseModelId ?? modelId;
+}
+
+/**
+ * Sent many times a minute, and it changes nothing saved, so it isn't worth reading the accounts for each one.
+ * Taking away someone's access or session closes their connection at once, which ends these too.
+ */
+function routine(message: ClientMessage): boolean {
+  return message.type === "heartbeat" || message.type === "presence" ||
+    (message.type === "meeting" && (message.act.kind === "signal" || message.act.kind === "flags"));
 }
 
 /** Per-address attempt counter for sign-in forms (resets each window). */
@@ -366,10 +475,25 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const done = () => { inFlight.delete(work); };
     void work.then(done, done);
   }
-  const { models, creator, files: fileStore, library: libraryAssetStore } = storage;
+  const { models, creator, files: fileStore, library: libraryAssetStore, uploads, content, ifc, pictures, figures } = storage;
+  // The sample's own files are the same in every copy, so none is kept per model. Any other is this model's own upload.
+  const meshFiles: ModelMeshFiles = async (modelId, digest) => showcaseMeshFile(digest) ?? await content?.read(modelId, digest) ?? null;
+  const meshFileAsks = new Throttle(MESH_FILE_READS.perMinute, 60_000), meshFileReads = new MeshFileReads();
+  const guestFileAsks = new Throttle(GUEST_FILE_READS.guest.perMinute, 60_000), guestFileReads = new MeshFileReads(GUEST_FILE_READS.guest.atOnce);
+  const linkFileAsks = new Throttle(GUEST_FILE_READS.link.perMinute, 60_000), linkFileReads = new MeshFileReads(GUEST_FILE_READS.link.atOnce);
+  const bucketTests = new Throttle(6, 60_000);
+  const planCuts = new Throttle(30, 60_000);
+  const fileUploads = new Throttle(30, 60_000);
+  const meetingRelays = new Throttle(20, 10 * 60_000);
   const libraryWrites = new Throttle(60, 60_000);
   const libraryUploads = new Throttle(12, 60_000);
   const siteContextHandler = createSiteContextHandler();
+  const guestLinks = new GuestLinks(db, models);
+  const guestRelays = new Throttle(6, 10 * 60_000);
+  /** Joining again makes a new guest, so everyone on one link is counted together too: its six places in the meeting, a few times each. */
+  const linkRelays = new Throttle(24, 10 * 60_000);
+  const joins = new Throttle(60, 60_000);
+  const starts = new Throttle(12, 60_000);
   const throttle = new Throttle(20, 10 * 60_000);
   const mailer = options.mailer !== undefined ? options.mailer : config.mail ? smtpMailer(config.mail) : null;
   // A few reset emails per address per hour, so nobody can flood an inbox or keep replacing its link.
@@ -382,12 +506,24 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   const afterReply = new Set<Promise<void>>();
   const ipOf = (req: IncomingMessage): string => clientIp(req, Boolean(config.trustProxy));
   const syncUrl = `${config.origin.replace(/^http/, "ws")}/sync`;
+  const summaryOf = async (modelId: string) => models.summaryOf ? models.summaryOf(modelId) : summarize(await models.head(modelId));
+  const revisionOf = async (baseModelId: string, modelId: string) => models.revisionOf
+    ? models.revisionOf(baseModelId, modelId) : (await models.headFor(baseModelId, modelId))?.revision ?? null;
   const canReviewPlan = async (personId: string, modelId: string): Promise<boolean> => {
     const baseId = baseModelOf(modelId);
     const found = await db.accessTo(personId, baseId);
     return Boolean(found && (await models.copyAdmission(baseId, modelId, personId, found.access !== "view"))?.canWrite);
   };
-  const approvals = new ApprovalBook(db, canReviewPlan);
+  // #1401: compare with the exact model or branch the plan changes; later work that touches none of its ids leaves it approvable.
+  const planStanding = async (review: ApprovalPlanEvidence, modelId: string): Promise<ApprovalStanding> => {
+    const baseModelId = baseModelOf(modelId);
+    return approvalStanding(review, modelId, await models.headFor(baseModelId, modelId),
+      async (revision) => await models.changesSinceOn?.(baseModelId, modelId, revision) ?? null);
+  };
+  const approvals = new ApprovalBook(db, canReviewPlan, planStanding);
+  // Whoever asked for it in a meeting, and everyone it is shown to there, hears the answer from here. The assistant may never ask for it.
+  approvals.setAnswered((item, saved) => void models.openHub?.(item.modelId).then((hub) => hub?.approvalAnswered(item.id, saved))
+    .catch((err: unknown) => console.error("[mutinybim-web] the meeting couldn't be told of an answer", { id: item.id, err })));
   const notePublication = new NotePublication(db, models);
   setWaitingApprovals((userId) => approvals.cachedWaiting(userId));
   const linkedHosts = createLinkedHosts({ config, db, keys: options.linkKeys !== undefined ? options.linkKeys : readLinkKeys(), ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
@@ -405,15 +541,16 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           authority: async () => ({ error: "Open the model from My models." }),
         });
 
-  let settingsJs: Promise<string> | null = null;
-  const bundleSettings = (): Promise<string> => {
-    settingsJs ??= build({ entryPoints: [path.join(APP_DIR, "client/settings.ts")], bundle: true, write: false, format: "esm", platform: "browser", target: "es2022", minify: true, logLevel: "silent" })
+  const scripts = new Map<string, Promise<string>>();
+  const bundleClient = (name: "my-models" | "settings" | "uploads"): Promise<string> => {
+    const script = scripts.get(name) ?? build({ entryPoints: [path.join(APP_DIR, `client/${name}.ts`)], bundle: true, write: false, format: "esm", platform: "browser", target: "es2022", minify: true, logLevel: "silent" })
       .then((r) => r.outputFiles[0]?.text ?? "")
       .catch((err: unknown) => {
-        settingsJs = null;
+        scripts.delete(name);
         throw err;
       });
-    return settingsJs;
+    scripts.set(name, script);
+    return script;
   };
 
   let appCss: Promise<string> | null = null;
@@ -521,6 +658,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
   const NOT_YOURS = "That model isn't in your account or shared with you. It may have been deleted, or its owner stopped sharing it.";
   // The same words whether the file never existed or its model isn't the person's to see.
+  const FORK_FILES_DONT_FIT = uploads
+    ? "The imported shapes in this model don't fit in your storage, so no copy was made. Settings, Storage shows what is using it."
+    : "This server has no room for the imported shapes in this model, so no copy was made. Ask whoever runs it to free some space.";
+  /** A deleted model stays deleted when what it kept can't be removed. */
+  const freeContent = async (modelId: string) => content?.remove(modelId)
+    .catch((err: unknown) => console.error("[mutinybim-web] a deleted model's imported shapes are still in storage", { modelId, err }));
   const NO_FILE = "That file isn't here. It may have been deleted with its model, or the model is no longer shared with you.";
   /** A model the person owns or that was shared with them. */
   async function copyExportAccess(personId: string, modelId: string) {
@@ -549,6 +692,123 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     res.end();
   }
 
+  /**
+   * Who is asking for a stored file: the browser's signed-in person, or the
+   * person behind an assistant's or CLI's bearer token, so an assistant can
+   * fetch the `download_url` its own export returned. A bearer request never
+   * falls back to the browser's cookie. A CLI grant reaches only the one model
+   * or copy it names (a copy grant only a proposal or private copy, as its
+   * tools do); a `models` grant reaches what its person can open. `current`
+   * rechecks the session or grant after storage I/O, immediately before bytes
+   * or a signed link leave the app.
+   */
+  interface FileReader {
+    readonly person: UserRow;
+    readonly exportsOnly: boolean;
+    readonly reaches: (modelId: string, copyRole?: string) => boolean;
+    readonly current: () => Promise<boolean>;
+  }
+  async function fileReader(req: IncomingMessage, user: UserRow | null): Promise<FileReader | "refused" | null> {
+    // Only a bearer token is an assistant's. A browser behind a proxy's Basic sign-in still uses its cookie.
+    const bearer = req.headers.authorization;
+    if (bearer === undefined || !/^bearer(?:\s|$)/i.test(bearer)) {
+      return user ? { person: user, exportsOnly: false, reaches: () => true, current: async () => (await sessionUser(req))?.id === user.id } : null;
+    }
+    // Scoped stores verify the browser session only; they take no bearer here, as uploads take none.
+    const signed = options.withVerifiedSession ? null : await verifyAccessToken(bearer, assistantAuth);
+    if (!signed) return "refused";
+    const { cli } = signed;
+    return {
+      person: signed.user, exportsOnly: true,
+      reaches: (modelId, copyRole) => !cli || (cli.target === modelId &&
+        (cli.kind !== "branch" || copyRole === "proposal" || copyRole === "private_option")),
+      current: async () => {
+        const now = await verifyAccessToken(bearer, assistantAuth);
+        return now?.grantId === signed.grantId && now.scope === signed.scope && now.user.id === signed.user.id;
+      },
+    };
+  }
+
+  /** A stored file's download (`/files/<id>`, its issue manifest, or a copy's export): true when this request was one. */
+  async function serveStoredFile(req: IncomingMessage, res: ServerResponse, pathname: string, user: UserRow | null): Promise<boolean> {
+    if (req.method !== "GET") return false;
+    const copyFileRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/files\/copy\/([A-Za-z0-9_-]{1,64})\/(f-[0-9a-f]{32})$/);
+    const fileRoute = copyFileRoute ? null : pathname.match(/^\/files\/(f-[0-9a-f]{32})(\/manifest)?$/);
+    if (!copyFileRoute && !fileRoute) return false;
+    const reader = await fileReader(req, user);
+    if (reader === null) return false;
+    if (reader === "refused") {
+      res.writeHead(401, { "content-type": "application/json", "cache-control": "no-store", "www-authenticate": 'Bearer error="invalid_token"' });
+      res.end(JSON.stringify({ error: "This server did not accept that access token. It may have expired or been revoked. Reconnect the assistant, then fetch the link again." }));
+      return true;
+    }
+    const person = reader.person;
+    if (copyFileRoute?.[1] && copyFileRoute[2] && copyFileRoute[3]) {
+      const scope = `${copyFileRoute[1]}~${copyFileRoute[2]}`;
+      const readable = async () => {
+        const copy = await copyExportAccess(person.id, scope);
+        return Boolean(copy && reader.reaches(scope, copy.role));
+      };
+      if (!await readable()) throw new Refusal(404, NO_FILE);
+      const file = await fileStore.copyExport(scope, copyFileRoute[3]);
+      if (!file || (reader.exportsOnly && !isBearerExport(file.kind, file.content_type))) throw new Refusal(404, NO_FILE);
+      const stillAllowed = async () => await readable() && await reader.current();
+      if (fileStore.remoteDownloads?.signReadUrl) {
+        await redirectDownload(res, file.id, file.storage_key, file.download_name, file.content_type, stillAllowed, file.size_bytes);
+        return true;
+      }
+      const stored = openedOrRefuse(await fileStore.open(file), file.id);
+      if (!stored) throw new Refusal(404, NO_FILE);
+      let sendable = false;
+      try {
+        // Checked again after opening: access can change while the file opens.
+        sendable = stored.info.sizeBytes === file.size_bytes && await stillAllowed();
+      } finally {
+        if (!sendable) await stored.body.cancel().catch(() => undefined);
+      }
+      if (!sendable) throw new Refusal(404, NO_FILE);
+      await sendStored(res, stored, {
+        "content-type": file.content_type,
+        "content-disposition": `attachment; filename="${file.download_name}"`,
+        etag: `"${file.sha256}"`,
+      });
+      return true;
+    }
+    if (!fileRoute?.[1]) return false;
+    const file = await db.files.byId(fileRoute[1]);
+    // A model export grant does not include printed sets, issued sets or their manifests.
+    if (reader.exportsOnly && (!file || !isBearerExport(file.kind, file.content_type))) throw new Refusal(404, NO_FILE);
+    const found = file && reader.reaches(file.model_id) ? await db.accessTo(person.id, file.model_id) : null;
+    if (!file || !found) throw new Refusal(404, NO_FILE);
+    const manifest = Boolean(fileRoute[2]);
+    if (manifest && (!fileStore.remoteDownloads || file.kind !== "issued_set" || !/\/issues\/[^/]+\/[^/]+\.pdf$/.test(file.storage_key))) {
+      throw new Refusal(404, NO_FILE);
+    }
+    const key = manifest ? file.storage_key.replace(/[^/]+$/, "manifest.json") : file.storage_key;
+    const name = manifest ? "manifest.json" : downloadName(found.model.name, file);
+    const contentType = manifest ? "application/json" : file.content_type;
+    const stillAllowed = async () => Boolean(await db.accessTo(person.id, file.model_id)) && await reader.current();
+    if (fileStore.remoteDownloads?.signReadUrl) {
+      await redirectDownload(res, file.id, key, name, contentType, stillAllowed);
+      return true;
+    }
+    const stored = openedOrRefuse(await fileStore.open({ storage_key: key }), file.id);
+    if (!stored) {
+      console.error("[mutinybim-web] a listed file's contents are missing from storage", { fileId: file.id, modelId: file.model_id });
+      throw new Refusal(404, "That file's contents are no longer stored on this server. Print or issue the set again.");
+    }
+    // A share, session or grant may have changed while the file opened.
+    let sendable = false;
+    try { sendable = await stillAllowed(); }
+    finally { if (!sendable) await stored.body.cancel().catch(() => undefined); }
+    if (!sendable) throw new Refusal(404, NO_FILE);
+    await sendStored(res, stored, {
+      "content-type": contentType,
+      "content-disposition": `attachment; filename="${name}"`,
+    });
+    return true;
+  }
+
   const reachableModel = async (user: UserRow, modelId: string): Promise<{ readonly model: ModelRow; readonly access: ModelAccess }> => {
     const found = await db.accessTo(user.id, modelId);
     if (!found) throw new Refusal(404, NOT_YOURS);
@@ -562,9 +822,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         !await models.copyAdmission(model.id, requested, user.id, access !== "view"))) {
       throw new Refusal(404, NOT_YOURS);
     }
-    const head = await models.headFor(model.id, requested);
-    if (!head) throw new Refusal(404, NOT_YOURS);
-    return head.revision;
+    const revision = await revisionOf(model.id, requested);
+    if (revision === null) throw new Refusal(404, NOT_YOURS);
+    return revision;
   }
 
   /** Renaming, deleting and sharing are the owner's alone. */
@@ -626,13 +886,76 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     );
   }
 
-  async function modelsView(user: UserRow, flash: Flash | null, status = 200, fresh = false): Promise<{ status: number; body: string }> {
-    const [own, shared, linked, pending, inbox, invitations] = await Promise.all([
+  async function modelsView(user: UserRow, flash: Flash | null, status = 200, fresh = false, response?: string | null, start?: string | null): Promise<{ status: number; body: string }> {
+    const [own, shared, linked, pending, inbox, invitations, usage, early] = await Promise.all([
       db.modelsOf(user.id), db.sharedWith(user.id), linkedModelsView(user, fresh), db.pendingCreations(user.id), db.transfers.inbox(user.id),
       // Invitations wait for a confirmed address: until then the account may not be the inbox's owner.
       user.email_confirmed_at ? db.invitations.inbox(user.email) : Promise.resolve([]),
+      uploads?.usage(user.id),
+      invitationStatus(options.earlyAccess, user.id),
     ]);
-    return { status, body: modelsPage(config, user, own, shared, flash ?? undefined, linked, pending, inbox, invitations) };
+    const offer = early?.state === "invite" && (user.email_confirmed_at || mailer) ? options.earlyAccess?.offer : undefined;
+    let notice: Flash = null;
+    if (response === "later" && early?.state === "later") notice = { kind: "ok", text: "We’ll show the invitation again in two weeks. You can join sooner in Settings." };
+    if (response === "decline" && early?.state === "declined") notice = { kind: "ok", text: "Invitation dismissed. You can join later in Settings." };
+    if (response === "withdraw" && early?.state === "declined") notice = { kind: "ok", text: "You’re off the list. No signup details are on file." };
+    const large = new Map<string, LargeModelFile>();
+    for (const { id, is_template } of own) {
+      // A size that can't be read costs the warning, never the list.
+      const file = is_template ? null : await models.largeFile?.(id).catch((err: unknown) => {
+        console.error("[mutinybim-web] a model file's size couldn't be read", { modelId: id, err });
+        return null;
+      });
+      if (file) large.set(id, file);
+    }
+    return { status, body: modelsPage(config, user, { models: own, shared, flash: flash ?? notice, linked, pending, inbox, invitations, usage, offer, large, start }) };
+  }
+
+  /** One of the person's own templates. Null for any other model: a form can name any id. */
+  async function ownTemplate(user: UserRow, modelId: string): Promise<ModelRow | null> {
+    const model = await db.modelById(modelId);
+    return model?.owner_id === user.id && model.is_template ? model : null;
+  }
+
+  /**
+   * Gives a copy the files its records name, then opens it. They come after its record, because they belong to it. By
+   * then the copy is in My models, and another request with the same form may have opened it. So a copy is never removed
+   * here: one that lacks files stays, and sending the form again adds them.
+   */
+  async function openCopy(res: ServerResponse, user: UserRow, sourceId: string, copyId: string): Promise<void> {
+    const row = await db.modelById(copyId);
+    if (!row) throw new Refusal(410, "That copy is gone. Open the original and use a fresh form.");
+    const files = content && row.owner_id === user.id
+      ? meshFilesToCopy(await models.head(copyId), (digest) => showcaseMeshFile(digest) !== null) : [];
+    const copied = !content || files.length === 0 ? "kept"
+      : await copyMeshFiles(content, user.id, sourceId, copyId, files).catch((err: unknown) => {
+        console.error("[mutinybim-web] a copy's imported shapes weren't stored", { modelId: copyId, err });
+        return "failed" as const;
+      });
+    if (copied === "kept") return redirect(res, `/m/${copyId}?view=plan`);
+    if (copied === "busy") throw new Refusal(503, "This copy's imported shapes are still being stored. Submit the same form again in a moment.");
+    const first = copied !== "full" ? "Go back and submit" : uploads ? "Free some storage first, then go back and submit"
+      : "Ask whoever runs this server to free some space, then go back and submit";
+    throw new Refusal(copied === "full" ? 409 : 503, `The copy is in My models, but some of its imported shapes could not be stored. Everything else is there. ${first} the same form to add them.`);
+  }
+
+  /** Opens the model a form just made, or says on My models why there is none. `sourceId` is the model or template it copies. */
+  async function madeModel(res: ServerResponse, user: UserRow, result: Awaited<ReturnType<typeof creator.create>>, sourceId?: string, start?: string): Promise<void> {
+    const refuse = async (status: number, text: string) => {
+      const view = await modelsView(user, { kind: "error", text }, status, false, null, start);
+      return html(res, view.status, view.body);
+    };
+    if (result === "quota") {
+      return refuse(409, `A free account keeps up to ${config.modelLimit} ${config.modelLimit === 1 ? "model" : "models"}. Free a slot to make another.`);
+    }
+    if (result === "conflict") return refuse(409, "This form already requested a different model. Use a fresh form to make another.");
+    if (result === "busy") {
+      res.setHeader("retry-after", "1");
+      return refuse(503, "Your model is being created. Reopen My models to see it.");
+    }
+    if (result.state === "abandoned") return refuse(410, "The starter could not be published. Use a fresh form to create the model.");
+    if (sourceId) return openCopy(res, user, sourceId, result.model_id);
+    return redirect(res, `/m/${result.model_id}?view=plan`);
   }
 
   /** Runs work after the reply has gone; `settled()` and `close()` wait for it. */
@@ -710,7 +1033,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   }
 
   /** The Settings page, which knows whether this server sends email and lists active sessions. */
-  const settings = (person: UserRow, linked: readonly string[], opts: Parameters<typeof settingsPage>[3] = {}): string => settingsPage(config, person, linked, { ...opts, mail: mailer !== null });
+  const settings = (person: UserRow, linked: readonly string[], opts: Parameters<typeof settingsPage>[3] = {}): string => settingsPage(config, person, linked, { ...opts, mail: mailer !== null, earlyAccess: options.earlyAccess?.offer.name });
 
   async function settingsSessions(userId: string, req: IncomingMessage) {
     const token = sessionToken(req);
@@ -737,15 +1060,17 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       readonly linkedModels?: NonNullable<Parameters<typeof settingsPage>[3]>["linkedModels"];
     } = {},
   ): Promise<string> {
-    const [linked, linkedModels, sessions] = await Promise.all([
+    const [linked, linkedModels, sessions, usage] = await Promise.all([
       db.identitiesOf(person.id),
       opts.linkedModels ? Promise.resolve(opts.linkedModels) : linkedSwitches(person),
       settingsSessions(person.id, req),
+      uploads?.usage(person.id),
     ]);
     return settings(person, linked, {
       ...(opts.flash ? { flash: opts.flash } : {}),
       ...(opts.passwordFree !== undefined ? { passwordFree: opts.passwordFree } : {}),
       linkedModels,
+      usage,
       sessions,
     });
   }
@@ -884,7 +1209,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const host = provider.label.replace(/^Log in with /i, "");
     const error = url.searchParams.get("error");
     if (error) {
-      const words = error === "access_denied" ? `You didn't allow it on ${host}. Nothing changed; you can turn it on later under Settings.` : `${host} stopped (${error}${url.searchParams.get("error_description") ? `: ${url.searchParams.get("error_description")}` : ""}). Try again.`;
+      const words = error === "access_denied" ? `You didn't allow it on ${host}. Nothing changed; you can turn it on later under Settings.` : `${host} stopped the connection. Try again.`;
       const view = await modelsView(current, { kind: "error", text: words }, 400);
       return html(res, view.status, view.body, { "set-cookie": clearBind });
     }
@@ -902,6 +1227,37 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     return redirect(res, `${returnTo}${returnTo.includes("?") ? "&" : "?"}linked_models=${provider.id}`, { "set-cookie": clearBind });
   }
 
+  /** Count a guest's read for them and for their link, until its answer is sent. Refuses when either reads too much. */
+  function startGuestRead(guest: { readonly guest: string; readonly model: string }, res: ServerResponse): void {
+    const done = guestFileAsks.allow(guest.guest) && linkFileAsks.allow(guest.model) ? guestFileReads.start(guest.guest) : null;
+    if (done) res.once("close", done);
+    const linkDone = done && linkFileReads.start(guest.model);
+    if (!linkDone) {
+      res.setHeader("retry-after", "1");
+      throw new Refusal(429, "Too many shapes were asked for at once. Wait a moment, then try again.");
+    }
+    res.once("close", linkDone);
+  }
+
+  /** The people offered to whoever walks, or one of them. `named`: they may have one the list doesn't offer to everyone. `still`: whether they may still read it once it has been found. */
+  async function sendPerson(res: ServerResponse, { id, file, named, still, cache, has }: { readonly id: string | undefined; readonly file: boolean; readonly named: boolean; readonly still: () => Promise<boolean>; readonly cache: string; readonly has?: string | undefined }): Promise<void> {
+    if (!file || id === undefined) {
+      const answer = id === undefined ? await figures?.forWalks() ?? { everyday: [], figures: [] } : { definition: await figures?.lookFor(id, named) ?? null };
+      if (!await still()) throw new Refusal(404, NO_FILE);
+      return json(res, 200, answer);
+    }
+    const found = await figures?.lookFile(id, named);
+    if (!found || !await still()) throw new Refusal(404, NO_FILE);
+    const headers = { "cache-control": cache, etag: `"${found.digest}"`, "x-content-type-options": "nosniff" };
+    if (hasMeshFile(has, found.digest)) {
+      res.writeHead(304, headers).end();
+      return;
+    }
+    res.writeHead(200, { ...headers, "content-type": "application/octet-stream", "content-length": found.bytes.byteLength,
+      "content-disposition": "attachment", "cross-origin-resource-policy": "same-origin" });
+    res.end(found.bytes);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", config.origin);
     const { pathname } = url;
@@ -916,12 +1272,299 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
     if (method === "POST" && !sameOrigin(req)) throw new Refusal(403, "That form came from another site, so it was not accepted. Reload this app and try again.");
 
+    if (editor && method === "GET" && pathname === "/walk") {
+      return html(res, 200, editorHtml("Guest", JSON.stringify({ direct: !config.meetingIce }), "system"), { "referrer-policy": "no-referrer", "x-robots-tag": "noindex" });
+    }
+    // An imported object's exact shape, for a guest who is in the building. Their session goes in the body, never in an address.
+    if (method === "POST" && pathname === "/api/walk/shape") {
+      let input: unknown;
+      try { input = JSON.parse(await readBody(req)); }
+      catch { throw new Refusal(400, "Open the link again."); }
+      const asked = shapeAsked.safeParse(input);
+      if (!asked.success) throw new Refusal(400, "Open the link again.");
+      const { session, digest } = asked.data;
+      // Every refusal reads the same, so an answer never says that a file, a link or a model exists.
+      const guest = await guestLinks.inside(session);
+      if (!guest) throw new Refusal(404, NO_FILE);
+      startGuestRead(guest, res);
+      const allowed = async () => (await guestLinks.inside(session))?.guest === guest.guest && await guest.names(digest);
+      // Both have to name it: the building guests have now, and the model's own record.
+      if (!await guest.names(digest)) throw new Refusal(404, NO_FILE);
+      const bytes = await namedMeshFile(guest.base, await models.headFor(guest.base, guest.model), digest, meshFiles);
+      if (!bytes || !await allowed()) throw new Refusal(404, NO_FILE);
+      // Nothing of a visit is kept once it is over.
+      res.writeHead(200, { "cache-control": "no-store", "x-content-type-options": "nosniff", "content-type": "application/octet-stream",
+        "content-length": bytes.byteLength, "content-disposition": "attachment", "cross-origin-resource-policy": "same-origin" });
+      res.end(bytes);
+      return;
+    }
+    // Who a guest may walk as: the people offered to everyone who walks, and those the building's own walks name.
+    if (method === "POST" && pathname === "/api/walk/people") {
+      let input: unknown;
+      try { input = JSON.parse(await readBody(req)); }
+      catch { throw new Refusal(400, "Open the link again."); }
+      const asked = personAsked.safeParse(input);
+      if (!asked.success) throw new Refusal(400, "Open the link again.");
+      const { session, id, file = false } = asked.data;
+      const guest = await guestLinks.inside(session);
+      if (!guest) throw new Refusal(404, NO_FILE);
+      startGuestRead(guest, res);
+      const still = async () => (await guestLinks.inside(session))?.guest === guest.guest;
+      return sendPerson(res, { id, file, named: id !== undefined && await guest.wears(id), still, cache: "no-store" });
+    }
+    if (method === "POST" && (pathname === "/api/walk/join" || pathname === "/api/walk/ice")) {
+      if (!joins.allow(ipOf(req))) throw new Refusal(429, "Too many guests at once. Try again in one minute.");
+      const text = await readBody(req);
+      let input: unknown;
+      try { input = JSON.parse(text); }
+      catch { throw new Refusal(400, "Open the link again."); }
+      if (pathname === "/api/walk/join") {
+        const result = await guestLinks.join(input);
+        if ("error" in result) throw new Refusal(result.status, result.error);
+        return json(res, 200, result);
+      }
+      // Relay access costs money and works for any call, so only someone who has a place in the meeting gets it, for a short time.
+      const guest = guestLinks.inMeeting(input);
+      if (!guest) throw new Refusal(403, "Join the meeting first.");
+      if (!guestRelays.allow(guest.guest) || !linkRelays.allow(guest.link)) throw new Refusal(429, "You've joined a lot of times in a few minutes. Wait a while, then try again.");
+      const expiresAt = Date.now() + GUEST_RELAY_MS;
+      return json(res, 200, { iceServers: await config.meetingIce?.(expiresAt) ?? [], expiresAt });
+    }
+    const walk = pathname.match(/^\/api\/models\/([a-z0-9-]+(?:~[A-Za-z0-9_-]{1,64})?)\/walk\/(copy|status|keep|end)$/);
+    if (method === "POST" && walk?.[1] && walk[2]) {
+      if (!user) throw new Refusal(401, "Sign in to manage guest links.");
+      const session = walk[1], base = baseModelOf(session);
+      await ownModel(user, base);
+      if (walk[2] === "end") return json(res, 200, guestLinks.finish(session, user.id));
+      const told = async ({ active }: Awaited<ReturnType<typeof guestLinks.status>>) =>
+        json(res, 200, { active: active && { ...active, linkedModels: (await ifc?.session(base))?.length ?? 0, direct: !config.meetingIce } });
+      if (walk[2] === "keep") {
+        const kept = await guestLinks.extend(session, user.id);
+        if ("error" in kept) throw new Refusal(kept.status, kept.error);
+        return told(kept);
+      }
+      if (walk[2] === "status") return told(await guestLinks.status(session, user.id));
+      if (!starts.allow(user.id)) throw new Refusal(429, "Wait a minute before copying again.");
+      const text = await readBody(req);
+      let body: unknown;
+      try { body = text ? JSON.parse(text) : {}; }
+      catch { throw new Refusal(400, "Reload the page, then copy the link again."); }
+      const hub = await models.copyAdmission(base, session, user.id, true) && await models.hubFor(base, session);
+      if (!hub) throw new Refusal(404, "That branch was closed or no longer exists. Switch back to Main.");
+      const result = await guestLinks.copy({ base, model: session, owner: user.id, hub, body });
+      if ("error" in result) throw new Refusal(result.status, result.error);
+      return told(result);
+    }
+
+    // Who a signed-in person may walk as. A script can place any of them by name, so none is kept from them.
+    if (method === "GET" && pathname === "/api/walk-people") {
+      if (!user) return json(res, 401, { error: "Sign in first." });
+      const readDone = meshFileAsks.allow(user.id) ? meshFileReads.start(user.id) : null;
+      if (!readDone) {
+        res.setHeader("retry-after", "1");
+        throw new Refusal(429, "Too many shapes were asked for at once. Wait a moment, then try again.");
+      }
+      res.once("close", readDone);
+      return sendPerson(res, { id: url.searchParams.get("id") ?? undefined, file: url.searchParams.has("file"), named: true, still: async () => true, cache: "private, no-cache", has: req.headers["if-none-match"] });
+    }
+
+    // An imported object's exact shape, for someone who can open the copy of the model that names it.
+    const meshFile = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/mesh-files\/(.*)$/);
+    if (meshFile?.[1]) {
+      if (method !== "GET" && method !== "HEAD") throw new Refusal(405, "Method not allowed.");
+      if (!user) return json(res, 401, { error: "Sign in first." });
+      const readDone = meshFileAsks.allow(user.id) ? meshFileReads.start(user.id) : null;
+      if (!readDone) {
+        res.setHeader("retry-after", "1");
+        throw new Refusal(429, "Too many shapes were asked for at once. Wait a moment, then try again.");
+      }
+      res.once("close", readDone);
+      const base = meshFile[1], branch = url.searchParams.get("branch");
+      const copy = branch === null ? base : `${base}~${branch}`;
+      const admitted = async () => {
+        const found = await db.accessTo(user.id, base);
+        return found ? models.copyAdmission(base, copy, user.id, found.access !== "view") : null;
+      };
+      // Every refusal reads the same, so an answer never says that a file, a branch or a model exists.
+      const digest = safeDecodeUriComponent(meshFile[2] ?? "");
+      if (!digest || !await liveFileGrant(req, user, admitted())) throw new Refusal(404, NO_FILE);
+      const head = await models.headFor(base, copy);
+      // The browser keeps the file and asks each time, so access is checked each time without reading or sending it again.
+      const has = hasMeshFile(req.headers["if-none-match"], digest) && head !== null && meshFileNamed(head.elements, digest) !== null;
+      const bytes = has ? null : await namedMeshFile(base, head, digest, meshFiles);
+      if ((!has && !bytes) || !await liveFileGrant(req, user, admitted())) throw new Refusal(404, NO_FILE);
+      const headers = { "cache-control": "private, no-cache", etag: `"${digest}"`, "x-content-type-options": "nosniff" };
+      if (!bytes) {
+        res.writeHead(304, headers).end();
+        return;
+      }
+      res.writeHead(200, { ...headers, "content-type": "application/octet-stream", "content-length": bytes.byteLength,
+        "content-disposition": "attachment", "cross-origin-resource-policy": "same-origin" });
+      res.end(method === "HEAD" ? undefined : bytes);
+      return;
+    }
+
+    const reference = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads\/ifc(?:\/([a-f0-9-]{36}))?$/);
+    const upload = reference ?? pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads(?:\/([a-f0-9-]{36})(?:\/(commit|cancel|content))?)?$/);
+    if (uploads && upload?.[1]) {
+      // Bearer access is limited to this route and the named Main model.
+      // Never fall back to ambient cookies when a bearer grant is invalid.
+      const bearer = req.headers.authorization;
+      const signed = bearer !== undefined && !options.withVerifiedSession ? await verifyAccessToken(bearer, assistantAuth) : null;
+      if (bearer !== undefined && ((signed?.cli?.kind !== "links" && signed?.cli?.kind !== "files") || signed.cli.target !== upload[1])) {
+        return json(res, 403, { error: "Authorize model files for this model." });
+      }
+      const actor = signed?.user ?? user;
+      if (!actor) return json(res, 401, { error: "Sign in first." });
+      const model = upload[1], id = upload[2], action = upload[3];
+      const grant = async () => {
+        const lookup = db.accessTo(actor.id, model);
+        if (!signed) return liveFileGrant(req, actor, lookup);
+        const access = await lookup;
+        const now = await verifyAccessToken(bearer, assistantAuth);
+        return now?.grantId === signed.grantId && now.scope === signed.scope && now.user.id === actor.id ? access : null;
+      };
+      const access = await grant();
+      if (!access) throw new Refusal(404, NO_FILE);
+      if (reference) {
+        if (!ifc) throw new Refusal(404, NO_FILE);
+        if (method === "GET" && !id) {
+          const result = url.searchParams.has("session") ? await ifc.session(model)
+            : await ifc.panel(model, access.access !== "view" && (!signed || signed.cli?.kind === "links"));
+          if (!await grant()) throw new Refusal(404, NO_FILE);
+          return json(res, 200, result);
+        }
+        if (method === "GET" && id) {
+          const stored = await ifc.open(model, id);
+          if (!stored) throw new Refusal(404, NO_FILE);
+          if (!await grant().catch(() => null)) {
+            await stored.body.cancel();
+            throw new Refusal(404, NO_FILE);
+          }
+          return sendStored(res, stored, { "content-type": "application/octet-stream", "content-disposition": "attachment" }, 200);
+        }
+        if (url.searchParams.has("plan")) {
+          if (method !== "POST" || id || signed || req.headers.origin !== config.origin) throw new Refusal(403, "Open plans in this model.");
+          if (!planCuts.allow(actor.id)) throw new Refusal(429, "Wait before requesting another cut.");
+          let input: unknown;
+          try { input = JSON.parse(await readBody(req)); } catch { throw new Refusal(400, "Invalid view settings."); }
+          const result = await ifc.plans(model, input, async () => !!await grant())
+            .catch((error: unknown) => error instanceof PlanCutFailure ? error : null);
+          if (!result || !await grant()) return json(res, 409, { error: "The linked plan is unavailable. Check access and reload the view." });
+          if (result instanceof PlanCutFailure) return json(res, 409, { error: result.message });
+          return json(res, 200, result);
+        }
+        if (method !== "POST" || id) throw new Refusal(405, "Method not allowed.");
+        if (access.access === "view" || (signed ? signed.cli?.kind !== "links" : req.headers.origin !== config.origin))
+          throw new Refusal(403, "Authorize IFC changes for this model.");
+        if (!fileUploads.allow(actor.id)) throw new Refusal(429, "Wait before changing another link.");
+        const raw = await readBody(req);
+        let body: unknown;
+        try { body = JSON.parse(raw); } catch { throw new Refusal(400, "Invalid IFC details."); }
+        const result = await ifc.change(model, actor.id, actor.display_name, body, canWrite).catch(() => null);
+        if (!result) return json(res, 409, { error: "Couldn’t save this link. Check the IFC, refresh the list and retry when conversion is available." });
+        return json(res, 200, result);
+      }
+      if (method === "PUT" && action === "content" && id) {
+        if (access.access === "view" || !sameOrigin(req) || (!signed && req.headers.origin !== config.origin))
+          throw new Refusal(403, "Edit access is required.");
+        if (req.headers["if-none-match"] !== "*" || req.headers["content-type"] !== "application/octet-stream" ||
+            !await uploads.receive(actor.id, model, id, Number(req.headers["content-length"]), req, canWrite))
+          throw new Refusal(409, "Upload unavailable or incomplete.");
+        return json(res, 201, { id });
+      }
+      if (method === "POST") {
+        if (access.access === "view" || (!signed && req.headers.origin !== config.origin)) throw new Refusal(403, "Edit access is required.");
+        if (!id) {
+          if (!fileUploads.allow(actor.id)) throw new Refusal(429, "Wait a minute before uploading more files.");
+          const raw = await readBody(req);
+          let body: unknown;
+          try { body = JSON.parse(raw); } catch { throw new Refusal(400, "Invalid file details."); }
+          const input = uploadInput.safeParse(body);
+          if (!input.success) throw new Refusal(400, "Choose a supported file up to 512 MiB or an IFC up to 150 MiB.");
+          const target = await uploads.start(actor.id, model, input.data);
+          if (target === "full") throw new Refusal(413, "There isn’t enough upload space for this file.");
+          if (!target || !await canWrite()) throw new Refusal(404, NO_FILE);
+          return json(res, 201, target);
+        }
+        if (action === "cancel") {
+          await uploads.cancel(actor.id, model, id);
+          return json(res, 200, { cancelled: true });
+        }
+        if (action === "commit") {
+          const item = await uploads.find(model, id, actor.id);
+          if (!item) throw new Refusal(404, NO_FILE);
+          if (!await uploads.finish(actor.id, item, canWrite)) throw new Refusal(409, "Upload expired, incomplete or access changed.");
+          return json(res, 200, { id });
+        }
+      }
+      async function canWrite() {
+        const current = await grant();
+        return !!current && current.access !== "view";
+      }
+      if (method === "GET" && !id) {
+        const files = await uploads.list(model, uploadPage(url));
+        if (!await grant()) throw new Refusal(404, NO_FILE);
+        return json(res, 200, { more: files.length > 100, files: files.slice(0, 100).map(({ id, name, category, size_bytes }) => ({ id, name, category, sizeBytes: size_bytes })) });
+      }
+      if ((method === "GET" || method === "HEAD") && id && !action) {
+        const item = await uploads.find(model, id);
+        if (!item) throw new Refusal(404, NO_FILE);
+        // Panel links expire when the reference is switched or unlinked. Ordinary Files downloads stay independent.
+        const pinned = url.searchParams.has("referenceId") || url.searchParams.has("versionId");
+        const currentSource = async () => !pinned || !!await ifc?.isCurrentSource(model, item, url.searchParams);
+        if (!await currentSource()) throw new Refusal(404, NO_FILE);
+        if (method === "GET" && url.searchParams.has("metadata")) {
+          if (!await grant()) throw new Refusal(404, NO_FILE);
+          return json(res, 200, { id, name: item.name, sizeBytes: item.size_bytes, category: item.category });
+        }
+        const total = item.size_bytes;
+        const range = req.headers.range ? byteRange(req.headers.range, total) : undefined;
+        if (range === null) return send(res, 416, "application/octet-stream", "", { "content-range": `bytes */${total}` });
+        const type = mediaType(item.name) ?? (/\.png$/i.test(item.name) ? "image/png" : /\.jpe?g$/i.test(item.name) ? "image/jpeg" : undefined);
+        const headers = {
+          "content-type": type ?? "application/octet-stream", "accept-ranges": "bytes",
+          "content-disposition": type && !url.searchParams.has("download") ? "inline" : uploadAttachment(item.name),
+          "content-security-policy": "default-src 'none'; sandbox", "cross-origin-resource-policy": "same-origin",
+          ...(range && { "content-range": `bytes ${range.start}-${range.end}/${total}` }),
+        };
+        const stored = await uploads.open(item, range);
+        if (!stored) throw new Refusal(404, NO_FILE);
+        // Opening remote storage can outlast a version change or unlink.
+        if (!await currentSource().catch(() => false) || !await grant().catch(() => null)) {
+          await stored.body.cancel();
+          throw new Refusal(404, NO_FILE);
+        }
+        if (method === "HEAD") {
+          await stored.body.cancel();
+          res.writeHead(range ? 206 : 200, { ...headers, "cache-control": "private, no-store", "content-length": stored.info.sizeBytes });
+          res.end();
+          return;
+        }
+        return sendStored(res, stored, headers, range ? 206 : 200);
+      }
+      throw new Refusal(405, "Method not allowed.");
+    }
+
+    if ((method === "GET" || method === "HEAD") && pathname === "/media/showcase-flythrough-theme.ogg") {
+      const theme = await readFile(path.join(APP_DIR, "../../packages/bim-devserver/assets/showcase-flythrough-theme.ogg"));
+      const range = req.headers.range ? byteRange(req.headers.range, theme.length) : undefined;
+      if (range === null) return send(res, 416, "audio/ogg", "", { "content-range": `bytes */${theme.length}` });
+      const bytes = range ? theme.subarray(range.start, range.end + 1) : theme;
+      return send(res, range ? 206 : 200, "audio/ogg", bytes, {
+        "accept-ranges": "bytes", "content-length": String(bytes.length), "cache-control": "public, max-age=3600",
+        ...(range && { "content-range": `bytes ${range.start}-${range.end}/${theme.length}` }),
+      });
+    }
     if (method === "GET" && pathname === "/healthz") return json(res, 200, { ok: true });
     if (method === "GET" && pathname === "/static/app.css") return send(res, 200, "text/css; charset=utf-8", await bundleCss(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/confirm.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/confirm.js")), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/approvals.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/approvals.js")), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && pathname === "/static/menus.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/menus.js")), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/approval-feedback.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/approval-feedback.js")), { "cache-control": "public, max-age=300" });
-    if (method === "GET" && pathname === "/static/settings.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleSettings(), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && pathname === "/static/my-models.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("my-models"), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && pathname === "/static/uploads.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("uploads"));
+    if (method === "GET" && pathname === "/static/settings.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("settings"), { "cache-control": "public, max-age=300" });
 
     if (method === "GET" && pathname === "/") return user ? redirect(res, "/models") : html(res, 200, landingPage(config));
 
@@ -1187,11 +1830,44 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       }
     }
 
+    // Stored files answer a signed-in browser or an assistant's bearer token.
+    if (await serveStoredFile(req, res, pathname, user)) return;
+
     // Everything below needs a signed-in person.
     if (!user) {
       if (pathname.startsWith("/api/")) return json(res, 401, { error: "You are signed out. Log in again." });
-      if (method === "GET" && (pathname.startsWith("/m/") || pathname.startsWith("/models/") || pathname.startsWith("/files/") || ["/models", "/settings", "/connect", "/quote", "/approvals"].includes(pathname) || pathname.startsWith("/approvals/") || pathname === "/oauth/authorize")) {
+      if (method === "GET" && (pathname.startsWith("/m/") || pathname.startsWith("/models/") || pathname.startsWith("/files/") || ["/models", "/meet", "/settings", "/connect", "/quote", "/approvals"].includes(pathname) || pathname.startsWith("/approvals/") || pathname === "/oauth/authorize")) {
         return redirect(res, `/login?return_to=${encodeURIComponent(pathname + url.search)}`);
+      }
+    }
+
+    if (user && pathname === "/api/hosted/merges") {
+      if (method !== "POST") return json(res, 405, { error: "Use the editor to review a merge." });
+      const token = sessionToken(req);
+      if (!token || !req.headers.origin || req.headers["x-merge-user"] !== user.id ||
+          req.headers["content-type"]?.split(";")[0] !== "application/json") {
+        return json(res, 403, { error: "Reload the editor before reviewing merges." });
+      }
+      const body = await readBody(req);
+      let input;
+      try { input = mergeRequest.parse(JSON.parse(body)); }
+      catch { return json(res, 400, { error: "Invalid merge request." }); }
+      const access = await db.accessTo(user.id, input.projectId);
+      if (!access || access.access === "view") return json(res, 404, { error: "This merge isn't available to you." });
+      try {
+        const merges = await models.mergesFor?.(input.projectId);
+        if (!merges) return json(res, 503, { error: "This host does not support branch review." });
+        const result = await merges.handle({ userId: user.id, tokenHash: digest(token) }, input.request);
+        // Only the on-demand comparison carries two full model snapshots.
+        if ("comparison" in result && result.comparison && req.headers["accept-encoding"]?.split(",").some(v => v.trim() === "gzip")) {
+          const compressed = await compress(JSON.stringify(result), { level: 1 });
+          return send(res, 200, "application/json", compressed, { "content-encoding": "gzip", vary: "Accept-Encoding" });
+        }
+        return json(res, 200, result);
+      } catch (err) {
+        if (err instanceof MergeRefusal) return json(res, err.status, { error: err.message });
+        console.error("[mutinybim-web] merge review unavailable", { action: input.request.action, ...errorSummary(err) });
+        return json(res, 503, { error: "Merge review is unavailable. Try again." });
       }
     }
 
@@ -1217,15 +1893,40 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       if (await siteContextHandler(req, res, url)) return;
     }
 
+    if (options.earlyAccess && pathname === "/early-access") {
+      const provider = options.earlyAccess;
+      if (!user) return redirect(res, "/login?return_to=%2Fearly-access");
+      if (method === "POST") {
+        if (req.headers.origin !== config.origin || req.headers["content-type"]?.split(";")[0] !== "application/x-www-form-urlencoded") {
+          throw new Refusal(403, "Return to My models and try again.");
+        }
+        const choice = readChoice(await readForm(req), user, provider.offer);
+        if (!choice || (await sessionUser(req))?.id !== user.id) {
+          return html(res, 400, messagePage(config, user, "Check your signup", "Check your account, name, firm, role and contact permission.", { href: "/early-access", label: "Review details" }));
+        }
+        try {
+          await provider.respond(user.id, choice);
+        } catch {
+          return html(res, 503, messagePage(config, user, "Couldn’t save your choice", "Try again in a moment.", { href: "/early-access", label: "Try again" }));
+        }
+        return redirect(res, choice.action === "join" ? "/early-access" : "/models?early=" + choice.action);
+      }
+      if (method === "GET") {
+        const status = await invitationStatus(provider, user.id);
+        if (!status) return html(res, 503, messagePage(config, user, "Early access is unavailable", "Try again later.", { href: "/models", label: "Back to my models" }));
+        return html(res, 200, earlyAccessPage(config, user, provider.offer, status, url.searchParams));
+      }
+    }
+
     if (user && pathname === "/models") {
       if (method === "GET") {
         const welcome = url.searchParams.get("welcome") === "1";
         await creator.recover(user.id);
         const deleted = url.searchParams.get("deleted");
         const joined = url.searchParams.get("joined");
-        const flash = welcome ? { kind: "ok" as const, text: `Welcome, ${user.display_name}. Make your first model below.` }
+        const flash = welcome ? { kind: "ok" as const, text: `Welcome, ${user.display_name}. Press New model to make your first one.` }
           : deleted ? { kind: "ok" as const, text: `Deleted “${deleted}”.` }
-          : joined ? { kind: "ok" as const, text: `Accepted. “${joined.slice(0, 120)}” is under Shared with you.` }
+          : joined ? { kind: "ok" as const, text: `Accepted. “${joined.slice(0, 120)}” is in the list below.` }
           : url.searchParams.get("invitation") === "declined" ? { kind: "ok" as const, text: "Invitation declined. Nothing was shared." }
           : url.searchParams.get("reset") === "1" ? { kind: "ok" as const, text: "Your new password is saved. You were signed out everywhere else." }
           : null;
@@ -1243,47 +1944,63 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
                 : null),
           200,
           url.searchParams.get("fresh") === "1" || Boolean(linkedProvider),
+          url.searchParams.get("early"),
+          url.searchParams.get("start"),
         );
         return html(res, view.status, view.body);
       }
       if (method === "POST") {
         const form = await readForm(req);
         const name = (form.get("name") ?? "").trim().slice(0, 120);
-        const start = form.get("start") ?? DEFAULT_STARTER;
-        if (!name) {
-          const view = await modelsView(user, { kind: "error", text: "Give the model a name." }, 400);
+        // A stale link showed no selected starter. Only direct requests without a choice keep the blank default.
+        const start = form.get("start") ?? (form.has("choose_start") ? "" : DEFAULT_STARTER);
+        // The next form opens on the same start, or on none when that one is gone. It never moves to another one by itself.
+        const refuse = async (text: string) => {
+          const view = await modelsView(user, { kind: "error", text }, 400, false, null, start);
           return html(res, view.status, view.body);
-        }
-        if (!isStarterKind(start) || !previewOfStarter(start)) {
-          const view = await modelsView(user, { kind: "error", text: "That model starter is not available. Choose one of the starters below." }, 400);
-          return html(res, view.status, view.body);
-        }
+        };
+        if (!name) return refuse("Give the model a name.");
+        const templateId = start.startsWith(TEMPLATE_START) ? start.slice(TEMPLATE_START.length) : null;
+        const template = templateId && await ownTemplate(user, templateId) ? await models.head(templateId) : null;
+        // Asked again after the read: a handover can finish while the template loads.
+        if (templateId && !(template && await ownTemplate(user, templateId))) return refuse("That template is no longer yours to use. Press New model and choose another start.");
+        if (!template && (!isStarterKind(start) || !previewOfStarter(start))) return refuse("That model starter is not available. Press New model and choose another start.");
         const key = form.get("creation_key") ?? randomUUID();
-        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) {
-          const view = await modelsView(user, { kind: "error", text: "Open My models and submit a fresh creation form." }, 400);
-          return html(res, view.status, view.body);
-        }
-        const result = await creator.create(user.id, key, name, start, config.modelLimit);
-        if (result === "quota") {
-          const unit = config.modelLimit === 1 ? "model" : "models";
-          const view = await modelsView(user, { kind: "error", text: `A free account keeps up to ${config.modelLimit} ${unit}. Free a slot to make another.` }, 409);
-          return html(res, view.status, view.body);
-        }
-        if (result === "conflict") {
-          const view = await modelsView(user, { kind: "error", text: "This form already requested a different model. Use a fresh form to make another." }, 409);
-          return html(res, view.status, view.body);
-        }
-        if (result === "busy") {
-          res.setHeader("retry-after", "1");
-          const view = await modelsView(user, { kind: "error", text: "Your model is being created. Reopen My models to see it." }, 503);
-          return html(res, view.status, view.body);
-        }
-        if (result.state === "abandoned") {
-          const view = await modelsView(user, { kind: "error", text: "The starter could not be published. Use a fresh form to create the model." }, 410);
-          return html(res, view.status, view.body);
-        }
-        return redirect(res, `/m/${result.model_id}?view=plan`);
+        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) return refuse("Open My models and submit a fresh creation form.");
+        const result = template
+          ? await creator.fromTemplate(user.id, key, name, template, config.modelLimit)
+          : await creator.create(user.id, key, name, isStarterKind(start) ? start : DEFAULT_STARTER, config.modelLimit);
+        return madeModel(res, user, result, template?.modelId, start);
       }
+    }
+    if (user && method === "GET" && pathname === "/meet") return html(res, 200, meetPage(config, user, await meetRows(user)));
+    // Loading the page never makes relay access, only joining does. A foreign site can't ask for it (checked for every POST above).
+    const meetingIce = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/meeting\/ice$/);
+    if (user && meetingIce?.[1]) {
+      if (method !== "POST") return json(res, 405, { error: "Method not allowed." });
+      await reachableModel(user, meetingIce[1]);
+      if (!meetingRelays.allow(user.id)) return json(res, 429, { error: "You've joined a lot of meetings in a few minutes. Wait a while, then try again." });
+      const expiresAt = Date.now() + MEETING_RELAY_MS;
+      return json(res, 200, { iceServers: await config.meetingIce?.(expiresAt) ?? [], expiresAt });
+    }
+    if (user && method === "POST" && pathname === "/models/templates") {
+      const form = await readForm(req);
+      const refuse = async (text: string) => {
+        const view = await modelsView(user, { kind: "error", text }, 400);
+        return html(res, view.status, view.body);
+      };
+      const name = (form.get("name") ?? "").trim().slice(0, 120);
+      const from = form.get("from") ?? "";
+      const keeps = form.get("keeps") ?? "setup";
+      const key = form.get("creation_key") ?? "";
+      if (!name) return refuse("Give the template a name.");
+      if (keeps !== "setup" && keeps !== "everything") return refuse("Choose what the template keeps.");
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) return refuse("Open My models and submit a fresh template form.");
+      const source = from ? await models.head((await ownModel(user, from)).id) : null;
+      // Asked again after the read, as a fork does: a handover can finish while the model loads.
+      if (from) await ownModel(user, from);
+      const result = await creator.template(user.id, key, name, source, keeps, config.modelLimit);
+      return madeModel(res, user, result, source?.modelId);
     }
     if (user && method === "POST" && pathname === "/models/creations/cancel") {
       const form = await readForm(req);
@@ -1298,7 +2015,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const forkRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/fork$/);
     if (user && forkRoute?.[1] && (method === "GET" || method === "POST")) {
       const source = await ownModel(user, forkRoute[1]);
-      if (method === "GET") return html(res, 200, forkPage(config, user, source, (await models.head(source.id)).revision));
+      if (method === "GET") return html(res, 200, forkPage(config, user, source, (await summaryOf(source.id)).revision));
       const form = await readForm(req);
       const nonce = form.get("creation_key") ?? "";
       const name = (form.get("name") ?? "").trim();
@@ -1308,16 +2025,35 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         throw new Refusal(400, "Open the fork form again, name the copy and confirm the source revision.");
       }
       const prior = await creator.forkReceipt(user.id, nonce, source.id, revision);
-      if (prior?.state === "ready" && prior.name === name) return redirect(res, `/m/${prior.model_id}?view=plan`);
+      if (prior?.state === "ready" && prior.name === name) return openCopy(res, user, source.id, prior.model_id);
       const model = await models.head(source.id);
       if (model.revision !== revision) throw new Refusal(409, "The original changed. Open the fork form again to review the saved revision.");
       await ownModel(user, source.id);
+      if (content) {
+        const needed = meshFilesToCopy(model, (digest) => showcaseMeshFile(digest) !== null).reduce((sum, file) => sum + file.bytes, 0);
+        if (needed > 0 && !await content.hasRoom(user.id, needed)) throw new Refusal(409, FORK_FILES_DONT_FIT);
+      }
       const result = await creator.fork(user.id, nonce, name, model, config.modelLimit);
       if (result === "quota") throw new Refusal(409, "Your account has no free model slot for this fork.");
       if (result === "conflict") throw new Refusal(409, "This form already requested a different model. Use a fresh fork form.");
       if (result === "busy") throw new Refusal(503, "This fork is still being created. Reopen My models or submit the same form again.");
       if (result.state === "abandoned") throw new Refusal(410, "The fork could not be saved. Reopen the original and use a fresh form.");
-      return redirect(res, `/m/${result.model_id}?view=plan`);
+      return openCopy(res, user, source.id, result.model_id);
+    }
+    const pictureRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/picture$/);
+    if (user && method === "GET" && pictureRoute?.[1]) {
+      const { model } = await reachableModel(user, pictureRoute[1]);
+      const picture = await pictures?.read(model.id);
+      // Access may have ended while it was read. The browser may keep it, but asks here before every use.
+      if (!await liveFileGrant(req, user, db.accessTo(user.id, model.id))) throw new Refusal(404, NOT_YOURS);
+      if (!picture) return send(res, 404, "text/plain; charset=utf-8", "This model has no picture yet.", { "retry-after": "5" });
+      const headers = { etag: picture.etag, "cache-control": "private, no-cache", vary: "Cookie", "x-content-type-options": "nosniff" };
+      if (req.headers["if-none-match"] === picture.etag) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      return send(res, 200, "image/png", picture.png, headers);
     }
     const modelAction = pathname.match(/^\/models\/([a-z0-9-]+)\/(rename|delete)$/);
     if (user && method === "POST" && modelAction?.[1]) {
@@ -1335,9 +2071,18 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const stored = await db.files.of(model.id);
       if (!(await db.deleteModel(model.id, user.id))) throw new Refusal(404, NOT_YOURS);
       disconnect(model.id, null);
+      guestLinks.modelGone(model.id);
       // Before the model's own file is set aside: this never throws, so the files go even if that fails.
       await fileStore.removeStored(model.id, stored);
-      await models.remove(model.id);
+      await freeContent(model.id);
+      try { await models.remove(model.id); }
+      finally {
+        // The row is gone. A cache failure must also leave any model file error intact.
+        try { await pictures?.remove(model.id); }
+        catch (err) {
+          console.error("[mutinybim-web] model picture cleanup failed", { modelId: model.id, code: errorCode(err) });
+        }
+      }
       console.log("[mutinybim-web] model deleted", { modelId: model.id, userId: user.id, files: stored.length });
       return redirect(res, `/models?deleted=${encodeURIComponent(model.name)}`);
     }
@@ -1536,69 +2281,13 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         return html(res, 200, filesPage(config, user, model, copy.canWrite ? "edit" : "view", files, new Map(), { id: branchId, name: copy.name }), { "cache-control": "private, no-store" });
       }
       const files = await db.files.of(model.id);
-      const details = await fileStore.describe(files);
+      const page = uploadPage(url);
+      const [details, items, usage] = await Promise.all([
+        fileStore.describe(files), uploads?.list(model.id, page), uploads?.usage(user.id),
+      ]);
       const current = await liveFileGrant(req, user, db.accessTo(user.id, model.id));
       if (!current) throw new Refusal(404, NO_FILE);
-      return html(res, 200, filesPage(config, user, current.model, current.access, files, details));
-    }
-    const copyFileRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/files\/copy\/([A-Za-z0-9_-]{1,64})\/(f-[0-9a-f]{32})$/);
-    if (user && method === "GET" && copyFileRoute?.[1] && copyFileRoute[2] && copyFileRoute[3]) {
-      const scope = `${copyFileRoute[1]}~${copyFileRoute[2]}`;
-      if (!await copyExportAccess(user.id, scope)) throw new Refusal(404, NO_FILE);
-      const file = await fileStore.copyExport(scope, copyFileRoute[3]);
-      if (!file) throw new Refusal(404, NO_FILE);
-      const stillAllowed = async () => Boolean(await liveFileGrant(req, user, copyExportAccess(user.id, scope)));
-      if (fileStore.remoteDownloads?.signReadUrl) {
-        return redirectDownload(res, file.id, file.storage_key, file.download_name, file.content_type, stillAllowed, file.size_bytes);
-      }
-      const stored = openedOrRefuse(await fileStore.open(file), file.id);
-      if (!stored) throw new Refusal(404, NO_FILE);
-      let sendable = false;
-      try {
-        // Checked again after opening: access can change while the file opens.
-        sendable = stored.info.sizeBytes === file.size_bytes && await stillAllowed();
-      } finally {
-        if (!sendable) await stored.body.cancel().catch(() => undefined);
-      }
-      if (!sendable) throw new Refusal(404, NO_FILE);
-      return sendStored(res, stored, {
-        "content-type": file.content_type,
-        "content-disposition": `attachment; filename="${file.download_name}"`,
-        etag: `"${file.sha256}"`,
-      });
-    }
-    const fileRoute = pathname.match(/^\/files\/(f-[0-9a-f]{32})(\/manifest)?$/);
-    if (user && method === "GET" && fileRoute?.[1]) {
-      const file = await db.files.byId(fileRoute[1]);
-      const found = file ? await db.accessTo(user.id, file.model_id) : null;
-      if (!file || !found) throw new Refusal(404, NO_FILE);
-      const manifest = Boolean(fileRoute[2]);
-      if (manifest && (!fileStore.remoteDownloads || file.kind !== "issued_set" || !/\/issues\/[^/]+\/[^/]+\.pdf$/.test(file.storage_key))) {
-        throw new Refusal(404, NO_FILE);
-      }
-      const key = manifest ? file.storage_key.replace(/[^/]+$/, "manifest.json") : file.storage_key;
-      const name = manifest ? "manifest.json" : downloadName(found.model.name, file);
-      const contentType = manifest ? "application/json" : file.content_type;
-      const stillAllowed = async () => Boolean(await liveFileGrant(req, user, db.accessTo(user.id, file.model_id)));
-      if (fileStore.remoteDownloads?.signReadUrl) {
-        return redirectDownload(res, file.id, key, name, contentType, stillAllowed);
-      }
-      const stored = openedOrRefuse(await fileStore.open({ storage_key: key }), file.id);
-      if (!stored) {
-        console.error("[mutinybim-web] a listed file's contents are missing from storage", { fileId: file.id, modelId: file.model_id });
-        throw new Refusal(404, "That file's contents are no longer stored on this server. Print or issue the set again.");
-      }
-      if (fileStore.remoteDownloads) {
-        // A share may have changed while opening the remote object.
-        let sendable = false;
-        try { sendable = await stillAllowed(); }
-        finally { if (!sendable) await stored.body.cancel().catch(() => undefined); }
-        if (!sendable) throw new Refusal(404, NO_FILE);
-      }
-      return sendStored(res, stored, {
-        "content-type": contentType,
-        "content-disposition": `attachment; filename="${name}"`,
-      });
+      return html(res, 200, filesPage(config, user, current.model, current.access, files, details, undefined, items && usage ? { items, usage, page } : undefined), {}, uploads?.origin);
     }
 
     const inviteLink = pathname.match(/^\/invitations\/([A-Za-z0-9_-]{20,80})$/);
@@ -1752,6 +2441,16 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const fresh = (await db.userById(user.id)) ?? user;
       return html(res, 200, await renderSettings(fresh, req, { flash: { kind: "ok", text: "Password saved. All other browsers, agent keys, and AI assistant connections were signed out." } }));
     }
+    if (user && uploads?.personal && pathname === "/settings/storage" && method === "POST") {
+      if (req.headers.origin !== config.origin || req.headers.authorization) throw new Refusal(403, "Open Settings to connect storage.");
+      if (!bucketTests.allow(user.id)) throw new Refusal(429, "Wait a minute before testing another connection.");
+      const action = await uploads.personal.configure(user.id, await readForm(req)).catch(() => null);
+      if (action === "save" || action === "disconnect") return redirect(res, "/settings#storage");
+      return html(res, action ? 200 : 400, messagePage(config, user, action ? "Connection verified" : "Couldn’t connect",
+        action ? "This bucket supports create-only uploads. Save the connection to use it." :
+          "Check your provider, region and keys. The bucket must support create-only writes and allow reads and deletes.",
+        { href: "/settings#storage", label: "Storage settings" }), { "cache-control": "no-store" });
+    }
     if (user && pathname === "/settings/scheme" && method === "POST") {
       const json = (req.headers["content-type"] ?? "").startsWith("application/json");
       const raw = json ? await readJson(req) : (await readForm(req)).get("scheme");
@@ -1871,23 +2570,20 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           }
         }
         const form = method === "POST" ? await readForm(req) : null;
-        let stale = false;
+        let standing: ApprovalStanding = { state: "current" };
         const review = pending.kind === "retry" ? approvalPlanEvidence(pending.landing) : undefined;
-        const returned = pending.kind === "retry" ? returnedPlanReview(pending.landing) : undefined;
-        if ((review || returned) && !await canReviewPlan(user.id, pending.modelId)) return notFound();
+        if (needsReviewAccess(pending) && !await canReviewPlan(user.id, pending.modelId)) return notFound();
         if (review) {
-          const baseModelId = baseModelOf(pending.modelId);
-          const head = await models.headFor(baseModelId, pending.modelId);
-          if (!head) return notFound();
-          stale = head.modelId !== pending.modelId || head.revision !== review.baseRevision;
+          if (!await models.headFor(baseModelOf(pending.modelId), pending.modelId)) return notFound();
+          standing = await planStanding(review, pending.modelId);
         }
-        if (!form) return html(res, 200, approvalPage(config, user, pending, mode, stale), headers);
+        const outdated = outdatedWords(standing);
+        if (!form) return html(res, 200, approvalPage(config, user, pending, mode, standing), headers);
         // The editor's notice answers in the background and reads the result as JSON; a page form gets the page.
         const decision = form.get("decision");
         if (decision !== "approve" && decision !== "decline" && decision !== "return") throw new Refusal(400, "Choose Approve, Decline or Return for changes. Nothing changed.");
-        if (decision !== "decline" && stale) {
-          const words = "The saved revision changed since this proposal. Nothing changed from this request. Ask your assistant to preview it again.";
-          return wantsJson ? json(res, 409, { error: words }) : html(res, 409, approvalPage(config, user, pending, mode, true), headers);
+        if (decision !== "decline" && outdated) {
+          return wantsJson ? json(res, 409, { error: outdated }) : html(res, 409, approvalPage(config, user, pending, mode, standing), headers);
         }
         if (decision === "return") {
           const recipient = requestedPlanReview(pending.landing)?.recipientGrant;
@@ -1930,7 +2626,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       let summary = null;
       if (chosen) {
         try {
-          summary = summarize(await models.head(chosen.id));
+          summary = await summaryOf(chosen.id);
         } catch (err) {
           console.error("[mutinybim-web] the quote page couldn't read the model summary; showing the page without it", { modelId: chosen.id, err });
         }
@@ -1938,8 +2634,24 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       return html(res, 200, quotePage(config, config.quote, user, list, chosen, summary));
     }
 
+    if (pathname === "/api/part-preview") {
+      res.setHeader("cache-control", "no-store");
+      if (!user || req.headers.origin !== config.origin || req.headers["x-part-user"] !== user.id) {
+        return json(res, 403, { error: "Sign in again to preview a part." });
+      }
+      if (!hostedScripts.sealed) return json(res, 503, { error: "This server has no sealed runner. Import a part definition or runner JSON." });
+      const answer = await previewPart(req, user.id, hostedScripts);
+      return json(res, answer.status, answer.body);
+    }
+
     // What is waiting for this person's answer (the editor's notice and the header count read it every few seconds).
     if (user && method === "GET" && pathname === "/api/hosted/approvals/waiting") return json(res, 200, { waiting: await approvals.waiting(user.id) });
+
+    // Whether they have an assistant at all (a meeting offers to connect one). Never which.
+    if (user && method === "GET" && pathname === "/api/hosted/assistants") {
+      const [grants, keys] = await Promise.all([db.assistantGrantsOf(user.id), db.agentKeysOf(user.id)]);
+      return json(res, 200, { connected: keys.length > 0 || grants.some((grant) => Date.parse(grant.refresh_expires_at) > Date.now()) });
+    }
 
     const reviewRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/reviews(\/detail|\/watch|\/list|\/alternative|\/publication)?$/);
     if (user && reviewRoute?.[1]) {
@@ -2157,7 +2869,35 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     const summaryRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/summary$/);
     if (user && method === "GET" && summaryRoute?.[1]) {
       const { model } = await reachableModel(user, summaryRoute[1]);
-      return json(res, 200, summarize(await models.head(model.id)));
+      return json(res, 200, await summaryOf(model.id));
+    }
+    const reviewMarkerRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/main-review-marker$/);
+    if (reviewMarkerRoute?.[1] && (method === "GET" || method === "POST")) {
+      if (!user) return json(res, 401, { error: "Sign in to see your personal review marker." });
+      // Another tab can change the session cookie while the editor is open.
+      // The page identity is a precondition only, never an authorization source.
+      if (req.headers["x-expected-user-id"] !== user.id) return json(res, 409, { error: "Your sign-in changed. Reload the editor." });
+      const { model } = await reachableModel(user, reviewMarkerRoute[1]);
+      const marker: unknown = method === "GET" ? await db.mainReviewMarker(user.id, model.id) : await readJsonBody(req);
+      if (!isMainReviewMarker(marker)) {
+        if (method === "POST") return json(res, 400, { error: "Choose an exact saved version of Main." });
+        return json(res, 200, { marker: null });
+      }
+      const checkpoint = marker;
+      if (!models.savedVersions) {
+        if (method === "POST") return json(res, 409, { error: "This host can't keep a private review marker." });
+        return json(res, 200, { marker: null });
+      }
+      const versions = await models.savedVersions(model.id);
+      // Opening a cold model may take long enough for sign-out or share revocation.
+      if ((await sessionUser(req))?.id !== user.id) return json(res, 401, { error: "Sign in again and reload the editor." });
+      await reachableModel(user, model.id);
+      if (!versions.some((version) => version.modelId === model.id && version.versionId === checkpoint.versionId && version.revision === checkpoint.revision)) {
+        if (method === "POST") return json(res, 409, { error: "The exact saved version is no longer available." });
+        return json(res, 200, { marker: null, missing: true });
+      }
+      if (method === "POST") await db.setMainReviewMarker(user.id, model.id, checkpoint);
+      return json(res, 200, { marker: { versionId: checkpoint.versionId, revision: checkpoint.revision } });
     }
     const buildingModel = pathname.match(/^\/api\/projects\/([^/]+)\/building-model$/);
     if (user && method === "GET" && buildingModel?.[1]) {
@@ -2184,9 +2924,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
       if (method === "POST" && pathname === "/api/thermal/run") {
         const compiled = compileModelToEpJson(head);
-        const validation = validateEpJsonDocument(compiled.epJson);
+        const validation = preflightEpJson(compiled);
         if (!validation.ok) {
-          return json(res, 422, { ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: compiled.warnings });
+          return json(res, 422, { ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: validation.warnings });
         }
         const remoteUrl = (process.env.MUTINYBIM_THERMAL_WORKER_URL ?? process.env.THERMAL_WORKER_URL ?? "").trim();
         if (remoteUrl) {
@@ -2247,8 +2987,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       if (!editor) return html(res, 503, messagePage(config, user, "The editor is off", "This server was started without the editor."));
       const owner = access === "owner" ? null : ((await db.userById(model.owner_id))?.display_name ?? "its owner");
       const pageAccess = copy ? (copy.canWrite ? (access === "owner" ? "owner" : "edit") : "view") : access;
-      const pageData = JSON.stringify({ modelId: model.id, modelName: model.name, userId: user.id, displayName: user.display_name, quoteLabel: config.quote?.label ?? null, access: pageAccess, owner, colorScheme: user.color_scheme, ...(reviews && { reviewsEnabled: true }) }).replace(/</g, "\\u003c");
-      return html(res, 200, editorHtml(model.name, pageData, user.color_scheme));
+      const pageData = JSON.stringify({ modelId: model.id, modelName: model.name, userId: user.id, displayName: user.display_name, uploads: !!uploads, ifc: !!ifc, quoteLabel: config.quote?.label ?? null, access: pageAccess, mergeReviews: access !== "view", owner, colorScheme: user.color_scheme, ...(reviews && { reviewsEnabled: true }) }).replace(/</g, "\\u003c");
+      return html(res, 200, editorHtml(model.name, pageData, user.color_scheme), {}, uploads?.origin);
     }
 
     if (editor && (pathname.startsWith("/dist/") || pathname.startsWith("/assets/") || (pathname.startsWith("/mutinybim/") && !/^\/mutinybim\/[^/]+\/?$/.test(pathname)) || pathname.startsWith("/pdfjs/") || pathname.startsWith("/api/") || /\.(wasm|mjs)$/.test(pathname))) {
@@ -2276,7 +3016,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 <link rel="icon" type="image/svg+xml" href="/assets/bim-ui/mutiny-icon.svg">
 <link rel="stylesheet" href="/dist/styles.css">
 <script type="application/json" id="mutinybim-page">${pageData}</script>
-</head><body><div id="app"><p style="font:15px system-ui,sans-serif;padding:24px;color:#5d6670" id="loading">Opening the editor…</p></div>
+</head><body><div id="app"><p style="font:15px system-ui,sans-serif;padding:24px;color:#5d6670" id="loading">Opening MutinyBIM…</p></div>
 <script type="module" src="/dist/app.js"></script></body></html>`;
   }
 
@@ -2291,7 +3031,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   }
   const server = createServer((req, res) => {
     if (closing) { res.destroy(); return; }
-    track(requestWithSession(req, res).catch(async (err: unknown) => {
+    const answered = startRequest(req);
+    track(requestWithSession(req, res).finally(answered).catch(async (err: unknown) => {
+      if (err instanceof ModelsBusy) err = new Refusal(503, err.message);
       if (err instanceof Refusal) {
         const user = await sessionUser(req).catch(() => null);
         if ((req.url ?? "").startsWith("/api/")) return json(res, err.status, { error: err.words });
@@ -2317,6 +3059,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
   // The model server: one address for every model and branch; the first hello names the model.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024, perMessageDeflate: false });
+  // Guests say little, so a long message is refused before it is read. Their session is in the offered protocols: answer with the name alone.
+  const guestSockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false, handleProtocols: () => GUEST_LINE });
   server.on("upgrade", (req, socket, head) => {
     if (closing) { socket.destroy(); return; }
     const onPreUpgradeError = () => {
@@ -2333,6 +3077,18 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const url = new URL(req.url ?? "/", config.origin);
       if (url.pathname !== "/sync") {
         socket.destroy();
+        return;
+      }
+      const offered = req.headers["sec-websocket-protocol"]?.split(",").map((part) => part.trim()) ?? [];
+      if (offered.includes(GUEST_LINE)) {
+        // A guest is never a signed-in person too: whatever cookie came along is not read.
+        const session = offered.find((part) => part !== GUEST_LINE);
+        // Each line is sent the whole building, so opening them is counted with joining.
+        const admission = sameOrigin(req) && session && joins.allow(ipOf(req)) ? await guestLinks.admit(session) : null;
+        if (!admission) return rejectUpgrade(401, "Unauthorized", "This link ended. Ask the host for a new one.");
+        if (socket.destroyed || closing) { socket.destroy(); return; }
+        socket.off("error", onPreUpgradeError);
+        guestSockets.handleUpgrade(req, socket, head, (ws) => serveGuest(ws, req.socket, admission));
         return;
       }
       const key = url.searchParams.get("key");
@@ -2371,7 +3127,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       socket.off("error", onPreUpgradeError);
       const resolvedPerson = person;
       const resolvedAuth = auth;
-      wss.handleUpgrade(req, socket, head, (ws) => serveSocket(ws, resolvedPerson, url.searchParams.get("model"), resolvedAuth));
+      wss.handleUpgrade(req, socket, head, (ws) => serveSocket(ws, req.socket, resolvedPerson, url.searchParams.get("model"), resolvedAuth));
     })().catch((err: unknown) => {
       console.error("[mutinybim-web] model socket upgrade failed", { err });
       socket.destroy();
@@ -2388,6 +3144,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     readonly auth: ConnectionAuth;
     active: boolean;
     readonly endpoint: ModelEndpoint;
+    readonly hub: WebModelHub;
   }
   interface TrackedSocket {
     readonly ws: WebSocket;
@@ -2455,6 +3212,26 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     }
   }
 
+  /** The models this person can open, their own templates aside, with the meetings on now (on Main, and on copies they can open). Only connected models are asked. */
+  async function meetRows(user: UserRow): Promise<MeetRow[]> {
+    const [own, shared] = await Promise.all([db.modelsOf(user.id), db.sharedWith(user.id)]);
+    const rows = await Promise.all([
+      ...own.filter((model) => !model.is_template).map((model) => ({ model, owner: null, access: "owner" as ModelAccess })),
+      ...shared.map((model) => ({ model, owner: model.owner_name, access: model.role as ModelAccess })),
+    ].map(async ({ model, owner, access }): Promise<MeetRow> => {
+      const hubs = new Map<string, WebModelHub>();
+      for (const entry of live.get(model.id) ?? []) if (entry.active) hubs.set(entry.modelId, entry.hub);
+      const meetings: { modelId: string; people: number }[] = [];
+      for (const [modelId, hub] of hubs) {
+        const people = hub.meetingPeople?.() ?? 0;
+        if (people > 0 && (modelId === model.id || await models.copyAdmission(model.id, modelId, user.id, access !== "view"))) meetings.push({ modelId, people });
+      }
+      return { id: model.id, name: model.name, owner, changed: model.updated_at, meetings };
+    }));
+    const people = (row: MeetRow) => row.meetings.reduce((sum, m) => sum + m.people, 0);
+    return rows.sort((a, b) => people(b) - people(a) || b.changed.localeCompare(a.changed));
+  }
+
   /** A copy grant changes only the live connections whose copy access changed. */
   async function refreshCopyAccess(modelId: string, userId: string): Promise<void> {
     await Promise.all([...(live.get(modelId) ?? [])].filter((entry) => entry.userId === userId && entry.modelId !== modelId)
@@ -2492,12 +3269,13 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     person: UserRow,
     actorId: string,
     modelFromUrl: string | null,
-    endpoint: ModelEndpoint,
+    endpoint: ModelEndpoint & Pick<HubConnection, "yieldAfterWalkJoin">,
     savedSnapshotReceipts: boolean | undefined,
     auth: ConnectionAuth,
     onJoined?: () => void,
   ): ReturnType<AttachModel> {
     let entry: LiveModelConnection | null = null;
+    const seesPrivateNotes = () => entry?.access === "owner";
     let conn: HubConnection = {
       id: randomUUID(),
       send(data: string) {
@@ -2505,8 +3283,10 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         // Existing view and edit grants do not distinguish internal staff from
         // outside reviewers. Until a grant explicitly names an internal team,
         // only the model owner receives private note fields on this transport.
-        endpoint.send(withoutInternalNotesOnWire(data, entry?.access === "owner"));
+        endpoint.send(timedWork("hold back private notes", undefined, () => withoutInternalNotesOnWire(data, seesPrivateNotes())));
       },
+      waitingBytes: () => endpoint.waitingBytes?.() ?? 0,
+      yieldAfterWalkJoin: endpoint.yieldAfterWalkJoin,
     };
     let joined: WebModelHub | null = null;
     async function authStillValid(binding: LiveModelConnection): Promise<boolean> {
@@ -2591,11 +3371,19 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
             console.warn("[mutinybim-web] a model connection asked for a model its person can't reach", { userId: person.id, actorId: resolvedActorId });
             return deny(NOT_YOURS);
           }
-          const admitted = await models.copyAdmission(base, requested, person.id, found.access !== "view");
+          // The first read of the model opens it. With no room for it now, the page or assistant hears why, and tries again.
+          const admitted = await models.copyAdmission(base, requested, person.id, found.access !== "view")
+            .catch((err: unknown) => {
+              if (!(err instanceof ModelsBusy)) throw err;
+              conn.send(JSON.stringify({ type: "error", message: err.message }));
+              endpoint.close(1013, err.message);
+              return undefined;
+            });
+          if (admitted === undefined) return;
           if (!admitted) return deny("That branch was closed or no longer exists. Switch back to Main.");
           const hub = await models.hubFor(base, requested);
           if (!hub) return deny("That branch was closed or no longer exists. Switch back to Main.");
-          entry = { base, modelId: requested, userId: person.id, access: found.access, canWrite: admitted.canWrite, auth, active: true, endpoint };
+          entry = { base, modelId: requested, userId: person.id, access: found.access, canWrite: admitted.canWrite, auth, active: true, endpoint, hub };
           const set = live.get(base) ?? new Set();
           set.add(entry);
           live.set(base, set);
@@ -2610,17 +3398,24 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           const verifiedNoteAccountId = requested === base && (resolvedActorId === person.id || parseAgentSubject(resolvedActorId)?.personSubject === person.id) ? person.id : undefined;
           joined.join(conn, {
             actorId: resolvedActorId,
+            fileAccountId: person.id,
             actorKind: resolvedActorKind,
+            displayName: person.display_name,
             ...(canonicalActor ? { canonicalActor } : {}),
             canWrite: admitted.canWrite,
             canManage: found.access === "owner",
+            ...(seesPrivateNotes() ? {} : { privateNotesHidden: true }),
             reportWriteAccess: true,
             lineage: admitted.lineage,
             ...(verifiedNoteAccountId ? { verifiedNoteAccountId } : {}),
           });
         } else if (entry) {
           const message = readClientMessage(raw);
-          if (message.ok && message.message.type !== "heartbeat" && message.message.type !== "presence" && !(await current(entry))) return;
+          if (message.ok && !routine(message.message) && !(await current(entry))) return;
+          if (message.ok && (message.message.type === "merge_preview" || message.message.type === "merge_apply") && auth.kind === "session") {
+            const hub = joined;
+            return mergeLogin.run({ userId: person.id, tokenHash: auth.tokenHash }, () => hub.handle(conn, raw));
+          }
         }
         await joined.handle(conn, raw);
       },
@@ -2632,23 +3427,35 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   }
 
   const attach: AttachModel = (person, actorId, modelFromUrl, endpoint, savedSnapshotReceipts) =>
-    attachConnection(person, actorId, modelFromUrl, endpoint, savedSnapshotReceipts, { kind: "assistant" });
+    messagesNamed(attachConnection(person, actorId, modelFromUrl, endpoint, savedSnapshotReceipts, { kind: "assistant" }));
 
-  const hostedScripts = options.scripts ?? scriptsFor(config);
+  const { scripts: hostedScripts, dispose: disposeScripts } = options.scripts ? { scripts: options.scripts, dispose: undefined } : scriptsFor(config);
+  const renderer = renderMachineFor(config);
   const thermalAnalysisRunner = createDefaultThermalAnalysisRunner({
     resolveWorker: () => resolveThermalWorkerEnv(process.env),
     fetchImpl: createThermalWorkerFetch(),
   });
   const assistantTools = createAssistantTools({
+    ...(models.mergesFor ? { mergesFor: (modelId: string) => {
+      if (!models.mergesFor) throw new Error("This model store no longer lists pull requests.");
+      return models.mergesFor(modelId);
+    } } : {}),
     track,
     auth: assistantAuth, db, dataDir: config.dataDir, approvals, landNotePublication: (item, person) => notePublication.land(item, person), attach, scripts: hostedScripts, linked: linkedHosts, clientIp: ipOf,
     canEditCopy: async (personId, modelId, access) => models.copyAdmission(baseModelOf(modelId), modelId, personId, access !== "view"),
     keepCopyExportBasis: (modelId, revision) => models.keepExactCopyRevision(baseModelOf(modelId), modelId, revision),
     modelHead: modelId => models.headFor(baseModelOf(modelId), modelId),
     canPublishFilesFrom: (modelId) => models.filesCanPublishFrom(modelId),
+    bearerExportDownloads: !options.withVerifiedSession,
+    describeFiles: fileStore.describe,
     setFiles: (personId) => fileStore.setFilesFor(personId), saveExport: (input) => fileStore.saveExport(input),
+    ...(renderer ? { renderer } : {}),
+    ...(ifc ? { ifcPlans: ifc.plans, ifcSurfaces: ifc.surfaces, ifcRegistrationEmpty: ifc.registrationEmpty, ifcRevisions: ifc.revisions } : {}),
+    ...(ifc && uploads ? { ifcPlacement: { references: ifc, allow: (user: string) => fileUploads.allow(user) } } : {}),
     runAnalyses: thermalAnalysisRunner,
+    ...(figures ? { figures } : {}),
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
+    ...(options.applyAnswerMs !== undefined ? { applyAnswerMs: options.applyAnswerMs } : {}),
   });
 
   async function connectView(user: UserRow, newKey: string | null, flash?: Flash): Promise<string> {
@@ -2660,7 +3467,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     return connectPage(config, user, { models: ownModels, keys, assistants, newKey, linkedLabels }, flash);
   }
 
-  function serveSocket(socket: WebSocket, person: UserRow, modelFromUrl: string | null, auth: ConnectionAuth): void {
+  function serveSocket(socket: WebSocket, stream: IncomingMessage["socket"], person: UserRow, modelFromUrl: string | null, auth: ConnectionAuth): void {
     const tracked: TrackedSocket = { ws: socket, userId: person.id, auth };
     liveSockets.add(tracked);
     let helloTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
@@ -2675,15 +3482,20 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       }
     };
     const viaAgentKey = auth.kind === "agentKey";
-    const attachment = attachConnection(
+    const attachment = messagesNamed(attachConnection(
       person,
       person.id,
       modelFromUrl,
-      { send: (data) => socket.send(data), close: (code, reason) => socket.close(code, reason) },
+      {
+        send: presenceSender(socket, stream),
+        close: (code, reason) => socket.close(code, reason),
+        waitingBytes: () => socket.bufferedAmount,
+        yieldAfterWalkJoin: true,
+      },
       viaAgentKey ? true : undefined,
       auth,
       clearHelloTimer,
-    );
+    ));
     const left = Promise.withResolvers<void>();
     track(left.promise);
     let sessionFailed = false;
@@ -2722,9 +3534,44 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     socket.on("error", (err) => console.error("[mutinybim-web] model socket error", { err }));
   }
 
+  /** One guest's line: no account, no model to name, and only the hub their link is on (guest-links.ts). */
+  function serveGuest(socket: WebSocket, stream: IncomingMessage["socket"], admission: Admission): void {
+    const send = presenceSender(socket, stream);
+    const conn: HubConnection = {
+      id: randomUUID(),
+      send(data: string) {
+        if (socket.bufferedAmount > GUEST_BEHIND_BYTES) return socket.terminate();
+        send(data);
+      },
+      waitingBytes: () => socket.bufferedAmount,
+    };
+    const left = Promise.withResolvers<void>();
+    track(left.promise);
+    const arrived = admission.arrive(conn, (why) => socket.close(GUEST_CLOSED, guestClosing(why)));
+    const line = messagesNamed({ receive: (raw: string) => admission.receive(conn, raw) });
+    let queue: Promise<void> = arrived.then(() => {});
+    const failed = (err: unknown) => console.error("[mutinybim-web] a guest's message failed", { code: errorCode(err) });
+    const unread = { messages: 0, chars: 0 };
+    socket.on("message", (data) => {
+      const raw = data.toString();
+      unread.messages += 1;
+      unread.chars += raw.length;
+      if (unread.messages > GUEST_WAITING.messages || unread.chars > GUEST_WAITING.chars) return socket.terminate();
+      queue = queue.then(() => line.receive(raw)).catch(failed).finally(() => {
+        unread.messages -= 1;
+        unread.chars -= raw.length;
+      });
+    });
+    socket.on("close", () => {
+      queue = queue.then(async () => (await arrived)()).catch(failed).finally(left.resolve);
+    });
+    socket.on("error", (err) => console.error("[mutinybim-web] a guest's line failed", { code: errorCode(err) }));
+  }
+
   async function shutdown(): Promise<void> {
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-    for (const client of wss.clients) client.terminate();
+    guestLinks.close();
+    for (const client of [...wss.clients, ...guestSockets.clients]) client.terminate();
     // Disconnect streams before draining their handlers.
     server.closeAllConnections();
     try {
@@ -2734,6 +3581,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     } finally {
       await closed;
       while (inFlight.size || afterReply.size) await Promise.allSettled([...inFlight, ...afterReply]);
+      disposeScripts?.();
       await closeStorage(db, storage);
     }
   }

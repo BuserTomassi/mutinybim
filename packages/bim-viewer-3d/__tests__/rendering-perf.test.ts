@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import * as THREE from "three";
 import {
+  asElementId,
   BUILTIN_LIBRARY_VERSION,
   DEFAULT_SETTINGS,
   MATERIAL_EXTERIOR_ID_KEY,
@@ -195,39 +196,62 @@ describe("Realistic rendering & Game Walk performance / GPU safety gates", () =>
     }
   });
 
+  it.each(["room", "space"] as const)("refreshes both wall finishes when a %s moves across it or is removed", kind => {
+    withPackSet(PackSet.create([PERF_MATERIAL_PACK]), () => {
+      const base = buildMultiFaceCampusModel(1, 1);
+      const { "room-0": room, ...other } = base.elements;
+      if (room?.kind !== "room") throw new Error("expected campus room");
+      const surface = (shift: number) => {
+        const outline = room.outline.map(p => ({ ...p, y: p.y + shift }));
+        const footprint: BimElement = kind === "room" ? { ...room, outline } : {
+          id: room.id, kind: "space", version: 1, authoredRev: {}, number: "1", name: "Test",
+          levelId: asElementId("L1"), bounds: { kind: "outline", outline }, origin: { kind: "drawn" },
+        };
+        return { ...base, elements: { ...other, [room.id]: footprint } };
+      };
+      const faces = (m: ModelState) => modelSolids(m).filter(s => s.group === "wall")
+        .sort((a, b) => a.center[2] - b.center[2]).map(s => s.materialId);
+      const initial = faces(surface(0));
+      expect(initial).toEqual(["perf.plaster", "perf.cedar"]);
+      expect(faces(surface(-9000))).toEqual(["perf.cedar", "perf.plaster"]);
+      expect(faces({ ...base, elements: other })).toEqual(initial);
+    });
+  });
+
   it("extracts multi-face walls in O(N + W) linear time (no O(W * N) room/space scan blowup)", () => {
     withPackSet(PackSet.create([PERF_MATERIAL_PACK]), () => {
-      const small = buildMultiFaceCampusModel(600, 200);
-      const large = buildMultiFaceCampusModel(2400, 400);
+      const GROWTH = 8;
+      const WALLS = 600;
+      const ROOMS = 200;
 
-      // Warm up JIT
-      modelSolids(small);
-      modelSolids(large);
-
-      const measureMedian = (m: ModelState): { solids: ReturnType<typeof modelSolids>; ms: number } => {
-        const samples: number[] = [];
-        let last = modelSolids(m);
-        for (let i = 0; i < 3; i++) {
-          const fresh: ModelState = { ...m, elements: { ...m.elements } };
-          const t0 = performance.now();
-          last = modelSolids(fresh);
-          samples.push(performance.now() - t0);
-        }
-        samples.sort((a, b) => a - b);
-        return { solids: last, ms: samples[1]! };
+      // modelSolids returns saved solids when it gets the same elements again, so each call
+      // needs a new model. Models are built before the clock starts. Each sample extracts
+      // 4,800 walls: one large model, or eight small ones.
+      const extract = (scale: number, count: number) => {
+        const models = Array.from({ length: count }, () => buildMultiFaceCampusModel(WALLS * scale, ROOMS * scale));
+        const t0 = performance.now();
+        const solids = models.map((model) => modelSolids(model));
+        return { solids, ms: performance.now() - t0 };
       };
 
-      const smallRes = measureMedian(small);
-      const largeRes = measureMedian(large);
+      // Each multi-face wall emits 2 split solids (exterior + interior). This also warms up the code.
+      for (const { solids } of [extract(1, GROWTH), extract(GROWTH, 1)]) {
+        expect(solids.flat().filter((s) => s.group === "wall").length).toBe(WALLS * GROWTH * 2);
+      }
 
-      // Each multi-face wall emits 2 split solids (exterior + interior)
-      expect(smallRes.solids.filter((s) => s.group === "wall").length).toBe(1200);
-      expect(largeRes.solids.filter((s) => s.group === "wall").length).toBe(4800);
+      // The fastest of five interleaved rounds ignores pauses on a busy machine.
+      let smallMs = Infinity;
+      let largeMs = Infinity;
+      for (let round = 0; round < 5; round++) {
+        smallMs = Math.min(smallMs, extract(1, GROWTH).ms);
+        largeMs = Math.min(largeMs, extract(GROWTH, 1).ms);
+      }
 
-      // 4x walls x 2x rooms (8x quadratic product) must scale cleanly linearly and finish well under 500ms
-      expect(largeRes.ms).toBeLessThan(500);
-      const ratio = largeRes.ms / Math.max(2, smallRes.ms);
-      expect(ratio).toBeLessThan(10);
+      // The same number of walls takes about as long either way. Checking every room for
+      // every wall makes the large model several times slower. The limit is the same per wall
+      // as before: 10x the time for 4x the walls is 2.5x.
+      expect(largeMs / smallMs).toBeLessThan(2.5);
+      expect(largeMs).toBeLessThan(500);
     });
   });
 

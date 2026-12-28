@@ -11,13 +11,13 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 ## defineScript
 
-A script: its kind (part, layout or route), what it reads (defaults to {}), its typed parameters (defaults to {}), optional default provenance `notes` (`publicNote`, `privateNote`) and its run. The default export of every script.
+A script: its kind (part, layout or route), what it reads (defaults to {}), its typed parameters (defaults to {}), optional default provenance `notes` (`publicNote`, `privateNote`) and its run. The default export of every script. Parameters: each has a `type` (quantity, number, choice, boolean, text or part_type; `text` for words, there is no `string`) and a `label`; a choice's `choices` are objects `{ value, label }`, not plain strings. Parameter values arrive as run's second argument, `run(ctx, values)`, read as `values.<name>`; `ctx.params` and `ctx.parameters` are undefined. bim_check_output checks the declared parameters with the run's own words before a run (example: script-parameters).
 
 ```ts
 function defineScript<P extends Record<string, ParameterDecl> = Record<string, never>>(spec: { kind: "part" | "layout" | "route"; reads?: ScriptReads; parameters?: P; presets?: { id: string; label: string; values: Record<string, string | number | boolean> }[]; notes?: { publicNote?: string; privateNote?: string }; run(ctx: ScriptContext, values: ValuesOf<P>): void | Promise<void> }): ScriptDefinition
 ```
 
-Topics: script, start, parameters, reads, how to write
+Topics: script, start, parameters, reads, how to write, values, run(ctx, values), ctx.params, ctx.parameters, parameter types, choices, label
 
 <details><summary>Example script</summary>
 
@@ -26,10 +26,15 @@ import { defineScript, units, routes, parts, building, equipment, documents, mar
 export default defineScript({
   kind: "layout",
   reads: { levels: true },
-  parameters: {},
-  run(ctx) {
-    ctx.label("One new level");
-    ctx.edit({ type: "create_level", levelId: ctx.id("level"), name: "Roof", elevationMm: 9000 });
+  parameters: {
+    name: { type: "text", label: "Level name", default: "Roof" },
+    use: { type: "choice", label: "Use", default: "roof", choices: [{ value: "roof", label: "Roof" }, { value: "floor", label: "Floor" }] },
+  },
+  // Values arrive here, as run's second argument; ctx has no params.
+  run(ctx, values) {
+    ctx.label(`One new level: ${values.name}`);
+    ctx.note({ publicNote: `Add the ${values.use} level ${values.name}.` });
+    ctx.edit({ type: "create_level", levelId: ctx.id("level"), name: values.name, elevationMm: 9000, buildingStory: values.use === "floor" });
   },
 });
 ```
@@ -38,13 +43,13 @@ export default defineScript({
 
 ## scriptRefusalOf
 
-Returns { kernel_code, element_ids } from an error thrown when the kernel refuses ctx.edit, or undefined for other errors. A script can catch a refused edit and branch on its kernel_code. If the refusal stops the script, bim_run_script returns step_refused with the same fields beside the message.
+Returns { kernel_code, element_ids } from an error thrown when the kernel refuses ctx.edit, or undefined for other errors. A script can catch a refused edit and branch on its kernel_code. If the refusal stops the script, bim_run_script returns step_refused with the same fields beside the message. Pass { repairHint: true } to also get a scoped repair_hint for a confirmed create ID collision or a missing record; its next is the kit call or argument that fixes it (ctx.id(...), reads: { ids }, ctx.model.find(...)), the same next bim_run_script gives. Its revision identifies the run's saved starting point, not what exists outside the script's reads. Nothing retries or edits for you.
 
 ```ts
-function scriptRefusalOf(err: unknown): ScriptRefusal | undefined
+function scriptRefusalOf(err: unknown, options?: { readonly repairHint?: boolean }): ScriptRefusal | undefined
 ```
 
-Topics: refused, refusal, error, catch, code, already exists, element ids, branch
+Topics: refused, refusal, error, catch, code, already exists, element ids, branch, repair hint, next
 
 <details><summary>Example script</summary>
 
@@ -59,7 +64,9 @@ export default defineScript({
     try {
       ctx.edit({ type: "create_level", levelId: id, name: "Roof", elevationMm: 9000 });
     } catch (err) {
-      if (scriptRefusalOf(err)?.kernel_code !== "already_exists") throw err;
+      const hint = scriptRefusalOf(err, { repairHint: true })?.repair_hint;
+      if (hint?.action !== "use_fresh_id") throw err;
+      ctx.report("Repair hint", hint);
       id = ctx.id("level");
       ctx.edit({ type: "create_level", levelId: id, name: "Roof", elevationMm: 9000 });
     }

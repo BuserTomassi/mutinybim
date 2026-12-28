@@ -1,12 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { NEC_EDITIONS, resolveNecEdition, type NecEditionYear } from "@permitzip/bim-calc";
-import { dedicatedSpaceZone, workingSpaceZone } from "@permitzip/bim-pack-electrical";
+import { dedicatedSpaceInstance, dedicatedSpaceZone, workingSpaceZone } from "@permitzip/bim-pack-electrical";
 import {
   CLEARANCE_FACES,
   CLEARANCE_PURPOSES,
   MAX_CURB_MM,
-  localBounds,
+  clearanceBounds,
+  clearanceFaceWidth,
   resolveGeometry,
   type ClearanceFace,
   type ClearanceOverride,
@@ -104,9 +105,8 @@ function equipmentSize(model: ModelState, elementId: string, face: ClearanceFace
   const el = model.elements[elementId];
   const typeEl = el?.kind === "part" ? model.elements[el.typeId] : el;
   if (typeEl?.kind !== "part_type") return `${elementId} isn't a placed part or part type. bim_query_elements lists them.`;
-  const b = localBounds(resolveGeometry(typeEl.definition, el?.kind === "part" ? el.values : {}));
-  const along = face === "left" || face === "right" ? b.max[0] - b.min[0] : b.max[1] - b.min[1];
-  return { typeZones: typeEl.definition.clearances ?? [], widthMm: along, heightMm: b.max[2] - b.min[2] };
+  const b = clearanceBounds(resolveGeometry(typeEl.definition, el?.kind === "part" ? el.values : {}));
+  return { typeZones: typeEl.definition.clearances ?? [], widthMm: clearanceFaceWidth(face, b), heightMm: b.max[2] - b.min[2] };
 }
 
 export function registerBimSpatialTools(server: McpServer, caller: ResolveBimCaller, options: { projectAdoption?: ProjectAdoptionLookup } = {}): void {
@@ -130,7 +130,7 @@ export function registerBimSpatialTools(server: McpServer, caller: ResolveBimCal
           .object({ suspended_ceiling_ft: z.number().min(0).max(100).optional(), structure_ft: z.number().min(0).max(100).optional() })
           .strict()
           .optional()
-          .describe("Add or replace 'dedicated_space': above the panel, 6 ft or to structure, no ducts or pipes (NEC 110.26(E)). Heights above its floor, as the engineer states them."),
+          .describe("Add or replace 'dedicated_space': floor to 6 ft above the panel or to lower structure, including above removable tiles (NEC 110.26(E)). Heights above its floor, as the engineer states them."),
       },
     },
     async (args, extra) => {
@@ -166,8 +166,10 @@ export function registerBimSpatialTools(server: McpServer, caller: ResolveBimCal
             if (typeof size === "string") return failure(`Not saved: ${size}`);
             typeZones = [...(typeZones ?? size.typeZones).filter((z0) => z0.id !== zone.id), zone];
           } else {
-            const { name, purpose, face, depth, excludes, toStructure, endsAtSuspendedCeiling, cite } = zone;
-            overrides[zone.id] = { name, purpose, face, depth, excludes, toStructure, endsAtSuspendedCeiling, cite, ...(ds.structure_ft !== undefined ? { structureMm: mm(ds.structure_ft) } : {}), ...(ds.suspended_ceiling_ft !== undefined ? { suspendedCeilingMm: mm(ds.suspended_ceiling_ft) } : {}) };
+            overrides[zone.id] = dedicatedSpaceInstance(zone, {
+              ...(ds.structure_ft !== undefined ? { structureMm: mm(ds.structure_ft) } : {}),
+              ...(ds.suspended_ceiling_ft !== undefined ? { suspendedCeilingMm: mm(ds.suspended_ceiling_ft) } : {}),
+            });
           }
         }
         if (args.scope === "type") {
@@ -191,12 +193,12 @@ export function registerBimSpatialTools(server: McpServer, caller: ResolveBimCal
     {
       title: "Stand parts on a slab or roof",
       description:
-        "Say what parts stand on: one of our slabs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab leaves them flagged 'nothing under it'.",
+        "Say what parts stand on: one of our slabs or roofs (slab_id) or a linked model's slab/roof (linked: model id, name, top elevation, GlobalId if known; the lint block's near.host names the surface and its top), and the curb or rail height. By default each part moves onto it (base = top + curb) and connected runs follow as in a move (refused, naming the run, if one can't). remove_host takes it off. Lint's floating-equipment checks parts against their host; deleting our slab or roof leaves them flagged 'nothing under it'.",
       inputSchema: {
         ...target,
         ...baseRevision,
         part_ids: z.array(z.string().min(1).max(200)).min(1).max(200),
-        slab_id: z.string().min(1).max(200).optional().describe("One of our slabs."),
+        slab_id: z.string().min(1).max(200).optional().describe("One of our slabs or roofs."),
         linked: z
           .object({
             linked_model_id: z.string().min(1).max(200),

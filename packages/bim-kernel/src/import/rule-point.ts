@@ -1,9 +1,12 @@
+import type { UnitSystem } from "../display-units";
+import type { MeshFileInfo } from "../part-model/mesh-file";
 import { defineExtensionPoint } from "../packs/contract";
 import type { ObjectClass } from "../registry/types";
 import type { BimElement, ElementId, Level, ParamValue, Partition } from "../types";
 import type { HostFromShape } from "./host-from-shape";
+import type { ChoosePipeMaterial } from "./pipe-material-choice";
 import { KERNEL_IMPORT_RULES } from "./rules";
-import type { ImportGroup, ImportJoin, ImportPort, ImportProduct, ImportRuleResult } from "./types";
+import type { ImportGroup, ImportJoin, ImportPort, ImportProduct, ImportRuleResult, ImportSource } from "./types";
 
 /**
  * How a class's instances come in from a linked model (contract 1.7.0,
@@ -22,12 +25,18 @@ import type { ImportGroup, ImportJoin, ImportPort, ImportProduct, ImportRuleResu
  * every product, so a group's rule can name the records its members became.
  */
 export interface ImportRuleContext {
+  /** The destination model's display units for human-readable report notes and reasons. */
+  readonly units?: UnitSystem;
   /** The class the product resolved to. */
   readonly cls: ObjectClass;
   /** Fields the class's recognition fixes (`openingType`, `domain`, `classId`…), to write on the record. */
   readonly fields: Readonly<Record<string, string | number | boolean>>;
   /** The class's `ifc.import.options`. */
   readonly options: Readonly<Record<string, string | number | boolean>>;
+  /** Ask about a schematic diameter in this proposal. No selection means keep the source linked. */
+  readonly reviewPipeSize?: (id: string, product: string, nominalMm: number, outsideMm: number, drawnMm: number) => boolean;
+  /** Ask which product a pipe of a material this model doesn't know is (`pipe-material-choice.ts`). No choice means keep it linked. */
+  readonly choosePipeMaterial?: ChoosePipeMaterial;
   /** The element id a product (and an optional suffix for a second record) becomes. Stable for a source. */
   idFor(sourceId: string, suffix?: string): ElementId;
   /** The level the product's storey maps to (the nearest level when it has none). */
@@ -68,9 +77,16 @@ export interface ImportRuleContext {
    */
   saysClass?(product: ImportProduct, recognisedAs: string | null): boolean;
   /** What every record remembers: the GlobalId and the linked model version. */
-  provenance(product: ImportProduct): { readonly ifcGlobalId: string; readonly source: string };
+  provenance(product: ImportProduct): { readonly ifcGlobalId: string; readonly ifcReferenceId?: string; readonly source: string };
   /** A note for the report, once per text. */
   note(text: string): void;
+  /**
+   * Keep a mesh file a part's shape names (`part-model/mesh-file.ts`): the plan adds its `mesh_file` record once
+   * (none when the model has it already) and hands its bytes to the caller to store before landing
+   * (`IfcImportPlan.meshFiles`). Returns null once it is kept (its record's id is `meshFileId`), or why it can't be. Absent: this import can't keep
+   * mesh files, so a mesh-shaped product stays linked.
+   */
+  meshFile?(file: { readonly info: MeshFileInfo; readonly bytes: Uint8Array }): string | null;
   /**
    * The one wall a door or window the file doesn't link to a wall sits inside, found from where it is
    * (`host-from-shape.ts`), or why there is none. Absent: hosts are only read from the file.
@@ -81,6 +97,10 @@ export interface ImportRuleContext {
    * it. Absent: none are known.
    */
   openingsIn?(wall: ImportProduct): readonly ImportProduct[];
+  /** Explicit fills of this host whose classes opt into measuring frame depth. */
+  readonly depthFills?: readonly ImportProduct[];
+  /** Distance from the run face to the source branch end, verified while seating a tap. */
+  readonly tapDepthMm?: number;
 }
 
 /** What a rule that converts a group is given: the class the group resolved to, and the plan so far. */
@@ -100,6 +120,11 @@ export interface ImportGroupContext {
   /** A record of the plan as it stands (a converted part's type), or one the model already has. */
   record(id: ElementId): BimElement | undefined;
   /**
+   * The connector a converted part's port became, by the product's and the port's ids in the file. Null: that port
+   * didn't become a connector here, or the part's rule doesn't say. Absent: this context can't tell.
+   */
+  connectorOf?(productSourceId: string, portId: string): string | null;
+  /**
    * Values the file gives, in the group's property sets, for the class's fields that a command writes (a field
    * whose `ifc` home is that set and property, and whose writer is `command`): each with the command's argument
    * for it and the field's label. A number is in the field's unit; `value` is null when the file gives a number
@@ -107,9 +132,16 @@ export interface ImportGroupContext {
    */
   written(group: ImportGroup, command: string): readonly ImportWrittenValue[];
   /** What every record remembers: the group's GlobalId and the linked model version. */
-  provenance(group: ImportGroup): { readonly ifcGlobalId: string; readonly source: string };
+  provenance(group: ImportGroup): { readonly ifcGlobalId: string; readonly ifcReferenceId?: string; readonly source: string };
   /** A note for the report, once per text. */
   note(text: string): void;
+  /**
+   * Keep a mesh file a part's shape names (`part-model/mesh-file.ts`): the plan adds its `mesh_file` record once
+   * (none when the model has it already) and hands its bytes to the caller to store before landing
+   * (`IfcImportPlan.meshFiles`). Returns null once it is kept (its record's id is `meshFileId`), or why it can't be. Absent: this import can't keep
+   * mesh files, so a mesh-shaped product stays linked.
+   */
+  meshFile?(file: { readonly info: MeshFileInfo; readonly bytes: Uint8Array }): string | null;
 }
 
 /** A value the file gives for a field a command writes (`ImportGroupContext.written`). */
@@ -129,6 +161,10 @@ export interface ImportRuleDef {
   readonly forKinds?: readonly string[];
   /** Lower runs first (hosts before what they host). Absent: 10. */
   readonly order?: number;
+  /** Optional IFC entity names this rule may convert as a fallback when a primary rule declines (e.g. sloped/mesh bridge beams). */
+  readonly fallbackForEntities?: readonly string[];
+  /** Gate determining whether this fallback rule applies for a declined product in the given source. */
+  canFallback?(product: ImportProduct, reason: string, source: ImportSource): boolean;
   convert(product: ImportProduct, ctx: ImportRuleContext): ImportRuleResult;
   /**
    * Set on a rule that converts a group of the file: the records the group becomes, or why it wasn't brought in

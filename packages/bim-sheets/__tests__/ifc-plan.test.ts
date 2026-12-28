@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as WebIFC from "web-ifc";
 import { extractLinkedWalls, linkedWallFrame, resolveLinkedWallHost, snapToLinkedWallFace, type ReferencePlan } from "@permitzip/bim-kernel";
-import { cutIfcPlan, cutIfcSection, deriveModelFrame, indexPolyCurveSegments, listStoreys, storeyLevel } from "../src/ifc-plan";
+import { cutIfcPlan, cutIfcSection, deriveModelFrame, indexPolyCurveSegments, lengthUnit, listStoreys, storeyLevel } from "../src/ifc-plan";
 import { FIRST_PARTY_LINKED_DISPLAY } from "./fixtures/linked-display";
 import { fromRowMajor, IDENTITY4 } from "../src/plan-geometry";
 
@@ -195,12 +195,40 @@ describe("IFC -> plan background", () => {
   });
   afterAll(() => api.CloseModel(modelId));
 
+  it("rejects a nonnumeric line type before asking web-ifc to name it", () => {
+    const getType = jest.spyOn(api, "GetLineType").mockReturnValueOnce("invalid");
+    try {
+      expect(() => lengthUnit(api, modelId)).toThrow(/Invalid IFC type code for line #/);
+    } finally {
+      getType.mockRestore();
+    }
+  });
+
   it("derives web-ifc's mesh frame and finds the file's foot unit applied exactly once", () => {
     const frame = deriveModelFrame(api, modelId);
     expect(frame.lengthUnitName).toBe("FOOT");
     expect(frame.lengthUnitMetres).toBe(0.3048);
     expect(frame.derivation.meshScale).toBeCloseTo(0.3048, 12);
     expect(frame.derivation.originsContained).toBe(frame.derivation.originChecks);
+  });
+
+  it("calibrates a standard-case wall without a separate generic wall or filling", () => {
+    const step = IFC.replace("=IFCWALL(", "=IFCWALLSTANDARDCASE(").replace("(#67,#73)", "(#73)");
+    const data = new TextEncoder().encode(step);
+    const id = api.OpenModel(data, { COORDINATE_TO_ORIGIN: false });
+    try {
+      expect(listStoreys(api, id, IDENTITY4)).toEqual([{ name: "Level 1", elevationMm: 0 }]);
+      const { plan, frame } = cutIfcPlan(api, id, {
+        id: "standard", file: "standard.ifc", bytes: data, discipline: "architecture",
+        ifcToHostMetres: IDENTITY4, storeyName: "Level 1", cutAboveLevelMm: 4 * FT, display: FIRST_PARTY_LINKED_DISPLAY,
+      });
+      expect(frame.derivation).toMatchObject({ samples: 1, originChecks: 1, originsContained: 1 });
+      expect(extent(layer(plan, "cut:IFCWALLSTANDARDCASE"))).toEqual({
+        minX: 0, maxX: 20 * FT, minY: 0, maxY: expect.closeTo(0.5 * FT, 0),
+      });
+    } finally {
+      api.CloseModel(id);
+    }
   });
 
   it("uses a directly placed filling to verify a clipped wall without a calibration object", () => {
@@ -338,8 +366,8 @@ describe("IFC -> plan background", () => {
   });
 
   it("a vertical section cuts the wall to its true thickness and height, in the section's frame", () => {
-    // Cut across the wall at x = 10 ft, from 5 ft south to 5 ft north, looking west.
-    for (const direction of [1, -1] as const) {
+    // Cut across the wall at x = 10 ft, from 5 ft south to 5 ft north. Looking west (1) south is at the left. Looking east (-1) north is.
+    for (const [direction, from, to] of [[1, 5, 5.5], [-1, 4.5, 5]] as const) {
       const { plan, stats } = cutIfcSection(api, modelId, {
         id: "t",
         file: "feet-wall.ifc",
@@ -350,9 +378,9 @@ describe("IFC -> plan background", () => {
       });
       expect(stats.cut).toBe(1);
       const wall = extent(layer(plan, "cut:IFCWALL"));
-      // u = distance along the cut from its start: the wall's 6" (y = 0..0.5 ft) sits 5 ft along; v = elevation 0..10 ft.
-      expect(wall.minX).toBeCloseTo(5 * FT, 0);
-      expect(wall.maxX).toBeCloseTo(5.5 * FT, 0);
+      // u = distance along the cut from the end at the viewer's left to the wall's 6" (y = 0..0.5 ft). v = elevation 0..10 ft.
+      expect(wall.minX).toBeCloseTo(from * FT, 0);
+      expect(wall.maxX).toBeCloseTo(to * FT, 0);
       expect(wall.minY).toBeCloseTo(0, 0);
       expect(wall.maxY).toBeCloseTo(10 * FT, 0);
     }

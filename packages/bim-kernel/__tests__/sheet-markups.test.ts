@@ -7,6 +7,8 @@ import {
   DEFAULT_SETTINGS,
   SHEET_MARKUPS_FEATURE,
   buildSheetSceneFor,
+  commandRequestSchema,
+  commandSchema,
   documentIndex,
   executeCommand,
   gatedRecordFeatures,
@@ -16,6 +18,7 @@ import {
   MARKUP_LABEL_FRAME_MM,
   markupBounds,
   markupLabel,
+  markupToPrimitives,
   markupViewportContext,
   sceneToSvg,
   withUpgradePolicy,
@@ -24,6 +27,8 @@ import {
   type ModelState,
   type Revision,
 } from "../src/index";
+import { sharePartitionIndex } from "../src/partition";
+import { draftElements, freezeElements } from "../src/store";
 import { textWidth } from "../src/annotation/text-layout";
 
 function run(model: ModelState, cmd: Command): ModelState {
@@ -44,6 +49,70 @@ function modelWithSheet(): ModelState {
 }
 
 describe("sheet review markups", () => {
+  it("validates the raw command, batch and envelope before a filter can be lost", () => {
+    const base = { type: "clear_sheet_markups", sheetId: "sheet-m101" } as const;
+    const request = { idempotencyKey: "review-clear", baseRevision: 0, actor: { kind: "agent", id: "agent:review", name: "Tester" }, cites: ["test"], clientSessionId: "reviewer" };
+    const getter = jest.fn(() => ["resolved"]);
+    for (const wrong of [
+      { ...base, status: "open" }, { ...base, statuses: ["unsupported"] }, { ...base, statuses: [] },
+      { ...base, statuses: null }, { ...base, statuses: undefined },
+      Object.defineProperty({ ...base }, "status", { value: "resolved" }),
+      Object.defineProperty({ ...base }, "statuses", { get: getter, enumerable: true }),
+    ]) {
+      expect(commandSchema.safeParse(wrong).success).toBe(false);
+      expect(commandSchema.safeParse({ type: "batch_edits", commands: [wrong] }).success).toBe(false);
+      expect(commandRequestSchema.safeParse({ ...request, command: wrong }).success).toBe(false);
+    }
+    expect(getter).not.toHaveBeenCalled();
+    for (const command of [base, { ...base, statuses: ["open", "addressed"] }]) {
+      expect(commandRequestSchema.parse({ ...request, command })).toEqual({ ...request, command });
+    }
+  });
+
+  it("refuses malformed filters supplied to the typed execution API", () => {
+    const model = run(modelWithSheet(), {
+      type: "add_sheet_markup", itemId: "keep", sheetId: "sheet-m101", points: [{ x: 80, y: 20 }], markup: { status: "open" },
+    });
+    const base = { type: "clear_sheet_markups", sheetId: "sheet-m101" } as const;
+    const both = run(model, {
+      type: "add_sheet_markup", itemId: "done", sheetId: "sheet-m101", points: [{ x: 90, y: 20 }], markup: { status: "resolved" },
+    });
+    const getter = jest.fn(() => ["resolved"]);
+    for (const invalid of [
+      { ...base, status: "resolved" }, { ...base, statuses: undefined },
+      Object.defineProperty({ ...base }, "status", { value: "resolved" }),
+      Object.defineProperty({ ...base }, "statuses", { get: getter, enumerable: true }),
+      { ...base, [Symbol("statuses")]: ["resolved"] },
+    ]) {
+      const result = withUpgradePolicy((f) => f === SHEET_MARKUPS_FEATURE, () => executeCommand(both, invalid));
+      expect(result).toMatchObject({ ok: false, error: { code: "invalid_value" } });
+      expect(both.elements.keep).toMatchObject({ markup: { status: "open" } });
+      expect(both.elements.done).toMatchObject({ markup: { status: "resolved" } });
+      for (const id of ["keep", "done"]) expect(both.elements[id]).not.toHaveProperty("deleted", true);
+    }
+    expect(getter).not.toHaveBeenCalled();
+  });
+
+  it("indexes a redone stroke once after undo removes its record", () => {
+    const drawn = run(modelWithSheet(), {
+      type: "add_sheet_markup", itemId: "stroke", sheetId: "sheet-m101",
+      points: [{ x: 10, y: 10 }, { x: 90, y: 20 }],
+      markup: { tool: "marker", color: "#dc2626", widthMm: 1.8, status: "open" },
+    });
+    const ids = (m: ModelState) => (documentIndex(m).markupsBySheet.get("sheet-m101") ?? []).map(item => item.id);
+    expect(ids(drawn)).toEqual(["stroke"]);
+    const undo = draftElements(drawn.elements);
+    delete undo.stroke;
+    const removed = { ...drawn, elements: freezeElements(undo) };
+    sharePartitionIndex(drawn.elements, removed.elements, ["stroke"]);
+    expect(ids(removed)).toEqual([]);
+    const redo = draftElements(removed.elements);
+    redo.stroke = drawn.elements.stroke!;
+    const restored = { ...removed, elements: freezeElements(redo) };
+    sharePartitionIndex(removed.elements, restored.elements, ["stroke"]);
+    expect(ids(restored)).toEqual(["stroke"]);
+  });
+
   it("wraps wide PNG glyphs inside the mask and keeps edge labels off their own ink", () => {
     const paper = { x: 210, y: 297 };
     let m = modelWithSheet();
@@ -242,6 +311,73 @@ describe("sheet review markups", () => {
     expect(gated.ok).toBe(false);
     expect(SHEET_MARKUPS_FEATURE).toBe("documents:sheet_markups");
     expect(gatedRecordFeatures()).toContain(SHEET_MARKUPS_FEATURE);
+  });
+
+  it.each([
+    { widthMm: 1.6, radius: 3.25 },
+    { widthMm: 2.4, radius: 3.36 },
+    { widthMm: 30, radius: 18 },
+  ])("bounds a $widthMm mm addressed mark by its painted highlight at a viewport edge", ({ widthMm, radius }) => {
+    const m = modelWithSheet();
+    const viewport = m.elements["vp-1"];
+    if (viewport?.kind !== "viewport") throw new Error("Missing test viewport");
+    const edge = viewport.center.x + viewport.size.x / 2;
+    const drawn = run(m, {
+      type: "add_sheet_markup", itemId: "pin", sheetId: "sheet-m101",
+      points: [{ x: edge + radius - 0.1, y: viewport.center.y }],
+      markup: { tool: "marker", color: "#dc2626", widthMm, status: "addressed", markupKind: "comment" },
+    });
+    const pin = documentIndex(drawn).markupsBySheet.get("sheet-m101")![0]!;
+    const { x, y } = pin.points[0]!;
+    expect(markupToPrimitives(pin)[0]).toMatchObject({ kind: "stroke", widthMm: radius * 2 });
+    expect(markupBounds(pin)).toEqual({ min: { x: x - radius, y: y - radius }, max: { x: x + radius, y: y + radius } });
+    expect(markupViewportContext(drawn, "sheet-m101", pin)).toHaveLength(1);
+    const outside = { ...pin, points: [{ x: edge + radius + 0.1, y }] };
+    expect(markupViewportContext(drawn, "sheet-m101", outside)).toHaveLength(0);
+  });
+
+  // A 100 x 100 mm window on paper, from (250, 200) to (350, 300).
+  function squarePlan() {
+    return run(modelWithSheet(), { type: "set_view_crop", viewId: "view-plan", keepViewportCenter: true,
+      crop: { min: { x: 0, y: 0 }, max: { x: 4800, y: 4800 } } });
+  }
+
+  it("tests ink at the corner, including a crossing with both ends outside and a round cap", () => {
+    const m = squarePlan();
+    const hits = (...points: { x: number; y: number }[]) => markupViewportContext(m, "sheet-m101", { points });
+    expect(hits({ x: 220, y: 210 }, { x: 260, y: 170 })).toEqual([]);
+    expect(hits({ x: 249.1, y: 199.1 })).toEqual([]);
+    expect(hits({ x: 249.5, y: 199.5 })).toHaveLength(1);
+    expect(hits({ x: 240, y: 250 }, { x: 360, y: 250 })[0]?.modelPointsMm)
+      .toEqual([{ x: -480, y: 2400 }, { x: 5280, y: 2400 }]);
+  });
+
+  it("distinguishes a rounded bend from a sharp corner and counts the closing edge", () => {
+    const m = squarePlan();
+    const points = [{ x: 200, y: 205 }, { x: 255, y: 205 }, { x: 255, y: 140 }];
+    expect(markupViewportContext(m, "sheet-m101", { points })).toEqual([]);
+    const markup = { tool: "marker", status: "open", color: "#dc2626", widthMm: 1.6, smartShape: "rect" } as const;
+    expect(markupViewportContext(m, "sheet-m101", { points, markup })).toHaveLength(1);
+    const around = [{ x: 240, y: 250 }, { x: 240, y: 180 }, { x: 360, y: 180 }, { x: 360, y: 250 }];
+    expect(markupViewportContext(m, "sheet-m101", { points: around, markup: { ...markup, smartShape: "line" } })).toEqual([]);
+    expect(markupViewportContext(m, "sheet-m101", { points: around, markup })).toHaveLength(1);
+  });
+
+  it("excludes the empty corners around a true-north plan", () => {
+    const turned = run(run(squarePlan(), { type: "set_true_north", angleDeg: 45 }),
+      { type: "set_view_properties", viewId: "view-plan", props: { orientation: "true_north" } });
+    expect(markupViewportContext(turned, "sheet-m101", { points: [{ x: 255, y: 205 }] })).toEqual([]);
+    expect(markupViewportContext(turned, "sheet-m101", { points: [{ x: 300, y: 250 }] })[0]?.modelPointsMm)
+      .toEqual([{ x: 2400, y: 2400 }]);
+  });
+
+  it("excludes a notch in a polygon crop and includes its edge", () => {
+    const m = run(squarePlan(), { type: "set_view_crop", viewId: "view-plan", cropPolygon: [
+      { x: 0, y: 0 }, { x: 4800, y: 0 }, { x: 4800, y: 2400 },
+      { x: 2400, y: 2400 }, { x: 2400, y: 4800 }, { x: 0, y: 4800 },
+    ] });
+    expect(markupViewportContext(m, "sheet-m101", { points: [{ x: 325, y: 225 }] })).toEqual([]);
+    expect(markupViewportContext(m, "sheet-m101", { points: [{ x: 325, y: 249.5 }] })).toHaveLength(1);
   });
 
   it("maps sheet paper markups to overlapping viewport model coordinates", () => {

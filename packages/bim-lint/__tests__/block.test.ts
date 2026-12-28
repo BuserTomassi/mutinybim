@@ -51,6 +51,20 @@ describe("lint block", () => {
     expect(dropped.new.filter((f) => f.sev === "error")).toEqual([]);
   });
 
+  it("omits linked hosts and neighbours from edit feedback when linked checks are off", () => {
+    const m = new Model();
+    const before = m.head;
+    const changedIds = m.placeRtu("rtu-1", { x: 40 * FT, y: 20 * FT });
+    const engine = new LintEngine();
+    engine.build(before, [linkedBuilding()]);
+    const block = lintEdit(engine, {
+      before, after: m.head, changedIds, options: { config: config({ include_linked: false }) }, budgetMs: Infinity,
+    });
+    expect(block.status).toBe("ok");
+    expect(block.near).toMatchObject({ level: "ROOF", host: null, room: null, within: [] });
+    expect(engine.near(changedIds, 10 * FT).host).toBe('linked ROOF top 24\'-6"');
+  });
+
   it("stays under 2 KB and 8 findings, saying it was truncated", () => {
     const m = new Model();
     const engine = new LintEngine();
@@ -79,6 +93,10 @@ describe("lint block", () => {
     const changed = m.duct("sa", SUPPLY, [[0, 10], [45, 10]], 9);
     const block = lintEdit(engine, { before, after: m.head, changedIds: changed, options: { config: config() }, budgetMs: -1 });
     expect(block.status).toBe("deferred");
+    expect(block.reason).toContain(`checks.clashes(ctx, { ruleset: "${config().ruleset}" })`);
+    expect(block.reason).toContain("reads: { all: true }");
+    expect(block.reason?.length).toBeLessThanOrEqual(160);
+    expect(block.reason).not.toContain("bim_lint_check");
     expect(block.reason).toMatch(/budget/);
     expect(engine.revision).toBe(m.head.revision);
   });

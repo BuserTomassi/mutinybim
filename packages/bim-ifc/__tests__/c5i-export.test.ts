@@ -16,10 +16,12 @@ import {
   builtinRegistryBuilder,
   isIfcOrganizationPset,
   type BimElement,
+  type Space,
   firstPartyServiceRegistry,
 } from "@permitzip/bim-kernel";
 import {
   danglingReferences,
+  decodeStepString,
   entityCounts,
   exportIfc,
   ifcEntityName,
@@ -212,6 +214,22 @@ describe("the file", () => {
     expect(agg?.args[5]).toEqual({ kind: "list", items: [{ kind: "ref", id: room?.id }] });
   });
 
+  it("writes why an entered number of people stands beside the number, and nothing more when no reason is recorded", () => {
+    const ours = (occupantsBasis?: Space["occupantsBasis"]) => {
+      const model = syntheticModel();
+      const kitchen = model.elements["sp-101"];
+      if (kitchen?.kind !== "space") throw new Error("no kitchen space");
+      const elements = { ...model.elements, [kitchen.id]: { ...kitchen, ...(occupantsBasis ? { occupantsBasis } : {}) } };
+      const res = exportIfc(opts({ model: { ...model, elements } }));
+      return { text: res.text, names: ofType(readStep(res.text), "IFCPROPERTYSINGLEVALUE").flatMap((p) => (p.args[0]?.kind === "string" && p.args[0].value.startsWith("Occupancy") ? [p.args[0].value] : [])).sort() };
+    };
+    expect(ours().names).toEqual(["OccupancyNumber"]);
+    const justified = ours({ source: "fixed_seats", justification: "Six work stations", approval: { status: "approved", by: "Code official", date: "2026-03-02" } });
+    expect(justified.names).toEqual(["OccupancyApproval", "OccupancyBasis", "OccupancyJustification", "OccupancyNumber"]);
+    expect(justified.text).toContain("Six work stations");
+    expect(justified.text).toContain("Approved by Code official 2026-03-02");
+  });
+
   it("puts parameters in their IFC homes and never under a reserved name of our own", () => {
     const type = ofType(file, "IFCUNITARYEQUIPMENTTYPE")[0];
     const sets = type?.args[5];
@@ -346,6 +364,8 @@ describe("typicals", () => {
     expect(assemblies.map((a) => (a.args[7]?.kind === "string" ? a.args[7].value : "")).sort()).toEqual(["001", "002", "003"]);
     expect(ofType(file, "IFCELEMENTASSEMBLYTYPE")).toHaveLength(1);
     expect(r.report.counts.assemblies).toBe(3);
+    expect(r.report.byEntity.IfcElementAssembly).toBe(assemblies.length);
+    expect(r.report.counts.elements).toBe(exportIfc(opts()).report.counts.elements + 1);
     const wall = ofType(file, "IFCWALL").find((w) => r.report.globalIds["wall-unit"] === (w.args[0]?.kind === "string" ? w.args[0].value : ""));
     const original = assemblies.find((a) => a.args[7]?.kind === "string" && a.args[7].value === "001");
     const agg = ofType(file, "IFCRELAGGREGATES").find((x) => x.args[4]?.kind === "ref" && x.args[4].id === original?.id);
@@ -359,11 +379,18 @@ describe("typicals", () => {
 describe("STEP text", () => {
   it("escapes apostrophes, backslashes and every character outside printable ASCII", () => {
     expect(stepString("Acme's \\ duct")).toBe("'Acme''s \\\\ duct'");
-    expect(stepString("Café ½ 😀")).toBe("'Caf\\X2\\00E9\\X0\\ \\X2\\00BD\\X0\\ \\X2\\D83DDE00\\X0\\'");
+    expect(stepString("Café ½ 😀")).toBe("'Caf\\X2\\00E9\\X0\\ \\X2\\00BD\\X0\\ \\X4\\0001F600\\X0\\'");
     const file = readStep(exportIfc(opts()).text);
     const manufacturer = ofType(file, "IFCPROPERTYSINGLEVALUE").find((p) => p.args[0]?.kind === "string" && p.args[0].value === "Manufacturer");
     expect(manufacturer?.args[2]).toEqual({ kind: "typed", type: "IFCLABEL", value: { kind: "string", value: 'Acme\'s "Air" Co.' } });
     expect(named(file, "IFCWALLTYPE", 'Partition 4 1/2"')).toBeDefined();
+  });
+
+  it("round-trips adjacent BMP and supplementary characters alongside STEP escapes", () => {
+    const mixed = "Café🏢🚪東京\\X4\\0001F600\\X0\\'Δ\t";
+    const literal = stepString(mixed);
+    expect(literal).toMatch(/^[ -~]+$/);
+    expect(decodeStepString(literal.slice(1, -1))).toBe(mixed);
   });
 
   it("writes reals with a decimal point and no negative zero", () => {

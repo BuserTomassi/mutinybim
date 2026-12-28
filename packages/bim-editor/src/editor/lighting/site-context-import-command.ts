@@ -1,5 +1,6 @@
 import {
   canonicalJson,
+  demSurfaceProperties,
   ingestDemGridToLocalPoints,
   isFetchedSiteMassingId,
   mergeSiteMassing,
@@ -60,11 +61,11 @@ export function siteContextImportCommand(model: ModelState, payload: SiteContext
     commands.push({
       type: 'civil.build_grading_surface',
       id: 'dem-existing-ground',
-      name: 'Existing Ground (DEM)',
+      ...demSurfaceProperties(payload.demGrid),
       role: 'existing',
       featureLineIds: [],
       spotPoints: points.map(({ id, xMm, yMm, elevationMm }) => ({ id, xMm, yMm, elevationMm })),
-    } as unknown as SiteImport['commands'][number])
+    })
   }
   if (!commands.length) throw new Error('No site changes to apply.')
   // The coordinates are already projected. A rebase could retain another editor’s new origin.

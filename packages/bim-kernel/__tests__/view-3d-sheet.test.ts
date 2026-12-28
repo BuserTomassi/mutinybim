@@ -12,8 +12,10 @@ import {
   commandSchema,
   executeCommand,
   frameForViewport,
+  firstSegmentGap3,
   isKind,
   planCommit,
+  withUpgradePolicy,
   type CropBox3d,
   type ModelState,
   type Primitive,
@@ -22,7 +24,7 @@ import {
 import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { cameraProjector, clipPolygon3, clipSegment3, projectSolidInBox } from "../src/drawing/view3d-drawing";
 import { elementSolid } from "../src/drawing/solids";
-import { FaceIndex, cellFor, splitHidden } from "../src/drawing/projection";
+import { FaceIndex, atDrawingScale, projectSolid, splitHidden } from "../src/drawing/projection";
 import { boxKeepPlanes } from "../src/view3d";
 
 type RawCommand = { readonly type: string } & Record<string, unknown>;
@@ -70,11 +72,49 @@ function place(m: ModelState, viewCmd: RawCommand): ModelState {
 
 describe("3D clipping primitives", () => {
   const planes = boxKeepPlanes(box({ x: 0, y: 0, z: 0 }, { x: 1000, y: 1000, z: 1000 }));
+  test("fine close-ups retain small hardware edges through projection, clipping and hidden-line removal", () => {
+    const ring = (z: number) => [0, 1, 2, 3].map(i => ({ x: i === 1 || i === 2 ? 1 : 0, y: i >= 2 ? 1 : 0, z }));
+    const solid = {
+      owner: "fastener", category: null, role: "equipment" as const,
+      pieces: [{ r0: ring(0), r1: ring(1), edge0: true, edge1: true, smooth: false }],
+    };
+    const camera = cameraProjector(TOP);
+    const fine = atDrawingScale(camera, 1, "fine");
+    expect(projectSolid(solid, fine).edges.length).toBeGreaterThanOrEqual(4);
+    const clipped = projectSolidInBox(solid, fine, planes);
+    expect(clipped.edges.length).toBeGreaterThanOrEqual(4);
+    const index = new FaceIndex();
+    for (const face of clipped.faces) index.add(face);
+    const shown = clipped.edges.filter(e => splitHidden(e.a, e.b, index, undefined, undefined, fine.minEdgeMm).visible.length);
+    expect(shown.length).toBeGreaterThanOrEqual(4);
+    for (const ordinary of [atDrawingScale(camera, 1, "medium"), atDrawingScale(camera, 48, "fine")]) {
+      expect(projectSolid(solid, ordinary).edges).toHaveLength(0);
+      expect(projectSolidInBox(solid, ordinary, planes).edges).toHaveLength(0);
+    }
+  });
   test("a segment through the box keeps only its inside part", () => {
     const c = clipSegment3({ x: -500, y: 500, z: 500 }, { x: 1500, y: 500, z: 500 }, planes);
     expect(c?.[0].x).toBeCloseTo(0, 6);
     expect(c?.[1].x).toBeCloseTo(1000, 6);
     expect(clipSegment3({ x: -500, y: 500, z: 2000 }, { x: 1500, y: 500, z: 2000 }, planes)).toBeNull();
+  });
+  test("segment coverage combines nested, touching and sloped cells in either order", () => {
+    const a = { x: 0, y: 0, z: 0 }, b = { x: 1000, y: 0, z: 0 };
+    const left = [{ normal: { x: -1, y: 0, z: 1 }, constant: 495 }];
+    const right = [{ normal: { x: 1, y: 0, z: 0 }, constant: -505 }];
+    const middle = [{ normal: { x: 1, y: 0, z: 0 }, constant: -495 }, { normal: { x: -1, y: 0, z: 0 }, constant: 505 }];
+    const nested = [{ normal: { x: -1, y: 0, z: 0 }, constant: 100 }];
+    expect(firstSegmentGap3(a, b, [right, left, nested])).toEqual({ x: 500, y: 0, z: 0 });
+    expect(firstSegmentGap3(b, a, [left, right])).toEqual({ x: 500, y: 0, z: 0 });
+    expect(firstSegmentGap3(a, b, [right, nested, middle, left])).toBeNull();
+    expect(firstSegmentGap3(a, b, [left])?.x).toBeCloseTo(747.5);
+    expect(firstSegmentGap3(a, b, [right])?.x).toBeCloseTo(252.5);
+    expect(firstSegmentGap3(a, { ...b, z: 100 }, [left, right])).toBeNull();
+  });
+  test("a near-parallel edge within crop tolerance cannot project past its endpoints", () => {
+    const kept = { x: -0.9e-6, y: 500, z: 500 };
+    const poly = clipPolygon3([kept, { x: -1.1e-6, y: 600, z: 500 }, { x: -1.1e-6, y: 500, z: 600 }], planes);
+    expect(poly).toEqual([kept]);
   });
   test("a polygon is cut back to the box", () => {
     const poly = clipPolygon3([{ x: -500, y: -500, z: 500 }, { x: 1500, y: -500, z: 500 }, { x: 1500, y: 1500, z: 500 }, { x: -500, y: 1500, z: 500 }], planes);
@@ -97,9 +137,7 @@ describe("hidden lines from a 3D camera take the shortcuts only where they are e
       .map((sol) => projectSolidInBox(sol, cameraProjector(sw), planes));
     const faces = projected.flatMap((x) => x.faces);
     expect(faces.length).toBeGreaterThan(10);
-    const us = faces.flatMap((f) => f.poly.map((q) => q.u));
-    const vs = faces.flatMap((f) => f.poly.map((q) => q.v));
-    const index = new FaceIndex(cellFor(Math.min(...us), Math.min(...vs), Math.max(...us), Math.max(...vs)));
+    const index = new FaceIndex();
     for (const f of faces) index.add(f);
     let back = 0;
     let front = 0;
@@ -121,6 +159,24 @@ describe("hidden lines from a 3D camera take the shortcuts only where they are e
 });
 
 describe("3D views on sheets", () => {
+  test("the saved view prints its own framing in ink and respects an explicit category override", () => {
+    // Clip below the demo duct so every projected edge belongs to the beam.
+    const beam = withUpgradePolicy(() => true, () => commit(base(), { type: "create_element", elementId: "test-beam", kind: "beam", levelId: "lvl-1",
+      classId: "struct.beam_steel", size: { widthMm: 200, depthMm: 400 }, baseOffsetMm: 1200,
+      placement: { kind: "line", start: { x: 1000, y: 0 }, end: { x: 5000, y: 0 } } }));
+    const saved = place(beam, { type: "create_3d_view", viewId: "v-3d", name: "Framing", camera: TOP,
+      cropBox: box({ x: 0, y: -1000, z: 0 }, { x: 6000, y: 1000, z: 1600 }) });
+    const tones = (props: object) => {
+      const model = withUpgradePolicy(() => true, () => commit(saved, { type: "set_view_properties", viewId: "v-3d", props }));
+      return new Set(viewLines(model).map(line => line.tone ?? "ink"));
+    };
+    expect(new Set(viewLines(saved).map(line => line.tone))).toEqual(new Set(["halftone"]));
+    expect(tones({ discipline: "structure" })).toEqual(new Set(["ink"]));
+    expect(tones({ discipline: "mechanical" })).toEqual(new Set(["halftone"]));
+    expect(tones({ discipline: "structure", categoryOverrides: { structure: { halftone: true } } })).toEqual(new Set(["halftone"]));
+    expect(tones({ discipline: "mechanical", categoryOverrides: { structure: { halftone: false } } })).toEqual(new Set(["ink"]));
+  });
+
   test("the box's heights crop on the sheet: a box below the duct prints nothing of it", () => {
     const around = place(base(), { type: "create_3d_view", viewId: "v-3d", name: "Trunk", camera: TOP, cropBox: box({ x: -5 * FT, y: -5 * FT, z: 0 }, { x: 45 * FT, y: 5 * FT, z: 14 * FT }) });
     expect(viewLines(around).length).toBeGreaterThan(0);

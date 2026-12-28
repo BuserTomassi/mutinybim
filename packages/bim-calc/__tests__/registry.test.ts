@@ -60,7 +60,7 @@ describe("inputs", () => {
 
   it("an unknown calc lists what exists", () => {
     const r = registry.run({ calc: "nec.arc_flash", inputs: {} });
-    expect(!r.ok && r.reason).toMatch(/^No calc "nec\.arc_flash"\. Available: civil\.detention_routing, civil\.earthwork_balance, civil\.esc_quantities, civil\.fire_flow, civil\.hec22_hgl, civil\.inlet_capacity, civil\.landscape_compliance, civil\.manning_full_capacity, civil\.pressure_hydraulics, civil\.rational_runoff, civil\.sanitary_hydraulics, civil\.site_statistics, civil\.surface_cut_fill, civil\.swept_path, civil\.time_of_concentration, civil\.utility_demand, electrical\.photometrics_egress/);
+    expect(!r.ok && r.reason).toMatch(/^No calc "nec\.arc_flash"\. Available: civil\.design_storm, civil\.detention_routing, civil\.earthwork_balance, civil\.esc_quantities, civil\.fire_flow, civil\.hec22_hgl, civil\.inlet_capacity, civil\.landscape_compliance, civil\.manning_full_capacity, civil\.pressure_hydraulics, civil\.rational_runoff, civil\.sanitary_hydraulics, civil\.site_statistics, civil\.surface_cut_fill, civil\.swept_path, civil\.time_of_concentration, civil\.utility_demand, electrical\.photometrics_egress/);
   });
 
   it("model calcs refuse without a model", () => {
@@ -99,8 +99,9 @@ describe("determinism and versioning", () => {
 describe("the catalogue", () => {
   const list = registry.list();
 
-  it("lists electrical, mechanical and plumbing calcs with a version, a JSON schema and an example", () => {
+  it("lists all first-party calcs with a version, a JSON schema and an example", () => {
     expect(list.map((c) => c.id)).toEqual([
+      "civil.design_storm",
       "civil.detention_routing",
       "civil.earthwork_balance",
       "civil.esc_quantities",
@@ -121,17 +122,30 @@ describe("the catalogue", () => {
       "electrical.photometrics_normal",
       "electrical.photometrics_site",
       "mech.building_envelope_summary",
+      "mech.dryer_exhaust_length",
+      "mech.duct_acoustics",
       "mech.duct_friction",
       "mech.duct_system_pressure",
+      "mech.dwelling_ventilation",
+      "mech.energy_code_check",
+      "mech.fabric_duct_airflow",
+      "mech.fabric_duct_outlets",
+      "mech.heat_pump_electrical",
+      "mech.indoor_air_quality",
+      "mech.load_calculation_report",
       "mech.makeup_air_heat",
       "mech.pressurization",
       "mech.psychrometric_coil",
       "mech.psychrometric_erv",
       "mech.psychrometric_mix",
       "mech.psychrometric_state",
+      "mech.room_crosstalk",
+      "mech.space_heating_load",
       "mech.thermal_design_day_loads",
+      "mech.unit_selection",
       "mech.ventilation_multi_zone",
       "mech.ventilation_outdoor_air",
+      "nec.box_fill",
       "nec.conductor_ampacity",
       "nec.conduit_fill",
       "nec.demand_load",
@@ -147,6 +161,7 @@ describe("the catalogue", () => {
       "plumbing.outfall_audit",
       "plumbing.pipe_system",
       "plumbing.pressure_report",
+      "plumbing.service_demand",
       "plumbing.sewage_pump",
       "plumbing.size_drain",
       "plumbing.size_gas",
@@ -156,30 +171,82 @@ describe("the catalogue", () => {
       "plumbing.water_heater",
       "plumbing.water_meter",
       // Round 14: Structural is first-party.
+      "struct.arm_stress",
+      "struct.cfs_built_up_column",
+      "struct.cfs_connector",
+      "struct.cfs_header",
+      "struct.cfs_member",
+      "struct.cfs_prescriptive",
+      "struct.cfs_select",
+      "struct.cfs_shear_wall",
+      "struct.cfs_spans",
+      "struct.cfs_strap_wall",
+      "struct.cfs_track",
+      "struct.cfs_uplift",
+      "struct.gravity_load_path",
+      "struct.masonry_anchor",
+      "struct.masonry_footing_dowels",
+      "struct.masonry_junction",
+      "struct.masonry_lintel",
+      "struct.masonry_lintel_allowable",
+      "struct.masonry_plain_wall",
+      "struct.masonry_shear_wall",
+      "struct.masonry_shear_wall_allowable",
+      "struct.masonry_wall",
+      "struct.masonry_wall_allowable",
+      "struct.pad_footing_assembly",
       "struct.prestressed_member",
+      "struct.rafter_ties",
       "struct.rc_column",
       "struct.simple_beam",
       "struct.spread_footing",
+      "struct.w_beam_design",
+      "struct.w_beam_strength",
+      "struct.w_beam_strength_model",
       "struct.wall_footing",
+      "struct.wood_anchorage",
+      "struct.wood_beam",
+      // Studs, posts and packs with bending.
+      "struct.wood_beam_column",
+      // Bearing and dowel-type connections.
+      "struct.wood_bearing",
+      "struct.wood_connected_member",
+      "struct.wood_connection",
+      "struct.wood_cut_section",
+      "struct.wood_fastener_group",
+      // Wood floor members, from the floor framing.
+      "struct.wood_floor_member",
+      // Wood header selection and stud compression, from the project's NDS Code of Record.
+      "struct.wood_header_design",
+      // Continuous and overhanging members.
+      "struct.wood_member",
+      // Sawn wood roof members, from the roof framing.
+      "struct.wood_roof_member",
+      "struct.wood_sloped_member",
+      "struct.wood_stud",
+      "struct.wood_truss_analysis",
+      "struct.wood_truss_fabrication",
     ]);
     for (const c of list) {
-      // The version is fingerprinted into every runKey. Simple beam shipped (as a Preview add-on) as "1";
-      // renaming it "1.0.0" would rekey every run anyone recorded, so that one calc keeps its version.
-      // Its next method change takes "2.0.0" (a new key either way). Every other calc, and any new one, is semver.
-      if (c.id === "struct.simple_beam") expect(c.version).toBe("1");
+      // The version is fingerprinted into every runKey. The simple-beam
+      // catalogue path now cross-checks the two reviewed unit blocks.
+      if (c.id === "struct.simple_beam") expect(c.version).toBe("2.3.0");
       else expect(c.version).toMatch(/^\d+\.\d+\.\d+$/);
       expect(c.inputSchema).toEqual(expect.objectContaining({ type: "object" }));
     }
   });
 
-  it("simple beam keeps version \"1\", so a run recorded while Structural was Preview keeps its runKey (round 14)", () => {
+  it("simple beam rekeys results when verification starts cross-checking both unit blocks", () => {
     const info = registry.get("struct.simple_beam")?.info;
     const r = registry.run({ calc: "struct.simple_beam", inputs: info?.example });
     if (!r.ok) throw new Error(r.reason);
     const key = (version: string) => fingerprint({ calc: "struct.simple_beam", version, code: null, criteria: [r.run.criteria.id, r.run.criteria.version, PERMITZIP_DESIGN_CRITERIA.electrical], inputs: r.run.inputs, model: null });
-    expect(r.run.calc.version).toBe("1");
-    expect(r.run.runKey).toBe(key("1"));
-    expect(r.run.runKey).not.toBe(key("1.0.0"));
+    expect(r.run.calc.version).toBe("2.3.0");
+    expect(r.run.runKey).toBe(key("2.3.0"));
+    expect(r.run.runKey).not.toBe(key("2.2.0"));
+    expect(r.run.runKey).not.toBe(key("2.1.0"));
+    expect(r.run.runKey).not.toBe(key("2.0.0"));
+    expect(r.run.runKey).not.toBe(key("1"));
   });
 
   it.each(list.filter((c) => !c.needsModel).map((c) => [c.id] as const))("%s: its own example runs, with no errors, and every value cites its basis", (id) => {
