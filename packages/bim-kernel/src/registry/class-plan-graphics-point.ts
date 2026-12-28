@@ -21,6 +21,15 @@ export interface ClassPlanGraphicsRow {
   readonly classId: string;
   readonly label: string;
   readonly planGraphics: KindPlanGraphicsFace;
+  /**
+   * The record's key: the words a plan states about it, with their leader and box (a beam's size and reactions, a
+   * footing's mark and top elevation). A plan prints it over everything it drew, in full ink, unless the view hides tags
+   * or the record carries a placed tag of its own. Null: the class has no key here, so Tag all may tag the record. An
+   * empty list: the key is stated on another plan, so neither this one nor Tag all labels it again.
+   */
+  readonly planKey?: KindPlanGraphicsFace;
+  /** The discipline whose plans print the key whoever drew the record: a structural plan notes a slab the architect drew. Absent: another discipline's records print no key unless the view asks. */
+  readonly planKeyDiscipline?: string;
   /** Linework added over the record's body in a section (a ground line, a measured depth), whether or not its body reaches the cut. Null adds none. */
   readonly sectionGraphics?: KindSectionGraphicsFace;
   /** Details within a cut body. Painted over the cut fill only where the solid meets the section plane. */
@@ -45,6 +54,7 @@ export function classPlanGraphicsRowProblems(rows: readonly ClassPlanGraphicsRow
     seen.add(row.classId);
     if (row.label.trim().length === 0) out.push(`class plan graphics ${row.classId} has no label`);
     if (row.cutGraphics !== undefined && typeof row.cutGraphics !== "function") out.push(`class plan graphics ${row.classId}: cutGraphics must be a function`);
+    if (row.planKey !== undefined && typeof row.planKey !== "function") out.push(`class plan graphics ${row.classId}: planKey must be a function`);
     if (typeof row.planGraphics !== "function") out.push(`class plan graphics ${row.classId}: planGraphics must be a function`);
   }
   return out;
@@ -117,6 +127,14 @@ export function classPlanGraphicsFace(el: BimElement, elements: Readonly<Record<
 export const classesOnOtherLevels = (): ReadonlySet<string> => activePackSet().memo("kernel.class_plan_graphics#levels", (set) => new Set(set.items(CLASS_PLAN_GRAPHICS_POINT).flatMap((r) => (r.onLevels ? [r.classId] : []))));
 /** The levels a record of `classId` is drawn on besides its own. */
 export const classOnLevels = (classId: string, el: BimElement, elements: Readonly<Record<string, BimElement>>): readonly string[] => activePackSet().memo("kernel.class_plan_graphics#table", tableOf).rows.get(classId)?.onLevels?.(el, elements) ?? [];
+
+/** The key a plan prints for `el` (its class's `planKey`), or null when its class has none here. */
+export function classPlanKeyOf(el: BimElement, ctx: PlanGraphicsContext, registry: Registry): readonly PlanGraphic[] | null {
+  return classGraphicsRowOf(el, ctx.elements, registry)?.planKey?.(el, ctx) ?? null;
+}
+
+/** The discipline whose plans print `el`'s key whoever drew it, or null. */
+export const classPlanKeyDiscipline = (el: BimElement, elements: Readonly<Record<string, BimElement>>, registry: Registry): string | null => classGraphicsRowOf(el, elements, registry)?.planKeyDiscipline ?? null;
 
 /** Plan graphics for `el` from its class's row, or null. */
 export function classPlanGraphicsOf(el: BimElement, ctx: PlanGraphicsContext, registry: Registry): readonly PlanGraphic[] | null {

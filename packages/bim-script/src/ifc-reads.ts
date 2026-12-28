@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { measuredTapDepth, type ModelState, type RunFitting, type RunSegment } from "@permitzip/bim-kernel";
+import { flexLengthMm, flexPoints, measuredTapDepth, type ModelState, type RunFitting, type RunSegment } from "@permitzip/bim-kernel";
 
 /** One fitting on a pipe or duct run, as `ifc.fittings` reads it. */
 export interface IfcRunFitting {
@@ -65,4 +65,39 @@ export function readRunFittings(model: ModelState, run: RunSegment): IfcRunFitti
   };
   const branches = run.branches.flatMap((id) => read(id, "branch")).sort((a, b) => (a.branch?.s ?? 0) - (b.branch?.s ?? 0));
   return { runId: run.id, ifcGlobalId: globalIdOf(run), fittings: [...read(run.links.start?.elementId, "start"), ...branches, ...read(run.links.end?.elementId, "end")] };
+}
+
+/** A flex duct's centreline and joins, as `ifc.flex` reads it: what an IFC export writes as its Axis and a re-import reads back. */
+export interface IfcFlexRead {
+  readonly runId: string;
+  /** Its GlobalId in the file it was imported from; null when it was drawn here. */
+  readonly ifcGlobalId: string | null;
+  readonly diameterMm: number;
+  /** Along its curve, mm. */
+  readonly lengthMm: number;
+  /** Its start, every sample along its curve, its end: mm, z from its level. The export's Axis polyline is these points. */
+  readonly points: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  /** What each end joins (an element and its port), or null when that end is open. */
+  readonly joined: {
+    readonly start: { readonly elementId: string; readonly port: string } | null;
+    readonly end: { readonly elementId: string; readonly port: string } | null;
+  };
+}
+
+/** A flex run as detached script values; null for a rigid run, which has no curve to read. */
+export function readFlex(run: RunSegment): IfcFlexRead | null {
+  if (!run.flex || run.size.shape !== "round") return null;
+  const r = (n: number) => Math.round(n * 1000) / 1000;
+  const link = (end: "start" | "end") => {
+    const l = run.links[end];
+    return l ? { elementId: l.elementId, port: l.port } : null;
+  };
+  return {
+    runId: run.id,
+    ifcGlobalId: globalIdOf(run),
+    diameterMm: run.size.diameter,
+    lengthMm: Math.round(flexLengthMm(run) * 10) / 10,
+    points: flexPoints(run).map((p) => ({ x: r(p.x), y: r(p.y), z: r(p.z) })),
+    joined: { start: link("start"), end: link("end") },
+  };
 }

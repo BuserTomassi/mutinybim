@@ -180,7 +180,7 @@ describe("lumber order", () => {
     expect(r.leftOut.every((l) => l.why === "not_sawn" && l.piece.role !== "rim")).toBe(true);
     expect(r.findings.map((f) => f.code)).toContain("not-sawn");
   });
-  it("orders rafters at their longest length", async () => {
+  it("orders rafters at the stick their sloped ends need", async () => {
     const roof = await runOn(empty, roofExample);
     const set = Object.values(roof.elements).find(isRoofFraming)!;
     const m = await run(roof, (ctx) => { structural.lumberOrder(ctx, { sets: [set.id], kerfIn: 0.125, materials: [{ id: "roof", sizes: ["2x8", "2x12", "6x6"], species: "SPF", grade: "No. 2", stockIn: [96, 144, 192, 240, 480], source: "Test list" }] }); });
@@ -188,7 +188,9 @@ describe("lumber order", () => {
     const members = roofFramingOf(roof.elements, set)!.members;
     expect(r.count).toMatchObject({ framing: members.length, whole: members.length, leftOut: 0 });
     const longest = (role: string, of: readonly { role: string; lengthMm: number }[]) => Math.max(...of.filter((x) => x.role === role).map((x) => x.lengthMm));
-    expect(Math.abs(longest("rafter", r.groups.flatMap((g) => g.pieces)) - longest("rafter", members))).toBeLessThan(1);
+    // Plumb cuts at 6 in 12 on a 7-1/4 in. deep rafter take depth x slope more stick than the member's own length.
+    const more = longest("rafter", r.groups.flatMap((g) => g.pieces)) - longest("rafter", members);
+    expect(Math.abs(more - 7.25 * 25.4 * (6 / 12))).toBeLessThan(2.6);
   });
   it("prints the order, and redraws when the framing changes", () => {
     const s = lumberOrderSheet(room, { subjectId: order } as never);

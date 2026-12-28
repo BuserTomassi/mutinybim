@@ -1,6 +1,6 @@
 import { AttachmentPointType, type MText } from "@node-projects/acad-ts";
-import { boxToPaper, layoutNote, textWidth, type GlyphPiece, type LaidOutLine, type NoteAlign, type ResolvedNote, type TextBlock, type Vec2 } from "@permitzip/bim-kernel";
-import { CAD_LINE_PITCH, CAP_PER_EM, directionOf, maskBehind, mtextWords, paragraphAt } from "./cad-text";
+import { boxToPaper, layoutNote, pieceWords as printedWords, textWidth, type GlyphPiece, type LaidOutLine, type NoteAlign, type ResolvedNote, type TextBlock, type Vec2 } from "@permitzip/bim-kernel";
+import { CAD_LINE_PITCH, CAP_PER_EM, directionOf, maskBehind, mtextPrinted, paragraphAt } from "./cad-text";
 import type { CadDrawing, CadFace } from "./cad-drawing";
 
 /** Room added to a note's width, paper mm, so rounding never wraps a line that just fits. */
@@ -101,7 +101,7 @@ function chunksOf(lines: readonly LaidOutLine[], note: Note | null): Chunk[] {
 const FACE_FLAGS: Readonly<Record<CadFace, string>> = { regular: "b0|i0", bold: "b1|i0", italic: "b0|i1", boldItalic: "b1|i1" };
 
 function pieceWords(piece: GlyphPiece, underlined: boolean, em: number, drawing: CadDrawing): string {
-  let words = mtextWords(piece.text);
+  let words = mtextPrinted(printedWords(piece));
   if (underlined) words = `\\L${words}\\l`;
   const ink = drawing.ink(piece.color);
   // Inline RGB is one number with blue in the high byte.
@@ -124,7 +124,7 @@ function paragraphWords(paragraph: Paragraph, em: number, align: NoteAlign, draw
   for (const line of paragraph.lines) {
     for (const piece of line.pieces) {
       // The bar stops at the last word, and the space a line wraps at runs past it.
-      const end = piece.x + textWidth(piece.face, piece.text.trimEnd(), piece.em);
+      const end = piece.x + textWidth(piece.face, printedWords(piece).trimEnd(), piece.em);
       const underlined = line.underlines.some((u) => u.x0 <= piece.x + 0.01 && u.x1 > piece.x + 0.01 && u.x1 >= end - 0.05);
       words += pieceWords(piece, underlined, em, drawing) + (piece.marker ? "\t" : "");
     }

@@ -15,6 +15,7 @@ import {
 import { withDefaultModelStatePacks, withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { arrivalReadIssue, previousArrivalReaders } from "./stair-reads";
 export type { DecisionReview } from "@permitzip/bim-lint";
+import { clashDelta, type ClashDelta } from "./merge-clash-comparison";
 import { layerThicknessRule } from "@permitzip/bim-pack-architecture";
 import { clashComparisonKey, DUPLICATE_PIPE_RULE, NEARBY_FAMILY_RULE, prepareClashDecision, type DecisionReview, type Steps, ALL_RULES, findingId, finish, stepsWithin, findingOnLevel, LintEngine, ruleNotChecked, activeLintRules, ruleOverrideProblems, type RuleParamValue, effectiveLintConfig, inspectLintRules, linkedIndexesFromSources, notCheckedWords, planRuleSettings, readLintConfig, RULESETS, constructabilityOptionsProblem, constructabilityReview, type ConstructabilityCategory, type ConstructabilityOptions, type ConstructabilityReview, ruleSettingSources, rulesFor, rulesTurnedOff, type RuleDef, type RuleTurnedOff, type Finding, type LinkedRef, type RuleParamEntry, type RuleSettingPatch, type RuleSettingSource, type Ruleset, type Severity } from "@permitzip/bim-lint";
 import {
@@ -24,6 +25,8 @@ import {
   ROUTING_ZONE_KINDS,
   buildHistoryGraph,
   changesBetween,
+  draftElements,
+  freezeElements,
   collapseHistoryRows,
   compareRegisters,
   type CompareRegistersSpec,
@@ -77,8 +80,17 @@ import { touchedScopeOf, touchedScopeWarning } from "./touched-scope";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import type { Point3Spec } from "./kit-documents";
 import type { ScriptContext } from "./context";
+import { assemblyFireEvidence } from "./kit-fire-evidence";
+export type { AssemblyFireEvidenceInput, AssemblyFireEvidenceReport, AssemblyFireEvidenceSpec } from "./kit-fire-evidence";
 import { assertKnownOptions, knownOptionKeys, nearestOf } from "./option-keys";
-import { move, uses } from "./kit-move";
+import { routedTension } from "./kit-routed-tension";
+export type { RoutedTensionFixture } from "@permitzip/bim-moves";
+import { articulatedYard, heldTrack, loadedHandover, drivenMotion, move, uses, scissorLift, momentBalance } from "./kit-move";
+export type { ArticulatedYardCheck, HeldTrackCheck, LoadedHandoverCheck, DeclaredGraphCheck } from "./kit-move";
+export type { ArticulatedYardInput, LoadHandoverInput, HeldTrackInput, TierCheck, TierFixture, ScissorLiftInput, ScissorLiftSectionRect, MomentBalanceInput } from "@permitzip/bim-moves";
+import { trailerHitch, type TrailerHitchCheck } from "./kit-trailer-hitch";
+export type { TrailerHitchCheck };
+export type { TrailerHitchInput } from "@permitzip/bim-moves";
 import { ScriptReadError, sliceAsModel, sliceHoldsAll, unreadLinksWords, type ModelSlice } from "./slice";
 import { ScriptBuildError, comparingResults, onCompleteWorking, onUneditedInput, onWorking, onWorkingWithTouched, reportKeys, sliceOf } from "./working";
 import { floorFinishCoverage } from "./floor-finish-coverage";
@@ -94,10 +106,11 @@ import type { FallHazardReport } from "@permitzip/bim-pack-architecture";
 import { GroupedLintOptionsError, evaluateGroupedLint, type GroupedLintOptions, type GroupedLintReport } from "@permitzip/bim-lint";
 import { partialApplyPlan, type PartialApplyPlanReport, type PartialApplyPlanSpec } from "./kit-partial-apply";
 export type { PartialApplyChange, PartialApplyPlanReport, PartialApplyPlanSpec } from "./kit-partial-apply";
-import { RISK_BUCKETS, RISK_SOURCES, evaluateRiskReport, openQuestionsOf, type RiskFindingInput, type RiskReport, type RiskReportOptions, type RiskSource } from "./risk-report";
+import { RISK_BUCKETS, RISK_SOURCES, evaluateRiskReport, openQuestionsOf, type RiskChangeInput, type RiskFindingInput, type RiskReport, type RiskReportOptions, type RiskSource } from "./risk-report";
+import type { VersionDelta } from "./kit-cost";
 export type { GroupedLintOptions, GroupedLintReport, LintFindingGroup, LintFindingPage, LintFindingPageCursor, LintFindingPageRequest, LintFindingRow, LintFindingSample, LintRuleCheck } from "@permitzip/bim-lint";
 export { evaluateRiskReport, RISK_SOURCES } from "./risk-report";
-export type { RiskBucket, RiskBucketKind, RiskLocatedBy, RiskReport, RiskSource } from "./risk-report";
+export type { RiskBucket, RiskBucketKind, RiskChangeInput, RiskChanges, RiskLocatedBy, RiskReport, RiskSource } from "./risk-report";
 export { CONSTRUCTABILITY_CATEGORIES, CONSTRUCTABILITY_CATEGORY_WORDS } from "@permitzip/bim-lint";
 export type { ConstructabilityCategory, ConstructabilityFinding, ConstructabilityLevelRow, ConstructabilityNotChecked, ConstructabilityReview, ConstructabilityRuleRow } from "@permitzip/bim-lint";
 
@@ -1069,24 +1082,8 @@ function* reportSteps(
   const hiddenBefore = trackSeverity ? new Set<string>() : undefined;
   const original = yield* scopedClashSteps(before, options, scoped, input, linkedSources, beforeUnavailable, hiddenBefore);
   yield;
-  // Losing coverage can make a finding disappear without fixing it. Ignore unrelated idle rules.
-  const coverageGap = (state: ModelState, skipped: readonly RuleNotRun[], other: readonly Finding[], side: string, hidden?: ReadonlySet<string>) => {
-    if (hidden?.size) {
-      const filtered = other.find(f => hidden.has(clashComparisonKey(f)));
-      if (filtered) return `${filtered.rule} still found the clash, but the severity filter hid it on the ${side} model. Include lower severities to compare.`;
-    }
-    // The availability list only covers enabled rules. Stored settings can differ across the edit.
-    const disabled = clashRulesTurnedOff(state, options);
-    if (!skipped.length && !disabled.length) return;
-    const needed = new Set(options.onlyRules);
-    for (const finding of other) needed.add(finding.rule);
-    const off = disabled.find(({ rule }) => needed.has(rule));
-    if (off) return `${off.rule} did not run on the ${side} model. The ${off.setBy} settings turned it off.`;
-    const missing = skipped.find(({ rule }) => needed.has(rule));
-    return missing ? `${missing.rule} did not run on the ${side} model. ${missing.reason}` : undefined;
-  };
   const failed = notCheckedWords(original) ?? notCheckedWords(all)
-    ?? coverageGap(model, unavailable, original, "edited", hiddenAfter) ?? coverageGap(before, beforeUnavailable, all, "input", hiddenBefore);
+    ?? coverageGap(options, model, unavailable, original, "edited", hiddenAfter) ?? coverageGap(options, before, beforeUnavailable, all, "input", hiddenBefore);
   if (failed) {
     const report = summarize();
     return { ...report, warning: [report.warning, "Could not compare clashes.", failed].filter(Boolean).join(" ") };
@@ -1095,19 +1092,34 @@ function* reportSteps(
   return summarize(compareClashes(original, all, limit, options.offset ?? 0));
 }
 
+// Losing coverage can make a finding disappear without fixing it. Ignore unrelated idle rules.
+function coverageGap(
+  options: RawClashReportOptions, state: ModelState, skipped: readonly RuleNotRun[], other: readonly Finding[],
+  side: string, hidden?: ReadonlySet<string>, required: readonly string[] = [],
+) {
+  if (hidden?.size) {
+    const filtered = other.find(f => hidden.has(clashComparisonKey(f)));
+    if (filtered) return `${filtered.rule} still found the clash, but the severity filter hid it on the ${side} model. Include lower severities to compare.`;
+  }
+  // The availability list only covers enabled rules. Stored settings can differ across the edit.
+  const disabled = clashRulesTurnedOff(state, options);
+  if (!skipped.length && !disabled.length) return;
+  const needed = new Set(options.onlyRules);
+  for (const finding of other) needed.add(finding.rule);
+  const off = disabled.find(({ rule }) => needed.has(rule) || required.includes(rule));
+  if (off) return `${off.rule} did not run on the ${side} model. The ${off.setBy} settings turned it off.`;
+  const missing = skipped.find(({ rule }) => needed.has(rule));
+  return missing ? `${missing.rule} did not run on the ${side} model. ${missing.reason}` : undefined;
+}
+
 /** Match the same subject across a move. Two files can contain the same IFC GlobalId. */
 function compareClashes(before: readonly Finding[], after: readonly Finding[], limit: number, offset: number): NonNullable<ClashReport["changes"]> {
-  const remaining = new Map(before.map(f => [clashComparisonKey(f), f]));
-  const introduced: Finding[] = [];
-  const retained: Finding[] = [];
-  for (const f of after) {
-    (remaining.delete(clashComparisonKey(f)) ? retained : introduced).push(f);
-  }
-  const counts = { introduced: introduced.length, retained: retained.length, resolved: remaining.size };
+  const { introduced, inherited: retained, resolved } = clashDelta(before, after);
+  const counts = { introduced: introduced.length, retained: retained.length, resolved: resolved.length };
   if (!limit) return counts;
   const findings = [];
   let index = 0;
-  for (const [change, rows] of [["introduced", introduced], ["resolved", remaining.values()], ["retained", retained]] as const) {
+  for (const [change, rows] of [["introduced", introduced], ["resolved", resolved], ["retained", retained]] as const) {
     for (const row of rows) {
       if (findings.length >= limit) break;
       if (index++ < offset) continue;
@@ -1115,7 +1127,7 @@ function compareClashes(before: readonly Finding[], after: readonly Finding[], l
     }
   }
   const next = offset + findings.length;
-  return { ...counts, findings, ...(next < after.length + remaining.size ? { next_offset: next } : {}) };
+  return { ...counts, findings, ...(next < after.length + resolved.length ? { next_offset: next } : {}) };
 }
 
 /** The automatic review uses a warm index and the same report shape as a requested check. */
@@ -1259,6 +1271,8 @@ function toRawOptions(spec: ClashReportSpec): RawClashReportOptions {
 export type ElementSnapshotMap = Readonly<Record<string, BimElement | null | undefined>>;
 
 export interface MergeBranchesSpec {
+  /** Compare hard clashes on the current complete working target with the conflict-free element merge. */
+  readonly compareClashes?: boolean | "writes";
   /** Common ancestor element map (or ModelState). */
   readonly base: ModelState | ElementSnapshotMap;
   /** Target side ("ours") element map; defaults to the live working model. */
@@ -1280,9 +1294,75 @@ export interface MergeBranchesSpec {
 }
 
 export interface MergeBranchesReport extends ThreeWayMerge {
+  /** Why a requested comparison or its linked portion could not be completed. */
+  readonly clashComparisonWarning?: string;
+  /** Absent on conflicts or inadequate rule coverage. Incomplete linked geometry withholds only the linked comparison. */
+  readonly clashComparison?: {
+    readonly native: ClashDelta;
+    readonly linked: ClashDelta | null;
+    readonly linkedModelIds: readonly string[];
+    readonly unloadedModelIds: readonly string[];
+    /** Names supplied by the host, distinct from model IDs. */
+    readonly linkedUnread: readonly string[];
+  };
   readonly clean: boolean;
   /** Present when `baseSettings`, `oursSettings`, or `theirsSettings` is supplied. */
   readonly settings?: SettingsMergeResult;
+}
+
+function compareMergeClashes(
+  target: ModelState, merged: ThreeWayMerge, slice: ModelSlice | undefined, scope: true | "writes", settings?: ModelSettings,
+): Pick<MergeBranchesReport, "clashComparison" | "clashComparisonWarning"> {
+  const elements = draftElements(target.elements);
+  for (const { elementId, record } of merged.writes) {
+    if (record) elements[elementId] = record;
+    else delete elements[elementId];
+  }
+  const proposed = { ...target, elements: freezeElements(elements), settings: settings ?? target.settings };
+  const links = slice?.reads.linked ? slice : undefined;
+  const sources = links?.linkedSources ?? [];
+  const loaded = sources.filter(source => source.elements.length);
+  const linkedUnread = links?.linkedUnread ?? [];
+  const unloadedModelIds = sources.filter(s => !s.elements.length).map(s => s.modelId).sort();
+  const incomplete = links?.linkedIncomplete || linkedUnread.length > 0 || unloadedModelIds.length > 0;
+  const ids = merged.writes.map(write => write.elementId);
+  const reuse: ClashIndexReuse = { changedIds: new Set(ids) };
+  // A type write reshapes its instances. Compare the same affected subjects on both sides.
+  const options: RawClashReportOptions = { types: ["hard"], scope: "all" };
+  const involved = new Set<string>();
+  if (scope === "writes") {
+    for (const model of [target, proposed]) {
+      const reach = touchedScopeOf(model, { scope: "touched" }, ids);
+      const warning = touchedScopeWarning(reach);
+      if (warning) return { clashComparisonWarning: warning };
+      for (const id of reach?.ids ?? ids) involved.add(id);
+    }
+  }
+  const hard = (model: ModelState, unavailable: RuleNotRun[]) => {
+    // An empty ids array normally means the whole model. Here it means no changed objects.
+    const present = [...involved].filter(id => model.elements[id]);
+    if (scope === "writes" && !present.length) return [];
+    return finish(scopedClashSteps(model, {
+      ...options, ...(scope === "writes" ? { ids: present, involving: true } : {}),
+    }, [], undefined, incomplete ? [] : loaded, unavailable, undefined, undefined, settings ? undefined : reuse));
+  };
+  const beforeSkipped: RuleNotRun[] = [], afterSkipped: RuleNotRun[] = [];
+  const before = hard(target, beforeSkipped);
+  const after = hard(proposed, afterSkipped);
+  const failed = notCheckedWords(before) ?? notCheckedWords(after)
+    ?? coverageGap(options, target, beforeSkipped, after, "target", undefined, RULES_FOR_TYPE.hard)
+    ?? coverageGap(options, proposed, afterSkipped, before, "proposed", undefined, RULES_FOR_TYPE.hard);
+  if (failed) return { clashComparisonWarning: failed };
+  const linked = (f: Finding) => !!f.linked?.length;
+  return {
+    ...(incomplete ? { clashComparisonWarning: "Linked geometry is incomplete. Only native clashes were compared." } : {}),
+    clashComparison: {
+      native: clashDelta(before.filter(f => !linked(f)), after.filter(f => !linked(f))),
+      linked: !incomplete && loaded.length ? clashDelta(before.filter(linked), after.filter(linked)) : null,
+      linkedModelIds: loaded.map(s => s.modelId).sort(),
+      unloadedModelIds, linkedUnread,
+    },
+  };
 }
 
 export interface RebaseCommandsSpec {
@@ -1302,7 +1382,7 @@ function assertNotPartialSlice(src: unknown, label: string, helper: string): voi
     typeof src === "object" &&
     "reads" in src &&
     "elements" in src &&
-    (src as { complete?: unknown }).complete !== true
+    ((src as { complete?: unknown }).complete !== true || (src as { areaOnly?: unknown }).areaOnly === true)
   ) {
     throw new ScriptReadError(`${helper} cannot use an incomplete model slice for ${label}. Set reads: { all: true } or pass a complete snapshot.`);
   }
@@ -1492,11 +1572,17 @@ function contactPointMm(p: Point3Spec) {
 export type { DriveSegmentSpec, JointPathCheckSpec, MoveCheckSpec, ObstacleSpec, SlideCheckSpec, TurnCheckSpec, UseCheckSpec, VehicleCheckSpec, VehiclePieceSpec } from "./kit-move";
 
 /** `checks.riskReport`: which findings to count, how to bucket them, and where to look. */
-export interface RiskReportSpec extends RiskReportOptions {
+export interface RiskReportSpec extends Omit<RiskReportOptions, "changes"> {
   /** Default `["clashes", "questions:open"]`. `"clashes"` is the coordination check; `"ruleset:documents"` (or `default`, `coordination`, `issue`) one lint rule set. */
   readonly sources?: readonly RiskSource[];
   /** Passed to each clash or rule-set source (default scope "all"): `level`, `ids`, `types`, `minSeverity`, `onlyRules`... */
   readonly clashes?: Omit<ClashCheckSpec, "ruleset" | "maxFindings">;
+  /**
+   * Where recent changes landed: what `cost.versionDelta` returns (the measured elements that changed between
+   * two saved versions), or `{ label, elementIds }`. Each bucket then counts the changed elements in it, beside
+   * its findings; `changes` says how many were located, unlocated or removed since.
+   */
+  readonly changes?: VersionDelta | Omit<RiskChangeInput, "completeRead">;
 }
 
 const RISK_CLASH_OPTIONS = knownOptionKeys<NonNullable<RiskReportSpec["clashes"]>>({
@@ -1504,7 +1590,52 @@ const RISK_CLASH_OPTIONS = knownOptionKeys<NonNullable<RiskReportSpec["clashes"]
   idPrefix: true, includeLinked: true, tolerance: true, softClearance: true, structureClearance: true,
   skipRules: true, onlyRules: true, ruleParams: true,
 });
-const RISK_OPTIONS = knownOptionKeys<RiskReportSpec>({ sources: true, clashes: true, bucket: true, levels: true, rooms: true, units: true, maxBuckets: true });
+const RISK_OPTIONS = knownOptionKeys<RiskReportSpec>({ sources: true, clashes: true, bucket: true, levels: true, rooms: true, units: true, maxBuckets: true, changes: true });
+const RISK_CHANGE_OPTIONS = knownOptionKeys<Omit<RiskChangeInput, "completeRead">>({ label: true, elementIds: true, changedCount: true });
+
+/** `RiskReportSpec.changes` as the report takes it: a version read's measured elements, or the list given. */
+function riskChangesOf(changes: unknown): RiskChangeInput {
+  const helper = "checks.riskReport";
+  if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+    throw new ScriptBuildError(`${helper}: changes is what cost.versionDelta returns, or { label, elementIds }.`);
+  }
+  const lines = (changes as { lines?: unknown }).lines;
+  if (lines !== undefined) {
+    const delta = changes as VersionDelta;
+    if (!Array.isArray(lines)) throw new ScriptBuildError(`${helper}: changes.lines must be the lines cost.versionDelta returns.`);
+    const named = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+    const count = (v: number) => Number.isSafeInteger(v) && v >= 0;
+    const invalid = () => new ScriptBuildError(`${helper}: supply the full result of cost.versionDelta, including both versions, the edit count and measured contributors.`);
+    if (!named(delta.fromVersion) || !named(delta.toVersion) || typeof delta.fromName !== "string" || typeof delta.toName !== "string"
+      || !count(delta.fromRevision) || !count(delta.toRevision) || !count(delta.changedCount) || !named(delta.digest)) throw invalid();
+    const ids = new Set<string>();
+    for (const line of delta.lines) {
+      if (!line || !named(line.measure) || !Number.isFinite(line.delta)) throw invalid();
+      const contributors: unknown = line.contributors;
+      if (contributors === undefined) continue;
+      if (!Array.isArray(contributors)) throw invalid();
+      for (const entry of contributors as readonly unknown[]) {
+        if (!entry || typeof entry !== "object" || !("elementId" in entry)) throw invalid();
+        const id = entry.elementId;
+        if (!named(id)) throw invalid();
+        ids.add(id);
+      }
+    }
+    const from = delta.fromName.trim() || delta.fromVersion;
+    const to = delta.toName.trim() || delta.toVersion;
+    return { label: `${from} to ${to}`, elementIds: [...ids], changedCount: delta.changedCount };
+  }
+  assertKnownOptions(changes, RISK_CHANGE_OPTIONS, `${helper} changes`);
+  const { label, elementIds, changedCount } = changes as RiskChangeInput;
+  if (typeof label !== "string" || !label.trim()) throw new ScriptBuildError(`${helper}: changes.label says what changed, such as "Issue 1 to Issue 2".`);
+  if (!Array.isArray(elementIds) || elementIds.some((id: unknown) => typeof id !== "string" || !id.trim())) {
+    throw new ScriptBuildError(`${helper}: changes.elementIds must be a list of element ids.`);
+  }
+  if (changedCount !== undefined && (typeof changedCount !== "number" || !Number.isInteger(changedCount) || changedCount < 0)) {
+    throw new ScriptBuildError(`${helper}: changes.changedCount is a whole number, 0 or more.`);
+  }
+  return { label: label.trim(), elementIds, ...(changedCount !== undefined ? { changedCount } : {}) };
+}
 
 /** `checks.constructability`: which levels and categories to count, and how many findings to list. */
 export interface ConstructabilitySpec {
@@ -1556,6 +1687,15 @@ export function runClashCheck(ctx: ScriptContext, spec: ClashCheckSpec, checked?
 }
 
 export const checks = {
+  /** Fire evidence for a handoff, one row per assembly. Read-only; never a pass. */
+  assemblyFireEvidence,
+  heldTrack,
+  articulatedYard,
+  loadedHandover,
+  scissorLift,
+  momentBalance,
+  drivenMotion,
+  trailerHitch,
   move,
   /** Ask about an unmarked split only when all saved dividers and floor cuts are visible. */
   openSpaceBoundaries(ctx: ScriptContext, spec: OpenSpaceBoundariesSpec): OpenSpaceBoundariesResult {
@@ -1567,6 +1707,7 @@ export const checks = {
       return checkOpenSpaceBoundaries(model, spec);
     });
   },
+  routedTension,
   uses,
   /** Attach the current sprinkler evidence tag to every dependent code note. */
   sprinklered(ctx: ScriptContext, notes: readonly string[] = []): SprinkleredReport {
@@ -1842,9 +1983,13 @@ export const checks = {
   },
   /** Field-level 3-way branch merge & conflict inspection/resolution: auto-merges disjoint field edits (and optional `ModelSettings` via `threeWayMergeSettings`) and returns structured per-field conflicts (`base / ours / theirs`) for agents or reviewers to resolve. */
   mergeBranches(ctx: ScriptContext, spec: MergeBranchesSpec): MergeBranchesReport {
+    const { ours, compareClashes } = spec;
     const runMerge = (model: ModelState): MergeBranchesReport => {
+      if (compareClashes && ours !== undefined) {
+        throw new ScriptReadError("To compare clashes against this working target, omit ours and set reads: { all: true, linked: true }.");
+      }
       const baseMap = asElementMap(spec.base, "base", "checks.mergeBranches");
-      const oursMap = spec.ours !== undefined ? asElementMap(spec.ours, "ours", "checks.mergeBranches") : model.elements;
+      const oursMap = ours !== undefined ? asElementMap(ours, "ours", "checks.mergeBranches") : model.elements;
       const theirsMap = asElementMap(spec.theirs, "theirs", "checks.mergeBranches");
       const at = (m: ElementSnapshotMap) => (id: ElementId): BimElement | null => m[id] ?? null;
       const onTheirs = (spec.changedOnTheirs ?? inferChangedIds(baseMap, theirsMap)) as ElementId[];
@@ -1852,7 +1997,7 @@ export const checks = {
       const docs = onTheirs.some((id) => {
         const el = theirsMap[id];
         return el?.kind === "view" || el?.kind === "viewport" || el?.kind === "drawing_item";
-      }) ? mergeDocuments(spec.ours ?? model) : undefined;
+      }) ? mergeDocuments(ours ?? model) : undefined;
       const merged =
         spec.resolutions && spec.resolutions.length > 0
           ? resolveThreeWayMerge(at(baseMap), at(oursMap), at(theirsMap), onTheirs, onOurs, spec.resolutions, undefined, docs)
@@ -1862,7 +2007,7 @@ export const checks = {
       const settings: SettingsMergeResult | undefined = mergeSettings
         ? threeWayMergeSettings(
             spec.baseSettings ?? settingsOfSnapshot(spec.base) ?? DEFAULT_SETTINGS,
-            spec.oursSettings ?? (spec.ours !== undefined ? settingsOfSnapshot(spec.ours) : model.settings) ?? DEFAULT_SETTINGS,
+            spec.oursSettings ?? (ours !== undefined ? settingsOfSnapshot(ours) : model.settings) ?? DEFAULT_SETTINGS,
             spec.theirsSettings ?? settingsOfSnapshot(spec.theirs) ?? DEFAULT_SETTINGS,
             spec.resolutions ?? [],
           )
@@ -1873,10 +2018,13 @@ export const checks = {
         conflicts,
         ...(settings ? { settings } : {}),
         clean: conflicts.length === 0,
+        ...(compareClashes && !conflicts.length
+          ? compareMergeClashes(model, merged, sliceOf(ctx), compareClashes, settings?.nextSettings ?? undefined)
+          : {}),
       };
     };
     // A partial read can omit an existing record; that is not a deletion.
-    return spec.ours === undefined
+    return ours === undefined
       ? onCompleteWorking(
           ctx,
           "checks.mergeBranches",
@@ -1960,7 +2108,9 @@ export const checks = {
    * questions) put once in the room or space it is in, else its level, with counts by source and
    * category, density per 1,000 sf (or per 100 m²) and the elements named. No score: buckets are
    * sorted by count and ranking is the reader's call. A finding with no point, element or level is
-   * `unlocated`. Reads levels, rooms (or spaces), questions and what the clash check reads.
+   * `unlocated`. Reads levels, rooms (or spaces), questions and what the clash check reads. Pass
+   * `changes` (what `cost.versionDelta` returns, or `{ label, elementIds }`) to see where recent changes
+   * landed: each bucket counts the changed elements in it beside its findings.
    */
   riskReport(ctx: ScriptContext, spec: RiskReportSpec = {}): RiskReport {
     assertKnownOptions(spec, RISK_OPTIONS, "checks.riskReport");
@@ -1987,6 +2137,9 @@ export const checks = {
     if (spec.bucket !== undefined && !RISK_BUCKETS.includes(spec.bucket)) throw new ScriptBuildError(`checks.riskReport: bucket is "room" or "level"; "${String(spec.bucket)}" was given.`);
     if (spec.units !== undefined && spec.units !== "imperial" && spec.units !== "metric") throw new ScriptBuildError(`checks.riskReport: units is "imperial" or "metric"; "${String(spec.units)}" was given.`);
     if (spec.maxBuckets !== undefined && (typeof spec.maxBuckets !== "number" || !Number.isInteger(spec.maxBuckets) || spec.maxBuckets < 1)) throw new ScriptBuildError("checks.riskReport: maxBuckets is a whole number, 1 or more.");
+    const slice = sliceOf(ctx);
+    // On a partial read an id the script didn't load is not proof it was removed.
+    const changes = spec.changes !== undefined ? { ...riskChangesOf(spec.changes), completeRead: !slice || sliceHoldsAll(slice) } : undefined;
     const inputs: RiskFindingInput[] = [];
     for (const source of sources) {
       if (source === "questions:open") continue;
@@ -1999,6 +2152,7 @@ export const checks = {
       ...(spec.rooms !== undefined ? { rooms: spec.rooms } : {}),
       ...(spec.units !== undefined ? { units: spec.units } : {}),
       ...(spec.maxBuckets !== undefined ? { maxBuckets: spec.maxBuckets } : {}),
+      ...(changes ? { changes } : {}),
     };
     return onWorking(ctx, "checks.riskReport", (model) =>
       evaluateRiskReport(model, inputs, sources.has("questions:open") ? openQuestionsOf(model) : null, options));

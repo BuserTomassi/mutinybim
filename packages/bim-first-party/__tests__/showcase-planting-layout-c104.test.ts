@@ -19,7 +19,8 @@ describe("Showcase C-104 planting layout", () => {
     ]);
     expect(grass).toHaveLength(7);
     const row = evaluateLandscaping(model).plantSchedule.find((r) => r.botanicalName === "Muhlenbergia capillaris");
-    expect(row).toMatchObject({ quantity: 7, commonName: "Pink Muhly Grass", category: "shrub" });
+    // The schedule covers the whole project: 7 here and 10 in the mixed bed on C-128.
+    expect(row).toMatchObject({ quantity: 17, commonName: "Pink Muhly Grass", category: "shrub" });
     expect(JSON.stringify(model.elements["note-c104-planting"])).toContain("9 places fit");
     expect(JSON.stringify(model.elements["note-c104-planting"])).toContain("AR-1, IG-3");
   });

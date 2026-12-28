@@ -4,7 +4,7 @@ import { hostLineOf, openingHoleSpan } from "../hosting/rows";
 import { hostVoidsOf } from "../hosting/voids";
 import { levelOf } from "../fields/providers/level-room";
 import { areaConvexPieces, isConvexRing } from "../placement/area-pieces";
-import { sampleWallProfileMm, wallProfileStretch } from "../placement/wall-span";
+import { sampleWallProfileMm, wallProfileCoversBand, wallProfileStretch } from "../placement/wall-span";
 import { boundaryFactsIn } from "../spaces/boundary-facts";
 import type { BoundaryRef, Space } from "../spaces/types";
 import type { BimElement, ElementId, Vec2 } from "../types";
@@ -56,6 +56,14 @@ export interface TrimIssue {
   readonly lengthMm: number;
 }
 
+/** One straight stretch of wall face the trim covers without a break, from a corner or opening to the next. */
+export interface TrimPiece {
+  readonly hostId: ElementId;
+  readonly start: Vec2;
+  readonly end: Vec2;
+  readonly lengthMm: number;
+}
+
 export interface TrimRun {
   readonly band: TrimBand;
   /** Built edges the trim can run along, before openings, mm. */
@@ -67,6 +75,8 @@ export interface TrimRun {
   /** The walls (and other built edges) measured. */
   readonly sourceIds: readonly ElementId[];
   readonly openings: readonly TrimOpening[];
+  /** What the openings leave of each edge, in order round the room. They add up to `netMm`. An edge whose openings aren't all known has none here. */
+  readonly pieces: readonly TrimPiece[];
   readonly issues: readonly TrimIssue[];
 }
 
@@ -105,6 +115,31 @@ function coveredMm(spans: readonly Span[]): number {
   return total;
 }
 
+/** Shorter than this is round-off between an opening and a corner, mm. */
+const NO_PIECE_MM = 0.01;
+
+/** The stretches of `span` the cuts leave. */
+function leftOf([from, to]: Span, cuts: readonly Span[]): Span[] {
+  const out: Span[] = [];
+  let reached = from;
+  for (const [a, b] of [...cuts].sort((x, y) => x[0] - y[0])) {
+    if (a - reached > NO_PIECE_MM) out.push([reached, a]);
+    reached = Math.max(reached, b);
+  }
+  if (to - reached > NO_PIECE_MM) out.push([reached, to]);
+  return out;
+}
+
+/** Stretches of an edge as pieces, in the edge's own direction. */
+function piecesOf(edge: BoundaryRef, span: Span, forward: boolean, stretches: readonly Span[]): TrimPiece[] {
+  const at = (s: number): Vec2 => {
+    const t = (forward ? s - span[0] : span[1] - s) / (span[1] - span[0]);
+    return { x: edge.start.x + (edge.end.x - edge.start.x) * t, y: edge.start.y + (edge.end.y - edge.start.y) * t };
+  };
+  const out = stretches.map(([a, b]): TrimPiece => ({ hostId: edge.elementId, start: at(forward ? a : b), end: at(forward ? b : a), lengthMm: b - a }));
+  return forward ? out : out.reverse();
+}
+
 const elevationOf = (elements: Elements, el: BimElement): number => levelOf(elements, el)?.elevationMm ?? 0;
 
 /** One edge laid along its host: where it starts and ends along the host's line. Null for a host with no line. */
@@ -123,8 +158,7 @@ function alongHost(elements: Elements, host: BimElement, a: Vec2, b: Vec2): Span
 /** Whether a wall's face covers the whole band all the way along the span. `rise` is its level above the room's, mm. */
 function coversBand(host: BimElement, [a, b]: Span, band: TrimBand, rise: number): boolean {
   if (host.kind !== "wall") return true;
-  // The profile is straight between its corners, so they decide it.
-  return wallProfileStretch(host, a, b, host.height).every(({ baseMm, topMm }) => rise + baseMm <= band.bottomMm + 0.5 && rise + topMm >= band.topMm - 0.5);
+  return wallProfileCoversBand(wallProfileStretch(host, a, b, host.height), band.bottomMm - rise, band.topMm - rise);
 }
 
 /** An opening this little into the band (mm) only touches it. */
@@ -159,6 +193,7 @@ function measureRun(elements: Elements, space: Space, edges: readonly BoundaryRe
   const roomElevation = elevationOf(elements, space);
   const sourceIds = new Set<ElementId>();
   const openings: TrimOpening[] = [];
+  const pieces: TrimPiece[] = [];
   const issues: TrimIssue[] = [];
   const lengthOf = (e: BoundaryRef): number => Math.hypot(e.end.x - e.start.x, e.end.y - e.start.y);
   let grossMm = 0;
@@ -176,6 +211,8 @@ function measureRun(elements: Elements, space: Space, edges: readonly BoundaryRe
       if (hostedIds(elements, host.id).length > 0) {
         known = false;
         issues.push({ problem: "unsupported_host", elementIds: [host.id], lengthMm: length });
+      } else {
+        pieces.push({ hostId: host.id, start: edge.start, end: edge.end, lengthMm: length });
       }
       continue;
     }
@@ -213,10 +250,17 @@ function measureRun(elements: Elements, space: Space, edges: readonly BoundaryRe
     if (unknown.length > 0) {
       known = false;
       issues.push({ problem: "unknown_opening", elementIds: unknown, lengthMm: length });
+    } else if (cuts.length === 0) {
+      // Whole, also round a wall's end, where the edge has no length along the wall.
+      pieces.push({ hostId: host.id, start: edge.start, end: edge.end, lengthMm: length });
+    } else {
+      const line = hostLineOf(host, elements);
+      const forward = !line || (edge.end.x - edge.start.x) * (line.end.x - line.start.x) + (edge.end.y - edge.start.y) * (line.end.y - line.start.y) >= 0;
+      pieces.push(...piecesOf(edge, span, forward, leftOf(span, cuts)));
     }
     deductedMm += coveredMm(cuts);
   }
-  return { band, grossMm, deductedMm, netMm: known ? grossMm - deductedMm : null, sourceIds: [...sourceIds], openings, issues };
+  return { band, grossMm, deductedMm, netMm: known ? grossMm - deductedMm : null, sourceIds: [...sourceIds], openings, pieces, issues };
 }
 
 /** Baseboard and crown lengths, room by room, in id order. See `RoomTrimOptions` for what sets each trim's height. */

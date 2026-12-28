@@ -14,7 +14,7 @@ import { hostSupport, partBaseMm, standsOnRow, standsOnWord } from "../spatial";
 import { recordsOfKinds } from "../store";
 import type { BimElement, ElementId, Level, ModelState, Vec2 } from "../types";
 import { importSourceOf } from "../import/source-of";
-import { linkedFacesUsable, linkedRoofsOver, linkedTopAt } from "./linked-roofs";
+import { linkedFacesUsable, linkedRoofsOver, linkedSpanAt, linkedTopAt } from "./linked-roofs";
 import { faceHoldsUp, isRoofSlab, surfaceFaceKinds, surfaceFaceRow, type FacePair, type SurfaceFaceRole, type SurfaceFaceRow } from "./faces";
 
 /**
@@ -47,6 +47,29 @@ export interface LinkedStraightBody {
   readonly heightMm: number;
   /** A rectangular section's width direction. */
   readonly side?: readonly [number, number, number];
+}
+
+/**
+ * Bounds for queries against a linked solid. A faceted mesh can stop short
+ * of its fitted circle. Keep the observed extent too, including fit error.
+ * Project the end disks onto each world axis without lengthening the ends.
+ */
+export function linkedBodyBounds({ box, straight }: Pick<LinkedSurfaceElement, "box" | "straight">): LinkedSurfaceElement["box"] {
+  if (straight?.shape !== "round") return box;
+  const { from: a, to: b, widthMm } = straight;
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const length = Math.hypot(dx, dy, dz);
+  if (!(length >= 1e-6 && widthMm > 0 && Number.isFinite(length) && Number.isFinite(widthMm))) return box;
+  const scale = widthMm / (2 * length);
+  const x = scale * Math.hypot(dy, dz), y = scale * Math.hypot(dx, dz), z = scale * Math.hypot(dx, dy);
+  return [
+    Math.min(box[0], Math.min(a[0], b[0]) - x),
+    Math.min(box[1], Math.min(a[1], b[1]) - y),
+    Math.min(box[2], Math.min(a[2], b[2]) - z),
+    Math.max(box[3], Math.max(a[0], b[0]) + x),
+    Math.max(box[4], Math.max(a[1], b[1]) + y),
+    Math.max(box[5], Math.max(a[2], b[2]) + z),
+  ];
 }
 
 /** A linked model's element as the host indexes it (bim-lint `LinkedElement` fits as is). */
@@ -170,6 +193,8 @@ const DISAGREE_MM = 25;
 
 interface LinkedFace {
   readonly kind: "slab" | "roof" | "covering";
+  readonly index: number;
+  readonly box: LinkedSurfaceElement["box"];
   readonly outline: readonly Vec2[];
   readonly bottom: number;
   readonly top: number;
@@ -189,7 +214,8 @@ function linkedFaceGrid(source: LinkedSurfaceSource): OutlineGrid<LinkedFace> {
   const hit = facesBySource.get(source);
   if (hit) return hit;
   // The label is in every answer's source, so a renamed reference is a different grid.
-  const revisionKey = source.revision === undefined ? null : `${source.modelId}\u0000${source.revision}\u0000${source.label}`;
+  // Partial reads of the same revision can contain different equal-size subsets.
+  const revisionKey = source.revision === undefined || source.partlyRead ? null : `${source.modelId}\u0000${source.revision}\u0000${source.label}\u0000${source.elements.length}`;
   if (revisionKey !== null) {
     const known = facesByRevision.get(revisionKey);
     if (known) {
@@ -214,15 +240,60 @@ function linkedFaceGrid(source: LinkedSurfaceSource): OutlineGrid<LinkedFace> {
 
 function linkedFaces(source: LinkedSurfaceSource): LinkedFace[] {
   const out: LinkedFace[] = [];
-  for (const e of source.elements) {
+  for (const [index, e] of source.elements.entries()) {
     if (e.kind !== "slab" && e.kind !== "roof" && e.kind !== "covering") continue;
     const [x0, y0, z0, x1, y1, z1] = e.box;
-    const outline: Vec2[] = [];
-    if (e.hull && e.hull.length >= 6) for (let i = 0; i + 1 < e.hull.length; i += 2) outline.push({ x: e.hull[i] as number, y: e.hull[i + 1] as number });
-    else outline.push({ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 });
-    out.push({ kind: e.kind, outline, bottom: z0, top: z1, origin: { kind: "linked", modelId: source.modelId, modelLabel: source.label, globalId: e.globalId, name: e.name || e.ifcClass, ifcClass: e.ifcClass } });
+    const outline = [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+    out.push({ kind: e.kind, index, box: e.box, outline, bottom: z0, top: z1, origin: { kind: "linked", modelId: source.modelId, modelLabel: source.label, globalId: e.globalId, name: e.name || e.ifcClass, ifcClass: e.ifcClass } });
   }
   return out;
+}
+
+// A reduced geometry read can supply a different hull at the same revision.
+const hulls = new WeakMap<readonly number[], readonly Vec2[]>();
+function insideLinkedHull(flat: readonly number[] | undefined, point: Vec2): boolean {
+  if (!flat || flat.length < 6) return true;
+  let hull = hulls.get(flat);
+  if (!hull) {
+    const points: Vec2[] = [];
+    for (let i = 0; i + 1 < flat.length; i += 2) points.push({ x: flat[i] as number, y: flat[i + 1] as number });
+    hull = points;
+    hulls.set(flat, hull);
+  }
+  return containsPoint(hull, point);
+}
+
+// Some files repeat a GlobalId. Check every occurrence field the grid reuses
+// before pairing a cached candidate with the current read's faces or hull.
+function matchesLinkedFace(face: LinkedFace, element: LinkedSurfaceElement | undefined): boolean {
+  return element !== undefined && element.globalId === face.origin.globalId && element.kind === face.kind
+    && element.ifcClass === face.origin.ifcClass && (element.name || element.ifcClass) === face.origin.name
+    && (element.box === face.box || face.box.every((value, i) => value === element.box[i]));
+}
+
+function linkedFacesAt(source: LinkedSurfaceSource, point: Vec2): LinkedFace[] {
+  const result: LinkedFace[] = [];
+  let hits = linkedFaceGrid(source).at(point);
+  // A re-ordered read has different array offsets. Rebuild its spatial index
+  // once instead of silently substituting a box for another occurrence.
+  if (hits.some(face => !matchesLinkedFace(face, source.elements[face.index]))) {
+    const local = new OutlineGrid(GRID_MM, containsPoint, linkedFaces(source));
+    facesBySource.set(source, local);
+    hits = local.at(point);
+  }
+  for (const face of hits) {
+    // The same revision can arrive with a different face budget. Keep only
+    // the bounds in the shared grid and measure this read's triangles.
+    const element = source.elements[face.index];
+    if (!element) continue;
+    const xyz = element.trianglesMm;
+    if (xyz && linkedFacesUsable(xyz)) {
+      const span = linkedSpanAt(xyz, point.x, point.y);
+      if (span) result.push({ ...face, ...span });
+      // A measured gap is empty, even if the plan hull covers it.
+    } else if (insideLinkedHull(element.hull, point)) result.push(face);
+  }
+  return result;
 }
 
 /** One of our own elements that offers faces (`kernel.surface_face`): a slab, an add-on's roof or deck. Ceilings have their own index. */
@@ -502,7 +573,7 @@ export function surfacesAt(model: ModelState, target: SurfacesTarget, linked: re
   if (typeof probe === "string") return { ok: false, reason: probe };
   const { point, z } = probe;
   const notes: string[] = [];
-  const faces = linked.flatMap((s) => linkedFaceGrid(s).at(point));
+  const faces = linked.flatMap((s) => linkedFacesAt(s, point));
 
   // Floor: the part's stated host, else the highest surface under the probe (our slabs and roofs, linked slabs and roofs, the level's floor).
   type Candidate = { readonly elevationMm: number; readonly source: SurfaceOrigin; readonly roof: boolean };

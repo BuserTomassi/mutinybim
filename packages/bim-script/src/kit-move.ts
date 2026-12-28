@@ -1,8 +1,9 @@
-import type { ModelState } from "@permitzip/bim-kernel";
-import type { JointPathAnswer, JointPathMove, MoveAnswer, StraightMove, TurnMove, TurnMoveAnswer, UseMove, UseMoveAnswer, VehicleMove, VehicleMoveAnswer } from "@permitzip/bim-moves";
+import { copyPlainData, type ModelState } from "@permitzip/bim-kernel";
+import type { ArticulatedYardInput, ArticulatedYardReceipt, HeldTrackInput, LoadHandoverInput, JointPathAnswer, JointPathMove, MoveAnswer, StraightMove, TierCheck, TierFixture, TurnMove, TurnMoveAnswer, UseMove, UseMoveAnswer, VehicleMove, VehicleMoveAnswer, ScissorLiftInput, MomentBalanceInput } from "@permitzip/bim-moves";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import type { ScriptContext } from "./context";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
+import { replayField } from "./replay-field";
 import { onCompleteWorking, onUneditedInput, ScriptBuildError } from "./working";
 
 export type SlideCheckSpec = Omit<StraightMove, "fromMm" | "toMm"> & { from: Measure; to: Measure };
@@ -120,16 +121,32 @@ function pivotMm(spec: TurnCheckSpec): TurnMove["localPivotMm"] {
   return [mm(x), mm(y), mm(z)];
 }
 
+type VehiclePair = readonly [VehicleCheckSpec, VehicleCheckSpec];
+const pairRequest = (spec: MoveCheckSpec | VehiclePair): spec is VehiclePair => Array.isArray(spec);
+
+/** Snapshot both declarations before the first await. No script data accessor,
+ * iterator or serializer may run between the model read and either answer. */
+function readDrivePair(spec: VehiclePair): [VehicleMove, VehicleMove] {
+  const invalid = (): never => { throw new ScriptBuildError("Give checks.move two vehicle drives as plain data with finite lengths."); };
+  const pair = copyPlainData(spec, invalid, { depth: 12, entries: 16384, characters: 65536 });
+  if (pair.length !== 2 || pair.some(d => d?.kind !== "vehicle")) return invalid();
+  return [vehicleMove(pair[0]), vehicleMove(pair[1])];
+}
+
+export async function move(ctx: ScriptContext, spec: VehiclePair): Promise<[VehicleMoveAnswer, VehicleMoveAnswer]>;
 export async function move(ctx: ScriptContext, spec: SlideCheckSpec): Promise<MoveAnswer>;
 export async function move(ctx: ScriptContext, spec: TurnCheckSpec): Promise<TurnMoveAnswer>;
 export async function move(ctx: ScriptContext, spec: JointPathCheckSpec): Promise<JointPathAnswer>;
 export async function move(ctx: ScriptContext, spec: VehicleCheckSpec): Promise<VehicleMoveAnswer>;
 export async function move(ctx: ScriptContext, spec: MoveCheckSpec): Promise<MoveAnswer | TurnMoveAnswer | VehicleMoveAnswer | JointPathAnswer>;
-export async function move(ctx: ScriptContext, spec: MoveCheckSpec): Promise<MoveAnswer | TurnMoveAnswer | VehicleMoveAnswer | JointPathAnswer> {
-  const { checkJointPathMove, checkStraightMove, checkTurnMove, checkVehicleMove, linkedMoveBounds } = await import("@permitzip/bim-moves");
+export async function move(ctx: ScriptContext, request: MoveCheckSpec | VehiclePair): Promise<MoveAnswer | TurnMoveAnswer | VehicleMoveAnswer | JointPathAnswer | [VehicleMoveAnswer, VehicleMoveAnswer]> {
+  const input = pairRequest(request) ? { drives: readDrivePair(request) } : { spec: request };
+  const { checkJointPathMove, checkStraightMove, checkTurnMove, checkVehicleMove, checkVehiclePair, linkedMoveBounds } = await import("@permitzip/bim-moves");
   return onCompleteWorking(ctx, "checks.move", model => {
     const links = onUneditedInput(ctx, "checks.move", (_, slice) =>
       linkedMoveBounds(slice?.linkedSources ?? [], slice?.moveLinkInventoryComplete));
+    if (input.drives) return checkVehiclePair(model, input.drives, links);
+    const { spec } = input;
     if (spec.kind === "joint-path") return checkJointPathMove(model, jointPathMove(spec), links);
     if (spec.kind === "vehicle") return checkVehicleMove(model, vehicleMove(spec), links);
     const { partId, localAxis } = spec;
@@ -181,4 +198,111 @@ export async function usesWithout(ctx: ScriptContext, asks: readonly UseCheckSpe
     const open = openUses(model, onUneditedInput(ctx, "checks.uses", (_, slice) => linkedMoveBounds(slice?.linkedSources ?? [], slice?.moveLinkInventoryComplete)));
     return moves.map((one) => open.check(one));
   });
+}
+
+/** A receipt checks only the declared moving frames, obstacles and limits.
+ * Supplying an unreadable receipt must never trigger a fresh calculation. */
+export async function drivenMotion(fixture: TierFixture, replay?: { witness: unknown }): Promise<{ witness: unknown; check: TierCheck }> {
+  const { checkDeclaredTierWitness, paveTier, tierProblem } = await import("@permitzip/bim-moves");
+  const problem = tierProblem(fixture);
+  if (problem) throw new ScriptBuildError("Invalid driven motion declaration: " + problem);
+  const field = replayField(replay, "witness");
+  if (field === null) return { witness: null, check: { status: "rejected", reason: "shape" } };
+  const witness = field ? field.value : paveTier(fixture).witness;
+  const check = checkDeclaredTierWitness(witness, fixture);
+  return { witness: check.status === "ok" ? witness : null, check };
+}
+
+export type ArticulatedYardCheck =
+  | { readonly ok: true; readonly verdict: ArticulatedYardReceipt["obstacles"]["verdict"]; readonly clearMs: readonly number[] | null;
+      readonly turning: ArticulatedYardReceipt["travel"]["turning"]["status"]; readonly minimumMm: readonly [number, number];
+      readonly hit: ArticulatedYardReceipt["obstacles"]["hit"] }
+  | { readonly ok: false; readonly reason: "shape" | "rejected" };
+
+/** A bounded declared program, not a model-backed vehicle move. */
+export async function articulatedYard(input: ArticulatedYardInput, replay?: { witness: unknown }): Promise<{ witness: unknown; check: ArticulatedYardCheck }> {
+  const { proveArticulatedYard, readArticulatedYardWitness } = await import("@permitzip/bim-moves");
+  const field = replayField(replay, "witness");
+  if (field === null) return { witness: null, check: { ok: false, reason: "shape" } };
+  const invalid = (): never => { throw new ScriptBuildError("Invalid articulated yard proof data."); };
+  const limits = { depth: 16, entries: 4096, characters: 32768 };
+  let declaration: ArticulatedYardInput, witness: unknown;
+  try {
+    declaration = copyPlainData(input, invalid, limits);
+    witness = copyPlainData(field ? field.value : proveArticulatedYard(declaration), invalid, limits);
+  } catch (e) {
+    if (e instanceof RangeError || e instanceof ScriptBuildError) return { witness: null, check: { ok: false, reason: "shape" } };
+    throw e;
+  }
+  if (!readArticulatedYardWitness(witness, declaration)) return { witness: null, check: { ok: false, reason: "rejected" } };
+  // The independent replay has just validated every record and bound its exact input.
+  const receipt = witness as ArticulatedYardReceipt;
+  return { witness, check: { ok: true, verdict: receipt.obstacles.verdict, clearMs: receipt.obstacles.clearMs,
+    turning: receipt.travel.turning.status, minimumMm: receipt.travel.turning.minimumMm, hit: receipt.obstacles.hit } };
+}
+
+export type HeldTrackCheck =
+  | { readonly ok: true; readonly verdict: "met" | "short" | "not proven"; readonly checkedRange: readonly [number, number] | null }
+  | { readonly ok: false; readonly reason: string };
+
+export async function heldTrack(input: HeldTrackInput, replay?: { witness: unknown }): Promise<{ witness: unknown; check: HeldTrackCheck }> {
+  const { proveHeldTrack, checkDeclaredHeldTrackWitness } = await import("@permitzip/bim-moves");
+  const field = replayField(replay, "witness");
+  if (field === null) return { witness: null, check: { ok: false, reason: "shape" } };
+  const witness = field ? field.value : proveHeldTrack(input);
+  const check = checkDeclaredHeldTrackWitness(witness, input);
+  return { witness: check.ok ? witness : null, check };
+}
+
+export type LoadedHandoverCheck =
+  | { readonly accepted: true; readonly verdict: "met" | "short" | "not_proven"; readonly stop: string | null }
+  | { readonly accepted: false; readonly reason: string | null };
+
+export async function loadedHandover(input: LoadHandoverInput, replay?: { witness: unknown }): Promise<{ witness: unknown; check: LoadedHandoverCheck }> {
+  const { proveLoadedHandover, checkLoadedHandoverForRequest } = await import("@permitzip/bim-moves");
+  const field = replayField(replay, "witness");
+  if (field === null) return { witness: null, check: { accepted: false, reason: "shape" } };
+  const current = proveLoadedHandover(input);
+  const witness: unknown = field ? field.value : current;
+  const checked = checkLoadedHandoverForRequest(witness, input);
+  if (!checked.accepted) return { witness: null, check: { accepted: false, reason: checked.reason } };
+  const { verdict, stop } = current.result;
+  return { witness, check: { accepted: true, verdict, stop } };
+}
+
+export type DeclaredGraphCheck =
+  | { readonly status: "ok"; readonly verdict: "clear" | "blocked" | "not_proven"; readonly stop: string | null; readonly failure: string | null }
+  | { readonly status: "rejected"; readonly reason: string };
+
+type GraphResult = { witness: unknown; check: DeclaredGraphCheck };
+type Summary = Omit<Extract<DeclaredGraphCheck, { status: "ok" }>, "status">;
+type GraphAdapter<T> = {
+  prove(input: T): { status: "checked"; witness: unknown; summary: Summary } | { status: "not_proven"; reason: string };
+  read(witness: unknown, input: T): { status: "ok"; summary: Summary } | { status: "rejected"; reason: string };
+};
+
+/** Snapshot both arguments before the lazy import. Never solve in place of a rejected replay. */
+async function checkGraph<T>(input: T, replay: { witness: unknown } | undefined,
+  adapter: (moves: typeof import("@permitzip/bim-moves")) => GraphAdapter<T>): Promise<GraphResult> {
+  const reject = (reason: string): GraphResult => ({ witness: null, check: { status: "rejected", reason } });
+  const invalid = (): never => { throw new Error("invalid graph data"); };
+  let declaration: T, field: ReturnType<typeof replayField>;
+  try {
+    declaration = copyPlainData(input, invalid, { depth: 12, entries: 4096, characters: 65536 });
+    field = replayField(replay === undefined ? undefined : copyPlainData(replay, invalid), "witness");
+  } catch { return reject("shape"); }
+  if (field === null) return reject("shape");
+  const graph = adapter(await import("@permitzip/bim-moves"));
+  const answer = field ? graph.read(field.value, declaration) : graph.prove(declaration);
+  if (answer.status === "rejected" || answer.status === "not_proven") return reject(answer.reason);
+  const { verdict, stop, failure } = answer.summary;
+  return { witness: answer.status === "checked" ? answer.witness : field?.value, check: { status: "ok", verdict, stop, failure } };
+}
+
+export function scissorLift(input: ScissorLiftInput, replay?: { witness: unknown }): Promise<GraphResult> {
+  return checkGraph(input, replay, moves => ({ prove: moves.proveScissorLift, read: moves.readScissorLiftWitness }));
+}
+
+export function momentBalance(input: MomentBalanceInput, replay?: { witness: unknown }): Promise<GraphResult> {
+  return checkGraph(input, replay, moves => ({ prove: moves.proveMomentBalance, read: moves.readMomentBalanceWitness }));
 }

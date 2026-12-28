@@ -1,5 +1,6 @@
 import { defineExtensionPoint } from "../packs/contract";
 import type { BimElement, ElementId } from "../types";
+import { SPOOL_BLOCK_READS } from "../qto/spool-fields";
 
 /**
  * What else a block that read an element depends on (v1), from the pack that
@@ -52,4 +53,4 @@ const ANCHOR_STRUCTURE_READS: BlockDependencyDef = {
   },
 };
 
-export const BLOCK_DEPENDENCY_POINT = defineExtensionPoint<BlockDependencyDef>({ id: "kernel.block_dependency", version: 1, label: "Block dependencies", idOf: (d) => d.id, builtins: () => [ANCHOR_STRUCTURE_READS] });
+export const BLOCK_DEPENDENCY_POINT = defineExtensionPoint<BlockDependencyDef>({ id: "kernel.block_dependency", version: 1, label: "Block dependencies", idOf: (d) => d.id, builtins: () => [ANCHOR_STRUCTURE_READS, SPOOL_BLOCK_READS] });

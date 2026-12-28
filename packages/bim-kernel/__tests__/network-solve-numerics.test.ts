@@ -31,6 +31,30 @@ describe("loop solver numerical input and output boundaries", () => {
     expect(result).not.toHaveProperty("flows");
     expect(result).not.toHaveProperty("potentials");
   });
+  it("refuses convergence when a finite starting flow rounds away the demand", () => {
+    const solve = (initialFlow: number) => solveLoopNetwork({
+      ...parallel,
+      edges: [straight.edges[0]!, { id: "two", from: "S", to: "T", initialFlow }],
+    });
+    // 5 - 1e18 rounds to -1e18. One correction then leaves both flows zero and the next correction is zero.
+    const lost = solve(1e18);
+    expect(lost).toMatchObject({ status: "invalid", message: expect.stringContaining("do not balance") });
+    expect(lost).not.toHaveProperty("flows");
+    expect(lost).not.toHaveProperty("potentials");
+    expect(solve(1e6)).toMatchObject({
+      status: "converged", flows: { one: 2.5, two: 2.5 }, potentials: { S: 100, T: 97.5 },
+    });
+  });
+  it.each(["S", "T"])("checks small branches independently of the largest demand with %s as reference", (nodeId) => {
+    const solve = (initialFlow: number) => solveLoopNetwork({
+      ...parallel,
+      nodes: [{ id: "S", demand: -10_000_000_005 }, { id: "B", demand: 10_000_000_000 }, { id: "T", demand: 5 }],
+      edges: [straight.edges[0]!, { id: "two", from: "S", to: "T", initialFlow }, { id: "bulk", from: "S", to: "B" }],
+      reference: { nodeId, potential: 100 },
+    });
+    expect(solve(1e18)).toMatchObject({ status: "invalid", message: expect.stringContaining("do not balance") });
+    expect(solve(1e6)).toMatchObject({ status: "converged", flows: { one: 2.5, two: 2.5, bulk: 10_000_000_000 } });
+  });
   it("keeps valid tree and parallel results, including negative potential", () => {
     expect(solveLoopNetwork({ ...straight, reference: { nodeId: "S", potential: -100 } })).toMatchObject({
       status: "converged", loops: 0, flows: { one: 5 }, potentials: { S: -100, T: -105 },

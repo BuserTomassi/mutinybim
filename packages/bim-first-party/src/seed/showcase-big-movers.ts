@@ -119,7 +119,7 @@ export function showcaseBigMoversSheet(): readonly Command[] {
       type: "create_text_note", itemId: "note-g454-big-movers", ownerId: sheetId, at: { x: 200, y: 160 }, width: 142, textSize: 2.8,
       paragraphs: [
         { runs: [{ text: "TRY IT. ", bold: true }, { text: "Open the 3D view Work the big machines and walk up to any of them. Face what works it and press E. Walk through the hangar door and over the bridge." }] },
-        { runs: [{ text: "Every rope, belt, wheel and ram goes as far as what it works. Ropes are lengths that slide one inside the next, because a walk moves solids and never redraws them. The hook holds its height while the jib luffs. In the gantry crane's cab, use the keys above: the floor rails stay fixed. None of it edits the model. Sizes are made up, no maker's, and nothing here is a load rating. The work-big-machines script example reads how far each one goes." }] },
+        { runs: [{ text: "Every rope, belt, wheel and ram goes as far as what it works. Ropes are lengths that slide one inside the next, because a walk moves solids and never redraws them. The hook holds its height while the jib luffs. In the gantry crane's cab, use the keys above: the floor rails stay fixed. None of it edits the model. Sizes are made up, no maker's, and nothing here is a load rating. Run work-big-machines for travel. For a proposed lever return, run check-held-track. A 40 mm crank and 5 mm pin fit a 50 mm half-slot but miss a 42 mm one by 3 mm." }] },
       ],
     },
   ];

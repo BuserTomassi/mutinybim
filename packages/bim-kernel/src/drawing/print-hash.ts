@@ -2,6 +2,7 @@
 import { canonicalJson } from "../canonical";
 import { contentDigestOfSync } from "../authorship/content-digest";
 import { utf8Bytes, type ContentDigest } from "../authorship/canonical";
+import { printedScene } from "./printed-scene";
 import type { SheetScene } from "./sheet";
 
 /** Which note, run or markup drew a mark. The PDF writer doesn't print these, so recreating an item as it was isn't a change. */
@@ -17,7 +18,8 @@ function printedFields(value: object, crossingsBroken: boolean): object {
 }
 
 /** `sha384:` of what a sheet scene prints, leaving out the model revision and what only the editor reads. */
-export function printSceneHash(scene: SheetScene, blackOnly = false): ContentDigest {
+export function printSceneHash(drawn: SheetScene, blackOnly = false): ContentDigest {
+  const scene = printedScene(drawn);
   const broken = scene.crossingsBroken === true;
   const printed = {
     paper: scene.paper,

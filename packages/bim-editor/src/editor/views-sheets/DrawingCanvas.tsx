@@ -11,7 +11,7 @@ import { escapeLeavesField, leftFieldHint } from '../escape-step'
 import { CircleHelp, Scan, ChevronDown, Eye, EyeOff, KeyRound, Circle, Cloud, Minus, MousePointer2, MoveHorizontal, PaintBucket, PenTool, Printer, Puzzle, Rainbow, Repeat, Spline, Square, SquareDashed, TableProperties, Tag, Trash2, Type, Hexagon, Waves, Waypoints, ZoomIn, ZoomOut } from 'lucide-react'
 import { noteHasRefs, noteIn2dView, geometryAt, gridArcOf, viewPlacement, DEFAULT_ANNOTATION_CROP_OFFSET_MM, DEFAULT_NOTE_SIZE_MM, ELEV_RADIUS_MM, HEAD_RADIUS_MM, NORTH_ARROW_RADIUS_MM, boxToPaper, paperToBox, LEADER_ARROWS, NOTE_LIMITS, DEFAULT_PLAN_SCALE, paperSizeText, unitSystemOf, type UnitSystem, calloutBoundaryPolygon, calloutHead, calloutLeaderAnchor, calloutSyncCommands, canonicalJson, drawDimension, elementsOfKind, elevationMarkCenter, enlargedPlanCommands, gridBubbleEndpoints, layoutDraft, leaderPrimitives, leaderStart, noteAutoShoulderPaper, noteContentFingerprint, noteLabel, noteLeadersAfterMove, noteText, normalizeParagraphs, paragraphsForCommand, polygonBounds, referencingSheet, resolveBlockTableScheduleView, resolveNote, sectionMarkEndpoints,  tagLines,
   tagLinkedDetail,
-  formatSeeDetailRef, textBlockToSvg, viewportHasTitle, viewportNorthArrow, viewScaleText, viewTitleLook, viewportTitleLayout, viewportTitleShows, cropForWindow, detailItemBounds, documentIndex, orphanedMarkups, markupOwnerWarning, frameForViewport, modelToPaper, organizationOf, paperDeltaToModel, paperWorkingAngleDeg, paperToModel, planReferenceViews, rectangleLines, sceneToSvg, scaleLabel, sheetViewports, viewCrop, viewOnPaper, viewportOnPaper, LOAD_SUMMARY_TEMPLATE, asElementId, blockFieldChoices, cleanSheetTableGraphics, fieldBlockTemplateProblem, gridHeadKey, layoutGridHeads, visibleViewLevelElements, withGridHeadOffset, renderFieldBlock, type AutoPartMarkHit, type FieldBlockSpec, type DrawingItem, type DrawingShape, type ModelState, type NoteLeader, type NoteParagraph, type Primitive, type RunPoint, type TextBlock, type Rect, type Vec2, type ViewElement, type ViewOnPaper, type ViewProps, type ViewFrame, type Viewport, type ViewportTitle, type ViewBackgrounds, type ElementId, type TagSpec, scheduleViewColumns } from '@permitzip/bim-kernel'
+  formatSeeDetailRef, withDrawingCapitals, drawingCaps, textBlockToSvg, viewportHasTitle, viewportNorthArrow, viewScaleText, viewTitleLook, viewportTitleLayout, viewportTitleShows, cropForWindow, detailItemBounds, documentIndex, orphanedMarkups, markupOwnerWarning, frameForViewport, modelToPaper, organizationOf, paperDeltaToModel, paperWorkingAngleDeg, paperToModel, planReferenceViews, rectangleLines, sceneToSvg, scaleLabel, sheetViewports, viewCrop, viewOnPaper, viewportOnPaper, LOAD_SUMMARY_TEMPLATE, asElementId, blockFieldChoices, cleanSheetTableGraphics, fieldBlockTemplateProblem, gridHeadKey, layoutGridHeads, visibleViewLevelElements, withGridHeadOffset, renderFieldBlock, type AutoPartMarkHit, type FieldBlockSpec, type DrawingItem, type DrawingShape, type ModelState, type NoteLeader, type NoteParagraph, type Primitive, type RunPoint, type TextBlock, type Rect, type Vec2, type ViewElement, type ViewOnPaper, type ViewProps, type ViewFrame, type Viewport, type ViewportTitle, type ViewBackgrounds, type ElementId, type TagSpec, scheduleViewColumns } from '@permitzip/bim-kernel'
 import { distributionEquipment } from '@permitzip/bim-pack-electrical'
 import type { Presence } from '@permitzip/bim-sync'
 import { NOTE_LOCK_REFRESH_MS, PresenceClock, editingNoteActivity, lockMessage, noteLocks, type NoteLock } from '@permitzip/bim-sync/note-locks'
@@ -93,6 +93,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
 import { DrawingTools } from '../layout/Workspace'
 import { ToolHintBar } from '../ToolHintBar'
 import { CLOSES_AT_ONCE } from '../menu-close'
+import { onShortcutReset } from '../input/shortcut-chords'
+import { keyOwnedByPicker } from '../input/key-owned-by-picker'
+import { useDrawingShortcuts, type Aliases } from '../drawing-shortcuts'
 import { CreateSimilarChord } from '../create-similar'
 import { ScheduleColumnGrips } from './ScheduleColumnGrips'
 import {
@@ -219,6 +222,8 @@ interface Props {
   readonly propertiesShortcut?: string | null
   /** The drawing tool, when the ribbon owns it (its Annotate tab); the canvas then draws no tool buttons of its own. */
   readonly tool?: DrawingTool
+  readonly drawingAliases?: Aliases
+  readonly onTagAll?: () => void
   readonly onToolChange?: (tool: DrawingTool) => void
   /** Which drawing tools apply here (a sheet, a detail view, a view opened on a sheet), as they change. */
   readonly onToolsAvailable?: (tools: readonly DrawingTool[]) => void
@@ -272,16 +277,6 @@ interface Props {
   readonly suppressHint?: boolean
   /** Active trade-agnostic scalar heatmap overlay (space density, pressurization, velocity, critical path, or illuminance) projected onto 2D plan views. */
   readonly scalarHeatmap?: ScalarHeatmapOverlay | null
-}
-
-/** Pickers, menus and dialogs: their own keys (Enter picks an option, a letter jumps to one). */
-const PICKER_SELECTOR = '[role=combobox], [role=listbox], [role=option], [role=menu], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=dialog], [role=alertdialog], [aria-haspopup]:not([aria-haspopup=false])'
-
-/** A key aimed at a focused picker or overlay outside the drawing, which typed length entry must not take. */
-function keyOwnedByPicker(target: EventTarget | null, paper: Element | null): boolean {
-  if (!(target instanceof Element)) return false
-  const owner = target.closest(PICKER_SELECTOR)
-  return owner !== null && !(paper !== null && owner.contains(paper))
 }
 
 type ModelNudgeKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'PageUp' | 'PageDown'
@@ -379,7 +374,7 @@ interface PlacedFrame {
 }
 
 /** Sheet editor and detail-view drafting canvas: the printed drawing underneath, interaction on top. */
-export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-slice', privatePartPositionPreview, historyChannel = null, onCompareRedline3D, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onSheetKey, onEditSheet, linkedRecords, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printBackgrounds, backgroundNotice, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, pdfProject, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer, suppressHint = false, scalarHeatmap = null }: Props) {
+export function DrawingCanvas({ target, drawingAliases, onTagAll, model, shapes, modelCoverage = 'visible-slice', privatePartPositionPreview, historyChannel = null, onCompareRedline3D, sheetTitle, canEdit, blockedReason, submit, onOpenView, onOpenSheet, onSheetKey, onEditSheet, linkedRecords, viewProperties, propertiesShortcut, tool: controlledTool, onToolChange, onToolsAvailable, backgrounds, printBackgrounds, backgroundNotice, printedPreview = false, people, selfActorId, onActivity, draft: sharedDraft, modelEdit, onActiveViewChange, onOpenTagStyles, viewportProperties, sheetImages = null, pdfProject, focusItem = null, placing = null, onPlaced, onPlacingCancel, spaces = null, ceilings = null, questions = null, blockFreshness, onCreateSimilar, onAutoMarkTagSimilarChange, onAddView, onPlanPointer, suppressHint = false, scalarHeatmap = null }: Props) {
   const [printStatus, setPrintStatus] = useState<HTMLDivElement | null>(null)
   const overlayRef = useRef<SVGSVGElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -395,6 +390,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
   const [selection, setSelection] = useState<Selection>(null)
   const [wirePick, setWirePick] = useState(0)
   const selectionLocks = useSelectionLocks()
+  const printCapitals = organizationOf(model).printCapitals
   const calloutsLocked = !selectionLocks.locked && organizationOf(model).lockedCategories.has('callouts')
   /** Create similar on a tag: new tags look like this one until the Tag tool is left. */
   const [tagLike, setTagLike] = useState<TagSpec | null>(null)
@@ -1118,6 +1114,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     }
   }, [tool, plineSketch])
   const similarChord = useRef(new CreateSimilarChord())
+  useEffect(() => onShortcutReset(() => similarChord.current.reset()), [])
 
   const cancelBoundary = useCallback(() => {
     const kind = boundary?.kind
@@ -1212,6 +1209,21 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
     [plineSketch, toStored, items, model, send],
   )
 
+  // Let in-progress edits and typed dimensions finish before switching tools.
+  const busyDrawing = drag || noteEdit || tracing || placing || plineSketch || boundary || scheduleCellEdit ||
+    draft.pending || draftInput.preview.typedLength || tool === 'markup'
+  useDrawingShortcuts(canEdit && !busyDrawing && drawingAliases ? ownerId : null, drawingAliases, action => {
+    if (action === 'tagAll') {
+      if (!onTagAll) return false
+      setTool('select')
+      onTagAll()
+    } else {
+      if (!tools.some(t => t.tool === action)) return false
+      setTool(action)
+    }
+    return true
+  }, overlayRef)
+
   const targetViewId = target.kind === 'detail' ? target.viewId : null
 
   useEffect(() => {
@@ -1238,6 +1250,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
         }
         return
       }
+      if (e.key.length === 1 && keyOwnedByPicker(e.target, paperRef.current)) return
       // The Draw space and Place layers own Enter, Backspace and Esc while they are on.
       if (tracing || (placing && modelView)) return
       if (keyTakenByModelTool(e)) return
@@ -2248,7 +2261,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
   const selectedLock = selectedItem ? (locks.get(selectedItem.id) ?? null) : null
 
   /** The open, resizing, or dragging note, laid out from the live position/box by the same engine that prints it. */
-  const liveBlock = useMemo<TextBlock | null>(() => {
+  const liveBlock = useMemo<TextBlock | null>(() => withDrawingCapitals(printCapitals, () => {
     if (noteEdit) {
       const layout = layoutDraft(noteEdit.draft, { box: { width: noteEdit.width, height: noteEdit.height, rotation: noteEdit.rotation }, lineSpacing: noteEdit.lineSpacing }, noteEdit.size)
       return { itemId: noteEdit.itemId ?? 'new-note', origin: noteEdit.origin, rotation: noteEdit.rotation, layout }
@@ -2278,7 +2291,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
       return blocks.get(drag.id) ?? null
     }
     return null
-  }, [noteEdit, drag, items, blocks])
+  }), [printCapitals, noteEdit, drag, items, blocks])
 
   /** Live leader primitives (shoulder + diagonal + arrowhead) while moving/resizing a note or dragging its leader grips. */
   const liveNoteLeaderPrims = useMemo<Primitive[]>(() => {
@@ -3231,7 +3244,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                                 fill={PRIMARY}
                                 fontFamily="Helvetica, Arial, sans-serif"
                               >
-                                {ln}
+                                {printCapitals ? drawingCaps(ln) : ln}
                               </text>
                             ))}
                           </g>
@@ -3812,7 +3825,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
                       <polygon key={`df-${idx}`} points={p.points.map((q) => `${q.x.toFixed(2)},${q.y.toFixed(2)}`).join(' ')} fill={PRIMARY} stroke="none" />
                     ) : p.kind === 'text' ? (
                       <text key={`dt-${idx}`} x={p.at.x} y={p.at.y} fontSize={p.size / 0.72} textAnchor={p.anchor} fill={PRIMARY} fontFamily="Helvetica, Arial, sans-serif">
-                        {p.text}
+                        {printCapitals ? drawingCaps(p.text) : p.text}
                       </text>
                     ) : null,
                   )}
@@ -3836,6 +3849,7 @@ export function DrawingCanvas({ target, model, shapes, modelCoverage = 'visible-
             </svg>
             {noteEdit && liveBlock && (
               <NoteEditor
+                printCapitals={printCapitals}
                 key={noteEdit.itemId ?? 'new-note'}
                 origin={noteEdit.origin}
                 rotation={noteEdit.rotation}

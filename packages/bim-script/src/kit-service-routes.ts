@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  canonicalJson, convexHull2D, elementsOfKind, evaluateRoutingZones, executeCommand, fineLengthText, fittingBody, isGravity, isPumpedSegment, levelOf, linkedServiceKind, linksOf, orthogonalPaths, reachesPlanBox, sha256HexOf, unitSystemOf,
+  canonicalJson, convexHull2D, elementsOfKind, evaluateRoutingZones, executeCommand, fineLengthText, fittingBody, isGravity, isPumpedSegment, levelOf, linkedBodyBounds, linkedServiceKind, linksOf, orthogonalPaths, reachesPlanBox, sha256HexOf, unitSystemOf,
   type BimElement, type Command, type LinkedSurfaceSource, type ModelState, type Vec2,
 } from "@permitzip/bim-kernel";
 import { aabbOfPoints, aabbOverlap, bodiesNear, boxConvex, clearanceGap, elementShape, growAabb, isNotChecked, isTangentJoint, linkedStraightSolid, measurePair, pointsInBand, type Aabb, type Convex, type NearbyBody } from "@permitzip/bim-lint";
@@ -180,7 +180,8 @@ const PASSED_THROUGH: ReadonlySet<string> = new Set(["wall", "slab", "ceiling", 
 function linkedAround(linked: readonly LinkedSurfaceSource[], near: Aabb): Pick<Around, "bodies" | "linkedNear"> {
   const bodies: NearbyBody[] = [], linkedNear: (readonly unknown[])[] = [];
   for (const source of linked) for (const e of source.elements) {
-    const [x0, y0, z0, x1, y1, z1] = e.box, box: Aabb = { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } };
+    // A faceted pipe can enter the clearance even when its mesh box misses the search.
+    const [x0, y0, z0, x1, y1, z1] = linkedBodyBounds(e), box: Aabb = { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } };
     // A room is no body: the clash rules pass it by too.
     if (e.kind === "space" || !aabbOverlap(box, near)) continue;
     const key = `linked:${source.linkId ?? source.modelId}:${e.globalId}`;

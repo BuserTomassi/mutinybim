@@ -1,4 +1,5 @@
 import { qty, to } from "@permitzip/bim-units";
+import { z } from "zod";
 import {
   evaluateCrossingClearances,
   evaluateRunCoverDepth,
@@ -21,15 +22,22 @@ import { solveStormHydraulics } from "./hec22";
 import { exportLandXmlPipeNetworks } from "./landxml-networks";
 import { solveStormNetwork, stormOptionsIn } from "./network";
 import { GRADING_SURFACE_KIND, gradingSurfaceStats, readGradingSurfaces } from "./surfaces";
-import { analyzeSiteUtilities, resolveGradingSurfaceEvaluator } from "./utility-checks";
+import { analyzeSiteUtilities, requiredCoverMm, resolveGradingSurfaceEvaluator, segmentCenterFromInvertsMm, segmentEndInvertsMm, segmentOuterDiamMm } from "./utility-checks";
+import { CIVIL_UTILITY_GROUND_PROFILE_READ } from "./utility-ground-profile";
 import { evaluateSiteStatistics } from "./site-zoning";
 import { evaluateEscPlan } from "./esc";
 import { CIVIL_CLEAR_VISION_READ } from "./clear-vision";
 import { evaluateLandscaping } from "./landscaping";
 import { CIVIL_PLANT_SPREAD_READ } from "./plant-spread";
+import { CIVIL_PLANT_LIST_READ } from "./plant-list";
 import { CIVIL_SITE_CONSTRAINTS_READ, CIVIL_SITE_EVIDENCE_PINS_READ } from "./site-constraints";
+import { CIVIL_ROAD_GROUND_READ } from "./road-grading";
+import { CIVIL_ROAD_REPORT_READ } from "./road-report";
+import { CIVIL_SLOPE_TIE_IN_READ } from "./slope-tie-in";
 import { CIVIL_SITE_YIELD_READ } from "./site-yield";
+import { CIVIL_MASSING_FIT_READ } from "./massing-fit";
 import { CIVIL_FEATURE_LINE_EXCHANGE_READ } from "./feature-line-exchange";
+import { CIVIL_STREET_REFERENCE_READ } from "./street-reference";
 import { readTerrainWallContact, TERRAIN_WALL_CONTACT_KIND } from "./terrain-wall-intent";
 import { evaluateTerrainWallContact, terrainWallReadIssue } from "./wall-terrain-checks";
 
@@ -213,17 +221,47 @@ export const CIVIL_GRADING_SURFACES_READ: PackReadDef = {
   },
 };
 
+/** The largest distance `civil.slope_tie_in` searches too. One far longer overflows, or keeps the search for close pipes from finishing. */
+const MAX_LIMIT_MM = 1_000_000;
+
+/** A minimum these reads check against. `kitOption` is what a script calls it, where that isn't the read's own name. */
+function limit(unit: "ft" | "in", kitOption?: string) {
+  const most = MAX_LIMIT_MM / (unit === "ft" ? 304.8 : 25.4);
+  // Rounded down, so the number to try is one it takes.
+  const error = `${kitOption ? `${kitOption} is ` : ""}over the limit of 1,000,000 mm. Try ${(Math.floor(most * 10) / 10).toLocaleString("en-US")} ${unit} or less.`;
+  return z.number({ error: ({ input }) => (input === Infinity ? error : undefined) }).nonnegative().max(most, { error }).optional();
+}
+
+const siteDiagnosticsInput = z.strictObject({
+  surfaceId: z.string().optional(), minCoverFt: limit("ft"), minVerticalClearanceIn: limit("in"), minHorizontalClearanceFt: limit("ft"),
+});
+const siteUtilitiesInput = z.strictObject({
+  surfaceId: z.string().optional(),
+  minWaterCoverFt: limit("ft", "waterCover"), minSanitaryCoverFt: limit("ft", "sewerCover"),
+  minStormCoverFt: limit("ft", "stormCover"), minDryUtilityCoverFt: limit("ft", "dryCover"),
+  minHorizontalSeparationFt: limit("ft", "minHorizontalSep"), minVerticalSeparationIn: limit("in", "minVerticalSep"),
+});
+
+function badInput(error: z.ZodError): { readonly refused: string } {
+  const issue = error.issues[0];
+  return { refused: [issue?.path.join("."), issue?.message].filter(Boolean).join(": ") };
+}
+
+const noSurface = (id: string) => ({
+  refused: `There's no finished grading surface ${id} to measure cover to. Check the id, and that the script reads "${GRADING_SURFACE_KIND}".`,
+});
+
 export const CIVIL_SITE_DIAGNOSTICS_READ: PackReadDef = {
   id: "civil.site_diagnostics",
   label: "Civil site CRS, terrain cover depth along runs, 3D utility crossings, and cross-service handoffs",
   run(model: ModelState, input: unknown) {
-    const opts = typeof input === "object" && input !== null ? (input as { minCoverFt?: unknown; minVerticalClearanceIn?: unknown; minHorizontalClearanceFt?: unknown }) : {};
-    const minCoverFt = typeof opts.minCoverFt === "number" && Number.isFinite(opts.minCoverFt) ? opts.minCoverFt : 2.5;
-    const minVerticalIn = typeof opts.minVerticalClearanceIn === "number" && Number.isFinite(opts.minVerticalClearanceIn) ? opts.minVerticalClearanceIn : 18;
-    const minHorizontalFt = typeof opts.minHorizontalClearanceFt === "number" && Number.isFinite(opts.minHorizontalClearanceFt) ? opts.minHorizontalClearanceFt : 10;
+    const parsed = siteDiagnosticsInput.safeParse(input ?? {});
+    if (!parsed.success) return badInput(parsed.error);
+    const { surfaceId, minCoverFt = 2.5, minVerticalClearanceIn: minVerticalIn = 18, minHorizontalClearanceFt: minHorizontalFt = 10 } = parsed.data;
 
     const site = siteOf(model);
-    const ground = resolveGradingSurfaceEvaluator(model.elements);
+    const ground = resolveGradingSurfaceEvaluator(model.elements, surfaceId);
+    if (surfaceId !== undefined && ground.surfaceId === null) return noSurface(surfaceId);
     const surfaceElevationAt = ground.elevationAt ?? (() => null);
 
     const solved = solveStormNetwork(model.elements);
@@ -231,9 +269,12 @@ export const CIVIL_SITE_DIAGNOSTICS_READ: PackReadDef = {
       const seg = model.elements[p.id];
       if (!seg || seg.kind !== "run_segment") return null;
       const surfaceProfile = ground.profileAlong?.(seg.start, seg.end);
+      const system = model.elements[seg.systemId];
+      const requiredMm = requiredCoverMm(seg, system?.kind === "mep_system" ? system : undefined, CIVIL_STORM_SERVICE, { minStormCoverFt: minCoverFt });
       const res = evaluateRunCoverDepth(seg, surfaceElevationAt, {
         ...(surfaceProfile ? { surfaceProfile } : {}),
-        minCoverMm: to(qty("length", minCoverFt, "ft"), "mm"),
+        minCoverMm: requiredMm,
+        endInvertsMm: segmentEndInvertsMm(seg, model.elements, segmentOuterDiamMm(seg)),
       });
       return {
         segmentId: p.id,
@@ -243,6 +284,7 @@ export const CIVIL_SITE_DIAGNOSTICS_READ: PackReadDef = {
         min_trench_ft: res.minTrenchDepthMm === null ? null : round(res.minTrenchDepthMm / 304.8, 2),
         max_trench_ft: res.maxTrenchDepthMm === null ? null : round(res.maxTrenchDepthMm / 304.8, 2),
         ground_missing_ft: round(res.uncoveredLengthMm / 304.8, 2),
+        required_cover_ft: round(requiredMm / 304.8, 2),
         meets_min_cover: res.meetsMinCover,
       };
     }).filter((row): row is NonNullable<typeof row> => row !== null);
@@ -253,6 +295,7 @@ export const CIVIL_SITE_DIAGNOSTICS_READ: PackReadDef = {
       systemKindsA: [CIVIL_STORM_SERVICE],
       includeSameSystem: false,
       minHorizontalClearanceMm: minHorizontalMm,
+      centerlineZMm: segmentCenterFromInvertsMm,
     });
     const violations = evaluateCrossingClearances(crossings, { minVerticalMm, minHorizontalMm });
     const handoffs = resolveServiceHandoffs(model.elements);
@@ -428,16 +471,20 @@ export const CIVIL_SITE_UTILITIES_READ: PackReadDef = {
   id: "civil.site_utilities",
   label: "Civil site utilities (water, fire main, sanitary, dry utilities): pipes, appurtenances, cover, separation, handoffs, and quantity takeoffs",
   run(model: ModelState, input: unknown) {
-    const opts = typeof input === "object" && input !== null
-      ? (input as { minWaterCoverFt?: unknown; minSanitaryCoverFt?: unknown; minHorizontalSeparationFt?: unknown; minVerticalSeparationIn?: unknown })
-      : {};
+    const parsed = siteUtilitiesInput.safeParse(input ?? {});
+    if (!parsed.success) return badInput(parsed.error);
+    const { surfaceId, minWaterCoverFt, minSanitaryCoverFt, minStormCoverFt, minDryUtilityCoverFt, minHorizontalSeparationFt, minVerticalSeparationIn } = parsed.data;
     const analysis = analyzeSiteUtilities(model, {
       units: unitSystemOf(model),
-      ...(typeof opts.minWaterCoverFt === "number" && Number.isFinite(opts.minWaterCoverFt) ? { minWaterCoverFt: opts.minWaterCoverFt } : {}),
-      ...(typeof opts.minSanitaryCoverFt === "number" && Number.isFinite(opts.minSanitaryCoverFt) ? { minSanitaryCoverFt: opts.minSanitaryCoverFt } : {}),
-      ...(typeof opts.minHorizontalSeparationFt === "number" && Number.isFinite(opts.minHorizontalSeparationFt) ? { minHorizontalSeparationMm: opts.minHorizontalSeparationFt * 304.8 } : {}),
-      ...(typeof opts.minVerticalSeparationIn === "number" && Number.isFinite(opts.minVerticalSeparationIn) ? { minVerticalSeparationMm: opts.minVerticalSeparationIn * 25.4 } : {}),
+      ...(surfaceId !== undefined ? { surfaceId } : {}),
+      ...(minWaterCoverFt !== undefined ? { minWaterCoverFt } : {}),
+      ...(minSanitaryCoverFt !== undefined ? { minSanitaryCoverFt } : {}),
+      ...(minStormCoverFt !== undefined ? { minStormCoverFt } : {}),
+      ...(minDryUtilityCoverFt !== undefined ? { minDryUtilityCoverFt } : {}),
+      ...(minHorizontalSeparationFt !== undefined ? { minHorizontalSeparationMm: minHorizontalSeparationFt * 304.8 } : {}),
+      ...(minVerticalSeparationIn !== undefined ? { minVerticalSeparationMm: minVerticalSeparationIn * 25.4 } : {}),
     });
+    if (surfaceId !== undefined && analysis.surfaceId === null) return noSurface(surfaceId);
     return {
       surfaceId: analysis.surfaceId,
       surfaceRole: analysis.surfaceRole,
@@ -585,10 +632,17 @@ export const CIVIL_PACK_READS: readonly PackReadDef[] = [
   CIVIL_GRADING_SURFACES_READ,
   CIVIL_REPLAY_BUCKET_CUTS_READ,
   CIVIL_SITE_DIAGNOSTICS_READ,
+  CIVIL_UTILITY_GROUND_PROFILE_READ,
   CIVIL_SITE_CONSTRAINTS_READ,
   CIVIL_SITE_EVIDENCE_PINS_READ,
+  CIVIL_PLANT_LIST_READ,
+  CIVIL_SLOPE_TIE_IN_READ,
   CIVIL_SITE_YIELD_READ,
+  CIVIL_MASSING_FIT_READ,
   CIVIL_FEATURE_LINE_EXCHANGE_READ,
+  CIVIL_ROAD_REPORT_READ,
+  CIVIL_STREET_REFERENCE_READ,
+  CIVIL_ROAD_GROUND_READ,
   CIVIL_STORM_HYDRAULICS_READ,
   CIVIL_GRADING_DIAGNOSTICS_READ,
   CIVIL_SITE_UTILITIES_READ,

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { readAnnualCharts } from "../annual-charts";
 import type { ElementId } from "@permitzip/bim-kernel";
 import { compileModelToEpJson, type EpJsonCompileResult } from "../epjson/compiler";
-import { validateCompiledEpJson } from "../epjson/schema-check";
+import { preflightEpJson } from "../epjson/schema-check";
 import { resolveWorkerWeather } from "./worker-weather";
 import {
   computeThermalInputFingerprint,
@@ -88,7 +89,7 @@ export class HttpThermalSolver implements ThermalSolver {
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 
-    const validation = validateCompiledEpJson(compiled);
+    const validation = preflightEpJson(compiled);
     if (!validation.ok) {
       const diagnostics: ThermalAnalysisDiagnostic[] = validation.errors.map((e) => ({
         code: e.code,
@@ -104,7 +105,7 @@ export class HttpThermalSolver implements ThermalSolver {
         watchedElementIds: compiled.watchedElementIds,
         spaces: [],
         totals: sumThermalSpaceLoads([], floorAreaBySpace),
-        warnings: compiled.warnings,
+        warnings: validation.warnings,
         diagnostics,
         durationMs: Math.max(0, Date.now() - startMs),
         error: `epJSON schema validation failed with ${validation.errors.length} error(s): ${validation.errors[0]?.message ?? "invalid document"}`,
@@ -125,7 +126,7 @@ export class HttpThermalSolver implements ThermalSolver {
           watchedElementIds: compiled.watchedElementIds,
           spaces: [],
           totals: sumThermalSpaceLoads([], floorAreaBySpace),
-          warnings: compiled.warnings,
+          warnings: validation.warnings,
           diagnostics: [{ code: "aborted", severity: "error", message: "HTTP thermal request aborted before dispatch." }],
           durationMs: Math.max(0, Date.now() - startMs),
           error: "Aborted",
@@ -148,6 +149,7 @@ export class HttpThermalSolver implements ThermalSolver {
         ...(epw !== undefined ? { epw } : {}),
         options: {
           designDayOnly: !weatherFileRun,
+          ...(weatherFileRun && compiled.chartPlan ? { annualProfiles: compiled.chartPlan.profiles, timeoutMs: this.timeoutMs } : {}),
           inputFingerprint,
           indoorCoolingTempC: request.indoorCoolingTempC,
           indoorHeatingTempC: request.indoorHeatingTempC,
@@ -181,7 +183,7 @@ export class HttpThermalSolver implements ThermalSolver {
           watchedElementIds: compiled.watchedElementIds,
           spaces: [],
           totals: sumThermalSpaceLoads([], floorAreaBySpace),
-          warnings: compiled.warnings,
+          warnings: validation.warnings,
           diagnostics: [{ code: "http_error", severity: "error", message }],
           durationMs: Math.max(0, Date.now() - startMs),
           error: message,
@@ -226,7 +228,7 @@ export class HttpThermalSolver implements ThermalSolver {
           watchedElementIds: compiled.watchedElementIds,
           spaces: [],
           totals: sumThermalSpaceLoads([], floorAreaBySpace),
-          warnings: [...compiled.warnings, ...remoteWarnings],
+          warnings: [...validation.warnings, ...remoteWarnings],
           diagnostics: [{ code: "worker_failed", severity: "error", message: failure }],
           durationMs: Math.max(0, Date.now() - startMs),
           error: failure,
@@ -246,7 +248,9 @@ export class HttpThermalSolver implements ThermalSolver {
       // Keep the leading coverage warning first. Even the parsed zone notes alone
       // can fill the host's warning limit, so insert an omission reason before them.
       const loadWarnings = parsed.warnings.slice(0, 1);
-      const otherWarnings = [...parsed.warnings.slice(1), ...compiled.warnings];
+      const otherWarnings = [...parsed.warnings.slice(1), ...validation.warnings];
+      const annualCharts = weatherFileRun && compiled.chartPlan
+        ? readAnnualCharts(compiled.chartPlan, payload?.annualProfiles, loadWarnings) : [];
       const missingSeries = !variablesEso?.trim();
       for (const warning of remoteWarnings) {
         if (missingSeries && warning.includes("eplusout.eso")) loadWarnings.push(warning);
@@ -262,6 +266,8 @@ export class HttpThermalSolver implements ThermalSolver {
         ...(nativeReceipt ? { nativeDesignDayReceipt: nativeReceipt } : {}),
         totals: sumThermalSpaceLoads(parsed.spaces, floorAreaBySpace),
         ...(parsed.hvacSystems.length > 0 ? { hvacSystems: parsed.hvacSystems } : {}),
+        ...(annualCharts.length ? { annualCharts } : {}),
+        ...(parsed.annualComfort.length ? { annualComfort: parsed.annualComfort } : {}),
         ...(parsed.unitAirStates.length > 0 ? { unitAirStates: parsed.unitAirStates } : {}),
         ...(parsed.ventilation ? { ventilation: parsed.ventilation } : {}),
         ...(parsed.stagedUnits ? { stagedUnits: parsed.stagedUnits } : {}),
@@ -281,7 +287,7 @@ export class HttpThermalSolver implements ThermalSolver {
         watchedElementIds: compiled.watchedElementIds,
         spaces: [],
         totals: sumThermalSpaceLoads([], floorAreaBySpace),
-        warnings: compiled.warnings,
+        warnings: validation.warnings,
         diagnostics: [{ code: isAbort ? "timeout_or_abort" : "network_error", severity: "error", message }],
         durationMs: Math.max(0, Date.now() - startMs),
         error: message,

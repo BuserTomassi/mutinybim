@@ -144,6 +144,34 @@ describe("room trim lengths", () => {
     expect(south([at(0, 3000), at(5900, 3000), at(5900, 2000), at(6000, 2000)]).crown).toMatchObject({ grossMm: 19200, issues: [] });
   });
 
+  it("gives the unbroken pieces between corners and openings, in order round the room", () => {
+    const { base, crown } = measure(room(box6x4, [opening("d", "w-s", 2000, 900, 2100)]));
+    // The south face runs 100 to 5900. The door takes 1550 to 2450.
+    const south = base.pieces.filter((p) => p.hostId === "w-s");
+    expect(south.map((p) => p.lengthMm).sort((a, b) => a - b)).toEqual([1450, 3450]);
+    expect(south.map((p) => [Math.min(p.start.x, p.end.x), Math.max(p.start.x, p.end.x)]).sort((a, b) => a[0]! - b[0]!)).toEqual([[100, 1550], [2450, 5900]]);
+    expect(base.pieces.reduce((sum, p) => sum + p.lengthMm, 0)).toBeCloseTo(base.netMm ?? NaN, 6);
+    expect(crown.pieces.map((p) => p.lengthMm)).toEqual(expect.arrayContaining([5800, 3800]));
+    // Each starts where the last ended, unless an opening lies between.
+    crown.pieces.forEach((p, i) => { const q = crown.pieces[(i + 1) % 4]!; expect(Math.hypot(q.start.x - p.end.x, q.start.y - p.end.y)).toBeLessThan(1); });
+  });
+
+  it("counts the short edge where a thicker wall steps into the room", () => {
+    const walls = [
+      wall("thin", { x: 0, y: 0 }, { x: 3000, y: 0 }), { ...wall("thick", { x: 3000, y: 0 }, { x: 6000, y: 0 }), thickness: 300 } as BimElement,
+      ...box6x4.filter((w) => w.id !== "w-s"),
+    ];
+    const { base } = measure(room(walls));
+    // The faces are 50 mm apart, and that step gets a piece too.
+    expect(base.pieces.map((p) => Math.round(p.lengthMm))).toContain(50);
+    expect(base.pieces.reduce((sum, p) => sum + p.lengthMm, 0)).toBeCloseTo(base.netMm ?? NaN, 6);
+  });
+
+  it("gives no pieces for an edge whose opening isn't known", () => {
+    const { base } = measure(room(box6x4, [opening("bad", "w-s", 2000, 0, 2100)]));
+    expect(base.pieces.map((p) => p.hostId)).not.toContain("w-s");
+  });
+
   it("names rooms it can't measure, and refuses bad heights", () => {
     const model = room(box6x4);
     const drawn = { ...model.elements["s-1"], id: "s-2", bounds: { kind: "outline", outline: [] } } as unknown as BimElement;

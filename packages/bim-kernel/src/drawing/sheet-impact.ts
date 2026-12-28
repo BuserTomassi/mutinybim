@@ -24,7 +24,7 @@ import { unitSystemOf, type UnitSystem } from "../display-units";
 import { compareSheetReportOrder } from "./set-order";
 import { detailItemBounds } from "../annotation/detailing";
 import { markupBounds } from "../annotation/markups";
-import { pieceCharX, type GlyphPiece, type LaidOutLine, type UnderlineBar } from "../annotation/text-layout";
+import { pieceCharX, pieceCharacters, wordsOfPiece, type GlyphPiece, type LaidOutLine, type UnderlineBar } from "../annotation/text-layout";
 import { textBlockFor, type TextBlock } from "../annotation/text-note";
 import { evaluateChart } from "../charts/evaluate";
 import { chartReadsChange, chartViewPrimitives } from "../charts/view";
@@ -336,24 +336,31 @@ function partitionPrimitives(
 
 interface WordToken {
   readonly text: string;
+  readonly printed: readonly string[];
   readonly piece: GlyphPiece;
   readonly x: number;
   readonly width: number;
+}
+
+/** A piece with the next word on its end. */
+function joined({ printed, ...piece }: GlyphPiece, tok: WordToken): GlyphPiece {
+  return { ...piece, ...wordsOfPiece(piece.text + tok.text, [...(printed ?? pieceCharacters(piece)), ...tok.printed]), width: piece.width + tok.width };
 }
 
 function tokenizeLineToWords(line: LaidOutLine): readonly WordToken[] {
   const tokens: WordToken[] = [];
   for (const piece of line.pieces) {
     const xs = pieceCharX(piece);
+    const printed = pieceCharacters(piece);
     const totalEnd = piece.x + piece.width;
-    const re = /\S+|\s+/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(piece.text)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
+    // Regex indices count UTF-16 units. Both positions and printed glyphs use source code points.
+    let start = 0;
+    for (const [text] of piece.text.matchAll(/\S+|\s+/gu)) {
+      const end = start + [...text].length;
       const x0 = xs[start] ?? piece.x;
       const x1 = xs[end] ?? totalEnd;
-      tokens.push({ text: m[0], piece, x: x0, width: Math.max(0, x1 - x0) });
+      tokens.push({ text, printed: printed.slice(start, end), piece, x: x0, width: Math.max(0, x1 - x0) });
+      start = end;
     }
   }
   return tokens;
@@ -430,10 +437,10 @@ function colorLineTokens(
     }
     const prev = pieces[pieces.length - 1];
     if (prev && prev.color === color && prev.face === tok.piece.face && prev.em === tok.piece.em && Math.abs(prev.x + prev.width - tok.x) < 0.05) {
-      pieces[pieces.length - 1] = { ...prev, text: prev.text + tok.text, width: prev.width + tok.width };
+      pieces[pieces.length - 1] = joined(prev, tok);
     } else {
       pieces.push({
-        text: tok.text,
+        ...wordsOfPiece(tok.text, tok.printed),
         x: tok.x,
         width: tok.width,
         baseline: tok.piece.baseline,
@@ -495,10 +502,10 @@ function buildInlineRedlineLine(
     }
     const prev = pieces[pieces.length - 1];
     if (prev && prev.color === effColor && prev.face === tok.piece.face && prev.em === tok.piece.em && Math.abs(prev.x + prev.width - cursorX) < 0.05) {
-      pieces[pieces.length - 1] = { ...prev, text: prev.text + tok.text, width: prev.width + tok.width };
+      pieces[pieces.length - 1] = joined(prev, tok);
     } else {
       pieces.push({
-        text: tok.text,
+        ...wordsOfPiece(tok.text, tok.printed),
         x: cursorX,
         width: tok.width,
         baseline: aLine.baseline,

@@ -257,7 +257,7 @@ function body(m: ModelState, e: BimElement, byName: (name:string)=>number|null, 
     const profiled=wallBodyProfile(e) || e.endAttachments;
     const curtain=elementTypeValue(els,e,"architecture.wall_function")==="CURTAIN";
     const hosted=hostedIds(els, e.id).length > 0;
-    if(binding==="resolved" || e.height<300 || profiled || curtain || hosted || joins && !joinsChangeNothing(joins)) {
+    if(binding==="resolved" || e.height<300 || profiled || curtain || hosted || e.cuts?.length || joins && !joinsChangeNothing(joins)) {
       const uncut=moveWallEnvelope(m,e), open=uncut && hosted ? moveWallAroundOpenings(m,e) : null;
       if(open) return parts(open,"outer","wall-in-pieces-around-its-openings");
       return outerBox(uncut,binding==="resolved"?"verified-bound-wall-envelope":"joined-or-profiled-wall-envelope","wall-body-not-bounded");
@@ -391,6 +391,8 @@ export function openScene(model: ModelState, links: readonly MoveLink[]): readon
   return bodiesOf(model, native, !links.length && modelNamesLink(model, native) ? linkedMoveBounds([]) : links, held);
 }
 
+export const moveKey = (value: unknown): string => sha256HexOf(canonicalJson(value));
+
 /** Only the moving instance is projected. All stationary copies and indexes
  * continue to use the saved model, including when parked at the other end. */
 export function moveScene(model: ModelState, spec: { readonly partId: string }, links: readonly MoveLink[], movers: BimElement | undefined) {
@@ -400,9 +402,8 @@ export function moveScene(model: ModelState, spec: { readonly partId: string }, 
   const read = bodyReader(model, native);
   const moving = movers?.kind==="part" ? read(movers,false) : unknown("missing-moving-part");
   const obstacleBodies = bodiesOf(model, native, links, read, spec.partId);
-  const hash=(v:unknown)=>sha256HexOf(canonicalJson(v));
-  const basis:MoveAnswer["basis"]={modelId:model.modelId, revision:Number(model.revision),moveKey:hash(spec),
-    geometryKey:hash([moving,obstacleBodies,links]),contact:"closed",toleranceMm:0};
+  const basis:MoveAnswer["basis"]={modelId:model.modelId, revision:Number(model.revision),moveKey:moveKey(spec),
+    geometryKey:moveKey([moving,obstacleBodies,links]),contact:"closed",toleranceMm:0};
   // Receipt notes for what is drawn but never swept. Coverage only: they are not geometry, so
   // they stay out of geometryKey (a render asset must not expire a travel answer).
   const note=(id:string,reason:string)=>{

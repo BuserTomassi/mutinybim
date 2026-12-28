@@ -1,4 +1,4 @@
-import { connectorFit, levelElevationOf, partConnector, partHosting, planHeadingDeg, worldConnector, type ConnectorFacing, type ModelState, type PartHosting, type PartHostingMode, type PartInstance, type PartTypeElement } from "@permitzip/bim-kernel";
+import { connectorFit, levelElevationOf, partConnector, partHosting, planHeadingDeg, worldConnector, type ConnectorFacing, type ModelState, type PartHosting, type PartHostingMode, type PartInstance, type PartTypeElement, type RouteEndpoint } from "@permitzip/bim-kernel";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
@@ -188,7 +188,8 @@ export interface ConnectorOnPart {
 /** Two connectors and how close counts, for `parts.connectorFit`. */
 export interface ConnectorFitInput {
   readonly from: ConnectorOnPart;
-  readonly to: ConnectorOnPart;
+  /** A second placed connector, or a rigid segment end or fitting port from routes.atRunEnd. */
+  readonly to: ConnectorOnPart | Extract<RouteEndpoint, { kind: "run_end" }>;
   /** `opposed`: they face each other, as joined ports do. `same`: they face the same way, as a plug's mouth and the opening it comes out through do. */
   readonly facing: ConnectorFacing;
   readonly within: Measure;
@@ -221,13 +222,20 @@ export function partConnectorFit(ctx: ScriptContext, input: ConnectorFitInput): 
   assertKnownOptions(input, CONNECTOR_FIT_OPTIONS, "parts.connectorFit");
   const { from, to, facing, within, withinDeg } = input;
   if (facing !== "same" && facing !== "opposed") throw new ScriptRunError('parts.connectorFit: facing is "same" or "opposed".');
+  // A route end must identify itself. Do not reinterpret an incomplete or
+  // mixed reference as another placed connector just because its IDs fit.
+  if (!from || !to || typeof from !== "object" || typeof to !== "object" ||
+    ("partId" in to ? "kind" in to && to.kind !== "part" : to.kind !== "run_end")) {
+    return { result: "unknown", reason: "Give a placed connector and another connector or routes.atRunEnd." };
+  }
   // Runtime scripts need not have been type-checked. Reject malformed measures before conversion can coerce their values.
   if (typeof within !== "object" || within === null || within.kind !== "length" || !Number.isFinite(within.value)) {
     return { result: "unknown", reason: "Give a finite length for the distance tolerance." };
   }
   return onWorking(ctx, "parts.connectorFit", (model) => {
     const fit = connectorFit(model, {
-      from: { elementId: from.partId, port: from.connectorId }, to: { elementId: to.partId, port: to.connectorId },
+      from: { elementId: from.partId, port: from.connectorId },
+      to: "partId" in to ? { elementId: to.partId, port: to.connectorId } : to,
       facing, toleranceMm: measureIn(within, "mm"), toleranceDeg: withinDeg,
     });
     if (!("offByMm" in fit)) return fit;

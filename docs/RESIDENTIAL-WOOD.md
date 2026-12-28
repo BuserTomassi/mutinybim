@@ -91,13 +91,17 @@ npm run example -- wood-engineering-checks
 4. Carry loads down: `structural.gravityTransfer`. Put packs under the
    concentrated loads with `proposeStudPacks` and `setStudPacks`, and design
    what the path loads with `designPathMember`. Then
-   `structural.lateralSystem` for wind and seismic.
+   `structural.lateralSystem` for wind and seismic. State each story force, or
+   state pressures, weights and a coefficient in `options.loads` and let the
+   house's own sizes give the forces.
 5. Brace by rule where the house allows it: `structural.wallBracing`. It is an
    alternative to designed shear walls, not an addition.
 6. Connect it: `structural.connectors`, `checkWoodConnection`,
    `checkWoodBearing`. Then the wood it fastens to,
    `structural.connectionMember`, and the anchors in the concrete,
-   `structural.connectorAnchorage`.
+   `structural.connectorAnchorage`. Keep a maker's document as a catalog with
+   `structural.connectorCatalog`, search it with `findConnectors`, and try its
+   products on a connection with `compareConnectors`.
 7. Coordinate it: `structural.fireBlocking`, `structural.serviceContacts` and
    `checks.clashes`. State the maker's hole rows for engineered wood with
    `structural.holeRules` (`structural.catalogHoleRules` takes them from a
@@ -106,14 +110,65 @@ npm run example -- wood-engineering-checks
 8. Order it: `structural.lumberOrder` for the sticks and
    `structural.woodPanels` for the sheathing, subfloor and roof deck. Then
    `structural.woodPurchase` puts them in one list with the nails, connectors
-   and anchors. Add prices with `structural.woodPrices`, or send the list out
+   and anchors. A plan or elevation at fine detail draws each panel nail
+   (S-655). Add prices with `structural.woodPrices`, or send the list out
    as CSV and read it back. `structural.woodTakeoff` is the same count with no
    prices.
 9. Keep the checks that belong to one member or joint with
    `structural.woodEngineering`: a sawn member at its holes, a group of
    fasteners, a truss. Each is run again on every read. Hand a truss's
    reactions to the load path with `trussReactions`.
-10. At any point, ask `structural.woodHouseStatus` what is done and what isn't.
+10. Cut it: `structural.woodPieces` lists each piece with its length, end cuts,
+    notches and holes, and keeps an issue of the list so a later change shows
+    on each piece. `structural.woodSchedulesOf` lists every schedule of the
+    house with its source and state.
+11. At any point, ask `structural.woodHouseStatus` what is done and what isn't.
+
+### Reusing a house framing setup
+
+In **Set up house framing**, enter the specified lumber and spans and select
+**Remember these settings for this model during this editor session**. Select
+**Propose framing** to save the settings. Reopening the dialog previews the
+current model with those settings already selected. Review the reasons and
+select **Frame what is ticked** to make one undoable edit.
+
+Once saved, **Apply saved house framing** makes one undoable edit from a fresh
+proposal. It applies only ready items without warnings, leaves existing framing
+alone, and reports how many items need review. Open **Set up house framing** to
+review those items or choose a different selection.
+
+The settings stay in this editor session for the current model copy, branch
+and unit system. Switching copies or units requires a matching setup. A changed
+model must be previewed again. Check the save status after submitting an edit.
+The setup does not select sizes or check strength. To change the settings,
+edit them and propose again. Clear the checkbox to forget them.
+
+### Truss fabrication handoff
+
+Save a `structural.woodEngineering` check with kind `truss_fabrication`.
+Its input includes the truss analysis, one stated pair of end cuts per member,
+and a plate layout on both faces of each joint. The project supplies the NDS
+edition. This workflow supports straight, single-ply sawn members only.
+
+End insets are measured along the member from the end joint toward the member.
+At transverse offset `y`, the cut positions are `start_inset + y*tan(start_angle)`
+and `length - end_inset + y*tan(end_angle)`. Positive `y` points left when
+looking from the first joint to the last. Plate offsets are in the truss's
+global x and y axes, relative to the named joint. Angles are in degrees.
+The stock length encloses all four cut corners. Adjacent pieces can meet
+at their edges. If the cut outlines overlap in the truss plane, export stops.
+
+Read `fabrication_basis` from the check's values. The external designer's
+record must identify this SHA-384 digest and supply joint and bearing checks,
+deflection, bracing and handling references. Changing the analysis or layout
+invalidates the record. The digest identifies the inputs, and does not
+authenticate the designer or the source documents.
+
+`structural.trussFabricationSchedule` returns cut and plate CSV schedules and a
+planar SVG layout only when the saved handoff is current and all recorded checks are within limits.
+The tool does not size metal connector plates, verify plate teeth or source
+documents, design bracing, generate machine instructions, or authorize
+production. See the synthetic `wood-engineering-checks` example and sheet S-657.
 
 ## What works, and where it stops
 
@@ -126,13 +181,37 @@ npm run example -- wood-engineering-checks
 | Gravity | Reactions from roof to footing, one load case at a time, with equilibrium shown and posts still needed listed. Truss reactions enter as the supplier states them. The ASCE 7-16 and 7-22 basic combinations and live load reduction are applied when a member is designed. A dormer's walls and point loads such as a chimney go onto the rafters under them | Wind, snow and seismic loads that nobody stated; the sideways half of a truss reaction goes no further than its bearing, and is reported |
 | Shear walls | Segmented, perforated and force transfer round openings; unit shear, one or both faces sheathed, aspect, chords, hold-downs, sill, washers, collectors; gypsum board alone, on a stated nominal value; deflection with force transfer | Sheathing other than wood structural panels and gypsum board |
 | Diaphragms | Unit shear, chords, sloped chords, open fronts, deflection of a solid rectangle; shear and ties beside an opening; rigid, flexible or the larger of the two; high-load diaphragms on stated values | Deflection with an opening or another shape |
-| Stories | Drift of walls and diaphragm together, story-to-story strength, torsional irregularity | Forces: the engineer states them. Drift where either part above is refused |
+| Story forces | Wind on the projected walls and roof, and seismic by weight and height, worked out from the pressures, weights and coefficient you state | Looking up a wind speed, map, zone, coefficient or least load; roof uplift; shelter from the building in front |
+| Stories | Drift of walls and diaphragm together, story-to-story strength, torsional irregularity | Drift where either part above is refused |
 | Prescriptive bracing | R602.10.1 to R602.10.5: lines, spacing, panels, partial credit, adjustments, ends, mixed methods, walls at an angle. R602.10.6: portal frames, alternate panels and veneer above the first story, on stated hold-down and strap forces, with each panel's construction compared with its figure. R602.9 and R602.10.10: cripple walls. A line designed as a shear wall instead. Panel connections (R602.10.8) and supports (R602.10.9), as you state them | SDC E, wind of 140 mph or more, a townhouse in SDC D with veneer above the first story |
 | Connections | Nails, screws, lag screws and bolts by NDS Chapters 11 and 12; bearing by 3.10; stated product capacities against the reaction at the real end; the wood member there (net section, tear-out, shear near the end); groups loaded off their centre; anchors in concrete by ACI 318-19 at strength level, hooked, off centre, in Seismic Design Category C to F, or post-installed on their report's values | Any manufacturer's catalog; a strength for wood pulled across its grain; brittle anchors |
 | Services | Runs, flexible runs, bends, fittings, boxes and other placed parts against each member, by R602.6, R502.8, R802.7 and P2603.2.1. Engineered wood by the maker's hole rows you state. Trusses by their own chords, webs and plates. Other ways for one straight run, or for whole systems with their risers, branches and fittings. Straight pipes and ducts in a linked IFC file | Any cut in a truss; a maker's hole chart nobody stated; moving a flexible run or equipment |
 | Quantities and prices | Panels cut from each real face, by a cutting plan; nails counted where they go; one purchase list with your prices, kinds kept apart, and a quotation that goes out of date when the house changes | A price nobody gave; tax, delivery and labour; whether a panel spans its supports |
 | Fire blocking | R302.11 places and blocks, R302.12 draftstops on request, services through a block. Stated by the engineer and measured against the framing: soffits, blocks placed between stair stringers, chimneys (R1003.18, R1003.19), chases, two-family cornices, the lining of a space under a stair (R302.7). A listed assembly you supply is checked against the rated shaft or wall it is for | Finding a chimney, chase or soffit nobody stated; working out any fire rating; reading a listing for you; the lining's joints, fasteners and finish |
-| Lumber and quantities | Cuts by size, stock to buy with the spare you state, pieces too long for stock; faces to sheathe, connectors, anchors and fire blocks | Prices, panel layout, nails and other fasteners, trusses, concrete |
+| Lumber and quantities | Cuts by size, stock to buy with the spare you state, pieces too long for stock; faces to sheathe, connectors, anchors and fire blocks | Truss parts, concrete |
+| Pieces and schedules | Each piece with its length, plies, end cuts, bevels, birdsmouths, hip and valley cuts, notches and holes; drawn piece by piece; one register of schedules | A file for a saw; a truss's own shop drawing |
+
+## Two product catalogs, kept one way
+
+A wood member catalog holds lumber, glulam, composite lumber and I-joists. A
+connector catalog holds hangers, ties, straps and hold-downs. Both start empty
+and work the same way:
+
+| | Wood members | Connectors |
+| --- | --- | --- |
+| Read a table (CSV) | `woodProductRecords` | `connectorRecords` |
+| Keep it, with its document, revision and terms of use | `woodProductCatalog` | `connectorCatalog` |
+| Write it out again | `woodProductRecordsCsv` | `connectorRecordsCsv` |
+| Search | `findWoodProducts` | `findConnectors` |
+| Compare on a real member or connection | `compareWoodProducts` | `compareConnectors` |
+| See what a new revision changes, before writing it | `woodProductChanges` | `connectorCatalogChanges` |
+| Take a record into a design | `woodProductValues` | `adoptConnector`, then `chooseConnector` |
+
+Each record says whether its values were compared with the document, and on what
+day. A design keeps its own copy of the record it used. When the document is
+revised, dropped or superseded, or somebody edits the copy, the design says so
+and keeps its numbers until you choose again. Recording a comparison date
+changes no design.
 
 ## Meant to touch, or a clash
 
@@ -226,6 +305,15 @@ checks that own it. The worst state counts for the house.
 `structural.woodTakeoff` counts what the house is built from. It uses the lumber
 order's own plan, and never counts one place twice. What it can't count is
 listed with the reason, never as zero.
+
+## One house from start to finish
+
+`npm run example -- residential-whole-house` builds a synthetic two-story house
+with a wing, a stair, I-joists on a girder, crossing roofs and a trussed
+garage. It runs each step above, then widens a window, revises a truss and
+respaces the rafters. The footings, orders and piece list follow, and each
+saved design it reaches says it is stale. Where a linked IFC services file is
+in the project, its pipes and ducts are read against the framing too.
 
 ## Where the numbers come from
 

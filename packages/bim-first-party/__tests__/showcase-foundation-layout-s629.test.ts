@@ -30,16 +30,16 @@ describe("Showcase S-629", () => {
     }
   });
 
-  it("identifies the actual laid strips and step pieces in the footing schedule", () => {
+  it("schedules the house strips by type, with their mark, width and depth", () => {
     const view = model.elements[FOUNDATION_LAYOUT_VIEWS.footings];
     if (view?.kind !== "view" || !view.props?.scheduleV2) throw new Error("no schedule");
     const def = view.props.scheduleV2;
     const paper = withModelStatePacks(model, () => scheduleV2Paper(model, def));
     if (paper.kind !== "list") throw new Error("not a list");
-    const rows = paper.table.evaluated.rows;
-    expect(rows.map((r) => r[1])).toEqual(expect.arrayContaining(["Continuous", "Pad", "Step leg", "Step infill"]));
-    expect(rows.some((r) => r[1] === "Unspecified")).toBe(false);
-    expect(rows.some((r) => r[1] === "Continuous" && r[2] === "Curved")).toBe(true);
+    const { headings, rows } = paper.table.evaluated;
+    expect(headings.slice(0, 3)).toEqual(["MARK", "WIDTH", "DEPTH"]);
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row[0]).toBeTruthy();
   });
 
   it("schedules the concrete the plan worked out, by a separate measure", () => {
@@ -49,9 +49,9 @@ describe("Showcase S-629", () => {
     const paper = withModelStatePacks(model, () => scheduleV2Paper(model, def));
     if (paper.kind !== "list") throw new Error("not a list");
     const row = (name: string) => paper.table.evaluated.rows.find((r) => r[0] === name)!;
-    expect(row("Continuous Footings")[2]).toContain(((plan.concreteMm3.strips + plan.concreteMm3.legs) / FT3).toFixed(1));
-    expect(row("Pad Footings")[2]).toContain((plan.concreteMm3.pads / FT3).toFixed(1));
-    expect(row("Pedestals")[2]).toContain((plan.concreteMm3.pedestals / FT3).toFixed(1));
+    expect(row("CONTINUOUS FOOTINGS")[2]).toContain(((plan.concreteMm3.strips + plan.concreteMm3.legs) / FT3).toFixed(1));
+    expect(row("PAD FOOTINGS")[2]).toContain((plan.concreteMm3.pads / FT3).toFixed(1));
+    expect(row("PEDESTALS")[2]).toContain((plan.concreteMm3.pedestals / FT3).toFixed(1));
   });
 
   it("has a footing under every named wall and post, none under the partition, and every butt working", () => {

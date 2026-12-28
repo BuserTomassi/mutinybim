@@ -2,6 +2,7 @@
 import { elementsOfKind, type BimElement } from "@permitzip/bim-kernel";
 import type { PackParameterSet } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
+import { catalogSourceSchema, catalogVerificationSchema, catalogWords, type CatalogSource, type CatalogVerification } from "../catalog-source";
 import { inputDigest, jsonParameters, readJson, writeJson, type JsonField } from "../json-parts";
 import { memberValueSetSchema, type MemberValueSet } from "../wood-member/member-material";
 import { holeTableProblem, holeTableSchema, type HoleRow, type HoleTable } from "./hole-rules";
@@ -23,28 +24,11 @@ type Elements = Readonly<Record<string, BimElement>>;
 export const MEMBER_CATALOG_CLASS = "struct.wood_member_catalog";
 export const MEMBER_CATALOG_CATEGORY = "wood_member_catalog";
 
-const words = (max: number) => z.string().trim().min(3).max(max);
-const memberCatalogSource = z.strictObject({
-  /** The manufacturer, or who publishes the table. */
-  maker: words(60),
-  document: words(100),
-  revision: z.string().trim().min(1).max(40),
-  /** Where the document says it stops being valid. Printed, never compared with today. */
-  validUntil: z.string().trim().min(4).max(40).optional(),
-  /** Where the values came from, and on what terms the project may hold them. */
-  obtained: z.strictObject({ how: z.enum(["typed_from_document", "file_from_maker", "licensed_dataset"]), statement: words(200) }),
-  /** The document that takes this one's place, once there is one. */
-  supersededBy: words(100).optional(),
-});
-export type MemberCatalogSource = z.infer<typeof memberCatalogSource>;
-
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "is a date as 2026-01-31").refine((d) => { const t = new Date(`${d}T00:00:00Z`); return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d; }, { message: "is not a day in the calendar" });
-/** Whether the typed values were compared with the document, and when. Says nothing about the product. */
-const verification = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("not_compared") }),
-  z.strictObject({ status: z.literal("compared_with_document"), on: day, note: words(160).optional() }),
-]);
-export type MemberVerification = z.infer<typeof verification>;
+const words = catalogWords;
+const memberCatalogSource = catalogSourceSchema;
+export type MemberCatalogSource = CatalogSource;
+const verification = catalogVerificationSchema;
+export type MemberVerification = CatalogVerification;
 
 const record = z.strictObject({
   /** A design's value set, less the id, source and (for a maker's product) manufacturer the catalog gives. */

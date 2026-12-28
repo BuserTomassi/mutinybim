@@ -1,6 +1,6 @@
 /**
- * The generated reference under docs/reference/ and the agent index llms.txt,
- * built from the code itself: the script kit's entries, recipes and examples,
+ * The generated reference under docs/reference/, the agent index llms.txt and
+ * the counts block in the repository README, built from the code itself: the script kit's entries, recipes and examples,
  * the kernel's edit commands, the calcs and pack reads, the add-ons in this
  * repository and the tool server's tool list. Nothing here is written by hand,
  * so a renamed function, a new calc or a new tool changes the docs in the same
@@ -8,12 +8,13 @@
  *
  * Output is deterministic: no dates, no absolute paths, stable order.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FIRST_PARTY_ADDONS, installFirstPartyAddOns } from "@permitzip/bim-first-party";
+import { SHOWCASE_OUTLINE } from "@permitzip/bim-first-party/seed";
 import { activePackSet, PACK_READ_POINT, type Pack } from "@permitzip/bim-kernel/packs";
 import { builtinCalcRegistry } from "@permitzip/bim-calc";
 import { ALL_RULES, RULESETS, RULESET_PACKS, activeLintRules, inspectLintRules, lintRuleRank, type RuleConfigEntry, type RuleParamValue } from "@permitzip/bim-lint";
@@ -23,6 +24,7 @@ import { CORE_TOOL_BUDGET, LOCAL_SCHEMAS, createBimToolServer, toolFamily } from
 import { createLocalHost, startInMemoryModelServer, starterModel } from "@permitzip/bim-mcp/local";
 import { localToolPacks } from "@permitzip/bim-mcp-packs";
 import { slug } from "./slug";
+import { countsBlock, withCounts, type ReadmeCount } from "./readme-counts";
 import { SITE_PACK } from "@permitzip/bim-pack-site";
 import { DEVELOPMENT_PACK } from "@permitzip/bim-pack-development";
 
@@ -324,6 +326,8 @@ function addOnSection(p: Pack): string[] {
   ];
 }
 
+const OTHER_DOCUMENTED_ADDONS = [SITE_PACK, DEVELOPMENT_PACK];
+
 function addOnsPage(): string {
   return page(
     "Add-ons",
@@ -336,7 +340,7 @@ function addOnsPage(): string {
       ...FIRST_PARTY_ADDONS.flatMap((p) => addOnSection(p).map((l) => l.replace(/^## /, "### "))),
       "## Other add-ons",
       "",
-      ...[SITE_PACK, DEVELOPMENT_PACK].flatMap((p) => addOnSection(p).map((l) => l.replace(/^## /, "### "))),
+      ...OTHER_DOCUMENTED_ADDONS.flatMap((p) => addOnSection(p).map((l) => l.replace(/^## /, "### "))),
     ],
   );
 }
@@ -476,6 +480,28 @@ function llmsTxt(): string {
 }
 
 /** Every generated file, by repository-relative path. */
+/** Workspace packages under packages/: each folder with a package.json. */
+function packageCount(): number {
+  const dir = join(REPO_ROOT, "packages");
+  return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "package.json"))).length;
+}
+
+/** The README's counts, read from the code. Each links to the page that lists what it counts. */
+export function readmeCounts(): readonly ReadmeCount[] {
+  return [
+    { what: "Example scripts", count: KIT_EXAMPLES.length, link: `${REFERENCE_DIR}/examples.md` },
+    { what: "Script kit functions", count: KIT_ENTRIES.length, link: `${REFERENCE_DIR}/README.md` },
+    { what: "Add-ons", count: FIRST_PARTY_ADDONS.length + OTHER_DOCUMENTED_ADDONS.length, link: `${REFERENCE_DIR}/add-ons.md` },
+    { what: "Showcase sheets", count: SHOWCASE_OUTLINE.sheets.length, link: "#run-it-on-your-computer" },
+    { what: "Packages", count: packageCount(), link: "docs/REPOSITORY-MAP.md" },
+  ];
+}
+
+/** The repository README with its counts block filled in; the rest of it is written by hand. */
+function readme(): string {
+  return withCounts(readFileSync(join(REPO_ROOT, "README.md"), "utf8"), countsBlock(readmeCounts()));
+}
+
 export async function docFiles(): Promise<Files> {
   installFirstPartyAddOns();
   const tools = await listAllTools();
@@ -491,6 +517,7 @@ export async function docFiles(): Promise<Files> {
   files.set(`${REFERENCE_DIR}/check-rules.md`, checkRulesPage());
   files.set(`${REFERENCE_DIR}/mcp-tools.md`, toolsPage(tools));
   files.set("llms.txt", llmsTxt());
+  files.set("README.md", readme());
   return files;
 }
 

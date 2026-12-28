@@ -1,7 +1,7 @@
 /** @jest-environment node */
 // A made-up forklift: the front axle doesn't steer and is the origin, x is ahead, and the tail reaches 2,100 mm behind it.
 import { DEFAULT_SETTINGS, type BimElement, type ModelState } from "@permitzip/bim-kernel";
-import { checkVehicleMove, linkedMoveBounds, type DeclaredObstacle, type DriveSegment, type SteeredVehicle, type VehicleMove } from "../src";
+import { checkVehicleMove, checkVehiclePair, linkedMoveBounds, type DeclaredObstacle, type DriveSegment, type SteeredVehicle, type VehicleMove } from "../src";
 
 type Span = readonly [number, number];
 const rec = (id: string, kind: string, data: object) => ({ id, kind, version: 1, authoredRev: {}, ...data }) as unknown as BimElement;
@@ -27,6 +27,31 @@ const drive = (m: ModelState, segments: DriveSegment[], more: Partial<VehicleMov
   checkVehicleMove(m, { kind: "vehicle", vehicle: truck, levelId: "floor", start: { x: 0, y: 0, headingDeg: 0 }, segments, ...more }, []);
 const declared = (...obstacles: DeclaredObstacle[]) => ({ obstacles });
 const rad = Math.PI / 180;
+
+it("reuses obstacle geometry only, never another drive's receipt, coverage or vehicle exception", () => {
+  const yard = model(part("rack", box(500, 500), 4000, 0));
+  const links = linkedMoveBounds([]);
+  const near: VehicleMove = { kind: "vehicle", vehicle: truck, levelId: "floor", start: { x: 0, y: 0, headingDeg: 0 }, segments: [straight(4000)] };
+  const far = { ...near, segments: [straight(-1000)] };
+  const [hit, away] = checkVehiclePair(yard, [near, far], links);
+  expect(hit).toEqual(checkVehicleMove(yard, near, links));
+  expect(hit.state).toBe("blocked");
+  const previous = { ...hit.basis };
+  hit.coverage.splice(0);
+  hit.basis.geometryKey = "changed by the caller";
+  expect(away).toEqual(checkVehicleMove(yard, far, links));
+  expect(away.basis.geometryKey).toBe(previous.geometryKey);
+  expect(away.basis.moveKey).not.toBe(previous.moveKey);
+  const wrong = { ...near, partId: "rack" };
+  const [invalid, again] = checkVehiclePair(yard, [wrong, near], links);
+  expect(invalid).toEqual(checkVehicleMove(yard, wrong, links));
+  expect(invalid.halt?.reason).toBe("invalid-input");
+  expect(again).toEqual(checkVehicleMove(yard, near, links));
+  let called = false;
+  const nested = { ...near, get partId() { called = true; return "rack"; } };
+  expect(() => checkVehiclePair(yard, [far, nested], links)).toThrow(/two plain/);
+  expect(called).toBe(false);
+});
 
 describe("a rear-steer truck turning left beside a rack on its right", () => {
   // The rack's face is at y = -1000. The tail's right corner turns about (0, 1800), so it swings out to y = 1800 - reach.

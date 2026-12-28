@@ -24,6 +24,21 @@ export interface SlabTop {
   readonly tilt?: Tilt;
 }
 
+/** A stored slab can have a missing corner in its mirrored outline. Recover the
+ * complete area placement if available. Never bridge a gap with a new edge. */
+export function readableSlab(slab: Slab, use: "drawing" | "support"): Slab | null {
+  const rings = inspectPlanRings(slab);
+  // A drawing can retain the readable holes. An unknown hole cannot establish support.
+  if (!rings || (use === "support" && rings.problem)) return null;
+  if (rings.outline === slab.outline && !rings.problem) return slab;
+  const placement = slab.placement;
+  return {
+    ...slab,
+    outline: rings.outline,
+    ...(placement?.kind === "area" ? { placement: { ...placement, outline: rings.outline, holes: rings.holes } } : {}),
+  };
+}
+
 /** True when a slab's stored placement slopes (a non-zero finite rise). */
 export function slabIsSloped(slab: Slab): boolean {
   return slabSlopeGradient(slab) !== null;

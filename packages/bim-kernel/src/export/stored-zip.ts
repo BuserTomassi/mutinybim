@@ -25,7 +25,7 @@ export interface ZipEntry {
 }
 
 /** A ZIP archive with every entry stored (method 0), fixed 1980-01-01 times so equal input gives equal bytes. */
-export function storedZip(entries: readonly ZipEntry[]): Uint8Array {
+export function storedZip(entries: readonly ZipEntry[], options: { readonly dataAlignment?: 64 } = {}): Uint8Array {
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
   let offset = 0;
@@ -34,7 +34,13 @@ export function storedZip(entries: readonly ZipEntry[]): Uint8Array {
   for (const e of entries) {
     const name = new TextEncoder().encode(e.name);
     const crc = crc32(e.data);
-    const local = new Uint8Array(30 + name.length);
+    // USDZ requires every file's data to begin on a 64-byte boundary.
+    // A ZIP extra field has a 4-byte header even when its payload is empty.
+    // If fewer bytes would suffice, add another whole alignment.
+    const baseSize = 30 + name.length;
+    let padding = options.dataAlignment === 64 ? (64 - (offset + baseSize) % 64) % 64 : 0;
+    if (padding > 0 && padding < 4) padding += 64;
+    const local = new Uint8Array(baseSize + padding);
     const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
@@ -46,8 +52,13 @@ export function storedZip(entries: readonly ZipEntry[]): Uint8Array {
     lv.setUint32(18, e.data.length, true);
     lv.setUint32(22, e.data.length, true);
     lv.setUint16(26, name.length, true);
-    lv.setUint16(28, 0, true);
+    lv.setUint16(28, padding, true);
     local.set(name, 30);
+    if (padding > 0) {
+      // A private, ignorable ZIP extra field (payload is zero-filled).
+      lv.setUint16(baseSize, 0x1986, true);
+      lv.setUint16(baseSize + 2, padding - 4, true);
+    }
     const central = new Uint8Array(46 + name.length);
     const cv = new DataView(central.buffer);
     cv.setUint32(0, 0x02014b50, true);

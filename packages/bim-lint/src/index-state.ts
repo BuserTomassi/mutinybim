@@ -1,4 +1,4 @@
-import { elementLevel, elementsOfKind, elementValues, faceExtent, faceHoldsUp, hostedIds, hostIdOf, hostVoidRow, isCeiling, isOpenToStructure, linksOf, modelLevels, normalizeLevelName, recordsOfKinds, spaceLabel, surfaceFaceKinds, surfaceFaceRow, type BimElement, type Component, type LinkedStraightBody, type ModelState, type RunPoint, type SurfaceFaceRole, type Vec2, partGeometryEpoch, partShapeSources } from "@permitzip/bim-kernel";
+import { elementLevel, elementsOfKind, elementValues, faceExtent, faceHoldsUp, hostedIds, hostIdOf, hostVoidRow, isCeiling, isOpenToStructure, linkedBodyBounds, linksOf, modelLevels, normalizeLevelName, recordsOfKinds, spaceLabel, surfaceFaceKinds, surfaceFaceRow, type BimElement, type Component, type LinkedStraightBody, type ModelState, type RunPoint, type SurfaceFaceRole, type Vec2, partGeometryEpoch, partShapeSources } from "@permitzip/bim-kernel";
 import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { BodySources } from "./body-sources";
 import { clearanceReach } from "./clearance-reach";
@@ -1172,7 +1172,7 @@ export class IndexState {
           this.linkedModelOf[slot] = mi;
           this.linkedIdxOf[slot] = ei;
           this.elementKindOf[slot] = 0;
-          const [x0, y0, z0, x1, y1, z1] = e.box;
+          const [x0, y0, z0, x1, y1, z1] = linkedBodyBounds(e);
           this.grid.insert(slot, { min: p3(x0, y0, z0), max: p3(x1, y1, z1) });
           if (isLinkedSurfaceKind(e.kind)) this.setLinkedSurface(mi, ei, e);
         });

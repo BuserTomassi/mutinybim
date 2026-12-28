@@ -39,7 +39,8 @@ export default defineScript({
     const sheet = documents.sheet(ctx, { number: "E-900", name: "SAMPLE LIGHTING" });
     documents.place(ctx, sheet, plan, { x: mm(200), y: mm(250) });
 
-    const check = () => checks.clashes(ctx, { onlyRules: [RULE] }).filter((f) => f.elementIds.includes(sheet));
+    // The check needs every room and light, but only this sheet needs drawing.
+    const check = () => checks.clashes(ctx, { onlyRules: [RULE], ids: [sheet], involving: true });
     const before = check();
     ctx.report("Lighting sheet: before", before.map((f) => f.message));
 

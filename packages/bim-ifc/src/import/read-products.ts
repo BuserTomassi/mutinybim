@@ -1022,6 +1022,8 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
   };
   const projectLength = opts.collectObjectEvidence ? projectUnit("LENGTHUNIT") : null;
   const measuresOpeningPositions = projectLength !== null && Math.abs(projectLength - scale / 1000) < 1e-12;
+  // A flex axis is read only when the project's length unit is the one the geometry was scaled by.
+  const readsProjectLengths = (): boolean => { const length = projectUnit("LENGTHUNIT"); return length !== null && Math.abs(length - scale / 1000) < 1e-12; };
 
   /** Collect stated diameters by source. Null means contradictory values at the same precedence. */
   const nominalSizes = (setIds: readonly number[]) => {
@@ -1181,7 +1183,7 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     if (unit?.type !== "IFCDERIVEDUNIT") return true;
     const dims = dimensionsOf(file, unit);
     const want = isUnitCode(code) ? UNITS[code].dimension : null;
-    return dims !== null && want !== null && IFC_DIMENSION_ORDER.every((d, i) => (want[d] ?? 0) === dims[i]) && Object.entries(want).every(([d, power]) => power === 0 || IFC_DIMENSION_ORDER.includes(d as never));
+    return dims !== null && want !== null && IFC_DIMENSION_ORDER.every((d, i) => (want[d] ?? 0) === dims[i]) && Object.entries(want).every(([d, power]) => power === 0 || IFC_DIMENSION_ORDER.some((known) => known === d));
   };
   /**
    * The temperature unit a value is in: the one it names, else the project's, else kelvin (IFC's own). Its units differ
@@ -1441,6 +1443,24 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
       const name = set?.type === "IFCPROPERTYSET" ? (str(set.args[2]) ?? "") : null;
       return set && name !== null && (named ? named.has(name) : name.startsWith(PORT_SETS)) ? [set] : [];
     });
+  /** One explicit occurrence set with unique property names. Never take native identity from a type or conflicting set. */
+  const nativeSet = (id: number, name: string): ReadonlyMap<string, ParamValue> | null => {
+    const sets = (psetsOf.get(id) ?? []).flatMap((setId) => {
+      const set = file.entities.get(setId);
+      return set?.type === "IFCPROPERTYSET" && str(set.args[2]) === name ? [set] : [];
+    });
+    const set = sets.length === 1 ? sets[0] : undefined;
+    if (!set) return null;
+    const out = new Map<string, ParamValue>();
+    for (const ref of refs(set.args[4])) {
+      const prop = file.entities.get(ref);
+      const key = prop ? str(prop.args[0]) : null;
+      const raw = prop?.type === "IFCPROPERTYSINGLEVALUE" && prop.args[3]?.kind === "null" ? value(prop.args[2]) : null;
+      if (key === null || raw === null || out.has(key)) return null;
+      out.set(key, raw);
+    }
+    return out;
+  };
   /** What a port's standard property sets say it connects to, when they all say the same. Null: none says, or they disagree. */
   const portSetConnects = (pid: number): string | null => {
     const said = new Set(portSets(pid).flatMap((set) => PORT_SET_CONNECTS.find(([end]) => (str(set.args[2]) ?? "").endsWith(end))?.[1] ?? []));
@@ -1552,19 +1572,21 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     const systemKind = portText(pid, CONNECTOR_KIND);
     return { size, ...(systemKind !== undefined ? { systemKind } : {}), ...(Object.keys(rated).length > 0 ? { rated } : {}), ...(flowIsRate ? { flowIsRate } : {}), ...(ratings ? { values: { [RATED_VOLTAGES]: ratings } } : {}) };
   };
-  const readPort = (pid: number): ImportPort[] => {
+  const readPort = (pid: number, requireMeasured = false): ImportPort[] => {
     const port = file.entities.get(pid);
     const id = port ? globalIdOf(port) : null;
     if (!port || !id) return [];
     // Only a local placement says where a port is: with none, or on a grid or an alignment, it has no position here.
     const placed = geo.entity(port.args[5]);
-    const frame = placed?.type === "IFCLOCALPLACEMENT" && geo.resolvedPlacement(port.args[5]) ? world(port.args[5]) : null;
+    const frame = placed?.type === "IFCLOCALPLACEMENT" && geo.resolvedPlacement(port.args[5]) && (!requireMeasured || geo.readsLocalPlacement(port.args[5])) ? world(port.args[5]) : null;
     // Its placement's own z axis is the way it faces and its own x axis runs along its width, read only where the file writes them out.
     const own = frame ? geo.entity(placed?.args[1]) : null;
     const stated = (i: number): boolean => own?.type === "IFCAXIS2PLACEMENT3D" && geo.entity(own.args[i])?.type === "IFCDIRECTION";
     const systemType = enumOf(port.args[9]);
     // What it connects to is its own PredefinedType; a port with none (IFC2X3) may still say it by the standard set it carries.
     const domain = PORT_CONNECTS[enumOf(port.args[8]) ?? ""] ?? portSetConnects(pid);
+    const exact = nativeSet(pid, "MutinyBIM_Port");
+    const connectorId = exact?.get("ConnectorId"), systemKind = exact?.get("SystemKind");
     return [
       {
         id,
@@ -1576,6 +1598,8 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
         across: frame && stated(2) ? frame.x : null,
         domain,
         systemType: unset(systemType) ? null : systemType,
+        ...(typeof connectorId === "string" && typeof systemKind === "string" && geo.readsLocalPlacement(port.args[5]) ?
+          { statedConnector: { id: connectorId, systemKind } } : {}),
         ...portFacts(pid, domain),
       },
     ];
@@ -1746,7 +1770,10 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     }
     const widthIndex = ownIndex(entity, "OverallWidth");
     const heightIndex = ownIndex(entity, "OverallHeight");
-    const ports = (portsOf.get(e.id) ?? []).flatMap(readPort);
+    const flexible = entity === "IfcDuctSegment" && predefinedType === "FLEXIBLESEGMENT";
+    // A flex duct's centreline is its own Axis representation, read only from a measured local placement: never inferred from the tube.
+    const flexCentreline = flexible && readsProjectLengths() && geo.readsLocalPlacement(placementRef) ? geo.readPolylineAxis(e.args[6], frame) : undefined;
+    const ports = (portsOf.get(e.id) ?? []).flatMap((pid) => readPort(pid, flexible));
     const host = filledHost.get(e.id);
     const hostId = host !== undefined ? gid(host) : null;
     const aggParentRef = parent.get(e.id);
@@ -1851,6 +1878,8 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     const depthMeasured = entity === "IfcBeam" ? sets[PLACEMENT_SET]?.DepthMeasured : undefined;
     const statedDepth = lengths?.[PLACEMENT_SET]?.StatedDepth;
     const statedClassId = statedClassOf(sets[ELEMENT_SET]);
+    const exactPart = nativeSet(e.id, "MutinyBIM_Part");
+    const partClass = exactPart?.get("Class"), category = exactPart?.get("Category"), connectorCount = exactPart?.get("ConnectorCount");
     // A straight piece's stated length: it says which way a piece drawn as a box runs.
     const run = pipe || entity === "IfcDuctSegment" || general.includes("IfcDuctSegment") || general.includes("IfcFlowSegment");
     const stated = run ? statedRunLengthMm(ownRunValues, typeRunValues, lengthMetres) : undefined;
@@ -1956,6 +1985,7 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
       groupIds: [...(groupsOf.get(e.id) ?? []), ...(madeSystem ? [revitSystemKey(madeSystem)] : [])],
       geometry: {
         extrusions: shape.extrusions,
+        ...(flexCentreline ? { axis: flexCentreline } : {}),
         ...(shape.sweptDisks.length > 0 ? { sweptDisks: shape.sweptDisks } : {}),
         ...(shape.meshes.length > 0 ? { meshes: shape.meshes } : {}),
         bounds: boundsOf(shape.meshWorldCorners.length ? shape.points.concat(shape.meshWorldCorners) : shape.points, shape.sweptDisks),
@@ -1980,6 +2010,9 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
       ...(["Catalogue", "Stated"].includes(String(sets[PLACEMENT_SET]?.SectionSource)) ? { catalogueProfile: true } : {}),
       ...(entity === "IfcColumn" && typeof topStorey === "string" && topStorey ? { topStoreyId: topStorey } : {}),
       ...(statedClassId ? { statedClassId } : {}),
+      ...(typeof partClass === "string" && typeof category === "string" && typeof connectorCount === "number" &&
+        geo.readsLocalPlacement(e.args[5]) && geo.readsCircularBody(e.args[6]) ?
+        { statedPart: { classId: partClass, category, connectorCount } } : {}),
       properties: sets,
       ...(keptSets.length > 0 ? { keptSets } : {}),
       ...(enumAttributes ? { enumAttributes } : {}),

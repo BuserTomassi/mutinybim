@@ -1,5 +1,5 @@
 import { CALC_CODE_OF_RECORD_DISCIPLINES, supportedCodeOfRecordEditions } from "@permitzip/bim-calc";
-import { COMMAND_POINT, LOCKABLE_CATEGORIES, MAX_MERGE_INTO_CHOICES, MAX_MERGE_RESOLUTIONS, commandSchema } from "@permitzip/bim-kernel";
+import { COMMAND_POINT, MARKUP_KINDS, LEGACY_PART_GEOMETRY_LIMIT, PART_GEOMETRY_LIMIT, PARTS_EXTENDED_GEOMETRY_FEATURE, LOCKABLE_CATEGORIES, MAX_MERGE_INTO_CHOICES, MAX_MERGE_RESOLUTIONS, commandSchema } from "@permitzip/bim-kernel";
 import { scriptParameterSchema } from "@permitzip/bim-library";
 import { z } from "zod";
 import type { Json, ReferenceSource } from "./lookup-catalog";
@@ -25,9 +25,11 @@ function jsonSchemaOf(schema: z.ZodType): Json {
 }
 
 export const REFERENCE_SOURCE: ReferenceSource = {
+  markupKinds: MARKUP_KINDS,
   lockableCategories: LOCKABLE_CATEGORIES,
   maxMergeResolutions: MAX_MERGE_RESOLUTIONS,
   maxMergeIntoChoices: MAX_MERGE_INTO_CHOICES,
+  partGeometry: { standard: LEGACY_PART_GEOMETRY_LIMIT, extended: PART_GEOMETRY_LIMIT, feature: PARTS_EXTENDED_GEOMETRY_FEATURE },
   // From bim-calc's own lists: "electrical: NFPA 70 (NEC) 2020 or NFPA 70 (NEC) 2023; …".
   calcCodeEditions: CALC_CODE_OF_RECORD_DISCIPLINES.map((d) => `${d}: ${supportedCodeOfRecordEditions(d).map((o) => o.label).join(" or ")}`).join("; "),
   scriptParameterSchema: jsonSchemaOf(scriptParameterSchema),

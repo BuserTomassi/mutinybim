@@ -250,6 +250,20 @@ export function siteOriginFromElement(
   };
 }
 
+/** Signed longitude or displacement in degrees. Keep in-range values exact. */
+function wrapLongitude(degrees: number): number {
+  const turn = degrees % 360;
+  return turn > 180 ? turn - 360 : turn < -180 ? turn + 360 : turn;
+}
+
+/** A local chart breaks on the meridian opposite the site. Connecting across
+ * that break would draw a remote edge straight through the site. */
+export function crossesSiteProjectionSeam(fromLonDeg: number, toLonDeg: number, origin: SiteGeoOrigin): boolean {
+  const from = wrapLongitude(fromLonDeg - origin.longitudeDeg);
+  const to = wrapLongitude(toLonDeg - origin.longitudeDeg);
+  return Math.abs(to - from) >= 180;
+}
+
 /**
  * Convert a WGS84 `(latitudeDeg, longitudeDeg)` point into local model plan
  * coordinates `(x, y)` in millimetres using a local WGS84 tangent plane
@@ -259,7 +273,7 @@ export function siteOriginFromElement(
  */
 export function wgs84ToLocalSiteMm(latitudeDeg: number, longitudeDeg: number, origin: SiteGeoOrigin): Vec2 {
   const { metersPerDegLat, metersPerDegLon } = metersPerDegreeAtLat(origin.latitudeDeg);
-  const eastMm = (longitudeDeg - origin.longitudeDeg) * metersPerDegLon * 1000;
+  const eastMm = wrapLongitude(longitudeDeg - origin.longitudeDeg) * metersPerDegLon * 1000;
   const northMm = (latitudeDeg - origin.latitudeDeg) * metersPerDegLat * 1000;
 
   // Inverse of Rz(trueNorthDeg): rotate clockwise by trueNorthDeg (i.e. CCW by -trueNorthDeg)
@@ -297,7 +311,7 @@ export function localSiteMmToWgs84(
   const { metersPerDegLat, metersPerDegLon } = metersPerDegreeAtLat(origin.latitudeDeg);
   return {
     latitudeDeg: origin.latitudeDeg + northMm / 1000 / metersPerDegLat,
-    longitudeDeg: origin.longitudeDeg + eastMm / 1000 / metersPerDegLon,
+    longitudeDeg: wrapLongitude(origin.longitudeDeg + eastMm / 1000 / metersPerDegLon),
   };
 }
 
@@ -553,17 +567,23 @@ function ringKey(vertices: readonly string[]): string {
 function extractRingLocalMm(rawRing: unknown, origin: SiteGeoOrigin, vertices?: string[]): Vec2[] | null {
   if (!Array.isArray(rawRing) || rawRing.length < 3) return null;
   const pts: Vec2[] = [];
+  let firstLon: number | undefined;
+  let previousLon: number | undefined;
   for (const coord of rawRing) {
     if (!Array.isArray(coord) || coord.length < 2) continue;
     const lon = Number(coord[0]);
     const lat = Number(coord[1]);
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    if (previousLon !== undefined && crossesSiteProjectionSeam(previousLon, lon, origin)) return null;
+    firstLon ??= lon;
+    previousLon = lon;
     vertices?.push(JSON.stringify([lon, lat]));
     const local = wgs84ToLocalSiteMm(lat, lon, origin);
     const prev = pts[pts.length - 1];
     if (prev && Math.hypot(local.x - prev.x, local.y - prev.y) < 10) continue;
     pts.push(local);
   }
+  if (firstLon !== undefined && previousLon !== undefined && crossesSiteProjectionSeam(previousLon, firstLon, origin)) return null;
   const first = pts[0];
   const last = pts.at(-1);
   if (pts.length >= 2 && first && last && Math.hypot(first.x - last.x, first.y - last.y) < 10) pts.pop();

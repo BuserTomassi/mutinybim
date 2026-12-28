@@ -736,6 +736,9 @@ describe("SheetTableGraphics: Structured calc/tabular blocks", () => {
     const texts = primitives.flatMap((p) => (p.kind === "text" ? [p.text] : []));
     expect(texts).toContain("STATUS");
     expect(widthMm).toBeLessThanOrEqual(84.01);
+    // The same at a larger size: it is measured as it prints.
+    const large = renderStructuredTablePrimitives(parsed, { x: 30, y: 30 }, { itemId: "calc-1", graphics: { maxWidthMm: 110, textSizeMm: 2.4 } });
+    expect(large.primitives.flatMap((p) => (p.kind === "text" ? [p.text] : []))).toContain("STATUS");
   });
 
   it("expandStructuredTableBlocks applies graphicsByItemId and buildSheetSceneFor forwards FieldBlockSpec.graphics", () => {

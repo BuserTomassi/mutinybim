@@ -58,7 +58,7 @@ export const routeCrossingRules: readonly RuleDef[] = [
   },
   {
     id: DUCT_CEILING_CLEARANCE_RULE_ID,
-    version: 3,
+    version: 4,
     pack: "clearance",
     severity: "warning",
     title: "A ceiling, soffit or step is too close to a duct or its outer wrap",

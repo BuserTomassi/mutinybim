@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pointInPolygon } from "../drawing/polygon-clip";
 import { textWidth } from "./text-layout";
 import { registerSchemaStep, schemaSteps, type SchemaStep } from "../schema-version/registry";
 import type { DrawingItem } from "../documents";
@@ -224,8 +225,7 @@ export function smoothStrokeSvgPath(points: readonly Vec2[], closed = false): st
     const cur = points[i];
     const next = points[i + 1];
     if (!cur || !next) continue;
-    const midX = (cur.x + next.x) / 2;
-    const midY = (cur.y + next.y) / 2;
+    const { x: midX, y: midY } = midpoint(cur, next);
     segs.push(`Q${cur.x.toFixed(2)} ${cur.y.toFixed(2)} ${midX.toFixed(2)} ${midY.toFixed(2)}`);
   }
   const last = points[points.length - 1];
@@ -395,15 +395,19 @@ function isClosedMarkup(item: Pick<DrawingItem, "markup">): boolean {
 function strokesInReach(a: DrawingItem, b: DrawingItem): boolean {
   const radius = (s: DrawingItem) => (s.markup?.widthMm ?? DEFAULT_MARKER_WIDTH_MM) / 2;
   const reachSq = (MARKUP_LABEL_GROUP_GAP_MM + radius(a) + radius(b)) ** 2;
-  const count = (s: DrawingItem) => isClosedMarkup(s) ? s.points.length : Math.max(1, s.points.length - 1);
+  return pathsInReach(a.points, isClosedMarkup(a), b.points, isClosedMarkup(b), reachSq);
+}
+
+function pathsInReach(a: readonly Vec2[], closeA: boolean, b: readonly Vec2[], closeB: boolean, reachSq: number): boolean {
+  const count = (points: readonly Vec2[], closed: boolean) => closed ? points.length : Math.max(1, points.length - 1);
   const side = (p: Vec2, q: Vec2, v: Vec2) => (q.x - p.x) * (v.y - p.y) - (q.y - p.y) * (v.x - p.x);
-  for (let i = 0; i < count(a); i++) {
-    const p = a.points[i];
-    const q = a.points[(i + 1) % a.points.length];
+  for (let i = 0; i < count(a, closeA); i++) {
+    const p = a[i];
+    const q = a[(i + 1) % a.length];
     if (!p || !q) throw new Error("A markup stroke has a point with no position.");
-    for (let j = 0; j < count(b); j++) {
-      const r = b.points[j];
-      const s = b.points[(j + 1) % b.points.length];
+    for (let j = 0; j < count(b, closeB); j++) {
+      const r = b[j];
+      const s = b[(j + 1) % b.length];
       if (!r || !s) throw new Error("A markup stroke has a point with no position.");
       if (side(p, q, r) * side(p, q, s) < 0 && side(r, s, p) * side(r, s, q) < 0) return true;
       if (pointToSegmentDistSq(p, r, s) <= reachSq || pointToSegmentDistSq(q, r, s) <= reachSq ||
@@ -411,6 +415,50 @@ function strokesInReach(a: DrawingItem, b: DrawingItem): boolean {
     }
   }
   return false;
+}
+
+function midpoint(a: Vec2, b: Vec2): Vec2 {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+/** Flatten the same quadratic bends as smoothStrokeSvgPath to the sheet writer's 0.01 mm precision. */
+function appendBend(path: Vec2[], a: Vec2, control: Vec2, b: Vec2, depth = 0): void {
+  if (depth >= 10 || pointToSegmentDistSq(control, a, b) <= 0.01 ** 2) {
+    path.push(b);
+    return;
+  }
+  const left = midpoint(a, control);
+  const right = midpoint(control, b);
+  const middle = midpoint(left, right);
+  appendBend(path, a, left, middle, depth + 1);
+  appendBend(path, middle, right, b, depth + 1);
+}
+
+/** Ink can start inside a crop, cross it, or just graze it with a round cap or highlight. */
+export function markupTouchesPolygon(item: Pick<DrawingItem, "points" | "markup">, polygon: readonly Vec2[]): boolean {
+  const { points, markup } = item;
+  const first = points[0];
+  const last = points.at(-1);
+  if (!first || !last) return false;
+  const width = markup?.widthMm ?? DEFAULT_MARKER_WIDTH_MM;
+  const radius = (markup?.status === "addressed" ? addressedWidthMm(width) : width) / 2;
+  if (pointInPolygon(first, polygon, radius) || pointInPolygon(last, polygon, radius)) return true;
+  let path = points;
+  if (points.length > 2 && markup?.smartShape !== "rect" && markup?.smartShape !== "line") {
+    const curve = [first];
+    let start = first;
+    for (let i = 1; i < points.length - 1; i++) {
+      const cur = points[i];
+      const next = points[i + 1];
+      if (!cur || !next) continue;
+      const end = midpoint(cur, next);
+      appendBend(curve, start, cur, end);
+      start = end;
+    }
+    curve.push(last);
+    path = curve;
+  }
+  return pathsInReach(path, isClosedMarkup(item), polygon, true, radius ** 2);
 }
 
 /**

@@ -30,6 +30,7 @@ dimensionText = annotation:dimension_text
 disciplinesRegistry = disciplines:registry
 documentsAlignmentGuides = documents:alignment_guides
 documentsPrintBlackOnly = documents:print_black_only
+documentsPrintCapitals = documents:print_capitals
 documentsSheetInlineImages = documents:sheet_inline_images
 documentsSheetMarkups = documents:sheet_markups
 documentsSheetPdf = documents:sheet_pdf
@@ -48,6 +49,7 @@ elementsCreate = elements:create
 elementsCreateLongValues = elements:create_long_values
 elementsCreatePolyline = elements:create_polyline
 elementsLinkedCopy = elements:linked_copy
+exactBatchCopyGeneration = commands:exact-batch-copy-generation
 exactBatchRevision = commands:exact-batch-revision
 findingsLedger = findings:ledger
 gatesRecords = gates:records
@@ -85,6 +87,7 @@ packsOutsidePins = packs:outside_pins
 packsPins = packs:pins
 pagedBoot = boot:paged
 partitionClassDisciplines = partition:class_disciplines
+partsBeamFollowXY = parts:beam_follow_xy
 partsBehaviors = parts:behaviors_1
 partsClassSolids = parts:class_solids
 partsConnectorDispositions = parts:connector_dispositions
@@ -97,6 +100,7 @@ partsExtendedConnectors = parts:extended_connectors
 partsExtendedGeometry = parts:extended_geometry
 partsFormulaInverseTrig = parts:formula_inverse_trig_1
 partsHungHosting = parts:hung_hosting_1
+partsIfcMeasuredGeometry = parts:ifc_measured_geometry_1
 partsInteractionGrips = parts:interaction_grips_1
 partsInteractions = parts:interactions_1
 partsInteractions2 = parts:interactions_2
@@ -118,6 +122,7 @@ partsWallFaceHost = parts:wall_face_host
 pipesAddonProducts = pipes:addon_products
 pipesOpenSpecs = pipes:open_specs
 placementAnchors = placement:anchors
+profileBandElevation = views:profile-band-elevation
 projectParameters = organization:project_parameters
 projectPublication = organization:project_publication
 questionsAnswers = questions:answers
@@ -161,6 +166,7 @@ spacesSeparators = spaces:separators
 submittalsDivergence = submittals:divergence
 submittalsRecords = submittals:records
 tagsMaskLeader = annotation:tag_mask_leader
+tagsSlabStyles = annotation:tag_slab_styles
 tagsSlopeArrow = annotation:tag_slope_arrow
 tagsStructuralStyles = annotation:tag_structural_styles
 typicalsMirror = typicals:mirror
@@ -219,12 +225,14 @@ annotation:leader_refs
 annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
+annotation:tag_slab_styles
 annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
 annotation:view_title_style
 beams:depth_square
 blocks:calc
+commands:exact-batch-copy-generation
 commands:exact-batch-revision
 construction:install_status
 construction:stages
@@ -237,6 +245,7 @@ diagrams:schematic_hints
 disciplines:registry
 documents:alignment_guides
 documents:print_black_only
+documents:print_capitals
 documents:sheet_inline_images
 documents:sheet_markups
 documents:sheet_pdf
@@ -287,6 +296,7 @@ organization:project_publication
 organization:setup
 packs:pins
 partition:class_disciplines
+parts:beam_follow_xy
 parts:behaviors_1
 parts:connector_dispositions
 parts:connector_end_types
@@ -295,8 +305,10 @@ parts:connector_values
 parts:datum_frames
 parts:direct_joins
 parts:extended_connectors
+parts:extended_geometry
 parts:formula_inverse_trig_1
 parts:hung_hosting_1
+parts:ifc_measured_geometry_1
 parts:interaction_grips_1
 parts:interactions_1
 parts:interactions_2
@@ -380,6 +392,7 @@ views:linked_hidden_elements
 views:marker_level
 views:placements
 views:profile
+views:profile-band-elevation
 views:range_and_browser
 views:site_imagery
 views:surface_colors
@@ -404,6 +417,7 @@ annotation:leader_refs
 annotation:leader_routing
 annotation:linked_anchors
 annotation:tag_mask_leader
+annotation:tag_slab_styles
 annotation:tag_slope_arrow
 annotation:tag_structural_styles
 annotation:text_styles
@@ -411,6 +425,7 @@ annotation:view_title_style
 beams:depth_square
 blocks:calc
 branches:state_broadcast
+commands:exact-batch-copy-generation
 commands:exact-batch-revision
 construction:install_status
 construction:stages
@@ -423,6 +438,7 @@ diagrams:schematic_hints
 disciplines:registry
 documents:alignment_guides
 documents:print_black_only
+documents:print_capitals
 documents:sheet_inline_images
 documents:sheet_markups
 documents:sheet_pdf
@@ -476,6 +492,7 @@ organization:project_publication
 organization:setup
 packs:pins
 partition:class_disciplines
+parts:beam_follow_xy
 parts:behaviors_1
 parts:connector_dispositions
 parts:connector_end_types
@@ -484,8 +501,10 @@ parts:connector_values
 parts:datum_frames
 parts:direct_joins
 parts:extended_connectors
+parts:extended_geometry
 parts:formula_inverse_trig_1
 parts:hung_hosting_1
+parts:ifc_measured_geometry_1
 parts:interaction_grips_1
 parts:interactions_1
 parts:interactions_2
@@ -569,6 +588,7 @@ views:linked_hidden_elements
 views:marker_level
 views:placements
 views:profile
+views:profile-band-elevation
 views:range_and_browser
 views:site_imagery
 views:surface_colors

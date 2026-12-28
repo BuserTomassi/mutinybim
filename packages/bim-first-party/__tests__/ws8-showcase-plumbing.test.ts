@@ -305,6 +305,7 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
         kind: "legend",
         discipline: "plumbing",
         excludeSystemIds: [
+          "sys-p001-valve-ordinary", "sys-p001-valve-open", "sys-p001-valve-closed",
           "sys-s627-water", "sys-s649-water", "sys-s649-water-b", "sys-s650-flange", "sys-s650-small",
           "sys-s650-large", "sys-s649-drain", "sys-s649-drain-b",
           "imp.showcase-ifc-pitched-reducer.showcase-ifc-pitched-reducer-sanitary", "sys-p117-sanitary",

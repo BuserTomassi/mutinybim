@@ -3,7 +3,7 @@
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { asElementId, asRevision, canonicalJson, DEFAULT_SETTINGS, SITE_ID, type ModelState, type Opening, type Space, type Wall } from "@permitzip/bim-kernel";
-import { compileModelToEpJson, validateCompiledEpJson, validateEpJsonDocument } from "../src";
+import { AnalyticalDesignDaySolver, compileModelToEpJson, HttpThermalSolver, thermalDesignDayBasis, validateCompiledEpJson, validateEpJsonDocument, WasmThermalSolver } from "../src";
 
 beforeAll(() => {
   installFirstPartyAddOns();
@@ -194,14 +194,14 @@ describe("interzone area matching", () => {
 });
 
 describe("EnergyPlus coincident vertex threshold", () => {
-  function jog(mm: number) {
+  function jogModel(mm: number): ModelState {
     const levelId = asElementId("level");
     const core = { version: 1, authoredRev: {} };
     const outline = [
       { x: 0, y: 0 }, { x: 2000, y: 0 }, { x: 2000, y: mm },
       { x: 4500, y: mm }, { x: 4500, y: 3500 }, { x: 0, y: 3500 },
     ];
-    return compileModelToEpJson({
+    return {
       modelId: "jog", revision: 0 as ModelState["revision"], settings: DEFAULT_SETTINGS, connections: [],
       elements: {
         level: { ...core, id: levelId, kind: "level", name: "First", elevationMm: 0, buildingStory: true },
@@ -210,8 +210,33 @@ describe("EnergyPlus coincident vertex threshold", () => {
           origin: { kind: "drawn" }, ceilingHeightMm: 3000, bounds: { kind: "outline", outline },
         },
       },
-    });
+    };
   }
+  const jog = (mm: number) => compileModelToEpJson(jogModel(mm));
+
+  it("keeps both attributed warnings once when a short wall stops the run", async () => {
+    const model = jogModel(6);
+    const compiled = compileModelToEpJson(model);
+    const expected = validateCompiledEpJson(compiled).warnings.map((w) => `${w.path}: ${w.message}`);
+    expect(expected).toHaveLength(2);
+    const shortEdges = (messages: readonly string[]) => messages.filter((m) => m.includes("0.006 m apart"));
+    const basis = thermalDesignDayBasis(model, compiled);
+    expect(basis.compileWarnings).toEqual([...compiled.warnings, ...expected]);
+    expect(basis.schemaErrors).toHaveLength(1);
+    const unexpected = jest.fn(async (): Promise<never> => { throw new Error("invalid geometry reached a solver"); });
+    for (const solver of [
+      new HttpThermalSolver({ endpoint: "https://example.invalid", fetchFn: unexpected }),
+      new WasmThermalSolver({ runtime: unexpected }),
+      new AnalyticalDesignDaySolver(),
+    ]) {
+      const result = await solver.solve({ model });
+      expect(result.status).toBe("failed");
+      expect(shortEdges(result.warnings)).toEqual(expected);
+      expect(result.diagnostics).toEqual([expect.objectContaining({ severity: "error", code: "polygon_short_edge", elementIds: ["studio"] })]);
+    }
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(shortEdges(thermalDesignDayBasis(jogModel(10)).compileWarnings)).toEqual([]);
+  });
 
   it("flags the thin wall even when its area is well above the area tolerance", () => {
     const result = validateCompiledEpJson(jog(6));

@@ -260,6 +260,20 @@ export function tagSpecNeedsMaskLeaderPeers(spec: TagSpec): boolean {
 }
 export const leaderSchema = z.object({ to: vec2, elbow: vec2.optional(), arrow: z.enum(LEADER_ARROWS).optional() }).strict();
 
+/** Fixed angular dimensions have one vertex and two distinct rays. Opposite rays measure 180 degrees. */
+export function angularDimensionProblem(spec: Pick<DimSpec, "direction" | "chain">, points: readonly Vec2[]): string | null {
+  const [vertex, a, b] = points;
+  if (points.length !== 3 || !vertex || !a || !b) return "an angular dimension takes `points: [vertex, onFirstArm, onSecondArm]`.";
+  if (spec.chain !== undefined || spec.direction !== undefined) return "an angular dimension has no `chain` or `direction`.";
+  const first = sub(a, vertex), second = sub(b, vertex);
+  const la = len(first), lb = len(second);
+  if (!(la > 1e-6) || !(lb > 1e-6)) return "each arm point of an angular dimension must be away from the vertex.";
+  const cross = first.x * second.y - first.y * second.x;
+  const dot = first.x * second.x + first.y * second.y;
+  if (Math.abs(cross) <= 1e-9 * la * lb && dot > 0) return "the two arms of an angular dimension point the same way, so there is no angle to show.";
+  return null;
+}
+
 /** How many stored points each dimension kind takes: [min, max]. */
 export function dimensionPointRange(spec: Pick<DimSpec, "kind" | "chain">): [number, number] {
   switch (spec.kind) {
@@ -1514,7 +1528,7 @@ export function renderTagStyleLines(model: Pick<ModelState, "elements"> & { read
     const parsed = parseFieldTemplate(kept.template);
     if (parsed.ok) {
       const filled = fillTemplate(parsed.parts, (path) => tagFieldValue(model, el, path, opts));
-      if ((filled.any || kept.keep) && filled.text.trim()) out.push(filled.text.trim());
+      if ((filled.any || kept.keep) && filled.text.trim()) out.push(...filled.text.trim().split("\n"));
       continue;
     }
     const fields = tagTemplateFields(line);
@@ -1524,7 +1538,8 @@ export function renderTagStyleLines(model: Pick<ModelState, "elements"> & { read
       if (v) any = true;
       return v;
     });
-    if (any && text.trim()) out.push(text.trim());
+    // A field may wrap its own long text, a slab note say: each line of it is a line of the tag.
+    if (any && text.trim()) out.push(...text.trim().split("\n"));
   }
   if (out.length > 0 && opts.prefix) out[0] = `${opts.prefix}${out[0]}`;
   if (out.length > 0 && opts.suffix) out[out.length - 1] = `${out[out.length - 1]}${opts.suffix}`;
@@ -1543,9 +1558,9 @@ export function tagStyleCategoryOf(model: Pick<ModelState, "elements">, el: BimE
     if (cat === "mechanical_equipment" || cat === "electrical_equipment") return "equipment";
     return "part";
   }
-  // Beams, columns and footings: a style names them only when someone made one, so a model with none draws as before.
+  // Beams, columns, slabs and foundations: a pack's default style or one someone made names them. A mat drawn as a slab is a footing.
   const member = memberCategoryOf(el);
-  if (member === "beam" || member === "column" || member === "footing") return member;
+  if (member === "beam" || member === "column" || member === "slab" || member === "footing") return member;
   return addOnTagCategory(el);
 }
 

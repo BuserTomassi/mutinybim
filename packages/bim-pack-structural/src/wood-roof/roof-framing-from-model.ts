@@ -199,8 +199,9 @@ function readPlanes(elements: Elements, roof: BimElement, row: NonNullable<Retur
 
 /** A roof as framing reads it, or several framed together: the planes that show, the openings, and which of ridge, hips and valleys it has. Shared with steel roof framing. */
 export interface RoofHost {
-  readonly deck: NonNullable<RoofFramingRead["deck"]>;
   readonly footprint: readonly Vec2[];
+  readonly deck: NonNullable<RoofFramingRead["deck"]>;
+  readonly ownPlanes: boolean;
   readonly facets: readonly RoofFacetInput[];
   readonly facetInfo: RoofFramingRead["facets"];
   /** Its drawn holes and the voids of what it hosts (a skylight add-on's), in plan: each is framed around. */
@@ -273,12 +274,13 @@ export function readRoofHost(elements: Elements, ids: readonly string[], valley:
     if (kinds.includes("hip")) needsHips = true;
     if (kinds.includes("valley")) needsValleys = true;
   }
+  if (needsValleys && !joined && roofs.some((r) => hasSlopeZones(r.roof))) return { problem: `Roof ${roof.id} falls to its drains in slope zones: they meet in valleys, which are not framed here. Frame it by hand.` };
   const facetsOfHole = (n: number): readonly string[] => {
     const prefix = facetPrefix(holesBy.findIndex((list) => list.includes(holes[n] ?? [])));
     return facets.filter((f) => f.id.startsWith(prefix)).map((f) => f.id);
   };
   const deck = facets.map((facet) => ({ facet, holes: holesBy[Math.max(0, roofs.findIndex((_, i) => facet.id.startsWith(facetPrefix(i))))] ?? [] }));
-  return { footprint, facets, deck, facetInfo, holes, hosted, facetsOfHole, openingsProblem, faceUnder, areas, joined, needsRidge, needsHips, needsValleys };
+  return { deck, ownPlanes: roofs.some((r) => hasSlopeZones(r.roof)), footprint, facets, facetInfo, holes, hosted, facetsOfHole, openingsProblem, faceUnder, areas, joined, needsRidge, needsHips, needsValleys };
 }
 
 function compute(elements: Elements, el: BimElement, units: UnitSystem | undefined): RoofFramingRead {
@@ -310,10 +312,9 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
   const roof = elements[settings.roofId] as BimElement;
   const host = readRoofHost(elements, ids, s.valley);
   if ("problem" in host) return fail("unsupported-geometry", host.problem);
-  const { footprint, facets, facetInfo, holes, hosted, faceUnder, areas, joined, needsRidge, needsHips, needsValleys } = host;
+  const { deck, footprint, facets, facetInfo, holes, hosted, faceUnder, areas, joined, needsRidge, needsHips, needsValleys } = host;
   const findings: FramingFinding[] = settings.problems.map((p) => ({ code: "bad-setting", severity: "error" as const, message: `A stored roof framing setting can't be read: ${p}.`, incomplete: true }));
   if (host.openingsProblem) findings.push({ code: "openings-overlap", severity: "error", message: host.openingsProblem, incomplete: true });
-  if (needsValleys && !joined && ids.some((id) => hasSlopeZones(elements[id] as BimElement))) return fail("unsupported-geometry", `Roof ${roof.id} falls to its drains in slope zones: they meet in valleys, which are not framed here. Frame it by hand.`);
   const missing = missingRoofSettings(s, { openings: holes.length > 0, ridge: needsRidge, hips: needsHips, valleys: needsValleys });
   if (missing.length) findings.push({ code: "missing-settings", severity: "error", message: `State ${missing.join("; ")}. Nothing is assumed.`, incomplete: true });
   const supports: RoofSupportInput[] = [];
@@ -334,7 +335,7 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
     const others = [...new Set(twins)].filter((t) => t.id !== el.id);
     if (others.length) all.push({ code: "framed-twice", severity: "warning", message: `Roof ${roof.id} also has roof framing set(s) ${others.map((t) => t.id).join(", ")}, which frame nothing. Delete them.` });
     const dependsOn = [...new Set([...ids, ...hosted, ...s.supports, ...corners, ...s.trusses, ...others.map((t) => t.id)])].filter((id) => id !== el.id && !!elements[id]);
-    return { ...base, facets: facetInfo, deck: host.deck, ...(joined ? { areas } : {}), members, findings: all, complete: isComplete(all), duplicateOf: null, stale, dependsOn, signature, ...extra };
+    return { ...base, facets: facetInfo, deck, ...(joined ? { areas } : {}), members, findings: all, complete: isComplete(all), duplicateOf: null, stale, dependsOn, signature, ...extra };
   };
 
   if (s.system === "trusses") {
@@ -369,7 +370,7 @@ function compute(elements: Elements, el: BimElement, units: UnitSystem | undefin
     valley: joined && s.valley && s.valleyStock ? { kind: s.valley, stock: s.valleyStock } : null,
     rafterTies: s.rafterTies, collarTies: s.collarTies,
     purlins: s.purlins.flatMap((p) => { const stock = sawnStock(p.size); return stock ? [{ facetId: p.facetId, upMm: p.upMm, stock, postsAt: p.posts.postsMm, post: p.posts.postSize ? sawnPost(p.posts.postSize) : null, postBaseZ: p.posts.postBaseZMm }] : []; }),
-    flatDirectionDeg: s.flatDirectionDeg, ownPlanes: ids.some((id) => hasSlopeZones(elements[id] as BimElement)),
+    flatDirectionDeg: s.flatDirectionDeg, ownPlanes: host.ownPlanes,
     breaks: breakStock && s.breaks ? { stock: breakStock, postsAt: s.breaks.postsMm, ...(s.breaks.byBreak ? { postsBy: s.breaks.byBreak } : {}), post: s.breaks.postSize ? sawnPost(s.breaks.postSize) : null, postBaseZ: s.breaks.postBaseZMm } : null,
   };
   const result = frameRoof(input);

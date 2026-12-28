@@ -29,20 +29,21 @@ export default defineScript({
       routes.along(ctx, { level: on, domain: "duct", size, system: { id: "return", kind: "return_air" }, height: units.ft(9), points: [at(15, 2), at(15, 22)] });
     }
 
-    const grouped = checks.groupedClashReport(ctx);
+    const group = { rule, level };
+    const grouped = checks.groupedClashReport(ctx, { page: { group, limit, includeNext: true } });
     ctx.report("Groups", {
       total: grouped.total,
       groups: grouped.groups.map((g) => ({ rule: g.rule, level: g.level, count: g.count })),
       notListed: grouped.omittedGroups,
     });
 
-    const group = { rule, level };
-    const first = checks.groupedClashReport(ctx, { page: { group, limit } }).page;
+    const first = grouped.page;
     if (first?.status !== "available") return ctx.report("First page", first);
     ctx.report("First page", { total: first.total, ids: first.findings.map((f) => f.id), more: first.next !== undefined });
     if (!first.next) return;
     // The cursor holds the revision and the last finding read, so this page carries on exactly where the first stopped.
-    const second = checks.groupedClashReport(ctx, { page: { group, limit, after: first.next } }).page;
+    // Larger pages need a separate request.
+    const second = grouped.nextPage ?? checks.groupedClashReport(ctx, { page: { group, limit, after: first.next } }).page;
     if (second?.status !== "available") return ctx.report("Second page", second);
     ctx.report("Second page", { offset: second.offset, ids: second.findings.map((f) => f.id), more: second.next !== undefined });
   },

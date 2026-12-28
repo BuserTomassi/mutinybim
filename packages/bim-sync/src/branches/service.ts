@@ -606,7 +606,8 @@ export class BranchService {
       const why = plan.resolutions.some((r) => r.outcome === "applied")
         ? "The selected resolutions leave no changes to merge."
         : msg.includeIds ? "The selected elements have no changes to merge."
-        : left || cut ? `"${source.name}" has nothing this merge would change on "${target.name}".` : `"${target.name}" already has everything from "${source.name}". Nothing to merge.`;
+        : left || cut ? `"${source.name}" has nothing this merge would change on "${target.name}".`
+        : `There are no pending changes from "${source.name}" to "${target.name}". The branches can still differ. Compare the records you need on both branches.`;
       return { ...answer, status: "up_to_date", message: why + resolved };
     }
     if (msg.preview) {

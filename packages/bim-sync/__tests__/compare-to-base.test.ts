@@ -75,7 +75,12 @@ it("compares options branched from the saved base, refuses others and changes no
     // Main's later edit to sd-2 is not part of either option: each is read at its own saved revision against the saved base.
     expect(e).toMatchObject({ id: "east", state: "compared", changed: [], unchanged: ["sd-1", "sd-2", "ahu-1"] });
     expect(l).toEqual({ id: "later", state: "not_comparable", reason: "lineage" });
-    expect(JSON.stringify(review)).not.toMatch(/310|280|cfm/i);
+    // A generated ID (e.g. my6st3105q3z6) can contain an airflow by chance.
+    // Only mask exact input IDs in their own fields. Scan the rest, including unexpected keys.
+    const pins = [base, west.saved, east.saved];
+    const report = JSON.stringify(review, (key, value: unknown) =>
+      (key === "versionId" || key === "lineageId") && pins.some(pin => pin[key] === value) ? "<known id>" : value);
+    expect(report).not.toMatch(/310|280|330|cfm/i);
     expect(await digest()).toEqual(before);
 
     // An option this caller cannot read is reported, not compared and not dropped.

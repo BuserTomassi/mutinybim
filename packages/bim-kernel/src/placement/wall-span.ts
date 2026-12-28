@@ -72,6 +72,11 @@ export function wallProfileStretch(el: BimElement, lo: number, hi: number, defau
   return [at(near(lo).slice(-1), lo), ...inside, at(near(hi), hi)];
 }
 
+/** A straight segment reaches a height throughout if both ends do. Test both sides of every step before cutting openings. */
+export function wallProfileCoversBand(stretch: readonly WallBodyPoint[], bottomMm: number, topMm: number): boolean {
+  return stretch.length >= 2 && stretch.every((p) => p.baseMm <= bottomMm + 0.5 && p.topMm >= topMm - 0.5);
+}
+
 /** Wall stations this close (mm) are one: a traced room's corners aren't on whole millimetres. */
 const SAME_STATION_MM = 0.01;
 

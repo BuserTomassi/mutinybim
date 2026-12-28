@@ -37,6 +37,8 @@ import { MODEL_SETTINGS_MERGE_ID } from "./branches/merge-types";
 export type ServerCommandContext = Pick<CommandContext, "mergeLanding" | "importLanding" | "storedFiles" | "privateNotePublication" | "branchBase"> & {
   /** Stable account verified by the host, never from a client command. */
   readonly verifiedNoteAccountId?: string;
+  /** Copy generation of the actual locked/serialized decision head, supplied only by the commit store. */
+  readonly copyGeneration?: string | undefined;
 };
 
 export const actorSchema = z.object({
@@ -145,6 +147,11 @@ export function planCommit(
   /** What only the model server supplies to a server-only command (`merge_branch_part`'s records). */
   server: ServerCommandContext = {},
 ): CommitDecision {
+  if (request.command.type === "batch_edits" && request.command.exactCopy !== undefined &&
+      (request.command.expectedRevision === undefined || !request.command.exactCopy.generation ||
+       request.command.exactCopy.generation !== server.copyGeneration)) {
+    return { ok: false, error: { code: "conflict", message: "This edit was previewed on another copy or its copy identity is missing. Preview it again before applying.", elementIds: [] } };
+  }
   if (request.command.type === "batch_edits" && request.command.expectedHeadRevision !== undefined
     && request.command.expectedHeadRevision !== head.revision) {
     return { ok: false, error: {

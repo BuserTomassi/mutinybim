@@ -11,6 +11,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`parts.setLeadTime`](#partssetleadtime): Store a lead time on a part type in the model: weeks from order to delivery, where the figure came from (required: a lead time with no source is refused), and optionally its basis rung.
 - [`parts.previewTypeReload`](#partspreviewtypereload): Review one explicitly selected instance before replacing its current project part type with a supplied native library definition.
 - [`parts.typeChangeImpact`](#partstypechangeimpact): Before changing a part type's values (`set_parameters` with `scope: "type"`): every placed part of the type, with each parameter and connector flow, voltage or size that part would read differently, and the parts that would read the same.
+- [`parts.fpDeviceType`](#partsfpdevicetype): Declare a pipe accessory with a single fire protection load inlet.
 - [`parts.part`](#partspart): Build a part such as a rooftop unit with optional sizes, plan graphics and an assembly of components.
 - [`parts.unitAirPath`](#partsunitairpath): A packaged rooftop unit's or air handler's air path, for `parts.part(name, { …, assembly: parts.unitAirPath({ … }) })`: outdoor air hood and damper, return air and damper, relief (`barometric` or `powered`), economizer mixing box, filter (`filterMerv`), supply fan before or after the coil (`fan: "blow_through" | "draw_through"`), DX coil, `reheat` coil (`hot_gas` or `electric`), `heat` (`electric` or `gas`) and `smokeDetectors` (`supply`, `return`). `damperActuators` is `linked` (one motor on both economizer dampers) or `separate`; left out, no motor is drawn and the drawing says it isn't stated. `coolingStages` is the number of compressor stages. `economizerHighLimitF` and `economizerHighLimitBtuLb` are the outdoor conditions the economizer closes above; the energy export and the sequence of operation both read them. `connectors` names the unit's supply and return duct connectors (default `sa`, `ra`), and its `outdoor` and `relief` ones when it has them: the coil load needs the outdoor air connector. `mechanical.createSchematicView` with kind `hvac_system_schematic` draws the cutaway from it; `mechanical.selectUnit` with `saveToUnit` adds numbered air states and airflows.
 - [`parts.paint`](#partspaint): Changes how a part type already in the model looks, whoever made it and however its shape was drawn: repaint it, add a badge, put a picture on it, give an avatar other clothes.
@@ -19,7 +20,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`parts.rect`](#partsrect): A rectangle profile (width along the view's first axis, height along its second), centred unless center moves it; corners filleted or chamfered.
 - [`parts.circle`](#partscircle): A circle profile of a diameter, centred unless center moves it.
 - [`parts.polygon`](#partspolygon): Any closed polygon profile of fixed corners (wound either way); corners filleted or chamfered.
-- [`parts.pieceAlong`](#partspiecealong): One solid of a simple part type pushed from one point to another in the part's own frame, with its section across the push (centred on the line): a level or sloped rail, a raked baluster, a post.
+- [`parts.pieceAlong`](#partspiecealong): Push a section between two points in the part's own frame to form a post, rail or baluster.
 - [`parts.views`](#partsviews): The views a profile is drawn in: plan (x right, y up; bodies go up), front (y right, z up; bodies go toward the front, +x), side (x right, z up; bodies go left, +y).
 - [`parts.skinFiles`](#partsskinfiles): The characters, animals and other surfaces that bend which were drawn in another program and brought into this model: each file's id, maker and licence, its bones (name, the one each hangs from, where it turns in millimetres), its materials, its own movements (name, seconds, ground covered), box and size.
 - [`parts.skinRing`](#partsskinring): An outline drawn flat, stood in the part as a ring for PartBuilder.skin: at is where its origin goes, facing the way the surface runs through it (up unless you say), and toward the way the outline's first axis points.
@@ -30,7 +31,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`parts.starterTypes`](#partsstartertypes): Search the starter library before authoring a custom type.
 - [`parts.refreshBuiltins`](#partsrefreshbuiltins): Upgrades stale built-in part types already pinned in an existing model to the latest library symbols and missing wall hosting (`mode: "symbols"`, default) or full definitions (`mode: "full"`) as one atomic edit, leaving placed parts and custom types untouched.
 - [`parts.connectorAt`](#partsconnectorat): Reads one connector of a placed part in model terms: its centre (`x`, `y` in plan, `z` above the part's level, `elevation` above project zero), the unit `direction` it faces with its plan `headingDeg` (null facing up or down), its `size` (and, for a rectangular opening, the unit `widthAxis` its width lies along as placed), `domain`, `systemKind`, what it is `joinedTo`, and the part's placement (`part.base` is the base height above the level).
-- [`parts.connectorFit`](#partsconnectorfit): Checks that one named connector on a placed part lands on another and faces the right way: `result` pass, fail or unknown, `offBy`, `turnedDeg`, and where both are.
+- [`parts.connectorFit`](#partsconnectorfit): Checks that one named connector on a placed part lands on another connector or a run end and faces the right way: `result` pass, fail or unknown, `offBy`, `turnedDeg`, and where both are.
 - [`parts.placement`](#partsplacement): Reads where a placed part stands: `x`, `y` (insertion point in plan), `base` (its base height above its level: `equipment.place`'s `height`, stored as `offsetMm`), `levelId`, `levelElevation`, `baseElevation` above project zero, `rotationDeg` counter-clockwise from east, `typeId` and `mark`.
 - [`parts.hosting`](#partshosting): Reads what a part type in the model mounts on as drawn. `mode` is `free`, `wall_face`, `ceiling`, `floor`, `suspended` (hung on rods or cables, such as a pendant), `ceiling_space` (above the ceiling, such as a VAV box or an inline fan) or null. `from` tells you which source supplied it.
 - [`parts.setConnectorDisposition`](#partssetconnectordisposition): Marks one connector on a placed part as intentionally open (`open_as_designed`, `capped`, or `future`) with an optional reason.
@@ -391,6 +392,54 @@ export default defineScript({
     equipment.place(ctx, { level, type: "demo.uh-a", mark: "H2", at: { x: units.m(8), y: units.m(2) } });
     const impact = parts.typeChangeImpact(ctx, { typeId: "demo.uh-a", values: { airflow: 600 } });
     ctx.report("Heaters the change reaches", impact.changed.map((p) => p.mark));
+  },
+});
+```
+
+</details>
+
+## parts.fpDeviceType
+
+Declare a pipe accessory with a single fire protection load inlet. Pass K and minimum pressure as measures. Missing ratings stay unknown. Use documents.formSchedule with kind fp_minimum_demand bound to the wet system for per-outlet flow from stored links. No system balancing or physical fit check.
+
+```ts
+fpDeviceType(base: PartTypeDefinition, kind: FpDeviceKind, k?: Measure, pressure?: Measure): PartTypeDefinition
+```
+
+Topics: fire protection, sprinkler, fp_minimum_demand, K factor, minimum pressure, outlet demand
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Place a synthetic wet-system outlet and its live minimum-demand schedule. */
+import { building, defineScript, documents, parts, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["part", "part_type", "mep_system", "run_segment", "view", "sheet"] },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Synthetic sprinkler rating for a single outlet. No system balancing or design approval." });
+    const levelId = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const system = { id: "ex-fp-wet", name: "Wet sample", kind: "fire_protection_wet" } as const;
+    const outlet = parts.part("Example sprinkler", { category: "pipe_accessory", type: "Declared outlet" });
+    outlet.cylinder({ diameter: units.mm(40), height: units.mm(50) });
+    outlet.connectorAt({
+      id: "inlet", label: "Inlet", domain: "pipe", systemKind: system.kind, shape: "round", diameter: units.in(1),
+      at: [units.mm(0), units.mm(0), units.mm(50)], facing: [-1, 0, 0], flowDirection: "in", role: "load",
+    });
+    const partType = parts.fpDeviceType(outlet.build(), "sprinkler",
+      units.of("k_factor", 80, "L/min/bar^0.5"), units.of("pressure", 0.5, "bar"));
+    ctx.edit({ type: "place_part", partId: "EX-FP-1", mark: "EX-FP-1", typeId: "ex-fp-type", partType,
+      levelId, position: { x: 305000, y: 260000 }, offsetMm: 2450, discipline: "fire_protection" });
+    ctx.edit({ type: "route_run", idPrefix: "ex-fp", levelId, domain: "pipe", system,
+      size: { shape: "pipe", nominalMm: 25.4, material: "black_steel", spec: "sch40" },
+      elevationMm: 2500, points: [{ x: 301000, y: 260000 }, { x: 305000, y: 260000 }] });
+    ctx.edit({ type: "connect_runs", a: { elementId: "ex-fp-s1", port: "end" }, b: { elementId: "EX-FP-1", port: "inlet" } });
+    const view = documents.formSchedule(ctx, { kind: "fp_minimum_demand", element: system.id });
+    const sheet = documents.sheet(ctx, { number: "FP-901", name: "Outlet minimum sample", discipline: "fire_protection" });
+    documents.place(ctx, sheet, view, { x: units.mm(400), y: units.mm(290) });
   },
 });
 ```
@@ -801,7 +850,7 @@ export default defineScript({
 
 ## parts.pieceAlong
 
-One solid of a simple part type pushed from one point to another in the part's own frame, with its section across the push (centred on the line): a level or sloped rail, a raked baluster, a post. Pushed straight up it is an upright extrusion; any other way an oriented_extrusion (section x level and square across the push, y the rest of the frame). Put several in one part type's geometry (up to 64): 3D, sections, clash, mesh and IFC export read each where it is. An IFC railing drawn as separate solids comes in as these.
+Push a section between two points in the part's own frame to form a post, rail or baluster. A vertical push makes an upright extrusion. Other directions make an oriented_extrusion with the section's x axis horizontal and perpendicular to the push. The 3D view, sections, clash checks, mesh and IFC export use each solid's actual position. A part can have up to 256 simple solids when the server and all connected pages support parts:extended_geometry. Otherwise the limit is 64. Each section needs 3 to 64 corners. IFC railing import still accepts at most 64 solids.
 
 ```ts
 pieceAlong(from: { x: Length; y: Length; z: Length }, to: { x: Length; y: Length; z: Length }, section: [Length, Length][], opts?: { material?: string }): PiecePrimitive
@@ -1175,7 +1224,7 @@ connectorAt(ctx: ScriptContext, partId: string, connectorId: string): PartConnec
 
 Topics: connector position, connector world position, connector location, connector direction, connector facing, connector heading, connector height, connector elevation, where is the connector, rotated part connector, turned unit, square to the unit, base height, offset above level, hook up pipe, connect pipe to rotated equipment, condensate, ahead, leg runs at, skewed building
 
-Search phrases: connector world position, where is a part's connector, pipe a rotated unit, connector position and direction
+Search phrases: connector world position, where is a part's connector, pipe a rotated unit, connector position and direction, check exhaust fan connection
 
 <details><summary>Example script</summary>
 
@@ -1242,15 +1291,15 @@ export default defineScript({
 
 ## parts.connectorFit
 
-Checks that one named connector on a placed part lands on another and faces the right way: `result` pass, fail or unknown, `offBy`, `turnedDeg`, and where both are. Pass `facing: "same"` for a plug's mouth and the opening it comes out through, or `"opposed"` for two ports that meet. Turn, mount, height and level are applied. Too close to a limit to say, a part, connector or level that isn't there, or a connector whose position is missing or whose formula cannot be evaluated, is `unknown` with a `reason`, never a pass. It never picks a pair, joins anything, or checks service, size or roll: `equipment.reviewSubsystem` checks service, size and the saved join of ports that meet. Read the part, part_type and level kinds.
+Checks that one named connector on a placed part lands on another connector or a run end and faces the right way: `result` pass, fail or unknown, `offBy`, `turnedDeg`, and where both are. Pass `facing: "same"` for a plug's mouth and the opening it comes out through, or `"opposed"` for two ports that meet. Turn, mount, height and level are applied. Too close to a limit to say, a part, connector or level that isn't there, or a connector whose position is missing or whose formula cannot be evaluated, is `unknown` with a `reason`, never a pass. It never picks a pair, joins anything, or checks service, size or roll: `equipment.reviewSubsystem` checks service, size and the saved join of ports that meet. Read the part, part_type and level kinds. For a rigid segment or fitting, also read run_segment or run_fitting and pass `to: routes.atRunEnd(id, port)` with `start`, `end` or a fitting port ID. Flexible segments return unknown. Check the part's saved link separately with `parts.connectorAt` (example `fan-duct-alignment`).
 
 ```ts
 connectorFit(ctx: ScriptContext, input: ConnectorFitInput): ConnectorFitRead
 ```
 
-Topics: connector alignment, plug, socket, opening, enclosure, equipment fit, turned around, line up, circuit board, port
+Topics: connector alignment, fan duct alignment, pipe end alignment, run end alignment, plug, socket, opening, enclosure, equipment fit, turned around, line up, circuit board, port
 
-Search phrases: does the plug line up with its opening, do two connectors line up
+Search phrases: does the plug line up with its opening, do two connectors line up, does the fan line up with the duct, check pipe end alignment, check exhaust fan connection
 
 <details><summary>Example script</summary>
 

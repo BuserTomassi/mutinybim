@@ -40,6 +40,14 @@ async function pageStrings(bytes: Uint8Array, streams?: string[]): Promise<strin
 }
 
 describe("standard-font text in a sheet PDF", () => {
+  it("keeps the original lettering unless the project enables capitals", async () => {
+    const original = scene(["Supply air", "40 µm filter", "Trip 30 mA", "Trip 30 MA"]);
+    const caps = await renderSheetPdfWith({ ...original, printCapitals: true }, META, null);
+    expect(await pageStrings(caps.bytes)).toEqual(["SUPPLY AIR", "40 µm FILTER", "TRIP 30 mA", "TRIP 30 MA"]);
+    const normal = await renderSheetPdfWith(original, META, null);
+    expect(await pageStrings(normal.bytes)).toEqual(["Supply air", "40 µm filter", "Trip 30 mA", "Trip 30 MA"]);
+  });
+
   it("prints each adjacent callout once and paints the shelf extensions beneath their masks (#1154)", async () => {
     const paper = { x: 210, y: 100 };
     const notes = ["Verify demand before release", "Check existing service"];

@@ -28,6 +28,46 @@ export function rigidPressureTwoWay(load: number, mx: number, my: number, lx: nu
   return { max: q * (1 + kx + ky), min: q * (1 - kx - ky), contact: 1, stands: true };
 }
 
+/**
+ * The same, bent both ways with part of it lifted. The pressure is a plane
+ * cut off at nothing, u0 + u1·x + u2·y. Over the part it presses, the load and
+ * its two moments are that part's area, first and second moments times u, so
+ * u is solved, the part cut again, and so on until it holds still. Null only
+ * when it does not settle.
+ */
+export function rigidPressureLifted(load: number, mx: number, my: number, lx: number, ly: number): SoilPressure | null {
+  const simple = rigidPressureTwoWay(load, mx, my, lx, ly);
+  if (simple) return simple;
+  // Worked in shares of its sides and of load over area. The load's place: 0.5 is the edge.
+  const ex = Math.abs(mx) / (load * lx), ey = Math.abs(my) / (load * ly);
+  if (ex >= 0.5 - 1e-6 || ey >= 0.5 - 1e-6) return { max: Infinity, min: 0, contact: 0, stands: false };
+  const full = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] as const;
+  let u: readonly [number, number, number] = [1, 12 * ex, 12 * ey];
+  const at = (p: readonly [number, number]) => u[0] + u[1] * p[0] + u[2] * p[1];
+  for (let turn = 0; turn < 200; turn++) {
+    const part: (readonly [number, number])[] = [];
+    for (let i = 0; i < 4; i++) {
+      const p = full[i] ?? full[0], q = full[(i + 1) % 4] ?? full[0], a = at(p), b = at(q);
+      if (a >= 0) part.push(p);
+      if (a >= 0 !== b >= 0) part.push([p[0] + ((q[0] - p[0]) * a) / (a - b), p[1] + ((q[1] - p[1]) * a) / (a - b)]);
+    }
+    let [area, sx, sy, xx, xy, yy] = [0, 0, 0, 0, 0, 0];
+    for (let i = 1; i + 1 < part.length; i++) {
+      const [a, b, c] = [part[0] ?? full[0], part[i] ?? full[0], part[i + 1] ?? full[0]];
+      const s = ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2, X = a[0] + b[0] + c[0], Y = a[1] + b[1] + c[1];
+      area += s; sx += (s * X) / 3; sy += (s * Y) / 3;
+      xx += (s / 12) * (a[0] ** 2 + b[0] ** 2 + c[0] ** 2 + X * X); yy += (s / 12) * (a[1] ** 2 + b[1] ** 2 + c[1] ** 2 + Y * Y); xy += (s / 12) * (a[0] * a[1] + b[0] * b[1] + c[0] * c[1] + X * Y);
+    }
+    const [c0, c1, c2] = [xx * yy - xy * xy, sy * xy - sx * yy, sx * xy - sy * xx], det = area * c0 + sx * c1 + sy * c2;
+    if (!(Math.abs(det) > 1e-18)) return null;
+    const next = [(c0 + c1 * ex + c2 * ey) / det, (c1 + (area * yy - sy * sy) * ex + (sx * sy - area * xy) * ey) / det, (c2 + (sx * sy - area * xy) * ex + (area * xx - sx * sx) * ey) / det] as const;
+    const moved = Math.max(...next.map((v, i) => Math.abs(v - (u[i] ?? 0))));
+    u = [(u[0] + next[0]) / 2, (u[1] + next[1]) / 2, (u[2] + next[2]) / 2];
+    if (moved < 1e-9 * Math.max(1, Math.abs(u[1]), Math.abs(u[2]))) return { max: (load / (lx * ly)) * Math.max(...full.map(at)), min: 0, contact: area, stands: true };
+  }
+  return null;
+}
+
 /* ---------- plain concrete, ACI 318-19 Chapter 14 ---------- */
 export const PLAIN_PHI = 0.6;
 const root = (fc: number) => Math.sqrt(fc);

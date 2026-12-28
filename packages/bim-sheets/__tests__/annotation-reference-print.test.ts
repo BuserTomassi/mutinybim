@@ -4,7 +4,7 @@
  * Phase 5B-2: a note leader whose target is gone is drawn in the working view where it last pointed, with a mark. The
  * sheet that shows it can't be printed or issued until the leader is repaired, detached on purpose or deleted.
  */
-import { AnnotationReferencePrintError, buildSheetBaseScene, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { AnnotationReferencePrintError, GraphicStylePrintError, buildSheetBaseScene, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import { renderSheetPdf } from "../src";
 import { Log, twoLevels } from "../../bim-kernel/__tests__/a13a-fixtures";
 
@@ -36,6 +36,17 @@ describe("a sheet with a note leader whose target is gone", () => {
     const refusal = renderSheetPdf(scene(m.head), META);
     await expect(refusal).rejects.toBeInstanceOf(AnnotationReferencePrintError);
     await expect(refusal).rejects.toThrow(/Repair the reference, detach the leader on purpose, or delete the note/);
+  });
+
+  it("keeps both print refusals when lettering is capitalized", async () => {
+    const m = sheetWithFollowedNote();
+    m.ok({ type: "set_print_capitals", capitals: true });
+    const printed = scene(m.head);
+    expect(printed.printCapitals).toBe(true);
+    const styled = { ...printed, graphicStyleUse: { refs: 1, problems: ["Missing style"], surfaces: [] } };
+    await expect(renderSheetPdf(styled, META)).rejects.toBeInstanceOf(GraphicStylePrintError);
+    m.ok({ type: "delete_drawing_item", itemId: "A" });
+    await expect(renderSheetPdf(scene(m.head), META)).rejects.toBeInstanceOf(AnnotationReferencePrintError);
   });
 
   it.each([

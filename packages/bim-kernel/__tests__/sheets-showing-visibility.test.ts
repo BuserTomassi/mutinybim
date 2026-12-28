@@ -1,3 +1,4 @@
+import { shownOnSheets } from "../src/drawing/sheets-showing";
 /**
  * @jest-environment node
  *
@@ -8,7 +9,8 @@
  * `documents.sheetsForElements`, `coordinationTrace` and `decisionReach`) and
  * `coordinationRecordsForSheet` read the same test.
  */
-import { buildViewScene, commandSchema, coordinationRecordsForSheet, planCommit, sheetsShowingElements, withUpgradePolicy, type ModelState } from "../src";
+import { builtinRegistryBuilder, buildViewScene, commandSchema, coordinationRecordsForSheet, planCommit, sheetsShowingElements, withBaseFields, withUpgradePolicy, type ModelState, type ScheduleDefinitionV2 } from "../src";
+import { applyRowPatch, buildRowSet, openSchedule, scheduleChangeFromChangeset, type RowSet } from "../src/schedules/engine";
 import { twoLevels, type Log } from "./a13a-fixtures";
 
 const column = (elementId: string, x: number, y: number, levelId = "L1") => ({
@@ -46,6 +48,48 @@ const numbers = (model: ModelState, ids: readonly string[]) => sheetsShowingElem
 
 describe("sheets that show an element", () => {
   const model = build().head;
+
+  it("uses the printed crop for the sheet lookup shared by checklists and fields", () => {
+    const on = (id: string) => {
+      const element = model.elements[id];
+      if (!element) throw new Error(id);
+      return shownOnSheets(model.elements, element).map((sheet) => sheet.number);
+    };
+    expect(on("col-a")).toContain("A-101");
+    expect(on("col-near")).toEqual([]);
+  });
+
+  it.each([
+    ["hide", "show", "A-103", "A-101"],
+    ["show", "hide", "A-101", "A-103"],
+  ] as const)("refreshes the sheet column when group visibility changes from %s to %s", (before, after, from, to) => {
+    const m = build();
+    if (before === "show") m.ok({ type: "update_group", groupId: "study", defaultVisibility: before });
+    const registry = withBaseFields(builtinRegistryBuilder().build());
+    // Keep sheet as the only field. A group column would independently trigger a refresh.
+    const def: ScheduleDefinitionV2 = {
+      name: "Column locations",
+      source: { kind: "classes", classes: ["struct.column_steel"], includeSubclasses: true },
+      columns: [{ id: "sheet", kind: "field", path: "sheet" }],
+      filters: [], sort: [], groups: [], grandTotals: false, itemize: true,
+      presentation: { kind: "list" }, display: { textSizeMm: 2.5, emptyText: "NONE" },
+    };
+    const context = () => ({ registry, viewId: "column-locations", revision: m.head.revision });
+    const sheet = (rows: RowSet, id: string) => rows.values.get("sheet")?.values[rows.rowKeys.indexOf(id)];
+    const session = openSchedule(m.head, def, context());
+    const initial = session.rows();
+    expect(sheet(initial, "col-g")).toBe(from);
+    expect(sheet(initial, "col-a")).toBe("A-101");
+
+    const edit = m.ok({ type: "update_group", groupId: "study", defaultVisibility: after });
+    const updated = applyRowPatch(initial, session.apply(scheduleChangeFromChangeset(edit, m.head)));
+    const rebuilt = buildRowSet(m.head, def, context());
+    expect(sheet(rebuilt, "col-g")).toBe(to);
+    expect(sheet(updated, "col-g")).toBe(to);
+    expect(sheet(updated, "col-a")).toBe("A-101");
+    expect(updated.rowKeys).toEqual(rebuilt.rowKeys);
+    expect(updated.values.get("sheet")).toEqual(rebuilt.values.get("sheet"));
+  });
 
   it("links only the column and question inside a saved camera's height range", () => {
     const m = build();

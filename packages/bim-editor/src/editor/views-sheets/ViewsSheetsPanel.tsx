@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
-import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetPageOrder, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
+import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -171,12 +171,46 @@ export function NewMenuItems({ onRequest, disabled }: { onRequest: (request: Pan
 
 type ViewGroupMode = 'type' | 'discipline' | 'level' | 'sheet'
 type ViewSortMode = 'default' | 'name' | 'discipline'
+type SheetSortMode = 'number' | 'name' | 'set'
+
+const VIEW_SORTS: ReadonlyArray<readonly [ViewSortMode, string]> = [
+  ['name', 'Name (A–Z)'],
+  ['discipline', 'Discipline'],
+  ['default', 'Order / Level'],
+]
+const SHEET_SORTS: ReadonlyArray<readonly [SheetSortMode, string]> = [
+  ['number', 'Number (A–Z)'],
+  ['name', 'Name (A–Z)'],
+  ['set', 'Print order'],
+]
+
+const UNPLACED = 'Unplaced views'
+const NO_LEVEL = 'Unassociated (Diagrams / Schedules)'
+/** Headings for what belongs nowhere else. They stay last however the rest is sorted. */
+const CATCH_ALL: ReadonlySet<string> = new Set([UNPLACED, NO_LEVEL, 'Other'])
+const A_TO_Z = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+function compareHeadings(a: string, b: string): number {
+  return Number(CATCH_ALL.has(a)) - Number(CATCH_ALL.has(b)) || A_TO_Z.compare(a, b) || a.localeCompare(b)
+}
+
+/** Sheets A to Z by number or title. A tie, or a sheet with no number, follows the printed set. */
+function compareSheetsAtoZ(by: 'number' | 'name'): (a: Sheet, b: Sheet) => number {
+  const byNumber = (a: Sheet, b: Sheet) => Number(!a.number.trim()) - Number(!b.number.trim()) || A_TO_Z.compare(a.number.trim(), b.number.trim()) || compareSheetNumbers(a, b)
+  return by === 'number' ? byNumber : (a, b) => A_TO_Z.compare(a.title, b.title) || byNumber(a, b)
+}
+
+const GROUPS_A_TO_Z = [...GROUPS].sort((a, b) => A_TO_Z.compare(a.title, b.title))
 
 const DISCIPLINE_ORDER: Readonly<Record<string, number>> = {
   Architectural: 10,
   Structural: 20,
   ...Object.fromEntries(listDisciplines().map((d, i) => [disciplineLabel(d.id), 30 + i * 10])),
   'Coordination / All': 90,
+}
+
+function sortLabel<T extends string>(sorts: ReadonlyArray<readonly [T, string]>, mode: T): string {
+  return sorts.find(([m]) => m === mode)?.[1] ?? mode
 }
 
 function viewCategoryHeading(v: ViewElement): string {
@@ -211,7 +245,8 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     }
   }
   const [viewGroupChoice, setViewGroupChoice] = useState<ViewGroupMode | null>(null)
-  const [viewSortBy, setViewSortBy] = useState<ViewSortMode>('default')
+  const [viewSortBy, setViewSortBy] = useState<ViewSortMode>('name')
+  const [sheetSortBy, setSheetSortBy] = useState<SheetSortMode>('number')
   const index = useMemo(() => (model ? documentIndex(model) : null), [model])
   const staleDetailReasons = useMemo(() => {
     const map = new Map<string, string>()
@@ -275,13 +310,13 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     const listed = compareViews(model ?? { elements: {} })
     const byLevel = compareViewsByLevel(model ?? { elements: {} })
     return (a: ViewElement, b: ViewElement): number => {
-      if (viewSortBy === 'name') return a.name.localeCompare(b.name, undefined, { numeric: true })
+      if (viewSortBy === 'name') return A_TO_Z.compare(a.name, b.name) || byLevel(a, b) || a.id.localeCompare(b.id)
       if (viewSortBy === 'discipline') {
         const da = disciplineDisplayLabel(effectivePropsOf(a).discipline)
         const db = disciplineDisplayLabel(effectivePropsOf(b).discipline)
-        return da.localeCompare(db) || byLevel(a, b)
+        return da.localeCompare(db) || byLevel(a, b) || a.id.localeCompare(b.id)
       }
-      return listed(a, b)
+      return listed(a, b) || a.id.localeCompare(b.id)
     }
   }, [model, viewSortBy, effectivePropsOf])
   const customViewGroups = useMemo(() => {
@@ -297,10 +332,10 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
         if (folder) folderOf.set(v, folder)
         label = (!folder && ep.browserGroup?.trim()) || disciplineDisplayLabel(ep.discipline)
       } else if (viewGroupBy === 'level') {
-        label = viewLevelLabel(model, v) ?? 'Unassociated (Diagrams / Schedules)'
+        label = viewLevelLabel(model, v) ?? NO_LEVEL
       } else {
         number = sheetNumberOf.get(v.id) ?? ''
-        label = number ? `Sheet ${number}` : 'Unplaced views'
+        label = number ? `Sheet ${number}` : UNPLACED
       }
       const sort = ep.sortOrder ?? Number.MAX_SAFE_INTEGER
       let b = buckets.get(label)
@@ -314,6 +349,8 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     for (const b of buckets.values()) b.items.sort(sortViews)
     return [...buckets.values()]
       .sort((a, b) => {
+        // The headings follow the chosen sort too: with the groups closed, they are all a person sees.
+        if (viewSortBy !== 'default') return compareHeadings(a.label, b.label)
         if (viewGroupBy === 'sheet') return compareSheetNumbers(a, b)
         if (viewGroupBy === 'discipline') {
           const da = DISCIPLINE_ORDER[a.label] ?? 80
@@ -336,29 +373,34 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
           else groups.set(key, [v])
         }
         const ordered = [...subs.entries()]
-          .sort(([ca], [cb]) => (VIEW_CATEGORY_ORDER[ca] ?? 99) - (VIEW_CATEGORY_ORDER[cb] ?? 99) || ca.localeCompare(cb))
+          .sort(([ca], [cb]) => (viewSortBy !== 'default' ? 0 : (VIEW_CATEGORY_ORDER[ca] ?? 99) - (VIEW_CATEGORY_ORDER[cb] ?? 99)) || ca.localeCompare(cb))
           .map(([label, items]) => ({ label, items }))
-        return { ...b, folders: [...folders], direct: ordered[0]?.items ?? [], subgroups: ordered.length > 1 ? ordered : null }
+        const named = [...folders]
+        if (viewSortBy !== 'default') named.sort(([fa], [fb]) => compareHeadings(fa, fb))
+        return { ...b, folders: named, direct: ordered[0]?.items ?? [], subgroups: ordered.length > 1 ? ordered : null }
       })
-  }, [model, visibleViews, viewGroupBy, sheetNumberOf, firstSheetOf, sortViews, effectivePropsOf])
-  // Natural sheet-number order, the same everywhere sheets are listed. Only a sheet's `page_order` field changes it; a stored `sortOrder` does not.
-  const sheets = useMemo(() => sheetsByNumber(index?.sheets ?? []), [index])
+  }, [model, visibleViews, viewGroupBy, viewSortBy, sheetNumberOf, firstSheetOf, sortViews, effectivePropsOf])
+  const typeGroups = viewSortBy === 'default' ? GROUPS : GROUPS_A_TO_Z
+  // Print order is the order the set binds in, which Previous / Next and the printer always use. The other sorts only change this list.
+  const sheets = useMemo(
+    () => (sheetSortBy === 'set' ? sheetsByNumber(index?.sheets ?? []) : [...(index?.sheets ?? [])].sort(compareSheetsAtoZ(sheetSortBy))),
+    [index, sheetSortBy],
+  )
   const sheetGroups = useMemo(() => {
     const labelOf = (s: Sheet): string => sheetGroupLabel(s.props?.group, s.props?.discipline, s.number)
     const hasGrouping = sheets.some(
       (s) => Boolean(s.props?.group?.trim() || s.props?.discipline?.trim() || suggestSheetDiscipline(s.number)),
     )
     if (!hasGrouping) return null
-    // A set with its own page order keeps it: a heading comes again where the set returns to that group.
-    if (sheets.some((s) => sheetPageOrder(s) !== null)) {
+    // The printed set can return to a group even without explicit page numbers.
+    // Keep one heading per consecutive run so Next always follows the list.
+    if (sheetSortBy === 'set') {
       const runs: { readonly key: string; readonly label: string; readonly items: Sheet[] }[] = []
-      const seen = new Set<string>()
       for (const s of sheets) {
         const label = labelOf(s)
         const last = runs.at(-1)
         if (last?.label === label) last.items.push(s)
-        else runs.push({ key: seen.has(label) ? `${label}:${s.id}` : label, label, items: [s] })
-        seen.add(label)
+        else runs.push({ key: JSON.stringify([label, s.id]), label, items: [s] })
       }
       return runs
     }
@@ -367,14 +409,13 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
       const label = labelOf(s)
       let b = buckets.get(label)
       if (!b) {
-        b = { key: label, label, items: [] }
+        b = { key: JSON.stringify([label]), label, items: [] }
         buckets.set(label, b)
       }
       b.items.push(s)
     }
-    // Groups follow their first sheet in number order; the sheets inside are already in it.
-    return [...buckets.values()]
-  }, [sheets])
+    return [...buckets.values()].sort((a, b) => compareHeadings(a.label, b.label))
+  }, [sheets, sheetSortBy])
 
   // On large projects, mount just the group headings and the active branch.
   // The list can grow to hundreds of interactive rows, each with its own menu.
@@ -518,7 +559,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
               </Tooltip>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="sm" className="h-7 shrink-0 px-1.5 text-[11px] text-muted-foreground" aria-label={`Group and sort views, grouped by ${viewGroupBy}`} data-testid="views-group-sort-trigger">
+                  <Button variant="ghost" size="sm" className="h-7 shrink-0 px-1.5 text-[11px] text-muted-foreground" aria-label={`Group and sort views, grouped by ${viewGroupBy}, sorted by ${sortLabel(VIEW_SORTS, viewSortBy)}`} data-testid="views-group-sort-trigger">
                     <ArrowUpDown className="size-3.5" />
                     <span className="hidden @[245px]:inline">{viewGroupBy === 'type' ? 'By type' : viewGroupBy === 'discipline' ? 'By discipline' : viewGroupBy === 'level' ? 'By level' : 'By sheet'}</span>
                   </Button>
@@ -538,13 +579,9 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
                     ))}
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
-                  <DropdownMenuLabel className="text-xs">Sort within group</DropdownMenuLabel>
+                  <DropdownMenuLabel className="text-xs">Sort by</DropdownMenuLabel>
                   <DropdownMenuGroup>
-                    {([
-                      ['default', 'Order / Level'],
-                      ['name', 'Name (A–Z)'],
-                      ['discipline', 'Discipline'],
-                    ] as const).map(([mode, label]) => (
+                    {VIEW_SORTS.map(([mode, label]) => (
                       <DropdownMenuItem key={mode} onSelect={() => setViewSortBy(mode)}>
                         {viewSortBy === mode ? `✓ ${label}` : label}
                       </DropdownMenuItem>
@@ -576,7 +613,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
                       </>}
                     </Group>
                   ))
-                : GROUPS.map((group) => {
+                : typeGroups.map((group) => {
                     const views = visibleViews.filter((v) => v.viewType === group.type).sort(sortViews)
                     if (views.length === 0) return null
                     return (
@@ -587,7 +624,32 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
                   })}
             </CollapsibleContent>
           </Collapsible>
-          <Group title="Sheets" count={sheets.length} root {...sheetsState}>
+          <Group
+            title="Sheets"
+            count={sheets.length}
+            root
+            {...sheetsState}
+            action={sheets.length > 1 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="h-7 shrink-0 px-1.5 text-[11px] text-muted-foreground" aria-label={`Sort sheets, sorted by ${sortLabel(SHEET_SORTS, sheetSortBy)}`} data-testid="sheets-sort-trigger">
+                    <ArrowUpDown className="size-3.5" />
+                    <span className="hidden @[245px]:inline">{sheetSortBy === 'set' ? 'Print order' : sheetSortBy === 'name' ? 'By name' : 'By number'}</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuLabel className="text-xs">Sort sheets by</DropdownMenuLabel>
+                  <DropdownMenuGroup>
+                    {SHEET_SORTS.map(([mode, label]) => (
+                      <DropdownMenuItem key={mode} onSelect={() => setSheetSortBy(mode)}>
+                        {sheetSortBy === mode ? `✓ ${label}` : label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          >
             {sheets.length === 0 ? (
               <p className="px-2 py-1 text-xs text-muted-foreground">No sheets yet.{canEdit && ' Choose + → New sheet, then drag views onto it.'}</p>
             ) : sheetGroups ? (
@@ -674,25 +736,30 @@ const ACTIVE_ROW = 'bg-(--mutiny-accent-subtle) shadow-[inset_2px_0_var(--mutiny
 const ROW_CLASS = 'min-h-7 min-w-0 flex-nowrap gap-0.5 rounded-md border-0 py-0 pl-1.5 pr-0.5 hover:bg-muted'
 const ROW_ACTIONS = 'shrink-0 text-muted-foreground [@media(hover:hover)]:opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 has-aria-expanded:opacity-100'
 
-function Group({ title, count, root = false, open, onOpenChange, children }: {
+function Group({ title, count, root = false, open, onOpenChange, action, children }: {
   title: string
   count: number
   root?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** A control beside the heading. */
+  action?: React.ReactNode
   children: React.ReactNode | (() => React.ReactNode)
 }) {
   const Icon = open ? FolderOpen : Folder
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className={cn('min-w-0', root && 'border-t pt-1.5')}>
-      <CollapsibleTrigger asChild>
-        <Button variant="ghost" size="sm" className={cn(HEADING_CLASS, 'w-full', root ? 'text-[11px] tracking-wider text-muted-foreground uppercase' : 'gap-2 pl-2 text-xs font-medium')}>
-          {open ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
-          {!root && <Icon className={cn('size-4', open ? 'fill-(--mutiny-accent-subtle) text-(--mutiny-selection)' : 'text-muted-foreground')} aria-hidden />}
-          <span className="min-w-0 truncate">{title}</span>
-          <span className={cn('shrink-0 text-xs font-normal text-muted-foreground tabular-nums', root ? 'ml-1' : 'ml-auto')}>{count}</span>
-        </Button>
-      </CollapsibleTrigger>
+      <div className="flex items-center gap-1">
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className={cn(HEADING_CLASS, root ? 'text-[11px] tracking-wider text-muted-foreground uppercase' : 'gap-2 pl-2 text-xs font-medium')}>
+            {open ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+            {!root && <Icon className={cn('size-4', open ? 'fill-(--mutiny-accent-subtle) text-(--mutiny-selection)' : 'text-muted-foreground')} aria-hidden />}
+            <span className="min-w-0 truncate">{title}</span>
+            <span className={cn('shrink-0 text-xs font-normal text-muted-foreground tabular-nums', root ? 'ml-1' : 'ml-auto')}>{count}</span>
+          </Button>
+        </CollapsibleTrigger>
+        {action}
+      </div>
       <CollapsibleContent className={cn('flex min-w-0 flex-col', !root && 'ml-3.5 border-l pl-1')}>
         {open && (typeof children === 'function' ? children() : children)}
       </CollapsibleContent>

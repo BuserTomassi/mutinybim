@@ -35,6 +35,63 @@ it.each(["forklift turning radius", "vehicle swept path", "rear steer tail swing
   expect(JSON.stringify(searchReference(query))).toContain("checks.move");
 });
 
+it("rebuilds vehicle obstacles after a working edit even at the same saved revision", async () => {
+  const { mm } = units;
+  const script = defineScript({
+    kind: "layout", reads: { all: true }, parameters: {},
+    async run(ctx) {
+      const level = building.level(ctx, { name: "Yard", elevation: mm(0) });
+      const drive: VehicleCheckSpec = {
+        kind: "vehicle", levelId: level, start: { x: mm(0), y: mm(0), headingDeg: 0 },
+        segments: [{ kind: "straight", length: mm(4000) }],
+        vehicle: { wheelbase: mm(1000), maxSteerDeg: 60, pieces: [
+          { id: "body", x: [mm(-500), mm(500)], y: [mm(-200), mm(200)], z: [mm(50), mm(1200)] },
+        ] },
+      };
+      const before = await checks.move(ctx, drive);
+      expect(before.state).toBe("clear");
+      const shorter = { ...drive, segments: [{ kind: "straight" as const, length: mm(1200) }] };
+      const pair = [drive, shorter] as const;
+      expect(await checks.move(ctx, pair)).toEqual([before, await checks.move(ctx, shorter)]);
+      const wall = building.wall(ctx, { level, from: { x: mm(2000), y: mm(-1000) }, to: { x: mm(2000), y: mm(1000) }, thickness: mm(150), height: mm(2000) });
+      const after = await checks.move(ctx, drive);
+      expect(after.basis.revision).toBe(before.basis.revision);
+      expect(after.basis.geometryKey).not.toBe(before.basis.geometryKey);
+      expect(after.state).toBe("blocked");
+      expect(after.contacts[0]?.obstacleId).toBe(wall);
+      const pending = checks.move(ctx, pair);
+      // Changing the original nested data while the optional package loads cannot change the question.
+      Object.assign(shorter.segments[0]!, { length: mm(4000) });
+      const [long, short] = await pending;
+      expect(long).toEqual(after);
+      expect(short.state).toBe("clear");
+      expect(short.lengthMm).toBe(1200);
+      expect((await checks.move(ctx, pair))[1].state).toBe("blocked");
+      let invoked = false;
+      const getter = { ...drive, get start() { invoked = true; return drive.start; } };
+      const hook = { ...drive, toJSON() { invoked = true; return shorter; } };
+      const sparse = [drive, ,] as unknown as typeof pair;
+      const deep = { ...drive, segments: Array(17000).fill(drive.segments[0]) };
+      const hidden = Object.defineProperty({ ...drive }, "partId", { value: wall });
+      for (const spec of [[getter, drive], [drive, hook], [drive, hidden], [drive, deep], [drive], [drive, drive, drive], sparse]) {
+        await expect(checks.move(ctx, spec as unknown as typeof pair)).rejects.toThrow(/two vehicle drives/);
+      }
+      expect(invoked).toBe(false);
+      // Even an untyped edit through a reader cannot reuse a stale clear answer.
+      const record = ctx.model.get(wall);
+      if (record.kind !== "wall") throw new Error("Expected the new wall");
+      const { start, end } = record;
+      Object.assign(record, { start: { ...start, x: 8000 }, end: { ...end, x: 8000 } });
+      expect((await checks.move(ctx, pair))[0].state).toBe("clear");
+      Object.assign(record, { start, end });
+      expect((await checks.move(ctx, pair))[0]).toEqual(after);
+      ctx.label("Drive before and after adding a wall");
+    },
+  });
+  const slice = sliceModel(empty, { all: true }, [], Object.values(PROTOCOL_FEATURES), {}, { moveLinkInventoryComplete: true });
+  await runScript(script, { slice, scriptHash: "sha256:new-wall", values: {} });
+});
+
 describe("a script runs without a type check, so a slip stops it instead of reading clear", () => {
   const { mm } = units, span = (from: number, to: number) => [mm(from), mm(to)] as const;
   const body = { id: "body", x: span(-2000, 1000), y: span(-500, 500), z: span(10, 2000) }, vehicle = { wheelbase: mm(1650), maxSteerDeg: 75, pieces: [body] };

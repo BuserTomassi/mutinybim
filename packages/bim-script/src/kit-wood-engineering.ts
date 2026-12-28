@@ -2,7 +2,7 @@
 import { elementsOfKind, type BimElement } from "@permitzip/bim-kernel";
 import {
   ENGINEERING_KINDS, isWoodEngineering, MODEL_GIVES, ndsBasisOf, ndsCodeOfRecord, runEngineering, runWoodSlopedMember, mapTrussReactions, trussBearingCases, trussResultOf, withFeed, WOOD_ENGINEERING_CATEGORY, WOOD_ENGINEERING_CLASS,
-  woodEngineeringOf, woodEngineeringRecords, woodEngineeringValues, type EngineeringKind, type EngineeringRun, type TrussBearingCases,
+  woodEngineeringOf, woodEngineeringRecords, woodEngineeringValues, woodTrussFabricationCsv, type EngineeringKind, type EngineeringRun, type TrussBearingCases,
 } from "@permitzip/bim-pack-structural";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { elementsOf, unitsOf } from "./kit-wall-framing";
@@ -18,7 +18,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
  * size and length, the cuts through it and the NDS edition.
  */
 export interface WoodEngineeringSpec {
-  /** cut_section: struct.wood_cut_section. fastener_group: struct.wood_fastener_group. truss_analysis: struct.wood_truss_analysis. */
+  /** cut_section, fastener_group, truss_analysis or truss_fabrication. */
   readonly kind: EngineeringKind;
   readonly name: string;
   /** cut_section: the framing set and the member's key in it. */
@@ -112,6 +112,14 @@ export const woodEngineering = {
   },
   /** Every saved check in the model. */
   woodEngineerings(ctx: ScriptContext): WoodEngineeringInfo[] { return woodEngineeringRecords(elementsOf(ctx)).map((el) => info(ctx, el)); },
+  /** Export a saved truss fabrication handoff after checking its current inputs and external records. */
+  trussFabricationSchedule(ctx: ScriptContext, id: string): { readonly cuts: string; readonly plates: string; readonly drawingSvg: string } | { readonly refused: string } {
+    const el = elementsOf(ctx)[id];
+    const r = el ? woodEngineeringOf(elementsOf(ctx), el, unitsOf(ctx)) : null;
+    if (!r?.record || r.record.kind !== "truss_fabrication") return { refused: "Choose a saved truss fabrication handoff." };
+    if (r.stale) return { refused: "The handoff has changed since it was saved. Review and save it again." };
+    return woodTrussFabricationCsv(r.input, unitsOf(ctx));
+  },
   /**
    * Hand one load set's reactions of a saved truss analysis to a truss in the model, so the gravity load path carries
    * them. Never done unasked. The truss then names the analysis as its source, and the check warns once the two differ.

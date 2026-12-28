@@ -33,6 +33,7 @@
       "@permitzip/bim-kernel/placement": ["../../packages/bim-kernel/src/placement/index.ts"],
       "@permitzip/bim-kernel/elements": ["../../packages/bim-kernel/src/elements/index.ts"],
       "@permitzip/bim-kernel/formats": ["../../packages/bim-kernel/src/formats.ts"],
+      "@permitzip/bim-kernel/mesh-writers": ["../../packages/bim-kernel/src/export/mesh-writers.ts"],
       "@permitzip/bim-kernel/findings": ["../../packages/bim-kernel/src/findings/api.ts"],
       "@permitzip/bim-kernel/lineages": ["../../packages/bim-kernel/src/lineages/index.ts"],
       "@permitzip/bim-kernel/lifecycle": ["../../packages/bim-kernel/src/lifecycle/index.ts"],

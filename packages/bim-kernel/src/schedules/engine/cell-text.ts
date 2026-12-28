@@ -58,15 +58,19 @@ export function gridColumnDisplay(
   return { ...(unit ? { unit } : {}), ...(precision ? { precision } : {}) };
 }
 
+/** `display.profile` for a schedule that prints every cell in capitals (`111 FT²`, `4 EA`), in the model's own units. */
+export const CAPITALS_SCHEDULE_PROFILE_ID = "mutinybim.capitals";
+
 /** Bind once per column. Compare values in the same units and precision the consumer renders. */
 export function columnText(column: RowSetColumn, def: ScheduleColumnDef | undefined, profile: DisplayProfile, grid = false): (v: CellValue) => string {
   const kind = column.quantityKind;
   const override = grid ? gridColumnDisplay(column, def, profile) : columnDisplayOverride(column, def, profile);
   const format = kind ? formatter(kind, profile, override) : null;
-  return (v) => {
+  const text = (v: CellValue): string => {
     if (v === null || v === "") return "";
     if (typeof v === "number") return format ? format(v) : String(v);
     if (typeof v === "boolean") return v ? "YES" : "NO";
     return v;
   };
+  return profile.id === CAPITALS_SCHEDULE_PROFILE_ID ? (v) => text(v).toUpperCase() : text;
 }

@@ -43,7 +43,7 @@ import { compileScheduleFilter, filterValueProblem, type CellPredicate } from ".
 import { planFieldEdit, type CellEditPlan, type ScheduleCellEdit, type TypeEditDraft } from "./edit";
 import { V1_SCHEDULE_PROFILE_ID } from "./v1";
 import { FieldReaders, resolveStep, storedValueFits, type Elements, type FieldType, type PathReader } from "./fields";
-import { columnText } from "./cell-text";
+import { CAPITALS_SCHEDULE_PROFILE_ID, columnText } from "./cell-text";
 import { cellAt, rebuildColumn, toColumnValues } from "./column-values";
 import { isStaticScheduleDefinition, openStaticSchedule, validateStaticScheduleDefinition } from "./static-rows";
 import { ScheduleDefinitionError, type CellValue, type ColumnId, type ColumnValues, type RowGroup, type RowHighlight, type RowKey, type RowPatch, type RowSet, type RowSetColumn, type RowUpsert, type ScheduleChange, type ScheduleProblem } from "./types";
@@ -169,6 +169,8 @@ export interface ScheduleSession {
   readonly definition: ScheduleDefinitionV2;
   /** What the rows and their fields read off the model; absent: nothing beyond the definition (a static table). */
   reads?(): ScheduleReads;
+  /** Opaque destinations of a writable column, so mappings can detect aliases regardless of column IDs. */
+  writeKeys?(columnId: ColumnId): readonly string[];
   /** Non-total member values that differ despite matching rendered text. For exact numeric reads. */
   rawDifferences?(key: RowKey): ReadonlySet<ColumnId>;
   rows(): RowSet;
@@ -672,7 +674,8 @@ export function scheduleProfile(def: ScheduleDefinitionV2, unitSystem?: "imperia
     const found = BUILTIN_PROFILES.find((p) => p.id === id);
     if (found) return found;
   }
-  return unitSystem === "metric" ? PROFILE_METRIC_MM : PROFILE_US_FEET_INCHES;
+  const own = unitSystem === "metric" ? PROFILE_METRIC_MM : PROFILE_US_FEET_INCHES;
+  return id === CAPITALS_SCHEDULE_PROFILE_ID ? { ...own, id } : own;
 }
 
 /** A cell as text in the profile's own unit, for filters and for groups no column prints. */
@@ -838,7 +841,7 @@ class Session implements ScheduleSession {
       const reader = filterReaders[i];
       if (!reader) return [];
       const { kind, unit } = reader.type;
-      const passes = compileScheduleFilter(filter, (cell) => cellText(cell, kind, this.profile), unit ? (n) => toSI(n, unit) : null);
+      const passes = compileScheduleFilter(filter, (cell) => cellText(cell, kind, this.profile), unit ? (n) => toSI(n, unit) : null, reader.type.elementReference);
       return [{ reader, passes }];
     });
 
@@ -1648,6 +1651,25 @@ class Session implements ScheduleSession {
       ...(this.definition.itemize ? {} : { elementIds: r.elementIds }),
       ...(includeVarying ? { varying: [...r.varying] } : {}),
     };
+  }
+
+  writeKeys(columnId: ColumnId): readonly string[] {
+    const plan = this.plans.find((p) => p.def.id === columnId);
+    if (!plan?.path) return [];
+    const parameter = plan.def.kind === "parameter";
+    const column = this.columnReader(plan.path, parameter);
+    const keys: string[] = [];
+    // Resolve the same per-class writers as planEdit, including subclasses.
+    // Column names, headings and display units do not identify a model value.
+    for (const id of this.candidateIds.size ? this.candidateIds : [null]) {
+      const type = this.rowReader(id, plan.path, parameter, column)?.type;
+      const target = type?.target;
+      if (!type?.writer || !target) continue;
+      const command = target.kind === "parameter" ? "set_parameters" : target.command;
+      const argument = target.kind === "parameter" ? `values.${target.name}` : target.argument;
+      keys.push(JSON.stringify([id, type.writer.scope, command, argument]));
+    }
+    return keys;
   }
 
   planEdit(edit: ScheduleCellEdit, draft?: TypeEditDraft): CellEditPlan {

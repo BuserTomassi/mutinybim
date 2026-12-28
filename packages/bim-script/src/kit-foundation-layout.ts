@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  checkFoundation, checkJunctions, checkStems, foundationCheckStale, foundationInputs, junctionOf, stemPieces, footingInItsFrame, outlineCornersText, differentialSettlement, FOOTING_BUTTS_KEY, FOOTING_OUTLINE_KEY, FOUNDATION_ALSO_KEY, FOUNDATION_FOR_KEY, FOUNDATION_PART_KEY, FOUNDATION_WITH_KEY, foundationCheckValues, foundationForOf, foundationLoadsFrom, STRUCT_STEM_WALL_CLASS, structuralLoadingStandardOfRecord, WALL_SUPPORT_KEY, foundationColumnOf, foundationDesignSchema, foundationWallOf, occupiedFindings, planFoundation, wallKindOf,
+  isUntouchedModelFoundationType, planFoundationRetype, checkFoundation, checkJunctions, checkStems, foundationCheckStale, foundationInputs, junctionOf, stemPieces, footingInItsFrame, outlineCornersText, differentialSettlement, FOOTING_BUTTS_KEY, FOOTING_OUTLINE_KEY, FOUNDATION_ALSO_KEY, FOUNDATION_FOR_KEY, FOUNDATION_PART_KEY, FOUNDATION_WITH_KEY, foundationCheckValues, foundationForOf, foundationLoadsFrom, STRUCT_STEM_WALL_CLASS, structuralLoadingStandardOfRecord, WALL_SUPPORT_KEY, foundationColumnOf, foundationDesignSchema, foundationWallOf, occupiedFindings, planFoundation, wallKindOf,
   type FoundationCheck, type FoundationColumn, type FoundationDesign, type FoundationDesignRead, type FoundationFinding, type FoundationPlan, type FoundationPlanInputs, type HostLoad, type JunctionCheck, type StemCheck, type OutlineCorner, type PlannedJoint, type PlannedPad, type PlannedStrip,
 } from "@permitzip/bim-pack-structural";
 import { levelOf as levelOfElement, type BimElement, type Command, type Vec2 } from "@permitzip/bim-kernel";
@@ -10,7 +10,8 @@ import { units } from "./define";
 import { building } from "./kit-building";
 import { elementsOf, unitsOf } from "./kit-wall-framing";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
-import { onWorking } from "./working";
+import { onWorking, sliceOf } from "./working";
+import { ScriptReadError, sliceHoldsAll } from "./slice";
 
 /**
  * structural.foundationPlan / layFoundation: a house's footings under the
@@ -257,6 +258,26 @@ export const foundationLayout = {
     const up = (elevationMm: number) => tidy(elevationMm - levelMm);
     const at = (p: Vec2) => ({ x: mm(p.x), y: mm(p.y) });
     const before = elementsOf(ctx), keep = spec.replace ? laid : null;
+    type FootingIdentity = Pick<FoundationWallSpec["strip"], "mark" | "typeId">;
+    const specOf = (p: PlannedPad): FootingIdentity => { const pad = spec.columns?.find((c) => c.column === p.hostId)?.pad; return pad && pad !== "on_strip" ? pad : spec.combined?.find((g) => g.columns.some((c) => c.column === p.hostId))?.pad ?? {}; };
+    const stripOf = (s: PlannedStrip): FootingIdentity => spec.walls?.find((x) => x.wall === s.hostId)?.strip ?? {};
+    // A partial read can bring a strip's current type without the other sizes.
+    // Check before deleting any old legs or moving any supports, even if the
+    // script catches the refusal and continues with another operation.
+    if (keep) {
+      const slice = sliceOf(ctx);
+      if (!slice || !sliceHoldsAll(slice, "element_type")) {
+        const automatic = (host: string) => {
+          const id = keep.footings.get(host), el = id && before[id];
+          if (!el || el.kind !== "component" || !el.typeId) return false;
+          const current = before[el.typeId];
+          return !current || isUntouchedModelFoundationType(current);
+        };
+        if (plan.pads.some((p) => automatic(p.hostId) && !specOf(p).typeId) || plan.strips.some((s) => automatic(s.hostId) && !stripOf(s).typeId)) {
+          throw new ScriptReadError(`${call}: to reuse the right size when replacing a typed footing, read the full type catalogue with "element_type" in reads.kinds.`);
+        }
+      }
+    }
     const made = { strips: {} as Record<string, string>, stems: {} as Record<string, string>, curvedStems: {} as Record<string, readonly string[]>, pads: {} as Record<string, string>, pedestals: {} as Record<string, string>, legs: [] as string[] };
     // What no longer has a place goes first; what does keeps its id. A stem wall or pedestal is made again under the same id.
     if (keep) {
@@ -266,12 +287,17 @@ export const foundationLayout = {
     }
     for (const p of plan.pads) made.pads[p.hostId] = keep?.footings.get(p.hostId) ?? ctx.id("ftg");
     for (const s of plan.strips) made.strips[s.hostId] = keep?.footings.get(s.hostId) ?? ctx.id("ftg");
-    const footing = (id: string, f: { readonly at: Vec2; readonly rotationDeg: number; readonly outline: readonly Vec2[]; readonly corners?: readonly OutlineCorner[]; readonly topMm: number; readonly thicknessMm: number }, box: { readonly w: number; readonly d: number } | null, classId: string, named: { readonly mark?: string; readonly typeId?: string }, values: Readonly<Record<string, string | null>>) => {
+    const footing = (id: string, f: { readonly at: Vec2; readonly rotationDeg: number; readonly outline: readonly Vec2[]; readonly corners?: readonly OutlineCorner[]; readonly topMm: number; readonly thicknessMm: number }, box: { readonly w: number; readonly d: number } | null, classId: string, named: FootingIdentity, values: Readonly<Record<string, string | null>>) => {
       const { corners } = footingInItsFrame(f);
       const had = keep && before[id];
       if (had) {
         ctx.edit({ type: "set_element_placement", elementId: id, placement: { kind: "point", levelId: spec.level, position: f.at, rotationDeg: f.rotationDeg, offsetMm: up(f.topMm) } } as Command);
         ctx.edit({ type: "set_element_values", elementIds: [id], values: { "struct.footing_thickness_mm": f.thicknessMm, [FOOTING_OUTLINE_KEY]: outlineCornersText(corners), [FOOTING_BUTTS_KEY]: null, [FOUNDATION_WITH_KEY]: null, [FOUNDATION_ALSO_KEY]: null, ...values, ...(named.mark ? { mark: named.mark } : {}) } } as Command);
+        if (named.typeId && had.kind === "component" && named.typeId !== had.typeId) {
+          ctx.edit({ type: "set_element_type", elementIds: [id], typeId: named.typeId });
+        } else if (!named.typeId) {
+          for (const command of planFoundationRetype(elementsOf(ctx), id)) ctx.edit(command);
+        }
         return;
       }
       const kept = Object.fromEntries(Object.entries(values).flatMap(([k, v]) => (v === null ? [] : [[k, v]])));
@@ -280,14 +306,13 @@ export const foundationLayout = {
         ...(box ? { width: mm(box.w), depth: mm(box.d) } : { outline: corners.map((c) => ({ x: mm(c.x), y: mm(c.y), ...(c.bulge ? { bulge: c.bulge } : {}) })) }), ...(named.mark ? { mark: named.mark } : {}), ...(named.typeId ? { typeId: named.typeId } : {}),
       });
     };
-    const specOf = (p: PlannedPad) => { const pad = spec.columns?.find((c) => c.column === p.hostId)?.pad; return pad && pad !== "on_strip" ? pad : spec.combined?.find((g) => g.columns.some((c) => c.column === p.hostId))?.pad ?? {}; };
     for (const p of plan.pads) footing(made.pads[p.hostId] ?? "", p, p.shaped ? null : { w: p.widthMm, d: p.depthMm }, "struct.footing_pad", specOf(p), { [FOUNDATION_FOR_KEY]: p.hostId, ...(p.carries.length > 1 ? { [FOUNDATION_ALSO_KEY]: JSON.stringify({ ids: p.carries.filter((id) => id !== p.hostId) }) } : {}) });
     const idOf = (host: string) => made.strips[host] ?? made.pads[host] ?? [...plan.pads].flatMap((p) => (p.carries.includes(host) ? [made.pads[p.hostId] ?? ""] : []))[0] ?? "";
     const legIds = plan.legs.map((l) => ({ leg: l, id: ctx.id("ftg") }));
     const meets = (s: PlannedStrip) => [...new Set([...plan.joints.flatMap((j) => (j.between[0] === s.hostId ? [idOf(j.between[1])] : j.between[1] === s.hostId ? [idOf(j.between[0])] : [])), ...legIds.flatMap((l) => (l.leg.hostId === s.hostId || l.leg.lowerId === s.hostId ? [l.id] : []))])].filter(Boolean);
     for (const s of plan.strips) {
       const ids = s.shaped || plan.legs.length ? meets(s) : [];
-      footing(made.strips[s.hostId] ?? "", { ...s, at: { x: tidy((s.start.x + s.end.x) / 2), y: tidy((s.start.y + s.end.y) / 2) } }, s.shaped ? null : { w: s.lengthMm, d: s.widthMm }, "struct.footing", spec.walls?.find((x) => x.wall === s.hostId)?.strip ?? {}, { [FOUNDATION_FOR_KEY]: s.hostId, ...(ids.length ? { [FOUNDATION_WITH_KEY]: JSON.stringify({ ids }) } : {}) });
+      footing(made.strips[s.hostId] ?? "", { ...s, at: { x: tidy((s.start.x + s.end.x) / 2), y: tidy((s.start.y + s.end.y) / 2) } }, s.shaped ? null : { w: s.lengthMm, d: s.widthMm }, "struct.footing", stripOf(s), { [FOUNDATION_FOR_KEY]: s.hostId, ...(ids.length ? { [FOUNDATION_WITH_KEY]: JSON.stringify({ ids }) } : {}) });
     }
     for (const { leg: l, id } of legIds) {
       footing(id, l, { w: l.widthMm, d: l.depthMm }, "struct.footing", {}, { [FOUNDATION_FOR_KEY]: l.hostId, [FOUNDATION_PART_KEY]: l.kind });

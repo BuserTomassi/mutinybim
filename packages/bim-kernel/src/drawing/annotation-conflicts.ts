@@ -5,6 +5,7 @@ import { documentIndex } from "../commands/views";
 import { viewCrop } from "../crop";
 import { drawDetailItem } from "../annotation/detailing";
 import { tagItemBox } from "../annotation/annotations";
+import { hiddenById } from "../categories/element";
 import type { ModelState, Vec2 } from "../types";
 import { fillGrey, TONE_GREY, type Primitive } from "./sheet";
 import { buildViewScene } from "./views";
@@ -357,7 +358,7 @@ export function analyzeAnnotationConflicts(model: ModelState, viewId: string, op
   const inTag = new Set<TextBox>();
   if (ext && !turned) {
     for (const it of items) {
-      if (it.shape !== "tag") continue;
+      if (it.shape !== "tag" || hiddenById(view.props, it.id)) continue;
       const b = tagItemBox(model, view, it, framePaper);
       if (!b) continue;
       const quad: Poly = [{ x: b.min.x, y: b.min.y }, { x: b.max.x, y: b.min.y }, { x: b.max.x, y: b.max.y }, { x: b.min.x, y: b.max.y }];

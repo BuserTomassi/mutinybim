@@ -13,7 +13,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
  * structural.lateralSystem / lateralSystemOf / lateralSystems / reviewLateralSystem:
  * a house's lateral load path through its shear walls.
  *
- * The engineer states everything that is not geometry: the basis (ASD or
+ * The engineer states everything that is not geometry (or, with options.loads, the pressures, weights and coefficients the story forces are worked out from on every read): the basis (ASD or
  * strength), each diaphragm's story force in each direction for wind and
  * seismic, each with its source, the distribution (flexible, rigid, or semi_rigid: both, and the larger) and any
  * accidental eccentricity; the shear wall lines, each with its walls and their
@@ -52,6 +52,8 @@ export interface LateralSystemInfo {
   readonly codeOfRecord: { readonly ok: boolean; readonly text: string };
   readonly review: { readonly state: "none" | "current" | "stale"; readonly changed: readonly string[]; readonly by: string | null; readonly date: string | null; readonly source: string | null };
   readonly cases: readonly string[];
+  /** Each diaphragm's force, stated or worked out (`options.loads`), and where it came from. */
+  readonly storyForces: readonly { readonly diaphragm: string; readonly direction: "x" | "y"; readonly kind: "wind" | "seismic"; readonly force: Measure; readonly source: string }[];
   readonly lines: readonly { readonly id: string; readonly direction: "x" | "y"; readonly supports: string; readonly standsOn: string; readonly countedLength: Measure; readonly forces: Readonly<Record<string, Measure>> }[];
   readonly segments: readonly { readonly id: string; readonly line: string; readonly wall: string; readonly type: string; readonly length: Measure; readonly height: Measure; readonly aspect: number; readonly counted: boolean; readonly why: string | null;
     /** Its force over this is its unit shear: its length, or less for a wall with openings taken whole (`method`). */
@@ -98,6 +100,10 @@ function info(call: string, elements: Readonly<Record<string, BimElement>>, el: 
   const r = lateralSystemOf(elements, el, units) ?? fail(call, `${el.id} is not a lateral system.`);
   return {
     id: el.id, complete: r.complete, codeOfRecord: r.codeOfRecord, review: r.review, cases: r.cases.map((c) => c.id),
+    storyForces: r.settings.diaphragms.flatMap((d) => (["x", "y"] as const).flatMap((dir) => (["wind", "seismic"] as const).flatMap((kind) => {
+      const at = d.forces[dir]?.[kind];
+      return at ? [{ diaphragm: d.id, direction: dir, kind, force: measure("force", Math.round(at.lb * 44.482216152605) / 10, "N"), source: at.source }] : [];
+    }))),
     lines: r.lines.map((l) => ({
       id: l.id, direction: l.dir, supports: l.diaphragmId, standsOn: l.standsOn.kind === "diaphragm" ? l.standsOn.id : l.standsOn.kind === "foundation" ? "footings" : l.standsOn.kind === "mixed" ? l.standsOn.on.join(" and ") : "nothing",
       countedLength: length(l.countedLengthMm), forces: Object.fromEntries(r.lineResults.filter((x) => x.lineId === l.id).map((x) => [x.caseId, force(x.force)])),

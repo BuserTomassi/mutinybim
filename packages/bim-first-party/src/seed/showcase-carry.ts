@@ -107,7 +107,7 @@ export function showcaseCarrySheet(): Command[] {
         { runs: [{ text: "TRY IT", bold: true }] },
         { runs: [{ text: "Open the 3D view Pick up a load and start a walk. Face FORKLIFT-3, press E and hold W until it stops at CRATE-1. Hold R for a moment: the forks lift it. Now hold S. The truck came in through that gate, but with the crate on it can't go out, and the screen says what met what. Hold F to set the crate down, and the empty truck backs out." }] },
         { runs: [{ text: `The forks lift a load once they are two thirds of the way under it, square to it, level and near its middle. CRATE-2 and CRATE-3 fit through the gate: take them to DROP-1 and stack them. CRATE-4 says it weighs ${mm(HEAVY_KG)} kg and the truck says it lifts 2,000, so it stays.` }] },
-        { runs: [{ text: "W A S D drives, Space brakes, R and F work the forks, T and G tilt the mast, and E gets on and off. Nothing here edits the model: leaving the walk puts every load back. Sizes and weights are made up, no maker's. Whether a truck would tip isn't checked. The carry-a-load script example asks Moves about the same gate with and without the crate." }] },
+        { runs: [{ text: "W A S D drives, Space brakes, R and F work the forks, T and G tilt the mast, and E gets on and off. Nothing here edits the model: leaving the walk puts every load back. Sizes and weights are made up, no maker's. Whether a truck would tip isn't checked. Run carry-a-load for gate clearance. In check-loaded-handover, CRATE-2 moves from stand to forks. A second of overlap passes the timing check. An instant handover fails." }] },
       ],
     },
   ];

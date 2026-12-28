@@ -4,7 +4,7 @@
  * building to look at and use, and nothing else that was written in it.
  */
 import { z } from "zod";
-import { asElementId, AvatarGait, avatarOf, type BimElement, canonicalJson, displayContextOf, driveOf, elementsOfKind, elementValues, forkLoadOf, GLOBAL_LEVEL, GuestViewUnavailable, type ModelState, partDrawnSkins, type PartMaterial, partOwnMaterial, partPoser, type PartTypeDefinition, playCopy, simulateWalkGame, storedPartTypeDefinitionSchema, updatePlayCopy, usablesOf, view3dShows, viewElementDisplay, type WalkGame, walkGameSchema } from "@permitzip/bim-kernel";
+import { asElementId, AvatarGait, avatarOf, type BimElement, canonicalJson, displayContextOf, driveOf, elementsOfKind, elementValues, forkLoadOf, GLOBAL_LEVEL, GuestViewUnavailable, type ModelState, PART_VISUAL_PARAM, partDrawnSkins, type PartMaterial, partOwnMaterial, partPoser, type PartTypeDefinition, playCopy, simulateWalkGame, storedPartTypeDefinitionSchema, updatePlayCopy, usablesOf, view3dShows, viewElementDisplay, type WalkGame, walkGameSchema } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { liveDisplayOf, liveView, modelSolids, type Solid } from "@permitzip/bim-viewer-3d";
@@ -98,8 +98,16 @@ const unseen = (of: ModelState) => {
   return elementValues(of.elements).filter((el) => !look(el).visible).map((el) => el.id);
 };
 
-test("a guest's copy draws exactly what the model does, but for files they can't fetch", () => {
-  const full = drawn(modelSolids(model));
+test("a guest gets the same bodies without generated meshes or files they can't fetch", () => {
+  // Compare the owner's plain body for generated looks. The guest must have
+  // that exact body with neither the extra mesh nor its placement anchor.
+  const full = drawn(modelSolids(model).map((solid) => {
+    const part = model.elements[solid.elementId];
+    const type = part?.kind === "part" ? model.elements[part.typeId] : undefined;
+    if (type?.kind !== "part_type" || type.definition.visualAsset || !type.definition.typeValues[PART_VISUAL_PARAM.name]) return solid;
+    const { visualAsset: _asset, visualAnchor: _anchor, ...plain } = solid;
+    return plain;
+  }));
   const own = drawn(modelSolids(copy.model));
   const fromFile = new Set(elementValues(model.elements).filter((el) => {
     const type = el.kind === "part" ? model.elements[el.typeId] : undefined;
@@ -278,6 +286,9 @@ const SHARED: readonly RegExp[] = [
   /\.values\.opening\.\w+$/, /\.values\.host\.side$/, /\.values\.link$/, /^part_type\.definition\.typeValues\.material_id$/,
   /\.values\.architecture\.(?:mullion_\w+|transom_heights|wall_function|sectional_lift_type|door_\w+|glaz\w+|window_partitioning|railing_\w+|sweep_\w+|roof_id|rafter_[ab]|frame_\w+)$/,
   /\.values\.struct\.(?:section|blockouts|pedestal_shape|footing_\w+|rod_\w+)$/,
+  // The verified centreline ID and two closed choices that draw the strip.
+  // The Civil guest tests also inject arbitrary text in each of these fields.
+  /^civil\.road_strip\.(?:alignmentId|use|side)$/,
   /^architecture\.\w+\.(?:form|turn|style|path|section|roofId)\b/, /^civil\.\w+\.(?:linearUnit|role|surfaceId)$/,
   /^ceiling\.(?:form|reference)\b/, /^column\.material$/, /^component\.category$/, /^opening\.openingType$/, /^slab\.edgeThickenings\b/,
   /^mep_system\.(?:systemKind|domain|graphics\.colour)$/, /^run_\w+\.(?:domain|size\.\w+|family|fittingType|params\.\w+|widthAxis)\b/, /^riser_segment\.(?:service|profile)\b/,

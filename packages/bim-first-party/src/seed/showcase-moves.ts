@@ -183,7 +183,7 @@ export function showcaseMovesSheet(): readonly Command[] {
       type: "create_text_note", itemId: "note-g451-moves", ownerId: sheetId, at: { x: 22, y: 230 }, width: 318, textSize: 2.8,
       paragraphs: [
         { runs: [{ text: "TRY IT", bold: true }] },
-        { runs: [{ text: "Run check-showcase-moves, move RAIL-A, COLUMN-A or PALLET-A1, then run it again. The upper row shows copies at the original contacts. Run check-joint-path to swing ARM-A at PEG-A beside the door." }] },
+        { runs: [{ text: "Run check-showcase-moves, move RAIL-A, COLUMN-A or PALLET-A1, then run it again. The upper row shows copies at the original contacts. Run check-joint-path for ARM-A, then check-driven-arm to replay its declared stick hitting PEG-A at 45 degrees." }] },
         { runs: [{ text: "Or hop in: open the 3D view Hop in the forklift, start a walk, face FORKLIFT-A, press E and hold W. Moves stops it at the rail and the screen says what met what." }] },
         { runs: [{ text: "Moves can't read every obstacle here. Something could stop each move sooner. The script reports how far it proved clear. With no known contact it says not-proven." }] },
       ],

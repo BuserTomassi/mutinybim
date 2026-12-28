@@ -1,4 +1,4 @@
-# MutinyBIM pack contract, version 1.43.0
+# MutinyBIM pack contract, version 1.45.0
 
 **Internal, versioned, enforced. Not a public promise** until MutinyBIM is
 open-sourced (product decision, Oct 29 2026). Pack authors import `@permitzip/bim-pack`
@@ -114,6 +114,8 @@ are gone: what they installed is a contribution read per model.
 | `kernel.occupant_density_source` | `OCCUPANT_DENSITY_SOURCE_POINT` | `OccupantDensitySource` (`id`, `libraryId`, `row(useId)` → density and its citation or null, `minimum`, `exception`) | 1.24.0. The table a space-use library's occupant densities come from, and the clauses `occupancyOf` prints beside a count that departs from it. The last row for a library is in force. |
 | `kernel.usable_source` | `USABLE_SOURCE_POINT` | `UsableSourceRow` (`kinds`, `classes?`, `ofType?(type)`, `ofElement?(el, elements)` → `Usable[]`, `carries?(carrier, part, elements)`) | 1.27.0. What people can use in a walk: a door, a dial, an add-on's own kind. A usable has `states` to go round or a `level` to turn, how it is aimed at, and the `mover` that draws it. A part type's own `interactions` stand in place of any row. `ofElement` reads the records it depends on by id, and is asked again only when one of them changes. `carries` (1.27.1) says whether a placed part is put on this, so it goes along when this moves. |
 | `kernel.effect_source` | `EFFECT_SOURCE_POINT` | `EffectSourceRow` (`kinds`, `along?: "links"`, `read(record, elements)` → `EffectRead` or null, `readGroup?(group, records, elements)`) | 1.31.0. What is on or off in a model and what follows it, asked about one record at a time. An answer has `nodes` (each on or off, following others by `all`, `any` or `each`), `uses` (elements that work only while a node is on, as a `supply` or a `control`), `handles` (what a person turns on an element, by numbered position) and `unstated` (links the model leaves open, in words). `groups` puts a record in groups by name, and `readGroup` says what the records of one state together. Several answers may state one node: what each says it follows is taken together. Every record an answer looks up in `elements` is noted, so after an edit only the answers that read what changed are asked for again. A handle becomes one of the things people use on its element. A walk asks a little in each frame, nearest first. With `along: "links"` a row promises that what it says of a record hangs only on the links that lead to it, so what is near is known without asking about everything; without it, a walk asks the row about every record before it says anything. State only links the records give: an element no row names works as before. |
+| `kernel.element_completion` | `ELEMENT_COMPLETION_POINT` | `ElementCompletionRow` (`id`, `applies`, `complete`) | 1.45.0. Complete a newly drawn element in the same edit. Keep the applicability check cheap. Read existing records and additions from the current command. Return an existing type id, a fresh type record or missing instance values. Explicit choices take precedence. Undo removes a type created by that edit along with the instance. |
+| `kernel.part_visual` | `PART_VISUAL_POINT` | `PartVisualDef` (`id`, `label`, `reads`, `draw(part)` → `PartVisualAsset` or null) | 1.44.0. A detailed 3D model drawn at a placed part's own size. A part type asks for a row by its id in the type value `detailed_model`. `reads` lists the parameters the type must have. Return null for a size the row can't draw: the part's own geometry is shown. Shown in 3D only; clashes, quantities, schedules, sections, calculations and exports never call it. Keep what you draw, since it is asked for on every redraw. |
 | `kernel.lamp_source` | `LAMP_SOURCE_POINT` | `LampSourceRow` (`kinds`, `read(record, elements)` → `Lamp[]` or null) | 1.38.0. The lamps a 3D view is lit by, asked about one record at a time: where each is, which way and how it shines, and what it does when the power is out. A lamp's `elementId` is what a switch or a breaker turns off. What an answer looks up is noted, and it is asked for again only after one of those records changes, so look up what a record names and never go through the model. A row that throws gives no light for that record. `shapeFromFile` says the shape of the light is from a file kept in the project: a guest then gets a plain beam and the host is told. `lampReads(row, elements)` gives what a row reads, for an add-on's own tests. |
 | `viewer.walk_mover` | `WALK_MOVER_POINT` from `@permitzip/bim-viewer-3d/walk-mover-point` | `WalkMover` (`start?(job)` → `WalkMoverMotion`, `readout?(scene)` → `WalkReadout`) | **Version 2** since 1.28.0. Draws what a usable's `mover` names: where it stands now (`step`), and what a hand holds while it is used (`hold`, or `press` for a readout's keys). |
 | `kernel.pressure_target` | `PRESSURE_TARGET_POINT` | `PressureTargetRow` (`id`, `target`) | The last row in set order is in force. |
@@ -381,6 +383,15 @@ What doesn't convert stays showing from the linked model and is listed in
 the report. Imports land on a new branch through the server-only
 `import_elements` command; a client never sends it. Conformance:
 `importRuleRowProblems(items)` is empty.
+
+For the scoped native round-part exchange, a class can opt in to
+`kernel.part` with `nativeRoundPartCategory` and `nativeRoundPartSystem`.
+The round trip requires the class's exact IFC home, an explicit native
+occurrence category, a single measured upright cylindrical body, and
+the full set of measured round openings with the stated connector IDs
+and service. A missing or mismatched fact keeps that class linked rather
+than guessing a category or drawing an editable box. The resulting part
+has editable measured geometry, not the original type's geometry formulas.
 
 ## Element kind faces (1.8.0)
 
@@ -1257,6 +1268,14 @@ own words. Every name is trade-neutral.
   says which parts are put on an element, and a mover may call the optional `riders` in place of `take`
   to get what goes along piece by piece (`WalkRider`: `mesh`, `ride`). A readout's optional `key` says where the
   use key shows so it doesn't cover the value. `viewer.walk_mover` and `kernel.usable_source` stay v1.
+- 1.45.0 adds `kernel.element_completion` (`ELEMENT_COMPLETION_POINT`). When drawing an element,
+  an add-on can fill missing values and select or create a compatible type in the same edit.
+  Explicit values and type choices take precedence. Packs using this extension require `^1.45.0`.
+- 1.44.0 (Dec 28 2026), additive: `kernel.part_visual` (`PART_VISUAL_POINT`), a detailed 3D model drawn from
+  a placed part's own values. `VisualAssetDef` may name the part type to place (`partTypeId`), the row that
+  draws it (`partVisualId`), its `componentType`, its `origin` in words, and whether its sizes are
+  `illustrative` or a `verified_product`'s (`dimensionBasis`). `ExportMaterial.finish` is written to a glTF
+  file as `extras.finish`. `kernel.visual_asset` stays v1, and an attached `visualAsset` still comes first.
 - 1.43.0, additive. A diagram layout's closed `polyline` or `circle` item takes `fill: "black"`
   beside `"solid"` (grey) and `"mask"` (paper), for a flow arrow, a junction dot or a closed valve.
   A layout that uses it asks for `^1.43.0`; an older host has no black fill to draw.
@@ -1362,6 +1381,8 @@ own words. Every name is trade-neutral.
 - 1.13.0: round 15.
 - 1.14.0: IFC occurrence subtypes and synthetic-object placement.
 - 1.18.0: joints and IFC pieces of an assembled part.
+- 1.45.0 adds values and types during element creation.
+- 1.44.0: detailed 3D models drawn at a part's own size.
 - 1.43.0: a black fill for diagram layouts.
 - 1.42.0: bodies set inside other bodies, shown in sections.
 - 1.41.0: network surface defaults across print, 3D and export.

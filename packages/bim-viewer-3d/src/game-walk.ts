@@ -502,6 +502,8 @@ export class GameWalkController {
   private readonly nextAt = new THREE.Vector3();
   private onFlight: ((active: boolean) => void) | null = null;
   private draggingLook = false;
+  /** Where the pointer's travel goes while a hand has hold of something. */
+  private grip: ((right: number, down: number) => void) | null = null;
   private lastDragX = 0;
   private lastDragY = 0;
 
@@ -1190,6 +1192,7 @@ export class GameWalkController {
     this.stopKeyLook();
     this.sprinting = false;
     this.draggingLook = false;
+    this.grip = null;
     this.velocity.set(0, 0, 0);
 
     const el = this.domElement;
@@ -1686,6 +1689,19 @@ export class GameWalkController {
     this.stop();
   }
 
+  /** A hand takes the pointer's travel, in pixels, and the head stays still until it gives it back with null. */
+  grab(hand: ((right: number, down: number) => void) | null): void {
+    this.grip = hand;
+    this.edge.set(0, 0);
+    // Someone who lets go with the button still down doesn't start to look round.
+    if (!hand) this.draggingLook = false;
+  }
+
+  private pointerMoved(right: number, down: number): void {
+    if (this.grip) this.grip(right, down);
+    else this.applyLookDelta(right, down);
+  }
+
   /** Turn while an arrow key is held. Eased, and the same turn however the time is cut into frames. */
   private lookByKeys(dt: number): void {
     const { heldLook, keyLook } = this;
@@ -1704,6 +1720,7 @@ export class GameWalkController {
   }
 
   private applyLookDelta(deltaX: number, deltaY: number): void {
+    if (this.grip) return;
     if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
     if (deltaX === 0 && deltaY === 0) return;
     this.yaw -= deltaX * this.config.lookSensitivity;
@@ -1816,14 +1833,14 @@ export class GameWalkController {
       const onMouseMove = (e: MouseEvent) => {
         if (!this.active) return;
         if (this.pointerLocked) {
-          this.applyLookDelta(e.movementX, e.movementY);
+          this.pointerMoved(e.movementX, e.movementY);
         } else if (this.draggingLook) {
           const dx = e.clientX - this.lastDragX;
           const dy = e.clientY - this.lastDragY;
           this.lastDragX = e.clientX;
           this.lastDragY = e.clientY;
           if (dx !== 0 || dy !== 0) dragged = true;
-          this.applyLookDelta(dx, dy);
+          this.pointerMoved(dx, dy);
         } else if (dom && e.target === dom && e.buttons === 0) {
           // Free look over the model only. Ignore the jump from a menu, another tab or lock release.
           if (hoverReady) this.applyLookDelta(e.movementX, e.movementY);

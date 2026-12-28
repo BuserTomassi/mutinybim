@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { pathPieces, type Command, type ModelState } from "@permitzip/bim-kernel";
-import { checkFoundation, checkJunctions, checkStems, foundationInputs, junctionOf, stemPieces, FOOTING_CHECK_SCHEDULE, STEM_WALL_CHECK_SCHEDULE, FOOTING_OUTLINE_KEY, footingInItsFrame, FOUNDATION_ALSO_KEY, FOUNDATION_PART_KEY, FOUNDATION_WITH_KEY, foundationCheckValues, foundationDesignSchema, outlineCornersText, buttsText, CONCRETE_QUANTITY_SUMMARY, FOOTING_BUTTS_KEY, FOOTING_SCHEDULE, FOUNDATION_FOR_KEY, planFoundation, STRUCT_STEM_WALL_CLASS, WALL_MARK_KEY, WALL_MATERIAL_ID, WALL_SUPPORT_KEY, WALL_SUPPORT_MODE_KEY, type FoundationPlanInputs } from "@permitzip/bim-pack-structural";
+import { checkFoundation, checkJunctions, checkStems, foundationInputs, junctionOf, stemPieces, FOOTING_CHECK_SCHEDULE, STEM_WALL_CHECK_SCHEDULE, FOOTING_OUTLINE_KEY, footingInItsFrame, FOUNDATION_ALSO_KEY, FOUNDATION_PART_KEY, FOUNDATION_WITH_KEY, foundationCheckValues, foundationDesignSchema, outlineCornersText, buttsText, CONCRETE_QUANTITY_SUMMARY, FOOTING_BUTTS_KEY, CONTINUOUS_FOOTING_SCHEDULE, FOUNDATION_FOR_KEY, planFoundation, STRUCT_STEM_WALL_CLASS, WALL_MARK_KEY, WALL_MATERIAL_ID, WALL_SUPPORT_KEY, WALL_SUPPORT_MODE_KEY, type FoundationPlanInputs } from "@permitzip/bim-pack-structural";
 
 /**
  * S-629: a house's foundation laid out from the walls and posts named as
@@ -175,7 +175,7 @@ export function showcaseFoundationLayoutSheet(): readonly Command[] {
     } as Command,
     { type: "create_view", viewId: V.threeD, name: "House Foundation, 3D", viewType: "three_d", crop: { min: at(-14, -14), max: at(48, 36) }, props: { ...show, scale: 96, hiddenElementIds: above } } as Command,
     { type: "set_3d_crop_box", viewId: V.threeD, box: { center: { ...at(17, 11), z: -1 * FT }, halfSize: { x: 33 * FT, y: 26 * FT, z: 4 * FT }, rotationDeg: 0 } },
-    { type: "create_view", viewId: V.footings, name: "House Footing Schedule", viewType: "schedule", props: { discipline: "structure", scheduleV2: { ...FOOTING_SCHEDULE, name: "HOUSE FOOTINGS", columns: FOOTING_SCHEDULE.columns.filter((c) => !c.id.startsWith("gravity_")), filters: [only] } } } as Command,
+    { type: "create_view", viewId: V.footings, name: "House Footing Schedule", viewType: "schedule", props: { discipline: "structure", scheduleV2: { ...CONTINUOUS_FOOTING_SCHEDULE, name: "HOUSE CONTINUOUS FOOTINGS", filters: [...CONTINUOUS_FOOTING_SCHEDULE.filters, { path: "fnd.groups", op: "equals", value: FOUNDATION_LAYOUT_GROUP }] } } } as Command,
     { type: "create_view", viewId: V.concrete, name: "House Foundation Concrete", viewType: "schedule", props: { discipline: "structure", scheduleV2: { ...CONCRETE_QUANTITY_SUMMARY, filters: [...CONCRETE_QUANTITY_SUMMARY.filters, only] } } } as Command,
     { type: "create_view", viewId: V.checks, name: "House Footing Checks", viewType: "schedule", props: { discipline: "structure", scheduleV2: { ...FOOTING_CHECK_SCHEDULE, name: "HOUSE FOOTING CHECKS", filters: [only] } } } as Command,
     { type: "create_view", viewId: V.stemChecks, name: "House Stem Wall Checks", viewType: "schedule", props: { discipline: "structure", scheduleV2: { ...STEM_WALL_CHECK_SCHEDULE, name: "HOUSE STEM WALL CHECKS", filters: [only, { path: "struct.foundation_governs", op: "present" }] } } } as Command,

@@ -65,7 +65,7 @@ const exportedFiles = z.array(z.object({
 
 export class ExampleRunError extends Error {
   constructor(stage: string, body: unknown) {
-    super(`${stage}: ${typeof body === "string" ? body : JSON.stringify(body).slice(0, 1500)}`);
+    super(`${stage}: ${typeof body === "string" ? body : (JSON.stringify(body) ?? "No details returned.").slice(0, 1500)}`);
     this.name = "ExampleRunError";
   }
 }
@@ -183,7 +183,12 @@ export async function runExample(source: string, options: { readonly repoRoot: s
     partSaveAs: { key: "local.example", name: "Local example", version: "1.0.0" },
   });
   const reported = run.preview?.status === "reported";
-  if (!run.ok && !reported) throw new ExampleRunError(run.stage, run.stage === "bim_check_output" ? run.checked.findings : run.stage === "bim_run_script" ? run.preview : run.applied);
+  if (!run.ok && !reported) {
+    // An unavailable model can refuse the check before it has any findings.
+    const { findings, message } = run.checked;
+    const checkError = Array.isArray(findings) && findings.length > 0 ? findings : message;
+    throw new ExampleRunError(run.stage, run.stage === "bim_check_output" ? checkError : run.stage === "bim_run_script" ? run.preview : run.applied);
+  }
   const model = run.model;
   const kinds: Record<string, number> = {};
   for (const el of elementValues(model.elements)) kinds[el.kind] = (kinds[el.kind] ?? 0) + 1;
@@ -240,7 +245,7 @@ interface ScriptOptions {
 export async function runConnectedScript(client: Client, model: { model_id: string; project_id?: string }, source: string, options: ScriptOptions): Promise<Omit<CoreToolRun, "model">> {
   const input = { ...model, script: { source } };
   const checked = await callCore(client, "bim_check_output", input);
-  if (checked.status === "refused" || (Array.isArray(checked.findings) && checked.findings.length)) {
+  if ((checked.status !== undefined && checked.status !== "ok") || !Array.isArray(checked.findings) || checked.findings.length > 0) {
     return { ok: false, stage: "bim_check_output", checked, preview: null, applied: null };
   }
   const preview = await callCore(client, "bim_run_script", { ...input, values: options.values, ...(options.clashes !== undefined ? { clashes: options.clashes } : {}) });

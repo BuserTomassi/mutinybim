@@ -239,6 +239,7 @@ export function writeGlb(scene: ExportMeshScene): Uint8Array {
       ...(strength !== undefined ? { extensions: { [KHR_EMISSIVE_STRENGTH]: { emissiveStrength: strength } } } : {}),
       doubleSided: m.doubleSided,
       ...(m.alphaMode === "BLEND" ? { alphaMode: "BLEND" } : {}),
+      ...(m.finish ? { extras: { finish: m.finish } } : {}),
     };
   });
 

@@ -89,7 +89,7 @@ describe("a supplier's truss reactions", () => {
       schema: 1, mark: "T1", configuration: "fink", plies: 1, plyThicknessMm: 38.1, spanMm: 24 * FT, points: { A: [0, 0], B: [24 * FT, 0] }, chords: [], webs: [], plates: [], source: "drawing T1", supplier: { name: "S", revision: "A" },
       bearings: cases.map((x, i) => ({ id: `B${i + 1}`, fromMm: 0, widthMm: 140, elevationMm: 0, cases: x, ...bearing })), ...more,
     } as unknown as WoodTrussData;
-    return { partId: "p1", mark: "T1", supplier: "S", spanMm: data.spanMm, plies: data.plies, bearings: cases.map((_x, i) => ({ id: `B${i + 1}`, on: `w${i}`, at: pt(0, i * 24), zMm: 2700 })), data };
+    return { partId: "p1", mark: "T1", supplier: "S", spanMm: data.spanMm, plies: data.plies, widthMm: data.plies * data.plyThicknessMm, dir: { x: 0, y: 1 }, bearings: data.bearings.map((b, i) => ({ id: b.id, on: `w${i}`, at: pt(0, i * 24), zMm: 2700, upliftN: b.upliftN ?? null })), data };
   };
   const read = (f: RoofTrussFit) => trussNodeOf(f, "set", (w) => (w ? node(w) : { kind: "missing", why: "none" }), "imperial");
   const codes = (f: RoofTrussFit) => read(f).findings.map((x) => `${x.severity} ${x.code}`);

@@ -30,6 +30,7 @@ import { PARAM_TEXT_DEFAULT_MAX, PARAM_TEXT_LONG_MAX } from "../text-limits";
 import { BEAMS_DEPTH_SQUARE_FEATURE, BEAM_DEPTH_MEASURES } from "./beam-depth";
 import { SQUARE_DEPTH_OLDER_PEER } from "./beam-depth-gate";
 import { ELEMENT_TYPES_FEATURE, isCoreElement, peerReads, type CoreElement } from "./feature";
+import { completionTypeRecord, elementCompletionRows } from "./completion";
 import { elementTypeSize, starterElementType, starterTypeRecord } from "./starter-types";
 import { componentHeightRefusal, keepsOwnHeight, roundedComponentHeightMm } from "./component-box";
 import { WALLS_TOP_CONSTRAINT_FEATURE } from "../contract-features";
@@ -325,6 +326,8 @@ interface Draft {
   readonly gridLabels: string[];
   /** What the command added beside what it drew (a starter type), in words. */
   readonly notes: string[];
+  /** Types an add-on's completion added in this command, so the next element drawn can name them. */
+  readonly completed: BimElement[];
 }
 
 function fresh(d: Draft, id: string): ElementId {
@@ -677,9 +680,47 @@ function draw(d: Draft, id: string, level: Level, input: Common, placement: Draw
     const wrong = incompatibleSection(el, d.working);
     if (wrong) refuse("invalid_value", `The section outline does not match ${wrong.name}. Use its catalogue profile or omit the section name to draw a custom shape.`, [eid]);
   }
+  el = completeDrawn(d, el);
   d.working[eid] = el;
   d.touched.push(eid);
   return el;
+}
+
+/**
+ * What the add-ons in force finish on a drawn element (`kernel.element_completion`): a type to name, or one to add in
+ * this same edit, and values it lacks. What the drawing gave is kept. Skipped on a server that doesn't store types.
+ */
+function completeDrawn(d: Draft, el: BimElement): BimElement {
+  let out = el;
+  for (const row of elementCompletionRows()) {
+    if (!row.applies(out)) continue;
+    const done = row.complete({ elements: d.reader.model.elements, added: d.completed }, out);
+    if (!done) continue;
+    const { type, values } = done;
+    if (type !== undefined && isCoreElement(out) && out.typeId === undefined && peerReads(ELEMENT_TYPES_FEATURE)) {
+      // Reserve the instance id even though the draft does not contain it yet.
+      // A proposed new record must never attach this instance to an unrelated record.
+      const id = typeof type === "string" ? type : type.id;
+      if (id === out.id) refuse("already_exists", "The type and its instance need different ids", [out.id]);
+      if (typeof type !== "string") {
+        fresh(d, id);
+        const record = completionTypeRecord(type);
+        d.working[record.id] = record;
+        d.touched.push(record.id);
+        d.completed.push(record);
+        d.notes.push(`Added the type ${record.name} for ${out.id}`);
+      }
+      // Use the same kind check and tracked read as a type selected in the command.
+      const assigned = typeFor(d, id, out.kind);
+      if (assigned) out = { ...out, typeId: assigned.id } as BimElement;
+    }
+    if (values && isCoreElement(out)) {
+      const own = (out as { values?: Readonly<Record<string, ParamValue>> }).values ?? {};
+      const missing = Object.entries(values).filter(([key]) => !(key in own));
+      if (missing.length > 0) out = { ...out, values: { ...own, ...Object.fromEntries(missing) } } as BimElement;
+    }
+  }
+  return out;
 }
 
 // Preserve Math.round's tie toward +infinity on the section's 0.01 mm grid. At a half step
@@ -855,7 +896,7 @@ export function isCreateCommand(command: { readonly type: string }): command is 
 }
 
 export function executeCreateCommand(reader: TrackedReader, working: Record<string, BimElement>, command: CreateCommand): ExecuteResult {
-  const d: Draft = { reader, working, touched: [], gridLabels: [], notes: [] };
+  const d: Draft = { reader, working, touched: [], gridLabels: [], notes: [], completed: [] };
   const summary = command.type === "create_element" ? createOne(d, command) : command.type === "create_elements" ? createChain(d, command) : createHosted(d, command);
   return finish(reader, working, d.touched, [], () => [], { summary: [summary, ...d.notes] });
 }

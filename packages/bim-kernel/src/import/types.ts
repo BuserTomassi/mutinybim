@@ -128,6 +128,8 @@ export interface ImportGeometry {
   readonly sweptDisks?: readonly ImportSweptDisk[];
   /** Triangulated meshes read from IfcTriangulatedFaceSet / IfcTriangulatedIrregularNetwork / IfcPolygonalFaceSet / IfcFacetedBrep (world mm). */
   readonly meshes?: readonly ImportIndexedMesh[];
+  /** Explicit product Axis curve in the host frame, never inferred from tessellation. */
+  readonly axis?: readonly ImportPoint[];
   /** World box of everything it read (extrusions, swept disks, boxes, mapped shapes). Null: no shape it could read. */
   readonly bounds: { readonly min: ImportPoint; readonly max: ImportPoint } | null;
   /** Why the shape couldn't be read exactly ("a curved surface", "a boolean cut"), when it couldn't. */
@@ -253,6 +255,8 @@ export interface ImportPort {
   readonly flowIsRate?: boolean;
   /** Public connector inputs mapped by the reader, keyed exactly as in the connector schema. */
   readonly values?: Readonly<Record<string, ParamValue>>;
+  /** The connector ID and service explicitly named by a native part export, not inferred from its display name. */
+  readonly statedConnector?: { readonly id: string; readonly systemKind: string };
 }
 
 /** A port's opening: a rectangle (its width and height) or a circle (its diameter), mm. */
@@ -420,6 +424,8 @@ export interface ImportProduct {
    * that names its class). Absent: the file doesn't say.
    */
   readonly statedClassId?: string;
+  /** Scoped native part exchange facts, separate from the IFC entity's standard name and type. */
+  readonly statedPart?: { readonly classId: string; readonly category: string; readonly connectorCount: number };
   /** Property and quantity sets, by set name then property name. */
   readonly properties: Readonly<Record<string, Readonly<Record<string, ParamValue>>>>;
   /**

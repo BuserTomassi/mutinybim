@@ -24,6 +24,8 @@ import { woodPanelsOf } from "../wood-panels/panels-from-model";
 import { isWoodPanels } from "../wood-panels/panel-settings";
 import { woodPurchaseOf } from "../wood-purchase/purchase-from-model";
 import { isWoodPurchase } from "../wood-purchase/purchase-settings";
+import { woodFabricationOf } from "../wood-fabrication/fabrication-from-model";
+import { isWoodFabrication } from "../wood-fabrication/fabrication-settings";
 import { isWoodSet, type Elements } from "./house-scope";
 
 /**
@@ -42,11 +44,11 @@ export const HOUSE_STATES: readonly HouseState[] = ["fail", "stale", "incomplete
 export const HOUSE_STATE_LABELS: Readonly<Record<HouseState, string>> = {
   fail: "FAIL", stale: "STALE", incomplete: "INCOMPLETE", unsupported: "NOT SUPPORTED", not_started: "NOT STARTED", review_required: "REVIEW REQUIRED", pass: "PASS",
 };
-export const HOUSE_STAGES = ["framing", "member_design", "gravity", "lateral", "connections", "anchors", "concealed_spaces", "services", "lumber", "panels", "purchase"] as const;
+export const HOUSE_STAGES = ["framing", "member_design", "gravity", "lateral", "connections", "anchors", "concealed_spaces", "services", "lumber", "panels", "purchase", "fabrication"] as const;
 export type HouseStage = (typeof HOUSE_STAGES)[number];
 export const HOUSE_STAGE_LABELS: Readonly<Record<HouseStage, string>> = {
   framing: "Framing laid out", member_design: "Members designed", gravity: "Gravity load path", lateral: "Wind and seismic", connections: "Connections", anchors: "Anchors in concrete",
-  concealed_spaces: "Fire blocking and draftstopping", services: "Pipes, ducts and boxes in the framing", lumber: "Lumber order", panels: "Sheathing and fasteners laid out", purchase: "Purchase list and prices",
+  concealed_spaces: "Fire blocking and draftstopping", services: "Pipes, ducts and boxes in the framing", lumber: "Lumber order", panels: "Sheathing and fasteners laid out", purchase: "Purchase list and prices", fabrication: "Pieces to cut",
 };
 export const HOUSE_NOT_COVERED = "Foundations and soil, the strength of sheathing outside the shear walls stated, vibration, the strength of a member with a hole in it, and anything no set describes.";
 
@@ -240,6 +242,16 @@ export function woodHouseStatus(elements: Elements, framing: readonly string[], 
     ], `${plural(r.lines.length, "line")}, each counted from the model and priced as its supplier stated.`));
   }
   if (lists.length === 0) rows.push(none("purchase", "No purchase list lists this framing (structural.woodPurchase)."));
+  const cutting = mine(isWoodFabrication, (el) => woodFabricationOf(elements, el, units));
+  const cutSets = new Set(cutting.flatMap((c) => c.r.settings?.framing ?? []));
+  const uncut = cutting.length ? hosts.filter((id) => !cutSets.has(id)) : [];
+  for (const { id, r } of cutting) rows.push(rowOf("fabrication", id, [
+    r.pieces.some((p) => p.design === "fails") && ["fail", `The design of ${some(r.pieces.filter((p) => p.design === "fails").map((p) => p.mark))} fails.`],
+    r.stale && ["stale", `The framing changed since revision ${r.issued?.revision ?? ""} was issued to the shop.`],
+    uncut.length > 0 && ["incomplete", `No piece list covers ${some(uncut)}.`], !r.issued && ["review_required", "Not issued to a shop yet."],
+    ...found(r.findings.filter((f) => f.code !== "issued-stale" && f.code !== "design-fails")),
+  ], `${plural(r.pieces.length, "mark")}, each with its cuts, as revision ${r.issued?.revision ?? ""} was issued.`));
+  if (cutting.length === 0) rows.push(none("fabrication", "No piece list lists this framing (structural.woodPieces)."));
 
   const order = (r: HouseStatusRow) => HOUSE_STAGES.indexOf(r.stage);
   const sorted = rows.map((r, i) => ({ r, i })).sort((a, b) => order(a.r) - order(b.r) || a.i - b.i).map((x) => x.r);

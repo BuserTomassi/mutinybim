@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   auditPricingIntegrity,
+  bidPackageProblems,
+  bidPackageSplit,
+  type BidPackageDef,
+  type BidPackageOptions,
+  type BidPackageSplit,
   capturePricingBaseline,
+  checkCostReport,
   coatingQuantities,
   compareCostSources,
   convertPinnedAmount,
@@ -17,6 +23,9 @@ import {
   procurementPlanDigest,
   reviewProcurementLedger,
   reviewProcurementScopeSet,
+  type CostReport,
+  type CostReportCheck,
+  type CostReportCheckOptions,
   type PinnedCostReport,
   type PinnedProcurementPlan,
   type ProcurementLedger,
@@ -34,8 +43,14 @@ import {
   isMaterialLayerFunction,
   type LayerTakeoff,
   type LayerTakeoffOptions,
+  tileFaceOf,
+  tileLayout,
+  type TileLayout,
   roomTrimTakeoff,
+  type RoomTrimOptions,
   type RoomTrimTakeoff,
+  trimStockTakeoff,
+  type TrimStockTakeoff,
   type AssemblyPattern,
   type AssemblyTakeoff,
   type AuditPricingIntegrityOptions,
@@ -52,23 +67,47 @@ import {
   type QuantityDelta,
   type QuantityDeltaEvidence,
   deltaDigest,
+  modelDiffElementCounts,
   roomWallFinishes,
+  wallFinishBands,
+  type WallBandFace,
+  type WallCoverRequirement,
+  type WallFinishBand,
+  type WallFinishBandOptions,
+  type WallFinishBandTakeoff,
   type ReaderParty,
   type RoomWallFinishTakeoff,
   type TakeoffTotal,
+  wallPaintReview,
+  wallPaintTakeoff,
+  type FinishRecipe,
+  type FinishRecipeProduct,
+  type WallPaintFace,
+  type WallPaintOptions,
+  type WallPaintReview,
+  type WallPaintTakeoff,
 } from "@permitzip/bim-kernel";
 import { activePackSet, modelPackSet, withPackSet } from "@permitzip/bim-kernel/packs";
-import { QUANTITY_CHANGE_SHEET_ID, quantityChangeInputFromOptions, quantityChangeOf, quantityChangeSheetOptions } from "@permitzip/bim-kernel/calc-sheets";
+import { BID_PACKAGES_SHEET_ID, bidPackagesSheetOptions, GATE_COMPARISON_SHEET_ID, gateComparisonInputFromOptions, gateComparisonSheetOptions, QUANTITY_CHANGE_SHEET_ID, quantityChangeInputFromOptions, quantityChangeOf, quantityChangeSheetOptions } from "@permitzip/bim-kernel/calc-sheets";
+import { compareGateRecords, gateSummaries, type GateRecordComparison, type GateSummary } from "@permitzip/bim-kernel/lifecycle";
 import { roofEdgeTakeoff, type RoofEdgeTakeoff } from "@permitzip/bim-pack-architecture";
 import { schematicProForma, type ProFormaInput, type ProFormaReport } from "@permitzip/bim-pack-development";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { onCompleteWorking, onWorking, onWorkingWithTouched, sliceOf, workingSlice } from "./working";
-import type { ScriptVersionDelta } from "./slice";
+import type { ScriptVersionDelta, ScriptVersionElementCounts } from "./slice";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 
 export type { RoofEdge, RoofEdgeKind, RoofEdgeSet, RoofEdgeTakeoff, RoofEdgeUnclassifiedReason, RoofNotMeasuredReason } from "@permitzip/bim-pack-architecture";
 export type {
+  BidPackageDef,
+  BidPackageDoubleAssignment,
+  BidPackageLine,
+  BidPackageNamedProblem,
+  BidPackageOptions,
+  BidPackageResult,
+  BidPackageSplit,
+  BidPackageWork,
   CaseworkGap,
   CaseworkJoint,
   CaseworkJointKind,
@@ -83,14 +122,20 @@ export type {
   LayerPackageTakeoff,
   LayerTakeoffOptions,
   LayerThicknessMismatch,
+  TileCut,
+  TileLayout,
   RoomNotMeasuredReason,
   RoomTrim,
   RoomTrimTakeoff,
   TrimBand,
+  TrimCut,
   TrimIssue,
   TrimOpening,
+  TrimPiece,
   TrimProblem,
   TrimRun,
+  TrimStockLine,
+  TrimStockTakeoff,
   AssemblyPattern,
   AssemblyTakeoff,
   AuditPricingIntegrityOptions,
@@ -108,9 +153,15 @@ export type {
   CostLineComparison,
   CostRate,
   CostRateBreakdown,
+  CheckedCostSubtotal,
   CostReconciliation,
   CostReport,
+  CostReportCheck,
+  CostReportCheckOptions,
+  CostReportFinding,
+  CostReportFindingKind,
   CostReportLine,
+  PrintedCostSubtotal,
   CostReportScope,
   CostRollup,
   CostSourceDef,
@@ -151,8 +202,32 @@ export type {
   RoomNotRead,
   RoomWallFace,
   RoomWallFinishes,
+  WallBandFace,
+  WallBandPlace,
+  WallBandRemainder,
+  WallBandRow,
+  WallCoverRequirement,
+  WallCoverRow,
+  WallCoverStatus,
+  WallFinishBand,
+  WallFinishBandOptions,
+  WallFinishBandTakeoff,
+  WallFinishBandTotal,
+  WallUncovered,
   RoomWallFinishTakeoff,
   TakeoffTotal,
+  FinishRecipe,
+  FinishRecipeProduct,
+  PaintProductLine,
+  PaintProductUse,
+  RecipeField,
+  WallPaintFace,
+  WallPaintGap,
+  WallPaintOptions,
+  WallPaintReview,
+  WallPaintRow,
+  WallPaintRowChange,
+  WallPaintTakeoff,
 } from "@permitzip/bim-kernel";
 export type { MoneyAmount } from "@permitzip/bim-units";
 export type {
@@ -187,6 +262,8 @@ export interface QuantityChangeRead {
   readonly missing: readonly string[];
   /** One line per measure and group: `measure`, `group`, `delta`, `unit`, `label` and the `contributors` behind it. */
   readonly lines: readonly QuantityDeltaEvidence[];
+  /** The present elements counted per kind (`byKind`), all `added`: what the block prints beside the lines. */
+  readonly elements: ScriptVersionElementCounts;
   /** `sha256:<hex>` of the lines without contributors, as a change order signs them. */
   readonly digest: string;
 }
@@ -205,7 +282,13 @@ export interface QuantityChangeBlock {
   readonly options: Readonly<Record<string, string>>;
 }
 
-const QUANTITY_CHANGE_OPTIONS = knownOptionKeys<QuantityChangeSpec>({ added: true });
+/** What `documents.placeCalcBlock` takes to place a live bid package coverage block (`cost.bidPackagesBlock`). */
+export interface BidPackagesBlock {
+  readonly template: string;
+  readonly options: Readonly<Record<string, string>>;
+}
+
+const QUANTITY_CHANGE_OPTIONS =knownOptionKeys<QuantityChangeSpec>({ added: true });
 const QUANTITY_CHANGE_BLOCK_OPTIONS = knownOptionKeys<QuantityChangeBlockSpec>({ added: true, from: true, to: true });
 
 function addedIds(helper: string, spec: unknown): readonly string[] {
@@ -214,6 +297,52 @@ function addedIds(helper: string, spec: unknown): readonly string[] {
     throw new ScriptRunError(`${helper}: added must be a list of element ids (the elements the later issue added).`);
   }
   return added as readonly string[];
+}
+
+export type { GateCostChange, GateLineChange, GateRecordComparison, GateSummary } from "@permitzip/bim-kernel/lifecycle";
+
+/** Your own price list for `cost.compareGates`: priced in your process only, nothing is stored. */
+export interface GatePriceSpec {
+  /** The price list (`COST_SOURCE_POINT` id). */
+  readonly sourceId: string;
+  /** Who reads it: a party that may not read the list is refused. */
+  readonly reader: ReaderParty;
+  /** Price lists held only in your process. */
+  readonly sources?: PriceTakeoffOptions["sources"];
+}
+
+/** The two gates `cost.compareGates` compares, by record id (as `cost.gates` lists them), and an optional price list. */
+export interface CompareGatesSpec {
+  /** The earlier gate: the design record. */
+  readonly from: string;
+  /** The later gate: the as-built. */
+  readonly to: string;
+  readonly price?: GatePriceSpec;
+}
+
+/** The two gates a gate comparison block compares. */
+export interface GateComparisonBlockSpec {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** What `documents.placeCalcBlock` takes to place a live gate comparison block (`cost.gateComparisonBlock`). */
+export interface GateComparisonBlock {
+  readonly template: string;
+  readonly options: Readonly<Record<string, string>>;
+}
+
+const COMPARE_GATES_OPTIONS = knownOptionKeys<CompareGatesSpec>({ from: true, to: true, price: true });
+const GATE_PRICE_OPTIONS = knownOptionKeys<GatePriceSpec>({ sourceId: true, reader: true, sources: true });
+const GATE_BLOCK_OPTIONS = knownOptionKeys<GateComparisonBlockSpec>({ from: true, to: true });
+
+function gateIdsOf(helper: string, spec: unknown, usage: string): { readonly from: string; readonly to: string } {
+  if (spec === null || typeof spec !== "object" || Array.isArray(spec)) throw new ScriptRunError(`${helper}(${usage}) takes the two gates' record ids, as cost.gates lists them.`);
+  const { from, to } = spec as { from?: unknown; to?: unknown };
+  for (const [key, value] of [["from", from], ["to", to]] as const) {
+    if (typeof value !== "string" || value.trim() === "") throw new ScriptRunError(`${helper}: ${key} must be a gate's record id, as cost.gates lists it.`);
+  }
+  return { from: (from as string).trim(), to: (to as string).trim() };
 }
 
 /** The two saved versions `cost.versionDelta` compares: each a version id or exact name, earlier first. */
@@ -232,6 +361,11 @@ export interface VersionDelta {
   readonly toRevision: number;
   /** Elements that changed between the two revisions. */
   readonly changedCount: number;
+  /**
+   * Those elements counted as `added`, `modified` and `removed`, in all and per kind (`byKind`), from the model
+   * diff of the same records. An element edited and then put back as it was counts in `changedCount` only.
+   */
+  readonly elements: ScriptVersionElementCounts;
   /** One line per measure and group: `measure`, `group`, `delta`, `unit`, `label` and the `contributors` behind it. */
   readonly lines: readonly QuantityDeltaEvidence[];
   /** `sha256:<hex>` of the lines without contributors, as a change order signs them. */
@@ -259,14 +393,45 @@ export interface LayerPackagesSpec {
 }
 const LAYER_PACKAGES_OPTIONS = knownOptionKeys<LayerPackagesSpec>({ products: true, elementIds: true });
 const LAYER_PRODUCT_OPTIONS = knownOptionKeys<LayerProductSpec>({ materialId: true, thickness: true, covers: true, waste: true });
+/** A tile laid in rows. Every size is yours. */
+export interface TileLayoutSpec {
+  /** A slab, a room, or a floor finish drawn as an area. */
+  readonly target: string;
+  /** `length` runs along the rows. */
+  readonly tile: { readonly length: Measure; readonly width: Measure; readonly joint: Measure };
+  /** A corner of one tile, in plan. */
+  readonly start: { readonly x: Measure; readonly y: Measure };
+  /** Direction of the rows, counter-clockwise from +X, in degrees. Left out: 0. */
+  readonly angle?: number;
+  /** How far each row steps along from the last, as a ratio of a tile and its joint: units.of("ratio", 50, "%"). Left out: 0. */
+  readonly rowOffset?: Measure;
+  /** Extra tiles, such as units.of("ratio", 10, "%"). */
+  readonly waste: Measure;
+  readonly perBox?: number;
+  /** Count the cuts with a side shorter than this. */
+  readonly minCut?: Measure;
+}
+const TILE_LAYOUT_OPTIONS = knownOptionKeys<TileLayoutSpec>({ target: true, tile: true, start: true, angle: true, rowOffset: true, waste: true, perBox: true, minCut: true });
+const TILE_OPTIONS = knownOptionKeys<TileLayoutSpec["tile"]>({ length: true, width: true, joint: true });
 const LAYER_OPTIONS = knownOptionKeys<LayerTakeoffOptions>({ elementIds: true, functions: true });
 const VERSION_DELTA_OPTIONS = knownOptionKeys<VersionDeltaSpec>({ from: true, to: true });
 const ROOF_EDGE_OPTIONS = knownOptionKeys<NonNullable<Parameters<typeof cost.roofEdges>[1]>>({ roofIds: true });
+const TRIM_STOCK_OPTIONS = knownOptionKeys<TrimStockSpec>({ spaceIds: true, baseboardHeight: true, crown: true, stockLengths: true, kerf: true, allowance: true, shortestJoined: true });
 const ROOM_TRIM_OPTIONS = knownOptionKeys<RoomTrimSpec>({ spaceIds: true, baseboardHeight: true, crown: true });
 const CROWN_OPTIONS = knownOptionKeys<NonNullable<RoomTrimSpec["crown"]>>({ top: true, height: true });
 const AREA_ALLOWANCE_OPTIONS = knownOptionKeys<Parameters<typeof cost.areaAllowance>[1]>({ waste: true, packageArea: true, rows: true });
 
 const CASEWORK_RUN_OPTIONS = knownOptionKeys<CaseworkRunsSpec>({ elementIds: true, gapsUpTo: true });
+/** The list given, or an empty one for anything else: the takeoff itself refuses what isn't a list. */
+const givenList = <T>(value: readonly T[] | undefined): readonly T[] => (Array.isArray(value as unknown) ? (value ?? []) : []);
+const WALL_FINISH_BANDS_OPTIONS = knownOptionKeys<WallFinishBandOptions>({ bands: true, required: true });
+const WALL_FINISH_BAND = knownOptionKeys<WallFinishBand>({ id: true, materialId: true, from: true, to: true, spaceIds: true, faces: true });
+const WALL_COVER_REQUIREMENT = knownOptionKeys<WallCoverRequirement>({ id: true, source: true, from: true, to: true, materialIds: true, spaceIds: true, faces: true });
+const WALL_BAND_FACE = knownOptionKeys<WallBandFace>({ wallId: true, side: true, spaceId: true });
+const WALL_PAINT_OPTIONS = knownOptionKeys<WallPaintOptions>({ recipes: true, spaceIds: true, faces: true });
+const WALL_PAINT_FACE = knownOptionKeys<WallPaintFace>({ wallId: true, side: true, spaceId: true, recipeId: true });
+const FINISH_RECIPE = knownOptionKeys<FinishRecipe>({ id: true, revision: true, source: true, materialId: true, products: true });
+const FINISH_RECIPE_PRODUCT = knownOptionKeys<FinishRecipeProduct>({ product: true, coats: true, coverage: true, waste: true, containerVolume: true });
 const ROOM_WALL_FINISHES_OPTIONS = knownOptionKeys<RoomWallFinishesSpec>({ spaceIds: true });
 
 /**
@@ -276,6 +441,37 @@ const ROOM_WALL_FINISHES_OPTIONS = knownOptionKeys<RoomWallFinishesSpec>({ space
  * bids, capture baselines, make edits, and audit pricing drift in one run without
  * ever storing money in the shared BIM model.
  */
+/** What `cost.trimStock` buys and cuts: the trim `cost.roomTrim` measures, and the lengths on offer. */
+export interface TrimStockSpec extends RoomTrimSpec {
+  /** The lengths that can be bought. */
+  readonly stockLengths: readonly Measure[];
+  /** The width one saw cut takes out. */
+  readonly kerf: Measure;
+  /** Added to every piece for mitres and trimming to fit. Default 0. */
+  readonly allowance?: Measure;
+  /** Join a stretch longer than every stock length, from pieces at least this long. Left out, it is reported instead. */
+  readonly shortestJoined?: Measure;
+}
+/** Checked trim heights in mm, for `helper`. */
+function trimOptions(helper: string, spec: RoomTrimSpec): { readonly options: RoomTrimOptions; readonly lengthMm: (m: Measure, what: string) => number } {
+  if (spec.spaceIds !== undefined && !Array.isArray(spec.spaceIds)) throw new ScriptRunError(`${helper}: spaceIds must be a list of space ids.`);
+  if (spec.crown) assertKnownOptions(spec.crown, CROWN_OPTIONS, `${helper}.crown`);
+  const lengthMm = (m: Measure, what: string): number => {
+    try {
+      return measureIn(m, "mm");
+    } catch {
+      throw new ScriptRunError(`${helper}: ${what} must be a length, like units.mm(100).`);
+    }
+  };
+  return {
+    lengthMm,
+    options: {
+      ...(spec.spaceIds ? { spaceIds: spec.spaceIds } : {}),
+      ...(spec.baseboardHeight ? { baseboardHeightMm: lengthMm(spec.baseboardHeight, "baseboardHeight") } : {}),
+      ...(spec.crown ? { crown: { topMm: lengthMm(spec.crown.top, "crown.top"), ...(spec.crown.height ? { heightMm: lengthMm(spec.crown.height, "crown.height") } : {}) } } : {}),
+    },
+  };
+}
 /** What `cost.roomTrim` measures. Heights are above the room's level. Give a baseboard, a crown, or both. */
 export interface RoomTrimSpec {
   /** Space ids. Default: every space in the model. */
@@ -325,6 +521,99 @@ export const cost = {
     if (spec.spaceIds !== undefined && !Array.isArray(spec.spaceIds)) throw new ScriptRunError("cost.roomWallFinishes: spaceIds must be a list of space ids.");
     return onCompleteWorking(ctx, "cost.roomWallFinishes", (model) => roomWallFinishes(model, spec));
   },
+  /**
+   * Lay a tile pattern over a slab, a room or a floor finish: whole tiles, cut tiles by size, the smallest cut, and how
+   * many tiles and boxes to order. Each cut takes a new tile. Areas are m², sizes mm. Reads only, no prices.
+   */
+  tileLayout(ctx: ScriptContext, spec: TileLayoutSpec): TileLayout {
+    const helper = "cost.tileLayout";
+    if (spec) assertKnownOptions(spec, TILE_LAYOUT_OPTIONS, helper);
+    if (!spec?.tile || !spec.start || !spec.waste || typeof spec.target !== "string") throw new ScriptRunError(`${helper} needs target, tile, start and waste.`);
+    assertKnownOptions(spec.tile, TILE_OPTIONS, `${helper}.tile`);
+    const inUnit = (m: Measure, unit: "mm" | "1", what: string): number => {
+      try {
+        return measureIn(m, unit);
+      } catch {
+        throw new ScriptRunError(`${helper}: ${what}.`);
+      }
+    };
+    const long = (m: Measure, what: string): number => inUnit(m, "mm", `${what} must be a length`);
+    const ratio = (m: Measure, what: string): number => inUnit(m, "1", `give ${what} as a ratio, such as units.of("ratio", 10, "%")`);
+    const pattern = {
+      lengthMm: long(spec.tile.length, "tile.length"), widthMm: long(spec.tile.width, "tile.width"), jointMm: long(spec.tile.joint, "tile.joint"),
+      start: { x: long(spec.start.x, "start.x"), y: long(spec.start.y, "start.y") }, wasteRatio: ratio(spec.waste, "waste"),
+      ...(spec.angle === undefined ? {} : { angleDeg: spec.angle }), ...(spec.rowOffset ? { rowOffset: ratio(spec.rowOffset, "rowOffset") } : {}),
+      ...(spec.perBox === undefined ? {} : { perBox: spec.perBox }), ...(spec.minCut ? { minCutMm: long(spec.minCut, "minCut") } : {}),
+    };
+    return onCompleteWorking(ctx, helper, (model) => {
+      const face = tileFaceOf(model.elements, spec.target);
+      if ("refused" in face) throw new ScriptRunError(`${helper}: ${face.refused}`);
+      try {
+        return tileLayout(face, pattern);
+      } catch (error) {
+        throw new ScriptRunError(`${helper}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  },
+  /**
+   * Finishes that cover only some heights of a wall face, such as tile to 1.2 m: each band's area, what it leaves to the
+   * wall's own finish, and whether a height you require is covered. The required heights are yours, each with its source.
+   * No code height is built in. Reads only. Needs the complete model.
+   */
+  wallFinishBands(ctx: ScriptContext, spec: WallFinishBandOptions): WallFinishBandTakeoff {
+    const helper = "cost.wallFinishBands";
+    if (spec === null || typeof spec !== "object") throw new ScriptRunError(`${helper}(ctx, { bands }) takes the bands of finish to measure.`);
+    assertKnownOptions(spec, WALL_FINISH_BANDS_OPTIONS, helper);
+    // A misspelt height or place must not read as one left out.
+    const check = (item: WallFinishBand | WallCoverRequirement | null, keys: ReadonlySet<string>, what: string): void => {
+      if (!item || typeof item !== "object") return;
+      assertKnownOptions(item, keys, `${helper} ${what}`);
+      for (const face of givenList(item.faces)) if (face && typeof face === "object") assertKnownOptions(face, WALL_BAND_FACE, `${helper} faces`);
+    };
+    for (const band of givenList(spec.bands)) check(band, WALL_FINISH_BAND, "bands");
+    for (const rule of givenList(spec.required)) check(rule, WALL_COVER_REQUIREMENT, "required");
+    return onCompleteWorking(ctx, helper, (model) => {
+      try {
+        return wallFinishBands(model, spec);
+      } catch (error) {
+        throw new ScriptRunError(`${helper}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  },
+  /**
+   * Paint for the wall faces rooms show: each face's net area, the recipe it takes, and the volume and whole containers
+   * of every product, rounded once over all the faces that use it. Choose rooms, single faces, or neither for all. A face
+   * nothing covers, or that can't be measured, is a row with a `gap` and is left out of the paint. Reads only. Needs the
+   * complete model.
+   */
+  wallPaint(ctx: ScriptContext, spec: WallPaintOptions): WallPaintTakeoff {
+    const helper = "cost.wallPaint";
+    if (spec === null || typeof spec !== "object" || Array.isArray(spec as unknown)) throw new ScriptRunError(`${helper}(ctx, { recipes }) takes the finish recipes to paint with.`);
+    assertKnownOptions(spec, WALL_PAINT_OPTIONS, helper);
+    if (spec.spaceIds !== undefined && !Array.isArray(spec.spaceIds)) throw new ScriptRunError(`${helper}: spaceIds must be a list of space ids.`);
+    for (const face of givenList(spec.faces)) if (face && typeof face === "object") assertKnownOptions(face, WALL_PAINT_FACE, `${helper} faces`);
+    for (const recipe of givenList(spec.recipes)) {
+      if (!recipe || typeof recipe !== "object") continue;
+      assertKnownOptions(recipe, FINISH_RECIPE, `${helper} recipes`);
+      // A misspelt figure must not read as one the recipe leaves out.
+      for (const product of givenList(recipe.products)) if (product && typeof product === "object") assertKnownOptions(product, FINISH_RECIPE_PRODUCT, `${helper} products`);
+    }
+    return onCompleteWorking(ctx, helper, (model) => {
+      try {
+        return wallPaintTakeoff(model, spec);
+      } catch (error) {
+        throw new ScriptRunError(`${helper}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  },
+  /** Whether a saved `cost.wallPaint` result still holds against one worked now, and which faces and recipes changed. Needs no model. */
+  wallPaintReview(saved: WallPaintTakeoff, now: WallPaintTakeoff): WallPaintReview {
+    try {
+      return wallPaintReview(saved, now);
+    } catch (error) {
+      throw new ScriptRunError(`cost.wallPaintReview: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  },
   /** Compute native QTO rollups on the working model (quantities only; never writes money). */
   takeoff(ctx: ScriptContext, options?: Parameters<typeof takeoffTotals>[1]): readonly TakeoffTotal[] {
     return onWorking(ctx, "cost.takeoff", (model) => takeoffTotals(model.elements, options));
@@ -357,26 +646,38 @@ export const cost = {
    */
   roomTrim(ctx: ScriptContext, spec: RoomTrimSpec): RoomTrimTakeoff {
     if (!spec) throw new ScriptRunError("cost.roomTrim needs a baseboard height, a crown, or both.");
-    if (spec.spaceIds !== undefined && !Array.isArray(spec.spaceIds)) throw new ScriptRunError("cost.roomTrim: spaceIds must be a list of space ids.");
     assertKnownOptions(spec, ROOM_TRIM_OPTIONS, "cost.roomTrim");
-    if (spec.crown) assertKnownOptions(spec.crown, CROWN_OPTIONS, "cost.roomTrim.crown");
-    const lengthMm = (m: Measure, what: string): number => {
-      try {
-        return measureIn(m, "mm");
-      } catch {
-        throw new ScriptRunError(`cost.roomTrim: ${what} must be a length, like units.mm(100).`);
-      }
-    };
-    const options = {
-      ...(spec.spaceIds ? { spaceIds: spec.spaceIds } : {}),
-      ...(spec.baseboardHeight ? { baseboardHeightMm: lengthMm(spec.baseboardHeight, "baseboardHeight") } : {}),
-      ...(spec.crown ? { crown: { topMm: lengthMm(spec.crown.top, "crown.top"), ...(spec.crown.height ? { heightMm: lengthMm(spec.crown.height, "crown.height") } : {}) } } : {}),
-    };
+    const { options } = trimOptions("cost.roomTrim", spec);
     return onCompleteWorking(ctx, "cost.roomTrim", (model) => {
       try {
         return roomTrimTakeoff(model.elements, options);
       } catch (error) {
         throw new ScriptRunError(`cost.roomTrim: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  },
+  /**
+   * Baseboard and crown to buy and how to cut them: the unbroken stretches of `cost.roomTrim`, each cut whole from the
+   * lengths you can buy. The least total length applies to the chosen cuts and joint positions. Lengths are mm. A stretch no length covers is in `tooLong` unless
+   * `shortestJoined` lets it be joined. Reads only, no prices. Needs the complete model.
+   */
+  trimStock(ctx: ScriptContext, spec: TrimStockSpec): TrimStockTakeoff {
+    const helper = "cost.trimStock";
+    if (!spec) throw new ScriptRunError(`${helper} needs a baseboard height, a crown, or both, with stockLengths and kerf.`);
+    assertKnownOptions(spec, TRIM_STOCK_OPTIONS, helper);
+    if (!Array.isArray(spec.stockLengths as unknown)) throw new ScriptRunError(`${helper}: stockLengths must be a list of lengths, like [units.m(2.4), units.m(4.8)].`);
+    if (!spec.kerf) throw new ScriptRunError(`${helper}: give kerf, the width one saw cut takes out.`);
+    const { options, lengthMm } = trimOptions(helper, spec);
+    const cutting = {
+      ...options, stockMm: spec.stockLengths.map((m) => lengthMm(m, "each stock length")), kerfMm: lengthMm(spec.kerf, "kerf"),
+      ...(spec.allowance ? { allowanceMm: lengthMm(spec.allowance, "allowance") } : {}),
+      ...(spec.shortestJoined ? { shortestJoinedMm: lengthMm(spec.shortestJoined, "shortestJoined") } : {}),
+    };
+    return onCompleteWorking(ctx, helper, (model) => {
+      try {
+        return trimStockTakeoff(model.elements, cutting);
+      } catch (error) {
+        throw new ScriptRunError(`${helper}: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
   },
@@ -490,8 +791,8 @@ export const cost = {
   /**
    * The quantity change between two saved versions of this model (#2274), read by the host before the
    * script runs: declare `reads: { versionDelta: { from, to } }` with each version's id or exact name from
-   * the Versions panel, earlier first. Returns the versions it resolved, how many elements changed, one
-   * line per measure and group (`"+98 ft of 15\" reinforced concrete pipe"`, with the elements that account
+   * the Versions panel, earlier first. Returns the versions it resolved, how many elements changed (and
+   * `elements`: how many of each kind were added, modified and removed), one line per measure and group (`"+98 ft of 15\" reinforced concrete pipe"`, with the elements that account
    * for it) and the lines' digest. Quantities only: pass `lines` to `cost.priceDelta` with your own book.
    * A version of another model, a backwards pair or more changed elements than one comparison reads
    * (20,000) is refused in words.
@@ -521,6 +822,7 @@ export const cost = {
       fromRevision: read.from.revision,
       toRevision: read.to.revision,
       changedCount: read.changedCount,
+      elements: read.elements,
       lines: read.lines,
       digest: read.digest,
     };
@@ -540,9 +842,69 @@ export const cost = {
     return onCompleteWorking(ctx, helper, (model) =>
       withPackSet(modelPackSet(model.modelId), () => {
         const change = quantityChangeOf(model, added);
-        return { present: change.present, missing: change.missing, lines: change.lines, digest: deltaDigest(change.lines) };
+        return { present: change.present, missing: change.missing, lines: change.lines, elements: modelDiffElementCounts(change.elementCounts), digest: deltaDigest(change.lines) };
       }),
     );
+  },
+  /**
+   * The model's gates (#2261): each frozen stage, oldest revision first, with its stage, label, purpose, the
+   * recorded lineage label, the revision, who froze it and when, its digest, whether the record still matches that digest
+   * (`intact`) and how many quantity lines it holds. A gate is written when a person freezes a stage
+   * (`freeze_stage`); this only reads them. Needs the complete model (reads: { all: true }).
+   */
+  gates(ctx: ScriptContext): readonly GateSummary[] {
+    return onCompleteWorking(ctx, "cost.gates", (model) => gateSummaries(model.elements));
+  },
+  /**
+   * Two frozen gates compared, quantity by quantity (#2261): the design record against the as-built, or any two
+   * gates of the model, by their record ids (`cost.gates`). Each line that differs has the group, measure, unit,
+   * total before and after, the change and the same split by basis (measured, assumed, not recorded...), largest
+   * change first. `sameLineage` says whether the recorded lineage IDs match. With `price: { sourceId, reader }` both
+   * gates' quantities are priced with your own list in your process (`cost`, by basis, in minor units; groups the
+   * list has no price for are in `unpriced`); nothing is stored. A gate that isn't in the model, the same gate twice,
+   * or a gate whose record no longer matches the digest it was frozen with is refused in words. Read only. Needs the
+   * complete model (reads: { all: true }).
+   */
+  compareGates(ctx: ScriptContext, spec: CompareGatesSpec): GateRecordComparison {
+    const helper = "cost.compareGates";
+    if (spec && typeof spec === "object") assertKnownOptions(spec, COMPARE_GATES_OPTIONS, helper);
+    const { from, to } = gateIdsOf(helper, spec, "ctx, { from, to, price? }");
+    const price = spec.price;
+    if (price !== undefined) {
+      if (price === null || typeof price !== "object" || Array.isArray(price)) throw new ScriptRunError(`${helper}: price is { sourceId, reader, sources? }, your own price list and who reads it.`);
+      assertKnownOptions(price, GATE_PRICE_OPTIONS, `${helper} price`);
+      if (typeof price.sourceId !== "string" || price.sourceId.trim() === "" || typeof price.reader !== "string" || price.reader.trim() === "") {
+        throw new ScriptRunError(`${helper}: price needs sourceId (your price list) and reader (the party reading it).`);
+      }
+      if (price.sources !== undefined && !Array.isArray(price.sources)) throw new ScriptRunError(`${helper}: price.sources is a list of price lists held in your process.`);
+    }
+    return onCompleteWorking(ctx, helper, (model) =>
+      withPackSet(modelPackSet(model.modelId), () => {
+        let out: ReturnType<typeof compareGateRecords>;
+        try {
+          out = compareGateRecords(model.elements, from, to, price ? { sourceId: price.sourceId, reader: price.reader, ...(price.sources ? { extra: price.sources } : {}) } : undefined, activePackSet());
+        } catch (err) {
+          throw new ScriptRunError(`${helper}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if ("refused" in out) throw new ScriptRunError(`${helper}: ${out.refused}.`);
+        return out;
+      }),
+    );
+  },
+  /**
+   * A live gate comparison block for a sheet: pass `template` and `options` to `documents.placeCalcBlock`. The block
+   * stores only the two gate ids; each time the sheet draws or prints it reads both gates again and prints the
+   * lines `cost.compareGates` returns (quantities only, no money). A gate removed or undone, or one whose record no
+   * longer matches its digest, prints why it can't compare.
+   */
+  gateComparisonBlock(spec: GateComparisonBlockSpec): GateComparisonBlock {
+    const helper = "cost.gateComparisonBlock";
+    if (spec && typeof spec === "object") assertKnownOptions(spec, GATE_BLOCK_OPTIONS, helper);
+    const ids = gateIdsOf(helper, spec, "{ from, to }");
+    const options = gateComparisonSheetOptions(ids);
+    const checked = gateComparisonInputFromOptions(options);
+    if ("refused" in checked) throw new ScriptRunError(`${helper}: ${checked.refused}`);
+    return { template: GATE_COMPARISON_SHEET_ID, options };
   },
   /**
    * A live quantity change block for a sheet: pass `template` and `options` to `documents.placeCalcBlock`. The block
@@ -560,6 +922,45 @@ export const cost = {
     const checked = quantityChangeInputFromOptions(options);
     if ("refused" in checked) throw new ScriptRunError(`${helper}: ${checked.refused}`);
     return { template: QUANTITY_CHANGE_SHEET_ID, options };
+  },
+  /**
+   * Split the model's work into bid packages by trade (#2284). A package is `{ id, label?, system?, codes?, exclude?,
+   * include? }`: code prefixes in one code system ("03" takes "03 30 00"), elements taken out by id, elements put in
+   * by id. Returns each package's takeoff lines with their quantities and elements, then the lines in no package
+   * (`unassigned`: coded, so a gap; `uncoded`: no code in any package's system), the elements in more than one
+   * package (`doubleAssigned`), the packages with no lines (`empty`), ids named that couldn't be used, and code
+   * prefixes no element matched. Work is what pricing counts (`phaseId`: one phase alone); rooms and spaces are left
+   * out and counted. Packages are inputs: nothing is stored and no money is read. An empty list puts every line in
+   * no package. Needs the complete model (reads: { all: true }).
+   */
+  bidPackages(ctx: ScriptContext, packages: readonly BidPackageDef[], options: BidPackageOptions = {}): BidPackageSplit {
+    const helper = "cost.bidPackages";
+    if (packages === undefined) throw new ScriptRunError(`${helper}(ctx, packages) takes a list of packages: { id, label?, system?, codes?, exclude?, include? }.`);
+    const problems = bidPackageProblems(packages, options);
+    if (problems.length > 0) throw new ScriptRunError(`${helper}: ${problems.join("; ")}.`);
+    return onCompleteWorking(ctx, helper, (model) =>
+      withPackSet(modelPackSet(model.modelId), () => {
+        try {
+          return bidPackageSplit(model, packages, options);
+        } catch (err) {
+          throw new ScriptRunError(`${helper}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }),
+    );
+  },
+  /**
+   * A live bid package coverage block for a sheet: pass `template` and `options` to `documents.placeCalcBlock`. The
+   * block stores only the packages and the options; each time the sheet draws or prints it splits the model again
+   * (`cost.bidPackages`), so a new element, a changed code or a deleted element changes the printed lines. It prints
+   * quantities and element counts, never amounts. At most 40 packages, and each package's codes or ids must fit in
+   * one block option (400 characters).
+   */
+  bidPackagesBlock(packages: readonly BidPackageDef[], options: BidPackageOptions = {}): BidPackagesBlock {
+    const helper = "cost.bidPackagesBlock";
+    if (packages === undefined) throw new ScriptRunError(`${helper}(packages) takes a list of packages: { id, label?, system?, codes?, exclude?, include? }.`);
+    const flat = bidPackagesSheetOptions({ packages, options });
+    if ("refused" in flat) throw new ScriptRunError(`${helper}: ${flat.refused}`);
+    return { template: BID_PACKAGES_SHEET_ID, options: flat };
   },
   /** Hot-swap and level 2+ contractor bids or engineer estimates directly against the working model. */
   compareBids(ctx: ScriptContext, sourceIds: readonly string[], reader: ReaderParty, options?: CompareCostSourcesOptions): BidLevelingComparison {
@@ -632,6 +1033,17 @@ export const cost = {
   reportDigest: costReportDigest,
   /** Reconcile an approved budget against a detailed estimate with exact line/category rollups. */
   reconcile: reconcileCostReports,
+  /**
+   * Check a supplied report's own arithmetic before it is pinned: quantity × unit rate against the amount,
+   * units, unmarked negative rows, rows that look like subtotals, and the sheet's printed subtotals. Reports only.
+   */
+  checkReport(report: CostReport, options: CostReportCheckOptions): CostReportCheck {
+    try {
+      return checkCostReport(structuredClone(report), structuredClone(options));
+    } catch (err) {
+      throw new ScriptRunError(`cost.checkReport: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
   /** Pin a retained classification map. A digest neither verifies the cited source nor grants eligibility. */
   fundingMapDigest,
   /** Read the saved model ID and revision to retain alongside exact quantity evidence. */

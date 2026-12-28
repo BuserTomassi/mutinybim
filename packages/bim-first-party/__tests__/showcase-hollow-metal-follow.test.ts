@@ -139,6 +139,7 @@ it.each([190, 300])("every number on the drawing is the worked detail's at %d", 
   // The cut list counts the steel that lies on the floor.
   const view = model.elements[views.cut];
   if (view?.kind !== "view" || !view.props?.scheduleV2) throw new Error("no cut list");
+  expect(view.props.scheduleV2.filters).toContainEqual({ path: "type_mark", op: "in", value: pieces.map(({ mark }) => mark) });
   const list = openScheduleWithFallback(model, view.props.scheduleV2, { viewId: view.id, revision: model.revision }).rows();
   const column = (heading: RegExp) => Array.from<unknown>(list.values.get(list.columns.find((one) => heading.test(one.heading))?.id ?? "")?.values ?? []);
   const [marks, widths, lengths] = [column(/MARK/), column(/WIDTH/), column(/LENGTH/)];

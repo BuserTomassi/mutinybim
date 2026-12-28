@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BimElement } from "@permitzip/bim-kernel";
 import {
-  adoptedValues, holeRulesOf, isMemberCatalog, MEMBER_CATALOG_CATEGORY, MEMBER_CATALOG_CLASS, memberCatalogChanges, memberCatalogs, memberCatalogUses, memberCatalogValues, memberRecordsFromCsv, memberValueWords, readMemberCatalog,
+  adoptedValues, holeRulesOf, isMemberCatalog, MEMBER_CATALOG_CATEGORY, MEMBER_CATALOG_CLASS, memberCatalogChanges, memberCatalogs, memberCatalogUses, memberCatalogValues, memberRecordsFromCsv, memberRecordsToCsv, memberValueWords, readMemberCatalog,
   type AdoptedValues, type HoleRulesRead, type MemberCatalog, type MemberCatalogChange, type MemberCatalogSource, type MemberRecord, type MemberRecords, type RefusedMemberRecord, type WoodProductFamily,
 } from "@permitzip/bim-pack-structural";
 import { ScriptRunError, type ScriptContext } from "./context";
@@ -113,6 +113,11 @@ export const woodProducts = {
   woodProductRecords(_ctx: ScriptContext, csv: string): { readonly records: MemberRecords; readonly refused: readonly RefusedMemberRecord[] } {
     const r = memberRecordsFromCsv(csv);
     return "refusedFile" in r ? fail("structural.woodProductRecords", r.refusedFile) : r;
+  },
+
+  /** A catalog's records as the CSV text woodProductRecords reads. leftOut names what a record holds that has no column, such as a hole table. */
+  woodProductRecordsCsv(ctx: ScriptContext, id: string): { readonly csv: string; readonly leftOut: readonly { readonly record: string; readonly what: string }[] } {
+    return memberRecordsToCsv(catalogAt(ctx, "structural.woodProductRecordsCsv", id).catalog.records);
   },
 
   /** Keep the design values of one document in the model: which document and revision, how the project came by them and may use them, and its records. With the id of a catalog, rewrites it. Returns its id. */

@@ -87,6 +87,9 @@ export default defineScript({
     const catalog = structural.woodProductCatalog(ctx, { level: l1, source, records });
     ctx.report("1. Records read", { read: Object.keys(records), refused: read.refused.map((r) => `row ${r.row}, ${r.record}: ${r.why}`) });
 
+    const file = structural.woodProductRecordsCsv(ctx, catalog);
+    ctx.report("1b. Written out as a table", { rows: file.csv.trim().split("\n").length - 1, leftOut: file.leftOut.map((x) => `${x.record}: ${x.what}`), readBack: Object.keys(structural.woodProductRecords(ctx, file.csv).records) });
+
     // 3. Search, then try the lumber on one piece of the girder.
     const lumber = structural.findWoodProducts(ctx, { family: "sawn_lumber", size: "2x10" });
     const beam = structural.pathMembers(ctx, transfer).find((k) => k.startsWith("beam:") && k.includes("G1")) ?? "";

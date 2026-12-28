@@ -16,8 +16,16 @@ function centreOf(p: PanelledFace["layout"]["panels"][number]): Vec2 {
   const big = [...p.parts].sort((a, b) => Math.hypot((b[2]?.x ?? 0) - (b[0]?.x ?? 0), (b[2]?.y ?? 0) - (b[0]?.y ?? 0)) - Math.hypot((a[2]?.x ?? 0) - (a[0]?.x ?? 0), (a[2]?.y ?? 0) - (a[0]?.y ?? 0)))[0] ?? [];
   return { x: big.reduce((n, q) => n + q.x / big.length, 0), y: big.reduce((n, q) => n + q.y / big.length, 0) };
 }
-function draw(f: PanelledFace, to: (p: Vec2) => Vec2, scale: number): PlanGraphic[] {
-  const out: PlanGraphic[] = [];
+/** Each fastener where it goes, at fine detail: a cross at a panel's edge, a cross in a ring round the face, a dot over the framing between. */
+const NAIL_MM = 0.55;
+function nailMarks(f: PanelledFace, to: (p: Vec2) => Vec2, scale: number): PlanGraphic[] {
+  const r = NAIL_MM * scale, line = (p: Vec2, dx: number, dy: number): PlanGraphic => ({ form: "line", a: { x: p.x - dx, y: p.y - dy }, b: { x: p.x + dx, y: p.y + dy }, pen: "thin" });
+  const cross = (q: Vec2) => { const p = to(q); return [line(p, r, r), line(p, r, -r)]; };
+  const ring = (q: Vec2, radiusMm: number): PlanGraphic => ({ form: "arc", center: to(q), radiusMm, startDeg: 0, sweepDeg: 360, pen: "thin" });
+  return f.layout.panels.flatMap((p) => [...p.nails.edge.flatMap(cross), ...p.nails.boundary.flatMap((q) => [...cross(q), ring(q, r * 1.4)]), ...p.nails.field.map((q) => ring(q, r * 0.6))]);
+}
+function draw(f: PanelledFace, to: (p: Vec2) => Vec2, scale: number, nails: boolean): PlanGraphic[] {
+  const out: PlanGraphic[] = nails ? nailMarks(f, to, scale) : [];
   for (const p of f.layout.panels) {
     // A joint belongs to both panels: drawn once, by the one whose edge runs the positive way.
     for (const e of p.edges) if (e.kind !== "joint" || e.b.x - e.a.x > 0.01 || (Math.abs(e.b.x - e.a.x) <= 0.01 && e.b.y > e.a.y)) out.push({ form: "line", a: to(e.a), b: to(e.b), pen: "medium", ...(e.kind === "joint" && e.heldMm < Math.hypot(e.b.x - e.a.x, e.b.y - e.a.y) - 1 ? { dash: "dashed" } : {}) });
@@ -30,7 +38,7 @@ export const WOOD_PANELS_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
   classId: WOOD_PANELS_CLASS, label: "Panel layout",
   planGraphics(el, ctx) {
     if (ctx.detail === "coarse") return [];
-    return (woodPanelsOf(ctx.elements, el, ctx.unitSystem ?? "imperial")?.faces ?? []).filter((f) => f.kind !== "wall" && f.levelId === ctx.levelId).flatMap((f) => draw(f, (p) => f.place(p), ctx.scale));
+    return (woodPanelsOf(ctx.elements, el, ctx.unitSystem ?? "imperial")?.faces ?? []).filter((f) => f.kind !== "wall" && f.levelId === ctx.levelId).flatMap((f) => draw(f, (p) => f.place(p), ctx.scale, ctx.detail === "fine"));
   },
   onLevels: (el, elements) => [...new Set((woodPanelsOf(elements, el)?.faces ?? []).flatMap((f) => (f.kind !== "wall" && f.levelId ? [f.levelId] : [])))],
   /** An elevation or section looking at a sheathed wall face, from the side it is on. */
@@ -48,7 +56,7 @@ export const WOOD_PANELS_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
       const mid = { x: ((wall.start.x + wall.end.x) / 2 - ctx.cutStart.x) * ctx.look.x + ((wall.start.y + wall.end.y) / 2 - ctx.cutStart.y) * ctx.look.y };
       if (o.d > mid.x || o.d < 0 || o.d > ctx.depthMm) continue;
       const depthMm = o.d - wall.thickness - 5;
-      for (const graphic of draw(f, (p) => { const r = rel(p); return { x: r.u, y: r.z }; }, ctx.scale)) out.push({ graphic, depthMm });
+      for (const graphic of draw(f, (p) => { const r = rel(p); return { x: r.u, y: r.z }; }, ctx.scale, ctx.detail === "fine")) out.push({ graphic, depthMm });
     }
     return out;
   },
@@ -57,6 +65,24 @@ export const WOOD_PANELS_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
 export const WOOD_PANELS_SHEET_ID = "struct.wood_panel_schedule";
 const CUT_ROWS = 40;
 const area = (mm2: number, units: UnitSystem) => (units === "metric" ? `${(mm2 / 1e6).toFixed(1)} m2` : `${(mm2 / 92903.04).toFixed(0)} sq ft`);
+/** The nailing alone: what is stated for each use, and the count on each panel, beside a fine-detail view that draws it. */
+function fastenerSheet(r: WoodPanelsRead, units: UnitSystem): CalcSheetSpec {
+  const spacing = (n: number | undefined) => (n === undefined ? "as edges" : lengthText(n * 25.4, units));
+  const panels = r.faces.flatMap((f) => f.layout.panels.map((p) => ({ f, p })));
+  const all = r.nails.reduce((n, x) => n + x.edge + x.boundary + x.field, 0);
+  const open = r.findings.filter((x) => x.severity !== "info");
+  return {
+    template: WOOD_PANELS_SHEET_ID, title: `Panel nailing: ${r.complete ? "every use stated" : "INCOMPLETE"}`,
+    inputs: [{ key: "nails", label: "Fasteners through panels", unit: "1", bind: { from: "typed", value: all }, basis: "each one drawn and counted where its line is on framing" }], lookups: [], steps: [], checks: [],
+    citations: [{ section: "Fasteners", note: "Sizes and spacings are the ones stated. Whether they are enough is the shear wall's or diaphragm's own check." }],
+    sections: [
+      { title: "Stated", headers: ["For", "Fastener", "Panel edges", "Round the face", "Between"], rows: (r.settings?.applications ?? []).map((a) => [print(a.id), a.nailing ? print(a.nailing.fastener) : "NOT STATED", a.nailing ? spacing(a.nailing.edgeIn) : "-", a.nailing ? spacing(a.nailing.boundaryIn) : "-", a.nailing ? spacing(a.nailing.fieldIn) : "-"]) },
+      { title: "On each panel", headers: ["Panel", "Edges", "Round the face", "Between", "All"], rows: [...panels.slice(0, CUT_ROWS).map(({ f, p }) => [print(`${f.host}: ${p.key}`), String(p.nails.edge.length), String(p.nails.boundary.length), String(p.nails.field.length), String(p.nails.edge.length + p.nails.boundary.length + p.nails.field.length)]), ...(panels.length > CUT_ROWS ? [["...", "", "", `${panels.length - CUT_ROWS} more panels`, ""]] : [])] },
+      { title: "Open items", headers: ["Severity", "Item"], rows: open.length ? open.slice(0, 12).map((x) => [x.severity, print(x.message)]) : [["-", "none"]] },
+    ],
+    result: { key: "nails", label: "Fasteners through panels (a count to check, not a design)" },
+  };
+}
 export function woodPanelsSheet(model: ModelState, request: CalcSheetBuildRequest): CalcSheetSpec | { readonly refused: string } {
   const el = request.subjectId ? model.elements[request.subjectId] : undefined;
   const units = unitSystemOf(model);
@@ -64,6 +90,7 @@ export function woodPanelsSheet(model: ModelState, request: CalcSheetBuildReques
   if (!r) return { refused: "Pick a panel layout for this block." };
   const len = (mm: number) => lengthText(mm, units);
   const sheets = r.buy.flatMap((b, k) => b.cut.map((c, i) => ({ b, c, n: `${r.buy.length > 1 ? `${k + 1}-` : ""}${i + 1}` }))).filter((x) => x.c.pieces.length > 1 || x.c.offcuts.length > 0);
+  if (request.options?.show === "fasteners") return fastenerSheet(r, units);
   return {
     template: WOOD_PANELS_SHEET_ID, title: `Panel layout and cutting plan: ${r.complete ? "every face stated" : "INCOMPLETE"}`,
     inputs: [{ key: "panels", label: "Panels to buy", unit: "1", bind: { from: "typed", value: r.buy.reduce((n, b) => n + b.sheets + b.spare, 0) }, basis: "layout below, spare included" }], lookups: [], steps: [], checks: [],

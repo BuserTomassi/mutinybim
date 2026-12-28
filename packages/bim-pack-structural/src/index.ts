@@ -19,6 +19,7 @@ export { NAMED_SECTION_BEAM_MEASURE_RULE, PAD_FOOTING_MEASURE_RULE, SECTIONED_BE
 export { STRUCTURAL_CLASSES } from "./classes";
 export { STRUCTURAL_FIELD_PROVIDER } from "./fields";
 export * from "./slab-types";
+export * from "./key-side";
 export { CAST_IN_PART_CLASS_ID, FRAMING_PART_CLASS_ID, STRUCT_CLASSES, STRUCT_PARAMETER_SET, GRAVITY_LOAD_SERVICE, GRAVITY_LOAD_SERVICE_ID, LOAD_KEYS, LOAD_PATH_ADAPTER_ID } from "./catalog";
 export {
   DEFAULT_STRUCTURAL_LOAD_CRITERIA,
@@ -169,6 +170,7 @@ export * from "./cfs";
 export { otherHostMaterial, type HostMaterialConflict } from "./host-material";
 export * from "./masonry";
 export * from "./foundation-depth";
+export * from "./roof-uplift";
 export * from "./foundation-layout";
 export { otherWallMaterial, type WallMaterial, type WallMaterialConflict } from "./wall-material";
 export * from "./wall-bracing";
@@ -177,6 +179,7 @@ export * from "./wood-order";
 export * from "./lumber-order";
 export * from "./wood-panels";
 export * from "./wood-purchase";
+export * from "./wood-fabrication";
 export * from "./wood-engineering";
 export * from "./wood-house";
 export { ANCHOR_GEOMETRY_RULE, ANCHOR_REVIEW_RULE } from "./pack";
@@ -186,6 +189,7 @@ export { PAD_CALC_RECORD, SAVE_PAD_CALC, DELETE_PAD_CALC, PAD_CALC_RECORD_MAX_BY
 export { PAD_DESIGN_KEYS, PAD_SIZE_TYPE_PREFIX, PLATE_SIZE_TYPE_PREFIX, PadModelError, padApplyPlan, padGeometryDigest, padInputFromModel, padOrientationOf, padStaleOf, type FindElement, type PadApplyPlan, type PadApplyPlanSpec, type PadFromModelResult, type PadFromModelSpec, type PadPlannedCommand, type PadStaleResult } from "./pad-model";
 
 export * from "./foundation-types";
+export { planFoundationRetype } from "./foundation-autotype";
 export {
   CONTINUOUS_ASPECT, STRUCT_STEM_WALL_CLASS, STRUCT_WALL_CLASS, WALL_ALIGNMENT_KEY, WALL_FC_KEY, WALL_MARK_KEY, WALL_MATERIAL_ID, WALL_OFFSET_KEY, WALL_REINF_NOTES_KEY, WALL_SUPPORT_KEY, WALL_SUPPORT_MODE_KEY,
   footingFacts, footingRun, isStructuralWall, isWallFooting, overFooting, planStemWall, planStemWallPerimeter, planWallAlignment, planWallSupport, wallSupportStatus,
@@ -196,3 +200,10 @@ export { FOOTING_SURFACE_FACE_ROW, STEM_WALL_SUPPORT_RULE_ID, stemWallSupportRul
 export { FOOTING_STEP_RULE_ID, footingStepLimits, footingStepRule } from "./footing-step-rule";
 export { FOOTING_STEP_LIMITS, findFootingSteps, footingStepProblems, planFootingStep, riseOnCourse, type BottomDrop, type FootingStepFound, type FootingStepLimits, type FootingStepPlan, type FootingStepPlanResult, type FootingStepProblem, type FootingStepProfile } from "./footing-step";
 export * from "./house-framing";
+export { foundationPlanKey } from "./plan-keys";
+export {
+  STRUCTURAL_PART_VISUALS, STRUCTURAL_VISUAL_ASSETS, STRUCTURAL_VISUAL_PART_TYPES, STRUCTURAL_VISUAL_PIECES, structuralPartTypeId, structuralVisualId,
+} from "./visual-assets";
+export { comparedOn, type CatalogSource, type CatalogVerification } from "./catalog-source";
+export { planStructuralSheetSet, STRUCTURAL_SHEET_LIMITS, STRUCTURAL_SHEET_MATERIALS, type StructuralSheetKind, type StructuralSheetMaterial, type StructuralSheetPlanEntry, type StructuralSheetSetInput } from "./sheet-set-order";
+export { structureOnlyCategoryOverrides } from "./structure-only-view";

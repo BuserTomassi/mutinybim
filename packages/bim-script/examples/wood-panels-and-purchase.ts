@@ -9,7 +9,8 @@
  * 2. Lay the panels (structural.woodPanels): wall sheathing on end, starting on
  *    the framing, a floor deck and a roof deck across it. Each panel is cut to
  *    the openings and rakes in the model. Joints with no framing behind them
- *    are given in inches: that is the blocking the wall still needs.
+ *    are given in inches: that is the blocking the wall still needs. A plan
+ *    at fine detail draws every nail where it is counted.
  * 3. State the lumber and the nailing between members, and read one purchase
  *    list (structural.woodPurchase). Each nail is counted where it goes.
  * 4. Add prices. One is a quotation for a stated number of panels.
@@ -21,7 +22,7 @@
  *
  * Run it: `npm run example -- wood-panels-and-purchase`.
  */
-import { building, defineScript, structural, units } from "@permitzip/bim-script";
+import { building, defineScript, documents, structural, units } from "@permitzip/bim-script";
 
 const { ft, in: inch } = units;
 // Away from anything else, so it also runs on a model that already has a building.
@@ -82,6 +83,7 @@ export default defineScript({
       };
     };
     ctx.report("1. Panels", laid());
+    documents.planView(ctx, { name: "WP Floor Panel Nailing", level: l2, discipline: "structure", scale: 24, detailLevel: "fine" });
 
     // 3. Lumber, nails between members, and the list.
     const stockIn = [96, 120, 144, 168, 192, 240];

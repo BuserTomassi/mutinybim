@@ -380,6 +380,95 @@ describe("isSafeSiteImageryUri", () => {
 });
 
 describe("SiteContextRenderer", () => {
+  describe("imagery loading", () => {
+    const site = (uri = "/aerial.png") => makeModelWithSiteContext({
+      imageryDrape: { uri, boundsMm: { minX: 0, minY: 0, maxX: 4000, maxY: 4000 } },
+    });
+
+    function visibleDrapes(renderer: SiteContextRenderer): THREE.Mesh[] {
+      const drapes: THREE.Mesh[] = [];
+      renderer.imageryGroup.traverseVisible(obj => {
+        if (obj instanceof THREE.Mesh) drapes.push(obj);
+      });
+      return drapes;
+    }
+
+    it("keeps the ground clear while imagery is pending and after a load error", () => {
+      let fail: (() => void) | undefined;
+      const renderer = new SiteContextRenderer({
+        textureLoader: (_uri, _load, onError) => { fail = onError; },
+      });
+      renderer.sync(site());
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      expect(fail).toBeDefined();
+      const pending = renderer.imageryGroup.children[0] as THREE.Mesh;
+      let disposals = 0;
+      pending.geometry.addEventListener("dispose", () => { disposals++; });
+      fail!();
+      expect(renderer.imageryGroup.children).toHaveLength(0);
+      renderer.setVisibility({ imagery: false });
+      renderer.setVisibility({ imagery: true });
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      expect(renderer.getVisibility().imagery).toBe(true);
+      renderer.dispose();
+      expect(disposals).toBe(1);
+    });
+
+    it("does not cover the ground when a loader throws", () => {
+      const renderer = new SiteContextRenderer({
+        textureLoader: () => { throw new Error("image unavailable"); },
+      });
+      renderer.sync(site());
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      renderer.dispose();
+    });
+
+    it("reveals a loaded texture without overriding a layer hidden during the request", async () => {
+      const texture = new THREE.Texture();
+      let renders = 0;
+      const renderer = new SiteContextRenderer({
+        textureLoader: (_uri, load) => { queueMicrotask(() => load(texture)); },
+        onNeedsRender: () => { renders++; },
+      });
+      renderer.sync(site());
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      renderer.setVisibility({ imagery: false });
+      await Promise.resolve();
+      expect(renders).toBe(1);
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      renderer.setVisibility({ imagery: true });
+      const drapes = visibleDrapes(renderer);
+      expect(drapes).toHaveLength(1);
+      expect((drapes[0]!.material as THREE.MeshStandardMaterial).map).toBe(texture);
+      renderer.dispose();
+    });
+
+    it("disposes late textures after replacement or teardown without scheduling a render", () => {
+      const loads: Array<(texture: THREE.Texture) => void> = [];
+      let renders = 0;
+      let disposals = 0;
+      const renderer = new SiteContextRenderer({
+        textureLoader: (_uri, load) => { loads.push(load); },
+        onNeedsRender: () => { renders++; },
+      });
+      const finish = (index: number) => {
+        const texture = new THREE.Texture();
+        texture.addEventListener("dispose", () => { disposals++; });
+        loads[index]!(texture);
+      };
+      renderer.sync(site());
+      renderer.sync(site("/new.png"));
+      finish(0);
+      expect(disposals).toBe(1);
+      expect(visibleDrapes(renderer)).toHaveLength(0);
+      renderer.dispose();
+      finish(1);
+      expect(disposals).toBe(2);
+      expect(renders).toBe(0);
+      expect(renderer.imageryGroup.children).toHaveLength(0);
+    });
+  });
+
   it("restores imported context when leaving plan without rebuilding or resetting layer choices", () => {
     const model = makeModelWithSiteContext({
       surroundingMassing: [{

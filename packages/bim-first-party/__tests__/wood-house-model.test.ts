@@ -8,8 +8,8 @@
 import type { BimElement } from "@permitzip/bim-kernel";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { buildSheetBaseScene, DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, elementsOfKind, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, GRAPH_DETERMINATIONS_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
-import { cutBoxesOf, framingSetsByWall, HOUSE_STAGES, lumberOrderOf, lumberOrders, woodDesignRecords, woodHouseStatus, woodTakeoffOf, WOOD_HOUSE_STATUS_SHEET_ID, woodHouseStatusSheet, woodTakeoffSheet } from "@permitzip/bim-pack-structural";
-import { defineScript, runScript, sliceModel, type ScriptContext } from "@permitzip/bim-script";
+import { cutBoxesOf, framingSetsByWall, HOUSE_STAGES, lumberOrderOf, lumberOrders, woodDesignRecords, woodFabricationOf, woodFabrications, woodHouseStatus, woodTakeoffOf, WOOD_HOUSE_STATUS_SHEET_ID, woodHouseStatusSheet, woodTakeoffSheet } from "@permitzip/bim-pack-structural";
+import { defineScript, structural, runScript, sliceModel, type ScriptContext } from "@permitzip/bim-script";
 import example from "../../bim-script/examples/wood-house-status";
 import designExample from "../../bim-script/examples/wood-header-stud-design";
 
@@ -35,7 +35,7 @@ let room: Ran;
 beforeAll(async () => { room = await runOn(empty, example); }, 90_000);
 
 describe("a wood house's status", () => {
-  it("reports a box through a stud without any runs", () => {
+  it("reports a box through a stud without any runs", async () => {
     const m = room.model;
     expect(elementsOfKind(m.elements, "run_segment")).toHaveLength(0);
     const set = setsIn(m)[0]!;
@@ -50,7 +50,19 @@ describe("a wood house's status", () => {
     }, m));
     const status = woodHouseStatus(placed.elements, [set]);
     expect(status.rows.find((r) => r.stage === "services")).toMatchObject({ state: "fail", reasons: [expect.stringContaining("electrical-box")] });
+    const { model } = await run(placed, (ctx) => { structural.woodPieces(ctx, { framing: [set] }); });
+    const list = woodFabricationOf(model.elements, woodFabrications(model.elements)[0]!)!;
+    expect(list.dependsOn).toContain("electrical-box");
+    expect(list.findings).toContainEqual(expect.objectContaining({ code: "service-cuts", severity: "error" }));
+    expect(list.complete).toBe(false);
     expect(status.dependsOn).toContain("electrical-box");
+    const id = woodFabrications(model.elements)[0]!.id;
+    const issue = (ctx: ScriptContext) => structural.issueWoodPieces(ctx, id, { revision: "A", date: "2026-12-26" });
+    await expect(run(model, issue)).rejects.toThrow(/can't be issued yet/);
+    const moved = withUpgradePolicy(() => true, () => executeCommand(model, { type: "move_elements", ids: ["electrical-box"], delta: { x: 10000, y: 0 } } as Command));
+    if (!moved.ok) throw new Error(moved.error.message);
+    const issued = await run(moved.model, issue);
+    expect(woodFabricationOf(issued.model.elements, issued.model.elements[id]!)!.complete).toBe(true);
   });
 
   it("gives every stage a row with a reason, and a stage nobody started is not a pass", () => {
@@ -58,7 +70,7 @@ describe("a wood house's status", () => {
     const s = woodHouseStatus(bare.elements, setsIn(bare));
     expect([...new Set(s.rows.map((r) => r.stage))]).toEqual([...HOUSE_STAGES]);
     for (const r of s.rows) expect(r.reasons.join("").length).toBeGreaterThan(10);
-    for (const stage of ["member_design", "gravity", "lateral", "connections", "anchors", "concealed_spaces", "services", "lumber", "panels", "purchase"]) expect([stage, stateOf(bare, stage)]).toEqual([stage, ["not_started"]]);
+    for (const stage of ["member_design", "gravity", "lateral", "connections", "anchors", "concealed_spaces", "services", "lumber", "panels", "purchase", "fabrication"]) expect([stage, stateOf(bare, stage)]).toEqual([stage, ["not_started"]]);
   });
   it("turns stale when the model leaves the saved framing behind, and says the worst state for the house", () => {
     const framing = stateOf(room.model, "framing");

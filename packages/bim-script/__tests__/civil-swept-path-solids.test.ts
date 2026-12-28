@@ -137,6 +137,56 @@ test("a site wall, a raised walk and a curb on raised paving are each measured f
   expect(raised.errors.map((e) => e.message)).toEqual([expect.stringContaining(`stands 6" above the pavement`)]);
 });
 
+test("a truck over an opening stands on the paving below, including when another slab spans the route", async () => {
+  const on = async (through: boolean) => sweep(await site((ctx) => {
+    paving(ctx, "low", -20, 80, { baseOffset: inch(6) });
+    paving(ctx, "high", -20, 80, { baseOffset: ft(2), holes: [through ? rect(-18, 78, -10, 10) : rect(-18, 78, 10, 16)] });
+    band(ctx, "curb", inch(6), inch(6));
+  }));
+  expect((await on(true)).errors).toEqual([expect.objectContaining({ elementIds: ["curb"], message: expect.stringContaining(`stands 6" above the pavement`) })]);
+  expect((await on(false)).status).toBe("PASS");
+});
+
+test("a 7 ft car meets the raised edges of a 4 ft opening but fits through a 10 ft opening", async () => {
+  const through = async (widthFt: number) => sweep(await site((ctx) => {
+    paving(ctx, "low", -20, 80, { baseOffset: inch(6) });
+    paving(ctx, "high", -20, 80, { baseOffset: ft(2), holes: [rect(-18, 78, -widthFt / 2, widthFt / 2)] });
+  }));
+  expect((await through(4)).errors).toEqual([expect.objectContaining({ elementIds: ["site-slab-high"], message: expect.stringContaining(`stands 18" above the pavement`) })]);
+  expect((await through(10)).status).toBe("PASS");
+});
+
+test("a removed pavement cannot hide a curb on a new path or at completion", async () => {
+  const log = await site((ctx) => { paving(ctx, "old", -20, 80, { baseOffset: ft(2) }); band(ctx, "curb", inch(0), inch(6)); drive(ctx); });
+  const route = { centerlineFt: undefined, featureLineId: "drive" };
+  expect((await sweep(log, route)).status).toBe("PASS");
+  await script(log, { all: true }, (ctx) => building.setPhases(ctx, ["site-slab-old"], { created: "Existing", demolished: "New construction" }));
+  expect((await sweep(log, route)).errors.map((e) => e.elementIds)).toEqual([["curb"]]);
+  expect((await sweep(log)).errors.map((e) => e.elementIds)).toEqual([["curb"]]);
+  await script(log, { all: true }, (ctx) => building.setPhases(ctx, ["drive"], { created: "Existing" }));
+  // The drive spans both phases. Only the new curb stands after demolition.
+  expect((await sweep(log, route)).errors.map((e) => e.elementIds)).toEqual([["curb"]]);
+  // Replacing the old pavement before the new curb opens restores support.
+  await script(log, { all: true }, (ctx) => paving(ctx, "replacement", -20, 80, { baseOffset: ft(2) }));
+  expect((await sweep(log, route)).status).toBe("PASS");
+});
+
+test.each([false, true])("a grading surface removed before the drive cannot hide its curb (selected %s)", async (selected) => {
+  const log = await site((ctx) => { band(ctx, "curb", inch(0), inch(6)); drive(ctx); });
+  const surface = gradingSurfaceRecord(asElementId("gs"), {
+    id: "gs", name: "Temporary grade", role: "proposed", linearUnit: "mm", sourceLinearUnit: "mm",
+    points: [[-40, -40], [100, -40], [100, 40], [-40, 40]].map(([x, y], i) => ({ id: String(i), easting: qty("length", x! * 304.8, "mm"), northing: qty("length", y! * 304.8, "mm"), elevation: qty("length", 300, "mm") })),
+    faces: [{ a: 0, b: 1, c: 2 }, { a: 0, b: 2, c: 3 }],
+  });
+  const route = { centerlineFt: undefined, featureLineId: "drive", ...(selected ? { terrain: { surfaceId: "gs", maxGradePct: 5 } } : {}) };
+  log.head = { ...log.head, elements: { ...log.head.elements, gs: surface } };
+  expect((await sweep(log, route)).status).toBe("PASS");
+  await script(log, { all: true }, (ctx) => building.setPhases(ctx, ["gs"], { created: "Existing", demolished: "New construction" }));
+  expect((await sweep(log, route)).errors.map((e) => e.elementIds)).toContainEqual(["curb"]);
+  await script(log, { all: true }, (ctx) => building.setPhases(ctx, ["drive"], { created: "Existing" }));
+  expect((await sweep(log, route)).errors.map((e) => e.elementIds)).toContainEqual(["curb"]);
+});
+
 test("heights follow a sloped grading surface, not the level", async () => {
   const zMm = (xFt: number) => xFt * 304.8 * 0.05;
   const surface = gradingSurfaceRecord(asElementId("gs"), {

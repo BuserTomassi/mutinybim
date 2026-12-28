@@ -146,3 +146,16 @@ it("blocks a nonfinite quantity in a saved zone before canonicalizing it", () =>
   expect(compareNativeDesignDayRuns({ ...baseline, receipt }, baseline))
     .toMatchObject({ status: "blocked", baseline: { state: "unresolved", reason: expect.stringContaining("zone rows") }, rooms: [] });
 });
+
+it("blocks a nonfinite quantity in the saved input basis before replay", () => {
+  const { receipt } = baseline;
+  const [first, ...rest] = receipt.basis.zones;
+  if (!first) throw new Error("missing basis zone");
+  const floorArea = { ...first.floorArea, value: Number("1e999") };
+  const damaged = { ...receipt.basis, zones: [{ ...first, floorArea }, ...rest] };
+  const candidate = { ...baseline, receipt: { ...receipt, basis: damaged } };
+  expect(compareNativeDesignDayRuns(baseline, candidate)).toMatchObject({
+    status: "blocked", baseline: { state: "artifact_readback" },
+    candidate: { state: "unresolved", reason: expect.stringContaining("basis") }, drift: null, rooms: [],
+  });
+});

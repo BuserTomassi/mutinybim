@@ -379,6 +379,7 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
   let footprintWithinParcel = !!parcel;
 
   for (const slab of floors) {
+    if (inMassingStudy(model.elements, slab)) continue;
     const areaSqFt = measuredAreaSqFt(slab.outline);
     const isGroundSlab = isOnGround(slab);
     const footprint = { elementId: slab.id, name: slab.id, levelId: slab.partition?.level ?? groundLevelId ?? "", outline: slab.outline };
@@ -407,6 +408,7 @@ export function discoverBuildingGeometry(model: Pick<ModelState, "elements">, pa
 
   let padSqFt = 0;
   for (const pad of pads) {
+    if (inMassingStudy(model.elements, pad)) continue;
     if (!isOnGround(pad)) continue;
     const areaSqFt = measuredAreaSqFt(pad.outline);
     if (areaSqFt === null) {
@@ -766,11 +768,23 @@ function formatBearingDistance(from: Vec2, to: Vec2): { readonly bearing: string
   return { bearing: `${ns} ${pad(d)}°${pad(m)}'${pad(s)}" ${ew}`, distanceMm };
 }
 
+// Alternatives overlaid on a separate study lot are checked individually
+// by massing_fit. Do not sum their mutually exclusive floors or apply that
+// lot's setback to the project's buildings. Visibility is irrelevant. A
+// missing or broken link never removes an element from project checks.
+function inMassingStudy(elements: ModelState["elements"], element: Zone | Slab): boolean {
+  const id = element.values?.[SITE_LAYOUT_PARAM.massingStudy];
+  if (typeof id !== "string" || !id) return false;
+  const lot = elements[id];
+  return lot?.kind === "zone" && isZoneOfCivilClass(lot, SITE_LAYOUT_CLASS.parcel) &&
+    lot.values?.[SITE_LAYOUT_PARAM.massingStudy] === lot.id;
+}
+
 export function evaluateSiteStatistics(
   model: Pick<ModelState, "elements">,
   options: SiteStatisticsOptions = {},
 ): SiteStatisticsResult {
-  const zones = [...elementsOfKind(model.elements, "zone")] as Zone[];
+  const zones = ([...elementsOfKind(model.elements, "zone")] as Zone[]).filter(zone => !inMassingStudy(model.elements, zone));
   const parts = [...elementsOfKind(model.elements, "part")] as PartInstance[];
 
   const parcelZones = zones.filter((z) => isZoneOfCivilClass(z, SITE_LAYOUT_CLASS.parcel));

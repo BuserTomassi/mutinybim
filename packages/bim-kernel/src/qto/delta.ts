@@ -86,6 +86,21 @@ function groupWords(group: QtoGroup, n: number): string {
   return label;
 }
 
+/** An amount in words without a sign or a group: "42 ft", "1,250 ft²", "3 ea". US display converts to feet and pounds. */
+export function quantityAmountWords(def: MeasureDef, value: number, display: "us" | "metric" = "us"): string {
+  if (def.kind === "count") return `${rounded(value)} ea`;
+  const us = display === "us" ? US_UNIT[def.kind] : undefined;
+  const from = unitCandidates(def.unit).find((c) => c === def.unit);
+  if (us && from) {
+    try {
+      return `${rounded(convert(value, from, us.unit))} ${us.word}`;
+    } catch (err) {
+      console.error("[qto/delta] a measure's unit doesn't convert for display; shown in its own unit", { key: def.key, unit: def.unit, err });
+    }
+  }
+  return `${rounded(value)} ${METRIC_WORD[def.unit] ?? def.unit}`;
+}
+
 /** "+42 ft of 1-hour wall", "-2 doors", "+1 × TEST-0100"; with `work`, "+42 ft of 1-hour wall to demolish" or "+42 ft of existing 1-hour wall". */
 export function quantityDeltaLabel(def: MeasureDef, group: QtoGroup, delta: number, display: "us" | "metric" = "us", work?: ChangeWork): string {
   const sign = delta > 0 ? "+" : "-";

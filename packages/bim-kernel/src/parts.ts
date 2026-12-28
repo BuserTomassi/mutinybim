@@ -7,7 +7,7 @@ import type { ClassId, ParameterDef } from "./registry/types";
 import type { Discipline, ParamValue, PartInstance, PartTypeElement, Vec2 } from "./types";
 import { dimSchema, PARAM_NAME, type Dim } from "./part-dim";
 import { evaluateFormula, FormulaError, formulaNames, parseFormula, PARTS_FORMULA_INVERSE_TRIG_FEATURE, usesInverseTrig } from "./part-model/formula";
-import { featureMaterials, modelDims, resolvePartModel, supportFeatures } from "./part-model/resolve";
+import { featureBoxes, modelDims, resolvePartModel } from "./part-model/resolve";
 import { apply, boxCorners, modelDims2 } from "./part-model/resolve-2";
 import { GEOMETRY_PART_SKIN_1_FEATURE, GEOMETRY_PART_SKIN_2_FEATURE } from "./part-model/schema-2";
 import { posePreparedPartModel3, preparePartModel3, resolvePartModel3 } from "./part-model/resolve-3";
@@ -486,7 +486,7 @@ export const partSourceSchema = z.discriminatedUnion("kind", [
    */
   z.object({ kind: z.literal("script"), key: z.string().min(1).max(120).optional(), version: z.string().min(1).max(40).optional() }),
   /**
-   * Brought in from a linked IFC model (import/): the entity and type name it was, as a box of its extent, and its
+   * Brought in from a linked IFC model (import/): the source entity and type name, and its
    * effective predefined type when the file says one. Only a checked exact generic import opts into
    * retaining the class on export. Other imports and old files carry provenance alone.
    */
@@ -496,7 +496,8 @@ export const partSourceSchema = z.discriminatedUnion("kind", [
     predefinedType: z.string().min(1).max(80).optional(),
     exportClass: partExportClassSchema.optional(),
     typeName: z.string().min(1).max(200),
-    boundingBoxGeometry: z.literal(true),
+    /** Older IFC imports stored only true. A measured native primitive requires a compatible peer. */
+    boundingBoxGeometry: z.boolean(),
   }),
 ]);
 
@@ -582,6 +583,12 @@ export const partDatumFramesSchema = z.array(z.object({
   yawDeg: z.number().finite().min(-360).max(360),
 }).strict()).max(24).refine(frames => new Set(frames.map(f => f.name)).size === frames.length, "Frame names must be unique within a part type");
 
+/** Older editors only accept IFC types whose source describes a bounding box. */
+export const PARTS_IFC_MEASURED_GEOMETRY_FEATURE = "parts:ifc_measured_geometry_1";
+export function hasMeasuredIfcSource(def: PartTypeDefinition): boolean {
+  return def.source.kind === "ifc" && def.source.boundingBoxGeometry === false;
+}
+
 /** Maximum number of physical connectors on an authored or imported part type, regardless of load capacity. */
 export const PART_CONNECTOR_LIMIT = 96;
 export const LEGACY_PART_CONNECTOR_LIMIT = 24;
@@ -598,6 +605,12 @@ export const PARTS_SUPPORT_SOLIDS_FEATURE = "parts:support_solids_1";
 export const partTypeDefinitionSchema = z.object({
   familyName: z.string().min(1).max(200),
   typeName: z.string().min(1).max(200),
+  /** An opt-in dimension in a generated type label. A custom name always wins. */
+  dimensionLabel: z.object({
+    originalName: z.string().min(1).max(200),
+    parameter: z.string().min(1).max(100),
+    suffix: z.string().max(100),
+  }).optional(),
   /** Optional standard AEC Type Mark shared by every instance of this type (e.g. "SD-1", "RG-1", "F1", "WC-1"). */
   typeMark: z.string().trim().max(48).optional(),
   category: z.enum(PART_CATEGORIES),
@@ -788,6 +801,9 @@ function supportIssues(def: PartTypeDefinition): PartIssue[] {
 /** Everything wrong with a type definition, beyond its JSON shape. Empty when it is usable. */
 /** Why a part type can't be saved, in plain words; lengths in `units` (the model's, `unitSystemOf`), feet and inches without one. */
 export function partTypeIssues(def: PartTypeDefinition, units?: UnitSystem): PartIssue[] {
+  // Typed callers can save or place a type without passing through the wire schema.
+  if (def.geometry.length > PART_GEOMETRY_LIMIT)
+    return [{ field: "geometry", message: `Use at most ${PART_GEOMETRY_LIMIT} simple solids in a part type.` }];
   const issues: PartIssue[] = [];
   const all = [...def.typeParams, ...def.instanceParams];
   const names = new Set<string>();
@@ -840,13 +856,14 @@ export function partTypeIssues(def: PartTypeDefinition, units?: UnitSystem): Par
   if (!def.model && def.geometry.length === 0) issues.push({ field: "geometry", message: "The part has no shape: add geometry or a model" });
   if (!def.model && def.symbol.length === 0) issues.push({ field: "symbol", message: "The part has no plan symbol" });
   if (def.model?.planDisplay === "symbol" && def.symbol.length === 0 && !(isSolidProgramModel(def.model) && def.model.symbols.some((s) => s.view === "plan"))) issues.push({ field: "symbol", message: "Plans show only the symbol, but the part has no symbol lines" });
-  if (def.model && issues.length === 0) issues.push(...modelIssues(def, units));
+  const poses = def.model && isPartModel3(def.model) ? typePoses(def, def.model, units) : null;
+  if (def.model && issues.length === 0) issues.push(...modelIssues(def, units, poses));
   issues.push(...supportIssues(def));
   issues.push(...clearanceZoneIssues(def.clearances));
   issues.push(...partPositionIssues(def.positions));
   issues.push(...positionMotionIssues(def, issues.length === 0, units));
-  issues.push(...interactionIssues(def, issues.length === 0, units));
-  issues.push(...partBehaviorIssues(def, behaviorSubject(def, issues.length === 0, units)));
+  issues.push(...interactionIssues(def, issues.length === 0 ? poses : null));
+  issues.push(...partBehaviorIssues(def, behaviorSubject(def, issues.length === 0, units, poses)));
   for (const f of def.tagFields) {
     if (f !== "mark" && f !== "type_mark" && f !== "type_name" && !names.has(f)) issues.push({ field: f, message: `Tag field ${f} is not a parameter` });
   }
@@ -964,15 +981,14 @@ function positionMotionIssues(def: PartTypeDefinition, pose: boolean, units: Uni
 /**
  * What a type's interactions say about its parameters and bodies. Each state
  * must be one a placed part can stand in and reach by its joints alone, so
- * using a part in a walk never redraws its solid. With `pose` (the type has
+ * using a part in a walk never redraws its solid. With `poses` (the type has
  * no other issue) the part is also posed at each state.
  */
-function interactionIssues(def: PartTypeDefinition, pose: boolean, units: UnitSystem | undefined): PartIssue[] {
+function interactionIssues(def: PartTypeDefinition, poses: TypePoses | null): PartIssue[] {
   const issues: PartIssue[] = [];
   if (!def.interactions) return issues;
   const model = def.model && isPartModel3(def.model) ? def.model : null;
   const bodies = new Set(model ? [GROUND_BODY, ...model.bodies.map((b) => b.id)] : []);
-  const problem = model && pose ? poseProblem(def, model, units) : null;
   const seen = new Set<string>();
   const moved = new Set(def.interactions.flatMap((i) => i.moves ?? []));
   for (const i of def.interactions) {
@@ -1013,44 +1029,49 @@ function interactionIssues(def: PartTypeDefinition, pose: boolean, units: UnitSy
       continue;
     }
     for (const s of i.states ?? []) {
-      issues.push(...jointPoseIssues(def, s.values, `${at}.states`, `${i.name}, ${s.name}`, problem));
+      issues.push(...jointPoseIssues(def, s.values, `${at}.states`, `${i.name}, ${s.name}`, poses));
     }
   }
   return issues;
 }
 
-/** Why the part can't stand at values that only move its joints, asked again and again: its solids are read once, on the first. */
-function poseProblem(def: PartTypeDefinition, model: PartModel3, units: UnitSystem | undefined): (values: Readonly<Record<string, ParamValue>>) => string | undefined {
+/** Scoped to one validation of one definition. Default solids can be posed at every
+ * joint setting, while explicit size rows and shape-changing positions get their own solve. */
+function typePoses(def: PartTypeDefinition, model: PartModel3, units: UnitSystem | undefined) {
   let prepared: ReturnType<typeof preparePartModel3> | undefined;
-  return (values) => {
-    prepared ??= preparePartModel3(model, (d) => resolveDim(def, {}, d), { units });
-    return posePreparedPartModel3(prepared, (d) => resolveDim(def, values, d), { units }, false).issues[0]?.message;
+  let initial: ReturnType<typeof posePreparedPartModel3> | undefined;
+  const defaults = (d: Dim) => resolveDim(def, {}, d);
+  const solids = () => prepared ??= preparePartModel3(model, defaults, { units });
+  return {
+    atRest: () => initial ??= posePreparedPartModel3(solids(), defaults, { units }),
+    problem: (values: Readonly<Record<string, ParamValue>>) =>
+      posePreparedPartModel3(solids(), (d) => resolveDim(def, values, d), { units }, false).issues[0]?.message,
   };
 }
+type TypePoses = ReturnType<typeof typePoses>;
 
-/** Whether a placed part can stand at these values, and get there by its joints alone. `at` says which pose this is; `problem` is null when the type has other issues to fix first. */
-function jointPoseIssues(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>, field: string, at: string, problem: ReturnType<typeof poseProblem> | null): PartIssue[] {
+/** Whether a placed part can stand at these values, and get there by its joints alone. `at` says which pose this is; `poses` is null when the type has other issues to fix first. */
+function jointPoseIssues(def: PartTypeDefinition, values: Readonly<Record<string, ParamValue>>, field: string, at: string, poses: TypePoses | null): PartIssue[] {
   const named = Object.keys(values);
   const redraws = named.find((name) => modelShapeParams(def).has(name));
   if (redraws !== undefined) return [{ field, message: `${at}: ${redraws} changes a body's drawn shape rather than only moving its joints; a state sets joint parameters` }];
   const bad = instanceValueIssues(def, values).filter((issue) => named.includes(issue.field));
   if (bad.length > 0) return bad.map((issue) => ({ field, message: `${at}: ${issue.message}` }));
-  const why = problem?.(values);
+  const why = poses?.problem(values);
   return why ? [{ field, message: `${at}: the part can't be put there: ${why}` }] : [];
 }
 
-/** The part type as its behaviours' checks ask about it. `pose` as for `interactionIssues`. */
-function behaviorSubject(def: PartTypeDefinition, pose: boolean, units: UnitSystem | undefined): PartBehaviorSubject {
+/** The part type as its behaviours' checks ask about it. Skip geometry if the definition already has issues. */
+function behaviorSubject(def: PartTypeDefinition, pose: boolean, units: UnitSystem | undefined, poses: TypePoses | null): PartBehaviorSubject {
   const model = def.model && isPartModel3(def.model) ? def.model : null;
-  const problem = model && pose ? poseProblem(def, model, units) : null;
   return {
     definition: def,
     moves: model !== null,
     redraws: (param) => modelShapeParams(def).has(param),
-    standsAt: (values, field, what) => jointPoseIssues(def, values, field, what, problem),
+    standsAt: (values, field, what) => jointPoseIssues(def, values, field, what, pose ? poses : null),
     spanMm: () => {
       if (!pose || !def.model) return null;
-      const bounds = resolvePartModel(def.model, (d) => resolveDim(def, {}, d), { units }).featureBounds;
+      const bounds = (poses?.atRest() ?? resolvePartModel(def.model, (d) => resolveDim(def, {}, d), { units })).featureBounds;
       return Math.max(0, ...[0, 1, 2].map((k) => Math.max(...bounds.map((b) => b.max[k] ?? 0)) - Math.min(...bounds.map((b) => b.min[k] ?? 0))));
     },
     length: (mm) => lengthText(mm, units),
@@ -1462,7 +1483,7 @@ function formulaCycle(def: PartTypeDefinition, start: string): string[] | null {
  * values when the table is empty): sketches solve, profiles close, features
  * have depth, formulas evaluate.
  */
-function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined): PartIssue[] {
+function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined, poses: TypePoses | null): PartIssue[] {
   const model = def.model;
   if (!model) return [];
   const issues: PartIssue[] = [];
@@ -1488,7 +1509,7 @@ function modelIssues(def: PartTypeDefinition, units: UnitSystem | undefined): Pa
     }
     if (!rowOk) continue;
     const sized: PartTypeDefinition = { ...def, typeValues: { ...def.typeValues, ...row.values } };
-    const resolved = resolvePartModel(model, (d) => resolveDim(sized, {}, d), { units });
+    const resolved = poses && !model.types.length ? poses.atRest() : resolvePartModel(model, (d) => resolveDim(sized, {}, d), { units });
     for (const issue of resolved.issues) issues.push({ field: issue.field, message: `${label}${issue.message}` });
   }
   return issues;
@@ -1728,18 +1749,7 @@ function modelBoxes(def: PartTypeDefinition, model: NonNullable<PartTypeDefiniti
   const key = JSON.stringify([own, fileShapeKeys(held.files, "fine")]);
   const hit = held.boxes.get(key);
   if (hit) return hit;
-  const { forId } = featureMaterials(model);
-  const supports = supportFeatures(model);
-  const boxes = resolvePartModel(model, (d) => resolveDim(def, values, d)).featureBounds.map((b): ResolvedPrimitive => {
-    const material = forId(b.id);
-    return {
-      kind: "box",
-      center: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2],
-      size: [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]],
-      ...(material ? { material } : {}),
-      ...(supports.has(b.id) ? { support: true as const } : {}),
-    };
-  });
+  const boxes = featureBoxes(model, resolvePartModel(model, (d) => resolveDim(def, values, d)));
   if (held.boxes.size >= BOXES_KEPT_PER_TYPE) held.boxes.clear();
   held.boxes.set(key, boxes);
   return boxes;
@@ -2178,6 +2188,7 @@ export function storedFormulas(def: PartTypeDefinition): string[] {
  */
 export function partTypeProtocolFeatures(def: PartTypeDefinition): string[] {
   const out: string[] = [];
+  if (hasMeasuredIfcSource(def)) out.push(PARTS_IFC_MEASURED_GEOMETRY_FEATURE);
   if (def.connectors.length > LEGACY_PART_CONNECTOR_LIMIT) out.push(PARTS_EXTENDED_CONNECTORS_FEATURE);
   if (def.geometry.length > LEGACY_PART_GEOMETRY_LIMIT) out.push(PARTS_EXTENDED_GEOMETRY_FEATURE);
   if (marksSupports(def)) out.push(PARTS_SUPPORT_SOLIDS_FEATURE);

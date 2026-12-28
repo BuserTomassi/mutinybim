@@ -613,7 +613,7 @@ export interface VisualFiles {
 
 /**
  * Asynchronous glTF / GLB visual asset loader with an LRU scene cache (bounded
- * to 48 entries with full GPU geometry, material, and texture disposal) and
+ * to 48 entries beside those being drawn, with full GPU geometry, material, and texture disposal) and
  * seamless element picking metadata stamping.
  */
 export class VisualAssetManager {
@@ -623,6 +623,9 @@ export class VisualAssetManager {
   private readonly cache = new Map<string, THREE.Group>();
   /** Both by where the file comes from (`lookSource`). */
   private readonly inflight = new Map<string, Promise<THREE.Group | "failed" | null>>();
+  /** What stands on each file. A drawn file is not dropped: disposing it would only send it to the card again, and nothing would free it after that. */
+  private readonly holders = new Map<string, Set<THREE.Group>>();
+  private trimPending = false;
   private readonly maxEntries: number;
   private disposed = false;
   /** Kept files are read one at a time: each may be 15 MB, and a server gives one person only so many at once. */
@@ -710,19 +713,44 @@ export class VisualAssetManager {
 
     if (!this.mayLoad(asset)) return holder;
 
-    const cached = this.getCached(lookSource(asset, this.files));
-    if (cached) {
-      attachClonedAsset(holder, cached, elementId, asset, overrideMaterial, finishById);
-      onLoaded?.();
-      return holder;
-    }
-
-    void this.load(asset).then((scene) => {
-      if (this.disposed || !scene || holder.parent === null) return;
-      attachClonedAsset(holder, scene, elementId, asset, overrideMaterial, finishById);
-      onLoaded?.();
+    let source = lookSource(asset, this.files);
+    let attached: THREE.Group | null = null;
+    let draw = 0;
+    const use = (key: string): void => {
+      if (source !== key) this.release(source, holder);
+      source = key;
+      const standing = this.holders.get(source) ?? new Set<THREE.Group>();
+      standing.add(holder);
+      this.holders.set(source, standing);
+    };
+    const add = (): void => {
+      if (this.disposed) return;
+      const current = ++draw;
+      use(lookSource(asset, this.files));
+      const show = (scene: THREE.Group | null): void => {
+        if (this.disposed || current !== draw || !scene || scene === attached) return;
+        holder.clear();
+        attachClonedAsset(holder, scene, elementId, asset, overrideMaterial, finishById);
+        attached = scene;
+        onLoaded?.();
+      };
+      const cached = this.getCached(source);
+      if (cached) show(cached);
+      else {
+        // A holder may be put back after its prototype has been evicted.
+        if (attached) holder.clear();
+        attached = null;
+        void this.load(asset, (key) => {
+          if (!this.disposed && current === draw) use(key);
+        }).then(show);
+      }
+    };
+    holder.addEventListener("removed", () => {
+      draw++;
+      this.release(source, holder);
     });
-
+    holder.addEventListener("added", add);
+    add();
     return holder;
   }
 
@@ -753,6 +781,7 @@ export class VisualAssetManager {
   dispose(): void {
     this.disposed = true;
     this.inflight.clear();
+    this.holders.clear();
     for (const scene of this.cache.values()) {
       disposeSceneResources(scene);
     }
@@ -784,23 +813,40 @@ export class VisualAssetManager {
     this.cache.delete(uri);
     this.cache.set(uri, scene);
 
-    while (this.cache.size > this.maxEntries) {
-      const oldest = this.cache.keys().next();
-      if (oldest.done) break;
-      const evicted = this.cache.get(oldest.value);
-      this.cache.delete(oldest.value);
-      if (evicted) disposeSceneResources(evicted);
+    this.trim(uri);
+  }
+
+  private release(source: string, holder: THREE.Group): void {
+    const standing = this.holders.get(source);
+    standing?.delete(holder);
+    if (standing?.size === 0) this.holders.delete(source);
+    if (this.trimPending || this.cache.size <= this.maxEntries) return;
+    // A redraw removes the old holders before mounting the new ones, which may all be cache hits.
+    this.trimPending = true;
+    queueMicrotask(() => {
+      this.trimPending = false;
+      this.trim();
+    });
+  }
+
+  private trim(keep?: string): void {
+    for (const [oldest, evicted] of this.cache) {
+      if (this.cache.size <= this.maxEntries) break;
+      if (oldest === keep || this.holders.has(oldest)) continue;
+      this.cache.delete(oldest);
+      disposeSceneResources(evicted);
     }
   }
 
   /** The model's copy, or else what is at the address, for whoever may open it there. Null when neither can be had. */
-  private async load(asset: PartVisualAsset): Promise<THREE.Group | null> {
+  private async load(asset: PartVisualAsset, use?: (source: string) => void): Promise<THREE.Group | null> {
     const digest = keptDigest(asset, this.files);
     const kept = digest === null ? null : await this.once(digest, async () => {
       const file = await this.keptFile(digest);
       return file && this.parsed(file);
     });
     // A copy that is there and can't be drawn is no reason to ask an address.
+    if (kept === null && digest !== null) use?.(asset.uri);
     const scene = kept ?? (this.disposed ? null : await this.once(asset.uri, () => this.fromAddress(asset.uri)));
     return this.disposed || scene === "failed" ? null : scene;
   }

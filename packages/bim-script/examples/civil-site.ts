@@ -257,7 +257,7 @@ export default defineScript({
       material: "civil.pvc_sdr26",
       pipeRole: "lateral",
     });
-    const siteUtilities = civil.siteUtilities(ctx);
+    const siteUtilities = civil.siteUtilities(ctx, { surfaceId: proposedId, sewerCover: ft(4) });
     const landXmlExport = civil.exportLandXml(ctx, { linearUnit: "foot", includeSurfaces: true });
 
     ctx.report("Civil engineering summary", {

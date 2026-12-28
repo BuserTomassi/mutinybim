@@ -26,13 +26,13 @@ export function linkedFacesUsable(xyz: readonly number[]): boolean {
 }
 
 /**
- * Highest face at the placement point in world mm. Same projected triangle
+ * Lowest and highest faces at the placement point in world mm. Same projected triangle
  * test as linked point samples. Never assume a height for a vertical face,
  * an invalid occurrence, or a point outside the measured surface.
  */
-export function linkedTopAt(xyz: readonly number[], x: number, y: number): number | undefined {
+export function linkedSpanAt(xyz: readonly number[], x: number, y: number): { bottom: number; top: number } | undefined {
   if (!linkedFacesUsable(xyz)) return undefined;
-  let top: number | undefined;
+  let bottom = Infinity, top = -Infinity;
   for (let i = 0; i < xyz.length; i += 9) {
     const ax = xyz[i], ay = xyz[i + 1];
     const x1 = xyz[i + 3], y1 = xyz[i + 4];
@@ -48,9 +48,14 @@ export function linkedTopAt(xyz: readonly number[], x: number, y: number): numbe
     const az = xyz[i + 2], z1 = xyz[i + 5], z2 = xyz[i + 8];
     if (az === undefined || z1 === undefined || z2 === undefined) return undefined;
     const z = az + u * (z1 - az) + v * (z2 - az);
-    if (top === undefined || z > top) top = z;
+    bottom = Math.min(bottom, z);
+    top = Math.max(top, z);
   }
-  return top;
+  return top === -Infinity ? undefined : { bottom, top };
+}
+
+export function linkedTopAt(xyz: readonly number[], x: number, y: number): number | undefined {
+  return linkedSpanAt(xyz, x, y)?.top;
 }
 
 export interface LinkedRoofFace {

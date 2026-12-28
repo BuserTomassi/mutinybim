@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
   bearingStrength, lineOfColumns, plainDepth, plainMoment, plainPunching, plainShear, punchingStrength, punchingStress,
-  rigidPressure, rigidPressureTwoWay, settlement, stripOnSprings,
+  rigidPressure, rigidPressureLifted, rigidPressureTwoWay, settlement, stripOnSprings,
 } from "../src/foundation-layout/footing-engine";
 import { combinations, type FootingCase } from "../src/foundation-layout/load-cases";
 
@@ -48,6 +48,15 @@ describe("soil pressure under a rigid footing", () => {
     expect(lifted.max).toBeGreaterThan(1000 * (1 + 10 / 6));
     expect(lifted.contact).toBeLessThan(1);
     expect(rigidPressureTwoWay(30_000, 45_000, 0, 6, 4)!.contact).toBeCloseTo(0.75, 9);
+  });
+  it("finds the pressure under a footing lifted at a corner", () => {
+    // The load 1 ft from two sides of a 6 ft square: it presses a 4 ft by 4 ft triangle, a pyramid of pressure.
+    const p = rigidPressureLifted(16_000, 32_000, 32_000, 6, 6)!;
+    expect(p.max).toBeCloseTo((6 * 16_000) / 16, 0);
+    expect(p.contact).toBeCloseTo(8 / 36, 4);
+    expect(rigidPressureLifted(16_000, 48_100, 1000, 6, 6)!.stands).toBe(false);
+    // One way only, it agrees with the simple form.
+    expect(rigidPressureLifted(30_000, 45_000, 1e-3, 6, 4)!.max).toBeCloseTo(rigidPressureLifted(30_000, 45_000, 0, 6, 4)!.max, 0);
   });
 });
 

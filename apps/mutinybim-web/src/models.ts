@@ -24,12 +24,13 @@ import path from "node:path";
 import type { Db } from "./db";
 import { HostedMerges, type BranchChecks, type MergeRecords } from "./hosted-merges";
 import { ModelFileBytes, writeParts } from "./model-file-bytes";
+import { largeModelFile, type LargeModelFile } from "./model-file-size";
 import { FILE_FORMAT, isModelFile, isModelState, readModelFile, type ModelFile } from "./model-file-read";
 import { fileStamp, ModelRecords, sameStamp, summarize, type ModelSummary, type SummaryOfFile } from "./model-summary";
 import { inMiB, ModelsBusy, OPEN_MODEL_LIMITS, type OpenModelLimits } from "./open-models";
 import { adoptStarterTemplate } from "./starter-template";
 import { SummaryReader } from "./summary-reader";
-import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, timedWork, type ModelState } from "@permitzip/bim-kernel";
+import { canonicalJson, DEFAULT_SETTINGS, executeCommand, parseBranchModelId, timedWork, type ModelState, type SavedVersion } from "@permitzip/bim-kernel";
 import { lineageChain, lineageModelId, lineageRole, mergeTarget, type Lineage } from "@permitzip/bim-kernel/lineages";
 import { FIRST_PARTY_ADDONS } from "@permitzip/bim-first-party";
 import { copyOfShowcase, prepareShowcaseCopies, SHOWCASE_OUTLINE, starterOutlineOf, type StarterOutline } from "@permitzip/bim-first-party/seed";
@@ -57,8 +58,8 @@ const sampleModel = (modelId: string): ModelState => copyOfShowcase(modelId);
  * drawing My models never builds the campus inside a request.
  */
 const STARTERS = {
-  blank: { label: "A blank model", build: blankModel, outline: () => starterOutlineOf(blankModel("starter-preview-blank")) },
-  sample: { label: "The sample building showcase", build: sampleModel, outline: () => SHOWCASE_OUTLINE },
+  blank: { label: "Blank", build: blankModel, outline: () => starterOutlineOf(blankModel("starter-preview-blank")) },
+  sample: { label: "Sample building", build: sampleModel, outline: () => SHOWCASE_OUTLINE },
 } as const;
 
 export type StarterKind = keyof typeof STARTERS;
@@ -360,6 +361,11 @@ export class ModelStore {
   /** Where a model's last save is, and Main in it, for a process that reads it apart from the server. */
   savedFile(modelId: string): SavedModelFile {
     return { file: this.file(modelId), inside: ["host", "main", "head"] };
+  }
+
+  /** What to tell the owner of a model whose saved file has grown large. Null while it hasn't. */
+  largeFile(modelId: string): Promise<LargeModelFile | null> {
+    return largeModelFile(this.savedFile(modelId));
   }
 
   /** Writes a new model's first snapshot. */
@@ -778,6 +784,11 @@ export class ModelStore {
   async changesSinceOn(baseModelId: string, modelId: string, revision: number) {
     const served = await (await this.host(baseModelId)).open(modelId);
     return served ? served.store.changesSince(revision) : null;
+  }
+
+  /** Main's saved versions, for checking a person's private review marker names one of them. */
+  async savedVersions(modelId: string): Promise<readonly SavedVersion[]> {
+    return (await this.host(modelId)).registry.versions(modelId);
   }
 
   /** Main, its branches and saved versions for one model, opened if it isn't already. */

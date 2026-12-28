@@ -18,7 +18,7 @@ import { SECTION_OUTLINE_IDS } from "../src/seed/showcase-section-outlines";
 import { HSS_TUBE_IDS } from "../src/seed/showcase-hss-tubes";
 import { SHELL_CROSSINGS_IDS } from "../src/seed/showcase-shell-crossings";
 import { STUD_SPACE_IDS } from "../src/seed/showcase-stud-space";
-import { POST_ON_BEAM_CALC_BLOCK, POST_ON_BEAM_FOOTING_MARKS, POST_ON_BEAM_IDS, POST_ON_BEAM_SCHEDULE, POST_ON_BEAM_SHEET } from "../src/seed/showcase-post-on-beam";
+import { POST_ON_BEAM_CALC_BLOCK, POST_ON_BEAM_IDS, POST_ON_BEAM_SCHEDULE, POST_ON_BEAM_SHEET } from "../src/seed/showcase-post-on-beam";
 
 const model: ModelState = createShowcaseDemoModel("showcase-s508");
 const options = { config: DEFAULT_LINT_CONFIG, onlyRules: ["struct.footing_unsupported", "struct.column_on_beam"] };
@@ -93,13 +93,13 @@ it("schedules each timber beam's own size and leaves its uncalculated forces bla
   }
 });
 
-it("draws and tags the frame on S-508 with no crowded label, and stays off S-101's footing schedule", () => {
+it("draws and tags the frame on S-508 with no crowded label", () => {
   const page = sceneToSvg(buildSheetSceneFor(model, POST_ON_BEAM_SHEET, { projectName: "Showcase" }));
   for (const text of ["TP-5", "TP-9", "TB-1", "SECTION ALONG TB-1 UNDER TP-9", "TB-1 WOOD BEAM CHECK, TP-9 AT MID-SPAN", "TIMBER BEAM SCHEDULE"]) expect(page).toContain(text);
   // With the beam schedule to its right the wood beam block is squeezed until its words break. Here each result prints whole.
   expect(page.match(/>WITHIN</g)).toHaveLength(6);
   expect(sheetProof(model, POST_ON_BEAM_SHEET, { projectName: "Showcase" }).findings).toEqual([]);
   const campus = sceneToSvg(buildSheetSceneFor(model, "sheet-s101", { projectName: "Showcase" }));
-  expect(campus).toContain("FOOTING AND PILE CAP SCHEDULE");
-  for (const mark of POST_ON_BEAM_FOOTING_MARKS) expect(campus).not.toContain(`>${mark}<`);
+  expect(campus).toContain("PAD FOOTING SCHEDULE");
+  // The foundation type schedule covers every footing the model draws, a study's too, so no mark is kept off it.
 });

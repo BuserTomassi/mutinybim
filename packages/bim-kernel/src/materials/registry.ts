@@ -189,6 +189,14 @@ export function assignedMaterialId(elements: Elements, el: BimElement): string |
   return typeof id === "string" ? id : null;
 }
 
+/** The stated material for construction readers. A plain imported colour
+ * only controls appearance. Preserve unresolved IDs so a missing assignment
+ * cannot silently fall back to a guessed material or an inherited type. */
+export function constructionMaterialId(elements: Elements, el: BimElement): string | null {
+  const id = assignedMaterialId(elements, el);
+  return id && materialIn(elements, id)?.displayColorOnly ? null : id;
+}
+
 /** More fittings than this joined one straight to the next, with no run between them, is not a real joint: they keep their own look. */
 const MAX_JOINED_FITTINGS = 32;
 

@@ -9,6 +9,7 @@ import { lumberOf } from "../wood-framing/wall-framing-members";
 import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
 import { isRoofFraming } from "../wood-roof/roof-framing-settings";
+import { stickLengths } from "../wood-fabrication/set-cuts";
 import { isLumberOrder, lumberOrders, lumberStockKey, readLumberOrderSettings, type LumberOrderSettings } from "./lumber-order-settings";
 
 /**
@@ -62,7 +63,7 @@ export interface LumberOrderRead {
   readonly dependsOn: readonly string[];
 }
 
-export const LUMBER_ORDER_NOT_COVERED = "Prices, delivery, offcuts already on site, how many of a length the yard has, sheathing, trusses, steel studs and fasteners. Cuts are square: two bevelled ends are never nested. Lumber is taken as long as it is sold, with no trimming of its ends.";
+export const LUMBER_ORDER_NOT_COVERED = "Prices, delivery, offcuts already on site, how many of a length the yard has, sheathing, trusses, steel studs and fasteners. Each piece is ordered at the square-ended length that holds its plumb and angled cuts: two bevelled ends are never nested. Lumber is taken as long as it is sold, with no trimming of its ends.";
 
 const cache = new WeakMap<Elements, Map<string, LumberOrderRead>>();
 export function lumberOrderOf(elements: Elements, el: BimElement, units: UnitSystem = "imperial", only?: ReadonlySet<string>): LumberOrderRead | null {
@@ -96,8 +97,10 @@ interface Source { readonly members: readonly OrderPiece[]; readonly dependsOn: 
 function sourceOf(elements: Elements, id: string, units: UnitSystem): Source | null {
   const el = elements[id];
   if (!el) return null;
+  // A sloped or angled end takes more stick than the member's own length.
+  const sticks = stickLengths(elements, id, units);
   const of = (r: { members: readonly { key: string; role: string; size: string; lengthMm: number }[]; dependsOn: readonly string[]; findings: readonly { severity: string }[]; duplicateOf: string | null; stale: boolean } | null, trusses = 0): Source | null =>
-    r && { members: r.members.map((m) => ({ set: id, member: m.key, role: m.role, size: m.size, lengthMm: Math.round(m.lengthMm / STEP) * STEP })), dependsOn: r.dependsOn, errors: r.findings.some((f) => f.severity === "error"), duplicateOf: r.duplicateOf, stale: r.stale, trusses };
+    r && { members: r.members.map((m) => ({ set: id, member: m.key, role: m.role, size: m.size, lengthMm: Math.round((sticks.get(m.key) ?? m.lengthMm) / STEP) * STEP })), dependsOn: r.dependsOn, errors: r.findings.some((f) => f.severity === "error"), duplicateOf: r.duplicateOf, stale: r.stale, trusses };
   if (isWallFraming(el)) return of(wallFramingOf(elements, el, units));
   if (isFloorFraming(el)) return of(floorFramingOf(elements, el, units));
   if (isRoofFraming(el)) { const r = roofFramingOf(elements, el, units); return of(r, r?.trusses.length); }

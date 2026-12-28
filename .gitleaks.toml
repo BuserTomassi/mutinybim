@@ -13,6 +13,8 @@ regexes = [
   '''^[a-z]+(_[a-z0-9]+)*_(yd3|m3|ft3|ft2|m2)$''',
   # Photometric egress calc output field names (90-minute end-of-discharge metrics, not API keys).
   '''^end_90min_(avg_fc|min_fc|max_min_ratio)$''',
+  # M-720 IFC rejection fixture uses this sourceKey to group inconsistent flex imports.
+  '''^m720-contradicted$''',
   # Synthetic schedule cell keys in the library conformance test.
   '''^P\d{4}\.Demand$''',
   # The script-runner conformance test plants this value to prove it never leaks.

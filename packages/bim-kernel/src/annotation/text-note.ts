@@ -4,7 +4,7 @@ import type { DrawingItem } from "../documents";
 import type { Primitive } from "../drawing/sheet";
 import type { Vec2 } from "../types";
 import { DEFAULT_NOTE_SIZE_MM, NOTE_LIMITS, paragraphsFromPlain, quantityLabelText, type NoteLeader, type NoteParagraph, type RichTextNote } from "./rich-text";
-import { layoutNote, pieceCharX, type NoteLayout } from "./text-layout";
+import { layoutNote, pieceCharX, printedPiece, type NoteLayout } from "./text-layout";
 import { leaderPrimitives, leaderPrims } from "./annotations";
 
 /**
@@ -316,7 +316,8 @@ export function textBlockToSvg(block: TextBlock, attrs = ""): string {
     if (r) parts.push(`<rect x="${n(r.x)}" y="${n(r.y)}" width="${n(r.width)}" height="${n(r.height)}" fill="#fff" stroke="none"/>`);
   }
   for (const line of block.layout.lines) {
-    for (const p of line.pieces) {
+    for (const piece of line.pieces) {
+      const p = printedPiece(piece);
       if (p.text.trim().length === 0) continue;
       const xs = pieceCharX(p).map(n).join(" ");
       parts.push(`<text x="${xs}" y="${n(p.baseline)}" font-size="${n(p.em)}"${FACE_ATTRS[p.face] ?? ""}${p.color ? ` fill="${p.color}"` : ""}>${esc(p.text.replace(/ /g, "\u00a0"))}</text>`);

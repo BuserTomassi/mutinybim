@@ -521,6 +521,11 @@ describe("branch to branch through the core MCP tools (#1339)", () => {
 
     // Follow-up merge preview is up_to_date (omitted changes do not return).
     const next = await call("bim_run_script", { model_id, script: { source: script('branches.mergeInto(ctx, { target: "Unified 6" });') } });
-    expect(next).toMatchObject({ status: "has_issues", merge_into: { status: "up_to_date" } });
+    expect(next).toMatchObject({
+      status: "has_issues", merge_into: { status: "up_to_date" },
+      message: expect.stringContaining("The branches can still differ."),
+      nothing_changed: true,
+    });
+    expect(next).not.toHaveProperty("apply_with");
   }, 240_000);
 });

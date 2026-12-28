@@ -32,7 +32,7 @@ import {
   HttpThermalSolver,
   compileModelToEpJson,
   extractThermalEnvelopeAndAssumptions,
-  validateCompiledEpJson,
+  preflightEpJson,
 } from "@permitzip/bim-pack-thermal";
 import { previewPart } from "@permitzip/bim-script-runner";
 import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
@@ -48,7 +48,7 @@ import { approveAuthorize, checkAuthorize, errorRedirect, verifyAccessToken, typ
 import { createAssistantTools, type AttachModel, type ModelEndpoint } from "./assistant-tools";
 import type { OAuthProviderConfig, WebConfig } from "./config";
 import { DEFAULT_RUNNER_DIR, localScripts, ScriptSandbox, scriptMachineIssue, scriptMachineScripts, scriptsOff, sealedScripts, type HostedScripts } from "./script-sandbox";
-import { isColorScheme, openDb, type Db, type ModelAccess, type ModelRow, type ShareRole, type UserRow } from "./db";
+import { isColorScheme, isMainReviewMarker, openDb, type Db, type ModelAccess, type ModelRow, type ShareRole, type UserRow } from "./db";
 import { withoutInternalNotesOnWire } from "./internal-note-wire";
 import { NotePublication } from "./note-publication";
 import { openSupabaseStore } from "./db-supabase";
@@ -75,7 +75,9 @@ import { readReviewFeedback, requestedPlanReview } from "./approval-feedback";
 import { earlyAccessPage, invitationStatus, readChoice, type EarlyAccessProvider } from "./early-access";
 import { approvalPlanMode } from "./approval-plan-view";
 import { approvalPlanEvidence, approvalStanding, outdatedWords, type ApprovalPlanEvidence, type ApprovalStanding } from "./approval-plan";
-import { hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, modelsPage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedModelsView, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
+import type { LargeModelFile } from "./model-file-size";
+import { hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
+import { modelsPage, type LinkedModelsView } from "./my-models";
 import { confirmMail, EMAIL_SHAPE, invitationMail, resetMail, smtpMailer, type Mailer } from "./mailer";
 import { INVITATION_DAYS, normalizeInviteEmail, type InvitationRole } from "./model-invitations";
 import { bindOAuthState, CONFIRM_LINK_HOURS, digest, hashPassword, issueEmailConfirmation, issuePasswordReset, pkcePair, randomToken, verifyPassword } from "./secrets";
@@ -353,16 +355,20 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(await readBody(req));
 }
 
-/** The `scheme` of a small JSON body (the editor's theme toggle), or null. */
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const text = await readBody(req);
   try {
-    const parsed: unknown = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null && "scheme" in parsed ? parsed.scheme : null;
-  } catch (err) {
-    console.error("[mutinybim-web] a JSON body didn't parse", { err });
+    return JSON.parse(text) as unknown;
+  } catch {
+    console.error("[mutinybim-web] a JSON body didn't parse");
     return null;
   }
+}
+
+/** The `scheme` of a small JSON body (the editor's theme toggle), or null. */
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const parsed = await readJsonBody(req);
+  return typeof parsed === "object" && parsed !== null && "scheme" in parsed ? parsed.scheme : null;
 }
 
 /** The path of the page a form was posted from, when it was this app. */
@@ -536,7 +542,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         });
 
   const scripts = new Map<string, Promise<string>>();
-  const bundleClient = (name: "settings" | "uploads"): Promise<string> => {
+  const bundleClient = (name: "my-models" | "settings" | "uploads"): Promise<string> => {
     const script = scripts.get(name) ?? build({ entryPoints: [path.join(APP_DIR, `client/${name}.ts`)], bundle: true, write: false, format: "esm", platform: "browser", target: "es2022", minify: true, logLevel: "silent" })
       .then((r) => r.outputFiles[0]?.text ?? "")
       .catch((err: unknown) => {
@@ -880,7 +886,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     );
   }
 
-  async function modelsView(user: UserRow, flash: Flash | null, status = 200, fresh = false, response?: string | null): Promise<{ status: number; body: string }> {
+  async function modelsView(user: UserRow, flash: Flash | null, status = 200, fresh = false, response?: string | null, start?: string | null): Promise<{ status: number; body: string }> {
     const [own, shared, linked, pending, inbox, invitations, usage, early] = await Promise.all([
       db.modelsOf(user.id), db.sharedWith(user.id), linkedModelsView(user, fresh), db.pendingCreations(user.id), db.transfers.inbox(user.id),
       // Invitations wait for a confirmed address: until then the account may not be the inbox's owner.
@@ -893,7 +899,16 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     if (response === "later" && early?.state === "later") notice = { kind: "ok", text: "We’ll show the invitation again in two weeks. You can join sooner in Settings." };
     if (response === "decline" && early?.state === "declined") notice = { kind: "ok", text: "Invitation dismissed. You can join later in Settings." };
     if (response === "withdraw" && early?.state === "declined") notice = { kind: "ok", text: "You’re off the list. No signup details are on file." };
-    return { status, body: modelsPage(config, user, own, shared, flash ?? notice ?? undefined, linked, pending, inbox, invitations, usage, offer) };
+    const large = new Map<string, LargeModelFile>();
+    for (const { id, is_template } of own) {
+      // A size that can't be read costs the warning, never the list.
+      const file = is_template ? null : await models.largeFile?.(id).catch((err: unknown) => {
+        console.error("[mutinybim-web] a model file's size couldn't be read", { modelId: id, err });
+        return null;
+      });
+      if (file) large.set(id, file);
+    }
+    return { status, body: modelsPage(config, user, { models: own, shared, flash: flash ?? notice, linked, pending, inbox, invitations, usage, offer, large, start }) };
   }
 
   /** One of the person's own templates. Null for any other model: a form can name any id. */
@@ -925,9 +940,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   }
 
   /** Opens the model a form just made, or says on My models why there is none. `sourceId` is the model or template it copies. */
-  async function madeModel(res: ServerResponse, user: UserRow, result: Awaited<ReturnType<typeof creator.create>>, sourceId?: string): Promise<void> {
+  async function madeModel(res: ServerResponse, user: UserRow, result: Awaited<ReturnType<typeof creator.create>>, sourceId?: string, start?: string): Promise<void> {
     const refuse = async (status: number, text: string) => {
-      const view = await modelsView(user, { kind: "error", text }, status);
+      const view = await modelsView(user, { kind: "error", text }, status, false, null, start);
       return html(res, view.status, view.body);
     };
     if (result === "quota") {
@@ -1545,7 +1560,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     if (method === "GET" && pathname === "/static/app.css") return send(res, 200, "text/css; charset=utf-8", await bundleCss(), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/confirm.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/confirm.js")), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/approvals.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/approvals.js")), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && pathname === "/static/menus.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/menus.js")), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/approval-feedback.js") return send(res, 200, "text/javascript; charset=utf-8", await readFile(path.join(APP_DIR, "public/approval-feedback.js")), { "cache-control": "public, max-age=300" });
+    if (method === "GET" && pathname === "/static/my-models.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("my-models"), { "cache-control": "public, max-age=300" });
     if (method === "GET" && pathname === "/static/uploads.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("uploads"));
     if (method === "GET" && pathname === "/static/settings.js") return send(res, 200, "text/javascript; charset=utf-8", await bundleClient("settings"), { "cache-control": "public, max-age=300" });
 
@@ -1907,9 +1924,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         await creator.recover(user.id);
         const deleted = url.searchParams.get("deleted");
         const joined = url.searchParams.get("joined");
-        const flash = welcome ? { kind: "ok" as const, text: `Welcome, ${user.display_name}. Make your first model below.` }
+        const flash = welcome ? { kind: "ok" as const, text: `Welcome, ${user.display_name}. Press New model to make your first one.` }
           : deleted ? { kind: "ok" as const, text: `Deleted “${deleted}”.` }
-          : joined ? { kind: "ok" as const, text: `Accepted. “${joined.slice(0, 120)}” is under Shared with you.` }
+          : joined ? { kind: "ok" as const, text: `Accepted. “${joined.slice(0, 120)}” is in the list below.` }
           : url.searchParams.get("invitation") === "declined" ? { kind: "ok" as const, text: "Invitation declined. Nothing was shared." }
           : url.searchParams.get("reset") === "1" ? { kind: "ok" as const, text: "Your new password is saved. You were signed out everywhere else." }
           : null;
@@ -1928,37 +1945,32 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           200,
           url.searchParams.get("fresh") === "1" || Boolean(linkedProvider),
           url.searchParams.get("early"),
+          url.searchParams.get("start"),
         );
         return html(res, view.status, view.body);
       }
       if (method === "POST") {
         const form = await readForm(req);
         const name = (form.get("name") ?? "").trim().slice(0, 120);
-        const start = form.get("start") ?? DEFAULT_STARTER;
-        if (!name) {
-          const view = await modelsView(user, { kind: "error", text: "Give the model a name." }, 400);
+        // A stale link showed no selected starter. Only direct requests without a choice keep the blank default.
+        const start = form.get("start") ?? (form.has("choose_start") ? "" : DEFAULT_STARTER);
+        // The next form opens on the same start, or on none when that one is gone. It never moves to another one by itself.
+        const refuse = async (text: string) => {
+          const view = await modelsView(user, { kind: "error", text }, 400, false, null, start);
           return html(res, view.status, view.body);
-        }
+        };
+        if (!name) return refuse("Give the model a name.");
         const templateId = start.startsWith(TEMPLATE_START) ? start.slice(TEMPLATE_START.length) : null;
         const template = templateId && await ownTemplate(user, templateId) ? await models.head(templateId) : null;
         // Asked again after the read: a handover can finish while the template loads.
-        if (templateId && !(template && await ownTemplate(user, templateId))) {
-          const view = await modelsView(user, { kind: "error", text: "That template is no longer yours to use. Choose another start below." }, 400);
-          return html(res, view.status, view.body);
-        }
-        if (!template && (!isStarterKind(start) || !previewOfStarter(start))) {
-          const view = await modelsView(user, { kind: "error", text: "That model starter is not available. Choose one of the starters below." }, 400);
-          return html(res, view.status, view.body);
-        }
+        if (templateId && !(template && await ownTemplate(user, templateId))) return refuse("That template is no longer yours to use. Press New model and choose another start.");
+        if (!template && (!isStarterKind(start) || !previewOfStarter(start))) return refuse("That model starter is not available. Press New model and choose another start.");
         const key = form.get("creation_key") ?? randomUUID();
-        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) {
-          const view = await modelsView(user, { kind: "error", text: "Open My models and submit a fresh creation form." }, 400);
-          return html(res, view.status, view.body);
-        }
+        if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key)) return refuse("Open My models and submit a fresh creation form.");
         const result = template
           ? await creator.fromTemplate(user.id, key, name, template, config.modelLimit)
           : await creator.create(user.id, key, name, isStarterKind(start) ? start : DEFAULT_STARTER, config.modelLimit);
-        return madeModel(res, user, result, template?.modelId);
+        return madeModel(res, user, result, template?.modelId, start);
       }
     }
     if (user && method === "GET" && pathname === "/meet") return html(res, 200, meetPage(config, user, await meetRows(user)));
@@ -2859,6 +2871,34 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const { model } = await reachableModel(user, summaryRoute[1]);
       return json(res, 200, await summaryOf(model.id));
     }
+    const reviewMarkerRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/main-review-marker$/);
+    if (reviewMarkerRoute?.[1] && (method === "GET" || method === "POST")) {
+      if (!user) return json(res, 401, { error: "Sign in to see your personal review marker." });
+      // Another tab can change the session cookie while the editor is open.
+      // The page identity is a precondition only, never an authorization source.
+      if (req.headers["x-expected-user-id"] !== user.id) return json(res, 409, { error: "Your sign-in changed. Reload the editor." });
+      const { model } = await reachableModel(user, reviewMarkerRoute[1]);
+      const marker: unknown = method === "GET" ? await db.mainReviewMarker(user.id, model.id) : await readJsonBody(req);
+      if (!isMainReviewMarker(marker)) {
+        if (method === "POST") return json(res, 400, { error: "Choose an exact saved version of Main." });
+        return json(res, 200, { marker: null });
+      }
+      const checkpoint = marker;
+      if (!models.savedVersions) {
+        if (method === "POST") return json(res, 409, { error: "This host can't keep a private review marker." });
+        return json(res, 200, { marker: null });
+      }
+      const versions = await models.savedVersions(model.id);
+      // Opening a cold model may take long enough for sign-out or share revocation.
+      if ((await sessionUser(req))?.id !== user.id) return json(res, 401, { error: "Sign in again and reload the editor." });
+      await reachableModel(user, model.id);
+      if (!versions.some((version) => version.modelId === model.id && version.versionId === checkpoint.versionId && version.revision === checkpoint.revision)) {
+        if (method === "POST") return json(res, 409, { error: "The exact saved version is no longer available." });
+        return json(res, 200, { marker: null, missing: true });
+      }
+      if (method === "POST") await db.setMainReviewMarker(user.id, model.id, checkpoint);
+      return json(res, 200, { marker: { versionId: checkpoint.versionId, revision: checkpoint.revision } });
+    }
     const buildingModel = pathname.match(/^\/api\/projects\/([^/]+)\/building-model$/);
     if (user && method === "GET" && buildingModel?.[1]) {
       const decodedModelId = safeDecodeUriComponent(buildingModel[1]);
@@ -2884,9 +2924,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
       if (method === "POST" && pathname === "/api/thermal/run") {
         const compiled = compileModelToEpJson(head);
-        const validation = validateCompiledEpJson(compiled);
+        const validation = preflightEpJson(compiled);
         if (!validation.ok) {
-          return json(res, 422, { ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: compiled.warnings });
+          return json(res, 422, { ok: false, engine: "epjson_compiler", errors: validation.errors, warnings: validation.warnings });
         }
         const remoteUrl = (process.env.MUTINYBIM_THERMAL_WORKER_URL ?? process.env.THERMAL_WORKER_URL ?? "").trim();
         if (remoteUrl) {

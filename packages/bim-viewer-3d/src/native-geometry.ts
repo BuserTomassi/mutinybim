@@ -48,6 +48,7 @@ import {
   lyingMesh,
   mountedPositions,
   partToWorld,
+  partVisual,
   placedGeometry,
   placedIntakePrimitives,
   routeJoinFace,
@@ -241,7 +242,7 @@ export function partSolids(part: PartInstance, type: PartTypeElement, levelEleva
     type.definition.model && partModelReady(type.definition)
       ? [...modeledPartSolids(part, type, levelElevationMm, base), ...primitiveSolids(part, type.definition, placedIntakePrimitives(type, part), levelElevationMm, base)]
       : primitiveSolids(part, type.definition, placedGeometry(type, part), levelElevationMm, base);
-  const visualAsset = type.definition.visualAsset;
+  const visualAsset = partVisual(type.definition, part);
   if (visualAsset && out.length > 0 && out[0]) {
     const visualAnchor = {
       position: kernelToScene(part.position.x, part.position.y, levelElevationMm + part.offsetMm),

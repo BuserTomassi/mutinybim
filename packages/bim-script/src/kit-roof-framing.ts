@@ -195,7 +195,7 @@ function info(call: string, elements: Readonly<Record<string, BimElement>>, el: 
     schedule: roofSchedule(read.members).map((r) => ({ role: r.role, size: r.size, count: r.count, totalLength: len(r.totalLengthMm) })),
     cutList: roofCutList(read.members).map((r) => ({ size: r.size, role: r.role, length: len(r.lengthMm), slope: r.slope, count: r.count })),
     openings: read.openings,
-    trusses: read.trusses.map((t) => ({ part: t.partId, mark: t.mark, span: len(t.spanMm), plies: t.plies, supplier: t.supplier, bearings: t.bearings })),
+    trusses: read.trusses.map((t) => ({ part: t.partId, mark: t.mark, span: len(t.spanMm), plies: t.plies, supplier: t.supplier, bearings: t.bearings.map((b) => ({ id: b.id, on: b.on })) })),
     findings: read.findings.map((f) => ({ severity: f.severity, code: f.code, message: f.message, ...(f.openingId ? { openingId: f.openingId } : {}) })),
   };
 }

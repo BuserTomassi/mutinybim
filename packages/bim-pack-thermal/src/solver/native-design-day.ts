@@ -3,7 +3,7 @@
 import { canonicalBytes, payloadDigest, siteOf, utf8Bytes, type ModelState } from "@permitzip/bim-kernel";
 import { measure, measureIn, type Kind, type UnitFor } from "@permitzip/bim-units";
 import { compileModelToEpJson, type EpJsonCompileResult } from "../epjson/compiler";
-import { validateCompiledEpJson } from "../epjson/schema-check";
+import { preflightEpJson } from "../epjson/schema-check";
 import { resolveSpaceDesignOutdoorAir, resolveSpaceInternalLoads, type DesignOutdoorAirSource, type LoadAssumptionSource } from "../internal-loads";
 
 export interface ThermalDesignDayBasis {
@@ -96,6 +96,7 @@ export function thermalDesignDayBasis(
     });
   }
   if (expectedZones.length === 0) missingFacts.push({ fact: "thermal_zones" });
+  const validation = preflightEpJson(compiled);
   return {
     schema: "thermal-design-day-basis/1", method: "energyplus_design_day_zone_sensible_sizing",
     modelId: model.modelId, modelRevision: model.revision, epJsonVersion, epJsonDigest: compiled.digest,
@@ -104,8 +105,8 @@ export function thermalDesignDayBasis(
       id: day.id, source: designSource, dryBulb: reading("temperature", day.dryBulbC, "degC"),
       ...(day.wetBulbC !== undefined ? { wetBulb: reading("temperature", day.wetBulbC, "degC") } : {}),
     })),
-    compileWarnings: compiled.warnings,
-    schemaErrors: validateCompiledEpJson(compiled).errors.map((e) => e.path + ": " + e.message),
+    compileWarnings: validation.warnings,
+    schemaErrors: validation.errors.map((e) => e.path + ": " + e.message),
   };
 }
 

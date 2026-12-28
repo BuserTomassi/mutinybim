@@ -78,16 +78,14 @@ export const houseFloorFraming = (joistSize = "2x10"): Record<string, string | n
 function lateral(): Record<string, string | number> {
   const chord = { areaIn2: 16.5, ePsi: 1_400_000, source: "Synthetic: two 2x6 end studs" };
   const g = { value: 0.42, source: "Synthetic: SPF, G as stated" };
-  const force = (lb: number) => ({ lb, source: "Synthetic story force" });
-  const forces = (wx: number, sx: number, wy: number, sy: number) => ({ x: { wind: force(wx), seismic: force(sx) }, y: { wind: force(wy), seismic: force(sy) } });
   const vn = { plf: 600, ga: 9, source: "Synthetic vn and Ga, in place of Table 4.2C's" };
   const deck = (thicknessIn: number, size: "8d common" | "10d common", framingSpacingIn: number) => ({ panel: "WSP sheathing" as const, thicknessIn, nail: { size, edgeIn: 6, fieldIn: 12 }, blocked: false, framingSpacingIn, g, nominal: { x: vn, y: vn }, chord, splices: [] });
   const line = (id: string, direction: "x" | "y", supports: string, wall: string, method?: "perforated" | "ftao") => ({ id, direction, supports, walls: [{ wall, type: "SW1", ...(method ? { method } : {}) }] });
   return ok(lateralSettingValues({
     basis: { basis: "asd", source: "Synthetic: ASD level forces as stated" },
     diaphragms: [
-      { id: ids.roof, distribution: "flexible", forces: forces(2000, 1200, 2600, 1200), chordCapacity: { lb: 3000, source: SYN }, collectorCapacity: { lb: 3000, source: SYN }, sdpws: deck(15 / 32, "8d common", 16) },
-      { id: ids.floor, distribution: "flexible", forces: forces(2200, 1300, 2800, 1300), chordCapacity: { lb: 3000, source: SYN }, collectorCapacity: { lb: 3000, source: SYN }, openingTie: { lb: 1200, source: SYN }, sdpws: deck(23 / 32, "10d common", 16) },
+      { id: ids.roof, distribution: "flexible", forces: {}, chordCapacity: { lb: 3000, source: SYN }, collectorCapacity: { lb: 3000, source: SYN }, sdpws: deck(15 / 32, "8d common", 16) },
+      { id: ids.floor, distribution: "flexible", forces: {}, chordCapacity: { lb: 3000, source: SYN }, collectorCapacity: { lb: 3000, source: SYN }, openingTie: { lb: 1200, source: SYN }, sdpws: deck(23 / 32, "10d common", 16) },
     ],
     lines: [
       line("RA", "x", ids.roof, ids.upper[0]), line("RB", "x", ids.roof, ids.upper[1], "ftao"), line("R1", "y", ids.roof, ids.upper[2]), line("R2", "y", ids.roof, ids.upper[3]),
@@ -100,7 +98,11 @@ function lateral(): Record<string, string | number> {
       },
       holdDown: { lb: 4500, source: "Synthetic: HD5 of this house's connectors", product: "HD5" }, sillAnchorage: { plf: 500, source: SYN }, plateUplift: { plf: 500, source: SYN }, openingStrap: { lb: 2500, source: SYN }, wallDead: { psf: 12, source: SYN },
     } },
-    options: { deadFactor: { factor: 0.6, source: "Synthetic: 0.6D resisting" }, holdDownOffsetIn: { in: 3, source: SYN }, seismicDesignCategory: { sdc: "B", source: SYN }, drift: { wind: { maxRatio: 0.0025, source: "Synthetic: H/400" } } },
+    // Story forces worked out from the house on every read, not typed.
+    options: { loads: {
+      wind: { x: { wallPsf: 10, roofPsf: 6 }, y: { wallPsf: 10, roofPsf: 6 }, source: "Synthetic net pressures, ASD level" },
+      seismic: { cs: 0.05, k: 1, floorPsf: 15, roofPsf: 18, wallPsf: 10, source: "Synthetic coefficient and weights, ASD level" },
+    }, deadFactor: { factor: 0.6, source: "Synthetic: 0.6D resisting" }, holdDownOffsetIn: { in: 3, source: SYN }, seismicDesignCategory: { sdc: "B", source: SYN }, drift: { wind: { maxRatio: 0.0025, source: "Synthetic: H/400" } } },
   }));
 }
 

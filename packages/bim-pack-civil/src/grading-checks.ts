@@ -1,5 +1,6 @@
 import { formatSlopeRatio, qty, to } from "@permitzip/bim-units";
 import {
+  storedFields,
   lengthText,
   surfaceProfileAlong,
   type SurfaceProfilePiece,
@@ -198,6 +199,20 @@ function polygonSignedArea2d(poly: readonly Vec2[]): number {
   return area2 * 0.5;
 }
 
+/** The nearest spot on a line, with its elevation there. */
+function nearestOnLine(line: FeatureLine, pts: readonly ResolvedFeatureLinePoint[], p: { readonly xMm: number; readonly yMm: number }): { readonly xMm: number; readonly yMm: number; readonly elevationMm: number } | null {
+  let best: { readonly xMm: number; readonly yMm: number; readonly elevationMm: number } | null = null;
+  let bestD = Infinity;
+  for (const { a, b } of lineSegmentsOf(line, pts)) {
+    const dx = b.xMm - a.xMm, dy = b.yMm - a.yMm, d2 = dx * dx + dy * dy;
+    const t = d2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.xMm - a.xMm) * dx + (p.yMm - a.yMm) * dy) / d2));
+    const spot = { xMm: a.xMm + t * dx, yMm: a.yMm + t * dy, elevationMm: a.elevationMm + t * (b.elevationMm - a.elevationMm) };
+    const d = Math.hypot(p.xMm - spot.xMm, p.yMm - spot.yMm);
+    if (d < bestD) { bestD = d; best = spot; }
+  }
+  return best;
+}
+
 function lineSegmentsOf(line: FeatureLine, pts: readonly ResolvedFeatureLinePoint[]): {
   readonly a: ResolvedFeatureLinePoint;
   readonly b: ResolvedFeatureLinePoint;
@@ -347,9 +362,9 @@ export function steepSlopeFindings(elements: Elements, options?: GradingCheckOpt
       const parent = resolvedById.get(line.parentFeatureLineId);
       const parentEnd = parent?.pts.at(-1);
       if (parent && parentEnd) {
-        for (const [i, dl] of pts.entries()) {
-          // A daylight line can run past its parent. The rest measures from the parent's last point.
-          const src = parent.pts[i] ?? parentEnd;
+        for (const dl of pts) {
+          // The slope runs square from the parent, which can have more or fewer points than its daylight line.
+          const src = nearestOnLine(parent.line, parent.pts, dl) ?? parentEnd;
           const horizMm = Math.hypot(dl.xMm - src.xMm, dl.yMm - src.yMm);
           const dzMm = Math.abs(dl.elevationMm - src.elevationMm);
           if (horizMm < 10) continue;
@@ -720,13 +735,7 @@ function readParcelPolygons(elements: Elements): ParcelPolygon[] {
   // Also read any `site.parcel` element that carries an outline/polygon/points array.
   for (const el of Object.values(elements)) {
     if (String(el.kind) !== "site.parcel") continue;
-    const raw = el as unknown as {
-      id: string;
-      name?: unknown;
-      outline?: unknown;
-      polygon?: unknown;
-      points?: unknown;
-    };
+    const raw = storedFields(el);
     const arr = Array.isArray(raw.outline)
       ? raw.outline
       : Array.isArray(raw.polygon)
@@ -745,8 +754,8 @@ function readParcelPolygons(elements: Elements): ParcelPolygon[] {
     }
     if (outline.length >= 3) {
       parcels.push({
-        id: raw.id,
-        name: typeof raw.name === "string" && raw.name.trim() !== "" ? raw.name : raw.id,
+        id: el.id,
+        name: typeof raw.name === "string" && raw.name.trim() !== "" ? raw.name : el.id,
         outline,
       });
     }

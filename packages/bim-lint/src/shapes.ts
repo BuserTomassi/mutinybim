@@ -190,11 +190,17 @@ export function roundRunSolid(elements: Elements, el: Extract<BimElement, { kind
   return len3(along) < 1e-6 ? null : loftConvex(ring(a, along, size, undefined, FINE_SIDES), ring(b, along, size, undefined, FINE_SIDES));
 }
 
+/** Only a whole straight run has square ends and a known axis for the cylinder test. */
+function straightRunSolid(from: RunPoint, to: RunPoint, along: RunPoint, size: RunSize, across?: RunPoint): Convex {
+  const solid = ringLoft(from, to, along, size, across);
+  return size.shape === "round" ? { ...solid, cylinder: { from, to, radiusMm: size.diameter / 2 } } : solid;
+}
+
 /** A linked file's straight run as one solid, from the axis and outside size the host fitted to its faces. */
 export function linkedStraightSolid(body: LinkedStraightBody): Convex | null {
   const at = ([x, y, z]: readonly [number, number, number]) => ({ x, y, z }), a = at(body.from), b = at(body.to), along = sub3(b, a), long = len3(along);
   if (long < 1e-6) return null;
-  if (body.shape === "round") { const size: RunSize = { shape: "round", diameter: body.widthMm }; return ringLoft(a, b, along, size); }
+  if (body.shape === "round") return straightRunSolid(a, b, along, { shape: "round", diameter: body.widthMm });
   if (!body.side) return null;
   const side = at(body.side), up = scale3(cross3(along, side), 1 / long);
   const corners = (p: RunPoint): P3[] => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i = 0, j = 0]) => add3(p, add3(scale3(side, (i * body.widthMm) / 2), scale3(up, (j * body.heightMm) / 2))));
@@ -1132,8 +1138,7 @@ export function elementShape(elements: Elements, el: BimElement, levelElevationB
           if (piece && (trimStart ? piece.cutStart : 0) + (trimEnd ? piece.cutEnd : 0) >= len3(along) - 1e-6) return [];
           const from = trimStart && piece ? p3(piece.start.x, piece.start.y, piece.start.z + z) : a;
           const to = trimEnd && piece ? p3(piece.end.x, piece.end.y, piece.end.z + z) : b;
-          const solid = ringLoft(from, to, along, outer, across);
-          return [outer.shape === "round" ? { ...solid, cylinder: { from, to, radiusMm: outer.diameter / 2 } } : solid];
+          return [straightRunSolid(from, to, along, outer, across)];
         },
       };
     }

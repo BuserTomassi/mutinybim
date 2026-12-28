@@ -672,7 +672,7 @@ describe('Propose changes in the local demo', () => {
   });
 
   /** Six ducts refused on landing, optionally with four walls and a level duct that convert. */
-  function refusedDucts(withConvertibleItems = false): typeof IFC {
+  function refusedDucts(withConvertibleItems = false, flexible = false): typeof IFC {
     const t = IfcText.start('mm');
     t.storey('Level 1', 0);
     if (withConvertibleItems) {
@@ -683,7 +683,7 @@ describe('Propose changes in the local demo', () => {
     if (withConvertibleItems) slopes.unshift(0);
     const ducts = slopes.map((rise, i) => {
       const n = Math.hypot(1, rise);
-      return t.product('Level 1', 'IFCDUCTSEGMENT', `Duct ${i}`, [i * 4000, 14_000, 2800], t.body([t.extrude(t.circle(100), 3000, t.axis3([0, 0, 0], [1 / n, 0, rise / n], [0, 1, 0]))]), '.FLEXIBLESEGMENT.');
+      return t.product('Level 1', 'IFCDUCTSEGMENT', `Duct ${i}`, [i * 4000, 14_000, 2800], t.body([t.extrude(t.circle(100), 3000, t.axis3([0, 0, 0], [1 / n, 0, rise / n], [0, 1, 0]))]), flexible ? '.FLEXIBLESEGMENT.' : '.RIGIDSEGMENT.');
     });
     t.assign(system, ducts);
     return Buffer.from(t.text());
@@ -732,6 +732,28 @@ describe('Propose changes in the local demo', () => {
       const again = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Shell 2' })).body);
       expect((await finished(s, referenceId, again.runId)).status).toBe('done');
       expect(count.reads).toBe(2);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it('keeps even a level flexible duct linked without an explicit axis and matching ports', async () => {
+    const s = await serve(dir, inProcessReader, { chunkSize: 3 });
+    try {
+      const { referenceId } = await link(s, true, undefined, refusedDucts(true, true));
+      await s.linked.linkedModels.update!({ projectId, referenceId, patch: { disciplines: ['architecture', 'mechanical'] } });
+      const agreementVersion = proposeStateSchema.parse((await state(s, referenceId)).body).agreement.version;
+      const asked = proposeStartedSchema.parse((await preview(s, referenceId, { agreementVersion })).body);
+      const predicted = await finished(s, referenceId, asked.runId);
+      expect(predicted).toMatchObject({ status: 'done', branchId: null, report: { converted: 4, stayLinked: 7 } });
+      expect(predicted.report?.classes.flatMap((c) => c.linked)).toContainEqual({
+        reason: 'its flexible shape has no readable three-dimensional axis and body', count: 7,
+      });
+      expect(await s.host.registry.list(projectId)).toEqual([]);
+      const made = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion, name: 'Walls only' })).body);
+      const actual = await finished(s, referenceId, made.runId);
+      expect(actual).toMatchObject({ status: 'done', branchId: expect.any(String), report: { converted: 4, stayLinked: 7 } });
+      expect(actual.report?.classes).toEqual(predicted.report?.classes);
     } finally {
       await s.close();
     }

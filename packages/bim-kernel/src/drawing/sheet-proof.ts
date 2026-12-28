@@ -50,6 +50,8 @@
  *
  * Pure: it builds scenes and reads the model, and changes nothing.
  */
+import { withDrawingCapitals } from "../annotation/drawing-caps";
+import { organizationOf } from "../organization/model";
 import { drawTag, tagHasLeader } from "../annotation/annotations";
 import { sheetDrawingBounds, sidePast, type SheetSide } from "../layout/sheet-layout";
 import { boxToPaper, textBlockMaskRect, type TextBlock } from "../annotation/text-note";
@@ -351,6 +353,10 @@ function describe(t: PrintedText): string {
  * the paper (mm) to look.
  */
 export function sheetProof(model: ModelState, sheetId: string, opts: SheetProofOptions = {}): SheetProofResult {
+  return withDrawingCapitals(organizationOf(model).printCapitals, () => proofInScope(model, sheetId, opts));
+}
+
+function proofInScope(model: ModelState, sheetId: string, opts: SheetProofOptions): SheetProofResult {
   const sheet = model.elements[sheetId];
   if (!sheet || sheet.kind !== "sheet" || sheet.deleted) throw new Error(`Sheet ${sheetId} does not exist`);
   const tol = opts.overlapToleranceMm ?? DEFAULT_TOLERANCE_MM;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { asElementId, linkedServiceKind, type BimElement, type LinkedServiceKind, type LinkedStraightBody, type LinkedSurfaceSource, type UnitSystem } from "@permitzip/bim-kernel";
+import { asElementId, linkedBodyBounds, linkedServiceKind, type BimElement, type LinkedServiceKind, type LinkedStraightBody, type LinkedSurfaceSource, type UnitSystem } from "@permitzip/bim-kernel";
 import { aabbOfPoints, aabbOverlap, growAabb, type Aabb } from "@permitzip/bim-pack/runtime";
 import { codeRecordIds } from "../code-record";
 import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
@@ -116,7 +116,8 @@ export function linkedServiceContactsOf(elements: Elements, hostIds: readonly st
       services++;
       const section = el.straight ? linkedSection(el.straight) : null;
       if (section) measured++;
-      const [x0, y0, z0, x1, y1, z1] = el.box, box: Aabb = { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } };
+      // A fitted pipe can reach a joist or its clearance beyond the mesh facets.
+      const [x0, y0, z0, x1, y1, z1] = linkedBodyBounds(el), box: Aabb = { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } };
       if (!whole || !aabbOverlap(whole, box)) return;
       near++;
       const ref: LinkedServiceRef = { modelId: source.modelId, globalId: el.globalId, name: el.name || el.ifcClass, ifcClass: el.ifcClass };

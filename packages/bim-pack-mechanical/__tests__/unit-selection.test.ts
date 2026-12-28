@@ -258,6 +258,28 @@ describe("subcooling and hot gas reheat", () => {
     expect(select(wet).dehumidification).toBeNull();
   });
 
+  it("reports cooling hours and capacity at the humidity reached without reheat", () => {
+    // Design is 50% RH. Normal cooling settles near 61.3%, below both control settings.
+    const load = { ...wet, maxRoomRelativeHumidity: 0.7 };
+    const normal = select(load);
+    const rh = normal.balance.roomRelativeHumidityPct! / 100;
+    expect(rh).toBeCloseTo(0.613, 3);
+    const stage = select({ ...wet, roomRelativeHumidity: rh }).stages[1]!;
+    const share = stage.requiredSensibleBtuh! / stage.availableSensibleBtuh!;
+    expect(normal.balance.runtimeFraction).toBeCloseTo(share, 8);
+    expect(share * stage.availableLatentBtuh!).toBeCloseTo(stage.requiredLatentBtuh!, 5);
+    for (const humiditySetpoint of [0.65, 0.7]) {
+      const r = dry({ ...load, humiditySetpoint });
+      expect(r.dehumidification?.called).toBe(false);
+      expect(r.balance.runtimeFraction).toBeCloseTo(share, 8);
+      const [cooling, subcooling, hotGas] = r.dehumidification!.modes;
+      expect([subcooling!.runShare, hotGas!.runShare]).toEqual([0, 0]);
+      expect(cooling!.runShare).toBeCloseTo(share, 8);
+      expect(cooling!.latentBtuh).toBeCloseTo(stage.availableLatentBtuh!, 5);
+      expect(cooling!.runShare! * cooling!.latentBtuh!).toBeCloseTo(check(r, "cooling_latent").availableBtuh!, 5);
+    }
+  });
+
   it("runs the modes just long enough to hold the thermostat and the humidity setpoint", () => {
     const without = select(wet).balance.roomRelativeHumidityPct!;
     const r = dry({ humiditySetpoint: 0.55 });
@@ -367,6 +389,13 @@ describe("mech.unit_selection", () => {
     expect(values).toMatchObject({ verdict: "pass", cooling_total_required_btuh: Math.round(check(direct, "cooling_total").requiredBtuh), room_rh_pct: 55, room_drift_f: 0 });
     expect(Number(values.hot_gas_reheat_run_share) + Number(values.subcooling_run_share)).toBeGreaterThan(0);
     expect(got.steps.at(-1)!.detail).toMatch(/^A screening check/);
+  });
+
+  it("labels the cooling hours and capacities at the settled humidity when reheat stays off", () => {
+    const got = run({ ...args, max_room_rh_pct: 70, humidity_setpoint_pct: 70, barometric_pressure_pa: SEA_LEVEL });
+    const values = Object.fromEntries(got.values.map((v) => [v.key, v.value]));
+    expect(values).toMatchObject({ room_rh_pct: 61.3, runtime_fraction: 0.575, cooling_run_share: 0.575 });
+    expect(got.steps.filter((s) => s.label.includes("room at 61.3% RH"))).toHaveLength(3);
   });
 
   it("says what is missing instead of guessing", () => {

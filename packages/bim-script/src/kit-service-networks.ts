@@ -250,7 +250,7 @@ function ownMeetings(elements: Elements, ids: readonly string[], clearMm: number
 
 interface Neighborhood {
   readonly around: Around;
-  readonly barriers: ReturnType<typeof barriersOf>;
+  readonly barriersTo: (to: P3) => ReturnType<typeof barriersOf>;
   readonly rated: ReadonlyMap<string, string>;
 }
 interface Work extends Neighborhood { readonly forPlacement: (boxes: readonly Aabb[]) => Neighborhood; readonly before: ModelState; readonly own: readonly string[]; readonly clearMm: number; readonly reach: number; readonly least: number | null; readonly rules: readonly HoleRule[] | undefined; readonly was: ReadonlySet<string>; readonly signature: string; readonly ratedNow: ReadonlySet<string> }
@@ -318,11 +318,12 @@ type P3 = { readonly x: number; readonly y: number; readonly z: number };
 const inside = (s: Convex, p: P3) => s.normals.every((n) => { const v = n.x * p.x + n.y * p.y + n.z * p.z, all = s.points.map((q) => n.x * q.x + n.y * q.y + n.z * q.z); return v > Math.min(...all) && v < Math.max(...all); });
 /** Whether a piece would pass through a barrier, leave the wall it runs in, or come out from under or over the building, on its way from one place to the other. */
 function leavesItsSide(w: Work, from: P3, to: P3): boolean {
-  const covered = (p: P3) => w.barriers.some((b) => !b.wall && b.solids.some((s) => { const zs = s.points.map((q) => q.z); return inside(s, { ...p, z: (Math.min(...zs) + Math.max(...zs)) / 2 }); }));
+  const barriers = w.barriersTo(to);
+  const covered = (p: P3) => barriers.some((b) => !b.wall && b.solids.some((s) => { const zs = s.points.map((q) => q.z); return inside(s, { ...p, z: (Math.min(...zs) + Math.max(...zs)) / 2 }); }));
   if (covered(from) && !covered(to)) return true;
   const long = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z), steps = Math.max(1, Math.ceil(long / 8));
   const lerp = (t: number): P3 => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, z: from.z + (to.z - from.z) * t });
-  return w.barriers.some(({ wall, solids }) => solids.some((s) => {
+  return barriers.some(({ wall, solids }) => solids.some((s) => {
     if (inside(s, from)) return wall && !solids.some((o) => inside(o, to));
     // Coming to rest in one is a clash, which is measured.
     if (inside(s, to)) return false;
@@ -459,7 +460,10 @@ function basisOf(w: Pick<Work, "before" | "own" | "around">): string {
   ]);
 }
 
-function workOf(ctx: ScriptContext, model: ModelState, spec: NetworkRoutesSpec, helper: string): Work & { readonly now: Read; readonly infos: readonly NetworkInfo[] } {
+const containsPoint = (box: Aabb, p: P3) =>
+  p.x >= box.min.x && p.y >= box.min.y && p.z >= box.min.z && p.x <= box.max.x && p.y <= box.max.y && p.z <= box.max.z;
+
+function workOf(ctx: ScriptContext, model: ModelState, spec: NetworkRoutesSpec, helper: string): Work & { readonly now: Read; readonly infos: readonly NetworkInfo[]; readonly basis: (saved?: string) => string } {
   const { elements } = model, own = named(elements, spec.of, helper);
   const clearMm = lengthMm(spec.clearance, "clearance"), reach = spec.reach ? lengthMm(spec.reach, "reach") : 4 * 304.8;
   const pieces = own.map((id) => elements[id]).filter(isPiece);
@@ -472,13 +476,18 @@ function workOf(ctx: ScriptContext, model: ModelState, spec: NetworkRoutesSpec, 
   const neighborhood = (box: Aabb): Neighborhood => {
     const around = aroundOf(ctx, model, pieces, box, clearMm);
     const rated = new Map(around.hosts.flatMap((id) => { const h = elements[id], wall = h && isWoodFramingSet(h) ? elements[cutBoxesOf(elements, h).wallId ?? ""] : undefined; return wall && isRatedWall(wall) ? [[id, wall.id as string] as const] : []; }));
-    return { around, rated, barriers: barriersOf(elements, box) };
+    // The next step can cross a wall just outside this placement even if both ends are clear.
+    const barriers = barriersOf(elements, box);
+    const barriersTo = (to: P3) => containsPoint(box, to) ? barriers : barriersOf(elements, aabbOfPoints([box.min, box.max, to]));
+    return { around, rated, barriersTo };
   };
   const initial = neighborhood(near);
+  let measured = near;
   const forPlacement = (placed: readonly Aabb[]): Neighborhood => {
-    if (placed.every(({ min, max }) => min.x >= near.min.x && min.y >= near.min.y && min.z >= near.min.z &&
-        max.x <= near.max.x && max.y <= near.max.y && max.z <= near.max.z)) return initial;
-    return neighborhood(aabbOfPoints([near.min, near.max, ...placed.flatMap((b) => [b.min, b.max])]));
+    if (placed.every(({ min, max }) => containsPoint(near, min) && containsPoint(near, max))) return initial;
+    const box = aabbOfPoints([near.min, near.max, ...placed.flatMap((b) => [b.min, b.max])]);
+    measured = aabbOfPoints([measured.min, measured.max, box.min, box.max]);
+    return neighborhood(box);
   };
   const first: Work = { before: model, own, ...initial, forPlacement, clearMm, reach, least: spec.minSlope ? slopeInPerFt(spec.minSlope) : null, rules: spec.holeRules ? holeRuleRows(helper, spec.holeRules) : undefined, was: new Set(), signature: signature(elements, own), ratedNow: new Set(initial.rated.values()) };
   const now = readNetwork(first, model, true);
@@ -493,7 +502,23 @@ function workOf(ctx: ScriptContext, model: ModelState, spec: NetworkRoutesSpec, 
       equipment: [...new Set(groups.flatMap((g) => g.parts.map((p) => p.split(":")[0] ?? "")))].sort(), openEnds: groups.reduce((s, g) => s + g.open, 0), length: len(runs.reduce((s, r) => s + runLength(r), 0)),
     };
   });
-  return { ...work, now, infos };
+  // The suggestions share one basis. Keep the bounds of the search with it so replay can
+  // re-read outlying placements, including a moved obstacle that still leaves enough space.
+  const basis = (saved?: string) => {
+    let box = measured;
+    if (saved !== undefined && saved.includes(",")) {
+      const coords = saved.split(",").slice(1).map(Number);
+      if (coords.length !== 6 || !coords.every(Number.isFinite)) return "";
+      const [x0 = NaN, y0 = NaN, z0 = NaN, x1 = NaN, y1 = NaN, z1 = NaN] = coords;
+      box = { min: { x: x0, y: y0, z: z0 }, max: { x: x1, y: y1, z: z1 } };
+      if (!containsPoint(box, near.min) || !containsPoint(box, near.max)) return "";
+    }
+    if (box === near) return basisOf(work);
+    const around = aroundOf(ctx, model, pieces, box, clearMm);
+    const { min, max } = box;
+    return [digest([box, basisOf({ before: model, own, around })]), min.x, min.y, min.z, max.x, max.y, max.z].join(",");
+  };
+  return { ...work, now, infos, basis };
 }
 
 /** An end with nothing on it that has moved: what goes on there has to follow. */
@@ -544,8 +569,8 @@ export const serviceNetworks = {
         `${tried} of at most ${maxTries} layouts were built and measured, in steps of one move, keeping the best ${BEAM} each time and at most ${DEPTH} steps deep. Another layout may be shorter, or clear where these aren't.`,
         `Another line round was searched for at most ${LINE_SEARCHES} pieces.`, `Nothing moved more than ${fineLengthText(w.reach, units)} in one step.`, ...CANT, ...more, ...(w.around.unreadLinks.length ? [`Linked models weren't read: ${w.around.unreadLinks.join(", ")}.`] : []),
       ];
-      const common = { networks: w.infos, conflicts: wrong.map((c) => ({ elements: c.ids, text: c.text })), allowed, basis: basisOf(w), spec };
-      if (wrong.length === 0) return { ...common, status: "not_needed", message: "These services are clear where they are.", suggestions: [], rejected: [], limits: limits(0) };
+      const common = { networks: w.infos, conflicts: wrong.map((c) => ({ elements: c.ids, text: c.text })), allowed, spec };
+      if (wrong.length === 0) return { ...common, basis: w.basis(), status: "not_needed", message: "These services are clear where they are.", suggestions: [], rejected: [], limits: limits(0) };
 
       const start: State = { model, commands: [], changes: [], read: { ...now, conflicts: wrong } };
       const key = (s: State) => digest(s.read.ids.map((id) => { const e = s.model.elements[id]; return e?.kind === "run_segment" ? [e.start, e.end] : e?.kind === "run_fitting" ? e.position : null; }));
@@ -607,7 +632,7 @@ export const serviceNetworks = {
       const told = limits(tried, [...(flexible.length ? [`${flexible.length} flexible run${flexible.length === 1 ? " meets" : "s meet"} something and can't be moved on ${flexible.length === 1 ? "its" : "their"} own.`] : []), ...(tried >= maxTries ? [`The search stopped at ${maxTries} layouts (maxTries).`] : [])]);
       const [top] = ranked;
       return {
-        ...common, suggestions: ranked, rejected, limits: told, status: top ? "found" : "none_found",
+        ...common, basis: w.basis(), suggestions: ranked, rejected, limits: told, status: top ? "found" : "none_found",
         message: top ? `${ranked.length} clear way${ranked.length === 1 ? "" : "s"}, of ${tried} layouts tried. The first: ${top.changes.join("; ")} (${top.because}). Nothing was changed.`
           : `No clear way was found in ${tried} layouts, which doesn't show that none exists.${rejected[0] ? ` The nearest miss: ${rejected[0].reasons[0]?.replace(/\.$/, "")}.` : ""} A wider reach, more tries, a smaller clearance or a moved unit may open one. An opening in the framing is the structural engineer's to give.`,
       };
@@ -624,7 +649,7 @@ export const serviceNetworks = {
     return withWorkingEdits(ctx, helper, () => {
       const w = onCompleteWorking(ctx, helper, (model) => {
         const work = workOf(ctx, model, from.spec, helper);
-        if (basisOf(work) !== from.basis) throw new ScriptRunError(`${helper}: the services, the framing or something near them has changed since this was suggested. Suggest again.`);
+        if (typeof from.basis !== "string" || work.basis(from.basis) !== from.basis) throw new ScriptRunError(`${helper}: the services, the framing or something near them has changed since this was suggested. Suggest again.`);
         return work;
       });
       applyRouteEdits(ctx, candidate.commands);

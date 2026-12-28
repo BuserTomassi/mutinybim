@@ -40,8 +40,9 @@ export function roomAt(elements: Elements, levelId: ElementId, seed: Vec2, ignor
   for (let ring = 1; ; ring *= 2) {
     const box: Box = { minX: (cx - ring) * BOUNDARY_GRID_MM, minY: (cy - ring) * BOUNDARY_GRID_MM, maxX: (cx + ring + 1) * BOUNDARY_GRID_MM, maxY: (cy + ring + 1) * BOUNDARY_GRID_MM };
     const segments = read(box);
-    const found = faceAround(segments, seed);
     const all = covers(box, extent);
+    // A missing face is provisional until the last ring. Only that ring reports a gap.
+    const found = faceAround(segments, seed, all);
     if (found.ok && (all || within(boxOf(found.outline), box))) return found;
     if (all) return found.ok ? found : { ...found, segmentsRead: segments.length };
   }

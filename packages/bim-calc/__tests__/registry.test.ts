@@ -225,6 +225,7 @@ describe("the catalogue", () => {
       "struct.wood_sloped_member",
       "struct.wood_stud",
       "struct.wood_truss_analysis",
+      "struct.wood_truss_fabrication",
     ]);
     for (const c of list) {
       // The version is fingerprinted into every runKey. The simple-beam

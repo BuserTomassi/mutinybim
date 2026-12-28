@@ -203,6 +203,8 @@ export interface RoofMember {
   readonly spanMm?: number;
   /** Horizontal seat length at each end, mm; 0 where it hangs (a hanger or the ridge beam carries it). */
   readonly bearingMm?: readonly [number, number];
+  /** Every seat cut or bearing under it, low to high, mm in plan from `a`: where it starts, how long it is, and its plumb heel there. */
+  readonly seats?: readonly { readonly on: string; readonly atMm: number; readonly seatMm: number; readonly heelMm: number }[];
   /** The plumb heel cut at its low seat, mm. */
   readonly heelMm?: number;
   /** Horizontal run of the tail past its low seat. */
@@ -587,6 +589,7 @@ export function frameRoof(input: RoofFramingInput): RoofFramingResult {
       bearingMm: [lower.kind === "hung" ? r1(lower.seat ?? 0) : r1((low as Bearing).seat), upper.kind === "hung" ? 0 : r1((high as Bearing).seat)],
       ...(low ? { ...(steel ? {} : { heelMm: r1(low.heel) }), overhangMm: r1(Math.max(0, low.s0)) } : {}),
       ...(steel ? { bearAt: [...(lower.kind === "hung" ? [{ id: lower.on, atMm: lower.atS }] : []), ...bs.map((b) => ({ id: b.support, atMm: r1(b.centre) })), ...(upper.kind === "hung" ? [{ id: upper.on, atMm: r1(upper.atS) }] : [])] } : {}),
+      ...(!steel && bs.length ? { seats: bs.map((b) => ({ on: b.support, atMm: r1(b.s0), seatMm: r1(b.seat), heelMm: r1(b.heel) })) } : {}),
       ...((): Pick<RoofMember, "between"> => {
         const mids = bs.filter((b) => b !== low && b !== high && b.centre > lowAt + 1 && b.centre < highAt - 1);
         return mids.length ? { between: mids.map((b) => ({ on: b.support, atMm: r1(b.centre) })) } : {};

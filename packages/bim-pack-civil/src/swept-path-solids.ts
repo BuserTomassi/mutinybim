@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  clipPolygonToConvex, convexHull2D, elementsOfKind, elementValues, modelLevels, organizationOf, phaseDemolishedOf, phasesCoexist, recordsOfKinds, resolveLevelRef, slabTopAt,
+  areaPlacementMatchesOutline, clipPolygonToConvex, convexHull2D, elementsOfKind, elementValues, inspectPlanRings, isLiveElement, isOrganized, measuredPlanRings, modelLevels, organizationOf, phaseDemolishedOf, phasesCoexist, phaseStatusAt, recordsOfKinds, resolveLevelRef, slabIsSloped, slabTopAt,
   type BimElement, type ModelState, type Slab, type Vec2,
 } from "@permitzip/bim-kernel";
 import { elementShape, verticalSpan, type Aabb, type Convex } from "@permitzip/bim-pack/runtime";
-import { isSiteSlab } from "./building-floors";
+import { hasCoordinates, isSiteSlab, withSoundCorners } from "./building-floors";
 import { groundLevelOf, pointInPolygon, polygonCentroid } from "./site-zoning";
 import { gradingSurfaceQuery, GRADING_SURFACE_KIND } from "./surfaces";
 
@@ -87,8 +87,16 @@ export function planBounds(points: readonly Vec2[]) {
 
 type Height = { readonly z: number; readonly from: SweptSolidCounts["heightsFrom"][number] };
 
+// A known opening leaves the lower pavement in play. An unreadable one cannot establish support.
+function pavementOpenings(slab: Slab): readonly (readonly Vec2[])[] | null {
+  const placement = slab.placement;
+  if (placement?.kind !== "area" || placement.holes === undefined) return [];
+  if (!areaPlacementMatchesOutline(slab.outline, placement)) return null;
+  return measuredPlanRings(slab)?.holes ?? null;
+}
+
 /** The pavement height at a plan point, for a vehicle body standing at `rect`. */
-function pavementReader(model: SolidsModel, options: { readonly surfaceId?: string | undefined; readonly pathId?: string | undefined }) {
+function pavementReader(model: SolidsModel, stands: (el: BimElement) => boolean, options: { readonly surfaceId?: string | undefined; readonly pathId?: string | undefined }) {
   const elevationOf = levelElevation(model);
   const topOf = (slab: Slab) => {
     const level = slab.placement?.levelId ? model.elements[slab.placement.levelId] : undefined;
@@ -96,45 +104,72 @@ function pavementReader(model: SolidsModel, options: { readonly surfaceId?: stri
     return (p: Vec2) => floor + slabTopAt(slab, p);
   };
   const site = [...elementsOfKind(model.elements, "slab")]
-    .filter((slab) => isSiteSlab(model.elements, slab))
-    .map((slab) => ({ slab, top: topOf(slab) }));
-  const surfaces = [...recordsOfKinds(model.elements, [GRADING_SURFACE_KIND])]
+    .filter((slab) => stands(slab) && isSiteSlab(model.elements, slab))
+    .map((stored) => {
+      const slab = withSoundCorners(stored);
+      // Only edges between two stored corners: dropping a corner must not draw a new edge across the gap.
+      const edges = Array.isArray(stored.outline) ? edgesOf(stored.outline).filter((edge) => edge.every(hasCoordinates)) : [];
+      // A ramp's low corner sets the entire plane, even when only the placement retained it.
+      const rings = slab !== stored && slabIsSloped(stored) ? inspectPlanRings(stored) : null;
+      const plane = rings ? { ...stored, outline: rings.outline } : slab;
+      const holes = pavementOpenings(stored);
+      // A vehicle on the lower pavement can meet the raised rim of an opening.
+      for (const hole of holes ?? []) {
+        for (const edge of edgesOf(hole)) edges.push(edge);
+      }
+      return { slab, top: topOf(plane), edges, holes: holes ?? [], damaged: slab !== stored || holes === null };
+    });
+  const surfaces = recordsOfKinds(model.elements, [GRADING_SURFACE_KIND]).filter(stands)
     .sort((a, b) => Number(isProposed(b)) - Number(isProposed(a)))
-    .flatMap((el) => gradingSurfaceQuery(el) ?? []);
+    .flatMap((el) => {
+      const query = gradingSurfaceQuery(el);
+      return query ? [{ el, query }] : [];
+    });
   const selected = options.surfaceId === undefined ? undefined : model.elements[options.surfaceId];
-  const chosen = selected && String(selected.kind) === GRADING_SURFACE_KIND ? gradingSurfaceQuery(selected) : null;
+  const chosen = selected && String(selected.kind) === GRADING_SURFACE_KIND && stands(selected) ? gradingSurfaceQuery(selected) : null;
   const path = options.pathId === undefined ? undefined : model.elements[options.pathId];
   const datum = elevationOf(path?.partition?.level ?? "") ?? groundLevelOf(model.elements)?.elevationMm ?? 0;
 
-  const under = (rect: VehicleRect) => {
-    const mid = polygonCentroid(rect);
-    const [fl, fr, rr, rl] = rect;
-    // The slab on top at three points along the body's centreline is what it stands on.
-    const standing = [0.2, 0.5, 0.8].flatMap((t) => {
-      const p = { x: ((fl.x + fr.x) * (1 - t) + (rl.x + rr.x) * t) / 2, y: ((fl.y + fr.y) * (1 - t) + (rl.y + rr.y) * t) / 2 };
-      let best: (typeof site)[number] | undefined;
-      for (const s of site) if (pointInPolygon(p, s.slab.outline) && (!best || s.top(p) > best.top(p))) best = s;
-      return best ? [best] : [];
-    });
-    return (p: Vec2, self: string): Height => {
-      const d = Math.hypot(mid.x - p.x, mid.y - p.y);
-      const t = d > 0 ? Math.min(1, BESIDE_MM / d) : 0;
-      const beside = { x: p.x + (mid.x - p.x) * t, y: p.y + (mid.y - p.y) * t };
-      const on = (s: NonNullable<typeof chosen>) => s.elevationAt(beside.x, beside.y) ?? s.elevationAt(p.x, p.y);
-      const graded = chosen && on(chosen);
-      if (graded !== null) return { z: graded, from: "surface" };
-      // Where the body spans two slabs, a solid has to stand above both. An earlier or later pose stands on one.
-      const others = standing.filter((s) => s.slab.id !== self);
-      const slabsHere = others.length ? others : standing;
-      if (slabsHere.length) return { z: Math.max(...slabsHere.map((s) => s.top(p))), from: "slab" };
-      for (const s of surfaces) {
-        const z = on(s);
-        if (z !== null) return { z, from: "surface" };
-      }
-      return { z: datum, from: "level" };
+  // Select the pavement before picking the highest slab along the vehicle centreline.
+  // A retired upper layer must not obscure its replacement below.
+  const forPhase = (present: (el: BimElement) => boolean) => {
+    const slabs = site.filter((s) => present(s.slab));
+    const grades = surfaces.filter((s) => present(s.el));
+    const active = selected && present(selected) ? chosen : null;
+    return (rect: VehicleRect) => {
+      const mid = polygonCentroid(rect);
+      const [fl, fr, rr, rl] = rect;
+      // The slab on top at three points along the body's centreline is what it stands on.
+      const standing = [0.2, 0.5, 0.8].flatMap((t) => {
+        const p = { x: ((fl.x + fr.x) * (1 - t) + (rl.x + rr.x) * t) / 2, y: ((fl.y + fr.y) * (1 - t) + (rl.y + rr.y) * t) / 2 };
+        let best: (typeof slabs)[number] | undefined;
+        // A gap can leave real curb edges, but no closed pavement to raise the vehicle.
+        for (const s of slabs) {
+          if (s.damaged || !pointInPolygon(p, s.slab.outline) || s.holes.some((hole) => pointInPolygon(p, hole))) continue;
+          if (!best || s.top(p) > best.top(p)) best = s;
+        }
+        return best ? [best] : [];
+      });
+      return (p: Vec2, self: string): Height => {
+        const d = Math.hypot(mid.x - p.x, mid.y - p.y);
+        const t = d > 0 ? Math.min(1, BESIDE_MM / d) : 0;
+        const beside = { x: p.x + (mid.x - p.x) * t, y: p.y + (mid.y - p.y) * t };
+        const on = (s: NonNullable<typeof chosen>) => s.elevationAt(beside.x, beside.y) ?? s.elevationAt(p.x, p.y);
+        const graded = active && on(active);
+        if (graded !== null) return { z: graded, from: "surface" };
+        // Where the body spans two slabs, a solid has to stand above both. An earlier or later pose stands on one.
+        const others = standing.filter((s) => s.slab.id !== self);
+        const slabsHere = others.length ? others : standing;
+        if (slabsHere.length) return { z: Math.max(...slabsHere.map((s) => s.top(p))), from: "slab" };
+        for (const { query } of grades) {
+          const z = on(query);
+          if (z !== null) return { z, from: "surface" };
+        }
+        return { z: datum, from: "level" };
+      };
     };
   };
-  return { site, under };
+  return { site, forPhase };
 }
 
 /** A ring's edges, the closing one included. */
@@ -186,28 +221,52 @@ export function solidsUnderVehicle(
     readonly solidsNear?: ((box: Aabb) => Iterable<ModelSolid>) | undefined;
   },
 ): { readonly hits: readonly SweptSolidHit[]; readonly counts: SweptSolidCounts } {
-  const { site, under } = pavementReader(model, options);
   const org = organizationOf({ elements: model.elements, connections: model.connections ?? [] });
   const path = options.pathId === undefined ? undefined : model.elements[options.pathId];
+  // The ground and the obstacles must stand in the same phases as the route.
   const stands = (el: BimElement) => {
+    if (!isLiveElement(el)) return false;
     if (el.phaseDemolished === undefined && path?.phaseDemolished === undefined) return true;
     return path ? phasesCoexist(org, path, el) : phaseDemolishedOf(org, el) === null;
   };
 
+  const { site, forPhase } = pavementReader(model, stands, options);
+
+  // Pairwise coexistence with the route is insufficient: old pavement and
+  // a later obstacle can each overlap its life without ever meeting. Reuse
+  // the solid geometry and keep one worst hit across the route's phases.
+  // A drawn centreline without a named path still checks completion only.
+  const presentAt = (at: number) => (el: BimElement) => {
+    if (!isOrganized(el)) return true;
+    const status = phaseStatusAt(org, el, at);
+    return status === "new" || status === "existing" || status === "temporary";
+  };
+  const phases = path ? org.phases.map((_, index) => presentAt(index)).filter((present) => present(path)) : [];
+  const readings = (phases.length ? phases : [stands]).map((present) => ({
+    present, under: forPhase(present),
+  }));
+
   // The corners run clockwise. Clipping wants the ring the other way.
-  const bodies = rects.map((rect) => ({ ring: [...rect].reverse(), height: under(rect), ...planBounds(rect) }));
+  const bodies = rects.map((rect) => ({
+    ring: [...rect].reverse(), ...planBounds(rect),
+    heights: readings.map(({ present, under }) => ({ present, height: under(rect) })),
+  }));
   const route = planBounds(rects.flat());
   const all: Aabb = { min: { x: route.x0, y: route.y0, z: -Infinity }, max: { x: route.x1, y: route.y1, z: Infinity } };
   const meets = (box: Aabb, b: { x0: number; x1: number; y0: number; y1: number }) => box.min.x <= b.x1 && box.max.x >= b.x0 && box.min.y <= b.y1 && box.max.y >= b.y0;
-  const near = options.solidsNear?.(all) ?? modelSolids(model).filter((s) => meets(s.box, route));
+  const slabById = new Map(site.map((s) => [String(s.slab.id), s]));
+  // Where a damaged slab ends isn't known, so it is near every route.
+  const damaged = site.filter((s) => s.damaged).map(({ slab }) => ({ id: slab.id, box: all, pieces: () => [] }));
+  const indexed = options.solidsNear?.(all) ?? modelSolids(model).filter((s) => meets(s.box, route));
+  const near = damaged.length ? [...[...indexed].filter((s) => !slabById.get(s.id)?.damaged), ...damaged] : indexed;
 
   const hits: SweptSolidHit[] = [];
   const heightsFrom = new Set<Height["from"]>();
   let flushOrBelow = 0, overhead = 0, unread = 0;
-  const slabById = new Map(site.map((s) => [String(s.slab.id), s]));
   for (const solid of near) {
     const el = model.elements[solid.id];
     if (!el || options.skip(solid.id) || !stands(el)) continue;
+    const concurrent = new Set(readings.filter(({ present }) => present(el)).map(({ present }) => present));
     const found: { hit?: SweptSolidHit; low?: true; over?: true } = {};
     const see = (p: Vec2, top: number, bottom: number, height: Height) => {
       heightsFrom.add(height.from);
@@ -217,17 +276,23 @@ export function solidsUnderVehicle(
       else if (raisedMm > (found.hit?.raisedMm ?? 0) && !options.reported.some((ring) => pointInPolygon(p, ring))) found.hit = { id: solid.id, raisedMm, at: p };
     };
 
+    const inspect = (body: typeof bodies[number], p: Vec2, top: number, bottom: number) => {
+      for (const { present, height } of body.heights) {
+        if (concurrent.has(present)) see(p, top, bottom, height(p, solid.id));
+      }
+    };
+
     const slab = slabById.get(solid.id);
     if (slab) {
       // A vehicle drives up a sloped slab from its flush edge. Only a step at an edge is in the way.
-      const edges = edgesOf(slab.slab.outline);
       for (const b of bodies) {
         if (!meets(solid.box, b)) continue;
-        for (const [from, to] of edges) {
-          for (const p of insideRing(from, to, b.ring)) see(p, slab.top(p), -Infinity, b.height(p, solid.id));
+        for (const [from, to] of slab.edges) {
+          for (const p of insideRing(from, to, b.ring)) inspect(b, p, slab.top(p), -Infinity);
         }
       }
       if (found.hit) hits.push(found.hit);
+      else if (slab.damaged) unread++; // the rest of it could be in the way
       continue;
     }
 
@@ -244,7 +309,7 @@ export function solidsUnderVehicle(
       for (const { piece, hull } of pieces) {
         for (const p of contactPoints(hull, b.ring)) {
           const span = verticalSpan(piece, p.x, p.y);
-          if (span) see(p, span.hi, span.lo, b.height(p, solid.id));
+          if (span) inspect(b, p, span.hi, span.lo);
         }
       }
     }

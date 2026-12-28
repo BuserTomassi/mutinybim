@@ -3,7 +3,9 @@ import {
   DEFAULT_HIGHLIGHTER_WIDTH_MM,
   DEFAULT_MARKER_COLOR,
   DEFAULT_MARKER_WIDTH_MM,
+  MARKUP_STATUSES,
   buildSheetBaseScene,
+  copyPlainData,
   documentIndex,
   layoutMarkupLabels,
   markupBounds,
@@ -11,6 +13,8 @@ import {
   markupOwnerWarning,
   markupViewportContext,
   sheetPaperSize,
+  sheetViewports,
+  viewFrameSource,
   type DrawingItem,
   type MarkupLabel,
   type MarkupKind,
@@ -26,9 +30,13 @@ import {
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { MAX_MARKUP_CROP_IDS, MAX_SCRIPT_RENDERS, type ScriptRenderRequest } from "./output";
+import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { resolveSheetElement } from "./sheet-reference";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
-import { onCompleteWorking, onWorking, queuedRenderCount, queueWorkingRender, sliceOf } from "./working";
+import { comparingResults, onCompleteWorking, onWorking, queuedRenderCount, queueWorkingRender, reportKeys, sliceOf } from "./working";
+
+type ClearOptions = { readonly status?: MarkupStatus };
+const CLEAR_OPTIONS = knownOptionKeys<ClearOptions>({ status: true });
 
 const MM_PER_IN = 25.4;
 const MM_PER_FT = 304.8;
@@ -54,6 +62,27 @@ function sheetMarkupsOf(model: ModelState, sheetId: string, status: MarkupStatus
   const items = documentIndex(model).markupsBySheet.get(sheetId) ?? [];
   if (status === "all") return items;
   return items.filter((item) => (item.markup?.status ?? "open") === status);
+}
+
+// A partial read can still locate fixed frames, and ordinary fitted
+// details when it includes all their drawing items.
+function markupHitsOnSheet(ctx: ScriptContext, model: ModelState, sheet: Sheet) {
+  const hits = (item: DrawingItem) => markupViewportContext(model, sheet.id, item);
+  const slice = sliceOf(ctx);
+  if (!slice || (slice.complete && !slice.areaOnly)) return hits;
+  const placed = sheetViewports(model, sheet);
+  const omitted = new Set<string>();
+  for (const { viewport, view } of placed) {
+    const source = viewFrameSource(view);
+    if (source === "model" || (source === "drawing_items" && !sliceHoldsAll(slice, "drawing_item"))) omitted.add(viewport.id);
+  }
+  if (!omitted.size) return hits;
+  const seen = reportKeys(ctx);
+  if (!comparingResults(ctx) && !seen.has("partial-markup-frames")) {
+    ctx.report("Markup viewport coverage", "Some viewport locations were omitted because their frames depend on missing model geometry or drawing items. Use reads: { all: true } without a level or zone filter to include them.");
+    seen.add("partial-markup-frames");
+  }
+  return (item: DrawingItem) => omitted.size === placed.length ? [] : markupViewportContext(model, sheet.id, item, omitted);
 }
 
 function unionBounds(items: readonly DrawingItem[], labels: readonly MarkupLabel[] = []): { readonly min: Vec2; readonly max: Vec2 } | null {
@@ -128,6 +157,8 @@ export interface SheetMarkupSummary {
   readonly revision?: MarkupRevisionSpec;
   readonly revisionStatus?: MarkupRevisionStatus;
   readonly pointCount: number;
+  /** All stored stroke points in drawing order, in paper mm, when includePaperPoints is true. */
+  readonly paperPointsMm?: readonly Vec2[];
   readonly boundsMm: { readonly min: Vec2; readonly max: Vec2 } | null;
   readonly boundsIn: { readonly min: Vec2; readonly max: Vec2 } | null;
   readonly viewports: readonly {
@@ -398,8 +429,8 @@ function buildCommentPinPoints(at: Vec2, radiusMm = 4): Vec2[] {
  * `markups`: sheet review markups (felt-tip marker and highlighter strokes drawn
  * on sheets) and visual inspection helpers. Agents use `markups.sheetsWithMarkups`,
  * `markups.list`, and `markups.renderSheet` / `markups.renderAllMarkedSheets` to
- * inspect human redlines as actual rendered sheet PNG images plus exact model
- * coordinates, then `markups.markAddressed` to yellow-line them after modelling.
+ * inspect human redlines as rendered sheet PNG images and sampled model
+ * points, then `markups.markAddressed` to yellow-line them after modelling.
  */
 export const markups = {
   /** Whole-model preflight. Orphans cannot be found by enumerating active sheets. */
@@ -432,9 +463,10 @@ export const markups = {
         }
         const matched = status === "all" ? all : all.filter((item) => (item.markup?.status ?? "open") === status);
         if (matched.length === 0) continue;
+        const hitsFor = markupHitsOnSheet(ctx, model, sheet);
         const vpMap = new Map<string, { readonly viewportId: string; readonly viewId: string; readonly viewName: string; readonly scale: number }>();
         for (const item of matched) {
-          for (const hit of markupViewportContext(model, sheet.id, item)) {
+          for (const hit of hitsFor(item)) {
             if (!vpMap.has(hit.viewportId)) {
               vpMap.set(hit.viewportId, { viewportId: hit.viewportId, viewId: hit.viewId, viewName: hit.viewName, scale: hit.scale });
             }
@@ -458,12 +490,14 @@ export const markups = {
     });
   },
 
-  /** Lists review markups on one sheet (by id or sheet number), including exact model coordinates for every viewport each stroke sits over. */
-  list(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus | "all" } = {}): readonly SheetMarkupSummary[] {
+  /** Lists review markups on one sheet (by id or sheet number), including sampled model coordinates for each viewport the ink touches. */
+  list(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus | "all"; readonly includePaperPoints?: boolean } = {}): readonly SheetMarkupSummary[] {
     const status = opts.status ?? "all";
     return onWorking(ctx, "markups.list", (model) => {
       const sheet = resolveSheet(ctx, model, sheetRef);
       const items = sheetMarkupsOf(model, sheet.id, status);
+      if (!items.length) return [];
+      const hitsFor = markupHitsOnSheet(ctx, model, sheet);
       return items.map((item): SheetMarkupSummary => {
         const spec = item.markup;
         const b = markupBounds(item);
@@ -473,7 +507,7 @@ export const markups = {
               max: { x: r2(b.max.x / MM_PER_IN), y: r2(b.max.y / MM_PER_IN) },
             }
           : null;
-        const hits = markupViewportContext(model, sheet.id, item).map((hit) => ({
+        const hits = hitsFor(item).map((hit) => ({
           viewportId: hit.viewportId,
           viewId: hit.viewId,
           viewName: hit.viewName,
@@ -508,6 +542,7 @@ export const markups = {
           ...(spec?.revision ? { revision: spec.revision } : {}),
           ...(spec?.revisionStatus ? { revisionStatus: spec.revisionStatus } : {}),
           pointCount: item.points.length,
+          ...(opts.includePaperPoints === true ? { paperPointsMm: item.points.map(({ x, y }) => ({ x, y })) } : {}),
           boundsMm: b ? { min: { x: r1(b.min.x), y: r1(b.min.y) }, max: { x: r1(b.max.x), y: r1(b.max.y) } } : null,
           boundsIn,
           viewports: hits,
@@ -869,12 +904,26 @@ export const markups = {
   },
 
   /** Deletes review markups on `sheetRef`, optionally only those matching `status` ("open" | "addressed" | "resolved"). */
-  clear(ctx: ScriptContext, sheetRef: string, opts: { readonly status?: MarkupStatus } = {}): void {
+  clear(ctx: ScriptContext, sheetRef: string, opts: ClearOptions = {}): void {
+    // The kernel treats an omitted statuses list as permission to clear every mark.
+    if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+      throw new ScriptRunError("markups.clear expects an options object. Omit it to clear every markup on the sheet.");
+    }
+    // A Map can have no enumerable keys despite containing a filter. Validate
+    // the script's record across realms and only read the inspected data.
+    const filter = copyPlainData(opts, () => {
+      throw new ScriptRunError("markups.clear expects a plain options record. Omit it to clear every markup on the sheet.");
+    });
+    assertKnownOptions(filter, CLEAR_OPTIONS, "markups.clear");
+    const status = filter.status;
+    if (status !== undefined && !MARKUP_STATUSES.includes(status)) {
+      throw new ScriptRunError(`markups.clear expects status to be one of ${MARKUP_STATUSES.join(", ")}. Omit it to clear every markup on the sheet.`);
+    }
     const sheetId = onWorking(ctx, "markups.clear", (model) => resolveSheet(ctx, model, sheetRef).id);
     ctx.edit({
       type: "clear_sheet_markups",
       sheetId,
-      ...(opts.status ? { statuses: [opts.status] } : {}),
+      ...(status === undefined ? {} : { statuses: [status] }),
     });
   },
 };

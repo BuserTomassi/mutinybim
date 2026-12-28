@@ -1,5 +1,5 @@
 import {
-  canonicalJson, fineLengthText, isLiveElement, lengthText, lineLengthsMm, normalizeAngleDeg, parseLengthText, rigidPlanTurnDeg, unitSystemOf, withoutPrivateNote,
+  canonicalJson, fineLengthText, isLiveElement, lengthText, lineLengthsMm, normalizeAngleDeg, parseLengthText, rigidPlanTurnDeg, unitSystemOf, withoutImportCheckValue, withoutPrivateNote,
   type BimElement, type ModelState, type UnitSystem,
 } from "@permitzip/bim-kernel";
 import type { ScriptExportRequest } from "./output";
@@ -63,8 +63,9 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "add_architecture": "create", "add_construction_stage": "create", "add_drawing_item": "create",
   "add_field_block": "create", "add_local_rule": "create", "add_question": "create", "add_sheet_markup": "create",
   "add_submittal": "create", "architecture.state_barriers": "create", "civil.build_grading_surface": "create", "civil.create_feature_line": "create",
+  "civil.create_alignment": "create", "civil.layout_road": "create", "civil.grade_road": "create",
   "civil.create_spot_elevation": "create", "civil.create_terrain_wall_contact": "create",
-  "civil.import_landxml_pipe_networks": "create", "civil.import_landxml_surfaces": "create", "civil.layout_storm": "create",
+  "civil.import_landxml_pipe_networks": "create", "civil.import_landxml_surfaces": "create", "civil.import_street_reference": "create", "civil.layout_storm": "create",
   "copy_drawing_items": "create", "copy_elements": "create", "copy_to_levels": "create",
   "copy_wall_face_device_with_branch": "create", "copy_wall_face_part_to_storey": "create",
   "create_3d_view": "create", "create_ceiling": "create", "create_element": "create",
@@ -131,7 +132,7 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "set_group_typical": "property", "set_level_linked_storey": "property", "set_load_allocation_policy": "property",
   "set_model_addon": "property", "set_model_unit_system": "property", "set_parameters": "property",
   "set_part_clearances": "property", "set_part_type": "property", "set_pipe_insulation": "property",
-  "set_print_black_only": "property", "set_project_parameters": "property", "set_project_publication": "property",
+  "set_print_black_only": "property", "set_print_capitals": "property", "set_project_parameters": "property", "set_project_publication": "property",
   "set_question_status": "property", "set_record_notes": "property", "set_requirement_state": "property",
   "set_routing_zone_rules": "property", "set_run_insulation": "property", "set_run_support": "property",
   "set_sheet_properties": "property", "set_site_crs": "property", "set_site_location": "property",
@@ -248,7 +249,7 @@ const BOOKKEEPING: ReadonlySet<string> = new Set(["version", "authoredRev", "sch
 const GEOMETRY_FIELDS: ReadonlySet<string> = new Set([
   "start", "end", "position", "origin", "location", "at", "points", "path", "polygon", "boundary", "outline", "vertices",
   "rotation", "rotationDeg", "angleDeg", "angle", "levelId", "level", "storeyId", "placement", "geometry", "transform",
-  "bodyProfile", "endAttachments", "profile", "sectionName", "slope", "size", "width", "height", "depth", "length", "thickness", "diameter",
+  "bodyProfile", "endAttachments", "cuts", "profile", "sectionName", "slope", "size", "width", "height", "depth", "length", "thickness", "diameter",
   "baseSurface", "topSurface", "hostId", "anchor", "crop", "cropBox", "camera",
 ]);
 
@@ -377,7 +378,7 @@ function pushChanges(out: FieldChange[], path: string, bv: unknown, av: unknown,
 }
 
 /** Fields of a changed element that differ; a nested record (its add-on `values`, its `placement`) is read key by key (`values.cfm`). */
-function changedFields(before: BimElement, after: BimElement): FieldChange[] {
+function changedFields(before: BimElement, after: BimElement): readonly FieldChange[] {
   const b: Record<string, unknown> = Object.fromEntries(Object.entries(before));
   const a: Record<string, unknown> = Object.fromEntries(Object.entries(after));
   const out: FieldChange[] = [];
@@ -385,7 +386,7 @@ function changedFields(before: BimElement, after: BimElement): FieldChange[] {
     if (BOOKKEEPING.has(key) || same(b[key], a[key])) continue;
     pushChanges(out, key, b[key], a[key], 1);
   }
-  return out;
+  return withoutImportCheckValue(out, (c) => c.field);
 }
 
 const SAME_MM = 0.05;

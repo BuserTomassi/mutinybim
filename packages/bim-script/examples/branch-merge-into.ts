@@ -21,6 +21,12 @@
  * ] });
  * This keeps the parent's first element and this branch's second element.
  *
+ * An `up_to_date` preview means this merge would change nothing. For G-708
+ * step 8, merge "Facade rework (storefront)" into "Unified construction set".
+ * Set `conflictId` to "wall-g708-storefront" and `choose` to "ours" to keep
+ * the target's wall. After applying, clear `conflictId` and preview the same
+ * merge again. Compare the storefront wall on both branches.
+ *
  * The answer can also list `not_deleted`: records the source deleted that the
  * target still has, where the history can't show the target got them from the
  * source. The merge leaves those. Look at each one on the target and delete it

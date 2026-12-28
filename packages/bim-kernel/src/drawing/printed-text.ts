@@ -23,9 +23,14 @@ export function sheetTextFamily(family: string | undefined, source: "standard" |
   return /times|serif|georgia/i.test(requested) ? "serif" : "sans";
 }
 
+/** Estimated width on paper of a text's letters, with no margin. */
+export function printedTextWidthMm(text: string, size: number, bold = false): number {
+  return estimateTextWidthMm(text, size, bold) / WIDTH_MARGIN;
+}
+
 /** Estimated paper box of a text primitive: glyph-width estimate by cap height, turned with the text. */
 export function estimatedTextBox(t: Pick<TextPrim, "text" | "at" | "size" | "anchor" | "bold" | "rotate" | "vAlign" | "fontFamily">): Vec2[] {
-  const estimated = estimateTextWidthMm(t.text, t.size, t.bold === true) / WIDTH_MARGIN;
+  const estimated = printedTextWidthMm(t.text, t.size, t.bold === true);
   // Courier advances each glyph by 0.6 em. Keep the wider estimate for a
   // proportional fallback on screen, especially for wide capital letters.
   const w = usesCourier(t.fontFamily) ? Math.max(estimated, t.text.length * 0.6 * t.size / STANDARD_SHEET_CAP_RATIO) : estimated;
@@ -56,7 +61,7 @@ export function printedTextBox(t: TextPrim): Vec2[] {
   const xs = box.map((p) => p.x);
   const ys = box.map((p) => p.y);
   const reach = textMaskReach(t.size);
-  // The screen sizes the background by letter count, which can run wider than the letters.
+  // The screen makes the background at least 0.64 of the text size a letter, which can run wider than the letters.
   const wider = Math.max(0, t.text.length * t.size * 0.64 - (Math.max(...xs) - Math.min(...xs)));
   const before = t.anchor === "start" ? 0 : t.anchor === "middle" ? wider / 2 : wider;
   const x0 = Math.min(...xs) - before - reach.side;

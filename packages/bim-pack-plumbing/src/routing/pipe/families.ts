@@ -57,6 +57,8 @@ function jointParam(joints: readonly string[]): FittingParamSpec {
   return { key: "joint", label: "Joint", kind: "choice", options: joints, default: joints[0] ?? "threaded" };
 }
 
+const valveState: FittingParamSpec = { key: "valve_state", label: "Study valve position", kind: "choice",
+  options: ["unknown", "open", "closed"], default: "unknown" };
 const takeoutParam: NumberParam = { key: "takeout_mm", label: "Take-out (0: generic proportion)", kind: "number", unit: "mm", default: 0, min: 0, max: 1500 };
 const rOverDParam = (d: number, max: number): NumberParam => ({ key: "r_over_d", label: "Centreline radius / outside diameter", kind: "number", unit: "ratio", default: d, min: 0.5, max });
 
@@ -377,6 +379,15 @@ export const PIPE_FITTING_FAMILIES: readonly FittingFamily[] = [
   // Explicit choices only. Ordinary water turns keep the jointed elbow defaults.
   pexFieldBend("45"),
   pexFieldBend("90"),
+  // Explicit hydraulic study choices. Keep the original valve rows and defaults frozen.
+  family({ id: "pipe.valve.study_ball", name: "Ball valve, water study", trade: "Ball valve (full port)",
+    types: ["accessory"], loss: "pipe_k", extra: [valveState],
+    info: water("inline", { accessory: "valve", layingOverOd: 2.6, lOverD: { body: 3 } }),
+    description: "Full-port isolation valve with an authored study position." }),
+  family({ id: "pipe.valve.study_gate", name: "Gate valve, water study", trade: "Gate valve",
+    types: ["accessory"], loss: "pipe_k", extra: [valveState],
+    info: water("inline", { accessory: "valve", layingOverOd: 2.6, lOverD: { body: 8 } }),
+    description: "Gate isolation valve with an authored study position." }),
 ];
 
 // ------------------------------------------------------------------ slot defaults

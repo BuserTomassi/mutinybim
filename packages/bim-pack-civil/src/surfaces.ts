@@ -1,10 +1,10 @@
 import { qty, to, unitAllowed, type Quantity, type UnitFor } from "@permitzip/bim-units";
-import { categoryLook, isLiveElement, organizationOf, phaseDemolishedOf, recordsOfKinds } from "@permitzip/bim-kernel";
-import type { ViewProps, BimElement, ElementId, ElementKindItem, KindSolidShape, PlanGraphic, PlanGraphicsContext, SurfaceBoundsMm, SurfaceEvaluator, SurfaceProfilePiece, SurfaceSlope, Tilt, Vec2 } from "@permitzip/bim-kernel";
+import { areaConvexPieces, categoryLook, convexIntersectionArea, isLiveElement, organizationOf, phaseDemolishedOf, recordsOfKinds, tiltedZ } from "@permitzip/bim-kernel";
+import type { ViewProps, BimElement, ElementId, ElementKindItem, KindSolidContext, KindSolidShape, PlanGraphic, PlanGraphicsContext, StoredAddOnElement, SurfaceBoundsMm, SurfaceEvaluator, SurfaceProfilePiece, SurfaceSlope, Tilt, Vec2 } from "@permitzip/bim-kernel";
 import { CIVIL_CLASS } from "./ids";
 import { CIVIL_MATERIAL } from "./materials";
 import { extractGradingContours } from "./contours";
-import { degenerateFace } from "./tin-clip";
+import { degenerateFace, makePlanTri } from "./tin-clip";
 import { duplicateTinFootprint, overlappingTinFaces } from "./tin-face-footprints";
 import { civilViewElevationFrame } from "./vertical-datum";
 
@@ -69,6 +69,19 @@ export interface StoredTinFace {
   readonly a: number;
   readonly b: number;
   readonly c: number;
+}
+
+/** As stored. A surface without `sourceLinearUnit` came in the unit it is kept in. */
+type StoredGradingSurface = StoredAddOnElement<Omit<GradingSurface, "points" | "faces" | "sourceLinearUnit"> & {
+  readonly kind: typeof GRADING_SURFACE_KIND;
+  readonly levelId?: string;
+  readonly sourceLinearUnit?: string;
+  readonly points: readonly StoredTinPoint[];
+  readonly faces: readonly StoredTinFace[];
+}>;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes { "civil.grading_surface": StoredGradingSurface }
 }
 
 export type DecodedSurface = { readonly ok: true; readonly surface: GradingSurface } | { readonly ok: false; readonly reason: string; readonly overlappingFaces?: true };
@@ -177,19 +190,13 @@ export function storedTinGeometry(surface: GradingSurface) {
 
 /**
  * The element a host stores. Lengths are in `surface.linearUnit`, not millimetres.
- *
- * The kind is not merged into `AddOnElementTypes`. Doing that puts it on
- * `ElementKind`, and the kernel's `ELEMENT_KINDS` list is exhaustive
- * (`MissingKind extends never` in `registry/element-kinds.ts`), so the merge
- * does not compile without a kernel edit. The kernel keeps a stored record of
- * a kind it doesn't name (`elementKindsInForce`); this cast is that boundary.
  */
 export function gradingSurfaceRecord(
   id: ElementId,
   surface: GradingSurface,
   level?: { readonly levelId: string; readonly levelName: string },
-): BimElement {
-  const record = {
+): StoredGradingSurface {
+  const record: StoredGradingSurface = {
     id,
     kind: GRADING_SURFACE_KIND,
     version: 0,
@@ -202,7 +209,7 @@ export function gradingSurfaceRecord(
     ...(surface.sourceNotice ? { sourceNotice: surface.sourceNotice } : {}),
     ...storedTinGeometry(surface),
   };
-  return record as unknown as BimElement;
+  return record;
 }
 
 export interface GradingModel {
@@ -327,24 +334,15 @@ function trianglePlane(el: BimElement, a: PointMm, b: PointMm, c: PointMm): { re
 /**
  * The surface as a 3D solid. Interactive 3D views (`whole === false`) emit an
  * indexed triangle mesh (`form: "mesh"`) so large site TINs render in WebGL
- * without a per-prism face cap, hiding existing grade when a proposed one is
- * loaded so they don't Z-fight. Export (`whole === true`) emits one closed
+ * without a per-prism face cap. Existing grade yields to proposed grade only
+ * where the two cover the same ground. Export (`whole === true`) emits one closed
  * tilted prism per triangle down to a flat base below the lowest point so IFC
  * consumers receive closed watertight shells (and swept solids on level pads).
  */
-function gradingSolid(el: BimElement, elements: Readonly<Record<string, BimElement>>, whole = false): KindSolidShape | null {
+function gradingSolid(el: BimElement, { elements, whole, standing }: KindSolidContext): KindSolidShape | null {
   const decoded = decodeGradingRecord(el);
   if (!decoded.ok) return null;
   const surface = decoded.surface;
-  // When both existing and proposed TINs are loaded, draw proposed in 3D so the two meshes don't Z-fight.
-  if (surface.role === "existing" && !whole) {
-    const hasProposed = Object.values(elements).some((other) => {
-      if (other.id === el.id || String(other.kind) !== GRADING_SURFACE_KIND) return false;
-      const d = decodeGradingRecord(other);
-      return d.ok && d.surface.role === "proposed";
-    });
-    if (hasProposed) return null;
-  }
   const pts = surfacePointsMm(surface);
   if (pts.length === 0 || surface.faces.length === 0) return null;
   if (whole) {
@@ -370,24 +368,60 @@ function gradingSolid(el: BimElement, elements: Readonly<Record<string, BimEleme
     if (blocks.length === 0) return null;
     return { form: "prisms", blocks, category: "structure", role: "architecture" };
   }
-  const positionsMm: number[] = [];
-  const uvs: number[] = [];
-  const UV_TILE_MM = 10_000; // 10 m repeating world-scale terrain UVs
-  for (const p of pts) {
-    positionsMm.push(p.x, p.y, p.z);
-    uvs.push(p.x / UV_TILE_MM, p.y / UV_TILE_MM);
+  const proposals: GradingEvaluator[] = [];
+  if (surface.role === "existing") {
+    for (const other of recordsOfKinds(elements, [GRADING_SURFACE_KIND])) {
+      if (!isLiveElement(other) || standing?.of(other) === "absent" || !("role" in other) || other.role !== "proposed") continue;
+      const terrain = gradingSurfaceQuery(other);
+      if (terrain) proposals.push(terrain);
+    }
   }
-  const indices: number[] = [];
+  const positionsMm: number[] = [], uvs: number[] = [], indices: number[] = [];
+  const UV_TILE_MM = 10_000; // 10 m repeating world-scale terrain UVs
+  const vertices = new Map<string, number>();
+  const append = (x: number, y: number, z: number) => {
+    positionsMm.push(x, y, z);
+    uvs.push(x / UV_TILE_MM, y / UV_TILE_MM);
+  };
+  // Preserve the original vertex order when nothing could mask the mesh.
+  if (!proposals.length) for (const p of pts) append(p.x, p.y, p.z);
+  const vertex = (x: number, y: number, z: number): number => {
+    const key = `${x},${y},${z}`;
+    const prior = vertices.get(key);
+    if (prior !== undefined) return prior;
+    const index = positionsMm.length / 3;
+    vertices.set(key, index);
+    append(x, y, z);
+    return index;
+  };
   for (const f of surface.faces) {
-    const a = pts[f.a];
-    const b = pts[f.b];
-    const c = pts[f.c];
+    const a = pts[f.a], b = pts[f.b], c = pts[f.c];
     if (!a || !b || !c) continue;
     const det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (skipsFace(el, a, b, c, det)) continue;
-    // Counter-clockwise winding in XY so surface normals point upward (+Z).
-    if (det > 0) indices.push(f.a, f.b, f.c);
-    else indices.push(f.a, f.c, f.b);
+    const masks = proposals.length ? coveringFaces(a, b, c, proposals) : [];
+    if (!masks.length) {
+      // Counter-clockwise winding in XY so surface normals point upward (+Z).
+      const i = proposals.length ? vertex(a.x, a.y, a.z) : f.a;
+      const j = proposals.length ? vertex(b.x, b.y, b.z) : f.b;
+      const k = proposals.length ? vertex(c.x, c.y, c.z) : f.c;
+      if (det > 0) indices.push(i, j, k);
+      else indices.push(i, k, j);
+      continue;
+    }
+    // Remove the union once. Each remainder is convex and stays on the
+    // original survey plane, including the new vertices along the cut.
+    const plane = trianglePlane(el, a, b, c);
+    if (!plane) continue;
+    for (const piece of areaConvexPieces([a, b, c], masks)) {
+      const [first, second, ...rest] = piece.map(p => vertex(p.x, p.y, tiltedZ(plane.z1, plane.tilt1, p)));
+      if (first === undefined || second === undefined) continue;
+      let previous = second;
+      for (const next of rest) {
+        indices.push(first, previous, next);
+        previous = next;
+      }
+    }
   }
   if (indices.length === 0) return null;
   return {
@@ -399,6 +433,19 @@ function gradingSolid(el: BimElement, elements: Readonly<Record<string, BimEleme
     category: "structure",
     role: "architecture",
   };
+}
+
+/** Use the terrain grid for candidates. A shared edge or overlapping
+ * bounds alone do not put one surveyed triangle over another. */
+function coveringFaces(a: Vec2, b: Vec2, c: Vec2, proposals: readonly GradingEvaluator[]): Vec2[][] {
+  const box = makePlanTri(a, b, c), masks: Vec2[][] = [];
+  for (const terrain of proposals) {
+    for (const t of terrain.facesIn(box)) {
+      const ring = [{ x: t.ax, y: t.ay }, { x: t.bx, y: t.by }, { x: t.cx, y: t.cy }];
+      if (convexIntersectionArea([a, b, c], ring) > 0) masks.push(ring);
+    }
+  }
+  return masks;
 }
 
 interface IndexedTinTri {
@@ -767,6 +814,6 @@ export const GRADING_SURFACE_KIND_ROW: ElementKindItem = {
     return outline ? { form: "outline", points: outline, background: true } : null;
   },
   planGraphics: (el, ctx) => gradingPlanGraphics(el, ctx),
-  solid: (el, ctx) => gradingSolid(el, ctx.elements, ctx.whole === true),
+  solid: gradingSolid,
   surfaceQuery: (el) => gradingSurfaceQuery(el),
 };

@@ -9,6 +9,7 @@ import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
 import { isRoofFraming } from "../wood-roof/roof-framing-settings";
 import { wallFramingOf } from "../wood-framing/wall-framing-from-model";
 import { isWallFraming } from "../wood-framing/wall-framing-settings";
+import { stickLengths } from "../wood-fabrication/set-cuts";
 
 /**
  * One lumber list for a house: every member of its wall, floor and roof
@@ -78,7 +79,8 @@ export function woodPiecesOf(elements: Elements, ids: readonly string[]): Pick<W
     for (const d of read?.dependsOn ?? []) deps.add(d);
     if (!read || read.duplicateOf || read.members.length === 0) { notes.push(`${what} framing ${id} has no members to list${read?.duplicateOf ? `: it repeats ${read.duplicateOf}` : ""}.`); return; }
     if (!read.complete) notes.push(`${what} framing ${id} is incomplete: pieces are missing from this list.`);
-    for (const m of read.members) listed.push({ size: m.size, lengthMm: m.lengthMm, use: m.role.replace(/_/g, " "), source: id, key: m.key });
+    const sticks = stickLengths(elements, id);
+    for (const m of read.members) listed.push({ size: m.size, lengthMm: sticks.get(m.key) ?? m.lengthMm, use: m.role.replace(/_/g, " "), source: id, key: m.key });
   };
   for (const id of new Set(ids)) {
     deps.add(id);

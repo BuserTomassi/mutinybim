@@ -12,6 +12,7 @@
 import { executeSpaceDesignCommand, SPACES_BOUNDED_NOT_YET } from "../src/spaces/space-commands";
 import { boundarySegmentsOnLevel } from "../src/spaces/boundaries/point";
 import { boundaryIndexStats, boundarySegmentsOfLevel } from "../src/spaces/boundaries/boundary-index";
+import { faceAround } from "../src/spaces/boundaries/face-walk";
 import { previewRoomFromWalls } from "../src/spaces/boundaries/preview";
 import { roomAt } from "../src/spaces/boundaries/room-at";
 import { spaceAreaM2 } from "../src/spaces/space-geometry";
@@ -59,6 +60,23 @@ describe("a13b place a space in walls", () => {
     if (r.ok) return;
     expect(r.error.message).toMatch(/^No closed room here: the walls leave a gap near the end of wall w-[ew]\. Close the gap, or draw the room's outline instead$/);
     expect(r.error.elementIds?.length).toBe(1);
+  });
+
+  it("defers the gap until the last search ring, keeping the first wall's claim on coincident ends", () => {
+    const seed = { x: 1600, y: 2000 };
+    const segments = [
+      { elementId: asElementId("east"), start: { x: 4000, y: 0 }, end: { x: 4000, y: 4000 } },
+      { elementId: asElementId("base"), start: { x: 0, y: 0 }, end: { x: 4000, y: 0 } },
+      { elementId: asElementId("west"), start: { x: 0, y: 0 }, end: { x: 0, y: 4000 } },
+      { elementId: asElementId("also-west"), start: { x: 0, y: 4000 }, end: { x: 0, y: 0 } },
+    ];
+    expect(faceAround(segments, seed, false)).toEqual({ ok: false });
+    expect(faceAround(segments, seed)).toEqual({ ok: false, gap: { at: { x: 0, y: 4000 }, elementId: "also-west" } });
+    // The last wall meets the sides at exactly the half-millimetre tolerance.
+    const closed = [...segments, { elementId: asElementId("north"), start: { x: 0.5, y: 4000 }, end: { x: 3999.5, y: 4000 } }];
+    const face = faceAround(closed, seed, false);
+    expect(face).toMatchObject({ ok: true, boundary: expect.arrayContaining([expect.objectContaining({ elementId: "also-west" })]) });
+    expect(faceAround([...closed].reverse(), seed)).toEqual(face);
   });
 
   it("a level with nothing bounding says so; walls on another level don't bound this one", () => {

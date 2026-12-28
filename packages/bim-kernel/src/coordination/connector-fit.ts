@@ -1,6 +1,7 @@
+import { isReadonlyArray } from "../is-readonly-array";
 import { FormulaError } from "../part-model/formula";
 import { paramNamed, paramValue } from "../parts";
-import { angleBetween, dist3, partConnector } from "../routing/geometry";
+import { angleBetween, dist3, partConnector, portInfo } from "../routing/geometry";
 import type { RunPoint } from "../routing/types";
 import type { ModelState, PartInstance, PartTypeElement } from "../types";
 
@@ -31,7 +32,8 @@ interface ConnectorEnd {
 
 export interface ConnectorFitSpec {
   readonly from: ConnectorEnd;
-  readonly to: ConnectorEnd;
+  /** Use a named route port to measure a part against a run, whether or not they are joined. */
+  readonly to: ConnectorEnd & { readonly kind?: "run_end" };
   readonly facing: ConnectorFacing;
   readonly toleranceMm: number;
   readonly toleranceDeg: number;
@@ -79,11 +81,47 @@ function poseOf(elements: ModelState["elements"], { elementId, port }: Connector
   if (typeof found === "string") return `Connector "${port}" on ${name} can't be worked out: ${found}.`;
   if (!found && (typeof port !== "string" || !port)) return `Give a connector ID on ${name}.`;
   if (!found) return `${name} has no connector "${port}".`;
-  const { position, direction } = found;
-  const placed = [part.position.x, part.position.y, part.offsetMm, position.x, position.y, position.z];
-  if (![...placed, part.rotationDeg, direction.x, direction.y, direction.z].every(Number.isFinite) || Math.hypot(direction.x, direction.y, direction.z) === 0) return `Connector "${port}" on ${name} has no usable place or direction.`;
-  if ([...placed, level.elevationMm].some((v) => Math.abs(v) > FURTHEST_MM)) return `Connector "${port}" on ${name} is too far out to measure.`;
-  return { atMm: { x: position.x + 0, y: position.y + 0, z: position.z + level.elevationMm }, direction: { x: direction.x + 0, y: direction.y + 0, z: direction.z + 0 } };
+  return checkedPose(found, level.elevationMm, `Connector "${port}" on ${name}`, part);
+}
+
+function checkedPose(
+  { position, direction }: { position: RunPoint; direction: RunPoint }, elevationMm: number, name: string, part?: PartInstance,
+): ConnectorPose | string {
+  if (!position || !direction) return `${name} has no usable place or direction.`;
+  const placed = [position.x, position.y, position.z, elevationMm];
+  if (part) placed.push(part.position.x, part.position.y, part.offsetMm);
+  if (![...placed, part ? part.rotationDeg : 0, direction.x, direction.y, direction.z].every(Number.isFinite) || Math.hypot(direction.x, direction.y, direction.z) === 0) return `${name} has no usable place or direction.`;
+  if (placed.some((v) => Math.abs(v) > FURTHEST_MM)) return `${name} is too far out to measure.`;
+  return { atMm: { x: position.x + 0, y: position.y + 0, z: position.z + elevationMm }, direction: { x: direction.x + 0, y: direction.y + 0, z: direction.z + 0 } };
+}
+
+/** Use the same outward direction as route_run. A flex chord need not follow its end tangent. */
+function runPose(elements: ModelState["elements"], { elementId, port }: ConnectorEnd): ConnectorPose | string {
+  const run = elements[elementId];
+  if (run?.kind !== "run_segment" && run?.kind !== "run_fitting") return `${elementId} isn't a run segment or fitting in this model.`;
+  if (run.id !== elementId || typeof port !== "string" || !port) return `Give a named port on ${elementId}.`;
+  if (run.kind === "run_segment") {
+    if (run.flex) return `${elementId} is flexible. Its end direction isn't checked.`;
+    // Both endpoints determine the outward direction. Check them before
+    // segmentPort subtracts coordinates, which would coerce null to zero.
+    if (!run.links || ![run.start, run.end].every((p) => p && [p.x, p.y, p.z].every(Number.isFinite))) {
+      return `${elementId} has incomplete end geometry.`;
+    }
+  } else {
+    if (!isReadonlyArray(run.ports)) return `${elementId} has no usable ports.`;
+    let matched = false;
+    for (const candidate of run.ports) {
+      if (!candidate) return `${elementId} has an incomplete port.`;
+      if (candidate.id !== port) continue;
+      if (matched) return `${elementId} has more than one port named "${port}".`;
+      matched = true;
+    }
+  }
+  const level = elements[run.levelId];
+  if (level?.kind !== "level" || !Number.isFinite(level.elevationMm)) return `${elementId}'s level is missing or has no height.`;
+  const found = portInfo(elements, { elementId: run.id, port });
+  if (!found) return `${elementId} has no port "${port}".`;
+  return checkedPose(found, level.elevationMm, `Port "${port}" on ${elementId}`);
 }
 
 /**
@@ -97,8 +135,9 @@ function poseOf(elements: ModelState["elements"], { elementId, port }: Connector
 export function connectorFit(model: Pick<ModelState, "elements">, spec: ConnectorFitSpec): ConnectorFit {
   const { toleranceMm, toleranceDeg } = spec;
   if (!(Number.isFinite(toleranceMm) && toleranceMm > 0 && Number.isFinite(toleranceDeg) && toleranceDeg > 0 && toleranceDeg < 180)) return { result: "unknown", reason: "Give a distance above 0 and an angle between 0 and 180 degrees." };
-  if (spec.from.elementId === spec.to.elementId) return { result: "unknown", reason: "Give two different parts." };
-  const from = poseOf(model.elements, spec.from), to = poseOf(model.elements, spec.to);
+  if (spec.from.elementId === spec.to.elementId) return { result: "unknown", reason: "Give two different elements." };
+  const from = poseOf(model.elements, spec.from);
+  const to = spec.to.kind === "run_end" ? runPose(model.elements, spec.to) : poseOf(model.elements, spec.to);
   if (typeof from === "string") return { result: "unknown", reason: from };
   if (typeof to === "string") return { result: "unknown", reason: to };
   const gap = connectorGap(from, to, spec.facing), read = { offByMm: rounded(gap.offByMm, 3), turnedDeg: rounded(gap.turnedDeg, 4), from, to };

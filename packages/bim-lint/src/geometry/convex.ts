@@ -671,7 +671,14 @@ function closestOnTetra(a: P3, b: P3, c: P3, d: P3): Closest | null {
   const outside = (p: P3, q: P3, r: P3, s: P3): boolean => {
     const n = cross(sub(q, p), sub(r, p));
     const sp = dot(scale(p, -1), n);
-    const ss = dot(sub(s, p), n);
+    const edge = sub(s, p);
+    const ss = dot(edge, n);
+    // Four coplanar supports enclose no volume. Compare their nondegenerate
+    // triangles instead of treating the origin as inside a solid.
+    // A rotated face can leave roundoff in the triple product. Compare
+    // height to the edge scale, independent of model units or position.
+    const normal2 = dot(n, n);
+    if (ss * ss <= (32 * Number.EPSILON) ** 2 * normal2 * dot(edge, edge)) return normal2 > 0;
     return sp * ss < 0;
   };
   let best: Closest | null = null;

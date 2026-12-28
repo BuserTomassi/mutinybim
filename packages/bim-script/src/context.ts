@@ -7,6 +7,7 @@ import {
   MAX_STORYBOOK_LIMIT,
   STORYBOOK_CHANGE_NOTE_KEY,
   bcfTopicPlans,
+  metricSetProblem,
   acceptGhostsCommand,
   commandIssueMessage,
   commandSchema,
@@ -65,6 +66,8 @@ import {
   MAX_SCRIPT_EXPORTS,
   acceptsRecordEvidence,
   RECORD_EVIDENCE_SCOPE_ERROR,
+  acceptsWorkSchedule,
+  WORK_SCHEDULE_SCOPE_ERROR,
   cadZipIssue,
   MAX_SCRIPT_LAYOUT_POINTS,
   MAX_SCRIPT_SITE_ZONES,
@@ -948,11 +951,28 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
           throw new ScriptRunError(`ctx.export questions is a list of 1 to ${MAX_SCRIPT_BCF_TOPICS} question ids or numbers; leave it out for every question.`);
         }
       }
+      if (target === "metrics-json" && scope.kind !== "model") throw new ScriptRunError("A metrics package export requires model scope.");
+      if (target === "metrics-json" && request.metrics === undefined) {
+        throw new ScriptRunError('A metrics package needs its metric set: ctx.export({ target: "metrics-json", scope: { kind: "model" }, metrics: { id, metrics } }).');
+      }
+      if (request.metrics !== undefined) {
+        if (target !== "metrics-json") throw new ScriptRunError('ctx.export metrics is for target "metrics-json" only.');
+        const problem = withPackSet(input.packs, () => metricSetProblem(request.metrics));
+        if (problem) throw new ScriptRunError(`ctx.export metrics: ${problem}.`);
+      }
       if (target === "bcf" && !input.slice.complete && !input.slice.reads.all) {
         const plans = bcfTopicPlans(working, request.questions === undefined ? {} : { questions: request.questions });
         checkBcfReferences(input.slice, working, plans, "ctx.export (bcf)");
       }
       const cleanLabel = (request.label ?? "").trim().slice(0, 160) || `Export ${target.toUpperCase()}`;
+      if (request.schema !== undefined) {
+        if (target !== "ifc" || (request.schema !== "IFC4" && request.schema !== "IFC4X3_ADD2")) throw new ScriptRunError("Use schema IFC4 or IFC4X3_ADD2 with an IFC export.");
+        if (request.schema === "IFC4" && cleanScope.kind !== "model") throw new ScriptRunError("IFC4 requires the whole model.");
+      }
+      if (request.include4d !== undefined) {
+        if (typeof request.include4d !== "boolean") throw new ScriptRunError("ctx.export include4d is true or false.");
+        if (request.include4d && !acceptsWorkSchedule(target, cleanScope.kind, request.schema)) throw new ScriptRunError(WORK_SCHEDULE_SCOPE_ERROR);
+      }
       let recordEvidenceIds: readonly string[] | undefined;
       if (request.recordEvidenceIds !== undefined) {
         if (!acceptsRecordEvidence(target, cleanScope.kind)) throw new ScriptRunError(RECORD_EVIDENCE_SCOPE_ERROR);
@@ -967,6 +987,8 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         scope: cleanScope,
         label: cleanLabel,
         ...(request.fileName?.trim() ? { fileName: request.fileName.trim().slice(0, 160) } : {}),
+        ...(request.schema !== undefined ? { schema: request.schema } : {}),
+        ...(request.include4d === true ? { include4d: true } : {}),
         ...(recordEvidenceIds ? { recordEvidenceIds } : {}),
         ...(request.detail !== undefined ? { detail: request.detail } : {}),
         ...(request.centerAtOrigin !== undefined ? { centerAtOrigin: request.centerAtOrigin } : {}),
@@ -980,6 +1002,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         ...(request.columns !== undefined ? { columns: request.columns } : {}),
         ...(request.zones !== undefined ? { zones: request.zones.map(scriptSiteZoneCopy) } : {}),
         ...(request.questions !== undefined ? { questions: request.questions.map((q) => q.trim()) } : {}),
+        ...(request.metrics !== undefined ? { metrics: structuredClone(request.metrics) } : {}),
         ...(render ? { render } : {}),
       });
     },

@@ -22,7 +22,13 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`routes.supportedRun`](#routessupportedrun): Read the declared segment id on a support part, or null.
 - [`routes.anchorPoints`](#routesanchorpoints): List where to drill for each hanger, trapeze or rack that carries a run.
 - [`routes.placeAnchorPoints`](#routesplaceanchorpoints): Put a support's anchor points on a sheet, live: a field block listing its holes (the {anchor_points} field with the support as subject) at a top-left corner in paper mm, and, with view, that floor or ceiling plan ringing and numbering them A1, A2, ... (the anchorPoints view setting).
+- [`routes.proposeSpools`](#routesproposespools): Divide pipe segments into prefab spools for a person to review: walks each connected run from an end through elbows and reducers, starts a new spool at a branch (splitAtBranches, default true) or before the segments' centreline length would pass maxLength.
+- [`routes.makeSpools`](#routesmakespools): Store spool numbers on their pipe segments (the fab.spool value); fittings go with their host segment, or the segment at their first port.
+- [`routes.clearSpools`](#routesclearspools): Take spool numbers off every segment that carries them.
+- [`routes.spoolNumbers`](#routesspoolnumbers): The spool numbers in the model in natural order (SP-2 before SP-10); with system, only spools with a segment on that system.
+- [`routes.spoolTakeoff`](#routesspooltakeoff): One spool's take-off, read from the model now: the cut list (one piece per straight run of pipe, mm, largest size first; a hosted tee or valve cuts its host in two and takes its own length out), the fittings, the joints (shop inside the spool, field where it meets other pipe, open at free ends, each counted once) and problems. cutRule "takeout" (default) is centre to centre less each fitting's take-out; "centre" is centre to centre.
 - [`routes.serviceRuns`](#routesserviceruns): Read the run segment IDs assigned to a service link, including edits in this script.
+- [`routes.measureEnds`](#routesmeasureends): Measure between two chosen run ends, as the editor's 3D run-end measurement does: the straight 3D distance, its length in plan and the height between them, each end at its own level's height.
 - [`routes.reviewSelection`](#routesreviewselection): Review native route connections.
 - [`routes.suggestConduit`](#routessuggestconduit): Level, square routes for one conduit between two known ends, for a person to choose from.
 - [`routes.along`](#routesalong): Set points[i].fitting to { family, params? } (or the family id alone) for one turn, or both bends at a height change there.
@@ -212,7 +218,7 @@ export default defineScript({
 A route end at an open end of a run (continue a duct or pipe). From a straight piece's open end the first leg has to leave straight out, or the kernel refuses the route; `turnAtStart: true` on the route lets that first leg turn with its elbow right on the end (the kernel refuses a turn it can't make there and says why, for example a piece too short for the elbow, a size change, or a rectangular duct turning up or down; it has no effect on any other start, such as a fitting's open port).
 
 ```ts
-atRunEnd(elementId: string, port: "start" | "end" | string): RouteEnd
+atRunEnd(elementId: string, port: "start" | "end" | string): Extract<RouteEnd, { kind: "run_end" }>
 ```
 
 Topics: continue, extend, run end, turn at start, elbow at the end, turnAtStart
@@ -703,6 +709,396 @@ export default defineScript({
 
 </details>
 
+## routes.proposeSpools
+
+Divide pipe segments into prefab spools for a person to review: walks each connected run from an end through elbows and reducers, starts a new spool at a branch (splitAtBranches, default true) or before the segments' centreline length would pass maxLength. Segments are never cut: one longer than maxLength is its own spool with a longer_than_max problem. Numbers count up from startNumber (default SP-101), passing over numbers other segments already carry. Ids that aren't live pipe segments are named in problems. Writes nothing; store the result with routes.makeSpools.
+
+```ts
+proposeSpools(ctx: ScriptContext, segmentIds: readonly string[], options?: ProposeSpoolsOptions): SpoolProposal
+```
+
+Topics: spool, spools, prefab, prefabrication, shop drawing, spool sheet, cut length, cut list, pipe fabrication, take-out, field joint, shop weld
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Prefab pipe spools, one shop sheet per spool with cut lengths.
+ *
+ * The script routes a 4 in. steel chilled water header (20 ft, an elbow, then
+ * 10 ft) with a 2 in. branch off a tee, then asks for spools no longer than
+ * 32 ft that split at branches. The header and its tee and elbow become one
+ * spool; the branch is its own, joined to the header's tee in the field. It
+ * stores them, reads each spool's cut list (centre to centre, less each
+ * fitting's take-out), and draws a sheet per spool plus a spool schedule.
+ *
+ * Nothing on the sheets is typed in: each block reads the model at every
+ * print, so stretching a leg or swapping a fitting changes the cut list.
+ *
+ * Outside the building in the Showcase demo, on a separate synthetic system.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- spool-sheets`.
+ */
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "run_segment", "run_fitting", "mep_system", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: prefab pipe spools with live cut lists, one sheet per spool." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const ft = (x: number, y: number) => ({ x: units.ft(700 + x), y: units.ft(700 + y) });
+    const system = { id: ctx.id("spool-chws"), kind: "chilled_water_supply" as const, name: "Spool example CHWS" };
+    const header = routes.along(ctx, {
+      level, domain: "pipe", height: units.mm(2500), system, id: "spool-example-header",
+      size: routes.pipe(units.in(4), "steel"), points: [ft(0, 0), ft(20, 0), ft(20, 10)],
+    });
+    const branch = routes.branch(ctx, {
+      level, domain: "pipe", system, id: "spool-example-branch", trunk: header.segment(1),
+      size: routes.pipe(units.in(2), "steel"), points: [ft(10, 0), ft(10, -5)],
+    });
+
+    const proposal = routes.proposeSpools(ctx, [header.segment(1), header.segment(2), branch.segment(1)], {
+      maxLength: units.ft(32), startNumber: "EX-101",
+    });
+    ctx.report("Proposed spools", proposal.spools.map((s) => ({ number: s.number, segments: s.segmentIds, fittings: s.fittingIds, centrelineFt: +(s.centrelineMm / 304.8).toFixed(2) })));
+    ctx.report("Problems", proposal.problems);
+    routes.makeSpools(ctx, proposal.spools);
+
+    for (const s of proposal.spools) {
+      const t = routes.spoolTakeoff(ctx, s.number);
+      ctx.report(`Spool ${s.number}`, {
+        pieces: t.pieces.map((p) => ({ mark: p.mark, size: p.size, segment: p.segmentId, piece: p.piece, cutIn: +(p.cutLengthMm / 25.4).toFixed(2) })),
+        fittings: t.fittings.map((f) => `${f.label} ${f.size}`),
+        joints: { shop: t.joints.shop, field: t.joints.field, open: t.joints.open },
+        problems: t.problems.map((p) => p.message),
+      });
+    }
+
+    const sheets = documents.spoolSheets(ctx, { spools: proposal.spools.map((s) => s.number), firstSheet: "X-601", scheduleSheet: "X-600" });
+    ctx.report("Sheets", sheets);
+    ctx.label("Spool the example header and draw its shop sheets");
+  },
+});
+```
+
+</details>
+
+## routes.makeSpools
+
+Store spool numbers on their pipe segments (the fab.spool value); fittings go with their host segment, or the segment at their first port. Refuses, writing nothing, when a segment is already in another spool (clear it first) or a number is already on segments not listed. Every other value is kept. Takes routes.proposeSpools(...).spools as is. Returns the numbers stored.
+
+```ts
+makeSpools(ctx: ScriptContext, spools: readonly { number: string; segmentIds: readonly string[] }[]): readonly string[]
+```
+
+Topics: spool, spools, prefab, prefabrication, shop drawing, spool sheet, cut length, cut list, pipe fabrication, take-out, field joint, shop weld
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Prefab pipe spools, one shop sheet per spool with cut lengths.
+ *
+ * The script routes a 4 in. steel chilled water header (20 ft, an elbow, then
+ * 10 ft) with a 2 in. branch off a tee, then asks for spools no longer than
+ * 32 ft that split at branches. The header and its tee and elbow become one
+ * spool; the branch is its own, joined to the header's tee in the field. It
+ * stores them, reads each spool's cut list (centre to centre, less each
+ * fitting's take-out), and draws a sheet per spool plus a spool schedule.
+ *
+ * Nothing on the sheets is typed in: each block reads the model at every
+ * print, so stretching a leg or swapping a fitting changes the cut list.
+ *
+ * Outside the building in the Showcase demo, on a separate synthetic system.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- spool-sheets`.
+ */
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "run_segment", "run_fitting", "mep_system", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: prefab pipe spools with live cut lists, one sheet per spool." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const ft = (x: number, y: number) => ({ x: units.ft(700 + x), y: units.ft(700 + y) });
+    const system = { id: ctx.id("spool-chws"), kind: "chilled_water_supply" as const, name: "Spool example CHWS" };
+    const header = routes.along(ctx, {
+      level, domain: "pipe", height: units.mm(2500), system, id: "spool-example-header",
+      size: routes.pipe(units.in(4), "steel"), points: [ft(0, 0), ft(20, 0), ft(20, 10)],
+    });
+    const branch = routes.branch(ctx, {
+      level, domain: "pipe", system, id: "spool-example-branch", trunk: header.segment(1),
+      size: routes.pipe(units.in(2), "steel"), points: [ft(10, 0), ft(10, -5)],
+    });
+
+    const proposal = routes.proposeSpools(ctx, [header.segment(1), header.segment(2), branch.segment(1)], {
+      maxLength: units.ft(32), startNumber: "EX-101",
+    });
+    ctx.report("Proposed spools", proposal.spools.map((s) => ({ number: s.number, segments: s.segmentIds, fittings: s.fittingIds, centrelineFt: +(s.centrelineMm / 304.8).toFixed(2) })));
+    ctx.report("Problems", proposal.problems);
+    routes.makeSpools(ctx, proposal.spools);
+
+    for (const s of proposal.spools) {
+      const t = routes.spoolTakeoff(ctx, s.number);
+      ctx.report(`Spool ${s.number}`, {
+        pieces: t.pieces.map((p) => ({ mark: p.mark, size: p.size, segment: p.segmentId, piece: p.piece, cutIn: +(p.cutLengthMm / 25.4).toFixed(2) })),
+        fittings: t.fittings.map((f) => `${f.label} ${f.size}`),
+        joints: { shop: t.joints.shop, field: t.joints.field, open: t.joints.open },
+        problems: t.problems.map((p) => p.message),
+      });
+    }
+
+    const sheets = documents.spoolSheets(ctx, { spools: proposal.spools.map((s) => s.number), firstSheet: "X-601", scheduleSheet: "X-600" });
+    ctx.report("Sheets", sheets);
+    ctx.label("Spool the example header and draw its shop sheets");
+  },
+});
+```
+
+</details>
+
+## routes.clearSpools
+
+Take spool numbers off every segment that carries them. A number no segment carries is refused. Returns the segment ids cleared.
+
+```ts
+clearSpools(ctx: ScriptContext, numbers: readonly string[]): readonly string[]
+```
+
+Topics: spool, spools, prefab, clear spool, renumber spool
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Prefab pipe spools, one shop sheet per spool with cut lengths.
+ *
+ * The script routes a 4 in. steel chilled water header (20 ft, an elbow, then
+ * 10 ft) with a 2 in. branch off a tee, then asks for spools no longer than
+ * 32 ft that split at branches. The header and its tee and elbow become one
+ * spool; the branch is its own, joined to the header's tee in the field. It
+ * stores them, reads each spool's cut list (centre to centre, less each
+ * fitting's take-out), and draws a sheet per spool plus a spool schedule.
+ *
+ * Nothing on the sheets is typed in: each block reads the model at every
+ * print, so stretching a leg or swapping a fitting changes the cut list.
+ *
+ * Outside the building in the Showcase demo, on a separate synthetic system.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- spool-sheets`.
+ */
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "run_segment", "run_fitting", "mep_system", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: prefab pipe spools with live cut lists, one sheet per spool." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const ft = (x: number, y: number) => ({ x: units.ft(700 + x), y: units.ft(700 + y) });
+    const system = { id: ctx.id("spool-chws"), kind: "chilled_water_supply" as const, name: "Spool example CHWS" };
+    const header = routes.along(ctx, {
+      level, domain: "pipe", height: units.mm(2500), system, id: "spool-example-header",
+      size: routes.pipe(units.in(4), "steel"), points: [ft(0, 0), ft(20, 0), ft(20, 10)],
+    });
+    const branch = routes.branch(ctx, {
+      level, domain: "pipe", system, id: "spool-example-branch", trunk: header.segment(1),
+      size: routes.pipe(units.in(2), "steel"), points: [ft(10, 0), ft(10, -5)],
+    });
+
+    const proposal = routes.proposeSpools(ctx, [header.segment(1), header.segment(2), branch.segment(1)], {
+      maxLength: units.ft(32), startNumber: "EX-101",
+    });
+    ctx.report("Proposed spools", proposal.spools.map((s) => ({ number: s.number, segments: s.segmentIds, fittings: s.fittingIds, centrelineFt: +(s.centrelineMm / 304.8).toFixed(2) })));
+    ctx.report("Problems", proposal.problems);
+    routes.makeSpools(ctx, proposal.spools);
+
+    for (const s of proposal.spools) {
+      const t = routes.spoolTakeoff(ctx, s.number);
+      ctx.report(`Spool ${s.number}`, {
+        pieces: t.pieces.map((p) => ({ mark: p.mark, size: p.size, segment: p.segmentId, piece: p.piece, cutIn: +(p.cutLengthMm / 25.4).toFixed(2) })),
+        fittings: t.fittings.map((f) => `${f.label} ${f.size}`),
+        joints: { shop: t.joints.shop, field: t.joints.field, open: t.joints.open },
+        problems: t.problems.map((p) => p.message),
+      });
+    }
+
+    const sheets = documents.spoolSheets(ctx, { spools: proposal.spools.map((s) => s.number), firstSheet: "X-601", scheduleSheet: "X-600" });
+    ctx.report("Sheets", sheets);
+    ctx.label("Spool the example header and draw its shop sheets");
+  },
+});
+```
+
+</details>
+
+## routes.spoolNumbers
+
+The spool numbers in the model in natural order (SP-2 before SP-10); with system, only spools with a segment on that system.
+
+```ts
+spoolNumbers(ctx: ScriptContext, options?: { system?: string }): readonly string[]
+```
+
+Topics: spool, spools, prefab, spool list
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Prefab pipe spools, one shop sheet per spool with cut lengths.
+ *
+ * The script routes a 4 in. steel chilled water header (20 ft, an elbow, then
+ * 10 ft) with a 2 in. branch off a tee, then asks for spools no longer than
+ * 32 ft that split at branches. The header and its tee and elbow become one
+ * spool; the branch is its own, joined to the header's tee in the field. It
+ * stores them, reads each spool's cut list (centre to centre, less each
+ * fitting's take-out), and draws a sheet per spool plus a spool schedule.
+ *
+ * Nothing on the sheets is typed in: each block reads the model at every
+ * print, so stretching a leg or swapping a fitting changes the cut list.
+ *
+ * Outside the building in the Showcase demo, on a separate synthetic system.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- spool-sheets`.
+ */
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "run_segment", "run_fitting", "mep_system", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: prefab pipe spools with live cut lists, one sheet per spool." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const ft = (x: number, y: number) => ({ x: units.ft(700 + x), y: units.ft(700 + y) });
+    const system = { id: ctx.id("spool-chws"), kind: "chilled_water_supply" as const, name: "Spool example CHWS" };
+    const header = routes.along(ctx, {
+      level, domain: "pipe", height: units.mm(2500), system, id: "spool-example-header",
+      size: routes.pipe(units.in(4), "steel"), points: [ft(0, 0), ft(20, 0), ft(20, 10)],
+    });
+    const branch = routes.branch(ctx, {
+      level, domain: "pipe", system, id: "spool-example-branch", trunk: header.segment(1),
+      size: routes.pipe(units.in(2), "steel"), points: [ft(10, 0), ft(10, -5)],
+    });
+
+    const proposal = routes.proposeSpools(ctx, [header.segment(1), header.segment(2), branch.segment(1)], {
+      maxLength: units.ft(32), startNumber: "EX-101",
+    });
+    ctx.report("Proposed spools", proposal.spools.map((s) => ({ number: s.number, segments: s.segmentIds, fittings: s.fittingIds, centrelineFt: +(s.centrelineMm / 304.8).toFixed(2) })));
+    ctx.report("Problems", proposal.problems);
+    routes.makeSpools(ctx, proposal.spools);
+
+    for (const s of proposal.spools) {
+      const t = routes.spoolTakeoff(ctx, s.number);
+      ctx.report(`Spool ${s.number}`, {
+        pieces: t.pieces.map((p) => ({ mark: p.mark, size: p.size, segment: p.segmentId, piece: p.piece, cutIn: +(p.cutLengthMm / 25.4).toFixed(2) })),
+        fittings: t.fittings.map((f) => `${f.label} ${f.size}`),
+        joints: { shop: t.joints.shop, field: t.joints.field, open: t.joints.open },
+        problems: t.problems.map((p) => p.message),
+      });
+    }
+
+    const sheets = documents.spoolSheets(ctx, { spools: proposal.spools.map((s) => s.number), firstSheet: "X-601", scheduleSheet: "X-600" });
+    ctx.report("Sheets", sheets);
+    ctx.label("Spool the example header and draw its shop sheets");
+  },
+});
+```
+
+</details>
+
+## routes.spoolTakeoff
+
+One spool's take-off, read from the model now: the cut list (one piece per straight run of pipe, mm, largest size first; a hosted tee or valve cuts its host in two and takes its own length out), the fittings, the joints (shop inside the spool, field where it meets other pipe, open at free ends, each counted once) and problems. cutRule "takeout" (default) is centre to centre less each fitting's take-out; "centre" is centre to centre. A fitting with no take-out to read is a missing_takeout problem, never a silent zero; a duct, flexible or zero-length segment is named and left out.
+
+```ts
+spoolTakeoff(ctx: ScriptContext, number: string, options?: SpoolTakeoffOptions): SpoolTakeoff
+```
+
+Topics: spool, spools, prefab, prefabrication, shop drawing, spool sheet, cut length, cut list, pipe fabrication, take-out, field joint, shop weld
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Prefab pipe spools, one shop sheet per spool with cut lengths.
+ *
+ * The script routes a 4 in. steel chilled water header (20 ft, an elbow, then
+ * 10 ft) with a 2 in. branch off a tee, then asks for spools no longer than
+ * 32 ft that split at branches. The header and its tee and elbow become one
+ * spool; the branch is its own, joined to the header's tee in the field. It
+ * stores them, reads each spool's cut list (centre to centre, less each
+ * fitting's take-out), and draws a sheet per spool plus a spool schedule.
+ *
+ * Nothing on the sheets is typed in: each block reads the model at every
+ * print, so stretching a leg or swapping a fitting changes the cut list.
+ *
+ * Outside the building in the Showcase demo, on a separate synthetic system.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- spool-sheets`.
+ */
+import { building, defineScript, documents, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "run_segment", "run_fitting", "mep_system", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: prefab pipe spools with live cut lists, one sheet per spool." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const ft = (x: number, y: number) => ({ x: units.ft(700 + x), y: units.ft(700 + y) });
+    const system = { id: ctx.id("spool-chws"), kind: "chilled_water_supply" as const, name: "Spool example CHWS" };
+    const header = routes.along(ctx, {
+      level, domain: "pipe", height: units.mm(2500), system, id: "spool-example-header",
+      size: routes.pipe(units.in(4), "steel"), points: [ft(0, 0), ft(20, 0), ft(20, 10)],
+    });
+    const branch = routes.branch(ctx, {
+      level, domain: "pipe", system, id: "spool-example-branch", trunk: header.segment(1),
+      size: routes.pipe(units.in(2), "steel"), points: [ft(10, 0), ft(10, -5)],
+    });
+
+    const proposal = routes.proposeSpools(ctx, [header.segment(1), header.segment(2), branch.segment(1)], {
+      maxLength: units.ft(32), startNumber: "EX-101",
+    });
+    ctx.report("Proposed spools", proposal.spools.map((s) => ({ number: s.number, segments: s.segmentIds, fittings: s.fittingIds, centrelineFt: +(s.centrelineMm / 304.8).toFixed(2) })));
+    ctx.report("Problems", proposal.problems);
+    routes.makeSpools(ctx, proposal.spools);
+
+    for (const s of proposal.spools) {
+      const t = routes.spoolTakeoff(ctx, s.number);
+      ctx.report(`Spool ${s.number}`, {
+        pieces: t.pieces.map((p) => ({ mark: p.mark, size: p.size, segment: p.segmentId, piece: p.piece, cutIn: +(p.cutLengthMm / 25.4).toFixed(2) })),
+        fittings: t.fittings.map((f) => `${f.label} ${f.size}`),
+        joints: { shop: t.joints.shop, field: t.joints.field, open: t.joints.open },
+        problems: t.problems.map((p) => p.message),
+      });
+    }
+
+    const sheets = documents.spoolSheets(ctx, { spools: proposal.spools.map((s) => s.number), firstSheet: "X-601", scheduleSheet: "X-600" });
+    ctx.report("Sheets", sheets);
+    ctx.label("Spool the example header and draw its shop sheets");
+  },
+});
+```
+
+</details>
+
 ## routes.serviceRuns
 
 Read the run segment IDs assigned to a service link, including edits in this script. An unassigned feeder returns []. Read the service_link first. A listed conduit can represent a partial route.
@@ -754,6 +1150,79 @@ export default defineScript({
       hp1: routes.serviceRuns(ctx, feeder),
       transformer: routes.serviceRuns(ctx, "fdr-t1"),
     });
+  },
+});
+```
+
+</details>
+
+## routes.measureEnds
+
+Measure between two chosen run ends, as the editor's 3D run-end measurement does: the straight 3D distance, its length in plan and the height between them, each end at its own level's height. For two straight runs it also gives the angle between the directions from each end into its run (180° across a gap on one line); a flexible run or a run with no length gives no angle and says why in noAngle. A missing run, a missing level, the same end picked twice, or edits this script has already staged give status "not_measured" with a reason and a message, never a guessed number. Reads the saved model; a partial read must name both runs (each brings its level). Centreline numbers only: not clearance, not length along a run. Edits nothing.
+
+```ts
+measureEnds(ctx: ScriptContext, spec: { from: { segment: string; end: "start" | "end" }; to: { segment: string; end: "start" | "end" } }): RunEndMeasure
+```
+
+Topics: routing, measure, run ends, pipe ends, gap, offset, riser offset, distance, plan length, height difference, angle, centreline, centerline
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Measure between two run ends, then draw an angular dimension at a 45 degree offset.
+ *
+ * `routes.measureEnds` gives what the editor's 3D run-end measurement shows:
+ * the straight 3D distance, its length in plan and the height between the two
+ * ends, each at its own level's height, and for two straight runs the angle
+ * between the directions from each end into its run. It reads the saved
+ * model, so measure before the script edits anything: after an edit it says
+ * `not_measured` with the reason `script_has_edits`.
+ *
+ * `drafting.dimension` with `kind: "angular"` takes three points: the vertex,
+ * then a point on each arm. It prints the angle between the arms.
+ *
+ * With showcase on, it measures the two cold water runs on Showcase P-120 and
+ * draws the offset angle on a new plan. Off, it draws two runs of its own
+ * with the dimension, and shows that the same read refuses runs the script
+ * only just drew. Centreline numbers, not clearance.
+ * Run it: `npm run example -- run-end-measure`.
+ */
+import { building, defineScript, documents, drafting, routes, units } from "@permitzip/bim-script";
+
+const ft = units.ft;
+
+export default defineScript({
+  kind: "route",
+  notes: { publicNote: "Measure between two run ends, then dimension a 45 degree offset in plan." },
+  reads: { all: true },
+  parameters: {
+    showcase: { type: "boolean", label: "Measure the runs on Showcase P-120", default: false },
+  },
+  run(ctx, { showcase }) {
+    if (showcase) {
+      // Measure first: this read is of the saved model, before any edit below.
+      const m = routes.measureEnds(ctx, { from: { segment: "p120-cw-a-s3", end: "end" }, to: { segment: "p120-cw-b-s1", end: "start" } });
+      ctx.report("Low run's open end to the high run's start", m);
+      const level = ctx.model.levels().find((l) => l.name === "Level 1")?.id ?? "L1";
+      const at = (x: number, y: number) => ({ x: units.mm(1_320_000 + x * 304.8), y: units.mm(1_320_000 + y * 304.8) });
+      const plan = documents.planView(ctx, { level, name: "Run end measure (script)", scale: 24, discipline: "plumbing", crop: { from: at(-3, -3), to: at(27, 9) } });
+      drafting.dimension(ctx, { view: plan, kind: "angular", points: [at(6, 0), at(9, 0), at(8, 2)], offset: units.in(0.5), id: "dim-run-end-measure-offset" });
+      ctx.label(m.status === "measured" ? `Measured ${Math.round(m.distance.value * 1000)} mm between the ends; dimensioned the offset` : `Not measured: ${m.message}`);
+      return;
+    }
+    const level = building.level(ctx, { name: "Run End Example", elevation: units.m(30) });
+    const system = { id: "run-end-example-cw", kind: "domestic_cold_water", name: "Cold water (run-end example)" } as const;
+    const size = routes.pipe(units.in(1), "copper");
+    const low = routes.along(ctx, { level, domain: "pipe", size, system, height: ft(9), points: [{ x: ft(900), y: ft(900) }, { x: ft(906), y: ft(900) }, { x: ft(910), y: ft(904) }, { x: ft(916), y: ft(904) }] });
+    const high = routes.along(ctx, { level, domain: "pipe", size, system, height: ft(11), points: [{ x: ft(918), y: ft(905.5) }, { x: ft(924), y: ft(905.5) }] });
+    const plan = documents.planView(ctx, { level, name: "Run end example plan", scale: 24, discipline: "plumbing" });
+    drafting.dimension(ctx, { view: plan, kind: "angular", points: [{ x: ft(906), y: ft(900) }, { x: ft(909), y: ft(900) }, { x: ft(908), y: ft(902) }], offset: units.in(0.5) });
+    // These runs are only staged, so the read refuses them and says why. Apply first, then measure them in a new run.
+    const staged = routes.measureEnds(ctx, { from: { segment: low.segment(3), end: "end" }, to: { segment: high.segment(1), end: "start" } });
+    ctx.report("Measuring runs this script just drew", staged);
+    ctx.label("Drew two cold water runs and dimensioned the 45 degree offset");
   },
 });
 ```

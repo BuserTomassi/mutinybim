@@ -171,6 +171,21 @@ export function fitCrop(model: ModelState, view: Pick<ViewElement, "viewType" | 
   }
 }
 
+/**
+ * Data needed to locate a viewport on paper. Keep this with fitCrop and
+ * viewWindow: a missing item or level can move a fitted view's centre even
+ * when the paper point still falls within its frame.
+ */
+export function viewFrameSource(view: Pick<ViewElement, "viewType" | "props">): "view" | "drawing_items" | "model" {
+  if (cropIsOn(view)) {
+    // A camera without an explicit box uses the model's floor elevations.
+    return view.viewType === "three_d" && view.props?.camera3d && !view.props.cropBox3d ? "model" : "view";
+  }
+  if (view.viewType === "profile" || view.viewType === "chart") return "view";
+  if (view.viewType === "detail" && !view.props?.diagram) return "drawing_items";
+  return "model";
+}
+
 /** What the view actually shows: its crop box, or its whole content with crop off. */
 export function effectiveCrop(model: ModelState, view: ViewElement, items: readonly DrawingItem[]): Rect {
   return cropIsOn(view) ? viewCrop(view) : fitCrop(model, view, items);

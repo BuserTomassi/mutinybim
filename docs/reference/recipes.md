@@ -483,7 +483,7 @@ Task: railing of many pieces
 Build a part type of several solids, each pushed along its own direction: upright posts, a level or sloped rail, balusters (parts.pieceAlong(from, to, section)). A solid that isn't upright is stored as an oriented_extrusion: its section across the push (x level and square across it, y the rest of the frame), pushed along axis. The 3D view, sections, elevations, picking, clash, mesh export and IFC export read each piece where it is, never the railing's box; the part editor moves such a piece but doesn't resize or turn it. An IFC railing the file draws as separate solids comes in as one part of all its exact pieces (upright or directed prisms, cylinders upright or along or across it), every face checked, keeping its class and predefined type, and is written back as an IfcRailing of the same pieces. If any piece isn't one (a bent rail drawn as one solid, a swept tube, a solid with a face of more than 64 corners, more than 64 pieces), the whole railing stays linked and the reason says which; a guardrail stays linked as before.
 
 1. parts.pieceAlong({ x, y, z }, { x, y, z }, section) for each piece, from one point to the other in the part's own frame; section is its outline across the push, centred on the line.
-2. ctx.edit({ type: "save_part_types" }) with those pieces as the definition's geometry (up to 64), then equipment.place.
+2. Save the pieces as the definition's geometry with ctx.edit({ type: "save_part_types" }), then place the part with equipment.place. A part can have up to 256 simple solids when the server and all connected pages support parts:extended_geometry. Otherwise the limit is 64. Each section needs 3 to 64 corners. IFC railing import still accepts at most 64 solids.
 3. checks.clashes with ids and involving: true: under a sloped rail, inside the railing's box, nothing clashes; through the rail it does.
 
 Uses: `parts.pieceAlong`, `equipment.place`, `checks.clashes`
@@ -534,9 +534,9 @@ Uses: `cost.proForma`, `building.floor`, `building.room`, `schedule.addStage`, `
 
 Task: ifc export
 
-A script exports IFC with `documents.exportModel(ctx, { format: "ifc" })`: the saved model as IFC 4.3 (IFC4X3_ADD2), whole model or explicit slab and run segment ids. There is no IFC2X3 or IFC4 output.
+A script exports IFC with `documents.exportModel(ctx, { format: "ifc" })`: the saved model as IFC 4.3 (IFC4X3_ADD2), whole model or explicit slab and run segment ids. For a supported whole model choose `schema: "IFC4"` for the bounded coordination profile. IFC2X3 is unavailable.
 
-1. Call `documents.exportModel(ctx, { format: "ifc" })`. IFC writes the whole model, or only chosen slabs and run segments with `scope: { elements: [id1, id2] }` (see the campus-ifc example): the file then holds those products, their storeys and the site. Any other id, a copy inside a repeated group, a piece with no valid level, or a level, view or sheet scope is refused and nothing is written. It writes IFC 4.3 (IFC4X3_ADD2) only; if the person needs IFC2X3 or IFC4, say it isn't written.
+1. Call `documents.exportModel(ctx, { format: "ifc" })`. IFC writes the whole model, or only chosen slabs and run segments with `scope: { elements: [id1, id2] }` (see the campus-ifc example): the file then holds those products, their storeys and the site. Any other id, a copy inside a repeated group, a piece with no valid level, or a level, view or sheet scope is refused and nothing is written. For a supported whole model call `documents.exportModel(ctx, { format: "ifc", schema: "IFC4" })`. IFC4 requires a unit grid factor to preserve survey heights. Try the ifc-interchange-services-site example on a blank model, then run `mutiny export ifc services.model.json --schema IFC4 --out services.ifc`. See Showcase G-938.
 2. An export-only script writes the current saved revision: `bim_run_script` returns the file's download link or path, its counts and its warnings in `exported_files`. Send `Authorization: Bearer` only to a GLB/IFC `download_url` on the tool server's origin when marked `download_auth`.
 3. A script that also changes the model previews an export manifest; the file is built from the saved model after approval, so a preview that wasn't applied isn't in the file.
 4. Where the app has Export IFC set up (the Sheets tab, Issue group), a person can export there too. It writes the same IFC 4.3 of the last saved model.
@@ -804,11 +804,11 @@ Uses: `drafting.view`, `drafting.region`, `drafting.rect`, `drafting.line`, `dra
 
 Task: sheet markups
 
-Find every sheet with human felt-tip marker redlines, render the sheet PNG images (full sheet + zoomed crop) directly in bim_run_script, read exact model coordinates for every overlapped viewport, and yellow-line markups as addressed once modeled.
+Find every sheet with human felt-tip marker redlines, render the sheet PNG images (full sheet + zoomed crop) directly in bim_run_script, read sampled model coordinates for every viewport the ink touches, and yellow-line markups as addressed once modeled.
 
-1. Read sheets, viewports, views, and drawing_items (reads: { levels: true, kinds: ["sheet", "viewport", "view", "drawing_item"] }).
+1. Read sheets, viewports, views, and drawing_items (reads: { levels: true, kinds: ["sheet", "viewport", "view", "drawing_item"] }). For views that fit model geometry, including uncropped plans and sections, use reads: { all: true } to locate the viewport.
 2. Before printing or after rebasing, run markups.orphaned(ctx) with reads: { all: true } to identify review notes that have lost their sheet.
-3. Call markups.renderAllMarkedSheets(ctx) to queue full-sheet and zoomed-crop PNG renders with vivid markups over crisp monochrome linework, and call markups.list(ctx, sheetId) for exact viewport model coordinates (ft).
+3. Call markups.renderAllMarkedSheets(ctx) to queue full-sheet and zoomed-crop PNG renders with vivid markups over crisp monochrome linework, and call markups.list(ctx, sheetId) for model bounds and up to 16 sampled points (ft) per viewport.
 4. Inspect the returned PNG images directly, model the requested revisions (routes, equipment, tags), and yellow-line the handled strokes with markups.markAddressed(ctx, ids, { note }).
 5. Each markup's note prints beside it in black wherever markups are drawn (editor, sheet image, check-set PDF). A stroke with no note prints as bare ink: find those with markups.list(ctx, sheetId).filter((m) => !m.note) and write plain words with markups.setNote(ctx, ids, note), giving every stroke of one hand-drawn mark the same note.
 

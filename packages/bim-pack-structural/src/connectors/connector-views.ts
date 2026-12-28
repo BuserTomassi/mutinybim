@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { elementsOfKind, type ClassPlanGraphicsRow, type ClassSolidPart, type ClassSolidsRow, type PlanGraphic, type Vec2 } from "@permitzip/bim-kernel";
 import type { PlayValuesRow } from "@permitzip/bim-pack/runtime";
+import { CONNECTOR_CATALOG_CLASS } from "./connector-catalog";
 import { CONNECTOR_CLASS, CONNECTORS_DRAWN_KEY, readDrawnConnectors } from "./connector-settings";
 import { connectorPlacements, connectorSetOf, type PlacedPoint } from "./connectors-from-model";
 
@@ -23,7 +24,7 @@ function boxes(placements: ReturnType<typeof connectorPlacements>): number[][] {
   return placements.flatMap((c) => c.points.map((p) => {
     const [l, w, h] = sizeOf(c.product.drawn);
     // On the carried member, from its end inwards; under a post's top.
-    const z = p.kind === "post_top" ? p.z - h : p.z;
+    const z = p.kind === "post_top" || (p.kind === "wall_tie" && p.id.endsWith("/top")) ? p.z - h : p.z;
     return [p.at.x + (p.dir.x * l) / 2, p.at.y + (p.dir.y * l) / 2, z, (Math.atan2(p.dir.y, p.dir.x) * 180) / Math.PI, l, w, h].map((v) => Math.round(v * 10) / 10);
   }));
 }
@@ -62,6 +63,9 @@ export const CONNECTOR_PLAN_GRAPHICS: ClassPlanGraphicsRow = {
     return out;
   },
 };
+
+/** A catalog is a record: it stands on a level and draws nothing. */
+export const CONNECTOR_CATALOG_PLAN_GRAPHICS: ClassPlanGraphicsRow = { classId: CONNECTOR_CATALOG_CLASS, label: "Connector catalog", planGraphics: () => [] };
 
 /** A guest gets the boxes: no product, rating, load or source. */
 export const CONNECTOR_PLAY_VALUES: PlayValuesRow = {

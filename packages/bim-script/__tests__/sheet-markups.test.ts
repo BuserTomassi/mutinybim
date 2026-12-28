@@ -29,6 +29,88 @@ function makeModel(): ModelState {
 }
 
 describe("bim-script markups kit & ctx.render", () => {
+  it.each([{ statuses: ["open"] }, { stats: "open" }, { status: "" }, { status: false }, { status: null }, ["open"]])(
+    "refuses a malformed clear filter %j before staging a sheet-wide deletion",
+    async (options) => {
+      const script = defineScript({
+        kind: "layout", reads: { all: true }, parameters: {},
+        run(ctx) {
+          // The runner can receive unchecked options from a script.
+          // @ts-expect-error Deliberately exercise malformed inputs.
+          markups.clear(ctx, "M-101", options);
+        },
+      });
+      await expect(runScript(script, { slice: sliceModel(makeModel(), script.manifest.reads, [], FEATURES), values: {}, scriptHash: "invalid" }))
+        .rejects.toThrow(/markups\.clear/);
+    },
+  );
+
+  it.each([
+    ["Set", new Set(["resolved"])],
+    ["inherited key", Object.create({ statuses: ["open"] }) as unknown],
+    ["undefined status", { status: undefined }],
+    ["undefined unsupported option", { statuses: undefined }],
+  ] as const)(
+    "refuses a filter with %s before staging a sheet-wide deletion", async (_description, danger) => {
+      const script = defineScript({
+        kind: "layout", reads: { all: true }, parameters: {},
+        run(ctx) {
+          markups.clear(ctx, "M-101", danger as { status?: "resolved" });
+        },
+      });
+      await expect(runScript(script, { slice: sliceModel(makeModel(), script.manifest.reads, [], FEATURES), values: {}, scriptHash: "bad-options" }))
+        .rejects.toThrow(/markups\.clear/);
+    },
+  );
+
+  it("leaves both marks intact after malformed kit filters and hidden raw filters", async () => {
+    const model = runCmd(makeModel(), { type: "add_sheet_markup", itemId: "done", sheetId: "sheet-m101",
+      points: [{ x: 40, y: 30 }], markup: { status: "resolved" } });
+    const script = defineScript({
+      kind: "layout", reads: { all: true }, parameters: {},
+      run(ctx) {
+        const map = new Map([["status", "resolved"]]);
+        for (const filter of [map, Object.assign(new Map(map), { status: "resolved" })]) {
+          try {
+            markups.clear(ctx, "M-101", filter as { status?: "resolved" });
+          } catch (error) {
+            ctx.report("refusal", String(error));
+          }
+        }
+        const clear = { type: "clear_sheet_markups", sheetId: "sheet-m101" } as const;
+        try {
+          ctx.edit(Object.defineProperty(clear, "status", { value: "resolved" }));
+        } catch (error) {
+          ctx.report("refusal", String(error));
+        }
+        ctx.report("remaining", markups.list(ctx, "M-101").map(m => [m.id, m.status]));
+      },
+    });
+    const output = await runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES), values: {}, scriptHash: "caught" });
+    expect(output).toMatchObject({ steps: 0, report: [
+      { value: expect.stringMatching(/markups\.clear.*plain/) },
+      { value: expect.stringMatching(/markups\.clear.*plain/) },
+      { value: expect.stringMatching(/clear_sheet_markups.*valid edit/) },
+      { value: expect.arrayContaining([["mk-1", "open"], ["done", "resolved"]]) },
+    ] });
+  });
+
+  it("keeps a valid clear filter scoped and still allows an explicit sheet-wide clear", async () => {
+    const model = runCmd(makeModel(), { type: "add_sheet_markup", itemId: "done", sheetId: "sheet-m101",
+      points: [{ x: 40, y: 30 }], markup: { status: "resolved" } });
+    const script = defineScript({
+      kind: "layout", reads: { all: true }, parameters: {},
+      run(ctx) {
+        markups.clear(ctx, "M-101", { status: "resolved" });
+        ctx.report("left", markups.list(ctx, "M-101").map(m => m.id));
+        markups.clear(ctx, "M-101");
+        ctx.report("empty", markups.list(ctx, "M-101").length);
+      },
+    });
+    const output = await runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES), values: {}, scriptHash: "valid" });
+    expect(output).toMatchObject({ steps: 2, report: [{ value: ["mk-1"] }, { value: 0 }] });
+  });
+
   it.each(["resolved", "all"] as const)("prints and frames resolved notes when rendering %s markups", async (status) => {
     const model = runCmd(makeModel(), { type: "update_sheet_markup", itemId: "mk-1", status: "resolved" });
     const script = defineScript({
@@ -54,6 +136,29 @@ describe("bim-script markups kit & ctx.render", () => {
     expect(renders[0]?.regionMm).toBeUndefined();
     expect(renders[1]?.regionMm).toEqual(renders[2]?.regionMm);
     expect(renders[1]?.regionMm?.max.x).toBeGreaterThan(renders[3]!.regionMm!.max.x);
+  });
+
+  it("keeps a near miss on the sheet without assigning it to a plan in either review read", async () => {
+    let model = runCmd(makeModel(), { type: "update_sheet_markup", itemId: "mk-1", status: "resolved" });
+    model = runCmd(model, { type: "set_view_crop", viewId: "view-mech", keepViewportCenter: true,
+      crop: { min: { x: 0, y: 0 }, max: { x: 4800, y: 4800 } } });
+    model = runCmd(model, { type: "add_sheet_markup", itemId: "near", sheetId: "sheet-m101",
+      points: [{ x: 220, y: 210 }, { x: 260, y: 170 }] });
+    const script = defineScript({
+      kind: "layout", reads: { all: true }, parameters: {},
+      run(ctx) {
+        ctx.report("sheets", markups.sheetsWithMarkups(ctx));
+        ctx.report("items", markups.list(ctx, "M-101", { status: "open" }));
+        ctx.report("control", markups.list(ctx, "M-101", { status: "resolved" }));
+      },
+    });
+    const output = await runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES), values: {}, scriptHash: "near" });
+    if (output.kind !== "edits") throw new Error("Expected review reads");
+    expect(output.report).toMatchObject([
+      { label: "sheets", value: [{ markupIds: ["near"], viewports: [] }] },
+      { label: "items", value: [{ id: "near", viewports: [] }] },
+      { label: "control", value: [{ id: "mk-1", viewports: [{ viewportId: "vp-mech" }] }] },
+    ]);
   });
 
   it("lists marked sheets, reads markups, and queues renders in a read-only script", async () => {
@@ -86,6 +191,28 @@ describe("bim-script markups kit & ctx.render", () => {
     expect(sheets).toHaveLength(1);
     expect(sheets[0]!.number).toBe("M-101");
     expect(sheets[0]!.openCount).toBe(1);
+  });
+
+  it("reads ordered paper points on request, including off-plan ink, without changing default reports", async () => {
+    const points = Array.from({ length: 500 }, (_, i) => ({ x: 50 - i * 0.01, y: 20 }));
+    const model = runCmd(makeModel(), { type: "add_sheet_markup", itemId: "long", sheetId: "sheet-m101",
+      points, markup: { status: "resolved" } });
+    const script = defineScript({
+      kind: "layout", reads: { kinds: ["sheet", "drawing_item"] }, parameters: {},
+      run(ctx) {
+        const [summary] = markups.list(ctx, "M-101", { status: "resolved" });
+        const marks = markups.list(ctx, "M-101", { status: "resolved", includePaperPoints: true });
+        const ink = marks[0]?.paperPointsMm;
+        ctx.report("default", summary);
+        ctx.report("ink", [marks.length, ink?.length, ink?.[0], ink?.[212], ink?.[499]]);
+      },
+    });
+    const output = await runScript(script, { slice: sliceModel(model, script.manifest.reads, [], FEATURES), values: {}, scriptHash: "ink" });
+    if (output.kind !== "edits") throw new Error("Expected review reads");
+    expect(output.steps).toBe(0);
+    expect(output.report?.[0]?.value).toMatchObject({ id: "long", pointCount: 500, viewports: [] });
+    expect(output.report?.[0]?.value).not.toHaveProperty("paperPointsMm");
+    expect(output.report?.[1]?.value).toEqual([1, 500, { x: 50, y: 20 }, { x: 47.88, y: 20 }, { x: 45.01, y: 20 }]);
   });
 
   it("frames a later note edit in queued close-ups without changing explicit or full-sheet renders", async () => {

@@ -99,7 +99,7 @@ function measureFloor(
   return areaM2;
 }
 
-function* overlaps(levels: Map<string, Footprint[]>) {
+function* overlaps(levels: Map<string, Footprint[]>, compare?: (a: string, b: string) => boolean) {
   // Sweep each level separately. Touching walls do not count as overlaps.
   for (const floor of levels.values()) {
     floor.sort((a, b) => a.box.minX - b.box.minX);
@@ -108,6 +108,7 @@ function* overlaps(levels: Map<string, Footprint[]>) {
         const b = floor[j];
         if (!b || b.box.minX >= a.box.maxX) break;
         if (b.box.minY >= a.box.maxY || b.box.maxY <= a.box.minY) continue;
+        if (compare && !compare(a.id, b.id)) continue;
         const mm2 = polygonOverlapAreaMm2(a.outline, b.outline);
         if (mm2 > 1e-6) yield { a: a.id, b: b.id, mm2 };
       }
@@ -119,8 +120,11 @@ function* overlaps(levels: Map<string, Footprint[]>) {
  * evidence of containment. Only a selected ancestor covering the whole
  * measured footprint on its level can stand in for a descendant. */
 export function measureSelectedSpaceAreas(elements: Elements, spaces: readonly Space[]) {
+  return selectedFloors(elements, spaces, new Map());
+}
+
+function selectedFloors(elements: Elements, spaces: readonly Space[], levels: Map<string, Footprint[]>) {
   const problems: string[] = [];
-  const levels = new Map<string, Footprint[]>();
   const read = (id: string) => elements[id];
   const areas = new Map<string, number>();
   for (const space of spaces) {
@@ -165,4 +169,49 @@ export function measureSelectedSpaceAreas(elements: Elements, spaces: readonly S
     }
   }
   return { rows, problems };
+}
+
+/** Sum floor prisms only when their interiors are disjoint. Different level
+ * IDs can share an elevation. A shared face alone has no volume. Reuse the
+ * exact floor outlines and skip polygon clipping for disjoint height ranges. */
+export function measureSelectedSpaceVolume(elements: Elements, spaces: readonly Space[]) {
+  const levels = new Map<string, Footprint[]>();
+  const { rows, problems } = selectedFloors(elements, spaces, levels);
+  const ranges = new Map<string, { level: string; bottom: number; top: number }>();
+  const missingHeight: Space[] = [];
+  let total = 0;
+  for (const { space, areaM2, insideId } of rows) {
+    if (insideId !== null) problems.push(`Space ${space.id} is inside ${insideId}. List only one for room volume.`);
+    const height = space.ceilingHeightMm;
+    if (height === undefined || !Number.isFinite(height) || height <= 0) {
+      missingHeight.push(space);
+      continue;
+    }
+    if (areaM2 === null) continue;
+    const level = space.levelId ?? (space.bounds.kind === "bounded" ? space.bounds.levelId : undefined);
+    const storey = level && elements[level];
+    if (!level || !storey || storey.kind !== "level" || !Number.isFinite(storey.elevationMm + height)) {
+      problems.push(`Space ${space.id} needs a level elevation.`);
+      continue;
+    }
+    ranges.set(space.id, { level, bottom: storey.elevationMm, top: storey.elevationMm + height });
+    total += areaM2 * (height / 1000);
+  }
+  if (levels.size > 1 && !problems.length && !missingHeight.length) {
+    const all = new Map([["all", [...levels.values()].flat()]]);
+    for (const { a, b } of overlaps(all, (i, j) => {
+      const x = ranges.get(i), y = ranges.get(j);
+      if (!x || !y || x.level === y.level) return false;
+      // A converted ceiling (9 * 304.8) and a stored level (2743.2) can
+      // differ by an ulp. Ignore only floating point noise at a shared face.
+      const lower = Math.max(x.bottom, y.bottom);
+      const upper = Math.min(x.top, y.top);
+      return upper - lower > Number.EPSILON * Math.max(1, Math.abs(lower), Math.abs(upper));
+    })) {
+      problems.push(`Spaces ${a} and ${b} overlap in height and plan. Check the level elevations and ceilings.`);
+      break;
+    }
+  }
+  if (!Number.isFinite(total)) problems.push("Space volume is outside the supported range.");
+  return { volumeM3: problems.length || missingHeight.length ? null : total, problems, missingHeight };
 }

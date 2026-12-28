@@ -4,6 +4,7 @@
  * One straight pipe or duct of a linked file fitted to its own corners: its axis and outside size, whichever way it is
  * turned. Anything that isn't one plain prism stays a box.
  */
+import { linkedBodyBounds } from "@permitzip/bim-kernel";
 import { fitStraightBody } from "../src/linked-ifc/straight-body";
 
 type V = [number, number, number];
@@ -61,4 +62,16 @@ it("gives nothing for what isn't one plain length", () => {
 
 it("a stub shorter than it is wide reads along its longest side: the same solid, since nothing tells the two apart", () => {
   expect(fitStraightBody(sweep([0, 0, 0], [100, 0, 0], [0, 1, 0], rect(600, 250)))).toMatchObject({ from: [50, -300, 0], to: [50, 300, 0], shape: "rect" });
+});
+
+it("keeps the entire fitted pipe in the search even when no vertex reaches its widest point", () => {
+  const vertices = sweep([500, 885, 2000], [3500, 885, 2000], [0, Math.cos(Math.PI / 8), Math.sin(Math.PI / 8)], circle(600, 8));
+  const straight = fitStraightBody(vertices);
+  expect(straight?.shape).toBe("round");
+  const coord = (axis: number) => vertices.filter((_, i) => i % 3 === axis);
+  const box = [Math.min(...coord(0)), Math.min(...coord(1)), Math.min(...coord(2)),
+    Math.max(...coord(0)), Math.max(...coord(1)), Math.max(...coord(2))] as const;
+  expect(box[1]).toBeCloseTo(330.67, 2);
+  const result = linkedBodyBounds({ box, straight: straight! });
+  [500, 285, 1400, 3500, 1485, 2600].forEach((expected, i) => expect(result[i]).toBeCloseTo(expected, 6));
 });

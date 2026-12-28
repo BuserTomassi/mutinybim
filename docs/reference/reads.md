@@ -16,17 +16,24 @@ What the add-ons let a script read with `ctx.read("<id>", input)`. A read never 
 | `civil.feature_line_exchange` | Which grading feature lines an IFC file carries as 3D curves, with their points, and why any does not |
 | `civil.grading_diagnostics` | Civil feature lines, live grading spot/slope annotations, and ADA/drainage/ponding findings |
 | `civil.grading_surfaces` | Civil LandXML grading TIN surfaces (metadata, bounds, plan area, and what bucket cuts hauled) |
+| `civil.massing_fit` | Check one massing option (a group of slabs) against a parcel's zoning envelope: setbacks, height, coverage and FAR |
+| `civil.plant_list` | Count the placed plants by key, species and size, and say what the list lacks |
 | `civil.plant_spread` | Where plants' stored mature spreads overlap each other or cross a parcel line, and the plants with no usable spread |
 | `civil.replay_bucket_cuts` | Rebuild proposed terrain from the original uncut surface and its saved cuts |
+| `civil.road_ground` | Compare a road with the ground: cut and fill at each station and in all |
+| `civil.road_report` | Read a road's strips, quantities, cross-sections and what is missing |
 | `civil.site_compliance` | Live commercial site compliance summary (zoning/FAR/open-space/parking/ADA/ITE trips, phased E&SC takeoffs, and landscaping) |
 | `civil.site_constraints` | Compare exact site evidence to authored criteria without approving a design |
 | `civil.site_diagnostics` | Civil site CRS, terrain cover depth along runs, 3D utility crossings, and cross-service handoffs |
 | `civil.site_evidence_pins` | Capture exact native records for a site constraint review |
 | `civil.site_utilities` | Civil site utilities (water, fire main, sanitary, dry utilities): pipes, appurtenances, cover, separation, handoffs, and quantity takeoffs |
 | `civil.site_yield_study` | Work the most floor area and units a parcel's zoning envelope allows from stated controls |
+| `civil.slope_tie_in` | Find where slopes from a graded edge meet a surface |
 | `civil.storm_hydraulics` | FHWA HEC-22 storm pipe capacity (Tc/IDF/CA) and HGL/EGL backwater results |
 | `civil.storm_network` | Civil storm network (follow the water: structures, catchments, pipes, runoff & findings) |
+| `civil.street_references` | Streets placed from a map extract: their paths, source, date, and whether the site has moved since |
 | `civil.terrain_wall_findings` | Terrain contact and design grade along a named wall face |
+| `civil.utility_ground_profile` | Ground, crown and invert at even stations along chosen straight pipes, from one grading surface |
 | `electrical.catalog` | Connection types, feeder types and room templates |
 | `electrical.check` | The electrical design check |
 | `electrical.circuit_template_plan` | A room template's circuits for the units given |
@@ -50,12 +57,15 @@ What the add-ons let a script read with `ctx.read("<id>", input)`. A read never 
 | `fire_alarm.loads` | Fire-alarm circuit and panel loads from the currents each part declares; incomplete where a part states none |
 | `fire_alarm.notification` | Notification appliances by space with the visual and audible outputs each declares; coverage always unverified |
 | `fire_alarm.voltage_drop` | DC voltage drop to the far end of one fire-alarm circuit, from a stated supply voltage, length and conductor resistance |
+| `fire_protection.hydraulic_pin` | Pin a wet study on the complete working model. Pass systemId. Returns the request for fire_protection.hydraulic_schedule. |
+| `fire_protection.hydraulic_schedule` | Wet sprinkler tree scenario in gpm and psi. Use fire_protection.hydraulic_pin or pass modelId, revision, snapshotDigest (sha384 or sha512 tagged digest of canonicalJson of the entire model) and systemId. Requires rated sprinklers, listed straight pipes, hosted tees only and explicit system Hazen-Williams C. Uses stored centreline lengths for friction and elevation. Tee losses omitted. No supply or compliance assessment. |
 | `mechanical.control_points` | Control points |
 | `mechanical.control_points_list` | Points list schedule |
 | `mechanical.control_starter_points` | Starter control points |
 | `mechanical.duct_blanks` | Rectangular duct laid flat, with its cut list |
 | `mechanical.duct_size` | The duct size a system's criteria call for |
 | `mechanical.energy_code` | Energy code |
+| `mechanical.library_use_loads` | Heat per person, lights and equipment for room uses matched by name, linked or unresolved |
 | `mechanical.outdoor_air_delivery` | Hourly room and return outdoor air delivery |
 | `mechanical.rtu_controls` | Rooftop unit controls, points, airflow and fan proof |
 | `mechanical.rtu_drawings` | Plan Building Automation sheets for one rooftop unit |
@@ -63,6 +73,10 @@ What the add-ons let a script read with `ctx.read("<id>", input)`. A read never 
 | `mechanical.sequence` | Sequence of operation |
 | `mechanical.sequence_starter` | Starter sequence of operation |
 | `mechanical.thermal_design_day_basis` | EnergyPlus compiler input digest, exact zone map, source units and missing design facts |
+| `plumbing.review_appliance_vent` | Review an appliance's exhaust and combustion air pipes |
+| `plumbing.review_combustion_air` | Review the air a room gives its gas appliances |
+| `plumbing.review_expansion_tank` | Review a thermal expansion tank |
+| `plumbing.review_hot_water_loop` | Review a water heater's return and the pipe to each outlet |
 | `plumbing.review_indirect_waste` | Review indirect waste discharge |
 | `plumbing.review_roof_drainage` | Review a roof's drains and overflow |
 | `run_performance` | Duct velocity and friction |

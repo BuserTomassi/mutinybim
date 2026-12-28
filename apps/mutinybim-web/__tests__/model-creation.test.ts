@@ -1,10 +1,10 @@
 /** @jest-environment node */
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { canonicalJson } from "@permitzip/bim-kernel";
+import { canonicalJson, independentFork } from "@permitzip/bim-kernel";
 import { openDb, type ModelCreation, type WebStore } from "../src/db";
 import { ModelCreator } from "../src/model-creation";
 import { ModelStore, starterModel } from "../src/models";
@@ -49,6 +49,44 @@ test.each(["partial stage", "published file"])("a fresh store resumes a %s exact
   expect((await db.modelsOf("bea")).map((m) => m.id)).toEqual([row.model_id]);
   expect((await new ModelStore(dir).head(row.model_id)).modelId).toBe(row.model_id);
   expect(await db.pendingCreations("bea")).toEqual([]);
+});
+
+test("opening My models after reservation cannot abandon a live template copy", async () => {
+  await creator.cancel("bea", row.creation_key);
+  const otherDb = openDb(path.join(dir, "accounts.sqlite"));
+  const reader = new ModelCreator(otherDb, dir);
+  const key = randomUUID();
+  const source = starterModel("template-source", "blank");
+  let seen: ModelCreation | null = null;
+  const writer = new ModelCreator({
+    ...db,
+    async reserveCreation(input, limit) {
+      const reserved = await db.reserveCreation(input, limit);
+      // Another request can see the committed reservation before the caller gets its reply.
+      await reader.recover("bea");
+      seen = await otherDb.creationByKey("bea", key);
+      return reserved;
+    },
+  }, dir);
+  try {
+    const copy = () => writer.fromTemplate("bea", key, "Template copy", source, 1);
+    const result = await copy();
+    expect(seen).toMatchObject({ state: "reserved" });
+    expect(result).toMatchObject({ state: "ready" });
+    if (typeof result === "string") throw new Error(result);
+    expect(await copy()).toEqual(result);
+    expect((await db.modelsOf("bea")).map((m) => m.id)).toEqual([result.model_id]);
+    expect(await readFile(path.join(dir, result.model_id + ".json"), "utf8")).toBe(canonicalJson(independentFork(source, result.model_id)));
+  } finally {
+    await otherDb.close();
+  }
+});
+
+test("declined creation requests leave no private lock files", async () => {
+  const folder = path.join(dir, ".creating");
+  const before = await readdir(folder);
+  expect(await creator.create("bea", randomUUID(), "Over quota", "blank", 1)).toBe("quota");
+  expect(await readdir(folder)).toEqual(before);
 });
 
 test("receipts from before templates survive the upgrade, and template copies are then accepted", async () => {

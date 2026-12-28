@@ -1,4 +1,5 @@
-import type { BimElement, MaterialLayer } from "../types";
+import type { PathPlacement } from "../placement/geometric";
+import type { BimElement, MaterialLayer, Wall, WallRecess } from "../types";
 import { resolveViewProps, type ViewProps } from "../documents";
 import type { GroupEntry, OrganizationEntry, PhaseEntry, PhaseFilterEntry } from "../organization/model";
 import { modelLevels } from "../levels";
@@ -12,6 +13,7 @@ import { forkLoadOf } from "../part-model/load";
 import { isStudSpaceLayer } from "../elements/material-layers";
 import { layerSetOfEntry, materialDefOfEntry, PROJECT_LAYER_SET_ENTRY_TYPE, PROJECT_MATERIAL_ENTRY_TYPE } from "../materials/project";
 import { usablesOf } from "../use/usable";
+import { wallCutsOf } from "../hosting/wall-cuts";
 import type { KindPlayFace, PlayContext } from "./face";
 import { playGame } from "./game";
 import { picturesLeft, playMaterial } from "./material";
@@ -30,18 +32,45 @@ function play<K extends Kernel>(
   rest: { readonly blank?: Partial<KindOf<K>>; readonly shape?: (el: KindOf<K>, ctx: PlayContext) => Partial<KindOf<K>> | null; readonly picturesLeft?: (el: KindOf<K>, ctx: Pick<PlayContext, "usesType">) => number } = {},
 ): readonly [K, KindPlayFace] {
   const { blank, shape, picturesLeft } = rest;
+  const keepPlacement = fields.some(field => field === "placement");
   return [kind, {
     fields: fields as readonly string[],
     ...(blank ? { blank: blank as Readonly<Record<string, unknown>> } : {}),
-    ...(shape ? { shape: (el, ctx) => (el.kind === kind ? (shape(el as KindOf<K>, ctx) as Readonly<Record<string, unknown>> | null) : null) } : {}),
+    ...(shape || keepPlacement ? {
+      shape(el, ctx) {
+        if (el.kind !== kind) return null;
+        const extra = shape ? shape(el as KindOf<K>, ctx) : {};
+        if (extra === null) return null;
+        if ("placement" in el && el.placement?.kind === "path" && keepPlacement) {
+          return { ...extra, placement: guestPath(el.placement) };
+        }
+        return extra as Readonly<Record<string, unknown>>;
+      },
+    } : {}),
     ...(picturesLeft ? { picturesLeft: (el, ctx) => (el.kind === kind ? picturesLeft(el as KindOf<K>, ctx) : 0) } : {}),
   }];
 }
 
-/** A curved wall's path with only the points and bends that draw it, piece by piece. */
-function curveOnly(placement: KindOf<"wall">["placement"]): Partial<KindOf<"wall">> {
-  if (placement?.kind !== "path") return {};
-  return { placement: { ...placement, segments: placement.segments.map((s) => (s.kind === "arc" ? { kind: s.kind, to: s.to, bulge: s.bulge } : { kind: s.kind, to: s.to })) } };
+/** Keep the path geometry in a guest copy without passing along author data
+ * on the placement, its segments, vertices or vertical profile. */
+function guestPath(p: PathPlacement): PathPlacement {
+  const point = ({ x, y }: PathPlacement["start"]) => ({ x, y });
+  return {
+    kind: "path", levelId: p.levelId, offsetMm: p.offsetMm, lateral: p.lateral, start: point(p.start),
+    ...(p.startStationMm === undefined ? {} : { startStationMm: p.startStationMm }),
+    segments: p.segments.map(s => s.kind === "arc"
+      ? { kind: s.kind, to: point(s.to), bulge: s.bulge }
+      : { kind: "line", to: point(s.to) }),
+    ...(p.profile ? { profile: p.profile.map(({ stationMm, elevationMm }) => ({ stationMm, elevationMm })) } : {}),
+  };
+}
+
+/** The recesses a wall is drawn with, as shapes. Anything else stored among its cuts stays behind, and so do their ids. */
+function playRecesses(wall: Wall, { elements }: PlayContext): Partial<Wall> {
+  if (!wall.cuts) return {};
+  return { cuts: wallCutsOf(elements, wall).recesses.map((r, i): WallRecess => ({
+    id: `recess-${i + 1}`, kind: "recess", face: r.side === 1 ? "left" : "right", fromMm: r.a, toMm: r.b, bottomMm: r.lo, topMm: r.hi, depthMm: r.depthMm,
+  })) };
 }
 
 /** How the view looks. What it hides one by one is gone through (`playView`). */
@@ -154,7 +183,7 @@ const playInsulation = (layer: RunInsulation | undefined) => layer
 export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>> = {
   ...Object.fromEntries([
     play("level", ["elevationMm", "buildingStory"], { shape: (level) => ({ name: level.id }) }),
-    play("wall", ["start", "end", "thickness", "height", "endAttachments", "bodyProfile", "placement"], { shape: (wall) => ({ wallType: wordsOnly(wall.wallType, WALL_WORDS) || "Wall", ...curveOnly(wall.placement) }) }),
+    play("wall", ["start", "end", "thickness", "height", "endAttachments", "bodyProfile", "placement"], { shape: (wall, ctx) => ({ wallType: wordsOnly(wall.wallType, WALL_WORDS) || "Wall", ...playRecesses(wall, ctx) }) }),
     play("slab", ["outline", "thickness", "edgeThickenings", "placement"]),
     play("column", ["material", "position", "size", "height", "sectionOutline", "sectionHole", "placement"]),
     play("beam", ["start", "end", "widthMm", "depthMm", "depthMeasured", "sectionOutline", "sectionHole", "placement"], { shape: (beam) => ({ sectionName: beam.sectionName ? SECTION_NAME.exec(beam.sectionName)?.[0] ?? "" : "" }) }),

@@ -646,7 +646,6 @@ export class SiteContextRenderer {
         : 1;
 
     const material = new THREE.MeshStandardMaterial({
-      color: 0xd8dde3,
       roughness: 0.92,
       metalness: 0,
       transparent: opacity < 0.999,
@@ -658,6 +657,8 @@ export class SiteContextRenderer {
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = "site-imagery-drape";
+    // An untextured drape would obscure the terrain. The group retains the user's layer choice.
+    mesh.visible = false;
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.userData = {
@@ -670,7 +671,7 @@ export class SiteContextRenderer {
     this.imageryGroup.add(mesh);
 
     const handleTextureLoaded = (texture: THREE.Texture): void => {
-      if (this.disposed || generation !== this.buildGeneration) {
+      if (this.disposed || generation !== this.buildGeneration || mesh.parent === null) {
         texture.dispose();
         return;
       }
@@ -678,27 +679,27 @@ export class SiteContextRenderer {
       texture.anisotropy = 4;
       this.ownedTextures.add(texture);
       material.map = texture;
-      material.color.setHex(0xffffff);
       material.needsUpdate = true;
+      mesh.visible = true;
       this.onNeedsRender?.();
     };
 
-    if (this.textureLoader) {
-      try {
-        this.textureLoader(drape.uri, handleTextureLoaded);
-      } catch {
-        // Leave neutral draped surface when texture loading fails.
-      }
-    } else if (typeof Image !== "undefined") {
-      try {
+    const handleTextureError = (): void => {
+      if (mesh.parent === null || material.map) return;
+      mesh.removeFromParent();
+      disposeObjectSubtree(mesh);
+    };
+
+    try {
+      if (this.textureLoader) {
+        this.textureLoader(drape.uri, handleTextureLoaded, handleTextureError);
+      } else if (typeof Image !== "undefined") {
         const loader = new THREE.TextureLoader();
         loader.setCrossOrigin("anonymous");
-        loader.load(drape.uri, handleTextureLoaded, undefined, () => {
-          // Non-fatal: keep neutral terrain drape when remote imagery is unreachable.
-        });
-      } catch {
-        // Non-fatal in headless runtimes.
+        loader.load(drape.uri, handleTextureLoaded, undefined, handleTextureError);
       }
+    } catch {
+      handleTextureError();
     }
   }
 

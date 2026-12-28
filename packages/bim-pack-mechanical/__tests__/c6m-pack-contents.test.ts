@@ -25,10 +25,11 @@ import {
   runPackConformance,
   type ExtensionPoint,
 } from "@permitzip/bim-pack";
-import { CLEARANCE_PURPOSE_POINT, DIAGRAM_GRAPH_POINT, DIAGRAM_LAYOUT_POINT } from "@permitzip/bim-kernel";
+import { CLEARANCE_PURPOSE_POINT, DEFAULT_SETTINGS, DIAGRAM_GRAPH_POINT, DIAGRAM_LAYOUT_POINT, type ModelState } from "@permitzip/bim-kernel";
 import { MECHANICAL_MANIFEST } from "@permitzip/bim-kernel/packs";
 import { MECHANICAL_ADDON } from "@permitzip/bim-first-party";
 import { MECHANICAL_PACK } from "../src";
+import { MECHANICAL_PACK_READS } from "../src/agent-tools";
 
 function count<T>(point: ExtensionPoint<T>): number {
   return MECHANICAL_PACK.contributions.filter((c) => c.pointId === point.id).reduce((n, c) => n + c.items.length, 0);
@@ -64,7 +65,9 @@ describe("the Mechanical add-on", () => {
     // One occupancy rule: fewer people than the table with no approval recorded.
     // One clearance rule: equipment that declares no zone for its outdoor or condenser air.
     // One service rule: a unit with nowhere to stand and work on it.
-    expect(lint).toHaveLength(24);
+    // A damper frame with no duct connection cannot protect the crossing.
+    expect(lint).toHaveLength(25);
+    expect(lint).toContainEqual(expect.objectContaining({ id: "duct-damper-placeholder", version: 1, severity: "warning" }));
     expect(lint).toContainEqual(expect.objectContaining({ id: "duct-tap-overhang", version: 1, severity: "error" }));
     expect(lint).toContainEqual(expect.objectContaining({ id: "energy-code-option-missing", version: 1, severity: "warning" }));
     expect(lint).toContainEqual(expect.objectContaining({ id: "equipment-service-space", version: 1, severity: "warning" }));
@@ -91,6 +94,7 @@ describe("the Mechanical add-on", () => {
       "run_performance",
       "mechanical.duct_size",
       "mechanical.thermal_design_day_basis",
+      "mechanical.library_use_loads",
       "mechanical.outdoor_air_delivery",
       "mechanical.control_points",
       "mechanical.control_starter_points",
@@ -101,6 +105,13 @@ describe("the Mechanical add-on", () => {
       "mechanical.duct_blanks",
       "mechanical.rtu_controls", "mechanical.rtu_simulation", "mechanical.rtu_drawings",
     ]);
+  });
+
+  it("refuses room load assumptions from a partial model even if the slice includes all spaces", () => {
+    const read = MECHANICAL_PACK_READS.find((r) => r.id === "mechanical.library_use_loads");
+    const model: ModelState = { modelId: "empty", revision: 0 as ModelState["revision"], elements: {}, connections: [], settings: DEFAULT_SETTINGS };
+    expect(read?.run(model, {}, { complete: false, holdsAll: (kind) => kind === "space" })).toEqual({ refused: expect.stringContaining("reads.all") });
+    expect(read?.run(model, {}, { complete: true, holdsAll: () => true })).toEqual([]);
   });
 
   it("keeps the frozen stored names: command types and block table kinds", () => {

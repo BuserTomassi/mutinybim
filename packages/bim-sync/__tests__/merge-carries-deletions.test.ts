@@ -63,7 +63,7 @@ describe.each(["a branch", "Main"] as const)("X's work came to B through %s", (v
   it("B deleted it and X didn't touch it since: it stays deleted", async () => {
     const p = await through(via);
     await p.send(p.b.at, remove("103"));
-    expect(await preview(p, p.x, p.b)).toMatchObject({ status: "up_to_date", creates: [], message: '"B" already has everything from "X". Nothing to merge.' });
+    expect(await preview(p, p.x, p.b)).toMatchObject({ status: "up_to_date", creates: [], message: 'There are no pending changes from "X" to "B". The branches can still differ. Compare the records you need on both branches.' });
   });
 
   it("X deleted it and made it again with the same id: a change, not a second record", async () => {

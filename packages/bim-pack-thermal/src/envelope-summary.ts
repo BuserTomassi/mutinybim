@@ -4,6 +4,8 @@ import {
   ancestorsOf,
   describePlanOrientation,
   elementsOfKind,
+  extractSpaceAnalyticalBoundaries,
+  leafSpaces,
   isUnfilledOpening,
   materialIn,
   paperSizeText,
@@ -23,6 +25,7 @@ import {
   type Space,
   type Vec3,
 } from "@permitzip/bim-kernel";
+import { matchBuiltinUse } from "@permitzip/bim-pack/runtime";
 import { designHumidity, type DesignHumidity, moistAirBtuPerLb } from "./design-air";
 import { convert } from "@permitzip/bim-units";
 import {
@@ -930,6 +933,40 @@ const ORIENTATION_ORDER: readonly CardinalOrientation[] = [
   "Ground / Slab",
 ];
 
+function bySpaceNumber(a: { readonly spaceNumber: string }, b: { readonly spaceNumber: string }): number {
+  return a.spaceNumber.localeCompare(b.spaceNumber, undefined, { numeric: true });
+}
+
+function densityPerFt2(watts: number, floorAreaM2: number): number {
+  return (watts / Math.max(0.1, floorAreaM2)) * W_PER_M2_TO_W_PER_FT2;
+}
+
+/**
+ * The envelope schedule's use and heat inputs for rooms whose use needs a
+ * name or link, including unresolved uses. Room loads need the analytical
+ * floor area (equipment may be a fixed VA), but no whole-building simulation.
+ */
+export function libraryUseLoads(model: ModelState) {
+  return leafSpaces(model.elements).flatMap((space) => {
+    if (!space.use) return [];
+    const match = matchBuiltinUse(space.use);
+    if ("matchedBy" in match && match.matchedBy === "id") return [];
+    const room = extractSpaceAnalyticalBoundaries(model, space.id);
+    if (!room || room.spaceRole === "plenum") return [];
+    const loads = resolveSpaceInternalLoads(model, space, room.floorAreaM2);
+    return [{
+      spaceId: space.id,
+      spaceNumber: room.spaceNumber || space.id,
+      use: loads.use,
+      wattsPerPerson: loads.gains.people.heatW.value,
+      lpdWPerFt2: roundN(densityPerFt2(loads.lightingW, room.floorAreaM2), 2),
+      lightingSource: loads.sources.lighting,
+      epdWPerFt2: roundN(densityPerFt2(loads.equipmentW, room.floorAreaM2), 2),
+      equipmentSource: loads.sources.equipment,
+    }];
+  }).sort(bySpaceNumber);
+}
+
 /**
  * Extract the complete ASHRAE 90.1 / 183 / 62.1 Building Envelope Schedule and
  * HVAC Load Assumptions report from a MutinyBIM model, wired directly through
@@ -1310,8 +1347,8 @@ export function extractThermalEnvelopeAndAssumptions(
       const areaFt2 = sp.floorAreaM2 * M2_TO_FT2;
       const volumeFt3 = sp.volumeM3 * M3_TO_FT3;
       const ceilingHeightFt = (sp.verticalBounds.heightMm / 1000) * M_TO_FT;
-      const lpdWPerFt2 = (loads.lightingW / Math.max(0.1, sp.floorAreaM2)) * W_PER_M2_TO_W_PER_FT2;
-      const epdWPerFt2 = (loads.equipmentW / Math.max(0.1, sp.floorAreaM2)) * W_PER_M2_TO_W_PER_FT2;
+      const lpdWPerFt2 = densityPerFt2(loads.lightingW, sp.floorAreaM2);
+      const epdWPerFt2 = densityPerFt2(loads.equipmentW, sp.floorAreaM2);
       const oaRpCfmPerPerson = convert(loads.oaPerPersonM3PerS, "m3/s", "cfm");
       const oaRaCfmPerFt2 = convert(loads.oaPerAreaM3PerSM2, "m3/s", "cfm") / M2_TO_FT2;
       const totalOaCfm = convert(loads.totalOutdoorAirM3PerS, "m3/s", "cfm");
@@ -1509,7 +1546,7 @@ export function extractThermalEnvelopeAndAssumptions(
     defaultCount,
   };
 
-  spaceAssumptions.sort((a, b) => a.spaceNumber.localeCompare(b.spaceNumber, undefined, { numeric: true }));
+  spaceAssumptions.sort(bySpaceNumber);
 
   const planToTrueCardinalMap: Readonly<Record<CompassPoint4, OrientationBearing>> = {
     N: describePlanOrientation(0, site),

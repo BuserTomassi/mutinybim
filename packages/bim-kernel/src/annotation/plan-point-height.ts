@@ -1,4 +1,5 @@
 import { ceilingsAt } from "../ceilings/ceiling-index";
+import { isOpenToStructure } from "../ceilings/read";
 import { resolveViewProps } from "../documents";
 import { levelElements, planCutHeightMm, visibleViewLevelElements } from "../drawing/view-visibility";
 import { hostVoidsOf } from "../hosting/voids";
@@ -84,7 +85,9 @@ function floorShownAt(model: Whole, view: ViewElement, level: Level, at: Vec2): 
 function ceilingShownAt(model: Whole, view: ViewElement, level: Level, at: Vec2): number | null {
   const over = modelLevels(model)
     .filter((l) => Math.abs(l.elevationMm - level.elevationMm) < SAME_FLOOR_MM)
-    .flatMap((l) => ceilingsAt(model.elements, l.id, at).map((c) => ({ id: c.ceilingId, z: l.elevationMm + c.heightMm })));
+    .flatMap((l) => ceilingsAt(model.elements, l.id, at)
+      .filter((c) => !isOpenToStructure(c))
+      .map((c) => ({ id: c.ceilingId, z: l.elevationMm + c.heightMm })));
   const shown = standingShown(model, view, over.flatMap((c) => model.elements[c.id] ?? []));
   const heights = over.filter((c) => shown.has(c.id)).map((c) => c.z);
   return heights.length > 0 ? Math.min(...heights) : null;
@@ -104,14 +107,16 @@ function roomFloorAt(model: Whole, view: ViewElement, at: Vec2, names: ReadonlyS
   };
   const accept = (space: Space): boolean => stands(standing.of(space)) &&
     (space.bounds.kind !== "rooms" || roomsOfSpace(model.elements, space).some((room) => Number.isFinite(roomSize(room))));
-  let area: Room | Space | null = null;
-  for (const l of modelLevels(model)) if (names.has(l.name)) area ??= spaceAt(model.elements, l.id, at, accept);
-  if (!area) {
-    let least = Infinity;
-    for (const el of elementsOfKind(model.elements, "room")) {
-      const size = roomSize(el);
-      if (size < least) [area, least] = [el, size];
-    }
+  let selected: Space | null = null;
+  for (const l of modelLevels(model)) if (names.has(l.name)) selected ??= spaceAt(model.elements, l.id, at, accept);
+  if (selected && selected.bounds.kind !== "rooms") return areaFloorMm(model, selected);
+  // A space following rooms can span several floor offsets. Use the room at the arrow.
+  const rooms = selected ? roomsOfSpace(model.elements, selected) : elementsOfKind(model.elements, "room");
+  let area: Room | null = null;
+  let least = Infinity;
+  for (const room of rooms) {
+    const size = roomSize(room);
+    if (size < least) [area, least] = [room, size];
   }
   return area && areaFloorMm(model, area);
 }

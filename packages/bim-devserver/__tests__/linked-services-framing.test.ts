@@ -16,10 +16,11 @@ import { DEFAULT_LINT_CONFIG, linkedIndexesFromSources, LintEngine } from "@perm
 import { fragmentReader, hostedSurfaces } from "@permitzip/bim-mcp/linked-ifc";
 import { building, routes, defineScript, modelSliceSchema, runScript, sliceModel, structural, units, type LinkedServiceContactsInfo, type LinkedServiceContactsOptions, type ScriptContext } from "@permitzip/bim-script";
 import type { IfcReference } from "@permitzip/bim-script/model-files";
+import wholeHouse from "../../bim-script/examples/residential-whole-house";
 import { childProcessConverter } from "../src/linked-models";
 
 installFirstPartyAddOns();
-const FEATURES = [ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text_values"];
+const FEATURES = ["graph:determinations", ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text_values"];
 const { ft, in: inch } = units;
 const apply = (model: ModelState, cmds: readonly Command[]): ModelState => withUpgradePolicy(() => true, () => cmds.reduce((cur, cmd) => {
   const res = executeCommand(cur, cmd);
@@ -224,6 +225,18 @@ it("a pipe of ours through a linked one is a clash by their own shapes, not by t
   expect(await crossing(610)).toBe(0);
 }, 60_000);
 
+it("the whole house example reads the services of a linked file against all of its framing", async () => {
+  // The link is moved to the example's own place, its pipes level with the middle of the joists there.
+  const linkedSources = await link("feet", { x: 2900 * 0.3048, y: -420 * 0.3048, z: 11.9 * 0.0254, rotationDeg: 0 });
+  const empty: ModelState = { modelId: "whole", revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS };
+  const slice = modelSliceSchema.parse(sliceModel(empty, wholeHouse.manifest.reads, [], FEATURES, {}, { linkedSources }));
+  const output = await withUpgradePolicy(() => true, () => runScript(wholeHouse, { slice, values: {}, scriptHash: "sha256:whole-house-linked" }));
+  if (output.kind !== "edits") throw new Error(JSON.stringify(output).slice(0, 400));
+  const said = output.report?.find((r) => r.label === "6d. Services in linked files")?.value as readonly string[];
+  // The pipe is inside the maker's stated hole rule, the duct is taller than it allows, and the bend is only known by its box.
+  expect([...new Set(said.map((t) => t.split(".")[0]))].sort()).toEqual(["insufficient: Bend", "permitted: Water pipe", "prohibited_cut: Supply duct"]);
+}, 120_000);
+
 it("invalidates a linked result when a native hole changes its spacing", async () => {
   const linked = await link("feet"), first = await contacts(house, linked);
   const withPipe = async (offset: number) => run(house, (ctx) => {
@@ -240,6 +253,26 @@ it("invalidates a linked result when a native hole changes its spacing", async (
   expect(near.stale).toEqual([expect.stringContaining("nearby cuts")]);
   expect((await contacts(await withPipe(240), linked, { since: first.basis })).stale).toEqual([]);
 }, 120_000);
+
+it("checks the fitted pipe against the joists even when its mesh stops short", async () => {
+  const read = (gap: number, half: number, clearance?: number) => {
+    // The joists start 98 in above the floor. Only the mesh orientation changes the box.
+    const y = 6 * 304.8, z = 98 * 25.4 - 150 - gap;
+    return contacts(house, [{ modelId: "services", label: "Services", elements: [{
+      globalId: PIPE, ifcClass: "IFCPIPESEGMENT", kind: "other", name: "Water pipe",
+      box: [600, y - half, z - half, 3600, y + half, z + half],
+      straight: { shape: "round", from: [600, y, z], to: [3600, y, z], widthMm: 300, heightMm: 300 },
+    }] }], { hosts: [floor], ...(clearance === undefined ? {} : { clearance: units.mm(clearance) }) });
+  };
+  // A half-facet turn of an octagon puts the top of its box 11.42 mm below the fitted pipe's crown.
+  const rotated = 150 * Math.cos(Math.PI / 8);
+  const cut = await read(-5, 150), turned = await read(-5, rotated);
+  expect(tally(cut)["Water pipe"]).toEqual(["prohibited_cut"]);
+  expect(turned.contacts).toEqual(cut.contacts);
+  expect(turned.links[0]).toMatchObject({ measured: 1, near: 1 });
+  expect(tally(await read(39, rotated, 40))["Water pipe"]).toEqual(["clearance"]);
+  expect((await read(41, rotated, 40)).contacts).toEqual([]);
+});
 
 it("measures a turned upright IFC duct and checks the required gap when only a box is available", async () => {
   const joist = cutBoxesOf(house.elements, house.elements[floor]!).boxes.find((b) => Math.abs(b.l.y) > 0.99 && b.corner.x > 1000 && b.corner.x < 3000);

@@ -1,3 +1,4 @@
+import { drawingText, measuringCapitals } from "../annotation/drawing-caps";
 import type { TextBlock } from "../annotation/text-note";
 import { addSource } from "./primitive-source";
 import type { Primitive, SheetItemBox, SheetScene } from "./sheet";
@@ -139,18 +140,21 @@ export function parseStructuredBlockTable(rawText: string, explicitTitle?: strin
  * Estimates rendered paper-mm width of a Helvetica/sans-serif string whose cap height
  * is `capHeightMm`. SVG renders `font-size = capHeightMm / 0.72` (`em ≈ 1.389 * capHeightMm`),
  * so per-character advance widths are scaled by `1 / 0.72` plus a safety margin to guarantee
- * zero right-edge text overflow in both browser SVG and vector PDF exports.
+ * zero right-edge text overflow in both browser SVG and vector PDF exports. Measures the
+ * capitals a drawing prints (`drawingText`), whatever case the text is stored in.
  */
 export function estimateTextWidthMm(text: string, capHeightMm: number, bold = false): number {
   const em = capHeightMm / 0.72;
   const boldFactor = bold ? 1.07 : 1.0;
+  const wide = measuringCapitals() ? "MWmw@%—–→←" : "MW@%—–→←";
+  const printed = drawingText(text);
   let units = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charAt(i);
+  for (let i = 0; i < printed.length; i++) {
+    const ch = printed.charAt(i);
     if (ch === " ") units += 0.30;
     else if ("ilI|!.,;:'`".includes(ch)) units += 0.28;
     else if ("fjrt()[]/\\-".includes(ch)) units += 0.36;
-    else if ("MW@%—–→←".includes(ch)) units += 0.90;
+    else if (wide.includes(ch)) units += 0.90;
     else if (ch >= "A" && ch <= "Z") units += 0.70;
     else if (ch >= "0" && ch <= "9") units += 0.58;
     else units += 0.56;
@@ -498,7 +502,8 @@ export function renderStructuredTablePrimitives(
     }
 
     const subHeaders = headings(sec.headers);
-    const sColWidths = computeColumnWidths(subHeaders, sec.rows, widthMm);
+    // Up to five columns are measured at the size they print, so a heading stays whole. Wider tables keep the widths they had.
+    const sColWidths = subHeaders.length < 6 ? computeColumnWidths(subHeaders, sec.rows, widthMm, baseTextSize) : computeColumnWidths(subHeaders, sec.rows, widthMm);
     const sColumns = placeColumns(origin.x, sColWidths);
     const sNumeric = sec.headers.map((_, i) => looksNumericColumn(sec.rows, i));
     const sHeaderTopY = curY;

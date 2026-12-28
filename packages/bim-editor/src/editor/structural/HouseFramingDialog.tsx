@@ -20,6 +20,9 @@ export interface HouseFramingDialogProps {
   readonly model: ModelState
   readonly editBlocked: string | null
   readonly submit: SubmitCommand
+  /** Explicitly remembered settings for this model and editor session. */
+  readonly savedDraft?: HouseDraft
+  readonly onRemember?: (draft: HouseDraft | null) => void
 }
 
 const WORDS: Readonly<Record<HouseFramingItem['action'], { readonly label: string; readonly variant: 'default' | 'secondary' | 'destructive' | 'outline' }>> = {
@@ -35,14 +38,19 @@ const nameOf = (model: ModelState, id: string): string => (model.elements[id] as
  * roof and wall would be framed with and why, unticks what they don't want,
  * and stores the rest as one undoable edit. Nothing is written before that.
  */
-export function HouseFramingDialog({ open, onOpenChange, model, editBlocked, submit }: HouseFramingDialogProps) {
-  const [draft, setDraft] = useState<HouseDraft>(EMPTY_HOUSE)
+export function HouseFramingDialog({ open, onOpenChange, model, editBlocked, submit, savedDraft, onRemember }: HouseFramingDialogProps) {
+  const [draft, setDraft] = useState<HouseDraft>(savedDraft ?? EMPTY_HOUSE)
+  const [remember, setRemember] = useState(savedDraft !== undefined)
   // A proposal belongs to one draft on one revision of one model: any change asks for it again.
-  const [result, setResult] = useState<{ readonly items: readonly HouseFramingItem[]; readonly draft: HouseDraft; readonly modelId: string; readonly revision: ModelState['revision'] } | null>(null)
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
+  const [result, setResult] = useState<{ readonly items: readonly HouseFramingItem[]; readonly draft: HouseDraft; readonly model: ModelState } | null>(() => {
+    if (!savedDraft) return null
+    const spec = houseSpecOf(model, savedDraft)
+    return 'refused' in spec ? null : { items: proposeHouse(model, spec), draft: savedDraft, model }
+  })
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(result?.items.filter((i) => i.action === 'frame').map((i) => i.key) ?? []))
   const [refusal, setRefusal] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const items = result && result.draft === draft && result.modelId === model.modelId && result.revision === model.revision ? result.items : null
+  const items = result && result.draft === draft && result.model === model ? result.items : null
   const outdated = result !== null && items === null
 
   const set = (part: Part, key: string, value: string) => {
@@ -59,7 +67,8 @@ export function HouseFramingDialog({ open, onOpenChange, model, editBlocked, sub
     }
     setRefusal(null)
     const next = proposeHouse(model, spec)
-    setResult({ items: next, draft, modelId: model.modelId, revision: model.revision })
+    if (remember) onRemember?.(draft)
+    setResult({ items: next, draft, model })
     setChosen(new Set(next.filter((i) => i.action === 'frame').map((i) => i.key)))
   }
   const apply = () => {
@@ -72,7 +81,7 @@ export function HouseFramingDialog({ open, onOpenChange, model, editBlocked, sub
     }
     setRefusal(null)
     setResult(null)
-    setNotice('The framing is stored with the model. Open its framing sheets to check it, and propose again after a change: what is framed is kept.')
+    setNotice('Framing submitted. After it saves, open the framing sheets to check it. Propose again after a change to keep existing framing.')
   }
   const toggle = (key: string, on: boolean) => setChosen((c) => { const next = new Set(c); if (on) next.add(key); else next.delete(key); return next })
   const applyBlocked = editBlocked ?? (!items ? 'Propose the framing first.' : chosen.size === 0 ? 'Nothing is ticked.' : null)
@@ -84,6 +93,18 @@ export function HouseFramingDialog({ open, onOpenChange, model, editBlocked, sub
           <DialogTitle>Set up house framing</DialogTitle>
           <DialogDescription>State the lumber you want. Mutiny finds what the floors, roofs and walls can bear on and proposes the framing with its reasons. It sizes and checks nothing for strength.</DialogDescription>
         </DialogHeader>
+        {onRemember && <div className="flex items-start gap-3">
+          <Checkbox id="house-framing-remember" checked={remember} onCheckedChange={(checked) => {
+            setRemember(checked === true)
+            if (checked !== true) onRemember(null)
+          }} />
+          <label htmlFor="house-framing-remember" className="text-sm">
+            Remember these settings for this model during this editor session. Propose framing to enable Apply saved house framing.
+          </label>
+        </div>}
+        {savedDraft && items && <p className="text-sm text-muted-foreground" data-testid="house-framing-saved-preview">
+          Previewed using your remembered settings. Check the proposed framing before applying it.
+        </p>}
         {PARTS.map(({ part, label }) => (
           <section key={part} className="space-y-3 rounded-md border p-4" aria-label={label}>
             <h3 className="font-medium">{label}</h3>

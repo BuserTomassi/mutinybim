@@ -13,6 +13,7 @@ import { readHollowMetal } from "@permitzip/bim-pack-architecture";
 import { building, defineScript, equipment, kitTypes, resolveValues, runScript, searchReference, sliceModel, units, type HollowMetalFrameInfo, type HollowMetalFrameSpec, type ScriptContext, type ScriptDefinition, type ScriptOutput } from "@permitzip/bim-script";
 import { serverProtocol } from "@permitzip/bim-sync";
 import frameExample from "../examples/hollow-metal-opening";
+import wallExample from "../examples/change-the-wall";
 
 installFirstPartyAddOns();
 
@@ -120,6 +121,33 @@ it("finds the wall change and stages the frame, wall and steel together only wit
   expect(openingIn(model, "hm").opening.wall.thicknessMm).toBe(190);
   expect(model.elements["hm-hj"]).toMatchObject({ definition: { typeValues: { hm_width: 361.75 } } });
   expect(clashes(model)).toEqual([]);
+});
+
+it("queries sorted, unique or ambiguous frame hosts without editing and refuses a partial model", async () => {
+  const { model } = await exec(metric(), layout((ctx, level) => {
+    const frame = building.hollowMetalFrame(ctx, { id: "hm", mark: "HM-1" });
+    const y = frame.wallCenter;
+    building.wall(ctx, { id: "z-host", level, from: { x: mm(-1500), y }, to: { x: mm(1500), y }, thickness: mm(124), height: mm(2700) });
+    building.wall(ctx, { id: "a-joined", level, from: { x: mm(1500), y }, to: { x: mm(3000), y }, thickness: mm(124), height: mm(2700) });
+    building.wall(ctx, { id: "b-next", level, from: { x: mm(3000.5), y }, to: { x: mm(5000), y }, thickness: mm(124), height: mm(2700) });
+    building.wall(ctx, { id: "skip-gap", level, from: { x: mm(5001), y }, to: { x: mm(6000), y }, thickness: mm(124), height: mm(2700) });
+    equipment.place(ctx, { id: "door", level, type: frame.opening, mark: "HM-1", at: { x: mm(0), y: mm(0) } });
+  }));
+  const query = (complete: boolean, id = "door") => defineScript({
+    kind: "layout", parameters: {}, reads: complete ? { all: true } : { levels: true },
+    run(ctx) { ctx.report("Hosts", building.hollowMetalFrameWalls(ctx, id)); },
+  });
+  const result = await exec(model, query(true));
+  expect(result.output.report?.[0]?.value).toEqual({ hostIds: ["z-host-1"], joinedIds: ["a-joined-1", "b-next-1", "z-host-1"] });
+  expect(result.model).toEqual(model);
+  await expect(exec(model, query(false))).rejects.toThrow(/complete working model/);
+  expect((await exec(model, query(true, "unknown"))).output.report?.[0]?.value).toEqual({ hostIds: [], joinedIds: [] });
+  const host = model.elements["z-host-1"];
+  if (host?.kind !== "wall") throw new Error("Missing host");
+  const ambiguous = { ...model, elements: { ...model.elements, "a-host": { ...host, id: "a-host" as typeof host.id } } };
+  const multiple = await exec(ambiguous, query(true));
+  expect(multiple.output.report?.[0]?.value).toEqual({ hostIds: ["a-host", "z-host-1"], joinedIds: [] });
+  expect(multiple.model).toEqual(ambiguous);
 });
 
 it("declares both leaf dimensions to scripts and editors", () => {
@@ -361,4 +389,70 @@ it("runs the example with other inputs", async () => {
 
 it.each(["hollow metal frame", "door frame shop drawing", "flat blank bend allowance"])("is found by asking for: %s", (query) => {
   expect(searchReference(query, 5).map((hit) => hit.name)).toContain("building.hollowMetalFrame");
+});
+
+it("reads the saved opening without resetting hand, closer, leaf size or an explicit throat", async () => {
+  const spec = { id: "hm", mark: "HM-1", hand: "RH", leafWidth: mm(980), closer: false, throat: mm(140) } as const;
+  await exec(metric(), layout((ctx) => {
+    const made = building.hollowMetalFrame(ctx, spec);
+    expect(building.hollowMetalFrameInputs(ctx, made.opening)).toMatchObject(spec);
+    expect(building.hollowMetalFrameInputs(ctx, made.apart)).toBeNull();
+  }));
+});
+
+it("refuses an ambiguous host or unreadable frame before writing any wall or shop drawing", async () => {
+  const { model } = await exec(metric(), layout((ctx, level) => {
+    const frame = building.hollowMetalFrame(ctx, { id: "hm", mark: "HM-26" });
+    const y = frame.wallCenter;
+    building.wall(ctx, { level, from: { x: mm(-1500), y }, to: { x: mm(1500), y }, thickness: mm(124), height: mm(3000) });
+    equipment.place(ctx, { level, type: frame.opening, mark: "HM-26", at: { x: mm(0), y: mm(0) } });
+  }));
+  const type = model.elements["hm"], wall = Object.values(model.elements).find((e) => e.kind === "wall");
+  if (type?.kind !== "part_type" || !wall) throw new Error("Missing frame or wall");
+  const definition = { ...type.definition, typeValues: { ...type.definition.typeValues, hm_data: "{" } };
+  for (const elements of [
+    { ...model.elements, hm: { ...type, definition } },
+    { ...model.elements, other: { ...wall, id: "other" as typeof wall.id } },
+  ]) {
+    const { output } = await exec({ ...model, elements }, wallExample);
+    expect(output).toMatchObject({ report: [expect.objectContaining({ label: "Nothing changed" })] });
+    expect(output.kind === "edits" ? output.batches : []).toEqual([]);
+  }
+});
+
+it("does not follow a retained wall back to a wall demolished before the door was built", async () => {
+  const walls: string[] = [];
+  const { model } = await exec(metric(), layout((ctx, level) => {
+    const frame = building.hollowMetalFrame(ctx, { id: "hm", mark: "HM-26" });
+    const y = frame.wallCenter;
+    for (const [i, id] of ["host", "retained", "old"].entries()) {
+      walls.push(building.wall(ctx, { id, level, from: { x: mm(i * 3000), y }, to: { x: mm((i + 1) * 3000), y }, thickness: mm(124), height: mm(3000) }));
+    }
+    const left = building.wall(ctx, { id: "left", level, from: { x: mm(-3000), y }, to: { x: mm(0), y }, thickness: mm(124), height: mm(3000) });
+    walls.push(left);
+    equipment.place(ctx, { id: "door", level, type: frame.opening, mark: "HM-26", at: { x: mm(1500), y: mm(0) } });
+  }));
+  const [hostId, retainedId, oldId, leftId] = walls;
+  if (!hostId || !retainedId || !oldId || !leftId) throw new Error("Expected four wall ids");
+  const retained = model.elements[retainedId], old = model.elements[oldId];
+  if (retained?.kind !== "wall" || old?.kind !== "wall") throw new Error("Missing walls");
+  const elements = {
+    ...model.elements,
+    [retainedId]: { ...retained, phaseCreated: "phase-existing" },
+    [oldId]: { ...old, phaseCreated: "phase-existing", phaseDemolished: "phase-new" },
+  };
+  const query = defineScript({
+    kind: "layout", reads: { all: true }, parameters: {},
+    run(ctx) {
+      ctx.report("Joined walls", building.hollowMetalFrameWalls(ctx, "door").joinedIds);
+    },
+  });
+  const { output } = await exec({ ...model, elements }, query);
+  expect(output.report).toEqual([{ label: "Joined walls", value: [leftId, hostId, retainedId].sort() }]);
+
+  // A retained host and door can see both ends, but the left and old walls never stand together.
+  const host = model.elements[hostId], door = model.elements["door"];
+  if (host?.kind !== "wall" || door?.kind !== "part") throw new Error("Missing host or door");
+  const both = { ...elements, [hostId]: { ...host, phaseCreated: "phase-existing" }, door: { ...door, phaseCreated: "phase-existing" } };
+  await expect(exec({ ...model, elements: both }, query)).rejects.toThrow(/different construction phases/);
 });

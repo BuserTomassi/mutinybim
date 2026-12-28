@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { bcfTopicPlans, isBcfDateTime, type BcfCameraPlan, type BcfTopicPlan, type ModelState } from "@permitzip/bim-kernel";
+import { bcfCommentGuidIn, bcfTopicGuidIn, bcfTopicPlans, isBcfDateTime, type BcfCameraPlan, type BcfTopicPlan, type ModelState } from "@permitzip/bim-kernel";
 import type { ExportTargetDef, ExportTargetInput, ExportTargetOutput } from "@permitzip/bim-kernel/formats";
 import { exportIfc } from "./export";
-import { derivedIfcGuid, isUuid, projectNamespace, uuidToIfcGuid, uuidV5 } from "./guid";
+import { ifcProjectGlobalId, projectNamespace, uuidV5 } from "./guid";
 import { storedZip, type StoredZipEntry } from "./stored-zip";
 
 /**
@@ -94,7 +94,7 @@ export function writeBcf(input: BcfWriteInput): BcfWriteResult {
   const globalIds = ifc.report.globalIds;
   const ns = projectNamespace(input.project.id);
   // The IfcProject's GlobalId, as the IFC writer gives it.
-  const projectGlobalId = isUuid(input.project.id) ? uuidToIfcGuid(input.project.id) : derivedIfcGuid(ns, "project");
+  const projectGlobalId = ifcProjectGlobalId(input.project.id);
   const entries: StoredZipEntry[] = [
     { name: BCF_VERSION_FILE, data: utf8(`${XML}\n<Version VersionId="3.0"/>\n`) },
   ];
@@ -132,7 +132,8 @@ interface TopicContext {
 }
 
 function topicFiles(plan: BcfTopicPlan, ctx: TopicContext): { readonly entries: StoredZipEntry[]; readonly topic: BcfWrittenTopic } {
-  const topicGuid = uuidV5(ctx.ns, `bcf-topic:${plan.questionId}`);
+  // The kernel's rule, so the import preview (`bcfImportPlan`) matches the topic back to its question.
+  const topicGuid = bcfTopicGuidIn(ctx.ns, plan.questionId);
   const components: { elementId: string; globalId: string }[] = [];
   const notInIfc: string[] = [];
   for (const id of plan.elementIds) {
@@ -150,7 +151,7 @@ function topicFiles(plan: BcfTopicPlan, ctx: TopicContext): { readonly entries: 
   subject.push(`Topic dates: MutinyBIM doesn't store when a question was asked, so the creation date is the export time.`);
   const description = [plan.description, ...subject].join("\n");
   const comments = plan.comments.map((c) => {
-    const guid = uuidV5(ctx.ns, `bcf-comment:${c.recordId}`);
+    const guid = bcfCommentGuidIn(ctx.ns, c.recordId);
     return `<Comment Guid="${guid}"><Date>${esc(c.date ?? ctx.timeStamp)}</Date><Author>${esc(c.author)}</Author><Comment>${esc(c.text)}</Comment></Comment>`;
   }).join("");
   const markup = `${XML}

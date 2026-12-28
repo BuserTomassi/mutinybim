@@ -15,6 +15,7 @@ export interface SessionChromeSource<C extends SessionChromeChannel<B>, B extend
   manageBlockedReason?(): string | null
   privateNotesVisible?(): boolean
   canSetBranchApprovals?(): boolean
+  viewOnly?(): boolean
   managesModel?(): boolean | null
   syncChannel(): C | null
 }
@@ -26,6 +27,8 @@ export interface SessionChrome<C, B> {
   readonly manageBlocked: string | null
   readonly privateNotesVisible: boolean
   readonly canSetBranchApprovals: boolean
+  /** The server said this person may only look at this copy. */
+  readonly viewOnly: boolean
   /** Null: the host hasn't said. */
   readonly managesModel: boolean | null
   readonly channel: C | null
@@ -71,7 +74,7 @@ export class SessionChromeStore<C extends SessionChromeChannel<B>, B extends { r
   }
 }
 
-const EMPTY: SessionChrome<never, never> = { editPaused: null, manageBlocked: null, privateNotesVisible: false, canSetBranchApprovals: false, managesModel: null, channel: null, branch: null, branchesAvailable: false, mergeAvailable: false }
+const EMPTY: SessionChrome<never, never> = { editPaused: null, manageBlocked: null, privateNotesVisible: false, canSetBranchApprovals: false, viewOnly: false, managesModel: null, channel: null, branch: null, branchesAvailable: false, mergeAvailable: false }
 
 function read<C extends SessionChromeChannel<B>, B extends { readonly branchId: string; readonly name: string }>(source: SessionChromeSource<C, B> | null): SessionChrome<C, B> {
   if (!source) return EMPTY
@@ -81,6 +84,7 @@ function read<C extends SessionChromeChannel<B>, B extends { readonly branchId: 
     manageBlocked: source.manageBlockedReason?.() ?? null,
     privateNotesVisible: source.privateNotesVisible?.() ?? true,
     canSetBranchApprovals: source.canSetBranchApprovals?.() ?? false,
+    viewOnly: source.viewOnly?.() ?? false,
     managesModel: source.managesModel?.() ?? null,
     channel,
     branch: channel?.branch() ?? null,
@@ -94,7 +98,7 @@ function sameBranch(a: { readonly branchId: string; readonly name: string } | nu
 }
 
 function sameChrome<C, B extends { readonly branchId: string; readonly name: string }>(a: SessionChrome<C, B>, b: SessionChrome<C, B>): boolean {
-  return a.editPaused === b.editPaused && a.manageBlocked === b.manageBlocked && a.privateNotesVisible === b.privateNotesVisible && a.canSetBranchApprovals === b.canSetBranchApprovals && a.managesModel === b.managesModel && a.channel === b.channel && sameBranch(a.branch, b.branch) && a.branchesAvailable === b.branchesAvailable && a.mergeAvailable === b.mergeAvailable
+  return a.editPaused === b.editPaused && a.manageBlocked === b.manageBlocked && a.privateNotesVisible === b.privateNotesVisible && a.canSetBranchApprovals === b.canSetBranchApprovals && a.viewOnly === b.viewOnly && a.managesModel === b.managesModel && a.channel === b.channel && sameBranch(a.branch, b.branch) && a.branchesAvailable === b.branchesAvailable && a.mergeAvailable === b.mergeAvailable
 }
 
 /** Read the session's chrome values; re-renders only when one of them changes. */

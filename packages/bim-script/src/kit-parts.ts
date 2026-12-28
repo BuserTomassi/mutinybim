@@ -100,6 +100,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { activePackSet } from "@permitzip/bim-kernel/packs";
 import { measureIn, type Measure } from "@permitzip/bim-units";
+import { fpDeviceType, type FpDeviceKind } from "@permitzip/bim-library";
 import {
   COOLING_TABLE_SOURCE_PARAM,
   DEHUMIDIFICATION_SETPOINT_PARAM,
@@ -3069,6 +3070,10 @@ export interface RegisteredSystemKind {
 const UNIT_AIR_PATH_OPTIONS = knownOptionKeys<UnitAirPathSpec>({ fan: true, economizer: true, economizerHighLimitF: true, economizerHighLimitBtuLb: true, damperActuators: true, relief: true, filterMerv: true, coolingStages: true, reheat: true, heat: true, smokeDetectors: true, connectors: true });
 
 export const parts = {
+  /** Declare a single-inlet FP outlet, leaving any missing rating unknown. */
+  fpDeviceType(base: PartTypeDefinition, kind: FpDeviceKind, k?: Measure, pressure?: Measure): PartTypeDefinition {
+    return fpDeviceType(base, kind, k, pressure);
+  },
   previewParameterDefinitions,
   /**
    * How a walker's hand will take hold of a part when they use it from there:
@@ -3373,7 +3378,7 @@ export const parts = {
    */
   connectorAt: partConnectorAt,
   /**
-   * Does one named connector on a placed part land on another and face the right way? `facing: "opposed"` for ports
+   * Does one named connector on a placed part land on another connector or a run end and face the right way? `facing: "opposed"` for ports
    * that meet, `"same"` for a plug's mouth and the opening it comes out through. Too close to a limit, or a part,
    * connector or level that isn't there, is `unknown` with a `reason`, never `pass`.
    */

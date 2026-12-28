@@ -45,6 +45,11 @@ describe("Showcase S-615 to S-618: the house", () => {
     expect(floor(model).complete).toBe(true);
     expect(read(model, (e) => roofFramingOf(e, el(model, ids.roofFraming))).complete).toBe(true);
   });
+  it("weighs its own walls, and depends on no other building's", () => {
+    const walls = lateral(model).dependsOn.filter((id) => model.elements[id]?.kind === "wall");
+    expect(walls.length).toBeGreaterThan(4);
+    expect(walls.filter((id) => !id.startsWith("s615"))).toEqual([]);
+  });
   it("carries every load to a footing, and says what the gable posts and the upper jambs still need under them", () => {
     const g = gravity(model);
     expect(g.complete).toBe(true);
@@ -55,6 +60,17 @@ describe("Showcase S-615 to S-618: the house", () => {
     expect(r.segments.flatMap((s) => (s.whole ? [s.whole.method] : [])).sort()).toEqual(["ftao", "perforated"]);
     expect(r.capacity.filter((c) => c.status === "over")).toEqual([]);
     expect([...new Set(r.capacity.filter((c) => c.status === "refused").map((c) => c.what))].sort()).toEqual(["drift", "story_drift"]);
+  });
+  it("works the story forces out from the house, so a wider pressure or another opening changes them and a review goes stale", () => {
+    const at = (m: ModelState) => lateral(m).settings.diaphragms.map((d) => ({ id: d.id, wind: d.forces.y?.wind?.lb ?? NaN, seismic: d.forces.x?.seismic?.lb ?? NaN }));
+    const before = at(house);
+    expect(before.every((d) => d.wind > 0 && d.seismic > 0)).toBe(true);
+    // An opening takes wall weight away, and with it seismic force; the wind's face is the same.
+    const opening = Object.values(house.elements).find((e) => e.kind === "opening");
+    const after = at(run(house, { type: "delete_elements", ids: [opening!.id], policy: "disconnect" } as Command));
+    expect(after.map((d) => d.wind)).toEqual(before.map((d) => d.wind));
+    expect(after.reduce((a, d) => a + d.seismic, 0)).toBeGreaterThan(before.reduce((a, d) => a + d.seismic, 0));
+    expect(lateral(house).signatures.forces).not.toBe(lateral(run(house, { type: "delete_elements", ids: [opening!.id], policy: "disconnect" } as Command)).signatures.forces);
   });
   it("counts a wall in one of the two, bracing by rule or a designed shear wall, unless each is said to carry the whole load", () => {
     const { settings: s } = readWallBracingSettings(el(model, ids.bracing));

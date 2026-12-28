@@ -33,6 +33,7 @@
     "./placement": "./src/placement/index.ts",
     "./elements": "./src/elements/index.ts",
     "./formats": "./src/formats.ts",
+    "./mesh-writers": "./src/export/mesh-writers.ts",
     "./findings": "./src/findings/api.ts",
     "./lineages": "./src/lineages/index.ts",
     "./lifecycle": "./src/lifecycle/index.ts",

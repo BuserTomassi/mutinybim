@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { fineLengthText, type BimElement, type UnitSystem } from "@permitzip/bim-kernel";
+import { csvCells, fineLengthText, type BimElement, type UnitSystem } from "@permitzip/bim-kernel";
 import { addMoney, currencyMinorDigits, moneyFromMajor, zeroMoney, type MoneyAmount } from "@permitzip/bim-units";
-import { csvCells } from "../csv-cells";
 import { lumberOrderOf } from "../lumber-order/lumber-order-from-model";
 import { lumberStockKey } from "../lumber-order/lumber-order-settings";
 import { woodTakeoffOf } from "../wood-house/house-takeoff";
@@ -236,7 +235,7 @@ export function woodPurchaseCsv(r: WoodPurchaseRead): string {
 /** Prices from a CSV in the columns above, as a supplier filled them in. Only the price columns are read: the quantities are the model's. */
 export function woodPricesFromCsv(text: string): { readonly rows: readonly PurchasePrice[]; readonly refused: readonly { readonly row: number; readonly why: string }[] } | { readonly refusedFile: string } {
   const table = csvCells(text);
-  if (typeof table === "number") return { refusedFile: `row ${table} opens a quote that is never closed.` };
+  if (!Array.isArray(table)) return { refusedFile: `row ${table.row} ${table.why}.` };
   const head = (table[0] ?? []).map((h) => h.trim().toLowerCase());
   const unknown = head.filter((h) => !PURCHASE_CSV_COLUMNS.some((c) => c === h));
   if (unknown.length) return { refusedFile: `its header has ${unknown.map((u) => (u ? `"${u}"` : "a blank column")).join(", ")}, which this doesn't read. The columns are ${PURCHASE_CSV_COLUMNS.join(", ")}.` };

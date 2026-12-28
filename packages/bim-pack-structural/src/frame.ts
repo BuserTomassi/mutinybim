@@ -204,6 +204,15 @@ export function sectionNameOf(elements: Elements, el: BimElement): string | null
   return label;
 }
 
+/** Tags and schedules identify rolled steel by size and other beams by piece mark. */
+export function beamLabelOf(elements: Elements, el: BimElement): string | null {
+  if (el.kind !== "beam") return null;
+  const section = el.classId === "struct.beam_steel" ? sectionNameOf(elements, el) : null;
+  if (section) return section;
+  const mark = elementTypeValue(elements, el, "mark");
+  return typeof mark === "string" && mark.trim() ? mark.trim() : null;
+}
+
 /** The steel section a member is, by its own or its type's name and definition; null when it names none anybody knows. */
 export function steelSectionOf(elements: Elements, el: BimElement): SteelSection | null {
   const name = sectionNameOf(elements, el);

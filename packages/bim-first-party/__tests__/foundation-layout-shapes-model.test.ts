@@ -6,16 +6,16 @@
  * and what happens to the footings and their checks when the house changes.
  */
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
-import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, playCopy, levelOf, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, ELEMENT_TYPES_FEATURE, executeCommand, GEOMETRY_SOLID_PROGRAM_2_FEATURE, KINDS_ADDON_OWNED_FEATURE, PARTS_PACK_VALUES_FEATURE, playCopy, levelOf, withUpgradePolicy, type Command, type ModelState, type Revision } from "@permitzip/bim-kernel";
 import { withModelStatePacks } from "@permitzip/bim-kernel/packs";
 import { DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
-import { footingVolumeMm3, foundationCheckStale, foundationMoved, forceSum, gravityTransferOf, gravityTransferSets, statedFootingThicknessMm, wallSupportStatus } from "@permitzip/bim-pack-structural";
+import { foundationDifferences, FND_KEYS, footingVolumeMm3, foundationCheckStale, foundationMoved, forceSum, gravityTransferOf, gravityTransferSets, statedFootingThicknessMm, wallSupportStatus } from "@permitzip/bim-pack-structural";
 import { building, defineScript, runScript, sliceModel, structural, units, type FoundationInfo, type FoundationSpec, type LaidFoundation, type ScriptContext } from "@permitzip/bim-script";
 import gravityHouse from "../../bim-script/examples/residential-gravity-transfer";
 
 installFirstPartyAddOns();
 
-const FEATURES: string[] = [ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text"];
+const FEATURES: string[] = [ELEMENTS_CREATE_FEATURE, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_LONG_VALUES_FEATURE, ELEMENT_TYPES_FEATURE, GEOMETRY_SOLID_PROGRAM_2_FEATURE, PARTS_PACK_VALUES_FEATURE, KINDS_ADDON_OWNED_FEATURE, "kinds:addon_shapes", "parts:unit_codes", "parts:long_text"];
 const { ft, in: inch } = units;
 const FT = 304.8;
 const empty = (): ModelState => ({ modelId: "foundation-shapes", revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS });
@@ -93,6 +93,44 @@ describe("shaped footings in the model", () => {
     expect(foundationMoved(bay, bay.elements[laid.made.strips[h.bay]!]!)).toMatchObject({ hostId: h.bay });
   });
 
+  it("requires the type catalogue before replacing a typed strip and reuses its prior size on replay", async () => {
+    const h = await shapes();
+    const spec = (width: number): FoundationSpec => ({
+      level: h.spec.level, replace: true,
+      walls: [{ wall: h.spec.walls![0]!.wall, strip: { ...deep, width: inch(width) }, stem }],
+    });
+    const wide = await lay(h.model, spec(20));
+    const id = Object.values(wide.laid.made.strips)[0]!;
+    const first = wide.model.elements[id];
+    if (first?.kind !== "component" || !first.typeId) throw new Error("Expected a typed strip");
+    const narrow = await lay(wide.model, spec(16));
+    const relayout = (catalogue: boolean) => defineScript({
+      kind: "layout", parameters: {},
+      reads: { levels: true, kinds: ["component", "wall", ...(catalogue ? ["element_type"] : [])] },
+      run(ctx) { structural.layFoundation(ctx, spec(20)); ctx.report("laid", true); },
+    });
+    await expect(runOn(narrow.model, relayout(false))).rejects.toThrow(/element_type/);
+    const restored = await runOn(narrow.model, relayout(true));
+    expect(restored.elements[id]).toMatchObject({ typeId: first.typeId });
+    const typeIds = (m: ModelState) => Object.values(m.elements).filter((e) => e.kind === "element_type").map((e) => e.id).sort();
+    expect(typeIds(restored)).toEqual(typeIds(narrow.model));
+  });
+
+  it("retains the designed strip type and reports a width override after relayout", async () => {
+    const h = await shapes();
+    const first = await lay(h.model, h.spec);
+    const id = Object.values(first.laid.made.strips)[0]!;
+    const strip = first.model.elements[id];
+    if (strip?.kind !== "component" || !strip.typeId) throw new Error("Expected a typed strip");
+    const bars = "2 #5 continuous";
+    const designed = apply(first.model, [{ type: "set_element_values", elementIds: [strip.typeId], values: { [FND_KEYS.bottomReinf]: bars } }]);
+    const wider = await lay(designed, { ...h.spec, replace: true, walls: h.spec.walls!.map((w) => ({ ...w, strip: { ...w.strip, width: inch(20) } })) });
+    const elements = wider.model.elements;
+    expect(elements[id]).toMatchObject({ typeId: strip.typeId });
+    expect(elements[strip.typeId]).toMatchObject({ values: { [FND_KEYS.bottomReinf]: bars } });
+    expect(foundationDifferences(elements, elements[id]!)).toContainEqual(expect.objectContaining({ what: "width" }));
+  });
+
   it("takes a new layout on the same footings, and leaves none behind", async () => {
     const h = await shapes();
     const first = await lay(h.model, h.spec);
@@ -102,7 +140,24 @@ describe("shaped footings in the model", () => {
     expect(second.laid.made.strips).toEqual(first.laid.made.strips);
     expect(second.laid.made.pads).toEqual(first.laid.made.pads);
     expect(second.laid.made.stems).toEqual(first.laid.made.stems);
-    expect(Object.keys(second.model.elements)).toHaveLength(Object.keys(first.model.elements).length);
+    // A step leg and infill are regenerated. No extra physical element
+    // should survive. A new size can add a reusable catalogue record.
+    const physical = (model: ModelState) => Object.values(model.elements).filter((el) => el.kind !== "element_type");
+    expect(physical(second.model)).toHaveLength(physical(first.model).length);
+    for (const id of first.laid.made.legs) expect(second.model.elements[id]).toBeUndefined();
+    const types = (model: ModelState) => Object.values(model.elements).filter((el) => el.kind === "element_type").map((el) => el.id).sort();
+    const third = await lay(second.model, wider);
+    expect(types(third.model)).toEqual(types(second.model));
+    expect(physical(third.model)).toHaveLength(physical(second.model).length);
+    for (const id of Object.values(second.laid.made.strips)) {
+      const instance = second.model.elements[id];
+      if (instance?.kind !== "component" || !instance.typeId) throw new Error("Expected a typed footing");
+      const type = second.model.elements[instance.typeId];
+      if (type?.kind !== "element_type") throw new Error("Expected a foundation type");
+      expect(type.values?.[FND_KEYS.widthMm]).toBeCloseTo(508, 2);
+      expect(foundationDifferences(second.model.elements, instance)).toEqual([]);
+      expect(instance.typeId).not.toEqual((first.model.elements[id] as typeof instance).typeId);
+    }
     const ids = [...Object.values(second.laid.made.strips), ...second.laid.made.legs, ...Object.values(second.laid.made.pads)];
     const measured = ids.reduce((n, id) => n + (footingVolumeMm3(second.model.elements, second.model.elements[id]!, statedFootingThicknessMm(second.model.elements, second.model.elements[id]!)) ?? NaN), 0);
     expect(measured / (second.laid.concreteMm3.strips + second.laid.concreteMm3.pads + second.laid.concreteMm3.legs)).toBeCloseTo(1, 5);

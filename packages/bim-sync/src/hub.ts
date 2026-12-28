@@ -14,6 +14,10 @@ import {
   lowerWalkBehindForOlderPeer,
   lowerWalkWearForOlderPeer,
   partTypeProtocolFeatures,
+  knownHostingMode,
+  readPartCategory,
+  storedPartTypeDefinitionSchema,
+  type MergeConflict,
   PIPES_ADDON_PRODUCTS_FEATURE,
   serverOnlyCommandRefusal,
   sliceChangeset,
@@ -802,18 +806,37 @@ export class SyncHub {
           ? this.unreadableHistory(conn.id, reply.changesets)
           : reply.type === "branch_base_result"
             ? this.unreadableRecords(conn.id, Object.values(reply.base.elements).filter((el) => el !== null)) // full-scan-ok: bounded to the ids asked for
-            : null;
+            : reply.type === "branch_rebase_result" || reply.type === "branch_merge_into_result"
+              ? this.unreadableConflicts(conn.id, reply.conflicts)
+              : null;
       this.sendTo(conn, why ? { type: "request_refused", requestId: msg.requestId, reason: why } : this.historyFor(conn.id, reply));
       return;
     }
     if (isLineageClientMessage(msg)) {
       const lineages = this.options.lineages;
-      this.sendTo(conn, lineages ? await lineages.handle(msg, { actorId: principal.canonicalActor?.id ?? principal.actorId, connectionId: conn.id, actor: this.boundActor(conn.id, principal), ...(principal.lineage ? { lineage: principal.lineage } : {}) }) : { type: "request_refused", requestId: msg.requestId, reason: LINEAGE_OLDER_SERVER_WORDS[LINEAGES_ROLES_FEATURE] ?? "" });
+      const reply = lineages ? await lineages.handle(msg, { actorId: principal.canonicalActor?.id ?? principal.actorId, connectionId: conn.id, actor: this.boundActor(conn.id, principal), ...(principal.lineage ? { lineage: principal.lineage } : {}) }) : { type: "request_refused" as const, requestId: msg.requestId, reason: LINEAGE_OLDER_SERVER_WORDS[LINEAGES_ROLES_FEATURE] ?? "" };
+      if (reply.type === "lineage_compare_result") {
+        for (const difference of reply.differences) {
+          for (const field of difference.fields ?? []) {
+            if (field.key !== "definition") continue;
+            const why = this.unreadableDefinitions(conn.id, [field.before, field.after], difference.kind === "part_type");
+            if (why) {
+              this.sendTo(conn, { type: "request_refused", requestId: msg.requestId, reason: why });
+              return;
+            }
+          }
+        }
+      }
+      this.sendTo(conn, reply);
       return;
     }
     if (msg.type === "merge_preview" || msg.type === "merge_apply") {
       const merge = this.options.merge;
-      this.sendTo(conn, merge ? await merge(msg, { connectionId: conn.id, principal, actor: this.boundActor(conn.id, principal) }) : { type: "merge_refused", requestId: msg.requestId, message: MERGE_UNAVAILABLE });
+      const reply: MergeServerMessage = merge
+        ? await merge(msg, { connectionId: conn.id, principal, actor: this.boundActor(conn.id, principal) })
+        : { type: "merge_refused", requestId: msg.requestId, message: MERGE_UNAVAILABLE };
+      const why = reply.type === "merge_preview_result" ? this.unreadableConflicts(conn.id, reply.preview.conflicts) : null;
+      this.sendTo(conn, why ? { type: "merge_refused", requestId: msg.requestId, message: why } : reply);
       return;
     }
     if (msg.type === "quantity_delta") {
@@ -1082,6 +1105,38 @@ export class SyncHub {
     }
   }
 
+  /** A three-way conflict carries the whole part definition, including the
+   * common base that may no longer appear on either branch. */
+  private unreadableConflicts(connectionId: string, conflicts: readonly MergeConflict[]): string | null {
+    for (const conflict of conflicts) {
+      if (conflict.elementKind !== undefined && conflict.elementKind !== "part_type") continue;
+      for (const field of conflict.fields ?? []) {
+        if (field.path !== "definition") continue;
+        const why = this.unreadableDefinitions(connectionId, [field.base, field.ours, field.theirs], conflict.elementKind === "part_type");
+        if (why) return why;
+      }
+    }
+    return null;
+  }
+
+  /** Both comparisons and merge conflicts carry full field values, including
+   * definitions no longer present in the active model. The wire values stay intact. */
+  private unreadableDefinitions(connectionId: string, values: readonly unknown[], knownPart: boolean): string | null {
+    for (const value of values) {
+      if (value == null) continue;
+      // Older merge hosts can omit the kind. A comparison reports only the second side's kind.
+      if (!knownPart && !(typeof value === "object" && "geometry" in value && "connectors" in value)) continue;
+      const definition = storedPartTypeDefinitionSchema.safeParse(value);
+      if (!definition.success) return "This comparison carries an unreadable part definition. Reload the page to open the current model.";
+      // A category or mounting a newer version wrote reads as generic or blank everywhere, so it is no reason to refuse.
+      const { category, hosting, ...rest } = definition.data;
+      const mode = knownHostingMode(hosting);
+      const why = this.unreadableRecords(connectionId, [], [{ ...rest, category: readPartCategory(category)?.behavesAs ?? "generic", ...(mode ? { hosting: mode } : {}) }]);
+      if (why) return why;
+    }
+    return null;
+  }
+
   /** Check only records visible to this peer. Ask it to reload when ignoring a setting would change the printed drawing. */
   private unreadableRecords(connectionId: string, elements: Iterable<BimElement>, definitions: Iterable<PartTypeDefinition> = []): string | null {
     const peer = this.peers.get(connectionId);
@@ -1092,6 +1147,7 @@ export class SyncHub {
     const readsCount = peerHas(peer, PROTOCOL_FEATURES.scheduleAutoCount);
     const readsLists = peerHas(peer, PROTOCOL_FEATURES.schedulesListFilters);
     const readsSquareDepth = peerHas(peer, PROTOCOL_FEATURES.beamsDepthSquare);
+    const readsBeamMounts = peerHas(peer, PROTOCOL_FEATURES.partsBeamFollowXY);
     for (const el of elements) {
       if (!readsMarkerLevel && el.kind === "view" && !el.deleted && el.props?.markerLevelId !== undefined) {
         return "This model has a section or elevation with a separate marker level. Reload the page to update the app, then open the model again";
@@ -1104,6 +1160,9 @@ export class SyncHub {
       }
       if (!readsLists && el.kind === "view" && !el.deleted && el.props?.scheduleV2?.filters.some(isListFilter)) {
         return "This model has a schedule with a list filter that this version of the app can't read. Reload the page to update the app, then open the model again";
+      }
+      if (!readsBeamMounts && el.kind === "part" && el.host?.kind === "element" && el.host.followXY !== undefined) {
+        return "This model has a setting for how a part moves with a beam. Reload the page to update the app, then open the model again";
       }
       // A level beam is the same either way, so an older app keeps working in a model with no sloped one.
       if (!readsSquareDepth && el.kind === "beam" && beamDepthScale(el) !== 1) {
@@ -1129,6 +1188,7 @@ export class SyncHub {
   private async sendWelcome(conn: HubConnection, authorizeStarted: number, { join = false, recovery = false } = {}): Promise<void> {
     const headStarted = performance.now();
     let head: ModelState | undefined;
+    let copyGeneration: string | undefined;
     try {
       for (let attempt = 0; attempt < MAX_WELCOME_READS; attempt++) {
         const startedEpoch = this.headEpoch;
@@ -1159,6 +1219,7 @@ export class SyncHub {
         }
         if (snapshot.model.revision < latest) continue;
         head = snapshot.model;
+        copyGeneration = snapshot.copyGeneration;
         break;
       }
     } catch (err) {
@@ -1196,9 +1257,14 @@ export class SyncHub {
     const durableRevision = Math.min(this.sequencer.durableRevision(head.revision), head.revision);
     const branch = this.options.branches?.current() ?? null;
     const principal = this.principals.get(conn.id);
+    const baseProtocol = copyGeneration ? this.protocol
+      : { ...this.protocol, features: this.protocol.features.filter(feature => feature !== PROTOCOL_FEATURES.exactBatchCopyGeneration) };
     const protocol = this.wantsSavedSnapshot(conn)
-      ? { ...this.protocol, features: [...this.protocol.features, PROTOCOL_FEATURES.savedSnapshotReceipts] } : this.protocol;
+      ? { ...baseProtocol, features: [...baseProtocol.features, PROTOCOL_FEATURES.savedSnapshotReceipts] } : baseProtocol;
+    const sendsCopyGeneration = copyGeneration && peerHas(protocol, PROTOCOL_FEATURES.exactBatchCopyGeneration)
+      && peerHas(this.peers.get(conn.id), PROTOCOL_FEATURES.exactBatchCopyGeneration);
     const welcome = { type: "welcome", model, ...(interest ? { interest } : {}), durableRevision, protocol,
+      ...(sendsCopyGeneration ? { copyGeneration } : {}),
       ...(principal?.canonicalActor ? { actor: principal.canonicalActor } : {}),
       ...visibleAccess(principal, this.peers.get(conn.id)),
       ...(branch ? { branch } : {}) } satisfies ServerMessage;

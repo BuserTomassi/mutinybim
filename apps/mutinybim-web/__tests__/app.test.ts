@@ -847,6 +847,66 @@ test("someone else's model is not found, in the list, the editor or its summary"
   expect((await post(`/models/${id}/share`, { email: "other@example.com", role: "edit" }, other)).status).toBe(404);
 });
 
+test("Main review markers survive restart as private account preferences and cannot be read after access is revoked", async () => {
+  await start();
+  const owner = await signUp("review-owner@example.com");
+  const viewer = await signUp("review-viewer@example.com");
+  const outsider = await signUp("review-outsider@example.com");
+  if (!app) throw new Error("Missing test app");
+  const ownerRow = (await app.db.userByEmail("review-owner@example.com"))!;
+  const viewerRow = (await app.db.userByEmail("review-viewer@example.com"))!;
+  const outsiderRow = (await app.db.userByEmail("review-outsider@example.com"))!;
+  const modelId = "m-review-marker";
+  await app.db.createModel({ id: modelId, ownerId: ownerRow.id, name: "Review model" });
+  await app.models.create(modelId, "blank");
+  expect(await app.db.share({ modelId, userId: viewerRow.id, role: "view", invitedBy: ownerRow.id })).toBe(true);
+  const host = await app.models.host(modelId);
+  const initial = await host.main.sequencer.head();
+  const first = await host.registry.saveVersion({ modelId, revision: initial.revision, name: "First checkpoint", savedBy: ownerRow.id });
+  const edit = await host.main.sequencer.submit({ idempotencyKey: "create-test-level", baseRevision: first.revision,
+    actor: { id: ownerRow.id, name: "Reviewer", kind: "human" },
+    command: { type: "create_level", levelId: "level-review", name: "Review Level", elevationMm: 3000 } });
+  if (edit.status !== "committed") throw new Error("The new test level was not committed");
+  const second = await host.registry.saveVersion({ modelId, revision: edit.revision, name: "Second checkpoint", savedBy: ownerRow.id });
+  const marker = `/api/hosted/models/${modelId}/main-review-marker`;
+  const account = (cookie: string) => cookie === owner ? ownerRow.id : cookie === viewer ? viewerRow.id : outsiderRow.id;
+  const read = (cookie = "", expected = account(cookie)) => fetch(base + marker, { headers: { cookie, "x-expected-user-id": expected } });
+  const write = (cookie: string, versionId: string, revision: number, asUserId?: string, expected = account(cookie)) =>
+    fetch(base + marker, { method: "POST", headers: { cookie, "x-expected-user-id": expected, origin: base, "content-type": "application/json" },
+      body: JSON.stringify({ versionId, revision, user_id: asUserId }) });
+  expect((await read()).status).toBe(401);
+  expect((await read(outsider)).status).toBe(404);
+  expect((await write(outsider, first.versionId, first.revision)).status).toBe(404);
+  expect((await read(owner)).headers.get("cache-control")).toBe("no-store");
+  expect(await (await read(owner)).json()).toEqual({ marker: null });
+  expect((await write(owner, first.versionId, second.revision)).status).toBe(409);
+  expect(await (await write(owner, first.versionId, first.revision)).json()).toEqual({ marker: { versionId: first.versionId, revision: first.revision } });
+  expect(await (await read(viewer)).json()).toEqual({ marker: null });
+  // An old editor must not follow a change of account in the cookie jar.
+  expect((await fetch(base + marker, { headers: { cookie: owner } })).status).toBe(409);
+  expect((await read(owner, viewerRow.id)).status).toBe(409);
+  expect((await write(owner, second.versionId, second.revision, undefined, viewerRow.id)).status).toBe(409);
+  expect((await write(viewer, second.versionId, second.revision, undefined, ownerRow.id)).status).toBe(409);
+  expect(await (await read(viewer)).json()).toEqual({ marker: null });
+  // Extra identity in the request cannot address another account's marker.
+  expect((await write(viewer, second.versionId, second.revision, ownerRow.id)).status).toBe(200);
+  expect(await (await read(owner)).json()).toEqual({ marker: { versionId: first.versionId, revision: first.revision } });
+  await app.close();
+  app = null;
+  await start();
+  expect(app).not.toBeNull();
+  const restarted = app as App | null;
+  if (!restarted) throw new Error("No restarted app");
+  expect(await (await read(owner)).json()).toEqual({ marker: { versionId: first.versionId, revision: first.revision } });
+  expect(await (await read(viewer)).json()).toEqual({ marker: { versionId: second.versionId, revision: second.revision } });
+  expect(await restarted.db.unshare(modelId, viewerRow.id, ownerRow.id)).toBe(true);
+  expect((await read(viewer)).status).toBe(404);
+  expect((await write(viewer, second.versionId, second.revision)).status).toBe(404);
+  await (await restarted.models.host(modelId)).registry.deleteVersion(modelId, first.versionId);
+  expect(await (await read(owner)).json()).toEqual({ marker: null, missing: true });
+  expect((await write(owner, first.versionId, first.revision)).status).toBe(409);
+});
+
 test("the model limit is enforced with a reason", async () => {
   await start();
   const cookie = await signUp("sam@example.com");
@@ -1105,9 +1165,10 @@ test("sharing: view only can look but not edit, edit can edit, only the owner sh
 
   await shareByInvitation(base, dataDir, { owner, recipient: guest, modelId: id, email: "GUEST@example.com", role: "view" });
   const list = await (await fetch(`${base}/models`, { headers: { cookie: guest } })).text();
-  expect(list).toContain("Shared with you");
   expect(list).toContain("Shared warehouse");
-  expect(list).toContain("View only");
+  expect(list).toContain("Olive Owner, <time");
+  expect(list).toContain(", view only");
+  expect(list).not.toContain(`/models/${id}/share`);
   expect((await fetch(`${base}/api/hosted/models/${id}/summary`, { headers: { cookie: guest } })).status).toBe(200);
   expect(await agentEdit(guestKey, id, "level-view")).not.toMatchObject({ status: "saved" });
   expect((await post(`/models/${id}/rename`, { name: "Mine now" }, guest)).status).toBe(403);
@@ -1143,9 +1204,9 @@ test("East plant team edit survives personal unsharing, while the original hando
   const offer = `/models/${id}/transfer`;
   const terms = { recipient: beaId, retained: "none" };
   const list = await (await fetch(base + "/models", { headers: { cookie: bea } })).text();
-  expect(list.match(/East plant room/g)).toHaveLength(1);
-  expect(list).toContain("Can edit");
-  expect(list).toContain("via Mechanical");
+  expect(list.match(/data-testid="shared-model"/g)).toHaveLength(1);
+  expect(list).toContain("Alex via Mechanical, <time");
+  expect(list).not.toContain("view only");
   expect((await fetch(base + share, { headers: { cookie: bea } })).status).toBe(403);
   expect(await app.db.sharesOf(id)).toEqual([]);
   const directPage = await (await fetch(base + share, { headers: { cookie: alex } })).text();
@@ -1690,6 +1751,7 @@ test("the theme choice is kept in the account and drawn on every page", async ()
   const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
   expect(page).toContain('data-mutiny-scheme="dark"');
   expect(page).toContain("--mutiny-surface");
+  expect(page).toContain('href="/connect">Connect it to your models</a>');
   const json = await fetch(`${base}/settings/scheme`, { method: "POST", headers: { origin: base, cookie, "content-type": "application/json" }, body: JSON.stringify({ scheme: "light" }) });
   expect(json.status).toBe(204);
   expect((await app?.db.userByEmail("sam@example.com"))?.color_scheme).toBe("light");

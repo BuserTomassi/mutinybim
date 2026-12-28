@@ -55,6 +55,15 @@ test('neither page tells the 3D view about anything a walk does', () => {
   }
 })
 
+test("only the editor lends the walk a way to edit, and only to someone who may", () => {
+  expect(text(`${EDITOR}/walk/GuestWalk.tsx`)).not.toMatch(/\bedit=|submitCommand|bim-pack-/)
+  expect(text(`${EDITOR}/BuildingModelSurface.tsx`)).toMatch(/const mayEditInWalk = canEdit && !sessionChrome\.viewOnly && socketLive && switchModelId !== null && walkModelId === switchModelId\n\s*const walkEdit = useMemo\(\(\) => mayEditInWalk \?/)
+  // Nothing in the 3D view's walk and games names the model's commands.
+  const walks = readdirSync(path.join(ROOT, 'packages/bim-viewer-3d/src')).filter((f) => /^(walk|game-walk)/.test(f))
+  expect(walks).toContain('walk-pull.ts')
+  for (const file of walks) expect([file, text(`packages/bim-viewer-3d/src/${file}`).match(/set_element_thickness|batch_edits|\bplanCommit\b/)]).toEqual([file, null])
+})
+
 test("a guest's page has no assistant to ask, and doesn't load the part of the panel that asks one", () => {
   expect(text(`${EDITOR}/walk/GuestWalk.tsx`)).not.toMatch(/asker|assistant/)
   const users = PARTS.map((part) => `${EDITOR}/${part}`).flatMap((file) => ['.ts', '.tsx'].map((end) => `${file}${end}`)).filter((file) => existsSync(path.join(ROOT, file)))

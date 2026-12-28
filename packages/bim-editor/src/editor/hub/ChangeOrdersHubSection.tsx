@@ -27,6 +27,8 @@ import {
 } from 'lucide-react'
 import type { ModelState, QuantityDelta } from '@permitzip/bim-kernel'
 import type { EditorChangeOrdersPort } from '@permitzip/bim-editor-host'
+import { useOptionalEditorHost } from '../../host'
+import { unavailableWords } from '../../host/unavailable'
 import type { ProjectHubSection } from '../views-sheets/types'
 import { HubLoadError, useHubRead, type HubLoadState } from './HubRead'
 import { PriceDeltaWith } from '../change-orders/PriceDeltaWith'
@@ -165,8 +167,19 @@ interface HubProps {
 
 const READY: HubLoadState = { status: 'ready', refreshing: false }
 
+/** A saved tab or a link can still land here where the host keeps no change orders. */
+function NoChangeOrders() {
+  return (
+    <section className="flex flex-col gap-5" data-testid="hub-section-change-orders">
+      <h1 className="border-b pb-4 text-lg font-semibold">Change Orders &amp; Additional Services</h1>
+      <p role="status" className="rounded-lg border p-6 text-sm text-muted-foreground">{unavailableWords('Change orders', useOptionalEditorHost()?.capabilities)}</p>
+    </section>
+  )
+}
+
 // A delayed reply or typed draft from one project must never be shown in another project.
 export function ChangeOrdersHubSection(props: HubProps) {
+  if (!props.port) return <NoChangeOrders />
   return <ProjectOrders key={props.projectId} {...props} />
 }
 

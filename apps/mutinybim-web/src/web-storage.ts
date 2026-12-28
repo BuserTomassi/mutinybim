@@ -42,7 +42,11 @@ export interface WebModels extends Pick<ModelStore,
   /** Facts about a model without handing over all of it. Absent: they are read from its head. */
   summaryOf?: ModelStore["summaryOf"];
   revisionOf?: ModelStore["revisionOf"];
+  /** Main's saved versions. Absent: a person can't keep a private review marker on this host. */
+  savedVersions?: ModelStore["savedVersions"];
   hubFor(baseModelId: string, requested: string | null): Promise<WebModelHub | null>;
+  /** Set when a model is kept in one file and that file has grown large. Absent: this host keeps models another way. */
+  largeFile?: ModelStore["largeFile"];
   /** The hub people may be on now, without opening one. Absent, or null: a meeting there isn't told how an approval ended. */
   openHub?(modelId: string): Promise<Pick<SyncHub, "approvalAnswered"> | null>;
   /**

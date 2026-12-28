@@ -136,6 +136,42 @@ describe("a part type edit touches its placed parts", () => {
     const slice = sliceModel(before, script.manifest.reads, [], serverProtocol().features);
     const output = await withUpgradePolicy(() => true, () => runScript(script, { slice, values: {}, scriptHash: "sha256:rule-off" }));
     const { after } = afterEdits(before, output);
+    const compare = async (target: ModelState, incoming: ModelState, expected?: "introduced" | "resolved" | "clear") => {
+      const merge = defineScript({
+        kind: "layout", reads: { all: true }, parameters: {},
+        run(ctx) {
+          const report = checks.mergeBranches(ctx, {
+            base: target, theirs: incoming, baseSettings: target.settings, theirsSettings: incoming.settings,
+            changedOnOurs: [], compareClashes: true,
+          });
+          expect(report.clean).toBe(true);
+          ctx.report("Merge status", report.clean);
+          if (!expected) {
+            expect(report.clashComparison).toBeUndefined();
+            expect(report.clashComparisonWarning).toMatch(/clash-hard.*did not run/);
+          } else if (expected === "clear") {
+            expect(report.clashComparisonWarning).toBeUndefined();
+            expect(report.clashComparison?.native).toEqual({ introduced: [], inherited: [], resolved: [] });
+          } else {
+            expect(report.clashComparison?.native[expected].map(f => f.rule)).toEqual(["clash-hard"]);
+            const scoped = checks.mergeBranches(ctx, { base: target, theirs: incoming, compareClashes: "writes" });
+            expect(scoped.clashComparison?.native[expected]).toEqual(report.clashComparison?.native[expected]);
+          }
+        },
+      });
+      const input = sliceModel(target, merge.manifest.reads, [], serverProtocol().features);
+      await runScript(merge, { slice: input, values: {}, scriptHash: "sha256:merge-coverage" });
+    };
+    await compare(before, after);
+    await compare(after, before);
+    await compare(after, after);
+    const clear = apply(before, [SAVE(1600)]).model;
+    // Neither side reports a finding here: a disabled check is still not a clear check.
+    await compare(clear, after);
+    await compare(after, clear);
+    await compare(clear, clear, "clear");
+    await compare(before, clear, "resolved");
+    await compare(clear, before, "introduced");
     const options = { scope: "all", types: ["hard"], compare: true } as const;
     const off = evaluateClashReport(after, options, [], before);
     expect(off).toMatchObject({ total: 0, turned_off: [{ rule: "clash-hard" }] });

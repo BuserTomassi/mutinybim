@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from "zod";
-import { canonicalBytes, contentDigestOfSync, payloadDigest, utf8Bytes } from "@permitzip/bim-kernel";
+import { canonicalBytes, CanonicalJsonError, contentDigestOfSync, payloadDigest, utf8Bytes } from "@permitzip/bim-kernel";
 import { validateEpJsonDocument } from "../epjson/schema-check";
 import { nativeDesignDayReceipt, type NativeDesignDayReceipt } from "./native-design-day";
 
@@ -109,10 +109,17 @@ function verify(saved: SavedNativeDesignDayRun): Checked {
     return invalid("The receipt's zone names differ from the exact epJSON sizing zones.");
   if (!isRecord(doc["SizingPeriod:DesignDay"]) || !Object.keys(doc["SizingPeriod:DesignDay"]).length)
     return invalid("The pinned epJSON has no design-day inputs.");
-  const replay = nativeDesignDayReceipt(b, {
-    inputDigest: b.epJsonDigest, runMode: "design_day", engineVersion: r.engineBuild.split("-")[0] ?? "",
-    errText: saved.nativeErr, tabularCsv: saved.nativeCsv,
-  });
+  let replay: ReturnType<typeof nativeDesignDayReceipt>;
+  try {
+    replay = nativeDesignDayReceipt(b, {
+      inputDigest: b.epJsonDigest, runMode: "design_day", engineVersion: r.engineBuild.split("-")[0] ?? "",
+      errText: saved.nativeErr, tabularCsv: saved.nativeCsv,
+    });
+  } catch (error) {
+    // The saved basis also contains quantities outside the sizing rows.
+    if (error instanceof CanonicalJsonError) return invalid("The saved run basis contains invalid data. Check its quantities and text.");
+    throw error;
+  }
   if (replay.state !== "read_back") return invalid(replay.problems.join(" "));
   if (replay.engineBuild !== r.engineBuild || replay.normalizedDigest !== r.normalizedDigest ||
       digest(replay.zones) !== digest(rows.data))

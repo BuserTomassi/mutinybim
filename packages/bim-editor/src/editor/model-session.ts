@@ -15,7 +15,7 @@ import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
 import { WalkPeople } from './walk/walk-people'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
-import type { CategoryView, LoadedReference, ModelViewer3D, Pick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
+import type { CategoryView, LoadedReference, ModelViewer3D, Pick as ViewerPick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
 import type { EditorHostCapabilities, EditorReferencesPort } from '@permitzip/bim-editor-host'
 import { unavailableWords } from '@permitzip/bim-editor/host/unavailable'
 import type { RevitElementParameters, RevitParametersResponse, UnplacedElementsResponse, UnplacedElementView } from '../contracts/building-model/revit-parameters-contract'
@@ -501,6 +501,26 @@ type AirPackModule = Awaited<ReturnType<typeof loadAirPack>>
 const loadRatedRoutes = () => import('@permitzip/bim-kernel/rated-routes')
 type RatedRoutesModule = Awaited<ReturnType<typeof loadRatedRoutes>>
 
+/** The same viewer can still show the previous branch while its replacement is connecting. */
+export function modelForEdit(id: string | null, session: Pick<ModelSession, 'liveModelId' | 'confirmedModel'> | null, shown: ModelState | null): ModelState | null {
+  return id !== null && shown?.modelId === id && session?.liveModelId() === id && session.confirmedModel()?.modelId === id ? shown : null
+}
+
+/** A wall pull's plan is bound to the confirmed authority revision, never to a speculative local view. */
+export function modelForWallPull(id: string | null, session: Pick<ModelSession, 'liveModelId' | 'confirmedModel' | 'syncChannel'> | null, shown: ModelState | null): ModelState | null {
+  if (!modelForEdit(id, session, shown) || !session) return null
+  const confirmed = session.confirmedModel()
+  // With no predictions SyncClient.view() is the confirmed snapshot itself. A replacement
+  // can retain both modelId and revision while the viewer still shows the previous snapshot.
+  if (!confirmed || shown !== confirmed || (session.syncChannel()?.pendingCount() ?? 1) !== 0) return null
+  return confirmed
+}
+
+/** How one edit ended: null once the server has it, or why it wasn't saved. */
+export type Settled = (refused: string | null) => void
+/** An edit joins the undo list when the server has it. Before that, undo would take back the one before it. */
+const STILL_SAVING = 'Your last change is still saving. Try again in a moment.'
+
 /** View/sheet edits and live blocks undo on the document stack, not the model stack. */
 function isDocumentCommand(kernel: KernelModule, command: Command): boolean {
   return kernel.isViewCommand(command) || kernel.isBlockCommand(command)
@@ -665,6 +685,7 @@ export class ModelSession {
   private readonly sentKeys = new Set<string>()
   /** Who waits to hear how an edit went, by its request key (`submitAndHear`). */
   private readonly hearing = new Map<string, Hearer>()
+  private readonly queuedEdits = new Set<symbol>()
   /** Who is sending one now, and the answers that come before its key is known. */
   private hearNext: { readonly hearer: Hearer; readonly early: Map<string, string | null> } | null = null
   private opened = Symbol('copy')
@@ -1371,6 +1392,7 @@ export class ModelSession {
   /** Close the line to the model server (socket, client, timers) and nothing else. */
   private closeLine() {
     this.showPendingSheet = null
+    this.answerAll('The model was closed before it answered.')
     this.clearConnectTimer()
     if (this.livenessTimer) clearInterval(this.livenessTimer)
     this.livenessTimer = null
@@ -1575,6 +1597,11 @@ export class ModelSession {
       label: approvals === 'none' ? 'Allow unattended agent work on development branches' : 'Require approval at each agent step',
       commands: [{ type: 'set_branch_approvals', expected, approvals }],
     })
+  }
+
+  /** The model server said this person may only look at this copy. A host needn't be one that asks before it lets anyone edit. */
+  viewOnly(): boolean {
+    return this.copyCanWrite === false
   }
 
   /** Why Move, Place, Route, Split, drags and nudges are off right now; null while the line is up (or before the model first arrives, which `canEdit` covers). */
@@ -2073,7 +2100,7 @@ export class ModelSession {
   // ------------------------------------------------------------ selection
 
   /** Select what is under the pointer; null when nothing is there. Reading a linked model can fail: that is said, and the answer is undefined. */
-  async selectAt(clientX: number, clientY: number): Promise<Pick | null | undefined> {
+  async selectAt(clientX: number, clientY: number): Promise<ViewerPick | null | undefined> {
     try {
       return await this.pickAndSelect(clientX, clientY)
     } catch (err) {
@@ -2084,7 +2111,7 @@ export class ModelSession {
   }
 
   /** Mark `pick` in the viewer. When a linked model can't be repainted, select nothing, so Properties and Delete don't act on what was selected before. */
-  private async markSelected(pick: Pick | null, token: number): Promise<void> {
+  private async markSelected(pick: ViewerPick | null, token: number): Promise<void> {
     try {
       await this.viewer?.select(pick)
     } catch (err) {
@@ -2098,7 +2125,7 @@ export class ModelSession {
     }
   }
 
-  private async pickAndSelect(clientX: number, clientY: number): Promise<Pick | null | undefined> {
+  private async pickAndSelect(clientX: number, clientY: number): Promise<ViewerPick | null | undefined> {
     this.flushNudge()
     if (!this.viewer) return null
     const cycled = this.planPick
@@ -2130,7 +2157,7 @@ export class ModelSession {
     const token = ++this.selectionToken
     const viewer = this.viewer
     const stale = () => this.disposed || viewer !== this.viewer || token !== this.selectionToken
-    let rawPick: Pick | null
+    let rawPick: ViewerPick | null
     try {
       rawPick = await viewer.pick(clientX, clientY)
     } catch (err) {
@@ -3244,15 +3271,28 @@ export class ModelSession {
   }
 
   /** For when no answer can come any more. */
+  /** Keep undo on the last saved edit while a change waits for the next paint.
+   * A reset or disconnect also cancels the callback's right to submit. */
+  reservePendingEdit() {
+    const token = Symbol('queued edit')
+    this.queuedEdits.add(token)
+    return {
+      active: () => this.queuedEdits.has(token),
+      release: () => { this.queuedEdits.delete(token) },
+    }
+  }
+
   private answerAll(refused: string) {
+    this.queuedEdits.clear()
     const waiting = [...this.hearing.values()]
     this.hearing.clear()
     for (const { hear } of waiting) hear(refused)
   }
 
   private tellHearer(key: string, refused: string | null) {
-    this.hearing.get(key)?.hear(refused)
+    const listener = this.hearing.get(key)
     this.hearing.delete(key)
+    listener?.hear(refused)
     this.hearNext?.early.set(key, refused)
   }
 
@@ -3339,6 +3379,7 @@ export class ModelSession {
 
   /** Undo the person's latest saved change; the model refuses (and says why) if someone has changed it since. */
   undo(): string | null {
+    if (this.queuedEdits.size || this.hearNext || this.hearing.size) return STILL_SAVING
     if (this.newestUndo()?.kind === 'document') {
       const res = this.undoDocumentEdit()
       this.emitUndoState()
@@ -3353,6 +3394,7 @@ export class ModelSession {
   }
 
   redo(): string | null {
+    if (this.queuedEdits.size || this.hearNext || this.hearing.size) return STILL_SAVING
     if (this.newestRedo()?.kind === 'document') {
       const res = this.redoDocumentEdit()
       this.emitUndoState()
@@ -5424,7 +5466,7 @@ export class ModelSession {
     if (!prev || !pointer) return 'Draw towards the obstacle first, so the leg it is in the way of is known.'
     const ahead = this.routePoint(pointer.x, pointer.y, spec)
     if (!ahead || ahead.elevationMm !== undefined) return 'Offsets go around obstacles on a level leg; this leg is going up or down.'
-    let pick: Pick | null
+    let pick: ViewerPick | null
     let box: Awaited<ReturnType<typeof viewer.pickBoxMm>> = null
     try {
       pick = await viewer.pick(clientX, clientY)
@@ -5718,20 +5760,30 @@ export class ModelSession {
    */
   submitAndHear(command: Command, undoLabel?: string, { tells = false }: { readonly tells?: boolean } = {}): Promise<string | null> {
     return new Promise((hear) => {
-      this.hearNext = { hearer: { hear, tells }, early: new Map() }
-      const refused = this.submitCommand(command, undoLabel)
-      this.hearNext = null
+      const refused = this.submitListening(command, undoLabel, hear, tells)
       if (refused !== null) hear(refused)
     })
   }
 
-  submitCommand(command: Command, undoLabel?: string): string | null {
+  /** Callers with their own status display report the outcome themselves. */
+  submitCommand(command: Command, undoLabel?: string, settled?: Settled): string | null {
+    return this.submitListening(command, undoLabel, settled, true)
+  }
+
+  private submitListening(command: Command, undoLabel: string | undefined, hear: Settled | undefined, tells: boolean): string | null {
     const kernel = this.kernel
     const client = this.client
     if (!client || !kernel) return "Live editing isn't connected, so changes can't be saved."
     const before = client.view()
     const predicted = before ? this.decideLikeServer(kernel, before, command) : null
-    const res = this.sendToClient(client, command, predicted?.ok ? touchedIds(predicted.changedIds, predicted) : null)
+    const previous = this.hearNext
+    this.hearNext = hear ? { hearer: { hear, tells }, early: new Map() } : null
+    let res: ReturnType<SyncClient['submit']>
+    try {
+      res = this.sendToClient(client, command, predicted?.ok ? touchedIds(predicted.changedIds, predicted) : null)
+    } finally {
+      this.hearNext = previous
+    }
     if (!res.ok) return res.error.message
     // A change of type that left values out says which, as the agent hears.
     if (command.type === 'set_part_type' && predicted?.ok && predicted.summary && predicted.summary.length > 1) this.events.onActivity(`${predicted.summary.join('. ')}.`)
@@ -5866,7 +5918,6 @@ export class ModelSession {
   dispose() {
     if (this.disposed) return
     this.disposed = true
-    this.answerAll('The model was closed before it answered.')
     this.abortInFlightReferences()
     for (const request of this.unplacedReads.values()) request.abort()
     this.unplacedReads.clear()

@@ -1,8 +1,8 @@
-import type { ModelState, PartInstance } from "@permitzip/bim-kernel";
+import { copyPlainData, type ModelState, type PartInstance } from "@permitzip/bim-kernel";
 import { aabbOfPoints, type Convex } from "@permitzip/bim-lint";
 import { drivenMm, legsOf, meetingOf, type DriveSegment, type Leg, type PlanShape, type Span } from "./drive-path";
 import type { MoveLink } from "./linked-bounds";
-import { byCodePoint, moveScene, type MoveAnswer } from "./moves";
+import { byCodePoint, moveKey, moveScene, type MoveAnswer } from "./moves";
 
 export type { DriveSegment } from "./drive-path";
 
@@ -150,14 +150,36 @@ function standsAtStart(spec: VehicleMove, part: PartInstance, pieces: readonly C
 /** Drive a steered vehicle past everything in the model. A solid that isn't an upright box is checked as the box round it:
  * that can shorten the proven distance but never proves a hit. */
 export function checkVehicleMove(model: ModelState, spec: VehicleMove, links: readonly MoveLink[]): VehicleMoveAnswer {
+  return evaluateVehicle(model, spec, links);
+}
+
+/** Compare two drives in one synchronous read. A placed vehicle needs its
+ * own obstacle exception and starting-pose check. Nothing survives this call. */
+export function checkVehiclePair(model: ModelState, drives: readonly [VehicleMove, VehicleMove], links: readonly MoveLink[]): [VehicleMoveAnswer, VehicleMoveAnswer] {
+  const invalid = (): never => { throw new Error("Give two plain vehicle drives."); };
+  const pair = copyPlainData(drives, invalid, { depth: 12, entries: 16384, characters: 65536 });
+  if (!Array.isArray(pair) || pair.length !== 2 || pair.some(d => d?.kind !== "vehicle")) return invalid();
+  const [first, second] = pair;
+  if (first.partId !== undefined || second.partId !== undefined) {
+    return [checkVehicleMove(model, first, links), checkVehicleMove(model, second, links)];
+  }
+  const scene = moveScene(model, { partId: "" }, links, undefined);
+  return [evaluateVehicle(model, first, links, scene), evaluateVehicle(model, second, links, scene)];
+}
+
+function evaluateVehicle(model: ModelState, spec: VehicleMove, links: readonly MoveLink[], shared?: ReturnType<typeof moveScene>): VehicleMoveAnswer {
   const { vehicle, partId } = spec;
   const level = model.elements[spec.levelId], floorMm = level?.kind === "level" ? level.elevationMm : null;
   // The floor's height is part of the question, so an answer goes stale when the level moves.
   const asked = { ...spec, partId: partId ?? "", floorMm };
   const own = partId === undefined ? undefined : model.elements[partId];
-  const { moving, obstacleBodies, basis, note, context, coverage } = moveScene(model, asked, links, own);
-  // The scene's first row is a moving part's own. This vehicle's shape comes from the request.
-  coverage.splice(0, 1, ...(partId === undefined ? [] : [{ id: partId, grade: "reference" as const, reason: "the-vehicle-itself" }]));
+  const scene = shared ?? moveScene(model, asked, links, own);
+  const { moving, obstacleBodies, note } = scene;
+  // Never expose a cached receipt or mutable coverage rows to a caller.
+  const basis = shared ? { ...scene.basis, moveKey: moveKey(asked) } : scene.basis;
+  const context = shared ? scene.context.map(row => ({ ...row })) : scene.context;
+  const coverage: MoveAnswer["coverage"] = [];
+  if (partId !== undefined) coverage.push({ id: partId, grade: "reference", reason: "the-vehicle-itself" });
   let bad = partId !== undefined && own?.kind !== "part" ? "The vehicle's part isn't in the model." : badInput(spec, floorMm);
   // An excused part is never looked at again, so the wrong one would hide a real hit.
   if (bad === null && own?.kind === "part" && !standsAtStart(spec, own, moving.pieces, floorMm ?? 0)) bad = `Part ${own.id} doesn't stand where the drive starts, so it can't be the vehicle.`;

@@ -124,6 +124,7 @@ export class SavedInMemoryCommitStore extends InMemoryCommitStore implements Pip
 
   override async replaceBranchState(model: ModelState, ownHistory: readonly Changeset[]): Promise<void> {
     const prevModel = this.model;
+    const prevCopyGeneration = this.copyGeneration;
     const prevLog = [...this.log];
     const prevOutcomes = new Map(this.outcomes);
     const prevDurable = this.durable;
@@ -133,6 +134,7 @@ export class SavedInMemoryCommitStore extends InMemoryCommitStore implements Pip
       this.durable = model.revision;
     } catch (err) {
       this.model = prevModel;
+      this.copyGeneration = prevCopyGeneration;
       this.log.splice(0, this.log.length, ...prevLog);
       this.outcomes.clear();
       for (const [k, v] of prevOutcomes) this.outcomes.set(k, v);

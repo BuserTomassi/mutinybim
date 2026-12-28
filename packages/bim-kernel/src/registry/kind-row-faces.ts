@@ -1,6 +1,6 @@
 import type { StoryRead } from "../story-reads";
 import type { UnitSystem } from "../display-units";
-import type { DetailLevel, ViewCategory } from "../documents";
+import type { DetailLevel, DrawingItem, ViewCategory } from "../documents";
 import type { ViewGraphicsHints } from "../layout/view-graphics-point";
 import type { PhaseStanding } from "../organization/standing";
 import type { SolidRole } from "../drawing/solids";
@@ -112,6 +112,10 @@ export interface PlanGraphicsContext {
   readonly cutHeightMmOf?: (el: BimElement) => number;
   /** The view's discipline id when set. */
   readonly discipline?: string;
+  /** The view being drawn, for a face that depends on what is placed on that view. Absent when no view is being drawn. */
+  readonly viewId?: string;
+  /** Visible components placed in the drawing view, after template and temporary visibility choices. */
+  readonly placedSymbols?: readonly DrawingItem[];
   /**
    * The drawing view's add-on settings (`ViewProps` as resolved through its
    * template), passed through as stored: a pack's face reads only the record

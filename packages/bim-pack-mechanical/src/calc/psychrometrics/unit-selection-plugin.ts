@@ -193,7 +193,7 @@ export const unitSelectionCalc = defineCalc({
     if (result.balance.runtimeFraction !== null) values.push({ key: "runtime_fraction", label: "Top stage runtime for the reported control mode", value: round(result.balance.runtimeFraction, 3), unit: "1", cite: CITES });
     if (result.balance.roomRelativeHumidityPct !== null) values.push({ key: "room_rh_pct", label: "Room humidity the unit settles at", value: round(result.balance.roomRelativeHumidityPct, 1), unit: "%", cite: CITES });
     const dry = result.dehumidification;
-    const modeRh = dry?.called && !dry.holdsBoth ? result.balance.roomRelativeHumidityPct : dry?.setpointPct;
+    const modeRh = result.balance.roomRelativeHumidityPct ?? dry?.setpointPct;
     if (dry) {
       for (const m of dry.modes) if (m.runShare !== null) values.push({ key: `${m.mode}_run_share`, label: `Runs in ${m.label}`, value: round(m.runShare, 3), unit: "1", cite: CITES });
       if (dry.roomDrift) values.push({ key: "room_drift_f", label: "Room temperature drift, humidistat first", value: round(dry.roomDrift.driftF, 1), unit: "delta_degF", cite: CITES });

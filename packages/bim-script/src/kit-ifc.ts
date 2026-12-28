@@ -1,6 +1,6 @@
-import { asElementId, fittingInsulationShell, readonlyElementValues, hostedOpenings, hostVoidsOf, keptProperty, keptSetsCurrent, keptSetsOf, meshFileBodies, meshFileBodyOf, meshFileInfoOf, roomBody, type BimElement, type IfcKeptSet, type IfcKeptValue, type ImportDecision, type MeshFileBounds } from "@permitzip/bim-kernel";
+import { asElementId, fittingInsulationShell, readonlyElementValues, hostedOpenings, hostVoidsOf, keptProperty, keptQuantitiesHold, keptSetsOf, meshFileBodies, meshFileBodyOf, meshFileInfoOf, roomBody, type BimElement, type IfcKeptSet, type IfcKeptValue, type ImportDecision, type MeshFileBounds } from "@permitzip/bim-kernel";
 import { ScriptRunError, type ScriptContext } from "./context";
-import { globalIdOf, readRunFittings, type IfcRunFittingsRead } from "./ifc-reads";
+import { globalIdOf, readFlex, readRunFittings, type IfcFlexRead, type IfcRunFittingsRead } from "./ifc-reads";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 import { onWorking, sliceOf } from "./working";
 
@@ -15,7 +15,7 @@ export interface IfcProfileRunRead {
   readonly end: { readonly x: number; readonly y: number; readonly z: number };
 }
 
-export type { IfcRunFitting, IfcRunFittingsRead } from "./ifc-reads";
+export type { IfcFlexRead, IfcRunFitting, IfcRunFittingsRead } from "./ifc-reads";
 
 /**
  * Reads of the data an imported element kept from its IFC file: every property set and quantity set the file gave it
@@ -30,7 +30,7 @@ export interface IfcKeptSetsRead {
   readonly ifcGlobalId: string | null;
   /**
    * True while the element is as it landed with the same openings in it, so its kept quantity sets still describe
-   * it; false once it was edited or had a door or window added or taken out (an IFC export then leaves out its
+   * it, whatever group, phase or construction stage it is in; false once it was edited or had a door or window added or taken out (an IFC export then leaves out its
    * quantity sets and the lengths, areas and volumes in its property sets). Its sets stay on it either way.
    */
   readonly quantitiesCurrent: boolean;
@@ -159,7 +159,7 @@ export const ifc = {
     const el = elementOf(ctx, "ifc.keptSets", elementId);
     const sets = onWorking(ctx, "ifc.keptSets", (model) => keptSetsOf(el, model.elements));
     const globalId = "provenance" in el ? el.provenance?.ifcGlobalId : undefined;
-    const current = sets.length > 0 && onWorking(ctx, "ifc.keptSets", (model) => keptSetsCurrent(el, model.elements));
+    const current = sets.length > 0 && onWorking(ctx, "ifc.keptSets", (model) => keptQuantitiesHold(el, model.elements));
     return { elementId, ifcGlobalId: typeof globalId === "string" ? globalId : null, quantitiesCurrent: current, sets };
   },
 
@@ -265,6 +265,18 @@ export const ifc = {
         }];
       })
       .sort((a, b) => a.elementId.localeCompare(b.elementId)));
+  },
+
+  /**
+   * A flex duct's centreline: its start, every sample along its curve and its end (mm, z from its level), its size,
+   * its length along the curve, its GlobalId when it came from an IFC file, and what each end joins. An IFC export
+   * writes these points as the flex's Axis beside its tube, and an import rebuilds the flex from them. Null for a rigid
+   * run. Reads the model only.
+   */
+  flex(ctx: ScriptContext, runId: string): IfcFlexRead | null {
+    const run = elementOf(ctx, "ifc.flex", runId);
+    if (run.kind !== "run_segment") throw new ScriptRunError(`ifc.flex reads a duct run; ${runId} is a ${run.kind}.`);
+    return readFlex(run);
   },
 
   /** Read a native rectangular profile's section and full axis in mm, including the part trimmed at a bend. */

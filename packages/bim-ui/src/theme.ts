@@ -41,6 +41,12 @@ export interface MutinyColors {
   /** Text on `danger`. */
   readonly dangerForeground: string;
   readonly focusRing: string;
+  /** A sheet of paper shown in the app, such as a model's picture in a list. Never the sheet editor or a print: those stay white. */
+  readonly paper: string;
+  /** Text and filled buttons on `paper`. */
+  readonly paperText: string;
+  /** Secondary text and control edges on `paper`. */
+  readonly paperMuted: string;
 }
 
 export interface MutinyViewerColors {
@@ -100,6 +106,8 @@ export interface MutinyThemeOverrides {
 export const MUTINY_PALETTE = {
   cream: "#FBF6EA",
   ink: "#1C1E1B",
+  /** Cream paper on a dark page. Darker than `cream`, which is text there. */
+  paperCream: "#F3E9D2",
   charcoal: "#182126",
   slate: "#626C73",
   lime: "#D7E620",
@@ -132,6 +140,9 @@ export const mutinyDefaultTheme: MutinyTheme = {
     danger: "#B8402C",
     dangerForeground: MUTINY_PALETTE.white,
     focusRing: MUTINY_PALETTE.charcoal,
+    paper: MUTINY_PALETTE.white,
+    paperText: MUTINY_PALETTE.charcoal,
+    paperMuted: MUTINY_PALETTE.slate,
   },
   viewer: {
     background: MUTINY_PALETTE.lightGray,

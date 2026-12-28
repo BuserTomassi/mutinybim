@@ -47,6 +47,8 @@ export interface LintFindingPageRequest {
   readonly limit?: number;
   /** The `next` of the page before. Absent: the first page. */
   readonly after?: LintFindingPageCursor;
+  /** Also return nextPage when both full pages fit the existing limit on rows and bytes. */
+  readonly includeNext?: boolean;
 }
 
 export interface LintFindingRow {
@@ -127,6 +129,8 @@ export interface GroupedLintReport {
   readonly omittedFindings: number;
   /** Only when `page` was asked for. */
   readonly page?: LintFindingPage;
+  /** Next page from this pass, when requested and it fits. Otherwise use page.next as page.after. */
+  readonly nextPage?: LintFindingPage;
   readonly coverage: {
     readonly checked: number;
     readonly skipped: number;
@@ -257,9 +261,10 @@ function optionsProblem(options: GroupedLintOptions, rules: readonly RuleDef[]):
     return `budgetMs is a time in milliseconds above 0 and at most ${MAX_BUDGET_MS.toLocaleString("en-US")}; ${JSON.stringify(budgetMs)} isn't one.`;
   }
   if (page === undefined) return null;
-  if (typeof page !== "object" || page === null || Array.isArray(page)) return "page is { group?, limit?, after? }.";
-  const unknown = Object.keys(page).filter((k) => k !== "group" && k !== "limit" && k !== "after");
-  if (unknown.length > 0) return `page takes group, limit and after; ${unknown.join(", ")} isn't one of them.`;
+  if (typeof page !== "object" || page === null || Array.isArray(page)) return "page is { group?, limit?, after?, includeNext? }.";
+  const unknown = Object.keys(page).filter((k) => k !== "group" && k !== "limit" && k !== "after" && k !== "includeNext");
+  if (unknown.length > 0) return `page takes group, limit, after and includeNext. ${unknown.join(", ")} isn't one of them.`;
+  if (page.includeNext !== undefined && typeof page.includeNext !== "boolean") return "page.includeNext must be true or false.";
   const { limit, group, after } = page;
   if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= LINT_PAGE_MAX)) {
     return `page.limit is a whole number from 1 to ${LINT_PAGE_MAX}; ${JSON.stringify(limit)} isn't one.`;
@@ -338,6 +343,15 @@ export function evaluateGroupedLint(model: ModelState, options: GroupedLintOptio
     ? elementsOfKind(model.elements, "level").find(l => l.id === group.level)?.name : undefined;
   const selection = options.page && group && level ? { ...options.page, group: { ...group, level } } : options.page;
   const page = selection && (timedOut ? { status: "time_budget_exceeded" as const } : findingPage(findings, selection, model.revision, model.modelId));
+  // Reuse only this pass. Go through the same cursor check and never truncate a
+  // continuation to make it fit. Callers can always continue from the first page.
+  let nextPage: LintFindingPage | undefined;
+  if (selection?.includeNext === true && page?.status === "available" && page.next) {
+    const next = findingPage(findings, { ...selection, after: page.next }, model.revision, model.modelId);
+    if (next.status === "available" && page.findings.length + next.findings.length <= LINT_PAGE_MAX && jsonBytes({ page, nextPage: next }) <= PAGE_BYTES) {
+      nextPage = next;
+    }
+  }
   const failed = new Map<string, number>();
   for (const f of findings) if (isNotChecked(f)) failed.set(f.rule, (failed.get(f.rule) ?? 0) + 1);
 
@@ -363,6 +377,7 @@ export function evaluateGroupedLint(model: ModelState, options: GroupedLintOptio
     evaluation: timedOut ? "time_budget_exceeded" : "finished",
     ...summary,
     ...(page ? { page } : {}),
+    ...(nextPage ? { nextPage } : {}),
     coverage: {
       checked: checked.length, skipped: skippedCount, unsupported: unsupported.length, partial: partial.length, rules,
       omittedRules: checked.length + partial.length + skippedCount + unsupported.length - rules.length,

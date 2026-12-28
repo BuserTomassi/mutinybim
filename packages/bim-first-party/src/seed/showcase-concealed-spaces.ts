@@ -60,10 +60,10 @@ export const concealedSpaces = (chimneyIn = 24, lined = true): ConcealedSpace[] 
   { kind: "stringers", stair: ids.stair, count: STAIR.stringers, size: "2x12", underside: "closed", source: SYN },
   {
     kind: "under_stair", stair: ids.stair, space: "accessed", outline: stated(STAIR.closet + CLOSET_WALL / 2, STAIR.y0, STAIR.to, STAIR.y1), source: SYN,
-    linings: lined ? [{ covers: ["walls", "underside"], material: "gypsum_board", thicknessIn: 0.5, side: "enclosed", source: SYN }] : [],
+    linings: lined ? [{ covers: ["walls", "underside"], material: "gypsum_board", thicknessIn: 0.5, side: "enclosed", attachment: { fastener: "screw", spacingIn: 12, framingIn: 16, joints: "taped", source: SYN }, source: SYN }] : [],
   },
 ];
-export const concealedSpacesValues = (chimneyIn = 24, lined = true): Record<string, string> => {
+export const concealedSpacesValues = (chimneyIn = 24, lined = true): Readonly<Record<string, string | null>> => {
   const r = fireBlockingValues({
     scope: { framing: [...ids.wallFraming, ids.floorFraming], dwelling: { kind: "one_family", source: SYN }, material: { kind: "lumber_2x", source: "Synthetic specification: R302.11.1 item 1" }, amendments: { text: "none", source: "Synthetic: no local amendment" } },
     decisions: [
@@ -73,7 +73,7 @@ export const concealedSpacesValues = (chimneyIn = 24, lined = true): Record<stri
     spaces: concealedSpaces(chimneyIn, lined),
   });
   if ("refused" in r) throw new Error(`S-623: ${r.refused}`);
-  return Object.fromEntries(Object.entries(r.values).flatMap(([k, v]) => (v === null ? [] : [[k, v]])));
+  return r.values;
 };
 
 /** The same bay, stated wrong. Board, not lumber, so no block is drawn twice. */
@@ -135,7 +135,7 @@ export function showcaseConcealedSpaces(): readonly Command[] {
       values: { emergency: true, "electrical.emergency_mode": "battery_pack", "electrical.emergency_lumens": 1400, "electrical.emergency_runtime_min": 90, "electrical.emergency_end_factor": 0.6 },
     })),
     // On Level 1, whose plan then draws the soffit and its blocks.
-    record(ids.fireBlocking, "L1", FIRE_BLOCKING_CATEGORY, FIRE_BLOCKING_CLASS, -3, -3, concealedSpacesValues()),
+    record(ids.fireBlocking, "L1", FIRE_BLOCKING_CATEGORY, FIRE_BLOCKING_CLASS, -3, -3, Object.fromEntries(Object.entries(concealedSpacesValues()).flatMap(([k, v]) => (v === null ? [] : [[k, v]])))),
     // Inside its own plan's crop, which draws only what stands there.
     record(ids.wrong, "L1", FIRE_BLOCKING_CATEGORY, FIRE_BLOCKING_CLASS, 8, 11, wrongSpacesValues()),
     { type: "create_group", groupId: CONCEALED_SPACES_GROUP, name: "S-623 Concealed Spaces", description: "One synthetic framed bay with a soffit, a chimney, a chase and a stair with a closet under it; shown only on S-623.", defaultVisibility: "hide" },

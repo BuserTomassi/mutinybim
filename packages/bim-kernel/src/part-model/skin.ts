@@ -1,3 +1,4 @@
+import { pointSegmentDistanceSquared3 } from "../geometry";
 import type { Mat4Tuple, Vec3Tuple } from "@permitzip/bim-geometry";
 import { canonicalJson } from "../canonical";
 import type { Dim } from "../part-dim";
@@ -92,16 +93,6 @@ const square = (a: Vec3Tuple, to: Vec3Tuple): Vec3Tuple | null => {
   const k = dot(a, to);
   return unit([a[0] - to[0] * k, a[1] - to[1] * k, a[2] - to[2] * k]);
 };
-
-/** Squared distance from a point to the segment a–b. */
-function distance2(p: Vec3Tuple, [a, b]: readonly [Vec3Tuple, Vec3Tuple]): number {
-  // Written out: a skin asks it for each of its points and each line of its bodies.
-  const [x, y, z] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-  const l2 = x * x + y * y + z * z;
-  const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * x + (p[1] - a[1]) * y + (p[2] - a[2]) * z) / l2)) : 0;
-  const [dx, dy, dz] = [p[0] - (a[0] + x * t), p[1] - (a[1] + y * t), p[2] - (a[2] + z * t)];
-  return dx * dx + dy * dy + dz * dz;
-}
 
 /** A ring drawn as a circle, its dimensions worked out. */
 interface RoundRing {
@@ -611,7 +602,7 @@ export function resolveSkin(skin: SkinFeature, { num, bodies, shows, place, late
         let least = Infinity;
         nearest.forEach((of, b) => {
           let gap = Infinity;
-          for (const line of of) gap = Math.min(gap, distance2(point, line));
+          for (const line of of) gap = Math.min(gap, pointSegmentDistanceSquared3(point, line[0], line[1]));
           gaps[b] = gap;
           least = Math.min(least, gap);
         });

@@ -48,6 +48,13 @@ describe("Showcase A-1099 path of travel", () => {
     expect(study.routes).toEqual(showcasePathsOfTravel({ ...model, elements })?.routes);
   });
 
+  it("compares the same points on either side of a temporary opening without changing the real door", () => {
+    const before = JSON.stringify(model.elements["d-101"]);
+    const note = showcasePathOfTravel(model).find((c) => c.type === "create_text_note");
+    expect(JSON.stringify(note)).toContain("Before the cut, no route found. With a temporary door, route found.");
+    expect(JSON.stringify(model.elements["d-101"])).toEqual(before);
+  });
+
   it("identifies unread geometry in the study and on the printed note", () => {
     expect(study.unread).toContain("gs-existing-grade");
     const note = showcasePathOfTravel(model).find((c) => c.type === "create_text_note");

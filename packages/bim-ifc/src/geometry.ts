@@ -18,6 +18,12 @@ export interface Vec3 {
 }
 
 /** A swept profile's section: a rectangle (width, height) or a circle (diameter), mm. */
+/** A centreline written beside a body as its own `Axis` representation, in the given (Axis) sub-context. */
+export interface AxisCurve {
+  readonly context: StepRef;
+  readonly points: readonly Vec3[];
+}
+
 export type Section = { readonly width: number; readonly height: number } | { readonly diameter: number };
 
 /**
@@ -110,6 +116,7 @@ export class GeometryWriter {
   constructor(
     private readonly g: StepGraph,
     private readonly body: StepRef,
+    private readonly pointListHasTags = true,
   ) {}
 
   point(p: Vec3): StepRef {
@@ -210,13 +217,13 @@ export class GeometryWriter {
    * The schema's order is Coordinates, Normals, Closed, CoordIndex, PnIndex:
    * no normals are written, so `closed` is the third attribute.
    */
-  mesh(positions: ArrayLike<number>, indices: ArrayLike<number>, closed: boolean): StepRef | null {
-    return this.meshes([{ positions, indices }], closed);
+  mesh(positions: ArrayLike<number>, indices: ArrayLike<number>, closed: boolean, axis?: AxisCurve): StepRef | null {
+    return this.meshes([{ positions, indices }], closed, false, axis);
   }
 
   /** Keep separate rigid pieces, validating the entire body before adding
    * STEP entities. A truncated part must not leave a plausible partial solid. */
-  meshes(parts: ReadonlyArray<{ readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> }>, closed: boolean, exact = false): StepRef | null {
+  meshes(parts: ReadonlyArray<{ readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> }>, closed: boolean, exact = false, axis?: AxisCurve): StepRef | null {
     if (!parts.length) return null;
     for (const { positions, indices } of parts) {
       if (indices.length < 3 || positions.length < 9 || positions.length % 3 || indices.length % 3) return null;
@@ -229,7 +236,7 @@ export class GeometryWriter {
         if (index === undefined || !Number.isInteger(index) || index < 0 || index >= positions.length / 3) return null;
       }
     }
-    return this.tessellated(...parts.map(p => this.faceSet(p.positions, p.indices, closed, exact)));
+    return this.tessellatedWith(parts.map(p => this.faceSet(p.positions, p.indices, closed, exact)), axis);
   }
 
   /** One `IfcTriangulatedFaceSet`: corners (local mm, rounded to 0.01 mm unless preserving original file coordinates) and zero-based triangle indices. */
@@ -243,13 +250,28 @@ export class GeometryWriter {
     for (let t = 0; t + 2 < indices.length; t += 3) {
       triParts.push(`(${(geometryAt(indices, t)) + 1},${(geometryAt(indices, t + 1)) + 1},${(geometryAt(indices, t + 2)) + 1})`);
     }
-    const pts = this.g.add("IFCCARTESIANPOINTLIST3D", [raw(`(${coordParts.join(",")})`), $]);
+    const pts = this.g.add("IFCCARTESIANPOINTLIST3D", [raw(`(${coordParts.join(",")})`), ...(this.pointListHasTags ? [$] : [])]);
     return this.g.add("IFCTRIANGULATEDFACESET", [pts, $, bool(closed), raw(`(${triParts.join(",")})`), $]);
   }
 
   private tessellated(...faceSets: StepRef[]): StepRef {
-    const rep = this.g.add("IFCSHAPEREPRESENTATION", [this.body, str("Body"), str("Tessellation"), list(faceSets)]);
-    return this.g.add("IFCPRODUCTDEFINITIONSHAPE", [$, $, list([rep])]);
+    return this.tessellatedWith(faceSets);
+  }
+
+  /**
+   * A Tessellation body and, when given, a separate `Axis` / `Curve3D` polyline beside it: the centreline the body
+   * was drawn along (a flex duct's curve). An axis with a non-finite or repeated sample is left out, never written short.
+   */
+  private tessellatedWith(faceSets: readonly StepRef[], axis?: AxisCurve): StepRef {
+    const reps = [this.g.add("IFCSHAPEREPRESENTATION", [this.body, str("Body"), str("Tessellation"), list([...faceSets])])];
+    const points = axis?.points ?? [];
+    const readable = points.length >= 2 && points.every((p, i) => [p.x, p.y, p.z].every(Number.isFinite)
+      && (i === 0 || p.x !== points[i - 1]?.x || p.y !== points[i - 1]?.y || p.z !== points[i - 1]?.z));
+    if (axis && readable) {
+      const centreline = this.g.add("IFCPOLYLINE", [list(points.map((p) => this.point(p)))]);
+      reps.push(this.g.add("IFCSHAPEREPRESENTATION", [axis.context, str("Axis"), str("Curve3D"), list([centreline])]));
+    }
+    return this.g.add("IFCPRODUCTDEFINITIONSHAPE", [$, $, list(reps)]);
   }
 
   /**
@@ -650,7 +672,7 @@ export class GeometryWriter {
    * `z0` through `tilt0`), the top face (`z1` through `tilt1`) and one upright quad per side. A block with fewer than
    * three corners, or whose top is not above its bottom at every corner, is left out. Null when none is left.
    */
-  private blockMeshes(blocks: readonly Block[], linear?: LinearFrame): StepRef | null {
+  blockMeshes(blocks: readonly Block[], linear?: LinearFrame): StepRef | null {
     const sets: StepRef[] = [];
     for (const b of blocks) {
       const found = this.ring(b.outline);

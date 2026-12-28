@@ -13,9 +13,11 @@ export type Json = Record<string, unknown>;
 
 /** The kernel, calc and library facts the reference prints. `reference-source.ts` reads them live. */
 export interface ReferenceSource<Schema = z.ZodType, Command = PackCommandDef> {
+  readonly markupKinds: readonly string[];
   readonly lockableCategories: readonly string[];
   readonly maxMergeResolutions: number;
   readonly maxMergeIntoChoices: number;
+  readonly partGeometry: { readonly standard: number; readonly extended: number; readonly feature: string };
   /** The code editions calculations have tables for, in words. */
   readonly calcCodeEditions: string;
   /** The library's stored parameter shape, as JSON Schema. */
@@ -100,9 +102,11 @@ export async function buildLookupCatalog(source: ReferenceSource, firstParty: re
     })),
   });
   const catalog = {
+    markupKinds: source.markupKinds,
     lockableCategories: source.lockableCategories,
     maxMergeResolutions: source.maxMergeResolutions,
     maxMergeIntoChoices: source.maxMergeIntoChoices,
+    partGeometry: source.partGeometry,
     calcCodeEditions: source.calcCodeEditions,
     scriptParameterSchema: source.scriptParameterSchema,
     commandPoint: { id: source.commandPoint.id, version: source.commandPoint.version, label: source.commandPoint.label },

@@ -1,5 +1,5 @@
 import { AttachmentPointType, BackgroundFillFlags, Color, LineSpacingStyleType, MText, TextEntity, TextHorizontalAlignment, TextVerticalAlignmentType, XYZ } from "@node-projects/acad-ts";
-import { baselineDropMm, textWidth, type Primitive, type Vec2 } from "@permitzip/bim-kernel";
+import { baselineDropMm, drawingText, textWidth, type Primitive, type Vec2 } from "@permitzip/bim-kernel";
 
 const ALIGNMENT = { start: TextHorizontalAlignment.Left, middle: TextHorizontalAlignment.Center, end: TextHorizontalAlignment.Right } as const;
 const TOP = { start: AttachmentPointType.TopLeft, middle: AttachmentPointType.TopCenter, end: AttachmentPointType.TopRight } as const;
@@ -15,11 +15,16 @@ const MASK_SCALE = 1.2;
 type TextPrimitive = Extract<Primitive, { kind: "text" }>;
 
 /**
- * Words a paragraph would read as formatting, written so it shows them as typed. A typed `%%c` is left alone: CAD software
+ * Words for a paragraph in capitals, as every drawing prints them. What a paragraph would read as formatting is written so it shows. A typed `%%c` is left alone: CAD software
  * shows a diameter sign however it is written, and that is what a drafter who types it wants.
  */
 export function mtextWords(words: string): string {
-  return words.replace(/[\\{}]/g, "\\$&");
+  return mtextPrinted(drawingText(words));
+}
+
+/** The same for words that are already as they print. */
+export function mtextPrinted(printed: string): string {
+  return printed.replace(/[\\{}]/g, "\\$&");
 }
 
 /**
@@ -28,7 +33,7 @@ export function mtextWords(words: string): string {
  * font. The insertion point written is where the text starts in the print's font, for readers that only look at that.
  */
 export function cadText(prim: TextPrimitive, mapPt: (p: Vec2) => Vec2, sizeScale: number): TextEntity {
-  const text = new TextEntity(prim.text);
+  const text = new TextEntity(drawingText(prim.text));
   text.height = Math.max(1e-3, prim.size * sizeScale);
   text.rotation = directionOf(mapPt, prim.at, prim.rotate ?? 0).angle;
   text.horizontalAlignment = ALIGNMENT[prim.anchor];

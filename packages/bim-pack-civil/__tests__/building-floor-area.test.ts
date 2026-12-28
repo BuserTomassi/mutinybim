@@ -6,9 +6,9 @@
  * the doors. The model is synthetic: a 10 m x 5 m building on a 20 m x 20 m lot.
  */
 import { discoverBuildingGeometry } from "../src/site-zoning";
-import { DEFAULT_SETTINGS, executeCommand, withUpgradePolicy, type Command, type ElementId, type ModelState, type Primitive, type Revision, type ViewElement, type ViewGraphicsContext } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, executeCommand, planPrintedText, withUpgradePolicy, type Command, type ElementId, type ModelState, type Primitive, type Revision, type ViewElement, type ViewGraphicsContext } from "@permitzip/bim-kernel";
 import { PackSet, withPackSet } from "@permitzip/bim-pack";
-import { CIVIL_PACK, CIVIL_SITE_GRAPHICS_ROW, SITE_LAYOUT_CLASS, evaluateSiteStatistics } from "../src";
+import { CIVIL_PACK, CIVIL_SITE_GRAPHICS_ROW, SITE_LAYOUT_CLASS, evaluateSiteStatistics, evaluateSweptPath } from "../src";
 import { buildingSlabs } from "../src/building-floors";
 
 const SQFT_PER_M2 = 1e6 / (304.8 * 304.8);
@@ -193,13 +193,131 @@ describe("the building area of a site plan", () => {
     expect(statistics(m).unmeasured).toEqual([{ id: "floor", name: "floor", kind: "slab" }]);
   });
 
-  it("names a damaged roof deck, since its shape isn't known, and a slab with too few corners left to sort", () => {
-    const deck = damage(build(FLOOR, DECK, ...SHELL), "deck", '[{"x":0,"y":0},{"x":10000,"y":0},{"x":10000,"y":5000},null]');
-    expect(areas(deck).floor).toBe(50);
-    expect(statistics(deck).unmeasured).toEqual([{ id: "deck", name: "deck", kind: "slab" }]);
-    const lost = damage(build(FLOOR, DECK, ...SHELL, slab("lost", [2000, 1000], [6000, 3000])), "lost", '[{"x":2000,"y":1000},null,null,null]');
-    expect(areas(lost).floor).toBe(50);
-    expect(statistics(lost).unmeasured).toEqual([{ id: "lost", name: "lost", kind: "slab" }]);
+  // A deck on its own level is told from an upper floor by what the kernel finds over it, and that search indexes every slab.
+  describe.each([["null", null], ["undefined", undefined], ["without coordinates", {}]])("a slab with a whole corner stored as %s, under a deck on its own level", (_, corner) => {
+    const deck = slab("deck", [0, 0], [10000, 5000], { levelId: "L2" });
+    const missing = (m: ModelState, id: string): ModelState => {
+      const sound = m.elements[id];
+      if (sound?.kind !== "slab") throw new Error(`no slab ${id}`);
+      return { ...m, elements: Object.assign({ ...m.elements }, { [id]: { ...sound, outline: [...sound.outline.slice(0, 3), corner] } }) };
+    };
+
+    it("draws the site plan and still leaves out the deck", () => {
+      const m = missing(build(FLOOR, deck, ...SHELL, slab("damaged", [2000, 1000], [6000, 3000])), "damaged");
+      const { texts, masks } = sitePlan(m);
+      expect(texts.filter((t) => t.includes("GFA"))).toEqual([expect.stringMatching(/538(\.\d+)? .*GFA \(INCOMPLETE\)/)]);
+      expect(masks).toBe(1);
+      expect(areas(m)).toMatchObject({ floor: 50, footprint: 50, far: 0.125 });
+      expect(statistics(m).unmeasured).toEqual([{ id: "damaged", name: "damaged", kind: "slab" }]);
+    });
+
+    it("draws the site plan when the damaged slab is the floor, or paving outside the building", () => {
+      const floor = missing(build(FLOOR, deck, ...SHELL), "floor");
+      expect(sitePlan(floor).masks).toBe(0);
+      expect(areas(floor).floor).toBe(0);
+      const paving = missing(build(FLOOR, deck, ...SHELL, slab("paving", [0, -6000], [10000, -2000], { discipline: "civil" })), "paving");
+      expect(sitePlan(paving).masks).toBe(1);
+      expect(areas(paving).floor).toBe(50);
+    });
+
+    it("uses an intact placement to cover a deck where the three remaining corners would not", () => {
+      // The deck midpoint (5000, 2500) lies outside the triangle of the first three corners.
+      const cover = slab("cover", [0, 0], [15000, 3600], { levelId: "L2", offsetMm: 4000 });
+      const m = missing(build(FLOOR, deck, ...SHELL, cover), "cover");
+      expect(areas(m)).toMatchObject({ floor: 100, footprint: 50 });
+      // Run the complete plan renderer both away from the damage and on the cover's own level.
+      for (const level of ["L1", "L2"]) {
+        const view: ViewElement = {
+          id: "v" as ElementId, version: 1, authoredRev: {}, kind: "view", name: "Site", viewType: "floor_plan",
+          cropMin: { x: -5000, y: -10000 }, cropMax: { x: 15000, y: 10000 }, props: { level, discipline: "civil", civilSite: { mode: "site_plan" } },
+        };
+        expect(withPackSet(SET, () => planPrintedText({ ...m, elements: { ...m.elements, v: view } }, view)).map((t) => t.text)).toContain("PROPOSED BUILDING");
+      }
+    });
+
+    it("leaves the deck out when neither record describes the cover", () => {
+      // Here the same midpoint lies inside the triangle. Closing it would invent a floor.
+      const cover = slab("cover", [0, 0], [9000, 10000], { levelId: "L2", offsetMm: 4000 });
+      const m = missing(build(FLOOR, deck, ...SHELL, cover), "cover");
+      const el = m.elements["cover"];
+      if (el?.kind !== "slab" || el.placement?.kind !== "area") throw new Error("Missing cover");
+      const broken = { ...el, placement: { ...el.placement, outline: el.outline } };
+      const both = { ...m, elements: { ...m.elements, cover: broken } };
+      expect(areas(both)).toMatchObject({ floor: 50, footprint: 50 });
+      expect(statistics(both).unmeasured).toEqual([{ id: "cover", name: "cover", kind: "slab" }]);
+    });
+
+    it("checks a vehicle path over damaged paving, and says it could not read all of it", () => {
+      const m = missing(build(FLOOR, deck, ...SHELL, slab("site-slab-paving", [-4000, -8000], [14000, -2000])), "site-slab-paving");
+      const swept = withPackSet(SET, () => evaluateSweptPath(m, { centerlineFt: [{ xFt: 0, yFt: -20 }, { xFt: 30, yFt: -20 }] }));
+      expect(swept.checked?.solids).toMatchObject({ raised: 0, unread: 1 });
+    });
+
+    it("reports the stored edges of a raised damaged slab in a truck's way, and says when it could not read the rest", () => {
+      const curb = ([x0, y0]: Pt, [x1, y1]: Pt) => {
+        const m = missing(build(slab("site-slab-curb", [x0, y0], [x1, y1], { offsetMm: 150 })), "site-slab-curb");
+        const el = m.elements["site-slab-curb"];
+        if (el?.kind !== "slab" || el.placement?.kind !== "area") throw new Error("no slab");
+        const both = { ...el, placement: { ...el.placement, outline: el.outline } };
+        return withPackSet(SET, () => evaluateSweptPath({ ...m, elements: { ...m.elements, "site-slab-curb": both } }, { centerlineFt: [{ xFt: 0, yFt: 0 }, { xFt: 30, yFt: 0 }] }));
+      };
+      expect(curb([3000, 600], [4000, 1100]).conflicts.map((c) => c.obstacleId)).toEqual(["site-slab-curb"]);
+      // Its other corners are clear of the truck, but the missing one may not be.
+      const beside = curb([3000, 3000], [4000, 4000]);
+      expect(beside.conflicts).toEqual([]);
+      expect(beside.checked?.solids.unread).toBe(1);
+    });
+  });
+
+  it("keeps a ramp edge's height when its low corner survives only in the placement", () => {
+    const m = build(slab("site-slab-curb", [3000, 600], [3500, 1100]));
+    const curb = m.elements["site-slab-curb"];
+    if (curb?.kind !== "slab" || curb.placement?.kind !== "area") throw new Error("Missing curb");
+    const placement = { ...curb.placement, slope: { directionDeg: 315, rise: 0.1 } };
+    const damaged = curb.outline.slice();
+    delete damaged[3];
+    for (const outline of [curb.outline, damaged]) {
+      const model = { ...m, elements: { ...m.elements, [curb.id]: { ...curb, outline, placement } } };
+      const path = withPackSet(SET, () => evaluateSweptPath(model, { centerlineFt: [{ xFt: 0, yFt: 0 }, { xFt: 30, yFt: 0 }] }));
+      // At (3500, 600) the step is 70.7 mm. Dropping the low corner halves it below the 50.8 mm limit.
+      expect(path.conflicts).toMatchObject([{ obstacleId: curb.id, raisedMm: 70.7 }]);
+    }
+  });
+
+  it("does not use a damaged higher slab to mask a measured curb in a truck path", () => {
+    const curb = slab("site-slab-curb", [3000, 600], [4000, 1100], { offsetMm: 150 });
+    const path = (m: ModelState) => withPackSet(SET, () => evaluateSweptPath(m, { centerlineFt: [{ xFt: 0, yFt: 0 }, { xFt: 30, yFt: 0 }] }));
+    expect(path(build(curb)).conflicts.map((c) => c.obstacleId)).toEqual(["site-slab-curb"]);
+    const m = build(curb, slab("site-slab-high", [-50000, -10000], [50000, 100000], { offsetMm: 300 }));
+    const high = m.elements["site-slab-high"];
+    if (high?.kind !== "slab" || high.placement?.kind !== "area") throw new Error("Missing high slab");
+    const sparse = high.outline.slice(0, 3);
+    sparse.length = 4;
+    const missingSecond = high.outline.slice();
+    delete missingSecond[1];
+    for (const outline of [[...high.outline.slice(0, 3), null], sparse, missingSecond]) {
+      const broken = { ...high, outline, placement: { ...high.placement, outline } };
+      const checked = path({ ...m, elements: Object.assign({ ...m.elements }, { [high.id]: broken }) });
+      expect(checked.conflicts.map((c) => c.obstacleId)).toEqual(["site-slab-curb"]);
+      expect(checked.checked?.solids).toMatchObject({ raised: 1, unread: 1 });
+    }
+  });
+
+  it("retains the lower pavement when a higher slab has an unreadable opening", () => {
+    const m = build(
+      slab("site-slab-curb", [3000, 600], [4000, 1100], { offsetMm: 250 }),
+      slab("site-slab-low", [-50000, -10000], [50000, 100000], { offsetMm: 100 }),
+      slab("site-slab-high", [-50000, -10000], [50000, 100000], { offsetMm: 300 }),
+    );
+    const high = m.elements["site-slab-high"];
+    if (high?.kind !== "slab" || high.placement?.kind !== "area") throw new Error("Missing high slab");
+    const hole = box([-20000, -5000], [30000, 5000]);
+    delete hole[1];
+    const damaged = { ...high, placement: { ...high.placement, holes: [box([1000, 8000], [2000, 9000]), hole] } };
+    const model = { ...m, elements: { ...m.elements, [high.id]: damaged } };
+    const path = withPackSet(SET, () => evaluateSweptPath(model, { centerlineFt: [{ xFt: 0, yFt: 0 }, { xFt: 30, yFt: 0 }] }));
+    expect(path.conflicts).toMatchObject([{ obstacleId: "site-slab-curb", raisedMm: 150 }]);
+    expect(path.checked?.solids).toMatchObject({ raised: 1, unread: 1, heightsFrom: ["slab"] });
   });
 
   it("counts every slab of a model that has only slabs so far (control)", () => {

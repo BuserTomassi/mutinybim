@@ -62,6 +62,18 @@ async function twoSheets(): Promise<ModelState> {
 }
 
 describe("documents.proofSheet gives each sheet a print hash", () => {
+  it("updates the printed sheet hash through the project capitals command and restores it on reset", async () => {
+    const start = await twoSheets();
+    const mixed = await run(start, (ctx) => {
+      drafting.note(ctx, { view: "sheet-g", at: { x: units.mm(50), y: units.mm(200) }, width: units.mm(90), text: "Trip 30 mA" });
+    });
+    const before = await hashes(mixed.model);
+    const caps = await run(mixed.model, (ctx) => documents.setPrintCapitals(ctx, true));
+    expect((await hashes(caps.model))["G-001"]).not.toBe(before["G-001"]);
+    const reset = await run(caps.model, (ctx) => documents.setPrintCapitals(ctx, false));
+    expect(await hashes(reset.model)).toEqual(before);
+  });
+
   it.each(["shaded_edges", "realistic", "hidden_line"] as const)("limits sheet note collisions to shaded 3D faces (%s)", async visualStyle => {
     const { mm } = units;
     const at = (x: number, y: number) => ({ x: mm(x), y: mm(y) });

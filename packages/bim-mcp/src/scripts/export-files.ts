@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { asElementId, documentIndex, projectModelForAudience, type ModelState, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
+import { asElementId, documentIndex, type ModelState, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
 import {
   describeExport,
+  projectModelForExport,
   ExportTargetError,
   exportTargets,
   exportTo,
@@ -172,7 +173,7 @@ async function loadExportTargets(requests: readonly ScriptExportRequest[]): Prom
 /** A selection check sees the same outside-reader projection as the file, at most once per batch. */
 function sharedProjection(model: ModelState): () => ModelState {
   let projected: ModelState | undefined;
-  return () => (projected ??= projectModelForAudience(model));
+  return () => (projected ??= projectModelForExport(model));
 }
 
 /**
@@ -184,13 +185,21 @@ function sharedProjection(model: ModelState): () => ModelState {
  * A format this server doesn't know is not judged here: the host that writes
  * the files may know it, and `exportTo` refuses it by name otherwise.
  */
-export async function exportScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[]): Promise<string | null> {
+export async function exportScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[], projectId: string = defaultExportProjectId(model)): Promise<string | null> {
   await loadExportTargets(requests);
-  return loadedScopeIssue(model, requests, sharedProjection(model));
+  return loadedScopeIssue(model, requests, sharedProjection(model), projectId);
 }
 
-/** `exportScopeIssue` once every format the requests name is loaded. */
-function loadedScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[], shared: () => ModelState): string | null {
+/** The project ID `exportScriptRequests` gives writers when the host names none. Generated IFC GlobalIds depend on it. */
+export function defaultExportProjectId(model: ModelState): string {
+  return model.modelId || "model";
+}
+
+/**
+ * `exportScopeIssue` once every format the requests name is loaded. `projectId` is the one the files will be
+ * written under: a chosen-pieces IFC can then refuse a generated GlobalId an import already holds (#2786).
+ */
+function loadedScopeIssue(model: ModelState, requests: readonly ScriptExportRequest[], shared: () => ModelState, projectId: string): string | null {
   return withModelStatePacks(model, () => {
     const targets = exportTargets();
     const bySheet = new Map<string, number>();
@@ -219,7 +228,7 @@ function loadedScopeIssue(model: ModelState, requests: readonly ScriptExportRequ
       if (def.scopes.some((scope) => scope === asked)) {
         if (asked === "elements" && "checkSelection" in def && def.checkSelection) {
           try {
-            def.checkSelection({ model: shared(), scope: toKernelScope(req.scope) });
+            def.checkSelection({ model: shared(), scope: toKernelScope(req.scope), project: { id: projectId } });
           } catch (err) {
             if (!(err instanceof ExportTargetError)) throw err;
             return `File request ${JSON.stringify(req.label)} can't be written: ${err.message.replace(/ Nothing was written\.$/, "")}`;
@@ -255,11 +264,11 @@ export async function exportScriptRequests(
   const projectShared = sharedProjection(model);
   const pdfIssue = pdfExportIssue(requests);
   if (!pdfIssue && !requests.every(isPdfRequest)) await loadExportTargets(requests);
-  const issue = pdfIssue ?? loadedScopeIssue(model, requests, projectShared);
+  const project = opts.project ?? { id: defaultExportProjectId(model) };
+  const issue = pdfIssue ?? loadedScopeIssue(model, requests, projectShared, project.id);
   if (issue) throw new Error(issue + " Nothing was written.");
   preflightRenders(requests);
   const timeStamp = opts.timeStamp ?? new Date().toISOString();
-  const project = opts.project ?? { id: model.modelId || "model" };
   const out: ScriptExportedFile[] = [];
   // Exported files leave the model's audience: export the outside-reader projection (no private notes).
   const shared = projectShared();
@@ -275,6 +284,8 @@ export async function exportScriptRequests(
     scope: toKernelScope(req.scope),
     ...(req.fileName !== undefined ? { fileName: req.fileName } : {}),
     options: {
+      ...(req.schema !== undefined ? { schema: req.schema } : {}),
+      ...(req.include4d === true ? { include4d: true } : {}),
       ...(req.recordEvidenceIds !== undefined ? { recordEvidenceIds: req.recordEvidenceIds } : {}),
       ...(req.detail !== undefined ? { detail: req.detail } : {}),
       ...(req.centerAtOrigin !== undefined ? { centerAtOrigin: req.centerAtOrigin } : {}),
@@ -287,6 +298,7 @@ export async function exportScriptRequests(
       ...(req.columns !== undefined ? { columns: req.columns } : {}),
       ...(req.zones !== undefined ? { zones: req.zones } : {}),
       ...(req.questions !== undefined ? { questions: req.questions } : {}),
+      ...(req.metrics !== undefined ? { metrics: req.metrics } : {}),
     },
   });
   for (const req of requests) {

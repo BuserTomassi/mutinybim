@@ -49,8 +49,9 @@ function isBuildingSlab(elements: Elements, slab: Slab): boolean {
 }
 
 /** True when a stored corner has coordinates. A damaged file can hold null in place of a whole corner. */
-export function hasCoordinates(corner: Vec2 | null | undefined): corner is Vec2 {
-  return !!corner && Number.isFinite(corner.x) && Number.isFinite(corner.y);
+export function hasCoordinates(corner: unknown): corner is Vec2 {
+  return typeof corner === "object" && corner !== null && "x" in corner && "y" in corner
+    && Number.isFinite(corner.x) && Number.isFinite(corner.y);
 }
 
 interface Shape {
@@ -75,6 +76,16 @@ interface StoreyWall {
   readonly a: Vec2;
   readonly b: Vec2;
   readonly baseMm: number;
+}
+
+/** The slab with only its sound corners: the slab itself when every corner is there. */
+export function withSoundCorners(slab: Slab): Slab {
+  if (!Array.isArray(slab.outline)) return { ...slab, outline: [] };
+  // Array.every skips holes in a sparse ring. A missing index is also a missing corner.
+  for (const corner of slab.outline) {
+    if (!hasCoordinates(corner)) return { ...slab, outline: slab.outline.filter(hasCoordinates) };
+  }
+  return slab;
 }
 
 /** The shape of an outline's sound corners. Fewer than three give a shape with no area, which nothing overlaps. */

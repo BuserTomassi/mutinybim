@@ -35,7 +35,7 @@ function zoneBed(ctx: ScriptContext): void {
   const p = (x: number, y: number) => ({ x: x * 304.8, y: y * 304.8 });
   ctx.edit({ type: "create_zone", zoneId: "bed", name: "Entry bed", purpose: "civil.landscape_bed", outline: { levelId: "L1", outline: [p(0, 0), p(16, 0), p(16, 12), p(0, 12)] } });
 }
-const spec: CivilPlantingLayoutSpec = { bed: "bed", plant: { species: "ornamental_grass", mark: "MC" }, spacing: ft(4), edgeSetback: ft(2), pattern: "square" };
+const spec = { bed: "bed", plant: { species: "ornamental_grass", mark: "MC" }, spacing: ft(4), edgeSetback: ft(2), pattern: "square" } satisfies CivilPlantingLayoutSpec;
 const grass = (model: ModelState): PartInstance[] => Object.values(model.elements).filter((el): el is PartInstance => el.kind === "part" && el.id.startsWith("bed-ornamental-grass-"));
 
 describe("civil.plantingLayout", () => {
@@ -156,5 +156,51 @@ describe("civil.plantingLayout", () => {
       expect(trying({ exclusions: [[at(0, 0), at(1, 1)]] })).toThrow(/exclusion 1/);
       expect(trying({ colour: "red" })).toThrow(/colour/);
     });
+  });
+
+  const mixed = (over: Partial<CivilPlantingLayoutSpec> = {}): CivilPlantingLayoutSpec => ({
+    bed: "bed", spacing: ft(4), edgeSetback: ft(2), pattern: "square", groupSize: 2,
+    mix: [
+      { plant: { species: "ornamental_grass", mark: "MC" }, weight: 50 },
+      { plant: { species: "tropical_shrub", mark: "TS" }, weight: 25 },
+      { plant: { species: "ornamental_grass", plantHeight: ft(1.5), mark: "LG" }, weight: 25, schedule: { botanicalName: "Liriope muscari", commonName: "Lilyturf" } },
+    ],
+    ...over,
+  });
+
+  it("shares the places of a mix by weight, and schedules each plant", async () => {
+    let r: CivilPlantingLayout | undefined;
+    const planted = await apply(null, (ctx) => { zoneBed(ctx); r = civil.plantingLayout(ctx, mixed({ create: true })); });
+    // 12 places at 50/25/25.
+    expect(r?.mix).toEqual([{ plant: "MC", count: 6, open: 6 }, { plant: "TS", count: 3, open: 3 }, { plant: "LG", count: 3, open: 3 }]);
+    expect(r?.name).toBe("mix");
+    expect(new Set(r?.created).size).toBe(12);
+    const rows = evaluateLandscaping(planted).plantSchedule.map((row) => [row.botanicalName, row.quantity, row.elementIds.length]);
+    expect(rows).toEqual(expect.arrayContaining([["Muhlenbergia capillaris", 6, 6], ["Liriope muscari", 3, 3]]));
+    // A second run has nothing to do, and fills a gap with the plant that is missing.
+    const id = r?.places.find((p) => p.plant === "LG")?.id ?? "";
+    let again: CivilPlantingLayout | undefined;
+    await apply(planted, (ctx) => { again = civil.plantingLayout(ctx, mixed({ create: true })); });
+    const retry = (over: Partial<CivilPlantingLayoutSpec>) => apply(planted, (ctx) => { civil.plantingLayout(ctx, mixed(over)); });
+    await expect(retry({ mix: mixed().mix?.map((k) => ({ ...k, schedule: { category: "invalid" as never } })) ?? [] })).rejects.toThrow(/Plant category is one of/);
+    await expect(retry({ groupSize: 0 })).rejects.toThrow(/group size/);
+    await expect(retry({ mix: mixed().mix?.map((k) => ({ ...k, weight: 0 })) ?? [] })).rejects.toThrow(/weight/);
+    await expect(retry({ mix: mixed().mix?.map((k) => ({ ...k, plant: { ...k.plant, mark: " " } })) ?? [] })).rejects.toThrow(/nonempty name/);
+    await expect(retry({ mix: mixed().mix?.map((k) => ({ ...k, plant: { ...k.plant, plantHeight: ft(-1) } })) ?? [] })).rejects.toThrow(/positive/);
+    expect(again).toMatchObject({ open: 0, created: [] });
+    await apply(planted, (ctx) => { ctx.edit({ type: "delete_elements", ids: [id], policy: "refuse" }); again = civil.plantingLayout(ctx, mixed({ create: true })); });
+    expect(again?.created).toEqual([id]);
+    expect(again?.places.find((p) => p.id === id)?.plant).toBe("LG");
+  });
+
+  it.each([
+    [{ mix: undefined }, /give plant for one plant, or mix for several/],
+    [{ plant: { species: "ornamental_grass" as const } }, /give plant for one plant, or mix for several/],
+    [{ schedule: { container: "#3" } }, /give each plant its own schedule/],
+    [{ spacing: ft(12) }, /places are too few for this mix/],
+    [{ mix: [{ plant: { species: "ornamental_grass" as const }, weight: 1 }, { plant: { species: "ornamental_grass" as const }, weight: 1 }] }, /each kind needs its own name/],
+    [{ mix: [{ plant: { species: "ornamental_grass" as const, mark: "A" }, weight: 9 }, { plant: { species: "ornamental_grass" as const, mark: "B" }, weight: 1, atLeast: 5 }] }, /B gets 1 of at least 5/],
+  ])("refuses a mix it can't plant: %#", async (over, message) => {
+    await expect(apply(null, (ctx) => { zoneBed(ctx); civil.plantingLayout(ctx, mixed({ create: true, ...over } as Partial<CivilPlantingLayoutSpec>)); })).rejects.toThrow(message);
   });
 });

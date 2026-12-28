@@ -2209,11 +2209,22 @@ export default defineScript({
 
     // The three tables, one under the other. View names are unique in a model, so a second check needs names of its own.
     const sheet = documents.sheet(ctx, { number: "M-EC1", name: "HVAC ENERGY CODE CHECK" });
+    // Tables are as tall as their text wraps to, so one that would run off the bottom starts a new column.
+    const paper = documents.inspectSheet(ctx, sheet).paperMm;
+    const bottom = paper.y - 60;
+    let left = 40;
     let top = 30;
+    let widest = 0;
     for (const table of [report.tables.requirements, report.tables.openItems, report.tables.comcheck]) {
       const view = documents.staticTable(ctx, { ...table, name: `${table.name}, RTU-E units` });
       const size = documents.printedSize(ctx, view);
-      documents.place(ctx, sheet, view, { x: mm(40 + size.widthMm / 2), y: mm(top + size.heightMm / 2) });
+      if (top > 30 && top + size.heightMm > bottom) {
+        left += widest + 18;
+        top = 30;
+        widest = 0;
+      }
+      documents.place(ctx, sheet, view, { x: mm(left + size.widthMm / 2), y: mm(top + size.heightMm / 2) });
+      widest = Math.max(widest, size.widthMm);
       top += size.heightMm + 18;
     }
     const open = report.openItems.filter((o) => o.requirement === "required").length;

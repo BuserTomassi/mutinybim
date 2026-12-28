@@ -28,6 +28,7 @@ import {
 import { linkedIndexesFromSources, type Finding } from "@permitzip/bim-lint";
 import { serverProtocol } from "@permitzip/bim-sync";
 import {
+  building,
   checks,
   defineScript,
   documents,
@@ -328,6 +329,8 @@ describe("bim-script linked-IFC clash detection", () => {
           } });
         }
         const options = { onlyRules: ["floating-equipment"], scope: "all" } as const;
+        const deck = building.surfacesAt(ctx, { at: { x: mm(2000), y: mm(1000) }, elevation: mm(2000) });
+        ctx.report("deck", deck.floor?.elevationMm);
         ctx.report("seats", checks.clashes(ctx, options).map(f => f.elementIds));
         ctx.report("local", checks.clashes(ctx, { ...options, includeLinked: false }).length);
       },
@@ -336,6 +339,7 @@ describe("bim-script linked-IFC clash detection", () => {
     const result = await runScript(script, { slice, values: {}, scriptHash: "linked-seat" });
     expect(result.kind).toBe("edits");
     if (result.kind !== "edits") return;
+    expect(result.report?.find(r => r.label === "deck")?.value).toBe(2000);
     expect(result.report?.find(r => r.label === "seats")?.value).toEqual([["moved"]]);
     expect(result.report?.find(r => r.label === "local")?.value).toBe(0);
   });

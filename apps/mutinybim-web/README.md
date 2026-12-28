@@ -28,8 +28,8 @@ account in a private window and share the model with it to edit together.
 | `/` | Reads what this is; signs up or logs in. |
 | `/signup`, `/login` | Email and password, or a configured sign-in provider ("Log in with …"). |
 | `/forgot`, `/reset/<link>` | Getting back in without email: a linked sign-in, or a one-time link from the operator. |
-| `/models` | Their models and the ones shared with them; makes one (blank or the sample); renames; deletes (asks first, and deletes the model's stored files with it). |
-| `/models/<model>/share` | The owner shares with an existing account by email, to view or to edit; changes or removes it (asks first). |
+| `/models` | Their models and the ones shared with them, each with its drawing. Finds one by name or owner; makes one (blank, the sample or one of their templates); makes templates; renames, forks or deletes from the **⋯** menu (asks first, and deletes the model's stored files with it); answers invitations and ownership offers. |
+| `/models/<model>/share` | The owner invites someone by email, to view or to edit. Nothing is shared until they accept from an account with that address confirmed. Changes or removes it (asks first). |
 | `/models/<model>/files` | The model's printed and issued drawing sets, newest first, each with a Download button. Anyone who can open the model sees the page and can download, view-only included. |
 | `/m/<model>` | The editor. The bar above it has the way back, the theme toggle, **Ask AI** and **Connect an assistant**; "View only" on a model shared to view. |
 | `/settings` | Their name; password; linking a sign-in provider; **Your AI**: their own provider key, kept only in their browser. |
@@ -515,7 +515,7 @@ The owner of a model invites people by email to **Can edit** (edit, make
 branches, save versions) or **View only** (the model server refuses their
 edits). Inviting never looks up whether an account uses the address, so the
 reply is the same either way. Nothing is shared until an account whose
-**confirmed** address matches accepts, from a card on **My models** or from
+**confirmed** address matches accepts, on **My models** or from
 the invitation's link. The invitation works for 7 days, only while its inviter
 still owns the model. Only its link's digest is stored.
 
@@ -635,8 +635,8 @@ expired or revoked token gets 401, and a file outside the grant gets the same
 ### Model pictures
 
 The app keeps one small picture of each model (a PNG, 640 px on its longer
-side), so a page can show which building a model is. My models doesn't use them
-yet.
+side), and My models shows it, so people can tell which building a model is. The
+picture's white takes the page's paper color.
 
 - `GET /models/<id>/picture` answers with it for anyone who can open the model:
   the owner, personal shares and team shares, view-only included. Anyone else,
@@ -1070,7 +1070,7 @@ one already built, in the file `MUTINYBIM_WEB_STARTER_TEMPLATE` names
 (`src/build-starter-template.ts` writes it). A file built by other code, or a
 damaged one, is not used: the server logs why and builds the starter itself, as
 it does when the setting is unset. That takes most of a start. The start-up log
-gives the time as `starterTemplatesMs`. The **Start from** cards on My models
+gives the time as `starterTemplatesMs`. The starts under **New model** on My models
 never build it: they show the levels and sheets the Showcase seed declares
 (`SHOWCASE_OUTLINE` in `@permitzip/bim-first-party/seed`, checked against the
 real build by `packages/bim-first-party/__tests__/showcase-outline.test.ts`).
@@ -1507,6 +1507,8 @@ four uploads can be in flight per process. Busy clients receive 429.
   models grow their file; a deployment that outgrows that points the editor at
   a model server with a Postgres commit store. A file of any size opens again,
   but the larger it is, the longer opening takes and the more memory a save needs.
+  From 512 MiB, My models tells the owner the file's size, how much of it is
+  history, and that a fork starts a smaller file.
 - Sharing is by invitation to an email address on the same server. Someone
   without an account signs up with that address and confirms it before they
   can accept.
@@ -1550,12 +1552,15 @@ four uploads can be in flight per process. Busy clients receive 429.
 | `src/oauth.ts` | "Log in with …" (OAuth 2.1 with PKCE, dynamic registration, UserInfo). |
 | `src/linked-hosts.ts` | Linked hosts: the narrow pass (kept encrypted), the host's list, and assistants' calls sent to the host's tool server. |
 | `src/secrets.ts` | Password hashing, random tokens and their digests. |
-| `src/pages.tsx`, `src/ui.tsx` | The server-rendered pages, drawn with `@permitzip/bim-ui` components and theme. |
+| `src/my-models.tsx` | The My models page. |
+| `src/pages.tsx`, `src/ui.tsx` | The other server-rendered pages and the frame they share, drawn with `@permitzip/bim-ui` components and theme. |
 | `styles/app.css` | Tailwind over the same primitives; no colors of its own. |
 | `tsconfig.runtime.json` | What tsx reads to run the app (automatic JSX for server rendering). |
 | `client/entry.tsx` | The editor page: the editor plus the hosted bar and Ask AI. |
 | `client/ai.ts`, `client/settings.ts` | Bring-your-own-AI in the browser. |
+| `client/my-models.ts` | My models in the browser: Find, asking again for a picture still being drawn, and dates in the reader's own day. |
 | `public/confirm.js` | The confirm-before-delete script. |
+| `public/menus.js` | Closes an open menu on Escape, a click outside it, or when focus leaves it. |
 
 A host may additionally include `comparison` in an authorized `ReviewDetail`.
 It is an opt-in, read-only published projection: a title, summary and up to 32

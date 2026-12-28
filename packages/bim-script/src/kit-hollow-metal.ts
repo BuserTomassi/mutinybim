@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  HOLLOW_METAL_DEFAULT, HOLLOW_METAL_OPTIONAL_PIECES, hollowMetalApartType, hollowMetalDetail, hollowMetalForLeaf, hollowMetalOpeningType, hollowMetalPieceTypes, hollowMetalTypeIs, hollowMetalWallChange, readHollowMetal,
-  type FaceId, type HollowMetalHand, type HollowMetalOpening, type HollowMetalPrep,
+  HOLLOW_METAL_DEFAULT, HOLLOW_METAL_OPTIONAL_PIECES, hollowMetalApartType, hollowMetalDetail, hollowMetalForLeaf, hollowMetalOpeningType, hollowMetalPieceTypes, hollowMetalTypeIs, hollowMetalWallChange, readHollowMetal, frameWallChain,
+  type FaceId, type HollowMetalDetail, type HollowMetalHand, type HollowMetalOpening, type HollowMetalPrep,
 } from "@permitzip/bim-pack-architecture";
 import { canonicalJson, unitSystemOf, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { measureIn, type Measure } from "@permitzip/bim-units";
@@ -15,11 +15,20 @@ import { onCompleteWorking, onWorkingIfAny, withWorkingEdits } from "./working";
  * sheet-metal maths (`hollow-metal.ts`); this file reads the script's measures.
  */
 
+export interface HollowMetalFrameSizes {
+  readonly throat: Measure;
+  readonly depth: Measure;
+  readonly blankWidth: Measure;
+  readonly pieces: readonly Omit<HollowMetalFramePiece, "type">[];
+  readonly preps: readonly HollowMetalFramePrep[];
+}
 export interface HollowMetalWallFrameInfo {
   readonly partId: string;
   readonly mark: string;
   readonly beforeBlankWidth: Measure;
   readonly afterBlankWidth: Measure;
+  readonly before: HollowMetalFrameSizes;
+  readonly after: HollowMetalFrameSizes;
 }
 
 /** Reuse the Architecture planner. A partial model can hide the drawing or another placement of this type. */
@@ -33,8 +42,15 @@ export function changeHollowMetalWall(ctx: ScriptContext, wallId: string, thickn
   if (!made.ok) throw new ScriptRunError(`${helper}: ${made.problems.join(" ")}`);
   withWorkingEdits(ctx, helper, () => ctx.editSteps(made.command));
   return made.frames.map(({ partId, mark, before, after }) => ({
-    partId, mark, beforeBlankWidth: length(before.profile.blankWidth), afterBlankWidth: length(after.profile.blankWidth),
+    partId, mark, before: frameSizes(before), after: frameSizes(after), beforeBlankWidth: length(before.profile.blankWidth), afterBlankWidth: length(after.profile.blankWidth),
   }));
+}
+
+/** Find hosts by the same physical and phase predicate as the wall-change planner.
+ * Only endpoint-connected equal-width walls with overlapping vertical extents
+ * are joined to a unique host. No edits; ambiguous host lists stay ambiguous. */
+export function hollowMetalFrameWalls(ctx: ScriptContext, partId: string): { readonly hostIds: readonly string[]; readonly joinedIds: readonly string[] } {
+  return onCompleteWorking(ctx, "building.hollowMetalFrameWalls", (model) => frameWallChain(model, partId));
 }
 
 export interface HollowMetalFrameSpec {
@@ -152,9 +168,34 @@ function openingOf(spec: HollowMetalFrameSpec): HollowMetalOpening {
   };
 }
 
+export function hollowMetalFrameInputs(ctx: ScriptContext, id: string): HollowMetalFrameSpec | null {
+  const definition = ctx.model.ofKind("part_type").find((type) => type.id === id)?.definition;
+  if (!definition || hollowMetalTypeIs(definition) !== "opening") return null;
+  const read = readHollowMetal(definition);
+  if (!read.ok) return null;
+  const { opening } = read.detail;
+  const { jamb, leaf, wall } = opening;
+  const spec: HollowMetalFrameSpec = {
+    id, mark: opening.mark, hand: opening.hand, wallKind: wall.kind, wall: length(wall.thicknessMm),
+    leafWidth: length(leaf.widthMm), leafHeight: length(leaf.heightMm), face: length(opening.profile.faceMm),
+    steel: length(opening.steel.thicknessMm), closer: opening.closer !== null,
+    ...(jamb.by === "depth" ? { depth: length(jamb.depthMm) } : jamb.by === "throat" ? { throat: length(jamb.throatMm) } : {}),
+  };
+  // A custom prep or bend the kit cannot express must not silently revert to the defaults.
+  return canonicalJson(openingOf(spec)) === canonicalJson(opening) ? spec : null;
+}
+
 function prepInfo({ id, on, what, centreFromFloor, height, hole }: HollowMetalPrep): HollowMetalFramePrep {
   const across = hole === null ? undefined : hole.kind === "rect" ? hole.u : [hole.u - hole.r, hole.u + hole.r] as const;
   return { id, on: PREP_ON[on], what, fromFloor: length(centreFromFloor), height: length(height), ...(across ? { flat: [length(across[0]), length(across[1])] as const } : {}) };
+}
+
+function frameSizes(detail: HollowMetalDetail): HollowMetalFrameSizes {
+  return {
+    throat: length(detail.size.throat), depth: length(detail.size.depth), blankWidth: length(detail.profile.blankWidth),
+    pieces: detail.pieces.map((piece) => ({ mark: piece.mark, name: piece.name, qty: piece.qty, length: length(piece.lengthMm), width: length(piece.widthMm) })),
+    preps: [...detail.members.HJ.preps, ...detail.members.SJ.preps, ...detail.members.HD.preps, ...detail.leafPreps].map(prepInfo),
+  };
 }
 
 export function hollowMetalFrame(ctx: ScriptContext, spec: HollowMetalFrameSpec): HollowMetalFrameInfo {
@@ -216,17 +257,15 @@ export function hollowMetalFrame(ctx: ScriptContext, spec: HollowMetalFrameSpec)
       notes.push(`${flat.mark} changed from ${previous} to ${flat.qty} per frame. Adjust the flats already placed so the cut list counts the right number.`);
     }
   }
-  const { size } = detail;
+  const { size } = detail, sizes = frameSizes(detail);
   return {
-    opening: id, apart,
-    pieces: detail.pieces.map((piece) => {
+    ...sizes, opening: id, apart,
+    pieces: sizes.pieces.map((piece) => {
       const flat = flats.find((one) => one.mark === piece.mark);
       if (!flat) throw new ScriptRunError(`${HELPER}: ${piece.mark} has no part type.`);
-      return { mark: piece.mark, name: piece.name, qty: piece.qty, type: flat.type, length: length(piece.lengthMm), width: length(piece.widthMm) };
+      return { ...piece, type: flat.type };
     }),
     profile: detail.profile.faces.map(({ id: face, visible }) => ({ name: FACE_NAMES[face], size: length(visible) })),
-    preps: [...detail.members.HJ.preps, ...detail.members.SJ.preps, ...detail.members.HD.preps, ...detail.leafPreps].map(prepInfo),
-    blankWidth: length(detail.profile.blankWidth), depth: length(size.depth), throat: length(size.throat),
     holeWidth: length(size.holeWidth), holeHeight: length(size.holeHeight), wallCenter: length(size.wallY),
     notes,
   };

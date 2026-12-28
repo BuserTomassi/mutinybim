@@ -26,7 +26,7 @@ import { personSensibleW } from "../gain-inputs";
 import { coolingDayGainHours, roomGainSchedulesByKind, type RoomGainSchedule } from "../gain-schedules";
 import type { GainKind } from "../internal-loads";
 import { resolveSpaceDesignOutdoorAir } from "../internal-loads";
-import { validateCompiledEpJson } from "../epjson/schema-check";
+import { preflightEpJson } from "../epjson/schema-check";
 import {
   computeThermalInputFingerprint,
   solveCompileOptions,
@@ -780,11 +780,12 @@ export class AnalyticalDesignDaySolver implements ThermalSolver {
     // The quick estimate has no CO2 and no unit controls in it. It says so instead of leaving the question out.
     const { ventilation, stagedUnits, roomCapacitance, ...compileOptions } = solveCompileOptions(request);
     const compiled = compileModelToEpJson(request.model, compileOptions);
+    const validation = preflightEpJson(compiled);
     const warnings = [
       ...(ventilation ? ["The quick estimate does not simulate CO2 or outdoor airflow control. Run EnergyPlus for them."] : []),
       ...(stagedUnits ? ["The quick estimate does not run units in stages. Run EnergyPlus for that."] : []),
       ...(roomCapacitance ? ["The quick estimate does not use roomCapacitance. Run EnergyPlus for that."] : []),
-      ...compiled.warnings,
+      ...validation.warnings,
     ];
     const inputFingerprint = computeThermalInputFingerprint(request.model, compiled.watchedElementIds, {
       engine: this.engine,
@@ -799,7 +800,6 @@ export class AnalyticalDesignDaySolver implements ThermalSolver {
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 
-    const validation = validateCompiledEpJson(compiled);
     if (!validation.ok) {
       const diagnostics: ThermalAnalysisDiagnostic[] = validation.errors.map((e) => ({
         code: e.code,

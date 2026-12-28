@@ -11,6 +11,7 @@ import { builtinMover, moverFor, OWN_JOINTS, plainUse } from "./walk-movers";
 import type { WalkDriving, WalkPartUse, WalkPrompt } from "./walk-play";
 import type { HandHold, Held } from "./walk-grip";
 import { nearestWalkPoint, NOTICE_M, WalkMarkers, WalkNear, type WalkUsable } from "./walk-near";
+import { WalkWrist, type WristHost } from "./walk-wrist";
 
 const USE_CODE = `Key${WALK_LETTERS.up}`;
 
@@ -61,6 +62,8 @@ export interface WalkParts {
   readonly links?: { readonly reading: boolean; without(id: string): string | null; called(use: Usable): string };
   /** What each hand holds on to for now: a wheel, two rungs. */
   holding?(): Held | null;
+  /** What a finger on a wall asks of the walk. Absent: walls aren't touched. */
+  readonly wrist?: WristHost;
 }
 
 const REACH = 2.4;
@@ -125,6 +128,8 @@ export function findWalkTarget(targets: Iterable<WalkTarget>, camera: THREE.Pers
 /** Walk-only simulation. No command or model changes. */
 export class WalkUse {
   readonly hands: WalkHands;
+  /** The wall under their finger, and how thick it is. */
+  readonly wrist: WalkWrist | null;
   private readonly readouts = new Map<WalkMover, WalkReadout>();
   /** The drawings taken over while they are away from where the model has them. */
   private readonly motions = new Map<string, Motion>();
@@ -174,6 +179,7 @@ export class WalkUse {
   ) {
     this.hands = new WalkHands(scene, actorId);
     this.hands.group.visible = false;
+    this.wrist = parts?.wrist ? new WalkWrist(scene, parts.wrist) : null;
     this.markers = new WalkMarkers(scene);
     this.markers.root.visible = false;
     this.previous.copy(camera.position);
@@ -523,7 +529,9 @@ export class WalkUse {
     if (this.own) for (const id of this.own.step(dt, (at, mm) => this.near(at, mm) ?? false).moved) this.move(id, this.own.valuesOf(id));
     for (const readout of this.readouts.values()) readout.step?.(dt);
     // Last, so a hand is on what it holds where that is in this frame.
-    this.hands.keep(this.parts?.holding?.() ?? NOTHING, this.camera);
+    const held = this.parts?.holding?.() ?? null;
+    if (this.wrist?.step(dt, this.camera, this.hands, held === null && this.ready === undefined)) this.changed = true;
+    this.hands.keep(held ?? this.wrist?.holding() ?? NOTHING, this.camera);
     if (this.hands.step(this.camera, dt, moving)) this.changed = true;
     const { changed } = this;
     this.changed = false;
@@ -558,6 +566,8 @@ export class WalkUse {
     const shown = t && this.readout(t);
     for (const readout of this.readouts.values()) if (readout !== shown) readout.hide();
     if (t && shown) this.showReadout(t, shown);
+    if (visible) this.wrist?.show(this.camera, this.hands);
+    else this.wrist?.hide();
   }
 
   dispose() {
@@ -567,6 +577,7 @@ export class WalkUse {
     for (const readout of this.readouts.values()) readout.dispose();
     this.readouts.clear();
     this.markers.dispose();
+    this.wrist?.dispose();
     this.hands.dispose();
     this.report("", false);
   }

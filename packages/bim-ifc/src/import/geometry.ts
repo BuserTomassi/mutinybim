@@ -652,6 +652,14 @@ export class GeometryReader {
     return items.length === 1 && this.readsRectangularSolid(items[0]);
   }
 
+  readsCircularBody(t: StepToken | undefined): boolean {
+    const items = this.bodyItems(t);
+    const profile = items.length === 1 ? this.extrusionProfile(items[0]) : null;
+    return profile?.type === "IFCCIRCLEPROFILEDEF" && profile.args.length === 4
+      && (profile.args[2]?.kind === "null" || this.readsAxisPlacement(profile.args[2], 2))
+      && this.positive(profile.args[3]);
+  }
+
   private extrusionProfile(t: StepToken | undefined): ReadEntity | null {
     const solid = this.entity(t);
     if (solid?.type !== "IFCEXTRUDEDAREASOLID" || solid.args.length !== 4) return null;
@@ -868,6 +876,33 @@ export class GeometryReader {
       for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) shape.points.push({ x, y, z });
     }
     return shape.points;
+  }
+
+  /** One explicit three-dimensional polyline Axis, separate from the product body. */
+  readPolylineAxis(representation: StepToken | undefined, frame: Frame): readonly ImportPoint[] | undefined {
+    const shape = this.entity(representation);
+    if (shape?.type !== "IFCPRODUCTDEFINITIONSHAPE" || shape.args[2]?.kind !== "list") return undefined;
+    const axes = shape.args[2].items.map((r) => this.entity(r)).filter((r) => {
+      const label = r?.args[1];
+      return label?.kind === "string" && label.value.toLowerCase() === "axis";
+    });
+    const [rep] = axes;
+    if (axes.length !== 1 || rep?.type !== "IFCSHAPEREPRESENTATION" || rep.args[2]?.kind !== "string" || rep.args[2].value.toLowerCase() !== "curve3d") return undefined;
+    const items = rep.args[3];
+    if (items?.kind !== "list" || items.items.length !== 1) return undefined;
+    const curve = this.entity(items.items[0]);
+    const points = curve?.args[0];
+    if (curve?.type !== "IFCPOLYLINE" || points?.kind !== "list" || points.items.length < 3 || points.items.length > 64) return undefined;
+    const result: ImportPoint[] = [];
+    for (const ref of points.items) {
+      const point = this.entity(ref);
+      if (point?.type !== "IFCCARTESIANPOINT" || !numberList(point.args[0], 3)) return undefined;
+      const [x = 0, y = 0, z = 0] = point.args[0].items.map((n) => n.value * this.scale);
+      const p = apply(frame, { x, y, z });
+      if (![p.x, p.y, p.z].every(Number.isFinite)) return undefined;
+      result.push(p);
+    }
+    return result;
   }
 
   /** One IfcShapeRepresentation's items under `frame`, into `out`. */

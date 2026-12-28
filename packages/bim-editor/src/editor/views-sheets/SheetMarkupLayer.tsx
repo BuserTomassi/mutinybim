@@ -11,6 +11,8 @@ import {
   smoothStrokeSvgPath,
   type DrawingItem,
   type SheetScene,
+  withDrawingCapitals,
+  drawingCaps,
   type Vec2,
 } from '@permitzip/bim-kernel'
 import { appliedRevision } from './redline-review'
@@ -138,7 +140,7 @@ export const SheetMarkupLayer = memo(function SheetMarkupLayer({ base, paper, ma
 
   // Laid out once per markup change, never per pointer sample: live ink goes through `liveRef` and does not re-render this layer.
   const labels = useMemo(
-    () => (showMarkups ? layoutMarkupLabels(markups, paper, { includeResolved: showResolved, base: base ?? undefined }) : []),
+    () => (showMarkups ? withDrawingCapitals(!!base?.printCapitals, () => layoutMarkupLabels(markups, paper, { includeResolved: showResolved, base: base ?? undefined })) : []),
     [markups, paper, showMarkups, showResolved, base],
   )
   const groupsByStroke = useMemo(() => {
@@ -319,7 +321,7 @@ export const SheetMarkupLayer = memo(function SheetMarkupLayer({ base, paper, ma
             >
               <rect x={label.at.x} y={label.at.y} width={label.width} height={label.height} fill="white" stroke={MARKUP_LABEL_COLOR} strokeWidth={MARKUP_LABEL_FRAME_MM} />
               {label.lines.map((line, i) => (
-                <text key={i} x={label.at.x + label.pad} y={label.at.y + label.pad + label.fontSize + i * label.step}>{line}</text>
+                <text key={i} x={label.at.x + label.pad} y={label.at.y + label.pad + label.fontSize + i * label.step}>{base?.printCapitals ? drawingCaps(line) : line}</text>
               ))}
             </g>
           )

@@ -4,25 +4,24 @@
  * MutinyBIM primitives (packages/bim-ui). Every list has an empty state;
  * every form says what went wrong in words.
  */
-import { EarlyAccessInvite, type EarlyAccessProvider } from "./early-access";
 import type { HostedApprovalCard, HostedApprovalDetail, HostedApprovalSubmission } from "./hosted-approvals";
 import type { ComponentProps, ReactNode } from "react";
 import { randomUUID } from "node:crypto";
-import { StorageCard, StorageLink, UploadCard } from "./upload-views";
+import { StorageCard, UploadCard } from "./upload-views";
 import type { Usage, Upload } from "./uploads";
 import { cliGrant } from "./cli-grant";
 import { requestedPlanReview, returnedPlanReview } from "./approval-feedback";
 import { ApprovalPlanView, type ApprovalPlanMode } from "./approval-plan-view";
 import { approvalPlanEvidence, outdatedWords, type ApprovalStanding } from "./approval-plan";
-import { Alert, Badge, Button, buttonVariants, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, cn, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Field, FieldHint, Input, Label, NativeSelect, Separator, Textarea } from "@permitzip/bim-ui";
+import { Alert, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Field, FieldHint, Input, Label, NativeSelect, Separator, Textarea } from "@permitzip/bim-ui";
 import type { OAuthProviderConfig, QuoteConfig, WebConfig } from "./config";
 import { approvalTitle, type PendingApproval } from "./assistant-approvals";
 import { savedByNewer } from "./approval-work";
 import { ConsequencesCard } from "./consequences-card";
 import { CONSEQUENCES_HEADING, readConsequenceLines } from "@permitzip/bim-script";
-import type { ActiveSessionRow, AgentKeyRow, AssistantGrantRow, LinkedModelRow, ModelAccess, ModelCreation, ModelRow, SharedModelRow, ShareRow, UserRow } from "./db";
-import type { LinkedProvider, LinkedView } from "./linked-hosts";
-import { DEFAULT_STARTER, HOST_STARTER_ADDONS, previewsOfStarters, TEMPLATE_START, type PrivateCopySharing, type StarterPreview } from "./models";
+import type { ActiveSessionRow, AgentKeyRow, AssistantGrantRow, ModelAccess, ModelRow, ShareRow, UserRow } from "./db";
+import type { LinkedProvider } from "./linked-hosts";
+import type { PrivateCopySharing } from "./models";
 import type { ModelSummary } from "./model-summary";
 import { fileGroups, fileKindHint, fileKindLabel, formatBytes, laterIssues, type ModelFile, type ModelFileDetail } from "./model-files";
 import { INVITATION_DAYS, type Invitation, type InvitationCard } from "./model-invitations";
@@ -30,11 +29,11 @@ import type { Transfer } from "./model-transfers";
 import type { PublishableNote } from "./note-publication";
 import { formatWhen, page, REVIEW_PAGE_WORDS, waitingApprovalsOf, type Flash, type FrameUser } from "./ui";
 
-function frameUser(user: UserRow): FrameUser {
+export function frameUser(user: UserRow): FrameUser {
   return { displayName: user.display_name, email: user.email, scheme: user.color_scheme, waitingApprovals: waitingApprovalsOf(user.id) };
 }
 
-function providerName(p: OAuthProviderConfig): string {
+export function providerName(p: OAuthProviderConfig): string {
   return p.label.replace(/^Log in with /i, "");
 }
 
@@ -114,7 +113,7 @@ function TextField({ label, hint, ...input }: { label: string; hint?: string } &
   );
 }
 
-function ConfirmForm({ action, question, children, className }: { action: string; question: string; children: ReactNode; className?: string }) {
+export function ConfirmForm({ action, question, children, className }: { action: string; question: string; children: ReactNode; className?: string }) {
   return (
     <form method="post" action={action} data-confirm={question} className={className}>
       {children}
@@ -527,148 +526,6 @@ function ModelEmpty({ title, children }: { title: string; children: ReactNode })
   );
 }
 
-/** Anchor the form to the full row so wrapped buttons cannot push the input off screen. */
-function NamePopover({ label, action, submit, field, variant = "ghost", children }: {
-  label: string; action: string; submit: string; field: ComponentProps<typeof Input>; variant?: "ghost" | "default"; children?: ReactNode;
-}) {
-  return (
-    <details name="model-name" className="group">
-      <summary data-slot="button" className={cn(buttonVariants({ variant, size: "sm" }), "cursor-pointer list-none")}>
-        {label}
-      </summary>
-      <form method="post" action={action} className="absolute right-0 top-full z-10 mt-1 flex w-72 max-w-full gap-1.5 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-panel) p-2 shadow-md">
-        {children}
-        <Input name="name" required maxLength={120} className="h-8" {...field} />
-        <Button type="submit" size="sm">
-          {submit}
-        </Button>
-      </form>
-    </details>
-  );
-}
-
-function OwnTemplate({ m, canStart }: { m: ModelRow; canStart: boolean }) {
-  return (
-    <li className="relative flex flex-wrap items-center gap-3 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5">
-      <div className="flex min-w-0 basis-36 grow flex-col">
-        <a href={`/m/${m.id}?view=plan`} className="truncate font-semibold">
-          {m.name}
-        </a>
-        <span className="text-xs text-(--mutiny-muted)">Changed {formatWhen(m.updated_at)}</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {canStart && (
-          <NamePopover label="Start a model" action="/models" submit="Make" variant="default" field={{ placeholder: "Sample Warehouse", "aria-label": "Name of the new model" }}>
-            <input type="hidden" name="creation_key" value={randomUUID()} />
-            <input type="hidden" name="start" value={`${TEMPLATE_START}${m.id}`} />
-          </NamePopover>
-        )}
-        <Button asChild size="sm" variant="outline">
-          <a href={`/m/${m.id}?view=plan`}>Edit</a>
-        </Button>
-        <NamePopover label="Rename" action={`/models/${m.id}/rename`} submit="Save" field={{ defaultValue: m.name, "aria-label": "New name" }} />
-        <ConfirmForm action={`/models/${m.id}/delete`} question={`Delete the template “${m.name}”? Models already made from it stay as they are. This can't be undone from here.`}>
-          <Button type="submit" size="sm" variant="ghost" className="text-(--mutiny-danger)">
-            Delete
-          </Button>
-        </ConfirmForm>
-      </div>
-    </li>
-  );
-}
-
-function TemplatesCard({ templates, models, canMake }: { templates: readonly ModelRow[]; models: readonly ModelRow[]; canMake: boolean }) {
-  return (
-    <Card id="templates">
-      <CardHeader>
-        <CardTitle>Templates</CardTitle>
-        <CardDescription>
-          Set up title blocks, text styles, view templates and levels once, then start models with them in place.
-          Changing a template never changes models already made from it. Each template uses one of your model slots.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {templates.length > 0 && (
-          <ul className="flex flex-col gap-2" data-testid="own-templates">
-            {templates.map((m) => <OwnTemplate key={m.id} m={m} canStart={canMake} />)}
-          </ul>
-        )}
-        {canMake && (
-          <details>
-            <summary data-slot="button" className={cn(buttonVariants({ variant: "outline" }), "cursor-pointer list-none")}>New template</summary>
-            <form method="post" action="/models/templates" className="mt-4 flex flex-col gap-4">
-              <input type="hidden" name="creation_key" value={randomUUID()} />
-              <Field>
-                <Label htmlFor="template-name">Template name</Label>
-                <Input id="template-name" name="name" required maxLength={120} placeholder="Office standard" />
-              </Field>
-              <Field>
-                <Label htmlFor="template-from">Make it from</Label>
-                <NativeSelect id="template-from" name="from" defaultValue="">
-                  <option value="">A blank model</option>
-                  {[...models, ...templates].map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-                </NativeSelect>
-              </Field>
-              {models.length + templates.length > 0 && (
-                <Field>
-                  <Label htmlFor="template-keeps">Copy from that model</Label>
-                  <NativeSelect id="template-keeps" name="keeps" aria-describedby="template-keeps-hint" defaultValue="setup">
-                    <option value="setup">Its drawing setup, without the building</option>
-                    <option value="everything">Everything in it</option>
-                  </NativeSelect>
-                  <FieldHint id="template-keeps-hint">
-                    The drawing setup is its title blocks, sheets, views, details, levels, types and styles. The project&apos;s
-                    number, address, client, engineer, dates, revisions, and placed pictures and PDFs are left out. The original model is not changed.
-                  </FieldHint>
-                </Field>
-              )}
-              <div>
-                <Button type="submit">Make the template</Button>
-              </div>
-            </form>
-          </details>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function OwnModel({ m }: { m: ModelRow }) {
-  return (
-    <li className="relative flex flex-wrap items-center gap-3 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5">
-      <div className="flex min-w-0 basis-36 grow flex-col">
-        <a href={`/m/${m.id}?view=plan`} className="truncate font-semibold">
-          {m.name}
-        </a>
-        <span className="text-xs text-(--mutiny-muted)">Changed {formatWhen(m.updated_at)}</span>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button asChild size="sm">
-          <a href={`/m/${m.id}?view=plan`}>Open</a>
-        </Button>
-        <Button asChild size="sm" variant="outline">
-          <a href={`/models/${m.id}/share`}>Share</a>
-        </Button>
-        <Button asChild size="sm" variant="outline">
-          <a href={`/models/${m.id}/publish-notes`}>Publish notes</a>
-        </Button>
-        <Button asChild size="sm" variant="outline">
-          <a href={`/models/${m.id}/files`}>Files</a>
-        </Button>
-        <Button asChild size="sm" variant="ghost">
-          <a href={`/models/${m.id}/fork`}>Fork</a>
-        </Button>
-        <NamePopover label="Rename" action={`/models/${m.id}/rename`} submit="Save" field={{ defaultValue: m.name, "aria-label": "New name" }} />
-        <ConfirmForm action={`/models/${m.id}/delete`} question={`Delete “${m.name}”? People editing it are disconnected and lose access, and its printed and issued sets are deleted. This can't be undone from here.`}>
-          <Button type="submit" size="sm" variant="ghost" className="text-(--mutiny-danger)">
-            Delete
-          </Button>
-        </ConfirmForm>
-      </div>
-    </li>
-  );
-}
-
 /** A model this person can open, and any meetings on it now. */
 export interface MeetRow {
   readonly id: string;
@@ -751,311 +608,6 @@ export function forkPage(config: WebConfig, user: UserRow, model: ModelRow, revi
       </CardContent>
     </Card>,
     { title: "Fork model", user: frameUser(user), quote: config.quote, flash: null, narrow: true },
-  );
-}
-
-/** The models a person may open on their linked hosts, and the state of each host (models page). */
-export interface LinkedModelsView {
-  readonly sections: readonly LinkedView[];
-  /** A provider is a linked host but the server has no link key (shown to people who use that provider). */
-  readonly keyMissing: readonly OAuthProviderConfig[];
-  /** Organization providers whose configured email domain matches the signed-in user and are not yet linked or dismissed. */
-  readonly linkPrompts?: readonly OAuthProviderConfig[];
-}
-
-function LinkedRow({ row, host }: { row: LinkedModelRow; host: string }) {
-  return (
-    <li className="flex flex-wrap items-center gap-3 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5">
-      <span className="min-w-0 flex-1 truncate font-semibold">{row.label}</span>
-      <Badge variant={row.can_edit ? "default" : "secondary"}>{row.can_edit ? "Can edit" : "View only"}</Badge>
-      {row.open_url ? (
-        <Button asChild size="sm">
-          <a href={row.open_url} target="_blank" rel="noopener noreferrer">
-            Open in {host}
-          </a>
-        </Button>
-      ) : (
-        <span className="text-xs text-(--mutiny-muted)">Open it from {host}.</span>
-      )}
-    </li>
-  );
-}
-
-function LinkedSection({ view }: { view: LinkedView }) {
-  const { provider, state, rows } = view;
-  const host = providerName(provider);
-  const label = provider.models.label;
-  const start = `/auth/${provider.id}/models/start?return_to=%2Fmodels`;
-  return (
-    <Card data-testid={`linked-${provider.id}`}>
-      <CardHeader>
-        <CardTitle>{label}</CardTitle>
-        <CardDescription>Access and sharing are managed in {host}.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        {state === "not_linked" ? (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="flex-1 text-sm">See your {label} here, beside your own models.</p>
-            <Button asChild>
-              <a href={start}>Show my {label}</a>
-            </Button>
-          </div>
-        ) : state === "reconnect" ? (
-          <div className="flex flex-wrap items-center gap-3" role="status">
-            <p className="flex-1 text-sm">{host} needs you to reconnect. Nothing changed in your own models.</p>
-            <Button asChild>
-              <a href={start}>Reconnect</a>
-            </Button>
-          </div>
-        ) : state === "down" ? (
-          <div className="flex flex-wrap items-center gap-3" role="status">
-            <p className="flex-1 text-sm">{host} can't be reached right now. Your own models are fine.</p>
-            <Button asChild variant="outline">
-              <a href="/models?fresh=1">Try again</a>
-            </Button>
-          </div>
-        ) : rows.length === 0 ? (
-          <ModelEmpty title={`No ${label} to open`}>{host} lists only projects with a building model that you can open there.</ModelEmpty>
-        ) : (
-          <ul className="flex flex-col gap-2" data-testid="linked-models">
-            {rows.map((row) => (
-              <LinkedRow key={row.alias_id} row={row} host={host} />
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function ModelStarterPreview({ starter }: { readonly starter: StarterPreview }) {
-  const sheetsShown = starter.sheets.slice(0, 3);
-  const more = starter.sheets.length - sheetsShown.length;
-  return (
-    <Card className="gap-2 p-3" data-testid={`starter-preview-${starter.kind}`}>
-      <CardTitle className="text-base">{starter.label}</CardTitle>
-      <dl className="flex flex-col gap-2 text-sm">
-        <div>
-          <dt className="font-medium">Levels and datums</dt>
-          <dd className="text-(--mutiny-muted)">{starter.levels.length
-            ? starter.levels.map(({ name, datum }) => datum ? `${name} (datum)` : name).join(", ")
-            : "None"}</dd>
-        </div>
-        <div>
-          <dt className="font-medium">Sheets</dt>
-          <dd className="text-(--mutiny-muted)" data-testid="starter-sheet-count">{starter.sheets.length === 0
-            ? "None"
-            : `${starter.sheets.length} included`}</dd>
-          {sheetsShown.length > 0 && (
-            <dd className="text-(--mutiny-muted)">
-              {sheetsShown.map(({ number, title }) => `${number} ${title}`).join(" · ")}{more > 0 ? ` · ${more} more` : ""}
-            </dd>
-          )}
-        </div>
-        <div>
-          <dt className="font-medium">Add-ons pinned by this starter</dt>
-          <dd className="text-(--mutiny-muted)">{starter.pins.length ? starter.pins.map(({ id, version }) => `${id} ${version}`).join(", ") : "None"}</dd>
-        </div>
-      </dl>
-    </Card>
-  );
-}
-
-export function modelsPage(config: WebConfig, user: UserRow, models: readonly ModelRow[], shared: readonly SharedModelRow[], flash?: Flash, linked: LinkedModelsView = { sections: [], keyMissing: [] }, pending: readonly ModelCreation[] = [], inbox: readonly Transfer[] = [], invitations: readonly InvitationCard[] = [], usage?: Usage, offer?: EarlyAccessProvider["offer"]): string {
-  const atLimit = models.length + pending.length >= config.modelLimit;
-  const starters = atLimit ? [] : previewsOfStarters();
-  const templates = models.filter((m) => m.is_template);
-  const projects = models.filter((m) => !m.is_template);
-  return page(
-    <>
-      <PageTitle>My models</PageTitle>
-      {offer && <EarlyAccessInvite user={user} offer={offer} />}
-      {invitations.map((invite) => (
-        <Card key={invite.id} data-testid="invitation">
-          <CardHeader>
-            <CardTitle>Join “{invite.model_name}”?</CardTitle>
-            <CardDescription>
-              {invite.inviter_name} invited {invite.email} to {invite.role === "edit" ? "edit" : "view"} this model. Nothing is shared until you accept. The invitation expires {formatWhen(invite.expires_at)}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex gap-2">
-            <form method="post" action={`/invitations/${invite.id}/accept`}>
-              <Button type="submit">Accept invitation</Button>
-            </form>
-            <form method="post" action={`/invitations/${invite.id}/decline`}>
-              <Button type="submit" variant="outline">Decline</Button>
-            </form>
-          </CardContent>
-        </Card>
-      ))}
-      {inbox.map((offer) => (
-        <Card key={offer.id}>
-          <CardHeader>
-            <CardTitle>Take ownership of {offer.model_name}?</CardTitle>
-            <CardDescription>{offer.sender_name} offered you this model.{" "}
-              {atLimit ? "Your model slots are full. Free one to accept this offer." : "Accepting uses one of your model slots."}
-              {" "}{offer.retained === "none" ? "The sender gives up their personal access." : `The sender keeps ${offer.retained} access.`}
-              {" "}The offer expires {formatWhen(offer.expires_at)}.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex gap-2">
-            <ConfirmForm action={`/transfers/${offer.id}/accept`} question={`Take ownership of “${offer.model_name}”?`}>
-              <Button type="submit">Accept transfer</Button>
-            </ConfirmForm>
-            <form method="post" action={`/transfers/${offer.id}/decline`}>
-              <Button type="submit" variant="outline">Decline</Button>
-            </form>
-          </CardContent>
-        </Card>
-      ))}
-      {(linked.linkPrompts ?? []).map((p) => {
-        const host = providerName(p);
-        const domain = user.email.split("@")[1] ?? "";
-        return (
-          <Card key={p.id} data-testid={`link-prompt-${p.id}`}>
-            <CardContent className="flex flex-wrap items-center gap-3 pt-4">
-              <div className="min-w-0 flex-1">
-                <p className="font-semibold">Link your {host} account?</p>
-                <p className="text-sm text-(--mutiny-muted)">
-                  You signed in with an <code>@{domain}</code> email. Link {host} to log in either way{p.models ? ` and reach your ${p.models.label} here` : ""}.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button asChild size="sm">
-                  <a href={`/auth/${p.id}/start?link=1&return_to=%2Fmodels`}>Link {host}</a>
-                </Button>
-                <form method="post" action={`/auth/${p.id}/link-prompt/dismiss`}>
-                  <Button type="submit" size="sm" variant="ghost">
-                    Not now
-                  </Button>
-                </form>
-              </div>
-            </CardContent>
-          </Card>
-        );
-      })}
-      <Card>
-        <CardHeader>
-          <CardTitle>Yours</CardTitle>
-          <CardDescription>
-            {models.length} of {config.modelLimit} on a free account{templates.length > 0 && ", templates included"}.{usage && <StorageLink usage={usage} />}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {projects.length === 0 ? (
-            <ModelEmpty title="No models yet">Preview the available starters below before making your first model.</ModelEmpty>
-          ) : (
-            <ul className="flex flex-col gap-2" data-testid="own-models">
-              {projects.map((m) => (
-                <OwnModel key={m.id} m={m} />
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-      {shared.length > 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Shared with you</CardTitle>
-            <CardDescription>Models other people opened to you. Only they can share, rename or delete them.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ul className="flex flex-col gap-2" data-testid="shared-models">
-              {shared.map((m) => (
-                <li key={m.id} className="flex flex-wrap items-center gap-3 rounded-(--mutiny-radius) border border-(--mutiny-border) bg-(--mutiny-field) px-3 py-2.5">
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <a href={`/m/${m.id}?view=plan`} className="truncate font-semibold">
-                      {m.name}
-                    </a>
-                    <span className="text-xs text-(--mutiny-muted)">
-                      {m.owner_name}'s{m.team_names.length > 0 && ` · via ${m.team_names.join(", ")}`} · changed {formatWhen(m.updated_at)}
-                    </span>
-                  </div>
-                  <Badge variant={m.role === "edit" ? "default" : "secondary"}>{m.role === "edit" ? "Can edit" : "View only"}</Badge>
-                  <Button asChild size="sm" variant="outline">
-                    <a href={`/m/${m.id}?view=plan`}>Open</a>
-                  </Button>
-                  <Button asChild size="sm" variant="outline">
-                    <a href={`/models/${m.id}/files`}>Files</a>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      ) : null}
-      {linked.sections.map((view) => (
-        <LinkedSection key={view.provider.id} view={view} />
-      ))}
-      {linked.keyMissing.map((p) => (
-        <Card key={p.id}>
-          <CardDescription>Projects from {providerName(p)} can't be shown on this server yet: its operator hasn't set the key it keeps those connections under. Your own models are fine.</CardDescription>
-        </Card>
-      ))}
-      {pending.map((request) => (
-        <Card key={request.model_id}>
-          <CardHeader><CardTitle>Creating {request.name}</CardTitle></CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <form method="post" action="/models">
-              <input type="hidden" name="creation_key" value={request.creation_key} />
-              <input type="hidden" name="name" value={request.name} />
-              <input type="hidden" name="start" value={request.starter} />
-              <Button type="submit" size="sm">Resume creation</Button>
-            </form>
-            <form method="post" action="/models/creations/cancel">
-              <input type="hidden" name="creation_key" value={request.creation_key} />
-              <Button type="submit" size="sm" variant="outline">Cancel creation</Button>
-            </form>
-          </CardContent>
-        </Card>
-      ))}
-      {atLimit ? (
-        <Card>
-          <CardDescription>{pending.length ? "Pending creations reserve model slots. Cancelling a pending creation frees its slot." : "All your model slots are in use. Delete a model to make room for another."}</CardDescription>
-        </Card>
-      ) : (
-        <Card>
-          <CardHeader>
-            <CardTitle>New model</CardTitle>
-          </CardHeader>
-          {starters.length === 0 ? (
-            <CardDescription>No model starters are available on this server right now.</CardDescription>
-          ) : (
-            <form method="post" action="/models" className="flex flex-col gap-4">
-              <input type="hidden" name="creation_key" value={randomUUID()} />
-              <TextField label="Name" name="name" required maxLength={120} placeholder="Sample Warehouse" />
-              <Field>
-                <Label htmlFor="model-starter">Start from</Label>
-                <NativeSelect id="model-starter" name="start" aria-describedby="model-starter-hint"
-                  defaultValue={starters.some(({ kind }) => kind === DEFAULT_STARTER) ? DEFAULT_STARTER : starters[0]?.kind}>
-                  {templates.length > 0 && (
-                    <optgroup label="Your templates">
-                      {templates.map(({ id, name }) => <option key={id} value={`${TEMPLATE_START}${id}`}>{name}</option>)}
-                    </optgroup>
-                  )}
-                  {starters.map(({ kind, label }) => <option key={kind} value={kind}>{label}</option>)}
-                </NativeSelect>
-                <FieldHint id="model-starter-hint">
-                  Preview the starter contents below. Nothing is created until you press Make the model.{" "}
-                  {templates.length === 0 && <>To start with your own title block and styles, <a href="#templates">make a template</a>.</>}
-                </FieldHint>
-              </Field>
-              <section className="grid gap-3 sm:grid-cols-2" aria-label="Starter previews">
-                {starters.map((starter) => <ModelStarterPreview key={starter.kind} starter={starter} />)}
-              </section>
-              <CardDescription>
-                Every starter uses the host&apos;s built-in add-ons: {HOST_STARTER_ADDONS.map(({ name, version }) => `${name} ${version}`).join(", ")}.
-                These are available to use and are not model-specific pins.
-              </CardDescription>
-              <div>
-                <Button type="submit" size="lg">Make the model</Button>
-              </div>
-            </form>
-          )}
-        </Card>
-      )}
-      <TemplatesCard templates={templates} models={projects} canMake={!atLimit} />
-    </>,
-    { title: "My models", user: frameUser(user), quote: config.quote, current: "models", flash: flash ?? null, scripts: ["/static/confirm.js"] },
   );
 }
 
@@ -1294,7 +846,7 @@ export function sharePage(config: WebConfig, user: UserRow, model: ModelRow, sha
   const now = new Date().toISOString();
   return page(
     <>
-      <PageTitle lede={`Invite people by email. They accept from their My models page, signed in with that address once it's confirmed, and then see the model under “Shared with you”. ${options.mail ? "This server emails each invitation." : "This server sends no email, so you send each invitation's link yourself."}`}>Share “{model.name}”</PageTitle>
+      <PageTitle lede={`Invite people by email. They accept from their My models page, signed in with that address once it's confirmed, and then see the model there with your name. ${options.mail ? "This server emails each invitation." : "This server sends no email, so you send each invitation's link yourself."}`}>Share “{model.name}”</PageTitle>
       {options.link ? (
         <Card data-testid="invitation-link">
           <CardHeader>

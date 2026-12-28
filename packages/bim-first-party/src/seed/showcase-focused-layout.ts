@@ -43,6 +43,8 @@ export function showcaseFocusedLayout(model: ModelState): Command[] {
   note("reveal", 202, 131, 130, "It stays on the ribbon for this visit. Press / to search even the tools on hidden tabs.");
   note("return", 202, 161, 130, "3   Choose Full to see every tab.", 3.2, true);
   note("unchanged", 202, 175, 130, "The layout changes only your workspace. Your model and the drawings stay the same.");
+  note("dark", 202, 198, 130, "4   Try Dark in the web app.", 3.2, true);
+  note("card-link", 202, 211, 130, "Choose Dark in the account menu, then open Settings. In the Your AI card, look for the underlined link “Connect it to your models”.");
   note("script", 20, 236, 315, "For current counts, run checks.disciplinesInUse(ctx) in BIMScript with full model access.");
   return items;
 }

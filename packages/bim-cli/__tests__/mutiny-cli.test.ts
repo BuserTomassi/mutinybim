@@ -356,6 +356,49 @@ describe("mutiny export ifc and render sheet", () => {
     expect(readFileSync(at("office.ifc"), "utf8")).toContain("2026-12-01T00:00:00");
   });
 
+  it("writes native IFC4 services and terrain with the target's point-list layout", async () => {
+    const file = at("services-site.model.json");
+    const target = at("services-site.ifc");
+    const baseline = at("services-site-default.ifc");
+    expect((await mutiny("new", file, "--example", "ifc-interchange-services-site")).code).toBe(0);
+    const result = await mutiny("export", "ifc", file, "--schema", "IFC4", "--out", target, "--json");
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    expect(json(result)).toMatchObject({ status: "written", report: { schema: "IFC4", counts: { elements: 10, systems: 3, ports: 18 }, warnings: [] } });
+    const file4 = readStep(readFileSync(target, "utf8"));
+    expect(file4.schemas).toEqual(["IFC4"]);
+    expect(danglingReferences(file4)).toEqual([]);
+    expect(entityCounts(file4)).toMatchObject({ IFCDUCTSEGMENT: 3, IFCDUCTFITTING: 2, IFCPIPESEGMENT: 3, IFCPIPEFITTING: 1, IFCGEOGRAPHICELEMENT: 1, IFCRELCONNECTSPORTS: 6 });
+    const pointListLayout = (model: typeof file4) => [...model.entities.values()].filter((row) => row.type === "IFCCARTESIANPOINTLIST3D").map((row) => row.args.length);
+    expect(pointListLayout(file4)).toEqual([1, 1, 1, 1, 1]);
+    expect((await mutiny("export", "ifc", file, "--out", baseline)).code).toBe(0);
+    const file43 = readStep(readFileSync(baseline, "utf8"));
+    expect(file43.schemas).toEqual(["IFC4X3_ADD2"]);
+    expect(pointListLayout(file43)).toEqual([2, 2, 2, 2, 2]);
+  }, 120_000);
+
+  it("refuses an IFC4 run that loses a reciprocal link and an unsupported map unit", async () => {
+    const file = at("services-site.model.json");
+    if (!existsSync(file)) expect((await mutiny("new", file, "--example", "ifc-interchange-services-site")).code).toBe(0);
+    const model = modelAt(file);
+    const start = model.elements["b08-offset-s1"];
+    const site = model.elements.site;
+    if (start?.kind !== "run_segment" || site?.kind !== "site" || !site.crs) throw new Error("Missing synthetic MEP/site fixture.");
+    const glitches = [
+      { change: { [start.id]: { ...start, links: {} } }, error: "not a reciprocal" },
+      { change: { [site.id]: { ...site, crs: { ...site.crs, linearUnit: "ftUS" } } }, error: "needs a named metre CRS" },
+    ];
+    for (const [i, { change, error }] of glitches.entries()) {
+      const bad = at(`services-site-refused-${i}.model.json`);
+      const target = at(`services-site-refused-${i}.ifc`);
+      writeFileSync(bad, JSON.stringify({ ...model, elements: { ...model.elements, ...change } }));
+      const result = await mutiny("export", "ifc", bad, "--schema", "IFC4", "--out", target);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(error);
+      expect(existsSync(target)).toBe(false);
+    }
+  }, 120_000);
+
   it("writes an explicit bounded IFC4 graph from the native architecture example", async () => {
     const file = at("interchange.model.json");
     const output = at("interchange.ifc");
@@ -408,6 +451,33 @@ describe("mutiny export ifc and render sheet", () => {
     expect(await runMutiny(["export", "ifc", file, "--out", at("alias.ifc")], host)).toBe(1);
     expect(writeFile).not.toHaveBeenCalled();
     expect(sink.err.join(" ")).toContain("input model");
+  });
+
+  it("refuses to write a wall with a recess as a plain one", async () => {
+    const file = at("recess.model.json");
+    const dest = at("recess.ifc");
+    copyExchangeModel(file);
+    const model = modelAt(file);
+    const wall = Object.values(model.elements).find((el) => el.kind === "wall");
+    if (!wall) throw new Error("Expected a wall");
+    const recess = { id: "r", kind: "recess", face: "left", fromMm: 100, toMm: 600, bottomMm: 0, topMm: 1000, depthMm: 50 };
+    const write = (more: object) => {
+      writeFileSync(file, JSON.stringify({ ...model, elements: { ...model.elements, [wall.id]: { ...wall, ...more } } }));
+      return mutiny("export", "ifc", file, "--schema", "IFC4", "--out", dest);
+    };
+    const refused = await write({ cuts: [recess] });
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(`${wall.id} has a recess, and an IFC file would show the wall without it. No IFC4 file was written. Remove the recess first, then export again.`);
+    // The other schema would write the wall whole without a word.
+    expect(refused.err).not.toContain("IFC4X3");
+    expect((await write({ cuts: [{ id: "g", kind: "groove" }] })).err).toContain(`${wall.id} has a cut that can't be read`);
+    const { depthMm: _depth, ...missing } = recess;
+    const unread = await write({ cuts: [missing] });
+    expect(unread.code).toBe(1);
+    expect(unread.err).toContain(`${wall.id} has a cut that can't be read`);
+    expect((await write({ cuts: [{ ...recess, depthMm: 4 }] })).code).toBe(0);
+    // A recess that doesn't meet the wall changes nothing.
+    expect((await write({ cuts: [{ ...recess, bottomMm: 90000, topMm: 91000 }] })).code).toBe(0);
   });
 
   it.each(["start", "end"] as const)("refuses a conflicting wall %s in the saved line placement before replacing the IFC", async (end) => {

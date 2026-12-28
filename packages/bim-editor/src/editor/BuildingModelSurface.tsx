@@ -59,7 +59,8 @@ import { useCeilingTool } from './ceilings/use-ceiling-tool'
 import { LoadsLayer } from './electrical/allocated-actual-engine'
 import { loadsBreakdown } from './loads/loads-breakdown'
 import { announceModelSchedules } from './schedules/use-model-schedule-tree'
-import { ModelSession, isNudgeKey, type CatalogEntry, type PlusHandle, type ProposalGhost, type DeletePlan, type ReferenceInfo, type RouteCheck, type Selection, type SlideDrag, type UndoState, type UnplacedState } from './model-session'
+import { hollowMetalWallChange } from '@permitzip/bim-pack-architecture'
+import { ModelSession, modelForWallPull, isNudgeKey, type CatalogEntry, type PlusHandle, type ProposalGhost, type DeletePlan, type ReferenceInfo, type RouteCheck, type Selection, type Settled, type SlideDrag, type UndoState, type UnplacedState } from './model-session'
 import { confirmedProposalObject, type ProposalObjectFocus } from './ifc-import/proposal-object-focus'
 import { LayoutPrefsProviderFrom } from '@permitzip/bim-editor/editor/layout/LayoutPrefsProvider'
 import { SurfaceRail, RAIL_DEFAULT_WIDTH_PX, type SurfaceRailProps } from './SurfaceRail'
@@ -236,7 +237,7 @@ import { isDetailShape, type DetailShape } from './ribbon/annotate-tab'
 import type { PrintChoice } from './views-sheets/ViewsSheetsDialogs'
 import { DrawingSetRequests } from './views-sheets/DrawingSetRequests'
 import { captureAssistantSelection, sameAssistantTarget } from './connect-agent/selection-context'
-import { ASSISTANT_SELECTION_MAX, applyLibraryMaterialCommand, checkAssistantSelection, type AssistantSelectionContext } from '@permitzip/bim-kernel'
+import { ASSISTANT_SELECTION_MAX, applyLibraryMaterialCommand, checkAssistantSelection, withPartVisual, type AssistantSelectionContext } from '@permitzip/bim-kernel'
 import type { PanelRequest } from './views-sheets/ViewsSheetsPanel'
 import { sheetCategoryCommandFields } from './views-sheets/sheet-category'
 import { besidePropertiesRight, propertiesSurfaceClass } from './layout/properties-cover'
@@ -261,6 +262,8 @@ import { OrbitPointClicks } from './orbit-point'
 import { arrowsBelongTo, nudgeKeyAction, walkKeyAction, WALKING_HINT } from './walk-keys'
 import { PlusHandles, plusHandlesViewFor, type FaceHandle } from './PlusHandles'
 import { useCopyChord } from './copy-chord'
+import { ShortcutDialog } from './ShortcutDialog'
+import { useShortcutSettings } from './drawing-shortcuts'
 import { useTrimAlignChords } from './trim-align-chord'
 import { PROPERTIES_DEFAULT_WIDTH_PX, PROPERTIES_SURFACE, ResizableSideRail } from './layout/ResizableSideRail'
 import { isPlaneLockKey, isTurnKey } from './placement-keys'
@@ -290,6 +293,7 @@ import { MeetButton } from './meet/MeetButton'
 import { useGuestLink } from './meet/use-guest-link'
 import { useWalk, useWalking } from './walk/use-walk'
 import { WalkShell } from './walk/WalkShell'
+import { pinWalkWallPull, wallPullRefusal } from './wall-change-revision'
 import { place3dView } from './walk/show-view-3d'
 import { NewVersionNotice, reloadWaitReason } from './page-build/NewVersionNotice'
 import { toolBlocker } from './tool-readiness'
@@ -409,7 +413,8 @@ function RibbonTrailing({ targetId, children }: { targetId: string; children: Re
   )
 }
 
-/** The project's black-only printing choice (Sheets › Black only), re-read only when the model changes. */
+/** The project's printing choices, re-read only when the model changes. */
+const printCapitalsSelector: ModelSelector<boolean> = (snapshot) => (snapshot.model ? organizationOf(snapshot.model).printCapitals : false)
 const printBlackOnlySelector: ModelSelector<boolean> = (snapshot) => (snapshot.model ? organizationOf(snapshot.model).printBlackOnly : false)
 
 // Resolve the model's disciplines below LayoutPrefsProviderFrom, and only for the mounted
@@ -586,6 +591,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
    */
   const [chromeSelector] = useState(createSurfaceChromeSelector)
   const model = useModelSelector(modelStore, chromeSelector)
+  const printCapitals = useModelSelector(modelStore, printCapitalsSelector)
   const printBlackOnly = useModelSelector(modelStore, printBlackOnlySelector)
   const unitSystem = useModelSelector(modelStore, selectUnitSystem)
   /** The newest model, for handlers and effects; reading it never re-renders the surface. */
@@ -1432,6 +1438,10 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       return 'The open model or branch changed. Close this draft and attach the selection again.'
     return checkAssistantSelection(receipt, assistantProjectId, shown)?.message ?? null
   }
+  const reviewChannelIsCurrent = useCallback((channel: BranchChannel, modelId: string) => {
+    const session = sessionRef.current
+    return socketLive && session?.syncChannel() === channel && session.confirmedModel()?.modelId === modelId
+  }, [socketLive])
   const versions = useVersions({ channel: syncChannel, connected: socketLive, projectId, modelId: authorityModelId })
   const versionEntries = versions.state.status === 'ready' ? versions.state.entries : null
   const [historyDialog, setHistoryDialog] = useState<'versions' | 'responsibilities' | 'change_orders' | 'propose_merge' | 'copies' | null>(null)
@@ -1572,6 +1582,30 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       router.replace(`${pathname}${rest.size > 0 ? `?${rest.toString()}` : ''}`)
     }, [router, pathname, searchParams]),
   })
+  // The walk itself never edits. It gets a way to only here, and only while this person may.
+  const walkModelId = model?.modelId
+  const mayEditInWalk = canEdit && !sessionChrome.viewOnly && socketLive && switchModelId !== null && walkModelId === switchModelId
+  const walkEdit = useMemo(() => mayEditInWalk ? {
+    wall: (wallId: string, thicknessMm: number) => {
+      const model = modelForWallPull(switchModelId, sessionRef.current, currentModel())
+      // In millimeters, as they pull and as the shop drawing prints.
+      return model ? pinWalkWallPull(hollowMetalWallChange(model, wallId, thicknessMm, 'metric'), model.revision, sessionRef.current?.syncChannel()) : { ok: false as const, problems: ['Wait for the current model edits to save.'] }
+    },
+    thickness: (wallId: string) => {
+      const wall = modelForWallPull(switchModelId, sessionRef.current, currentModel())?.elements[wallId]
+      return wall?.kind === 'wall' ? wall.thickness : null
+    },
+    onChange: modelStore.subscribe,
+    reserve: () => sessionRef.current?.reservePendingEdit() ?? null,
+    submit: (command: Parameters<SubmitCommand>[0], label: string, settled: Settled) => {
+      const session = sessionRef.current
+      if (!session) return "Live editing isn't connected, so changes can't be saved."
+      const confirmed = modelForWallPull(switchModelId, session, currentModel())
+      if (!confirmed) return "The model changed or edits are still saving. Try again."
+      return wallPullRefusal(command, confirmed.revision, session.syncChannel())
+        ?? session.editPausedReason() ?? session.submitCommand(command, label, settled)
+    },
+  } : null, [mayEditInWalk, switchModelId, currentModel, modelStore])
   // Read once a light that shows lamps is on, or a game, which can bring its own light.
   useModelLamps(viewer, model, viewLight.value.preset !== 'no_shadows' || walk.games.on !== null)
   const invite = useGuestLink(host.data.guestLink, pageBranch, openView?.viewType === 'three_d' ? openView.id : null)
@@ -2901,12 +2935,6 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
         else requestDelete(toDelete.id)
         return
       }
-      // `T` starts the Text drafting tool on any open drawing or sheet (Annotate › Text › Text).
-      if (showDrawing && !scheduleGridOpen && canEdit && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't' && drawingToolsRef.current.includes('text')) {
-        e.preventDefault()
-        setDrawingToolRef.current('text')
-        return
-      }
       // Drawings and open schedule grids handle their own keyboard navigation and Escape.
       if (showDrawing || scheduleGridOpen) return
       // Walking the 3D view with W A S D, E and Q (`walk-keys.ts`): the camera has those keys, and Esc leaves the walk before anything else.
@@ -3443,12 +3471,6 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     },
     [openKey, tool, chooseTool],
   )
-  const drawingToolsRef = useRef<readonly DrawingTool[]>(drawingTools)
-  const setDrawingToolRef = useRef<(next: DrawingTool) => void>(setDrawingTool)
-  useEffect(() => {
-    drawingToolsRef.current = drawingTools
-    setDrawingToolRef.current = setDrawingTool
-  }, [drawingTools, setDrawingTool])
   // Default `Select: Rooms` to locked (false) when entering sheet or enlarged MEP plan views so tags win clicks; user can re-enable in one click.
   const autoLockedRoomsKeysRef = useRef<Set<string>>(new Set())
   useEffect(() => {
@@ -3481,6 +3503,10 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const sheetPlan = showDrawing && open.kind === 'sheet' && sheetPlanPointer && sheetPlanPointer.viewId === sheetModelView ? sheetPlanPointer : null
   const sheetOpenedViewType = sheetOpenedView?.kind === 'view' ? sheetOpenedView.viewType : null
   const workflowServices: WorkflowServices = {
+    modelCopy: {
+      scope: JSON.stringify([projectId, authorityModelId, pageBranch, onBranch?.branchId, userId]),
+      generation: syncChannel?.confirmedCopyGeneration(),
+    },
     planPointsOff: showDrawing && open.kind === 'sheet' ? planPointsOffOnSheet(openSheet?.number ?? 'this sheet', sheetPlan ? 'floor_plan' : sheetOpenedViewType) : null,
     projectId,
     model,
@@ -3773,6 +3799,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       else setDrawingPick({ openKey, tool: 'select' })
     }
   }, [tool, spacesDrawing, ceilingTool.active, drawingTool, stopSpacesTool, stopCeilingTool, openKey])
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const { aliases } = useShortcutSettings(userId)
   const ribbonInput: Parameters<typeof buildingModelRibbon>[0] = {
     openManageMembers: host.data.modelMembers ? () => setMembersOpen(true) : undefined,
     signOut: onSignOut ? () => {
@@ -3852,6 +3880,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     lastDetailShape,
     draft,
     tagAll,
+    drawingAliases: aliases,
+    openShortcuts: () => setShortcutsOpen(true),
     placeStandardNotes,
     request: onPanelRequest,
     sectionDrawing: drawingSection,
@@ -3913,6 +3943,12 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
         }
       : null,
     hasSheets: (index?.sheets.length ?? 0) > 0,
+    printCapitals,
+    setPrintCapitals: (on) => {
+      const err = submit({ type: 'set_print_capitals', capitals: on }, on ? 'Print drawings in capitals' : 'Restore drawing lettering')
+      if (err) toast.error(err)
+      else if (on) toast.info('Check wrapping and fit before issuing drawings in capitals.')
+    },
     printBlackOnly,
     setPrintBlackOnly: (on) => {
       const err = submit({ type: 'set_print_black_only', blackOnly: on }, on ? 'Print sheets black only' : 'Print sheets in colour')
@@ -4005,7 +4041,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       openVersions: () => openItem({ kind: 'hub', section: 'versions' }),
       openResponsibilities: () => openItem({ kind: 'hub', section: 'governance' }),
       ...(syncChannel ? { openCopies: () => setHistoryDialog('copies') } : {}),
-      openChangeOrders: () => openItem({ kind: 'hub', section: 'change-orders' }),
+      ...(host.data.changeOrders ? { openChangeOrders: () => openItem({ kind: 'hub', section: 'change-orders' }) } : {}),
     },
     organization: {
       openGroups: () => openItem({ kind: 'hub', section: 'versions' }),
@@ -4211,6 +4247,16 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
     const next = heightAfterChoosingPart(placeHeightFt, placeHeightTyped.current, entry.definition.category)
     placeHeightTyped.current = next.typed
     setPlaceHeightFt(next.heightFt)
+  }
+  const placeFromLibrary = (entry: CatalogEntry) => {
+    if (viewerError && placementTarget?.item?.kind === 'model') {
+      toast.error('Create a floor plan or retry the 3D view before placing a part.')
+      return
+    }
+    openPlacementTarget()
+    chooseTool('place')
+    pickPart(entry)
+    setLibraryOpen(false)
   }
   const editCatalogPart = (entry: CatalogEntry) => {
     if (!entry.definition.model) setShapeEditor({ entry })
@@ -4546,16 +4592,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             onNew={() => setPartEditor({ definition: null })}
             onOpenSketch={(definition, sketchAction) => setPartEditor({ definition, freshCopy: true, sketchAction })}
             onEdit={editCatalogPart}
-            onPlace={entry => {
-              if (viewerError && placementTarget?.item?.kind === 'model') {
-                toast.error('Create a floor plan or retry the 3D view before placing a part.')
-                return
-              }
-              openPlacementTarget()
-              chooseTool('place')
-              pickPart(entry)
-              setLibraryOpen(false)
-            }}
+            onPlace={placeFromLibrary}
           >
             {librarySection !== 'parts' && model && (() => {
               const selectedSingle = selection?.kind === 'authored' ? selection.element : null
@@ -4600,9 +4637,27 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                     if (err) toast.error(err)
                     else toast.success(`Applied ${layerSet.name}.`)
                   }}
+                  onPlaceVisualAsset={(asset) => {
+                    if (!canEdit) return
+                    const entry = catalog.find((e) => e.typeId === asset.partTypeId)
+                    if (entry) placeFromLibrary(entry)
+                    else toast.error(`${asset.name} isn't in this model's parts. Turn on the add-on it comes from.`)
+                  }}
                   onAttachVisualAsset={async (asset) => {
                     if (!canEdit || !selectedPartType) return
                     const { id: typeId, definition: { typeName } } = selectedPartType
+                    if (asset.partVisualId) {
+                      const drawn = withPartVisual(selectedPartType.definition, asset.partVisualId)
+                      if (!drawn.ok) {
+                        toast.error(drawn.problem)
+                        return
+                      }
+                      const label = `Attach visual asset ${asset.name} to ${typeName}`
+                      const err = submitWithUndo({ type: 'save_part_types', label, types: [{ typeId, definition: drawn.definition }] }, label)
+                      if (err) toast.error(err)
+                      else toast.success(`Attached ${asset.name} to ${typeName}.`)
+                      return
+                    }
                     // The server keeps a copy of the file with the model before it answers, so this can take a while.
                     const shown = toast.loading(`Attaching ${asset.name} to ${typeName}…`)
                     const refused = await readThenEdit({
@@ -5052,6 +5107,8 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
                 shownModel && (
             <div className="absolute inset-0">
               <DrawingCanvas
+                drawingAliases={scheduleGridOpen || shortcutsOpen ? undefined : aliases}
+                onTagAll={tagAll && !tagAll.disabledReason ? tagAll.run : undefined}
                 onSheetKey={sheetPager?.onKey}
                 onCreateSimilar={(id) => runCreateSimilar({ selected: shownModel.elements[id] ?? null, routeLike, placeLike: placeLikePart, onHint: setToolHint })}
                 onAutoMarkTagSimilarChange={(fn) => { autoMarkTagSimilarRef.current = fn }}
@@ -5456,7 +5513,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
               onUseArchitectLevels={() => setLevelRequest('architect')}
             />
           )}
-          <WalkShell walk={walk} shown={live3dOpen} units={unitSystem} link={meetLink} invite={invite} assistant={{ projectId: assistantProjectId, modelId: authorityModelId ?? '' }} />
+          <WalkShell walk={walk} edit={walkEdit} shown={live3dOpen} units={unitSystem} link={meetLink} invite={invite} assistant={{ projectId: assistantProjectId, modelId: authorityModelId ?? '' }} />
           {!gameWalking && toolHint && !dragHint && !blocker && (
             <ToolHintBar text={toolHint} tone={toolHint === refusal ? 'warning' : 'info'} style={propertiesOpen ? { right: propertiesWidth + 24 } : undefined} />
           )}
@@ -6179,6 +6236,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
             stagesSupported: sessionRef.current?.serverFeatures()?.includes(CONSTRUCTION_STAGES_FEATURE) ?? false,
             confirmedHead: readConfirmedHead,
           } : undefined}
+          reviewChannelIsCurrent={reviewChannelIsCurrent}
         />
       ) : null}
       {historyDialog === 'responsibilities' && model ? (
@@ -6483,6 +6541,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
           />
         )}
       </ModelFromStore>
+      {shortcutsOpen && <ShortcutDialog key={userId} userId={userId} close={() => setShortcutsOpen(false)} />}
       {printing && openSheet && (
         <PrintDialog sheet={openSheet} savedRevision={printing.savedRevision} pendingOnSheet={printing.pendingOnSheet} onCancel={() => setPrinting(null)} onPrint={print} />
       )}

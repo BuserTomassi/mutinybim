@@ -47,13 +47,15 @@ export default defineScript({
     }
     // Lifted where the carriage met it, 930 ahead of the truck. Then back by the forks' own length and 30 more.
     const from = crate.position.y - 500 - 930 - 1100 - truck.position.y;
-    for (const [label, pieces] of [["Empty", TRUCK], ["With CRATE-1 on its forks", [...TRUCK, CRATE]]] as const) {
-      const { state, contacts, firstContact, clearBeforeMm, unresolved } = await checks.move(ctx, {
-        kind: "vehicle", levelId: truck.levelId, vehicle: { wheelbase: mm(1300), maxSteerDeg: 40, pieces },
-        start: { x: mm(truck.position.x), y: mm(truck.position.y + from), headingDeg: 90 },
-        // Backward through the gate, short of FORKLIFT-3 where it stands.
-        segments: [{ kind: "straight", length: mm(3500 - from) }],
-      });
+    const drive = (pieces: readonly (typeof TRUCK[number] | typeof CRATE)[]) => ({
+      kind: "vehicle", levelId: truck.levelId, vehicle: { wheelbase: mm(1300), maxSteerDeg: 40, pieces },
+      start: { x: mm(truck.position.x), y: mm(truck.position.y + from), headingDeg: 90 },
+      // Backward through the gate, short of FORKLIFT-3 where it stands.
+      segments: [{ kind: "straight", length: mm(3500 - from) }],
+    } as const);
+    const [empty, loaded] = await checks.move(ctx, [drive(TRUCK), drive([...TRUCK, CRATE])]);
+    for (const [label, answer] of [["Empty", empty], ["With CRATE-1 on its forks", loaded]] as const) {
+      const { state, contacts, firstContact, clearBeforeMm, unresolved } = answer;
       const hit = contacts[0];
       const position = (travelMm: number) => Math.round((from + Math.sign(3500 - from) * travelMm) * 100) / 100;
       ctx.report(label, {

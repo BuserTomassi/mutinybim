@@ -1,4 +1,4 @@
-import { geometryAt } from "@permitzip/bim-kernel";
+import { geometryAt, pathPieces, profileElevationAt, type PathPlacement } from "@permitzip/bim-kernel";
 import type { Alignment3dSpec, AlignmentProfileStation, ElementKindItem, CantAlignmentSegment, HorizontalAlignmentSegment, Vec2, VerticalAlignmentSegment } from "@permitzip/bim-kernel";
 import { $, bool, en, list, real, str, typed, type StepGraph, type StepRef } from "./step";
 
@@ -22,6 +22,42 @@ export interface ExportedAlignmentInfo {
   readonly frameRef: StepRef;
   readonly floorMm: number;
   readonly spec: Alignment3dSpec;
+}
+
+/** Convert a stationed path to the same geometry used for native alignment
+ * products. Vertical distances start at zero, profiles use absolute stations
+ * and their heights are relative to the path's storey. */
+export function stationedAlignment(path: PathPlacement, floorMm: number): Alignment3dSpec | null {
+  const horizontal: HorizontalAlignmentSegment[] = [];
+  let length = 0;
+  for (const piece of pathPieces(path)) {
+    if (!(piece.lengthMm > 0)) continue;
+    length += piece.lengthMm;
+    const base = { startPoint: piece.from, lengthMm: piece.lengthMm };
+    if (piece.kind === "line") {
+      horizontal.push({ ...base, kind: "line", startDirectionRad: Math.atan2(piece.to.y - piece.from.y, piece.to.x - piece.from.x) });
+    } else {
+      const sign = Math.sign(piece.sweep), radius = sign * piece.radiusMm;
+      horizontal.push({ ...base, kind: "circular_arc", startDirectionRad: piece.startAngle + sign * Math.PI / 2,
+        startRadiusMm: radius, endRadiusMm: radius });
+    }
+  }
+  if (!horizontal.length) return null;
+  const start = path.startStationMm ?? 0, end = start + length;
+  const vertical: VerticalAlignmentSegment[] = [];
+  let station = start, height = profileElevationAt(path, start);
+  const to = (next: number, elevation: number) => {
+    const span = next - station;
+    vertical.push({ kind: "constant_gradient", startDistMm: station - start, horizontalLengthMm: span,
+      startHeightMm: floorMm + height, startGradient: (elevation - height) / span });
+    station = next;
+    height = elevation;
+  };
+  for (const point of path.profile ?? []) {
+    if (point.stationMm > station && point.stationMm < end) to(point.stationMm, point.elevationMm);
+  }
+  to(end, profileElevationAt(path, end));
+  return { startStationMm: start, horizontal, vertical };
 }
 
 export type AlignmentProjection = NonNullable<ReturnType<NonNullable<ElementKindItem["ifcAlignment"]>>>;

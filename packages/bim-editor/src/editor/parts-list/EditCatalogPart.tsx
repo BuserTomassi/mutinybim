@@ -253,7 +253,7 @@ function Solids({ def, update, index, pick, editOutline }: EditorFields & {editO
   const set = (geometry: PartPrimitive[], target: number) => { update({ geometry }); pick(target) }
   const edit = (next: PartPrimitive) => update({ geometry: replace(list, index, next) })
   const add = (solid: PartPrimitive) => set([...list, solid], list.length)
-  const full = list.length >= 64
+  const full = list.length >= PART_GEOMETRY_LIMIT
   return <>
     <Pager name="Solid" items={list.map(g => [g.kind, partMaterial(def, g.material)?.name].filter(Boolean).join(' · '))} index={index} pick={pick} />
     <div className="flex flex-wrap gap-1">
@@ -264,7 +264,7 @@ function Solids({ def, update, index, pick, editOutline }: EditorFields & {editO
         <Button type="button" variant="ghost" size="icon-sm" aria-label="Delete solid" title="Delete solid" disabled={list.length <= 1} onClick={() => set(omit(list,index), Math.max(0,index-1))}><Trash2 /></Button>
       </>}
     </div>
-    {full && <p>All 64 solid slots are in use.</p>}
+    {full && <p>All {PART_GEOMETRY_LIMIT} solid slots are in use.</p>}
     {s && <>
       <Material name="Solid material" value={s.material ?? ''} change={value => edit({ ...s, material: value || undefined })} />
 

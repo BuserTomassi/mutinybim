@@ -135,6 +135,13 @@ class JsonBytes {
     return this.pass();
   }
 
+  /** Passes over the next value and says how many bytes it takes. */
+  async size(): Promise<number> {
+    let total = 0;
+    await this.pass((bytes) => { total += bytes.length; });
+    return total;
+  }
+
   /** The next value, read as one string. */
   async value(): Promise<unknown> {
     const parts: Buffer[] = [];
@@ -234,6 +241,16 @@ export async function readInsideSavedJson(file: string, inside: readonly string[
       if (!await goTo(bytes, wanted)) return i === 0 ? await readSavedJson(handle, {}, { chunkBytes }) : undefined;
     }
     return await bytes.value();
+  } finally { await handle.close(); }
+}
+
+/** Bytes the value the keys of `inside` lead to takes in the file; nothing is parsed. Null when there is no such value. */
+export async function savedJsonSize(file: string, inside: readonly string[]): Promise<number | null> {
+  const handle = await fs.open(file, "r");
+  try {
+    const bytes = new JsonBytes(handle, file, CHUNK);
+    for (const wanted of inside) if (!await goTo(bytes, wanted)) return null;
+    return await bytes.size();
   } finally { await handle.close(); }
 }
 

@@ -2077,6 +2077,10 @@ export const importLandXmlPipeNetworksSchema = z
 
 export type ImportLandXmlPipeNetworksCommand = z.output<typeof importLandXmlPipeNetworksSchema>;
 
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes { [IMPORT_LANDXML_PIPE_NETWORKS]: ImportLandXmlPipeNetworksCommand }
+}
+
 function slug(text: string): string {
   const s = text
     .trim()

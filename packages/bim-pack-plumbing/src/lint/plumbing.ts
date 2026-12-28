@@ -73,7 +73,7 @@ type Elements = Readonly<Record<string, BimElement>>;
 const MM_PER_FT = 304.8;
 
 const DRAIN_KINDS: ReadonlySet<string> = new Set(["sanitary", "grease_waste", "indirect_waste"]);
-const POTABLE_KINDS: ReadonlySet<string> = new Set(["domestic_cold_water", "domestic_hot_water", "domestic_hot_water_return"]);
+export const POTABLE_KINDS: ReadonlySet<string> = new Set(["domestic_cold_water", "domestic_hot_water", "domestic_hot_water_return"]);
 
 // ------------------------------------------------------------------ shared helpers
 
@@ -455,7 +455,7 @@ function intakeTargetsInModel(ctx: RuleContext, vtrId: ElementId): IntakeTarget[
 
 // ------------------------------------------------------------------ gas water heater / appliance helpers
 
-function isGasFiredPart(part: PartInstance, def: PartTypeDefinition): boolean {
+export function isGasFiredPart(part: PartInstance, def: PartTypeDefinition): boolean {
   const starter = readStringParam(def, part, "default_connection_type").toUpperCase();
   if (starter === "WH-E" || starter === "WH-ET") return false;
   const heaterKind = readStringParam(def, part, "heater_kind").toLowerCase();
@@ -472,7 +472,7 @@ function isGasFiredPart(part: PartInstance, def: PartTypeDefinition): boolean {
   return /\b(gas[- ]?fired|natural[- ]?gas|propane|gas[- ]?water[- ]?heater|gas[- ]?furnace|gas[- ]?boiler)\b/i.test(text);
 }
 
-function isWaterHeaterPart(els: Elements, part: PartInstance, def: PartTypeDefinition): boolean {
+export function isWaterHeaterPart(els: Elements, part: PartInstance, def: PartTypeDefinition): boolean {
   if (plumbingSourceRole(els, part) === "water_heater") return true;
   if (readStringParam(def, part, "heater_kind") !== "") return true;
   const starter = readStringParam(def, part, "default_connection_type").toUpperCase();
@@ -634,12 +634,21 @@ function isPrvFitting(els: Elements, fit: RunFitting): boolean {
   return rf?.family.pipe?.accessory === "prv" || /\bprv\b/i.test(fit.family ?? "");
 }
 
-function isCheckOrClosingFitting(els: Elements, fit: RunFitting): boolean {
+export function isCheckOrClosingFitting(els: Elements, fit: RunFitting): boolean {
   if (isPrvFitting(els, fit) || fit.family === "pipe.valve.check") return true;
   return /\b(check|prv|backflow|rpz|dcva)\b/i.test(fit.family ?? "");
 }
 
-function isClosingDevicePart(els: Elements, part: PartInstance): boolean {
+/** A closed supply or pressure reducer alone does not establish a check on a return. */
+export function hasCheckValve(els: Elements, part: PartInstance): boolean {
+  const def = partDef(els, part);
+  if (!def) return false;
+  const declared = readParam(def, part, "check_valve");
+  if (declared !== undefined) return declared === true;
+  return def.category === "pipe_accessory" && [def.familyName, def.typeName].some((name) => /^(?:swing |spring |lift |double )?check[- ]?valve\b/i.test(name));
+}
+
+export function isClosingDevicePart(els: Elements, part: PartInstance): boolean {
   if (backflowDeviceKindOf(els, part) !== null || isPrvPart(els, part)) return true;
   const def = partDef(els, part);
   if (!def) return false;
@@ -647,7 +656,7 @@ function isClosingDevicePart(els: Elements, part: PartInstance): boolean {
   return def.category === "pipe_accessory" && /\b(check[- ]?valve|backflow|pressure[- ]?reducing)\b/i.test(partWords(def, part));
 }
 
-function isExpansionTankPart(els: Elements, part: PartInstance): boolean {
+export function isExpansionTankPart(els: Elements, part: PartInstance): boolean {
   const def = partDef(els, part);
   if (!def) return false;
   if (readParam(def, part, "expansion_tank") === true) return true;

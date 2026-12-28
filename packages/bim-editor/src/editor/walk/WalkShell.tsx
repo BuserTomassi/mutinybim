@@ -18,6 +18,7 @@ import { WalkStressPanel } from './WalkStressPanel'
 import { WalkTools } from './WalkTools'
 import { TouchWalkKeys } from './TouchWalkKeys'
 import type { Walk } from './use-walk'
+import { useWallPull, type WalkEdit } from './use-wall-pull'
 
 const MeetPanel = clientOnly(() => import('../meet/MeetPanel'), { ssr: false })
 
@@ -30,6 +31,8 @@ interface Props {
   readonly link?: () => string
   /** Set for whoever may let guests in. */
   readonly invite?: GuestInvite | null
+  /** Set only while this person may edit the model. A guest's page has none. */
+  readonly edit?: WalkEdit | null
   /** The model as this person's assistant names it, for asking it for changes from inside the walk. */
   readonly assistant?: AssistantTarget
   /** Walking is all this page does, so the walk brings its own meeting button, tools and way back in. An editor has places for them. */
@@ -39,7 +42,7 @@ interface Props {
 type WalkHint = { text: string; usable: boolean; driving?: WalkDriving | undefined }
 
 /** Everything drawn over a walk: what you can use, the course, the meeting and the keys. */
-export function WalkShell({ walk, shown, units, link, invite, assistant, alone = false }: Props) {
+export function WalkShell({ walk, shown, units, link, invite, assistant, edit = null, alone = false }: Props) {
   const { viewer, walking, meet } = walk
   const [hint, setHint] = useState<WalkHint>({ text: '', usable: false })
   useEffect(() => {
@@ -49,7 +52,7 @@ export function WalkShell({ walk, shown, units, link, invite, assistant, alone =
   }, [viewer, walking, shown, walk.me.id])
   return (
     <>
-      {walking && viewer && shown && <OnFoot viewer={viewer} walk={walk} hint={hint} />}
+      {walking && viewer && shown && <OnFoot viewer={viewer} walk={walk} edit={edit} hint={hint} />}
       {/* The keys take the height they need, more lines in a narrow window, and the panels end above them. */}
       <div className={cn('pointer-events-none absolute inset-x-0 bottom-3 top-12 z-30 flex flex-col', alone && 'max-[32rem]:top-32')} data-testid="walk-stack">
         {/* One column, so the meeting never lies over the game. In a short window the meeting shrinks and scrolls first. */}
@@ -75,7 +78,7 @@ export function WalkShell({ walk, shown, units, link, invite, assistant, alone =
   )
 }
 
-function OnFoot({ viewer, hint, walk: { me, view } }: Pick<Props, 'walk'> & { readonly viewer: ModelViewer3D; readonly hint: WalkHint }) {
+function OnFoot({ viewer, edit, hint, walk: { me, view } }: Pick<Props, 'walk'> & { readonly viewer: ModelViewer3D; readonly hint: WalkHint; readonly edit: WalkEdit | null }) {
   useEffect(() => viewer.nameWalker?.(me), [viewer, me])
 
   // Moved by hand: it can change every frame.
@@ -86,6 +89,9 @@ function OnFoot({ viewer, hint, walk: { me, view } }: Pick<Props, 'walk'> & { re
     dot.current.style.top = `${50 + 50 * y}%`
     dot.current.dataset.seen = String(seen)
   }), [viewer])
+
+  const wall = useWallPull(viewer, edit)
+  const said = hint.text || wall
 
   const course = view?.props?.walkCourse
   const viewId = view?.id
@@ -112,9 +118,9 @@ function OnFoot({ viewer, hint, walk: { me, view } }: Pick<Props, 'walk'> & { re
       />
       <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center">
         <div className="relative size-1.5">
-          {hint.text && (
-            <div role="status" data-testid="walk-use-hint" className={cn("absolute left-1/2 top-20 flex w-max max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg bg-black/80 px-3 py-2 text-sm font-medium text-white shadow", hint.driving && "pointer-coarse:hidden")}>
-              {hint.usable && <kbd className="rounded bg-white px-1.5 font-bold text-black">E</kbd>}<span>{hint.text}</span>
+          {said && (
+            <div role="status" data-testid="walk-use-hint" className={cn("absolute left-1/2 flex w-max max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg bg-black/80 px-3 py-2 text-sm font-medium text-white shadow", hint.text ? "top-20" : "bottom-16 max-w-md", hint.driving && "pointer-coarse:hidden")}>
+              {hint.usable && <kbd className="rounded bg-white px-1.5 font-bold text-black">E</kbd>}<span>{said}</span>
             </div>
           )}
         </div>

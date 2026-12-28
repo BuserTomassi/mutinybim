@@ -82,6 +82,7 @@ function site(levels: readonly (readonly [string, string, number])[] = [["L1", "
       plan("detail", undefined, {}, "detail"),
       { type: "create_ceiling", ceilings: [
         { ceilingId: "lay-in", levelId: "L2", heightMm: 2743.2, outline: box(10, 0, 40, 20) },
+        { ceilingId: "exposed", levelId: "L2", form: "open_to_structure", heightMm: 2400, outline: box(78, 0, 90, 20) },
         { ceilingId: "cloud", levelId: "L2", heightMm: 2400, outline: box(14, 4, 18, 8) },
       ] },
     ] : []),
@@ -129,6 +130,20 @@ describe("an untied spot on an upper floor's plan", () => {
     expect(read("later", pt(40, 10))).toBe(mm(300));
     expect(read("floor-hidden", pt(2, 15))).toBe("EL. ?");
   });
+});
+
+it("keeps a raised room's floor when an engineering space follows that room", () => {
+  const [id, space] = record("space:no-floor", "Level 2", {
+    kind: "space", name: "Office", number: "201", levelId: "L2",
+    bounds: { kind: "rooms", roomIds: ["no-floor"] }, origin: { kind: "from_room", roomId: "no-floor" },
+  });
+  const withSpace = { ...model, elements: { ...model.elements, [id]: space } };
+  for (const tie of [undefined, "no-floor", id]) expect(read("plan-L2", pt(66, 10), tie, withSpace)).toBe(mm(150));
+});
+
+it("does not read an open-to-structure marker as a ceiling", () => {
+  expect(read("ceilings", pt(80, 10))).toBe("EL. ?");
+  expect(read("ceilings", pt(16, 6))).toBe(mm(2400));
 });
 
 it.each([["recessed-room", pt(16, 6)], ["no-floor", pt(65, 10)], ["shaft-room", pt(6, 6)]] as const)("a spot tied to %s prints what an untied one there prints", (id, at) => {

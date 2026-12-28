@@ -222,6 +222,18 @@ function manyCuts(sizes: readonly number[], bySize: ReadonlyMap<number, Cut[]>, 
   return boards;
 }
 
+/** Candidate joint layout for any cut list. Keep the joint count fixed. Each blank
+ * includes its own end allowance. Require an exact fit at the planner's precision. */
+export function wholeStockJoint(stockMm: readonly number[], allowanceMm: number) {
+  const sizes = new Set(stockMm.map(nm));
+  return (lengthMm: number, pieces: number, minimumMm: number): number | undefined => {
+    const length = nm(lengthMm);
+    if (pieces < 2 || !Number.isSafeInteger(length) || length % pieces !== 0) return undefined;
+    const net = length / pieces;
+    return net >= nm(minimumMm) && sizes.has(net + nm(allowanceMm)) ? net / NM : undefined;
+  };
+}
+
 /** Cut a requested length into the fewest end-to-end pieces, reserving the
  * minimum for every remaining piece before filling the next stock length.
  * The caller decides whether joining is allowed. An empty plan is infeasible. */

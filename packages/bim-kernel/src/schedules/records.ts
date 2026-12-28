@@ -1,3 +1,4 @@
+import { partDisplayName } from "../part-display-name";
 import { formatParam, paramsOfDims, resolveConnectors, type ParamDef, type PartTypeDefinition, type SystemKind } from "../parts";
 import { DEFAULT_PARTITION, DEFAULT_SETTINGS, asRevision, type BimElement, type ModelSettings, type ModelState, type ParamValue, type RunSegment } from "../types";
 import { lengthText, unitSystemOf, type UnitSystem } from "../display-units";
@@ -116,11 +117,12 @@ export function elementRecord(model: RecordModel, el: BimElement, levels: LevelN
     const type = model.elements[el.typeId];
     if (type?.kind !== "part_type") return null;
     const def = type.definition;
+    const name = partDisplayName(def, unitSystemOf(model));
     const values: Record<string, string> = {
       mark: el.mark,
       family: def.familyName,
-      type: def.typeName,
-      type_name: def.typeName,
+      type: name,
+      type_name: name,
       ...(def.typeMark ? { type_mark: def.typeMark } : {}),
       level: levels.get(el.levelId) ?? "",
     };

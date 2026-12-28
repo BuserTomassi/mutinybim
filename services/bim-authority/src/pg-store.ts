@@ -306,6 +306,9 @@ export class PostgresCommitStore implements PipelinedCommitStore {
   private branchBaseRevision: number | null;
   /** Monotonic counter bumped on every branch rebase so an older in-flight head load never clobbers the rebased cache. */
   private rebaseEpoch = 0;
+  // A process reopening this copy deliberately issues a new generation. Old pending exact-copy
+  // commands must re-preview even if the numerical revision survived the handoff.
+  private copyGeneration = globalThis.crypto.randomUUID();
 
   constructor(
     private readonly sql: Sql,
@@ -412,9 +415,19 @@ export class PostgresCommitStore implements PipelinedCommitStore {
     return (await this.headSnapshot()).model;
   }
 
-  async headSnapshot(): Promise<CachedHead> {
+  // Capture identity before yielding the chosen head to another save or rebase.
+  private snapshotOf(head: CachedHead): CachedHead & { readonly copyGeneration?: string } {
+    const copyGeneration = this.copyGenerationFor(head.model);
+    return { ...head, ...(copyGeneration ? { copyGeneration } : {}) };
+  }
+
+  copyGenerationFor(head: ModelState): string | undefined {
+    return head === this.cache?.model ? this.copyGeneration : undefined;
+  }
+
+  async headSnapshot(): Promise<CachedHead & { readonly copyGeneration?: string }> {
     // Decided edits not yet written are ahead of the database on purpose; the next write checks it hasn't moved.
-    if (this.cache && this.unflushed.length > 0) return this.cache;
+    if (this.cache && this.unflushed.length > 0) return this.snapshotOf(this.cache);
     const cached = this.cache;
     if (cached) {
       const [row] = await this.sql<{ revision: string; epoch: string }[]>`
@@ -422,8 +435,8 @@ export class PostgresCommitStore implements PipelinedCommitStore {
       // This authority decided an edit while the row was being read: the head moved here, not outside, and the
       // edit's write is queued. Reloading now would drop it and fail the next group write.
       const now = this.cache;
-      if (now && (now !== cached || this.unflushed.length > 0)) return now;
-      if (now && row && row.epoch === cached.epoch && Number(row.revision) === cached.model.revision) return cached;
+      if (now && (now !== cached || this.unflushed.length > 0)) return this.snapshotOf(now);
+      if (now && row && row.epoch === cached.epoch && Number(row.revision) === cached.model.revision) return this.snapshotOf(cached);
       if (now) {
         console.error("[bim-authority] head moved outside this authority; reloading", {
           modelId: this.opts.modelId,
@@ -451,13 +464,13 @@ export class PostgresCommitStore implements PipelinedCommitStore {
         }));
     const head = await loading;
     // A branch rebase replaced the head while this read was in flight: keep the rebased cache.
-    if (this.rebaseEpoch !== startedRebaseEpoch && this.cache) return this.cache;
+    if (this.rebaseEpoch !== startedRebaseEpoch && this.cache) return this.snapshotOf(this.cache);
     // Edits decided on the old cache while it loaded are still queued: adopting would drop them. The lease
     // fence refuses their write if the head really moved, and the model is handed off as for any stale write.
-    if (this.unflushed.length > 0 && this.cache) return this.cache;
+    if (this.unflushed.length > 0 && this.cache) return this.snapshotOf(this.cache);
     this.adopt(head);
     this.scheduleValidationState();
-    return head;
+    return this.snapshotOf(head);
   }
 
   async changesSince(revision: number): Promise<readonly Changeset[]> {
@@ -946,6 +959,7 @@ export class PostgresCommitStore implements PipelinedCommitStore {
     });
 
     this.rebaseEpoch += 1;
+    this.copyGeneration = globalThis.crypto.randomUUID();
     this.branchBaseRevision = newBaseRevision;
     this.adopt({ model, epoch });
     this.answered.clear();
@@ -963,6 +977,10 @@ export class PostgresCommitStore implements PipelinedCommitStore {
 
   /** Only ever called with nothing decided and unwritten (a load, or the serial path after a drain). */
   private adopt(head: CachedHead): void {
+    // React only to replacement/recreation (or a conservatively uncertain reload), not ordinary commits.
+    if (!this.cache || this.cache.epoch !== head.epoch || this.cache.model.revision > head.model.revision) {
+      this.copyGeneration = globalThis.crypto.randomUUID();
+    }
     this.cache = head;
     this.recent = [];
     this.unflushed = [];

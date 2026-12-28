@@ -13,7 +13,7 @@ import { planeZ, type RoofPlane } from "../wood-roof/roof-framing-members";
 import { isRoofFraming, readRoofSettings } from "../wood-roof/roof-framing-settings";
 import {
   addForces, byCase, NO_FORCE, scaleForces, solveTransfer, TRANSFER_CASES,
-  type AddedLoad, type BelowResolver, type CaseForces, type PostNode, type SpanNode, type Target, type TrussNode, type TransferCase, type TransferEdge, type TransferNode, type TransferResult, type TransferVia, type WallNode,
+  type AddedLoad, type AppliedLoad, type BelowResolver, type CaseForces, type PostNode, type SpanNode, type Target, type TrussNode, type TransferCase, type TransferEdge, type TransferNode, type TransferResult, type TransferVia, type WallNode,
 } from "./transfer-engine";
 import { framingSetsByWall } from "../wall-material";
 import { wallFramingOf } from "../wood-framing/wall-framing-from-model";
@@ -105,7 +105,22 @@ export interface VerifiedEdge extends TransferEdge {
   readonly basis: "geometric" | "verified";
 }
 
+/** The path itself, for a load the gravity cases don't hold (roof uplift): the same members, walls and supports, with other loads on them. */
+export interface TransferPath {
+  /** Net tributary area by member, mm². */
+  readonly areas: ReadonlyMap<string, number>;
+  readonly wall: (id: string) => WallNode | null;
+  /** Wind-up loads added by hand to the gravity path: uplift too, for whoever solves it with other loads. */
+  readonly addedUplift: readonly AddedLoad[];
+  /** The members with another load on them, spread over their own area. */
+  readonly loaded: (own: (n: SpanNode) => CaseForces) => readonly SpanNode[];
+  readonly solve: (own: (n: SpanNode) => CaseForces, applied?: readonly AppliedLoad[]) => TransferResult;
+  /** Everything read so far to answer; it grows as `solve` reaches more. */
+  readonly dependsOn: ReadonlySet<string>;
+}
+
 export interface GravityTransferRead {
+  readonly path: TransferPath;
   readonly id: string;
   readonly settings: GravityTransferSettings;
   readonly loads: readonly TransferLoad[];
@@ -774,7 +789,8 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
     const b = along(g.p0, d, sb);
     let own: CaseForces = NO_FORCE;
     let ownAt = (sb - sa) / 2;
-    const pieces: { from: number; to: number; load: CaseForces }[] = [];
+    const pieces: { from: number; to: number; area: number; load: CaseForces }[] = [];
+    let loaded: readonly [number, number] | undefined;
     const shape = outlines.get(g.setId);
     const mine = shape?.areas?.get(g.facetId ?? "");
     const family = mine ? (elements[mine.hostId]?.kind === "slab" ? "floor" : "roof") : slopedFloors.has(g.setId) ? "floor" : g.set;
@@ -837,20 +853,21 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
             // Beside a floor's angled edge the strip narrows along the member: short stretches keep the load where it is.
             const wide = ring.map((p) => dot(p, n));
             const [f0, f1] = [Math.min(...at), Math.max(...at)];
+            if (part.counts) loaded = [Math.min(loaded?.[0] ?? f0, f0), Math.max(loaded?.[1] ?? f1, f1)];
             if (g.set === "floor" && whole.area < (f1 - f0) * (Math.max(...wide) - Math.min(...wide)) * 0.99) {
               const steps = Math.max(1, Math.ceil((f1 - f0) / TAPER_STEP_MM));
               for (let k = 0; k < steps; k++) {
                 const [f, t] = [f0 + ((f1 - f0) * k) / steps, f0 + ((f1 - f0) * (k + 1)) / steps];
                 const within = (poly: readonly Vec2[]) => areaMoment(inStrip(poly, d, n, sMin + sa + f, sMin + sa + t, tLo, tHi)).area;
                 const step = within(part.ring) - part.holes.reduce((sum, h) => sum + within(h), 0);
-                if (step > 1) pieces.push({ from: f, to: t, load: scaleForces(part.q, step) });
+                if (step > 1) pieces.push({ area: step, from: f, to: t, load: scaleForces(part.q, step) });
               }
               continue;
             }
             // At a valley or hip the plane's edge is askew: what lies past the end is on the end.
             const [lo1, hi1] = [atPlaneEdge(pre, t0) ? 0 : -Infinity, atPlaneEdge(pre, t1) ? sb - sa : Infinity];
             const from = Math.min(Math.max(f0, lo1), hi1 - 1);
-            pieces.push({ from, to: Math.max(from + 1, Math.min(f1, hi1)), load });
+            pieces.push({ area: part.counts ? net : 0, from, to: Math.max(from + 1, Math.min(f1, hi1)), load });
           }
         }
       }
@@ -866,7 +883,7 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
       kind: "span", id: g.id, label: g.label, setId: g.setId, role: g.role, a, b, baseZ: g.baseZ, topZ: g.topZ,
       supports: [t0.target, ridgeBoard ? t0.target : t1.target], vias: [t0.via, t1.via], ownLoad: own, ownAt, loadIds: TRANSFER_CASES.some((k) => own[k] !== 0) ? loadIds(family) : [],
       ...(ridgeBoard ? { allToA: true } : {}), ...(CONCENTRATED_ROLES.has(g.role) ? { concentrated: true } : {}),
-      keys: g.keys, widthMm: g.widthMm, ...(pieces.length ? { ownPieces: pieces } : {}),
+      keys: g.keys, widthMm: g.widthMm, ...(loaded ? { loaded } : {}), ...(pieces.length ? { ownPieces: pieces } : {}),
       ...(g.overhang ? { overhang: [g.overhang[0] ? sa : 0, g.overhang[1] ? s1 - sb : 0] as const } : {}),
       ...((g.between ?? g.overhang) && !ridgeBoard ? { continuous: { pieces, between: (g.between ?? []).map((b) => {
         const named = elements[b.on];
@@ -1046,6 +1063,24 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
   const nodes: TransferNode[] = [...spans, ...posts, ...trusses];
   const result = solveTransfer({ nodes, added, foundations: foundationLabels, handoffs: handoffLabels, below, wall: (id) => wallNode(id) }, { force, length: len });
 
+  // Reuse geometry, never the original gravity forces, for an independent load case.
+  // Supplier reactions arrive through the stated bearings below exactly once.
+  const path: TransferPath = {
+    areas, dependsOn, wall: (id) => wallNode(id), addedUplift: added.filter((a) => a.load.wind_up !== 0),
+    loaded(own) {
+      return spans.map((n): SpanNode => {
+        const ownLoad = own(n);
+        const area = areas.get(n.id) ?? 0;
+        const pieces = n.ownPieces?.map((p) => ({ ...p, load: area ? scaleForces(ownLoad, (p.area ?? 0) / area) : NO_FORCE }));
+        return { ...n, ownLoad, ownPieces: pieces, ...(n.continuous ? { continuous: { ...n.continuous, pieces: pieces ?? [] } } : {}) };
+      });
+    },
+    solve(own, applied = []) {
+      const reactions = applied.map((l) => ({ id: l.from, label: l.from, at: l.at, z: l.z, target: l.to, load: l.load, concentrated: false }));
+      return solveTransfer({ nodes: [...path.loaded(own), ...posts], added: reactions, foundations: foundationLabels, handoffs: handoffLabels, below, wall: (id) => wallNode(id) }, { force, length: len });
+    },
+  };
+
   // Signatures: what was reviewed. Geometry, loads and the supports each loaded member was found to bear on.
   const terminals = terminalGeometry(elements, supports, result);
   const geometry = digest(JSON.stringify([
@@ -1073,7 +1108,7 @@ function readTransfer(elements: Elements, el: BimElement, units: UnitSystem): Gr
   const rank = (s: TransferReaderFinding["severity"]) => (s === "error" ? 0 : s === "warning" ? 1 : 2);
   findings.sort((a, b) => rank(a.severity) - rank(b.severity));
   return {
-    id: el.id, settings, loads, framing, result, nodes: [...spans, ...posts], edges, findings,
+    id: el.id, settings, loads, framing, result, nodes: [...spans, ...posts], path, edges, findings,
     signatures: { geometry, loads: loadSig, supports: supportSig },
     review: { state, changed, by: rv?.by ?? null, date: rv?.date ?? null, source: rv?.source ?? null },
     complete: !findings.some((f) => f.severity === "error" || f.code === "framing-incomplete"),

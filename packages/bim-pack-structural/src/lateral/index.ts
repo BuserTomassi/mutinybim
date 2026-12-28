@@ -5,7 +5,7 @@ export { diaphragmOpenings, type DiaphragmOpeningDemand } from "./diaphragm-open
 export { LB_N, PLF_N_PER_MM, PSF_N_PER_MM2, segmentDead, segmentOverturning, type Overturning, type OverturningInput, type SegmentDead } from "./lateral-demand";
 export {
   isLateralSystem, LATERAL_KEYS, LATERAL_SOURCE_MAX, LATERAL_SYSTEM_CATEGORY, LATERAL_SYSTEM_CLASS, LATERAL_TEXT_MAX, lateralReviewValues, lateralSettingValues, lateralSystemParameters, distributionIn, readLateralSettings,
-  type LateralBasis, type LateralDiaphragmSpec, type LateralLineSpec, type LateralOptions, type LateralReview, type LateralSettings, type LateralSystemInput, type LateralWallType,
+  type LateralBasis, type LateralDiaphragmSpec, type LateralLineSpec, type LateralLoads, type LateralOptions, type LateralReview, type LateralSettings, type LateralSystemInput, type LateralWallType,
 } from "./lateral-settings";
 export {
   CHORD_ALIGN_MM, LATERAL_FLOOR_ZONE_MM, lateralSystemOf, lateralSystemPlacement, lateralSystems, lineUnder,
@@ -22,3 +22,4 @@ export { holdDownsOf, LATERAL_SYSTEM_BODY, LATERAL_SYSTEM_PLAN_GRAPHICS } from "
 export { LATERAL_BLOCK_DEPENDENCY, LATERAL_SHEET, LATERAL_SHEET_ID, lateralReportSections, lateralSheetSpec } from "./lateral-sheet";
 export * from "./lateral-stories";
 export * from "./shear-wall-methods";
+export * from "./story-forces";

@@ -4,6 +4,7 @@ import type { CalcSheetBuildRequest, CalcSheetSpec, CalcSheetTemplateRow } from 
 import type { BlockDependencyDef, RuleContext, RuleDef } from "@permitzip/bim-pack/runtime";
 import { metricText, measure, printableCalcText as print } from "../calc-words";
 import { ENGINEERING_CALCS, ENGINEERING_KINDS, isWoodEngineering, trussResultOf, WOOD_ENGINEERING_CLASS, woodEngineeringOf, type WoodEngineeringRead } from "./engineering-record";
+import type { WoodTrussFabricationResult } from "./truss-fabrication";
 
 export const WOOD_ENGINEERING_SHEET_ID = "struct.wood_engineering_check";
 /** Nothing stands in the building for a check. */
@@ -33,6 +34,7 @@ export function woodEngineeringSheet(model: ModelState, request: CalcSheetBuildR
   const cut = (v: unknown) => metric ? length(v) : String(v);
   const kind = r.record?.kind;
   const truss = trussResultOf(r);
+  const fabrication = kind === "truss_fabrication" ? r.output?.detail as WoodTrussFabricationResult | null | undefined : null;
   const checks = checkRows(r);
   const barred = r.notPermitted;
   const shown = checks.sort((a, b) => Number.parseInt(b[2] ?? "0", 10) - Number.parseInt(a[2] ?? "0", 10)).slice(0, 40);
@@ -58,6 +60,18 @@ export function woodEngineeringSheet(model: ModelState, request: CalcSheetBuildR
         { title: "Truss members", headers: ["Member", "Size", "Pull", "Push", metric ? "Moment" : "Moment, lb-ft"], rows: truss.members.slice(0, 40).map((m) => [print(m.label), print(m.size), lb(m.tensionLb), lb(m.compressionLb), metric ? metricText(measure(m.momentLbIn / 12_000, "kip·ft")) : String(Math.round(m.momentLbIn / 12))]) },
         { title: "Reactions by load case, unfactored (down positive)", headers: ["Load set", "Joint", "Case", "Down", "Sideways"], rows: truss.reactions.slice(0, 40).map((x) => [print(x.set), x.joint, x.case, lb(x.downLb), Math.abs(x.rightLb) > 0.5 ? lb(x.rightLb) : "-"]) },
         { title: "Greatest at each support, combined", headers: ["Joint", "Down", "Up", "Sideways"], rows: truss.supports.map((x) => [x.joint, lb(x.downLb), lb(x.upLb), lb(x.sidewaysLb)]) },
+      ] : []),
+      ...(fabrication ? [
+        { title: "Fabrication handoff", headers: ["Item", "Value"], rows: [
+          ["Input digest, first 16", fabrication.basisDigest.slice(7, 23)],
+          ["Basis", "Cuts and plates as stated; external design record required"],
+        ] },
+        { title: "Straight member cuts", headers: ["Member", "Size", "Stock length", "Start angle", "End angle"], rows: fabrication.cuts.slice(0, 40).map((c) => [
+          print(c.member), print(c.size), length(c.stockLengthIn), String(c.startAngleDeg), String(c.endAngleDeg),
+        ]) },
+        { title: "Plate placement", headers: ["Joint", "Face", "Product", "Width", "Height"], rows: fabrication.plates.slice(0, 40).map((p) => [
+          print(p.joint), p.face, print(p.product), length(p.width_in), length(p.height_in),
+        ]) },
       ] : []),
       { title: "Open items", headers: ["Severity", "Item"], rows: [...r.findings.map((f) => [f.severity, print(f.message)]), ...(r.output?.issues ?? []).filter((i) => i.severity === "error" && !(barred && barred.split("; ").some((b) => i.message.endsWith(b)))).slice(0, 12).map((i) => ["open", print(i.message)])].concat(r.findings.length || r.output?.issues.some((i) => i.severity === "error") ? [] : [["-", "none"]]) },
     ],

@@ -1,3 +1,4 @@
+import type { Vec3Tuple } from "@permitzip/bim-geometry";
 import type { Component, Profile, Vec2 } from "./types";
 
 export const vec = (x: number, y: number): Vec2 => ({ x, y });
@@ -42,6 +43,16 @@ export function pointInOutline(q: Vec2, outline: readonly Vec2[]): boolean {
     if (a.y > q.y !== b.y > q.y && q.x < ((b.x - a.x) * (q.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
   }
   return inside;
+}
+
+/** Squared distance from a point to the segment a–b. */
+export function pointSegmentDistanceSquared3(p: Vec3Tuple, a: Vec3Tuple, b: Vec3Tuple): number {
+  // Avoid allocating intermediate vectors in point-by-edge searches.
+  const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2];
+  const l2 = x * x + y * y + z * z;
+  const t = l2 > 0 ? Math.min(1, Math.max(0, ((p[0] - a[0]) * x + (p[1] - a[1]) * y + (p[2] - a[2]) * z) / l2)) : 0;
+  const dx = p[0] - (a[0] + x * t), dy = p[1] - (a[1] + y * t), dz = p[2] - (a[2] + z * t);
+  return dx * dx + dy * dy + dz * dz;
 }
 
 /** Plan distance to the finite segment, including a segment collapsed to one point. */
@@ -256,4 +267,62 @@ export interface Tilt {
 /** A face's height at a plan point: `z` at the tilt's origin, carried along its rise. No tilt: `z` everywhere. */
 export function tiltedZ(z: number, tilt: Tilt | undefined, p: Vec2): number {
   return tilt ? z + tilt.rise.x * (p.x - tilt.at.x) + tilt.rise.y * (p.y - tilt.at.y) : z;
+}
+
+/**
+ * Does the union of finite 3D segments cover the entire query within tolerance?
+ * Each segment thickened by the tolerance is a convex capsule. Clip the query
+ * against its cylinder and end balls, then union the intervals in query order.
+ * This also accepts split, reversed and overlapping paths without sampling.
+ */
+export function segmentCovered3(
+  a: Vec3Tuple, b: Vec3Tuple, segments: readonly (readonly [Vec3Tuple, Vec3Tuple])[], tolerance: number,
+): boolean {
+  if (!(tolerance >= 0 && Number.isFinite(tolerance))) return false;
+  const radius2 = tolerance * tolerance;
+  const vx = b[0] - a[0], vy = b[1] - a[1], vz = b[2] - a[2];
+  if (!Number.isFinite(vx + vy + vz)) return false;
+  const intervals: [number, number][] = [];
+  // Solve |p + t v| <= radius about the closest point, avoiding subtraction
+  // of nearly equal squared lengths on long lines.
+  function clip(x: number, y: number, z: number, dx: number, dy: number, dz: number, lo: number, hi: number, limit2 = radius2) {
+    if (lo > hi) return;
+    const speed2 = dx * dx + dy * dy + dz * dz;
+    const mid = speed2 ? -(x * dx + y * dy + z * dz) / speed2 : 0;
+    const spare = limit2 - ((x + mid * dx) ** 2 + (y + mid * dy) ** 2 + (z + mid * dz) ** 2);
+    if (!(spare >= 0)) return;
+    const half = speed2 ? Math.sqrt(spare / speed2) : Infinity;
+    const start = Math.max(lo, mid - half), end = Math.min(hi, mid + half);
+    if (start <= end) intervals.push([start, end]);
+  }
+  outer: for (const [c, d] of segments) {
+    for (const i of [0, 1, 2] as const) {
+      if (Math.max(a[i], b[i]) + tolerance < Math.min(c[i], d[i]) ||
+          Math.min(a[i], b[i]) - tolerance > Math.max(c[i], d[i])) continue outer;
+    }
+    if (pointSegmentDistanceSquared3(a, c, d) <= radius2 && pointSegmentDistanceSquared3(b, c, d) <= radius2) return true;
+    const x = a[0] - c[0], y = a[1] - c[1], z = a[2] - c[2];
+    clip(x, y, z, vx, vy, vz, 0, 1);
+    const ux = d[0] - c[0], uy = d[1] - c[1], uz = d[2] - c[2];
+    const length2 = ux * ux + uy * uy + uz * uz;
+    if (!length2) continue;
+    clip(a[0] - d[0], a[1] - d[1], a[2] - d[2], vx, vy, vz, 0, 1);
+    // The nearest point is on the body while its parameter s + t * ds is in [0, 1].
+    const s = (x * ux + y * uy + z * uz) / length2;
+    const ds = (vx * ux + vy * uy + vz * uz) / length2;
+    if (!ds && (s < 0 || s > 1)) continue;
+    const t0 = ds ? -s / ds : 0, t1 = ds ? (1 - s) / ds : 1;
+    // Use the cross product for distance to the axis. Projecting and
+    // subtracting can leave a spurious gap on exactly collinear pieces.
+    clip(y * uz - z * uy, z * ux - x * uz, x * uy - y * ux,
+      vy * uz - vz * uy, vz * ux - vx * uz, vx * uy - vy * ux,
+      Math.max(0, Math.min(t0, t1)), Math.min(1, Math.max(t0, t1)), radius2 * length2);
+  }
+  let end = 0;
+  for (const [lo, hi] of intervals.sort((l, r) => l[0] - r[0])) {
+    if (lo > end + 8 * Number.EPSILON) return false;
+    end = Math.max(end, hi);
+    if (end >= 1) return true;
+  }
+  return false;
 }

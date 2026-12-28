@@ -596,3 +596,9 @@ export function validateCompiledEpJson(compiled: EpJsonCompileResult): EpJsonVal
   };
   return { ok: validation.ok, errors: validation.errors.map(trace), warnings: validation.warnings.map(trace) };
 }
+
+/** Solver and API warning lists contain text. Keep compiler warnings first and identify each affected surface. */
+export function preflightEpJson(compiled: EpJsonCompileResult) {
+  const { ok, errors, warnings } = validateCompiledEpJson(compiled);
+  return { ok, errors, warnings: [...compiled.warnings, ...warnings.map((w) => `${w.path}: ${w.message}`)] };
+}

@@ -1,5 +1,5 @@
 import { ACadVersion } from "@node-projects/acad-ts";
-import { buildSheetSceneFor, buildViewScene, paperToModel, projectModelForAudience, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
+import { organizationOf, withDrawingCapitals, buildSheetSceneFor, buildViewScene, paperToModel, projectModelForAudience, type ModelState, type Vec2 } from "@permitzip/bim-kernel";
 import {
   registerBuiltinExportTarget,
   type ExportDetail,
@@ -123,6 +123,10 @@ function defaultCadFileName(input: ExportTargetInput, ext: ".dwg" | ".dxf"): str
 }
 
 function writeCadTarget(format: "dwg" | "dxf", input: ExportTargetInput, files?: CadReference[]): CadTargetOutput {
+  return withDrawingCapitals(organizationOf(input.model).printCapitals, () => writeCadInScope(format, input, files));
+}
+
+function writeCadInScope(format: "dwg" | "dxf", input: ExportTargetInput, files?: CadReference[]): CadTargetOutput {
   const opts = parseCadOptions(input.options);
   const ext = format === "dwg" ? ".dwg" : ".dxf";
   const label = format === "dwg" ? `DWG (${opts.version})` : `DXF (${opts.version})`;

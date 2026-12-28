@@ -78,7 +78,9 @@ export interface SpanNode {
   /** Where that load's centroid is, mm from `a` along the span (it can be past an end: an overhang). */
   readonly ownAt: number;
   /** The same load as uniform stretches, stations in mm from `a`: where it is along the member. They can run past an end. */
-  readonly ownPieces?: readonly { readonly from: number; readonly to: number; readonly load: CaseForces }[];
+  readonly ownPieces?: readonly { readonly area?: number; readonly from: number; readonly to: number; readonly load: CaseForces }[];
+  /** The stretch that load lies on, mm from `a`: from less than 0 where it overhangs. */
+  readonly loaded?: readonly [number, number];
   readonly loadIds: readonly string[];
   /** A rafter on a ridge board: its tributary load goes to its low bearing (the ties take the thrust). */
   readonly allToA?: boolean;
@@ -153,6 +155,16 @@ export interface AddedLoad { readonly id: string; readonly label: string; readon
 
 /** What carries a load leaving a wall or post at a point: one target, or a few sharing it (shares add to 1). */
 export type BelowResolver = (node: WallNode | PostNode, at: Vec2) => readonly { readonly target: Target; readonly share: number; readonly via: TransferVia }[];
+
+/** A load put straight onto a wall, post or member where it stands, not worked out from a member's area: a truss supplier's reaction, or a wall's own weight. */
+export interface AppliedLoad {
+  /** What it is from, for the schedule: a truss, or a wall's weight. */
+  readonly from: string;
+  readonly to: Target;
+  readonly at: Vec2;
+  readonly z: number;
+  readonly load: CaseForces;
+}
 
 export interface TransferGraph {
   readonly nodes: readonly TransferNode[];
@@ -452,6 +464,7 @@ export function solveTransfer(graph: TransferGraph, fmt: TransferFormat): Transf
     send(n, 0, toA, 0, []);
     send(n, 1, toB, 0, []);
   }
+
 
   function send(n: SpanNode, end: 0 | 1, load: CaseForces, hops: number, through: readonly WallPass[]) {
     const to = n.allToA && end === 1 ? n.supports[0] : n.supports[end];

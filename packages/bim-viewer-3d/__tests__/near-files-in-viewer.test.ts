@@ -50,7 +50,16 @@ function viewer(definition: PartTypeDefinition = bollard, visualStyle = "realist
     markPlanFootprintsStale: noop, drawHighlight: noop, drawPlanSymbols: noop, drawCadUnderlays: noop, invalidateShadows: noop, refreshOrbitFallback: noop,
     options: { visualFiles: kept?.files }, fileReady: () => true, visualAssetModulePromise: Promise.resolve(assets), visualAssetManager: new assets.VisualAssetManager(undefined, undefined, kept?.files),
   });
-  const files = new NearFiles(view["fileHost"]());
+  const host = view["fileHost"]();
+  const pending: Promise<unknown>[] = [];
+  const files = new NearFiles({
+    ...host,
+    load: (asset) => {
+      const file = host.load(asset);
+      pending.push(file);
+      return file;
+    },
+  });
   Object.assign(view, { nearFiles: files });
   const model = building(definition, kept?.look);
   view.setAuthored(model);
@@ -61,7 +70,9 @@ function viewer(definition: PartTypeDefinition = bollard, visualStyle = "realist
     look: async () => {
       for (let i = 0; i < 6; i++) {
         view["lookNear"](eye, false);
-        await new Promise((done) => setTimeout(done, 0));
+        // File reads, digest checks and GLB parsing can outlast several frames.
+        // Advance to mesh creation only once this frame's actual loads settle.
+        await Promise.all(pending.splice(0));
       }
     },
     /** What the picture has of a part's plain body. */

@@ -30,6 +30,7 @@ import { elementSolid, kindHasBody, type ElementSolid } from "../drawing/solids"
 import { levelOf } from "../fields/providers/level-room";
 import { componentPlanOutline, convexHullCcw } from "../geometry";
 import { elementValues } from "../store";
+import type { PhaseStanding } from "../organization/standing";
 import type { BimElement, ModelState, Vec2 } from "../types";
 import { bodyFootprintInBand, type FootprintPiece } from "./body-footprint";
 
@@ -91,7 +92,7 @@ export function expectsBody(el: BimElement): boolean {
  * The plan outlines of every body on `levelId` that reaches into `band` above the
  * level's floor. Reads the whole level once; call it once per check, not per route.
  */
-export function planObstaclesInBand(model: ModelState, levelId: string, band: HeightBand): PlanObstacleRead {
+export function planObstaclesInBand(model: ModelState, levelId: string, band: HeightBand, standing?: PhaseStanding): PlanObstacleRead {
   const level = model.elements[levelId];
   if (!level || level.kind !== "level") throw new Error(`No level ${levelId} in the model.`);
   if (!(Number.isFinite(band.bottomMm) && Number.isFinite(band.topMm) && band.topMm > band.bottomMm)) {
@@ -105,9 +106,15 @@ export function planObstaclesInBand(model: ModelState, levelId: string, band: He
   const openings: PlanOpening[] = [];
 
   for (const el of elementValues(model.elements)) {
+    if (standing?.of(el) === "absent") continue;
     if (el.kind === "opening") {
       const host = model.elements[el.hostId];
-      if (el.openingType !== "door" || host?.kind !== "wall" || ("deleted" in el && el.deleted)) continue;
+      if (el.openingType !== "door" || ("deleted" in el && el.deleted)) continue;
+      if (host?.kind !== "wall" || (standing && "deleted" in host && host.deleted)) {
+        if (standing) unread.push(el.id);
+        continue;
+      }
+      if (standing && (standing.of(host) === "absent" || !standing.cuts(host, el))) continue;
       if (levelOf(model.elements, host)?.id !== levelId) continue;
       const L = Math.hypot(host.end.x - host.start.x, host.end.y - host.start.y);
       if (!(L > 0)) continue;
@@ -116,12 +123,15 @@ export function planObstaclesInBand(model: ModelState, levelId: string, band: He
       openings.push({ id: el.id, mark: el.mark, center, along, widthMm: el.width, depthMm: host.thickness });
       continue;
     }
-    if (el.kind === "level") continue;
+    // A planned part has no physical body, even when it suggests a level.
+    if (el.kind === "level" || (el.kind === "part" && el.planned)) continue;
     if ("deleted" in el && el.deleted) continue;
-    if (levelOf(model.elements, el)?.id !== levelId) continue;
+    const ownLevel = levelOf(model.elements, el);
+    if (!ownLevel && standing && expectsBody(el)) unread.push(el.id);
+    if (ownLevel?.id !== levelId) continue;
 
     // A body its class draws (an add-on's, which may sit below the floor) comes first, as in the 3D view.
-    const solid = elementSolid(model, el, floor);
+    const solid = elementSolid(model, el, floor, "display", standing);
     if (!solid && el.kind === "component") {
       const outline = convexHull2D(componentPlanOutline(el));
       if (outline.length < 3) { unread.push(el.id); continue; }

@@ -410,7 +410,8 @@ export class Sequencer {
         if (steps.some(step => step.type === "set_record_notes" && step.privateNote !== undefined)) return privateNoteRefusal();
       }
       const decision = decideWithUpgrades(request.command, this._upgradePolicy, () =>
-        planCommit(head, sinceBase, request, undefined, earlier ? mergeHistory(earlier, sinceBase) : sinceBase, server),
+        planCommit(head, sinceBase, request, undefined, earlier ? mergeHistory(earlier, sinceBase) : sinceBase,
+          { ...server, copyGeneration: this.store.copyGenerationFor?.(head) }),
         server.writerReads ?? UNKNOWN_WRITER,
       );
       // Restores and branch landings can replace a site record without a

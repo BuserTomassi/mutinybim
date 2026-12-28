@@ -1,11 +1,11 @@
 import { partBaseMm } from "../spatial";
-import { localBounds, partToWorld, resolveDim, resolveGeometry, type PartTypeDefinition, type ResolvedPrimitive, type Vec3 } from "../parts";
+import { drawnShapeParams, localBounds, partToWorld, resolveDim, resolveGeometry, type PartTypeDefinition, type ResolvedPrimitive, type Vec3 } from "../parts";
 import { mountedGeometry } from "../part-mount";
-import { placedGeometry } from "../part-placed";
+import { placedGeometry, placedIntakePrimitives } from "../part-placed";
 import { asElementId, type ModelState, type PartInstance } from "../types";
 import { withModelInForce } from "../packs/scope";
 import { elementsOfKind, isLiveElement } from "../store";
-import { resolvePartModel } from "./resolve";
+import { featureBoxes, resolvePartModel } from "./resolve";
 import { apply, boxCorners } from "./resolve-2";
 import { boundsOf, type ResolvedPartModel } from "./resolve-common";
 import { meshFileBodyOf, meshFileInfoOf, skinFileInfoOf, type MeshFileInfo } from "./mesh-file";
@@ -86,8 +86,16 @@ export function travelObstacles(model: ModelState, mover: PartInstance, reach: B
   return out;
 }
 
-/** Resolve each part only once, even when many moving copies need a check. */
+interface StationaryGeometry {
+  readonly local: readonly ResolvedPrimitive[];
+  readonly unloaded: readonly ResolvedPrimitive[];
+}
+
+/** Solve identical local bodies once within this travel check. Each placement
+ * still has its own mount, intakes, level, curb and repetitions. File presence
+ * and validity are read afresh on the next call, even for the same model. */
 export function collectTravelObstacles(model: ModelState, mover: PartInstance, queries: readonly TravelQuery[]) {
+  const byType = new Map<PartTypeDefinition, Map<string, StationaryGeometry | null>>();
   for (const part of elementsOfKind(model.elements, "part")) {
     if (!isLiveElement(part) || part.id === mover.id || part.planned !== undefined) continue;
     const type = model.elements[part.typeId];
@@ -96,17 +104,27 @@ export function collectTravelObstacles(model: ModelState, mover: PartInstance, q
       continue;
     }
     const def = type.definition;
-    let waiting: ResolvedPrimitive[] = [];
+    let geometry: StationaryGeometry | undefined;
     if (def.model) {
-      const resolved = resolvePartModel(def.model, d => resolveDim(def, part.values, d));
-      // A file not loaded here has its size on its record: out of reach it is no obstacle; within reach it is one this
-      // check can't resolve (`consider`, never a contact witness).
-      const boxes = resolved.issues.length ? null : unloadedBoxes(model.elements, def, resolved);
-      if (!boxes || !(boxes.length || resolved.featureBounds.length)) {
+      let poses = byType.get(def);
+      if (!poses) byType.set(def, poses = new Map<string, StationaryGeometry | null>());
+      const key = JSON.stringify(drawnShapeParams(def).map(name => {
+        const v = part.values[name];
+        return [typeof v, Object.is(v, -0) ? "-0" : String(v)];
+      }));
+      let pose = poses.get(key);
+      if (pose === undefined) {
+        const resolved = resolvePartModel(def.model, d => resolveDim(def, part.values, d));
+        const unloaded = resolved.issues.length ? null : unloadedBoxes(model.elements, def, resolved);
+        pose = unloaded && (unloaded.length || resolved.featureBounds.length)
+          ? { unloaded, local: featureBoxes(def.model, resolved) } : null;
+        poses.set(key, pose);
+      }
+      if (!pose) {
         for (const q of queries) q.obstacles.push({ id: part.id });
         continue;
       }
-      waiting = mountedGeometry(boxes, part.mount);
+      geometry = pose;
     }
     const base = partBaseMm(model, part);
     const copies = travelCopies(model, part);
@@ -128,12 +146,17 @@ export function collectTravelObstacles(model: ModelState, mover: PartInstance, q
     };
     // Mounted legacy extrusions can be represented by a box on their side.
     // Such an enclosure is never a contact witness.
-    const primitives = placedGeometry(type, part);
-    for (const p of primitives) consider(p, !def.model && !part.mount);
-    for (const p of waiting) consider(p, false);
+    if (geometry) {
+      // Both feature boxes and unloaded files' recorded bounds are enclosures only.
+      for (const p of mountedGeometry(geometry.local, part.mount)) consider(p, false);
+      for (const p of placedIntakePrimitives(type, part)) consider(p, false);
+      for (const p of mountedGeometry(geometry.unloaded, part.mount)) consider(p, false);
+    } else {
+      for (const p of placedGeometry(type, part)) consider(p, !part.mount);
+    }
     if (part.curbMm) {
       // The drawing kernel builds curbs from the type's unmounted footprint.
-      const b = localBounds(resolveGeometry(def, part.values));
+      const b = localBounds(geometry?.local ?? resolveGeometry(def, part.values));
       consider({
         kind: "box", center: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.min[2] - part.curbMm / 2],
         size: [b.max[0] - b.min[0], b.max[1] - b.min[1], part.curbMm]

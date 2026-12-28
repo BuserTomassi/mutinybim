@@ -60,6 +60,7 @@ import { isTyping } from "./walk-keys";
 import { WalkLoads, type LoadPage } from "./walk-load";
 import { WalkNear, type WalkUsable } from "./walk-near";
 import { WalkPaint } from "./walk-paint";
+import { metAt, type WalkMet } from "./walk-wrist";
 import type { SharedDriving, WalkSender } from "./walk-together";
 import { pieceBoxes } from "./walk-touch";
 
@@ -594,6 +595,8 @@ export class WalkPlay implements SharedDriving {
   private readonly direction = new THREE.Vector3();
   private sinceAim = Infinity;
   private prompt: WalkPrompt | null = null;
+  /** What they look at within reach, while there is nothing to use there. */
+  private met: WalkMet | null = null;
   private standable: ReadonlySet<string> | null = null;
   private readonly lastFoot = new THREE.Vector3(Infinity, Infinity, Infinity);
   private standingOn: string | null = null;
@@ -701,6 +704,11 @@ export class WalkPlay implements SharedDriving {
   /** What the walker would do by pressing the use key now. */
   current(): WalkPrompt | null {
     return this.prompt;
+  }
+
+  /** What the walker looks at within reach that is nothing to use. The same object until the next aim. */
+  looksAt(): WalkMet | null {
+    return this.met;
   }
 
   /** Use what the walker faces. Null when they face nothing they can use. */
@@ -1429,6 +1437,7 @@ export class WalkPlay implements SharedDriving {
     this.play = this.newPlay();
     this.inHand.clear();
     this.prompt = null;
+    this.met = null;
   }
 
   private movers(): THREE.Mesh[] {
@@ -1478,6 +1487,7 @@ export class WalkPlay implements SharedDriving {
 
   private aim(walker: GameWalkController, camera: THREE.Camera): void {
     this.sinceAim = 0;
+    this.met = null;
     const eye = camera.position;
     if (this.ride) {
       const { driven: { id, drive }, controls, contactStop } = this.ride;
@@ -1511,6 +1521,7 @@ export class WalkPlay implements SharedDriving {
     }
     if (!hit || id === null || !interaction) {
       this.prompt = null;
+      if (hit && id !== null) this.met = metAt(id, hit, eye);
       return;
     }
     const without = this.play.able(id, interaction) ? null : this.host.without?.(id);

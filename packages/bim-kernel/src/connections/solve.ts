@@ -1,3 +1,4 @@
+import { completeSum } from "../math/complete-sum";
 import { activeServiceRegistry, serviceById, serviceLabel, type ServiceRegistry } from "../services/registry";
 import type { ModelState } from "../types";
 import { networkForService, tradeAdapter } from "./model";
@@ -213,7 +214,8 @@ export function solveLoopNetwork(problem: NetworkSolveProblem, options?: Partial
     scale = Math.max(scale, Math.abs(d));
   }
   if (!Number.isFinite(net)) return { status: "invalid", message: `${label} network demand sum is not finite` };
-  if (Math.abs(net) > Math.max(opts.tolerance, scale * 1e-9)) return { status: "invalid", message: `${label} network draws ${net > 0 ? "more" : "less"} than it is supplied (out of balance by ${net}); every demand needs a source` };
+  const balanceTolerance = (draw: number) => Math.max(opts.tolerance, Math.abs(draw) * 1e-9);
+  if (Math.abs(net) > balanceTolerance(scale)) return { status: "invalid", message: `${label} network draws ${net > 0 ? "more" : "less"} than it is supplied (out of balance by ${net}); every demand needs a source` };
   if (problem.reference && (!demand.has(problem.reference.nodeId) || !Number.isFinite(problem.reference.potential))) {
     return { status: "invalid", message: `${label} network needs a reference node in the network with finite potential` };
   }
@@ -293,9 +295,25 @@ export function solveLoopNetwork(problem: NetworkSolveProblem, options?: Partial
 
   if (broke.numerical !== undefined) return { status: "invalid", message: `${label} network can't be solved: ${broke.numerical}` };
   const final = outcome.state;
-  // A last correction can leave an edge outside its drop rule's numerical domain,
-  // even when the correction itself met tolerance. Check each used loop edge once.
   if (outcome.status === "converged") {
+    // A large starting circulation can round away a small demand. Check the returned
+    // flows against each local demand so a large branch cannot mask a smaller one.
+    const balances = new Map<string, number[]>();
+    for (const [id, draw] of demand) balances.set(id, [draw]);
+    for (const edge of problem.edges) {
+      const flow = final.get(edge.id) ?? Number.NaN;
+      balances.get(edge.from)?.push(flow);
+      balances.get(edge.to)?.push(-flow);
+    }
+    for (const [id, terms] of balances) {
+      const imbalance = completeSum(terms);
+      if (imbalance === null || Math.abs(imbalance) > balanceTolerance(demand.get(id) ?? 0)) {
+        return { status: "invalid", message: `${label} network flows do not balance at node ${id}. Check the demands and starting flows.` };
+      }
+    }
+
+    // A last correction can leave an edge outside its drop rule's numerical domain,
+    // even when the correction itself met tolerance. Check each used loop edge once.
     const checked = new Set<LoopEdge>();
     for (const loop of loops) for (const { edge } of loop) {
       if (checked.has(edge)) continue;

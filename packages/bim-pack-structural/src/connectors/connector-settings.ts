@@ -40,6 +40,8 @@ const lb = z.number().finite().positive().max(1_000_000);
 const duration = z.number().finite().min(0.9).max(1.6);
 /** NDS Table N3, its footnote 1: a connection takes no factor over 1.0. */
 const timeEffect = z.number().finite().min(0.6).max(1);
+/** Specific gravity of wood, as NDS Table 12.3.3A gives it: 0.31 to 0.73. */
+const gravity = z.number().finite().min(0.3).max(0.8);
 const fastener = z.strictObject({ into: short, type: short, count: z.number().int().positive().max(400) });
 export type ConnectorFastener = z.infer<typeof fastener>;
 const range = z.tuple([z.number().finite().nonnegative().max(60), z.number().finite().positive().max(60)]);
@@ -49,10 +51,12 @@ const capacity = z.strictObject({
   duration: duration.optional(),
   /** The time effect factor an LRFD value is published at (NDS Table N3): 0.6 where it holds for every load. Left out for an ASD value. */
   timeEffect: timeEffect.optional(),
+  /** The least specific gravity of wood the value is published for. Left out where the source doesn't tell species apart. */
+  sg: gravity.optional(),
   /** Where this value differs from the product's own source. */
   source: source.optional(),
 });
-const product = z.strictObject({
+export const connectorProductSchema = z.strictObject({
   origin: z.enum(["manufacturer", "engineer"]),
   maker: short.optional(),
   model: short,
@@ -68,10 +72,16 @@ const product = z.strictObject({
   limits: z.strictObject({ skewDeg: z.number().finite().min(0).max(90).optional(), slopeDeg: z.number().finite().min(0).max(90).optional(), service: z.array(short).max(6).optional() }).optional(),
   /** How loads in two directions at once are combined, where the source gives a rule. */
   interaction: z.strictObject({ rule: z.literal("linear"), source }).optional(),
+  /** Conditions its source puts on the values that the model can't check, in the engineer's words. A connection says they are met. */
+  restrictions: z.array(source).max(6).optional(),
+  /** The page or table of its source. */
+  page: short.optional(),
   /** Drawn size, inches: along the carried member, across it, and high. */
   drawn: z.tuple([z.number().finite().positive().max(60), z.number().finite().positive().max(60), z.number().finite().positive().max(120)]).optional(),
+  /** The catalog record it was copied from (`adoptConnector`), and that record's digest then. */
+  from: z.strictObject({ catalog: z.string().trim().min(1).max(200), model: short, digest: z.string().max(16) }).optional(),
 });
-export type ConnectorProduct = z.infer<typeof product>;
+export type ConnectorProduct = z.infer<typeof connectorProductSchema>;
 
 const demand = z.strictObject({
   direction: z.enum(CONNECTOR_DIRECTIONS), lb, basis: z.enum(["asd", "lrfd"]), duration: duration.optional(), timeEffect: timeEffect.optional(), source,
@@ -81,8 +91,12 @@ const demand = z.strictObject({
 export type StatedDemand = z.infer<typeof demand>;
 const ident = z.string().trim().min(1).max(200);
 const at = z.union([
-  z.strictObject({ framing: ident, members: z.array(z.string().trim().min(1).max(200)).min(1).max(120), end: z.enum(["a", "b", "both", "top", "base"]) }),
+  z.strictObject({ framing: ident, members: z.array(z.string().trim().min(1).max(200)).min(1).max(120), end: z.enum(["a", "b", "both", "between", "top", "base"]) }),
   z.strictObject({ lateral: ident, chords: z.array(short).min(1).max(80) }),
+  /** Every stud line a roof uplift set pulls on, into the top or out of the base of these walls; jambs are the sides of openings, field the rest. */
+  z.strictObject({ uplift: ident, walls: z.array(ident).min(1).max(30), end: z.enum(["top", "base"]), where: z.enum(["jambs", "field"]).optional() }),
+  /** Trusses on their walls, where a roof uplift set reads their supplier's uplift. */
+  z.strictObject({ uplift: ident, trusses: z.union([z.literal("all"), z.array(ident).min(1).max(120)]) }),
 ]);
 export type ConnectionPlace = z.infer<typeof at>;
 const connection = z.strictObject({
@@ -96,6 +110,10 @@ const connection = z.strictObject({
   demands: z.array(demand).max(8).optional(),
   /** Where the connection ends on concrete: the anchorage's own stated capacity. It is not the connector's. */
   anchorage: z.strictObject({ basis: z.enum(["asd", "lrfd"]), up: lb.optional(), along: lb.optional(), source }).optional(),
+  /** The specific gravity of the wood it is fastened to, the lighter of the two members. */
+  sg: z.strictObject({ value: gravity, source }).optional(),
+  /** Who or what says that product's restrictions are met here. It answers for no other product. */
+  restrictionsMet: z.strictObject({ product: short, source }).optional(),
   /** What the product was chosen for (`connectorSetOf`'s digest). A change since makes the choice stale. */
   chosenFor: z.string().max(16).optional(),
 });
@@ -103,6 +121,7 @@ export type ConnectorConnection = z.infer<typeof connection>;
 const scope = z.strictObject({
   gravityTransfer: ident.optional(),
   lateralSystem: ident.optional(),
+  roofUplift: ident.optional(),
   /** The load duration factor of each load, NDS Table 2.3.2: it depends on which live load it is, so it is stated. */
   duration: z.strictObject({ floor_live: duration, roof_live: duration, snow: duration, lateral: duration, source }).optional(),
 });
@@ -132,16 +151,16 @@ const anchorageSetting = z.strictObject({
 export type AnchorageSetting = z.infer<typeof anchorageSetting>;
 
 const LIBRARY: JsonField<Record<string, ConnectorProduct>> = {
-  key: "struct.connector_library", max: 8000, label: "Connector library", property: "ConnectorLibrary", schema: z.record(short, product),
+  key: "struct.connector_library", max: 8000, label: "Connector library", property: "ConnectorLibrary", schema: z.record(short, connectorProductSchema),
   description: "JSON object of products, by the name connections use: { origin (manufacturer | engineer), maker?, model, source, revision?, use, basis (asd | lrfd), capacities: [{ direction (down | up | along | across), lb, duration? (ASD), timeEffect? (LRFD), source? }], fasteners: [{ into, type, count }], fits?, limits?, interaction?, drawn? }. Every value is typed from the product's own source; none is built in.",
 };
 const CONNECTIONS: JsonField<ConnectorConnection[]> = {
   key: "struct.connector_connections", max: 8000, label: "Connections", property: "Connections", schema: z.array(connection).max(60),
-  description: "JSON list: { id, product?, at: { framing, members, end } or { lateral, chords }, service?, fasteners?, demands?, anchorage?, chosenFor? }. The members are the framing sets' own keys (J5, G1), the chords a lateral system's (FA-W1-1:start).",
+  description: "JSON list: { id, product?, at: { framing, members, end } or { lateral, chords } or { uplift, walls, end (top | base), where? (jambs | field) } or { uplift, trusses (all, or ids) }, service?, fasteners?, demands?, anchorage?, sg?, restrictionsMet?, chosenFor? }. The members are the framing sets' own keys (J5, G1), the chords a lateral system's (FA-W1-1:start).",
 };
 const SCOPE: JsonField<ConnectorScope> = {
   key: "struct.connector_scope", max: 800, label: "What it connects", property: "Scope", schema: scope,
-  description: "JSON: { gravityTransfer?, lateralSystem?, duration?: { floor_live, roof_live, snow, lateral, source } }. The gravity load transfer and the lateral system its demands are read from, and the load duration factor of each load.",
+  description: "JSON: { gravityTransfer?, lateralSystem?, roofUplift?, duration?: { floor_live, roof_live, snow, lateral, source } }. The gravity load transfer, the lateral system and the roof uplift its demands are read from, and the load duration factor of each load.",
 };
 const MEMBER_SIDES: JsonField<MemberSideSetting[]> = {
   key: "struct.connector_member_sides", max: 8000, label: "Wood member at each connection", property: "MemberSides", schema: z.array(memberSide).max(60),
@@ -171,6 +190,17 @@ export function readConnectorSettings(el: BimElement): { readonly settings: Conn
   return { settings: { library: readJson(el, LIBRARY, problems) ?? {}, connections: readJson(el, CONNECTIONS, problems) ?? [], scope: readJson(el, SCOPE, problems) ?? {}, ...(memberSides ? { memberSides } : {}), ...(anchorages ? { anchorages } : {}) }, problems };
 }
 
+/** What is wrong with a product's own values, in words that follow its name; null when nothing is. A set's library and a catalog hold products to the same rules. */
+export function productProblem(p: Pick<ConnectorProduct, "basis" | "capacities">): string | null {
+  const some = (f: (c: ConnectorProduct["capacities"][number]) => boolean) => p.capacities.some(f);
+  if (p.basis === "asd" && some((c) => c.duration === undefined)) return "is ASD: state the load duration factor each capacity is published at";
+  if (p.basis === "asd" && some((c) => c.timeEffect !== undefined)) return "is ASD: a time effect factor belongs to LRFD values";
+  if (p.basis === "lrfd" && some((c) => c.duration !== undefined)) return "is LRFD: a load duration factor belongs to ASD values. State each capacity's timeEffect";
+  if (p.basis === "lrfd" && some((c) => c.timeEffect === undefined)) return "is LRFD: state the time effect factor each capacity is published at (NDS Table N3), as timeEffect";
+  const rows = p.capacities.map((c) => `${c.direction}|${c.duration ?? c.timeEffect ?? ""}|${c.sg ?? ""}`);
+  return new Set(rows).size === rows.length ? null : "states two capacities for the same direction and load duration";
+}
+
 /** The values to store, checked, or why not. */
 export function connectorSettingValues(s: ConnectorSettings): { readonly values: Readonly<Record<string, string | null>> } | { readonly refused: string } {
   const out: Record<string, string | null> = {};
@@ -178,12 +208,8 @@ export function connectorSettingValues(s: ConnectorSettings): { readonly values:
   if (refused) return { refused };
   for (const [name, p] of Object.entries(s.library)) {
     if (p.origin === "manufacturer" && (!p.maker || !p.revision)) return { refused: `product ${name} is a manufacturer's: state its maker and the revision or date of the source its values are from.` };
-    if (p.basis === "asd" && p.capacities.some((c) => c.duration === undefined)) return { refused: `product ${name} is ASD: state the load duration factor each capacity is published at.` };
-    if (p.basis === "asd" && p.capacities.some((c) => c.timeEffect !== undefined)) return { refused: `product ${name} is ASD: a time effect factor belongs to LRFD values.` };
-    if (p.basis === "lrfd" && p.capacities.some((c) => c.duration !== undefined)) return { refused: `product ${name} is LRFD: a load duration factor belongs to ASD values. State each capacity's timeEffect.` };
-    if (p.basis === "lrfd" && p.capacities.some((c) => c.timeEffect === undefined)) return { refused: `product ${name} is LRFD: state the time effect factor each capacity is published at (NDS Table N3), as timeEffect.` };
-    const rows = p.capacities.map((c) => `${c.direction}|${c.duration ?? c.timeEffect ?? ""}`);
-    if (new Set(rows).size !== rows.length) return { refused: `product ${name} states two capacities for the same direction and load duration.` };
+    const twice = productProblem(p);
+    if (twice) return { refused: `product ${name} ${twice}.` };
   }
   const seen = new Set<string>();
   for (const c of s.connections) {

@@ -4,7 +4,7 @@
  * Changing a placed part's type keeps the part: its place, its mark and its
  * feeder. The new type supplies the parameters and the single-line symbol.
  */
-import { commandSchema, withUpgradePolicy, applyChangeset, builtinPartTypes, canonicalJson, executeCommand, partTypeDefinitionSchema, planCommit, type BimElement, type Changeset, type Command, type CommandRequest, type LibraryEntry, type ModelState, type PartTypeDefinition } from "../src";
+import { partTypeProtocolFeatures, commandSchema, withUpgradePolicy, applyChangeset, builtinPartTypes, canonicalJson, executeCommand, partTypeDefinitionSchema, planCommit, type BimElement, type Changeset, type Command, type CommandRequest, type LibraryEntry, type ModelState, type PartTypeDefinition } from "../src";
 import { convertRevitType } from "../src/library/revit-convert";
 import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { electricalDiagramGraph } from "@permitzip/bim-pack-electrical";
@@ -326,6 +326,22 @@ describe("connector capacity across type changes and import", () => {
     expect(t.kind === "part_type" && t.definition.connectors.length).toBe(96);
     expect(m.el("feed-p2")).toMatchObject({ members: [{ elementId: "p2", connector: "feeder" }] });
     expect(commandSchema.safeParse(cabinet(97)).success).toBe(false);
+  });
+
+  it("keeps legacy IFC boxes readable and negotiates measured IFC types before saving", () => {
+    const m = connectedPanel();
+    const feature = "parts:ifc_measured_geometry_1";
+    const edit = (boundingBoxGeometry: boolean, reads: boolean) => {
+      const definition: PartTypeDefinition = { ...PANEL.definition,
+        source: { kind: "ifc", typeName: "Measured", entity: "IfcElectricDistributionBoard", boundingBoxGeometry } };
+      expect(partTypeProtocolFeatures(definition).includes(feature)).toBe(!boundingBoxGeometry);
+      return withUpgradePolicy((f) => f !== feature || reads, () => planCommit(m.head, [], request(m.head.revision,
+        { type: "set_part_type", partIds: ["p2"], typeId: "from-ifc", partType: definition }), NOW));
+    };
+    expect(edit(true, false).ok).toBe(true);
+    const blocked = edit(false, false);
+    expect(blocked.ok ? "" : blocked.error.message).toContain("measured IFC");
+    expect(edit(false, true).ok).toBe(true);
   });
 
   it("retains the 24-port write limit on older connections", () => {

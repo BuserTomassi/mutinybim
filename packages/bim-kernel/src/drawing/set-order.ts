@@ -66,7 +66,7 @@ export function sheetPageOrder(sheet: Pick<Ordered, "fields" | "props">): number
 }
 
 /**
- * The one order sheets are listed in, wherever a person sees a list of sheets: discipline designator in binding order
+ * The one order sheets are listed in, unless a person sorts the sheet browser another way: discipline designator in binding order
  * (G, C, S, A, ... unknown prefixes last, then alphabetically), then the number's digit runs by value (S-001, S-9, S-10,
  * S-100, S-101, S-101A, S-102), then the number as typed so `S-1` and `S-001` keep a fixed order, then the id so equal
  * numbers (an imported duplicate) never swap between renders. A sheet with no number sorts after every numbered one.
@@ -96,7 +96,7 @@ export function compareSheetReportOrder(a: ReportSheet, b: ReportSheet): number 
   return (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || compareSheetNumbers(a, b);
 }
 
-/** Sheets in page order, then natural number order (a new array). The printer, the sheet browser and every sheet picker share it, so a person's sheet list is the page order. */
+/** Sheets in page order, then natural number order (a new array). The printer, Previous / Next, every sheet picker and the sheet browser's Print order share it. */
 export function sheetsByNumber<T extends Ordered>(sheets: readonly T[]): T[] {
   return [...sheets].sort(compareSheetNumbers);
 }

@@ -141,3 +141,15 @@ export function houseCommand(model: ModelState, items: readonly HouseFramingItem
   const parsed = commandSchema.safeParse({ type: 'batch_edits', label: 'Set up house framing', expectedHeadRevision: model.revision, commands })
   return parsed.success ? parsed.data : { refused: `The edit could not be built: ${parsed.error.issues.slice(0, 2).map((i) => i.message).join('; ')}` }
 }
+
+/** Build a fresh, single edit from a previously stated setup. Items needing
+ * manual decisions or carrying warnings are left for the proposal dialog. */
+export function quickHouseCommand(model: ModelState, draft: HouseDraft): { readonly command: Command; readonly count: number; readonly skipped: number } | { readonly refused: string } {
+  const spec = houseSpecOf(model, draft)
+  if ('refused' in spec) return spec
+  const items = proposeHouse(model, spec)
+  const ready = items.filter((i) => i.action === 'frame' && !i.findings.some((f) => f.severity !== 'info'))
+  if (!ready.length) return { refused: 'No unframed items are ready without warnings. Open house framing to review the proposal.' }
+  const command = houseCommand(model, ready, new Set(ready.map((i) => i.key)))
+  return 'refused' in command ? command : { command, count: ready.length, skipped: items.filter((i) => i.action !== 'keep' && i.action !== 'leave').length - ready.length }
+}

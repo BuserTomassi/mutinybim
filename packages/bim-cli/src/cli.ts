@@ -515,7 +515,7 @@ async function cmdExport(io: MutinyIo, p: Parsed, out: Out, remote?: ModelState)
   if (!target) throw new UsageError("Give --out <file.ifc>.");
   const { exportIfc, exportIfc4Architecture, Ifc4ArchitectureRefusal, IFC4_ARCHITECTURE_SCHEMA, IFC_SCHEMA } = await import("@permitzip/bim-ifc");
   const schema = p.named.get("schema")?.toUpperCase() ?? IFC_SCHEMA;
-  if (schema !== IFC_SCHEMA && schema !== IFC4_ARCHITECTURE_SCHEMA) throw new UsageError("--schema takes IFC4X3_ADD2 or IFC4 (bounded walls and hosted openings).");
+  if (schema !== IFC_SCHEMA && schema !== IFC4_ARCHITECTURE_SCHEMA) throw new UsageError("--schema takes IFC4X3_ADD2 or IFC4 (bounded architecture, services and site).");
   const model = remote ?? await readModel(io, file);
   if (!remote && file && (resolve(file) === resolve(target) || await io.sameFile?.(file, target))) {
     throw new Refusal("The IFC output would replace the input model. Choose another filename.");
@@ -528,7 +528,7 @@ async function cmdExport(io: MutinyIo, p: Parsed, out: Out, remote?: ModelState)
     result = writeIfc({ model, project: { id: model.modelId, name: p.named.get("name") ?? model.modelId }, timeStamp: p.named.get("time") ?? (io.now ? io.now() : new Date().toISOString()), fileName });
   } catch (error) {
     if (!(error instanceof Ifc4ArchitectureRefusal)) throw error;
-    throw new Refusal(remote ? "The snapshot does not fit the bounded IFC4 profile. No file was written. Use IFC4X3_ADD2 for the full model." : error.message);
+    throw new Refusal(remote ? `The snapshot does not fit the bounded IFC4 profile. No file was written. ${error.next}` : error.message);
   }
   await io.writeFile(target, result.bytes);
   const c = result.report.counts;

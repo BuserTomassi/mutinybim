@@ -46,6 +46,19 @@ async function syncPath(file: string, mode: "r" | "r+"): Promise<void> {
   }
 }
 
+/** A dead worker releases this SQLite lock. Every worker uses the same inode once the ID has been reserved. */
+function lockCreation(file: string): DatabaseSync | null {
+  const guard = new DatabaseSync(file);
+  try {
+    guard.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+    return guard;
+  } catch (err) {
+    guard.close();
+    if (typeof err === "object" && err !== null && "errcode" in err && err.errcode === 5) return null;
+    throw err;
+  }
+}
+
 /** The hosted app has one model volume, including when its accounts live in Postgres. */
 export class ModelCreator {
   private readonly work: string;
@@ -106,14 +119,37 @@ export class ModelCreator {
       if (hash(initial) !== prior.starter_hash) return "conflict";
       return this.resume(prior, initial);
     }
+    await mkdir(this.work, { recursive: true });
     for (let attempt = 0; attempt < 3; attempt++) {
       const id = "m-" + randomBytes(10).toString("hex");
       const initial = canonicalJson(build(id));
-      const result = await this.db.reserveCreation({ owner_id: owner, creation_key: key, model_id: id,
-        name, starter, starter_hash: hash(initial), state: "reserved" }, limit);
-      if (result === "id_used") continue;
-      if (typeof result === "string") return result;
-      return this.resume(result, result.model_id === id ? initial : undefined);
+      // A reader can see a committed reservation before reserveCreation returns.
+      // Hold the guard first so recovery cannot abandon a copy that has not reached its stage yet.
+      const file = path.join(this.work, id + ".lock");
+      try {
+        await (await open(file, "wx", 0o600)).close();
+      } catch (err) {
+        if (hasCode(err, "EEXIST")) continue;
+        throw err;
+      }
+      const guard = lockCreation(file);
+      if (!guard) continue;
+      let unused = false;
+      try {
+        const result = await this.db.reserveCreation({ owner_id: owner, creation_key: key, model_id: id,
+          name, starter, starter_hash: hash(initial), state: "reserved" }, limit);
+        if (result === "id_used") continue;
+        // Only remove a privately created guard after definite refusal or another ID winning.
+        // An ambiguous database failure must leave its guard in place for recovery.
+        if (typeof result === "string" || result.model_id !== id) {
+          unused = true;
+          return typeof result === "string" ? result : this.resume(result);
+        }
+        return await this.resume(result, initial, false, guard);
+      } finally {
+        guard.close();
+        if (unused) await unlink(file);
+      }
     }
     throw new Error("Could not allocate a unique model ID");
   }
@@ -133,25 +169,20 @@ export class ModelCreator {
     return row ? this.resume(row, undefined, true) : null;
   }
 
-  private async resume(row: ModelCreation, initial?: string, cancel = false): Promise<ModelCreation | "busy"> {
+  private async resume(row: ModelCreation, initial?: string, cancel = false, held?: DatabaseSync): Promise<ModelCreation | "busy"> {
     if (!/^m-[a-f0-9]{20}$/.test(row.model_id)) throw new Error("Invalid reserved model ID");
     const stage = path.join(this.work, row.model_id + ".stage");
     let receipt = row.state === "reserved" ? undefined : row;
     let guard: DatabaseSync | undefined;
     try {
       if (receipt && !(await fileStat(stage))) return receipt;
-      await mkdir(this.work, { recursive: true });
-      // A dead worker releases this SQLite write lock. Keep the inode so a
-      // second worker cannot accidentally lock a different file for this ID.
-      guard = new DatabaseSync(path.join(this.work, row.model_id + ".lock"));
-      try {
-        guard.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
-      } catch (err) {
-        if (typeof err === "object" && err !== null && "errcode" in err && err.errcode === 5) {
+      if (!held) {
+        await mkdir(this.work, { recursive: true });
+        guard = lockCreation(path.join(this.work, row.model_id + ".lock")) ?? undefined;
+        if (!guard) {
           const latest = receipt ?? await this.db.creationByKey(row.owner_id, row.creation_key);
           return latest && latest.state !== "reserved" ? latest : "busy";
         }
-        throw err;
       }
       if (!receipt) {
         const current = await this.db.creationByKey(row.owner_id, row.creation_key);

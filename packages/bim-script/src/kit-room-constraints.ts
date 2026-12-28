@@ -131,18 +131,19 @@ function lengthMm(m: Measure | undefined, what: string): number {
 
 const live = (el: BimElement | undefined): el is BimElement => !!el && !("deleted" in el && el.deleted === true);
 
-function spaceIdOf(model: ModelState, ref: unknown): string {
-  if (typeof ref !== "string" || ref.trim() === "") throw new ScriptRunError(`${HELPER} needs a space: its id or number.`);
+/** A space from its id or number. `helper` is the kit function named in a refusal. */
+export function spaceIdOf(model: ModelState, ref: unknown, helper = HELPER): string {
+  if (typeof ref !== "string" || ref.trim() === "") throw new ScriptRunError(`${helper} needs a space: its id or number.`);
   const direct: BimElement | undefined = model.elements[ref];
   if (direct?.kind === "space") {
     if (live(direct)) return ref;
-    throw new ScriptRunError(`${HELPER}: space "${ref}" was deleted.`);
+    throw new ScriptRunError(`${helper}: space "${ref}" was deleted.`);
   }
   const want = ref.trim().toLowerCase();
   const hits = Object.values(model.elements).filter((el) => live(el) && el.kind === "space" && typeof el.number === "string" && el.number.trim().toLowerCase() === want);
   const [only] = hits;
   if (only && hits.length === 1) return only.id;
-  throw new ScriptRunError(hits.length > 1 ? `${HELPER}: ${hits.length} spaces are numbered "${ref}". Give the space's id.` : `${HELPER}: no space "${ref}" in the model. Give a space's id or number.`);
+  throw new ScriptRunError(hits.length > 1 ? `${helper}: ${hits.length} spaces are numbered "${ref}". Give the space's id.` : `${helper}: no space "${ref}" in the model. Give a space's id or number.`);
 }
 
 /**

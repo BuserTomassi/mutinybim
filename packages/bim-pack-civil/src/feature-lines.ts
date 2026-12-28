@@ -7,8 +7,11 @@ import {
   isLiveElement,
   recordsOfKinds,
   refuse,
+  segmentsCross,
+  surfaceProfileAlong,
   TrackedReader,
   type BimElement,
+  type StoredAddOnElement,
   type ElementId,
   type ElementKindItem,
   type ExecuteResult,
@@ -110,6 +113,13 @@ export interface FeatureLine {
   readonly stageId?: string;
 }
 
+/** As stored. A line without `closed` is open. */
+type StoredFeatureLine = StoredAddOnElement<Omit<FeatureLine, "closed"> & { readonly kind: typeof FEATURE_LINE_KIND; readonly closed?: boolean; readonly levelId?: string }>;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes { "civil.feature_line": StoredFeatureLine }
+}
+
 export interface ResolvedFeatureLinePoint {
   readonly index: number;
   readonly xMm: number;
@@ -158,7 +168,7 @@ export interface DaylightProjectionOptions {
   readonly side: "left" | "right";
   /** Maximum horizontal search distance along each ray in mm (default 60,000 mm). */
   readonly maxDistanceMm?: number;
-  /** Marching step along each projection ray in mm (default 500 mm). */
+  /** @deprecated Retained for callers. Rays now use every terrain face, independent of probe spacing. */
   readonly stepMm?: number;
   /** Optional station sampling interval along long segments in mm. */
   readonly stationSpacingMm?: number;
@@ -325,8 +335,8 @@ export function featureLineRecord(
   id: ElementId,
   line: FeatureLine,
   level?: { readonly levelId: string; readonly levelName: string },
-): BimElement {
-  const record = {
+): StoredFeatureLine {
+  const record: StoredFeatureLine = {
     id,
     kind: FEATURE_LINE_KIND,
     version: 0,
@@ -353,7 +363,7 @@ export function featureLineRecord(
     ...(line.targetSurfaceId !== undefined ? { targetSurfaceId: line.targetSurfaceId } : {}),
     ...(line.stageId !== undefined ? { stageId: line.stageId } : {}),
   };
-  return record as unknown as BimElement;
+  return record;
 }
 
 /** Read all `civil.feature_line` records in a model, reporting malformed records instead of silently skipping them. */
@@ -619,6 +629,27 @@ interface SampledSourcePoint {
   readonly yMm: number;
   readonly elevationMm: number;
   readonly normal: Vec2;
+  /** Plan distance along `normal` for each 1 of distance square to the edge. Above 1 only where two slopes meet in a valley. */
+  readonly stretch: number;
+  readonly at: "between" | "corner" | "valley";
+}
+
+/** Rays round an outside corner are at most this far apart. */
+const CORNER_STEP_RAD = Math.PI / 4;
+
+/**
+ * The directions slopes run from one vertex. Outside a corner they fan from one leg's square direction to the other's,
+ * so the slope is as asked all the way round. Inside one, the two legs' slopes meet in a single valley, which falls
+ * more gently than either because it runs further for the same drop.
+ */
+function cornerRays(prev: Vec2 | null, next: Vec2 | null, side: "left" | "right"): readonly { readonly normal: Vec2; readonly stretch: number; readonly at: "corner" | "valley" }[] {
+  const only = next ?? prev;
+  if (!prev || !next) return only ? [{ normal: only, stretch: 1, at: "corner" }] : [];
+  const turn = Math.atan2(prev.x * next.y - prev.y * next.x, prev.x * next.x + prev.y * next.y);
+  const turned = (angle: number): Vec2 => ({ x: prev.x * Math.cos(angle) - prev.y * Math.sin(angle), y: prev.x * Math.sin(angle) + prev.y * Math.cos(angle) });
+  if (side === "left" ? turn > 1e-6 : turn < -1e-6) return [{ normal: turned(turn / 2), stretch: 1 / Math.max(0.05, Math.cos(turn / 2)), at: "valley" }];
+  const steps = Math.ceil((Math.abs(turn) - 1e-6) / CORNER_STEP_RAD);
+  return Array.from({ length: Math.max(0, steps) + 1 }, (_, k) => ({ normal: turned(steps > 0 ? (turn * k) / steps : 0), stretch: 1, at: "corner" as const }));
 }
 
 function sampleSourceLineForDaylight(
@@ -627,56 +658,43 @@ function sampleSourceLineForDaylight(
   side: "left" | "right",
   stationSpacingMm: number | undefined,
 ): SampledSourcePoint[] {
-  const pts2d: Vec2[] = resolved.map((p) => ({ x: p.xMm, y: p.yMm }));
+  const n = resolved.length;
+  // A repeated point makes a leg with no direction. The leg beside it decides.
+  const legNormal = (i: number): Vec2 | null => {
+    const a = resolved[i], b = resolved[i + 1] ?? (closed ? resolved[0] : undefined);
+    return a && b ? segmentNormal({ x: a.xMm, y: a.yMm }, { x: b.xMm, y: b.yMm }, side) : null;
+  };
   const out: SampledSourcePoint[] = [];
-
   for (const [i, a] of resolved.entries()) {
-    const b = resolved[i + 1] ?? (closed ? resolved[0] : undefined);
-    if (!b) break;
-    const vNorm = vertexOffsetVector(pts2d, a, closed, side, 2.5);
-    const vNormLen = Math.hypot(vNorm.x, vNorm.y);
-    const unitVNorm: Vec2 = vNormLen > 1e-9 ? { x: vNorm.x / vNormLen, y: vNorm.y / vNormLen } : { x: 1, y: 0 };
-    out.push({
-      stationMm: a.stationMm,
-      xMm: a.xMm,
-      yMm: a.yMm,
-      elevationMm: a.elevationMm,
-      normal: unitVNorm,
-    });
+    const prev = i > 0 ? legNormal(i - 1) : closed ? legNormal(n - 1) : null;
+    const next = legNormal(i);
+    const point = { stationMm: a.stationMm, xMm: a.xMm, yMm: a.yMm, elevationMm: a.elevationMm };
+    for (const ray of cornerRays(prev, next, side)) out.push({ ...point, ...ray });
 
-    if (stationSpacingMm !== undefined && stationSpacingMm > 1) {
-      const segLen = Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm);
-      const sNorm = segmentNormal({ x: a.xMm, y: a.yMm }, { x: b.xMm, y: b.yMm }, side);
-      if (sNorm && segLen > stationSpacingMm * 1.25) {
-        const steps = Math.floor(segLen / stationSpacingMm);
-        for (let k = 1; k < steps; k++) {
-          const t = k / steps;
-          out.push({
-            stationMm: a.stationMm + t * segLen,
-            xMm: a.xMm + t * (b.xMm - a.xMm),
-            yMm: a.yMm + t * (b.yMm - a.yMm),
-            elevationMm: a.elevationMm + t * (b.elevationMm - a.elevationMm),
-            normal: sNorm,
-          });
-        }
-      }
+    const b = resolved[i + 1] ?? (closed ? resolved[0] : undefined);
+    if (!b || !next || stationSpacingMm === undefined || stationSpacingMm <= 1) continue;
+    const segLen = Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm);
+    if (segLen <= stationSpacingMm * 1.25) continue;
+    const steps = Math.ceil(segLen / stationSpacingMm - 0.25);
+    for (let k = 1; k < steps; k++) {
+      const t = k / steps;
+      out.push({
+        stationMm: a.stationMm + t * segLen,
+        xMm: a.xMm + t * (b.xMm - a.xMm),
+        yMm: a.yMm + t * (b.yMm - a.yMm),
+        elevationMm: a.elevationMm + t * (b.elevationMm - a.elevationMm),
+        normal: next, stretch: 1, at: "between",
+      });
     }
   }
-
-  const last = resolved.at(-1);
-  if (!closed && last) {
-    const vNorm = vertexOffsetVector(pts2d, last, false, side, 2.5);
-    const vNormLen = Math.hypot(vNorm.x, vNorm.y);
-    const unitVNorm: Vec2 = vNormLen > 1e-9 ? { x: vNorm.x / vNormLen, y: vNorm.y / vNormLen } : { x: 1, y: 0 };
-    out.push({
-      stationMm: last.stationMm,
-      xMm: last.xMm,
-      yMm: last.yMm,
-      elevationMm: last.elevationMm,
-      normal: unitVNorm,
-    });
-  }
   return out;
+}
+
+/** Leaves out slopes that run past a valley: the other leg's slope is already there. */
+function trimmedAtValleys(tieIns: readonly DaylightTieInPoint[], samples: readonly SampledSourcePoint[]): DaylightTieInPoint[] {
+  const ends = (t: DaylightTieInPoint): readonly [Vec2, Vec2] => [{ x: t.sourceXMm, y: t.sourceYMm }, { x: t.xMm, y: t.yMm }];
+  const valleys = tieIns.filter((t, i) => samples[i]?.at === "valley" && t.intersected).map(ends);
+  return tieIns.filter((t, i) => samples[i]?.at !== "between" || !t.intersected || !valleys.some(([a, b]) => segmentsCross(...ends(t), a, b)));
 }
 
 /**
@@ -710,7 +728,6 @@ export function projectDaylightToSurface(
   const cutHToV = Math.max(1e-3, options.cutSlopeHToV);
   const fillHToV = Math.max(1e-3, options.fillSlopeHToV);
   const maxDist = Math.max(1, options.maxDistanceMm ?? 60_000);
-  const stepMm = Math.max(10, Math.min(maxDist, options.stepMm ?? 500));
 
   const resolved = resolveFeatureLinePoints(line, elements);
   const samples = sampleSourceLineForDaylight(resolved, line.closed, options.side, options.stationSpacingMm);
@@ -755,60 +772,30 @@ export function projectDaylightToSurface(
 
     const mode: "cut" | "fill" = diff0 < 0 ? "cut" : "fill";
     const slopeRate = mode === "cut" ? 1 / cutHToV : -1 / fillHToV;
-    const gradedZ = (d: number): number => s.elevationMm + d * slopeRate;
+    const gradedZ = (d: number): number => s.elevationMm + (d / s.stretch) * slopeRate;
+    // The valley bisector changes the grade, not the horizontal search radius.
+    const reach = maxDist;
 
-    let prevD = 0;
-    let prevDiff = diff0;
+    // Intersect each continuous face analytically, in travel order. A coarse
+    // probe misses short faces, skips narrow ridges and can bridge terrain gaps.
+    const profile = surfaceProfileAlong([evaluator], { x: s.xMm, y: s.yMm }, {
+      x: s.xMm + s.normal.x * reach, y: s.yMm + s.normal.y * reach,
+    });
     let lastValidD = 0;
     let lastValidZ = eg0;
     let found: { readonly d: number; readonly z: number } | null = null;
-
-    for (let d = stepMm; d <= maxDist + 1e-6; d += stepMm) {
-      const clampedD = Math.min(d, maxDist);
-      const px = s.xMm + s.normal.x * clampedD;
-      const py = s.yMm + s.normal.y * clampedD;
-      const eg = evaluator.elevationAt(px, py);
-      if (eg === null) break;
-      const gZ = gradedZ(clampedD);
-      const currDiff = gZ - eg;
-      lastValidD = clampedD;
-      lastValidZ = gZ;
-
-      if (Math.abs(currDiff) <= 1e-4) {
-        found = { d: clampedD, z: eg };
+    for (const piece of profile ?? []) {
+      if (piece.conflicting || piece.fromMm > lastValidD + 1e-4) break;
+      const start = gradedZ(piece.fromMm) - piece.fromElevationMm;
+      const end = gradedZ(piece.toMm) - piece.toElevationMm;
+      if (Math.abs(start) <= 1e-4 || Math.abs(end) <= 1e-4 || start * end < 0) {
+        const fraction = Math.abs(start) <= 1e-4 ? 0 : Math.abs(end) <= 1e-4 ? 1 : start / (start - end);
+        const d = piece.fromMm + fraction * (piece.toMm - piece.fromMm);
+        found = { d, z: gradedZ(d) };
         break;
       }
-      if ((prevDiff < 0 && currDiff > 0) || (prevDiff > 0 && currDiff < 0)) {
-        // Bisect between prevD and clampedD for exact tie-in intersection.
-        let lo = prevD;
-        let hi = clampedD;
-        let loDiff = prevDiff;
-        for (let iter = 0; iter < 24; iter++) {
-          const mid = (lo + hi) * 0.5;
-          const mx = s.xMm + s.normal.x * mid;
-          const my = s.yMm + s.normal.y * mid;
-          const mEg = evaluator.elevationAt(mx, my);
-          if (mEg === null) {
-            hi = mid;
-            continue;
-          }
-          const mDiff = gradedZ(mid) - mEg;
-          if ((loDiff < 0 && mDiff <= 0) || (loDiff > 0 && mDiff >= 0)) {
-            lo = mid;
-            loDiff = mDiff;
-          } else {
-            hi = mid;
-          }
-        }
-        const bestD = (lo + hi) * 0.5;
-        const bestZ = gradedZ(bestD);
-        found = { d: bestD, z: bestZ };
-        break;
-      }
-
-      prevD = clampedD;
-      prevDiff = currDiff;
-      if (clampedD >= maxDist) break;
+      lastValidD = piece.toMm;
+      lastValidZ = gradedZ(lastValidD);
     }
 
     if (found) {
@@ -843,7 +830,8 @@ export function projectDaylightToSurface(
     }
   }
 
-  const daylightVertices: FeatureLineVertex[] = tieIns.map((t) => ({
+  const kept = trimmedAtValleys(tieIns, samples);
+  const daylightVertices: FeatureLineVertex[] = kept.map((t) => ({
     xMm: t.xMm,
     yMm: t.yMm,
     elevationMm: t.elevationMm,
@@ -863,8 +851,8 @@ export function projectDaylightToSurface(
 
   return {
     daylightLine,
-    tieIns,
-    allIntersected: tieIns.length > 0 && tieIns.every((t) => t.intersected),
+    tieIns: kept,
+    allIntersected: kept.length > 0 && kept.every((t) => t.intersected),
     issues,
   };
 }
@@ -1042,6 +1030,10 @@ export const createFeatureLineCommandSchema = z
   });
 
 export type CreateFeatureLineCommand = z.output<typeof createFeatureLineCommandSchema>;
+
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes { [CREATE_FEATURE_LINE]: CreateFeatureLineCommand }
+}
 
 function slugifyId(name: string): string {
   const slug = name

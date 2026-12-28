@@ -1,6 +1,7 @@
 import { documentIndex } from "../commands/views";
 import { effectiveCrop } from "../crop";
-import { automaticSpaceLabelsShown, planPrintedText, spaceLabelAnchorInView, spaceLabelLines, view3dShownElements, viewCropAndWindow, visibleViewLevelElements } from "../drawing/views";
+import { automaticSpaceLabelsShown, graphicsForPlan, planPrintedText, spaceLabelAnchorInView, spaceLabelLines, view3dShownElements, viewCropAndWindow, visibleViewLevelElements } from "../drawing/views";
+import { planKeyOf } from "../drawing/plan-graphics";
 import { viewRotationDeg } from "../drawing/north";
 import { viewModelLevel } from "../levels";
 import { siteOf } from "../site";
@@ -83,7 +84,7 @@ export interface AutoTagOptions {
 }
 
 /** Why a skipped element was left out, for a caller that sorts them: it has no mark to print, or its piece already carries a tag (`dedupeBy`). Absent: every other reason. */
-export type AutoTagSkipCode = "no_mark" | "same_piece";
+export type AutoTagSkipCode = "no_mark" | "same_piece" | "plan_key";
 
 const isSizeTemplate = (t: TagTemplate) => t === "duct_size" || t === "duct_size_insulation" || t === "pipe_size" || t === "pipe_size_insulation";
 
@@ -628,10 +629,16 @@ export function planAutoTags(model: ModelState, viewId: string, opts: AutoTagOpt
     placedCount += 1;
     if (s.pieceKey && !pieces.has(s.pieceKey)) pieces.set(s.pieceKey, s.c.el.id);
   };
+  const planContext = isPlan ? graphicsForPlan(model, view, scale, view.props?.detailLevel ?? "medium", viewModelLevel(model, view.props?.level, view.props?.levelElevationMm)?.id) : null;
   for (const [order, c] of candidates.entries()) {
     if (opts.limit !== undefined && placedCount >= opts.limit) break;
     if ((opts.skipTagged ?? true) && tagged.has(c.el.id)) {
       alreadyTagged += 1;
+      continue;
+    }
+    // A record whose class prints its own key on plans is labeled once, by the plan. A style asked for by name still tags it.
+    if (planContext && !opts.styleId && !opts.specFor && planKeyOf(c.el, planContext) !== null) {
+      skipped.push({ order, elementId: c.el.id, reason: "the plan prints its key already; a tag would label it twice", code: "plan_key" });
       continue;
     }
     if (c.seg && Math.hypot(c.seg.b.x - c.seg.a.x, c.seg.b.y - c.seg.a.y) < minRun) {

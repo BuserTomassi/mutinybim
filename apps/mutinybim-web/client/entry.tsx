@@ -15,6 +15,7 @@ import { hostedReferences } from './ifc-references'
 import { modelPictures } from './model-pictures'
 import { modelMeshFiles, noLinkedModels, walkPeople } from './mesh-files'
 import { uploadFile } from './upload'
+import { withoutUnsavedRecords } from './local-ports'
 import { meetingRelay } from './meeting-relay'
 import type { EditorDataHost } from '@permitzip/bim-editor-host'
 import { EditorHostProvider } from '@permitzip/bim-editor/host'
@@ -36,6 +37,7 @@ import { assistantConnected } from './assistant-connected'
 import { hostedPullRequests, hostedResponsibilities } from './merges'
 import { hostedGuestLink } from './guest-links'
 import { Reviews, type ActiveCopy, type ReviewComparisonSession } from './Reviews'
+import { hostedReviewPreferences } from './review-preferences'
 
 interface PageData {
   readonly modelId: string
@@ -133,7 +135,7 @@ const uploadPorts: Partial<EditorDataHost> = data.uploads ? {
     },
   },
 } : {}
-const localHost = { ...editor, data: { ...editor.data, ...uploadPorts } }
+const localHost = { ...editor, data: { ...withoutUnsavedRecords(editor.data), ...uploadPorts } }
 const approvals = new Approvals()
 const host = {
   ...localHost,
@@ -148,7 +150,10 @@ const host = {
     ...(!data.mergeReviews ? {} : { pullRequests: hostedPullRequests(data.modelId, data.userId) }),
   },
   shell: createLocalShellHost({ connectAgentHref: '/connect' }),
-  capabilities: { ...localHost.capabilities, hostName: 'MutinyBIM' },
+  preferences: hostedReviewPreferences(localHost.preferences, {
+    providerId: localHost.identity.provider?.id ?? 'host', userId: data.userId, modelId: data.modelId,
+  }),
+  capabilities: { ...localHost.capabilities, hostName: 'MutinyBIM', reviewerProgress: 'account' as const, accountReviewModelId: data.modelId },
 }
 
 /** The theme choice is kept in the account, so the model list and the editor agree. */

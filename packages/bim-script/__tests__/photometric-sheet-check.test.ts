@@ -8,9 +8,11 @@
  */
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import {
-  DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, KINDS_ADDON_SHAPES_FEATURE, builtinFormTemplate, builtinPartType, executeCommand, withUpgradePolicy,
+  DEFAULT_SETTINGS, ELEMENTS_CORE_FEATURE, ELEMENTS_CREATE_FEATURE, KINDS_ADDON_SHAPES_FEATURE, builtinFormTemplate, builtinPartType, executeCommand, gatedRecordFeatures, withUpgradePolicy,
   type Command, type ModelState, type Revision,
 } from "@permitzip/bim-kernel";
+import { PROTOCOL_FEATURES } from "@permitzip/bim-sync";
+import lightingSheetCheck from "../examples/lighting-sheet-check";
 import { checks, defineScript, runScript, sliceModel } from "../src";
 
 installFirstPartyAddOns();
@@ -42,12 +44,12 @@ function lightingSheetWithoutSummary(): ModelState {
   }, initial));
 }
 
-function check(reads: Record<string, unknown>, areaOnly = false) {
+function check(reads: Record<string, unknown>, areaOnly = false, model = lightingSheetWithoutSummary()) {
   const script = defineScript({
     kind: "layout", reads: reads as never, parameters: {},
     run(ctx) { ctx.report("findings", checks.clashes(ctx, { onlyRules: [RULE] }).map((f) => f.message)); },
   });
-  const slice = sliceModel(lightingSheetWithoutSummary(), script.manifest.reads, [], FEATURES, {}, areaOnly ? { areaOnly: true } : {});
+  const slice = sliceModel(model, script.manifest.reads, [], FEATURES, {}, areaOnly ? { areaOnly: true } : {});
   return runScript(script, { slice, values: {}, scriptHash: "sha256:photometric-sheet" });
 }
 
@@ -66,4 +68,25 @@ it("does not take a complete read of one level or zone for the whole model", asy
   expect(report("findings")).toEqual([]);
   // Listed as not run, with the reason, so an empty list is not read as a pass.
   expect(report("Rules that did not run")).toEqual([expect.objectContaining({ rule: RULE, reason: expect.stringContaining("needs the whole model") })]);
+});
+
+it("checks E-900 before and after placing the summary while E-801 still needs its own", async () => {
+  let model = lightingSheetWithoutSummary();
+  const features = [...new Set([...Object.values(PROTOCOL_FEATURES), ...gatedRecordFeatures()])];
+  const slice = sliceModel(model, lightingSheetCheck.manifest.reads, [], features);
+  const result = await runScript(lightingSheetCheck, { slice, values: {}, scriptHash: "sha256:lighting-sheet-example" });
+  if (result.kind !== "edits") throw new Error(`Expected edits, got ${result.kind}`);
+  expect(result.report).toEqual([
+    { label: "Lighting sheet: before", value: ["Sheet E-900 shows normal photometrics but no photometric summary schedule"] },
+    { label: "Lighting sheet: after", value: "No findings: the overlay draws and the summary has rows." },
+  ]);
+  withUpgradePolicy(() => true, () => {
+    for (const batch of result.batches) {
+      const applied = executeCommand(model, batch);
+      if (!applied.ok) throw new Error(applied.error.message);
+      model = applied.model;
+    }
+  });
+  const all = await check({ all: true }, false, model);
+  expect(all.report?.find(r => r.label === "findings")?.value).toEqual(["Sheet E-801 shows normal photometrics but no photometric summary schedule"]);
 });

@@ -514,7 +514,7 @@ export function ProjectHub(props: Pick<SurfaceRailProps, 'store' | 'projectId' |
     { id: 'schedule' as const, label: '4D Schedule & Gantt', count: model ? stageCount : null, icon: CalendarRange },
     { id: 'pricing' as const, label: '5D Pricing & Bids', count: costBookCount, icon: Calculator },
     { id: 'coordination' as const, label: 'RFIs & Submittals', count: model ? qCount + subCount : null, icon: MessageSquareWarning },
-    { id: 'change-orders' as const, label: 'Change Orders', count: changeOrderCount, icon: FilePen },
+    ...(host.data.changeOrders ? [{ id: 'change-orders' as const, label: 'Change Orders', count: changeOrderCount, icon: FilePen }] : []),
     { id: 'governance' as const, label: 'Codes & Sign-off', count: model ? codeCount : null, icon: BookOpenCheck },
     { id: 'versions' as const, label: 'Versions & Groups', count: model ? groupCount : null, icon: GitBranch },
   ]

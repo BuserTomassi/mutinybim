@@ -31,7 +31,7 @@ export interface FloorGirderSpec {
   readonly through: { readonly x: Measure; readonly y: Measure };
   /** Built-up sawn size: "3-2x10". */
   readonly size: string;
-  /** Post centres along the girder from its start (the end on the floor's min side). */
+  /** Post centres along the girder from its start: its right-hand end, looking the way the joists run (its east end where they run at 90). */
   readonly posts?: readonly Measure[];
   readonly postSize?: string;
   /** How far below the top of the joists the posts stand (positive). */

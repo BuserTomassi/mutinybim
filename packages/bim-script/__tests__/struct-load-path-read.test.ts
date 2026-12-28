@@ -223,11 +223,11 @@ describe("struct.load_path: the load path read from a script (#79)", () => {
     const beam = elements["b-1"];
     if (beam?.kind !== "beam") throw new Error("missing beam");
     elements[beam.id] = { ...beam, sectionName: "W16x26" };
-    const planTags = () => STEEL_BEAM_PLAN_GRAPHICS.planGraphics(elements[beam.id]!, {
+    const planTags = () => STEEL_BEAM_PLAN_GRAPHICS.planKey?.(elements[beam.id]!, {
       elements, scale: 48, levelId: "L2", detail: "fine", drawing: "sheet", lookingUp: false,
       discipline: "structure", connectedTo: () => null,
     })?.flatMap(g => g.form === "tag_place" ? [g.text] : []);
-    expect(planTags()).toEqual(["W16×26"]);
+    expect(planTags()).toEqual(["W16x26"]);
     const id = where === "member" ? beam.id : "type-bm-w16x26";
     const source = elements[id];
     if (!source) throw new Error("missing section source");
@@ -250,7 +250,7 @@ describe("struct.load_path: the load path read from a script (#79)", () => {
     if (where === "member") expect(lp?.beams.find((b) => b.id === "b-2")?.maxDeflection).toBeGreaterThan(0);
     // Blank values still allow the legacy name. An explicit unknown name remains visible.
     elements[id] = { ...source, values: { "struct.section": " " } } as BimElement;
-    expect(planTags()).toEqual(["W16×26"]);
+    expect(planTags()).toEqual(["W16x26"]);
     elements[id] = { ...source, values: { "struct.section": "Unknown profile" } } as BimElement;
     expect(planTags()).toEqual(["Unknown profile"]);
   });

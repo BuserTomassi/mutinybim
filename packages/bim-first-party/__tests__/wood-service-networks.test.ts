@@ -279,6 +279,36 @@ it("goes round a linked model's pipe, and is out of date once a link near it mov
   expect((await replay(near, far(90_000))).length).toBe(1);
 }, 90_000);
 
+it("keeps a moved run on its side of a wall beyond the first reach", async () => {
+  const m = await run(EMPTY, (ctx) => {
+    levels(ctx);
+    routes.along(ctx, { level: ids.l1!, domain: "pipe", size: routes.pipe(inch(1), "copper"), system: water("s-free", "Free"), height: ft(4), points: [at(0, 0), at(0, 10)] });
+  });
+  const links: LinkedSurfaceSource[] = [100, 320].map((x, i) => ({
+    linkId: "link-" + i, modelId: "services", label: "Services",
+    elements: [{
+      globalId: "7SvcPipe0000000000000L", name: "Water main", ifcClass: "IFCPIPESEGMENT", kind: "pipe",
+      box: [x - 100, 500, 1119.2, x + 100, 700, 1319.2],
+      straight: { from: [x, 500, 1219.2], to: [x, 700, 1219.2], shape: "round", widthMm: 200, heightMm: 200 },
+    }],
+  }));
+  const { mm } = units;
+  const walled = await run(m, (ctx) => {
+    building.wall(ctx, { level: ids.l1!, from: { x: mm(365), y: mm(1200) }, to: { x: mm(365), y: mm(1800) }, thickness: mm(70), height: ft(8) });
+  });
+  const crosses = async (model: ModelState) => {
+    let got: NetworkRouteSuggestions | undefined;
+    expect(await edits(model, (ctx) => {
+      got = structural.suggestNetworkRoutes(ctx, { of: "Free", clearance: mm(40), reach: mm(260), maxRoutes: 8 });
+    }, links)).toEqual([]);
+    return got!.suggestions.some((s) => s.commands.length === 2 && s.commands.every((c) => c.type === "move_elements") &&
+      (runsOf(apply(model, s.commands), "s-free")[0]?.start.x ?? 0) > 460);
+  };
+  // The run can step to x = 255.3 and then 475.3. The wall at x = 330..400 separates those placements.
+  expect(await crosses(m)).toBe(true);
+  expect(await crosses(walled)).toBe(false);
+}, 90_000);
+
 it("refreshes clearance beyond the first move during search and when replaying a suggestion", async () => {
   const m = await run(EMPTY, (ctx) => {
     levels(ctx);
@@ -299,4 +329,44 @@ it("refreshes clearance beyond the first move during search and when replaying a
   // At x = 483.6 the third pipe leaves only 740 - 483.6 - 28.575 = 227.825 mm of the required 254 mm.
   expect((await ask(740)).suggestions.some(twoMoves)).toBe(false);
   await expect(replay(740)).rejects.toThrow(/isn't clear|changed since/);
+  // Both locations are inside the second placement's measured area and clear of its pipe.
+  // Only the third link's geometry changes. Reuse the same model revision and linkId.
+  const near = await ask(785), selected = near.suggestions.find(twoMoves);
+  expect(selected).toBeDefined();
+  const replayNear = (x: number) => edits(m, (ctx) => { structural.useNetworkRoute(ctx, near, selected!); }, links(x));
+  expect(runsOf(apply(m, await replayNear(785)), "s-free")[0]?.start.x).toBeCloseTo(483.6, 1);
+  expect((await ask(790)).suggestions.some(twoMoves)).toBe(true);
+  await expect(replayNear(790)).rejects.toThrow(/changed since this was suggested/);
 }, 90_000);
+
+it("keeps a fitted linked pipe in reach when its mesh falls short of the cylinder", async () => {
+  const m = await run(EMPTY, (ctx) => {
+    levels(ctx);
+    routes.along(ctx, { level: ids.l1!, domain: "pipe", size: routes.pipe(inch(1), "copper"), system: water("s-free", "Free"), height: ft(4), points: [at(0, 0), at(0, 10)] });
+  });
+  const links = (gap: number, half: number): LinkedSurfaceSource[] => {
+    // 1 in. copper has a 28.575 mm outside diameter. The linked pipe has a 600 mm radius.
+    const x = 28.575 / 2 + gap + 600, z = 1219.2;
+    return [{ modelId: "services", label: "Services", elements: [{
+      globalId: "main", name: "Water main", ifcClass: "IFCPIPESEGMENT", kind: "pipe",
+      box: [x - half, 500, z - half, x + half, 2500, z + half],
+      straight: { from: [x, 500, z], to: [x, 2500, z], shape: "round", widthMm: 1200, heightMm: 1200 },
+    }] }];
+  };
+  const ask = async (gap: number, half: number) => {
+    let got: NetworkRouteSuggestions | undefined;
+    expect(await edits(m, (ctx) => {
+      got = structural.suggestNetworkRoutes(ctx, { of: "Free", clearance: units.mm(40), reach: units.mm(10) });
+    }, links(gap, half))).toEqual([]);
+    return got!;
+  };
+  // Turning the octagon by half a facet pulls its bounds in by 45.67 mm on each side.
+  const rotated = 600 * Math.cos(Math.PI / 8);
+  const aligned = await ask(39, 600), turned = await ask(39, rotated);
+  expect(aligned.conflicts).toHaveLength(1);
+  expect(turned.conflicts).toEqual(aligned.conflicts);
+  expect(turned.status).toBe("found");
+  const moved = await edits(m, (ctx) => { structural.useNetworkRoute(ctx, turned, turned.suggestions[0]!); }, links(39, rotated));
+  expect(runsOf(apply(m, moved), "s-free")[0]?.start.x).toBeLessThanOrEqual(-1);
+  expect((await ask(41, rotated)).status).toBe("not_needed");
+});

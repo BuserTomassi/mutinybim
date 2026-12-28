@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { elementsOfKind, hostedIds, lengthText, levelOf, planHostHoles, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { elementPlacementOf, elementsOfKind, hostedIds, lengthText, levelOf, measuredValue, pathLength, planHostHoles, pointAtStation, profileElevationAt, surfaceFaceRow, wallBodyProfile, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { resolveStructuralEdition } from "@permitzip/bim-pack/runtime";
 import { codeRecordFor, codeRecordIds, type CodeRecordRead } from "../code-record";
 import { frameSupportsOf, type FrameFooting } from "../frame";
@@ -16,6 +16,7 @@ import { diaphragmOpenings, type DiaphragmOpeningDemand } from "./diaphragm-open
 import { collectorAlong, OUTER_SLACK_MM, solveStoryCase, type DiaphragmSpan, type PointLoad, type StoryCaseInput, type StoryLine } from "./lateral-engine";
 import { lineShares, sdpwsDesign, usesSdpws, type DiaphragmDeflectionRead, type SegmentDeflection } from "./lateral-design";
 import { alongOf, extentAlong, fullHeightPieces, perpOf, perpRange, type DiaphragmShape, type LateralDirection } from "./lateral-geometry";
+import { storyForces, wallCarriers, withStoryForces, type StoryForce } from "./story-forces";
 import { distributionIn, isLateralSystem, LATERAL_SYSTEM_CLASS, readLateralSettings, type LateralDiaphragmSpec, type LateralSettings, type LateralWallType } from "./lateral-settings";
 import { SDPWS_RULE, SDPWS_RULES, wallAspectOf, wallBlocked } from "./sdpws";
 
@@ -421,22 +422,78 @@ function wallGeom(elements: Elements, w: BimElement & { kind: "wall" }) {
   return { baseZ: z0 + base, topZ: z0 + top, length: Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y) };
 }
 
+/** The story forces `options.loads` asks for, from the listed diaphragms and the walls standing between them. */
+function workedForces(elements: Elements, settings: LateralSettings, dependsOn: Set<string>): { readonly forces: readonly StoryForce[]; readonly findings: readonly LateralFinding[] } {
+  const loads = settings.options.loads;
+  if (!loads) return { forces: [], findings: [] };
+  const diaphragms = settings.diaphragms.flatMap((d) => {
+    const read = diaphragmOf(elements, d.id, d.distribution);
+    if (typeof read === "string") return [];
+    const el = elements[d.id];
+    const row = el && read.kind === "roof" ? surfaceFaceRow(el.kind) : undefined;
+    return [{ id: read.id, kind: read.kind, z: read.z, shape: read.shape, ...(el && row ? { topAt: (p: Vec2) => row.faceAt(el, elements, p)?.top ?? null } : {}) }];
+  });
+  const listed = new Set(settings.lines.flatMap((l) => l.walls.map((w) => w.wall)));
+  const weighs = loads.seismic?.wallPsf !== undefined;
+  const bases: number[] = [];
+  const unmeasured: string[] = [];
+  const walls = elementsOfKind(elements, "wall").flatMap((w) => {
+    if (w.kind !== "wall") return [];
+    const g = wallGeom(elements, w);
+    if (listed.has(w.id) && (!w.placement || w.placement.kind === "line")) bases.push(g.baseZ);
+    if (!weighs) return [];
+    // A curved wall still weighs on the diaphragm, even though only straight walls resist.
+    // Locate its carrier halfway along the actual path, including any station origin.
+    const path = w.placement?.kind === "path" ? elementPlacementOf(elements, w)?.placement : undefined;
+    let at = { x: (w.start.x + w.end.x) / 2, y: (w.start.y + w.end.y) / 2 };
+    if (path?.kind === "path") {
+      const station = (path.startStationMm ?? 0) + pathLength(path) / 2;
+      at = pointAtStation(path, station)?.point ?? at;
+      const offset = profileElevationAt(path, station);
+      g.baseZ += offset;
+      g.topZ += offset;
+    }
+    // Another building's walls weigh nothing here, and a change to one is no change to these forces.
+    if (wallCarriers(diaphragms, { at, ...g }).length === 0) return [];
+    dependsOn.add(w.id);
+    for (const h of hostedIds(elements, w.id)) dependsOn.add(h);
+    // The common panel height locates the carriers. Weight follows the whole
+    // face, including rakes and base steps, less the clipped union of its voids.
+    const netM2 = measuredValue(elements, w.id, "qto.area_net");
+    if (netM2 === null) {
+      unmeasured.push(w.id);
+      return [];
+    }
+    return [{ id: w.id, at, baseZ: g.baseZ, topZ: g.topZ, areaMm2: netM2 * 1e6 }];
+  });
+  if (!bases.length) return { forces: [], findings: [] };
+  const result = storyForces({ loads: unmeasured.length ? { wind: loads.wind } : loads, diaphragms, walls, baseZ: Math.min(...bases) });
+  if (!unmeasured.length) return result;
+  return { forces: result.forces, findings: [...result.findings, {
+    code: "loads-wall-unmeasured", severity: "error", ids: unmeasured,
+    message: "The net area of these walls could not be measured. Check their profiles and openings before calculating seismic forces.",
+  }] };
+}
+
 interface WallHit { readonly id: string; readonly a: Vec2; readonly b: Vec2; readonly baseZ: number; readonly topZ: number; readonly half: number }
 
 function readSystem(elements: Elements, el: BimElement, units: UnitSystem): LateralSystemRead {
-  const { settings, problems } = readLateralSettings(el);
+  const { settings: stated, problems } = readLateralSettings(el);
   const findings: LateralFinding[] = [];
   const dependsOn = new Set<string>();
+  const worked = workedForces(elements, stated, dependsOn);
+  findings.push(...worked.findings);
+  const settings = withStoryForces(stated, worked.forces);
   for (const p of problems) findings.push({ code: "unreadable", severity: "error", ids: [el.id], message: `${el.id}: ${p}. Restate it.` });
   if (!settings.basis) findings.push({ code: "no-basis", severity: "error", ids: [el.id], message: "No force basis is stated (ASD or strength): forces and capacities can't be compared. State the basis with its source." });
 
-  // The code of record: the forces are stated under it, never computed here.
+  // The code of record: the forces, or the pressures and weights they are worked out from, are stated under it.
   const std = structuralLoadingStandardOfRecord({ elements });
   // The record it reads, so editing or withdrawing it reruns the checks and the sheet.
   for (const r of elementsOfKind(elements, "determination")) if (r.kind === "determination" && r.determination.key === std.determinationKey) dependsOn.add(r.id);
   const resolved = std.status === "recorded" ? resolveStructuralEdition("asce7", { instrument: "ASCE 7", edition: std.edition ?? "", confirmed: true, ...(std.sourceReference ? { sourceReference: std.sourceReference } : {}) }) : null;
   const codeOk = resolved?.ok === true;
-  const codeText = resolved?.ok ? `ASCE 7-${resolved.edition.slice(2)} recorded (${resolved.source}); the forces are as the engineer states them under it` : (resolved && !resolved.ok ? resolved.reason : std.message);
+  const codeText = resolved?.ok ? `ASCE 7-${resolved.edition.slice(2)} recorded (${resolved.source}); the forces, or the pressures and weights behind them, are the engineer's under it` : (resolved && !resolved.ok ? resolved.reason : std.message);
   if (!codeOk) findings.push({ code: "code-of-record", severity: "error", ids: [el.id], message: `${codeText} Capacities are not compared until the ASCE 7 Code of Record is confirmed.` });
 
   // The SDPWS edition, only where a wall or a diaphragm is designed by it.
@@ -637,7 +694,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
       }
     }
   }
-  if (!cases.length && settings.diaphragms.length) findings.push({ code: "no-forces", severity: "error", ids: [el.id], message: "No story force is stated at any diaphragm: nothing is carried. State each diaphragm's wind and seismic force in each direction, with its source." });
+  if (!cases.length && settings.diaphragms.length) findings.push({ code: "no-forces", severity: "error", ids: [el.id], message: "No story force is stated at any diaphragm: nothing is carried. State each diaphragm's wind and seismic force in each direction, with its source, or options.loads to work them out." });
   for (const d of settings.diaphragms) {
     for (const dir of ["x", "y"] as const) for (const kind of ["wind", "seismic"] as const) {
       if (cases.some((c) => c.dir === dir && c.kind === kind) && !d.forces[dir]?.[kind]) findings.push({ code: "force-unset", severity: "info", ids: [el.id, d.id], message: `${kind} in ${dir} at ${d.id} is not stated, so it is carried as nothing (not as zero by default). State it, even as 0 lb, to say so.` });
@@ -688,8 +745,7 @@ function readSystem(elements: Elements, el: BimElement, units: UnitSystem): Late
     const arriving = new Map<string, SignedVertical>();
     for (const d of ordered) {
       const spec = settings.diaphragms.find((x) => x.id === d.id);
-      const stated = spec?.forces[c.dir]?.[c.kind];
-      const force = toN(stated);
+      const force = toN(spec?.forces[c.dir]?.[c.kind]);
       applied += force;
       const own = lines.filter((l) => l.diaphragmId === d.id && !detached.has(l.id));
       const storyLines: StoryLine[] = own.map((l) => ({ id: l.id, dir: l.dir, position: l.position, stiffness: l.countedLengthMm }));

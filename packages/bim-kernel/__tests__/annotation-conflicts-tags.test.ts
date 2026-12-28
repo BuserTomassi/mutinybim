@@ -7,6 +7,8 @@
 import {
   DEFAULT_SETTINGS,
   analyzeAnnotationConflicts,
+  buildViewScene,
+  withUpgradePolicy,
   planCommit,
   type AnnotationConflictReport,
   type Command,
@@ -92,6 +94,20 @@ describe("tags", () => {
     expect(hit[0]!.itemIds).toEqual(["tag-a", "tag-b"]);
     const apart = tag(tag(seed(), "tag-a", 3 * FT, 3 * FT), "tag-b", 7 * FT, 7 * FT);
     expect(ext(apart).conflicts).toEqual([]);
+  });
+
+  it.each(["tag-a", "tag-b"])("does not attribute a visible tag's text to hidden sibling %s", (hidden) => {
+    const over = tag(tag(seed(), "tag-a", 3 * FT, 3 * FT), "tag-b", 3 * FT + 96, 3 * FT);
+    const hide = (hiddenElementIds: string[]) => withUpgradePolicy(() => true, () =>
+      commit(over, { type: "set_view_properties", viewId: "v-plan", props: { hiddenElementIds } }));
+    const one = hide([hidden]);
+    const words = buildViewScene(one, "v-plan").scene.primitives.filter((p) => p.kind === "text" && p.text === "EQ-1");
+    expect(words).toHaveLength(1);
+    const report = ext(one, { includeInventory: true });
+    expect(report.analyzed.tagBoxes).toBe(1);
+    expect(report.inventory?.filter((e) => e.role === "tag").map((e) => e.itemId)).toEqual([hidden === "tag-a" ? "tag-b" : "tag-a"]);
+    expect(report.conflicts).toEqual([]);
+    expect(ext(hide(["tag-a", "tag-b"])).analyzed.tagBoxes).toBe(0);
   });
 
   it("checks the separation of two tags against a clearance rule in paper mm", () => {

@@ -5,7 +5,7 @@
  * groups: one that is lifted leaves its group, and the others in it stay.
  */
 import * as THREE from "three";
-import { asElementId, type ModelState } from "@permitzip/bim-kernel";
+import { asElementId, partTypeDefinitionSchema, type ModelState } from "@permitzip/bim-kernel";
 import type { GameWalkController } from "../src/game-walk";
 import { interactionHit } from "../src/collider-index";
 import { DEFAULT_ELEVATIONS } from "../src/native-geometry";
@@ -17,8 +17,16 @@ import { boxes, CRATE, PALLET, setUpYards, yard, type Drawing } from "./load-yar
 
 setUpYards();
 
-/** Enough little boxes, out of the way, for the viewer to draw in groups. */
-const RACK = boxes("Rack", Array.from({ length: 4100 }, (_, i) => [[(i % 64) * 60, Math.floor(i / 64) * 60, 20], [40, 40, 40]] as const));
+/** Enough little boxes, out of the way, for the viewer to draw in groups.
+ * Keep all 4,100 boxes at their original coordinates, in four-row sections
+ * that can each be saved as a real part. The last section has four boxes. */
+const BOX_COUNT = 4100, COLUMNS = 64, ROWS = 4, PER_SECTION = ROWS * COLUMNS;
+const racks = Object.fromEntries(Array.from({ length: Math.ceil(BOX_COUNT / PER_SECTION) }, (_, section) => {
+  const length = Math.min(PER_SECTION, BOX_COUNT - section * PER_SECTION);
+  const type = boxes("Rack", Array.from({ length }, (_, i) => [[(i % COLUMNS) * 60, Math.floor(i / COLUMNS) * 60, 20], [40, 40, 40]] as const));
+  return [`RACK-${section}`, { at: [20000, 20000 + section * ROWS * 60] as const, type: partTypeDefinitionSchema.parse(type) }] as const;
+}));
+const rackIds = Object.keys(racks).map(mark => mark.toLowerCase());
 
 /** The yard as the viewer draws it. */
 function viewer() {
@@ -54,7 +62,7 @@ function viewer() {
 
 it.each([["shaped", PALLET, "mesh"], ["plain boxes", CRATE, "box"]] as const)("lifts a load drawn in a group, %s, and leaves the ones beside it", (_, type, shape) => {
   const { drawnBy, inGroups, nativeRoot } = viewer();
-  const y = yard({ "LOAD-1": { at: [0, 4000], type }, "LOAD-2": { at: [2500, 4000], type }, "LOAD-3": { at: [-2500, 4000], type }, RACK: { at: [20000, 20000], type: RACK } }, { drawnBy });
+  const y = yard({ "LOAD-1": { at: [0, 4000], type }, "LOAD-2": { at: [2500, 4000], type }, "LOAD-3": { at: [-2500, 4000], type }, ...racks }, { drawnBy });
   const all = (id: string, shown: boolean) => { const pieces = inGroups(id); expect(pieces.length).toBeGreaterThan(0); expect(new Set(pieces)).toEqual(new Set([shown])); };
   const with1 = nativeRoot.children.flatMap((child) => (child instanceof SolidBatch && child.solids.some((s) => s.elementId === asElementId("load-1")) ? child.solids : []));
   expect(new Set(with1.map((s) => s.shape))).toEqual(new Set([shape]));
@@ -66,6 +74,7 @@ it.each([["shaped", PALLET, "mesh"], ["plain boxes", CRATE, "box"]] as const)("l
     const owner = hit && interactionHit(hit);
     return owner?.object instanceof SolidBatch ? [owner.object.elementAt(owner.batchId)] : [];
   }));
+  expect(rackIds.reduce((count, id) => count + inGroups(id).length, 0)).toBe(BOX_COUNT);
   all("load-1", true);
   expect(there()).toEqual(new Set(["load-1"]));
 
@@ -74,7 +83,7 @@ it.each([["shaped", PALLET, "mesh"], ["plain boxes", CRATE, "box"]] as const)("l
   expect(y.name()).toContain("Forklift with LOAD-1");
   expect(y.drawn("load-1").z[0]).toBeGreaterThan(500);
   all("load-1", false);
-  for (const other of ["load-2", "load-3", "rack"]) all(other, true);
+  for (const other of ["load-2", "load-3", ...rackIds]) all(other, true);
   expect(there()).toEqual(new Set());
 
   // An edit elsewhere draws the groups again, and the load stays on the forks.
@@ -82,7 +91,7 @@ it.each([["shaped", PALLET, "mesh"], ["plain boxes", CRATE, "box"]] as const)("l
   y.tick(0.1);
   expect(y.drawn("load-1").z[0]).toBeGreaterThan(500);
   all("load-1", false);
-  for (const other of ["load-2", "load-3", "rack"]) all(other, true);
+  for (const other of ["load-2", "load-3", ...rackIds]) all(other, true);
   expect(there()).toEqual(new Set());
 
   y.leave();

@@ -13,6 +13,7 @@ export * from "./builtin/ifc-authoring-tools";
 export * from "./builtin/mep";
 export * from "./builtin/people";
 export * from "./builtin/round-damper";
+export * from "./builtin/fp-device";
 export * from "./space-uses";
 export { SEMVER_PATTERN, SPDX_EXPRESSION_PATTERN } from "./item-base";
 export * from "./items/part-type";

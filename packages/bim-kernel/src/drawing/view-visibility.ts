@@ -136,8 +136,8 @@ export function levelElements(model: ModelState, view: Pick<ViewElement, "viewTy
     if (wide && wide.size > 0) {
       const levelIds: ReadonlySet<string> = new Set(modelLevels(model).filter((l) => names.has(l.name)).map((l) => l.id));
       const have = new Set(own.map((e) => e.id));
-      for (const el of selected ?? elementsOfKind(model.elements, "component")) {
-        if (el.kind !== "component" || el.classId === undefined || !wide.has(el.classId) || have.has(el.id)) continue;
+      for (const el of selected ?? [...elementsOfKind(model.elements, "component"), ...elementsOfKind(model.elements, "column")]) {
+        if ((el.kind !== "component" && el.kind !== "column") || el.classId === undefined || !wide.has(el.classId) || have.has(el.id)) continue;
         if (classOnLevels(el.classId, el, model.elements).some((id) => levelIds.has(id))) own.push(el);
       }
     }

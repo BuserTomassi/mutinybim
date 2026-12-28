@@ -61,3 +61,23 @@ test('closing the model answers whoever still waits', async () => {
   session.dispose()
   expect(await heard).toMatch(/closed before it answered/)
 })
+
+test('a wall callback and a pending promise hear only their own outcomes, once each', async () => {
+  const { session, answer } = open()
+  const wall = jest.fn()
+  const existing = session.submitAndHear(command)
+  expect(session.submitCommand(command, 'Wall', wall)).toBeNull()
+  answer('k2', refused)
+  expect(await settled(existing)).toBe('still waiting')
+  answer('k1', saved)
+  expect(await existing).toBeNull()
+  expect(wall.mock.calls).toEqual([['This branch needs an approval first.']])
+})
+
+test('a wall edit still hears an answer received during submission', () => {
+  const { session } = open((key, answer) => answer(key, saved))
+  const wall = jest.fn()
+  expect(session.submitCommand(command, 'Wall', wall)).toBeNull()
+  session.dispose()
+  expect(wall.mock.calls).toEqual([[null]])
+})

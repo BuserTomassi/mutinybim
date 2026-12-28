@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { MAX_EDIT_BATCH_STEPS, canonicalJson, elementPlacementOf, elementsOfKind, fineLengthText, noteContentFingerprint, organizationOf, partToWorld, phasesCoexist, unitSystemOf, wallSpan, type Command, type ModelState, type PartInstance, type PartTypeDefinition, type PartTypeElement, type UnitSystem, type Vec2, type Wall } from "@permitzip/bim-kernel";
+import { MAX_EDIT_BATCH_STEPS, canonicalJson, elementPlacementOf, elementsOfKind, fineLengthText, joinLinesNear, noteContentFingerprint, organizationOf, partToWorld, phasesCoexist, sharedPhases, unitSystemOf, wallSpan, type Command, type ModelState, type PartInstance, type PartTypeDefinition, type PartTypeElement, type UnitSystem, type Vec2, type Wall } from "@permitzip/bim-kernel";
 import { MATERIAL_LAYER_SET_KEY } from "@permitzip/bim-kernel/elements";
 
 import { hollowMetalDetail, type HollowMetalDetail } from "./hollow-metal";
@@ -138,11 +138,19 @@ function followItem(elements: Elements, was: Command, next: Command): readonly S
 }
 
 /** The shop drawing made for this frame, by what its cut list counts. Null when it has none. */
-function drawingOf(elements: Elements, type: PartTypeElement, pieces: ReadonlySet<string>): Pick<HollowMetalSheetPlace, "key" | "stem"> | null {
+function drawingOf(elements: Elements, type: PartTypeElement, detail: HollowMetalDetail): Pick<HollowMetalSheetPlace, "key" | "stem"> | null {
   const stem = /^(.+)-opening-type$/.exec(type.id)?.[1];
+  const marks = new Set(detail.pieces.map(({ mark }) => mark));
   for (const view of elementsOfKind(elements, "view")) {
     const key = /^view-(.+)-cut-list$/.exec(view.id)?.[1];
-    if (stem && key && elements[hollowMetalViewIds(key).flat]?.kind === "view" && view.props?.scheduleV2?.filters.some(({ path, value }) => path === "type_mark" && Array.isArray(value) && value.some((mark) => pieces.has(String(mark))))) return { key, stem };
+    if (!stem || !key || elements[hollowMetalViewIds(key).flat]?.kind !== "view") continue;
+    if (view.props?.scheduleV2?.filters.some(({ path, op, value }) => {
+      if (path !== "type_mark") return false;
+      // Older saved shop drawings used the frame's prefix. New drawings list each piece exactly.
+      if (op === "contains") return value === `${detail.opening.mark}-`;
+      return op === "in" && Array.isArray(value) && new Set(value).size === marks.size &&
+        value.every((piece: unknown) => typeof piece === "string" && marks.has(piece));
+    })) return { key, stem };
   }
   return null;
 }
@@ -158,7 +166,7 @@ function followFrame(elements: Elements, type: PartTypeElement, parts: readonly 
       : other.definition.typeName.toLowerCase() === type.definition.typeName.toLowerCase();
   })) return { steps: [], problems: [`Two frames are marked ${mark}, so their steel can't be told apart. Give one another mark.`] };
   const pieces = hollowMetalPieceTypes(after), previousPieces = hollowMetalPieceTypes(before);
-  const drawing = drawingOf(elements, type, new Set(pieces.map((piece) => piece.mark)));
+  const drawing = drawingOf(elements, type, before);
   const stem = /^(.+)-opening-type$/.exec(type.id)?.[1];
   // The Showcase and script kit derive different stable ids. Only the actual placed
   // opening with its drawing attests to the Showcase naming scheme.
@@ -285,4 +293,49 @@ export function hollowMetalWallChange(model: Pick<ModelState, "elements" | "sett
   if (steps.length > MAX_EDIT_BATCH_STEPS) return refuse(`The wall and its frames need ${steps.length} edits. The limit for one batch is ${MAX_EDIT_BATCH_STEPS}.`);
   if (steps.length === 0) return refuse(`The wall is already ${say(thickness)} thick.`);
   return { ok: true, command: { type: "batch_edits", label: `Wall to ${say(thickness)}${frames.length ? `, with ${frames.map(({ mark }) => mark).join(", ")}` : ""}`.slice(0, 160), commands: steps }, frames };
+}
+
+/** Find physical frame hosts and follow equal-width endpoint joins from a unique host. */
+export function frameWallChain(model: Pick<ModelState, "elements" | "connections">, partId: string): { readonly hostIds: readonly string[]; readonly joinedIds: readonly string[] } {
+  const { elements } = model, part = elements[partId];
+  const none = { hostIds: [], joinedIds: [] };
+  if (part?.kind !== "part") return none;
+  const type = elements[part.typeId];
+  if (type?.kind !== "part_type" || hollowMetalTypeIs(type.definition) !== "opening") return none;
+  const read = readHollowMetal(type.definition);
+  if (!read.ok) return none;
+  const { wallY, frameHeight } = read.detail.size;
+  const hosts = elementsOfKind(elements, "wall").filter((wall) => standsInWall(elements, wall, part, wallY, frameHeight));
+  const hostIds = hosts.map(({ id }) => id).sort(), [host] = hosts;
+  if (!host || hosts.length !== 1) return { hostIds, joinedIds: [] };
+  const joined = [host], organization = organizationOf(model);
+  const level = (wall: Wall) => {
+    const line = elementPlacementOf(elements, wall);
+    return line?.levelKnown && line.placement.kind === "line" ? line.placement.levelId : undefined;
+  };
+  const meets = (a: Wall, b: Wall, p: Vec2, q: Vec2) => {
+    if (Math.hypot(p.x - q.x, p.y - q.y) >= 1) return false;
+    const one = wallSpan(a, p), two = wallSpan(b, q);
+    return Math.max(one.base, two.base) < Math.min(one.top, two.top);
+  };
+  // Reuse the kernel join index for candidates. The fabrication rule is stricter
+  // than a drawn corner, so still check both endpoints and the vertical spans.
+  const levelId = level(host), seen = new Set<string>(hostIds);
+  let common = host;
+  if (levelId) for (const wall of joined) for (const p of [wall.start, wall.end]) {
+    for (const id of joinLinesNear(elements, levelId, p)) {
+      if (seen.has(id)) continue;
+      const other = elements[id];
+      if (other?.kind !== "wall" || other.thickness !== host.thickness || level(other) !== levelId || !phasesCoexist(organization, wall, other)) continue;
+      if (!meets(wall, other, p, other.start) && !meets(wall, other, p, other.end)) continue;
+      if (!phasesCoexist(organization, host, other) || !phasesCoexist(organization, part, other)) continue;
+      // A retained wall can link separate generations. Require one phase shared by the entire chain.
+      const overlap = sharedPhases(organization, common, other);
+      if (!overlap) throw new Error("The joined walls span different construction phases. Check which walls should change together.");
+      common = { ...other, phaseCreated: overlap.phaseCreated, ...(overlap.phaseDemolished === null ? {} : { phaseDemolished: overlap.phaseDemolished }) };
+      seen.add(id);
+      joined.push(other);
+    }
+  }
+  return { hostIds, joinedIds: [...seen].sort() };
 }

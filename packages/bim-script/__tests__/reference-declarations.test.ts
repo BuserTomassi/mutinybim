@@ -69,6 +69,40 @@ describe("kit reference declarations and examples", () => {
     expect(() => dynamic("wall")).toThrow(kit.ScriptReadError);
   });
 
+  it("declares the structural visual asset filters and result fields, and the example type-checks against them", () => {
+    const files = new Map<string, string>([
+      ["/kit/bim-script.d.ts", kitDeclarations()],
+      ["/ex/lookup.ts", `
+        import type { ScriptContext } from "@permitzip/bim-script";
+        import { rendering } from "@permitzip/bim-script";
+        declare const ctx: ScriptContext;
+        const hangers = rendering.visualAssets(ctx, { domain: "structural", componentType: "Hanger", materialId: "struct.galvanized_steel" });
+        const placeWith: string | undefined = hangers[0]?.partTypeId;
+        const basis: "illustrative" | "verified_product" | undefined = hangers[0]?.dimensionBasis;
+        const where: string | undefined = hangers[0]?.origin;
+        const kind: string | undefined = hangers[0]?.componentType;
+        const visual: string | undefined = hangers[0]?.partVisualId;
+      `],
+      ["/ex/structural-visual-assets.ts", kitExampleSource("structural-visual-assets")],
+    ]);
+    expect(typeCheck(files)).toEqual([]);
+  }, 120_000);
+
+  it("declares source-only marks for both vertical view kinds", () => {
+    const files = new Map<string, string>([
+      ["/kit/bim-script.d.ts", kitDeclarations()],
+      ["/ex/marks.ts", `
+        import type { ScriptContext, VerticalViewSpec } from "@permitzip/bim-script";
+        import { documents } from "@permitzip/bim-script";
+        declare const ctx: ScriptContext, cut: VerticalViewSpec;
+        const spec: VerticalViewSpec = { ...cut, referencingView: "A105", markOnSourceOnly: true };
+        documents.sectionView(ctx, spec);
+        documents.elevationView(ctx, spec);
+      `],
+    ]);
+    expect(typeCheck(files)).toEqual([]);
+  }, 120_000);
+
   it("preserves the requested literal kind in standalone declarations and keeps untyped fields unknown", () => {
     const files = new Map<string, string>([
       ["/kit/bim-script.d.ts", kitDeclarations()],
@@ -81,6 +115,10 @@ describe("kit reference declarations and examples", () => {
         const link: "service_link" = model.ofKind("service_link")[0].kind;
         const device: "vendor.device" = model.ofKind("vendor.device")[0].kind;
         const elevation: number = model.ofKind("level")[0].elevationMm;
+        const arm = model.ofKind("part").find(part => part.mark === "ARM-A");
+        const end: number = arm ? arm.position.x + arm.position.y : 0;
+        // @ts-expect-error Insertion points are read-only.
+        if (arm) arm.position.x = 0;
         const systems = new Set(["supply", "transfer"]);
         model.ofKind("run_segment").filter(segment => systems.has(segment.systemId));
         const fittingSystem: string = model.ofKind("run_fitting")[0].systemId;

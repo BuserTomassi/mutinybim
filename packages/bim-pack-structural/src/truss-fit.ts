@@ -29,8 +29,10 @@ export interface RoofTrussFit {
   readonly supplier: string | null;
   readonly spanMm: number;
   readonly plies: number;
+  readonly widthMm: number;
+  readonly dir: Vec2;
   /** Each bearing: the wall it sits on, or null. */
-  readonly bearings: readonly { readonly id: string; readonly on: string | null; readonly at: Vec2; readonly zMm: number }[];
+  readonly bearings: readonly { readonly id: string; readonly on: string | null; readonly at: Vec2; readonly zMm: number; readonly upliftN: number | null }[];
   /** What its shop drawing says, as entered. */
   readonly data: WoodTrussData;
 }
@@ -202,7 +204,7 @@ export function fitTrusses(elements: Elements, input: TrussFitInput): TrussFits 
     const bearings = d.bearings.map((b) => {
       const c = planAt(b.fromMm + b.widthMm / 2);
       const z = zSeat + b.elevationMm;
-      const none = { id: b.id, on: null, at: c, zMm: z };
+      const none = { id: b.id, on: null, at: c, zMm: z, upliftN: b.upliftN ?? null };
       const wall = supports.find((w) => insideConvex(w.footprint, c));
       const listed = strict ? "wall or beam" : "wall";
       if (!wall) { error("truss-bearing", `${id}:${b.id}`, `Truss ${id} (${d.mark}) bearing ${b.id} is over no listed ${listed}.`); return none; }
@@ -213,7 +215,7 @@ export function fitTrusses(elements: Elements, input: TrussFitInput): TrussFits 
       }
       const has = strict ? lengthOver(wall.footprint, planAt(b.fromMm), dir, b.widthMm) : b.widthMm;
       if (has < b.widthMm - 2) error("truss-bearing-short", `${id}:${b.id}`, `Truss ${id} (${d.mark}) bearing ${b.id} sits on ${say(has)} of ${wall.id}. Its drawing needs ${say(b.widthMm)}.`);
-      return { id: b.id, on: wall.id, at: c, zMm: z };
+      return { id: b.id, on: wall.id, at: c, zMm: z, upliftN: b.upliftN ?? null };
     });
     if (input.rises.length && !input.rises.some((r) => Math.abs((dir.x * r.y - dir.y * r.x) / (Math.hypot(r.x, r.y) || 1)) < 0.02)) warn("truss-direction", id, `Truss ${id} (${d.mark}) does not span with the roof's slope: check it is the truss for this roof.`);
     if (![planAt(0), planAt(d.spanMm)].every((p) => insideConvex(input.footprint, p, 2))) warn("truss-outside", id, `Truss ${id} (${d.mark}) runs past the ${strict?.host ?? "roof"}'s outline.`);
@@ -231,7 +233,7 @@ export function fitTrusses(elements: Elements, input: TrussFitInput): TrussFits 
       const met = [along, (p: Vec2) => d.spanMm - along(p), (p: Vec2) => across(p) + thick / 2, (p: Vec2) => thick / 2 - across(p)].reduce((ring, side) => clipConvexHalfPlane(ring, side), [...hole]);
       if (Math.abs(signedPolygonArea(met)) > 100) error("truss-in-opening", `${id}:${i}`, `Truss ${id} (${d.mark}) runs across opening ${i + 1} of the ${strict?.host}. A truss is never cut here: move it, or have its supplier frame the opening.`);
     }
-    fits.push({ partId: id, mark: d.mark, supplier: [d.supplier?.name, d.supplier?.job, d.supplier?.drawing].filter(Boolean).join(", ") || null, spanMm: d.spanMm, plies: d.plies, bearings, data: d });
+    fits.push({ partId: id, mark: d.mark, supplier: [d.supplier?.name, d.supplier?.job, d.supplier?.drawing].filter(Boolean).join(", ") || null, spanMm: d.spanMm, plies: d.plies, widthMm: d.plies * d.plyThicknessMm, dir, bearings, data: d });
     placed.push({ id, at: part.position, dir, spacing: d.spacingMm ?? null, thick, span: d.spanMm });
   }
 

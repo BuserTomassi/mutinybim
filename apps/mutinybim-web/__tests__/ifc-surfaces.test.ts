@@ -57,6 +57,25 @@ test("a copy cannot inherit Main and revocation, version changes or errors relea
 });
 
 const wall = (globalId: string): LinkedSurfaceElement => ({ globalId, name: "Wall", kind: "wall", ifcClass: "IFCWALL", box: [0, 0, 0, 1000, 200, 3000] });
+
+test("the linked geometry note distinguishes fitted runs from bounds alone", async () => {
+  const pipe: LinkedSurfaceElement = {
+    globalId: "pipe", name: "Water main", kind: "other", ifcClass: "IFCPIPESEGMENT", box: [0, -50, -50, 1000, 50, 50],
+    straight: { from: [0, 0, 0], to: [1000, 0, 0], widthMm: 100, heightMm: 100, shape: "round" },
+  };
+  const read = (...elements: LinkedSurfaceElement[]) => hostedSurfaces(async () => [fixture("services")], async () => ({ elements, skipped: 0 }));
+  const fitted = read(pipe, wall("w"));
+  const roof: LinkedSurfaceElement = { ...wall("r"), kind: "roof", ifcClass: "IFCROOF", trianglesMm: [0, 0, 0, 10, 0, 0, 0, 10, 0] };
+  const mixed = await read(pipe, roof)("m-a", allow);
+  expect(mixed.note).toContain("roof/slab faces");
+  for (const result of [await fitted("m-a", allow), await fitted("m-a", allow, [{ xMm: 0, yMm: 0 }]), mixed]) {
+    expect(result.note).toContain("fitted axes and outside sizes");
+    expect(result.note).not.toContain("bounds only");
+  }
+  expect((await read(wall("w"))("m-a", allow)).note).toContain("bounds only");
+  expect((await fitted("m-a", async () => false)).note).not.toContain("fitted");
+});
+
 const labelled = (id: string, label: string, change: Partial<IfcReference> = {}): IfcReference => ({ ...fixture(id), label, ...change });
 /** Reads every version but the ones named, whose file can't be opened. */
 const readerWithout = (...broken: string[]) => async (version: string) => {

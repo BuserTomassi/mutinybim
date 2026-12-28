@@ -185,9 +185,11 @@ files in the UI packages and web client.
 
 Narrow nullable values before use. Check replies, files and parsed JSON with a
 schema before treating them as a domain type (see "Data from outside" in
-[AGENTS.md](AGENTS.md)) and avoid double casts through `unknown`. ESLint records existing
-exceptions in `eslint-suppressions.json` by file and rule. The two cast checks
-share one count. New paths start at zero, including renamed files.
+[AGENTS.md](AGENTS.md)). Avoid double casts through `unknown`, and casts to
+`never`, which fits any type. ESLint records existing exceptions in
+`eslint-suppressions.json` by file and rule. The two casts that
+`no-restricted-syntax` refuses share one count. New files start at zero. A file
+that Git sees as renamed keeps its count.
 When you remove a violation, run
 `npx eslint packages services apps --prune-suppressions` and commit the
 decrease. CI rejects increases even if you regenerate the file. Only the pull
@@ -528,9 +530,10 @@ Two kinds, kept apart:
 - **Written by hand:** the guides in `docs/`. Edit them like any other file.
 - **Generated from the code:** the reference in `docs/reference/` and
   `llms.txt` (the script kit, edit commands, calcs, pack reads, add-ons and
-  tool server tools). Never edit these by hand. Change the code they read,
-  then run `npm run docs` and commit the result. The `docs-current` test fails
-  when they are stale.
+  tool server tools), and the counts block in the README between
+  `<!-- counts:start -->` and `<!-- counts:end -->`. Never edit these by hand.
+  Change the code they read, then run `npm run docs` and commit the result.
+  The `docs-current` test fails when they are stale.
 
 `tools/docs-site` builds the docs site from both (`npm ci && npm run build`
 in that folder). It has its own dependencies and lockfile, apart from

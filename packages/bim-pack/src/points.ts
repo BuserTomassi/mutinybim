@@ -62,10 +62,10 @@ import { CLASS_PLAN_GRAPHICS_POINT, PART_BEHAVIOR_POINT, classPlanGraphicsRowPro
 import { SECTION_PARAMETER_POINT, sectionParameterRowProblems } from "@permitzip/bim-kernel";
 import { LIBRARY_ROWS_POINT, libraryRowProblems } from "@permitzip/bim-kernel";
 import { CLASS_SOLIDS_POINT, classSolidsRowProblems } from "@permitzip/bim-kernel";
-import { STARTER_ELEMENT_TYPE_POINT, starterElementTypeRowProblems } from "@permitzip/bim-kernel";
+import { ELEMENT_COMPLETION_POINT, STARTER_ELEMENT_TYPE_POINT, elementCompletionRowProblems, starterElementTypeRowProblems } from "@permitzip/bim-kernel";
 import { LINKED_PLAN_DISPLAY_POINT, linkedPlanDisplayRowProblems } from "@permitzip/bim-kernel";
 import { LINKED_REFERENCE_POINT, linkedReferenceRowProblems } from "@permitzip/bim-kernel";
-import { SURFACE_FACE_POINT, surfaceFaceRowProblems, MATERIAL_POINT, materialRowProblems, MATERIAL_LAYER_SET_POINT, materialLayerSetRowProblems, VISUAL_ASSET_POINT, visualAssetRowProblems, DETAIL_ASSEMBLY_POINT, COMPONENT_FORM_POINT, componentFormRowProblems, WALK_WORD_POINT, walkWordRowProblems, USABLE_SOURCE_POINT, usableSourceRowProblems, PLAY_VALUES_POINT, playValuesRowProblems, LAMP_SOURCE_POINT, lampSourceRowProblems, EFFECT_SOURCE_POINT, effectSourceRowProblems } from "@permitzip/bim-kernel";
+import { SURFACE_FACE_POINT, surfaceFaceRowProblems, MATERIAL_POINT, materialRowProblems, MATERIAL_LAYER_SET_POINT, materialLayerSetRowProblems, VISUAL_ASSET_POINT, visualAssetRowProblems, PART_VISUAL_POINT, partVisualRowProblems, DETAIL_ASSEMBLY_POINT, COMPONENT_FORM_POINT, componentFormRowProblems, WALK_WORD_POINT, walkWordRowProblems, USABLE_SOURCE_POINT, usableSourceRowProblems, PLAY_VALUES_POINT, playValuesRowProblems, LAMP_SOURCE_POINT, lampSourceRowProblems, EFFECT_SOURCE_POINT, effectSourceRowProblems } from "@permitzip/bim-kernel";
 import { BOUNDING_ELEMENT_POINT, CONNECTION_FIELD_POINT, CONNECTOR_FACE_POINT, DATUM_POINT, GRAVITY_OUTFALL_POINT, HOST_VOID_POINT, IFC_RELATION_POINT, LINE_JOIN_POINT, boundingElementRowProblems, connectionFieldRowProblems, connectorFaceRowProblems, datumRowProblems, gravityOutfallRowProblems, hostVoidRowProblems, ifcRelationRowProblems, lineJoinRowProblems } from "@permitzip/bim-kernel";
 import { DESIGN_LIMIT_DEFAULT_POINT, DESIGN_LIMIT_MEASURE_POINT, designLimitMeasureProblems, designLimitProblems } from "@permitzip/bim-kernel/policy";
 import { INTAKE_COLUMN_POINT, intakeColumnRowProblems } from "@permitzip/bim-kernel/intake";
@@ -443,6 +443,8 @@ export const KNOWN_POINTS: readonly KnownPoint[] = [
   known(LINKED_PLAN_DISPLAY_POINT, (items) => linkedPlanDisplayRowProblems(items), null),
   // Architecture follow-ups: starter element types (no "No type" in a new model).
   known(STARTER_ELEMENT_TYPE_POINT, (items) => starterElementTypeRowProblems(items), null),
+  // What an add-on finishes on an element the moment it is drawn: a foundation's type and mark.
+  known(ELEMENT_COMPLETION_POINT, (items) => elementCompletionRowProblems(items), null),
   // Batch 16-D: linked models' elements as snap, dimension, room-bound and envelope references.
   known(LINKED_REFERENCE_POINT, (items) => linkedReferenceRowProblems(items), null),
   // Wall tops and bases bound to surfaces: the faces a kind offers (slab, ceiling, an add-on's roof).
@@ -453,6 +455,8 @@ export const KNOWN_POINTS: readonly KnownPoint[] = [
   known(MATERIAL_LAYER_SET_POINT, (items) => materialLayerSetRowProblems(items), null),
   // Shared curated visual assets (`kernel.visual_asset` v1): glTF/GLB display geometry catalogs across trades & hosted libraries.
   known(VISUAL_ASSET_POINT, (items) => visualAssetRowProblems(items), null),
+  // Contract 1.42.0: detailed 3D models drawn at a part's own size (`kernel.part_visual` v1).
+  known(PART_VISUAL_POINT, (items) => partVisualRowProblems(items), null),
   // Trade-neutral reusable drafting detail assemblies (`kernel.detail_assembly` v1).
   known(DETAIL_ASSEMBLY_POINT, () => [], null),
   // Parametric detail components (`kernel.component_form` v1): a symbol's options and how it draws for them.

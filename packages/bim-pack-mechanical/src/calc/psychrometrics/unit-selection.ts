@@ -138,7 +138,7 @@ export interface SelectionStage {
   readonly reason?: string;
 }
 
-/** One published mode at the top stage, running alone with the room at the humidity setpoint. */
+/** One mode at the top stage, at the settled room humidity or the setpoint if no balance was found. */
 export interface SelectionMode {
   readonly mode: CoolingMode;
   readonly label: string;
@@ -475,11 +475,16 @@ export function selectUnit(input: UnitSelectionInput): UnitSelectionResult {
     balanceRh = settle([top], 0.05);
     balanceNote = balanceRh === null ? "The room's steady humidity falls outside the conditions the published table covers." : "Top stage cycling to hold the thermostat, fan heat and outdoor air included; moisture re-evaporating off the coil between cycles is not counted.";
   }
+  // The design runtime still belongs to the design checks. Report the hours and
+  // capacities at the same humidity as the moisture balance, even with reheat off.
+  const called = reheat.length > 0 && canHoldThermostat && (balanceRh === null || balanceRh > setpoint + 1e-6);
+  const normalAtBalance = !called && balanceRh !== null ? solve([top], balanceRh) : null;
+  const normalMix = normalAtBalance && driestShares(normalAtBalance.caps, normalAtBalance.pass.needSensible);
+  if (normalMix) controlledRuntime = normalMix.shares.cooling ?? null;
   if (reheat.length > 0) {
     const pct = (v: number): string => `${Number((v * 100).toFixed(1))}%`;
-    const called = canHoldThermostat && (balanceRh === null || balanceRh > setpoint + 1e-6);
-    const at = solve(allModes, setpoint);
-    const shares = called && at ? sharesForBoth(at.caps, at.pass.needSensible, at.pass.needLatent) : null;
+    const at = called ? solve(allModes, setpoint) : null;
+    const shares = at ? sharesForBoth(at.caps, at.pass.needSensible, at.pass.needLatent) : null;
     let roomDrift: SelectionDehumidification["roomDrift"] = null;
     let note = "Normal cooling holds the room at or below the setpoint, so no dehumidification mode runs.";
     if (!canHoldThermostat) note = balanceNote;
@@ -527,10 +532,9 @@ export function selectUnit(input: UnitSelectionInput): UnitSelectionResult {
     if (!shares && called && balanceRh !== null) {
       const settledAt = solve(allModes, balanceRh);
       shown = settledAt ? (driestShares(settledAt.caps, settledAt.pass.needSensible)?.shares ?? null) : null;
-    } else if (!shares && !called && canHoldThermostat && runtime !== null) shown = { cooling: runtime };
+    } else if (!called) shown = normalMix?.shares ?? null;
     if (shown) controlledRuntime = allModes.reduce((sum, m) => sum + (shown[m.mode] ?? 0), 0);
-    // If the thermostat wins and humidity drifts, evaluate mode capacities at the RH of the reported shares.
-    const modeRh = called && !shares && balanceRh !== null ? balanceRh : setpoint;
+    const modeRh = balanceRh ?? setpoint;
     const atMode = altitude ?? solvePass(input, top.airflowCfm, c.fanW, modeRh);
     dehumidification = {
       setpointPct: Number((setpoint * 100).toFixed(4)),
@@ -569,11 +573,11 @@ export function selectUnit(input: UnitSelectionInput): UnitSelectionResult {
     // An equilibrium within the limit is a separate operating point. Compare both sides at that RH
     // using the actual mode shares. Never relabel a negative design margin as a pass.
     if (within && balanceRh !== null && (!dehumidification || dehumidification.holdsBoth)) {
-      const there = solve(dehumidification?.called ? allModes : [top], balanceRh);
+      const there = dehumidification?.called ? solve(allModes, balanceRh) : normalAtBalance;
       if (there) {
         const delivered = dehumidification?.called
           ? dehumidification.modes.reduce((sum, m) => sum + (m.runShare ?? 0) * (m.latentBtuh ?? 0), 0)
-          : driestShares(there.caps, there.pass.needSensible)?.latent ?? null;
+          : normalMix?.latent ?? null;
         const label = `Latent at ${Number((balanceRh * 100).toFixed(1))}% RH`;
         latent = check("cooling_latent", label, there.pass.needLatent, delivered,
           `Design moisture shortfall ${say.heat(pass.needLatent - latentDelivered)} at ${Number((c.roomRelativeHumidity * 100).toFixed(1))}% RH. ${note.charAt(0).toUpperCase()}${note.slice(1)}.`);

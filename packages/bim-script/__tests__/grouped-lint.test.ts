@@ -202,6 +202,42 @@ describe("a page of one group's findings (#2351)", () => {
     return report.page;
   };
 
+  it("returns two complete pages from one rule pass and preserves both cursors", () => {
+    const rules = many(6);
+    const rule = rules[0]!;
+    const spy = jest.spyOn(rule, "run");
+    const request = { group: { rule: "many", level: "Ground" }, limit: 2 };
+    const ordinary = evaluateGroupedLint(model, { page: request }, true, rules);
+    expect(ordinary.nextPage).toBeUndefined();
+    const visits = spy.mock.calls.length;
+    expect(visits).toBeGreaterThan(0);
+    spy.mockClear();
+    const result = evaluateGroupedLint(model, { page: { ...request, includeNext: true } }, true, rules);
+    expect(spy).toHaveBeenCalledTimes(visits);
+    const first = pageOf(ordinary);
+    const second = pageOf(evaluateGroupedLint(model, { page: { ...request, after: first.next! } }, true, rules));
+    expect(result).toEqual({ ...ordinary, nextPage: second });
+    const third = pageOf(evaluateGroupedLint(model, { page: { ...request, after: second.next! } }, true, rules));
+    expect(third.offset).toBe(4);
+    const stale = evaluateGroupedLint({ ...model, revision: (model.revision + 1) as Revision }, { page: { ...request, includeNext: true, after: first.next! } }, true, rules);
+    expect(stale.page).toMatchObject({ status: "stale_cursor", reason: "model_changed" });
+    expect(stale.nextPage).toBeUndefined();
+    spy.mockRestore();
+  });
+
+  it("leaves continuation to the cursor when two full pages would exceed the byte budget", () => {
+    const rules = many(6, "A".repeat(1050));
+    const request = { group: { rule: "many", level: "Ground" }, limit: 2, includeNext: true };
+    const report = evaluateGroupedLint(model, { page: request }, true, rules);
+    const first = pageOf(report);
+    expect(first.findings).toHaveLength(2);
+    expect(report.nextPage).toBeUndefined();
+    const second = pageOf(evaluateGroupedLint(model, { page: { ...request, after: first.next! } }, true, rules));
+    expect(second.offset).toBe(2);
+    expect(second.findings).toHaveLength(2);
+    expect(jsonBytes({ page: first, nextPage: second })).toBeGreaterThan(4_000);
+  });
+
   it("pins a page to its model and accepts an exact level id", () => {
     const rules = many(3);
     const group = { rule: "many", level: "Ground" };
@@ -312,7 +348,8 @@ describe("a page of one group's findings (#2351)", () => {
       expect(() => evaluateGroupedLint(model, { page: { limit } }, true, rules)).toThrow(/page\.limit is a whole number from 1 to 50/);
     }
     expect(() => evaluateGroupedLint(model, { page: { after: { revision: 0, offset: 0, lastId: "x", listDigest: "a".repeat(64) } } }, true, rules)).toThrow(/page\.after is the `next`/);
-    expect(() => evaluateGroupedLint(model, { page: { offset: 3 } as never }, true, rules)).toThrow(/page takes group, limit and after; offset isn't one of them/);
+    expect(() => evaluateGroupedLint(model, { page: { offset: 3 } as never }, true, rules)).toThrow(/page takes group, limit, after and includeNext\. offset isn't one of them/);
+    expect(() => evaluateGroupedLint(model, { page: { includeNext: "yes" } as never }, true, rules)).toThrow(/page\.includeNext must be true or false/);
     for (const budgetMs of [0, -1, 10_001, Number.POSITIVE_INFINITY]) {
       expect(() => evaluateGroupedLint(model, { budgetMs }, true, rules)).toThrow(/budgetMs is a time in milliseconds/);
     }

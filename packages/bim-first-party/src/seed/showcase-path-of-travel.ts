@@ -3,6 +3,7 @@ import {
   doorwayObstructions,
   findPathsOfTravel,
   openingThroat,
+  phaseStandingOf,
   planObstaclesInBand,
   spaceOutlines,
   standingPoint,
@@ -104,6 +105,38 @@ function nameOf(model: ModelState, id: string | null): string {
   return el?.kind === "wall" ? `wall ${id}` : id;
 }
 
+/** A separate what-if on A-1099. Keep the actual D101 geometry and change
+ * only its phase assignments in a local copy. The two points never move. */
+export function temporaryCrossing(model: ModelState): string {
+  const door = model.elements["d-101"], level = model.elements.L1;
+  const wall = door?.kind === "opening" && model.elements[door.hostId];
+  if (door?.kind !== "opening" || !wall || wall.kind !== "wall" || level?.kind !== "level") return "D101 geometry unavailable";
+  const isolated: ModelState = {
+    ...model, connections: [],
+    elements: {
+      L1: level,
+      [wall.id]: { ...wall, phaseCreated: "phase-existing" },
+      [door.id]: { ...door, phaseCreated: "phase-new", phaseDemolished: "phase-new" },
+    },
+  };
+  const { x, y } = door.position;
+  const results = ["phase-existing", "phase-new"].map((phaseId) => {
+    const standing = phaseStandingOf(isolated, { phaseId }, true);
+    const read = planObstaclesInBand(isolated, level.id, { bottomMm: 50, topMm: 2000 }, standing);
+    if (read.unread.length) return "unknown";
+    const route = findPathsOfTravel({
+      obstacles: read.obstacles, widthMm: WIDTH, snapMm: 0,
+      origins: [{ id: "inside", at: { x, y: y + 1000 } }],
+      targets: [{ id: "outside", at: { x, y: y - 1000 } }],
+      throats: read.openings.map((o) => openingThroat(o, WIDTH / 2, DOOR_WIDTH)),
+      area: { min: { x: x - 1000, y: y - 1500 }, max: { x: x + 1000, y: y + 1500 } },
+      unitSystem: "metric",
+    }).routes[0];
+    return route?.status === "reached" ? "route found" : "no route found";
+  });
+  return `D101 wall alone, fixed points 1 m each side. Before the cut, ${results[0]}. With a temporary door, ${results[1]}.`;
+}
+
 export function showcasePathOfTravel(model: ModelState): Command[] {
   // The note is a fixed study snapshot. Label SI inputs and results together so it
   // stays accurate when the model is later switched to another display system.
@@ -151,7 +184,7 @@ export function showcasePathOfTravel(model: ModelState): Command[] {
     { type: "create_sheet", sheetId: PATH_OF_TRAVEL_SHEET, number: "A-1099", name: "PATH OF TRAVEL", discipline: "architecture", group: "Architectural", sortOrder: 1099, titleBlock: "ansi_b_mutinybim" },
     { type: "place_viewport", viewportId: "vp-a1099-plan", sheetId: PATH_OF_TRAVEL_SHEET, viewId: PATH_OF_TRAVEL_PLAN, center: { x: 125, y: 150 } },
     {
-      type: "create_text_note", itemId: "note-a1099-path-of-travel", ownerId: PATH_OF_TRAVEL_SHEET, at: { x: 240, y: 40 }, width: 108, textSize: 2.2,
+      type: "create_text_note", itemId: "note-a1099-path-of-travel", ownerId: PATH_OF_TRAVEL_SHEET, at: { x: 240, y: 34 }, width: 108, textSize: 2.2,
       paragraphs: [
         { runs: [{ text: "PATH OF TRAVEL: LEVEL 1 ROOMS TO D101, D105 AND D107", bold: true }] },
         { runs: [{ text: `Study inputs: ${WIDTH} mm route, ${DOOR_WIDTH} mm in doorways. Obstacles checked from 50 mm to 2 m above the floor. Widths sampled outside doorways.` }] },
@@ -159,6 +192,8 @@ export function showcasePathOfTravel(model: ModelState): Command[] {
         ...lines.map((text) => ({ runs: [{ text }] })),
         ...study.obstructed.map((d) => ({ runs: [{ text: `In doorway ${study.exits[d.opening] ?? d.opening}: ${d.by.map((id) => nameOf(model, id)).join(", ")}.`, bold: true }] })),
         ...(STUDIO_BASE_IDS.every((id) => model.elements[id]) ? [{ runs: [{ text: "Wall bases WB-1 and WB-2 run round the design studio. Each blocks the strip it stands on, not the floor inside it." }] }] : []),
+        { runs: [{ text: "TEMPORARY CROSSING STUDY", bold: true }] },
+        { runs: [{ text: temporaryCrossing(model) }] },
         { runs: [{ text: "Layout check only, not a code determination. Recheck after the layout changes.", italic: true }] },
       ],
     },

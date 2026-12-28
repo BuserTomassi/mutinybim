@@ -45,7 +45,7 @@ import { elementValues } from "../store";
 import { levelOf } from "../fields/providers/level-room";
 import { wholePlates, type UprightBlock } from "../placement/join-pieces";
 import type { BimElement, ElementId, ModelState, PartInstance, PartTypeElement, Vec2 } from "../types";
-import { UNIT_SCALE_FROM_MM } from "./mesh-coordinates";
+import { firstCoarseFloat32Coordinate, UNIT_SCALE_FROM_MM } from "./mesh-coordinates";
 import { meshIdSample, type MeshExclusion, type MeshSceneFacts } from "./mesh-manifest";
 import type { ExportScope } from "./target-point";
 
@@ -107,6 +107,8 @@ export interface ExportMaterial {
    * Absent at 1 or below.
    */
   readonly emissiveStrength?: number;
+  /** The material id a Realistic view draws in its place, at its real size. Written to a glTF file as `extras.finish`. */
+  readonly finish?: string;
 }
 
 export interface ExportMaterialGroup {
@@ -1314,10 +1316,9 @@ function extractExportSceneInScope(model: ModelState, scope: ExportScope, option
     }
   }
   const [ox, oy, oz] = originMm ?? [0, 0, 0];
-  // Float32 has 23 fraction bits. The first spacing greater than a millimetre
-  // occurs at 2^24 mm in the scene, but already at 2^14 m in a GLB.
+  // Account for both the scene in mm and the converted writer coordinates.
   const scale = UNIT_SCALE_FROM_MM[options.float32Unit ?? "mm"];
-  const limitMm = Math.min(2 ** 24, 2 ** (24 + Math.floor(Math.log2(scale))) / scale);
+  const limitMm = Math.min(firstCoarseFloat32Coordinate(1), firstCoarseFloat32Coordinate(scale) / scale);
   if (!options.doublePrecision && boundsMm && [...boundsMm.min, ...boundsMm.max].some(n => Math.abs(n) >= limitMm)) {
     warn("Large coordinates can lose millimetre detail in single-precision geometry. Set originShiftMm or centerAtOrigin and retain the mesh origin for placement.");
   }

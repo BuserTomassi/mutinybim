@@ -2,6 +2,14 @@
 import { kitDeclarations, referenceTopic, searchReference } from "../src";
 import { typeCheck } from "./support/type-check";
 
+it.each(["marked sheets", "sheets with markups"])("finds the sheet reader for %s", (query) => {
+  expect(searchReference(query, 5).map((entry) => entry.name)).toContain("markups.sheetsWithMarkups");
+});
+
+it("keeps the sheet renderer discoverable for an explicit render request", () => {
+  expect(searchReference("render all marked sheets", 5).map((entry) => entry.name)).toContain("markups.renderAllMarkedSheets");
+});
+
 it("finds the existing review mark when asked to highlight completed comments", () => {
   expect(searchReference("highlight completed comments", 1)[0]?.name).toBe("markups.markAddressed");
 });

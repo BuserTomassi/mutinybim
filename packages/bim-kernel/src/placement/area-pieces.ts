@@ -262,6 +262,49 @@ export function areaConvexPieces(outline: readonly PlanPoint[], holes: ReadonlyA
   return pieces;
 }
 
+/**
+ * Rejoin a trapezoid map after clipping its pieces to a common rectangle. The only internal
+ * seams made by areaConvexPieces are horizontal. A shared point carries no material.
+ * Sweep each seam in x order so one long side can join many shorter sides without testing
+ * every pair of pieces.
+ */
+export function connectedAreaPieces<T extends { readonly ring: readonly PlanPoint[] }>(pieces: readonly T[]): readonly (readonly T[])[] {
+  if (pieces.length < 2) return pieces.length ? [pieces] : [];
+  type Span = { left: number; right: number; piece: T };
+  const seams = new Map<number, Span[]>();
+  const neighbours = new Map<T, T[]>();
+  for (const piece of pieces) {
+    neighbours.set(piece, []);
+    forEachRingEdge(piece.ring, (a, b) => {
+      if (a.y !== b.y || Math.abs(a.x - b.x) <= SAME_LINE_MM) return;
+      const spans = seams.get(a.y) ?? [];
+      spans.push({ left: Math.min(a.x, b.x), right: Math.max(a.x, b.x), piece });
+      seams.set(a.y, spans);
+    });
+  }
+  for (const spans of seams.values()) {
+    let far: Span | undefined;
+    for (const span of spans.sort((a, b) => a.left - b.left)) {
+      if (far && far.right - span.left > SAME_LINE_MM) {
+        neighbours.get(far.piece)?.push(span.piece);
+        neighbours.get(span.piece)?.push(far.piece);
+      }
+      if (!far || span.right > far.right) far = span;
+    }
+  }
+  const groups: T[][] = [];
+  const remaining = new Set(pieces);
+  for (const first of remaining) {
+    remaining.delete(first);
+    const group = [first];
+    for (const part of group) {
+      for (const next of neighbours.get(part) ?? []) if (remaining.delete(next)) group.push(next);
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
 /** A simple outline extruded over an increasing interval along a common vertical axis. */
 export interface PlanPrism {
   readonly outline: readonly PlanPoint[];

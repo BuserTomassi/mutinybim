@@ -73,7 +73,8 @@ export function showcaseLoadPath(): readonly Command[] {
   const framing = (elementId: string, wallId: string, y: number): Command => record(elementId, WALL_FRAMING_CATEGORY, WALL_FRAMING_CLASS, W / 2, y, {
     [FRAMING_KEYS.wall]: wallId, [FRAMING_KEYS.studSize]: "2x6", [FRAMING_KEYS.studSpacing]: 16 * IN, [FRAMING_KEYS.topPlates]: 2, [FRAMING_KEYS.bearing]: "bearing", [FRAMING_KEYS.headerSize]: "2-2x10", [FRAMING_KEYS.jacksPerSide]: 1, [FRAMING_KEYS.packs]: pack.value,
   }, { widthMm: Math.round(W * IN), depthMm: Math.round(5.5 * IN) });
-  const footing = (elementId: string, y: number, mark: string): Command => record(elementId, "footing", "struct.footing_pad", W / 2, y, { "struct.footing_thickness_mm": Math.round(10 * IN), mark }, { widthMm: Math.round((W + 24) * IN), depthMm: Math.round(24 * IN) });
+  // Each strip's key leaves downwards, clear of the trusses' part marks and the reaction lines.
+  const footing = (elementId: string, y: number, mark: string): Command => record(elementId, "footing", "struct.footing_pad", W / 2, y, { "struct.footing_thickness_mm": Math.round(10 * IN), mark, "struct.key_side": "down_left" }, { widthMm: Math.round((W + 24) * IN), depthMm: Math.round(24 * IN) });
   // The trusses run square to the walls; each one's centre is at its x.
   const place = (typeId: string, parts: readonly string[], x: number) => planWoodTrussRun({ typeId, ids: [...parts], levelId: "L1", at: at(x, 0), spanDeg: 90, spacingMm: 24 * IN, toward: "right", heightMm: WALL_IN * IN });
   return [

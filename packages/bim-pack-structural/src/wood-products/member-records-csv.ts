@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { csvCells } from "../csv-cells";
-import { memberCatalogValues, type MemberCatalogSource, type MemberRecord } from "./member-catalog";
+import { comparedOn } from "../catalog-source";
+import { csvCells, csvList, csvListItems, csvPlain, csvTable } from "@permitzip/bim-kernel";
+import { memberCatalogValues, type MemberCatalogSource, type MemberRecord, type MemberRecords } from "./member-catalog";
 
 /**
  * Wood member records from a table (CSV) the engineer has the right to use,
@@ -48,7 +49,7 @@ const unique = (keys: readonly string[]) => new Set(keys).size === keys.length;
 
 export function memberRecordsFromCsv(text: string): { readonly records: Readonly<Record<string, MemberRecord>>; readonly refused: readonly RefusedMemberRecord[] } | { readonly refusedFile: string } {
   const table = csvCells(text);
-  if (typeof table === "number") return { refusedFile: `row ${table} opens a quote that is never closed.` };
+  if (!Array.isArray(table)) return { refusedFile: `row ${table.row} ${table.why}.` };
   const head = (table[0] ?? []).map((h) => h.trim().toLowerCase());
   const unknown = head.filter((h) => !MEMBER_CSV_COLUMNS.some((c) => c === h));
   if (unknown.length) return { refusedFile: `its header has ${unknown.map((u) => (u ? `"${u}"` : "a blank column")).join(", ")}, which this doesn't read. The columns are ${MEMBER_CSV_COLUMNS.join(", ")}.` };
@@ -56,7 +57,7 @@ export function memberRecordsFromCsv(text: string): { readonly records: Readonly
   const missing = ["record", "family", "table"].filter((c) => !head.includes(c));
   if (missing.length) return { refusedFile: `its header has no ${missing.join(", ")} column.` };
 
-  const rows = table.flatMap((r, i) => (i === 0 || r.every((c) => !c.trim()) ? [] : [{ row: i + 1, wide: r.length > head.length, at: Object.fromEntries(head.map((h, k) => [h, (r[k] ?? "").trim()])) }]));
+  const rows = table.flatMap((r, i) => (i === 0 || r.every((c) => !c.trim()) ? [] : [{ row: i + 1, wide: r.length > head.length, at: Object.fromEntries(head.map((h, k) => [h, csvPlain(r[k] ?? "")])) }]));
   const records: Record<string, MemberRecord> = {};
   const refused: RefusedMemberRecord[] = [];
   for (const { row, wide, at } of rows) {
@@ -95,9 +96,36 @@ function recordOf(at: Readonly<Record<string, string>>): MemberRecord | string {
     if (!/^(yes|no)$/i.test(at.southern_pine)) return `southern_pine is "${at.southern_pine}": write yes or no`;
     values.southern_pine = at.southern_pine.toLowerCase() === "yes";
   }
-  const limitations = parts(at.limitations ?? "");
+  const limitations = csvListItems(at.limitations ?? "");
+  if (!limitations) return "malformed limitations list";
   return {
     values: values as MemberRecord["values"], table: at.table ?? "",
-    verification: at.compared_on ? { status: "compared_with_document", on: at.compared_on } : { status: "not_compared" }, ...(limitations.length ? { limitations } : {}),
+    verification: at.compared_on ? { status: "compared_with_document", on: at.compared_on } : { status: "not_compared" }, ...(at.limitations ? { limitations } : {}),
   };
+}
+
+const pairsOf = (v: unknown): [string, unknown][] => (typeof v === "object" && v !== null && !Array.isArray(v) ? Object.entries(v) : []);
+/** A list value written as HOW shows it, or null for one it can't hold. */
+function listCell(column: (typeof LISTS)[number], v: unknown): string | null {
+  if (column === "thicknesses_in") return Array.isArray(v) ? v.map(String).join("; ") : null;
+  if (column === "volume_factors") return pairsOf(v).map(([d, n]) => `${d}: ${String(n)}`).join("; ");
+  if (column === "size_factors") return pairsOf(v).map(([size, f]) => [size, ...pairsOf(f).map(([k, n]) => `${k} ${String(n)}`)].join(" ")).join("; ");
+  return Array.isArray(v) ? v.map((r: unknown) => { const at = Object.fromEntries(pairsOf(r)); return `${String(at.bearing_in)}${at.web_stiffeners ? " with stiffeners" : ""}: ${String(at.lb)}`; }).join("; ") : null;
+}
+
+/** Records as the table memberRecordsFromCsv reads. leftOut names what a record holds that has no column: a hole table stays in the model. */
+export function memberRecordsToCsv(records: MemberRecords): { readonly csv: string; readonly leftOut: readonly { readonly record: string; readonly what: string }[] } {
+  const leftOut: { record: string; what: string }[] = [];
+  const rows = Object.entries(records).sort(([a], [b]) => a.localeCompare(b)).map(([name, r]) => {
+    const row: Record<string, string | undefined> = { record: name, table: r.table, compared_on: comparedOn(r.verification) ?? undefined, limitations: csvList(r.limitations) };
+    if (r.holes) leftOut.push({ record: name, what: "its hole table" });
+    if (r.verification.status === "compared_with_document" && r.verification.note) leftOut.push({ record: name, what: "the note on its comparison" });
+    for (const [k, v] of Object.entries(r.values)) {
+      const list = LISTS.find((c) => c === k);
+      const cell = list ? listCell(list, v) : k === "southern_pine" ? (v === true ? "yes" : "no") : typeof v === "string" || typeof v === "number" ? String(v) : null;
+      if (cell === null || !MEMBER_CSV_COLUMNS.some((c) => c === k)) leftOut.push({ record: name, what: k }); else row[k] = cell;
+    }
+    return row;
+  });
+  return { csv: csvTable(MEMBER_CSV_COLUMNS, rows), leftOut };
 }

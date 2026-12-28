@@ -2,7 +2,7 @@
 import { z } from "zod";
 import {
   asElementId, cross, draftElements, finish, guard, lengthText, refuse, sub, TrackedReader, unitSystemOf, wallFaceFrame,
-  type BimElement, type ElementKindItem, type Wall,
+  type ElementKindItem, type StoredAddOnElement, type Wall,
 } from "@permitzip/bim-kernel";
 import type { PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { decodeFeatureLineRecord, type FeatureLine } from "./feature-lines";
@@ -32,6 +32,15 @@ const recordSchema = z.object({ kind: z.literal(TERRAIN_WALL_CONTACT_KIND), ...c
 const commandSchema = z.object({ type: z.literal(CREATE_TERRAIN_WALL_CONTACT), ...contactFields }).strict();
 
 export type TerrainWallContact = Omit<z.output<typeof recordSchema>, "kind">;
+
+declare module "@permitzip/bim-kernel/types" {
+  interface AddOnElementTypes { "civil.terrain_wall_contact": StoredAddOnElement<z.output<typeof recordSchema>> }
+}
+type CreateTerrainWallContactCommand = z.output<typeof commandSchema>;
+declare module "@permitzip/bim-kernel/commands" {
+  interface PackCommandTypes { [CREATE_TERRAIN_WALL_CONTACT]: CreateTerrainWallContactCommand }
+}
+
 type PlanPoint = TerrainWallContact["from"];
 
 export function readTerrainWallContact(record: object): TerrainWallContact | null {
@@ -158,11 +167,10 @@ export const CREATE_TERRAIN_WALL_CONTACT_COMMAND: PackCommandDef = {
       }
 
       const working = draftElements(model.elements);
-      const record = {
+      working[contactId] = {
         ...contact, kind: TERRAIN_WALL_CONTACT_KIND, id: contactId, version: 0, authoredRev: {},
         ...(wall.partition && { partition: wall.partition }),
       };
-      working[contactId] = record as unknown as BimElement;
       return finish(reader, working, [contactId], [], () => [], {
         summary: [`Marked a stretch of the ${contact.wallSide} face of wall ${wall.id} for contact with terrain ${terrain.id}.`],
       });

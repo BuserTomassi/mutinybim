@@ -8,7 +8,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 - [`markups.orphaned`](#markupsorphaned): Preflight orphaned review markups before printing a check set or after branch rebase.
 - [`markups.sheetsWithMarkups`](#markupssheetswithmarkups): Lists every sheet in the drawing set that carries review markups matching status (default "open"), with counts, paper bounds, and overlapped viewports.
-- [`markups.list`](#markupslist): Lists review markups on one sheet (by id or sheet number), including paper bounds and exact model coordinates (ft) for every viewport each stroke sits over.
+- [`markups.list`](#markupslist): Lists review markups on one sheet (by id or sheet number), including paper bounds and up to 16 sampled model points (ft, rounded to 0.01 ft) per viewport the ink touches.
 - [`markups.renderSheet`](#markupsrendersheet): Queues a sheet PNG image with human review markups drawn in vivid colour over crisp monochrome linework, each with its note printed beside it in black, optionally auto-cropped around specific markup ids or a status.
 - [`markups.renderAllMarkedSheets`](#markupsrenderallmarkedsheets): Finds sheets with matching review markups (open by default) and queues full-sheet and close-up PNG images within the six-image limit.
 - [`markups.add`](#markupsadd): Adds a felt-tip marker or highlighter review markup stroke onto a sheet in paper coordinates (mm or units.*).
@@ -23,7 +23,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`markups.resolve`](#markupsresolve): Marks one or more sheet review markups as resolved (hidden from active review views).
 - [`markups.setNote`](#markupssetnote): Writes the note on one or more sheet review markups (null removes it).
 - [`markups.reopen`](#markupsreopen): Reopens addressed or resolved sheet review markups back to open redline status.
-- [`markups.clear`](#markupsclear): Deletes sheet review markups on a sheet (optionally only those matching status).
+- [`markups.clear`](#markupsclear): Deletes review marks from one sheet.
 
 ## markups.orphaned
 
@@ -54,13 +54,15 @@ export default defineScript({
 
 ## markups.sheetsWithMarkups
 
-Lists every sheet in the drawing set that carries review markups matching status (default "open"), with counts, paper bounds, and overlapped viewports.
+Lists every sheet in the drawing set that carries review markups matching status (default "open"), with counts, paper bounds, and overlapped viewports. Use reads: { all: true } to include all viewport matches, including uncropped plans and sections.
 
 ```ts
 sheetsWithMarkups(ctx: ScriptContext, opts?: { status?: MarkupStatus | "all" }): readonly MarkedSheetSummary[]
 ```
 
 Topics: markups, redlines, sheets with markups, review, marker
+
+Search phrases: marked sheets
 
 <details><summary>Example script</summary>
 
@@ -80,13 +82,15 @@ export default defineScript({
 
 ## markups.list
 
-Lists review markups on one sheet (by id or sheet number), including paper bounds and exact model coordinates (ft) for every viewport each stroke sits over.
+Lists review markups on one sheet (by id or sheet number), including paper bounds and up to 16 sampled model points (ft, rounded to 0.01 ft) per viewport the ink touches. Bounds cover the whole stroke. Set includePaperPoints to true for paperPointsMm, all stored points in drawing order (up to 500 per stroke), even outside viewports. Use reads: { all: true } for frames that depend on model geometry, including uncropped plans and sections. Partial reads omit uncertain matches and retain the marks. Ordinary uncropped details need all drawing items. Read markupKind to distinguish comments from other marks. The optional revision and revisionStatus describe an attached change. The markup's own status tracks the review.
 
 ```ts
-list(ctx: ScriptContext, sheetRef: string, opts?: { status?: MarkupStatus | "all" }): readonly SheetMarkupSummary[]
+list(ctx: ScriptContext, sheetRef: string, opts?: { status?: MarkupStatus | "all"; includePaperPoints?: boolean }): readonly SheetMarkupSummary[]
 ```
 
 Topics: markups, redlines, list markups, model coordinates, review
+
+Search phrases: markup paper coordinates, markup stroke points, redline endpoints, markup kind, revision status, proposed revisions, revision summary
 
 <details><summary>Example script</summary>
 
@@ -94,12 +98,15 @@ Topics: markups, redlines, list markups, model coordinates, review
 import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
 export default defineScript({
   kind: "layout",
-  reads: { levels: true },
+  reads: { kinds: ["sheet", "drawing_item", "view", "viewport"] },
   parameters: {},
   run(ctx) {
-    const sh = documents.sheet(ctx, { number: "M-101", name: "Mechanical Plan" });
-    markups.add(ctx, sh, { points: [{ x: 120, y: 120 }, { x: 240, y: 160 }] });
-    ctx.report("Markups on M-101", markups.list(ctx, "M-101"));
+    const [sheet] = markups.sheetsWithMarkups(ctx, { status: "all" });
+    const marks = sheet ? markups.list(ctx, sheet.sheetId, { includePaperPoints: true }) : [];
+    ctx.report("Review on the first marked sheet", marks.map(m => ({
+      id: m.id, kind: m.markupKind, status: m.status, note: m.note, startMm: m.paperPointsMm?.[0],
+      change: m.revision?.summary, changeStatus: m.revisionStatus,
+    })));
   },
 });
 ```
@@ -500,13 +507,15 @@ export default defineScript({
 
 ## markups.clear
 
-Deletes sheet review markups on a sheet (optionally only those matching status).
+Deletes review marks from one sheet. Use status to clear only open, addressed or resolved marks. Omitting the filter clears all three. Unknown options and invalid status values are refused.
 
 ```ts
 clear(ctx: ScriptContext, sheetRef: string, opts?: { status?: MarkupStatus }): void
 ```
 
 Topics: markups, clear markups, delete markups
+
+Search phrases: clear all markups, clear addressed markups, remove resolved markups, delete redlines
 
 <details><summary>Example script</summary>
 
