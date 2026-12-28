@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BimElement } from "@permitzip/bim-kernel";
 import { wallCornerReach } from "./wall-corner";
+import { framingSetsOfWall, wallFramingOf } from "./wall-framing-from-model";
 import { framingSetsByWall } from "../wall-material";
-import { wallFramingOf } from "./wall-framing-from-model";
 
 type Elements = Readonly<Record<string, BimElement>>;
 
@@ -34,3 +34,16 @@ export function wallContactOf(elements: Elements, supports: readonly string[]): 
 
 /** What to do about a girder, a post or a rafter that runs into a framed wall's studs or plates. */
 export const FRAMED_WALL_HINT = "open the wall's studs and plates for it (post or stud pack under it, tie across the plates), or stop it short";
+
+/** The fire rating a wall states, whatever it is stated in. */
+export const WALL_RATING_KEY = "arch.fire_resistance";
+export const isRatedWall = (wall: BimElement): boolean => {
+  const stated = wall.kind === "wall" ? wall.values?.[WALL_RATING_KEY] : undefined;
+  return typeof stated === "string" ? stated !== "" && !/^(0|none|non-rated|nr)\b/i.test(stated) : stated !== undefined && stated !== null && stated !== 0;
+};
+/** The one framing set that stands in this wall, worked out in full and still as it was saved. Its studs and plates then speak for the wall's solid. */
+export function standingFramingOf(elements: Elements, wallId: string): BimElement | null {
+  const [set, second] = framingSetsOfWall(elements, wallId);
+  const read = set && !second ? wallFramingOf(elements, set) : null;
+  return set && read?.complete === true && !read.stale ? set : null;
+}

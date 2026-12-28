@@ -184,6 +184,7 @@ export class PgBranchRegistry implements BranchRegistry {
         insert into bim.saved_versions (model_id, revision, name, saved_by)
         select m.id, ${input.revision}, ${input.name}, ${input.savedBy} from bim.models m
         where m.id = ${input.modelId} and m.revision >= ${input.revision}
+        for share of m
         returning version_id, model_id, revision, name, saved_by, saved_at
       ), pin as (
         insert into bim.history_pins (model_id, revision, pinned_by)

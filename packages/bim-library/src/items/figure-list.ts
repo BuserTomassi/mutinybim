@@ -9,6 +9,17 @@ import { PART_TYPE_KEY_PATTERN } from "./part-type";
  * has one, and an organization offers its own by giving its host another.
  */
 
+const color = z.string().regex(/^#[0-9a-f]{6}$/i, "a color such as #c48d76");
+/** Plain colours only, as whoever walks gets them before the figure itself. */
+export const figureHandsSchema = z.looseObject({
+  hand: color,
+  /** Absent: the arm is as the hand is. */
+  sleeve: color.optional(),
+  /** `skin` is a bare hand. Absent: a glove. */
+  finish: z.enum(["skin", "glove"]).optional(),
+});
+export type FigureHands = z.infer<typeof figureHandsSchema>;
+
 export const offeredFigureSchema = z.looseObject({
   /** The part type a script places: `equipment.place(ctx, { type: "people.casual-woman", … })`. */
   id: z.string().regex(PART_TYPE_KEY_PATTERN, "a part type id such as people.casual-woman"),
@@ -22,6 +33,8 @@ export const offeredFigureSchema = z.looseObject({
   motions: z.record(z.string().max(40), text(80)),
   /** The bone of its head, which then follows where it looks. */
   head: text(120).optional(),
+  /** The hands somebody walking as this figure sees in front of them, in its own colours. Absent: plain gloves. */
+  hands: figureHandsSchema.optional(),
 });
 export type OfferedFigure = z.infer<typeof offeredFigureSchema>;
 
@@ -30,6 +43,12 @@ export const figureListSchema = z.looseObject({
   format: z.literal(FIGURE_LIST_FORMAT),
   version: z.literal(1),
   figures: z.array(offeredFigureSchema).max(500),
+  /**
+   * Who people look like in a walk when they chose nobody, by id: each keeps
+   * one of these. A list that has it, even empty, also offers its figures to
+   * everyone in a walk, guests included. The last list with one says who.
+   */
+  everyday: z.array(z.string().max(200)).max(16).optional(),
 }).refine(({ figures }) => new Set(figures.map((f) => f.id)).size === figures.length, "Two figures in the list have the same id.");
 export type FigureList = z.infer<typeof figureListSchema>;
 

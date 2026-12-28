@@ -254,12 +254,12 @@ describe("associative dimensions", () => {
     expect(modelAnchor(bent, ref)).toEqual({ x: 500, y: 0, z: 5400 });
   });
 
-  it("spot elevation of a duct in a plan reads its height", () => {
+  it("spot elevation of an older duct that stores no height says so in a plan, never the height it is drawn at", () => {
     let m = planModel();
     const duct = ducts(m)[0];
     if (!duct) throw new Error("no duct");
     m = run(m, { type: "add_drawing_item", itemId: "se", ownerId: "plan", shape: "dimension", points: [{ x: 0, y: 0 }, { x: 500, y: 500 }], dim: { kind: "spot_elevation", refs: [{ elementId: duct.id, anchor: "mid" }], offsetMm: 0 } });
-    expect(texts(m, "plan").some((t) => t.startsWith("EL. +9'-0"))).toBe(true);
+    expect(texts(m, "plan").filter((t) => t.startsWith("EL."))).toEqual(["EL. ?"]);
   });
 });
 

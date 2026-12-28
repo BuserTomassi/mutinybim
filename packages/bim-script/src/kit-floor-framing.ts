@@ -63,8 +63,10 @@ export interface FrameFloorSpec {
   readonly girders?: readonly FloorGirderSpec[];
   readonly headerPlies?: number;
   readonly trimmerPlies?: number;
-  /** Per-hole changes: { hole1: { headerPlies: 3 } }. */
-  readonly openings?: Readonly<Record<string, { readonly headerPlies?: number; readonly trimmerPlies?: number }>>;
+  /** Per-hole changes: { hole1: { headerPlies: 3 } }. With follow, headers run along an opening's own angled edges, inside the square frame round it. */
+  readonly openings?: Readonly<Record<string, { readonly headerPlies?: number; readonly trimmerPlies?: number; readonly follow?: boolean }>>;
+  /** How the rim along a curved edge is made: "segments" is straight pieces as drawn, mitred. Without it a curved floor is refused. */
+  readonly curvedRim?: "segments";
   readonly blockingAtSupports?: boolean;
   /** Distances along the joists from the floor's start edge. */
   readonly blockingRows?: readonly Measure[];
@@ -135,7 +137,7 @@ export interface FloorMemberDesignInfo {
 
 const FRAME_OPTIONS = knownOptionKeys<FrameFloorSpec>({
   floor: true, joistSize: true, joistProduct: true, rimSize: true, spacing: true, direction: true, layoutFrom: true, supports: true, girders: true, headerPlies: true, trimmerPlies: true,
-  openings: true, blockingAtSupports: true, blockingRows: true, bridgingRows: true, cantilevers: true, joists: true, id: true,
+  openings: true, blockingAtSupports: true, blockingRows: true, bridgingRows: true, cantilevers: true, curvedRim: true, joists: true, id: true,
 });
 const GIRDER_OPTIONS = knownOptionKeys<FloorGirderSpec>({ id: true, through: true, size: true, posts: true, postSize: true, postBaseBelowJoists: true });
 
@@ -239,12 +241,13 @@ export const floorFraming = {
       girders,
       headerPlies: plies(call, "headerPlies", spec.headerPlies) ?? null,
       trimmerPlies: plies(call, "trimmerPlies", spec.trimmerPlies) ?? null,
-      openings: Object.fromEntries(Object.entries(spec.openings ?? {}).map(([k, o]) => [k, { ...(o.headerPlies !== undefined ? { headerPlies: plies(call, `${k} headerPlies`, o.headerPlies) } : {}), ...(o.trimmerPlies !== undefined ? { trimmerPlies: plies(call, `${k} trimmerPlies`, o.trimmerPlies) } : {}) }])),
+      openings: Object.fromEntries(Object.entries(spec.openings ?? {}).map(([k, o]) => [k, { ...(o.headerPlies !== undefined ? { headerPlies: plies(call, `${k} headerPlies`, o.headerPlies) } : {}), ...(o.trimmerPlies !== undefined ? { trimmerPlies: plies(call, `${k} trimmerPlies`, o.trimmerPlies) } : {}), ...(o.follow ? { follow: true } : {}) }])),
       ...(spec.blockingAtSupports !== undefined ? { blockingAtSupports: spec.blockingAtSupports } : {}),
       blockingRows: (spec.blockingRows ?? []).map((m, i) => mm(call, `blockingRows[${i}]`, m)),
       bridgingRows: (spec.bridgingRows ?? []).map((m, i) => mm(call, `bridgingRows[${i}]`, m)),
       joists: spec.joists ?? {},
       cantilevers,
+      curvedRim: spec.curvedRim === "segments",
     });
     if ("refused" in encoded) return fail(call, encoded.refused);
     const values = encoded.values;

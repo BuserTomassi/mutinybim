@@ -17,7 +17,7 @@ function block(width: number, height: number, depth: number, x: number, base: nu
 /** 6 m long and 0.45 m wide, drawn at 40 m from here and turned a quarter, as a model has it: standing, or lying on its side. */
 function long(mount?: "on_side"): CarriedPart {
   const part = { rotationDeg: 90, mount } as unknown as PartInstance;
-  const definition = { behaviors: [{ kind: "lean", ...LEAN }] } as unknown as PartTypeDefinition;
+  const definition = { geometry: [], behaviors: [{ kind: "lean", ...LEAN }] } as unknown as PartTypeDefinition;
   const host = {
     part: () => ({ part, definition }), solids: () => [{}] as unknown as PartBodySolid[], hide: () => [], settled: () => undefined,
     mesh: () => { const mesh = block(0.45, 6, 0.08, 0, 0, 0); mesh.position.set(40, 3, 5); mesh.rotation.y = Math.PI / 2; if (mount) mesh.geometry.rotateZ(Math.PI / 2); return mesh; },
@@ -82,6 +82,8 @@ it.each([undefined, "on_side"] as const)("rides at the hip with both hands on it
   expect(box.min.y).toBeGreaterThan(0.6);
   expect(box.min.z).toBeCloseTo(3 - 1.6);
   expect(box.getCenter(new THREE.Vector3()).x).toBeGreaterThan(2.3);
+  // Fingers go round its upper edge from over it, or over that edge when it is as broad as this.
+  expect(held.map((hand) => hand?.grip.kind)).toEqual(["hook", "hook"]);
   for (const hand of held) {
     const at = hand && hand.grip.at.clone().applyMatrix4(hand.frame.matrixWorld);
     expect(at && box.clone().expandByScalar(0.01).containsPoint(at)).toBe(true);

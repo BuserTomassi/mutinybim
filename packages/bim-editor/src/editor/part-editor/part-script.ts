@@ -109,7 +109,7 @@ export function reviewPartScript(text: string, current: Definition, convert?: Co
   if (!blank && JSON.stringify(partTypeDefinitionSchema.shape.source.parse(current.source)) !== JSON.stringify(next.source)) {
     throw new Error('This file comes from a different source. Open it in a new, empty part to keep the current source intact.')
   }
-  if (next.visualAsset?.uri && next.visualAsset.uri !== current.visualAsset?.uri) {
+  if (next.visualAsset && (next.visualAsset.uri !== current.visualAsset?.uri || (next.visualAsset.digest ?? current.visualAsset.digest) !== current.visualAsset.digest)) {
     throw new Error('Attach the new 3D asset separately. Imported files cannot load a different asset.')
   }
   if (copy) next = { ...next, source: current.source }

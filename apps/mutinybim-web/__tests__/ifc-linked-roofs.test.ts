@@ -17,7 +17,7 @@ import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { LINKED_ROOFS_SHOWCASE_SOURCE } from "@permitzip/bim-first-party/seed";
 import { exportIfc } from "@permitzip/bim-ifc";
 import {
-  DEFAULT_SETTINGS, asRevision, buildLinkedReferenceIndex, executeCommand, linkedReferenceRules, surfacesAt, withUpgradePolicy,
+  DEFAULT_SETTINGS, asRevision, buildLinkedReferenceIndex, executeCommand, highestRoofAt, highestRoofTopAt, linkedReferenceRules, surfacesAt, withUpgradePolicy,
   type Command, type LinkedSurfaceSource, type ModelState,
 } from "@permitzip/bim-kernel";
 import { LOCAL_SCHEMAS, createBimToolServer } from "@permitzip/bim-mcp";
@@ -113,6 +113,37 @@ test("a roof's slabs and a flat ROOF slab read as roofs, a floor stays a slab, a
   const porch = over(source, 10_000, 3000);
   expect(porch.roof).toMatchObject({ elevationMm: expect.closeTo(2800, 1), source: { globalId: DECK } });
   expect(over(source, -2000, 3000).roof).toMatchObject({ elevationMm: expect.closeTo(2600, 1), source: { globalId: CANOPY } });
+}, 60_000);
+
+/** Highest roof of the linked file alone, read at a point given in mm in the file's own plan, with the link placed by `at` (metres, as links are stored). */
+function roofTopIn(source: LinkedSurfaceSource, at: typeof none, x: number, y: number) {
+  const a = (at.rotationDeg * Math.PI) / 180;
+  const point = { x: at.x * 1000 + x * Math.cos(a) - y * Math.sin(a), y: at.y * 1000 + x * Math.sin(a) + y * Math.cos(a) };
+  return highestRoofAt(emptyModel(), point, [source]);
+}
+
+test("the roof top at a vent is the slope's height there, also with the link moved, turned and raised", async () => {
+  const bytes = await converted(ifc);
+  for (const at of [none, { x: 12, y: -7, z: 0.5, rotationDeg: 30 }, { x: 0, y: 0, z: 0, rotationDeg: 90 }]) {
+    const { elements } = await reader(bytes)("active", bytes.length, at);
+    const source: LinkedSurfaceSource = { modelId: "architect", label: "Architect", elements };
+    const top = (x: number, y: number) => (roofTopIn(source, at, x, y).top?.topMm ?? Number.NaN) - at.z * 1000;
+    // The slope rises 3 in 4 from the eave to the ridge at y = 3000, and its top is 250 mm over its underside, measured straight up.
+    expect(top(4000, 1500)).toBeCloseTo(4375, 0);
+    expect(top(4000, 500)).toBeCloseTo(3625, 0);
+    expect(top(4000, 2500)).toBeCloseTo(5125, 0);
+    expect(top(10_000, 3000)).toBeCloseTo(3000, 0);
+    // Beside the building there is no roof, though a turned roof's bounds reach further than the roof does.
+    expect(roofTopIn(source, at, 4000, -2500)).toEqual({ top: null, unmeasured: null });
+  }
+}, 60_000);
+
+test("a file in feet gives the same roof tops", async () => {
+  // The same numbers read as feet, so everything is 304.8 times as big as in millimetres per file unit.
+  const feet = await linked(edited(["#20=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);",
+    "#20=IFCCONVERSIONBASEDUNIT(#21,.LENGTHUNIT.,'FOOT',#22);\n#21=IFCDIMENSIONALEXPONENTS(1,0,0,0,0,0,0);\n#22=IFCMEASUREWITHUNIT(IFCLENGTHMEASURE(0.3048),#25);\n#25=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);"]));
+  expect(highestRoofTopAt(emptyModel(), { x: 4 * 304.8, y: 1.5 * 304.8 }, [feet.source])).toBeCloseTo(4.375 * 304.8, 0);
+  expect(highestRoofTopAt(emptyModel(), { x: 10 * 304.8, y: 3 * 304.8 }, [feet.source])).toBeCloseTo(3 * 304.8, 0);
 }, 60_000);
 
 test("a floor over a room is never its roof", async () => {

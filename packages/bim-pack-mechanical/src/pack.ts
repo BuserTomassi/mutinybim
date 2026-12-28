@@ -43,7 +43,7 @@ import {
   STAGED_UNIT_CHART,
   UNIT_VENTILATION_CHART,
 } from "@permitzip/bim-pack-thermal";
-import { BUILTIN_LIBRARY_VERSION, guard, isDuctDesignCommand, ductDesignCommandSchemas, refuse, type BlockTableDef, type FieldProviderRow, type NetworkAdapterItem, type PackCommandDef, type PressureTargetRow, type TagFieldAliasRow, type TagStylePresetRow } from "@permitzip/bim-kernel";
+import { FIELD_RESOLVER_POINT, IFC_INSULATION_SHELL_FIELD_RESOLVER, BUILTIN_LIBRARY_VERSION, guard, isDuctDesignCommand, ductDesignCommandSchemas, refuse, type BlockTableDef, type FieldProviderRow, type NetworkAdapterItem, type PackCommandDef, type PressureTargetRow, type TagFieldAliasRow, type TagStylePresetRow } from "@permitzip/bim-kernel";
 import { mechanicalStarterPartTypeRows } from "./library/mechanical";
 import { MECHANICAL_MANIFEST } from "@permitzip/bim-kernel/packs";
 import { CLEARANCE_PURPOSE_POINT, CONNECTOR_FACE_POINT, CONNECTOR_END_TYPE_POINT, DETAIL_ASSEMBLY_POINT, DISCIPLINE_POINT, ELEMENT_KIND_POINT, FITTING_FAMILY_POINT, LIBRARY_ROWS_POINT, LINKED_PLAN_DISPLAY_POINT, LINKED_REFERENCE_POINT, LOAD_SECTION_POINT, MATERIAL_POINT, SERVICE_LINE_CODE_POINT, SERVICE_POINT, SYMBOL_POINT, type ClearancePurposeDef } from "@permitzip/bim-kernel";
@@ -65,7 +65,7 @@ import { MECHANICAL_DETAIL_SYMBOLS } from "./detail-symbols";
 import { MECHANICAL_DETAIL_ASSEMBLIES } from "./annotation/detail-assemblies";
 import { MECHANICAL_LINKED_PLAN_DISPLAY } from "./linked-plan-display";
 import { CALC_SHEET_POINT } from "@permitzip/bim-kernel/calc-sheets";
-import { DESIGN_OPTION_SHEET } from "@permitzip/bim-pack-thermal";
+import { DESIGN_OPTION_SHEET, DESIGN_VALUE_SHEET, MEASURED_ENERGY_SHEET } from "@permitzip/bim-pack-thermal";
 import { MECHANICAL_LINKED_REFERENCE } from "./linked-reference";
 import { MECHANICAL_SCHEDULE_TEMPLATES } from "./schedules/templates";
 import { MECHANICAL_KEYNOTE_TABLES } from "./keynotes";
@@ -124,6 +124,7 @@ import { mechanicalConnect, mechanicalSourcesFor } from "./connect/terminals";
 import { AIR_TREE } from "./connections/tree";
 import { translateAir } from "./connections/translate";
 import { MECHANICAL_FIELD_PROVIDER } from "./fields/mechanical";
+import { CLEARANCE_FIELD_PROVIDER } from "./fields/clearance";
 import { CONTROL_POINT_CLASS, CONTROL_POINT_KIND_ROW, CONTROL_POINT_PARAMETER_SET, CREATE_CONTROL_POINTS_COMMAND } from "./controls/points";
 import { CONTROL_POINT_FIELD_PROVIDER } from "./controls/fields";
 import { controlPointRules } from "./controls/lint";
@@ -180,6 +181,7 @@ const ADAPTER: NetworkAdapterItem = { surfaces: SURFACES, id: "mechanical", adap
 const FIELDS: readonly FieldProviderRow[] = [
   { id: "mechanical", provider: MECHANICAL_FIELD_PROVIDER, rank: 40 },
   { id: "ventilation", provider: VENTILATION_FIELD_PROVIDER, rank: 80 },
+  { id: "mechanical.clearance", provider: CLEARANCE_FIELD_PROVIDER, rank: 85 },
   { id: "mechanical.control_points", provider: CONTROL_POINT_FIELD_PROVIDER, rank: 90 },
   { id: "mechanical.sequence", provider: SEQUENCE_FIELD_PROVIDER, rank: 91 },
 ];
@@ -249,6 +251,7 @@ const MECHANICAL_CLEARANCE_PURPOSES: readonly ClearancePurposeDef[] = [
 /** This add-on's contributions, in the order the transitional kernel pack and `bim-first-party` added them; then its calcs (the built-in order), lint rules and agent tools. */
 export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(DISCIPLINE_POINT, MECHANICAL_DISCIPLINES),
+  contribute(FIELD_RESOLVER_POINT, [IFC_INSULATION_SHELL_FIELD_RESOLVER]),
   contribute(CLEARANCE_PURPOSE_POINT, MECHANICAL_CLEARANCE_PURPOSES),
   contribute(NETWORK_ADAPTER_POINT, [ADAPTER]),
   contribute(EFFECT_SOURCE_POINT, [MECHANICAL_EFFECTS]),
@@ -301,7 +304,7 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(LIBRARY_ROWS_POINT, [...MECHANICAL_SCHEDULE_TEMPLATES, ...MECHANICAL_KEYNOTE_TABLES]),
   contribute(MATERIAL_POINT, MECHANICAL_MATERIALS),
   contribute(USABLE_SOURCE_POINT, [MECHANICAL_USABLES]),
-  contribute(CALC_SHEET_POINT, [DESIGN_OPTION_SHEET]),
+  contribute(CALC_SHEET_POINT, [DESIGN_OPTION_SHEET, DESIGN_VALUE_SHEET, MEASURED_ENERGY_SHEET]),
 ];
 
 export const MECHANICAL_PACK: Pack = definePack(MECHANICAL_MANIFEST, MECHANICAL_CONTRIBUTIONS);

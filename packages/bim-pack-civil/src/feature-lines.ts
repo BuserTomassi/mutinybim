@@ -375,17 +375,57 @@ function sampleElevationFromModel(
   xMm: number,
   yMm: number,
 ): number | null {
-  if (!elements) return null;
+  const el = elements?.[surfaceId];
+  if (!elements || !isLiveElement(el)) return null;
   const viaKernel = querySurfaceElevation(elements, xMm, yMm, {
     elementId: asElementId(surfaceId),
     includeSlope: false,
   });
   if (viaKernel) return viaKernel.elevationMm;
   // Direct fallback when called outside an active PackSet scope.
-  const el = elements[surfaceId];
-  if (!el) return null;
   const evaluator = gradingSurfaceQuery(el);
   return evaluator ? evaluator.elevationAt(xMm, yMm) : null;
+}
+
+/** One feature line's 3D curve as an exchange file states it, or why it has none. */
+export type FeatureLineExchangePath =
+  | { readonly ok: true; readonly line: FeatureLine; readonly pointsMm: readonly { readonly x: number; readonly y: number; readonly z: number }[] }
+  | { readonly ok: false; readonly line: FeatureLine | null; readonly reason: string };
+
+/**
+ * The 3D curve an IFC export writes for one feature line (`shape.polyline3d`), in model millimetres with z above
+ * project zero, a closed line ending on its first point. Repeated points are left out, as the file leaves them out.
+ * A point only counts when its height is stated: an elevation, a grade from the previous point, a height between two
+ * stated ones, or a surface that reaches it. A height the plan only fills in to draw the line (an open end with
+ * nothing stated, a surface-relative point whose surface is missing or does not reach it) is not a surveyed height,
+ * so the line has no curve and the reason says which point. Fewer than two distinct points: no curve.
+ */
+export function featureLineExchangePath(el: BimElement, elements?: Readonly<Record<string, BimElement>>): FeatureLineExchangePath {
+  const decoded = decodeFeatureLineRecord(el);
+  if (!decoded.ok) return { ok: false, line: null, reason: `Its record cannot be read: ${decoded.reason}` };
+  const line = decoded.featureLine;
+  const resolved = resolveFeatureLinePoints(line, elements);
+  for (const p of resolved) {
+    const surfaceId = line.vertices[p.index]?.relativeToSurfaceId;
+    if (surfaceId !== undefined && p.source !== "surface") {
+      return { ok: false, line, reason: `Point ${p.index + 1} is set on surface "${surfaceId}", which is missing or does not reach that point.` };
+    }
+    if (p.source === "fallback") {
+      return { ok: false, line, reason: `Point ${p.index + 1} has no stated height. Give it an elevation, a grade from the point before, or a surface.` };
+    }
+    if (![p.xMm, p.yMm, p.elevationMm].every(Number.isFinite)) return { ok: false, line, reason: `Point ${p.index + 1} has no finite position.` };
+  }
+  const path = resolved.map((p) => ({ x: p.xMm, y: p.yMm, z: p.elevationMm }));
+  const [start] = path;
+  if (line.closed && start) path.push(start);
+  const pointsMm = path.filter((p, i) => {
+    const prev = path[i - 1];
+    return !prev || p.x !== prev.x || p.y !== prev.y || p.z !== prev.z;
+  });
+  if (new Set(pointsMm.map((p) => `${p.x},${p.y},${p.z}`)).size < 2) {
+    return { ok: false, line, reason: "It has fewer than two distinct 3D points, so it has no length." };
+  }
+  return { ok: true, line, pointsMm };
 }
 
 /**
@@ -934,17 +974,8 @@ export const FEATURE_LINE_KIND_ROW: ElementKindItem = {
     ],
     accepts: (record) => decodeFeatureLineRecord(record).ok,
     polyline3d: (el, elements) => {
-      const decoded = decodeFeatureLineRecord(el);
-      if (!decoded.ok) return null;
-      const line = decoded.featureLine;
-      const resolved = resolveFeatureLinePoints(line, elements);
-      // A fallback height keeps a plan drawable, but is not a surveyed elevation.
-      if (resolved.length < 2 || resolved.some((p, i) => p.source === "fallback" ||
-        (line.vertices[i]?.relativeToSurfaceId !== undefined && p.source !== "surface"))) return null;
-      const path = resolved.map(p => ({ x: p.xMm, y: p.yMm, z: p.elevationMm }));
-      const [start] = path;
-      if (line.closed && start) path.push(start);
-      return path;
+      const path = featureLineExchangePath(el, elements);
+      return path.ok ? path.pointsMm : null;
     },
     points: (el) => {
       const decoded = decodeFeatureLineRecord(el);

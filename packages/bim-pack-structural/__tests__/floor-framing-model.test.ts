@@ -618,6 +618,26 @@ describe("floor framing in a guest's copy", () => {
     expect(JSON.stringify(guest.elements.FF1)).not.toMatch(/Private/);
   });
 
+  it("sends an I-joist's actual web and flanges but no hole chart or maker", async () => {
+    const m = await framed();
+    const el = m.elements.FF1!;
+    if (el.kind !== "component") throw new Error("no framing set");
+    const chart = "struct.framing_hole_rules";
+    const row = { members: [SECRET], shape: "round", max_mm: 75, from_support_mm: 150, spacing_mm: 100, flange_mm: 38, web_mm: 9.5, source: SECRET, revision: SECRET };
+    const values = Object.fromEntries(Object.entries({ ...el.values, [K.joistProduct]: product, [K.rimSize]: "2x8" }).filter(([key]) => key !== K.joistSize));
+    const model = (extra: Record<string, string>) => ({ ...m, elements: { ...m.elements, FF1: { ...el, values: { ...values, ...extra } } } }) as ModelState;
+    const solids = (of: ModelState) => FLOOR_FRAMING_BODY.solids(of.elements.FF1!, { elements: of.elements, floorMm: 3048 } as never) ?? [];
+    const own = model({ [chart]: JSON.stringify([row]) });
+    const guest = playCopy(own).model;
+    expect(solids(own).length).toBeGreaterThan(solids(model({})).length);
+    expect(solids(own).every((part) => part.materialId === STRUCTURAL_MATERIAL.framingLumber && part.resolvedSection)).toBe(true);
+    expect(solids(model({})).some((part) => !part.resolvedSection)).toBe(true);
+    expect(solids(guest)).toEqual(solids(own));
+    const sent = JSON.stringify(guest.elements.FF1);
+    expect(sent).not.toContain(SECRET);
+    expect(sent).not.toContain(chart);
+  });
+
   it("frames a floor once when two sets name it", async () => {
     const m = await framed();
     const own = { ...m, elements: { ...m.elements, FF2: { ...m.elements.FF1!, id: "FF2" } } } as unknown as ModelState;

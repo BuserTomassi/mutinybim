@@ -241,6 +241,7 @@ function summarizeGroupProps(props: ViewProps, group: ViewTemplateLockKey, units
       const parts: string[] = []
       if (props.detailLevel) parts.push(props.detailLevel.charAt(0).toUpperCase() + props.detailLevel.slice(1))
       if (props.scale !== undefined) parts.push(scaleLabel(props.scale, units))
+      if (props.embeddedBeyond) parts.push('Embedded parts past the cut')
       return parts.length > 0 ? parts.join(' · ') : 'Default'
     }
     case 'visual_style': {

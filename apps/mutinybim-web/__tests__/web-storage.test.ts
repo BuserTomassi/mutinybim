@@ -215,13 +215,13 @@ test("shutdown waits for a disconnected HTTP handler and releases the bundle onc
   await current.settled();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const head = current.models.head.bind(current.models);
-  jest.spyOn(current.models, "head").mockImplementationOnce(async (id) => {
+  const summaryOf = current.models.summaryOf!.bind(current.models);
+  jest.spyOn(current.models, "summaryOf").mockImplementationOnce(async (id) => {
     entered.resolve();
     await release.promise;
-    const model = await head(id);
+    const summary = await summaryOf(id);
     events.push("read");
-    return model;
+    return summary;
   });
   const request = fetch(base + "/api/hosted/models/" + modelId + "/summary", { headers: { cookie } }).catch(() => null);
   await entered.promise;

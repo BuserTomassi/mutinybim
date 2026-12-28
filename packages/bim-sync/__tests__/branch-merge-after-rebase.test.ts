@@ -30,8 +30,13 @@ async function rebasedSiblings() {
   const first = expectAnswer(await main.client.request(request), "branch_merge_into_result");
   expect(first.status).toBe("merged");
   await edit(main, { type: "create_level", levelId: "roof", name: "Roof", elevationMm: 20000 });
+  const inherited = expectAnswer(await source.client.request({ type: "version_save", name: "At fork", revision: source.branch.baseRevision }), "version_saved");
+  const prior = expectAnswer(await source.client.request({ type: "version_save", name: "Prior history" }), "version_saved");
   const next = expectAnswer(await source.client.request({ type: "branch_rebase" }), "branch_rebase_result");
   expect(next.status).toBe("rebased");
+  const after = expectAnswer(await source.client.request({ type: "version_list" }), "versions");
+  expect(after.versions).toContainEqual(inherited.version);
+  expect(after.versions.map(v => v.versionId)).not.toContain(prior.version.versionId);
   expect(next.branchHead).toBe(first.sourceHead - 1);
   await settle();
   return { main, source, target, request, first };

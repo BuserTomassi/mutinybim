@@ -238,6 +238,7 @@ export class LineageService {
           : thisServerReads;
         const result = withUpgradePolicy(policy, () =>
           acceptBack({ lookup, child, target, recordIds: msg.recordIds, deltaDigest: msg.deltaDigest }),
+          thisServerReads,
         );
         if (!result.ok) throw new LineageError(result.words);
         if (!result.landing.ok) throw new LineageError(result.landing.error.message);

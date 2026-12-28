@@ -166,6 +166,6 @@ export async function computeBranchMergeInto(input: ComputeBranchMergeIntoInput)
     targetModel,
     // Conflict words name both branches, never Main (a branch-to-branch merge never touches Main).
     sides: { receiving: `"${input.target.name}"`, incoming: `"${input.source.name}"` },
-  })));
+  })), thisServerReads);
   return { base, sourceHead, targetHead, plan, cutShort };
 }

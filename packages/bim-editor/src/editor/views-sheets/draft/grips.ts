@@ -10,6 +10,7 @@ import {
   pdfAspect,
   modifyCommand,
   noteAutoShoulderPaper,
+  noteIn2dView,
   paperToBox,
   resolveNote,
   textBlockFor,
@@ -168,11 +169,11 @@ export function annotationGrips(model: ModelState, view: ViewElement | null, ite
   }
   if (item.shape === 'text' && item.note) {
     const block = textBlockFor(item, toPaper)
-    noteLeaders(item).forEach((l, index) => {
+    noteLeaders(noteIn2dView(model, view, item)).forEach((l, index) => {
       const tipPaper = toPaper(l.to)
-      out.push({ key: `tip${index}`, kind: 'leader-tip', index, at: tipPaper, follows: false, label: 'Drag the arrow to what it points at' })
-      const elbowPaper = l.elbow ? toPaper(l.elbow) : block ? noteAutoShoulderPaper(block, tipPaper) : null
-      if (elbowPaper) out.push({ key: `elbow${index}`, kind: 'leader-elbow', index, at: elbowPaper, follows: false, label: 'Drag the leader landing / bend (snaps to note lines and flips side)' })
+      out.push({ key: `tip${index}`, kind: 'leader-tip', index, at: tipPaper, follows: Boolean(l.ref), label: l.ref ? 'Follows its target. Drag to another snap point or detach the note leaders first.' : 'Drag the arrow to what it points at' })
+      const elbowPaper = l.elbow && !l.route ? toPaper(l.elbow) : block ? noteAutoShoulderPaper(block, tipPaper) : null
+      if (elbowPaper) out.push({ key: `elbow${index}`, kind: 'leader-elbow', index, at: elbowPaper, follows: false, label: l.route ? 'Drag to set the bend manually instead of automatic routing.' : 'Drag the leader landing / bend (snaps to note lines and flips side)' })
     })
   }
   return out
@@ -363,9 +364,13 @@ export function gripCommand(input: {
     case 'leader-tip':
     case 'leader-elbow': {
       if (!resolveNote(item)) return null
-      const leaders = noteLeaders(item).map((l, i) => {
+      const current = noteLeaders(item)
+      if (grip.kind === 'leader-tip' && current[grip.index]?.ref && !snap) return 'This arrow follows its target. Drag it onto another snap point or detach the note leaders first.'
+      const leaders = current.map((l, i) => {
         if (i !== grip.index) return l
-        if (grip.kind === 'leader-tip') return { ...l, to: toStored(to) }
+        if (grip.kind === 'leader-tip') return { ...l, to: toStored(to), ...(l.ref && snap ? { ref: snap.ref } : {}) }
+        // A manual bend takes over routing for just this leader. Keep its target.
+        const { route: _auto, ...manual } = l
         // Snap elbow cleanly to a horizontal shoulder with any line of the note when within 2.5 paper mm
         const block = textBlockFor(item, toPaper)
         if (block) {
@@ -381,10 +386,10 @@ export function gripCommand(input: {
             }
           }
           if (bestMid !== null) {
-            return { ...l, elbow: toStored(boxToPaper(block, { x: local.x, y: bestMid })) }
+            return { ...manual, elbow: toStored(boxToPaper(block, { x: local.x, y: bestMid })) }
           }
         }
-        return { ...l, elbow: toStored(to) }
+        return { ...manual, elbow: toStored(to) }
       })
       return { type: 'move_text_note', itemId: item.id, leaders }
     }

@@ -33,6 +33,9 @@ A person describes what they want, and their agent writes a script. So:
 - A character drawn in another program can come in too: a person brings the
   rigged `.glb` in with its pictures and movements, and a script says when it
   does which (`parts.skinFiles`, the `rigged-character` example).
+- Whoever chooses no avatar is one of the people the host offers, in work
+  clothes. A view's `wear` names another crew, and a list a server reads says
+  who they are for everyone ([Offer figures by name](OFFERED-FIGURES.md)).
 - What a character does and how a game is played are data a script writes. A new
   game must never need a new release.
 - When a script can't do something, add the missing piece to the kernel, with a

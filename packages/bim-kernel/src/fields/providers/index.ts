@@ -11,6 +11,7 @@ import { ASSET_FIELD_PROVIDER } from "./asset";
 import { LOADS_FIELD_PROVIDER } from "./loads";
 import { PART_CLASSES, PLACEMENT_FIELD_PROVIDER } from "./placement";
 import { SERVES_PROVIDER } from "./serves";
+import { SHEET_FIELD_PROVIDER } from "./sheets";
 import { baseFieldProvider, SPATIAL_FIELD_PROVIDER } from "./spatial";
 import { withQtoFieldProvider } from "../../qto/fields";
 import { useFieldProvider } from "../../use/settings";
@@ -22,6 +23,7 @@ export { LOADS_FIELD_PROVIDER, estimateVsDevicesText } from "./loads";
 export { PLACEMENT_FIELD_PROVIDER, PLACEMENT_PLACED, PLACEMENT_PLANNED } from "./placement";
 export { RISER_FIELD_PROVIDER } from "./riser";
 export { SERVES_PROVIDER, SERVES_RULE_POINT, servesOf, sourceOf, type ServesRuleDef } from "./serves";
+export { SHEET_FIELD_PROVIDER } from "./sheets";
 export { SPATIAL_FIELD_PROVIDER, baseFieldProvider, levelOf, roomOf, roomText, withBaseFields } from "./spatial";
 export { PARAMETER_SET_POINT, packParameterField, withPackParameters, yieldingValueRefusal, type PackParameter, type PackParameterSet } from "../pack-parameters";
 
@@ -57,6 +59,7 @@ const BUILTIN_PROVIDERS: readonly FieldProviderRow[] = [
   { id: "placement", provider: PLACEMENT_FIELD_PROVIDER, rank: 60 },
   { id: "asset", provider: ASSET_FIELD_PROVIDER, rank: 65 },
   { id: "loads", provider: LOADS_FIELD_PROVIDER, rank: 70 },
+  { id: "sheets", provider: SHEET_FIELD_PROVIDER, rank: 75 },
 ];
 
 /** Field providers (v1). Built-in rows are the shared ones; each trade's are its pack's. */

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,10 +8,10 @@ import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { ifcChange, ifcReference, type IfcReference } from "@permitzip/bim-script/model-files";
 import { hostedPlans } from "./ifc-plan-backgrounds";
+import { CHILD_SHARES, execNodeWithin } from "@permitzip/bim-mcp";
 import { fragmentReader, hostedSurfaces, registeredRevisions } from "@permitzip/bim-mcp/linked-ifc";
 import type { WebRest } from "./db-supabase";
 import type { ManagedFiles } from "./managed-files";
@@ -95,8 +94,8 @@ export function ifcReferences(db: WebRest, uploads: HostedUploads, fragments: Ma
         if ((await stat(input)).size !== item.size_bytes || !await allowed()) return null;
         // Reuse the standalone converter, never its single-user HTTP server.
         const worker = createRequire(join(process.cwd(), "package.json")).resolve("@permitzip/bim-devserver/src/linked-convert.ts");
-        await promisify(execFile)(process.execPath, ["--max-old-space-size=2048", "--import", "tsx", worker, input, output], {
-          timeout: 600000, killSignal: "SIGKILL", maxBuffer: 65536, env: { PATH: process.env.PATH, TMPDIR: folder },
+        await execNodeWithin(CHILD_SHARES.ifcConversion, ["--max-old-space-size=2048", "--import", "tsx", worker, input, output], {
+          timeout: 600000, maxBuffer: 65536, env: { PATH: process.env.PATH, TMPDIR: folder },
         });
         const size = (await stat(output)).size;
         if (!size || size > 512 * 1024 ** 2 || !await allowed()) return null;

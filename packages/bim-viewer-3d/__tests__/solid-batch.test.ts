@@ -326,3 +326,46 @@ describe("lines that are made after the solids stand", () => {
     expect(batch.apart().map(({ children }) => children.length)).toEqual([1, 1, 1]);
   });
 });
+
+describe("a piece that is drawn in another way for a while", () => {
+  const lines = new THREE.EdgesGeometry(unit);
+  const all = eye([5, 2, 30], [5, 0, 0]);
+
+  it("is left out of the picture, the shadow and the outline, and comes back", () => {
+    const batch = batchOf(row(6, { edges: lines }));
+    batch.outline();
+    for (const view of [{}, { mapWidth: 100_000 }, { multiDraw: false }]) {
+      batch.cover(2, true);
+      batch.cover(4, true);
+      expect(drawn(batch, all, view).ids).toEqual(["p0", "p1", "p3", "p5"]);
+      // Kept from the last time, as any list is.
+      expect(drawn(batch, all, view).ids).toEqual(["p0", "p1", "p3", "p5"]);
+      batch.cover(2, false);
+      batch.cover(4, false);
+      expect(drawn(batch, all, view).ids).toHaveLength(6);
+    }
+    // Its lines are a group of their own, listed the same way.
+    const lined = jest.spyOn(batch.edges ?? batch, "cover");
+    batch.cover(1, true);
+    expect(lined.mock.calls).toEqual([[1, true]]);
+    const late = batchOf(row(6, { edges: () => lines }));
+    late.cover(1, true);
+    late.outline();
+    const again = jest.spyOn(late.edges ?? late, "setVisibleAt");
+    late.edges?.onBeforeRender(...([{ extensions: { has: () => true } }, null, all, late.edges.geometry, ink, null] as unknown as Parameters<SolidBatch["onBeforeRender"]>));
+    expect(again.mock.calls).toEqual([[1, false], [1, true]]);
+  });
+
+  it("is still there for everyone else, and stays hidden when it is", () => {
+    const batch = batchOf(row(6));
+    batch.cover(0, true);
+    drawn(batch, all);
+    expect(batch.getVisibleAt(0)).toBe(true);
+    expect(new THREE.Raycaster(new THREE.Vector3(0, 0.5, 10), new THREE.Vector3(0, 0, -1)).intersectObject(batch).map(({ batchId }) => batchId)).toContain(0);
+    batch.showPiece(0, false);
+    drawn(batch, all);
+    expect(batch.getVisibleAt(0)).toBe(false);
+    batch.cover(0, false);
+    expect(drawn(batch, all).ids).not.toContain("p0");
+  });
+});

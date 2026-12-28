@@ -244,12 +244,8 @@ function expectsAssembledSolid(model: ModelState, el: BimElement | undefined): b
 function warningsBySource(report: IfcExportReport) {
   const body = new Set<string>();
   const runInsulation = new Set<string>();
-  let fittingInsulation = false;
+  const fittingInsulation = new Set<string>();
   for (const warning of report.warnings) {
-    if (/^Insulation on \d+ fittings? is in the file with its thickness and material but no shape:/.test(warning)) {
-      fittingInsulation = true;
-      continue;
-    }
     // Use the longest exact exported record ID before a diagnostic delimiter. IDs may
     // themselves include colons, and a mention elsewhere in the message is not attribution.
     let sourceId: string | undefined;
@@ -263,6 +259,8 @@ function warningsBySource(report: IfcExportReport) {
     if (!sourceId) continue;
     if (reason.startsWith("its insulation is in the file with its thickness but no shape:")) {
       runInsulation.add(sourceId);
+    } else if (reason.startsWith("its fitting insulation is in the file with its thickness but no shape:")) {
+      fittingInsulation.add(sourceId);
     } else if (/\b(?:has no body in the file|written without a shape|written without a body)\b/.test(reason)) {
       body.add(sourceId);
     }
@@ -331,7 +329,7 @@ export function scoreIfcExport(model: ModelState, opts: ScoreIfcExportOptions): 
     if (e.args[6]?.kind !== "ref" && !roofBodies.has(e.id) && !stairBodies.has(e.id)) {
       const warned = elementId !== undefined && (insulation
         ? (srcEl?.kind === "run_segment" && warnings.runInsulation.has(elementId)) ||
-          (srcEl?.kind === "run_fitting" && warnings.fittingInsulation)
+          (srcEl?.kind === "run_fitting" && warnings.fittingInsulation.has(elementId))
         : warnings.body.has(elementId));
       if (warned) {
         bodilessWarned++;

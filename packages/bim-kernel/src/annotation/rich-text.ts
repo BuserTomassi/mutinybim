@@ -138,9 +138,24 @@ export interface NoteBox {
 export const NOTE_LEADER_ARROWS = ["arrow", "filled_arrow", "dot", "filled_dot", "tick", "none"] as const;
 export type NoteLeaderArrow = (typeof NOTE_LEADER_ARROWS)[number];
 
+/**
+ * What a leader on a 2D view's note is attached to: the same name `DimSpec.refs` uses (`AnchorRef`), with a plain
+ * string anchor so a newer server's anchor name never breaks an older page. Resolved by `annotation/anchor-resolution`.
+ */
+export interface NoteLeaderRef {
+  readonly elementId: string;
+  readonly anchor: string;
+  readonly index?: number;
+}
+
 export interface NoteLeader {
-  /** Where the arrow points, in the owner's coordinates (paper mm on a sheet, model mm in a view). */
+  /**
+   * Where the arrow points, in the owner's coordinates (paper mm on a sheet, model mm in a view).
+   * With `ref`, only where the reference last resolved: a fallback, never the attachment (it is not refreshed when the target moves).
+   */
   readonly to: { readonly x: number; readonly y: number };
+  /** On a 2D model view or detail: the element or drawing item the arrow follows. Exclusive with `anchor`. */
+  readonly ref?: NoteLeaderRef;
   /** A bend on the way, same coordinates (an elbowed leader). */
   readonly elbow?: { readonly x: number; readonly y: number };
   /** Arrowhead; absent: an open arrow. `filled_arrow` / `filled_dot` draw solid NCS terminators. */
@@ -150,6 +165,12 @@ export interface NoteLeader {
    * `to` is then only where it last drew.
    */
   readonly anchor?: Anchor3d;
+  /**
+   * On a 2D model view or detail: `"auto"` chooses the path when the leader is drawn (straight, or with one or two bends,
+   * around the view's other annotation; `annotation/leader-routing.ts`), and `elbow` is ignored. Absent: drawn as stored.
+   * The tip is unchanged either way (`to`, or where `ref` resolves).
+   */
+  readonly route?: "auto";
 }
 
 export interface RichTextNote {
@@ -233,7 +254,8 @@ export const noteBoxSchema = z
   .strict();
 
 const leaderPoint = z.object({ x: z.number().finite(), y: z.number().finite() });
-export const noteLeaderSchema = z.object({ to: leaderPoint, elbow: leaderPoint.optional(), arrow: z.enum(NOTE_LEADER_ARROWS).optional(), anchor: anchor3dSchema.optional() }).strict();
+export const noteLeaderRefSchema = z.object({ elementId: z.string().min(1).max(200), anchor: z.string().min(1).max(40), index: z.number().int().min(0).max(49).optional() }).strict();
+export const noteLeaderSchema = z.object({ to: leaderPoint, elbow: leaderPoint.optional(), arrow: z.enum(NOTE_LEADER_ARROWS).optional(), anchor: anchor3dSchema.optional(), ref: noteLeaderRefSchema.optional(), route: z.literal("auto").optional() }).strict();
 
 export const lineSpacingSchema = z.number().finite().min(NOTE_LIMITS.minLineSpacing).max(NOTE_LIMITS.maxLineSpacing);
 

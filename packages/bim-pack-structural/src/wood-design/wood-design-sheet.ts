@@ -18,6 +18,7 @@ import { gravityTransferOf } from "../gravity-transfer/transfer-from-model";
 import { isGravityTransfer } from "../gravity-transfer/transfer-settings";
 import { isLoadingStandard } from "../governing-loading-standard";
 import { pathDesignSheet } from "./path-design-sheet";
+import { slopedDesignSheet } from "./sloped-design-sheet";
 import { designHeader } from "./header-design";
 import { isNdsCodeOfRecord } from "./nds-edition";
 import { WOOD_STUD_NOT_CHECKED, woodStud } from "./stud-design";
@@ -176,7 +177,7 @@ function roofSheet(model: ModelState, framing: BimElement, request: CalcSheetBui
   const key = typeof request.options?.member === "string" ? request.options.member.trim() : "";
   if (!key) return { refused: `Name the roof member whose design to print: options.member, a key from structural.roofFraming.` };
   const r: WoodDesignRecord | undefined = woodDesignRecords(model.elements, framingId).find((x) => x.id === roofDesignRecordId(framingId, key));
-  if (!r) return { refused: `There is no saved design for roof member ${key} on ${framingId}. Save one with structural.saveWoodDesign.` };
+  if (!r || request.options?.check === "sloped") return slopedDesignSheet(model, framing, key, WOOD_DESIGN_SHEET_ID);
   const state = woodDesignState(model.elements, r, unitSystemOf(model));
   const d = designRoofMember(r.input);
   if (!d.ok) return { refused: `The stored roof member design no longer runs: ${d.missing.slice(0, 3).join("; ")}` };

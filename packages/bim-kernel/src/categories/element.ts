@@ -174,17 +174,23 @@ export function elementSymbolId(elements: Elements, el: BimElement, categories: 
   return null;
 }
 
-/** Whether drawings keep the lines where an element's own solids meet flush (`drawsJoints`), by its class or the nearest one up the line that says. */
-export function elementDrawsJoints(elements: Elements, el: BimElement, categories: CategoryRegistry = activeCategoryRegistry()): boolean {
+/** What an element's class says of a drawing rule, by the nearest class up the line that says. */
+function classSays(elements: Elements, el: BimElement, rule: "drawsJoints" | "embedded", categories: CategoryRegistry): boolean {
   if (!categories.classesPlaceElements) return false;
   const cls = elementClass(elements, el, categories);
   if (cls === null) return false;
   for (const id of categories.classes.ancestors(cls)) {
-    const joints = categories.classes.getClass(id)?.drawsJoints;
-    if (joints !== undefined) return joints;
+    const said = categories.classes.getClass(id)?.[rule];
+    if (said !== undefined) return said;
   }
   return false;
 }
+
+/** Whether drawings keep the lines where an element's own solids meet flush (`drawsJoints`). */
+export const elementDrawsJoints = (elements: Elements, el: BimElement, categories: CategoryRegistry = activeCategoryRegistry()): boolean => classSays(elements, el, "drawsJoints", categories);
+
+/** Whether an element is set inside other bodies (`embedded`), so a section shows it inside what it cuts. */
+export const elementIsEmbedded = (elements: Elements, el: BimElement, categories: CategoryRegistry = activeCategoryRegistry()): boolean => classSays(elements, el, "embedded", categories);
 
 /** The classes whose members a plan leaves out above its cut: framing, with the discipline whose plans keep it, and covers, which no plan keeps. */
 export interface OverheadClasses {

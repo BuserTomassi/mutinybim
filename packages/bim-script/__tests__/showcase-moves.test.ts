@@ -7,7 +7,7 @@ import { PROTOCOL_FEATURES } from "@permitzip/bim-sync";
 import example from "../examples/check-showcase-moves";
 import { runScript, searchReference, sliceModel } from "../src";
 
-it.each(["slide a part", "does a part collide", "swing a door", "check paths", "will it fit"])(
+it.each(["slide a part", "does a part collide", "swing a door", "check paths", "will it fit", "move a part up a slope", "will a carrier clear the crossbar"])(
   "finds the motion check for %s",
   (query) => {
     expect(searchReference(query, 3).map((hit) => hit.name)).toContain("checks.move");

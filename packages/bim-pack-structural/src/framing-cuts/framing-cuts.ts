@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { fineLengthText, levelOf, organizationOf, phasesCoexist, runOuterSize, sizeHeight, sizeWidth, tradeSizeEnvelope, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { fineLengthText, levelOf, organizationOf, phasesCoexist, RISER_DEFAULT_WIDTH_AXIS, runOuterSize, segmentWidthAxis, sizeHeight, sizeWidth, tradeSizeEnvelope, widthAxisFor, type BimElement, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { aabbOfPoints, aabbOverlap, elementShape, loftConvex, partApproximation, penetration, pointsInBand, type Aabb, type Convex } from "@permitzip/bim-pack/runtime";
 import { codeRecordFor, codeRecordIds, type CodeRecordRead } from "../code-record";
 import { floorFramingOf } from "../wood-floor/floor-framing-from-model";
@@ -10,7 +10,7 @@ import { wallFramingOf } from "../wood-framing/wall-framing-from-model";
 import { isWallFraming } from "../wood-framing/wall-framing-settings";
 import { parseCfsDesignation } from "../cfs/cfs-section";
 import { cutClause, cutsTooClose, judgeCut, SHIELD_EDGE_IN, type CutMember, type CutMemberKind, type CutStatus, type MemberCut } from "./cutting-rules";
-import { judgeEngineered, readHoleRules, type EngineeredMember, type HoleRule } from "./hole-rules";
+import { iJoistOutline, judgeEngineered, readHoleRules, type EngineeredMember, type HoleRule } from "./hole-rules";
 
 /**
  * What the services cut out of a wood framing set: each pipe, duct, conduit,
@@ -193,7 +193,7 @@ const SAWN = /^(\d+-)?\d+x\d+$/;
 /** A cold-formed steel section's designation (1000S162-54). */
 const isSteel = (size: string): boolean => parseCfsDesignation(size).ok;
 
-export interface RunLine { readonly a: P3; readonly b: P3; readonly dir: P3; readonly round: boolean; readonly w: number; readonly h: number }
+export interface RunLine { readonly widthAxis?: P3; readonly a: P3; readonly b: P3; readonly dir: P3; readonly round: boolean; readonly w: number; readonly h: number }
 function lineOf(elements: Elements, run: Run): RunLine | null {
   const z = levelOf(elements, run)?.elevationMm ?? 0;
   const a = { x: run.start.x, y: run.start.y, z: z + run.start.z }, b = { x: run.end.x, y: run.end.y, z: z + run.end.z };
@@ -201,7 +201,7 @@ function lineOf(elements: Elements, run: Run): RunLine | null {
   const trade = tradeSizeEnvelope(run.size);
   if (trade?.basis === "standard") return { a, b, dir: unit(sub(b, a)), round: true, w: trade.diameterMm, h: trade.diameterMm };
   const size = runOuterSize(run.size, run.insulation);
-  return { a, b, dir: unit(sub(b, a)), round: size.shape === "round" || size.shape === "pipe", w: sizeWidth(size), h: sizeHeight(size) };
+  return { a, b, dir: unit(sub(b, a)), ...(size.shape === "rect" || size.shape === "oval" ? { widthAxis: segmentWidthAxis(elements, run) } : {}), round: size.shape === "round" || size.shape === "pipe", w: sizeWidth(size), h: sizeHeight(size) };
 }
 
 /** The solid of a member's box, for contact with bodies that have no axis. */
@@ -209,6 +209,14 @@ export function boxSolid(b: CutBox): Convex {
   const at = (l: number, d: number, t: number): P3 => ({ x: b.corner.x + b.l.x * l + b.d.x * d + b.t.x * t, y: b.corner.y + b.l.y * l + b.d.y * d + b.t.y * t, z: b.corner.z + b.l.z * l + b.d.z * d + b.t.z * t });
   const end = (l: number) => [at(l, 0, 0), at(l, b.depth, 0), at(l, b.depth, b.thickness), at(l, 0, b.thickness)];
   return loftConvex(end(0), end(b.length));
+}
+
+/** A member's own solids: an I-joist's two flanges and web where its maker's rows give them, otherwise its box. */
+export function memberSolids(b: CutBox, rules: readonly HoleRule[]): readonly Convex[] {
+  const cut = b.engineered?.product === "i_joist" ? iJoistOutline(b.size, rules) : null;
+  if (!cut || cut.flangeMm * 2 >= b.depth || cut.webMm >= b.thickness) return [boxSolid(b)];
+  const slab = (d: number, depth: number, t: number, thickness: number) => boxSolid({ ...b, corner: { x: b.corner.x + b.d.x * d + b.t.x * t, y: b.corner.y + b.d.y * d + b.t.y * t, z: b.corner.z + b.d.z * d + b.t.z * t }, depth, thickness });
+  return [slab(0, cut.flangeMm, 0, b.thickness), slab(b.depth - cut.flangeMm, cut.flangeMm, 0, b.thickness), slab(cut.flangeMm, b.depth - 2 * cut.flangeMm, (b.thickness - cut.webMm) / 2, cut.webMm)];
 }
 
 /** A service as this reader sees it: a straight run by its axis, anything else by the solids the clash checks use. */
@@ -223,7 +231,7 @@ export interface ServiceBody {
   /** Stands somewhere rather than passes through: a box, a fixture, a unit. */
   readonly stands: boolean;
   readonly pieces: () => readonly Convex[];
-  readonly approximation?: string;
+  readonly approximation?: string | undefined;
 }
 // A house asks about every service once for each framing set in it, and measuring one is the slow part. The model never changes in place.
 const bodies = new WeakMap<Elements, WeakMap<FramingService, { readonly body: ServiceBody | null }>>();
@@ -243,8 +251,11 @@ function measuredBodyOf(elements: Elements, service: FramingService): ServiceBod
   let made: readonly Convex[] | undefined;
   const pieces = () => (made ??= shape.pieces());
   if (service.kind === "part") {
-    const how = partApproximation(pieces());
-    return { service, systemId: service.id, box: shape.box, line: null, round: false, pipe: false, stands: true, pieces, ...(how ? { approximation: `its body is read as ${how}, not its exact shape` } : {}) };
+    return {
+      service, systemId: service.id, box: shape.box, line: null, round: false, pipe: false, stands: true, pieces,
+      // Asked only of a part whose box meets the framing: most of a building's parts are nowhere near it, and their solids are the slow part.
+      get approximation() { const how = partApproximation(pieces()); return how ? `its body is read as ${how}, not its exact shape` : undefined; },
+    };
   }
   const common = { service, systemId: service.systemId, box: shape.box, stands: false, pieces };
   if (service.kind === "run_fitting") {
@@ -284,8 +295,8 @@ export function cutOf(box: CutBox, run: RunLine): { readonly shape: FramingCut["
   const rel = (p: P3) => { const q = sub(p, box.corner); return { l: dot(q, box.l), d: dot(q, box.d), t: dot(q, box.t) }; };
   const A = rel(run.a), B = rel(run.b);
   const dt = dot(run.dir, box.t);
-  // The run's own cross axes, for a box section: level across it, and up.
-  const side = Math.abs(run.dir.z) > 0.999 ? { x: 1, y: 0, z: 0 } : unit(cross(UP, run.dir));
+  // Match the kernel solid, including a riser turned by a fitting or a linked file.
+  const side = run.widthAxis ?? widthAxisFor(run.dir, RISER_DEFAULT_WIDTH_AXIS);
   const top = unit(cross(run.dir, side));
   const reach = (u: P3) => run.round ? run.w / 2 : (Math.abs(dot(side, u)) * run.w + Math.abs(dot(top, u)) * run.h) / 2;
   const clip = (lo: number, hi: number): [number, number] | null => {
@@ -376,7 +387,11 @@ export function framingCutsOf(elements: Elements, set: BimElement, units: UnitSy
     boxes.forEach((box, i) => {
       if (!aabbOverlap(solids[i] ?? whole, body.box)) return;
       const hit = body.line ? cutOf(box, body.line) : cutOfBody(box, body);
-      if (hit) all.push({ body, box, hit });
+      if (!hit) return;
+      // Inside an I-joist's box and clear of its flanges and web: it lies in the recess, and takes no wood.
+      const real = memberSolids(box, stated.rules);
+      if (real.length > 1 && !body.pieces().some((p) => real.some((r) => penetration(p, r) > CONTACT_MM))) return;
+      all.push({ body, box, hit });
     });
   }
   // Check spacing within each member, independent of the services' systems.

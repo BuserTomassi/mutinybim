@@ -100,6 +100,7 @@
       "@permitzip/bim-mcp-packs": ["./bim-mcp-packs/src/index.ts"],
       "@permitzip/bim-mcp-packs/support/*": ["./bim-mcp-packs/src/support/*"],
       "@permitzip/bim-mcp-packs/*": ["./bim-mcp-packs/src/*"],
+      "@permitzip/bim-mcp/saved-json": ["./bim-mcp/src/render/saved-json.ts"],
       "@permitzip/bim-mcp/scripts/tier": ["./bim-mcp/src/scripts/tier.ts"],
       "@permitzip/bim-script-runner": ["./bim-script-runner/src/index.ts"],
       "@permitzip/bim-script-runner/protocol": ["./bim-script-runner/src/protocol.ts"],

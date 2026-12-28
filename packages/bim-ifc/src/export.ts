@@ -39,15 +39,15 @@ import {
   slabTop,
   readSlabEdgeThickenings,
   wallBodyProfile,
-  elbowFrame,
   fittingBody,
+  fittingInsulationShell,
+  hollowTubeMesh,
   hasCapDepth,
   measuredRunPiece,
   measuredTapDepth,
   fittingMesh,
   insulationEnvelope,
   len3,
-  ringPoint,
   flexPoints,
   flexRings,
   ifcOrganizationProperties,
@@ -130,7 +130,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { activePackSet, withModelInForce } from "@permitzip/bim-kernel/packs";
 import { SYSTEM_SLOPE_BANDS } from "./system-slope-evidence";
-import { beamDimensions, beamSectionFromTop, beamSizeComponents, catalogueSectionOf, elementTypeOf, elementTypeValue, hasSectionCatalogue, memberSectionHoleOutline, memberSectionOutline, sectionOutlineBox, sectionProperties } from "@permitzip/bim-kernel/elements";
+import { beamDepthIsSquare, beamDepthScale, beamDimensions, beamSectionFromTop, beamSizeComponents, catalogueSectionOf, elementTypeOf, elementTypeValue, hasSectionCatalogue, memberSectionHoleOutline, memberSectionOutline, sectionOutlineBox, sectionProperties } from "@permitzip/bim-kernel/elements";
 import { LEGACY_QUANTITY_KEYS, QUANTITY_BINDINGS, fromSI, isUnitCode, toSI, unitAllowed, type LegacyQuantityKey, type UnitCode } from "@permitzip/bim-units";
 import { exportRecordEvidenceIds, type ExportRecordEvidence, type ExportRecordEvidenceRow } from "@permitzip/bim-kernel/formats";
 import { GeometryWriter, linearPoint, type Section, type Vec3 } from "./geometry";
@@ -341,46 +341,6 @@ function bodySectionOf(s: RunSize): Section {
 }
 
 const hasFlatSides = (size: RunSize | undefined): boolean => size?.shape === "rect" || size?.shape === "oval";
-
-/** Points around a ring, as many as a round body is drawn with. */
-const WRAP_SIDES = 32;
-
-/**
- * Join two sets of kernel rings with outward-facing triangles, including
- * annular ends. The bore stays open. A fitting uses its own local origin.
- */
-function hollowTubeMesh(rings: readonly Ring[], inner: readonly Ring[], origin: Vec3) {
-  const first = rings[0];
-  if (!first || rings.length < 2 || rings.length !== inner.length) return null;
-  const positions: number[] = [];
-  const indices: number[] = [];
-  const n = first.shape === "rect" ? 4 : WRAP_SIDES;
-  // Ring i's point j on the outside is i*2n + j, on the inside i*2n + n + j.
-  for (const [i, outside] of rings.entries()) {
-    const inside = inner[i];
-    if (!inside || !(len3(outside.a) > len3(inside.a) && len3(outside.b) > len3(inside.b))) return null;
-    for (const r of [outside, inside]) {
-      for (let j = 0; j < n; j++) {
-        const p = ringPoint(r, (2 * Math.PI * j) / n + (n === 4 ? Math.PI / 4 : 0));
-        positions.push(p.x - origin.x, p.y - origin.y, p.z - origin.z);
-      }
-    }
-  }
-  const o = (i: number, j: number) => i * 2 * n + (j % n);
-  const w = (i: number, j: number) => i * 2 * n + n + (j % n);
-  for (let i = 0; i + 1 < rings.length; i++) {
-    for (let j = 0; j < n; j++) {
-      indices.push(o(i, j), o(i, j + 1), o(i + 1, j + 1), o(i, j), o(i + 1, j + 1), o(i + 1, j));
-      indices.push(w(i, j), w(i + 1, j + 1), w(i, j + 1), w(i, j), w(i + 1, j), w(i + 1, j + 1));
-    }
-  }
-  const last = rings.length - 1;
-  for (let j = 0; j < n; j++) {
-    indices.push(o(0, j), w(0, j), w(0, j + 1), o(0, j), w(0, j + 1), o(0, j + 1));
-    indices.push(o(last, j), w(last, j + 1), w(last, j), o(last, j), o(last, j + 1), w(last, j + 1));
-  }
-  return { positions, indices };
-}
 
 /**
  * A fitting mesh without the triangles that collapse to no area at the 0.01 mm the file keeps. A sharp mitre's
@@ -1652,42 +1612,27 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
     if (!skin) return null;
     return liner ? hollowTubeMesh(rings, skin, origin) : hollowTubeMesh(skin, rings, origin);
   };
-  // A smooth radius bend has one continuous tube. Mitres, branches and
-  // projecting wraps that fold over the throat retain the explicit warning.
-  const elbowLayers = new Map<string, ReturnType<typeof insulationMesh>>();
-  const elbowLayer = (el: RunFitting) => {
-    if (el.fittingType !== "elbow" || !el.insulation || !el.family) return null;
-    if (elbowLayers.has(el.id)) return elbowLayers.get(el.id);
-    let mesh = null;
-    try {
-      const body = fittingBody(els, el);
-      const tube = body.tubes[0];
-      const turn = elbowFrame(el, els);
-      const extra = el.insulation.kind === "wrap" ? el.insulation.thicknessMm : 0;
-      if (turn && body.family?.geometry === "radius_elbow" && body.tubes.length === 1 && tube && !tube.faceted &&
-          (body.radiusMm ?? 0) > turn.planeDim / 2 + extra) {
-        mesh = insulationMesh(el, tube.rings, el.position);
-      }
-    } catch (err) {
-      console.error("[bim-ifc] elbow insulation could not be resolved", { fittingId: el.id, err });
-    }
-    elbowLayers.set(el.id, mesh);
-    return mesh;
+  // A fitting's insulation shell, or why it has none (`fittingInsulationShell`): a smooth radius bend's one continuous
+  // tube, or a conical tap's cone and collar on a bare flat trunk face. Mitres, other branches and projecting wraps
+  // that fold over the throat keep their thickness with no shape, and the report names each one and why.
+  const fittingShells = new Map<string, ReturnType<typeof fittingInsulationShell>>();
+  const fittingShell = (el: RunFitting) => {
+    if (!fittingShells.has(el.id)) fittingShells.set(el.id, fittingInsulationShell(els, el));
+    return fittingShells.get(el.id) ?? null;
   };
-  // End the straight covering at each modeled elbow face so their material
-  // is counted only once. The duct's stored routing nodes stay unchanged.
+  // Trim only where the fitting has a shell of its own, including conical tap outlets.
   const coveringBounds = (seg: RunSegment) => {
     const link = (end: "start" | "end") => {
       const port = seg.links[end];
       const other = port && els[port.elementId];
-      return other?.kind === "run_fitting" && elbowLayer(other) ? port : undefined;
+      return other?.kind === "run_fitting" && fittingShell(other)?.mesh ? port : undefined;
     };
     const start = link("start");
     const end = link("end");
     return start || end ? straightPiece(els, { ...seg, links: { ...(start ? { start } : {}), ...(end ? { end } : {}) } }) : seg;
   };
-  /** Fittings whose insulation is written with no shape, for one line in the report once every record is written. */
-  const shapelessInsulation = new Set<string>();
+  /** Fittings whose insulation is written with no shape, and why: one line each in the report once every record is written. */
+  const shapelessInsulation = new Map<string, string>();
   /**
    * A run's insulation as IFC 4.3 documents a duct or pipe wrap: an `IfcCovering` `INSULATION` placed at the run and tied
    * to it by `IfcRelCoversBldgElements`, its thickness in `Qto_CoveringBaseQuantities.Width`. `body`: the hollow section
@@ -2030,10 +1975,10 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       // Its make and settings, so they come back on import.
       putFittingMake(bag, el);
       if (el.insulation) {
-        const mesh = elbowLayer(el);
-        const layer = mesh ? geo.mesh(mesh.positions, mesh.indices, true) : null;
+        const shell = unresolved ? null : fittingShell(el);
+        const layer = shell?.mesh ? geo.mesh(shell.mesh.positions, shell.mesh.indices, true) : null;
         coverings.push(writeInsulation(el, el.insulation, product, layer));
-        if (!layer) shapelessInsulation.add(el.id);
+        if (!layer) shapelessInsulation.set(el.id, unresolved ? "the fitting's shape did not resolve" : shell?.reason ?? "the layer's faces could not be written");
       }
     } else if (el.kind === "ceiling") {
       // The board the 3D view draws: its outline, less its holes, from its underside up, as thick as it is. In its room when it has one.
@@ -2069,7 +2014,9 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const len = Math.hypot(dx, dy);
       const p = el.placement?.kind === "line" ? el.placement : null;
       const dim = beamDimensions(els, el);
-      let depth = dim.depthMm;
+      // The file's body has plumb ends, so its section is as deep as those ends: deeper than the stated depth where that is square to a sloped beam.
+      const depthScale = beamDepthScale(el);
+      let depth = dim.depthMm * depthScale;
       let width = dim.widthMm;
       const profile = el.sectionOutline ? null : catalogueSectionOf(el, els);
       const classParts = !profile && hasSectionCatalogue(el) ? null : classSolidsOf(el, { elements: els, floorMm: 0 }, activeClassRegistry(), "check");
@@ -2102,12 +2049,15 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       // A stored outline or an explicit mesh is authoritative. Otherwise sweep the catalogue's actual
       // profile, never the display body's outer rectangle or its exaggerated web and flange thicknesses.
       const catalogue = meshBody ? null : profile;
-      const stored = memberSectionOutline(el) ?? catalogue?.outline;
+      const stated = memberSectionOutline(el) ?? catalogue?.outline;
+      const plumb = (ring: readonly { readonly x: number; readonly y: number }[]) => (depthScale === 1 ? ring : ring.map((q) => ({ x: q.x, y: q.y * depthScale })));
+      const stored = stated && plumb(stated);
       // Top at the beam's line, as the beam is drawn (beamSectionMesh), and the justification taken from the outline's own depth.
       const box = stored && sectionOutlineBox(stored);
       const own = stored && box ? beamSectionFromTop(stored, box.maxY) : undefined;
       // The void moves with the outline, so the section's top stays on the beam's line.
-      const hole = stored && memberSectionHoleOutline(el);
+      const statedHole = stored && memberSectionHoleOutline(el);
+      const hole = statedHole && plumb(statedHole);
       const ownHole = hole && box ? beamSectionFromTop(hole, box.maxY) : undefined;
       if (box) depth = box.depth;
       if (catalogue) recordCatalogue(bag, catalogue);
@@ -2119,15 +2069,17 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const field = elementTypeValue(els, el, "struct.section");
       const sectionName = catalogue?.name ?? (field === undefined || typeof field === "string" ? field?.trim() || el.sectionName.trim() : "");
       const ownBody = own && len > 1e-3
-        ? geo.sweepOutline({ x: el.start.x, y: el.start.y, z: startOff + zShift }, { x: el.end.x, y: el.end.y, z: endOff + zShift }, own, sectionName || undefined, ownHole)
+        ? geo.sweepOutline({ x: el.start.x, y: el.start.y, z: startOff + zShift }, { x: el.end.x, y: el.end.y, z: endOff + zShift }, own,
+            // A profile deeper than the catalogue's must not carry its name. The element's own SectionName still does.
+            depthScale === 1 ? sectionName || undefined : undefined, ownHole)
         : null;
-      const stated = beamSizeComponents(els, el);
-      const axisOnly = !ownBody && !meshBody && !classParts?.length && (stated.widthMm === undefined || stated.depthMm === undefined);
+      const size = beamSizeComponents(els, el);
+      const axisOnly = !ownBody && !meshBody && !classParts?.length && (size.widthMm === undefined || size.depthMm === undefined);
       if (axisOnly) {
         // An incomplete section has a reference line but no physical volume. Keep whichever dimension was stated.
         bag.set("MutinyBIM_Placement", { kind: "text", name: "SectionSource", value: "AxisOnly" });
-        if (stated.widthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionWidth", value: stated.widthMm, unit: "mm" });
-        if (stated.depthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionDepth", value: stated.depthMm, unit: "mm" });
+        if (size.widthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionWidth", value: size.widthMm, unit: "mm" });
+        if (size.depthMm !== undefined) bag.set("MutinyBIM_Placement", { kind: "number", name: "SectionDepth", value: size.depthMm, unit: "mm" });
         warn(`${el.id}: beam section is incomplete. Only the reference axis is written, without a solid or volume.`);
       }
       // A plain rectangle uses the exact same section frame as the kernel's clash and drawing bodies.
@@ -2156,6 +2108,11 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
       const name = mark ?? (sectionName || null);
       product = writeElement(el, cls, name, mark, placement, body);
       if (sectionName) bag.set("MutinyBIM_Element", { kind: "text", name: "SectionName", value: sectionName });
+      if (beamDepthIsSquare(el) && (box || size.depthMm !== undefined)) {
+        // What the taller plumb profile stands for, for people and for reading this file back.
+        bag.set("MutinyBIM_Placement", { kind: "text", name: "DepthMeasured", value: "SquareToMember" });
+        bag.set("MutinyBIM_Placement", { kind: "number", name: "StatedDepth", value: Math.round((depth / depthScale) * 1e6) / 1e6, unit: "mm" });
+      }
       // Preserve the reference face independently of the sweep's origin.
       bag.set("MutinyBIM_Placement", { kind: "text", name: "Vertical", value: vAlign });
     } else {
@@ -3277,8 +3234,6 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
   for (const [classId, count] of missingProxyClasses) {
     warn(`IFC export used ${PROXY} for ${count} building element${count === 1 ? "" : "s"} because class "${classId}" is unavailable. Check that the export host has the add-on or library that provides this class.`);
   }
-  // Only fittings that are in the file: one whose writer failed was taken back with its covering.
-  const shapeless = [...shapelessInsulation].filter((id) => guids.byRecord[id] !== undefined).length;
   const unsettledKept = keptValuesLeftOut(g);
   if (unsettledKept > 0) warn(`${unsettledKept === 1 ? "1 value" : `${unsettledKept} values`} kept from imported files left out: the file didn't say what unit ${unsettledKept === 1 ? "its number is" : "their numbers are"} in, so no measure would say ${unsettledKept === 1 ? "it" : "them"} truly. Scripts still read ${unsettledKept === 1 ? "it" : "them"} with ifc.keptSets.`);
   if (staleQuantitySets > 0) warn(`${staleQuantitySets === 1 ? "1 quantity set" : `${staleQuantitySets} quantity sets`} kept from imported files left out: the shape changed during import or a later edit, so the file's quantities may no longer describe it.`);
@@ -3286,7 +3241,10 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
     const shown = [...new Set(names)];
     warn(`${id}: ${names.length === 1 ? "1 size" : `${names.length} sizes`} kept from its imported file left out (${shown.slice(0, 5).join(", ")}${shown.length > 5 ? ", …" : ""}): the shape changed during import or a later edit, so the file's lengths, areas and volumes may no longer describe it. Its other kept properties are written.`);
   }
-  if (shapeless > 0) warn(`Insulation on ${shapeless} fitting${shapeless === 1 ? " is" : "s is"} in the file with its thickness and material but no shape: a shape around a fitting isn't written yet.`);
+  // Only fittings that are in the file: one whose writer failed was taken back with its covering.
+  for (const [id, reason] of shapelessInsulation) {
+    if (guids.byRecord[id] !== undefined) warn(`${id}: its fitting insulation is in the file with its thickness but no shape: ${reason}.`);
+  }
   const header = {
     description: [schema === IFC4_ARCHITECTURE_SCHEMA ? "MutinyBIM IFC4 architectural subset" : "ViewDefinition [ReferenceView]"],
     implementationLevel: "2;1",

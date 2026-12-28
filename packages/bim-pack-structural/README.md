@@ -193,7 +193,23 @@ crossing alone:
 - To a girder: the line meets the girder's line at any station, the end is no
   further than the tolerance from the girder's face, and their depths meet (a
   beam bearing on top of a girder counts). Review the connection detail when a beam rests on a support but stops short of its axis. The measured overlap alone establishes no capacity.
-- To a wall, or to the next collinear piece of a split girder.
+- To a wall it runs up to, or to the next collinear piece of a split girder. A
+  wall that the member runs along (a girt or strut in its own wall) is not its
+  end support, so the finding names the nearest column or beam. The wall still
+  counts where the member lies on its top or against its face, where it bears a
+  lintel, or where a link names it.
+- To a column that its solid passes within the tolerance, such as a girt bolted
+  across the outside of its columns. A column that a link names is measured the
+  same way, and two columns in reach are reported as rivals until a link names one.
+- Through parts classed `struct.framing_part`, by contact. The solids must be
+  within 1 mm (about 1/32 in.) at every step, and everything on the way must
+  stand at the same time: a rafter taken down before the post under it goes up
+  carries nothing. A clip up to 24 in. long joins the
+  end to a column, or to a beam anywhere but at that beam's own end. A larger
+  part, such as a rafter in a frame drawn as parts, must lead by contact to a
+  column, footing, pedestal, anchor assembly or floor, or stand on its own level
+  and be at least 4 ft tall. Contact says nothing about bolts, welds or
+  strength: check the connection separately.
 - Two beam ends meeting at a corner hold nothing. A beam's end carries another
   only if the beam continues past it, or that end is said to be free.
 
@@ -205,6 +221,8 @@ Physical against analytical, with 10 in. columns 20 ft apart:
 | 6 in. short of each centre (1 in. off each face) | connected |
 | 12 in. short of one centre (7 in. off the face) | `steel_connectivity` error |
 | on the line, 18 in. above the column tops | `steel_connectivity` error |
+| 4 in. short of the girder's face, with a clip that touches both | connected |
+| the same, with the clip 1/16 in. clear of either | `steel_connectivity` error |
 | parallel, 30 in. to one side | `beam_end_unsupported` warning |
 
 **A beam end on a wood plate** (a level beam laid flat, up to 4 in. thick) is

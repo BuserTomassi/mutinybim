@@ -1,4 +1,5 @@
 import { draftElements, freezeElements } from "../store";
+import { carryOrganization, organizationOf } from "../organization/model";
 import type { BimElement } from "../types";
 import { quantityDeltasBetween, type QuantityDeltaEvidence, type QuantityDeltaOptions } from "./delta";
 import { carryHostedIndex, hostIdOf } from "./hosted";
@@ -36,13 +37,14 @@ export interface DeltaReads {
 /** Most read rounds: changed ids, what they name, then those records' types. */
 const MAX_ROUNDS = 3;
 
-/** Ids an element names that its measure or grouping reads: its host and its type. */
+/** Ids an element names that its measure, grouping or work reads: its host, its type and its phases. */
 export function deltaReferencedIds(el: BimElement | null | undefined): string[] {
   if (!el) return [];
   const out: string[] = [];
   const host = hostIdOf(el);
   if (host !== null) out.push(host);
   if ("typeId" in el && typeof el.typeId === "string" && el.typeId !== "") out.push(el.typeId);
+  for (const phase of [el.phaseCreated, el.phaseDemolished]) if (phase !== undefined) out.push(phase);
   return out;
 }
 
@@ -122,5 +124,10 @@ export function quantityDeltaFromReads(reads: DeltaReads, changedIds: readonly s
   warmReaders(headNow);
   carryHostedIndex(headNow, from, touched);
   carryReaders(headNow, from, touched);
-  return quantityDeltasBetween(from, endFrom(headNow, reads.to), changedIds, options);
+  const to = endFrom(headNow, reads.to);
+  if (options.byWork) {
+    organizationOf({ elements: headNow, connections: [] });
+    for (const end of [from, to]) carryOrganization(headNow, end, touched);
+  }
+  return quantityDeltasBetween(from, to, changedIds, options);
 }

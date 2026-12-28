@@ -29,6 +29,11 @@ describe("reference-finds-options", () => {
     expect(summaryOf(preset)).toContain("walkProfile.startBehind");
   });
 
+  it.each(["work clothes", "default avatar", "what people look like"])("finds the walk's crew by %s", (query) => {
+    const preset = searchReference(query, 3).find((hit) => hit.name === "rendering.walkthroughPreset");
+    expect(summaryOf(preset)).toContain("people.construction-man");
+  });
+
   it.each(["E-204", "HP-1", "hospital lighting"])("finds the Showcase demand comparison from %s", (query) => {
     const read = searchReference(query, 3).find((hit) => hit.name === "ctx.read");
     expect(summaryOf(read)).toContain('ctx.read("electrical.loads", { panel: "HP-1", nec_edition: "2023" })');

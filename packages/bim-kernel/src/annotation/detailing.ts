@@ -109,6 +109,12 @@ export interface RegionFill {
   readonly masking?: boolean;
   /** Draw the boundary (default true; masking regions never do). */
   readonly boundary?: boolean;
+  /**
+   * A styled region whose fill kind and pattern were not chosen on the item: its graphic style supplies them, and
+   * `pattern` is only what it draws as without a style. Its tone, spacing and boundary are still its own. Only on an
+   * item that names a style (`styleRef`).
+   */
+  readonly fromStyle?: true;
 }
 
 /** Whether a region fill uses fields or hatch patterns gated behind `DRAFTING_CAD_STANDARDS_FEATURE`. */
@@ -191,6 +197,7 @@ export const regionFillSchema = z
     tone: z.enum(REGION_TONES).optional(),
     masking: z.boolean().optional(),
     boundary: z.boolean().optional(),
+    fromStyle: z.literal(true).optional(),
   })
   .strict();
 export const componentPlacementSchema = z

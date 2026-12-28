@@ -28,6 +28,8 @@ import {
   repeatingAssemblyTakeoff,
   caseworkRuns,
   type CaseworkRuns,
+  layerPackageTakeoff,
+  type LayerPackageTakeoff,
   layerTakeoff,
   isMaterialLayerFunction,
   type LayerTakeoff,
@@ -77,6 +79,8 @@ export type {
   LayerSpace,
   LayerTakeoff,
   LayerTakeoffLine,
+  LayerPackages,
+  LayerPackageTakeoff,
   LayerTakeoffOptions,
   LayerThicknessMismatch,
   RoomNotMeasuredReason,
@@ -238,6 +242,23 @@ export interface RoomWallFinishesSpec {
   /** Space ids. Default: every room in the model. */
   readonly spaceIds?: readonly string[];
 }
+/** A board, box or roll a layer is bought in. What one covers and the waste are yours. */
+export interface LayerProductSpec {
+  readonly materialId: string;
+  /** Only layers this thick. Needed when one material comes in two thicknesses. */
+  readonly thickness?: Measure;
+  /** The area one covers, or its width and length. */
+  readonly covers: Measure | { readonly width: Measure; readonly length: Measure };
+  /** Added to the measured area, such as units.of("ratio", 10, "%"). */
+  readonly waste: Measure;
+}
+export interface LayerPackagesSpec {
+  readonly products: readonly LayerProductSpec[];
+  /** Only these elements. Left out: every wall, slab and roof. */
+  readonly elementIds?: readonly string[];
+}
+const LAYER_PACKAGES_OPTIONS = knownOptionKeys<LayerPackagesSpec>({ products: true, elementIds: true });
+const LAYER_PRODUCT_OPTIONS = knownOptionKeys<LayerProductSpec>({ materialId: true, thickness: true, covers: true, waste: true });
 const LAYER_OPTIONS = knownOptionKeys<LayerTakeoffOptions>({ elementIds: true, functions: true });
 const VERSION_DELTA_OPTIONS = knownOptionKeys<VersionDeltaSpec>({ from: true, to: true });
 const ROOF_EDGE_OPTIONS = knownOptionKeys<NonNullable<Parameters<typeof cost.roofEdges>[1]>>({ roofIds: true });
@@ -385,6 +406,40 @@ export const cost = {
     });
   },
   /**
+   * Whole boards, boxes or rolls for the material layers of walls, slabs and roofs: the net area of each layer, your
+   * waste, and the count, rounded up once for the lot. Areas are m². Layers no product covers are in `unordered`.
+   * Reads only, no prices. Needs the complete model, so a missing door can't inflate an area.
+   */
+  layerPackages(ctx: ScriptContext, spec: LayerPackagesSpec): LayerPackageTakeoff {
+    const helper = "cost.layerPackages";
+    if (spec) assertKnownOptions(spec, LAYER_PACKAGES_OPTIONS, helper);
+    if (!Array.isArray(spec?.products as unknown)) throw new ScriptRunError(`${helper} needs products, a list like [{ materialId, covers, waste }].`);
+    checkElementIds(spec.elementIds, helper);
+    const inUnit = (m: Measure, unit: "mm" | "m2" | "1", what: string): number => {
+      try {
+        return measureIn(m, unit);
+      } catch {
+        throw new ScriptRunError(`${helper}: ${what}.`);
+      }
+    };
+    const products = spec.products.map((p) => {
+      assertKnownOptions(p, LAYER_PRODUCT_OPTIONS, `${helper}.products`);
+      const side = (m: Measure): number => inUnit(m, "mm", `${p.materialId}: covers must be an area, or a width and length`);
+      const covers = p.covers && "width" in p.covers ? (side(p.covers.width) * side(p.covers.length)) / 1e6 : inUnit(p.covers, "m2", `${p.materialId}: covers must be an area, or a width and length`);
+      return {
+        materialId: p.materialId, coversM2: covers, wasteRatio: inUnit(p.waste, "1", `${p.materialId}: give waste as a ratio, such as units.of("ratio", 10, "%")`),
+        ...(p.thickness ? { thicknessMm: inUnit(p.thickness, "mm", `${p.materialId}: thickness must be a length`) } : {}),
+      };
+    });
+    return onCompleteWorking(ctx, helper, (model) => {
+      try {
+        return layerPackageTakeoff(model.elements, { products, ...(spec.elementIds ? { elementIds: spec.elementIds } : {}) });
+      } catch (error) {
+        throw new ScriptRunError(`${helper}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  },
+  /**
    * Straight runs of casework: pieces end to end on one line with the same depth, height and base, their ids in
    * order and their length, in mm. Bases and uppers are separate runs. Gaps, corners and pieces that meet but
    * don't match are listed, never bridged. Reads only: no product, price or countertop. Needs the complete model.
@@ -418,6 +473,7 @@ export const cost = {
   /**
    * Price a change order's quantity lines with one party's private `CostSourceDef`, in memory.
    * A line the book has no general rate for is listed in `noRate`, never priced at $0.
+   * A line marked `work: "demolition"` takes the book's demolition rates only.
    */
   priceDelta(ctx: ScriptContext, deltas: readonly QuantityDelta[], sourceId: string, reader: ReaderParty, options?: PriceTakeoffOptions): PricedDelta {
     if (!Array.isArray(deltas)) {

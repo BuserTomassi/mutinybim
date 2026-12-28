@@ -3,7 +3,7 @@
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import { createShowcaseDemoModel } from "@permitzip/bim-first-party/seed";
 import { asElementId, asRevision, canonicalJson, DEFAULT_SETTINGS, SITE_ID, type ModelState, type Opening, type Space, type Wall } from "@permitzip/bim-kernel";
-import { compileModelToEpJson, validateEpJsonDocument } from "../src";
+import { compileModelToEpJson, validateCompiledEpJson, validateEpJsonDocument } from "../src";
 
 beforeAll(() => {
   installFirstPartyAddOns();
@@ -78,7 +78,7 @@ describe("@permitzip/bim-pack-thermal epJSON 26.1 compiler (#306)", () => {
 describe("interzone area matching", () => {
   it.each<{
     west: number; east: number; matches: boolean; door?: boolean;
-    gap?: number; shift?: number; stacked?: boolean; overlap?: number; split?: number;
+    shortRemainder?: boolean; gap?: number; shift?: number; stacked?: boolean; overlap?: number; split?: number;
   }>([
     { west: 3000, east: 3000, matches: true },
     { west: 3000, east: 3060, matches: true },
@@ -97,11 +97,12 @@ describe("interzone area matching", () => {
     { west: 3000, east: 3000, matches: false, shift: 300, split: 8.1 },
     { west: 3000, east: 3000, matches: false, gap: 200, shift: 800, split: 6.6 },
     { west: 3000, east: 3000, matches: false, gap: 200, shift: 300, door: true, split: 8.1 },
+    { west: 3000, east: 3600, matches: false, gap: 200, shift: 6, split: 8.982, shortRemainder: true },
     // The door crosses the split. Refuse the entire ambiguous pair.
     { west: 3000, east: 3000, matches: false, gap: 200, shift: 800, door: true },
     { west: 3000, east: 3000, matches: true, gap: 250, stacked: true },
     { west: 3000, east: 3000, matches: false, gap: 250, stacked: true, shift: 300, overlap: 10.8 },
-  ])("checks reciprocal boundaries %# %j", ({ west, east, matches, door, gap = 0, shift = 0, stacked, overlap, split }) => {
+  ])("checks reciprocal boundaries %# %j", ({ west, east, matches, door, gap = 0, shift = 0, stacked, overlap, split, shortRemainder }) => {
     const levelId = asElementId("level");
     const core = { version: 1, authoredRev: {} };
     const upperId = asElementId("upper");
@@ -164,7 +165,16 @@ describe("interzone area matching", () => {
         const zone = (compiled.epJson.Zone as Record<string, { volume: number }>)[String(face.zone_name)];
         expect(zone?.volume).toBeCloseTo(original * 12 / 1000, 4);
       }
-      expect(validateEpJsonDocument(compiled.epJson).errors).toEqual([]);
+      const validation = validateCompiledEpJson(compiled);
+      if (shortRemainder) {
+        expect(validation.ok).toBe(false);
+        expect(validation.errors).toEqual([expect.objectContaining({
+          code: "polygon_short_edge", path: expect.stringContaining("_unmatched_1.vertices"),
+          elementIds: ["west", "east", "wall"], message: expect.stringContaining("0.006 m apart"),
+        })]);
+      } else {
+        expect(validation.errors).toEqual([]);
+      }
     } else if (!matches) {
       expect(paired).toHaveLength(0);
       expect(compiled.warnings.filter(w => /interzone (areas|faces)/i.test(w))).toHaveLength(1);
@@ -200,22 +210,23 @@ describe("EnergyPlus coincident vertex threshold", () => {
           origin: { kind: "drawn" }, ceilingHeightMm: 3000, bounds: { kind: "outline", outline },
         },
       },
-    }).epJson;
+    });
   }
 
   it("flags the thin wall even when its area is well above the area tolerance", () => {
-    const result = validateEpJsonDocument(jog(6));
+    const result = validateCompiledEpJson(jog(6));
     expect(result.ok).toBe(false);
     expect(result.errors).toContainEqual(expect.objectContaining({
       code: "polygon_short_edge", path: expect.stringMatching(/^BuildingSurface:Detailed\..+\.vertices$/),
       message: expect.stringContaining("0.006 m apart in epJSON, below the EnergyPlus 10 mm threshold"),
     }));
     expect(result.warnings.filter((w) => w.code === "polygon_short_edge")).toHaveLength(2);
-    expect(validateEpJsonDocument(jog(10))).toEqual({ ok: true, errors: [], warnings: [] });
+    expect(result.warnings.map(w => w.elementIds)).toEqual([["studio"], ["studio"]]);
+    expect(validateCompiledEpJson(jog(10))).toEqual({ ok: true, errors: [], warnings: [] });
   });
 
   it("checks the closing edge of numbered fenestration in 3D", () => {
-    const doc = jog(12);
+    const doc = jog(12).epJson;
     const [name, parent] = Object.entries(doc["BuildingSurface:Detailed"] as Record<string, Record<string, unknown>>)[0]!;
     const validate = (height: number) => validateEpJsonDocument({
       ...doc,

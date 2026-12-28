@@ -11,7 +11,7 @@ import {
   polygonOverlapAreaMm2,
   segmentInsidePlanRings,
   slabTopRange,
-  spaceOutlines,
+  roomsOfSpace,
   type Level,
   type ModelState,
   type Opening,
@@ -426,6 +426,8 @@ export interface PlacedLuminaire {
 }
 
 interface EvaluationPolygon {
+  /** The owning Space when its rooms have independent sensor grids. */
+  readonly parentSpaceId?: string;
   readonly id: string;
   readonly name: string;
   readonly number: string;
@@ -622,19 +624,6 @@ export function placedLuminaire(
   };
 }
 
-/** Resolve a Space's outline polygon (supports `outline`, `bounded`, and `rooms` bounds). */
-function spaceOutline(model: ModelState, space: Space): readonly Vec2[] | null {
-  if (space.bounds.kind === "outline" || space.bounds.kind === "bounded") {
-    return space.bounds.outline.length >= 3 ? space.bounds.outline : null;
-  }
-  if (space.bounds.kind === "rooms") {
-    const [firstRoomId] = space.bounds.roomIds;
-    const first = firstRoomId === undefined ? undefined : model.elements[firstRoomId];
-    if (first?.kind === "room" && first.outline.length >= 3) return first.outline;
-  }
-  return null;
-}
-
 function levelOfRoom(room: Room, levels: { readonly byId: ReadonlyMap<string, Level>; readonly all: readonly Level[] }): Level | undefined {
   if (room.placement && "levelId" in room.placement) {
     const byPlacement = levels.byId.get(room.placement.levelId);
@@ -654,52 +643,73 @@ export function photometricOccupancyHint(space: Space): string | undefined {
     (typeof space.values?.occupancy === "string" ? space.values.occupancy : undefined);
 }
 
+/** Preserve even undrawn records so room reports can explain why they have no grid. */
+export function photometricRoomSources(model: ModelState) {
+  const levels = resolveLevels(model);
+  const covered = new Map<string, Space>();
+  const spaces = elementsOfKind(model.elements, "space").map(space => {
+    if (space.bounds.kind === "rooms") {
+      for (const rid of space.bounds.roomIds) covered.set(rid, space);
+    }
+    if (space.origin.kind === "from_room") covered.set(space.origin.roomId, space);
+    const level = (space.levelId ? levels.byId.get(space.levelId) : undefined) ??
+      (space.partition?.level ? findLevelByName(levels.all, space.partition.level) : undefined) ?? levels.all[0];
+    return { element: space, level };
+  });
+  const rooms = elementsOfKind(model.elements, "room").map(room => ({ element: room, level: levelOfRoom(room, levels) }));
+  return { spaces, rooms, covered };
+}
+
 /** Discover active Spaces (and fallback Rooms not already wrapped by a Space). */
 export function collectModelSpaces(
   model: ModelState,
   levelFilter?: string,
   spaceIdFilter?: readonly string[],
+  sources = photometricRoomSources(model),
 ): EvaluationPolygon[] {
-  const levels = resolveLevels(model);
   const idSet = spaceIdFilter && spaceIdFilter.length > 0 ? new Set(spaceIdFilter) : null;
-  const coveredRoomIds = new Set<string>();
   const out: EvaluationPolygon[] = [];
 
-  for (const space of elementsOfKind(model.elements, "space") as Iterable<Space>) {
-    if (space.bounds.kind === "rooms") {
-      for (const rid of space.bounds.roomIds) coveredRoomIds.add(rid);
-    }
-    if (space.origin.kind === "from_room") coveredRoomIds.add(space.origin.roomId);
-    if (idSet && !idSet.has(space.id)) continue;
-    // A ceiling return plenum is no room to light.
-    if (spaceRoleOf(space) === "plenum") continue;
-    const outline = spaceOutline(model, space);
-    if (!outline) continue;
-    const level = (space.levelId ? levels.byId.get(space.levelId) : undefined) ?? (space.partition?.level ? findLevelByName(levels.all, space.partition.level) : undefined) ?? levels.all[0];
-    if (!matchesLevelFilter(level, levelFilter)) continue;
-    const areaMm2 = outlineAreaMm2(outline);
-    if (areaMm2 < 10_000) continue;
+  for (const { element: space, level } of sources.spaces) {
+    // Keep each grid and its reflected light inside one physical room. A
+    // multi-room Space selects all its grids, ordered independently of roomIds.
+    if (spaceRoleOf(space) === "plenum" || !matchesLevelFilter(level, levelFilter)) continue;
+    // Bounded spaces keep their last outline so the broken edge can be
+    // located, but it no longer encloses a workplane for any light study.
+    if (space.bounds.kind === "bounded" && space.bounds.open) continue;
+    const grouped = space.bounds.kind === "rooms" && new Set(space.bounds.roomIds).size > 1;
+    if (idSet && !idSet.has(space.id) && !grouped) continue;
+    const pieces = space.bounds.kind === "rooms"
+      ? [...new Map(roomsOfSpace(model.elements, space).map(room => [room.id, room])).values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      : space.bounds.kind === "outline" || space.bounds.kind === "bounded" ? [{ ...space, outline: space.bounds.outline }] : [];
     const occHint = photometricOccupancyHint(space);
-    out.push({
-      id: space.id,
-      name: space.name || space.number || space.id,
-      number: space.number || "",
-      levelId: level?.id ?? "",
-      levelName: level?.name ?? space.partition?.level ?? "Level 1",
-      levelElevationMm: level?.elevationMm ?? 0,
-      outline,
-      areaSqFt: areaMm2 / SQMM_PER_SQFT,
-      perimeterFt: polygonPerimeterMm(outline) / MM_PER_FT,
-      ceilingHeightMm: space.ceilingHeightMm ?? 2743,
-      ...(occHint ? { occupancyHint: occHint } : {}),
-    });
+    for (const piece of pieces) {
+      if (idSet && !idSet.has(space.id) && !idSet.has(piece.id)) continue;
+      const outline = piece.outline;
+      if (outline.length < 3) continue;
+      const areaMm2 = outlineAreaMm2(outline);
+      if (areaMm2 < 10_000) continue;
+      out.push({
+        id: grouped ? piece.id : space.id,
+        ...(grouped ? { parentSpaceId: space.id } : {}),
+        name: (grouped && piece.name) || space.name || space.number || space.id,
+        number: (grouped && piece.number) || space.number || "",
+        levelId: level?.id ?? "",
+        levelName: level?.name ?? space.partition?.level ?? "Level 1",
+        levelElevationMm: level?.elevationMm ?? 0,
+        outline,
+        areaSqFt: areaMm2 / SQMM_PER_SQFT,
+        perimeterFt: polygonPerimeterMm(outline) / MM_PER_FT,
+        ceilingHeightMm: space.ceilingHeightMm ?? 2743,
+        ...(occHint ? { occupancyHint: occHint } : {}),
+      });
+    }
   }
 
-  for (const room of elementsOfKind(model.elements, "room") as Iterable<Room>) {
-    if (coveredRoomIds.has(room.id)) continue;
+  for (const { element: room, level } of sources.rooms) {
+    if (sources.covered.has(room.id)) continue;
     if (idSet && !idSet.has(room.id)) continue;
     if (room.outline.length < 3) continue;
-    const level = levelOfRoom(room, levels);
     if (!matchesLevelFilter(level, levelFilter)) continue;
     const areaMm2 = outlineAreaMm2(room.outline);
     if (areaMm2 < 10_000) continue;
@@ -771,16 +781,9 @@ function collectAutoEgressZones(model: ModelState, levelFilter?: string, exitDoo
   // Only add exterior exit discharge pads on ground level (lowest elevation level) where exterior exit doors exist
   const groundLevel = levels.all[0];
   if (groundLevel && matchesLevelFilter(groundLevel, levelFilter)) {
-    // Keep every room footprint for orientation and overlap, including the
-    // other rooms in a space represented by a single lighting grid.
     const footprint = (outline: readonly Vec2[]) => ({ outline, ...boundingBoxOf(outline) });
-    const groundSpaces = allSpaces.flatMap((sp) => {
-      if (sp.levelId !== groundLevel.id) return [];
-      const space = model.elements[sp.id];
-      return space?.kind === "space" && space.bounds.kind === "rooms"
-        ? spaceOutlines(model.elements, space).map(footprint)
-        : [footprint(sp.outline)];
-    });
+    const groundSpaces = allSpaces.filter(sp => sp.levelId === groundLevel.id)
+      .map(({ outline }) => footprint(outline));
     const slabs = (slabsByLevel.get(groundLevel.id) ?? []).map((slab) => {
       const p = slab.placement;
       const resolved = exitDoors && p?.kind === "area" && p.levelId === groundLevel.id && Number.isFinite(p.offsetMm)

@@ -339,6 +339,20 @@ test("a kept file that is wrong or too big is never sent", async () => {
   expect([`"${digest}"`, `W/"${digest}"`, `"x", "${digest}"`, `"${planter.info.digest}"`, "*", undefined].map((header) => hasMeshFile(header, digest))).toEqual([true, true, true, false, false, false]);
 });
 
+test("those who ask for a file at the same moment share one read of it, for this model only", async () => {
+  const head = landImport(blankModel("m"), [meshFileRecord(boulder.info)]).model;
+  const { digest } = boulder.info;
+  const kept = jest.fn(async (_model: string, _digest: string) => boulder.bytes);
+  const got = await Promise.all([...Array.from({ length: 8 }, () => namedMeshFile("m", head, digest, kept)), namedMeshFile("other", head, digest, kept)]);
+  expect(got.every((bytes) => bytes === boulder.bytes)).toBe(true);
+  expect(kept.mock.calls.map(([model]) => model)).toEqual(["m", "other"]);
+  // Nothing is held on to, and one that failed is read again.
+  kept.mockRejectedValueOnce(new Error("offline"));
+  await expect(namedMeshFile("m", head, digest, kept)).rejects.toThrow("offline");
+  await expect(namedMeshFile("m", head, digest, kept)).resolves.toBe(boulder.bytes);
+  expect(kept).toHaveBeenCalledTimes(4);
+});
+
 test("the editor asks for the copy that is open, and only at this model's address", async () => {
   const asked: [string, RequestInit | undefined][] = [];
   const before = { fetch: globalThis.fetch, location: Reflect.get(globalThis, "location") as unknown };

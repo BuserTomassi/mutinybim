@@ -91,6 +91,8 @@ describe("design options on the Showcase", () => {
         siteEuiKbtuPerFt2Yr: e.annualEnergy.siteEuiKbtuPerFt2Yr,
         siteEuiKwhPerM2Yr: e.annualEnergy.siteEuiKwhPerM2Yr,
         annualSiteKwh: e.annualEnergy.totalSiteKwh,
+        electricityKwh: e.annualEnergy.endUses.electricityTotalKwh,
+        fuelKwh: e.annualEnergy.endUses.fuelTotalKwh,
         annualEnergyCostUsd: e.annualEnergy.estimatedAnnualEnergyCostUsd,
         peakCoolingW: e.peakCoolingW,
         peakHeatingW: e.peakHeatingW,

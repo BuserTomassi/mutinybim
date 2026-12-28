@@ -44,7 +44,8 @@ import { memoryObjectStore } from "@permitzip/bim-object-store/memory";
 import { ok, valueOrThrow } from "@permitzip/bim-object-store/result";
 import { readAll } from "@permitzip/bim-object-store/streams";
 import { diskFileUrl, diskObjectStore } from "@permitzip/bim-object-store/disk";
-import { downloadName, fileGroups, fileKindHint, fileKindLabel, formatBytes, isBearerExport, modelExportKind, modelFileId, type ModelFile, type NewModelFile } from "../src/model-files";
+import { downloadName, fileGroups, fileKindHint, fileKindLabel, formatBytes, isBearerExport, laterIssues, modelExportKind, modelFileId, type ModelFile, type NewModelFile } from "../src/model-files";
+import { ModelStore, type StarterKind } from "../src/models";
 import { migrateSqliteToSupabase } from "../src/migrate-sqlite";
 import type { Fetch } from "../src/oauth";
 
@@ -57,8 +58,8 @@ const BUILDING = `projects/${HOSTED_PROJECT_ID}/building-model`;
 /** A model file store's disk folder, linked as the app links it. */
 const onDisk = (root: string) => ({ store: diskObjectStore(root), localFileUrl: (key: string) => valueOrThrow(diskFileUrl(root, key)) });
 
-async function start(bucket?: ObjectStore, hosted?: Parameters<typeof createLocalWebStorage>[2]): Promise<App> {
-  const config = (port: number): WebConfig => ({ port, host: "127.0.0.1", origin: `http://127.0.0.1:${port}`, dataDir, modelLimit: 5, signupOpen: true, providers: [], quote: null, secure: false });
+async function start(bucket?: ObjectStore, hosted?: Parameters<typeof createLocalWebStorage>[2], localScripts = false): Promise<App> {
+  const config = (port: number): WebConfig => ({ ...(localScripts ? { scripts: { mode: "local" as const } } : {}), port, host: "127.0.0.1", origin: `http://127.0.0.1:${port}`, dataDir, modelLimit: 5, signupOpen: true, providers: [], quote: null, secure: false });
   const storage = (context: WebStorageContext) => createLocalWebStorage(context, bucket, hosted);
   const probe = createApp(config(0), { editor: false, storage });
   await probe.listen();
@@ -98,6 +99,14 @@ async function makeModel(cookie: string, name: string, start: "blank" | "sample"
   return id;
 }
 
+/** Seed an existing model. These cases test issue files, not the model-creation durability protocol. */
+async function seedExistingModel(host: App, ownerId: string, name: string, start: StarterKind = "blank"): Promise<string> {
+  const id = `m-${randomBytes(12).toString("hex")}`;
+  await host.db.createModel({ id, ownerId, name });
+  await new ModelStore(path.join(dataDir, "models")).create(id, start);
+  return id;
+}
+
 function rows(sql: string, ...params: string[]): Record<string, unknown>[] {
   const db = new DatabaseSync(path.join(dataDir, "accounts.sqlite"));
   try {
@@ -132,7 +141,7 @@ async function connectAssistant(cookie: string, family: string): Promise<Client>
   const tokens = (await (await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: registered.client_id, code_verifier: verifier, resource }).toString() })).json()) as { access_token: string };
   const client = new Client({ name: "test-assistant", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`/packs/${family}/mcp`, base), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(family ? `/packs/${family}/mcp` : "/mcp", base), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
   return client;
 }
 
@@ -1122,4 +1131,178 @@ if (endpoint) describe("private S3 bucket", () => {
     expect(signed.headers.get("content-disposition")).toMatch(/^attachment/);
     expect(sha(new Uint8Array(await signed.arrayBuffer()))).toBe(digest);
   }, 120_000);
+});
+
+test("an issued set lists the sheets a later issued set issued again, and stays as issued", () => {
+  const file = (id: string, at: string, kind = "issued_set"): ModelFile => ({ id, model_id: "m-1", created_by: null, created_by_name: null, kind, name: `Set ${id}`,
+    content_type: "application/pdf", size_bytes: 1, sha256: "0".repeat(64), revision: 1, created_at: at, storage_key: `${id}.pdf` });
+  const sheets = (...numbers: string[]) => ({ sheets: numbers.map((number) => ({ number, title: null, revision: null })), madeWith: null, issueSheetNumbers: numbers });
+  const first = file("f-first", "2026-11-01T00:00:00.000Z");
+  const second = file("f-second", "2026-11-08T00:00:00.000Z");
+  const third = file("f-third", "2026-11-15T00:00:00.000Z");
+  const print = file("f-print", "2026-11-20T00:00:00.000Z", "printed_set");
+  const details = new Map([[first.id, sheets("A-101", "A-102", "A-103")], [second.id, sheets("A-102")], [third.id, sheets("A-101", "A-102")], [print.id, sheets("A-103")]]);
+
+  const again = laterIssues([third, print, first, second], details);
+  // Each sheet is credited to its next issue: A-102 to the second set, A-101 to the third. A check print issues nothing.
+  expect(again.get(first.id)).toEqual({ every: false, later: [
+    { file: { id: second.id, name: second.name, created_at: second.created_at, revision: 1 }, sheets: ["A-102"] },
+    { file: { id: third.id, name: third.name, created_at: third.created_at, revision: 1 }, sheets: ["A-101"] },
+  ] });
+  expect(again.get(second.id)).toEqual({ every: true, later: [{ file: { id: third.id, name: third.name, created_at: third.created_at, revision: 1 }, sheets: ["A-102"] }] });
+  expect(again.has(third.id)).toBe(false);
+  expect(again.has(print.id)).toBe(false);
+  // A simultaneous issue cannot hide the actual next one or steal a match across models.
+  const other = { ...second, id: "other", model_id: "other-model" };
+  const tied = laterIssues([third, { ...second, created_at: first.created_at }, other, first],
+    new Map([...details, [other.id, sheets("A-103")]]));
+  expect(tied.get(first.id)?.later.map(({ file, sheets }) => [file.id, sheets])).toEqual([[third.id, ["A-101", "A-102"]]]);
+  expect(tied.get(first.id)?.every).toBe(false);
+  expect(tied.get(second.id)?.every).toBe(true);
+  expect(tied.has(other.id)).toBe(false);
+  // The card and exact issue manifest must agree before the page describes those displayed sheets.
+  const conflicting = new Map(details);
+  conflicting.set(second.id, { ...sheets("A-104"), issueSheetNumbers: ["A-102"] });
+  expect(laterIssues([first, second], conflicting).size).toBe(0);
+  expect(laterIssues([second, third], conflicting).size).toBe(0);
+  // A set whose record names no sheets, or one issued at the same instant, is never called issued again.
+  expect(laterIssues([first, second], new Map([[second.id, sheets("A-102")]])).size).toBe(0);
+  expect(laterIssues([first, { ...second, created_at: first.created_at }], details).size).toBe(0);
+  expect(laterIssues([first, { ...second, created_at: "2026-11-01T04:00:00+04:00" }], details).size).toBe(0);
+  expect(laterIssues([first, { ...second, model_id: "another-model" }], details).size).toBe(0);
+});
+
+test("the Files page describes later exact issues only for model members, leaving both downloads intact", async () => {
+  const running = await start(undefined, undefined, true);
+  const ownerEmail = "engineer@firm-a.example";
+  const reviewerEmail = "coordinator@firm-b.example";
+  const owner = await signUp(ownerEmail, "Firm A Engineer");
+  const reviewer = await signUp(reviewerEmail, "Firm B Coordinator");
+  const outsider = await signUp("not-shared@example.com", "No Access");
+  const person = userId(ownerEmail);
+  const modelId = await seedExistingModel(running, person, "Sample Coordination Building");
+  const store = createModelFileStore({ ...onDisk(path.join(dataDir, "assistant-files")), files: running.db.files, origin: base });
+  const sets = store.setFilesFor(person)({} as never, HOSTED_PROJECT_ID);
+  const issue = async (issueId: string, name: string, issuedAt: string, numbers: readonly string[], matchHash = true) => {
+    const pdfFile = `${BUILDING}/issues/${issueId}/set.pdf`;
+    const bytes = pdf(name);
+    const sheets = numbers.map((number) => ({ number, title: `Sheet ${number}`, revision: "A" }));
+    await sets.put(pdfFile, bytes, "application/pdf");
+    await sets.put(`${BUILDING}/issues/${issueId}/manifest.json`, Buffer.from(JSON.stringify({
+      kind: "drawing_set", modelId, modelRevision: 12, issueId, pdfFile: "set.pdf", pdfSha256: matchHash ? sha(bytes) : "0".repeat(64), capturedAt: issuedAt, sheets,
+    })), "application/json");
+    await sets.put(`${BUILDING}/sets/${modelId}/issues/${issueId}.json`, Buffer.from(JSON.stringify({
+      issueId, name, modelRevision: 12, issuedAt, issuedBy: person, issuedByName: "Firm A Engineer", pdfFile,
+      sheets,
+    })), "application/json");
+    return sha(bytes);
+  };
+  const firstSha = await issue("11111111-2222-4333-8444-555555555551", "Issued for coordination", "2026-11-23T09:00:00.000Z", ["M-101", "M-102"]);
+  const reissueSha = await issue("11111111-2222-4333-8444-555555555552", "Reissued for coordination", "2026-11-30T09:00:00.000Z", ["M-102"]);
+  await issue("11111111-2222-4333-8444-555555555554", "Wrong manifest fingerprint", "2026-12-01T09:00:00.000Z", ["M-101", "M-102"], false);
+  await issue("11111111-2222-4333-8444-555555555555", "Oversize sheet index", "2026-12-02T09:00:00.000Z",
+    ["M-101", "M-102", ...Array.from({ length: 499 }, (_, i) => `X-${i}`)]);
+  await shareByInvitation(base, dataDir, { owner, recipient: reviewer, modelId, email: reviewerEmail, role: "view" });
+
+  for (const cookie of [owner, reviewer]) {
+    const page = await get(`/models/${modelId}/files`, cookie);
+    expect(page.headers.get("cache-control")).toMatch(/no-store/);
+    const text = (await page.text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");
+    const notes = [...text.matchAll(/data-testid="model-file-issued-again">([^<]*)</g)].map((m) => m[1]);
+    expect(notes).toEqual([expect.stringContaining("Issued again later: M-102 in “Reissued for coordination”")]);
+    expect(notes[0]).toContain("This set stays as it was issued; copies already downloaded are not changed.");
+    // One of the two sheets was issued again, so the first set is not marked as wholly issued again.
+    expect(text).not.toContain('data-testid="model-file-issued-again-badge"');
+  }
+  const source = `import { defineScript, documents } from "@permitzip/bim-script";
+    export default defineScript({ kind: "layout", reads: { issuedAgain: true }, parameters: {},
+      run(ctx) { ctx.report("History", documents.issuedAgain(ctx)); } });`;
+  const call = (client: Client) => client.callTool({ name: "bim_run_script", arguments: { project_id: HOSTED_PROJECT_ID, model_id: modelId, script: { source } } });
+  const reader = await connectAssistant(reviewer, "");
+  const stranger = await connectAssistant(outsider, "");
+  const warnings = jest.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const report = answerOf(await call(reader));
+    expect(report).toMatchObject({ status: "reported", report: [{ label: "History", value: [{
+      every: false, name: "Issued for coordination", nextName: "Reissued for coordination", sheets: ["M-102"],
+    }] }] });
+    expect(JSON.stringify(report)).not.toMatch(/storage_key|manifest.json|Wrong manifest|Oversize/);
+    expect(warnings).toHaveBeenCalledWith(expect.stringContaining("invalid issue manifest"), expect.objectContaining({
+      key: expect.stringContaining("11111111-2222-4333-8444-555555555555/manifest.json"),
+    }));
+    expect(JSON.stringify(await call(stranger))).not.toContain("Reissued for coordination");
+    const noAccess = jest.spyOn(running.db, "accessTo").mockResolvedValue(null);
+    try { expect(JSON.stringify(await call(reader))).not.toContain("Reissued for coordination"); }
+    finally { noAccess.mockRestore(); }
+  } finally { warnings.mockRestore(); await reader.close(); await stranger.close(); }
+  // Both exact URLs retain their own bytes. Neither is a redirect or grants model access.
+  const firstRow = rows("SELECT id FROM model_files WHERE model_id = ? AND name = 'Issued for coordination'", modelId)[0];
+  const laterRow = rows("SELECT id FROM model_files WHERE model_id = ? AND name = 'Reissued for coordination'", modelId)[0];
+  expect(firstRow?.id).not.toEqual(laterRow?.id);
+  expect(firstSha).not.toBe(reissueSha);
+  for (const [fileId, digest] of [[firstRow?.id, firstSha], [laterRow?.id, reissueSha]]) {
+    const route = `/files/${String(fileId)}`;
+    const served = await get(route, reviewer);
+    expect(served.status).toBe(200);
+    expect(served.headers.get("location")).toBeNull();
+    expect(sha(new Uint8Array(await served.arrayBuffer()))).toBe(digest);
+    const denied = await get(route, outsider);
+    expect(denied.status).toBe(404);
+    expect(await denied.text()).not.toContain("%PDF-");
+  }
+  const hidden = await get(`/models/${modelId}/files`, outsider);
+  expect(hidden.status).toBe(404);
+  expect(await hidden.text()).not.toMatch(/Issued for coordination|Reissued for coordination/);
+
+  // The reader had access at request start, then lost it during the object-store read.
+  const initial = await running.db.accessTo(userId(reviewerEmail), modelId);
+  expect(initial?.access).toBe("view");
+  const results: number[] = [];
+  for (const route of ["/models/" + modelId + "/files", "/files/" + String(firstRow?.id)]) {
+    const access = jest.spyOn(running.db, "accessTo").mockResolvedValueOnce(initial).mockResolvedValue(null);
+    try {
+      const response = await get(route, reviewer);
+      results.push(response.status);
+      expect(await response.text()).not.toMatch(/Issued for coordination|Reissued for coordination|%PDF-/);
+    } finally { access.mockRestore(); }
+  }
+  expect(results).toEqual([404, 404]);
+
+  await issue("11111111-2222-4333-8444-555555555553", "Issued for construction", "2026-12-07T09:00:00.000Z", ["M-101", "M-102"]);
+  const text = (await (await get(`/models/${modelId}/files`, reviewer)).text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");
+  expect(text.match(/data-testid="model-file-issued-again-badge"/g)).toHaveLength(2);
+  expect(text).toContain("Every sheet was issued again later: M-102 in “Reissued for coordination”");
+  expect(text).toContain("; M-101 in “Issued for construction”");
+}, 120_000);
+
+test("a hosted reissue keeps both original generated artifact identities", async () => {
+  const running = await start();
+  const owner = await signUp("author@example.com", "Issue Author");
+  const modelId = await seedExistingModel(running, userId("author@example.com"), "Drawing issue exercise", "sample");
+  const assistant = await connectAssistant(owner, SETS_FAMILY);
+  try {
+    const args = { project_id: HOSTED_PROJECT_ID, model_id: modelId, sheets: ["M-501"] };
+    const printed = answerOf(await assistant.callTool({ name: "bim_print_set_pdf", arguments: args }));
+    expect(printed.status).toBe("printed");
+    const issue = async (name: string) => answerOf(await assistant.callTool({
+      name: "bim_issue_set", arguments: { ...args, name, expected_revision: printed.revision },
+    }));
+    const first = await issue("Exercise first issue");
+    const next = await issue("Exercise later issue");
+    expect([first.status, next.status]).toEqual(["issued", "issued"]);
+    expect(first.download_url).not.toBe(next.download_url);
+    expect(first.pdf_sha256).not.toBe(next.pdf_sha256);
+    const page = await get(`/models/${modelId}/files`, owner);
+    const html = (await page.text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");
+    expect(html).toContain("Every sheet was issued again later: M-501 in “Exercise later issue”");
+    for (const artifact of [first, next]) {
+      const url = new URL(String(artifact.download_url));
+      expect(url.origin).toBe(base);
+      const response = await get(url.pathname, owner);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(sha(new Uint8Array(await response.arrayBuffer()))).toBe(artifact.pdf_sha256);
+    }
+  } finally { await assistant.close(); }
 });

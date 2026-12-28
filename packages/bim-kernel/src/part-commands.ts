@@ -1384,6 +1384,7 @@ function setParameters(model: ModelState, command: Extract<PartCommand, { type: 
     for (const name of Object.keys(changes)) {
       const v = typeValues[name];
       if (v !== undefined) authored.push({ elementId: type.id, field: `typeValues.${name}`, value: v });
+      else if (changes[name] === null && Object.hasOwn(type.definition.typeValues, name)) authored.push({ elementId: type.id, field: `typeValues.${name}`, value: null });
     }
     return finish(reader, working, [type.id], authored, fieldIntents(authored));
   }
@@ -1428,6 +1429,7 @@ function setParameters(model: ModelState, command: Extract<PartCommand, { type: 
       for (const name of Object.keys(changes)) {
         const v = values[name];
         if (v !== undefined) authored.push({ elementId: el.id, field: `values.${name}`, value: v });
+        else if (changes[name] === null && Object.hasOwn(el.values, name)) authored.push({ elementId: el.id, field: `values.${name}`, value: null });
       }
       if (command.mark !== undefined) authored.push({ elementId: el.id, field: "mark", value: command.mark });
       const followed = renameBoundScheduleViews(reader, working, el.id, previousName, authored);
@@ -1767,6 +1769,10 @@ function undo(model: ModelState, command: Extract<PartCommand, { type: "undo" }>
     const el = working[w.elementId];
     const value = el ? authoredFieldValue(el, w.field) : undefined;
     if (el && value !== undefined) authored.push({ elementId: w.elementId, field: w.field, value });
+    else if (el && (w.field.startsWith("values.") || (el.kind === "part_type" && w.field.startsWith("typeValues.")))) {
+      // Undoing an authored value can remove the key; that removal is also a write.
+      authored.push({ elementId: w.elementId, field: w.field, value: null });
+    }
   }
   const result = finish(reader, working, restored, authored, fieldIntents(authored), {
     removedIds: removed,

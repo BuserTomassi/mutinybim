@@ -41,6 +41,7 @@ function viewerRig(floorMesh: THREE.Mesh) {
   const avatars = new WalkAvatars({ definition: () => null, types: () => [], meshes: () => [], skins: () => [], material: () => new THREE.MeshBasicMaterial() });
   const fragments = { update: jest.fn(async () => {}) };
   Object.assign(viewer, {
+    options: {},
     mode: "3d",
     projection: "perspective",
     paused: false,

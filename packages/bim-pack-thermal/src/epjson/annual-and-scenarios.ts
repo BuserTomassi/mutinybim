@@ -21,6 +21,7 @@ import {
   type QuantityDeltaEvidence,
   type ScenarioOverlay,
 } from "@permitzip/bim-kernel";
+import { MONTHLY_END_USE_METERS, NON_GAS_FUELS } from "./annual-fuel-meters";
 import { lookupInLibrary } from "./library";
 import { extractThermalEnvelopeAndAssumptions } from "../envelope-summary";
 import { evaluateAnalyticalDesignDaySpaces } from "../solver/analytical-design-day";
@@ -94,6 +95,13 @@ export type TwelveMonthNumbers = readonly [
 ];
 
 export interface AnnualEnergyReport {
+  /**
+   * Months (January = 1) without a usable monthly energy value after EnergyPlus
+   * fallbacks. Their monthlyKwh entries are placeholders or estimates. A short
+   * meter file needs every fuel in a row. A verified year can keep a partial
+   * row, so check incompleteYear separately. Omitted for analytical estimates.
+   */
+  readonly missingMonths?: readonly number[];
   /** Missing or partial readings with no independent annual total must not be ranked as a full year. */
   readonly incompleteYear?: true;
   readonly totalSiteKwh: number;
@@ -107,6 +115,11 @@ export interface AnnualEnergyReport {
   readonly unmetCoolingHours: number | null;
   readonly endUses: AnnualEndUseBreakdown;
   readonly monthlyKwh: TwelveMonthNumbers;
+  /**
+   * The analytical estimate's months split by fuel: electricity (lighting, equipment, cooling, fans, pumps) and fuel
+   * (heating and water heating, priced as natural gas). The two add up to `monthlyKwh`. Absent for EnergyPlus reports.
+   */
+  readonly monthlyByFuelKwh?: { readonly electricity: TwelveMonthNumbers; readonly fuel: TwelveMonthNumbers };
   /** Facility electrical demand in kW. Null when no peak was reported. Analytical scenarios estimate it separately. */
   readonly peakDemandKw: number | null;
   readonly estimatedAnnualEnergyCostUsd: number;
@@ -222,13 +235,25 @@ function parseMonthIndexFromLabel(raw: string): number | null {
   return null;
 }
 
+function meterName(header: string): string {
+  return header.replace(/\[.*|\((?:Monthly|Daily|Hourly|TimeStep)\)$/i, "").trimEnd().toLowerCase();
+}
+
 // A run may keep an existing hourly meter alongside the monthly one added by
 // the annual exporter. Use the monthly column's units and values together.
 function monthlyMeterIndex(headers: readonly string[], meter: RegExp): number {
-  const monthly = headers.findIndex((h) => meter.test(h) && /\(Monthly\)$/i.test(h));
-  // Preserve the existing aggregation for files with only daily or unlabeled readings.
-  return monthly >= 0 ? monthly : headers.findIndex((h) => meter.test(h));
+  let first = -1;
+  for (const [i, header] of headers.entries()) {
+    const name = meter.exec(header)?.[0];
+    // Reject custom names like Diesel:Facility:Backup before choosing a frequency.
+    if (!name || name.toLowerCase() !== meterName(header)) continue;
+    if (/\(Monthly\)$/i.test(header)) return i;
+    if (first === -1) first = i;
+  }
+  return first;
 }
+
+const NON_GAS_METERS = NON_GAS_FUELS.map((fuel) => new RegExp(`^${fuel}:Facility`, "i"));
 
 const MONTH_ENDS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 
@@ -351,6 +376,80 @@ function calendarMeterRows(lines: readonly string[], meters: readonly number[]):
     if (rows.size === 12) return rows;
   }
   return null;
+}
+
+type MeterField = typeof MONTHLY_END_USE_METERS[number]["field"];
+type FacilityMonths = Readonly<Record<"Electricity" | "NaturalGas", readonly number[] | undefined>>;
+
+// End uses describe energy already in the site totals. Use the same weather
+// rows and actual fuel subtotals, including verified interval replacements.
+function monthlyEndUses(
+  headers: readonly string[], lines: readonly string[], year: ReadonlySet<number>,
+  facility: FacilityMonths, warnings: string[],
+): Partial<Record<MeterField, number>> {
+  // The calendar validators walk the file backwards. Compare in January–December order.
+  const rows = [...year].sort((a, b) => a - b).map((r) => splitCsvLine(lines[r] ?? ""));
+  const columns = headers.map((h) => /\[(?:J|Joules?|MJ|GJ|kWh|MWh|kBtu)\]\s*\(Monthly\)$/i.test(h) ? meterName(h) : "");
+  const totals: Partial<Record<MeterField, number>> = {};
+  const unavailable = new Set<MeterField>();
+  const missing: string[] = [];
+  for (const fuel of ["Electricity", "NaturalGas"] as const) {
+    const limits = facility[fuel];
+    const sums = rows.map(() => 0);
+    const measured: MeterField[] = [];
+    for (const { name, field } of MONTHLY_END_USE_METERS) {
+      if (!name.endsWith(":" + fuel)) continue;
+      const indices = columns.flatMap((column, i) => column === name.toLowerCase() ? [i] : []);
+      const first = indices[0];
+      if (first === undefined) {
+        if (limits) {
+          unavailable.add(field);
+          missing.push(name);
+        }
+        continue;
+      }
+      const reject = (reason: string) => {
+        unavailable.add(field);
+        warnings.push(`${name} unavailable because ${reason}. The category's zero is a placeholder.`);
+      };
+      if (!limits) {
+        reject(`${fuel}:Facility is missing`);
+        continue;
+      }
+      const read = (row: readonly string[], column: number) => finiteNum(row[column], NaN) * unitScaleToKwh(headers[column] ?? "");
+      const values = rows.map((row) => read(row, first));
+      const annual = (totals[field] ?? 0) + values.reduce((sum, v) => sum + v, 0);
+      if (!values.every(isConsumption) || !isConsumption(roundN(annual, 2))) {
+        reject("a monthly reading or annual total is missing, invalid or out of range");
+        continue;
+      }
+      // Equivalent duplicate columns are counted once. Never choose between conflicting readings by order.
+      if (indices.slice(1).some((i) => rows.some((row, m) => {
+        const duplicate = read(row, i);
+        return !isConsumption(duplicate) || roundN(duplicate, 6) !== roundN(values[m] ?? NaN, 6);
+      }))) {
+        reject("duplicate monthly readings disagree");
+        continue;
+      }
+      totals[field] = annual;
+      measured.push(field);
+      values.forEach((value, m) => { sums[m] = (sums[m] ?? 0) + value; });
+    }
+    if (!limits) continue;
+    // Compare before annual aggregation. Another fuel or a later month's surplus cannot cover a conflict.
+    const over = sums.findIndex((sum, m) => sum > (limits[m] ?? 0) + Math.max(1e-6, (limits[m] ?? 0) * 1e-9));
+    if (over >= 0) {
+      for (const field of measured) unavailable.add(field);
+      warnings.push(`Monthly end uses exceed ${fuel}:Facility in month ${over + 1}. The affected breakdown is unavailable and zeros are placeholders.`);
+    }
+  }
+  if (missing.length) warnings.push(`${missing.join(", ")} missing from monthly energy columns. Those end uses are unavailable and zeros are placeholders.`);
+  for (const field of unavailable) delete totals[field];
+  for (const field of new Set(MONTHLY_END_USE_METERS.map(({ field }) => field))) {
+    const value = totals[field];
+    if (value !== undefined) totals[field] = roundN(value, 2);
+  }
+  return totals;
 }
 
 function isDesignDayOrSizingTimestamp(raw: string): boolean {
@@ -622,6 +721,7 @@ export function parseAnnualEnergyResults(
         let hasEnergyCell = false;
         let rowElec: number | undefined;
         let rowFuel = 0;
+        let rowNonGasFuel = 0;
         let rowOther = 0;
         for (let c = 2; c < Math.min(cells.length, headers.length); c += 1) {
           const h = headers[c] ?? "";
@@ -631,14 +731,21 @@ export function parseAnnualEnergyResults(
           if (!Number.isFinite(kwh)) continue;
           hasEnergyCell = true;
           if (hLower.includes("electricity")) rowElec = (rowElec ?? 0) + kwh;
-          else if (hLower.includes("gas") || hLower.includes("fuel") || hLower.includes("propane") || hLower.includes("diesel")) rowFuel += kwh;
-          else rowOther += kwh;
+          else if (/gas|fuel|propane|diesel|\bcoal\b/.test(hLower)) {
+            rowFuel += kwh;
+            if (!/^(?:natural\s*)?gas\b/.test(hLower)) rowNonGasFuel += kwh;
+          } else rowOther += kwh;
         }
         const rowTotal = (rowElec ?? 0) + rowFuel + rowOther;
 
         if (rowLabel.startsWith("total end uses")) {
           electricityTotalKwh ??= rowElec;
           if (fuelTotalKwh === 0) fuelTotalKwh = rowFuel;
+          else if (gasOnlySummary && rowNonGasFuel > 0) {
+            // The annual table supplies the other fuels. Do not add their meters again.
+            fuelTotalKwh += rowNonGasFuel;
+            gasOnlySummary = false;
+          }
           if (hasEnergyCell) noteSiteTotal(rowTotal);
           section = "none";
         } else if (rowLabel === "heating") {
@@ -734,6 +841,7 @@ export function parseAnnualEnergyResults(
   }
 
   // 3. Parse EnergyPlus meter CSV (`eplusmtr.csv`)
+  let meterBreakdown: ReturnType<typeof monthlyEndUses> | undefined;
   const meterMonthly = new Map<number, number>();
   const partialMeterMonths = new Set<number>();
   if (meterCsv) {
@@ -747,9 +855,21 @@ export function parseAnnualEnergyResults(
         warnings.push(`Skipped ${header} because it reports power. Supply meter energy in J or kWh.`);
         return "";
       });
+      // EnergyPlus 26.1 OutputControl:Files writes " January,,value" for
+      // a single meter. Align the header only for this uniform native layout.
+      // An empty third field is a missing reading in the same layout.
+      // In multi-meter files the empty second field may be a missing reading.
+      if (
+        /^Date\/Time,[A-Za-z][A-Za-z0-9]*:Facility \[J\]\((?:Monthly|Daily|Hourly|TimeStep)\)$/.test(headerLine) &&
+        lines.every((line, i) => i === 0 || /^ (?:[A-Za-z]+|\d\d\/\d\d  \d\d:\d\d:\d\d),,[^,]*$/.test(line))
+      ) {
+        headers.splice(1, 0, "");
+      }
       const elecIdx = monthlyMeterIndex(headers, /^electricity:facility\b/i);
       const gasIdx = monthlyMeterIndex(headers, /^(?:natural)?gas:facility\b/i);
-      const propaneIdx = monthlyMeterIndex(headers, /^propane:facility\b/i);
+      // Each EnergyPlus fuel is an independent meter. Keep natural gas
+      // separate because the worker can supply a gas-only subtotal.
+      const otherFuels = new Set(NON_GAS_METERS.map((meter) => monthlyMeterIndex(headers, meter)).filter((i) => i >= 0));
       const distCoolIdx = monthlyMeterIndex(headers, /^districtcooling:facility\b/i);
       // Water and steam are independent facility meters. Use the older
       // combined meter only when neither split meter is present.
@@ -764,11 +884,11 @@ export function parseAnnualEnergyResults(
         if (header === undefined) throw new Error(`The EnergyPlus meter file has no heading for column ${i + 1}.`);
         return finiteNum(cells[i], Number.NaN) * unitScaleToKwh(header);
       };
-      const meters = [elecIdx, gasIdx, propaneIdx, distCoolIdx, ...splitHeat].filter((i) => i >= 0);
+      const meters = [elecIdx, gasIdx, ...otherFuels, distCoolIdx, ...splitHeat].filter((i) => i >= 0);
       const monthlyMeters = meters.filter((i) => /\(monthly\)$/i.test(headers[i] ?? ""));
       // A monthly column can have a blank even when the same meter has a full
       // interval series. Keep those alternatives separate by facility meter.
-      const names = headers.map((header) => header.replace(/\s*\[.*/, "").toLowerCase());
+      const names = headers.map(meterName);
       const selected = new Set(meters.map((i) => names[i]));
       const candidates = headers.flatMap((header, i) => {
         // Keep calendar checks for existing daily imports without a unit label.
@@ -811,7 +931,7 @@ export function parseAnnualEnergyResults(
           const months = new Set<number>();
           for (const row of year) {
             const cells = splitCsvLine(lines[row] ?? "");
-            if (isConsumption(finiteNum(cells[i], Number.NaN))) continue;
+            if (isConsumption(kwh(cells, i))) continue;
             const month = parseMonthIndexFromLabel(cells[0] ?? "");
             if (month !== null) months.add(month);
           }
@@ -834,7 +954,9 @@ export function parseAnnualEnergyResults(
       let mtrElec = 0;
       let hasMeterElectricity = false;
       let meterGasKwh = 0;
-      let meterPropaneKwh = 0;
+      let meterOtherFuelKwh = 0;
+      const electricity = elecIdx >= 0 ? MONTH_ENDS.map(() => 0) : undefined;
+      const gas = gasIdx >= 0 ? MONTH_ENDS.map(() => 0) : undefined;
 
       for (let r = 1; meters.length && r < lines.length; r += 1) {
         if (year && !fallback.size && monthlyMeters.length === meters.length && !year.has(r)) continue;
@@ -853,7 +975,7 @@ export function parseAnnualEnergyResults(
         let mTotal: number | undefined;
         let eVal: number | undefined;
         let gasKwh = 0;
-        let propaneKwh = 0;
+        let otherFuelKwh = 0;
         for (const meter of meters) {
           const substitute = fallback.get(meter);
           const i = substitute?.months.has(mIdx) ? substitute.column : meter;
@@ -875,14 +997,16 @@ export function parseAnnualEnergyResults(
           if (meter === elecIdx) eVal = value;
           // Match the fuel total in the annual End Uses table.
           if (meter === gasIdx) gasKwh = value;
-          if (meter === propaneIdx) propaneKwh = value;
+          if (otherFuels.has(meter)) otherFuelKwh += value;
         }
         if (mTotal === undefined || !Number.isFinite(mTotal)) continue;
         meterMonthly.set(mIdx, (meterMonthly.get(mIdx) ?? 0) + mTotal);
         if (eVal !== undefined) hasMeterElectricity = true;
+        if (electricity && eVal !== undefined) electricity[mIdx] = (electricity[mIdx] ?? 0) + eVal;
+        if (gas) gas[mIdx] = (gas[mIdx] ?? 0) + gasKwh;
         mtrElec += eVal ?? 0;
         meterGasKwh += gasKwh;
-        meterPropaneKwh += propaneKwh;
+        meterOtherFuelKwh += otherFuelKwh;
       }
 
       // A tabular electricity bill can fill an electricity gap, but it cannot
@@ -898,6 +1022,13 @@ export function parseAnnualEnergyResults(
         // Keep the site reading when only some of its fuels are metered.
         if (partialMeterMonths.has(month) && summaryMonths.has(month)) continue;
         monthly[month] = kwh;
+      }
+      if (!tabularCsv && !summaryJson) {
+        if (year && meterMonthly.size === 12 && partialMeterMonths.size === 0) {
+          meterBreakdown = monthlyEndUses(headers, lines, year, { Electricity: electricity, NaturalGas: gas }, warnings);
+        } else {
+          warnings.push("Monthly end uses are unavailable without a complete facility year. Their zeros are placeholders.");
+        }
       }
       if (meterMonthly.size < 12) {
         warnings.push(`Incomplete facility meter data (${meterMonthly.size} of 12 months). Check the missing months before using this profile.`);
@@ -917,9 +1048,9 @@ export function parseAnnualEnergyResults(
         }
         electricityTotalKwh = mtrElec;
       }
-      // A natural-gas reading covers only that meter. A combined fuel total already includes propane.
-      if (fuelTotalKwh === 0) fuelTotalKwh = meterGasKwh + meterPropaneKwh;
-      else if (gasOnlySummary) fuelTotalKwh += meterPropaneKwh;
+      // A natural-gas reading covers only that meter. A combined fuel total already includes the other fuels.
+      if (fuelTotalKwh === 0) fuelTotalKwh = meterGasKwh + meterOtherFuelKwh;
+      else if (gasOnlySummary) fuelTotalKwh += meterOtherFuelKwh;
     }
   }
 
@@ -1012,6 +1143,7 @@ export function parseAnnualEnergyResults(
       heatRejectionKwh: roundN(heatRejectionKwh, 2),
       waterSystemsKwh: roundN(waterSystemsKwh, 2),
       otherKwh: roundN(otherKwh, 2),
+      ...meterBreakdown,
       electricityTotalKwh: roundN(electricityTotalKwh, 2),
       fuelTotalKwh: roundN(fuelTotalKwh, 2),
     },
@@ -1019,6 +1151,7 @@ export function parseAnnualEnergyResults(
     peakDemandKw: peakDemandKw === null ? null : roundN(peakDemandKw, 2),
     estimatedAnnualEnergyCostUsd: roundN(estimatedAnnualEnergyCostUsd, 2),
     source,
+    missingMonths: monthly.flatMap((_, i) => reportedMonths.has(i) ? [] : [i + 1]),
     ...(incompleteYear ? { incompleteYear: true } : {}),
     warnings,
   };
@@ -1318,11 +1451,15 @@ function estimateAnnualEnergyAnalytically(
   const hemisphereShift = latitudeDeg < 0 ? 6 : 0;
   const baseMonthlyNonHvac = (lightingKwh + equipmentKwh + waterSystemsKwh) / 12;
   const monthly: number[] = [];
+  const monthlyElectricity: number[] = [];
+  const monthlyFuel: number[] = [];
   for (let m = 0; m < 12; m += 1) {
     const wm = (m + hemisphereShift) % 12;
     const mh = MONTHLY_HEAT_WEIGHTS[wm] ?? 1 / 12;
     const mc = MONTHLY_COOL_WEIGHTS[wm] ?? 1 / 12;
     monthly.push(baseMonthlyNonHvac + heatingKwh * mh + (coolingKwh + fansKwh + pumpsKwh) * mc);
+    monthlyElectricity.push((lightingKwh + equipmentKwh) / 12 + (coolingKwh + fansKwh + pumpsKwh) * mc);
+    monthlyFuel.push(waterSystemsKwh / 12 + heatingKwh * mh);
   }
 
   const peakDemandKw =
@@ -1352,6 +1489,7 @@ function estimateAnnualEnergyAnalytically(
       fuelTotalKwh: roundN(fuelTotalKwh, 2),
     },
     monthlyKwh: toTwelveMonths(monthly),
+    monthlyByFuelKwh: { electricity: toTwelveMonths(monthlyElectricity), fuel: toTwelveMonths(monthlyFuel) },
     peakDemandKw: roundN(peakDemandKw, 2),
     estimatedAnnualEnergyCostUsd: roundN(estimatedAnnualEnergyCostUsd, 2),
     source: "analytical_estimate",

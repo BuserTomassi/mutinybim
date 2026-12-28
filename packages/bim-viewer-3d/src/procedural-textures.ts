@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { isMesh } from "./scene-objects";
 import type { MaterialPattern } from "@permitzip/bim-kernel";
+import { boardUVs, chance } from "./board-grain";
 import { getDeviceBudgets } from "./device-profile";
 
 /**
@@ -545,6 +546,18 @@ export function laidAtRealSize(geometry: THREE.BufferGeometry, scale = 1, tileMe
   }
   laid.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
   return laid;
+}
+
+/** Lays wood on a shape board by board (`boardUVs`). A pipe is one board, with its grain along it already. */
+export function layBoards(geometry: THREE.BufferGeometry, seed: number): void {
+  const { position, normal, uv } = geometry.attributes;
+  if (geometry instanceof THREE.CylinderGeometry) {
+    if (uv) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + chance(seed, 0), uv.getY(i) + chance(seed, 1));
+    return;
+  }
+  if (!position || !normal) return;
+  const index = geometry.index?.array ?? Uint32Array.from({ length: position.count }, (_, i) => i);
+  geometry.setAttribute("uv", new THREE.BufferAttribute(boardUVs({ positions: position.array, normals: normal.array, index }, seed), 2));
 }
 
 /** Apply per-element/type UV scale, offset, and rotation (degrees) in-place on a BufferGeometry's `uv` attribute. */

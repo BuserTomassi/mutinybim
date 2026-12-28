@@ -224,7 +224,8 @@ describe("a level beam keeps its height through an IFC round trip (#258)", () =>
         }
       }
       if (connectivity.includes(before)) {
-        expect([got.widthMm, got.depthMm]).toEqual([152, 406]);
+        // The bay's beams are 6 x 16 in. and its girt is 6 x 8 in.
+        expect([got.widthMm, got.depthMm]).toEqual(before.id === "st-girt-1" ? [152, 203] : [152, 406]);
         expect(line3d(after, got)).toEqual(line3d(showcase, before));
       }
       if (plates.includes(before)) {

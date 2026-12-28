@@ -294,7 +294,7 @@ export function PrintedPdfLayer({
             const promise = (async () => {
               // Load the viewer alongside the writer and fonts on a cold page.
               const [bytes, { PDF_WORKER_SRC }, { pdfjs }] = await Promise.all([
-                scenePdfBytes(scene, title, `preview-rev-${scene.revision}`, images),
+                scenePdfBytes(scene, title, undefined, images),
                 import('@permitzip/bim-editor/assets/pdf-worker'),
                 import('react-pdf'),
               ])

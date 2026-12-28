@@ -376,6 +376,8 @@ export async function computeBranchRebase(input: ComputeBranchRebaseInput): Prom
         },
       },
     ),
+    // Both sides' records are read whole here, so what the branch cleared was cleared on purpose.
+    thisServerReads,
   );
 
   // A record the branch already stores, untouched by Main and by this merge, is not this rebase's

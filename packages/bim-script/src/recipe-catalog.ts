@@ -95,6 +95,7 @@ const CLASSIFICATIONS: Readonly<Record<string, RecipePlanning>> = {
   "A railing of many pieces": { stage: "model" },
   "Line-of-sight study": { stage: "check" },
   "Path of travel past furniture": { stage: "check" },
+  "Suggest a room layout as a script": { stage: "model" },
   "A chart on a sheet": { stage: "document" },
 } satisfies Record<AuthoredRecipeName, RecipePlanning>;
 

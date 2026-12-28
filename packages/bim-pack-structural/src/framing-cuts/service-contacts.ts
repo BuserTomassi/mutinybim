@@ -4,7 +4,8 @@ import { aabbOfPoints, aabbOverlap, growAabb, measurePair, type P3 } from "@perm
 import { roofFramingOf } from "../wood-roof/roof-framing-from-model";
 import { isRoofFraming } from "../wood-roof/roof-framing-settings";
 import { shieldEdgeWords } from "./cutting-rules";
-import { boxSolid, cutBoxesOf, framingCutsOf, isWoodFramingSet, serviceBodyOf, type FramingCut, type FramingCutGroup, type FramingCutOptions, type FramingService } from "./framing-cuts";
+import { cutBoxesOf, framingCutsOf, isWoodFramingSet, memberSolids, serviceBodyOf, type FramingCut, type FramingCutGroup, type FramingCutOptions, type FramingService } from "./framing-cuts";
+import { readHoleRules, type HoleRule } from "./hole-rules";
 import { isWoodTruss, trussContactsOf, trussPieceWords, type TrussContactsRead } from "./truss-contacts";
 
 /**
@@ -75,6 +76,8 @@ export const trussContactsAsContacts = (r: TrussContactsRead, units: UnitSystem,
 export interface ServiceContactOptions extends FramingCutOptions {
   /** Clear space a service keeps from a member it doesn't cut, mm. Unstated: no clearance is judged. */
   readonly clearanceMm?: number;
+  /** Services already measured and found clear of every one of these hosts. They aren't measured again. One that was changed since is another object, so it is. */
+  readonly knownClear?: ReadonlySet<BimElement>;
 }
 export interface ServiceContactsRead {
   readonly contacts: readonly ServiceContact[];
@@ -98,8 +101,13 @@ export function serviceContactsOf(elements: Elements, hostIds: readonly string[]
   const notChecked: string[] = [NOT_CHECKED];
   const dependsOn = new Set<string>();
   // A selection limits the answer, never the set of cuts affecting a hole.
-  const nearby = [...elementsOfKind(elements, "run_segment"), ...elementsOfKind(elements, "run_fitting"), ...elementsOfKind(elements, "part")];
+  const every = [...elementsOfKind(elements, "run_segment"), ...elementsOfKind(elements, "run_fitting"), ...elementsOfKind(elements, "part")];
+  const { knownClear } = options;
+  const nearby = knownClear ? every.filter((s) => !knownClear.has(s)) : every;
+  // Linked runs are supplied in model coordinates but are never model elements.
+  // Check their holes together with every native hole before filtering the result.
   const services = options.services ?? nearby;
+  for (const service of options.services ?? []) if (!elements[service.id]) nearby.push(service);
   const selected = options.services && new Set<string>(options.services.map((s) => s.id));
   const clear = options.clearanceMm;
   const advice: { serviceId: string; hostId: string; owner: "trade" | "structural"; text: string }[] = [];
@@ -125,7 +133,7 @@ export function serviceContactsOf(elements: Elements, hostIds: readonly string[]
     if (read.stale) notChecked.push(`${id} was saved as parts and has changed since: this reads the framing as it would be now, not the saved parts`);
     for (const g of read.groups) for (const o of g.options) advice.push({ serviceId: g.runId, hostId: id, ...o });
     for (const g of read.groups) for (const c of g.cuts) contacts.push({ serviceId: g.runId, systemId: g.systemId, hostId: id, member: c.member, role: c.role, size: c.size, class: classOfCut(c), clause: c.clause, why: c.shieldPlate ? `${c.why}; under ${shieldEdgeWords(units)} from its edge, so a steel shield plate unless cast iron or galvanized (P2603.2.1)` : c.why, at: c.at, ...(c.missing ? { missing: c.missing } : {}), ...(c.approximation ? { approximation: c.approximation } : {}) });
-    contacts.push(...besideMembers(elements, host, units, services, new Set([...read.groups.map((g) => g.runId), ...read.folded]), clear));
+    contacts.push(...besideMembers(elements, host, units, services, new Set([...read.groups.map((g) => g.runId), ...read.folded]), clear, options.holeRules ?? readHoleRules(host).rules));
   }
   for (const contact of contacts) dependsOn.add(contact.serviceId);
   contacts.sort((a, b) => rank(a.class) - rank(b.class) || (a.serviceId < b.serviceId ? -1 : a.serviceId > b.serviceId ? 1 : a.member < b.member ? -1 : 1));
@@ -133,18 +141,18 @@ export function serviceContactsOf(elements: Elements, hostIds: readonly string[]
 }
 
 /** Services that cut nothing in a set, and touch a member or come within the stated clearance: each one's nearest member. */
-function besideMembers(elements: Elements, set: BimElement, units: UnitSystem, services: readonly FramingService[], cutting: ReadonlySet<string>, clearanceMm: number | undefined): ServiceContact[] {
+function besideMembers(elements: Elements, set: BimElement, units: UnitSystem, services: readonly FramingService[], cutting: ReadonlySet<string>, clearanceMm: number | undefined, rules: readonly HoleRule[]): ServiceContact[] {
   const org = organizationOf({ elements, connections: [] });
   const far = Math.max(1, clearanceMm ?? 0);
   const solids = cutBoxesOf(elements, set, units).boxes.map((box) => {
-    const solid = boxSolid(box);
-    return { box, solid, aabb: aabbOfPoints(solid.points) };
+    const solid = memberSolids(box, rules);
+    return { box, solid, aabb: aabbOfPoints(solid.flatMap((s) => s.points)) };
   });
   return services.flatMap((service): ServiceContact[] => {
     if (!phasesCoexist(org, set, service)) return [];
     const body = cutting.has(service.id) ? null : serviceBodyOf(elements, service);
     if (!body) return [];
-    const near = solids.filter((s) => aabbOverlap(growAabb(s.aabb, far), body.box)).map((s) => { const m = measurePair(body.pieces(), [s.solid], far + 1); return { ...s, gap: m.kind === "overlap" ? 0 : m.gapMm }; }).sort((a, b) => a.gap - b.gap)[0];
+    const near = solids.filter((s) => aabbOverlap(growAabb(s.aabb, far), body.box)).map((s) => { const m = measurePair(body.pieces(), s.solid, far + 1); return { ...s, gap: m.kind === "overlap" ? 0 : m.gapMm }; }).sort((a, b) => a.gap - b.gap)[0];
     if (!near || near.gap > far) return [];
     const touches = near.gap <= 1e-6 && !clearanceMm;
     if (!touches && (clearanceMm === undefined || near.gap >= clearanceMm - 1e-6)) return [];

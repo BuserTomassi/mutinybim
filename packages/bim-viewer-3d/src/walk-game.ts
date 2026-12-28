@@ -368,11 +368,14 @@ export class WalkGameRun {
     return this.seat === null ? null : this.play?.refusal(this.seat, partId, interactionId) ?? null;
   }
 
-  /** Whether a lock keeps something from the walker's hand now. `tried`: they pressed the key, so say why. */
+  /** Whether something keeps this from the walker's hand now. `tried`: they pressed the key, so say why. */
   locked(id: string, useId: string, tried: boolean): boolean {
     const refused = this.refusal(id, useId);
-    if (refused !== null && tried) this.say(refused, null, 3);
-    return refused !== null;
+    if (refused !== null && tried) {
+      this.say(refused, null, this.round.tried(id, useId, performance.now()) ? 8 : 3);
+    }
+    // What the design keeps shut isn't locked, and looks like anything else until someone tries it.
+    return refused !== null && (tried || !this.play?.stopOf(id, useId, this.seat ?? undefined));
   }
 
   end(): void {
@@ -486,11 +489,19 @@ export class WalkGameRun {
     const { play, seat } = this;
     const prompt = this.facing();
     const at = this.feet.get("");
-    if (!prompt || prompt.idle || !play || seat === null || !at) return null;
+    if (!prompt || !play || seat === null || !at) return null;
     const now = performance.now();
-    const stands = this.leanAhead()?.spot.stands;
+    const spot = this.leanAhead()?.spot;
+    // Too heavy for anyone, too short, or no room for its foot: they found it by trying.
+    if (spot ? spot.leaning.problems.length > 0 : prompt.idle && play.tooMuch(seat, ({ partId }) => partId === prompt.partId)?.refusal.alone) this.round.tried(prompt.partId, undefined, now);
+    if (prompt.idle) return null;
+    const stands = spot?.stands;
     if (stands) return this.round.leanIt(prompt.partId, at, stands, now) ? { prompt, state: 0, local: true } : null;
-    return (play.allCarriedBy(seat).some(({ partId }) => partId === prompt.partId) ? this.round.putDown(prompt.partId, at, now) : this.round.pickUp(prompt.partId, at, now)) ? { prompt, state: 0, local: true } : null;
+    if (play.allCarriedBy(seat).some(({ partId }) => partId === prompt.partId)) return this.round.putDown(prompt.partId, at, now) ? { prompt, state: 0, local: true } : null;
+    // Something kept where it is looks like anything else until someone tries it.
+    const kept = play.stopOnTaking(seat, prompt.partId);
+    if (kept) this.say(kept.say, null, 8);
+    return this.round.pickUp(prompt.partId, at, now) && !kept ? { prompt, state: 0, local: true } : null;
   }
 
   /** What the walker's hands hold of what they carry, brought along to where they stand now. Null with nothing in them. */
@@ -545,14 +556,14 @@ export class WalkGameRun {
       this.change(this.game);
       for (const { partId, name } of held) if (!this.host.elements()[partId]) this.say(`${name} is no longer visible in the model.`, null, 4);
     }
-    const mine = new Map((this.seat === null ? [] : this.play?.allCarriedBy(this.seat) ?? []).map((held) => [held.partId, held.name]));
+    const mine = new Map((this.seat === null ? [] : this.play?.allCarriedBy(this.seat) ?? []).map((held) => [held.partId, held]));
     for (const [id, before] of this.carried) {
       const away = before.away();
-      const name = mine.get(id), inHand = name !== undefined;
+      const held = mine.get(id), name = held?.name, inHand = held !== undefined;
       const next = away || inHand ? new CarriedPart(this.drawing, id) : null;
       if (next?.drawn()) {
         if (away) next.follow(before, this.group);
-        else next.lift(this.group, this.pose?.yaw ?? 0);
+        else next.lift(this.group, this.pose?.yaw ?? 0, (held?.hands ?? 0) > 1);
         this.carried.set(id, next);
       } else if (next && inHand) {
         // Keep the round intact. An undo can restore the drawing and its grip on the next redraw.
@@ -683,7 +694,7 @@ export class WalkGameRun {
         this.lit = true;
         return;
       case "pick":
-        this.thing(effect.partId).lift(this.group, this.yawOf(effect.role));
+        this.thing(effect.partId).lift(this.group, this.yawOf(effect.role), this.play?.allCarriedBy(effect.role).some(({ partId, hands }) => partId === effect.partId && hands > 1));
         this.lean();
         if (effect.role === this.seat && this.thing(effect.partId).lean) this.say(`Look up at a wall or an edge to stand ${this.play?.carriedBy(effect.role)?.name ?? "it"} against it.`, null, 6);
         return;

@@ -8,6 +8,7 @@ export {
 export { openDrive, type DriveCheck, type DriveStop } from "./move-drive";
 export type { DriveForks, ForkScene, ForksUnder, LoadShift } from "./move-load";
 export { checkUseMove, openUses, type UseCheck, type UseMove, type UseMoveAnswer, type UseObstacle, type UsePerson } from "./use-room";
+export { checkSectionalDuct, type SectionalDuctCheck } from "./sectional-duct";
 export { slideContactInterval } from "./slide-contact";
 export { linkedMoveBounds, type MoveLink } from "./linked-bounds";
 export { checkJointPathMove, type JointPathAnswer } from "./move-joint-path";

@@ -1,15 +1,12 @@
 import * as THREE from "three";
-import { CARRY_TRIGGER, leanOf, partInteractions, resolveDim, type PartLean } from "@permitzip/bim-kernel";
+import { carryGrips, leanOf, type CarryGrips, type GripBox, type PartGrip, type PartLean } from "@permitzip/bim-kernel";
 import type { HandHold, Held } from "./walk-grip";
 import type { ClimbedPart } from "./walk-climb";
 import { handGrip } from "./walk-hold";
 import { dropMeshes, mounted, type WalkPlayHost } from "./walk-play";
 
-/** Something no bigger than this lies on one hand (m). */
-const ONE_HAND_M = 0.16;
-/** A side lower than this is a rim: the hands go under it. So they do for what is wider than arms are apart. */
-const RIM_M = 0.06;
-const APART_M = 0.3;
+/** Something this low is no higher than the hand it lies on (m). */
+const LOW_M = 0.16;
 /** What a walker holds begins this far in front of their eyes, and one hand holds a thing this far to its side. */
 const AHEAD_M = 0.34;
 const ASIDE_M = 0.2;
@@ -19,18 +16,21 @@ const INNER_M = 0.04;
 const BELOW_EYES_M = 0.3;
 /** What lies on one hand is small enough to be held higher without being in the way. */
 const SMALL_BELOW_EYES_M = 0.2;
-const SAME_M = 0.002;
 
 /** A long thing goes along on its side, at the hip, with its front end this far ahead. */
 const HIP_M = 0.95;
 const FRONT_M = 1.6;
-const LONG_ASIDE_M = 0.42;
-/** The hands on it, this far ahead of the eyes: the right, then the left. */
-const LONG_HANDS_M = [0.42, 0.72] as const;
+const LONG_ASIDE_M = 0.34;
+/** The hands on it, this far back from its front end, millimetres: the left, then the right. */
+const LONG_HANDS_MM = [980, 1280] as const;
 
 const UP = new THREE.Vector3(0, 1, 0);
 const ACROSS = new THREE.Vector3(1, 0, 0);
 const TURN = new THREE.Quaternion();
+const point = new THREE.Vector3();
+/** From standing on its foot to lying on its side, that end first. */
+const ON_ITS_SIDE = new THREE.Quaternion().setFromAxisAngle(ACROSS, -Math.PI / 2).multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI / 2));
+const AHEAD = new THREE.Vector3(0, 0, -1);
 /** A part's own frame has Z up. The scene has Y up. */
 const Z_UP = new THREE.Quaternion().setFromAxisAngle(ACROSS, -Math.PI / 2);
 /** Meshes are in metres, and a part's own frame is in millimetres. */
@@ -53,10 +53,16 @@ export class CarriedPart {
   /** Its own origin is the middle of its base, which is what stands on a table or rides in a hand. */
   readonly group = new THREE.Group();
   private readonly meshes: THREE.Mesh[];
+  /** Its 3D file, seen in place of the meshes. */
+  private readonly file: readonly THREE.InstancedMesh[] = [];
   /** The part's own frame, millimetres, to the group's. */
   private readonly fromPart = new THREE.Matrix4();
   private restore: readonly (() => void)[] | null = null;
   private pickedYaw = 0;
+  /** How a person takes it, worked out once each time it is picked up. Null: nothing of it can be held. */
+  private taken: { readonly grips: CarryGrips; readonly hands: Held } | null = null;
+  /** It takes both hands. */
+  private both = false;
   private hold: { readonly hands: Held; readonly nearM: number; readonly aside: number } | null = null;
   /** The one arm that has it, -1 the left, while the other has something else. 0: in front of them. */
   private arm: -1 | 0 | 1 = 0;
@@ -66,7 +72,6 @@ export class CarriedPart {
   readonly lean: PartLean | null = null;
   /** What a walker meets of it where it leans: its whole face, so there is a hold at every height. */
   private face: THREE.Mesh | null = null;
-  private readonly grasp = new THREE.Object3D();
   private stands: { readonly forward: THREE.Vector3; readonly perM: number } | null = null;
 
   constructor(private readonly host: WalkPlayHost, private readonly partId: string) {
@@ -87,15 +92,20 @@ export class CarriedPart {
     measure();
     const [first] = this.meshes;
     if (!part || !first || box.isEmpty()) return;
+    const stood = first.matrixWorld.clone().invert();
     box.getCenter(this.center);
+    // Where the part itself stands. Each mesh of one drawn in plain solids stands at its own middle.
+    const placed = host.placed?.(part) ?? first.matrixWorld;
+    this.fromPart.copy(placed).multiply(mounted(part));
     this.lean = leanOf(host.part(partId)?.definition ?? {});
     if (this.lean) {
       // The model may have it lying down or turned any way. It is stood on its foot here, the way its type draws it.
-      const upright = TURN.setFromRotationMatrix(new THREE.Matrix4().extractRotation(first.matrixWorld).multiply(mounted(part).scale(IN_MM))).invert().premultiply(Z_UP);
+      const upright = TURN.setFromRotationMatrix(this.fromPart.clone().scale(IN_MM).setPosition(0, 0, 0)).invert().premultiply(Z_UP);
       for (const mesh of this.meshes) {
         mesh.position.applyQuaternion(upright);
         mesh.quaternion.premultiply(upright);
       }
+      this.fromPart.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(upright));
       measure();
     }
     const middle = box.getCenter(new THREE.Vector3());
@@ -105,8 +115,18 @@ export class CarriedPart {
       mesh.updateMatrix();
       this.group.add(mesh);
     }
+    this.fromPart.premultiply(new THREE.Matrix4().makeTranslation(middle.clone().negate()));
     first.updateMatrixWorld(true);
-    this.fromPart.copy(first.matrixWorld).multiply(mounted(part));
+    this.file = host.file?.(partId) ?? [];
+    if (this.file.length === 0) return;
+    const moved = stood.premultiply(first.matrixWorld);
+    for (const mesh of this.file) {
+      mesh.matrix.premultiply(moved);
+      mesh.castShadow = false;
+      mesh.raycast = () => undefined;
+      this.group.add(mesh);
+    }
+    for (const mesh of this.meshes) mesh.visible = false;
   }
 
   drawn(): boolean {
@@ -117,10 +137,16 @@ export class CarriedPart {
     return this.restore !== null;
   }
 
-  /** Someone facing this way picks it up, so it keeps the way it lay before them. */
-  lift(root: THREE.Object3D, yaw: number): void {
+  /** Someone facing this way picks it up, with both hands if it takes them. They square it up, so it keeps very nearly the way it lay before them. */
+  lift(root: THREE.Object3D, yaw: number, both = false): void {
     this.pickedYaw = yaw - this.group.rotation.y;
-    this.hold = null;
+    this.hold = this.taken = null;
+    this.both = both;
+    if (!this.lean) {
+      this.taken = this.grips(new THREE.Quaternion().setFromAxisAngle(UP, -this.pickedYaw));
+      const way = this.taken && point.set(...this.taken.grips.ahead).transformDirection(this.fromPart);
+      if (way && Math.hypot(way.x, way.z) > 0.5) this.pickedYaw = Math.atan2(-way.x, -way.z);
+    }
     this.stands = null;
     if (this.restore || !this.drawn()) return;
     this.restore = this.host.hide(this.partId);
@@ -213,10 +239,10 @@ export class CarriedPart {
     if (arm !== this.arm) this.hold = null;
     this.arm = arm;
     if (this.lean) return this.shoulder(x, y, z, yaw);
-    const { hands, nearM, aside } = (this.hold ??= this.held());
+    const { hands, nearM, aside } = (this.hold ??= this.held(arm));
     const ahead = AHEAD_M + nearM;
     const right = rightOf(yaw).multiplyScalar(aside);
-    this.put(x - Math.sin(yaw) * ahead + right.x, Math.max(y + 0.3, y + eyeHeight - (this.size.y <= ONE_HAND_M && aside !== 0 ? SMALL_BELOW_EYES_M : BELOW_EYES_M) - this.size.y), z - Math.cos(yaw) * ahead + right.z, yaw);
+    this.put(x - Math.sin(yaw) * ahead + right.x, Math.max(y + 0.3, y + eyeHeight - (this.size.y <= LOW_M && aside !== 0 ? SMALL_BELOW_EYES_M : BELOW_EYES_M) - this.size.y), z - Math.cos(yaw) * ahead + right.z, yaw);
     return hands;
   }
 
@@ -227,23 +253,15 @@ export class CarriedPart {
     this.group.position.set(x + right.x + Math.sin(yaw) * back, y + HIP_M, z + right.z + Math.cos(yaw) * back);
     this.turn(yaw, Math.PI / 2, Math.PI / 2);
     this.placed();
-    this.grasp.position.set(x + right.x, y + HIP_M, z + right.z);
-    this.grasp.rotation.y = yaw;
-    this.grasp.updateMatrixWorld(true);
-    if (!this.hold) {
-      const top = this.across().width / 2;
-      const [one, two] = LONG_HANDS_M.map((ahead): HandHold => ({
-        grip: { kind: "carry", at: new THREE.Vector3(0, top - 0.04, -ahead), out: new THREE.Vector3(0, -1, 0), along: new THREE.Vector3(0, 0, -1), radius: 0.02 }, frame: this.grasp, seconds: Infinity,
-      }));
-      this.hold = { hands: [two ?? null, one ?? null], nearM: 0, aside: LONG_ASIDE_M };
-    }
-    return this.hold.hands;
+    this.taken ??= this.grips(ON_ITS_SIDE, LONG_HANDS_MM);
+    return this.taken?.hands ?? [null, null];
   }
 
   /** Stand where another drawing of the same part stood, after the model was drawn again. */
   follow(before: CarriedPart, root: THREE.Object3D): void {
     this.pickedYaw = before.pickedYaw;
     this.arm = before.arm;
+    this.both = before.both;
     this.group.visible = before.group.visible;
     this.restore = this.host.hide(this.partId);
     this.group.position.copy(before.group.position);
@@ -262,55 +280,51 @@ export class CarriedPart {
     this.group.removeFromParent();
     if (this.face) dropMeshes([this.face]);
     dropMeshes(this.meshes);
-  }
-
-  /** How it is held: as its type says, or else as its shape suggests. It reads every corner once, when it is first held. */
-  private held(): { readonly hands: Held; readonly nearM: number; readonly aside: number } {
-    const right = rightOf(this.pickedYaw);
-    const ahead = new THREE.Vector3(right.z, 0, -right.x);
-    const point = new THREE.Vector3();
-    const corners: { readonly side: number; readonly ahead: number; readonly up: number }[] = [];
-    for (const { geometry, matrix } of this.meshes) {
-      const at = geometry.getAttribute("position");
-      for (let i = 0; i < at.count; i++) {
-        point.fromBufferAttribute(at, i).applyMatrix4(matrix);
-        corners.push({ side: point.dot(right), ahead: point.dot(ahead), up: point.y });
-      }
+    // Its shapes belong to every copy of the file.
+    for (const mesh of this.file) {
+      mesh.removeFromParent();
+      mesh.dispose();
     }
-    const nearM = -corners.reduce((least, c) => Math.min(least, c.ahead), 0);
-    const { x, y, z } = this.size;
-    const small = Math.max(x, y, z) <= ONE_HAND_M;
-    const said = this.said(right);
-    const { arm } = this;
-    const beside = arm * Math.max(ASIDE_M, INNER_M + corners.reduce((most, c) => Math.max(most, -c.side * arm), 0));
-    const onArm = (hold: HandHold | null): Held => (arm < 0 ? [hold, null] : [null, hold]);
-    if (said) return arm ? { hands: onArm(said[1] ?? said[0]), nearM, aside: beside } : { hands: said, nearM, aside: small ? ASIDE_M : 0 };
-    const grip = (side: number, forward: number, up: number, out: THREE.Vector3): HandHold => ({
-      grip: { kind: "carry", at: right.clone().multiplyScalar(side).addScaledVector(ahead, forward).setY(up), out, along: ahead, radius: 0.01 },
-      frame: this.group, seconds: Infinity,
-    });
-    const down = () => new THREE.Vector3(0, -1, 0);
-    if (small) return { hands: onArm(grip(0, 0, 0, down())), nearM, aside: arm ? beside : ASIDE_M };
-    const hand = (to: -1 | 1): HandHold => {
-      const far = corners.reduce((most, c) => Math.max(most, c.side * to), 0);
-      const edge = corners.filter((c) => c.side * to > far - SAME_M);
-      const [low, high] = edge.reduce(([a, b], { up }) => [Math.min(a, up), Math.max(b, up)], [Infinity, 0]);
-      if (far > APART_M + 0.1 || high - low < RIM_M) return grip(to * Math.min(APART_M, Math.max(0.04, far - 0.04)), 0, low, down());
-      return grip(to * far, edge.reduce((sum, c) => sum + c.ahead, 0) / edge.length, (low + high) / 2, right.clone().multiplyScalar(to));
-    };
-    if (arm) return { hands: onArm(hand(arm)), nearM, aside: beside };
-    return { hands: [hand(-1), hand(1)] satisfies Held, nearM, aside: 0 };
   }
 
-  /** The type's own word on it: up to two interactions set off by carrying it, each with a grip. One alone is the right hand's. */
-  private said(right: THREE.Vector3): Held | null {
+  /** How hands take it when it is turned so, from the way it is drawn. */
+  private grips(turned: THREE.Quaternion, along?: readonly [number, number]): { readonly grips: CarryGrips; readonly hands: Held } | null {
     const found = this.host.part(this.partId);
     if (!found) return null;
-    const { definition, part } = found;
-    const [one, two] = partInteractions(definition).flatMap(({ trigger, grip }): HandHold[] => (trigger === CARRY_TRIGGER && grip
-      ? [{ grip: handGrip(grip, this.fromPart, (dim) => resolveDim(definition, part.values, dim)), frame: this.group, seconds: Infinity }] : []));
-    if (!one) return null;
-    if (!two) return [null, one];
-    return one.grip.at.dot(right) <= two.grip.at.dot(right) ? [one, two] : [two, one];
+    const { definition, part: { values } } = found;
+    const back = TURN.copy(turned).invert(), toPart = this.fromPart.clone().invert();
+    const own = (way: THREE.Vector3): readonly [number, number, number] => point.copy(way).applyQuaternion(back).transformDirection(toPart).toArray();
+    const grips = carryGrips(definition, values, { up: own(UP), ahead: own(AHEAD), both: this.both, ...(along ? { along } : {}), drawn: this.boxes(toPart) });
+    if (!grips) return null;
+    const hold = (grip: PartGrip | null): HandHold | null => grip && { grip: handGrip(grip, this.fromPart), frame: this.group, seconds: Infinity, carried: true };
+    return { grips, hands: [hold(grips.left), hold(grips.right)] };
+  }
+
+  /** The box of each of its meshes, in the part's own frame, millimetres. */
+  private boxes(toPart: THREE.Matrix4): GripBox[] {
+    const box = new THREE.Box3(), matrix = new THREE.Matrix4();
+    return this.meshes.map(({ geometry, matrix: at }) => {
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      const { min, max } = box.copy(geometry.boundingBox ?? box.makeEmpty()).applyMatrix4(matrix.multiplyMatrices(toPart, at));
+      return { min: min.toArray(), max: max.toArray() };
+    });
+  }
+
+  /** Where it goes while it is held, and what the hands have of it: the one arm that has it, or both. */
+  private held(arm: -1 | 0 | 1): { readonly hands: Held; readonly nearM: number; readonly aside: number } {
+    const taken = (this.taken ??= this.grips(new THREE.Quaternion().setFromAxisAngle(UP, -this.pickedYaw)));
+    if (!taken) return { hands: [null, null], nearM: 0, aside: 0 };
+    const { grips: { beside, box: { min, max } }, hands: [left, right] } = taken;
+    /** How far it goes this way from its middle. */
+    const reach = (way: THREE.Vector3) => {
+      let most = 0;
+      for (let i = 0; i < 8; i++) most = Math.max(most, point.set((i & 1 ? max : min)[0], (i & 2 ? max : min)[1], (i & 4 ? max : min)[2]).applyMatrix4(this.fromPart).dot(way));
+      return most;
+    };
+    const across = rightOf(this.pickedYaw);
+    const nearM = reach(new THREE.Vector3(across.z, 0, -across.x).negate());
+    if (!arm) return { hands: [left, right], nearM, aside: beside ? Math.max(ASIDE_M, INNER_M + reach(across.negate())) : 0 };
+    const one = beside || !left ? right ?? left : arm < 0 ? left : right;
+    return { hands: arm < 0 ? [one, null] : [null, one], nearM, aside: arm * Math.max(ASIDE_M, INNER_M + reach(across.multiplyScalar(-arm))) };
   }
 }

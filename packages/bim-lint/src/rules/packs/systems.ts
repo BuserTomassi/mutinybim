@@ -268,7 +268,8 @@ export const systemRules: readonly RuleDef[] = [
       if (el.kind === "part" && (el.offsetMm > 1000 * MM_PER_FT || el.offsetMm < -200 * MM_PER_FT)) {
         emit(`${ctx.name(el.id)} sits ${lengthText(el.offsetMm, units)} from its level (feet vs mm?)`, "check the height's units", "bim_set_parameters");
       }
-      if (el.kind === "view" && !el.deleted && el.viewType !== "schedule" && el.viewType !== "three_d") {
+      // A live diagram is as big as what it draws: it has no crop box to set.
+      if (el.kind === "view" && !el.deleted && el.viewType !== "schedule" && el.viewType !== "three_d" && !el.props?.diagram) {
         const w = el.cropMax.x - el.cropMin.x;
         const h = el.cropMax.y - el.cropMin.y;
         if (Math.min(w, h) < MM_PER_FT || Math.max(w, h) > TWO_MILES_MM) {

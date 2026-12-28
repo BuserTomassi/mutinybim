@@ -1,5 +1,5 @@
 import { isPartModel3, lengthText, type ModelState, type UnitSystem } from "@permitzip/bim-kernel";
-import { cylinderOverlap, measurePair, type PairMeasure } from "./geometry/convex";
+import { measurePair, straightRunOverlap, type PairMeasure } from "./geometry/convex";
 import type { BodyRecord } from "./index-state";
 import { usesMeshHulls } from "./shapes";
 
@@ -46,10 +46,8 @@ function hasExtrusionBounds(model: ModelState, body: BodyRecord): boolean {
 export function measureBodyPair(model: ModelState, body: BodyRecord, other: BodyRecord, far: number, enoughMm = Infinity): PairMeasure {
   const a = body.pieces();
   const b = other.pieces();
-  if (a.length === 1 && b.length === 1 && a[0]?.cylinder && b[0]?.cylinder) {
-    const hit = cylinderOverlap(a[0].cylinder, b[0].cylinder);
-    if (hit) return hit;
-  }
+  const hit = straightRunOverlap(a, b);
+  if (hit) return hit;
   // A thin face on a placed part can project deeply into a wall. Judge
   // the wall tolerance by the move needed to clear it. Preserve material
   // intersection thickness for other pairs, including pipes through plugs.

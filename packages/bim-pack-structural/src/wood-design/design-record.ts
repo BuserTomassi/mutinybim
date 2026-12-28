@@ -20,6 +20,8 @@ import { WOOD_BEAM_COLUMN_CALC_ID, WOOD_BEAM_COLUMN_VERSION } from "../wood-memb
 import { runWoodBeamColumn } from "../wood-member/beam-column-calc";
 import { WOOD_MEMBER_CALC_ID, WOOD_MEMBER_VERSION } from "../wood-member/wood-member";
 import { runWoodMember } from "../wood-member/wood-member-calc";
+import { runWoodSlopedMember, WOOD_SLOPED_MEMBER_CALC_ID, WOOD_SLOPED_MEMBER_VERSION } from "../wood-engineering/sloped-member";
+import { slopedMemberGeometryOf, statedOnSlope } from "./sloped-member-geometry";
 import { copiedValuesIn, memberValuesIssue } from "../wood-products/member-catalog";
 import { designHeader, framingHeaderSize, WOOD_HEADER_DESIGN_CALC_ID, WOOD_HEADER_DESIGN_VERSION } from "./header-design";
 import { ndsCodeOfRecord, ndsCodeOfRecordIds, type NdsCodeOfRecord } from "./nds-edition";
@@ -66,7 +68,7 @@ const stored = {
   framingId: id,
   /** The opening a header design is for; null for a stud design. */
   openingId: id.nullable(),
-  member: z.enum(["header", "stud", "floor_member", "roof_member", "path_member"]),
+  member: z.enum(["header", "stud", "floor_member", "roof_member", "path_member", "sloped_member"]),
   /** A floor or roof member design: the framing member's stable key. A gravity path member: its name on the path ("pack:W1/A"). Absent for headers and studs. */
   memberKey: id.optional(),
   calcId: z.string().max(120),
@@ -98,7 +100,7 @@ const saveCommand = z.object({
   id,
   framingId: id,
   openingId: id.nullable(),
-  member: z.enum(["header", "stud", "floor_member", "roof_member", "path_member"]),
+  member: z.enum(["header", "stud", "floor_member", "roof_member", "path_member", "sloped_member"]),
   memberKey: id.optional(),
   input: json,
   savedAt: z.string().max(40),
@@ -139,11 +141,16 @@ export const floorDesignRecordId = (framingId: string, memberKey: string): strin
 /** The record id of a roof member's design. */
 export const roofDesignRecordId = (framingId: string, memberKey: string): string => `${framingId}--roof-${memberKey.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
+/** The record id of a sloped member's design with its axial force, or of a tied rafter pair's (by its rafter tie). */
+export const slopedDesignRecordId = (framingId: string, memberKey: string): string => `${framingId}--sloped-${memberKey.replace(/[^A-Za-z0-9_-]/g, "_")}`;
+
 /** The record id of the design of a member on a gravity path. */
 export const pathDesignRecordId = (transferId: string, memberKey: string): string => `${transferId}--path-${memberKey.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
-type MemberKind = "header" | "stud" | "floor_member" | "roof_member" | "path_member";
-const keyed = (m: MemberKind) => m === "floor_member" || m === "roof_member" || m === "path_member";
+type MemberKind = "header" | "stud" | "floor_member" | "roof_member" | "path_member" | "sloped_member";
+const keyed = (m: MemberKind) => m === "floor_member" || m === "roof_member" || m === "path_member" || m === "sloped_member";
+/** These calcs take a strict input with no member_key of their own. */
+const nameless = (m: MemberKind) => m === "path_member" || m === "sloped_member";
 const isPathBeam = (memberKey: string | undefined) => memberKey?.startsWith("beam:") === true;
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -153,14 +160,14 @@ const isPlainRecord = (v: unknown): v is Record<string, unknown> => typeof v ===
  * copied as JSON, without undefined fields; the command works out the result itself. `savedAt` is the caller's, so
  * scripts and tests pass a fixed time.
  */
-export function saveWoodDesignCommand(spec: { readonly framingId: string; readonly openingId: string | null; readonly memberKey?: string; readonly roof?: boolean; readonly path?: boolean; readonly input: unknown; readonly savedAt: string; readonly revision: string }): PackCommand {
+export function saveWoodDesignCommand(spec: { readonly framingId: string; readonly openingId: string | null; readonly memberKey?: string; readonly roof?: boolean; readonly path?: boolean; readonly sloped?: boolean; readonly input: unknown; readonly savedAt: string; readonly revision: string }): PackCommand {
   const copy: unknown = JSON.parse(JSON.stringify(spec.input ?? {}));
   return {
     type: SAVE_WOOD_DESIGN,
-    id: spec.memberKey ? (spec.path ? pathDesignRecordId : spec.roof ? roofDesignRecordId : floorDesignRecordId)(spec.framingId, spec.memberKey) : woodDesignRecordId(spec.framingId, spec.openingId),
+    id: spec.memberKey ? (spec.path ? pathDesignRecordId : spec.sloped ? slopedDesignRecordId : spec.roof ? roofDesignRecordId : floorDesignRecordId)(spec.framingId, spec.memberKey) : woodDesignRecordId(spec.framingId, spec.openingId),
     framingId: spec.framingId,
     openingId: spec.openingId,
-    member: spec.memberKey ? (spec.path ? "path_member" : spec.roof ? "roof_member" : "floor_member") : spec.openingId ? "header" : "stud",
+    member: spec.memberKey ? (spec.path ? "path_member" : spec.sloped ? "sloped_member" : spec.roof ? "roof_member" : "floor_member") : spec.openingId ? "header" : "stud",
     ...(spec.memberKey ? { memberKey: spec.memberKey } : {}),
     input: isPlainRecord(copy) ? copy : {},
     savedAt: spec.savedAt,
@@ -315,7 +322,7 @@ export function roofMemberGeometryOf(elements: Elements, framing: BimElement, me
   const rafter = read.settings.settings.rafter;
   if (rafter?.kind === "cfs" && m.role !== "ridge_beam") return { refused: `${memberKey} is ${rafter.label}, cold-formed steel: check it with struct.cfs_member.` };
   if (m.role === "hip_rafter" || m.role === "jack_rafter" || m.role === "valley_rafter" || m.role === "purlin") return { refused: `${memberKey} is a ${m.role.replace("_", " ")}: its load comes from the members on it, so it is not designed here from a stated line load. Carry the roof with structural.gravityTransfer and design it with structural.designPathMember.` };
-  if (m.role === "rafter_tie") return { refused: `${memberKey} is a rafter tie: structural.designRafterTies gives its force.` };
+  if (m.role === "rafter_tie") return { refused: `${memberKey} is a rafter tie: structural.designSlopedMember checks it with the pair it holds.` };
   if (!(ROOF_DESIGN_ROLES as readonly string[]).includes(m.role)) return { refused: `${memberKey} is a ${m.role.replace("_", " ")}: only rafters, tail rafters, trimmers, headers and ridge beam pieces are designed here.` };
   if (m.bearsOn?.some((on) => /^RG\d/.test(on))) return { refused: `${memberKey} leans on a ridge board: it pushes out on its wall, which rafter ties must hold (structural.designRafterTies), so it is not a beam on two supports. Make the ridge a beam to design the rafters as beams.` };
   if (m.bearsOn?.includes("nothing") || m.bearsOn?.includes("apex")) return { refused: `${memberKey} has an end on nothing that carries it.` };
@@ -351,6 +358,14 @@ const SIDE_WIDTH = "side_width_ft";
 /** What the calc input says about a path member, to hold against the model: a beam's supports without the bearing lengths the engineer adds. */
 const statedOnPath = (input: Readonly<Record<string, unknown>>, k: string): unknown => (k === "supports" && Array.isArray(input.supports) ? input.supports.map((s: unknown) => (isPlainRecord(s) ? { at_ft: s.at_ft, name: s.name } : s)) : input[k]);
 
+/** The project's ASCE 7 edition as the calcs take it, or why there is none. */
+function asce7Now(elements: Elements): { readonly asce7: { readonly edition: "2016" | "2022"; readonly source_reference: string } } | Refused {
+  const std = structuralLoadingStandardOfRecord({ elements });
+  const edition = asce7EditionOf(std.edition);
+  if (std.status !== "recorded" || !edition) return { refused: `The loads are combined only under a confirmed ASCE 7-16 or 7-22 Code of Record. ${std.message}` };
+  return { asce7: { edition, source_reference: std.sourceReference ?? "the project's ASCE 7 Code of Record" } };
+}
+
 const digest = (v: unknown): string => sha384Digest(canonicalBytes(v));
 
 function geometryNow(elements: Elements, framing: BimElement, member: MemberKind, openingId: string | null, units?: UnitSystem, memberKey?: string, input: Readonly<Record<string, unknown>> = {}): Record<string, unknown> | Refused {
@@ -358,12 +373,18 @@ function geometryNow(elements: Elements, framing: BimElement, member: MemberKind
     if (!memberKey) return { refused: "A gravity path design names its member." };
     const g = pathMemberGeometry(elements, framing, memberKey, units);
     if (isRefused(g)) return g;
-    const std = structuralLoadingStandardOfRecord({ elements });
-    const edition = asce7EditionOf(std.edition);
-    if (std.status !== "recorded" || !edition) return { refused: `The loads are combined only under a confirmed ASCE 7-16 or 7-22 Code of Record. ${std.message}` };
+    const std = asce7Now(elements);
+    if (isRefused(std)) return std;
     const { mark: _mark, ...rest } = g.geometry;
     // The width the side pressure is spread over isn't an input, but a changed stud spacing makes the design stale.
-    return { ...rest, ...(g.kind === "column" && g.sideWidthFt !== null ? { [SIDE_WIDTH]: g.sideWidthFt } : {}), asce7: { edition, source_reference: std.sourceReference ?? "the project's ASCE 7 Code of Record" } };
+    return { ...rest, ...(g.kind === "column" && g.sideWidthFt !== null ? { [SIDE_WIDTH]: g.sideWidthFt } : {}), ...std };
+  }
+  if (member === "sloped_member") {
+    if (!memberKey) return { refused: "A sloped member design names its member, or the tie of its pair." };
+    const g = slopedMemberGeometryOf(elements, framing, memberKey);
+    if (isRefused(g)) return g;
+    const std = asce7Now(elements);
+    return isRefused(std) ? std : { ...g, ...std };
   }
   if (member === "roof_member") {
     if (!memberKey) return { refused: "A roof member design names its member." };
@@ -418,12 +439,12 @@ const said = (v: unknown): string => JSON.stringify(v) ?? "not stated";
 /** Whether a stored design still describes the framing and the project's NDS Code of Record. */
 export function woodDesignState(elements: Elements, r: WoodDesignRecord, units?: UnitSystem): WoodDesignState {
   const framing = elements[r.framingId];
-  const kindOk = r.member === "path_member" ? isGravityTransfer(framing) : r.member === "roof_member" ? isRoofFraming(framing) : r.member === "floor_member" ? isFloorFraming(framing) : isWallFraming(framing);
+  const kindOk = r.member === "path_member" ? isGravityTransfer(framing) : r.member === "roof_member" || r.member === "sloped_member" ? isRoofFraming(framing) : r.member === "floor_member" ? isFloorFraming(framing) : isWallFraming(framing);
   if (!framing || !kindOk) return { stale: true, reasons: [`The framing set ${r.framingId} is gone.`], applied: null, currentSize: null };
   const reasons: string[] = [];
   const code = codeOfRecordChange(elements, r.codeOfRecord);
   if (code) reasons.push(code);
-  const version = r.member === "path_member" ? (isPathBeam(r.memberKey) ? WOOD_MEMBER_VERSION : WOOD_BEAM_COLUMN_VERSION) : r.member === "header" ? WOOD_HEADER_DESIGN_VERSION : r.member === "floor_member" ? WOOD_FLOOR_MEMBER_VERSION : r.member === "roof_member" ? WOOD_ROOF_MEMBER_VERSION : WOOD_STUD_VERSION;
+  const version = r.member === "path_member" ? (isPathBeam(r.memberKey) ? WOOD_MEMBER_VERSION : WOOD_BEAM_COLUMN_VERSION) : r.member === "sloped_member" ? WOOD_SLOPED_MEMBER_VERSION : r.member === "header" ? WOOD_HEADER_DESIGN_VERSION : r.member === "floor_member" ? WOOD_FLOOR_MEMBER_VERSION : r.member === "roof_member" ? WOOD_ROOF_MEMBER_VERSION : WOOD_STUD_VERSION;
   if (r.calcVersion !== version) reasons.push(`The design was run with ${r.calcId} ${r.calcVersion}; this release is ${version}.`);
   const now = geometryNow(elements, framing, r.member, r.openingId, units, r.memberKey, r.input);
   if (isRefused(now)) reasons.push(now.refused);
@@ -467,6 +488,19 @@ function resultOf(member: MemberKind, input: Record<string, unknown>, memberKey?
     return {
       calcId: beam ? WOOD_MEMBER_CALC_ID : WOOD_BEAM_COLUMN_CALC_ID, calcVersion: beam ? WOOD_MEMBER_VERSION : WOOD_BEAM_COLUMN_VERSION, status,
       selected: size, framingSize: null, governing: String(of("governing") ?? "").slice(0, 200) || null, maxUtilisation: typeof util === "number" ? r3(util) : null,
+      rows: [...out.detail.open.map((x) => ({ size, outcome: "open", reason: x.slice(0, 600), utilisation: null })), ...out.detail.checks.map((x) => ({ size, outcome: x.utilisation <= 1 + 1e-9 ? "within" : "over", reason: `${x.label}: ${x.words}`.slice(0, 600), utilisation: r3(x.utilisation) }))].slice(0, 200),
+    };
+  }
+  if (member === "sloped_member") {
+    const out = runWoodSlopedMember(input);
+    const of = (k: string) => out.values.find((x) => x.key === k)?.value;
+    const status = of("status");
+    if (!out.detail || (status !== "passes" && status !== "fails" && status !== "incomplete")) return { refused: `The design is incomplete, so it is not saved: ${out.issues.filter((x) => x.severity === "error").slice(0, 4).map((x) => x.message).join("; ")}.` };
+    const util = of("max_utilisation");
+    const size = out.detail.members[0]?.size.slice(0, 80) ?? "";
+    return {
+      calcId: WOOD_SLOPED_MEMBER_CALC_ID, calcVersion: WOOD_SLOPED_MEMBER_VERSION, status, selected: size, framingSize: null,
+      governing: String(of("governing") ?? "").slice(0, 200) || null, maxUtilisation: typeof util === "number" ? r3(util) : null,
       rows: [...out.detail.open.map((x) => ({ size, outcome: "open", reason: x.slice(0, 600), utilisation: null })), ...out.detail.checks.map((x) => ({ size, outcome: x.utilisation <= 1 + 1e-9 ? "within" : "over", reason: `${x.label}: ${x.words}`.slice(0, 600), utilisation: r3(x.utilisation) }))].slice(0, 200),
     };
   }
@@ -531,12 +565,12 @@ export const SAVE_WOOD_DESIGN_COMMAND: PackCommandDef = {
       if (JSON.stringify(c.input).length > WOOD_DESIGN_RECORD_MAX_BYTES) refuse("invalid_value", `The wood design input is larger than ${WOOD_DESIGN_RECORD_MAX_BYTES / 1024} KiB.`);
       if ((c.member === "header") !== (c.openingId !== null)) refuse("invalid_value", "A header design names its opening; a stud or floor member design names none.");
       if (keyed(c.member) !== (c.memberKey !== undefined)) refuse("invalid_value", "A floor or roof member design names its member key; a header or stud design names none.");
-      if (keyed(c.member) && c.member !== "path_member" && c.input.member_key !== c.memberKey) refuse("invalid_value", `The design's member_key ${JSON.stringify(c.input.member_key)} is not the member ${c.memberKey} it is saved for.`);
+      if (keyed(c.member) && !nameless(c.member) && c.input.member_key !== c.memberKey) refuse("invalid_value", `The design's member_key ${JSON.stringify(c.input.member_key)} is not the member ${c.memberKey} it is saved for.`);
       const reader = new TrackedReader(model);
       const framing = reader.get(asElementId(c.framingId));
       if (c.member === "path_member") {
         if (!isLiveElement(framing) || !isGravityTransfer(framing)) refuse("element_not_found", "Choose an existing gravity transfer set.", [asElementId(c.framingId)]);
-      } else if (c.member === "roof_member") {
+      } else if (c.member === "roof_member" || c.member === "sloped_member") {
         if (!isLiveElement(framing) || !isRoofFraming(framing)) refuse("element_not_found", "Choose an existing roof framing set.", [asElementId(c.framingId)]);
       } else if (c.member === "floor_member") {
         if (!isLiveElement(framing) || !isFloorFraming(framing)) refuse("element_not_found", "Choose an existing floor framing set.", [asElementId(c.framingId)]);
@@ -544,7 +578,8 @@ export const SAVE_WOOD_DESIGN_COMMAND: PackCommandDef = {
       const now = geometryNow(model.elements, framing, c.member, c.openingId, undefined, c.memberKey, c.input);
       if (isRefused(now)) return refuse("invalid_value", now.refused);
       const geometry: Record<string, unknown> = { ...now };
-      const differs = (c.member === "path_member" ? Object.keys(geometry).filter((k) => k !== SIDE_WIDTH) : GEOMETRY_KEYS[c.member]).filter((k) => JSON.stringify(c.member === "path_member" ? statedOnPath(c.input, k) : c.input[k]) !== JSON.stringify(geometry[k]));
+      const onSlope = c.member === "sloped_member" ? statedOnSlope(c.input) : null;
+      const differs = (c.member === "path_member" || c.member === "sloped_member" ? Object.keys(geometry).filter((k) => k !== SIDE_WIDTH) : GEOMETRY_KEYS[c.member]).filter((k) => JSON.stringify(onSlope ? onSlope[k] : c.member === "path_member" ? statedOnPath(c.input, k) : c.input[k]) !== JSON.stringify(geometry[k]));
       if (c.member === "path_member" && !("axial_windows" in geometry) && c.input.axial_windows !== undefined) differs.push("axial_windows");
       if (differs.length > 0) refuse("invalid_value", `The design's ${differs.join(", ")} differ from the framing (${differs.map((k) => `${k} ${JSON.stringify(geometry[k])}`).join(", ")}). Design again from the framing as it is.`);
       const code = ndsCodeOfRecord(model.elements);
@@ -607,7 +642,7 @@ export function woodDesignDependencies(model: Pick<ModelState, "elements">, fram
   const records = woodDesignRecords(model.elements, framingId);
   const codes = new Set(records.map((r) => r.codeOfRecord.determinationId));
   for (const id of ndsCodeOfRecordIds(model.elements)) codes.add(id);
-  if (records.some((r) => r.member === "path_member")) for (const id of loadingStandardIds(model.elements)) codes.add(id);
+  if (records.some((r) => r.member === "path_member" || r.member === "sloped_member")) for (const id of loadingStandardIds(model.elements)) codes.add(id);
   for (const r of records) for (const { from } of copiedValuesIn(r.input)) if (from) codes.add(from.catalog);
   return [...records.map((r) => r.id), ...[...codes].filter((id) => model.elements[id])];
 }

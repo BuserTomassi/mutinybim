@@ -22,6 +22,7 @@ Generated from the code on every change, for people and for agents. For guides a
   - [charts](script-kit/charts.md): Charts on sheets that read the model: what to plot, the marks and axes, and the numbers a chart prints. They redraw when the model changes.
   - [markups](script-kit/markups.md): Sheet review markups: list marked sheets, render full sheets or tight markup crops with vivid redlines over monochrome linework, add strokes, and yellow-line (mark addressed), resolve or clear review markups.
   - [drafting](script-kit/drafting.md): Full CAD drafting-view authoring: detail views, linework, curves, hatched/halftone/screened/masking regions, 2D components, repeating details, batt insulation, masked notes with filled NCS leaders, margin-aligned callout stacks, dimensions, modify operations, auto-crop, and layout QA.
+  - [reinforcement](script-kit/reinforcement.md): Structural annotation text: bar callouts built from the bar name, count and spacing the drawing states. Reinforcement itself is drawn with the trade-neutral `drafting.path`, `drafting.distribute` and `drafting.modify`; nothing is sized, looked up or checked.
   - [checks](script-kit/checks.md): Checks a script runs on its own output before a person sees it.
   - [games](script-kit/games.md): Games and rehearsals people play while walking through the model, with NPCs, a clock and scores.
   - [workcells](script-kit/workcells.md): Inspect a saved slider and check its full travel against the current model.

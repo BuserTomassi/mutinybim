@@ -447,6 +447,18 @@ describe("KindSurfaceQueryFace, terrain-query, and surface binding to terrain", 
       expect(hi?.elevationMm).toBeCloseTo(1540, 6);
       expect(hi?.slope).toEqual({ riseX: 0.02, riseY: 0, magnitude: 0.02 });
 
+      // A deleted surface may still have an evaluator and a complete mesh.
+      const removed = { ...proposed, deleted: true };
+      const afterDelete = { ...elements, [proposed.id]: removed };
+      const target = { elementId: asElementId("surf-proposed") };
+      expect(querySurfaceElevation(afterDelete, 2000, 5000, target)).toBeNull();
+      expect(querySurfaceElevations(afterDelete, [{ x: 2000, y: 5000 }])[0]?.elementId).toBe(existing.id);
+      const filter = jest.fn(() => true);
+      expect(querySurfaceElevation(afterDelete, 2000, 5000, { filter })?.elementId).toBe(existing.id);
+      expect(filter).not.toHaveBeenCalledWith(removed);
+      const restored = { ...afterDelete, [proposed.id]: proposed };
+      expect(querySurfaceElevation(restored, 2000, 5000, target)).toEqual(hi);
+
       // Lowest option picks existing
       const lo = querySurfaceElevation(elements, 2000, 5000, { pick: "lowest" });
       expect(lo?.elementId).toBe("surf-existing");

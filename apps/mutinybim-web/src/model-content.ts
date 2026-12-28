@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createHash } from "node:crypto";
+import { matchesContentDigest } from "@permitzip/bim-kernel";
 import type { ObjectStore } from "@permitzip/bim-object-store";
 import { isObjectKey } from "@permitzip/bim-object-store/object-key";
 import { valueOrThrow } from "@permitzip/bim-object-store/result";
@@ -64,8 +65,9 @@ export async function bytesOf(file: ContentFile): Promise<Uint8Array> {
   return bytes;
 }
 /** The stored bytes when they are the file the digest names, and otherwise null, with a line in the log. */
-export function matching(bytes: Uint8Array | null, modelId: string, digest: string): Uint8Array | null {
-  if (bytes && contentDigest(bytes) === digest) return bytes;
+export async function matching(bytes: Uint8Array | null, modelId: string, digest: string): Promise<Uint8Array | null> {
+  // Worked out away from the thread that answers everybody: a big file takes it a twentieth of a second.
+  if (bytes && await matchesContentDigest(bytes, digest)) return bytes;
   console.error("[mutinybim-web] a stored file is missing or isn't the one its digest names", { modelId, digest });
   return null;
 }

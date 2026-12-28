@@ -366,6 +366,13 @@ function byMember(json: string | null): Readonly<Record<string, string>> | null 
 
 /** The set the exporter writes on a member placed by a line: which face of its section that line is (`Vertical`). */
 const PLACEMENT_SET = "MutinyBIM_Placement";
+/** What our own file says of a beam whose stated depth is square to it. */
+const DEPTH_SQUARE_TO_MEMBER = "SquareToMember";
+/** A stated depth in mm, or null when it can't be one. Kept finer than the file's shapes are, so a size comes back as it was given. */
+function squareDepthMm(depth: Quantity<"length">): number | null {
+  const mm = Math.round(fromSI(depth, "mm") * 1e4) / 1e4;
+  return mm > 0 && mm <= 100_000 ? mm : null;
+}
 
 /** What that set says of a member's line, or null when it says nothing (a file another tool wrote). */
 function lineFaceOf(set: Readonly<Record<string, ParamValue>> | undefined): "top" | "center" | "bottom" | null {
@@ -1840,6 +1847,9 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
     const topStorey = sets[PLACEMENT_SET]?.TopStorey;
     const materialId = sets[UNMAPPED_PARAMETER_SET]?.[MATERIAL_ID_KEY] ?? sets.MutinyBIM_Type?.[MATERIAL_ID_KEY];
     const lengths = readLengths(runValues);
+    // A depth square to the beam is read in the file's own length unit, and only beside the words that say so.
+    const depthMeasured = entity === "IfcBeam" ? sets[PLACEMENT_SET]?.DepthMeasured : undefined;
+    const statedDepth = lengths?.[PLACEMENT_SET]?.StatedDepth;
     const statedClassId = statedClassOf(sets[ELEMENT_SET]);
     // A straight piece's stated length: it says which way a piece drawn as a box runs.
     const run = pipe || entity === "IfcDuctSegment" || general.includes("IfcDuctSegment") || general.includes("IfcFlowSegment");
@@ -1961,6 +1971,7 @@ export function readIfcSource(text: string, opts: IfcReadOptions): ImportSource 
       ...(lineFace ? { lineFace } : {}),
       ...(roll === undefined ? {} : { lineRoll: typeof roll === "number" && (lateral === "center" || lateral === "left" || lateral === "right")
         ? { degrees: roll, lateral } : null }),
+      ...(depthMeasured === undefined ? {} : { squareDepthMm: depthMeasured === DEPTH_SQUARE_TO_MEMBER && statedDepth !== undefined ? squareDepthMm(statedDepth) : null }),
       ...(axisOnly ? { memberAxis: axis ? {
         ends: axis,
         ...(axisWidth !== undefined ? { widthMm: fromSI(axisWidth, "mm") } : {}),

@@ -133,7 +133,7 @@ export function createUploads(db: WebRest, current: UploadBackend, previous: rea
       if (reserved === "reserved") return { id, backendId };
       if (reserved === "owned") {
         const item = await contentRow(model, digest);
-        if (item && matching(await contentBytes(item), model, digest)) return "kept";
+        if (item && await matching(await contentBytes(item), model, digest)) return "kept";
         if (item) await db.request("/rest/v1/storage_uploads?id=eq." + item.id, { method: "DELETE" });
       } else if (reserved !== "moved") return reserved;
     }
@@ -145,7 +145,7 @@ export function createUploads(db: WebRest, current: UploadBackend, previous: rea
     const { store, managed } = await backend(backendId);
     const written = managed ? await managed.put(id, bytes.byteLength, (async function* () { yield bytes; })(), async () => true)
       : !valueOrThrow(await store.put(id, bytes, { ifAbsent: true, contentType: "application/octet-stream" })).existed;
-    if (!written || !matching(await contentBytes({ id, size_bytes: bytes.byteLength, storage_backend_id: backendId }), model, file.digest)) throw new Error("The file wasn't stored whole.");
+    if (!written || !await matching(await contentBytes({ id, size_bytes: bytes.byteLength, storage_backend_id: backendId }), model, file.digest)) throw new Error("The file wasn't stored whole.");
   }
   /**
    * Gives the room back now and has the bytes cleaned up, so the next try isn't told "busy". If this fails too, it expires.

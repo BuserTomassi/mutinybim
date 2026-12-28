@@ -865,7 +865,7 @@ const ventConnections = (ctx: RuleContext): ReadonlyMap<string, readonly Venting
     return by;
   });
 const trapVenting = (ctx: RuleContext): VentingBySystem => ctx.once("plumbing.venting.trap", () => byFixturePiping(ctx.model.elements, checkTrapVenting(ctx.model)));
-const ventLayout = (ctx: RuleContext) => ctx.once("plumbing.venting.layout", () => analyzeVentLayout(ctx.model));
+const ventLayout = (ctx: RuleContext) => ctx.once("plumbing.venting.layout", () => analyzeVentLayout(ctx.model, undefined, ctx.linked, ctx.linkedGap, ctx.linkedUnread));
 
 const isDrainSystem = (el: BimElement): el is MepSystem => el.kind === "mep_system" && (el.systemKind === "sanitary" || el.systemKind === "grease_waste");
 const isVentSystem = (el: BimElement): el is MepSystem => el.kind === "mep_system" && el.systemKind === "vent";
@@ -901,6 +901,8 @@ function ventLayoutRule(spec: { readonly id: VentLayoutRule; readonly title: str
           subject: f.code,
           severity: f.severity,
           elementIds: [...f.elementIds],
+          ...(f.group ? { group: f.group } : {}),
+          ...(f.linkedRoof ? { linked: [{ modelId: f.linkedRoof.modelId, globalId: f.linkedRoof.globalId, name: f.linkedRoof.name, ifcClass: f.linkedRoof.ifcClass }] } : {}),
           at: { level: ctx.levelNameOf(anchor), x_ft: feet(f.at.x), y_ft: feet(f.at.y), z_ft: feet(f.at.z) },
           message: clip(f.message),
           fix: { tool: spec.fixTool, hint: f.fixHint },
@@ -919,9 +921,9 @@ export const ventLayoutRules: readonly RuleDef[] = [
   ventLayoutRule({ id: "wet-vent-connections", severity: "error", fixTool: "bim_run_script", title: "Horizontal wet vent takes a fixture outside the bathroom group or its floor, or two fixture drains through one connection (IPC 912.1)" }),
   ventLayoutRule({ id: "dry-vent-rise", severity: "error", fixTool: "bim_run_script", title: "Dry vent turns level or joins other vent piping less than 6 in. above the flood level rim of the highest fixture served (IPC 905.4 / 905.5)" }),
   ventLayoutRule({ id: "vent-drain-back", severity: "warning", fixTool: "bim_run_script", title: "Vent pipe that cannot drain back to a drain by gravity, or is joined to no drain (IPC 905.2)" }),
-  ventLayoutRule({ id: "air-admittance-valve-check", severity: "error", fixTool: "bim_run_script", title: "Air admittance valve off its fixtures' floor, off a horizontal branch, too low, on too long a vent, or with no vent to the open air in the system (IPC 918.3.1 / 918.4 / 918.7). Its listing (918.1), access and ventilation (918.5) and prohibited locations (918.8) are for review: the model does not show them" }),
-  ventLayoutRule({ id: "vent-roof-terminal", version: 2, severity: "error", fixTool: "bim_run_script", title: "Declared vent terminal at or below the modeled roof (IPC 903, vent terminals). Check the required extension and distances from openings separately" }),
-  ventLayoutRule({ id: "vent-roof-review", severity: "warning", fixTool: "bim_run_script", title: "Open vent pipe at or below the modeled roof, or no roof modeled over a declared vent terminal (IPC 903, vent terminals). Check the intended outlet and roof geometry" }),
+  ventLayoutRule({ id: "air-admittance-valve-check", version: 2, severity: "error", fixTool: "bim_run_script", title: "Air admittance valve off its fixtures' floor, off a horizontal branch, too low, on too long a vent, or with no vent to the open air in the system (IPC 918.3.1 / 918.4 / 918.7). Its listing (918.1), access and ventilation (918.5) and prohibited locations (918.8) are for review: the model does not show them" }),
+  ventLayoutRule({ id: "vent-roof-terminal", version: 3, severity: "error", fixTool: "bim_run_script", title: "Declared vent terminal at or below the modeled or linked roof (IPC 903, vent terminals). Check the required extension and distances from openings separately" }),
+  ventLayoutRule({ id: "vent-roof-review", version: 2, severity: "warning", fixTool: "bim_run_script", title: "Open vent pipe at or below the modeled or linked roof, or no roof over a declared vent terminal or only a linked roof's bounds (IPC 903, vent terminals). Check the intended outlet and roof geometry" }),
   ventLayoutRule({ id: "vent-header-sizing", severity: "error", fixTool: "bim_resize_run", title: "Vent header smaller than the summed fixture units of its stacks and the longest developed length need (IPC 904.5 / Table 906.1)" }),
   ventLayoutRule({ id: "common-vent", severity: "error", fixTool: "bim_run_script", title: "A short-pattern double sanitary tee may serve back-to-back water closets only if a project exception allows both horizontal developed lengths (IPC 706.3)" }),
 ];

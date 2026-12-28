@@ -90,6 +90,7 @@ const COORDINATION = 'Coordination (lint settings, accepted findings and linked 
 
 // Standalone editors have the model and engine but no project coordination service.
 // Never treat a failed server read as a local check or imply that linked data was read.
+// Its checks say nothing of linked models: it cannot know whether any exist.
 const LOCAL_CHECKS: ServerState = {
   settings: DEFAULT_LINT_CONFIG, acceptances: [], linked: [], projectName: null,
   linkedNote: 'Local checks only. Linked models and saved acceptances are unavailable.',
@@ -143,7 +144,7 @@ export function useCoordinationFrom(port: EditorDataHost['coordination'], projec
             held.engine.build(model, server.linked)
           }
           return {
-            all: held.engine.check({ config, accepted: acceptedIds, includeAccepted: true, projectName: server.projectName }),
+            all: held.engine.check({ config, accepted: acceptedIds, includeAccepted: true, projectName: server.projectName, linkedGap: server === LOCAL_CHECKS || server.linkedNote === null ? null : "not_read" }),
             availability: held.engine.availability(config),
           }
         })

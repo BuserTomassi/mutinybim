@@ -7,6 +7,7 @@ export * from "./stairs";
 export * from "./occlusion";
 export * from "./radiosity";
 export * from "./daylight";
+export * from "./daylight-study";
 export * from "./calc";
 export { ELECTRICAL_LAMPS } from "./lamps";
 export * from "./exterior";

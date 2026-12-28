@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, builtinPartType, builtinPartTypes, partMaterial, partPoser, type BodyPoints, type GroundTouch, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
+import { AvatarFooting, AvatarGait, AvatarReach, avatarOf, avatarSteps, DEFAULT_AVATAR_EYE_HEIGHT_MM, GROUND_BODY, lookFor, builtinPartType, builtinPartTypes, materialOf, partMaterial, partPoser, type AvatarHands, type BodyPoints, type GroundTouch, type HeldPoint, type HeldPoints, type MaterialTextureMaps, type PartAvatar, type PartTypeDefinition, type Steps } from "@permitzip/bim-kernel";
+import { getDeviceBudgets } from "./device-profile";
 import { frameShare, within } from "./frame-time";
 import { DEFAULT_GAME_WALK_CONFIG, type GameWalkController } from "./game-walk";
 import type { PartTypeMesh, PartTypeSkin } from "./native-geometry";
@@ -22,6 +23,34 @@ const WITH_IT = 0.75;
 const TRY_ON_SECONDS = 6;
 const TRY_ON_AWAY_M = 3;
 
+/**
+ * People a host offers to whoever walks, which the model doesn't have
+ * (`FigureList.everyday`). Nothing of them is read before a walk begins, and
+ * a figure only when somebody here is seen as them.
+ */
+export interface OfferedLooks {
+  /** A walk began: read whom there are. */
+  begin(): void;
+  /** Who people who chose nobody look like. Null until that is known. */
+  everyday(): readonly string[] | null;
+  choices(): readonly AvatarChoice[];
+  /** Whether the host offers this one. Null while it is being asked. */
+  has(typeId: string): boolean | null;
+  /** This one once it can be drawn. The first ask has it read. */
+  figure(typeId: string): PartTypeDefinition | null;
+  /** The hands whoever is this one sees of themselves, which are known before its figure is. Null: it names none. */
+  hands?(typeId: string): AvatarHands | null;
+  /** Whether its figure is still being read. */
+  awaits(typeId: string): boolean;
+  /** The model id its files are held under, null for a type that isn't one of these. */
+  filesOf(definition: PartTypeDefinition): string | null;
+  /** Told when any of these answers changes. */
+  onChange(listener: () => void): () => void;
+}
+
+/** Chosen by someone who wants to be the plain person, not one of those everyone starts as. No part type can have this id: an id is never empty. */
+export const PLAIN_PERSON = "";
+
 /** What drawing worn parts needs from the scene that draws the model. */
 export interface WardrobeHost {
   /** The part type with this id, null when the model has none. */
@@ -37,6 +66,8 @@ export interface WardrobeHost {
   textures?(of: SkinFinish): MaterialTextureMaps | undefined;
   /** The height of the floor at most this far under a point, null for none. */
   floorUnder?(at: Readonly<THREE.Vector3>, reachM: number): number | null;
+  /** The people the host offers beside those. */
+  offered?(): OfferedLooks | undefined;
 }
 
 /** An avatar to choose: one of the model's part types, or a built-in one. */
@@ -102,23 +133,68 @@ export class Wardrobe {
     return this.host.floorUnder?.(at, FOOT_SHADOW_REACH_M) ?? null;
   }
 
-  /** The type a walker named, from this model or the built-in library, if it is an avatar. */
+  /** The type a walker named, from this model, the built-in library or the host's people, if it is an avatar and can be drawn here. */
   wearable(typeId: string | undefined): PartTypeDefinition | null {
-    if (typeId === undefined) return null;
+    // The plain person is no part type, so nobody is asked for it.
+    if (typeId === undefined || typeId === PLAIN_PERSON) return null;
     const definition = this.host.definition(typeId) ?? builtinPartType(typeId)?.definition;
-    return definition && avatarOf(definition) ? definition : null;
+    if (definition) return avatarOf(definition) ? definition : null;
+    // Their files and pictures are more than a machine without a real graphics card has room for.
+    return getDeviceBudgets().realPictures ? this.host.offered?.()?.figure(typeId) ?? null : null;
+  }
+
+  /** The hands of someone who wears this. Asks for no figure: a host's people come with what their hands are like. Null for plain gloves, also where this machine draws them plain. */
+  handsOf(typeId: string | undefined): HandColors | null {
+    if (typeId === undefined || typeId === PLAIN_PERSON || this.plainHere(typeId)) return null;
+    const definition = this.host.definition(typeId) ?? builtinPartType(typeId)?.definition;
+    const hands = definition ? avatarOf(definition)?.hands : this.host.offered?.()?.hands?.(typeId);
+    const color = (ref: string | undefined) => {
+      const of = (definition ? partMaterial(definition, ref) : materialOf(ref))?.color;
+      return of === undefined ? undefined : new THREE.Color(of);
+    };
+    const hand = color(hands?.hand);
+    if (!hands || !hand) return null;
+    const sleeve = color(hands.sleeve);
+    return { hand, ...(sleeve ? { sleeve } : {}), ...(hands.finish === "skin" ? { bare: true } : {}) };
+  }
+
+  /** Whether there is such an avatar, for others if not here. Null while the host is being asked. */
+  known(typeId: string): boolean | null {
+    const definition = this.host.definition(typeId) ?? builtinPartType(typeId)?.definition;
+    if (definition) return avatarOf(definition) !== null;
+    const offered = this.host.offered?.();
+    return offered ? offered.has(typeId) : false;
+  }
+
+  /** Who this person is when they chose nobody. Undefined: the plain person, also while it isn't known yet. */
+  everyday(personId: string, looks = this.host.offered?.()?.everyday()): string | undefined {
+    if (!looks) return undefined;
+    const known = looks.map((id) => this.known(id));
+    // Settled once, so nobody changes twice.
+    if (known.includes(null)) return undefined;
+    return lookFor(personId, looks.filter((_, i) => known[i]));
   }
 
   choices(): AvatarChoice[] {
-    // The model's own types come last, so they win over a built-in with the same id.
+    // The model's own types come last, so they win over another with the same id.
     const all = new Map([...builtinPartTypes().map(({ id, definition }) => [id, definition] as const), ...this.host.types()]);
-    const out: AvatarChoice[] = [];
+    const out: AvatarChoice[] = [...this.host.offered?.()?.choices() ?? []].filter(({ id }) => !all.has(id));
     for (const [id, definition] of all) {
       if (!avatarOf(definition)) continue;
       const { familyName, typeName } = definition;
       out.push({ id, name: familyName === typeName ? typeName : `${familyName}: ${typeName}` });
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Whether this machine draws the plain person for one others see in full. */
+  plainHere(typeId: string): boolean {
+    return !getDeviceBudgets().realPictures && !this.host.definition(typeId) && !builtinPartType(typeId);
+  }
+
+  /** Whether the host is still sending this one. */
+  awaits(typeId: string): boolean {
+    return getDeviceBudgets().realPictures && this.host.offered?.()?.awaits(typeId) === true;
   }
 
   /** Whether a type somebody wants to wear is still being made. */
@@ -344,6 +420,9 @@ export class WalkAvatars {
   private chosen: string | null = null;
   /** What a game dresses them in, over what they chose. */
   private costume: string | null = null;
+  private self = "";
+  /** Who the view says people are who chose nobody. Undefined: the host's own. */
+  private looks: readonly string[] | undefined;
   private shown: { readonly body: ReturnType<typeof avatar>; left: number } | null = null;
 
   constructor(host: WardrobeHost) {
@@ -353,13 +432,38 @@ export class WalkAvatars {
     this.group.visible = false;
   }
 
-  /** What others should draw this person as. Undefined: the default. */
+  /** What others should draw this person as. Undefined: the plain person. Also one that can't be drawn on this machine: others may. */
   worn(): string | undefined {
-    return [this.costume, this.chosen].find((id): id is string => id !== null && this.wardrobe.wearable(id) !== null);
+    const picked = this.picked();
+    return picked === PLAIN_PERSON ? undefined : picked ?? this.given();
+  }
+
+  /** Who the walk makes them when they choose nobody. Undefined: the plain person. */
+  private given(): string | undefined {
+    return this.wardrobe.everyday(this.self, this.looks);
+  }
+
+  /** Who there is to choose. The plain person is one of them where nobody is it without choosing. */
+  choices(): AvatarChoice[] {
+    return [...this.given() === undefined ? [] : [{ id: PLAIN_PERSON, name: "Plain person" }], ...this.wardrobe.choices()];
+  }
+
+  /** What a game or they themselves put on them. */
+  private picked(): string | undefined {
+    return [this.costume, this.chosen].find((id): id is string => id !== null && (id === PLAIN_PERSON || this.wardrobe.known(id) === true));
   }
 
   wear(typeId: string | null): void {
     this.chosen = typeId;
+  }
+
+  /** Who walks here, and who the view says people are who chose nobody. */
+  who(personId: string): void {
+    this.self = personId;
+  }
+
+  viewWears(looks: readonly string[] | undefined): void {
+    this.looks = looks;
   }
 
   /** Dress them for a game; null gives them back what they chose. */
@@ -367,23 +471,15 @@ export class WalkAvatars {
     this.costume = typeId;
   }
 
-  /** The colours of the hands this person sees in front of them. Null, for the default person and an avatar that names none: dark gloves with the colour others see them in as an accent. */
+  /** The hands this person sees in front of them: those of whom others see them as, chosen or given. Null, for the plain person and an avatar that names none: dark gloves with the colour others see them in as an accent. */
   hands(): HandColors | null {
-    const type = this.wardrobe.wearable(this.worn());
-    const hands = type && avatarOf(type)?.hands;
-    if (!hands) return null;
-    const color = (ref: string | undefined) => {
-      const of = partMaterial(type, ref)?.color;
-      return of === undefined ? null : new THREE.Color(of);
-    };
-    const hand = color(hands.hand);
-    return hand && { hand, sleeve: color(hands.sleeve) ?? hand };
+    return this.wardrobe.handsOf(this.worn());
   }
 
-  /** See from the avatar's own eyes. The body that meets walls and stairs stays the walk's. */
+  /** See from the eyes of the avatar they put on. Whoever chose nobody sees from where they always did, so nothing jumps when their figure arrives. The body that meets walls and stairs stays the walk's. */
   fitEyes(walker: GameWalkController): void {
     const { eyeHeightM, crouchEyeHeightM } = DEFAULT_GAME_WALK_CONFIG;
-    const type = this.wardrobe.wearable(this.worn());
+    const type = this.wardrobe.wearable(this.picked());
     const eye = type ? Math.min(MAX_WEARER_EYE_M, (avatarOf(type)?.eyeHeightMm ?? DEFAULT_AVATAR_EYE_HEIGHT_MM) * MM) : eyeHeightM;
     walker.setEyeHeight(eye, eye * (crouchEyeHeightM / eyeHeightM));
   }
@@ -409,7 +505,7 @@ export class WalkAvatars {
     const { shown } = this;
     if (!shown) return false;
     // Its turn starts when what they chose is there to see.
-    if (!this.wardrobe.busy) shown.left -= seconds;
+    if (!this.wardrobe.busy && !this.arriving()) shown.left -= seconds;
     if (shown.left <= 0) {
       this.stop();
       return true;
@@ -419,6 +515,12 @@ export class WalkAvatars {
     shown.body.target = { ...target, yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)) };
     shown.body.step(seconds, camera);
     return true;
+  }
+
+  /** Whether what they wear is still on its way here. */
+  private arriving(): boolean {
+    const worn = this.worn();
+    return worn !== undefined && this.wardrobe.awaits(worn);
   }
 
   stop(): void {

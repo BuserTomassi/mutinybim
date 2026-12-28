@@ -1,4 +1,4 @@
-import { type Command, type PackCommand, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
+import { optionPieces, type Command, type PackCommand, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
 import { type RunResult } from "@permitzip/bim-calc";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
@@ -973,6 +973,58 @@ interface SiteYieldReadResult extends Omit<CivilYieldStudy, "parcelArea" | "buil
   readonly netAreaMm2: number | null;
 }
 
+/** Which feature lines to read: omit for every feature line in the model, or pass [] for none. */
+export interface CivilFeatureLineExchangeSpec {
+  readonly featureLineIds?: readonly string[];
+}
+
+/** One feature line as an IFC file states it. Points are in project coordinates, z above project zero. */
+export type CivilFeatureLineExchangeLine =
+  | {
+    readonly id: string; readonly name: string; readonly role: string; readonly closed: boolean;
+    /** True: the file writes it as a 3D polyline (IfcPolyline, Axis / Curve3D), placed in its storey. */
+    readonly curve: true;
+    /** The curve's points in order, a closed line ending on its first point, repeated points left out. */
+    readonly points: readonly { readonly x: Measure; readonly y: Measure; readonly z: Measure }[];
+    readonly length: Measure; readonly low: Measure; readonly high: Measure;
+  }
+  | {
+    readonly id: string; readonly name: string | null; readonly role: string | null; readonly closed: boolean | null;
+    /** False for an omitted selection or a live feature line written without geometry. See reason. */
+    readonly curve: false;
+    readonly reason: string;
+  };
+
+export interface CivilFeatureLineExchange {
+  readonly lines: readonly CivilFeatureLineExchangeLine[];
+  readonly curves: number;
+  /** Live feature lines exported without curve geometry. */
+  readonly withoutCurve: number;
+  /** Distinct requested IDs that do not identify a live feature line. */
+  readonly notWritten: number;
+}
+
+interface FeatureLineExchangeReadRow {
+  readonly id: string; readonly name: string | null; readonly role: string | null; readonly closed: boolean | null; readonly curve: boolean;
+  readonly reason?: string; readonly pointsMm?: readonly { readonly x: number; readonly y: number; readonly z: number }[];
+  readonly lengthMm?: number; readonly lowMm?: number; readonly highMm?: number;
+}
+
+const FEATURE_LINE_EXCHANGE_OPTIONS = knownOptionKeys<CivilFeatureLineExchangeSpec>({ featureLineIds: true });
+const FEATURE_LINE_EXCHANGE_BLOCK_OPTIONS = knownOptionKeys<NonNullable<Parameters<typeof civil.placeFeatureLineExchange>[3]>>({ featureLineIds: true, id: true, title: true, textSize: true });
+
+function featureLineIdsIn(ids: unknown, fn: string): readonly string[] | undefined {
+  if (ids === undefined) return undefined;
+  const invalid = () => new ScriptRunError(`${fn}: featureLineIds must be a list of feature line ids, or [] for none.`);
+  if (!Array.isArray(ids)) throw invalid();
+  const normalized: string[] = [];
+  for (const id of ids) {
+    if (typeof id !== "string" || id.trim() === "") throw invalid();
+    normalized.push(id.trim());
+  }
+  return normalized;
+}
+
 const YIELD_BLOCK_OPTIONS = knownOptionKeys<NonNullable<Parameters<typeof civil.placeYieldStudy>[5]>>({ id: true, title: true, textSize: true });
 const YIELD_CONTROLS = knownOptionKeys<NonNullable<CivilYieldStudySpec["controls"]>>({ maxHeight: true, maxFar: true, maxCoveragePct: true });
 const YIELD_FLOORS = knownOptionKeys<NonNullable<CivilYieldStudySpec["floorToFloor"]>>({ ground: true, typical: true });
@@ -1480,6 +1532,59 @@ export const civil = {
       title: options.title ?? "SITE YIELD STUDY",
       caption: `Site yield study, ${parcelId}`,
       options: yieldSheetOptions(input),
+      ...(options.id !== undefined ? { id: options.id } : {}),
+      ...(options.textSize !== undefined ? { textSize: options.textSize } : {}),
+    });
+  },
+
+  /**
+   * Which grading feature lines an IFC export writes as true 3D curves, with each curve's points, and why any line has
+   * none. It reads the same face the export writes from, so the answer and the file agree point for point. A line's
+   * points count only when each height is stated (an elevation, a grade from the point before, a height between two
+   * stated ones, or a surface that reaches it); a line with a point the plan only fills in to draw it, or with fewer
+   * than two distinct points, has no curve, and the reason names the point. Omit `featureLineIds` for every feature
+   * line (read "civil.feature_line" in reads.kinds, with no level or zone filter), or pass [] for none. A named id not
+   * in the model comes back without a curve, saying so. Writes nothing.
+   */
+  featureLineExchange(ctx: ScriptContext, spec: CivilFeatureLineExchangeSpec = {}): CivilFeatureLineExchange {
+    assertKnownOptions(spec, FEATURE_LINE_EXCHANGE_OPTIONS, "civil.featureLineExchange");
+    const ids = featureLineIdsIn(spec.featureLineIds, "civil.featureLineExchange");
+    const out = ctx.read<{ readonly lines: readonly FeatureLineExchangeReadRow[]; readonly curves: number; readonly withoutCurve: number; readonly notWritten: number }>(
+      "civil.feature_line_exchange", ids === undefined ? {} : { featureLineIds: ids });
+    const len = (mm: number) => measure("length", mm, "mm");
+    return {
+      curves: out.curves,
+      withoutCurve: out.withoutCurve,
+      notWritten: out.notWritten,
+      lines: out.lines.map((l): CivilFeatureLineExchangeLine => (l.curve && l.pointsMm && l.name !== null && l.role !== null && l.closed !== null
+        ? {
+          id: l.id, name: l.name, role: l.role, closed: l.closed, curve: true,
+          points: l.pointsMm.map((p) => ({ x: len(p.x), y: len(p.y), z: len(p.z) })),
+          length: len(l.lengthMm ?? 0), low: len(l.lowMm ?? 0), high: len(l.highMm ?? 0),
+        }
+        : { id: l.id, name: l.name, role: l.role, closed: l.closed, curve: false, reason: l.reason ?? "" })),
+    };
+  },
+
+  /**
+   * Places a live table of feature lines as an IFC file states them (`civil.feature_line_exchange`): each line written
+   * as a 3D curve with its points, low and high heights and 3D length, and each line without one with the reason. The
+   * block stores only which lines to list, never the figures: each time the sheet draws or prints it reads them again,
+   * so an edit to a line or a surface it sits on, a deletion, or an undo shows on the sheet. Omit `featureLineIds` for
+   * every feature line, or pass [] for none. `at` is the block's top-left corner on the sheet. Returns the block's id.
+   */
+  placeFeatureLineExchange(
+    ctx: ScriptContext,
+    sheet: string,
+    at: { readonly x: Measure; readonly y: Measure },
+    options: { readonly featureLineIds?: readonly string[]; readonly id?: string; readonly title?: string; readonly textSize?: Measure } = {},
+  ): string {
+    assertKnownOptions(options, FEATURE_LINE_EXCHANGE_BLOCK_OPTIONS, "civil.placeFeatureLineExchange");
+    const ids = featureLineIdsIn(options.featureLineIds, "civil.placeFeatureLineExchange");
+    return documents.placeCalcBlock(ctx, sheet, "civil.feature_line_exchange", at, {
+      title: options.title ?? "FEATURE LINES IN AN IFC FILE",
+      caption: "Feature lines in an IFC file",
+      ...(ids !== undefined ? { options: optionPieces("featureLineIds", JSON.stringify(ids)) } : {}),
       ...(options.id !== undefined ? { id: options.id } : {}),
       ...(options.textSize !== undefined ? { textSize: options.textSize } : {}),
     });

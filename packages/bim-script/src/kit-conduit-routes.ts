@@ -5,7 +5,7 @@ import {
   type BimElement, type Command, type ModelState, type OrthogonalPath, type RunSize, type Vec2,
 } from "@permitzip/bim-kernel";
 import { checkRouteLegs } from "@permitzip/bim-kernel/rated-routes";
-import { aabbOfPoints, aabbOverlap, bodiesNear, elementShape, isNotChecked, isTangentJoint, measurePair, prismConvex, type Aabb, type NearbyBody } from "@permitzip/bim-lint";
+import { aabbOfPoints, aabbOverlap, bodiesNear, clearanceGap, elementShape, isNotChecked, isTangentJoint, prismConvex, type Aabb, type NearbyBody } from "@permitzip/bim-lint";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
 import type { PlanPoint } from "./kit-building";
@@ -72,6 +72,11 @@ export interface ConduitRouteNeighbour {
   readonly name: string;
   /** Clear distance to the conduit's outside. Null when they overlap. */
   readonly gap: Measure | null;
+  /**
+   * The least the real gap can be, when it can be less than `gap`: the conduit's round outside is measured as
+   * 12-sided, so its curve can stand nearer than the flat sides. Absent when `gap` is exact or null.
+   */
+  readonly leastGap?: Measure;
 }
 
 export interface ConduitRouteCandidate {
@@ -334,7 +339,7 @@ export function suggestConduitRoutes(ctx: ScriptContext, spec: ConduitRouteSugge
       const ids = new Set<string>(trial.pieces.map((p) => p.id));
       const segments = trial.pieces.filter((p) => p.kind === "run_segment").map((p) => p.id);
       const blocked: string[] = [], close: string[] = [], unknown: string[] = [];
-      const neighbours: (Omit<ConduitRouteNeighbour, "gap"> & { gapMm: number | null })[] = [];
+      const neighbours: (Omit<ConduitRouteNeighbour, "gap" | "leastGap"> & { gapMm: number | null; leastMm?: number })[] = [];
 
       const systemId = trial.pieces[0]?.systemId;
       const review = systemId ? reviewRouteSelection(trial.model, { system: systemId, members: [...ids] }) : null;
@@ -346,20 +351,24 @@ export function suggestConduitRoutes(ctx: ScriptContext, spec: ConduitRouteSugge
       if (shapes.some((s) => s.pieces.length === 0 && !isTangentJoint(trial.model.elements, s.piece))) unknown.push("Part of the conduit has no shape that can be measured.");
       for (const body of bodies) {
         if (body.linkedModelId === undefined && ids.has(body.id)) continue;
-        let gapMm: number | null = Infinity;
+        let gapMm: number | null = Infinity, leastMm = Infinity;
         for (const s of shapes) {
           // A joint touches what it joins. Every other piece keeps its distance from it.
           if (body.linkedModelId === undefined && s.joined.has(body.id)) continue;
-          const m = measurePair(s.pieces, body.pieces, clearMm + 1, "intersection", 0);
+          const m = clearanceGap(s.pieces, body.pieces, clearMm);
           if (m.kind === "overlap") { gapMm = null; break; }
           gapMm = Math.min(gapMm, m.gapMm);
+          leastMm = Math.min(leastMm, m.leastMm);
         }
-        if (gapMm !== null && gapMm >= clearMm - ROUND_OFF_MM) continue;
-        neighbours.push({ id: body.id, name: body.name, gapMm,
+        // Clear only if even the least the real gap can be is clear: a gap measured on corners is the most it can be.
+        if (gapMm !== null && leastMm >= clearMm - ROUND_OFF_MM) continue;
+        const ranged = gapMm !== null && leastMm < gapMm - ROUND_OFF_MM;
+        neighbours.push({ id: body.id, name: body.name, gapMm, ...(ranged ? { leastMm } : {}),
           ...(body.linkedModelId === undefined ? {} : { linkedModelId: body.linkedModelId, linkedPlacementId: body.linkedPlacementId ?? body.linkedModelId }),
         });
-        if (body.outer) unknown.push(`Only a shape round ${body.name} is known, and the conduit ${gapMm === null ? "meets it" : `is ${fineLengthText(gapMm, units)} from it`}.`);
+        if (body.outer) unknown.push(`Only a shape round ${body.name} is known, and the conduit ${gapMm === null ? "meets it" : ranged ? `may be ${fineLengthText(leastMm, units)} to ${fineLengthText(gapMm, units)} from it` : `is ${fineLengthText(gapMm, units)} from it`}.`);
         else if (gapMm === null) blocked.push(`Runs into ${body.name}.`);
+        else if (gapMm >= clearMm - ROUND_OFF_MM) close.push(`May be too close: ${fineLengthText(leastMm, units)} to ${fineLengthText(gapMm, units)} from ${body.name}, as round sections are measured as 12-sided. ${fineLengthText(clearMm, units)} was asked for.`);
         else close.push(`${fineLengthText(gapMm, units)} from ${body.name}. ${fineLengthText(clearMm, units)} was asked for.`);
       }
       const hull = aabbOfPoints(shapes.flatMap((s) => s.pieces.flatMap((p) => p.points)));
@@ -379,7 +388,7 @@ export function suggestConduitRoutes(ctx: ScriptContext, spec: ConduitRouteSugge
       const status = blocked.length ? "blocked" : close.length ? "too_close" : unknown.length ? "unknown" : "clear";
       return {
         status, reasons: [...new Set([...blocked, ...close, ...unknown])],
-        near: neighbours.sort((a, b) => (a.gapMm ?? -1) - (b.gapMm ?? -1)).map(({ gapMm, ...identity }) => ({ ...identity, gap: gapMm === null ? null : len(gapMm) })),
+        near: neighbours.sort((a, b) => (a.gapMm ?? -1) - (b.gapMm ?? -1)).map(({ gapMm, leastMm, ...identity }) => ({ ...identity, gap: gapMm === null ? null : len(gapMm), ...(leastMm === undefined ? {} : { leastGap: len(leastMm) }) })),
       };
     }
 

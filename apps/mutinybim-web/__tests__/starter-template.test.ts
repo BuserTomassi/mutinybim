@@ -113,3 +113,12 @@ test("the image builds the starter where its server reads it, after the packages
   const at = ["COPY package.json package-lock.json ./", "COPY packages ./packages", "ENV MUTINYBIM_WEB_STARTER_TEMPLATE=/app/starter-template", "RUN node --import tsx apps/mutinybim-web/src/build-starter-template.ts"].map((line) => docker.indexOf(line));
   expect(at.every((n, i) => n > (i ? at[i - 1]! : 0))).toBe(true);
 });
+
+test("the machine's settings and the image give the server's heap the same limit, with room left for what it starts", () => {
+  const [docker, fly] = ["../Dockerfile", "../fly.toml"].map((file) => readFileSync(path.resolve(__dirname, file), "utf8"));
+  const limit = (text = "") => Number(text.match(/^\s*NODE_OPTIONS ?= ?"?--max-old-space-size=(\d+)/m)?.[1]);
+  const machine = Number(fly?.match(/^\s*memory = "(\d+)gb"/m)?.[1]) * 1024;
+  expect(limit(fly)).toBe(limit(docker));
+  // One drawing process at its limit (2 GB), and 1 GB for the system.
+  expect(limit(fly)).toBeLessThanOrEqual(machine - 3 * 1024);
+});

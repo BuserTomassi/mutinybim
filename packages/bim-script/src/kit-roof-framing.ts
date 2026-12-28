@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { BimElement, UnitSystem } from "@permitzip/bim-kernel";
-import { surfaceFaceRow } from "@permitzip/bim-kernel";
+import { levelOf } from "@permitzip/bim-kernel";
 import {
   otherHostMaterial, designRoofMember, isRefused, isRoofFraming, lumberOf, memberStock, ndsBasisOf, ndsCodeOfRecord, planRoofFramingSave, planRoofFramingUnsave, readRoofSettings, ROOF_FRAMING_CATEGORY, ROOF_FRAMING_CLASS,
-  RAFTER_TIE_GEOMETRY_KEYS, rafterTieGeometryOf, ROOF_GEOMETRY_KEYS, roofCutList, roofFramingOf, roofMemberGeometryOf, roofMemberPasses, roofSchedule, runRafterTies, runRoofMember, roofSetsByRoof, roofSettingValues, sawnStock, savedRoofPartIds, type RoofRole,
+  framedSurfaceOf, RAFTER_TIE_GEOMETRY_KEYS, rafterTieGeometryOf, ROOF_GEOMETRY_KEYS, roofCutList, roofFramingOf, roofMemberGeometryOf, roofMemberPasses, roofSchedule, runRafterTies, runRoofMember, roofSetsByRoof, roofSettingValues, sawnStock, savedRoofPartIds, type RoofRole,
 } from "@permitzip/bim-pack-structural";
 import { measure, measureIn, type Measure } from "@permitzip/bim-units";
 import { ScriptRunError, type ScriptContext } from "./context";
@@ -52,6 +52,10 @@ export interface FrameRoofSpec {
   readonly collarTies?: { readonly size: string; readonly belowRidge: Measure; readonly every?: number };
   /** Level members under one plane's rafters (planes are listed by structural.roofFraming), on walls or upright posts. */
   readonly purlins?: readonly { readonly plane: string; readonly up: Measure; readonly size: string; readonly posts?: readonly Measure[]; readonly postSize?: string; readonly postBase?: Measure }[];
+  /** Purlin beams along the lines where a steep plane meets a shallower one (a gambrel, a mansard, an arched roof) or stops under a Dutch hip's gablet. Left out, the rafters sit on listed walls there. */
+  readonly breaks?: { readonly size: string; readonly posts?: readonly Measure[]; /** Posts for one beam by its key: { BK2: [...] }. */ readonly postsByBreak?: Readonly<Record<string, readonly Measure[]>>; readonly postSize?: string; readonly postBase?: Measure };
+  /** The way the joists run on a flat plane, degrees counter-clockwise from east. */
+  readonly flatDirectionDeg?: number;
   /** With system "trusses": the placed truss parts. */
   readonly trusses?: readonly string[];
   readonly id?: string;
@@ -138,12 +142,13 @@ export interface RafterTieDesignInfo {
 
 const FRAME_OPTIONS = knownOptionKeys<FrameRoofSpec>({
   roof: true, system: true, rafterSize: true, spacing: true, layoutFrom: true, supports: true, ridge: true, hipSize: true, headerPlies: true, trimmerPlies: true, openings: true,
-  blockingAtSupports: true, rafters: true, trusses: true, id: true, joined: true, rafterTies: true, collarTies: true, purlins: true,
+  blockingAtSupports: true, rafters: true, trusses: true, id: true, joined: true, rafterTies: true, collarTies: true, purlins: true, breaks: true, flatDirectionDeg: true,
 });
 const JOINED_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["joined"]>>({ roofs: true, valley: true, valleySize: true });
 const RAFTER_TIE_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["rafterTies"]>>({ size: true, abovePlate: true, every: true });
 const COLLAR_TIE_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["collarTies"]>>({ size: true, belowRidge: true, every: true });
 const PURLIN_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["purlins"]>[number]>({ plane: true, up: true, size: true, posts: true, postSize: true, postBase: true });
+const BREAK_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["breaks"]>>({ size: true, posts: true, postsByBreak: true, postSize: true, postBase: true });
 const RIDGE_OPTIONS = knownOptionKeys<NonNullable<FrameRoofSpec["ridge"]>>({ kind: true, size: true, posts: true, postsByRidge: true, postSize: true, postBase: true });
 
 const fail = (call: string, message: string): never => { throw new ScriptRunError(`${call}: ${message}`); };
@@ -160,7 +165,7 @@ const plies = (call: string, what: string, v: number | undefined): number | unde
   if (!Number.isInteger(v) || v < 1 || v > 4) fail(call, `${what} is a whole number from 1 to 4.`);
   return v;
 };
-const isRoof = (el: BimElement | undefined): boolean => !!el && surfaceFaceRow(el.kind)?.role === "roof";
+const isRoof = (el: BimElement | undefined): boolean => framedSurfaceOf(el) !== null;
 
 /** The roof framing set given its id or its roof's. */
 export function roofFramingElement(ctx: ScriptContext, call: string, idOrRoof: string): BimElement {
@@ -233,9 +238,9 @@ export const roofFraming = {
       if (ridge.kind === "board" && (ridge.posts?.length || ridge.postsByRidge || ridge.postSize)) fail(call, "a ridge board takes no posts: make it a beam to carry it on posts.");
       if ((ridge.posts?.length || ridge.postsByRidge) && (!ridge.postSize || ridge.postBase === undefined)) fail(call, "ridge posts need postSize (4x4, 6x6) and postBase (the world height of their base).");
     }
-    const { joined, rafterTies, collarTies, purlins } = spec;
+    const { joined, rafterTies, collarTies, purlins, breaks } = spec;
     const label = (size: string) => size.replace(/\s/g, "").toLowerCase();
-    if (system === "trusses" && (joined || rafterTies || collarTies || purlins?.length)) fail(call, "with trusses, leave out joined, rafterTies, collarTies and purlins: they frame rafters.");
+    if (system === "trusses" && (joined || rafterTies || collarTies || purlins?.length || breaks)) fail(call, "with trusses, leave out joined, rafterTies, collarTies, purlins and breaks: they frame rafters.");
     if (joined) {
       assertKnownOptions(joined, JOINED_OPTIONS, `${call} joined`);
       if (!Array.isArray(joined.roofs) || !joined.roofs.length) fail(call, "joined.roofs lists the other roofs framed with this one.");
@@ -260,6 +265,12 @@ export const roofFraming = {
       if (!sawnStock(x.size)) fail(call, `purlins[${i}].size "${x.size}" is not a sawn or built-up size (2x8, 2-2x8).`);
       if (x.posts?.length && (!x.postSize || x.postBase === undefined)) fail(call, `purlins[${i}]'s posts need postSize (4x4, 6x6) and postBase (the world height of their base).`);
     });
+    if (breaks) {
+      assertKnownOptions(breaks, BREAK_OPTIONS, `${call} breaks`);
+      if (typeof breaks.size !== "string" || !sawnStock(breaks.size)) fail(call, `breaks.size "${breaks.size}" is not a sawn or built-up size (2x10, 2-2x10).`);
+      if ((breaks.posts?.length || breaks.postsByBreak) && (!breaks.postSize || breaks.postBase === undefined)) fail(call, "the posts under breaks need postSize (4x4, 6x6) and postBase (the world height of their base).");
+    }
+    if (spec.flatDirectionDeg !== undefined && !Number.isFinite(spec.flatDirectionDeg)) fail(call, "flatDirectionDeg is a number of degrees.");
     const encoded = roofSettingValues({
       roofId: roof.id,
       ...(spec.system ? { system } : {}),
@@ -280,6 +291,12 @@ export const roofFraming = {
       ...(joined ? { joined: joined.roofs, valley: joined.valley, valleySize: label(joined.valleySize) } : {}),
       rafterTies: rafterTies ? { size: label(rafterTies.size), abovePlateMm: mm(call, "rafterTies.abovePlate", rafterTies.abovePlate), every: every(rafterTies.every) } : null,
       collarTies: collarTies ? { size: label(collarTies.size), belowRidgeMm: mm(call, "collarTies.belowRidge", collarTies.belowRidge), every: every(collarTies.every) } : null,
+      breaks: breaks ? {
+        size: label(breaks.size), postsMm: (breaks.posts ?? []).map((p, i) => mm(call, `breaks.posts[${i}]`, p)),
+        ...(breaks.postsByBreak ? { byBreak: Object.fromEntries(Object.entries(breaks.postsByBreak).map(([k, v]) => [k, v.map((p, i) => mm(call, `breaks.postsByBreak.${k}[${i}]`, p))])) } : {}),
+        postSize: breaks.postSize ?? null, postBaseZMm: breaks.postBase === undefined ? null : mm(call, "breaks.postBase", breaks.postBase),
+      } : null,
+      flatDirectionDeg: spec.flatDirectionDeg ?? null,
       purlins: (purlins ?? []).map((x, i) => ({
         facetId: x.plane, upMm: mm(call, `purlins[${i}].up`, x.up), size: label(x.size),
         posts: { postsMm: (x.posts ?? []).map((p, k) => mm(call, `purlins[${i}].posts[${k}]`, p)), postSize: x.postSize ?? null, postBaseZMm: x.postBase === undefined ? null : mm(call, `purlins[${i}].postBase`, x.postBase) },
@@ -295,9 +312,9 @@ export const roofFraming = {
       return existing.id;
     }
     const id = spec.id ?? ctx.id("roof-framing");
-    const levelId = (roof as { readonly levelId?: unknown }).levelId;
-    if (typeof levelId !== "string") return fail(call, `roof ${roof.id} has no level.`);
-    const outline = surfaceFaceRow(roof.kind)?.footprint(roof, elements) ?? [];
+    const levelId = levelOf(elements, roof)?.id;
+    if (!levelId) return fail(call, `roof ${roof.id} has no level.`);
+    const outline = framedSurfaceOf(roof)?.footprint(roof, elements) ?? [];
     const xs = outline.map((q) => q.x);
     const ys = outline.map((q) => q.y);
     if (!xs.length) return fail(call, `roof ${roof.id} has no outline.`);

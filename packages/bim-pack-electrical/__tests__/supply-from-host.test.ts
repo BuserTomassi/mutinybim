@@ -8,7 +8,7 @@
  * Synthetic fixture: the reference building's panel L1.
  */
 import { resolveField, withUpgradePolicy, type Changeset, type Command } from "@permitzip/bim-kernel";
-import { CONNECTED_LOAD_ONLY, ElectricalLoadEngine, circuitThroughHost, electricalCheck, uncircuitedLoads, SUPPLY_FROM_HOST_KEY, type ElectricalNodeReport } from "@permitzip/bim-pack-electrical";
+import { CONNECTED_LOAD_ONLY, ElectricalLoadEngine, loadScenarios, circuitThroughHost, electricalCheck, uncircuitedLoads, SUPPLY_FROM_HOST_KEY, type ElectricalNodeReport } from "@permitzip/bim-pack-electrical";
 import { Building, TYPES, referenceDistribution } from "../../bim-kernel/__tests__/fixtures/electrical-building";
 
 const ALL = () => true;
@@ -58,6 +58,10 @@ describe("a part takes its circuit from the part it hangs on (idea #242)", () =>
       ["hd-2", 50, "rail"],
     ]);
     expect(track?.inventory.va).toBeCloseTo(100, 6);
+    const scenarios = loadScenarios(b.head, "l1", [
+      { name: "Gallery", basis: "Both heads", coincidence: 1, circuits: ["c-track"] },
+    ]);
+    expect(scenarios).toMatchObject({ largest: "Gallery", rows: [{ connectedVa: 100, simultaneousVa: 100, unresolved: [] }] });
     // A fresh engine (no cache) agrees.
     expect(report(new ElectricalLoadEngine(CONNECTED_LOAD_ONLY), b).links.find((l) => l.linkId === "c-track")?.inventory.va).toBeCloseTo(100, 6);
   });

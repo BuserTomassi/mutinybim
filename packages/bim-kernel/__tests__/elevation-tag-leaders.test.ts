@@ -8,7 +8,7 @@
  * Fails on the previous code: a wall's leader ran to project zero under the middle of the wall whatever level it stood
  * on, and a roof, railing or stair had no point to run to, so no leader was drawn.
  */
-import { buildViewScene, planTagSpread, tagLeaderTarget, type ModelState, type TagSpec, type Vec2, type ViewElement } from "../src";
+import { buildViewScene, planTagSpread, tagLeaderTarget, tagsWithoutLeaderEnd, type ModelState, type TagSpec, type Vec2, type ViewElement } from "../src";
 import { element, twoLevels, type Log } from "./a13a-fixtures";
 
 type Raw = Readonly<Record<string, unknown>>;
@@ -57,6 +57,53 @@ const within = (p: Vec2 | null | undefined, min: Vec2, max: Vec2) => {
   expect(p.y).toBeGreaterThan(min.y);
   expect(p.y).toBeLessThan(max.y);
 };
+
+/**
+ * Fails on the previous code: a beam or column drawn from its own outline had end caps that share no corner with its
+ * sides, so it was taken for an open sheet with no cut face. Cut through and running on past the view's depth, it gave
+ * the leader nothing to end on, and the tag printed without one or a word about it.
+ */
+describe("a tag's leader on a body the section cuts, whose far end is past the view", () => {
+  const CHANNEL = [[0, 0], [60, 0], [60, -6], [6, -6], [6, -194], [60, -194], [60, -200], [0, -200]];
+  // The same channel with a corner halfway along its back, which its caps have no use for.
+  const SPARE_CORNER = [...CHANNEL, [0, -100]];
+  const points = (ring: readonly (readonly number[])[]) => ring.map(([x = 0, y = 0]) => ({ x, y }));
+  const TUBE = { sectionOutline: points([[-100, 0], [-100, -200], [100, -200], [100, 0]]), sectionHole: points([[-90, -10], [90, -10], [90, -190], [-90, -190]]) };
+  const cutBeam = (section: Raw, more: Raw = {}) => {
+    const m = building();
+    m.ok({ type: "create_element", elementId: "b", kind: "beam", levelId: "L2", placement: { kind: "line", start: { x: 11_000, y: -6000 }, end: { x: 11_000, y: 20_000 }, ...more }, baseOffsetMm: 3000, ...section });
+    return m;
+  };
+  const HEAD = { x: 12_000, y: 8000 };
+
+  it.each([
+    ["a channel", { sectionOutline: points(CHANNEL) }],
+    ["a channel drawn with a spare corner", { sectionOutline: points(SPARE_CORNER) }],
+    ["a tube", TUBE],
+    ["a thin rod", { sectionOutline: Array.from({ length: 48 }, (_, i) => ({ x: 6 * Math.cos((i * Math.PI) / 24), y: -100 + 6 * Math.sin((i * Math.PI) / 24) })) }],
+    ["a plain beam", { size: { widthMm: 200, depthMm: 200 } }],
+  ])("ends on %s", (_what, section) => {
+    const m = cutBeam(section);
+    within(end(m, "b", HEAD), { x: 10_890, y: 6795 }, { x: 11_110, y: 7005 });
+    addTag(m, "b", HEAD);
+    expect(dots(m)).toHaveLength(1);
+    expect(tagsWithoutLeaderEnd(m.head, viewOf(m.head))).toEqual([]);
+  });
+
+  it("lists the tags that print without their leader, and no others", () => {
+    const m = building({}, { min: { x: 0, y: 0 }, max: { x: 9500, y: 6000 } });
+    for (const id of ["upper", "rail"]) addTag(m, id, { x: 500, y: 5500 });
+    addTag(m, "roof", { x: 5000, y: 4500 });
+    const missing = () => tagsWithoutLeaderEnd(m.head, viewOf(m.head)).map((item) => item.id);
+    expect(missing()).toEqual(["tag-roof"]);
+    // A tag with no leader, or one the view doesn't print, has none to miss.
+    m.ok({ type: "set_view_properties", viewId: "south", props: { hiddenElementIds: ["tag-roof"] } });
+    expect(missing()).toEqual([]);
+    const plain = building({}, { min: { x: 0, y: 0 }, max: { x: 9500, y: 6000 } });
+    addTag(plain, "roof", { x: 5000, y: 4500 }, { leader: false });
+    expect(tagsWithoutLeaderEnd(plain.head, viewOf(plain.head))).toEqual([]);
+  });
+});
 
 describe("a tag's leader in an elevation", () => {
   it.each([

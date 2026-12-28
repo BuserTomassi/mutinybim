@@ -2,6 +2,7 @@ import type { BimElement, MaterialLayer } from "../types";
 import { resolveViewProps, type ViewProps } from "../documents";
 import type { GroupEntry, OrganizationEntry, PhaseEntry, PhaseFilterEntry } from "../organization/model";
 import { modelLevels } from "../levels";
+import type { RunInsulation } from "../routing/run-insulation";
 import { measuredTapDepth } from "../routing/fittings/geometry";
 import { partHostSchema, type PartHost } from "../spatial";
 import type { SiteContextMassing, SiteScatterGroup, SiteScatterInstance } from "../site";
@@ -15,7 +16,7 @@ import type { KindPlayFace, PlayContext } from "./face";
 import { playGame } from "./game";
 import { picturesLeft, playMaterial } from "./material";
 import { namedOnly, playDiscipline, sentOf, type Decided } from "./named";
-import { playPartType } from "./part-type";
+import { playPartType, withKeptLook } from "./part-type";
 import { playSky } from "./sky";
 import { playValues } from "./values";
 
@@ -139,7 +140,11 @@ const SCATTERED: Decided<SiteScatterInstance> = { x: true, y: true, z: true, sca
 /** What a part stands on or hangs from: which record, and where on it. Never what a linked file calls it. */
 const playHost = (host: PartHost): PartHost => namedOnly(partHostSchema, "name" in host ? { ...host, name: "Host" } : host) as PartHost;
 
-const RUN = ["domain", "systemId", "levelId", "insulation"] as const;
+const RUN = ["domain", "systemId", "levelId"] as const;
+// Guests only need the layer geometry. Its material is free-form specification text.
+const playInsulation = (layer: RunInsulation | undefined) => layer
+  ? { insulation: { kind: layer.kind, thicknessMm: layer.thicknessMm } }
+  : {};
 
 /**
  * What a guest's copy holds of each kernel kind. A kind missing here stays
@@ -152,7 +157,7 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
     play("wall", ["start", "end", "thickness", "height", "endAttachments", "bodyProfile", "placement"], { shape: (wall) => ({ wallType: wordsOnly(wall.wallType, WALL_WORDS) || "Wall", ...curveOnly(wall.placement) }) }),
     play("slab", ["outline", "thickness", "edgeThickenings", "placement"]),
     play("column", ["material", "position", "size", "height", "sectionOutline", "sectionHole", "placement"]),
-    play("beam", ["start", "end", "widthMm", "depthMm", "sectionOutline", "sectionHole", "placement"], { shape: (beam) => ({ sectionName: beam.sectionName ? SECTION_NAME.exec(beam.sectionName)?.[0] ?? "" : "" }) }),
+    play("beam", ["start", "end", "widthMm", "depthMm", "depthMeasured", "sectionOutline", "sectionHole", "placement"], { shape: (beam) => ({ sectionName: beam.sectionName ? SECTION_NAME.exec(beam.sectionName)?.[0] ?? "" : "" }) }),
     play("component", ["category", "position", "size", "rotationDeg", "height", "placement"], { blank: { typeName: "" } }),
     play("ceiling", ["levelId", "outline", "holes", "form", "heightMm", "thicknessMm", "reference", "slope", "grid", "placement"]),
     play("opening", ["openingType", "hostId", "offset", "width", "height", "position", "placement"], { shape: markShown }),
@@ -169,7 +174,7 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
         return { ...markShown(part, ctx), values: playValues(part.values, own), ...(host && !("linkedModelId" in host) ? { host: playHost(host) } : {}) };
       },
     }),
-    play("part_type", [], { shape: (type, ctx) => (ctx.usesType(type.id) ? { definition: playPartType(type.definition, ctx.viewWords).definition } : null),
+    play("part_type", [], { shape: (type, ctx) => (ctx.usesType(type.id) ? { definition: withKeptLook(playPartType(type.definition, ctx.viewWords).definition, ctx.elements) } : null),
       picturesLeft: (type, ctx) => (ctx.usesType(type.id) ? partWithoutPictures(type.definition).pictures : 0) }),
     play("element_type", ["forKinds", "size"], { shape: (type) => ({ name: type.id }) }),
     play("mep_system", ["systemKind", "domain"], {
@@ -178,17 +183,18 @@ export const KERNEL_PLAY: Readonly<Partial<Record<Kernel, KindPlayFace | false>>
     }),
     play("run_segment", [...RUN, "start", "end", "size", "links", "branches", "flex"], {
       blank: { flow: 0 },
-      shape({ widthAxis }) {
-        if (!widthAxis) return {};
+      shape({ widthAxis, insulation }) {
+        const layer = playInsulation(insulation);
+        if (!widthAxis) return layer;
         const { x, y, z } = widthAxis;
-        return [x, y, z].every(Number.isFinite) ? { widthAxis: { x, y, z } } : {};
+        return [x, y, z].every(Number.isFinite) ? { ...layer, widthAxis: { x, y, z } } : layer;
       },
     }),
     play("run_fitting", [...RUN, "fittingType", "position", "angleDeg", "ports", "host", "family", "params"], {
       blank: { label: "" },
       shape(fitting) {
         const tapDepthMm = measuredTapDepth(fitting);
-        return tapDepthMm === null ? {} : { tapDepthMm };
+        return { ...playInsulation(fitting.insulation), ...(tapDepthMm === null ? {} : { tapDepthMm }) };
       },
     }),
     play("riser_segment", ["riserId", "service", "position", "profile"]),

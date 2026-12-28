@@ -1,6 +1,6 @@
 /** @jest-environment node */
 // SPDX-License-Identifier: Apache-2.0
-import { DEFAULT_SETTINGS, VIEW_WALK_BEHIND_FEATURE, asRevision, lowerWalkBehindForOlderPeer, toDocumentRecord, walkProfileSchema, type Actor, type Command, type ViewElement, type Changeset } from "@permitzip/bim-kernel";
+import { DEFAULT_SETTINGS, VIEW_WALK_BEHIND_FEATURE, VIEW_WALK_WEAR_FEATURE, asRevision, lowerWalkBehindForOlderPeer, lowerWalkWearForOlderPeer, toDocumentRecord, walkProfileSchema, type Actor, type Command, type ViewElement, type Changeset } from "@permitzip/bim-kernel";
 import { clientProtocol, InMemoryBranchHost, PROTOCOL_FEATURES, serverProtocol, type ServerMessage } from "../src";
 
 const a: Actor = { id: "avery", name: "Avery", kind: "human" };
@@ -19,20 +19,28 @@ it("leaves an older page no walk profile when the entry camera was all it said",
   expect(profile(lowerWalkBehindForOlderPeer({ ...view, props: { ...props, walkProfile: { ...legacyProfile, startBehind: true } } } as ViewElement))).toEqual(legacyProfile);
 });
 
-it("holds back a new entry camera while older pages are present, lowers the saved preference for a late old page and keeps both walking", async () => {
+it("leaves an older page no walk profile when who people look like was all it said", () => {
+  const view = { id: "v", kind: "view", props: { level: "Level 1", walkProfile: { wear: ["people.vest-man"] } } } as unknown as ViewElement;
+  expect(lowerWalkWearForOlderPeer(view)).toEqual({ ...view, props: { level: "Level 1" } });
+});
+
+it.each([
+  { field: "startBehind", value: true, bad: "true", feature: VIEW_WALK_BEHIND_FEATURE, listed: PROTOCOL_FEATURES.viewsWalkBehind },
+  { field: "wear", value: ["people.vest-man"], bad: "people.vest-man", feature: VIEW_WALK_WEAR_FEATURE, listed: PROTOCOL_FEATURES.viewsWalkWear },
+])("holds back a new $field while older pages are present, lowers the saved one for a late old page and keeps both walking", async ({ field, value, bad, feature, listed }) => {
   const host = await InMemoryBranchHost.start({ modelId: "walk", revision: asRevision(0), elements: {}, connections: [], settings: DEFAULT_SETTINGS });
   const { store, hub, sequencer } = host.main;
-  expect(PROTOCOL_FEATURES.viewsWalkBehind).toBe(VIEW_WALK_BEHIND_FEATURE);
-  expect(clientProtocol().features).toContain(VIEW_WALK_BEHIND_FEATURE);
-  expect(serverProtocol().features).toContain(VIEW_WALK_BEHIND_FEATURE);
+  expect(listed).toBe(feature);
+  expect(clientProtocol().features).toContain(feature);
+  expect(serverProtocol().features).toContain(feature);
   const fresh = clientProtocol();
-  const old = { ...fresh, features: fresh.features.filter((f) => f !== VIEW_WALK_BEHIND_FEATURE) };
+  const old = { ...fresh, features: fresh.features.filter((f) => f !== feature) };
   const ka: ServerMessage[] = [], kb: ServerMessage[] = [];
   const ca = { id: "new-page", send: (data: string) => ka.push(JSON.parse(data) as ServerMessage) };
   const cb = { id: "old-page", send: (data: string) => kb.push(JSON.parse(data) as ServerMessage) };
   const hello = (conn: typeof ca, actor: Actor, protocol: typeof fresh) => hub.handle(conn, JSON.stringify({ type: "hello", actor, lastRevision: -1, protocol }));
   const send = async (command: Command, idempotencyKey: string) => sequencer.submit({ actor: a, command, idempotencyKey, baseRevision: (await store.head()).revision });
-  const saved = { ...legacyProfile, startBehind: true };
+  const saved = { ...legacyProfile, [field]: value };
   const create: Command = { type: "create_3d_view", viewId: "walk-view", name: "Walk", walkProfile: saved };
   hub.join(ca, { actorId: a.id, canWrite: true });
   await hello(ca, a, fresh);
@@ -47,7 +55,7 @@ it("holds back a new entry camera while older pages are present, lowers the save
     await hello(cb, b, old);
     const welcome = kb.filter((m): m is Extract<ServerMessage, { type: "welcome" }> => m.type === "welcome").at(-1);
     expect(profile(welcome?.model.elements["walk-view"])).toEqual(legacyProfile);
-    expect(walkProfileSchema.safeParse({ ...legacyProfile, startBehind: "true" }).success).toBe(false);
+    expect(walkProfileSchema.safeParse({ ...legacyProfile, [field]: bad }).success).toBe(false);
     const camera = ((await store.head()).elements["walk-view"] as ViewElement).props!.camera3d!;
     const aim: Command = { type: "set_3d_view_camera", viewId: "walk-view", camera: { ...camera, fovDeg: 70 } };
     expect(await send({ ...aim, walkProfile: legacyProfile }, "lost-flag")).toMatchObject({ status: "rejected" });

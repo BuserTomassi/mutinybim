@@ -4,7 +4,7 @@ import { convert } from "@permitzip/bim-units";
 import type { ElementId } from "@permitzip/bim-kernel";
 import { compileModelToEpJson, type EpJsonCompileResult } from "../epjson/compiler";
 import { idealLoadsSystemName } from "../epjson/ideal-loads-report";
-import { validateEpJsonDocument } from "../epjson/schema-check";
+import { validateCompiledEpJson } from "../epjson/schema-check";
 import { resolveWorkerWeather } from "./worker-weather";
 import { readHvacSystemResults, type HvacSystemResult } from "./hvac-readback";
 import { runSeries } from "./eso-series";
@@ -513,12 +513,13 @@ export class WasmThermalSolver implements ThermalSolver {
     });
     const floorAreaBySpace = new Map<ElementId, number>(compiled.boundaries.spaces.map((s) => [s.spaceId, s.floorAreaM2]));
 
-    const validation = validateEpJsonDocument(compiled.epJson);
+    const validation = validateCompiledEpJson(compiled);
     if (!validation.ok) {
       const diagnostics: ThermalAnalysisDiagnostic[] = validation.errors.map((e) => ({
         code: e.code,
         severity: "error",
         message: `${e.path}: ${e.message}`,
+        ...(e.elementIds ? { elementIds: e.elementIds } : {}),
       }));
       return {
         engine: this.engine,

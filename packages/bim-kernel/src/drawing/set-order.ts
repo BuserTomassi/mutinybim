@@ -47,11 +47,22 @@ export function suggestSheetDiscipline(number: string): string | null {
   return null;
 }
 
-type Ordered = { readonly number: string; readonly id?: string; readonly sheetId?: string };
+type SheetFields = Readonly<Record<string, string>>;
+/** A stored sheet keeps its fields under `props`; a script's sheet summary has them beside its number. */
+type Ordered = { readonly number: string; readonly id?: string; readonly sheetId?: string; readonly fields?: SheetFields; readonly props?: { readonly fields?: SheetFields } };
 type ReportSheet = Ordered & { readonly sortOrder: number | null };
 
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** The sheet field that holds a page number, for a set bound in its own order. */
+export const SHEET_PAGE_ORDER_FIELD = "page_order";
+
+/** The page a sheet asks for, or null. Only a whole number counts, so a typing mistake falls back to the sheet number. */
+export function sheetPageOrder(sheet: Pick<Ordered, "fields" | "props">): number | null {
+  const text = (sheet.props?.fields ?? sheet.fields)?.[SHEET_PAGE_ORDER_FIELD];
+  return typeof text === "string" && /^\s*[0-9]{1,6}\s*$/.test(text) ? Number(text) : null;
 }
 
 /**
@@ -59,9 +70,13 @@ function compareText(a: string, b: string): number {
  * (G, C, S, A, ... unknown prefixes last, then alphabetically), then the number's digit runs by value (S-001, S-9, S-10,
  * S-100, S-101, S-101A, S-102), then the number as typed so `S-1` and `S-001` keep a fixed order, then the id so equal
  * numbers (an imported duplicate) never swap between renders. A sheet with no number sorts after every numbered one.
- * It reads the number only: it never renumbers, and it ignores `props.sortOrder`.
+ * A sheet whose `page_order` field holds a page number comes first, by that page; a set without the field keeps the
+ * order above. It never renumbers, and it ignores `props.sortOrder`, which ranks sheets in reports.
  */
 export function compareSheetNumbers(a: Ordered, b: Ordered): number {
+  const pa = sheetPageOrder(a);
+  const pb = sheetPageOrder(b);
+  if (pa !== pb) return pa === null ? 1 : pb === null ? -1 : pa - pb;
   const an = a.number.trim();
   const bn = b.number.trim();
   if ((an === "") !== (bn === "")) return an === "" ? 1 : -1;
@@ -81,12 +96,12 @@ export function compareSheetReportOrder(a: ReportSheet, b: ReportSheet): number 
   return (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || compareSheetNumbers(a, b);
 }
 
-/** Sheets in natural number order (a new array). The printer, the sheet browser and every sheet picker share it, so a person's sheet list is the page order. */
+/** Sheets in page order, then natural number order (a new array). The printer, the sheet browser and every sheet picker share it, so a person's sheet list is the page order. */
 export function sheetsByNumber<T extends Ordered>(sheets: readonly T[]): T[] {
   return [...sheets].sort(compareSheetNumbers);
 }
 
-/** Sheets in binding order: by discipline designator, then sheet number (numerically). */
+/** Sheets in binding order: by the `page_order` field, then discipline designator, then sheet number (numerically). */
 export function setOrder<T extends Pick<Sheet, "number"> & { readonly id?: string }>(sheets: readonly T[]): T[] {
   return sheetsByNumber(sheets);
 }

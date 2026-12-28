@@ -50,6 +50,8 @@ export const ROOF_KEYS = {
   rafterTies: "struct.roof_rafter_ties",
   collarTies: "struct.roof_collar_ties",
   purlins: "struct.roof_purlins",
+  breaks: "struct.roof_breaks",
+  flatDirection: "struct.roof_flat_direction_deg",
   saved: "struct.roof_framing_saved",
 } as const;
 export const ROOF_TEXT_MAX = 400;
@@ -90,6 +92,8 @@ export function roofFramingParameters(): PackParameterSet["parameters"] {
     text(ROOF_KEYS.rafterTies, "Rafter ties", "Ties across each rafter pair near the plates, JSON: size (2x6), above_plate_mm (underside above the wall plate), every (1 is every pair).", "RafterTies"),
     text(ROOF_KEYS.collarTies, "Collar ties", "Ties across each rafter pair near the ridge, JSON: size (2x4), below_ridge_mm (top below the rafters' peak), every. They hold the ridge together under uplift and are no rafter tie.", "CollarTies"),
     text(ROOF_KEYS.purlins, "Purlins", "Level members under one plane's rafters, JSON list: facet, up_mm (plan distance up the slope from the plane's low edge), size, posts_mm, post_size, post_base_z_mm.", "Purlins"),
+    text(ROOF_KEYS.breaks, "Break beams", "Purlin beams along the lines where a steep plane meets a shallower one (a gambrel, a mansard, an arched roof) or stops under a gablet, JSON: size, posts_mm, by_break (post centres for one beam by its key, BK2), post_size, post_base_z_mm. Unset: the rafters sit on listed walls there.", "BreakBeams"),
+    count(ROOF_KEYS.flatDirection, "Flat roof joist direction", "The way the joists run on a flat plane, degrees counter-clockwise from east.", "FlatJoistDirection"),
     text(ROOF_KEYS.saved, "Saved as parts", "Written when the framing is saved as parts: a digest of what it was worked out from and how many parts were saved.", "SavedAsParts"),
   ];
 }
@@ -127,7 +131,11 @@ export interface RoofFramingSettings {
   readonly rafterTies: RoofTieInput | null;
   readonly collarTies: RoofTieInput | null;
   readonly purlins: readonly RoofPurlinSetting[];
+  readonly breaks: RoofBreakSetting | null;
+  readonly flatDirectionDeg: number | null;
 }
+
+export interface RoofBreakSetting { readonly size: string; readonly postsMm: readonly number[]; readonly byBreak?: Readonly<Record<string, readonly number[]>>; readonly postSize: string | null; readonly postBaseZMm: number | null }
 
 export interface RoofPurlinSetting { readonly facetId: string; readonly upMm: number; readonly size: string; readonly posts: RoofRidgePosts }
 
@@ -164,6 +172,7 @@ const EVERY = z.number().int().min(1).max(12);
 const RAFTER_TIES = z.strictObject({ size: z.string().min(1).max(20), above_plate_mm: finite.nonnegative().max(6000), every: EVERY });
 const COLLAR_TIES = z.strictObject({ size: z.string().min(1).max(20), below_ridge_mm: finite.nonnegative().max(6000), every: EVERY });
 const PURLINS = z.array(POSTS.omit({ by_ridge: true }).extend({ facet: z.string().min(1).max(20), up_mm: finite.positive(), size: z.string().min(1).max(20) })).max(4);
+const BREAKS = POSTS.omit({ by_ridge: true }).extend({ size: z.string().min(1).max(20), by_break: z.record(z.string().regex(/^BK[1-9][0-9]?$/, "keys are break keys: BK1, BK2, …"), POST_CENTRES).optional() });
 const SAVED = z.looseObject({ signature: z.string(), count: z.number().int().nonnegative() });
 
 function readJson<T>(raw: unknown, schema: z.ZodType<T>, field: string, problems: string[]): T | null {
@@ -231,6 +240,9 @@ export function readRoofSettings(el: BimElement): ReadRoofSettings {
   const collarTies = readJson(v[ROOF_KEYS.collarTies], COLLAR_TIES, "the collar ties", problems);
   const purlins = readJson(v[ROOF_KEYS.purlins], PURLINS, "the purlins", problems) ?? [];
   for (const p of purlins) if (!sawnStock(p.size)) problems.push(`the purlin size "${p.size}" is not a sawn or built-up size this framing reads (2x8, 2-2x8)`);
+  const breaks = readJson(v[ROOF_KEYS.breaks], BREAKS, "the break beams", problems);
+  if (breaks && !sawnStock(breaks.size)) problems.push(`the break beam size "${breaks.size}" is not a sawn or built-up size this framing reads (2x8, 2-2x8)`);
+  if (v[ROOF_KEYS.flatDirection] !== undefined && num(v[ROOF_KEYS.flatDirection]) === null) problems.push("the flat roof's joist direction must be a number of degrees");
   const posts = readJson(v[ROOF_KEYS.ridgePosts], POSTS, "the ridge posts", problems);
   const blocking = oneOf(ROOF_KEYS.blockingAtSupports, "blocking at supports", ["yes", "no"] as const);
   const savedRaw = str(v[ROOF_KEYS.saved]);
@@ -261,6 +273,8 @@ export function readRoofSettings(el: BimElement): ReadRoofSettings {
       rafterTies: tie(rafterTies, rafterTies?.above_plate_mm, "rafter tie"),
       collarTies: tie(collarTies, collarTies?.below_ridge_mm, "collar tie"),
       purlins: purlins.map((p) => ({ facetId: p.facet, upMm: p.up_mm, size: p.size, posts: { postsMm: p.posts_mm, postSize: p.post_size ?? null, postBaseZMm: p.post_base_z_mm ?? null } })),
+      breaks: breaks ? { size: breaks.size, postsMm: breaks.posts_mm, ...(breaks.by_break ? { byBreak: breaks.by_break } : {}), postSize: breaks.post_size ?? null, postBaseZMm: breaks.post_base_z_mm ?? null } : null,
+      flatDirectionDeg: num(v[ROOF_KEYS.flatDirection]),
     },
     problems,
     saved,
@@ -315,6 +329,8 @@ export function roofSettingValues(input: {
   readonly rafterTies?: { readonly size: string; readonly abovePlateMm: number; readonly every?: number } | null;
   readonly collarTies?: { readonly size: string; readonly belowRidgeMm: number; readonly every?: number } | null;
   readonly purlins?: readonly RoofPurlinSetting[];
+  readonly breaks?: RoofBreakSetting | null;
+  readonly flatDirectionDeg?: number | null;
 }): { readonly values: Record<string, string | number | null> } | { readonly refused: string } {
   const sorted = <T>(o: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   const r = (n: number) => Math.round(n * 10) / 10;
@@ -344,6 +360,8 @@ export function roofSettingValues(input: {
     [ROOF_KEYS.rafterTies]: input.rafterTies ? JSON.stringify({ size: input.rafterTies.size, above_plate_mm: r(input.rafterTies.abovePlateMm), every: input.rafterTies.every ?? 1 }) : null,
     [ROOF_KEYS.collarTies]: input.collarTies ? JSON.stringify({ size: input.collarTies.size, below_ridge_mm: r(input.collarTies.belowRidgeMm), every: input.collarTies.every ?? 1 }) : null,
     [ROOF_KEYS.purlins]: input.purlins?.length ? JSON.stringify(input.purlins.map((x) => ({ facet: x.facetId, up_mm: r(x.upMm), size: x.size, ...postsJson(x.posts) }))) : null,
+    [ROOF_KEYS.breaks]: input.breaks ? JSON.stringify({ size: input.breaks.size, posts_mm: input.breaks.postsMm.map(r), ...(input.breaks.byBreak && Object.keys(input.breaks.byBreak).length ? { by_break: Object.fromEntries(Object.entries(input.breaks.byBreak).map(([k, v]) => [k, v.map(r)])) } : {}), ...(input.breaks.postSize ? { post_size: input.breaks.postSize } : {}), ...(input.breaks.postBaseZMm !== null ? { post_base_z_mm: r(input.breaks.postBaseZMm) } : {}) }) : null,
+    [ROOF_KEYS.flatDirection]: input.flatDirectionDeg ?? null,
   };
   for (const [k, val] of Object.entries(values)) if (typeof val === "string" && val.length > ROOF_TEXT_MAX) return { refused: `${k} is ${val.length} characters, over the ${ROOF_TEXT_MAX}-character limit` };
   return { values };

@@ -35,6 +35,10 @@ export const WALK_GAME_MAX_ROLES = 64;
 export const WALK_ROLE_MAX_PEOPLE = 32;
 export const WALK_GAME_MAX_OBJECTIVES = 64;
 export const WALK_GAME_MAX_RULES = 128;
+/** Room for what is in the way and why it couldn't be read. */
+export const WALK_STOP_SAY_MAX_CHARS = 400;
+/** How many things in the way a stop names. `elementsMore` counts the others. */
+export const WALK_STOP_MAX_ELEMENTS = 16;
 export const WALK_GAME_MAX_BINDINGS = 128;
 /** The whole game as JSON. Bounds the fields a newer release added, which are kept unread. */
 export const WALK_GAME_MAX_CHARS = 200_000;
@@ -227,6 +231,47 @@ export interface WalkLock {
   readonly say?: string;
 }
 
+/**
+ * Something the design keeps people from doing, measured before anyone
+ * plays. Whoever tries it finds it, reads `say`, and can't do it. The end of
+ * a play lists every one, with what is in the way.
+ */
+export interface WalkStop {
+  readonly id: string;
+  readonly part: string;
+  /**
+   * What about the part can't be used. Absent: it can't be picked up, or
+   * stood where it should. Something light enough to carry stays where it is
+   * when `objectives` names one that brings it. When it names none, people
+   * can carry it off, and find out where they stand it.
+   */
+  readonly interaction?: string;
+  /** One sentence, with the measurements in it. */
+  readonly say: string;
+  /** What is in the way, by element id. */
+  readonly elementIds?: readonly string[];
+  /** How many more are in the way than `elementIds` names. */
+  readonly elementsMore?: number;
+  readonly needsMm?: number;
+  readonly hasMm?: number;
+  /**
+   * Objectives that can't be done because of it, once someone has found it.
+   * Those after them can't either. Another open objective that uses the same
+   * thing, and that no stop names, still can: they open it from the other
+   * side. Absent or empty: it stops everyone.
+   */
+  readonly objectives?: readonly string[];
+  /** False: nobody could measure it, and `say` says why. It stops no one, and counts neither as passed nor as failed. */
+  readonly checked?: boolean;
+}
+
+/** One of several ways to win: the game is won when everything on one of them is done. */
+export interface WalkWay {
+  readonly id: string;
+  readonly label: string;
+  readonly objectives: readonly string[];
+}
+
 /** When any of `when` happens and all of `if` hold, do each of `do` in order. */
 export interface WalkRule {
   readonly id: string;
@@ -259,8 +304,11 @@ export interface WalkGame {
   readonly items?: readonly WalkItem[];
   /** How much one person carries at once. Absent: one item, whatever it is. */
   readonly carries?: WalkCarries;
-  /** When all are done the game is won. */
+  /** When all are done the game is won, or all of one of `ways`. */
   readonly objectives?: readonly WalkGameObjective[];
+  /** The game is lost when each way has something on it that `stops` keep from being done, and nothing else is left to try. */
+  readonly ways?: readonly WalkWay[];
+  readonly stops?: readonly WalkStop[];
   readonly penalties?: readonly WalkGamePenalty[];
   readonly locks?: readonly WalkLock[];
   readonly hides?: readonly WalkHide[];
@@ -371,6 +419,12 @@ const walkGameShape: z.ZodType<WalkGame> = z.looseObject({
   objectives: z.array(walkGameObjectiveSchema).max(WALK_GAME_MAX_OBJECTIVES).readonly().optional(),
   penalties: z.array(z.looseObject({ id: name, label: walkLabelSchema, points, role: name.optional(), when: whens, if: conditions.optional() })).max(32).readonly().optional(),
   locks: z.array(z.looseObject({ part: name, interaction: walkUseSchema.optional(), if: conditions, say: z.string().trim().min(1).max(200).optional() })).max(32).readonly().optional(),
+  ways: z.array(z.looseObject({ id: name, label: walkLabelSchema, objectives: z.array(name).min(1).max(WALK_GAME_MAX_OBJECTIVES).readonly() })).max(8).readonly().optional(),
+  stops: z.array(z.looseObject({
+    id: name, part: name, interaction: walkUseSchema.optional(), say: z.string().trim().min(1).max(WALK_STOP_SAY_MAX_CHARS),
+    elementIds: z.array(elementId).max(WALK_STOP_MAX_ELEMENTS).readonly().optional(), elementsMore: z.number().int().min(1).optional(), needsMm: z.number().finite().min(0).max(1e6).optional(), hasMm: z.number().finite().min(0).max(1e6).optional(),
+    objectives: z.array(name).max(WALK_GAME_MAX_OBJECTIVES).readonly().optional(), checked: z.boolean().optional(),
+  })).max(64).readonly().optional(),
   hides: z.array(z.looseObject({ place: name, if: conditions.optional() })).max(32).readonly().optional(),
   rules: z.array(z.looseObject({
     id: name, when: whens, if: conditions.optional(), do: z.array(walkDoSchema).min(1).max(8).readonly(),
@@ -520,6 +574,13 @@ export function walkGameProblems(game: WalkGame): readonly WalkGameProblem[] {
   });
   (game.penalties ?? []).forEach((p, i) => uses("role", p.role, ["penalties", i, "role"]));
   (game.locks ?? []).forEach((l, i) => uses("part", l.part, ["locks", i, "part"]));
+  twice("ways", "id", (game.ways ?? []).map((w) => w.id));
+  twice("stops", "id", (game.stops ?? []).map((s) => s.id));
+  (game.ways ?? []).forEach((w, i) => w.objectives.forEach((o, n) => uses("objective", o, ["ways", i, "objectives", n])));
+  (game.stops ?? []).forEach((s, i) => {
+    uses("part", s.part, ["stops", i, "part"]);
+    (s.objectives ?? []).forEach((o, n) => uses("objective", o, ["stops", i, "objectives", n]));
+  });
   (game.hides ?? []).forEach((h, i) => uses("place", h.place, ["hides", i, "place"]));
 
   for (const { use, word, path } of wordsOf(game)) {

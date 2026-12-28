@@ -3,7 +3,7 @@ import { fieldProviderRegistry } from "../fields/providers";
 import { activePackSet } from "../packs/scope";
 import type { ScheduleDefinitionV2 } from "./definition";
 import { openScheduleWithFallback, type ScheduleModel, type ScheduleReads } from "./engine/session";
-import type { RowSet } from "./engine/types";
+import { ScheduleDefinitionError, type RowSet } from "./engine/types";
 
 /** A list schedule's rows and what they were read from. */
 export interface ScheduleRows {
@@ -35,4 +35,14 @@ export function scheduleRowsOf(model: ScheduleModel, def: ScheduleDefinitionV2, 
   const entry: Entry = { rows: session.rows(), ...(reads ? { reads } : {}), on };
   table.set(def, entry);
   return entry;
+}
+
+/** The kinds of record `def`'s rows and columns read. None for a typed table, and for a definition the engine refuses: that prints its problems. */
+export function scheduleReadKinds(model: ScheduleModel, def: ScheduleDefinitionV2, phase?: SchedulePhase): readonly string[] {
+  try {
+    return scheduleRowsOf(model, def, phase).reads?.kinds ?? [];
+  } catch (err) {
+    if (err instanceof ScheduleDefinitionError) return [];
+    throw err;
+  }
 }

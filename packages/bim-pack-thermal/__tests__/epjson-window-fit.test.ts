@@ -10,7 +10,7 @@
  * `openingFits` and a warning: no window is dropped silently.
  */
 import { asElementId, DEFAULT_SETTINGS, type BimElement, type ModelState, type Opening, type Space, type Vec2, type Vec3, type Wall } from "@permitzip/bim-kernel";
-import { compileModelToEpJson } from "../src";
+import { AnalyticalDesignDaySolver, compileModelToEpJson, HttpThermalSolver, thermalDesignDayBasis, validateEpJsonDocument, WasmThermalSolver } from "../src";
 import { fitSubSurfaceToBase } from "../src/epjson/fenestration-fit";
 
 const core = { version: 1, authoredRev: {} };
@@ -91,6 +91,32 @@ function areaOf(v: readonly Vec3[]): number {
 const zoneOf = (spaceId: string) => (name: string) => name.endsWith(`_${spaceId}`);
 
 describe("epJSON windows fit their base surface", () => {
+  it("traces a 6 mm door fragment to the original opening, wall and room before running a solver", async () => {
+    // The door ends at x = 4006 mm. Its ID cannot be recovered from the sanitized export name.
+    const model = twoRooms((s) => [{ ...win("entry@1", s, 3556, 900, 2100, 0), openingType: "door" }]);
+    const { compiled, rows } = written(model);
+    expect(rows.map(r => r.x)).toEqual([[3.106, 4], [4, 4.006]]);
+    const raw = validateEpJsonDocument(compiled.epJson);
+    expect(raw.errors).toEqual([expect.objectContaining({ code: "polygon_short_edge", path: expect.stringContaining("entry_1") })]);
+    expect(thermalDesignDayBasis(model, compiled).schemaErrors[0]).toContain("Opening entry@1");
+
+    const unexpected = jest.fn(async (): Promise<never> => { throw new Error("invalid geometry reached a solver"); });
+    for (const solver of [
+      new HttpThermalSolver({ endpoint: "https://example.invalid", fetchFn: unexpected }),
+      new WasmThermalSolver({ runtime: unexpected }),
+      new AnalyticalDesignDaySolver(),
+    ]) {
+      const result = await solver.solve({ model });
+      expect(result.status).toBe("failed");
+      expect(result.error).toContain("Opening entry@1");
+      expect(result.diagnostics).toEqual([expect.objectContaining({
+        code: "polygon_short_edge", severity: "error", elementIds: ["b", "w-s", "entry@1"],
+        message: expect.stringContaining("10 mm"),
+      })]);
+    }
+    expect(unexpected).not.toHaveBeenCalled();
+  });
+
   it("writes a window across the room line once per room, each part on the wall surface that holds it", () => {
     // 3 m wide, centred on x = 4 m: the Showcase's 219A / 219B window.
     const { compiled, rows } = written(twoRooms((s) => [win("win-line", s, 4000, 3000, 1500, 900)]));

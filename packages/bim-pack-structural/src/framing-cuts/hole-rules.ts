@@ -34,6 +34,8 @@ const ROW = z.strictObject({
   spacing_mm: finite.nonnegative().max(20000),
   /** An I-joist's flange, each edge: never cut. */
   flange_mm: finite.positive().max(150).optional(),
+  /** An I-joist's web thickness. With the flange depth it gives the joist's real outline, so a run in the recess beside the web is clear of it. */
+  web_mm: finite.positive().max(100).optional(),
   /** Where the whole hole must lie: shares of the depth from the bottom, and of the length from either end. */
   zone: z.strictObject({ depth_from: share.optional(), depth_to: share.optional(), span_from: share.optional(), span_to: share.optional() }).optional(),
   source: z.string().trim().min(1).max(160),
@@ -45,7 +47,7 @@ export const holeRulesSchema: z.ZodType<readonly HoleRule[]> = z.array(ROW).max(
 const CLASSES = [WALL_FRAMING_CLASS, FLOOR_FRAMING_CLASS, ROOF_FRAMING_CLASS];
 export const HOLE_RULES: JsonField<readonly HoleRule[]> = {
   key: "struct.framing_hole_rules", max: 2400, label: "Engineered wood hole rules", property: "HoleRules", schema: holeRulesSchema,
-  description: "Holes the maker allows in the engineered members of this framing, as JSON rows from its hole chart: members, shape, max_mm, max_length_mm, from_support_mm, spacing_mm, flange_mm, zone, source, revision.",
+  description: "Holes the maker allows in the engineered members of this framing, as JSON rows from its hole chart: members, shape, max_mm, max_length_mm, from_support_mm, spacing_mm, flange_mm, web_mm, zone, source, revision.",
 };
 export const holeRuleParameters = (): PackParameterSet["parameters"] => jsonParameters([HOLE_RULES], { classId: FLOOR_FRAMING_CLASS, group: "Holes in engineered wood", pset: "MutinyBIM_FramingHoles" }).map((p) => ({ ...p, classes: CLASSES }));
 
@@ -59,6 +61,26 @@ export function holeRuleValues(rules: readonly HoleRule[]): { readonly values: R
   if (rules.length === 0) { for (const p of holeRuleParameters()) values[p.key] = null; return { values }; }
   const refused = writeJson(HOLE_RULES, rules, values);
   return refused ? { refused } : { values };
+}
+
+/** Guest drawing values only, never an engineering rule or an editable parameter. */
+export const DRAWN_JOIST = "?";
+export const DRAWN_FLANGE = "struct.floor_drawn_flange_mm";
+export const DRAWN_WEB = "struct.floor_drawn_web_mm";
+
+export function drawnIJoistOutline(label: string, el: BimElement): ReturnType<typeof iJoistOutline> {
+  const cut = iJoistOutline(label, readHoleRules(el).rules);
+  if (cut || el.kind !== "component" || label !== DRAWN_JOIST) return cut;
+  const flange = ROW.shape.flange_mm.unwrap().safeParse(el.values?.[DRAWN_FLANGE]);
+  const web = ROW.shape.web_mm.unwrap().safeParse(el.values?.[DRAWN_WEB]);
+  return flange.success && web.success ? { flangeMm: flange.data, webMm: web.data } : null;
+}
+
+/** An I-joist's flange depth and web thickness, where the rows for that label state both. */
+export function iJoistOutline(label: string, rules: readonly HoleRule[]): { readonly flangeMm: number; readonly webMm: number } | null {
+  const mine = rules.filter((r) => r.members.includes(label));
+  const flangeMm = mine.find((r) => r.flange_mm !== undefined)?.flange_mm, webMm = mine.find((r) => r.web_mm !== undefined)?.web_mm;
+  return flangeMm === undefined || webMm === undefined ? null : { flangeMm, webMm };
 }
 
 export interface EngineeredMember {

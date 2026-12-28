@@ -1,4 +1,4 @@
-import { GuestViewUnavailable, makePlayCopy, updatePlayCopy, type ModelState, type PlayCopy, type PlayLeftOut } from "@permitzip/bim-kernel";
+import { elementsOfKind, GuestViewUnavailable, makePlayCopy, updatePlayCopy, walkLooks, type ModelState, type PlayCopy, type PlayLeftOut } from "@permitzip/bim-kernel";
 import type { GuestServerMessage } from "./protocol";
 
 /** How long the copy may be worked on before everyone else's messages get their turn. */
@@ -143,8 +143,17 @@ export class PlayCopies {
   }
 
   /** Whether the building guests have now is drawn from this mesh file. Never once the link is closed. */
-  async names(digest: string): Promise<boolean> {
-    try { return (await this.made()).meshFiles.has(digest); }
+  names(digest: string): Promise<boolean> {
+    return this.said((copy) => copy.meshFiles.has(digest));
+  }
+
+  /** Whether a walk of the building guests have now dresses somebody as this. Never once the link is closed. */
+  wears(typeId: string): Promise<boolean> {
+    return this.said(({ model }) => elementsOfKind(model.elements, "view").some(({ props }) => props && walkLooks(props).includes(typeId)));
+  }
+
+  private async said(of: (copy: PlayCopy) => boolean): Promise<boolean> {
+    try { return of(await this.made()); }
     catch (err) {
       if (err instanceof GuestsClosed || err instanceof GuestViewUnavailable) return false;
       throw err;

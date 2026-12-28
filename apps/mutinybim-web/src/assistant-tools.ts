@@ -64,7 +64,7 @@ import type { AssistantSessionRow, Db, ModelAccess, ModelRow, UserRow } from "./
 import { isLinkedAlias, linkedRefusal, type LinkedHosts } from "./linked-hosts";
 import { startToolCall } from "./loop-delay";
 import { callsIn, SessionWork } from "./session-work";
-import { isBearerExport, modelExportKind } from "./model-files";
+import { isBearerExport, laterIssues, modelExportKind } from "./model-files";
 import type { SaveModelExportInput, SavedModelExport } from "./model-file-store";
 import type { HostedScripts } from "./script-sandbox";
 import { placementScript, placementHelp, type PlacementHost } from "./ifc-placement-script";
@@ -119,6 +119,7 @@ export interface AssistantToolsOptions {
   /** Models on linked hosts (absent: none). */
   readonly linked?: LinkedHosts;
   /** Where a person's printed and issued sets go (absent: plain files under their folder, listed nowhere). */
+  readonly describeFiles?: import("./model-file-store").ModelFileStore["describe"];
   readonly setFiles?: (personId: string) => DrawingSetFilesFor;
   /** Stores 3D/BIM script exports in the model's Files list and returns their authenticated download links. */
   readonly saveExport?: (input: SaveModelExportInput) => Promise<SavedModelExport>;
@@ -1029,6 +1030,25 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       reviewScriptPlan: buildScriptApprovalPlan,
       includePrivateNotes,
       reads: { includePrivateNotes },
+      ...(!cli && options.describeFiles ? {
+        async issuedAgain(modelId: string) {
+          const canRead = async () => !parseBranchModelId(modelId) && !!await accessTo(modelId) && await db.assistantGrantExists(grant.grantId);
+          if (!options.describeFiles || !await canRead()) throw new Error(NOT_YOURS);
+          const files = (await db.files.of(modelId)).filter(file => file.kind === "issued_set" && file.model_id === modelId);
+          if (files.length > 500) throw new Error("Open Files to compare more than 500 issued sets.");
+          const history = laterIssues(files, await options.describeFiles(files));
+          if (!await canRead()) throw new Error(NOT_YOURS);
+          const rows = files.flatMap(file => {
+            const match = history.get(file.id);
+            return match ? match.later.map(next => ({
+              id: file.id, name: file.name, every: match.every, nextId: next.file.id,
+              nextName: next.file.name, issuedAt: next.file.created_at, sheets: [...next.sheets],
+            })) : [];
+          });
+          if (rows.length > 5000) throw new Error("Open Files to compare more than 5,000 reissue rows.");
+          return rows;
+        },
+      } : {}),
       ...(ifcSurfaces && !cli ? {
         linkedSurfaces: async (_extra: unknown, _project: string, modelId?: string, points?: readonly { xMm: number; yMm: number }[], pins?: readonly string[]) => {
           const branch = modelId && parseBranchModelId(modelId);

@@ -45,7 +45,7 @@ import {
   savedStagedRun,
   savedVentilation,
   synthesizeClimateZoneEpw,
-  validateEpJsonDocument,
+  validateCompiledEpJson,
   verifyEquipmentCutSheet,
   type AnnualRunPeriodOptions,
   type BuildingTerrain,
@@ -92,6 +92,8 @@ import { building, type PlanPoint } from "./kit-building";
 import { documents } from "./kit-documents";
 import type { ScriptAnalysisRequest, ScriptExportRequest } from "./output";
 import { onCompleteWorking, onWorking, onWorkingIfAny, sliceOf } from "./working";
+import { compareMeasured, type CompareMeasuredSpec } from "./kit-measured-energy";
+import type { MeasuredEnergyComparison } from "@permitzip/bim-pack-thermal";
 
 export type {
   CompiledRoomCapacitance,
@@ -213,7 +215,8 @@ export interface CompileEpJsonSpec {
   /**
    * Units to run the way their controls do, by mark or id, with `hvacMode: "auto"`: whole compressor stages in one-minute
    * steps, at each stage's airflow, from `unitOperatingModel` and the published tables. A unit with a control setting
-   * missing is refused, and the message names it. Design-day runs only.
+   * missing is refused, and the message names it. A stage airflow up to 3% outside its table is held at the table's edge and
+   * said so; farther out is refused. Design-day runs only.
    */
   readonly stagedUnits?: StagedUnitRunOptions;
   /**
@@ -408,7 +411,8 @@ export interface RunEnergyPlusSpec {
    * Units to run the way their controls do, by mark or id, with `hvacMode: "auto"`: whole compressor stages, minimum run and
    * off times, free cooling first, and subcooling or hot gas reheat called by the room's humidity. `summary.stagedUnits` has
    * the hours in each mode, starts per hour, room temperatures and humidity, unmet hours, outdoor air against the need, and
-   * the hours a table was held at its edge. With `writeback`, `stagedRunResult` reads them from the model. Design-day runs only.
+   * the hours a table was held at its edge. A room's values are over the whole day; its `occupied` has the same over the
+   * hours the unit's own operating schedule runs it. With `writeback`, `stagedRunResult` reads them from the model. Design-day runs only.
    */
   readonly stagedUnits?: StagedUnitRunOptions;
   /**
@@ -732,7 +736,7 @@ export const thermal = {
         ...(opts.roomCapacitance !== undefined ? { roomCapacitance: opts.roomCapacitance } : {}),
       };
       const compiled = compileOrRefuse("thermal.compileEpJson", model, compileOpts);
-      const validation = validateEpJsonDocument(compiled.epJson);
+      const validation = validateCompiledEpJson(compiled);
 
       const maxAssemblies = Math.max(
         1,
@@ -1010,7 +1014,9 @@ export const thermal = {
 
   /**
    * The saved result of a staged EnergyPlus run of a unit, by design day and
-   * hour. `runEnergyPlus({ stagedUnits, writeback: true })` saves it.
+   * hour. `runEnergyPlus({ stagedUnits, writeback: true })` saves it. A room's
+   * values are over the whole day, and those that start with `occupied_` over
+   * the hours the unit's own operating schedule runs it.
    */
   stagedRunResult(ctx: ScriptContext, unit: string | { readonly id: string }): SavedStagedRun {
     return onCompleteWorking(ctx, "thermal.stagedRunResult", (model): SavedStagedRun => {
@@ -1114,6 +1120,21 @@ export const thermal = {
     return onWorking(ctx, "thermal.compareScenarios", (model) =>
       compareScenarios(model, scenarios, opts),
     );
+  },
+
+  /**
+   * Measured energy against predicted, month by month and per fuel (#2297). `predicted` is a named run's monthly
+   * results per fuel (its weather file and year stated), or `"model_estimate"` for the model's analytical annual
+   * estimate (reads the whole model). Each `measured` series is a meter (a label, or `{ element }` for a meter in the
+   * model), a fuel, a unit (kWh, MWh, MJ, GJ, therm, kBtu, MMBtu) and `"YYYY-MM"` readings of one calendar year, each
+   * with a source (a bill page, or an export file and its sha384 digest). Gives each month's predicted, measured,
+   * difference and percent in kWh, the totals of the months compared, `skippedMonths` with the reason for each (a
+   * missing month is never zero), `withheld` fuels (no prediction, or a meter that measures something other than the
+   * prediction covers) and `weatherMismatch` when a typical-year or other-year run is compared with the measured year.
+   * Nothing is adjusted for weather and nothing is written.
+   */
+  compareMeasured(ctx: ScriptContext, spec: CompareMeasuredSpec): MeasuredEnergyComparison {
+    return compareMeasured(ctx, spec);
   },
 
   /**

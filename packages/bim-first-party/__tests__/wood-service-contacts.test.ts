@@ -201,6 +201,14 @@ describe("in the model", () => {
     expect(picked.contacts[0]).toMatchObject({ class: "prohibited_cut", why: expect.stringMatching(/another hole/) });
     expect(picked.dependsOn).toContain(ids.a2);
     expect(picked.options.every((o) => o.serviceId === ids.a1)).toBe(true);
+    // A linked run arrives as a measured service, never as a model element.
+    const elements = { ...m.elements };
+    const external = elements[ids.a1!];
+    if (external?.kind !== "run_segment") throw new Error("Missing pipe");
+    delete elements[external.id];
+    const linked = contacts({ ...m, elements }, [ids.ijoist!], { services: [external] });
+    expect(linked.contacts).toEqual(picked.contacts);
+    expect(linked.dependsOn).toContain(ids.a2);
     // Either one alone: each still sees the other's hole.
     const other = contacts(m, [ids.ijoist!], { services: [m.elements[ids.a2!] as never] });
     expect(other.contacts).toEqual(full.contacts.filter((c) => c.serviceId === ids.a2));

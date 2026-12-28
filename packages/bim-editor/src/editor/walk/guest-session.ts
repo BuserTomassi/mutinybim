@@ -1,10 +1,12 @@
 import { elementsOfKind, meshFileBodies, PLAY_MODEL_ID, playDisplayContext, siteOf, viewCropBox3d, type Actor, type ModelState, type ViewElement } from '@permitzip/bim-kernel'
 import type { ModelViewer3D } from '@permitzip/bim-viewer-3d'
+import type { EditorWalkPeoplePort } from '@permitzip/bim-editor-host'
 import { GuestClient } from '@permitzip/bim-sync/guest-client'
 import { loadAddOns } from '../../contracts/building-model/add-ons'
 import { initPartGeometry } from '../../contracts/bim/part-geometry'
 import { place3dView } from './show-view-3d'
 import { GuestShapes, type GuestMeshFile } from './guest-shapes'
+import { WalkPeople } from './walk-people'
 import { WalkLine } from './walk-line'
 
 /** How long a dropped guest tries to come back. The server keeps their place about as long. */
@@ -37,8 +39,10 @@ export interface GuestLine {
   readonly protocols: readonly string[]
   /** The host's own code for "you are out": coming back won't work. */
   readonly closedCode: number
-  /** Fetches an imported object's exact shape. Without it, such objects aren't drawn. */
+  /** Fetches an imported object's exact shape, or a part's detailed look. Without it, the first isn't drawn and the second is plain. */
   readonly meshFile?: GuestMeshFile
+  /** The people the host offers to whoever walks. Without it, whoever chose nobody is drawn plain. */
+  readonly walkPeople?: EditorWalkPeoplePort
 }
 
 /**
@@ -49,6 +53,7 @@ export class GuestSession {
   readonly walks = new WalkLine({ viewer: () => this.state.viewer, line: () => (this.state.online ? this.client : null), me: () => this.state.me.id, guest: true })
   private readonly client: GuestClient
   private readonly shapes: GuestShapes | null
+  private readonly people: WalkPeople | undefined
   private socket: WebSocket | null = null
   private state: GuestState = { me: { id: 'guest', kind: 'human', name: 'Guest' }, viewer: null, model: null, view: null, views: [], ready: false, online: false, arrived: 0, problem: null, endsAt: null }
   private readonly listeners = new Set<() => void>()
@@ -66,6 +71,7 @@ export class GuestSession {
 
   constructor(private readonly container: HTMLElement, private readonly line: GuestLine, private readonly out: (why: string) => void) {
     this.shapes = line.meshFile ? new GuestShapes(line.meshFile, () => this.redraw()) : null
+    this.people = line.walkPeople && new WalkPeople(line.walkPeople)
     this.client = new GuestClient((text) => {
       if (this.socket?.readyState !== WebSocket.OPEN) return false
       this.socket.send(text)
@@ -116,10 +122,14 @@ export class GuestSession {
         workerUrl: '/api/building-model/fragments-worker',
         // Only the pictures a character's own file brings. The project's stay in the project.
         pictures: async ({ fileId }) => {
-          const picture = meshFileBodies.picture(PLAY_MODEL_ID, fileId)
+          const picture = meshFileBodies.picture(PLAY_MODEL_ID, fileId) ?? this.people?.picture(fileId)
           if (!picture) throw new Error('a guest has no such picture')
           return picture
         },
+        walkPeople: this.people,
+        // Nobody asked them whether to go to an address in this building, so their page goes to none. They are only told
+        // the digest of a file the model has.
+        visualFiles: { keptOnly: true, has: () => true, read: (digest) => this.shapes?.look(digest) ?? Promise.resolve(null) },
       })
       viewer.setPaused(true)
       this.change({ viewer })
@@ -242,6 +252,7 @@ export class GuestSession {
     clearTimeout(this.timer)
     this.client.dispose()
     this.shapes?.dispose()
+    this.people?.dispose()
     this.walks.dropped()
     this.socket?.close()
     this.socket = null

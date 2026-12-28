@@ -25,7 +25,13 @@ export const WALL_FRAMING_BODY: ClassSolidsRow = {
   solids(el, ctx) {
     const read = wallFramingOf(ctx.elements, el);
     if (!read || read.saved || read.duplicateOf) return [];
-    return read.members.map((m): ClassSolidPart => ({
+    return read.members.map((m): ClassSolidPart => m.slope ? {
+      shape: { form: "prisms", category: "structure", role: "architecture", blocks: [m.dropMm !== undefined
+        ? { outline: m.outline, z0: ctx.floorMm + m.slope.z - m.dropMm, z1: ctx.floorMm + m.slope.z, tilt0: { at: m.slope.at, rise: m.slope.rise }, tilt1: { at: m.slope.at, rise: m.slope.rise } }
+        : { outline: m.outline, z0: ctx.floorMm + m.zBottom, z1: ctx.floorMm + m.slope.z, tilt1: { at: m.slope.at, rise: m.slope.rise } }] },
+      materialId: STRUCTURAL_MATERIAL.framingLumber,
+      resolvedSection: true,
+    } : ({
       shape: { form: "prism", category: "structure", role: "architecture", outline: m.outline, z0: ctx.floorMm + m.zBottom, z1: ctx.floorMm + m.zTop },
       materialId: STRUCTURAL_MATERIAL.framingLumber,
       resolvedSection: true,

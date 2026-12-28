@@ -578,6 +578,11 @@ function dedupe(points: readonly Vec2[]): Vec2[] {
   return out;
 }
 
+/** Keep the point seat in all three axes. Rounding centres to 0.1 mm can shift a face
+ * across a whole-millimetre rounding boundary. Remove only frame arithmetic noise. */
+export const seatCoordinate = (v: number): number => Math.round(v * 1e6) / 1e6 + 0;
+export const seatPosition = ({ x, y }: Vec2): Vec2 => ({ x: seatCoordinate(x), y: seatCoordinate(y) });
+
 /** Round a plan point to 0.1 mm, as kernel commands do (never `-0`). */
 export function roundPlan(p: Vec2): Vec2 {
   return { x: Math.round(p.x * 10) / 10 + 0, y: Math.round(p.y * 10) / 10 + 0 };

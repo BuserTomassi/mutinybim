@@ -7,9 +7,10 @@ import { avery, settle } from "./support/b8-branch-host";
 
 const childId = "showcase-slider-shuttle";
 
+/** An edit from an up-to-date app. */
 async function send(host: InMemoryBranchHost, command: Command, idempotencyKey: string) {
   const { revision } = await host.main.store.head();
-  return host.main.sequencer.submit({ actor: avery, command, idempotencyKey, baseRevision: revision });
+  return host.main.sequencer.submit({ actor: avery, command, idempotencyKey, baseRevision: revision }, { writerReads: () => true });
 }
 
 // Reopen a new host from serialized history so undo has to find the original

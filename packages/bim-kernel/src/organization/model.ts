@@ -1,4 +1,5 @@
 import { GLOBAL_LEVEL, partitionMembers } from "../partition";
+import { readingKinds } from "../elements/reads";
 import { elementReader, slotReaderOf } from "../store";
 import type { BimElement, ElementId, ModelState, Partition, Vec2, ViewElement } from "../types";
 import type { DisciplineDef } from "../disciplines/types";
@@ -248,6 +249,63 @@ export interface TextStyleEntry {
   readonly order: number;
 }
 
+/** Peers that store `graphic_style` / `graphic_style_set` organization entries and `ViewProps.graphicStyleSetId`. */
+export const GRAPHIC_STYLES_FEATURE = "drafting:graphic_styles";
+
+/** How a style fills a cut shape. Absent on a style: inherit (leave the drawing as it already is), which is not the same as `transparent`. */
+export const GRAPHIC_FILL_MODES = ["transparent", "opaque", "hatch", "solid"] as const;
+export type GraphicFillMode = (typeof GRAPHIC_FILL_MODES)[number];
+
+/**
+ * One reusable graphical appearance. Every field is optional: an absent field means "do not say", so the drawing
+ * keeps whatever it would have drawn without this style. `transparent` and `opaque` are explicit choices.
+ * Trade-neutral: nothing here names a trade, a material or a drawing role.
+ */
+export interface GraphicStyleEntry {
+  readonly type: "graphic_style";
+  readonly name: string;
+  readonly fill?: GraphicFillMode;
+  /** Hatch pattern id (the drafting hatch list) when `fill` is `hatch`. */
+  readonly hatch?: string;
+  readonly hatchSpacingMm?: number;
+  readonly tone?: "ink" | "halftone" | "screened";
+  /** 0 (black) to 1 (white) grey for `solid`. */
+  readonly grey?: number;
+  /** Pen names from the drawing pens (thin, medium, wide, heavy). */
+  readonly cutPen?: string;
+  readonly projectionPen?: string;
+  readonly linePattern?: string;
+  readonly order?: number;
+}
+
+/** What a binding matches. Element identity only: a binding with neither list never matches. */
+export interface GraphicStyleMatch {
+  /** Exact element `classId` values (`el.classId`). */
+  readonly classIds?: readonly string[];
+  /** Exact element `category` values (`el.category`, for elements that carry one). */
+  readonly elementCategories?: readonly string[];
+}
+
+export interface GraphicStyleBinding {
+  readonly match: GraphicStyleMatch;
+  /** Organization id of a `graphic_style` entry. */
+  readonly styleId: string;
+}
+
+/**
+ * An immutable, versioned list of bindings. A view opts in by naming one set's id (`ViewProps.graphicStyleSetId`).
+ * Editing means writing a new set (higher `version`, `supersedes` the old id); views keep drawing with the id they name.
+ */
+export interface GraphicStyleSetEntry {
+  readonly type: "graphic_style_set";
+  readonly name: string;
+  readonly version: number;
+  readonly supersedes?: string;
+  /** First matching binding wins. */
+  readonly bindings: readonly GraphicStyleBinding[];
+  readonly order?: number;
+}
+
 /**
  * Model setup (round 8): an add-on this model uses or has switched off,
  * beyond `ModelSettings.packs`. One record per add-on id, so a switch, its
@@ -326,6 +384,8 @@ export type OrganizationEntry =
   | OrganizationSettingsEntry
   | TagStyleEntry
   | TextStyleEntry
+  | GraphicStyleEntry
+  | GraphicStyleSetEntry
   | AddonSetupEntry
   | DisciplineSetupEntry
   | ProjectParameterEntry
@@ -444,6 +504,9 @@ export interface Organization {
   readonly tagStyleById: ReadonlyMap<string, Resolved<TagStyleEntry>>;
   readonly textStyles: readonly Resolved<TextStyleEntry>[];
   readonly textStyleById: ReadonlyMap<string, Resolved<TextStyleEntry>>;
+  /** Stored graphic styles and style sets (none unless a peer wrote them). Read by `drawing/graphic-style.ts`. */
+  readonly graphicStyleById: ReadonlyMap<string, Resolved<GraphicStyleEntry>>;
+  readonly graphicStyleSetById: ReadonlyMap<string, Resolved<GraphicStyleSetEntry>>;
   /** Active group and phase, falling back to the defaults if theirs was removed. */
   readonly activeGroupId: string;
   readonly activePhaseId: string;
@@ -507,7 +570,7 @@ function merge<E extends OrganizationEntry>(defaults: ReadonlyArray<{ id: string
 }
 
 function order(entry: OrganizationEntry): number {
-  return "order" in entry ? entry.order : 0;
+  return ("order" in entry ? entry.order : undefined) ?? 0;
 }
 
 /**
@@ -516,10 +579,14 @@ function order(entry: OrganizationEntry): number {
  * element record.
  */
 export function organizationOf(model: Pick<ModelState, "elements" | "connections">): Organization {
-  const cached = cache.get(model.elements);
+  const known = cache.get(model.elements);
+  if (known) return known;
+  // Asked of a view that notes what is read: it notes the kind, and the model's own answer serves.
+  const elements = readingKinds(model.elements, ["organization"]);
+  const cached = cache.get(elements);
   if (cached) return cached;
   const stored = new Map<string, OrganizationElementRecord>();
-  for (const el of partitionMembers(model, (p) => p.zone === ORGANIZATION_ZONE)) {
+  for (const el of partitionMembers({ elements, connections: model.connections }, (p) => p.zone === ORGANIZATION_ZONE)) {
     if (el.kind === "organization") stored.set(el.id, el);
   }
   const groups = merge(DEFAULT_GROUPS, stored, "group");
@@ -542,6 +609,8 @@ export function organizationOf(model: Pick<ModelState, "elements" | "connections
     tagStyleById: new Map(tagStyles.map((s) => [s.id, s])),
     textStyles,
     textStyleById: new Map(textStyles.map((s) => [s.id, s])),
+    graphicStyleById: new Map(merge<GraphicStyleEntry>([], stored, "graphic_style").map((s) => [s.id, s])),
+    graphicStyleSetById: new Map(merge<GraphicStyleSetEntry>([], stored, "graphic_style_set").map((s) => [s.id, s])),
     activeGroupId: groupById.has(settings.activeGroupId) ? settings.activeGroupId : DEFAULT_GROUP_ID,
     activePhaseId: phaseIndex.has(settings.activePhaseId) ? settings.activePhaseId : (phases[phases.length - 1]?.id ?? DEFAULT_PHASE_ID),
     typicalCap: settings.typicalCap ?? DEFAULT_TYPICAL_CAP,

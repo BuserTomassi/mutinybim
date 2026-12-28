@@ -93,6 +93,9 @@ export interface WoodSlopedMemberResult {
   readonly collarPullLb: number | null;
   /** Down and up at each wall, and sideways where the wall holds the member. */
   readonly walls: readonly { readonly side: "a" | "b"; readonly downLb: number; readonly upLb: number; readonly sidewaysLb: number }[];
+  readonly checks: readonly Check[];
+  /** What is not worked out, in words. */
+  readonly open: readonly string[];
 }
 
 const cased = (loads: ReadonlyMap<LoadCase, readonly FrameLoad[]>, solve: (sets: readonly (readonly FrameLoad[])[]) => readonly FrameResponse[]): ReadonlyMap<LoadCase, FrameResponse> => {
@@ -240,7 +243,7 @@ export function woodSlopedMember(i: WoodSlopedMemberParsed): Worked<WoodSlopedMe
       ...walls.flatMap((w) => [v(`wall_${w.side}_down_lb`, `Down on wall ${w.side.toUpperCase()}, each`, Math.round(w.downLb), "lbf"), v(`wall_${w.side}_up_lb`, `Up at wall ${w.side.toUpperCase()}, each`, Math.round(w.upLb), "lbf")]),
       ...members.filter((m) => m.id !== "tie").map((m) => v(`${m.id}_push_lb`, `${m.label}: push along it`, Math.round(m.compressionLb), "lbf")),
     ],
-    detail: { members, tie: tieForce, collarPullLb: collarPull, walls },
+    detail: { members, tie: tieForce, collarPullLb: collarPull, walls, checks, open },
   };
 }
 

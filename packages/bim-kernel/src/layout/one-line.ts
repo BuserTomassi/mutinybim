@@ -60,11 +60,14 @@ export interface OneLineTextLine {
 /** What a label says: the equipment's own text block, its feed's device, or its line's tag. */
 export type OneLineTextRole = "equipment" | "device" | "conductor" | "note" | "mark";
 
+/** A closed shape's fill: `solid` grey, `black`, or `mask` (paper, which hides what is drawn under it). */
+export type DiagramFill = "solid" | "black" | "mask";
+
 export type OneLineItem =
   | { readonly shape: "component"; readonly symbolId: string; readonly at: Vec2; readonly widthMm: number; readonly heightMm: number; readonly nodeId: string; readonly rotationDeg?: number; readonly dashed?: boolean }
   | { readonly shape: "line"; readonly points: readonly [Vec2, Vec2]; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean }
-  | { readonly shape: "polyline"; readonly points: readonly Vec2[]; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean; readonly closed?: boolean; readonly endDot?: boolean; readonly fill?: "solid" | "mask" }
-  | { readonly shape: "circle"; readonly center: Vec2; readonly radiusMm: number; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean; readonly fill?: "solid" | "mask" }
+  | { readonly shape: "polyline"; readonly points: readonly Vec2[]; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean; readonly closed?: boolean; readonly endDot?: boolean; readonly fill?: DiagramFill }
+  | { readonly shape: "circle"; readonly center: Vec2; readonly radiusMm: number; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean; readonly fill?: DiagramFill }
   | { readonly shape: "arc"; readonly center: Vec2; readonly radiusMm: number; readonly startDeg: number; readonly sweepDeg: number; readonly weight: Pen; readonly nodeId: string; readonly dashed?: boolean }
   | {
       readonly shape: "text";

@@ -62,7 +62,7 @@ const S522_SUPPORT_WARNINGS = ["EN-J1", "EN-J2"].map(
 
 /** S-602's conceptual steel states no catalogue section, on purpose. */
 const S602_WEIGHT_WARNINGS = [
-  ...["SG-1", "SG-2", "SB-1", "SB-2"].map((mark) => `${mark}'s section "${mark}" isn't in the catalogue, so its own weight isn't counted`),
+  ...["SG-1", "SG-2", "SB-1", "SB-2", "SB-3", "GT-1"].map((mark) => `${mark}'s section "${mark}" isn't in the catalogue, so its own weight isn't counted`),
   ...["SC-1", "SC-2", "SC-3", "SC-4"].map((mark) => `${mark}'s section "" isn't in the catalogue, so its own weight isn't counted`),
 ];
 
@@ -90,8 +90,12 @@ const S605_LIVE_WARNINGS = ["D-2 has no use, so it carries no live load"];
 /** G-962's plain 8 x 18 in. beam B-1 (showcase-finding-trace.ts): a hard clash with the duct, no catalogue section. */
 export const G962_WEIGHT_WARNINGS: readonly string[] = ["B-1's section \"Beam\" isn't in the catalogue, so its own weight isn't counted"];
 
+/** G-465's plain 8 x 18 in. beam B-1 over a round duct (showcase-round-clearance.ts), no catalogue section. */
+export const G464_WEIGHT_WARNINGS: readonly string[] = ["B-1's section \"Beam\" isn't in the catalogue, so its own weight isn't counted"];
+
 export const SHOWCASE_LOAD_PATH_WARNINGS: readonly string[] = [
   ...S602_WEIGHT_WARNINGS, ...S601_WEIGHT_WARNINGS, ...S506_WEIGHT_WARNINGS, ...S510_WEIGHT_WARNINGS, ...S508_WEIGHT_WARNINGS, ...S535_WEIGHT_WARNINGS,
   ...S520_WEIGHT_WARNINGS, ...S522_WEIGHT_WARNINGS, ...S522_SUPPORT_WARNINGS, ...S529_WEIGHT_WARNINGS, ...S532_WEIGHT_WARNINGS,
   ...A203_WEIGHT_WARNINGS, ...A204_WEIGHT_WARNINGS, ...A1120_WEIGHT_WARNINGS, ...S605_LIVE_WARNINGS, ...S629_WEIGHT_WARNINGS, ...G962_WEIGHT_WARNINGS,
+  ...G464_WEIGHT_WARNINGS,
 ].sort();

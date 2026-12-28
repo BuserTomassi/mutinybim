@@ -184,6 +184,12 @@ export interface EditorIfcExportPort {
 export interface EditorIfcImportPort {
   state(input: { readonly projectId: string; readonly referenceId: string }, options: EditorRequestOptions): Promise<EditorDataAnswer>
   start(input: { readonly projectId: string; readonly referenceId: string; readonly body: unknown }): Promise<EditorDataAnswer>
+  /**
+   * What `start` would convert now and what would stay linked, without making a branch. Body in: `{ agreementVersion }`.
+   * Answers as `start` does; `progress` and `stop` take its run, which ends with a report and no `branchId`.
+   * Absent: this host can't preview, and the editor doesn't offer it.
+   */
+  preview?(input: { readonly projectId: string; readonly referenceId: string; readonly body: unknown }): Promise<EditorDataAnswer>
   progress(input: { readonly projectId: string; readonly referenceId: string; readonly runId: string; readonly jobId: string }): Promise<EditorDataAnswer>
   /** Body: `{ ok }`. */
   stop(input: { readonly projectId: string; readonly referenceId: string; readonly runId: string }): Promise<EditorDataAnswer>
@@ -419,6 +425,19 @@ export interface EditorReferencesPort {
    * by one say their file isn't loaded.
    */
   meshFile?(input: { readonly digest: string }, options?: EditorRequestOptions): Promise<EditorFileAnswer>
+  /** Absent: this host offers nobody, and whoever chose no avatar walks as the plain person. */
+  readonly walkPeople?: EditorWalkPeoplePort
+}
+
+/** The people a host offers to whoever walks (`FigureList.everyday`). Nothing is asked before a walk begins. */
+export interface EditorWalkPeoplePort {
+  /**
+   * Without an id: who there are, `{ everyday: [id], figures: [{ id, name }] }`, where whoever chose nobody is one of
+   * `everyday`. With one: `{ definition }`, that person's part type, or null when they aren't offered.
+   */
+  read(input: { readonly id?: string }, options: EditorRequestOptions): Promise<EditorDataAnswer>
+  /** The file that person is drawn from. The editor checks it against the digest their part type names. */
+  file(input: { readonly id: string }, options: EditorRequestOptions): Promise<EditorFileAnswer>
 }
 
 /** One person's memory of each view on a project: where they left each 3D view, and whether each view opens on the live model or its printed drawing. */

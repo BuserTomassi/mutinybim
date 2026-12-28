@@ -40,14 +40,14 @@ function run(ctx: RuleContext, el: BimElement): void {
     const state = woodDesignState(ctx.model.elements, r, units);
     const opening = r.openingId ? ctx.model.elements[r.openingId] : undefined;
     const mark = opening && "mark" in opening && typeof opening.mark === "string" && opening.mark ? opening.mark : r.openingId ?? "";
-    const what = r.member === "header" ? `The ${mark} header design` : r.member === "floor_member" || r.member === "roof_member" || r.member === "path_member" ? `The ${r.memberKey ?? "member"} design` : "The stud design";
-    const keyed = r.member === "floor_member" || r.member === "roof_member" || r.member === "path_member";
+    const what = r.member === "header" ? `The ${mark} header design` : r.member === "floor_member" || r.member === "roof_member" || r.member === "path_member" || r.member === "sloped_member" ? `The ${r.memberKey ?? "member"} design` : "The stud design";
+    const keyed = r.member === "floor_member" || r.member === "roof_member" || r.member === "path_member" || r.member === "sloped_member";
     // A floor or roof set holds many member designs: each finding names its own design record.
     const ids = [el.id, ...(r.openingId && ctx.model.elements[r.openingId] ? [r.openingId] : []), ...(keyed && ctx.model.elements[r.id] ? [r.id] : [])];
     // A design that fails is an error; one that no longer matches the framing, or is not applied, is a warning.
     // One record can be stale and fail at once: the subject names the record and the condition, so each is its own finding.
     const emit = (condition: string, severity: "error" | "warning", message: string, hint: string) => ctx.emit({ rule: WOOD_DESIGN_REVIEW_RULE_ID, severity, elementIds: ids, subject: `${r.id}:${condition}`, at, message: message.slice(0, 160), fix: { tool: "bim_run_script", hint } });
-    if (state.stale) emit("stale", "warning", `${what} is stale: ${state.reasons.join(" ")}`, r.member === "path_member" ? "Design again with structural.designPathMember and save it" : r.member === "floor_member" ? "Design again with structural.designFloorMember and save it" : r.member === "roof_member" ? "Design again with structural.designRoofMember and save it" : "Design again with structural.designWallHeader or structural.designWallStud and save it");
+    if (state.stale) emit("stale", "warning", `${what} is stale: ${state.reasons.join(" ")}`, r.member === "path_member" ? "Design again with structural.designPathMember and save it" : r.member === "floor_member" ? "Design again with structural.designFloorMember and save it" : r.member === "roof_member" ? "Design again with structural.designRoofMember and save it" : r.member === "sloped_member" ? "Design again with structural.designSlopedMember and save it" : "Design again with structural.designWallHeader or structural.designWallStud and save it");
     // Its values still are the record's, but the record is open to question. What makes the design stale is said above.
     for (const { set } of copiedValuesIn(r.input)) {
       const issue = memberValuesIssue(ctx.model.elements, set);

@@ -384,3 +384,18 @@ it("restores the ordinary use prompt without another key press when history beco
     expect(use).toHaveBeenCalledTimes(1);
   } finally { controller.dispose(); }
 });
+
+it("says when E is offered for something, so flight leaves it the key", () => {
+  const offers: boolean[] = [];
+  const use = new WalkUse(new THREE.Scene(), camera, document.createElement("canvas"), () => true, (_, usable) => offers.push(usable));
+  try {
+    expect(use.offersUse()).toBe(false);
+    use.setTargets([fixture]);
+    use.step(.1);
+    expect(use.offersUse()).toBe(true);
+    use.setTargets([]);
+    use.step(.1);
+    expect(use.offersUse()).toBe(false);
+    expect(offers).toEqual([true, false]);
+  } finally { use.dispose(); }
+});

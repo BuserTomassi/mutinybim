@@ -146,7 +146,7 @@ function fit(elements: Elements, levelId: string, outline: readonly Vec2[], valu
       return acrossZones ? "For sloping rafters choose one slope zone by its facetIndex." : "Both rafter undersides must share one plane parallel to the roof facet.";
     if (block.z1 - block.z0 > beam.z1 - beam.z0 + EPS) return "Reduce the insulation thickness to fit the rafter depth.";
   }
-  if (top.some(pt => pt.z > tiltedZ(level.elevationMm + roof.baseOffsetMm, { at: face.low, rise: face.rise }, pt) + EPS))
+  if (top.some(pt => pt.z > tiltedZ(level.elevationMm + roof.baseOffsetMm + (acrossZones ? 0 : ("aboveMm" in face && face.aboveMm) || 0), { at: face.low, rise: face.rise }, pt) + EPS))
     return acrossZones ? "Keep a level bay below the lowest roof elevation or choose one slope zone by its facetIndex." : "The insulation reaches into the roof. Check the thickness and rafter elevations.";
 
   // Check other framing at commit time too, including a beam added since preview.
