@@ -211,6 +211,27 @@ function nativeSizingTable(csv: string, title: typeof COOLING | typeof HEATING, 
   return { rows, problems };
 }
 
+/** A version from one run and a success line from another cannot establish a sizing result. */
+function singleSuccessfulBuild(log: string): string | undefined {
+  let build: string | undefined;
+  let completed = false;
+  for (const [raw] of log.matchAll(/[^\r\n]+/g)) {
+    const line = raw.trim();
+    if (/^Program Version,/i.test(line)) {
+      if (build) return undefined;
+      build = /^Program Version,EnergyPlus,\s*Version\s+([^,\s]+),/.exec(line)?.[1];
+      if (!build) return undefined;
+    }
+    if (/^\*\*\s*(?:Severe|Fatal)\s*\*\*/i.test(line) || /\b[1-9]\d*\s+Severe Errors?\b/i.test(line)) return undefined;
+    const summary = line.replace(/^\*+\s*/, "");
+    if (/^EnergyPlus (?:Completed|Terminated)\b/i.test(summary)) {
+      if (!build || completed || !/^EnergyPlus Completed Successfully--\s*\d+ Warning;\s*0 Severe Errors;/i.test(summary)) return undefined;
+      completed = true;
+    }
+  }
+  return completed ? build : undefined;
+}
+
 /** Bind whole native sizing tables to the compiled zones, never substituting a zero or guessed component. */
 export function nativeDesignDayReceipt(basis: ThermalDesignDayBasis, output: NativeDesignDayOutput): NativeDesignDayReceipt {
   const header = { schema: "native-design-day-receipt/1" as const, basis };
@@ -219,11 +240,10 @@ export function nativeDesignDayReceipt(basis: ThermalDesignDayBasis, output: Nat
   if (output.inputDigest !== basis.epJsonDigest || output.runMode !== "design_day") {
     return missing(["The worker did not report this exact epJSON input and design-day mode."]);
   }
-  const build = /^Program Version,EnergyPlus,\s*Version\s+([^,\s]+),/m.exec(output.errText ?? "")?.[1];
+  const build = singleSuccessfulBuild(output.errText ?? "");
   const majorMinor = build?.split(".").slice(0, 2).join(".");
-  const completed = /EnergyPlus Completed Successfully--\s*\d+ Warning;\s*0 Severe Errors;/i.test(output.errText ?? "");
-  if (!build || majorMinor !== basis.epJsonVersion || !output.engineVersion || build.split("-")[0] !== output.engineVersion || !completed) {
-    return missing(["The exact EnergyPlus build or successful completion without severe errors was not confirmed."]);
+  if (!build || majorMinor !== basis.epJsonVersion || !output.engineVersion || build.split("-")[0] !== output.engineVersion) {
+    return missing(["Supply the log from one successful EnergyPlus run with the expected build and no severe errors."]);
   }
   if (!output.tabularCsv) return missing(["The worker did not return native EnergyPlus sizing tables."]);
   const known = new Set(basis.expectedZones.map((z) => z.zoneName.toUpperCase()));

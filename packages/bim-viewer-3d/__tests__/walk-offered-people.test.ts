@@ -30,6 +30,7 @@ function people() {
     choices: () => (everyday ? Object.keys(crew).map((id) => ({ id, name: id })) : []),
     has: (id) => (everyday ? id in crew : null),
     figure: (id) => { asked.add(id); return here.has(id) ? Object.entries(crew).find(([name]) => name === id)?.[1] ?? null : null; },
+    hands: (id) => (id === "people.ann" ? { hand: "#c48d76", sleeve: "#0c3c73", finish: "skin" } : id === "people.ben" ? { hand: "#905e46", finish: "skin" } : null),
     awaits: (id) => id in crew && !here.has(id),
     filesOf: () => null,
     onChange: () => () => undefined,
@@ -40,7 +41,7 @@ function people() {
   };
   const avatars = new WalkAvatars(host);
   avatars.who("avery");
-  return { avatars, asked, come: (id: string) => here.add(id), list: (ids: readonly string[] = Object.keys(crew)) => { everyday = ids; } };
+  return { avatars, offered, asked, come: (id: string) => here.add(id), list: (ids: readonly string[] = Object.keys(crew)) => { everyday = ids; } };
 }
 
 function walkBehind({ avatars }: ReturnType<typeof people>) {
@@ -142,17 +143,56 @@ it("shows a chosen avatar from behind in a walk alone", () => {
   walk.end();
 });
 
-it("leaves the eyes and gloves of whoever chose nobody as they are", () => {
-  const { avatars, list, come } = people();
+it("leaves the eyes of whoever chose nobody where they are", () => {
+  const { avatars, list, come, asked } = people();
   list();
   for (const id of Object.keys(crew)) come(id);
   const walker = { setEyeHeight: jest.fn() } as unknown as GameWalkController;
   avatars.fitEyes(walker);
   expect(walker.setEyeHeight).toHaveBeenLastCalledWith(DEFAULT_GAME_WALK_CONFIG.eyeHeightM, expect.any(Number));
-  expect(avatars.hands()).toBeNull();
+  // Their figure isn't fetched to find out: nothing would change.
+  expect(asked.size).toBe(0);
   avatars.wear("people.ann");
   avatars.fitEyes(walker);
   expect(walker.setEyeHeight).toHaveBeenLastCalledWith(1.2, expect.any(Number));
+});
+
+it("keeps plain gloves when an older host offers figures without hand colours", () => {
+  const { avatars, offered, list, asked } = people();
+  delete offered.hands;
+  list(["people.ann"]);
+  expect(avatars.worn()).toBe("people.ann");
+  expect(avatars.hands()).toBeNull();
+  expect(asked.size).toBe(0);
+});
+
+it("gives whoever chose nobody the hands of the one of the crew others see, before that figure is read", () => {
+  const { avatars, list, asked } = people();
+  expect(avatars.hands()).toBeNull();
+  list();
+  avatars.viewWears(["people.ann"]);
+  expect(avatars.hands()).toEqual({ hand: new THREE.Color("#c48d76"), sleeve: new THREE.Color("#0c3c73"), bare: true });
+  avatars.viewWears(["people.ben"]);
+  expect(avatars.hands()).toEqual({ hand: new THREE.Color("#905e46"), bare: true });
+  expect(asked.size).toBe(0);
+  // Whom they choose goes before whom they are given. This one names no hands.
+  avatars.wear("suit");
+  expect(avatars.hands()).toBeNull();
+});
+
+it("shows a computer that draws them plain the plain gloves, and never asks who the plain person is", () => {
+  const { avatars, list, asked } = people();
+  list();
+  setDeviceTierOverrideForTests("constrained");
+  expect(avatars.worn()).toBeDefined();
+  expect(avatars.hands()).toBeNull();
+  setDeviceTierOverrideForTests(null);
+  avatars.wear(PLAIN_PERSON);
+  const walker = { setEyeHeight: jest.fn() } as unknown as GameWalkController;
+  expect(avatars.hands()).toBeNull();
+  avatars.fitEyes(walker);
+  expect(walker.setEyeHeight).toHaveBeenLastCalledWith(DEFAULT_GAME_WALK_CONFIG.eyeHeightM, expect.any(Number));
+  expect([...asked]).toEqual([]);
 });
 
 it("reads no figure on a machine without a real graphics card, and still tells others who to draw", () => {

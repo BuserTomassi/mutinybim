@@ -204,6 +204,8 @@ import { passageBottleneckEvidence } from "./passage-evidence";
 import { foundationAnchors } from "./kit-foundation-anchors";
 import { materialFlow } from "./kit-material-flow";
 import { pathOfTravel } from "./kit-path-of-travel";
+import { daylight } from "./kit-daylight";
+import { roomConstraints } from "./kit-room-constraints";
 import { turningSpace } from "./kit-turning-space";
 import { compareMaterialFlowAlternatives } from "./kit-material-flow-alternatives";
 export type { CopyTargetSpec, CopyToLevelsResult, CopyToLevelsSpec, LevelCopyResult } from "./kit-level-copy";
@@ -1841,7 +1843,7 @@ export interface SetPartClassSpec {
   readonly parts?: string | PlacedPart | readonly (string | PlacedPart)[];
   /** A part type: every part of it placed so far takes the class. */
   readonly type?: string;
-  /** A class id the model knows (`"struct.framing_part"`: building structure; `"arch.roof_part"`: goes with the roof), or null to clear the part's own class. */
+  /** A class id the model knows (`"struct.framing_part"`: building structure; `"struct.cast_in_part"`: steel cast in concrete, shown in a section that cuts it; `"arch.roof_part"`: goes with the roof), or null to clear the part's own class. */
   readonly classId: string | null;
 }
 const SET_PART_CLASS_OPTIONS = knownOptionKeys<SetPartClassSpec>({ parts: true, type: true, classId: true });
@@ -2062,7 +2064,11 @@ export const building = {
   materialFlow,
   /** Routes a person can take across one level past what stands there, each checked exactly: length, narrowest width and what bounds it. Read-only. */
   pathOfTravel,
+  /** What a layout in one room works round: outline, doors with their swings and clear paths, windows, what stands on the floor, and keep-clear zones with what stands in each. Read-only. */
+  roomConstraints,
   turningSpace,
+  /** Daylight factor and illuminance per room on a workplane grid, overcast or sunny from the site and a date and time; rooms it can't study listed with why. Read-only. */
+  daylight,
   compareMaterialFlowAlternatives,
   /** Checked dimensions, axis slopes, rectangular 3D members and section intersections. No model edit. */
   previewAssetBasis(basis: AssetDesignBasis) {

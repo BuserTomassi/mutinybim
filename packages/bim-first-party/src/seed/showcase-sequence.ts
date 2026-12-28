@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { controlsIndexOf, CREATE_CONTROL_POINTS, CREATE_SEQUENCE_STEPS, isHardwarePoint, rtuDrawingCommands, starterPointsOf, starterSequenceOf, UNIT_OPERATION_DIAGRAM, type ControlPointInput } from "@permitzip/bim-pack-mechanical";
-import { DEHUMIDIFICATION_SETPOINT_PARAM, unitAirPath } from "@permitzip/bim-pack-thermal";
+import { DEHUMIDIFICATION_SETPOINT_PARAM, ENERGY_CODE_PARAM_DEFS, ENERGY_CODE_PARAMS, unitAirPath } from "@permitzip/bim-pack-thermal";
 import { syntheticCapacity } from "./showcase-unit-selection";
 import { signal } from "./showcase-coordination";
 import { asElementId, builtinPartType, parseCommand, planRings, type Command, type ModelState, type PartSection, type PartTypeDefinition } from "@permitzip/bim-kernel";
@@ -87,12 +87,14 @@ const ROOFTOP_BODY = definition("Electric heat, hot gas reheat", "Rooftop unit",
 /** A made-up 4 ton table, so the energy model has a real coil and reheat to run. It dries only with both compressors running, as many two-stage units do. */
 const CAPACITY = syntheticCapacity("Synthetic table SYN-RTU-4R, not a manufacturer's data", [{ cfm: 1100, btuh: 30_000 }, { cfm: 1600, btuh: 48_000 }], 2);
 /** The room humidity that starts dehumidification: one number for the sequence and the energy model. */
-const HUMIDITY_SETPOINT_PCT = 60;
+export const HUMIDITY_SETPOINT_PCT = 60;
+/** What its economizer closes on, for the energy code check on M-313. The dry bulb limit is on its damper and the enthalpy limit in its sequence. */
+const HIGH_LIMIT_CONTROL = { name: ENERGY_CODE_PARAMS.economizerHighLimit, label: ENERGY_CODE_PARAM_DEFS.find((d) => d.name === ENERGY_CODE_PARAMS.economizerHighLimit)?.label ?? "", kind: "text" as const };
 const ROOFTOP_UNIT: PartTypeDefinition = {
   ...ROOFTOP_BODY,
   curves: CAPACITY.curves,
-  typeParams: [...ROOFTOP_BODY.typeParams, ...CAPACITY.params, { name: DEHUMIDIFICATION_SETPOINT_PARAM, label: "Dehumidification setpoint, room RH", kind: "number", unit: "%", min: 1, max: 99 }],
-  typeValues: { ...ROOFTOP_BODY.typeValues, ...CAPACITY.values, [DEHUMIDIFICATION_SETPOINT_PARAM]: HUMIDITY_SETPOINT_PCT },
+  typeParams: [...ROOFTOP_BODY.typeParams, ...CAPACITY.params, { name: DEHUMIDIFICATION_SETPOINT_PARAM, label: "Dehumidification setpoint, room RH", kind: "number", unit: "%", min: 1, max: 99 }, HIGH_LIMIT_CONTROL],
+  typeValues: { ...ROOFTOP_BODY.typeValues, ...CAPACITY.values, [DEHUMIDIFICATION_SETPOINT_PARAM]: HUMIDITY_SETPOINT_PCT, [HIGH_LIMIT_CONTROL.name]: "fixed_enthalpy_fixed_dry_bulb" },
   sectionLinks: AIR_LINKS,
   schematic: airPath.schematic,
   sections: [

@@ -1,5 +1,5 @@
 import { UNITS } from "@permitzip/bim-units";
-import { displayProfileOf } from "../display-units";
+import { displayProfileOf, unitSystemOf } from "../display-units";
 import { documentIndex } from "../commands/views";
 import type { DrawingItem } from "../documents";
 import { fieldProviderRegistry } from "../fields/providers";
@@ -186,7 +186,7 @@ function renderTokens(model: BlockTableModel, spec: Pick<FieldBlockSpec, "templa
     ...(typeof model.settings?.connectorToleranceMm === "number" ? { connectorToleranceMm: model.settings.connectorToleranceMm } : {}),
   };
   const registry = opts.registry ?? fieldProviderRegistry();
-  const fieldOpts: FieldOptions = opts.rules === undefined ? {} : { rules: opts.rules };
+  const fieldOpts: FieldOptions = { unitSystem: unitSystemOf(model), ...(opts.rules === undefined ? {} : { rules: opts.rules }) };
   const deps = new Set<ElementId>();
   const unresolved: string[] = [];
   const hopTargets = new Map<string, ElementId | null>();

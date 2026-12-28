@@ -30,3 +30,4 @@ export { calcBlockInputSchema, fieldBlockSpecSchema } from "./schema";
 export { BLOCKS_CALC_FEATURE, renderCalcBlock, type CalcBlockContext } from "./calc-block";
 export { DEFAULT_FIELD_BLOCK_WIDTH_MM, fieldBlockParagraphs, type FrozenBlocks } from "./sheet-block";
 export { BLOCK_TABLE_SEPARATOR, blockTextTable, modelBlock, modelBlockKind, modelBlocks, renderModelBlock, type BlockTextTable, type ModelBlockKind, type ModelBlockRef } from "./placements";
+export { optionPieces, readOptionPieces } from "./option-text";

@@ -34,6 +34,13 @@
  * least published for furnished rooms and says so. Compressor starts depend on
  * it most, so this script asks for a second run with more in the rooms.
  *
+ * Set `unit_starts` and `unit_stops` to give the unit operating hours. Outside
+ * them it runs only on its night setpoints and doesn't dry. A room's humidity
+ * rises then, and the whole-day hours above the setpoint count that. The
+ * occupied values cover only the hours the unit's own schedule runs it, so read
+ * those to see whether it holds the rooms. With no schedule (0 to 24, the
+ * default) both are the same.
+ *
  * With `writeback: true`, `thermal.stagedRunResult` reads the run back: hours
  * in each mode, starts per hour, room temperature and humidity, unmet hours,
  * and outdoor air against the need. `thermal.placeStagedRunChart` draws it.
@@ -75,8 +82,11 @@ export default defineScript({
     room_heat: { type: "number", label: "Heat a room holds, times its air's", default: 3 },
     room_moisture: { type: "number", label: "Moisture a room holds, times its air's", default: 10 },
     minimum_off: { type: "number", label: "Least time a compressor stays off, s", default: 300 },
+    unit_starts: { type: "number", integer: true, label: "Hour the unit starts (0 and 24: it has no schedule)", default: 0, min: 0, max: 23 },
+    unit_stops: { type: "number", integer: true, label: "Hour the unit stops", default: 24, min: 1, max: 24 },
   },
-  run(ctx, { humidity_setpoint, enthalpy_limit, minimum_on, minimum_off, room_heat, room_moisture }) {
+  run(ctx, { humidity_setpoint, enthalpy_limit, minimum_on, minimum_off, room_heat, room_moisture, unit_starts, unit_stops }) {
+    if (unit_starts >= unit_stops) throw new Error("The unit must start before it stops. For a unit with no schedule use 0 and 24.");
     // A model with no weather yet gets a made-up site; one with its own keeps it.
     if (thermal.compileEpJson(ctx, { includeEpJson: false }).summary.defaultDesignDays) {
       building.setSiteLocation(ctx, {
@@ -91,9 +101,16 @@ export default defineScript({
       });
     }
 
-    // 1. The unit: two stages, an economizer, a reheat coil and its published tables.
+    // 1. The unit: two stages, an economizer, a reheat coil and its published tables, and its operating schedule if it has one.
+    const scheduled = unit_starts > 0 || unit_stops < 24;
+    if (scheduled) {
+      thermal.upsertSchedule(ctx, {
+        id: "staged_unit_hours", name: "RTU-S1 operating hours", valueType: "on_off",
+        rules: [{ dayTypes: ["all_days"], periods: [...(unit_starts > 0 ? [{ untilHour: unit_starts, value: 0 }] : []), { untilHour: unit_stops, value: 1 }, ...(unit_stops < 24 ? [{ untilHour: 24, value: 0 }] : [])] }],
+      });
+    }
     const air = parts.unitAirPath({ fan: "draw_through", economizer: true, economizerHighLimitF: 65, reheat: "hot_gas", heat: "electric", coolingStages: 2 });
-    const rtu = parts.part("Rooftop unit", { type: "Two-stage with reheat, run in stages (made up)", category: "mechanical_equipment", assembly: { ...air, sections: air.sections.map((s) => (s.role === "heating_coil" ? { ...s, params: { ...s.params, stages: 1 } } : s)) } });
+    const rtu = parts.part("Rooftop unit", { type: "Two-stage with reheat, run in stages (made up)", category: "mechanical_equipment", assembly: { ...air, sections: air.sections.map((s) => (s.role === "heating_coil" ? { ...s, params: { ...s.params, stages: 1 } } : s)), ...(scheduled ? { scheduleKey: "staged_unit_hours" } : {}) } });
     rtu.box({ length: inch(90), width: inch(54), height: inch(42) });
     rtu.connector("bottom", { id: "sa", label: "Supply", domain: "duct", systemKind: "supply_air", shape: "rect", width: inch(20), height: inch(14), offset: [inch(-24), inch(0)], flowDirection: "out" });
     rtu.connector("bottom", { id: "ra", label: "Return", domain: "duct", systemKind: "return_air", shape: "rect", width: inch(20), height: inch(16), offset: [inch(24), inch(0)], flowDirection: "in" });
@@ -157,7 +174,12 @@ export default defineScript({
     // 6. Charts that fill in when a run is saved, and say so until then.
     const sheet = documents.sheet(ctx, { number: "M-616", name: "RTU-S1 IN WHOLE STAGES", discipline: "mechanical" });
     for (const [i, show] of (["modes", "temperature", "humidity"] as const).entries()) thermal.placeStagedRunChart(ctx, sheet, { x: units.mm(40), y: units.mm(30 + i * 160), width: units.mm(360), height: units.mm(150) }, { unit, show });
-    ctx.report("Saved run", thermal.stagedRunResult(ctx, unit).status);
+    // 7. Once a run is saved: each room over the whole day, and over the hours the unit's schedule runs it.
+    const saved = thermal.stagedRunResult(ctx, unit);
+    ctx.report("Saved run", saved.status);
+    ctx.report("Hours above the humidity setpoint", saved.days.flatMap((day) => Object.entries(day.rooms).map(([room, v]) => ({
+      day: day.designDay, room, wholeDay: v.hours_above_humidity_setpoint, occupiedHours: v.occupied_hours_above_humidity_setpoint, unitScheduledFor: day.values.hours_occupied,
+    }))));
     ctx.label(`RTU-S1: ${staged.stages} whole stages, on at least ${staged.minimumOnMinutes} min and off at least ${staged.minimumOffMinutes} min`);
   },
 });

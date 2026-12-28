@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ElementId } from "@permitzip/bim-kernel";
-import { ECONOMIZER_LIMITS, economizerLimits, modeSupplyCfm, unitControl, unitControlNumber, type UnitOperatingModel, type UnitOperation } from "../unit-operating-model";
+import { ECONOMIZER_LIMITS } from "../economizer-limits";
+import { economizerLimits, modeSupplyCfm, unitControl, unitControlNumber, type UnitOperatingModel, type UnitOperation } from "../unit-operating-model";
 import { cfmOfM3PerS, type UnitControlId } from "../unit-controls";
 import { COOLING_MODE_LABELS, DEHUMIDIFICATION_MODES, DEHUMIDIFICATION_SETPOINT_PARAM, type CoilFitStage } from "./cooling-capacity-table";
 import type { HvacDehumidificationSummary } from "./hvac-topology";

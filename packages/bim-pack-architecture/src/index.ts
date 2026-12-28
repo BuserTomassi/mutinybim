@@ -15,6 +15,7 @@ export { planEaveDrain, type EaveDrainSpec, type EaveDrainResult } from "./eave-
 export { INSULATION_THICKNESS, RAFTER_INSULATION_KIND } from "./rafter-insulation";
 export { DOOR_CLEARANCE_RULE, DOOR_CLEARANCE_RULES, EXTERIOR_DOOR_LANDING_RULE, DOOR_LANDING_BASES, doorLandingOf, recordedLandingBasis, type DoorLandingBasis } from "./door-clearance-rule";
 export { CONSTRUCTABILITY_SHEET, CONSTRUCTABILITY_SHEET_ID, constructabilitySheetSpec } from "./constructability-sheet";
+export { GROUPED_FINDINGS_SHEET, GROUPED_FINDINGS_SHEET_ID, groupedFindingsSheetSpec } from "./grouped-findings-sheet";
 export { RATING_SWAP_SHEET, RATING_SWAP_SHEET_ID, ratingSwapSheetSpec } from "./rating-swap-sheet";
 export {
   BUILDING_CODE_CHECKS, CODE_EDITION, GARAGE_CLEAR_HEIGHT_RULE, GARAGE_OPENNESS_RULE, GARAGE_VEHICLE_BARRIER_RULE, GUARD_HEIGHT_RULE,
@@ -24,6 +25,8 @@ export {
 export { LAYER_THICKNESS_RULE, layerThicknessRule } from "./layer-thickness-rule";
 export { fallHazards, FALL_HAZARD_NOTE, type FallHazardEdge, type FallHazardNearby, type FallHazardOpening, type FallHazardReport, type FallHazardSpec, type FallHazardSurface } from "./fall-hazards";
 export { SIMILAR_SPACES_FORM, SIMILAR_SPACES_FORM_WEIGHTS } from "./similar-spaces-form";
+export { roomConstraints, roomConstraintName, type RoomConstraints, type RoomConstraintsQuery, type RoomDoor, type RoomDoorLeaf, type RoomKeepOut, type RoomObstruction, type RoomWindow } from "./room-constraints";
+export { ROOM_CONSTRAINTS_FORM, ROOM_CONSTRAINTS_FORM_KIND } from "./room-constraints-form";
 export { BUILDING_CODE_RULES, BUILDING_CODE_UNVERIFIED_RULE, reviewBuildingCode, type BuildingCodeReviewOptions } from "./building-code-rules";
 export { lintScene, modelScene, spansAt, type CodeScene, type CodeSolid } from "./building-code-geometry";
 export { ARCHITECTURE_PACK, ARCHITECTURE_CONTRIBUTIONS, ARCHITECTURE_KIND_ROWS } from "./pack";

@@ -1179,7 +1179,7 @@ export class WalkGamePlay {
     }
     this.lastDoneAt = 0;
     for (const task of this.tasks) task.stopped = false;
-    this.stop((this.game.stops ?? []).flatMap(({ id, objectives = [] }) => (this.found.has(id) ? objectives : [])));
+    this.stop((this.game.stops ?? []).flatMap(({ id, checked, objectives = [] }) => (checked !== false && this.found.has(id) ? objectives : [])));
     this.tasks.forEach((task, i) => {
       const cast = this.casts.get(task.spec.role);
       task.waitingFor = task.before.filter((n) => this.tasks[n]?.doneAt === null).length;
@@ -1218,8 +1218,8 @@ export class WalkGamePlay {
       }
       case "stop": {
         const at = read("stop");
-        if (at === null) this.found.delete(name);
-        else if (this.game.stops?.some(({ id }) => id === name)) this.found.set(name, at);
+        if (at === null || !this.game.stops?.some(({ id, checked }) => id === name && checked !== false)) this.found.delete(name);
+        else this.found.set(name, at);
         return;
       }
       case "counter": {

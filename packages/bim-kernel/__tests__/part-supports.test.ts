@@ -58,6 +58,17 @@ function modelled(mark: Mark): PartTypeDefinition {
 
 const values = { wire: WIRE };
 
+it("a marked solid with no id that an older app changed counts as a lost mark, since nothing says it is the same one", () => {
+  const m = twoLevels("part-supports-moved");
+  withUpgradePolicy(() => true, () => m.ok({ type: "save_part_types", types: [{ typeId: "t", definition: panel(SUPPORT) }] }));
+  const moved = { ...panel(SUPPORT), geometry: panel(SUPPORT).geometry.map((g, i) => (i === 1 && g.kind === "cylinder" ? { ...g, radius: 4 } : g)) };
+  const save = (writer: (f: string) => boolean) => withUpgradePolicy(() => true, () => executeCommand(m.head, { type: "save_part_types", types: [{ typeId: "t", definition: moved }] }), writer);
+  const older = save((f) => f !== PARTS_SUPPORT_SOLIDS_FEATURE);
+  expect(older.ok).toBe(false);
+  if (!older.ok) expect(older.error.message).toMatch(/drop the mark saying which solids are supports \(1\)/);
+  expect(save(() => true).ok).toBe(true);
+});
+
 describe.each([["simple shapes", panel], ["sketched features and their pattern copies", modelled]] as const)("a part built from %s", (_how, build) => {
   it("measures clearance from everything but its supports, and still measures all of it for everything else", () => {
     const def = build(SUPPORT);
@@ -82,6 +93,23 @@ describe.each([["simple shapes", panel], ["sketched features and their pattern c
     expect(legacy.ok).toBe(false);
     if (!legacy.ok) expect(legacy.error.message).toMatch(/which solids are supports/);
     expect(withUpgradePolicy(() => true, remove).ok).toBe(true);
+  });
+
+  it("asks the app that wrote the save about a mark it leaves out, and everyone about one it writes", () => {
+    const m = twoLevels("part-supports");
+    const all = () => true, older = (f: string) => f !== PARTS_SUPPORT_SOLIDS_FEATURE;
+    const save = (definition: PartTypeDefinition, everyone: (f: string) => boolean, writer: (f: string) => boolean) =>
+      withUpgradePolicy(everyone, () => executeCommand(m.head, { type: "save_part_types", types: [{ typeId: "t", definition }] }), writer);
+    withUpgradePolicy(all, () => m.ok({ type: "save_part_types", types: [{ typeId: "t", definition: build(SUPPORT) }] }));
+    // The older app has left: everyone still connected reads the marks, and its save would have dropped them.
+    const dropped = save(build({}), all, older);
+    expect(dropped.ok).toBe(false);
+    if (!dropped.ok) expect(dropped.error.message).toMatch(/can't be saved from this older version, because it would drop the marks? saying which solids are supports \(\d\)\. Nothing was saved/);
+    expect(save({ ...build(SUPPORT), description: "Renamed" }, all, older).ok).toBe(true);
+    expect(save(build({}), older, all).ok).toBe(true);
+    const written = save({ ...build(SUPPORT), clearances: [], geometry: [...build(SUPPORT).geometry, { kind: "box", center: [0, 0, 500], size: [5, 5, 5], support: true }] }, older, all);
+    expect(written.ok).toBe(false);
+    if (!written.ok) expect(written.error.message).toMatch(/older version that doesn't store which solids are supports/);
   });
 
   it("is refused by an older model server, which would drop the mark", () => {

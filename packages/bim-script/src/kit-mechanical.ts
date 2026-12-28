@@ -61,6 +61,7 @@ import {
   SPACE_GAIN_PARAM,
   designHumidity,
   selectionBasisParam,
+  compareNativeDesignDayRuns,
   thermalLoadBag,
   roomLoadIsSaved,
   thermalLoadTargets,
@@ -2521,7 +2522,9 @@ export const mechanical = {
    * or a code you name, from its published data (`PartBuilder.hvacRatings`,
    * `coolingCapacityTables`, `energyCodeData`): required, not required or
    * unknown, the section, the input used and whether the product provides it.
-   * There is no default edition: with no code recorded or named it doesn't
+   * An economizer's high limits are read from the unit's data and its sequence
+   * of operation, as the staged run reads them; where the two differ the answer
+   * is unknown and names both. There is no default edition: with no code recorded or named it doesn't
    * run. A missing input is unknown, never a pass. Needs
    * `mech.energy_code_check` in reads.calc. Check the result against the
    * locally adopted, amended code.
@@ -2995,6 +2998,9 @@ export const mechanical = {
     });
     return itemId;
   },
+
+  /** Compare two retained runs without dispatching a solver or changing the model. */
+  compareNativeDesignDayRuns,
 
   /** Inspect what would be sent from this script's model slice, without running a solver. */
   thermalDesignDayBasis(ctx: ScriptContext): MechanicalDesignDayBasis {

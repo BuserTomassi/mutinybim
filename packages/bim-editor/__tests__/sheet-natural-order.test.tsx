@@ -1,10 +1,11 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { DEFAULT_SETTINGS, documentIndex, executeCommand, setOrder, withUpgradePolicy, type Command, type ModelState, asRevision } from '@permitzip/bim-kernel'
+import { DEFAULT_SETTINGS, documentIndex, executeCommand, setOrder, sheetsShowingElements, withUpgradePolicy, type Command, type ModelState, asRevision } from '@permitzip/bim-kernel'
 import { comparisonSheets } from '../src/editor/branches/pinned-comparison'
 import { drawingChoices } from '../src/editor/questions/drawing-refs'
 import { TooltipProvider } from '../src/ui/tooltip'
 import { ViewsSheetsPanel } from '../src/editor/views-sheets/ViewsSheetsPanel'
+import { useSheetPager } from '../src/editor/views-sheets/SheetPager'
 
 function run(model: ModelState, cmd: Command): ModelState {
   const res = withUpgradePolicy(() => true, () => executeCommand(model, cmd))
@@ -31,6 +32,11 @@ function rowNumbers(): string[] {
 
 function withSheets(model: ModelState, sheets: readonly (readonly [string, string, number?])[]): ModelState {
   return sheets.reduce((m, [sheetId, number, sortOrder]) => run(m, { type: 'create_sheet', sheetId, number, name: `Sheet ${number}`, ...(sortOrder === undefined ? {} : { sortOrder }) }), model)
+}
+
+/** A sheet for each number, bound in the order given. */
+function withPages(model: ModelState, numbers: readonly string[]): ModelState {
+  return numbers.reduce((m, number, at) => run(m, { type: 'create_sheet', sheetId: number, number, name: `Sheet ${number}`, fields: { page_order: String(at + 1) } }), model)
 }
 
 describe('Sheet browser order', () => {
@@ -117,6 +123,38 @@ describe('Sheet browser order', () => {
     expect(all.map((row) => row.number)).toEqual(expected)
     const changes = all.filter((row) => row.number === 'M-101')
     expect(comparisonSheets(before, after, changes).map((row) => row.number)).toEqual(['M-101', 'S-9', 'S-10', 'A-001'])
+  })
+
+  test('a set with its own page order keeps it in the browser and in Previous and Next', () => {
+    const order = ['A-101', 'M-101', 'A-102']
+    const m = withPages(modelWithLevel(), order)
+    expect(setOrder(documentIndex(m).sheets).map((s) => s.number)).toEqual(order)
+    render(panel(m))
+    expect(rowNumbers()).toEqual(order)
+    const onOpen = jest.fn()
+    const { sheets } = documentIndex(m)
+    function Pager() {
+      return useSheetPager(sheets, sheets.find((s) => s.number === 'A-101') ?? null, onOpen)?.controls ?? null
+    }
+    render(<TooltipProvider><Pager /></TooltipProvider>)
+    expect(screen.getByRole('button', { name: 'Previous sheet' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next sheet' }))
+    expect(onOpen).toHaveBeenCalledWith({ kind: 'sheet', id: 'M-101' })
+  })
+
+  test('views grouped by sheet, comparisons and coordination matches keep a set\'s own page order', async () => {
+    let m = withPages(modelWithLevel(), ['M-101', 'A-101'])
+    for (const id of ['A-101', 'M-101']) {
+      m = run(m, { type: 'create_view', viewId: `plan-${id}`, name: `plan-${id}`, viewType: 'floor_plan', crop: { min: { x: 0, y: 0 }, max: { x: 2000, y: 2000 } }, props: { level: 'L1', scale: 100 } })
+      m = run(m, { type: 'place_viewport', viewportId: `vp-${id}`, sheetId: id, viewId: `plan-${id}`, center: { x: 200, y: 200 } })
+    }
+    expect(comparisonSheets(m, m, []).map((row) => row.number)).toEqual(['M-101', 'A-101'])
+    expect(sheetsShowingElements(m, ['A-101', 'M-101']).map((match) => match.sheetNumber)).toEqual(['M-101', 'A-101'])
+    render(panel(m))
+    fireEvent.keyDown(screen.getByTestId('views-group-sort-trigger'), { key: 'Enter' })
+    fireEvent.click(await screen.findByText('Sheet placement'))
+    const views = within(screen.getByTestId('views-section-content'))
+    expect(views.getAllByText(/^Sheet [AM]-101$/).map((el) => el.textContent)).toEqual(['Sheet M-101', 'Sheet A-101'])
   })
 
   test('groups follow drawing-set order and the browser matches the print order', () => {

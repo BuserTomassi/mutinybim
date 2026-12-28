@@ -25,7 +25,7 @@ import { build } from "esbuild";
 import postcss from "postcss";
 import { WebSocketServer, type WebSocket } from "ws";
 import { parseAgentSubject, parseBranchModelId, timedWork } from "@permitzip/bim-kernel";
-import { createDefaultThermalAnalysisRunner, RenderJobError, renderServiceRenderer, resolveThermalWorkerEnv, scriptMachineRunner, TOOL_FAMILIES, type PresentationRenderer, type RenderServiceClientOptions, type ScriptMachineClientOptions } from "@permitzip/bim-mcp";
+import { CHILD_SHARES, childMemory, createDefaultThermalAnalysisRunner, RenderJobError, renderServiceRenderer, resolveThermalWorkerEnv, scriptMachineRunner, TOOL_FAMILIES, type PresentationRenderer, type RenderServiceClientOptions, type ScriptMachineClientOptions } from "@permitzip/bim-mcp";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import {
   AnalyticalDesignDaySolver,
@@ -241,7 +241,7 @@ function scriptsFor(config: WebConfig): { readonly scripts: HostedScripts; reado
     const runner = new LocalScriptRunner({ repoRoot: path.resolve(APP_DIR, "../..") });
     return { scripts: localScripts(runner), dispose: () => runner.dispose() };
   }
-  const box = () => new ScriptSandbox({ runnerDir: chosen.runnerDir ?? DEFAULT_RUNNER_DIR, workDir: path.join(os.tmpdir(), "mutinybim-script-requests"), ...(chosen.maxRunning ? { maxRunning: chosen.maxRunning } : {}) });
+  const box = () => new ScriptSandbox({ runnerDir: chosen.runnerDir ?? DEFAULT_RUNNER_DIR, workDir: path.join(os.tmpdir(), "mutinybim-script-requests"), holdMemory: () => childMemory.take(CHILD_SHARES.script), ...(chosen.maxRunning ? { maxRunning: chosen.maxRunning } : {}) });
   return { scripts: scriptMachineFor(config, box) ?? sealedScripts(box()) };
 }
 
@@ -3414,6 +3414,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     modelHead: modelId => models.headFor(baseModelOf(modelId), modelId),
     canPublishFilesFrom: (modelId) => models.filesCanPublishFrom(modelId),
     bearerExportDownloads: !options.withVerifiedSession,
+    describeFiles: fileStore.describe,
     setFiles: (personId) => fileStore.setFilesFor(personId), saveExport: (input) => fileStore.saveExport(input),
     ...(renderer ? { renderer } : {}),
     ...(ifc ? { ifcPlans: ifc.plans, ifcSurfaces: ifc.surfaces, ifcRegistrationEmpty: ifc.registrationEmpty, ifcRevisions: ifc.revisions } : {}),

@@ -136,6 +136,12 @@ export interface ObjectClass {
   /** Contract 1.18.0. Its parts are assemblies of separate pieces: sections, elevations and 3D views draw the line where two of a part's solids meet flush. Absent: flush solids read as one body. */
   readonly drawsJoints?: boolean;
   /**
+   * Contract 1.42.0. Its members are set inside other bodies as those are made. Where a section at medium or fine detail
+   * and 1:32 or larger cuts a member inside a body it also cuts, the member draws solid over that body's fill, and a view
+   * can outline the rest of it (`ViewProps.embeddedBeyond`). Subclasses inherit it. Absent: the body it is in hides it.
+   */
+  readonly embedded?: boolean;
+  /**
    * What a plan does with a member whose lowest point is above its cut (`planCutLeavesOut`). Subclasses inherit it.
    * - `true`: it carries the building over the floor (beams, posts, trusses), and a floor plan of another discipline leaves it out.
    * - `"every_plan"`: it covers the floor, as a kind whose row says `hiddenAboveCut` does, and every plan leaves it out.

@@ -399,6 +399,15 @@ describe("systems", () => {
     expect(hits.join("\n")).toMatch(/v-tiny's crop is 0'-6 7\/8" x 0'-6 7\/8"/);
   });
 
+  it("unit-sanity: a live diagram has no crop box, so its stored crop is never measured", () => {
+    const m = new Model();
+    const crop = { cropMin: { x: 0, y: 0 }, cropMax: { x: 175, y: 175 } };
+    m.put(view("v-diagram", { ...crop, props: { diagram: { kind: "one_line" } } }));
+    expect(fired(m.head, "unit-sanity", [])).toEqual([]);
+    m.put(view("v-plan", crop));
+    expect(fired(m.head, "unit-sanity", [])).toEqual([expect.stringMatching(/v-plan's crop is/)]);
+  });
+
   it("unit-sanity: checks a flex duct's stored curve length, not only its straight chord", () => {
     const m = new Model();
     const ids = m.duct("fx", SUPPLY, [[0, 0], [3, 0]], 9, { shape: "round", diameter: 8 * IN });

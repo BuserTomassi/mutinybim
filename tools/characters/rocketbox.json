@@ -8,6 +8,7 @@
   },
   "leg": ["Bip01_L_Thigh", "Bip01_L_Calf", "Bip01_L_Foot"],
   "head": "Bip01_Head",
+  "arm": ["Bip01_R_Forearm", "Bip01_R_Hand"],
   "still": "Footsteps|[Bb]row|Nose|Eye|Cheek|[Ll]ip|Mouth|Jaw|Tongue|Masseter|Caninus",
   "figures": [
     {
@@ -54,6 +55,7 @@
     },
     {
       "id": "people.construction-woman",
+      "gloves": true,
       "name": "Woman in construction clothes",
       "folder": "Assets/Avatars/Professions/Construction_Female_01",
       "motions": {

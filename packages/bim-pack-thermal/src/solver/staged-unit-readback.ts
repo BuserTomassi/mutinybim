@@ -32,13 +32,20 @@ export interface StagedRange {
   readonly most: number;
 }
 
-export interface StagedRoomResult {
-  readonly spaceId: ElementId;
-  readonly label: string;
+/** What a room was like over some of a day's hours. */
+export interface StagedRoomConditions {
   readonly temperatureC: StagedRange;
   readonly relativeHumidityPct: StagedRange;
   /** Null: the unit doesn't dry the room. */
   readonly hoursAboveHumiditySetpoint: number | null;
+}
+
+/** Its own `temperatureC`, `relativeHumidityPct` and `hoursAboveHumiditySetpoint` are over the whole day, with the hours the unit is off. */
+export interface StagedRoomResult extends StagedRoomConditions {
+  readonly spaceId: ElementId;
+  readonly label: string;
+  /** The same over the unit's occupied hours alone. Null: its schedule doesn't run it that day. */
+  readonly occupied: StagedRoomConditions | null;
   /** EnergyPlus's count: more than 0.2 K past the thermostat's setpoint. A unit that cycles is past it for part of every cycle. */
   readonly coolingUnmetHours: number;
   readonly heatingUnmetHours: number;
@@ -60,6 +67,8 @@ export interface StagedUnitResult {
   readonly equipmentMark: string;
   readonly designDay: string;
   readonly controlRoom: string;
+  /** Hours of the day the unit's own operating schedule runs it: the whole day for a unit with none. */
+  readonly occupiedHours: number;
   readonly hoursByMode: Readonly<Record<StagedModeId, number>>;
   /** Hours with the outdoor air damper fully open, with or without a compressor. */
   readonly freeCoolingHours: number;
@@ -181,6 +190,11 @@ function readUnit(unit: CompiledStagedUnit, eso: EsoSeries): readonly StagedUnit
       return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, v]) => [id, round(v, 3)]));
     };
     const on = steps.filter((i) => !stateOf(i).fanOff);
+    const occupied = steps.filter((i) => stateOf(i).occupied);
+    const conditions = (r: (typeof rooms)[number], some: readonly number[]): StagedRoomConditions => ({
+      temperatureC: range(some, r.temperature, 2), relativeHumidityPct: range(some, r.humidity, 1),
+      hoursAboveHumiditySetpoint: unit.humiditySetpointPct === null ? null : hoursWhere(some, (i) => at(r.humidity, i) > (unit.humiditySetpointPct ?? 100)),
+    });
     const need = unit.outdoorAirNeedM3PerS;
     const peak = steps.reduce<number | null>((best, i) => (at(total, i) > (best === null ? 0 : at(total, best)) ? i : best), null);
     const [totalWh, sensibleWh] = [total, sensible].map((v) => sum(steps, (i) => at(v, i) * hoursOf(i))) as [number, number];
@@ -195,12 +209,12 @@ function readUnit(unit: CompiledStagedUnit, eso: EsoSeries): readonly StagedUnit
     }
     return {
       equipmentId: unit.equipmentId, equipmentMark: unit.equipmentMark, designDay: name, controlRoom: unit.controlRoom,
+      occupiedHours: hoursWhere(occupied, () => true),
       hoursByMode: byMode(steps, 1),
       freeCoolingHours: hoursWhere(steps, (i) => stateOf(i).freeCooling),
       compressors: Array.from({ length: unit.stages }, (_, n) => compressor(n + 1, steps.map((i) => ({ on: stateOf(i).stage > n, hours: hoursOf(i) })))),
       rooms: rooms.map((r) => ({
-        spaceId: r.room.spaceId, label: r.room.label, temperatureC: range(steps, r.temperature, 2), relativeHumidityPct: range(steps, r.humidity, 1),
-        hoursAboveHumiditySetpoint: unit.humiditySetpointPct === null ? null : hoursWhere(steps, (i) => at(r.humidity, i) > (unit.humiditySetpointPct ?? 100)),
+        spaceId: r.room.spaceId, label: r.room.label, ...conditions(r, steps), occupied: occupied.length > 0 ? conditions(r, occupied) : null,
         coolingUnmetHours: round(sum(steps, (i) => at(r.coolingUnmet, i)), 2), heatingUnmetHours: round(sum(steps, (i) => at(r.heatingUnmet, i)), 2),
       })),
       supplyAirC: on.length > 0 ? range(on, supplyT, 2) : null,

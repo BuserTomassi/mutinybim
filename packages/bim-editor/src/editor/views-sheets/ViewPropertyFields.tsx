@@ -78,6 +78,7 @@ export type QuickProps = Partial<
     | 'hiddenElementIds'
     | 'showClearanceLabels'
     | 'hideDeviceMarks'
+    | 'embeddedBeyond'
     | 'hiddenDraftingCategories'
     | 'showHiddenLines'
     | 'hiddenLineCategories'
@@ -452,6 +453,25 @@ export function LinesFields({
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
+          </Field>
+        )}
+        {showDetail && view.viewType === 'section' && (
+          <Field orientation="horizontal">
+            <Checkbox
+              id={`${idPrefix}-embedded-beyond`}
+              checked={props.embeddedBeyond === true}
+              disabled={!canEditDetail}
+              data-testid={`${idPrefix}-embedded-beyond`}
+              onCheckedChange={(v) => setQuick({ embeddedBeyond: v === true }, v === true ? 'show embedded parts past the cut' : 'hide embedded parts past the cut')}
+            />
+            <FieldContent>
+              <FieldLabel htmlFor={`${idPrefix}-embedded-beyond`} className="font-normal">
+                Show embedded parts past the cut
+              </FieldLabel>
+              <FieldDescription className="text-xs">
+                Outlines bars, rods and plates inside the concrete this section cuts. Draws at medium or fine detail and 3/8&quot; = 1&apos;-0&quot; (1:32) or larger.
+              </FieldDescription>
+            </FieldContent>
           </Field>
         )}
         {showDetail && cutFillVisible && (

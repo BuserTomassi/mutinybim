@@ -409,7 +409,8 @@ export interface RunEnergyPlusSpec {
    * Units to run the way their controls do, by mark or id, with `hvacMode: "auto"`: whole compressor stages, minimum run and
    * off times, free cooling first, and subcooling or hot gas reheat called by the room's humidity. `summary.stagedUnits` has
    * the hours in each mode, starts per hour, room temperatures and humidity, unmet hours, outdoor air against the need, and
-   * the hours a table was held at its edge. With `writeback`, `stagedRunResult` reads them from the model. Design-day runs only.
+   * the hours a table was held at its edge. A room's values are over the whole day; its `occupied` has the same over the
+   * hours the unit's own operating schedule runs it. With `writeback`, `stagedRunResult` reads them from the model. Design-day runs only.
    */
   readonly stagedUnits?: StagedUnitRunOptions;
   /**
@@ -1011,7 +1012,9 @@ export const thermal = {
 
   /**
    * The saved result of a staged EnergyPlus run of a unit, by design day and
-   * hour. `runEnergyPlus({ stagedUnits, writeback: true })` saves it.
+   * hour. `runEnergyPlus({ stagedUnits, writeback: true })` saves it. A room's
+   * values are over the whole day, and those that start with `occupied_` over
+   * the hours the unit's own operating schedule runs it.
    */
   stagedRunResult(ctx: ScriptContext, unit: string | { readonly id: string }): SavedStagedRun {
     return onCompleteWorking(ctx, "thermal.stagedRunResult", (model): SavedStagedRun => {

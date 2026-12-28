@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
-  organizationOf, phaseCoversOverlap, phaseStatusAt,
+  elementIsEmbedded, organizationOf, phaseCoversOverlap, phaseStatusAt,
   areaConvexPieces, asCeiling, ceilingHeightAtPoint, clipPolygonToConvex, elementMarkText, isAnalyticalStandIn, isOpenToStructure,
   lengthText, slabCutKinds, storedCeilingThicknessMm, surfaceFaceKinds, surfaceFaceRow, unitSystemOf,
   type BimElement, type Vec2, type Wall,
@@ -31,7 +31,8 @@ import { isSiteSlabName, standsOn } from "./footprint";
  *   only a piece that leaves both faces, one of them by `RUN_PAST_MM`, runs
  *   through;
  * - framing seated up to `SEAT_MM` into a wall's top (a birdsmouth);
- * - anything through an opening made for it, and phases that never meet.
+ * - anything through an opening made for it, and phases that never meet;
+ * - a part of a class set inside other bodies (`ObjectClass.embedded`), as the bars drawn natively aren't.
  */
 
 export const CEILING_THROUGH_ROOF = "ceiling-through-roof";
@@ -470,7 +471,8 @@ function framingThroughWall(ctx: RuleContext, el: BimElement, body: BodyRecord, 
 export function framingThroughShell(ctx: RuleContext, el: BimElement, inOpening: typeof solidInWallOpening, rule: "clash-hard" | typeof CLASH_OUTLINE): void {
   if ((el.kind !== "part" && el.kind !== "beam") || (ctx.pairsFrom !== null && !ctx.pairsFrom.has(el.id)) || isAnalyticalStandIn(el)) return;
   const body = ctx.body(el.id);
-  if (body?.kind !== "structure") return;
+  // What is set inside other bodies (a dowel, an embedded plate) is meant to stand out of them.
+  if (body?.kind !== "structure" || elementIsEmbedded(ctx.model.elements, el)) return;
   let pieces: Piece[] | null = null;
   for (const other of ctx.obstaclesNear(body.box)) {
     const met = other.elementId ? ctx.model.elements[other.elementId] : undefined;

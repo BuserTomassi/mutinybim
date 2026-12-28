@@ -60,15 +60,15 @@ describe("a spot coordinate", () => {
     expect(spotAt(5 * FT)).toEqual(through);
   });
 
-  it.each(["s101", "r102"])("tied to %s, a spot elevation says it has no height while the section is moved off it", (id) => {
+  it.each([["s101", "EL. +4'-6\""], ["r102", "EL. +6'-6\""]])("tied to %s, a spot elevation says it has no height while the section is moved off it", (id, height) => {
     const base = withRoom(model);
     const item = { ...spot(id), dim: { ...spot(id).dim, kind: "spot_elevation" } } as DrawingItem;
     const spotAt = (viewId: "section" | "elevation", y: number, depthMm = cut.depthMm) => {
       const m = commit(base, { type: "set_view_properties", viewId, props: { section: { ...cut, depthMm, start: { x: 0, y }, end: { x: 40 * FT, y } } } });
       return dimensionLabels(m, m.elements[asElementId(viewId)] as ViewElement, item);
     };
-    const [height] = dimensionLabels(base, base.elements[asElementId("floor_plan")] as ViewElement, item);
-    expect(height).toMatch(/^EL\. \+\d/);
+    // A plan reads the room's floor. A cut reads the middle of its height.
+    expect(dimensionLabels(base, base.elements[asElementId("floor_plan")] as ViewElement, item)).toEqual(["EL. +0'-0\""]);
     expect(spotAt("section", 5 * FT)).toEqual([height]);
     expect(spotAt("section", 60 * FT)).toEqual(["EL. ?"]);
     expect(spotAt("section", 5 * FT)).toEqual([height]);

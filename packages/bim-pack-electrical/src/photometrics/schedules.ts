@@ -11,6 +11,7 @@ import {
 import { formatQuantity, pinnedForProfile, PROFILE_METRIC_MM, qty, UNITS } from "@permitzip/bim-units";
 import { evaluateEgressPhotometrics, evaluateNormalPhotometrics } from "./calc";
 import { evaluateExteriorSitePhotometrics, spillFcText, type ExteriorSitePhotometricsResult } from "./exterior";
+import { DAYLIGHT_STUDY_FORM } from "./daylight-study-form";
 
 /**
  * Form schedule presets for:
@@ -357,4 +358,5 @@ export const PHOTOMETRIC_FORM_ROWS: readonly FormScheduleDef[] = [
     source: PHOTOMETRICS_SOURCE,
     order: 59,
   },
+  DAYLIGHT_STUDY_FORM,
 ];

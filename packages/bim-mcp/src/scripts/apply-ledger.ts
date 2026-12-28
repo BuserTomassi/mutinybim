@@ -23,7 +23,7 @@ import type { ToolResult } from "../host";
  * minutes, and a long sheet set can take most of one to print, in an apply or
  * in a read-only `bim_run_script`. A run uses the same
  * ledger (`tool: "bim_run_script"`), but answers pending only once a render
- * or a print has started: any other run answers when it ends, as before. The same
+ * or a print has started (or a wait below): any other run answers when it ends, as before. The same
  * arguments again join the render and then read the run's answer, once. While
  * a call waits, render progress goes to the client as MCP progress
  * notifications when it sent a progressToken.
@@ -32,6 +32,12 @@ import type { ToolResult } from "../host";
  * too (`branches.proposeMerge`, a pull request read by id). A run may answer
  * pending while it waits for them (`duringBranchChecks`). What it then ended
  * with is read back only while the branch or review is still current.
+ *
+ * So can external simulations (`thermal.runEnergyPlus`), several in one run. A
+ * run may answer pending while it waits for them (`duringAnalyses`), so a
+ * client learns that the same call reads the result before it gives up. The
+ * result is for the model as it was when the run started.
+ *
  * An apply is a historical receipt: later edits must never restart a save.
  *
  * A run's answer is read only by the calls waiting on it. When every one of
@@ -52,7 +58,7 @@ export const ABANDONED_AFTER_MS = 30_000;
 /** How long an ended apply that answered pending can still be read. */
 const ENDED_KEEP_MS = 24 * 60 * 60_000;
 
-export type ApplyPhase = "checking" | "branch_checks" | "approval" | "saving" | "rendering";
+export type ApplyPhase = "checking" | "branch_checks" | "simulating" | "approval" | "saving" | "rendering";
 
 /** How far a long call is: `done` 0 to 1, and what it is doing, in words. */
 export interface LongCallProgress {
@@ -95,7 +101,7 @@ interface Running {
   progress: LongCallProgress | undefined;
   /** Calls waiting on this one that asked for progress notifications. */
   readonly listeners: Set<(progress: LongCallProgress) => void>;
-  /** Settles once this call may answer pending (an apply at once; a run once a render or a print starts). */
+  /** Settles once this call may answer pending (an apply at once; a run once a render, a print, a simulation or a branch's checks start). */
   readonly pendable: Promise<void>;
   readonly markPendable: () => void;
   /** It may answer pending whenever it is late, so it can wait long for the person. */
@@ -141,11 +147,16 @@ export function setApplyPhase(phase: ApplyPhase): void {
  * Inside a ledger call: waits for a branch's automated checks. A run may
  * answer pending from here on. The checks go on and run once, whoever waits.
  */
-export async function duringBranchChecks<T>(work: () => Promise<T>): Promise<T> {
+export const duringBranchChecks = <T>(work: () => Promise<T>): Promise<T> => duringLongWait("branch_checks", work);
+
+/** Inside a ledger call: waits for external simulations. A run may answer pending from here on. They go on and run once, whoever waits. */
+export const duringAnalyses = <T>(work: () => Promise<T>): Promise<T> => duringLongWait("simulating", work);
+
+async function duringLongWait<T>(phase: "branch_checks" | "simulating", work: () => Promise<T>): Promise<T> {
   const running = current.getStore();
   if (!running) return work();
   const before = running.phase;
-  running.phase = "branch_checks";
+  running.phase = phase;
   running.markPendable();
   try {
     return await work();
@@ -294,15 +305,17 @@ const READ_AGAIN = "Call bim_apply_output again with exactly the same apply_with
 const READ_CHECKS_AGAIN = "Call bim_run_script again with exactly the same arguments in a minute to read this run's answer. The checks go on on the server and run once: while they run the answer is pending again; once they end you get the run's whole answer. If the branch was saved meanwhile, the same call checks its new revision. Don't change the script or preview something else to hurry them.";
 const READ_RUN_AGAIN = "Call bim_run_script again with exactly the same arguments to read this run's answer. The render or print goes on on the server and runs once: while it runs the answer is pending again; once it ends you get the run's whole answer with its exported_files, once. Changing the script, values or model starts a new render.";
 
+const READ_SIMULATION_AGAIN = "Call bim_run_script again with exactly the same arguments in a minute to read this run's answer. The simulation goes on on the server and runs once: while it runs the answer is pending again; once it ends you get the run's whole answer, once, for the model as it was when the run started. Changing the script or values starts a new simulation.";
+
 interface ToolWords {
   readonly idField: "apply_id" | "run_id";
   readonly idPrefix: string;
   readonly next: string;
-  /** Instead of `next`, while it waits for a branch's checks. */
-  readonly nextChecks?: string;
+  /** Instead of `next`, while it waits for one of these. */
+  readonly nextIn?: Partial<Record<ApplyPhase, string>>;
   readonly tooMany: string;
   readonly failed: (message: string) => string;
-  /** A run answers pending only once it renders or waits for a branch's checks; an apply whenever it is late. */
+  /** A run answers pending only once it renders, simulates or waits for a branch's checks; an apply whenever it is late. */
   readonly pendingAtOnce: boolean;
 }
 
@@ -319,7 +332,7 @@ const TOOL_WORDS: Readonly<Record<LongCallTool, ToolWords>> = {
     idField: "run_id",
     idPrefix: "run_",
     next: READ_RUN_AGAIN,
-    nextChecks: READ_CHECKS_AGAIN,
+    nextIn: { branch_checks: READ_CHECKS_AGAIN, simulating: READ_SIMULATION_AGAIN },
     tooMany: "Too many runs are still running on this connection. Wait for one to end, then send this again.",
     failed: (message) => `The script couldn't be run: ${message}. Nothing changed.`,
     pendingAtOnce: false,
@@ -332,6 +345,7 @@ function waitingWords(running: Running, tool: LongCallTool): string {
     return tool === "bim_apply_output" ? `The change is saved; its files are being made from the saved revision. ${doing}` : doing;
   }
   if (running.phase === "branch_checks") return "The automated checks of the branch are still running on the server. A branch that changes many sheets takes minutes. Nothing is proposed or saved yet.";
+  if (running.phase === "simulating") return "The simulation is still running on the server. Several in one script run in turn and can take minutes.";
   if (running.phase === "approval") {
     const waiting = running.approval?.url ? `Waiting for the person to approve it at ${running.approval.url}.` : running.approval?.message.replace(/\.?$/, ".") ?? "Waiting for the person to approve it.";
     return `${waiting} Nothing is saved until they approve.`;
@@ -350,7 +364,7 @@ function pendingBody(running: Running, modelId: string | undefined, now: number,
     ...(running.phase === "rendering" && running.progress ? { progress_percent: Math.floor(running.progress.done * 100) } : {}),
     running_s: Math.max(0, Math.round((now - running.startedAt) / 1000)),
     message: `Not finished yet: ${waitingWords(running, tool)}`,
-    next: (running.phase === "branch_checks" ? words.nextChecks : undefined) ?? words.next,
+    next: words.nextIn?.[running.phase] ?? words.next,
     ...(modelId ? { model_id: modelId } : {}),
   });
 }

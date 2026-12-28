@@ -7,6 +7,8 @@ Views, sheets, schedules, tags, notes, dimensions and the rest of a drawing set.
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
 - [`documents.assetRegisterSchedule`](#documentsassetregisterschedule): Create a live asset register schedule view: one row per placed part the filter takes, with mark, equipment, level, space by location, system, manufacturer, model, warranty end, life, maintenance and what each row lacks.
+- [`documents.commissioningChecklist`](#documentscommissioningchecklist): Commissioning checklist for any equipment from supplied templates (never bundled).
+- [`documents.commissioningChecklistBlock`](#documentscommissioningchecklistblock): A live commissioning checklist for a sheet (Showcase M-710).
 - [`documents.installSequence`](#documentsinstallsequence): Read an assembly's install sequence against the model.
 - [`documents.installSheet`](#documentsinstallsheet): One new sheet per assembly (Showcase M-730): the install sequence as a live block (each step's title, instruction and parts list with quantities, then CHECK rows for unknown, unassigned, repeated, missing and unreadable elements) and, unless pictures: false, one isometric per step showing the assembly once that step is done (later steps hidden).
 - [`documents.billOfMaterialsSchedule`](#documentsbillofmaterialsschedule): Create a live bill of materials schedule view: one row per part type (family and type) with its count, product or "Generic, not selected", model, a linked cut sheet column, the stored lead time and its source, and LONG LEAD over longLeadOver.
@@ -38,6 +40,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.sheet`](#documentssheet): Creates a sheet (number, name, `titleBlock` or `titleBlockRow`, title block `fields`, optional `discipline`, `group`, `sortOrder`); returns its id.
 - [`documents.setSheet`](#documentssetsheet): Updates a sheet's number, name, `titleBlock`, `titleBlockRow` (`null` clears custom row), fields, revisions, or `discipline` / `group` / `sortOrder`.
 - [`documents.inspectSheet`](#documentsinspectsheet): Returns normalized `SheetSummary` metadata for one sheet looked up by id, number, or title, reading `sheet.props` cleanly (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock`, `titleBlockSource`, `titleBlockRow`, `paperMm`, `fields`, `viewportCount`). `titleBlock` is the title block the sheet prints with: an attached library or custom title block's name (`titleBlockSource: "library"`, with its `titleBlockRow` id and revision), else the built-in id such as `arch_d_mutinybim`.
+- [`documents.issuedAgain`](#documentsissuedagain): Lists the next issue of each sheet from the hosted Files page on Main.
 - [`documents.sheets`](#documentssheets): Lists normalized `SheetSummary` metadata (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock` (the one it prints with: a library title block's name, else the built-in id), `titleBlockSource`, `titleBlockRow`, `paperMm`, `fields`, `viewportCount`) for every live sheet.
 - [`documents.planView`](#documentsplanview): With no `crop`, a level’s first plan fits its visible work and nearby grid lines, columns and stairs passing through it.
 - [`documents.planPicks`](#documentsplanpicks): Lists the authored elements a saved floor or reflected ceiling plan's drawing can pick at a model point, best first, using its crop and visibility.
@@ -78,7 +81,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.assignTagStyle`](#documentsassigntagstyle): Batch-assigns (or clears with `null`) a named Tag Style across one or many existing tags in a single script.
 - [`documents.moveTag`](#documentsmovetag): Move a tag and optionally toggle its leader.
 - [`documents.planLabels`](#documentsplanlabels): Returns every rendered text label on a plan view (paper mm coordinates and bounding boxes) plus any overlapping pairs, so scripts can verify legibility and move colliding tags.
-- [`documents.spotElevation`](#documentsspotelevation): Read a length above project zero.
+- [`documents.spotElevation`](#documentsspotelevation): Measure height above project zero.
 - [`documents.dimension`](#documentsdimension): A dimension between two points in a view, tied to elements with refs so it follows them; returns its id.
 - [`documents.updateDimensionText`](#documentsupdatedimensiontext): Moves an existing dimension's text or gives it an opaque background, keeping what it measures. `textMove` is on paper: `along` the dimension line (right, or up for a vertical one) and `off` away from it, or a list with one move per measurement of a chain, in the order they read; it replaces the moves the dimension stores, and `null` puts its text back. `mask: true` hides the grid lines and other linework behind the text, on screen, in the PDF and in CAD. `documents.dimension` and `drafting.dimension` take the same `textMove` and `mask`; `documents.autoDimension` takes `mask`.
 - [`documents.tagStylePresets`](#documentstagstylepresets): Lists starter tag style presets registered by active add-ons (`general.space_occupancy`, `general.space`, `general.room_area`, `mechanical.duct_size_cfm`, `mechanical.terminal_pill_mark_cfm`, `plumbing.pipe_size`, `electrical.circuit`, …).
@@ -126,6 +129,8 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.editUnderlay`](#documentseditunderlay): Updates a linked CAD or vector PDF underlay's 3D host plane, view-only binding, display order (`background`/`foreground`), color mode (`preserve`/`halftone`/`monochrome`), hidden layers, visibility, opacity, lock, offset, or rotation.
 - [`documents.checkUnderlayAlignment`](#documentscheckunderlayalignment): Verifies whether native 3D modeled elements (walls, columns, beams, slabs, equipment, duct/pipe runs) align with a linked CAD or vector PDF underlay in its 3D plane (floor plan, reference plane, or section/elevation).
 - [`documents.readPlan`](#documentsreadplan): Reads wall candidates, doors and room labels from a window on a level-hosted vector PDF or CAD underlay, checked on three grid points.
+- [`documents.pcfLinework`](#documentspcflinework): Reads the straight PIPE records in a PCF (piping component file) the script supplies as text: end points as reference linework in model millimetres, nominal bore as written and in mm, pipeline reference and source line.
+- [`documents.placePcfLinework`](#documentsplacepcflinework): Places a live sheet table of a PCF's straight pipes (the documents.pcfLinework read, stored text up to 64 KiB).
 - [`documents.compareUnderlayLinework`](#documentscompareunderlaylinework): Compares stored segments from two placed vector underlays on the same plane.
 - [`documents.reviewUnderlayOpeningImpacts`](#documentsreviewunderlayopeningimpacts): Check named saved wall openings on the level shared by two saved CAD or vector PDF underlays.
 - [`documents.reviewUnderlayControls`](#documentsreviewunderlaycontrols): Check stored endpoints on a level-hosted CAD or vector PDF underlay against saved site benchmarks.
@@ -145,6 +150,8 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.extractProjectTemplate`](#documentsextractprojecttemplate): Read a workspace's retained template only, rechecking its receipt.
 - [`documents.reviewAudienceIssue`](#documentsreviewaudienceissue): Preview stated issue-audience checks on supplied observations.
 - [`documents.reviewExternalPlot`](#documentsreviewexternalplot): Check supplied paper dimensions, title-block observations and the measured interval between labelled scale controls.
+- [`documents.designValue`](#documentsdesignvalue): A design value report, read-only: for each design decision you pick, what it changed.
+- [`documents.placeDesignValue`](#documentsplacedesignvalue): Puts the design value report on a sheet as a live calculation block: up to four decisions are stored on the block (each at most 400 characters as JSON, so use selectors such as `where: { classId }`), and each time the sheet is drawn the report is read from the model as it stands.
 - [`documents.placeOptionComparison`](#documentsplaceoptioncomparison): Puts design options side by side on a sheet as a live calculation block: up to four `ScenarioOverlay` options are stored on the block (each at most 400 characters as JSON, so use selectors such as `where: { classId }`), and each time the sheet is drawn the comparison runs on the model as it stands.
 - [`documents.planVisibility`](#documentsplanvisibility): Why a plan draws what it draws, read-only: each element the script reads on the plan's level (and those reaching in from other levels) with `drawn`, `tone` (`ink`, or `halftone` for another discipline's reference) and, when not drawn, the reason (outside the view crop or view range, a roof, trim or framing above the cut plane, hidden category, another discipline's run, group or phase); each placed tag with whether its element is drawn (tags on beams, columns and components follow host range filters, but annotation can extend beyond the model crop); and `findings` that say whether a setting is the cause (`view_range_unset`, `discipline_unset`, `other_discipline_drawn`, `other_level_reaches_in`, `overhead_framing_left_out`, `overhead_parts_drawn`) with the view property or class that changes it.
 - [`documents.scheduleRows`](#documentsschedulerows): A schedule's rows as numbers and formatted display strings, on the model as the script has it so far: `rows[i].cells` (quantities in canonical SI by default, or converted into each column's resolved display unit when `{ units: "display" }` is passed), `rows[i].display` (formatted display-unit strings), `columns[i].unit` (resolved display unit), grand `totals` and formatted `displayTotals`, and `totalRows`.
@@ -316,6 +323,262 @@ export default defineScript({
 
     const view = documents.assetRegisterSchedule(ctx, { name: "Plant room P-01 asset register", spaces: [plant] });
     ctx.report("Schedule", view);
+  },
+});
+```
+
+</details>
+
+## documents.commissioningChecklist
+
+Commissioning checklist for any equipment from supplied templates (never bundled). A template names the equipment it is for (applies: part categories and family names) and its steps. Each placed part a template takes gets one row per step that applies. A step drops out by what the part has (when / unless: a connector, a section or a stated value) and every dropped step is listed with the reason. A step's target names the design value it checks against (airflow at design: param exhaust_cfm, unit cfm): read from the part, else its type, with its source; MISSING when the model holds none, no-unit when the parameter states no unit, withheld when it is another quantity. Also lists parts whose type is missing, parts not placed, named ids not in the model and named ids no template takes. Reads part and part_type in full. Read only.
+
+```ts
+commissioningChecklist(ctx: ScriptContext, options: CommissioningChecklistReadOptions): CommissioningChecklist
+```
+
+Topics: commissioning, commissioning checklist, functional test, prefunctional, start-up, fan, pump, design target, airflow at design, equipment checklist, handover
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Commissioning checklists for a fan and a pump, read from the model.
+ *
+ * The script places two exhaust fans and a pump, each with design values on
+ * its type. It then reads a checklist from two supplied templates: one for
+ * fans, one for pumps. A template names the equipment it is for and its
+ * steps. A step drops out by what the unit has: EF-2 has no controls
+ * connector, so its fan proof step drops out, and the pump has no drive
+ * stated, so its drive speed step drops out. Each dropped step is listed with
+ * the reason.
+ *
+ * A step can name the design value it checks against. The row shows that
+ * target read from the model: the unit's own value, else its type's, and
+ * where it came from. EF-2's static pressure isn't in the model, so its row
+ * says MISSING instead of guessing. The pump head is stated with no unit, so
+ * the row shows the value but says the unit is not confirmed.
+ *
+ * Last, it places the fan checklist on a new sheet as a live block: the block
+ * stores the template and reads the model each time the sheet draws.
+ *
+ * The templates and values are illustrative only. They are not any
+ * commissioning guideline's form or any manufacturer's data.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- commissioning-checklist`.
+ */
+import { building, defineScript, documents, equipment, parts, units, type CommissioningTemplate } from "@permitzip/bim-script";
+
+const at = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+
+const FAN: CommissioningTemplate = {
+  id: "example.fan", label: "Fan functional checklist",
+  applies: { categories: ["mechanical_equipment"], families: ["Example exhaust fan"] },
+  steps: [
+    { key: "installed", text: "Fan installed, supports and vibration isolation in place" },
+    { key: "duct", text: "Inlet and outlet duct connections complete", when: [{ connector: "duct" }] },
+    { key: "rotation", text: "Rotation correct on bump start", when: [{ connector: "electrical", systemKind: "power" }] },
+    { key: "voltage", text: "Supply voltage matches the motor", when: [{ connector: "electrical" }], target: { param: "voltage", unit: "V" } },
+    { key: "airflow", text: "Airflow at design", target: { param: ["airflow", "exhaust_cfm"], unit: "cfm" } },
+    { key: "static", text: "External static pressure at design", target: { param: "static_pressure", unit: "in_wc" } },
+    { key: "proof", text: "Fan proof reported to controls", when: [{ connector: "electrical", systemKind: "electrical.controls" }] },
+  ],
+};
+
+const PUMP: CommissioningTemplate = {
+  id: "example.pump", label: "Pump functional checklist",
+  applies: { families: ["Example circulating pump"] },
+  steps: [
+    { key: "installed", text: "Pump installed and aligned, isolation valves open" },
+    { key: "rotation", text: "Rotation correct on bump start", when: [{ connector: "electrical" }] },
+    { key: "flow", text: "Flow at design", target: { param: "pump_rated_gpm", unit: "gpm" } },
+    { key: "head", text: "Head at design", target: { param: "pump_rated_head_ft", unit: "ft" } },
+    { key: "drive", text: "Drive speed at design", when: [{ param: "drive" }], target: { param: "drive_speed_pct" } },
+  ],
+};
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "part", "part_type", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: commissioning checklists for a fan and a pump, with design targets read from the model, and a live checklist block." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+
+    const fan = (typeName: string, cfm: number, controls: boolean) => {
+      const p = parts.part("Example exhaust fan", { category: "mechanical_equipment", type: typeName });
+      p.box({ length: units.mm(600), width: units.mm(500), height: units.mm(400) });
+      p.param("exhaust_cfm", { label: "Exhaust airflow", value: cfm, unit: "cfm" });
+      p.param("voltage", { label: "Voltage", value: 120, unit: "v" });
+      p.connector("front", { id: "inlet", label: "Inlet", domain: "duct", systemKind: "exhaust_air", shape: "round", diameter: units.mm(200) });
+      p.connector("top", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none", role: "load" });
+      if (controls) p.connector("top", { id: "proof", label: "Fan proof", domain: "electrical", systemKind: "electrical.controls", shape: "none", offset: [units.mm(100), units.mm(0)] });
+      return p;
+    };
+    const big = fan("300 cfm with controls, illustrative", 300, true);
+    // EF-1 states its static pressure; EF-2 doesn't, so its row says MISSING.
+    big.param("static_pressure", { label: "External static pressure", value: 0.5, unit: "in_wc" });
+    const small = fan("75 cfm, illustrative", 75, false);
+
+    const pump = parts.part("Example circulating pump", { category: "pipe_accessory", type: "Inline, illustrative" });
+    pump.box({ length: units.mm(400), width: units.mm(300), height: units.mm(300) });
+    pump.param("pump_rated_gpm", { label: "Rated flow", value: 5, unit: "gpm" });
+    // Stated with no unit: the checklist shows 12 but says ft is not confirmed.
+    pump.param("pump_rated_head_ft", { label: "Rated head (ft)", value: 12 });
+    pump.connector("top", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none", role: "load" });
+
+    ctx.edit({ type: "save_part_types", types: [
+      { typeId: "example.fan-300", definition: big.build() },
+      { typeId: "example.fan-75", definition: small.build() },
+      { typeId: "example.pump", definition: pump.build() },
+    ] });
+    equipment.place(ctx, { level, type: "example.fan-300", at: at(1000, 1000), mark: "EF-1" });
+    equipment.place(ctx, { level, type: "example.fan-75", at: at(3000, 1000), mark: "EF-2" });
+    equipment.place(ctx, { level, type: "example.pump", at: at(5000, 1000), mark: "P-1" });
+
+    const cx = documents.commissioningChecklist(ctx, { templates: [FAN, PUMP] });
+    ctx.report("Checklist", cx.rows.map((r) => ({
+      unit: r.mark, step: r.step.text, target: r.target ? `${r.target.value}${r.target.unit ? " " + r.target.unit : ""}` : null,
+      status: r.targetStatus, from: r.target ? `${r.target.param} (${r.target.basis})` : null, ...(r.reason ? { reason: r.reason } : {}),
+    })));
+    ctx.report("Steps that dropped out", cx.skipped.map((s) => `${s.mark}: ${s.step} (${s.because})`));
+    ctx.report("Counts", cx.counts);
+
+    // The fan checklist as a live block on a sheet.
+    const block = documents.commissioningChecklistBlock({ template: FAN });
+    const sheet = documents.sheet(ctx, { number: "M-712", name: "FAN COMMISSIONING CHECKLIST (LIVE)" });
+    documents.placeCalcBlock(ctx, sheet, block.template, { x: units.mm(19), y: units.mm(30) }, { title: "FAN FUNCTIONAL CHECKLIST (LIVE)", options: block.options, textSize: units.mm(2.2) });
+    ctx.label("Commissioning checklists for two fans and a pump, and a live fan checklist on M-712");
+  },
+});
+```
+
+</details>
+
+## documents.commissioningChecklistBlock
+
+A live commissioning checklist for a sheet (Showcase M-710). Pass one template and optionally elements; hand the returned template and options to documents.placeCalcBlock. The block stores the template and reads the model each time the sheet draws or prints: which parts it takes, which steps drop out and each design target, so a changed value, a retyped or deleted part, or an undo, changes the print.
+
+```ts
+commissioningChecklistBlock(spec: CommissioningChecklistBlockSpec): CommissioningChecklistBlock
+```
+
+Topics: commissioning, commissioning checklist, live block, calc block, sheet, placeCalcBlock, M-710
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Commissioning checklists for a fan and a pump, read from the model.
+ *
+ * The script places two exhaust fans and a pump, each with design values on
+ * its type. It then reads a checklist from two supplied templates: one for
+ * fans, one for pumps. A template names the equipment it is for and its
+ * steps. A step drops out by what the unit has: EF-2 has no controls
+ * connector, so its fan proof step drops out, and the pump has no drive
+ * stated, so its drive speed step drops out. Each dropped step is listed with
+ * the reason.
+ *
+ * A step can name the design value it checks against. The row shows that
+ * target read from the model: the unit's own value, else its type's, and
+ * where it came from. EF-2's static pressure isn't in the model, so its row
+ * says MISSING instead of guessing. The pump head is stated with no unit, so
+ * the row shows the value but says the unit is not confirmed.
+ *
+ * Last, it places the fan checklist on a new sheet as a live block: the block
+ * stores the template and reads the model each time the sheet draws.
+ *
+ * The templates and values are illustrative only. They are not any
+ * commissioning guideline's form or any manufacturer's data.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- commissioning-checklist`.
+ */
+import { building, defineScript, documents, equipment, parts, units, type CommissioningTemplate } from "@permitzip/bim-script";
+
+const at = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+
+const FAN: CommissioningTemplate = {
+  id: "example.fan", label: "Fan functional checklist",
+  applies: { categories: ["mechanical_equipment"], families: ["Example exhaust fan"] },
+  steps: [
+    { key: "installed", text: "Fan installed, supports and vibration isolation in place" },
+    { key: "duct", text: "Inlet and outlet duct connections complete", when: [{ connector: "duct" }] },
+    { key: "rotation", text: "Rotation correct on bump start", when: [{ connector: "electrical", systemKind: "power" }] },
+    { key: "voltage", text: "Supply voltage matches the motor", when: [{ connector: "electrical" }], target: { param: "voltage", unit: "V" } },
+    { key: "airflow", text: "Airflow at design", target: { param: ["airflow", "exhaust_cfm"], unit: "cfm" } },
+    { key: "static", text: "External static pressure at design", target: { param: "static_pressure", unit: "in_wc" } },
+    { key: "proof", text: "Fan proof reported to controls", when: [{ connector: "electrical", systemKind: "electrical.controls" }] },
+  ],
+};
+
+const PUMP: CommissioningTemplate = {
+  id: "example.pump", label: "Pump functional checklist",
+  applies: { families: ["Example circulating pump"] },
+  steps: [
+    { key: "installed", text: "Pump installed and aligned, isolation valves open" },
+    { key: "rotation", text: "Rotation correct on bump start", when: [{ connector: "electrical" }] },
+    { key: "flow", text: "Flow at design", target: { param: "pump_rated_gpm", unit: "gpm" } },
+    { key: "head", text: "Head at design", target: { param: "pump_rated_head_ft", unit: "ft" } },
+    { key: "drive", text: "Drive speed at design", when: [{ param: "drive" }], target: { param: "drive_speed_pct" } },
+  ],
+};
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, kinds: ["level", "part", "part_type", "sheet"] },
+  parameters: {},
+  notes: { publicNote: "Worked example: commissioning checklists for a fan and a pump, with design targets read from the model, and a live checklist block." },
+  run(ctx) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+
+    const fan = (typeName: string, cfm: number, controls: boolean) => {
+      const p = parts.part("Example exhaust fan", { category: "mechanical_equipment", type: typeName });
+      p.box({ length: units.mm(600), width: units.mm(500), height: units.mm(400) });
+      p.param("exhaust_cfm", { label: "Exhaust airflow", value: cfm, unit: "cfm" });
+      p.param("voltage", { label: "Voltage", value: 120, unit: "v" });
+      p.connector("front", { id: "inlet", label: "Inlet", domain: "duct", systemKind: "exhaust_air", shape: "round", diameter: units.mm(200) });
+      p.connector("top", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none", role: "load" });
+      if (controls) p.connector("top", { id: "proof", label: "Fan proof", domain: "electrical", systemKind: "electrical.controls", shape: "none", offset: [units.mm(100), units.mm(0)] });
+      return p;
+    };
+    const big = fan("300 cfm with controls, illustrative", 300, true);
+    // EF-1 states its static pressure; EF-2 doesn't, so its row says MISSING.
+    big.param("static_pressure", { label: "External static pressure", value: 0.5, unit: "in_wc" });
+    const small = fan("75 cfm, illustrative", 75, false);
+
+    const pump = parts.part("Example circulating pump", { category: "pipe_accessory", type: "Inline, illustrative" });
+    pump.box({ length: units.mm(400), width: units.mm(300), height: units.mm(300) });
+    pump.param("pump_rated_gpm", { label: "Rated flow", value: 5, unit: "gpm" });
+    // Stated with no unit: the checklist shows 12 but says ft is not confirmed.
+    pump.param("pump_rated_head_ft", { label: "Rated head (ft)", value: 12 });
+    pump.connector("top", { id: "power", label: "Power", domain: "electrical", systemKind: "power", shape: "none", role: "load" });
+
+    ctx.edit({ type: "save_part_types", types: [
+      { typeId: "example.fan-300", definition: big.build() },
+      { typeId: "example.fan-75", definition: small.build() },
+      { typeId: "example.pump", definition: pump.build() },
+    ] });
+    equipment.place(ctx, { level, type: "example.fan-300", at: at(1000, 1000), mark: "EF-1" });
+    equipment.place(ctx, { level, type: "example.fan-75", at: at(3000, 1000), mark: "EF-2" });
+    equipment.place(ctx, { level, type: "example.pump", at: at(5000, 1000), mark: "P-1" });
+
+    const cx = documents.commissioningChecklist(ctx, { templates: [FAN, PUMP] });
+    ctx.report("Checklist", cx.rows.map((r) => ({
+      unit: r.mark, step: r.step.text, target: r.target ? `${r.target.value}${r.target.unit ? " " + r.target.unit : ""}` : null,
+      status: r.targetStatus, from: r.target ? `${r.target.param} (${r.target.basis})` : null, ...(r.reason ? { reason: r.reason } : {}),
+    })));
+    ctx.report("Steps that dropped out", cx.skipped.map((s) => `${s.mark}: ${s.step} (${s.because})`));
+    ctx.report("Counts", cx.counts);
+
+    // The fan checklist as a live block on a sheet.
+    const block = documents.commissioningChecklistBlock({ template: FAN });
+    const sheet = documents.sheet(ctx, { number: "M-712", name: "FAN COMMISSIONING CHECKLIST (LIVE)" });
+    documents.placeCalcBlock(ctx, sheet, block.template, { x: units.mm(19), y: units.mm(30) }, { title: "FAN FUNCTIONAL CHECKLIST (LIVE)", options: block.options, textSize: units.mm(2.2) });
+    ctx.label("Commissioning checklists for two fans and a pump, and a live fan checklist on M-712");
   },
 });
 ```
@@ -1899,15 +2162,41 @@ export default defineScript({
 
 </details>
 
+## documents.issuedAgain
+
+Lists the next issue of each sheet from the hosted Files page on Main. Declare reads.issuedAgain: true. Each row gives the earlier id and name, nextId, nextName and issuedAt of the later set, sheet numbers and whether every earlier sheet was issued again. Returns [] when no reissues match and null when the host does not supply issue history. The host checks access and compares complete issued manifests only.
+
+```ts
+issuedAgain(ctx: ScriptContext): readonly IssuedAgainRow[] | null
+```
+
+Topics: issued again, reissue sheet, drawing history, issued sets, Files page, superseded sheets
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { issuedAgain: true },
+  parameters: {},
+  run(ctx) {
+    ctx.report("Issued again", documents.issuedAgain(ctx));
+  },
+});
+```
+
+</details>
+
 ## documents.sheets
 
-Lists normalized `SheetSummary` metadata (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock` (the one it prints with: a library title block's name, else the built-in id), `titleBlockSource`, `titleBlockRow`, `paperMm`, `fields`, `viewportCount`) for every live sheet. Default report order puts explicit `sortOrder` values first. Ties and unranked sheets follow drawing-set order. Use `{ order: "number" }` to match the sheet browser and default print order throughout.
+Lists normalized `SheetSummary` metadata (`id`, `number`, `title`, `discipline`, `group`, `sortOrder`, `titleBlock` (the one it prints with: a library title block's name, else the built-in id), `titleBlockSource`, `titleBlockRow`, `paperMm`, `fields`, `viewportCount`) for every live sheet. Default report order puts explicit `sortOrder` values first. Ties and unranked sheets follow drawing-set order. Use `{ order: "number" }` to match the sheet browser and default print order throughout. A sheet whose `page_order` field holds a page number (`fields: { page_order: "3" }`) comes first in that order, by page, whatever its number.
 
 ```ts
 sheets(ctx: ScriptContext, options?: { readonly order: "report" | "number" }): readonly SheetSummary[]
 ```
 
-Topics: sheets, list sheets, sheet index, sheet metadata, discipline, sort order
+Topics: sheets, list sheets, sheet index, sheet metadata, discipline, sort order, page order, binding order
 
 <details><summary>Example script</summary>
 
@@ -1919,9 +2208,10 @@ export default defineScript({
   parameters: {},
   run(ctx) {
     documents.sheet(ctx, { number: "M-101", name: "Mechanical plan", discipline: "mechanical", sortOrder: 401 });
-    documents.sheet(ctx, { number: "P-101", name: "Plumbing plan", discipline: "plumbing", sortOrder: 601 });
+    documents.sheet(ctx, { number: "P-101", name: "Plumbing plan", discipline: "plumbing", sortOrder: 601, fields: { page_order: "1" } });
     const list = documents.sheets(ctx);
     ctx.report("Sheets", list.map((s) => ({ number: s.number, discipline: s.discipline, viewports: s.viewportCount })));
+    ctx.report("Pages", documents.sheets(ctx, { order: "number" }).map((s) => s.number)); // P-101 first: it asks for page 1
   },
 });
 ```
@@ -1985,15 +2275,15 @@ export default defineScript({
 
 ## documents.setView
 
-For a section or elevation, `{ level: null, markerLevelId: "L2" }` clears the storey filter and puts the marker on Level 2 plans. Give the level ID. Omit either field to keep it. `markerLevelId: null` follows the view level or all floors when unfiltered. Changing only `browserGroup` or `sortOrder` leaves the placed viewport unchanged, even when a live schedule has grown. Stagger overlapping grid bubbles with `gridHeadOffsets` (grid IDs to signed paper lengths, e.g. { g: units.mm(6) }, both ends, positive to the right looking along the grid, {} resets). Changes a view's `viewTopRef` ("level_above" | "associated_level" | "unlimited"), `viewTop`/`cutHeight`/`viewBottom`/`viewDepth`, `browserGroup` (By discipline, use `Plumbing / Domestic Water` for a subfolder under the matching Plumbing heading, a plain label for a top-level folder, or null to clear), `sortOrder`, detail level (coarse/medium/fine), visual style, annotative `symbolScale` (0.5–3.0), inline service codes, `offsetStackedRuns`/`stackedRunSpacingMm`/`stackedRunCallout` (stacked-run offsets & chase callouts), `showReferenceDisciplines`, scale, discipline, per-category/service graphics overrides (incl. singleLineBelow), drafting visibility (`hideDrafting`), the elements this view hides (`hideElements`, ids; a level's id removes its line and head from one section or elevation, see the hide-levels example; `[]` shows all), or partial live-diagram `diagramHints` (merged into `view.props.diagram.hints`, e.g. `compact`, `maxWidthMm`, `labels`, `textOffsets`, `pins`; refused on non-diagram views). `siteImagery` (floor plans: the site aerial under the linework and on its sheets; `true`, `{ opacityPct, halftone }`, or `null`); `hideDrafting: ["tags"]` hides equipment labels & marks; granular toggles (`"run_labels"`/`"pipe_labels"`, `"run_insulation"`, `"part_marks"`, `"space_labels"`/`"room_labels"`, `"explicit_tags"`) hide classes independently; enlarged-plan callouts stay until `"callouts"` is listed. Under-slab views use negative `viewBottom` and `viewDepth >= 0`. `locked: true` on a saved 3D view freezes its camera, projection and crop box (its scale stays free), so it takes notes, tags and dimensions that print with it on any sheet; a locked view refuses a camera change until `locked: false` (see the annotated-3d-detail example). `references` sets how linked models draw in the view, per link (`linkedPlacementId ?? linkedModelId`): `{ arch: { visible: true, halftone: true, categories: { IFCCOVERING: { visible: false } } } }` hides that IFC category; each link named replaces its display, `null` resets it, links left out keep theirs. In a section or elevation, `cutFill: "material"` fills each layer of a cut wall, slab or roof by its own material (its `planCutFill` shade, lighter behind a hatch, and its `planCutHatch` or the drafting hatch of its `pattern`) at fine detail and 1:50 or larger; `"solid"`, the default, prints one grey (see the section-material-fills example). An option setView doesn't read is refused with the closest real one, never saved as an empty edit.
+For a section or elevation, `{ level: null, markerLevelId: "L2" }` clears the storey filter and puts the marker on Level 2 plans. Give the level ID. Omit either field to keep it. `markerLevelId: null` follows the view level or all floors when unfiltered. Changing only `browserGroup` or `sortOrder` leaves the placed viewport unchanged, even when a live schedule has grown. Stagger overlapping grid bubbles with `gridHeadOffsets` (grid IDs to signed paper lengths, e.g. { g: units.mm(6) }, both ends, positive to the right looking along the grid, {} resets). Changes a view's `viewTopRef` ("level_above" | "associated_level" | "unlimited"), `viewTop`/`cutHeight`/`viewBottom`/`viewDepth`, `browserGroup` (By discipline, use `Plumbing / Domestic Water` for a subfolder under the matching Plumbing heading, a plain label for a top-level folder, or null to clear), `sortOrder`, detail level (coarse/medium/fine), visual style, annotative `symbolScale` (0.5–3.0), inline service codes, `offsetStackedRuns`/`stackedRunSpacingMm`/`stackedRunCallout` (stacked-run offsets & chase callouts), `showReferenceDisciplines`, scale, discipline, per-category/service graphics overrides (incl. singleLineBelow), drafting visibility (`hideDrafting`), the elements this view hides (`hideElements`, ids; a level's id removes its line and head from one section or elevation, see the hide-levels example; `[]` shows all), or partial live-diagram `diagramHints` (merged into `view.props.diagram.hints`, e.g. `compact`, `maxWidthMm`, `labels`, `textOffsets`, `pins`; refused on non-diagram views). `siteImagery` (floor plans: the site aerial under the linework and on its sheets; `true`, `{ opacityPct, halftone }`, or `null`); `hideDrafting: ["tags"]` hides equipment labels & marks; granular toggles (`"run_labels"`/`"pipe_labels"`, `"run_insulation"`, `"part_marks"`, `"space_labels"`/`"room_labels"`, `"explicit_tags"`) hide classes independently; enlarged-plan callouts stay until `"callouts"` is listed. Under-slab views use negative `viewBottom` and `viewDepth >= 0`. `locked: true` on a saved 3D view freezes its camera, projection and crop box (its scale stays free), so it takes notes, tags and dimensions that print with it on any sheet; a locked view refuses a camera change until `locked: false` (see the annotated-3d-detail example). `references` sets how linked models draw in the view, per link (`linkedPlacementId ?? linkedModelId`): `{ arch: { visible: true, halftone: true, categories: { IFCCOVERING: { visible: false } } } }` hides that IFC category; each link named replaces its display, `null` resets it, links left out keep theirs. In a section or elevation, `cutFill: "material"` fills each layer of a cut wall, slab or roof by its own material (its `planCutFill` shade, lighter behind a hatch, and its `planCutHatch` or the drafting hatch of its `pattern`) at fine detail and 1:50 or larger; `"solid"`, the default, prints one grey (see the section-material-fills example). An option setView doesn't read is refused with the closest real one, never saved as an empty edit. Steel cast in concrete (bars, anchor rods, parts classed `struct.cast_in_part`) prints solid where a section cuts it, over the concrete's fill, at medium or fine detail and 1:32 or larger; `embeddedBeyond: true` also outlines what runs on past the cut inside the concrete. See the steel-in-concrete-section example.
 
 ```ts
 setView(ctx: ScriptContext, viewId: string, changes: ViewChanges): void
 ```
 
-Topics: markerLevelId, clear section level, reset elevation level, section marker floor, view, view range, under-slab, viewBottom, viewDepth, viewDepthMm, level above, browser group, browserGroup, view folders, view subfolder, discipline folders, nested views, group views, sort order, detail level, symbolScale, annotative, category overrides, single line, double line, schematic, line code, stacked runs, offsetStackedRuns, stackedRunSpacingMm, stackedRunCallout, wall chase, chase tag, schematic offset, section references, tags, callouts, hide drafting, enlarged plan, diagramHints, diagram hints, compact, maxWidthMm, run_labels, pipe_labels, run_insulation, part_marks, space_labels, room_labels, explicit_tags, hide pipe labels, hide room labels, hide insulation, site imagery, aerial, ortho underlay, lock view, locked 3d view, annotate 3d view, freeze camera, references, linked model display, hide linked category, IFCCOVERING, hideElements, hide level, level line, cutFill, cut fill, section material fill, layer hatch, poche, wall section
+Topics: embeddedBeyond, embedded steel, steel in concrete, markerLevelId, clear section level, reset elevation level, section marker floor, view, view range, under-slab, viewBottom, viewDepth, viewDepthMm, level above, browser group, browserGroup, view folders, view subfolder, discipline folders, nested views, group views, sort order, detail level, symbolScale, annotative, category overrides, single line, double line, schematic, line code, stacked runs, offsetStackedRuns, stackedRunSpacingMm, stackedRunCallout, wall chase, chase tag, schematic offset, section references, tags, callouts, hide drafting, enlarged plan, diagramHints, diagram hints, compact, maxWidthMm, run_labels, pipe_labels, run_insulation, part_marks, space_labels, room_labels, explicit_tags, hide pipe labels, hide room labels, hide insulation, site imagery, aerial, ortho underlay, lock view, locked 3d view, annotate 3d view, freeze camera, references, linked model display, hide linked category, IFCCOVERING, hideElements, hide level, level line, cutFill, cut fill, section material fill, layer hatch, poche, wall section
 
-Search phrases: show each wall layer's material in a section, hatch the layers of a cut wall
+Search phrases: show the rebar inside the concrete in a section, steel hidden by the concrete in a section, show each wall layer's material in a section, hatch the layers of a cut wall
 
 <details><summary>Example script</summary>
 
@@ -3115,13 +3405,13 @@ export default defineScript({
 
 ## documents.spotElevation
 
-Read a length above project zero. Pipe and duct segments and walls default to the midpoint, fittings and parts use insertion. A wall reads its base there, and its label goes on a plan or a detail. Include levels, target elements and any existing label view in reads. Supply label to draw an associated dimension with the head in view coordinates. The dimension follows the anchor. On a plan, one tied to a linked model's element reads that element's height in this project: a floor's top, a level pipe or duct's center, otherwise the underside. It prints `EL. ?` when the height isn't known: a grid line, a linked roof, stair, beam or sloping run, or a link that isn't loaded. An existing one also prints `EL. ?` in a section or elevation that no longer shows the room or space it is tied to. Floor-relative height tags are unchanged.
+Measure height above project zero. Pipe and duct segments and walls default to the midpoint. Fittings, parts, columns and openings use insertion. A wall or column reads its base, a door its threshold and a window its sill. Include the target, its level, the host wall for an opening and any label view in reads. Supply label to place the head in view coordinates. A wall, column or opening takes a label on a plan or detail. A plan spot tied to a linked element reads a floor top, a level pipe or duct center or the underside where known. An untied spot or one tied to a room reads the floor under the arrow, the roof on a roof plan or the ceiling on a ceiling plan. With no slab it can read the room floor outside shafts. At grade it can read ground beyond the building. Unknown heights print `EL. ?`. Floor-relative tags are unchanged.
 
 ```ts
 spotElevation(ctx: ScriptContext, spec: SpotElevationSpec): Measure
 ```
 
-Topics: spot elevation, project datum, pipe elevation, duct elevation, part insertion, run midpoint, wall base, linked model elevation, project zero, elevation label
+Topics: spot elevation, project datum, pipe elevation, duct elevation, part insertion, run midpoint, wall base, column base, sill height, door threshold, room floor elevation, linked model elevation, project zero, elevation label
 
 <details><summary>Example script</summary>
 
@@ -4552,6 +4842,73 @@ export default defineScript({
 
 </details>
 
+## documents.pcfLinework
+
+Reads the straight PIPE records in a PCF (piping component file) the script supplies as text: end points as reference linework in model millimetres, nominal bore as written and in mm, pipeline reference and source line. Places nothing. The file's coordinate and bore units are reported separately and never assumed. Elbows, tees, valves, supports and straight pipes it can't read are counted in skipped by keyword and listed in notRead with their line and reason. A file it can't trust (no units, units after the pipeline, a control character, past the size, line or pipe limits) is refused with the line. With underlay, the pipes are placed through that calibrated linked drawing's frame (its calibration source origin, in mm, lands on its model origin; elevation follows its normal). documents.placePcfLinework puts the same read on a sheet as a live table.
+
+```ts
+pcfLinework(ctx: ScriptContext, spec: PcfLineworkSpec): PcfLineworkRead
+```
+
+Topics: PCF, piping component file, Isogen, pipe, piping, reference linework, centreline, centerline, plant, fabricator, end point, nominal bore, units, import source, coordination, linked drawing, underlay frame
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    const text = [
+      "ISOGEN-FILES ISOGEN.FLS",
+      "UNITS-CO-ORDS MM",
+      "UNITS-BORE INCH",
+      "PIPELINE-REFERENCE P-01",
+      "PIPE",
+      "    END-POINT 0 0 3000 2",
+      "    END-POINT 4000 0 3000 2",
+      "ELBOW",
+      "    END-POINT 4000 0 3000 2",
+      "    END-POINT 4152 152 3000 2",
+    ].join("\n");
+    const pcf = documents.pcfLinework(ctx, { text });
+    ctx.report("PCF", { units: pcf.units, pipes: pcf.pipes.map((p) => [p.sourceLine, p.start, p.end, p.bore]), skipped: pcf.skipped });
+  },
+});
+```
+
+</details>
+
+## documents.placePcfLinework
+
+Places a live sheet table of a PCF's straight pipes (the documents.pcfLinework read, stored text up to 64 KiB). It reads again each time the sheet draws, so moving or recalibrating the linked drawing named in underlay reprints the model coordinates, and a deleted drawing prints why. The file is read first, so a bad one is refused before anything is placed. Returns the block id.
+
+```ts
+placePcfLinework(ctx: ScriptContext, sheetRef: string, at: { readonly x: Measure; readonly y: Measure }, opts: PlacePcfLineworkOptions): string
+```
+
+Topics: PCF, piping component file, sheet table, live block, reference linework, pipe, coordination sheet
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true },
+  parameters: {},
+  run(ctx) {
+    const sheet = documents.sheet(ctx, { number: "P-900", name: "PIPING REFERENCE" });
+    const text = "ISOGEN-FILES ISOGEN.FLS\nUNITS-CO-ORDS MM\nUNITS-BORE MM\nPIPELINE-REFERENCE P-02\nPIPE\n    END-POINT 0 0 0 50\n    END-POINT 0 3000 0 50";
+    documents.placePcfLinework(ctx, sheet, { x: units.mm(20), y: units.mm(30) }, { title: "P-02 PCF REFERENCE", text });
+  },
+});
+```
+
+</details>
+
 ## documents.compareUnderlayLinework
 
 Compares stored segments from two placed vector underlays on the same plane. Grouping uses a millimetre grid. A moved segment is one removal and one addition. Not a source-file, entity, annotation, or external reference check.
@@ -5556,6 +5913,264 @@ export default defineScript({
       ],
     });
     ctx.report("Review supplied measurements only", { correct, shrink });
+  },
+});
+```
+
+</details>
+
+## documents.designValue
+
+A design value report, read-only: for each design decision you pick, what it changed. Each decision is `{ recordId, label?, from, to }`: its Storybook record (a determination id; a record not in the model is named in `record: { found: false }` and the warnings, and its row is still read) and the two states it was chosen between, each `"model"` (the model as it stands) or a `ScenarioOverlay`. Per decision, from one model revision: `quantities` (to less from), `firstCost` (your own `CostSourceDef` on both sides, `deltaMinor`), `annualEnergy` (`thermal.compareScenarios`, value for value: `deltaKwh` with the electricity and fuel parts and the run each side came from), `annualEnergyCost` (your own `energyPrice: { currency, electricityPerKwh?, fuelPerKwh? }`, per year, major units) and `payback`: `{ kind: "years", years }`, `{ kind: "no_saving" }` (never pays back: reported, never infinite) or `{ kind: "no_extra_cost" }`. A column that can't be read is in `notCompared` with the reason, never a zero: no book, no rate for what the decision changes, no climate, an incomplete energy year, no price for a fuel the decision changes, a book and a price in different currencies. Carbon is always not compared for now. `totals` add only the decisions compared on each column and list the rest in `leftOut`; payback totals only when none is left out. Decisions that change the same elements are named in the warnings, since their totals may not add. No blended score. Neither the book nor the prices are stored. `decisions` omitted, empty, over four, a repeated record, a side that is neither `"model"` nor an overlay, both sides the model, one id for two overlays, `energyPrice: {}` and unknown keys are refused in words. Needs a complete read (`reads: { all: true }`).
+
+```ts
+designValue(ctx: ScriptContext, spec: DesignValueSpec): DesignValueLedger
+```
+
+Topics: design value, design value report, design decisions, decision ledger, what each decision changed, value of design, payback, simple payback, first cost, annual energy cost, energy price, storybook decisions, not compared, no blended score
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Design value report: what each design decision changed. One small office
+ * unit as built (double glazing), and three recorded decisions taken on it:
+ * triple glazing, a window type the price book has no rate for, and a
+ * cheaper shading film that changes values only.
+ *
+ * `documents.designValue` reads each decision from one model revision: first
+ * cost with this script's own book, annual energy from the analytical annual
+ * estimate (`thermal.compareScenarios`), annual energy cost at this script's
+ * own energy prices, and a simple payback. The book and the prices are made
+ * up and stay in the script; neither is stored. A column that can't be read
+ * says "not compared" with the reason, never $0. No saving reads "never",
+ * not an infinite number of years. Totals name the decisions left out.
+ *
+ * `documents.placeDesignValue` puts the report on a sheet as a live block. It
+ * opts in to amounts and stores the made-up energy prices on the block; the
+ * note beside it says they are made up. First cost reads "not compared"
+ * there, since a shared sheet has no reader for a private book.
+ *
+ * Run it: `npm run example -- design-value-report`.
+ */
+import { building, defineScript, documents, units, type CostSourceDef, type ScenarioOverlay } from "@permitzip/bim-script";
+
+const { mm } = units;
+// Clear of the building in the Showcase demo.
+const at = (x: number, y: number) => ({ x: mm(270000 + x), y: mm(240000 + y) });
+
+const DOUBLE = "dvr-window-double";
+const TRIPLE = "dvr-window-triple";
+const SPECIAL = "dvr-window-special";
+
+/** A made-up price book: a rate per window type, by count. It has no rate for the special window. */
+const book: CostSourceDef = {
+  id: "dvr-estimate",
+  party: { kind: "owner", id: "owner-1", label: "Owner" },
+  basis: "estimate",
+  currency: "USD",
+  effectiveDate: "2026-12-01",
+  visibility: { kind: "party_only" },
+  rates: () =>
+    ([[DOUBLE, 85_000], [TRIPLE, 125_000]] as const).map(([typeId, minor]) => ({
+      typeId,
+      unitRate: { minor, currency: "USD" },
+      measure: "qto.count",
+      per: "ea",
+      provenance: { ownedBy: { party: "owner-1" }, source: "dvr-estimate", date: "2026-12-01" },
+    })),
+};
+/** Made-up energy prices, per kWh. */
+const energyPrice = { currency: "USD", electricityPerKwh: 0.14, fuelPerKwh: 0.04 };
+
+const triple: ScenarioOverlay = { scenario: { id: "triple", label: "Triple glazing", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, typeId: TRIPLE }] };
+const special: ScenarioOverlay = { scenario: { id: "special", label: "Special window", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, typeId: SPECIAL }] };
+const film: ScenarioOverlay = { scenario: { id: "film", label: "Shading film", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, values: { "architecture.shgc": 0.3 } }] };
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Report what three recorded window decisions changed in first cost, energy and payback on a synthetic office unit." });
+    const site = building.siteLocation(ctx);
+    if (!site.climate && !site.location) building.setSiteLocation(ctx, { climate: { climateZone: "4A" } });
+    for (const [typeId, name, u, shgc] of [[DOUBLE, "Double glazed window", 2.8, 0.4], [TRIPLE, "Triple glazed window", 1.0, 0.25], [SPECIAL, "Special glazed window", 0.8, 0.2]] as const) {
+      ctx.edit({ type: "create_element_type", typeId, name, forKinds: ["opening"], values: { "architecture.thermal_transmittance": u, "architecture.shgc": shgc } });
+    }
+    const level = building.level(ctx, { name: "Value level", elevation: mm(0) });
+    const outline = [at(0, 0), at(9000, 0), at(9000, 7000), at(0, 7000)];
+    const walls = building.walls(ctx, { level, points: outline, closed: true, thickness: mm(278), height: mm(3000), values: { "material.layer_set": "architecture.ext_wall_stucco_r20", "architecture.is_external": true } });
+    building.roof(ctx, { level, form: "flat", baseOffset: mm(3000), points: outline, values: { "material.layer_set": "architecture.roof_standing_seam_r30" } });
+    for (const along of [1500, 4500, 7500]) building.window(ctx, { wall: walls.element(1), along: mm(along), width: mm(1800), height: mm(1500), sill: mm(900), typeId: DOUBLE });
+    building.spaceInWalls(ctx, { level, inside: at(4500, 3500), number: "101", name: "Office" });
+
+    // Each decision is a Storybook record; the report reads what it changed.
+    const decided = [["dvr-dec-triple", "Triple glazing on the south windows"], ["dvr-dec-special", "Special window on the south wall"], ["dvr-dec-film", "Shading film instead of new windows"]] as const;
+    for (const [determinationId, title] of decided) {
+      ctx.edit({ type: "record_determination", determinationId, subject: { kind: "model" }, key: `design_decision.${determinationId}`, title, value: title, reasoning: "Example decision on a synthetic office unit.", decidedBy: "Example", confidence: "medium" });
+    }
+    const decisions = [
+      { recordId: "dvr-dec-triple", from: "model" as const, to: triple },
+      { recordId: "dvr-dec-special", from: "model" as const, to: special },
+      { recordId: "dvr-dec-film", from: "model" as const, to: film },
+    ];
+
+    const value = documents.designValue(ctx, { decisions, cost: { source: book }, energyPrice });
+    const usd = (major: number) => `$${Math.round(major).toLocaleString("en-US")}`;
+    const payback = (p: (typeof value.rows)[number]["payback"]) => (!p ? "not compared" : p.kind === "years" ? `${p.years.toFixed(1)} years` : p.kind === "no_saving" ? "never (no saving)" : "no extra first cost");
+    ctx.report("Design value report", {
+      basis: value.basis,
+      rows: value.rows.map((r) => ({
+        decision: r.label,
+        firstCost: r.firstCost ? usd(r.firstCost.deltaMinor / 100) : "not compared",
+        annualKwh: r.annualEnergy ? Math.round(r.annualEnergy.deltaKwh) : "not compared",
+        annualEnergyCost: r.annualEnergyCost ? usd(r.annualEnergyCost.delta) : "not compared",
+        payback: payback(r.payback),
+        notCompared: r.notCompared.filter((n) => n.column !== "carbon").map((n) => `${n.column}: ${n.reason}`),
+      })),
+      totals: {
+        firstCost: value.totals.firstCost.value ? usd(value.totals.firstCost.value.deltaMinor / 100) : "not compared",
+        firstCostLeftOut: value.totals.firstCost.leftOut,
+        payback: value.totals.payback.value ? payback(value.totals.payback.value) : "not compared",
+        paybackLeftOut: value.totals.payback.leftOut,
+      },
+    });
+    const sheet = documents.sheet(ctx, { number: "G-296", name: "Design value report" });
+    ctx.edit({ type: "create_text_note", itemId: ctx.id("dvr-prices"), ownerId: sheet, at: { x: 20, y: 20 }, width: 160, paragraphs: [{ runs: [{ text: "MADE-UP ENERGY PRICES: electricity 0.14 and fuel 0.04 USD per kWh, for illustration only.", bold: true }] }] });
+    documents.placeDesignValue(ctx, sheet, { decisions, at: { x: mm(20), y: mm(40) }, energyPrice, showAmounts: true });
+    const t = value.rows[0];
+    ctx.label(`Triple glazing: ${t?.firstCost ? usd(t.firstCost.deltaMinor / 100) : "cost not compared"} first cost, payback ${payback(t?.payback)}`);
+  },
+});
+```
+
+</details>
+
+## documents.placeDesignValue
+
+Puts the design value report on a sheet as a live calculation block: up to four decisions are stored on the block (each at most 400 characters as JSON, so use selectors such as `where: { classId }`), and each time the sheet is drawn the report is read from the model as it stands. An edit reprints it; an undo prints it as before. Amounts are opt-in: energy cost and payback print only with `showAmounts: true`, and `energyPrice` (stored on the block and printed) is refused without it; label made-up prices on the sheet. First cost, and so payback, read "not compared" on a sheet, since prices are private and a shared sheet has no reader: price with `documents.designValue` and your own book. Returns the block id.
+
+```ts
+placeDesignValue(ctx: ScriptContext, sheetRef: string, spec: PlaceDesignValueSpec): string
+```
+
+Topics: design value sheet, design value report sheet, decision ledger sheet, live value table, calc block, payback on a sheet
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Design value report: what each design decision changed. One small office
+ * unit as built (double glazing), and three recorded decisions taken on it:
+ * triple glazing, a window type the price book has no rate for, and a
+ * cheaper shading film that changes values only.
+ *
+ * `documents.designValue` reads each decision from one model revision: first
+ * cost with this script's own book, annual energy from the analytical annual
+ * estimate (`thermal.compareScenarios`), annual energy cost at this script's
+ * own energy prices, and a simple payback. The book and the prices are made
+ * up and stay in the script; neither is stored. A column that can't be read
+ * says "not compared" with the reason, never $0. No saving reads "never",
+ * not an infinite number of years. Totals name the decisions left out.
+ *
+ * `documents.placeDesignValue` puts the report on a sheet as a live block. It
+ * opts in to amounts and stores the made-up energy prices on the block; the
+ * note beside it says they are made up. First cost reads "not compared"
+ * there, since a shared sheet has no reader for a private book.
+ *
+ * Run it: `npm run example -- design-value-report`.
+ */
+import { building, defineScript, documents, units, type CostSourceDef, type ScenarioOverlay } from "@permitzip/bim-script";
+
+const { mm } = units;
+// Clear of the building in the Showcase demo.
+const at = (x: number, y: number) => ({ x: mm(270000 + x), y: mm(240000 + y) });
+
+const DOUBLE = "dvr-window-double";
+const TRIPLE = "dvr-window-triple";
+const SPECIAL = "dvr-window-special";
+
+/** A made-up price book: a rate per window type, by count. It has no rate for the special window. */
+const book: CostSourceDef = {
+  id: "dvr-estimate",
+  party: { kind: "owner", id: "owner-1", label: "Owner" },
+  basis: "estimate",
+  currency: "USD",
+  effectiveDate: "2026-12-01",
+  visibility: { kind: "party_only" },
+  rates: () =>
+    ([[DOUBLE, 85_000], [TRIPLE, 125_000]] as const).map(([typeId, minor]) => ({
+      typeId,
+      unitRate: { minor, currency: "USD" },
+      measure: "qto.count",
+      per: "ea",
+      provenance: { ownedBy: { party: "owner-1" }, source: "dvr-estimate", date: "2026-12-01" },
+    })),
+};
+/** Made-up energy prices, per kWh. */
+const energyPrice = { currency: "USD", electricityPerKwh: 0.14, fuelPerKwh: 0.04 };
+
+const triple: ScenarioOverlay = { scenario: { id: "triple", label: "Triple glazing", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, typeId: TRIPLE }] };
+const special: ScenarioOverlay = { scenario: { id: "special", label: "Special window", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, typeId: SPECIAL }] };
+const film: ScenarioOverlay = { scenario: { id: "film", label: "Shading film", kind: "alternative" }, selectors: [{ where: { typeId: DOUBLE }, values: { "architecture.shgc": 0.3 } }] };
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Report what three recorded window decisions changed in first cost, energy and payback on a synthetic office unit." });
+    const site = building.siteLocation(ctx);
+    if (!site.climate && !site.location) building.setSiteLocation(ctx, { climate: { climateZone: "4A" } });
+    for (const [typeId, name, u, shgc] of [[DOUBLE, "Double glazed window", 2.8, 0.4], [TRIPLE, "Triple glazed window", 1.0, 0.25], [SPECIAL, "Special glazed window", 0.8, 0.2]] as const) {
+      ctx.edit({ type: "create_element_type", typeId, name, forKinds: ["opening"], values: { "architecture.thermal_transmittance": u, "architecture.shgc": shgc } });
+    }
+    const level = building.level(ctx, { name: "Value level", elevation: mm(0) });
+    const outline = [at(0, 0), at(9000, 0), at(9000, 7000), at(0, 7000)];
+    const walls = building.walls(ctx, { level, points: outline, closed: true, thickness: mm(278), height: mm(3000), values: { "material.layer_set": "architecture.ext_wall_stucco_r20", "architecture.is_external": true } });
+    building.roof(ctx, { level, form: "flat", baseOffset: mm(3000), points: outline, values: { "material.layer_set": "architecture.roof_standing_seam_r30" } });
+    for (const along of [1500, 4500, 7500]) building.window(ctx, { wall: walls.element(1), along: mm(along), width: mm(1800), height: mm(1500), sill: mm(900), typeId: DOUBLE });
+    building.spaceInWalls(ctx, { level, inside: at(4500, 3500), number: "101", name: "Office" });
+
+    // Each decision is a Storybook record; the report reads what it changed.
+    const decided = [["dvr-dec-triple", "Triple glazing on the south windows"], ["dvr-dec-special", "Special window on the south wall"], ["dvr-dec-film", "Shading film instead of new windows"]] as const;
+    for (const [determinationId, title] of decided) {
+      ctx.edit({ type: "record_determination", determinationId, subject: { kind: "model" }, key: `design_decision.${determinationId}`, title, value: title, reasoning: "Example decision on a synthetic office unit.", decidedBy: "Example", confidence: "medium" });
+    }
+    const decisions = [
+      { recordId: "dvr-dec-triple", from: "model" as const, to: triple },
+      { recordId: "dvr-dec-special", from: "model" as const, to: special },
+      { recordId: "dvr-dec-film", from: "model" as const, to: film },
+    ];
+
+    const value = documents.designValue(ctx, { decisions, cost: { source: book }, energyPrice });
+    const usd = (major: number) => `$${Math.round(major).toLocaleString("en-US")}`;
+    const payback = (p: (typeof value.rows)[number]["payback"]) => (!p ? "not compared" : p.kind === "years" ? `${p.years.toFixed(1)} years` : p.kind === "no_saving" ? "never (no saving)" : "no extra first cost");
+    ctx.report("Design value report", {
+      basis: value.basis,
+      rows: value.rows.map((r) => ({
+        decision: r.label,
+        firstCost: r.firstCost ? usd(r.firstCost.deltaMinor / 100) : "not compared",
+        annualKwh: r.annualEnergy ? Math.round(r.annualEnergy.deltaKwh) : "not compared",
+        annualEnergyCost: r.annualEnergyCost ? usd(r.annualEnergyCost.delta) : "not compared",
+        payback: payback(r.payback),
+        notCompared: r.notCompared.filter((n) => n.column !== "carbon").map((n) => `${n.column}: ${n.reason}`),
+      })),
+      totals: {
+        firstCost: value.totals.firstCost.value ? usd(value.totals.firstCost.value.deltaMinor / 100) : "not compared",
+        firstCostLeftOut: value.totals.firstCost.leftOut,
+        payback: value.totals.payback.value ? payback(value.totals.payback.value) : "not compared",
+        paybackLeftOut: value.totals.payback.leftOut,
+      },
+    });
+    const sheet = documents.sheet(ctx, { number: "G-296", name: "Design value report" });
+    ctx.edit({ type: "create_text_note", itemId: ctx.id("dvr-prices"), ownerId: sheet, at: { x: 20, y: 20 }, width: 160, paragraphs: [{ runs: [{ text: "MADE-UP ENERGY PRICES: electricity 0.14 and fuel 0.04 USD per kWh, for illustration only.", bold: true }] }] });
+    documents.placeDesignValue(ctx, sheet, { decisions, at: { x: mm(20), y: mm(40) }, energyPrice, showAmounts: true });
+    const t = value.rows[0];
+    ctx.label(`Triple glazing: ${t?.firstCost ? usd(t.firstCost.deltaMinor / 100) : "cost not compared"} first cost, payback ${payback(t?.payback)}`);
   },
 });
 ```

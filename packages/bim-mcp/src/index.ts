@@ -17,6 +17,7 @@ export { registerBimScriptTools, approvalIo, SEALED_MACHINE_WORDS, type ScriptTo
 export { APPLY_ANSWER_MS, createApplyLedger, type ApplyLedger } from "./scripts/apply-ledger";
 export { renderScriptRequests, type RenderScriptRequestsOptions } from "./scripts/render-images";
 export { ShortOfMemoryError } from "./render/words";
+export { CHILD_MEMORY, CHILD_SHARES, ChildMemory, MemoryShare, SHORT_FOR_NOW, childMemory, childMemoryLimitMb, execNodeWithin, residentMb, residentTreeMb, type MemoryAsk } from "./child-memory";
 export { RenderJobError, type PresentationRenderArtifact, type PresentationRenderOptions, type PresentationRenderer } from "./render/job";
 export { loadSolidEngine } from "./render/solid-engine";
 export { VIEW_RENDER_LIMITS, ViewRenderers, printPdfsApart, proposalChecksApart, renderViewsApart, savedDrawingsApart, savedImageApart, type RenderViewsOptions, type ViewRenderLimits } from "./render/views";

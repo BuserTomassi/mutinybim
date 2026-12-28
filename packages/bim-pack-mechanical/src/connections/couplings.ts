@@ -537,6 +537,13 @@ function carryHydronicPlantLoads({ elements, tree, systemKind, neighbours, own, 
     const conn = connectorDefOf(def, connId);
     if (!conn || conn.domain !== "pipe" || conn.flowDirection === "out") continue;
 
+    // Parallel inlets on one return tree share the same supply circuit. Its total
+    // says nothing about each leg's share. Leave those loads to their own ports.
+    if (isHydronicReturnKind(conn.systemKind) && conn.flowDirection === "in" && def.connectors.some(other =>
+      other.id !== connId && other.domain === "pipe" && other.systemKind === conn.systemKind &&
+      other.flowDirection === "in" && part.links?.[other.id] && tree.parent.has(partNode(part.id, other.id)),
+    )) continue;
+
     // Find coupled hydronic supply outlets on a DIFFERENT system (e.g. HX secondary or chiller evaporator)
     const outlets = def.connectors.filter(
       (c) =>

@@ -783,6 +783,8 @@ export class ModelSession {
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
     /** Reads a picture file of the project, for what is painted on its parts. */
     private readonly projectPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
+    /** Random source for spreading automatic reconnects (injectable in tests). */
+    private readonly reconnectRandom?: () => number,
   ) {
     this.walkPeople = references?.walkPeople && new WalkPeople(references.walkPeople)
   }
@@ -1488,6 +1490,8 @@ export class ModelSession {
         onDenied: (reason) => {
           this.halted = true
           this.clearConnectTimer()
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+          this.reconnectTimer = null
           const problem = problemForDenied(reason)
           if (problem.kind !== 'no_model') console.error('[building-model] model server refused live editing', { modelId: authority.modelId, reason })
           this.events.onProblem(problem)
@@ -1702,10 +1706,17 @@ export class ModelSession {
   private scheduleReconnect() {
     if (this.disposed || this.halted) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    // Draw across the bounded window, not a wider window clipped after drawing:
+    // clipping after the draw would make many clients retry at the same bound.
+    const min = Math.max(RECONNECT_MIN_MS, this.reconnectMs * 0.75)
+    const max = Math.min(RECONNECT_MAX_MS, this.reconnectMs * 1.25)
+    const draw = this.reconnectRandom?.() ?? Math.random()
+    const unit = Number.isFinite(draw) ? Math.max(0, Math.min(1, draw)) : 0.5
+    const delay = Math.round(min + (max - min) * unit)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.openSocket()
-    }, this.reconnectMs)
+    }, delay)
     this.reconnectMs = Math.min(this.reconnectMs * 2, RECONNECT_MAX_MS)
   }
 

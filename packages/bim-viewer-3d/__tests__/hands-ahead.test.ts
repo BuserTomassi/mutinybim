@@ -33,7 +33,7 @@ test("made a little at a time, the shape is the very same as made at once", () =
     }
   });
   expect(turns).toBeGreaterThan(200);
-  expect(once?.index.length).toBeGreaterThan(10_000);
+  expect(once?.parts.hand.length).toBeGreaterThan(10_000);
   expect(shape).toEqual(once);
 });
 

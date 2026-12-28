@@ -116,7 +116,12 @@ interface Tree {
 function spanningTree(problem: NetworkSolveProblem, root: string): Tree | string {
   const adj = new Map<string, LoopEdge[]>();
   for (const n of problem.nodes) adj.set(n.id, []);
+  const edgeIds = new Set<string>();
   for (const e of problem.edges) {
+    // The spanning tree and signed-flow map are keyed by this identity.
+    // Two distinct edges may be parallel, but may not share an id.
+    if (edgeIds.has(e.id)) return `two edges are both ${e.id}`;
+    edgeIds.add(e.id);
     const a = adj.get(e.from);
     const b = adj.get(e.to);
     if (!a || !b) return `edge ${e.id} joins ${e.from} and ${e.to}, but ${a ? e.to : e.from} isn't a node of the network`;

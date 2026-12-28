@@ -17,8 +17,9 @@ import {
   type CoolingModeTable,
 } from "./epjson/cooling-capacity-table";
 import { HVAC_RATING_PARAMS, readHvacProductData, type HvacHeatingType, type HvacProductData, type Sourced } from "./epjson/hvac-product-data";
-import { economizerHighLimit, economizerLimitText, sectionEconomizer, unitSections, type EconomizerHighLimit, type UnitSections } from "./epjson/unit-sections";
-import { cfmOfM3PerS, controlNumber, controlProblem, controlText, stageControlId, unitControlDef, type SequenceControlSetting, type UnitControlId } from "./unit-controls";
+import { ECONOMIZER_LIMITS, settleEconomizerLimits } from "./economizer-limits";
+import { economizerLimitText, sectionEconomizer, unitSections, type EconomizerHighLimit, type UnitSections } from "./epjson/unit-sections";
+import { cfmOfM3PerS, controlNumber, controlText, settleControl, stageControlId, unitControlDef, type OwnControlSetting, type SequenceControlSetting, type SettledControl, type UnitControlId } from "./unit-controls";
 import { sequenceControlSettings } from "./ventilation-control";
 
 /**
@@ -150,9 +151,6 @@ export interface UnitOperationInput {
   readonly run?: UnitOperatingRunInputs;
 }
 
-/** What free cooling closes above. The energy export, the operating model and the sequence read these two. */
-export const ECONOMIZER_LIMITS = ["economizer.high_limit", "economizer.high_limit_enthalpy"] as const satisfies readonly UnitControlId[];
-
 const MODE_WORDS: Readonly<Record<UnitModeKind, string>> = {
   fan_only: "Fan only",
   cooling: "Cooling",
@@ -170,7 +168,6 @@ const wholeCount = (...values: unknown[]): number | null => {
   for (const v of values) if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
   return null;
 };
-const same = (a: Measure, b: Measure): boolean => Math.abs(a.value - b.value) <= 1e-6 * Math.max(1, Math.abs(a.value));
 
 /** Reads everything about how one unit runs. */
 export function readUnitOperation(input: UnitOperationInput): UnitOperation {
@@ -283,35 +280,27 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
     : data.economizer ? { present: data.economizer.value, from: data.economizer.from } : { present: null, from: "not stated" };
 
   // ---------------------------------------------------------------- controls
+  const inSequence = sequenceControlSettings(elements, unitId);
   const bySequence = new Map<string, SequenceControlSetting>();
-  for (const s of sequenceControlSettings(elements, unitId)) if (!bySequence.has(s.id)) bySequence.set(s.id, s);
-  /** A reader may pass a value on without checking it, so its range is checked here too. */
-  const problemOf = (written: SequenceControlSetting | undefined): string | null => written?.problem ?? (written?.value ? controlProblem(written.id, written.value) : null);
-  /** What the sequence states for a setting, when it can be used. */
-  const usable = (id: UnitControlId): SequenceControlSetting | undefined => { const written = bySequence.get(id); return written?.value && problemOf(written) === null ? written : undefined; };
+  for (const s of inSequence) if (!bySequence.has(s.id)) bySequence.set(s.id, s);
+  const limits = settleEconomizerLimits(sections, param, inSequence);
   const controls: UnitControlValue[] = [];
-  type Own = { readonly value: Measure; readonly from: string } | { readonly invalid: string; readonly from: string } | null;
-  const addControl = (id: UnitControlId, opts: { readonly unit?: Own; readonly run?: { readonly value: Measure; readonly from: string }; readonly alsoSet?: string; readonly optional?: boolean; readonly differs?: (sequence: string, unit: string) => string } = {}): void => {
+  const addControl = (id: UnitControlId, opts: { readonly unit?: OwnControlSetting; /** Read from both places already. */ readonly settled?: SettledControl; readonly run?: { readonly value: Measure; readonly from: string }; readonly alsoSet?: string; readonly optional?: boolean; readonly differs?: (sequence: string, unit: string) => string } = {}): void => {
     const label = unitControlDef(id)?.label ?? id;
-    const written = bySequence.get(id);
+    const { used, own, written, problem, disagree } = opts.settled ?? settleControl(id, opts.unit ?? null, bySequence.get(id));
     const recordIds = written ? [asElementId(String(written.recordId))] : [];
-    const problem = problemOf(written);
-    const sequence = written?.value && problem === null ? written.value : null;
     const push = (value: UnitValue): void => void controls.push({ ...value, id, label, text: value.value ? controlText(id, value.value) : null, recordIds });
     if (problem !== null) unusable(id, "sequence", `${label} in the unit's sequence of operation ${problem}.`, recordIds);
-    const own = opts.unit ?? null;
     if (own && "invalid" in own) {
       unusable(id, "unit", own.invalid);
       return push(none(`${own.from} can't be read`));
     }
-    if (own) {
-      if (sequence && !same(own.value, sequence)) {
-        const message = opts.differs?.(controlText(id, sequence), controlText(id, own.value)) ?? `${label.toLowerCase()} is ${controlText(id, sequence)} in its sequence and ${controlText(id, own.value)} in its own data`;
-        conflicts.push({ id, unitValue: own.value, sequenceValue: sequence, message: `${mark} ${message}`, recordIds });
-      }
-      return push(stated(own.value, "unit", own.from));
+    if (disagree) {
+      const [sequence, unit] = [controlText(id, disagree.sequence), controlText(id, disagree.own)];
+      const message = opts.differs?.(sequence, unit) ?? `${label.toLowerCase()} is ${sequence} in its sequence and ${unit} in its own data`;
+      conflicts.push({ id, unitValue: disagree.own, sequenceValue: disagree.sequence, message: `${mark} ${message}`, recordIds });
     }
-    if (sequence) return push(stated(sequence, "sequence", `its sequence of operation (${id})`));
+    if (used) return push(stated(used.value, used.source, used.from));
     if (opts.run) return push(stated(opts.run.value, "run", opts.run.from));
     if (opts.optional && !written) return;
     if (problem === null) {
@@ -360,29 +349,21 @@ export function readUnitOperation(input: UnitOperationInput): UnitOperation {
     }
   }
   if (economizer.present === true) {
-    const limit = economizerHighLimit(sections, param);
-    const bad = "invalid" in limit ? limit.invalid : null;
-    const ofUnit = (key: "dryBulbF" | "enthalpyBtuLb", name: string, value: (n: number) => Measure): Own => {
-      if (bad !== null) return bad === name ? { invalid: `The unit states an invalid ${name}. Correct the stated control limit.`, from: name } : null;
-      const n = "invalid" in limit ? undefined : limit[key];
-      return n === undefined ? null : { value: value(n), from: name };
-    };
     const closesAt = (sequence: string, unit: string): string => `closes free cooling above ${sequence} in its sequence, and at ${unit} in its EnergyPlus run`;
-    const enthalpy = ofUnit("enthalpyBtuLb", HVAC_RATING_PARAMS.economizerHighLimitBtuLb, (n) => measure("specific_enthalpy", n, "Btu/lb"));
     addControl("economizer.high_limit", {
-      unit: ofUnit("dryBulbF", HVAC_RATING_PARAMS.economizerHighLimitF, (n) => measure("temperature", n, "degF")),
+      settled: limits.dryBulb,
       // One limit is enough: a unit that closes on enthalpy need not state a temperature.
-      optional: enthalpy !== null || bad !== null || usable("economizer.high_limit_enthalpy") !== undefined,
+      optional: limits.enthalpy.own !== null || limits.enthalpy.sequence !== null,
       alsoSet: `or set ${HVAC_RATING_PARAMS.economizerHighLimitF} or ${HVAC_RATING_PARAMS.economizerHighLimitBtuLb} on its outdoor air damper section`,
       differs: closesAt,
     });
-    addControl("economizer.high_limit_enthalpy", { unit: enthalpy, optional: true, differs: closesAt });
+    addControl("economizer.high_limit_enthalpy", { settled: limits.enthalpy, optional: true, differs: closesAt });
     if (coolingStages > 0) addControl("economizer.compressor_delay");
   }
-  const freeCooling = ECONOMIZER_LIMITS.map(usable).find((s) => s !== undefined);
-  if (economizer.present !== true && freeCooling?.value) {
+  const freeCooling = [limits.dryBulb, limits.enthalpy].find((l) => l.sequence !== null);
+  if (economizer.present !== true && freeCooling?.sequence && freeCooling.written) {
     const says = economizer.present === false ? "its data says it has no economizer" : "its data doesn't say it has an economizer";
-    conflicts.push({ id: freeCooling.id, unitValue: null, sequenceValue: freeCooling.value, message: `${mark} closes free cooling above ${controlText(freeCooling.id, freeCooling.value)} in its sequence, and ${says}, so its EnergyPlus run has no free cooling`, recordIds: [asElementId(String(freeCooling.recordId))] });
+    conflicts.push({ id: freeCooling.id, unitValue: null, sequenceValue: freeCooling.sequence, message: `${mark} closes free cooling above ${controlText(freeCooling.id, freeCooling.sequence)} in its sequence, and ${says}, so its EnergyPlus run has no free cooling`, recordIds: [asElementId(String(freeCooling.written.recordId))] });
   }
   if (heats) addControl("unit.unoccupied_heating_setpoint");
   if (coolingStages > 0) addControl("unit.unoccupied_cooling_setpoint");

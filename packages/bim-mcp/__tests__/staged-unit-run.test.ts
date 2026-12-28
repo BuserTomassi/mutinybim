@@ -337,7 +337,10 @@ describe("A unit run in whole stages", () => {
 
   it("reads the reported state back", () => {
     expect(readStagedState(1_510_122)).toMatchObject({ stage: 2, mode: "hot_gas_reheat", heating: true, fanOff: true, freeCooling: false, saturated: true, heldAt: { wetBulb: true, dryBulb: false, outdoor: true } });
-    expect(readStagedState(1_001)).toMatchObject({ stage: 1, mode: "cooling", freeCooling: true, fanOff: false, saturated: false });
+    expect(readStagedState(1_001)).toMatchObject({ stage: 1, mode: "cooling", freeCooling: true, fanOff: false, saturated: false, occupied: true });
+    // Outside the unit's schedule, with every other place in use.
+    expect(readStagedState(11_510_122)).toMatchObject({ ...readStagedState(1_510_122), occupied: false });
+    expect(readStagedState(1_510_122).occupied).toBe(true);
   });
 
   /** Two days: stage 1 cooling for minutes 11 to 20 and 31 to 40, stage 2 from 33 to 36, fan only for the rest. */
@@ -356,6 +359,114 @@ describe("A unit run in whole stages", () => {
     };
     return { timesteps, get: (key, variable) => ({ values: Float64Array.from(timesteps, (_, i) => of(key, variable, i)) }) };
   };
+
+  describe("occupied hours", () => {
+    const SCHEDULE = { unit_hours: { id: "unit_hours", name: "Unit hours", valueType: "on_off" as const, rules: [{ dayTypes: ["all_days" as const], periods: [{ untilHour: 8, value: 0 }, { untilHour: 18, value: 1 }, { untilHour: 24, value: 0 }] }] } };
+    const nightOff = () => compile(withType(model, (d) => ({ ...d, scheduleKey: "unit_hours" })), { hvacOptions: { scheduleLibrary: SCHEDULE } });
+    const humidityAt = (minute: number): number => (minute > 8 * 60 && minute <= 18 * 60 ? (minute <= 9 * 60 ? 58 : 52) : 66);
+    const warmthAt = (minute: number): number => (minute > 8 * 60 && minute <= 18 * 60 ? 23 : 27);
+    /** `fakeRun` with a humid, warm night. `runs` says at which minutes of a day (0 or 1) the unit's schedule runs it. */
+    const nights = (stagedUnits: NonNullable<ReturnType<typeof compile>["stagedUnits"]>, runs: (day: number, minute: number) => boolean): EsoSeries => {
+      const run = fakeRun(stagedUnits);
+      const state = stagedUnits.units[0]!.series.state;
+      return {
+        ...run,
+        get: (key, variable) => {
+          const got = run.get(key, variable);
+          const each = (value: (minute: number, was: number, day: number) => number) => ({ values: Float64Array.from(run.timesteps, (_, i) => value((i % 1440) + 1, "values" in got ? (got.values[i] ?? 0) : 0, Math.floor(i / 1440))) });
+          if (variable === state) return each((minute, was, day) => was + (runs(day, minute) ? 0 : 10_010_000));
+          if (variable === STAGED_ROOM_VARIABLES.relativeHumidityPct) return each(humidityAt);
+          if (variable === STAGED_ROOM_VARIABLES.dryBulbC) return each(warmthAt);
+          return got;
+        },
+      };
+    };
+    const saveRun = (from: ModelState, done: ReturnType<typeof compile>, result: NonNullable<ReturnType<typeof readStagedUnitsResult>>) =>
+      stagedUnitCommands(from, { status: "succeeded", engineVersion: "26.1.0", watchedElementIds: done.watchedElementIds, stagedUnits: result }, { ranAt: "2026-01-01T00:00:00.000Z" }).reduce((m, command) => {
+        const next = withUpgradePolicy(() => true, () => executeCommand(m, command));
+        if (!next.ok) throw new Error(JSON.stringify(next));
+        return next.model;
+      }, from);
+
+    it("counts a unit that is off at night apart from the whole day, on each design day", () => {
+      const done = nightOff();
+      const { stagedUnits } = done;
+      expect(stagedUnits!.units[0]!.scheduled).toBe(true);
+      // 8:00 to 18:00 on the first day. The schedule never runs it on the second.
+      const result = readStagedUnitsResult(stagedUnits, nights(stagedUnits!, (day, minute) => day === 0 && minute > 480 && minute <= 1080))!;
+      const [summer, winter] = [dayOf(result.units, "SUMMER"), dayOf(result.units, "WINTER")];
+      // Both counts by hand from the one-minute series.
+      const minutes = Array.from({ length: 1440 }, (_, i) => i + 1);
+      const above = (some: readonly number[]): number => Math.round((some.filter((m) => humidityAt(m) > 55).length / 60) * 1000) / 1000;
+      const open = minutes.filter((m) => m > 480 && m <= 1080);
+      expect([above(minutes), above(open)]).toEqual([15, 1]);
+      expect([summer.occupiedHours, winter.occupiedHours]).toEqual([10, 0]);
+      for (const room of summer.rooms) {
+        expect(room).toMatchObject({ temperatureC: { least: 23, most: 27 }, relativeHumidityPct: { least: 52, most: 66 }, hoursAboveHumiditySetpoint: above(minutes) });
+        expect(room.occupied).toEqual({ temperatureC: { least: 23, most: 23 }, relativeHumidityPct: { least: 52, most: 58 }, hoursAboveHumiditySetpoint: above(open) });
+      }
+      for (const room of winter.rooms) expect(room).toMatchObject({ hoursAboveHumiditySetpoint: 15, occupied: null });
+
+      const saved = saveRun(model, done, result);
+      const [day, closed] = savedStagedRun(saved, summer.equipmentId).days;
+      const id = summer.rooms[0]!.spaceId;
+      expect([day!.values.hours_occupied, closed!.values.hours_occupied]).toEqual([10, 0]);
+      expect(day!.rooms[id]).toMatchObject({
+        temperature_least: 23, temperature_most: 27, relative_humidity_least: 52, relative_humidity_most: 66, hours_above_humidity_setpoint: 15,
+        occupied_temperature_least: 23, occupied_temperature_most: 23, occupied_relative_humidity_least: 52, occupied_relative_humidity_most: 58, occupied_hours_above_humidity_setpoint: 1,
+      });
+      expect(closed!.rooms[id]).toMatchObject({ hours_above_humidity_setpoint: 15, occupied_temperature_least: null, occupied_hours_above_humidity_setpoint: null });
+      expect(savedStagedRun(saved, summer.equipmentId).reasons).toContainEqual(expect.stringMatching(/operating schedule doesn't run it that day/));
+    });
+
+    it("gives two design days their own occupied hours", () => {
+      const { stagedUnits } = nightOff();
+      const result = readStagedUnitsResult(stagedUnits, nights(stagedUnits!, (day, minute) => minute > 480 && minute <= (day === 0 ? 1080 : 540)))!;
+      expect(["SUMMER", "WINTER"].map((d) => { const day = dayOf(result.units, d); return [day.occupiedHours, day.rooms[0]!.occupied]; })).toEqual([
+        [10, { temperatureC: { least: 23, most: 23 }, relativeHumidityPct: { least: 52, most: 58 }, hoursAboveHumiditySetpoint: 1 }],
+        [1, { temperatureC: { least: 23, most: 23 }, relativeHumidityPct: { least: 58, most: 58 }, hoursAboveHumiditySetpoint: 1 }],
+      ]);
+    });
+
+    it("lets a night call move air, and keeps a schedule a section states for itself", () => {
+      const available = (made: ReturnType<typeof compile>) => {
+        const doc = made.epJson as unknown as Doc;
+        return ["Fan:ConstantVolume", "Coil:Heating:Electric", "AirTerminal:SingleDuct:ConstantVolume:NoReheat"].map((cls) => [...new Set(Object.values(doc[cls] ?? {}).map((o) => o.availability_schedule_name))]);
+      };
+      expect(available(nightOff())).toEqual([["AlwaysOn"], ["AlwaysOn"], ["AlwaysOn"]]);
+      const winter = { id: "winter_only", name: "Winter only", valueType: "on_off" as const, rules: [{ throughMonth: 4, dayTypes: ["all_days" as const], periods: [{ untilHour: 24, value: 1 }] }, { throughMonth: 12, dayTypes: ["all_days" as const], periods: [{ untilHour: 24, value: 0 }] }] };
+      const locked = withType(model, (d) => ({ ...d, scheduleKey: "unit_hours", sections: d.sections?.map((s) => (s.role === "heating_coil" ? { ...s, scheduleKey: "winter_only" } : s)) ?? [] }));
+      const [fan, heater, terminals] = available(compile(locked, { hvacOptions: { scheduleLibrary: { ...SCHEDULE, winter_only: winter } } }));
+      expect([fan, terminals]).toEqual([["AlwaysOn"], ["AlwaysOn"]]);
+      expect(heater).toEqual([expect.stringMatching(/winter/i)]);
+    });
+
+    it("keeps a section's schedule when it is the unit's own schedule, stated again", () => {
+      const stating = (role: string) => {
+        const made = compile(withType(model, (d) => ({ ...d, scheduleKey: "unit_hours", sections: d.sections?.map((s) => (s.role === role ? { ...s, scheduleKey: "unit_hours" } : s)) ?? [] })), { hvacOptions: { scheduleLibrary: SCHEDULE } });
+        const doc = made.epJson as unknown as Doc;
+        const [fan, heater] = ["Fan:ConstantVolume", "Coil:Heating:Electric"].map((cls) => Object.values(doc[cls] ?? {}).map((o) => o.availability_schedule_name));
+        return { fan, heater, limits: made.stagedUnits!.units[0]!.limits.join(" ") };
+      };
+      const unitHours = [expect.stringMatching(/unit.hours/i)];
+      expect(stating("heating_coil")).toEqual({ fan: ["AlwaysOn"], heater: unitHours, limits: expect.stringMatching(/heating coil keeps its own schedule/) });
+      expect(stating("fan")).toEqual({ fan: unitHours, heater: ["AlwaysOn"], limits: expect.stringMatching(/fan keeps its own schedule/) });
+      expect(stating("cooling_coil").limits).toMatch(/cooling coil's own schedule isn't in the run/);
+      expect(stating("no_such_section").limits).not.toMatch(/keeps its own schedule/);
+    });
+
+    it("is the whole day for a unit with no schedule, whose program is as it was", () => {
+      const { stagedUnits, epJson } = compile();
+      expect(stagedUnits!.units[0]).toMatchObject({ scheduled: false, limits: expect.arrayContaining([expect.stringMatching(/no operating schedule, so its occupied hours are the whole day/)]) });
+      expect(JSON.stringify(epJson)).not.toContain("Unoccupied");
+      const result = readStagedUnitsResult(stagedUnits, fakeRun(stagedUnits!))!;
+      for (const day of result.units) {
+        expect(day.occupiedHours).toBe(24);
+        for (const { occupied, temperatureC, relativeHumidityPct, hoursAboveHumiditySetpoint } of day.rooms) expect(occupied).toEqual({ temperatureC, relativeHumidityPct, hoursAboveHumiditySetpoint });
+      }
+      expect(dayOf(result.units, "SUMMER").rooms[0]!.occupied!.hoursAboveHumiditySetpoint).toBe(0.333);
+    });
+  });
 
   it("follows the control room by its zone when two rooms have the same name", () => {
     const twins = change(model, (e) => (e.kind === "space" ? { ...e, number: "101", name: "Office" } : e));

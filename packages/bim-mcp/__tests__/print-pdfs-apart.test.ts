@@ -213,6 +213,7 @@ describe("limits, with a stand-in for the renderer", () => {
     await until(() => renderers.stats().waiting === 1);
     queued.abort();
     await expect(second).rejects.toThrow("nobody was waiting");
+    await until(() => children.length === 1);
     printing.abort();
     await expect(first).rejects.toThrow("nobody was waiting");
     await gone(children[0]!);

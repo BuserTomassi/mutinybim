@@ -54,6 +54,15 @@ describe("natural sheet-number order", () => {
     expect(out[0]).toBe(input[1]);
   });
 
+  test("a page_order field decides the page, and a sheet without one follows by number", () => {
+    const sheet = (number: string, page?: string, sortOrder?: number) =>
+      ({ number, id: number, props: { ...(page === undefined ? {} : { fields: { page_order: page } }), ...(sortOrder === undefined ? {} : { sortOrder }) } });
+    const list = [sheet("A-101", "3"), sheet("M-2"), sheet("G-001", "1"), sheet("C-201", "10"), sheet("A-1", "two"), sheet("S-201", "9")];
+    expect(numbers(setOrder(list))).toEqual(["G-001", "A-101", "S-201", "C-201", "A-1", "M-2"]);
+    expect(numbers(setOrder([...list].reverse()))).toEqual(numbers(setOrder(list)));
+    expect(numbers(setOrder([sheet("M-1", undefined, 1), sheet("A-1", undefined, 2)]))).toEqual(["A-1", "M-1"]);
+  });
+
   test("setOrder (print and issue) and the browser share one answer", () => {
     const list = ["S-201", "A-001", "S-001", "S-101A", "S-101"].map((number, i) => ({ number, id: `s${i}` }));
     expect(numbers(setOrder(list))).toEqual(numbers(sheetsByNumber(list)));

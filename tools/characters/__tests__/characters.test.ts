@@ -8,11 +8,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as THREE from "three";
 import { readRiggedGltf } from "@permitzip/bim-geometry";
-import { SKIN_FILE_LIMITS, writeSkinFile } from "@permitzip/bim-kernel";
-import { figureListSchema, PEOPLE } from "@permitzip/bim-library";
+import { readSkinFile, SKIN_FILE_LIMITS, writeSkinFile } from "@permitzip/bim-kernel";
+import { figureFileName, figureListSchema, PEOPLE } from "@permitzip/bim-library";
 import { inflateSync } from "node:zlib";
 import { readRecipe } from "../convert";
 import { figureToGlb } from "../figure";
+import { handsOf } from "../hands";
 import { blank, covered, greenTurned, readTga, roughnessOf, shrunk, slopesAgree, writeJpeg, writePng } from "../pictures";
 
 const gray = (side: number, at: (x: number, y: number) => readonly [number, number, number]) => {
@@ -122,4 +123,15 @@ it("lists the people its recipe makes", () => {
     expect([source.author, source.license, source.url, head]).toEqual([recipe.source.author, recipe.source.license, recipe.source.url, recipe.head]);
   }
   expect(() => readRecipe("{}")).toThrow(/can't be read/);
+});
+
+it("reads each person's hands and sleeves from their own pictures, as the list says them", async () => {
+  const recipe = readRecipe(readFileSync(path.join(__dirname, "../rocketbox.json"), "utf8"));
+  for (const { id, digest, hands } of PEOPLE.figures) {
+    const file = readSkinFile(digest, new Uint8Array(readFileSync(path.join(__dirname, "../../../packages/bim-library/figures", figureFileName(digest)))));
+    if (typeof file === "string") throw new Error(file);
+    const gloves = recipe.figures.find((figure) => figure.id === id)?.gloves;
+    expect(await handsOf(file, recipe.arm, gloves)).toEqual(hands);
+    await expect(handsOf(file, ["Wing", "Claw"])).rejects.toThrow(/no bone Wing/);
+  }
 });

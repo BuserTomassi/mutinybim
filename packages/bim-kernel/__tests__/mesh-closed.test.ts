@@ -76,6 +76,15 @@ describe("a mesh with an inside", () => {
     expect(meshIsClosed(mesh([], []))).toBe(false);
   });
 
+  it("is one with a triangle turned over, where its neighbours share its corners", () => {
+    // A pyramid whose top is two corners in one place. Its base looks in, then out: it encloses the same space.
+    const at = [0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 100];
+    const sides = [0, 1, 3, 0, 3, 2, 1, 2, 4];
+    expect(meshIsClosed(mesh(at, [0, 1, 2, ...sides]))).toBe(true);
+    expect(meshIsClosed(mesh(at, [0, 2, 1, ...sides]))).toBe(true);
+    expect(meshIsClosed(mesh(at, sides))).toBe(false);
+  });
+
   it("gives a plan its section at the cut, as a plain column does", () => {
     const m = members();
     m.ok({ type: "create_element", elementId: "box", levelId: "L1", kind: "column", placement: { kind: "point", position: { x: 9000, y: 0 } }, size: { heightMm: 3500, widthMm: 200, depthMm: 300 } });

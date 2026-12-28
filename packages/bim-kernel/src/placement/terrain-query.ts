@@ -1,7 +1,7 @@
 import { elementKindTable, kernelKindRow, kernelKindRowKinds } from "../registry/element-kind-point";
 import type { KindSurfaceQueryFace, SurfaceEvaluator, SurfaceProfilePiece, SurfaceSample } from "../registry/kind-row-faces";
 import { combineSurfaceProfiles, PROFILE_EPS_MM } from "../surfaces/profile";
-import { recordsOfKinds } from "../store";
+import { isLiveElement, recordsOfKinds } from "../store";
 import type { BimElement, ElementId, Vec2 } from "../types";
 
 /**
@@ -71,7 +71,7 @@ function candidateRecords(
 ): readonly BimElement[] {
   if (opts?.elementId !== undefined) {
     const el = elements[opts.elementId];
-    if (!el || !faces.has(el.kind)) return [];
+    if (!isLiveElement(el) || !faces.has(el.kind)) return [];
     if (opts.kinds && !opts.kinds.includes(el.kind)) return [];
     if (opts.filter && !opts.filter(el)) return [];
     return [el];
@@ -79,7 +79,8 @@ function candidateRecords(
   const kinds = opts?.kinds ? allKinds.filter((k) => opts.kinds?.includes(k)) : allKinds;
   if (kinds.length === 0) return [];
   const records = recordsOfKinds(elements, kinds);
-  return opts?.filter ? records.filter(opts.filter) : records;
+  const filter = opts?.filter;
+  return filter ? records.filter(el => isLiveElement(el) && filter(el)) : records.filter(isLiveElement);
 }
 
 /** Compare the gap itself. Adding the allowance to a large survey

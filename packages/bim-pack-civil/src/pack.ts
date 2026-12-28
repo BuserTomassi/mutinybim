@@ -5,6 +5,7 @@ import { FORM_SCHEDULE_POINT, MATERIAL_POINT, PART_TYPE_POINT, MEASURE_RULE_POIN
 import { CIVIL_MANIFEST } from "@permitzip/bim-kernel/packs";
 import { CALC_SHEET_POINT } from "@permitzip/bim-kernel/calc-sheets";
 import { PARCEL_YIELD_BLOCK_DEPENDENCY, SITE_YIELD_SHEET } from "./site-yield-sheet";
+import { FEATURE_LINE_EXCHANGE_SHEET } from "./feature-line-exchange";
 import { IMPORT_LANDXML_SURFACES_COMMAND, SURFACE_CUT_FILL_CALC } from "./grading-command";
 import { GRADING_SURFACE_KIND_ROW } from "./surfaces";
 import { CREATE_FEATURE_LINE_COMMAND, FEATURE_LINE_KIND_ROW } from "./feature-lines";
@@ -240,6 +241,6 @@ export const CIVIL_PACK: Pack = definePack(CIVIL_MANIFEST, [
   contribute(LIBRARY_ROWS_POINT, CIVIL_SCHEDULE_TEMPLATES),
   contribute(FORM_SCHEDULE_POINT, CIVIL_FORM_SCHEDULES),
   contribute(PACK_READ_POINT, CIVIL_PACK_READS),
-  contribute(CALC_SHEET_POINT, [SITE_YIELD_SHEET]),
+  contribute(CALC_SHEET_POINT, [SITE_YIELD_SHEET, FEATURE_LINE_EXCHANGE_SHEET]),
   contribute(BLOCK_DEPENDENCY_POINT, [PARCEL_YIELD_BLOCK_DEPENDENCY]),
 ]);

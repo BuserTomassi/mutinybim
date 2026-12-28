@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { readInsideSavedJson, readSavedJson, type JsonSplit } from "../src/render/saved-json";
@@ -35,6 +35,22 @@ test.each(texts)("reads what JSON.parse reads: %s", async (text) => {
   }
 });
 
+const model = { elements: { a: { id: "a" } } };
+test.each([
+  { name: "a bare model", saved: model, first: model.elements },
+  { name: "an empty history", saved: { host: { main: { head: model, history: [] }, copies: {} } }, first: model },
+  { name: "a first change", saved: { host: { main: { head: model, history: [{ change: 1 }] } } }, first: model },
+])("a memory check can stop after the first piece with $name", async ({ saved, first }) => {
+  await writeFile(file, JSON.stringify(saved));
+  const seen: unknown[] = [];
+  const full = new Error("no room");
+  await expect(readSavedJson(file, split, {
+    piece: (value) => { seen.push(value); return value; },
+    between: async () => { throw full; },
+  })).rejects.toBe(full);
+  expect(seen).toEqual([first]);
+});
+
 test("refuses a file cut short anywhere, and one with anything wrong in it", async () => {
   const text = texts[0]!;
   const bytes = Buffer.from(text);
@@ -58,4 +74,23 @@ test("finds the one value asked for, and reads nothing after it", async () => {
   expect(await readInsideSavedJson(file, [])).toEqual({ modelId: "bare", elements: {} });
   await writeFile(file, `{"host":{"main":{}}}`);
   expect(await readInsideSavedJson(file, inside)).toBeUndefined();
+});
+
+test("a first save during a bare model read leaves that read on the original file", async () => {
+  const bare = { modelId: "m", revision: 0, elements: {} };
+  const head = { ...bare, revision: 1 };
+  const inside = ["host", "main", "head"];
+  const next = path.join(dir, "next.json");
+  await writeFile(file, JSON.stringify(bare));
+  await writeFile(next, JSON.stringify({ host: { main: { head } } }));
+  const open = fs.open;
+  const opening = jest.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+    const handle = await open(...args);
+    await rename(next, file);
+    return handle;
+  });
+  try {
+    expect(await readInsideSavedJson(file, inside, 3)).toEqual(bare);
+  } finally { opening.mockRestore(); }
+  expect(await readInsideSavedJson(file, inside)).toEqual(head);
 });

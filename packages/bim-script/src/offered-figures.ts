@@ -1,5 +1,5 @@
 import { meshFileId, readSkinFile, skinPictureDigests, type PartTypeDefinition, type SkinFile, type SkinFileInfo } from "@permitzip/bim-kernel";
-import { PEOPLE, type FigureList, type OfferedFigure } from "@permitzip/bim-library";
+import { PEOPLE, type FigureHands, type FigureList, type OfferedFigure } from "@permitzip/bim-library";
 import { PartBuilder } from "./kit-parts";
 import { skinFileRead } from "./skin-file-read";
 import { globMatch } from "./slice";
@@ -43,7 +43,8 @@ export async function readOfferedFile({ digest, bytes: size }: Pick<OfferedFigur
 /** Who a host offers to people who walk: their names to choose from, and those for whoever chose nobody. */
 export interface WalkFigures {
   readonly everyday: readonly string[];
-  readonly figures: readonly { readonly id: string; readonly name: string }[];
+  /** `hands`: what whoever walks as them sees of themselves, known before the figure is read. */
+  readonly figures: readonly { readonly id: string; readonly name: string; readonly hands?: FigureHands }[];
 }
 
 export class OfferedFigures {
@@ -105,7 +106,7 @@ export class OfferedFigures {
     for (let i = 0; i < asked.length; i += ASKED_TOGETHER) {
       await Promise.all(asked.slice(i, i + ASKED_TOGETHER).map(async (digest) => { if (await there(digest)) this.here.add(digest); }));
     }
-    const figures = [...this.byId.values()].flatMap(({ id, name, digest }) => (this.walks.has(id) && this.here.has(digest) ? [{ id, name }] : []));
+    const figures = [...this.byId.values()].flatMap(({ id, name, digest, hands }) => (this.walks.has(id) && this.here.has(digest) ? [{ id, name, ...(hands ? { hands } : {}) }] : []));
     return { everyday: this.everyday.filter((id) => figures.some((figure) => figure.id === id)), figures };
   }
 
@@ -174,9 +175,9 @@ export class OfferedFigures {
   private async make(figure: OfferedFigure): Promise<PartTypeDefinition | string> {
     const read = await this.read(figure);
     if (typeof read === "string") return read;
-    const { id, name, digest, motions, head } = figure;
+    const { id, name, digest, motions, head, hands } = figure;
     try {
-      const definition = new PartBuilder(name, { type: name, category: "generic" }).skinFigure(skinFileRead(meshFileId(digest), read.info), { motions, ...(head === undefined ? {} : { head }) }).build();
+      const definition = new PartBuilder(name, { type: name, category: "generic" }).skinFigure(skinFileRead(meshFileId(digest), read.info), { motions, ...(head === undefined ? {} : { head }), ...(hands ? { hands } : {}) }).build();
       this.made.set(id, definition);
       return definition;
     } catch (err) {

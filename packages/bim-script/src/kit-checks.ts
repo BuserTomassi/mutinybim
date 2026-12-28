@@ -90,11 +90,11 @@ import { evaluateBuildingCode, type BuildingCodeReport, type BuildingCodeSpec } 
 import { assertFallHazardsSpec, readFallHazards, type FallHazardsSpec } from "./kit-fall-hazards";
 import { disciplinesInUseRead } from "./kit-disciplines";
 import type { FallHazardReport } from "@permitzip/bim-pack-architecture";
-import { evaluateGroupedLint, type GroupedLintOptions, type GroupedLintReport } from "./grouped-lint";
+import { GroupedLintOptionsError, evaluateGroupedLint, type GroupedLintOptions, type GroupedLintReport } from "@permitzip/bim-lint";
 import { partialApplyPlan, type PartialApplyPlanReport, type PartialApplyPlanSpec } from "./kit-partial-apply";
 export type { PartialApplyChange, PartialApplyPlanReport, PartialApplyPlanSpec } from "./kit-partial-apply";
 import { RISK_BUCKETS, RISK_SOURCES, evaluateRiskReport, openQuestionsOf, type RiskFindingInput, type RiskReport, type RiskReportOptions, type RiskSource } from "./risk-report";
-export type { GroupedLintOptions, GroupedLintReport, LintFindingGroup, LintFindingSample, LintRuleCheck } from "./grouped-lint";
+export type { GroupedLintOptions, GroupedLintReport, LintFindingGroup, LintFindingPage, LintFindingPageCursor, LintFindingPageRequest, LintFindingRow, LintFindingSample, LintRuleCheck } from "@permitzip/bim-lint";
 export { evaluateRiskReport, RISK_SOURCES } from "./risk-report";
 export type { RiskBucket, RiskBucketKind, RiskLocatedBy, RiskReport, RiskSource } from "./risk-report";
 export { CONSTRUCTABILITY_CATEGORIES, CONSTRUCTABILITY_CATEGORY_WORDS } from "@permitzip/bim-lint";
@@ -1917,9 +1917,21 @@ export const checks = {
   whichChanged<T>(ctx: ScriptContext, spec: WhichChangedSpec<T>): WhichChangedReport<T> {
     return whichChanged(ctx, spec);
   },
-  /** Bounded findings grouped by rule and level, with actual rule coverage on the native model the script read. */
+  /**
+   * Bounded findings grouped by rule and level, with actual rule coverage on the native model the script read.
+   * `page` lists the findings themselves, a page at a time, for one rule and level or for all: pass a page's
+   * `next` back as `page.after` for the one after it. A cursor from another revision, or from a list that
+   * has changed, is refused (`stale_cursor`) rather than giving a shifted page.
+   */
   groupedClashReport(ctx: ScriptContext, spec: GroupedLintOptions = {}): GroupedLintReport {
-    return onWorking(ctx, "checks.groupedClashReport", (model) => evaluateGroupedLint(model, spec, sliceOf(ctx)?.complete === true));
+    return onWorking(ctx, "checks.groupedClashReport", (model) => {
+      try {
+        return evaluateGroupedLint(model, spec, sliceOf(ctx)?.complete === true);
+      } catch (error) {
+        if (error instanceof GroupedLintOptionsError) throw new ScriptBuildError(`checks.groupedClashReport: ${error.message}`);
+        throw error;
+      }
+    });
   },
   /**
    * Where the design is weakest: every finding from the chosen sources (clashes, a lint rule set, open

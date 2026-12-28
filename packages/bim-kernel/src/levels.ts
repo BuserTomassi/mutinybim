@@ -50,6 +50,15 @@ export function modelLevels(model: LevelSource): Level[] {
   return [...levels];
 }
 
+/** A level this near project zero can be the one the site stands on, mm. */
+export const SITE_LEVEL_MM = 500;
+
+/** The level the site stands on: the lowest one near project zero, else the lowest of all. */
+export function siteLevelOf(levels: readonly Level[]): Level | undefined {
+  const sorted = [...levels].sort((a, b) => a.elevationMm - b.elevationMm);
+  return sorted.find((l) => Math.abs(l.elevationMm) < SITE_LEVEL_MM) ?? sorted[0];
+}
+
 /** Does a model level name the same floor as a view's level? */
 export function sameFloor(level: Pick<Level, "name" | "elevationMm">, viewLevel: string, viewElevationMm: number | undefined): boolean {
   if (level.name === viewLevel || normalizeLevelName(level.name) === normalizeLevelName(viewLevel)) return true;

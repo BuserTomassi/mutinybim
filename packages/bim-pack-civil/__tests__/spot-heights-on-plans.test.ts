@@ -128,6 +128,6 @@ it("an add-on's item with no height of its own reads the ground on a plan, and n
   expect(read(overGround, "floor_plan", off)).toEqual({ values: [], prints: "EL. ?" });
 });
 
-it.each(["floor_plan", "ceiling_plan"])("a spot tied to nothing on a %s still reads the ground under it", (viewId) => {
-  expect(read(overGround, viewId, spot()).values).toEqual([expect.closeTo(-2 * FT, 3)]);
+it.each(["floor_plan", "ceiling_plan"])("a spot tied to nothing on an upper floor's %s doesn't print the ground far below it", (viewId) => {
+  expect(read(overGround, viewId, spot())).toEqual({ values: [], prints: "EL. ?" });
 });

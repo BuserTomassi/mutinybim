@@ -5261,7 +5261,7 @@ export class ModelViewer3D {
     this.renderDirty = true;
   }
 
-  /** Show the walker what they now wear: their hands, and the height they see from. */
+  /** Show the walker what they now wear, chosen or given: their hands, and the height they see from. */
   private dressWalker(): void {
     this.walkUse?.hands.wear(this.avatars.hands());
     if (this.gameWalkOn && !this.viewSetsEyes()) this.avatars.fitEyes(this.gameWalk);
@@ -5401,7 +5401,7 @@ export class ModelViewer3D {
     this.avatars.viewWears(profile?.wear);
     this.gameWalk.setBody(profile && gameWalkConfig(profile));
     this.gameWalk.setSpeedScale(this.walk.speedScale);
-    if (this.gameWalkOn && !this.viewSetsEyes()) this.avatars.fitEyes(this.gameWalk);
+    this.dressWalker();
     this.syncCropBox();
     this.lightLikeView();
     if (this.lastAuthored) this.setAuthored(this.lastAuthored.accepted, this.lastAuthored.view);
@@ -5508,6 +5508,7 @@ export class ModelViewer3D {
   nameWalker(self: WalkSelf): void {
     this.behind.name(self);
     this.avatars.who(self.id);
+    this.dressWalker();
   }
 
   /** Only flight mode transitions, independent of position updates. */

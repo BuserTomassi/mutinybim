@@ -45,7 +45,8 @@ describe("Showcase spot-elevation tie-in surface", () => {
     for (const code of ["ME ", "FG ", "TC "]) expect(svg).toMatch(new RegExp(`>${code}-?\\d+\\.\\d\\d'<`));
   });
 
-  it("prints Level 2's height at the base of the east parapet on A-102", () => {
-    expect(sceneToSvg(buildSheetSceneFor(model, "sheet-a102", { projectName: "Showcase" })).replace(/\u00a0/g, " ")).toMatch(/EL\. \+12'-0(&quot;|")/);
+  it("prints heights up at Level 2 on A-102: the east parapet's base, the conference room's floor and the low roof up its slope, not the site's ground", () => {
+    const a102 = sceneToSvg(buildSheetSceneFor(model, "sheet-a102", { projectName: "Showcase" })).replace(/\u00a0/g, " ").replace(/&quot;/g, '"');
+    expect([...a102.matchAll(/>(EL\. [^<]*)</g)].map((m) => m[1]).sort()).toEqual([`EL. +12'-0"`, `EL. +12'-0"`, `EL. +12'-9 9/16"±`]);
   });
 });

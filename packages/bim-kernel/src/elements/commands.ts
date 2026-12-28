@@ -1331,6 +1331,7 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
             }
             const { values: _cleared, ...bare } = el;
             write(el, Object.keys(values).length === 0 ? bare : { ...el, values });
+            authorValues(el.id, effValues);
             continue;
           }
           if (!isCoreElement(el) && !isClassifiedElement(el)) {

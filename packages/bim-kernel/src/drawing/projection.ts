@@ -309,6 +309,20 @@ export function cutShapeFaces({ solid, cuts, cutFills }: ProjectedSolid): Face[]
   return [...cuts, ...cutFills].flatMap((shape) => faceOf(solid.owner, -2, shape, 1) ?? []);
 }
 
+/**
+ * What the near plane cuts of a mesh, each separate convex outline whole. The mesh's own cut comes in level strips, and
+ * a small round one's are too thin to point at. Empty where an outline turns in or has another inside it.
+ */
+export function cutOutlineFaces({ solid, cutOutlines }: ProjectedSolid): Face[] {
+  const whole = cutOutlines.map((loop) => {
+    const hull = hullProj([...loop]);
+    return Math.abs(Math.abs(signedArea(hull)) - Math.abs(signedArea(loop))) < 1e-3 * Math.abs(signedArea(hull)) ? faceOf(solid.owner, -2, hull, 1) : null;
+  });
+  const faces = whole.flatMap((face) => face ?? []);
+  const apart = faces.every((f, i) => faces.every((g, j) => i === j || f.minU > g.maxU || g.minU > f.maxU || f.minV > g.maxV || g.minV > f.maxV));
+  return apart && faces.length === cutOutlines.length ? faces : [];
+}
+
 /** A body must reach this far to both sides of the near plane to be cut by it (one that only touches it is not). */
 const CUT_STRADDLE_MM = 1e-6;
 

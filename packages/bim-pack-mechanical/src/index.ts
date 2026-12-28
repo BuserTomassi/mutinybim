@@ -7,6 +7,7 @@
  * the kernel.
  */
 export * from "./pack";
+export { SHOWCASE_FAN_CHECKLIST } from "./commissioning-example";
 export * from "./automation/controls";
 export * from "./automation/review";
 export * from "./automation/drawing-set";

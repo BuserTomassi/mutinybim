@@ -20,6 +20,7 @@ import {
   type BimElement,
   type ElementId,
   type MepSystem,
+  type PartConnector,
   type PartInstance,
   type PartTypeDefinition,
   type PartTypeElement,
@@ -593,6 +594,59 @@ describe("Track A1: Composable HVAC & hydronic schematics, glyphs, and couplings
     expect(flows("cw_out")).toEqual([200, 200]);
     expect(flows("chw_in")).toEqual([0, 0]);
     expect(flows("chw_out")).toEqual([coilGpm, coilGpm]);
+  });
+
+  it.each([
+    { loads: [40, 40], expected: [40, 40] },
+    { loads: [25, 55], expected: [25, 55] },
+    { loads: [0, 80], expected: [0, 80] },
+    { loads: [], expected: [80, 0] },
+    // Only one connected inlet still carries the supply total.
+    { loads: [25], expected: [80] },
+  ])("does not carry a single supply demand onto both return legs ($loads)", ({ loads, expected }) => {
+    const elements: Record<string, BimElement> = {};
+    const add = (el: BimElement) => { elements[el.id] = el; };
+    const ref = (id: string, port: string) => ({ elementId: asElementId(id), port });
+    const tower = coolingTowerDef();
+    const [out, inlet] = tower.connectors;
+    if (!out || !inlet) throw new Error("Missing tower connectors");
+    const legs = ["a", "b"];
+    const connected = loads.length === 1 ? ["a"] : legs;
+    const branchLinks = (port: string) => Object.fromEntries(connected.map(id => [id, ref(id, port)]));
+    add(makeSystem("s", "Supply", "pipe", "hydronic_supply"));
+    add(makeSystem("r", "Return", "pipe", "hydronic_return"));
+    add(makePartType("tower-type", {
+      ...tower, connectors: [out, ...legs.map<PartConnector>((id, i) => ({
+        ...inlet, id, position: [-800, i ? 250 : -250, 1200],
+        ...(loads[i] !== undefined ? { role: "load", flow: loads[i] } : {}),
+      }))],
+    }));
+    add(makePart("tower", "tower-type", "Tower", {}, { cw_out: ref("feed", "start"), ...branchLinks("end") }));
+    add(makePartType("unit-type", {
+      ...chillerDef(), connectors: [
+        { ...out, id: "in", flowDirection: "in", role: "load", flow: 80 },
+        { ...inlet, id: "out", flowDirection: "out", role: loads.length ? "source" : "load", flow: 80 },
+      ],
+    }));
+    add(makePart("unit", "unit-type", "Unit", {}, { in: ref("feed", "end"), out: ref("main", "start") }));
+    add(makePartType("split-type", {
+      ...tower, familyName: "Splitter", category: "pipe_accessory", sections: [], typeParams: [], typeValues: {},
+      connectors: [
+        { ...inlet, id: "in", role: "passthrough" },
+        ...legs.map<PartConnector>((id, i) => ({
+          ...inlet, id, position: [800, i ? 250 : -250, 1200], direction: [1, 0, 0],
+          flowDirection: "out", role: "passthrough",
+        })),
+      ],
+    }));
+    add(makePart("split", "split-type", "Splitter", {}, { in: ref("main", "end"), ...branchLinks("start") }));
+    add(makePipeSegment("feed", "s", 101.6, ref("tower", "cw_out"), ref("unit", "in")));
+    add(makePipeSegment("main", "r", 101.6, ref("unit", "out"), ref("split", "in")));
+    for (const id of connected) add(makePipeSegment(id, "r", 101.6, ref("split", id), ref("tower", id)));
+    const pipes = ["feed", "main", ...connected];
+    withPackSet(testPackSet(), () => deriveRuns(elements, pipes.map(asElementId)));
+    // Undeclared return inlets are roots. Keep the ordinary single-root walk, never assume an equal split.
+    expect(pipes.map(id => (elements[id] as RunSegment).flow)).toEqual([80, 80, ...expected]);
   });
 
   it("propagates derived CHW GPM and condenser GPM through AIR_HYDRONIC_COUPLING and HYDRONIC_PLANT_COUPLING in deriveRuns", () => {

@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
-import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
+import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetPageOrder, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
 import { cn } from '../../ui/cn'
@@ -229,6 +229,17 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     for (const [viewId, placements] of index.placementsByView) map.set(viewId, placements.map((vp) => numbers.get(vp.sheetId) ?? '').join(', '))
     return map
   }, [index])
+  // The sheet a view is first placed on, for listing views in the set's order.
+  const firstSheetOf = useMemo(() => {
+    const map = new Map<string, Sheet>()
+    if (!index) return map
+    const byId = new Map(index.sheets.map((s) => [s.id as string, s]))
+    for (const [viewId, [first]] of index.placementsByView) {
+      const sheet = first && byId.get(first.sheetId)
+      if (sheet) map.set(viewId, sheet)
+    }
+    return map
+  }, [index])
   const visibleViews = useMemo(
     () => (index?.views ?? []).filter((v) => !v.props?.workingFor || v.props.workingFor === userId),
     [index, userId],
@@ -276,7 +287,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
   const customViewGroups = useMemo(() => {
     if (!model || viewGroupBy === 'type') return null
     const folderOf = new Map<ViewElement, string>()
-    const buckets = new Map<string, { readonly label: string; readonly number: string; minSort: number; readonly items: ViewElement[] }>()
+    const buckets = new Map<string, { readonly label: string; readonly number: string; readonly props?: Sheet['props']; minSort: number; readonly items: ViewElement[] }>()
     for (const v of visibleViews) {
       const ep = effectivePropsOf(v)
       let label: string
@@ -294,7 +305,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
       const sort = ep.sortOrder ?? Number.MAX_SAFE_INTEGER
       let b = buckets.get(label)
       if (!b) {
-        b = { label, number, minSort: sort, items: [] }
+        b = { label, number, props: viewGroupBy === 'sheet' ? firstSheetOf.get(v.id)?.props : undefined, minSort: sort, items: [] }
         buckets.set(label, b)
       }
       b.minSort = Math.min(b.minSort, sort)
@@ -329,8 +340,8 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
           .map(([label, items]) => ({ label, items }))
         return { ...b, folders: [...folders], direct: ordered[0]?.items ?? [], subgroups: ordered.length > 1 ? ordered : null }
       })
-  }, [model, visibleViews, viewGroupBy, sheetNumberOf, sortViews, effectivePropsOf])
-  // Natural sheet-number order, the same everywhere sheets are listed. A sheet's stored `sortOrder` does not reorder this list.
+  }, [model, visibleViews, viewGroupBy, sheetNumberOf, firstSheetOf, sortViews, effectivePropsOf])
+  // Natural sheet-number order, the same everywhere sheets are listed. Only a sheet's `page_order` field changes it; a stored `sortOrder` does not.
   const sheets = useMemo(() => sheetsByNumber(index?.sheets ?? []), [index])
   const sheetGroups = useMemo(() => {
     const labelOf = (s: Sheet): string => sheetGroupLabel(s.props?.group, s.props?.discipline, s.number)
@@ -338,12 +349,25 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
       (s) => Boolean(s.props?.group?.trim() || s.props?.discipline?.trim() || suggestSheetDiscipline(s.number)),
     )
     if (!hasGrouping) return null
-    const buckets = new Map<string, { readonly label: string; readonly items: Sheet[] }>()
+    // A set with its own page order keeps it: a heading comes again where the set returns to that group.
+    if (sheets.some((s) => sheetPageOrder(s) !== null)) {
+      const runs: { readonly key: string; readonly label: string; readonly items: Sheet[] }[] = []
+      const seen = new Set<string>()
+      for (const s of sheets) {
+        const label = labelOf(s)
+        const last = runs.at(-1)
+        if (last?.label === label) last.items.push(s)
+        else runs.push({ key: seen.has(label) ? `${label}:${s.id}` : label, label, items: [s] })
+        seen.add(label)
+      }
+      return runs
+    }
+    const buckets = new Map<string, { readonly key: string; readonly label: string; readonly items: Sheet[] }>()
     for (const s of sheets) {
       const label = labelOf(s)
       let b = buckets.get(label)
       if (!b) {
-        b = { label, items: [] }
+        b = { key: label, label, items: [] }
         buckets.set(label, b)
       }
       b.items.push(s)
@@ -356,8 +380,8 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
   // The list can grow to hundreds of interactive rows, each with its own menu.
   const viewGroup = (label: string, items: readonly ViewElement[], parent?: string) =>
     groupState(parent ? `folder:${JSON.stringify([parent, label])}` : `views:${viewGroupBy}:${label}`, visibleViews.length <= 20 || (open.kind === 'view' && items.some((v) => v.id === open.id)))
-  const sheetGroup = (label: string, items: readonly Sheet[]) =>
-    groupState(`sheets:${label}`, sheets.length <= 20 || (open.kind === 'sheet' && items.some((s) => s.id === open.id)))
+  const sheetGroup = (key: string, items: readonly Sheet[]) =>
+    groupState(`sheets:${key}`, sheets.length <= 20 || (open.kind === 'sheet' && items.some((s) => s.id === open.id)))
 
   const terms = query.trim().toLowerCase()
   const results = useMemo(() => {
@@ -569,7 +593,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
             ) : sheetGroups ? (
               <div className="flex flex-col" data-testid="sheet-groups">
                 {sheetGroups.map((g) => (
-                  <Group key={g.label} title={g.label} count={g.items.length} {...sheetGroup(g.label, g.items)}>
+                  <Group key={g.key} title={g.label} count={g.items.length} {...sheetGroup(g.key, g.items)}>
                     {() => g.items.map(renderSheet)}
                   </Group>
                 ))}

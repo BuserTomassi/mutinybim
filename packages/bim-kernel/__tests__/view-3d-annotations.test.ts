@@ -24,6 +24,7 @@ import {
   frameForViewport,
   isKind,
   pointInView3d,
+  printSceneHash,
   sceneToSvg,
   seenBodyPoints,
   type DrawingItem,
@@ -316,6 +317,22 @@ describe("printing with the view", () => {
     // The window is the crop box seen from the camera; 9 m above the target is past its top edge.
     m = commit(m, { type: "create_text_note", itemId: "n-out", ownerId: "v-3d", at: { x: 0, y: 9000 }, width: 30, paragraphs: [{ runs: [{ text: "OFF THE VIEW" }] }] });
     expect(printed(placed(m, 48)).notes).toEqual(["n-1"]);
+  });
+
+  test("hiding one placed 3D tag leaves the other tag and its host on the sheet", () => {
+    const one = placed(annotated(), 48);
+    const mid = onTrunk(one, { x: 0.5, y: 0.5, z: 0.5 });
+    const both = commit(one, { ...TAG({ x: mid.x - 1500, y: mid.y - 2500 }), itemId: "t-2" });
+    const hide = (m: ModelState, hiddenElementIds: string[]) =>
+      commit(m, { type: "set_view_properties", viewId: "v-3d", props: { hiddenElementIds } });
+    const original = printed(one);
+    const added = printed(both);
+    expect(added.texts).toHaveLength(original.texts.length + 1);
+
+    const hidden = hide(both, ["t-2"]);
+    // The whole print, including leaders, should match the original one-tag detail.
+    expect(printSceneHash(printed(hidden).scene)).toEqual(printSceneHash(original.scene));
+    expect(printSceneHash(printed(hide(hidden, [])).scene)).toEqual(printSceneHash(added.scene));
   });
 
   test("hidden with its element, and gone with it, and said so", () => {

@@ -114,7 +114,7 @@ move(ctx: ScriptContext, spec: { partId: string; kind: 'slide'; localAxis: reado
 
 Topics: jointed arm, excavator, boom, stick, bucket, synchronized joints, self collision, move, translation, stroke, service pull-out, forklift, drive, aisle, stands on a floor, door swing, hinge, door opens and hits a duct, vehicle, truck, swept path, turning radius, tail swing, rear steer, steering lock
 
-Search phrases: slide a part, does a part collide, swing a door, check paths, will it fit, move arm joints together, boom and stick collision
+Search phrases: slide a part, does a part collide, swing a door, check paths, will it fit, move a part up a slope, will a carrier clear the crossbar, move arm joints together, boom and stick collision
 
 <details><summary>Example script</summary>
 
@@ -1887,13 +1887,13 @@ export default defineScript({
 
 ## checks.groupedClashReport
 
-Read-only lint findings on the script's native working model, grouped by rule and level. Exact counts cover all matching instances, even when detail is omitted. Each shown group carries up to one sample. Coverage counts rules actually called, skipped (disabled, outside the ruleset, or no targets), and unavailable with a reason. This does not certify every shape was checked. Read the kinds you want linted. A partial script slice is labeled as such, and linked models are not checked.
+Read-only lint findings on the script's native working model, grouped by rule and level. Exact counts cover all matching instances, even when detail is omitted. Each shown group carries up to one sample. Coverage counts rules actually called, skipped (disabled, outside the ruleset, or no targets), and unavailable with a reason. This does not certify every shape was checked. Read the kinds you want linted. A partial script slice is labeled as such, and linked models are not checked. `page: { group: { rule, level }, limit }` lists the findings themselves, a page at a time (limit 1 to 50, default 20), in the same order on every call (worst first, then by finding id); leave out `group` to page through every finding. While more remain the page has `next`: pass it back as `page.after`. A cursor from another revision, or from a list that changed (the script edited the model, or other rules or group), comes back `stale_cursor` instead of a shifted page; a finding too large to list comes back `oversized_finding` with its id and a `next` past it. `budgetMs` caps the lint pass: a cut-off says `evaluation: "time_budget_exceeded"` with no total and no page, never a short page that looks complete. An unknown rule or level is refused. The grouped-clash-pages example reads two pages of one rule.
 
 ```ts
 groupedClashReport(ctx: ScriptContext, spec?: GroupedLintOptions): GroupedLintReport
 ```
 
-Topics: lint coverage, grouped findings, clash report, coordination, unchecked, unsupported
+Topics: lint coverage, grouped findings, clash report, coordination, unchecked, unsupported, page, next page, cursor, all findings of a rule
 
 <details><summary>Example script</summary>
 

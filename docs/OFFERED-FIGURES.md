@@ -38,7 +38,8 @@ of the six is refused with the reason, and nothing changes.
 Someone who walks without choosing an avatar is one of the people in work
 clothes, always the same one, for themselves and for everyone else, guests
 included. Under Walk, the avatar list shows who they are. There they can be
-anyone else, or the plain person. A choice is kept.
+anyone else, or the plain person. A choice is kept. The hands in front of them
+are that person's, with their own sleeves.
 
 A figure is read when somebody in the walk is seen as them, never before a walk
 starts, and nothing is saved in the project. Until it is there, and wherever it
@@ -76,7 +77,8 @@ mascots without a change to the code:
       "bytes": 3061965,
       "source": { "title": "Museum guide", "author": "Acme", "license": "CC-BY-4.0" },
       "motions": { "still": "Idle", "walk": "Walk" },
-      "head": "Head"
+      "head": "Head",
+      "hands": { "hand": "#c48d76", "sleeve": "#2b3f63", "finish": "skin" }
     }
   ]
 }
@@ -86,6 +88,9 @@ mascots without a change to the code:
   lists means the later one.
 - `motions` names the file's own movements, and `head` the bone that follows
   where the figure looks.
+- `hands` says what whoever walks as them sees of themselves, in colors like
+  `#c48d76`. `finish` is `skin` or `glove`. Without a `sleeve` the arm is like the
+  hand. Without `hands` they see plain gloves.
 - `everyday` says who people are in a walk when they chose nobody. A list that
   has it also offers its figures to everyone who walks, guests included. Without
   it, only scripts and the walks that name them (`wear`) use them. The last list

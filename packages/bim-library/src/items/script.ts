@@ -122,6 +122,7 @@ export const scriptReadsSchema = z
      * branch's history from that revision on; `true` reads its recent history (the last 100 saves).
      * The host reads it on the script's branch; the slice also holds every element it touched.
      */
+    issuedAgain: z.literal(true).optional(),
     undo: z.union([z.number().int().min(1), z.literal(true)]).optional(),
     /**
      * The quantity change between two saved versions of this model (`cost.versionDelta`, #2274): each a

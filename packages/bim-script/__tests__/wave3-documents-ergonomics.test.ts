@@ -131,6 +131,18 @@ describe("Wave 3 documents ergonomics: sheets, tagStyles, live diagram hints, an
     expect(result.report).toEqual([["S-10", 1], ["S-9", 2], ["S-001", 12000], ["G-001", null]]);
   });
 
+  it("lists a sheet with a page_order field by its page, and keeps report ranks first in a report", async () => {
+    const result = await execReport(baseModel(), (ctx) => {
+      documents.sheet(ctx, { number: "S-201", name: "Framing", fields: { page_order: "2" } });
+      documents.sheet(ctx, { number: "G-001", name: "Cover" });
+      documents.sheet(ctx, { number: "S-001", name: "Notes", fields: { page_order: "1" } });
+      documents.sheet(ctx, { number: "M-101", name: "Plan", sortOrder: 1 });
+      return { numbered: documents.sheets(ctx, { order: "number" }).map(s => s.number), report: documents.sheets(ctx).map(s => s.number) };
+    });
+    expect(result.numbered).toEqual(["S-001", "S-201", "G-001", "M-101"]);
+    expect(result.report).toEqual(["M-101", "S-001", "S-201", "G-001"]);
+  });
+
   it("tagStyles lists built-in styles and saved project tag_style elements", async () => {
     const legacyProjectTagStyle: OrganizationElement = {
       id: asElementId("ts-legacy-proj"),

@@ -39,6 +39,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`mechanical.designDayLoads`](#mechanicaldesigndayloads): Quick estimate of design-day cooling (sensible, latent, total Btu/h & tons), heating (Btu/h), and supply airflow (CFM) per space from 3D space boundaries and site design days.
 - [`mechanical.loadCalculationReport`](#mechanicalloadcalculationreport): One load calculation report as data: each unit's coil load at its own peak hour (or, in `incompleteUnits`, why it can't be worked), every room (cooling, heating, supply airflow and what set it, outdoor air), what makes up the load, whether the loads saved in the model still agree with this calculation, and `toConfirm`: every input that was assumed and every room or unit left out, with where.
 - [`mechanical.placeLoadReport`](#mechanicalplaceloadreport): Places one part of the load calculation report on a sheet as a live table: `summary`, `rooms`, or `assumptions` (what to confirm).
+- [`mechanical.compareNativeDesignDayRuns`](#mechanicalcomparenativedesigndayruns): Check two saved EnergyPlus receipts against the exact epJSON, sizing CSV and successful log.
 - [`mechanical.thermalDesignDayBasis`](#mechanicalthermaldesigndaybasis): Review the prepared EnergyPlus design-day inputs for the script's model slice, with exact epJSON checksum, units, and missing authored facts.
 - [`mechanical.envelopeSchedule`](#mechanicalenvelopeschedule): Extracts the EnergyPlus 26.1-synced ASHRAE 90.1 / 183 building envelope schedule (`assemblies` with U-factor, R-eff, SHGC, `thermalMassMode`, `heatCapacityJPerM2K`, EnergyPlus construction names, `byOrientation` and per-surface `surfaces` separating `planNorthLabel` from `trueAzimuthDeg` / `trueCardinal`, Climate Zone prescriptive checks) and per-space HVAC load assumptions (LPD, EPD, occupancy, infiltration ACH, OA, setpoints, compiled epJSON digest). `spaceAssumptions[].gainHours` gives the hours each room's people, lights and equipment run on a cooling design day and whether the room, its unit or nothing set them; see the `load-assumptions` example. `spaceAssumptions[].use` names the built-in use a room's defaults follow, or in `problem` why none matched; see `library-use-loads`.
 - [`mechanical.setSpaceThermalLoads`](#mechanicalsetspacethermalloads): Sets or clears per-space thermal internal-load parameters (`mechanical.lighting_w_per_m2`, `mechanical.plug_load_w_per_m2`, `mechanical.infiltration_ach`, cooling/heating setpoints) via typed `bim-units` measures so EnergyPlus 26.1, design-day loads, Sheet M-303, and the editable Space Thermal Loads Schedule stay synchronized.
@@ -820,7 +821,7 @@ export default defineScript({
 
 ## mechanical.energyCodeCheck
 
-Checks each fan cooling unit's published data against the project's energy code of record (`code_of_record.energy`), or the one named in `code`, such as `iecc_2021`. There is no default edition: with neither, `ok` is false and `issues` says what to record. IECC 2021 C403 is supplied; `mechanical.saveEnergyCode` adds another edition or a place's amendments. It covers air economizer and exceptions, high limit, relief, fault detection, demand control ventilation, energy recovery, minimum efficiency, damper leakage, fan power and speed control, setback, automatic (optimum) start and electric heat. Each of `units[].checks` has `requirement` (`required`, `not_required`, `unknown`), `provided` (`yes`, `no`, `unknown`), `section`, `input`, `reason` and the local `amendments` it rests on. A missing input is `unknown`, never a pass; nominal tons and an estimated climate zone don't count. `openItems` lists what still needs an answer, `overall` the provisions over all units together (cooling without economizers), `notChecked` what the code data leaves out. `given` tries values the model doesn't hold (one size up, an added option). `tables.requirements`, `tables.openItems` and `tables.comcheck` go straight to `documents.staticTable` (view names are unique: give a second check `{ ...table, name }`); the last holds the values to type into COMcheck by hand, and nothing is sent there. Put product data on the type with `PartBuilder.hvacRatings` and `PartBuilder.energyCodeData`. Under a recorded code, a placed unit past a threshold without its option also gets a warning: `checks.clashes(ctx, { onlyRules: ['energy-code-option-missing'] })`. Check the result against the locally adopted, amended code.
+Checks each fan cooling unit's published data against the project's energy code of record (`code_of_record.energy`), or the one named in `code`, such as `iecc_2021`. There is no default edition: with neither, `ok` is false and `issues` says what to record. IECC 2021 C403 is supplied; `mechanical.saveEnergyCode` adds another edition or a place's amendments. It covers air economizer and exceptions, high limit, relief, fault detection, demand control ventilation, energy recovery, minimum efficiency, damper leakage, fan power and speed control, setback, automatic (optimum) start and electric heat. Each of `units[].checks` has `requirement` (`required`, `not_required`, `unknown`), `provided` (`yes`, `no`, `unknown`), `section`, `input`, `reason` and the local `amendments` it rests on. A missing input is `unknown`, never a pass; nominal tons and an estimated climate zone don't count. `openItems` lists what still needs an answer, `overall` the provisions over all units together (cooling without economizers), `notChecked` what the code data leaves out, and any high limit a unit states that the code has no rule for. An economizer's high limits are read from the unit's data and from its sequence of operation (control points with the purpose `economizer.high_limit` or `economizer.high_limit_enthalpy`), as the staged EnergyPlus run reads them. Where the two differ the answer is `unknown` and `reason` names both values. The kind of high-limit control is `economizerHighLimit` on the unit; it is never guessed from the limits. `given` tries values the model doesn't hold (one size up, an added option). `tables.requirements`, `tables.openItems` and `tables.comcheck` go straight to `documents.staticTable` (view names are unique: give a second check `{ ...table, name }`); the last holds the values to type into COMcheck by hand, and nothing is sent there. Put product data on the type with `PartBuilder.hvacRatings` and `PartBuilder.energyCodeData`. Under a recorded code, a placed unit past a threshold without its option also gets a warning: `checks.clashes(ctx, { onlyRules: ['energy-code-option-missing'] })`. Check the result against the locally adopted, amended code.
 
 ```ts
 energyCodeCheck(ctx: ScriptContext, spec?: EnergyCodeCheckSpec): EnergyCodeReport
@@ -848,7 +849,12 @@ Search phrases: does this rooftop unit need an economizer, hvac energy code chec
  *    record, and there is no default edition. See energy-code-local-amendment
  *    for another edition or a place's amendments. Each answer is required, not required or unknown, with the section, the input
  *    and whether the product provides it. A missing input is never a pass.
- * 3. The report's tables go on a sheet: provisions by unit, the open items,
+ * 3. An economizer's high limit can be set in the unit's sequence of operation
+ *    instead of on its type. RTU-E3 states its dry bulb limit, and the enthalpy
+ *    limit is a control point, as `sequence.addStarter` writes it. The check
+ *    reads both. If the two places gave one limit different values, the answer
+ *    would be unknown, with both values in the reason.
+ * 4. The report's tables go on a sheet: provisions by unit, the open items,
  *    and the values to type into COMcheck by hand.
  *
  * The 5 ton unit passes 54,000 Btu/h, so it needs an economizer, relief air
@@ -861,7 +867,7 @@ Search phrases: does this rooftop unit need an economizer, hvac energy code chec
  *
  * Run it: `npm run example -- hvac-energy-code-check`.
  */
-import { building, defineScript, documents, equipment, mechanical, parts, units, type EnergyCodeData, type HvacRatings } from "@permitzip/bim-script";
+import { building, controls, defineScript, documents, equipment, mechanical, parts, units, type EnergyCodeData, type HvacRatings } from "@permitzip/bim-script";
 
 const ft = units.ft;
 const inch = units.in;
@@ -878,7 +884,7 @@ const SIZES: readonly Size[] = [
     mark: "RTU-E3", type: "7.5 ton, all options (synthetic)",
     ratings: { heating: "gas", coolingBtuh: 88_000, heatingBtuh: 120_000, airflowCfm: 3_000, outdoorAirCfm: 290, eer: 11.2, afue: 81 },
     code: {
-      ...COMMON, ieer: 15, economizer: "air", economizerHighLimit: "fixed_dry_bulb", economizerHighLimitF: 65, economizerRelief: "barometric", economizerFaultDetection: true, modulatingOutdoorDamper: true, demandControlVentilation: true,
+      ...COMMON, ieer: 15, economizer: "air", economizerHighLimit: "fixed_enthalpy_fixed_dry_bulb", economizerHighLimitF: 75, economizerRelief: "barometric", economizerFaultDetection: true, modulatingOutdoorDamper: true, demandControlVentilation: true,
       exhaustAirCfm: 2_700, exhaustDamperMotorized: false, exhaustDamperLeakage: 20, fanMotorHp: 3, fanVolumeControl: "single_zone_variable", fanLowSpeedPct: 60, fanLowPowerPct: 30,
     },
   },
@@ -892,8 +898,9 @@ export default defineScript({
   parameters: {
     climate_zone: { type: "text", label: "Climate zone", default: "4A" },
     stories: { type: "number", label: "Stories above grade", default: 1 },
+    enthalpy_limit: { type: "number", label: "Outdoor enthalpy RTU-E3's free cooling stops above, Btu/lb", default: 28 },
   },
-  run(ctx, { climate_zone, stories }) {
+  run(ctx, { climate_zone, stories, enthalpy_limit }) {
     const level = building.level(ctx, { name: "Energy code roof", elevation: ft(14) });
     const marks = SIZES.map((size, i) => {
       const rtu = parts.part("Packaged rooftop unit", { type: size.type, category: "mechanical_equipment" });
@@ -906,7 +913,8 @@ export default defineScript({
       }
       const typeId = `example.energy-code-${size.mark.toLowerCase()}`;
       ctx.edit({ type: "save_part_types", label: `${size.mark} type`, types: [{ typeId, definition: rtu.build() }] });
-      equipment.place(ctx, { level, type: typeId, at: at(i * 14, 0), mark: size.mark });
+      const unit = equipment.place(ctx, { level, type: typeId, at: at(i * 14, 0), mark: size.mark });
+      if (size.code?.economizer === "air") controls.addPoints(ctx, { device: unit, points: [{ purpose: "economizer.high_limit_enthalpy", name: "Economizer high limit, outdoor enthalpy", tag: "ECON-HH", type: "AV", units: "Btu/lb", setpoint: String(enthalpy_limit) }] });
       return size.mark;
     });
 
@@ -914,6 +922,7 @@ export default defineScript({
     if (!report.ok || !report.tables) throw new Error(report.issues.map((i) => i.message).join(" "));
     ctx.report("Climate zone", report.climateZoneNote);
     ctx.report("Economizer by unit", report.units.map((u) => { const c = u.checks.find((x) => x.id === "economizer"); return { unit: u.label, requirement: c?.requirement, provided: c?.provided, section: c?.section, reason: c?.reason }; }));
+    ctx.report("Economizer high limits", report.units.flatMap((u) => u.checks.filter((c) => c.id === "economizer_high_limit" && c.requirement === "required").map((c) => ({ unit: u.label, provided: c.provided, input: c.input, reason: c.reason }))));
     ctx.report("Open items", report.openItems.map((o) => `${o.unit}: ${o.provision}, ${o.requirement}`));
     ctx.report("Over all units", report.overall.map((o) => `${o.label}: ${o.provided}. ${o.reason}`));
     ctx.report("Not checked", report.notChecked);
@@ -2753,6 +2762,103 @@ export default defineScript({
     const sheet = documents.sheet(ctx, { number: "M-310", name: "Load Calculation Report" });
     mechanical.placeLoadReport(ctx, sheet, { section: "summary", at: { x: units.mm(45), y: units.mm(45) } });
     mechanical.placeLoadReport(ctx, sheet, { section: "assumptions", at: { x: units.mm(420), y: units.mm(45) } });
+  },
+});
+```
+
+</details>
+
+## mechanical.compareNativeDesignDayRuns
+
+Check two saved EnergyPlus receipts against the exact epJSON, sizing CSV and successful log. Compare grouped inputs and candidate minus baseline room loads (W) and flows (m3/s). Incompatible runs give reasons and no numbers. No solver call or causal attribution.
+
+```ts
+compareNativeDesignDayRuns(baseline: SavedNativeDesignDayRun, candidate: SavedNativeDesignDayRun): DesignDayComparison
+```
+
+Topics: energyplus, thermal, design day, compare saved runs, native solver receipt, room loads, airflow
+
+<details><summary>Example script</summary>
+
+```ts
+/**
+ * Compare saved EnergyPlus design-day runs. Replace the two synthetic fixtures
+ * with retained worker bundles (declaredOrigin "retained_native_artifact").
+ * Preserve the original epJSON, CSV and log line endings. This compact input
+ * illustrates a change to equipment power. No solver ran on this fixture.
+ */
+import { defineScript, mechanical } from "@permitzip/bim-script";
+
+const power = (value: number) => ({ kind: "thermal_power", value, unit: "W" } as const);
+const flow = (value: number) => ({ kind: "flow_air", value, unit: "m3/s" } as const);
+function fixture(revision: number, equipment: number, cooling: number, epJsonDigest: string, csvDigest: string, normalizedDigest: string) {
+  const epJsonText = [
+    `{"Version":{"V":{"version_identifier":"26.1"}}`,
+    `"Building":{"B":{}}`,
+    `"GlobalGeometryRules":{"G":{}}`,
+    `"SimulationControl":{"C":{"run_simulation_for_sizing_periods":"Yes","run_simulation_for_weather_file_run_periods":"No"}}`,
+    `"Site:Location":{"S":{"latitude":39,"longitude":-105,"time_zone":-7,"elevation":1580}}`,
+    `"SizingPeriod:DesignDay":{"D":{"month":7,"day_of_month":21,"barometric_pressure":85000,"maximum_dry_bulb_temperature":35}}`,
+    `"Zone":{"R":{}}`,
+    `"Sizing:Zone":{"R":{"zone_or_zonelist_name":"R"}}`,
+    `"Material:NoMass":{"M":{"roughness":"Smooth","thermal_resistance":2}}`,
+    `"Construction":{"C":{"outside_layer":"M"}}`,
+    `"BuildingSurface:Detailed":{"W":{"zone_name":"R","construction_name":"C","outside_boundary_condition":"Outdoors","surface_type":"Wall","vertices":[{"vertex_x_coordinate":0,"vertex_y_coordinate":0,"vertex_z_coordinate":0},{"vertex_x_coordinate":4,"vertex_y_coordinate":0,"vertex_z_coordinate":0},{"vertex_x_coordinate":4,"vertex_y_coordinate":0,"vertex_z_coordinate":3},{"vertex_x_coordinate":0,"vertex_y_coordinate":0,"vertex_z_coordinate":3}]}}`,
+    `"ElectricEquipment":{"E":{"zone_or_zonelist_or_space_or_spacelist_name":"R","design_level":${equipment}}}}`,
+  ].join(",");
+  const nativeCsv = `Zone Sensible Cooling
+
+,,Calculated Design Load [W],User Design Load [W],Calculated Design Air Flow [m3/s],User Design Air Flow [m3/s],Design Day Name
+,R,${cooling},700,0.02,0.03,D
+
+Zone Sensible Heating
+
+,,Calculated Design Load [W],User Design Load [W],Calculated Design Air Flow [m3/s],User Design Air Flow [m3/s],Design Day Name
+,R,0,0,0,0,D
+`;
+  const nativeErr = "Program Version,EnergyPlus, Version 26.1.0-fixture,\nEnergyPlus Completed Successfully-- 0 Warning; 0 Severe Errors;";
+  const basis = {
+    schema: "thermal-design-day-basis/1", method: "energyplus_design_day_zone_sensible_sizing",
+    modelId: "fixture", modelRevision: revision, epJsonVersion: "26.1", epJsonDigest,
+    expectedZones: [{ spaceId: "R", zoneName: "R" }], siteLocation: "authored",
+    designDays: [], zones: [], missingFacts: [], compileWarnings: [], schemaErrors: [],
+  } as const;
+  const receipt = {
+    schema: "native-design-day-receipt/1", state: "read_back", basis, engine: "energyplus_native",
+    engineBuild: "26.1.0-fixture", csvDigest, normalizedDigest,
+    zones: [{
+      spaceId: "R", zoneName: "R",
+      heating: { calculatedSensible: power(0), userSensible: power(0), calculatedAirflow: flow(0), userAirflow: flow(0), designDayName: "D" },
+      cooling: { calculatedSensible: power(cooling), userSensible: power(700), calculatedAirflow: flow(0.02), userAirflow: flow(0.03), designDayName: "D" },
+    }],
+  } as const;
+  return { declaredOrigin: "synthetic_fixture", receipt, epJsonText, nativeCsv, nativeErr } as const;
+}
+
+export default defineScript({
+  kind: "layout",
+  reads: {},
+  parameters: {},
+  run(ctx) {
+    const baseline = fixture(1, 100, 500,
+      "sha256:c582e42f85de35d7dd83a7ae22671b616f15dc5eaf813b2290fa05d672b0eab0",
+      "sha256:e559c56112d00409eab5f03934e47cdf96877f8306d2851080dc45b7c72dee89",
+      "sha256:dcf792a8fcbecf7c1744085944eb7a74ad0778b890605c8b4f143bdefc87ce6a");
+    const candidate = fixture(2, 150, 550,
+      "sha256:a214239a5af04bafe65099492b931121fd0dea0688485774ab723b2aa2182098",
+      "sha256:f52ca09d8bb0957e81a26f644308bf6161ad6a82cb0faf7cef5d9f46e661fe80",
+      "sha256:4868430fe8e9af5f10a3312da0c2876c84a0980f64978376c871d9dbb10803b3");
+    const diff = mechanical.compareNativeDesignDayRuns(baseline, candidate);
+    ctx.report("Design-day comparison", { status: diff.status, reasons: diff.reasons, inputs: diff.drift });
+    if (diff.status === "compared") {
+      ctx.report("Candidate minus baseline", diff.rooms.map((room) => ({
+        space: room.spaceId,
+        heatingW: room.heating.calculatedSensible.delta,
+        coolingW: room.cooling.calculatedSensible.delta,
+        heatingAirflowM3s: room.heating.calculatedAirflow.delta,
+        coolingAirflowM3s: room.cooling.calculatedAirflow.delta,
+      })));
+    }
   },
 });
 ```

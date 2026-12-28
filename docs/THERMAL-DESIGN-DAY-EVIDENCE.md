@@ -147,10 +147,24 @@ thermal.runEnergyPlus(ctx, { hvacMode: "auto", stagedUnits: ["RTU-1"], writeback
   Appendix A, (6)(i), 80 FR 79670). The unit's warnings say how far out it is and
   how much the capacity changes with airflow there. Farther out, the unit is
   refused: correct the stage's airflow, or add the maker's rows for it.
+- Outside the unit's own operating schedule it runs only on its night setpoints,
+  with the outdoor air damper closed, and is off when none is stated.
+  A unit that cycles all night may not start at the same minute each day.
+  EnergyPlus then warns that the warm-up did not converge, and values can differ
+  a little from one day to the next.
 - `thermal.stagedRunResult` reads the saved result: hours in each mode, starts
   per hour, room temperature and humidity, unmet hours, outdoor air against the
   need, and hours a table was held at its edge. Its `notes` say what the
   simulation leaves out.
+- A room's least and most temperature and humidity, and its hours above the
+  humidity setpoint, are over the whole day. With a unit that is off at night,
+  most of those hours can be ones it doesn't run. The same values with
+  `occupied_` in front are over the hours the unit's own operating schedule runs
+  it, and `hours_occupied` counts them. A unit with no schedule is occupied all
+  day. On a day its schedule never runs it they are null, and `reasons` says why.
+  A run saved before these were added has none.
+- A run that takes longer than about 40 s answers `pending`. Send the same
+  `bim_run_script` call again to read its result; the simulation runs once.
 - A room on the unit's zone with an exhaust grille, and no supply diffuser while
   the unit's diffusers are in other rooms, gets no supply air here or in an
   ordinary `hvacMode: "auto"` run. It keeps its own loads, with no thermostat and
