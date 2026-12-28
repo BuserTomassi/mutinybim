@@ -5,8 +5,8 @@ import { savedJsonSize } from "@permitzip/bim-mcp/saved-json";
 
 /**
  * A model file is large from here. A save holds the whole file in memory, and
- * this is about a fifth of the largest file measured to open and save with the
- * 3 GB of JavaScript memory the hosted app has (#2824).
+ * this is about a fifth of the largest file measured to open and save with 3 GB
+ * of JavaScript memory (#2824). The hosted app has 4.5 GB, for all open models.
  */
 export const LARGE_MODEL_FILE_BYTES = 512 * 1024 * 1024;
 
