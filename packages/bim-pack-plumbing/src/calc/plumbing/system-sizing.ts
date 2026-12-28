@@ -1,4 +1,4 @@
-import { connectionSizeIn, elementsOfKind, levelElevationOf, inPerFtLabel, isVerticalLeg, loadAnchorOf, loadPointQuantities, loadTemplateNames, mergePipeDesign, minSlopeFor, nominalInOf, outfallOf, PIPE_DESIGN_DEFAULTS, serviceOf, slopeColumn, slopeInPerFt, slopeMeets, specOfSize, typicalEdgeFactor, type ElementId, type MepSystem, type ModelState, type PartInstance, type RunSegment, type SystemKind } from "@permitzip/bim-kernel";
+import { accumulateBelow, connectionSizeIn, elementsOfKind, levelElevationOf, inPerFtLabel, isVerticalLeg, loadAnchorOf, loadPointQuantities, loadTemplateNames, mergePipeDesign, minSlopeFor, nominalInOf, outfallOf, PIPE_DESIGN_DEFAULTS, serviceOf, slopeColumn, slopeInPerFt, slopeMeets, specOfSize, typicalEdgeFactor, type ElementId, type MepSystem, type ModelState, type PartInstance, type RunSegment, type SystemKind } from "@permitzip/bim-kernel";
 import { resolvePlumbingCodeRulesFromEntry, sizingInputs } from "../../routing/pipe/plumbing-settings";
 import {
   branchCappedFlow,
@@ -746,6 +746,20 @@ function stackConnections(model: ModelState, lw: PipeLoadWalk): { readonly chain
     const chain = stackChainAt(model.elements, n as ElementId);
     if (chain) for (const id of [...chain.pieces, ...chain.offsets, ...chain.fittings]) chainOf.set(id, chain);
   }
+  // A branch can leave its typical at any fitting before reaching the
+  // stack. Sum each drawn load once through the whole walk and carry that
+  // boundary separately. lw.load still contains the expanded system totals.
+  const drawn = accumulateBelow(
+    lw.walk.order,
+    n => lw.walk.children.get(n) ?? [],
+    n => ({ dfu: lw.own.get(n) ?? 0, repeated: false }),
+    {
+      empty: () => ({ dfu: 0, repeated: false }),
+      add: (a, b) => ({ dfu: a.dfu + b.dfu, repeated: a.repeated || b.repeated }),
+    },
+    (child, parent, load) => load.dfu > 0 && typicalEdgeFactor(model.elements, child, parent) !== 1
+      ? { dfu: load.dfu, repeated: true } : load,
+  );
   const entering = new Map<string, readonly StackConnection[]>();
   const typicalAt = new Set<string>();
   const carriesStack = new Set<string>();
@@ -758,17 +772,20 @@ function stackConnections(model: ModelState, lw: PipeLoadWalk): { readonly chain
     if (!chain) continue;
     const here: StackConnection[] = [];
     for (const k of kids) {
-      const dfu = lw.load.get(k) ?? 0;
-      if (dfu <= 0) continue;
-      if (typicalEdgeFactor(model.elements, k, n) !== 1) typicalAt.add(n);
+      const branch = drawn.get(k);
+      if (!branch || branch.dfu <= 0) continue;
+      const expandsHere = typicalEdgeFactor(model.elements, k, n) !== 1;
       if (chainOf.get(k) === chain) {
-        here.push(...(entering.get(k) ?? []));
+        const above = entering.get(k) ?? [];
+        if (expandsHere && above.length > 0) typicalAt.add(n);
+        here.push(...above);
         continue;
       }
       const fitting = model.elements[k];
       const hosted = fitting?.kind === "run_fitting" && fitting.host?.segmentId === n;
       if (!hosted && carriesStack.has(k)) continue;
-      here.push({ heightMm: connectionHeightMm(model, n, k), dfu });
+      if (expandsHere || branch.repeated) typicalAt.add(n);
+      here.push({ heightMm: connectionHeightMm(model, n, k), dfu: branch.dfu });
     }
     entering.set(n, here);
   }
@@ -857,9 +874,9 @@ function sizeDrainage(model: ModelState, system: MepSystem, ipc: IpcEdition, mod
       n = next;
     }
     const stacks = stackConnections(model, lw);
-    if (stacks.typicalAt.size > 0) {
-      const at = [...stacks.typicalAt].sort()[0] as string;
-      findings.push({ code: "walk", severity: "info", elementId: at, message: "A typical unit joins this stack. Its total counts every copy; the branch interval check counts the drawn copy only. Check any interval that takes more than one copy." });
+    for (const at of [...stacks.typicalAt].sort()) {
+      const peak = Math.max(0, ...branchIntervalLoads(stacks.entering.get(at) ?? []));
+      findings.push({ code: "walk", severity: "info", elementId: at, message: `A typical unit joins this stack. Its total counts every copy. The branch interval check counts the drawn copy only. The largest drawn interval here carries ${round(peak, 2)} DFU. Check any interval that takes more than one copy.` });
     }
     total = Math.max(total, ...order.map((n) => lw.load.get(n) ?? 0));
     const required = new Map<string, { inches: number; role: PipeSizingRole; carries: string; governs: string }>();

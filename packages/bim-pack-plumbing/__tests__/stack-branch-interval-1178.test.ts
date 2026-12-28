@@ -134,20 +134,37 @@ describe("the parts of a stack", () => {
   });
 });
 
-it("a typical unit's copies count in the total, and its drawn copy in the interval, with a note", () => {
-  const m = stack([{ ft: 24, dfu: 50 }]);
+function repeatedUnit(teeInGroup: boolean, dfu = 50, extra: readonly Branch[] = []): PipeSystemSizing {
+  const m = stack([{ ft: 24, dfu }, ...extra]);
   const tee = Object.values(m.elements).find((e) => e.kind === "run_fitting" && e.host?.segmentId === "san-s2");
   if (!tee) throw new Error("no tee on the stack");
-  const lp = Object.values(m.elements).find((e) => e.kind === "load_point");
+  const lp = Object.values(m.elements).find((e) => e.kind === "load_point" && e.mark === "b0");
   if (!lp) throw new Error("no load point");
   const copies = [2, 3, 4].map((n) => ({ id: `g:${n}`, mark: `00${n}`, offset: { x: 0, y: 0 }, rotationDeg: 0 }));
   const group = { id: "g", version: 1, authoredRev: {}, kind: "organization", entry: { type: "group", name: "Unit", color: "#336699", description: "", locked: false, defaultVisibility: "show", order: 1, typical: { label: "Unit", mark: "001", basePoint: { x: 0, y: 0 }, copies } } } as unknown as BimElement;
   const elements: Record<string, BimElement> = { ...m.elements, g: group };
-  for (const id of [tee.id, "b0-s1", lp.id]) {
+  for (const id of [...(teeInGroup ? [tee.id] : []), "b0-s1", lp.id]) {
     const el = m.elements[id];
     if (el) elements[id] = { ...el, groupId: "g" } as BimElement;
   }
-  const s = size({ ...m, elements });
+  return size({ ...m, elements });
+}
+
+it.each([true, false])("counts one 50 DFU branch and four copies in total (hosted tee in group: %s)", (teeInGroup) => {
+  const s = repeatedUnit(teeInGroup);
+  expect(s.totalLoad).toBe(200);
   expect(proposal(s, "san-s2")).toMatchObject({ carries: "200 DFU", proposedIn: 4 });
-  expect(s.findings.some((f) => f.severity === "info" && /counts the drawn copy only/.test(f.message))).toBe(true);
+  const notes = s.findings.filter(f => f.severity === "info" && /counts the drawn copy only/.test(f.message));
+  expect(notes).toHaveLength(1);
+  expect(notes[0]).toMatchObject({ elementId: "san-s2", message: expect.stringContaining("50 DFU") });
+});
+
+it("adds a nearby non-repeated branch to the drawn interval, with no scaling in either direction", () => {
+  // Total 4 * 30 + 61 = 181 fits 4 in. At the interval 30 + 61 = 91 exceeds 90.
+  const s = repeatedUnit(false, 30, [{ ft: 21, dfu: 61 }]);
+  expect(proposal(s, "san-s2")).toMatchObject({
+    carries: "181 DFU", proposedIn: 5, governs: "Table 710.1(2), stack, 91 DFU into one branch interval",
+  });
+  const separate = repeatedUnit(false, 30, [{ ft: 15, dfu: 61 }]);
+  expect(proposal(separate, "san-s2")).toMatchObject({ carries: "181 DFU", proposedIn: 4 });
 });
