@@ -2425,6 +2425,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 ## undo
 
 - revision: number
+- wholeImport?: true
 
 ## unlock_elements
 
