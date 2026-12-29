@@ -82,9 +82,21 @@ export function markStackNumbers(elements: Elements, root: DiagramNode): Element
   return [...read];
 }
 
-/** The stack numbers a drawn stack line stands for, from the fixtures on it ("B-01", "B-01, B-02"). */
-export function stackNumbersText(fixtures: Iterable<DiagramNode | undefined>): string {
+/** A bare 1 beside a pipe reads as a size. Keep the word STACK with a numeric identifier. */
+const numeric = (number: string) => /^\d+$/.test(number);
+
+export function stackText(number: string): string {
+  return numeric(number) ? `STACK ${number}` : number;
+}
+
+/** Combined risers also identify unnamed and alphanumeric stacks with a separate STACK line. */
+export function stackLines(numbers: readonly string[], size: string): string[] {
+  return [numbers.map(stackText).join(", "), size, numbers.some(numeric) ? "" : "STACK"].filter(Boolean);
+}
+
+/** The stack numbers a drawn stack line stands for, from the fixtures on it. */
+export function stackNumbers(fixtures: Iterable<DiagramNode | undefined>): string[] {
   const numbers = new Set<string>();
   for (const f of fixtures) for (const n of (f && getPlumbingNodeMeta(f)?.stackNumbers) ?? []) numbers.add(n);
-  return [...numbers].sort(byNumber).join(", ");
+  return [...numbers].sort(byNumber);
 }

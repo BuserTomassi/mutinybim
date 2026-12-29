@@ -143,6 +143,16 @@ describe("#1120 sanitary and vent on one riser", () => {
     expect(xOf(b, "VS-7") < xOf(b, "VS-3")).toBe(west);
   });
 
+  it("distinguishes plain stack numbers from the pipe size on both soil and vent lines", () => {
+    const b = twoStacks(true);
+    name(b, { [pieces(b, "w-soil")]: "19", [pieces(b, "e-vent")]: "12" });
+    const all = blocks(b, DWV);
+    expect(blocksWith(all, "STACK 19")).toEqual([expect.arrayContaining(['3" SAN'])]);
+    expect(blocksWith(all, "STACK 12")).toEqual([expect.arrayContaining(['2" V'])]);
+    expect(all.flat()).not.toContain("19");
+    expect(all.flat()).not.toContain("12");
+  });
+
   it("leaves an unnamed stack without a number beside a named one", () => {
     const b = twoStacks();
     name(b, { [pieces(b, "e-soil")]: "S-1" });

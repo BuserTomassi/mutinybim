@@ -1,11 +1,11 @@
 import { riserBandOf } from "./riser-bands";
-import { diagramNodes, drainSystemKinds, oneLineItemsExtent, oneLineTextHeight } from "@permitzip/bim-kernel";
+import { diagramNodes, drainSystemKinds, oneLineItemsExtent, oneLineTextHeight, oneLineTextWidth } from "@permitzip/bim-kernel";
 import { edgeLengthText } from "./edge-text";
 import type { UnitSystem, BimElement, DiagramEdge, DiagramHints, DiagramNode, ElementId, LinePattern, OneLineItem, OneLineLayout, OneLineTextLine, Pen, PipeLabel, RiserLevel, Vec2 } from "@permitzip/bim-kernel";
 import { getPlumbingNodeMeta } from "./plumbing-topology";
 import { hasMergedDwvRoots, layoutDwvRiser } from "./dwv-riser-layout";
 import { isFuelGasKind, layoutGasRiser } from "./gas-riser-layout";
-import { namedStacksIn, type NamedStack } from "./riser-stacks";
+import { namedStacksIn, stackText, type NamedStack } from "./riser-stacks";
 import { isDomesticWaterKind, layoutWaterRiser } from "./water-riser-layout";
 
 export { isFuelGasKind, layoutGasRiser } from "./gas-riser-layout";
@@ -77,6 +77,7 @@ export interface PipingLayoutOptions {
 
 const COL = 15;
 const DEVICE_W = 10;
+const DEVICE_LABEL_W = DEVICE_W + 4;
 const TIER = 9;
 const ROW = 76;
 const LEFT = 34;
@@ -105,11 +106,6 @@ function deviceCode(name: string): string {
   if (n.includes("regulator") || n === "prv" || n.includes("pressure reducing")) return "PRV";
   if (n.includes("valve") || n.includes("cock")) return "SOV";
   return name.toUpperCase().slice(0, 12);
-}
-
-/** A bare 1 beside a pipe reads as a size, so a plain number says it is a stack's; "B-01" says so itself. */
-function stackText(number: string): string {
-  return /^\d+$/.test(number) ? `STACK ${number}` : number;
 }
 
 /** What a line printed last, so the next piece prints only what changed. */
@@ -367,7 +363,9 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
         // A drain's number stands above the names of the fixtures on the floor below it, so neither covers the other.
         const floor = -Math.ceil(-midY / ROW) * ROW;
         const clearY = numbers.length > 0 && drain ? Math.min(floor + (opts.compact ? COMPACT_FIXTURE_TEXT_TOP : FIXTURE_TEXT_TOP) + h, Math.max(seg.pa.y, seg.pb.y)) : -Infinity;
-        items.push({ shape: "text", at: round({ x: seg.pa.x + 1.0, y: Math.max(midY + h / 2, clearY) }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
+        // A cleanout at the head of a short vertical drain has its own centered tag above the joint.
+        const tagHalfWidth = drain && owner.role === "device" && owner.lines.length > 0 ? oneLineTextWidth([{ text: deviceCode(owner.name) }], DEVICE_LABEL_W) / 2 : 0;
+        items.push({ shape: "text", at: round({ x: seg.pa.x + tagHalfWidth + 1.0, y: Math.max(midY + h / 2, clearY) }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
       } else {
         const left = Math.min(seg.pa.x, seg.pb.x);
         items.push({ shape: "text", at: round({ x: left + 0.6, y: drain ? seg.pa.y - 1.2 : seg.pa.y + 1.2 + h }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
@@ -417,9 +415,9 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
       items.push({ shape: "polyline", points: [round({ x: c.x - r, y: c.y }), round({ x: c.x, y: c.y + r }), round({ x: c.x + r, y: c.y }), round({ x: c.x, y: c.y - r })], closed: true, weight: "medium", nodeId: s.id });
       if (s.lines.length > 0) {
         const lines = [{ text: deviceCode(s.name) }];
-        const h = oneLineTextHeight(lines, DEVICE_W + 4);
+        const h = oneLineTextHeight(lines, DEVICE_LABEL_W);
         // Opposite the pipe's own labels: under a supply line, over a drain.
-        items.push({ shape: "text", at: round({ x: c.x - (DEVICE_W + 4) / 2, y: drain ? c.y + r + 0.6 + h : c.y - r - 0.6 }), widthMm: DEVICE_W + 4, lines, nodeId: s.id, role: "note", align: "center" });
+        items.push({ shape: "text", at: round({ x: c.x - DEVICE_LABEL_W / 2, y: drain ? c.y + r + 0.6 + h : c.y - r - 0.6 }), widthMm: DEVICE_LABEL_W, lines, nodeId: s.id, role: "note", align: "center" });
       }
       nodes.push({ id: s.id, kind: s.kind, name: s.name, center: c, depth: 0 });
     };

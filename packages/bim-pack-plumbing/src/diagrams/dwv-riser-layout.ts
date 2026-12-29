@@ -13,7 +13,7 @@ import {
 } from "./crossing-breaks";
 import { branchIntervals, drainCapacityDfu, type DrainRole } from "../calc/plumbing/drain-capacity";
 import { classifyPlumbingDevice, classifyPlumbingFixture, getPlumbingNodeMeta, type PlumbingFixtureClass } from "./plumbing-topology";
-import { stackNumbersText } from "./riser-stacks";
+import { stackLines, stackNumbers } from "./riser-stacks";
 import type { PipeRef, PipingLayout, PipingLayoutOptions } from "./piping-layout";
 
 /**
@@ -197,9 +197,9 @@ interface FloorVentInfo {
 
 interface WingData {
   readonly stackIndex: number;
-  /** What the drawings call the wing's soil and vent stacks; "" for a stack with no number. */
-  readonly label: string;
-  readonly ventLabel: string;
+  /** Numbers of the wing's soil and vent stacks, empty for an unnamed stack. */
+  readonly soilNumbers: readonly string[];
+  readonly ventNumbers: readonly string[];
   readonly fixturesByBand: Map<number, DwvFixture[]>;
   readonly sanFloorInfo: Map<number, FloorSanInfo>;
   readonly ventFloorInfo: Map<number, FloorVentInfo>;
@@ -965,8 +965,8 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
       const ventRoot = ventRootByStack.get(sIdx) ?? (ventedBands.length > 0 ? attachedVentRoots[0] : undefined);
       return {
         stackIndex: sIdx,
-        label: stackNumbersText(wingFixtures.flatMap((f) => (f.band === bottomBand ? [] : [f.node]))) || (isMultiStack && !anyNumbered ? `S-${wPos + 1}` : ""),
-        ventLabel: stackNumbersText(wingFixtures.map((f) => f.ventNode)) || (isMultiStack && !anyNumbered ? `V-${wPos + 1}` : ""),
+        soilNumbers: isMultiStack && !anyNumbered ? [`S-${wPos + 1}`] : stackNumbers(wingFixtures.flatMap((f) => (f.band === bottomBand ? [] : [f.node]))),
+        ventNumbers: isMultiStack && !anyNumbered ? [`V-${wPos + 1}`] : stackNumbers(wingFixtures.map((f) => f.ventNode)),
         fixturesByBand,
         sanFloorInfo,
         ventFloorInfo: ventFloorByStack.get(sIdx) ?? new Map<number, FloorVentInfo>(),
@@ -1269,13 +1269,10 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
         const stackLoad = wing.upperBands.reduce((acc, b) => acc + (wing.sanFloorInfo.get(b)?.loadNum ?? 0), 0);
         const intervals = branchIntervals(wing.upperBands.flatMap((b) => effectiveLevels[b]?.elevationMm ?? []));
         const stackId = isMultiStack ? `${drainRoot.id}:stack:${wi + 1}` : `${drainRoot.id}:stack`;
-        const stackSeg = pipeSeg(stackId, wing.label ? `Soil Stack ${wing.label}` : "Soil Stack", stackEdge, { x: sanStackX, y: yTop }, { x: sanStackX, y: mainY }, dm.dashed, dm.weight, dm.code);
+        const stackSeg = pipeSeg(stackId, wing.soilNumbers.length ? `Soil Stack ${wing.soilNumbers.join(", ")}` : "Soil Stack", stackEdge, { x: sanStackX, y: yTop }, { x: sanStackX, y: mainY }, dm.dashed, dm.weight, dm.code);
         if (!dm.dashed) drawWyeSweep(items, sanStackX, mainY, 1, stackId);
         const stackLbl = [
-          wing.label ? wing.label : "",
-          showSize && stackEdge?.label ? `${stackEdge.label} ${dm.code}` : "",
-          // Name it a stack, as the vent stack is ("3\" V STACK"), so the soil stack reads as one on the riser.
-          "STACK",
+          ...stackLines(wing.soilNumbers, showSize && stackEdge?.label ? `${stackEdge.label} ${dm.code}` : ""),
           (showLoad || showCapacity) && stackLoad > 0
             ? formatLoadOrCapacity(stackLoad, drainRoot.service, showCapacity, stackEdge, stackEdge?.label, stackEdge?.slope, { kind: "stack", intervals })
             : "",
@@ -1293,13 +1290,9 @@ export function layoutDwvRiser(roots: readonly DiagramNode[], levels: readonly R
         const vStart = items.length;
         const vStackId = isMultiStack ? `${drainRoot.id}:vstack:${wi + 1}` : `${drainRoot.id}:vstack`;
         entries[wing.ventRoot.id] = round({ x: liveVentStackX, y: yLow });
-        const vStackSeg = pipeSeg(vStackId, wing.ventLabel ? `Vent Stack ${wing.ventLabel}` : isMultiStack ? "Vent Stack" : "Main Vent Stack", wing.ventStackEdge, { x: liveVentStackX, y: yLow }, { x: liveVentStackX, y: liveVtrY }, true, "medium", "Vent");
+        const vStackSeg = pipeSeg(vStackId, wing.ventNumbers.length ? `Vent Stack ${wing.ventNumbers.join(", ")}` : isMultiStack ? "Vent Stack" : "Main Vent Stack", wing.ventStackEdge, { x: liveVentStackX, y: yLow }, { x: liveVentStackX, y: liveVtrY }, true, "medium", "Vent");
         drawVtrCap(items, { x: liveVentStackX, y: liveVtrY }, wing.ventRoot, wing.ventStackSize ?? '3"', false, placedBoxes);
-        const vStackLbl = [
-          wing.ventLabel,
-          wing.ventStackSize ? `${wing.ventStackSize} V` : '3" V',
-          "STACK",
-        ].filter(Boolean);
+        const vStackLbl = stackLines(wing.ventNumbers, wing.ventStackSize ? `${wing.ventStackSize} V` : '3" V');
         labelText(vStackSeg?.nodeId ?? vStackId, vStackLbl, { x: liveVentStackX + 2.0, y: (yLow + liveVtrY) / 2 + 2 }, 34, undefined, { x: liveVentStackX, y: (yLow + liveVtrY) / 2 });
         const ventRootId = wing.ventRoot.id;
         if (!nodes.some((n) => n.id === ventRootId)) {

@@ -69,6 +69,7 @@ describe("Showcase P-111: a vent header joining three stacks", () => {
     }));
     expect([...new Set(systems)]).toEqual([VENT_HEADER_DRAIN_SYSTEM]);
     const proof = sheetProof(m, VENT_HEADER_SHEET, { projectName: "MutinyBIM Showcase" });
+    expect(proof.findings.filter((f) => f.kind === "collision" && f.viewId === VENT_HEADER_RISER)).toEqual([]);
     expect(proof.findings.filter((f) => f.kind === "viewport_overlap" || f.kind === "viewport_overhang")).toEqual([]);
   });
 
