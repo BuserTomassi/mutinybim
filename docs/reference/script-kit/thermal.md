@@ -13,11 +13,15 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`thermal.exportEpJson`](#thermalexportepjson): Queue a downloadable EnergyPlus 26.1 `.epjson` file export via `EXPORT_TARGET_POINT` (`target: "epjson"`) for the whole model or a single level.
 - [`thermal.runEnergyPlus`](#thermalrunenergyplus): Pass infiltrationAch (0–50) to replace space rates for this run, with zero for interior zones.
 - [`thermal.unitOperatingModel`](#thermalunitoperatingmodel): Read how a packaged unit runs, worked out once from the unit's data, its sequence of operation and the run. `modes` has fan only, each cooling stage, subcooling and hot gas reheat, and each heating stage, with supply airflow, least outdoor airflow and capacity (the published table's curves, one rating, or missing). `controls` has the thermostat differentials, stage delays, compressor minimum run and off times, humidity on and off, economizer limits and night setpoints that apply to the unit.
+- [`thermal.importVelocityFrames`](#thermalimportvelocityframes): Import external XYZ velocities for read-only playback in Thermal Loads.
+- [`thermal.importDesignDay`](#thermalimportdesignday): Save one external EnergyPlus design day on placed equipment.
 - [`thermal.unitAirStates`](#thermalunitairstates): Read the saved EnergyPlus result of one packaged unit.
 - [`thermal.ventilationResult`](#thermalventilationresult): Read the saved CO2 and outdoor airflow of a unit, or the CO2 of a room, from an EnergyPlus run with `ventilation` and `writeback: true`.
 - [`thermal.placeVentilationChart`](#thermalplaceventilationchart): Place a live chart of a unit's saved EnergyPlus run on a sheet, over one design day. `show: "co2"` draws its CO2 sensor against its most crowded room. `show: "outdoor_air"` draws the outdoor airflow against what the rooms need for the people in them, and the minimum the control asks for. `designDay` defaults to the one with the most CO2.
 - [`thermal.stagedRunResult`](#thermalstagedrunresult): Read how a packaged unit ran in whole stages, from an EnergyPlus run with `hvacMode: "auto"`, `stagedUnits: [mark or id]` and `writeback: true`.
 - [`thermal.placeStagedRunChart`](#thermalplacestagedrunchart): Place a live chart of a unit's saved staged run on a sheet, over one design day. `show: "modes"` draws the minutes of each hour in each mode, its stages added together. `show: "temperature"` and `show: "humidity"` draw its control room's hourly average. `designDay` defaults to the one with the most compressor hours.
+- [`thermal.setTracerSlice`](#thermalsettracerslice): Run OpenFOAM separately or use another external CFD solver, then plot local tracer concentration after a release on a floor plan and its sheets.
+- [`thermal.setVelocitySlice`](#thermalsetvelocityslice): Run OpenFOAM separately or use another external CFD solver, then draw a speed grid on a floor plan and its sheets.
 - [`thermal.verifyEquipmentCutSheet`](#thermalverifyequipmentcutsheet): Synchronously verify every `PerformanceCurve` authored on a `part_type` and its composable `sections` (structural validity, physical bounds, monotonicity, and optional manufacturer cut-sheet operating points).
 - [`thermal.listWeatherStations`](#thermallistweatherstations): Return the 8 built-in offline ASHRAE 169 climate-zone EPW starter weather station descriptors (`ref`, `climateZone`, `city`, `region`, `wmoStation`, `latitudeDeg`, `longitudeDeg`).
 - [`thermal.siteClimate`](#thermalsiteclimate): The climate zone every thermal read uses for this model's site, and where it came from: `authored` (site.climate.climateZone), `weather_station` (the pinned built-in station), `nearest_reference_station` (estimated from the site's latitude/longitude, within 150 km), or `assumed_default` (4A, with a loud CLIMATE ZONE NOT SET warning).
@@ -522,6 +526,124 @@ export default defineScript({
 
 </details>
 
+## thermal.importVelocityFrames
+
+Import external XYZ velocities for read-only playback in Thermal Loads. Use reads: { all: true } and a dedicated floor plan. Give 2 to 60 increasing times in seconds, one [vx, vy, vz] in model axes in m/s or null per cell, X fastest then Y then Z. The first centre is x0Mm, y0Mm. Use positive dxMm, dyMm and 1 to 8 increasing absolute elevations in zMm. Limit nx and ny to 24 each, 512 cells per frame and 4096 samples in total. Mask outside cells. The plan prints only the zero-based printFrame and printLayer. Reserve 18 mm below the grid on paper. Refresh with replacesRunId, a new runId, later UTC ranAt and the same space and grid. Changed watched inputs hide stale results. The caller supplies all samples.
+
+```ts
+importVelocityFrames(ctx: ScriptContext, viewId: string, spec: { spaceId: string, solver: string, runId: string, ranAt: string, unit: "m/s", grid: { x0Mm: number, y0Mm: number, dxMm: number, dyMm: number, nx: number, ny: number, zMm: number[] }, frames: { seconds: number, vectors: ([number, number, number] | null)[] }[], printFrame: number, printLayer: number, watchedIds?: string[], replacesRunId?: string }): void
+```
+
+Topics: thermal, CFD playback, velocity frames, airflow animation
+
+Search phrases: CFD playback, velocity frames, airflow animation, time varying CFD, play airflow, velocity vectors, scrub CFD, openfoam time series, vector playback, airflow samples
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Run npm run example -- sampled-airflow. Synthetic samples only. */
+import { building, defineScript, documents, thermal, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Added a synthetic airflow sequence to test playback. No solver was run." });
+    const level = building.level(ctx, { name: "Playback test", elevation: units.mm(3000) });
+    const point = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+    const spaceId = building.space(ctx, { level, name: "Test room", number: "DEMO-716",
+      outline: [point(0, 0), point(10000, 0), point(10000, 6000), point(0, 6000)] });
+    const plan = ctx.id("plan");
+    ctx.edit({ type: "create_view", viewId: plan, name: "Airflow playback test", viewType: "floor_plan",
+      props: { level: "Playback test", scale: 50, discipline: "architecture", showReferenceDisciplines: [], hiddenCategories: ["grids", "run_labels", "part_marks", "opening_tags", "space_labels"] },
+      crop: { min: { x: -500, y: -1800 }, max: { x: 10500, y: 6500 } } });
+    const frames = [0, 0.5, 1.5, 3].map(seconds => ({
+      seconds,
+      vectors: Array.from({ length: 120 }, (_, i): [number, number, number] | null =>
+        i % 60 === 22 ? null : [0.12, 0.1 * (seconds - 1), i < 60 ? 0.03 : -0.02]),
+    }));
+    thermal.importVelocityFrames(ctx, plan, { spaceId, solver: "Synthetic", runId: "test-A", ranAt: "2026-01-01T00:00:00Z",
+      unit: "m/s", grid: { x0Mm: 500, y0Mm: 500, dxMm: 1000, dyMm: 1000, nx: 10, ny: 6, zMm: [3900, 4800] },
+      frames, printFrame: 1, printLayer: 0 });
+    const sheet = documents.sheet(ctx, { number: "M-716", name: "Sample airflow only" });
+    documents.place(ctx, sheet, plan, { x: units.mm(230), y: units.mm(200) });
+    ctx.report("Airflow playback", { spaceId, plan, sheet, frames: frames.length });
+    ctx.label("Show synthetic velocity playback");
+  },
+});
+```
+
+</details>
+
+## thermal.importDesignDay
+
+Save one external EnergyPlus design day on placed equipment. Use reads: { all: true }. Pass an unquoted two-column eplusout.csv extract with Date/Time and one KEY:Variable [unit](TimeStep) column (W, C, m3/s, %, or empty), 96 rows MM/DD HH:MM:00 ending 00:15 through 24:00. controllerId defaults to equipmentId and must own sequenceId (a step). Create a chart once using the returned data with hour and value fields. Reimport the same equipment, controller, step and seriesId to refresh in place. Use separate seriesIds for summer, winter or other variables. Keep the same EnergyPlus object, variable and units on refresh. The external run and its mapping are supplied by you. Only linked inputs and site changes since import are checked.
+
+```ts
+importDesignDay(ctx: ScriptContext, spec: { equipmentId: string, controllerId?: string, sequenceId: string, seriesId: string, engineVersion: string, runId: string, ranAt: string, csv: string }): ChartDataSpec
+```
+
+Topics: thermal, energyplus, design day, thermal.design_day, chart, eplusout.csv, sequence
+
+Search phrases: import external energyplus results, external energyplus results, quarter hourly fan power, refresh a design day
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Run npm run example -- design-day-chart. Synthetic data for testing the import only. */
+import { building, charts, defineScript, documents, equipment, parts, sequence, thermal, units } from "@permitzip/bim-script";
+
+// In use, copy one day's Date/Time and one variable column from eplusout.csv.
+function extract(power: number): string {
+  const rows = ["Date/Time,DEMO FAN:Fan Electricity Rate [W](TimeStep)"];
+  const pad = (n: number) => String(n).padStart(2, "0");
+  for (let minute = 15; minute <= 1440; minute += 15) {
+    const time = pad(Math.floor(minute / 60)) + ":" + pad(minute % 60) + ":00";
+    rows.push(" 08/08  " + time + "," + (minute > 480 && minute <= 1080 ? power : 0));
+  }
+  return rows.join("\n");
+}
+
+export default defineScript({
+  kind: "route",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Added a synthetic fan design-day example to M-791. No building simulation was run." });
+    const level = building.level(ctx, { name: "Example plant", elevation: units.ft(0) });
+    const typeId = "example.day.fan";
+    const part = parts.part("Demo fan", { type: "Example", category: "mechanical_equipment",
+      assembly: { sections: [{ id: "fan", name: "Fan", role: "fan" }] } });
+    part.box({ length: units.in(24), width: units.in(24), height: units.in(24) });
+    ctx.edit({ type: "save_part_types", label: "Demo fan", types: [{ typeId, definition: part.build() }] });
+    const fan = equipment.place(ctx, { level, type: typeId, at: { x: units.ft(4), y: units.ft(4) }, height: units.ft(8), mark: "EF-DEMO" });
+    const sequenceId = sequence.addStep(ctx, { unit: fan, title: "Enable", text: "Run 08:00 to 18:00." });
+    const link = { equipmentId: fan.id, sequenceId, seriesId: "summer-power", engineVersion: "26.1" };
+    const data = thermal.importDesignDay(ctx, { ...link, runId: "demo-1", ranAt: "2026-08-01T12:00:00Z", csv: extract(500) });
+    const view = charts.create(ctx, {
+      name: "Example fan power (synthetic)", title: "EF-DEMO · Synthetic data for import testing only", data,
+      layers: [{ mark: "line", fields: { x: "hour", y: "value" } }],
+      x: { label: "Hour ending", unit: "h", min: 0, max: 24, step: 3 },
+      y: { label: "Fan power", unit: "kW", min: 0 },
+    });
+    const sheet = documents.sheet(ctx, { number: "M-791", name: "Design day example" });
+    documents.place(ctx, sheet, view, { x: units.mm(180), y: units.mm(240) });
+    const before = charts.values(ctx, view);
+    // Only this call is needed on a later run. The sheet, placement and chart keep their ids.
+    thermal.importDesignDay(ctx, { ...link, runId: "demo-2", ranAt: "2026-08-02T12:00:00Z", csv: extract(400) });
+    const after = charts.values(ctx, view);
+    ctx.report("Synthetic design-day refresh", { view, data, points: after.series[0]?.points.length,
+      beforeKw: before.series[0]?.points[39]?.y, afterKw: after.series[0]?.points[39]?.y, status: after.statuses });
+    ctx.label("Refresh design day on M-791");
+  },
+});
+```
+
+</details>
+
 ## thermal.unitAirStates
 
 Read the saved EnergyPlus result of one packaged unit. Use `reads: { all: true }` to check the saved inputs against the whole model. `values` has the air leaving each section (dry bulb, wet bulb, humidity ratio, relative humidity, airflow), coil total and sensible, and fan power, by section id and mode: cooling, subcooling, hot_gas_reheat, economizer, heating. Units are SI. A value or mode the run did not give is `null` with its `reason`, never zero. `parts` names the EnergyPlus object behind each section, read from the exported document. `status` is `current`, `out_of_date` (an input changed after the run) or `not_simulated`. Save one with `thermal.runEnergyPlus(ctx, { hvacMode: "auto", writeback: true })`. The part type needs its sections (`parts.unitAirPath`). The same record fills the state point sheet.
@@ -559,7 +681,7 @@ export default defineScript({
 
 ## thermal.ventilationResult
 
-Read the saved CO2 and outdoor airflow of a unit, or the CO2 of a room, from an EnergyPlus run with `ventilation` and `writeback: true`. Each design day has `values` and `hours`. A unit's `values` hold its least, most and mean outdoor airflow, the most its rooms need, hours short of that, hours set by the minimum, free cooling or exhaust, and its sensor against the most crowded room where they differ most. A room's hold its CO2 peak, the clock hour of it and the hours above the run's limit, and the same for the other contaminant. What the rooms need is for the people the run has in them at each step, at each room's Ez for the cool or warm air supplied then. A room that two units bring outdoor air to is split by the supply air each brings, or counted whole for both with a note when the model doesn't say. It uses no occupant diversity (D) and no system ventilation efficiency (Ev), so hours short are not a finding under the code: `mechanical.ventilationMultiZone` works out the code's outdoor air intake. A null value is explained in `reasons`. `status` says when the model changed after the run. Ask for a run with `ventilation: { outdoorCo2Ppm, co2LimitPpm, contaminant, units }`. A unit's control comes from its type (`PartBuilder.ventilationControl`) or its sequence of operation settings, and `units` tries another by mark or id for one run. A CO2 control with no settings, a sensor nobody placed and a unit without an air loop are refused in words. The contaminant's source, outdoor level and limit are inputs. None is built in.
+Read the saved CO2 and outdoor airflow of a unit, or the CO2 of a room, from an EnergyPlus run with `ventilation` and `writeback: true`. Each design day has `values` and `hours`. A unit's `values` hold its least, most and mean outdoor airflow, the most its rooms need, hours short of that, hours set by the minimum, free cooling or exhaust, and its sensor against the most crowded room where they differ most. A room's hold its CO2 peak, the clock hour of it and the hours above the run's limit, and the same for the other contaminant. What the rooms need is for the people the run has in them at each step, at each room's Ez for the cool or warm air supplied then. A room that two units bring outdoor air to is split by the supply air each brings, or counted whole for both with a note when the model doesn't say. It uses no occupant diversity (D) and no system ventilation efficiency (Ev), so hours short are not a finding under the code: `mechanical.ventilationMultiZone` works out the code's outdoor air intake. A null value is explained in `reasons`. `status` says when the model changed after the run. Ask for a run with `ventilation: { outdoorCo2Ppm, co2LimitPpm, contaminant, units }`. A unit's control comes from its type (`PartBuilder.ventilationControl`) or its sequence of operation settings, and `units` tries another by mark or id for one run. For the indoor air quality procedure, units serving the same room must agree on each contaminant's setpoint. One unit may control CO2 while another controls the other contaminant. A CO2 control with no settings, a sensor nobody placed and a unit without an air loop are refused in words. The contaminant's source, outdoor level and limit are inputs. None is built in.
 
 ```ts
 ventilationResult(ctx: ScriptContext, unitOrRoom: string | { id: string }): SavedVentilation
@@ -1235,6 +1357,114 @@ export default defineScript({
       day: day.designDay, room, wholeDay: v.hours_above_humidity_setpoint, occupiedHours: v.occupied_hours_above_humidity_setpoint, unitScheduledFor: day.values.hours_occupied,
     }))));
     ctx.label(`RTU-S1: ${staged.stages} whole stages, on at least ${staged.minimumOnMinutes} min and off at least ${staged.minimumOffMinutes} min`);
+  },
+});
+```
+
+</details>
+
+## thermal.setTracerSlice
+
+Run OpenFOAM separately or use another external CFD solver, then plot local tracer concentration after a release on a floor plan and its sheets. Supply a grid of C/Cref ratios, e.g. 0.1 for 10% of the reference concentration. These are local values, not total mass remaining or exposure limits. Give the same reference and basis across plans. S marks the source cell (zero-based column, row). Use reads: { all: true }. Up to 64 by 64 cells, null outside the air domain, first centre at x0Mm, y0Mm. Columns advance in +X, rows in +Y, zMm absolute. Leave 34 mm of paper below the grid, plan at least 170 by 50 mm. Fixed percentage boundaries are 0, 2, 5, 10, 20, 50 and 100. Refresh with the displayed replacesRunId, a new ID and later UTC ranAt on the same grid, source and reference. The space, level, site and explicit watchedIds are tracked for changes after import.
+
+```ts
+setTracerSlice(ctx: ScriptContext, viewId: string, spec: { spaceId: string, solver: string, runId: string, ranAt: string, unit: "C/Cref", source: string, sourceColumn: number, sourceRow: number, reference: string, minutesAfterStop: number, x0Mm: number, y0Mm: number, zMm: number, dxMm: number, dyMm: number, rows: (number | null)[][], watchedIds?: string[], replacesRunId?: string }): void
+```
+
+Topics: thermal, CFD, OpenFOAM, passive tracer, concentration map, purge
+
+Search phrases: openfoam tracer, openfoam concentration, tracer heatmap, tracer concentration, passive tracer, gas dispersion map, purge map, tracer slice, CFD tracer, concentration grid, plot tracer on sheet
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Run npm run example -- tracer-slice. A synthetic test grid only. */
+import { building, defineScript, documents, thermal, units } from "@permitzip/bim-script";
+
+function samples(factor: number) {
+  return Array.from({ length: 32 }, (_, j) => Array.from({ length: 40 }, (_, i) => {
+    if (j >= 22 && i >= 30) return null;
+    const distance = ((i - 9) / 10) ** 2 + ((j - 12) / 8) ** 2;
+    return factor * Math.exp(-distance);
+  }));
+}
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Added synthetic tracer samples to M-793 for testing the import. No solver was run." });
+    const level = building.level(ctx, { name: "Tracer sample", elevation: units.mm(3000) });
+    const point = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+    const spaceId = building.space(ctx, { level, name: "Test space", number: "DEMO-793",
+      outline: [point(0, 0), point(10000, 0), point(10000, 5500), point(7500, 5500), point(7500, 8000), point(0, 8000)] });
+    const plan = ctx.id("plan");
+    ctx.edit({ type: "create_view", viewId: plan, name: "Synthetic tracer example", viewType: "floor_plan",
+      props: { level: "Tracer sample", scale: 50 }, crop: { min: { x: -1200, y: -2200 }, max: { x: 11200, y: 8800 } } });
+    const basis = { spaceId, solver: "Synthetic test", unit: "C/Cref" as const, reference: "Mixed room at steady release", minutesAfterStop: 10, sourceColumn: 9, sourceRow: 12, source: "Sample bench", x0Mm: 125, y0Mm: 125, zMm: 4100, dxMm: 250, dyMm: 250 };
+    thermal.setTracerSlice(ctx, plan, { ...basis, runId: "sample-A", ranAt: "2026-01-01T00:00:00Z", rows: samples(0.9) });
+    const sheet = documents.sheet(ctx, { number: "M-793", name: "Air tracer sample only" });
+    documents.place(ctx, sheet, plan, { x: units.mm(230), y: units.mm(230) });
+    // A later run needs only this update with its own provenance and cell values.
+    thermal.setTracerSlice(ctx, plan, { ...basis, replacesRunId: "sample-A", runId: "sample-B", ranAt: "2026-01-02T00:00:00Z", rows: samples(0.12) });
+    ctx.report("Synthetic tracer field", { spaceId, plan, sheet, runId: "sample-B" });
+    ctx.label("Refresh synthetic tracer overlay on M-793");
+  },
+});
+```
+
+</details>
+
+## thermal.setVelocitySlice
+
+Run OpenFOAM separately or use another external CFD solver, then draw a speed grid on a floor plan and its sheets. Use reads: { all: true }. Give a rectangular grid up to 64 by 64, cell centre speeds in m/s, null for masked or outside cells. The first centre is (x0Mm, y0Mm). Columns advance by dxMm in model +X, rows by dyMm in +Y. zMm is absolute elevation. Leave 22 mm of paper clear below the grid in a plan at least 170 by 50 mm. The default 'low' scale starts bands at 0, 0.002, 0.005, 0.01, 0.02, 0.05 and 0.1 m/s. Set scale to 'room' for 0, 0.05, 0.1, 0.15, 0.2, 0.3 and 0.5 m/s. A refresh keeps the scale unless you change it. These fixed bands describe speed only. To refresh, give the displayed replacesRunId, a new runId, a later UTC ranAt and the same space and grid. The external simulation and mask are supplied by you. Changes since import to the space, level, site or watchedIds hide the field until refreshed.
+
+```ts
+setVelocitySlice(ctx: ScriptContext, viewId: string, spec: { spaceId: string, solver: string, runId: string, ranAt: string, unit: "m/s", x0Mm: number, y0Mm: number, zMm: number, dxMm: number, dyMm: number, rows: (number | null)[][], watchedIds?: string[], replacesRunId?: string, scale?: "low" | "room" }): void
+```
+
+Topics: thermal, CFD, OpenFOAM, speed slice, velocity heatmap, external CFD, airflow map
+
+Search phrases: openfoam velocity, openfoam speed, velocity heatmap, external CFD slice, plot CFD on sheet, air speed grid, velocity slice, airflow heat map, CFD heatmap, masked velocity grid, room air speed, velocity color scale, CFD speed bands, room speed heatmap
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Run npm run example -- velocity-slice. A synthetic test grid only. */
+import { building, defineScript, documents, thermal, units } from "@permitzip/bim-script";
+
+function samples(factor: number) {
+  return Array.from({ length: 32 }, (_, j) => Array.from({ length: 40 }, (_, i) => {
+    if (j >= 22 && i >= 30) return null;
+    const distance = ((i - 9) / 10) ** 2 + ((j - 12) / 8) ** 2;
+    return factor * Math.exp(-distance);
+  }));
+}
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Added synthetic speed samples to M-792 for testing the import. No solver was run." });
+    const level = building.level(ctx, { name: "Slice example", elevation: units.mm(3000) });
+    const point = (x: number, y: number) => ({ x: units.mm(x), y: units.mm(y) });
+    const spaceId = building.space(ctx, { level, name: "Test space", number: "DEMO-792",
+      outline: [point(0, 0), point(10000, 0), point(10000, 5500), point(7500, 5500), point(7500, 8000), point(0, 8000)] });
+    const plan = ctx.id("plan");
+    ctx.edit({ type: "create_view", viewId: plan, name: "Synthetic speed example", viewType: "floor_plan",
+      props: { level: "Slice example", scale: 50 }, crop: { min: { x: -1200, y: -1800 }, max: { x: 11200, y: 8800 } } });
+    const basis = { spaceId, solver: "Synthetic test", unit: "m/s" as const, x0Mm: 125, y0Mm: 125, zMm: 4100, dxMm: 250, dyMm: 250 };
+    thermal.setVelocitySlice(ctx, plan, { ...basis, scale: "room", runId: "sample-A", ranAt: "2026-01-01T00:00:00Z", rows: samples(0.42) });
+    const sheet = documents.sheet(ctx, { number: "M-792", name: "Air speed sample only" });
+    documents.place(ctx, sheet, plan, { x: units.mm(230), y: units.mm(230) });
+    // A later run keeps the room scale. Set scale to "low" to restore the original bands.
+    thermal.setVelocitySlice(ctx, plan, { ...basis, replacesRunId: "sample-A", runId: "sample-B", ranAt: "2026-01-02T00:00:00Z", rows: samples(0.62) });
+    ctx.report("Synthetic velocity field", { spaceId, plan, sheet, runId: "sample-B" });
+    ctx.label("Refresh synthetic speed overlay on M-792");
   },
 });
 ```

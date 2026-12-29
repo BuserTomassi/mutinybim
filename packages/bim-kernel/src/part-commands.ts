@@ -3,7 +3,9 @@ import { withInstallRecord } from "./construction/install-status";
 import { PARTS_SAVED_SLIDER_FEATURE, savedSliderStatus, sliderPlacementAt, straightSliderAttachmentSchema } from "./straight-slider";
 import { discardBranchChanges, type BranchBase } from "./discard-branch-changes";
 import { packParameterByKey } from "./fields/pack-parameters";
+import { MATERIAL_ID_KEY, validateKernelMaterialValue } from "./materials/contract";
 import { canonicalJson } from "./canonical";
+import { IFC_IMPORT_KIND, importIdPrefix } from "./import/import-record";
 import { IFC_SET_KIND, sharedKeptSetIds } from "./import/kept-sets";
 import { fileRecordsStillNamed } from "./part-model/brought-files";
 import { MESH_FILE_KIND, meshFileIdsOf, type StoredFileInfo } from "./part-model/mesh-file";
@@ -14,7 +16,7 @@ import { networkOf } from "./network";
 import { TranslateWorkingCopy } from "./solver";
 import { checkHostedMotion, movedOpeningOffset } from "./joins/hosted-openings";
 import { carryJoinedEndsOfMove } from "./joins/carry";
-import { hasOpeningCut, openingHoleSpan } from "./hosting/rows";
+import { hasOpeningCut, openingHolesOverlap, openingHoleSpan } from "./hosting/rows";
 import { translatedFlatLine, translatedPlacement } from "./placement/line-face";
 import { draftElements, elementValues, elementsOfKind } from "./store";
 import type { PlannedPlacement } from "./placement/types";
@@ -24,6 +26,7 @@ import {
   connectorDispositionSchema,
   disciplineOfCategory,
   instanceValueIssues,
+  PARTS_PACK_VALUES_FEATURE,
   paramValueSchema,
   partTypeDefinitionSchema,
   partTypeIssues,
@@ -125,7 +128,9 @@ export const partCommandSchemas = [
     offsetMm: z.number().finite().min(-100_000).max(100_000).optional(),
     rotationDeg: z.number().finite().min(-3600).max(3600).optional(),
     mark: z.string().max(MARK_MAX_LENGTH).optional(),
-    values: z.record(z.string().regex(PARAM_NAME), paramValueSchema).optional(),
+    // The primary material is shared by all physical elements. Other dotted
+    // keys still need the class and pack checks in set_element_values.
+    values: z.record(z.union([z.string().regex(PARAM_NAME), z.literal(MATERIAL_ID_KEY)]), paramValueSchema).optional(),
     /** The slab or roof it stands on (spatial.ts); its height is still offsetMm. */
     host: partHostSchema.optional(),
     /** Curb or rail height between the host and its base, mm. */
@@ -513,6 +518,13 @@ function placePart(model: ModelState, command: Extract<PartCommand, { type: "pla
   const type = partTypeFor(reader, working, (id) => touched.push(id), command, "place");
   const level = requireKind(reader.get(asElementId(command.levelId)), "level");
   const values = command.values ?? {};
+  if (Object.hasOwn(values, MATERIAL_ID_KEY)) {
+    const why = validateKernelMaterialValue(MATERIAL_ID_KEY, values[MATERIAL_ID_KEY]);
+    if (why) refuse("invalid_value", why, [partId]);
+    if (!peerReads(PARTS_PACK_VALUES_FEATURE)) {
+      refuse("invalid_value", "This older model server can't store a material on a placed part. Update the server and try again.", [partId]);
+    }
+  }
   const bad = instanceValueIssues(type.definition, values)[0];
   if (bad) refuse("invalid_value", `${type.definition.typeName}: ${bad.message}`, [partId]);
   let position = roundVec(command.position);
@@ -583,7 +595,7 @@ function refuseOverlappingHoles(working: Readonly<Record<string, BimElement>>, m
       const other = working[otherId];
       if (otherId === id || other?.kind !== "opening" || (!hasOpeningCut(el, working) && !hasOpeningCut(other, working))) continue;
       const o = openingHoleSpan(other, working);
-      if (hole.a < o.b && o.a < hole.b && hole.lo < o.hi && o.lo < hole.hi) {
+      if (openingHolesOverlap(hole, o)) {
         refuse("invalid_value", `The hole around ${name(el)} would overlap the one around ${name(other)} in this wall; move them less far, or one at a time`, [el.id, other.id]);
       }
     }
@@ -1095,6 +1107,20 @@ function refuseNamedMeshFiles(model: ModelState, removed: ReadonlySet<ElementId>
   refuse("has_dependents", `Nothing deleted: ${plural(naming.length, "part type")} (${names.join(", ")}${naming.length > 5 ? ", …" : ""}) still ${naming.length === 1 ? "takes its" : "take their"} shape from ${files.length === 1 ? "this mesh file" : "these mesh files"}. Delete ${naming.length === 1 ? "that type" : "those types"} first; once none names it, a mesh file may go.`, [...naming.map((el) => el.id), ...files]);
 }
 
+/**
+ * The record of an IFC import (`ifc_import`) goes only once nothing that import made stays: it is what knows which
+ * file, and which place, those came from.
+ */
+function refuseNamedImports(model: ModelState, removed: ReadonlySet<ElementId>): void {
+  const records = [...removed].filter((id) => String(model.elements[id]?.kind) === IFC_IMPORT_KIND);
+  if (records.length === 0) return;
+  // One whose id doesn't say which import it is of holds nothing back.
+  const going = new Set<string | null>(records.flatMap((id) => importIdPrefix(id) ?? []));
+  const left = elementValues(model.elements).filter((el) => !removed.has(el.id) && !("deleted" in el && el.deleted) && String(el.kind) !== IFC_IMPORT_KIND && going.has(importIdPrefix(el.id)));
+  if (left.length === 0) return;
+  refuse("has_dependents", `Nothing deleted: ${plural(left.length, "record")} of this IFC import ${left.length === 1 ? "is" : "are"} still in the model, and this one says which file ${left.length === 1 ? "it" : "they"} came from. Delete ${left.length === 1 ? "that" : "those"} first; then it may go.`, [...left.slice(0, 50).map((el) => el.id), ...records]);
+}
+
 function deleteElements(model: ModelState, command: Extract<PartCommand, { type: "delete_elements" }>): ExecuteResult {
   const reader = new TrackedReader(model);
   const ids = uniqueIds(command.ids, "delete");
@@ -1111,6 +1137,7 @@ function deleteElements(model: ModelState, command: Extract<PartCommand, { type:
   refuseLostMarkerLevel(model, plan.removed);
   refuseNamedKeptSets(model, plan.removed);
   refuseNamedMeshFiles(model, plan.removed);
+  refuseNamedImports(model, plan.removed);
   let runPlan = planRunDelete(reader, plan.removed);
   const servicePlan = planServiceDelete(reader, plan.removed);
   const cutsOutside = [

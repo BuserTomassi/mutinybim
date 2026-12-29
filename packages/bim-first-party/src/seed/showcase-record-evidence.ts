@@ -78,9 +78,11 @@ export function showcaseRecordEvidenceSheet(model: ModelState): Command[] {
         { runs: [{ text: "EVERY PAGE AND CELL ONE DECISION CITES, BESIDE THE VALUE EACH ONE SUPPORTS.", bold: true }] },
         { runs: [{ text: `A read-only script lists them: documents.recordEvidence(ctx, "${RECORD_EVIDENCE_DECISION}").` }] },
         { runs: [{ text: "The drawing gives 950 mm. The schedule gives 900 mm in B2 and 925 mm in B3. They disagree, so each keeps its own row. Nothing picks the right one." }] },
+        { runs: [{ text: "In hosted projects, use the pdf-upload script to share a drawing before citing its file ID, digest and page. Sharing requires approval." }] },
+        { runs: [{ text: "Run pdf-markup to find the page 2 review rectangle on door D104. The markup is a question, separate from the decision below." }] },
         { runs: [{ text: "Run the record-evidence example to list these four citations for a sample decision. It opens no files." }] },
       ],
     },
-    { type: "place_viewport", viewportId: "vp-g019-record-evidence", sheetId: RECORD_EVIDENCE_SHEET, viewId: TABLE, center: { x: 160, y: 130 }, title: "none" },
+    { type: "place_viewport", viewportId: "vp-g019-record-evidence", sheetId: RECORD_EVIDENCE_SHEET, viewId: TABLE, center: { x: 177, y: 130 }, title: "none" },
   ];
 }

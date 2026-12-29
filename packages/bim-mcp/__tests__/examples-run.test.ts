@@ -19,7 +19,7 @@ import { IFC_MESH_PART_IDS } from "../../bim-first-party/src/seed/showcase-ifc-m
 import { cutTo, withShowcaseFixture } from "../../bim-first-party/testing/showcase";
 import { parseCadFile } from "@permitzip/bim-cad";
 import { danglingReferences, entityCounts, exportIfc, importIfc, readStep, readStoredZip, type StepToken } from "@permitzip/bim-ifc";
-import { buildSheetSceneFor, buildViewScene, builtinPartType, dimensionLabels, elementsAabb, executeCommand, fieldText, gridArcOf, landImport, lengthText, measureElement, meshFileBodyOf, partConnector, ringPoint, runNeighbours, sceneToSvg, segmentRings, sheetDrawingArea, withUpgradePolicy, type BimElement, type DrawingItem, type ModelState } from "@permitzip/bim-kernel";
+import { drawingCaps, buildSheetSceneFor, buildViewScene, builtinPartType, dimensionLabels, elementsAabb, executeCommand, fieldText, gridArcOf, landImport, lengthText, measureElement, meshFileBodyOf, partConnector, ringPoint, runNeighbours, sceneToSvg, segmentRings, sheetDrawingArea, withUpgradePolicy, type BimElement, type DrawingItem, type ModelState } from "@permitzip/bim-kernel";
 import { openScheduleWithFallback } from "@permitzip/bim-kernel/schedules";
 import { renderLoadReportTable } from "@permitzip/bim-pack-mechanical";
 import { structuralLoadPath } from "../../bim-pack-structural/src/load-path";
@@ -50,6 +50,14 @@ const field = <T>(e: BimElement | undefined, key: string): T | undefined => (e &
 const run = (name: string): Promise<ExampleRun> => runExample(KIT_EXAMPLE_SOURCES[name] ?? "", { repoRoot: REPO_ROOT, modelId: name });
 
 describe("examples: every showcase script runs through the core tools", () => {
+  it("balances the two simultaneous compressed air loads around the routed ring", async () => {
+    const { model, report } = await run("compressed-air-loop");
+    expect(ofKind(model, "run_segment")).toHaveLength(7);
+    expect(report?.find(r => r.label === "Total SCFM")?.value).toBeCloseTo(55, 8);
+    expect(report?.find(r => r.label === "Maximum drop in psi")?.value).toBeCloseTo(0.239898, 5);
+    expect(report?.find(r => r.label === "Pipe spans")?.value).toHaveLength(10);
+  });
+
   it("runs The Garage as a read-only report on Showcase A-109 through the core tools", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["the-garage"] ?? "", { repoRoot: REPO_ROOT, start: "showcase" });
     expect(result.report?.[0]?.value).toMatchObject({
@@ -322,6 +330,32 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect((report["Submittal coverage"] as { notInDesign: string[] }).notInDesign).toEqual([expect.stringMatching(/^Duct heater DH-1 names .*, which the model doesn't have$/)]);
   }, 120_000);
 
+  // #2347: milestones read from their documents and reviews; a changed digest outranks an accepted review.
+  it("contract-milestones lists each milestone's documents and reviews and never creates an invoice", async () => {
+    const result = await run("contract-milestones");
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["Milestones"]).toEqual({ milestones: 4, evidence_changed: 1, rejected: 1, documents_missing: 1, awaiting_decision: 1, accepted_evidence_recorded: 0 });
+    expect(report["Rows"]).toEqual([
+      { id: "Advance", trigger: "advance", status: "evidence_changed", missing: [], invoiceCreated: false },
+      { id: "Delivery", trigger: "delivery", status: "documents_missing", missing: ["test report"], invoiceCreated: false },
+      { id: "Commissioning", trigger: "commissioning", status: "rejected", missing: [], invoiceCreated: false },
+      { id: "Acceptance", trigger: "acceptance", status: "awaiting_decision", missing: [], invoiceCreated: false },
+    ]);
+    expect(report["Shares"]).toBe("The shares add up to 100 % of pump-supply");
+  }, 120_000);
+
+  // #2346: one submittal's lines against the selected parts and the catalog ratings; the cover's disagreement is listed.
+  it("supplier-submittal reads each line against the selection and its rating at the design condition", async () => {
+    const result = await run("supplier-submittal");
+    expect(ofKind(result.model, "submittal")).toHaveLength(1);
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["Submittal lines"]).toMatchObject({ lines: 3, matchesSelection: 2, notInSelection: 1, selectionNotInBill: 0, meets: 1, outsideTestedRange: 1, notChecked: 1, coverDisagrees: 1 });
+    expect((report.Lines as { line: string; selection: string; rating: string }[]).map((l) => [l.line, l.selection, l.rating])).toEqual([
+      ["1", "matches_selection", "meets"], ["2", "matches_selection", "outside_tested_range"], ["3", "not_in_selection", "not_checked"],
+    ]);
+    expect(report["Cover and bill disagree"]).toEqual(["Line 2: cover says ahu-standard, bill says ahu-compact"]);
+  }, 120_000);
+
   // #2326: the preview's after is what routes.slope with the same options writes; the drainage end holds.
   it("pipe-grade-chain previews the inverts, then the grade it applies matches the preview", async () => {
     const result = await run("pipe-grade-chain");
@@ -568,6 +602,10 @@ describe("examples: every showcase script runs through the core tools", () => {
       value: expect.objectContaining({ regenerated: [grade], retained: expect.arrayContaining([leg]) }) })]));
     expect(run.model.elements[grade]).toMatchObject({ kind: "part" });
     expect(run.model.elements[leg]).toMatchObject({ kind: "part" });
+    // The growing hall's notched floor and shed roof are placed natively from grid stations.
+    expect(run.model.elements["sample-growing-hall-envelope-hall-floor"]).toMatchObject({ kind: "slab", thickness: 150 });
+    expect(run.model.elements["sample-growing-hall-envelope-hall-cover"]).toMatchObject({ kind: "architecture.roof",
+      values: expect.objectContaining({ "architecture.roof_form": "shed", "architecture.slope_direction_deg": 0 }) });
   }, 120_000);
 
   it("standby-sources declares a generic inverter without inventing any connected load", async () => {
@@ -865,6 +903,34 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(result.report?.[0]).toMatchObject({ label: "Cadastral parcel", value: { vertices: 4, perimeterM: 97.536, proposedZone: "parcel-syn-0001" } });
   }, 120_000);
 
+  // #2342: a received control list checked against the saved benchmarks; the new point is staged as a benchmark.
+  it("survey-control finds one match, one 30 mm off, one new point and one in the wrong unit, and adds only the new point", async () => {
+    const result = await run("survey-control");
+    expect(result.report?.[0]).toMatchObject({ label: "Survey control review", value: {
+      counts: { matches: 1, differs: 1, new_point: 1, not_comparable: 1 },
+      points: [
+        { id: "BM-2", status: "matches", benchmarkId: "BM-2" },
+        { id: "BM-3", status: "differs", deltaMm: { horizontal: expect.closeTo(30, 0) } },
+        { id: "CP-10", status: "new_point" },
+        { id: "BM-4", status: "not_comparable", reason: expect.stringContaining("international feet") },
+      ],
+    } });
+    const site = Object.values(result.model.elements).find((el) => el.kind === "site");
+    const benchmarks = (site as { crs?: { benchmarks?: readonly { id: string; description?: string }[] } } | undefined)?.crs?.benchmarks ?? [];
+    expect(benchmarks.map((b) => b.id)).toEqual(["BM-2", "BM-3", "BM-4", "CP-10"]);
+    expect(benchmarks[3]?.description).toBe("From owner-control rev 02, line 4.");
+  }, 120_000);
+
+  it("survey-control on the Showcase reads C-134's list against the saved benchmarks and stages only CP-10", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["survey-control"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(result.steps).toBe(2); // the benchmark edit and the run's public note
+    expect(result.report?.[0]).toMatchObject({ label: "Survey control review", value: { counts: { matches: 1, differs: 1, new_point: 1, not_comparable: 1 }, notInList: ["bm-1"] } });
+    expect(result.model.elements["sheet-c134"]).toMatchObject({ kind: "sheet", number: "C-134" });
+    const site = result.model.elements["site"] as { crs?: { crsCode?: string; gridScaleFactor?: number; benchmarks?: readonly { id: string }[] } } | undefined;
+    expect(site?.crs).toMatchObject({ crsCode: "EPSG:2283", gridScaleFactor: 0.99995 });
+    expect(site?.crs?.benchmarks?.map((b) => b.id)).toEqual(["bm-1", "BM-2", "BM-3", "BM-4", "CP-10"]);
+  }, 120_000);
+
   it("site-yield-study works Parcel B-1's yield from stated controls without an edit, and stops on a missing input", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["site-yield-study"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
@@ -876,6 +942,31 @@ describe("examples: every showcase script runs through the core tools", () => {
         bindingMessage: "FAR limits this site to 27,300 sf, below the 126,000 sf the height and lot coverage allow.",
       } },
       { label: "Without a coverage limit", value: { state: "not_checked", missing: [expect.stringContaining("controls.maxCoverage")], grossArea: null } },
+    ]);
+  }, 120_000);
+
+  it("reference-area-deductions records the G-929 floor plate as two wings less the shaft", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["reference-area-deductions"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    // The measurement and its Storybook note.
+    expect(result.steps).toBe(2);
+    expect(result.report).toMatchObject([
+      { label: "Floor plate from the page", value: { outlines: 2, deductions: 1, grossM2: 200, deductedM2: 6, netM2: 194, review: "pending" } },
+    ]);
+    const page = result.model.elements["underlay-g929-floor-plate"] as { referenceMeasurements?: readonly { label: string; deductions?: unknown[]; review: string }[] } | undefined;
+    expect(page?.referenceMeasurements?.map((r) => [r.label, r.deductions?.length ?? 0, r.review])).toEqual([
+      ["Level 2 floor plate less the shaft", 1, "accepted"], ["Floor plate less the shaft (script)", 1, "pending"],
+    ]);
+  }, 120_000);
+
+  it("zoning-envelope derives Parcel B-1's footprint from its setbacks and catches a stale drawn zone", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["zoning-envelope"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(result.steps).toBe(0);
+    expect(result.report).toMatchObject([
+      { label: "Parcel B-1 envelope", value: {
+        state: "not_checked", geometry: "exact", parcelSf: 42_000, footprintSf: 31_640,
+        drawn: expect.stringContaining("matches the derived footprint"),
+      } },
+      { label: "With a 25 ft front setback", value: { footprintSf: 28_840, drawn: "outside", message: expect.stringContaining("the front setback on edge 0 by 10 ft") } },
     ]);
   }, 120_000);
 
@@ -1345,9 +1436,11 @@ describe("examples: every showcase script runs through the core tools", () => {
     const report = run.preview?.report as { label: string; value: unknown }[];
     const edges = report.find((r) => r.label === "Fall hazards: unguarded edges")?.value as { edges: string[]; note: string };
     // The roof and its deck have different holes. Keep both sets of measurements.
-    expect(edges.edges).toHaveLength(6);
-    expect(edges.edges.filter(e => e.includes("roof-east-flat") && e.includes("guard 25 in"))).toHaveLength(3);
-    expect(edges.edges.filter(e => e.includes("deck-roof-east") && e.includes("guard 36 in"))).toHaveLength(3);
+    expect(edges.edges).toHaveLength(9);
+    expect(edges.edges.filter(e => e.includes("roof-east-flat") && e.includes("guard 25 in") && e.endsWith("; permanent"))).toHaveLength(3);
+    expect(edges.edges.filter(e => e.includes("deck-roof-east") && e.includes("guard 36 in") && e.endsWith("; permanent"))).toHaveLength(3);
+    // The terrace guard goes up in a later stage than the terrace: its three edges are open only during construction.
+    expect(edges.edges.filter(e => e.includes("slab-l2-terrace") && e.includes("open during construction") && e.includes("(rail-l2-balcony)"))).toHaveLength(3);
     expect(edges.edges.some((e) => e.includes("rtu-1"))).toBe(true);
     expect(edges.note).toContain("not a code compliance check");
     const surfaces = report.find((r) => r.label === "Fall hazards: guarded length per surface")?.value as { surface: string; unguarded_ft: number; guards: string }[];
@@ -1412,6 +1505,35 @@ describe("examples: every showcase script runs through the core tools", () => {
     const q = measureElement(result.model.elements, slab)!.values;
     expect(q["qto.volume"]! - q["qto.volume_edge_thickening"]!).toBeCloseTo(432 * 0.0283168466, 4);
     expect(q["qto.volume"]).toBeCloseTo(637.77 * 0.0283168466, 2);
+  }, 120_000);
+
+  it("wall-cuts recesses a wall for a cabinet and to its end, and is refused over the door and over that recess", async () => {
+    const result = await run("wall-cuts");
+    expect(result.report).toMatchObject([{ label: "Wall recesses", value: {
+      // 20 x 10 ft less a 3 x 7 ft door, 8 in. thick; then less 2 x 2.5 ft x 5 1/2 in.; then less 4 x 7 ft x 2 in.
+      before: { wallCuFt: 119.33 },
+      withCabinet: { wallCuFt: 117.04 },
+      withBoth: { wallCuFt: 112.37 },
+      recesses: [{ id: "cabinet", runsToEnd: false, cut: true }, { id: "shelves", runsToEnd: true, cut: true }],
+      problems: [],
+      refused: [expect.stringMatching(/Recess over-door in Wall .* and door D1 would overlap/), expect.stringMatching(/Recess over-cabinet in Wall .* and recess cabinet would overlap on the same face/)],
+    } }]);
+    expect(ofKind(result.model, "wall")[0]).toMatchObject({ cuts: [{ id: "cabinet" }, { id: "shelves" }] });
+  }, 120_000);
+
+  it("a script that leaves out a saved wall's doors is told what to read, and a recess can be removed", async () => {
+    const source = (reads: string, body: string) => `import { building, defineScript, units } from "@permitzip/bim-script";
+      export default defineScript({ kind: "layout", reads: { kinds: ${reads} }, parameters: {}, run(ctx) { const wall = ctx.model.ofKind("wall")[0]!.id; ${body} } });`;
+    const saved = (await run("wall-cuts")).model;
+    const unread = await runScriptThroughCoreTools(saved, source('["wall"]', "building.wallRecesses(ctx, wall);"), { repoRoot: REPO_ROOT, apply: false });
+    expect(JSON.stringify(unread.preview)).toContain('Include \\"opening\\", \\"element_type\\" in reads.kinds');
+    // Damaged numbers in one don't keep the other from being read.
+    const cut = ofKind(saved, "wall")[0]!;
+    const damaged = { ...saved, elements: { ...saved.elements, [cut.id]: { ...cut, cuts: (field<readonly { id: string }[]>(cut, "cuts") ?? []).map((c) => (c.id === "cabinet" ? { ...c, depthMm: null } : c)) } as unknown as typeof cut } };
+    const readable = await runScriptThroughCoreTools(damaged, source('["wall", "opening", "element_type"]', 'const read = building.wallRecesses(ctx, wall); ctx.report("read", { ids: read.recesses.map((r) => r.id), problems: read.problems });'), { repoRoot: REPO_ROOT, apply: false });
+    expect(readable.preview?.report).toMatchObject([{ value: { ids: ["shelves"], problems: ["Recess cabinet isn't cut, because it can't be read"] } }]);
+    const cleared = await runScriptThroughCoreTools(saved, source('["wall", "opening", "element_type"]', 'building.removeWallRecess(ctx, wall, "cabinet");'), { repoRoot: REPO_ROOT, apply: true });
+    expect(ofKind(cleared.model, "wall")[0]).toMatchObject({ cuts: [{ id: "shelves" }] });
   }, 120_000);
 
   it("closed-railing-deck runs one closed railing round the deck and one round its light well", async () => {
@@ -1607,6 +1729,33 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(ofKind(result.model, "drawing_item")).toHaveLength(3);
   });
 
+  it("clearance-evidence says why each soft clash was reported: the round pair's least gap, the rectangular pair's exact gap", async () => {
+    const result = await run("clearance-evidence");
+    const byLabel = new Map((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(byLabel.get("Soft clash check")).toHaveLength(2);
+    type Body = { read: string; facet?: { value: number } };
+    type Evidence = { status: string; first: Body; second: Body; clearance: { value: number }; gap: { value: number }; least: { value: number } };
+    const round = byLabel.get("Why: round return and supply") as Evidence;
+    const rect = byLabel.get("Why: rectangular return and supply") as Evidence;
+    expect(round).toMatchObject({ status: "measured", first: { read: "sampled" }, second: { read: "exact" } });
+    expect(round.gap.value).toBeGreaterThan(round.clearance.value);
+    expect(round.least.value).toBeLessThan(round.clearance.value);
+    expect(rect).toMatchObject({ status: "measured", first: { read: "exact" }, second: { read: "exact" } });
+    expect(rect.least.value).toBe(rect.gap.value);
+    expect(rect.gap.value).toBeCloseTo(0.022, 4);
+  });
+
+  it("set-proof reports the callouts that print an unresolved head and reads the issued index against the sheets", async () => {
+    const result = await run("set-proof");
+    const { proof, index } = result.report?.[0]?.value as { proof: { counts: Record<string, number>; sheets: { sheetNumber: string }[]; findings: { kind: string; message: string }[] }; index: { counts: Record<string, number> } };
+    expect(proof.sheets.map((s) => s.sheetNumber)).toEqual(["A-958", "A-959"]);
+    expect(proof.counts.callout_unresolved).toBe(2);
+    expect(proof.findings.map((f) => f.message.match(/prints "([^"]+)"/)?.[1])).toEqual(["SAMPLE STAIR PLAN (NOT ON A SHEET)", "VIEW REMOVED"]);
+    expect(index.counts).toEqual({ not_in_set: 1, not_in_index: 0, title_differs: 1, revision_differs: 1, number_format: 1 });
+    // Reports only: the model gains the sample, nothing more.
+    expect(ofKind(result.model, "drawing_item")).toHaveLength(3);
+  });
+
   it("indoor-air-quality passes with a tested cleaner and not with an untested one, saves the design and prints both", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["indoor-air-quality"] ?? "", { repoRoot: REPO_ROOT, start: "empty" });
     const [tested, untested, notes] = result.report as readonly { label: string; value: Record<string, unknown> }[];
@@ -1762,7 +1911,13 @@ describe("examples: every showcase script runs through the core tools", () => {
       repoRoot: REPO_ROOT, start: freshShowcase(),
     });
     expect(result.steps).toBe(0);
-    expect(result.report).toMatchObject(["RAIL-A", "COLUMN-A", "PALLET-A1"].map((meets) => ({ value: { state: "blocked", meets } })));
+    expect(result.report).toMatchObject([
+      ...["RAIL-A", "COLUMN-A", "PALLET-A1"].map((meets) => ({ value: { state: "blocked", meets } })),
+      { value: {
+        part: "PLAY-1", grade: "outer", reason: "saved-modeled-convex-extrusion-envelope",
+        unresolved: false, contacts: 0,
+      } },
+    ]);
   }, 120_000);
 
   it("yard-race names what stops each machine on G-452 and finishes the race without saving", async () => {
@@ -2018,7 +2173,8 @@ describe("examples: every showcase script runs through the core tools", () => {
         expect.objectContaining({ point: "hp1-saddle#1", support: "RS-1", run: "hp1-raceway-s1", slab: "slab-l2-main", beam: null, drill: { x_mm: 261, y_mm: 1722, elevation_mm: 3455 }, flags: ["clear"] }),
         expect.objectContaining({ point: "hp1-saddle#2", drill: { x_mm: 349, y_mm: 1722, elevation_mm: 3455 }, flags: ["clear"] }),
       ] },
-      { label: "No structure above", value: "none" },
+      // The two Showcase trunk bearers are away from the main building and have no slab above them.
+      { label: "No structure above", value: ["A-S: No slab or deck above this point.", "B-S: No slab or deck above this point."] },
     ]);
     const wide = await runScriptThroughCoreTools(freshShowcase(), KIT_EXAMPLE_SOURCES["anchor-drill-points"] ?? "", { repoRoot: REPO_ROOT, apply: false, acceptReports: true, values: { zoneIn: 12 } });
     const rows = (wide.preview?.report as { value: { point: string; flags: string[] }[] }[] | undefined)?.[0]?.value ?? [];
@@ -2157,6 +2313,16 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report["Shape editable"]).toBe(false);
   }, 120_000);
 
+  it("ifc-imports lists the import behind the partition on Showcase G-912, without edits", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-imports"] ?? "", {
+      repoRoot: REPO_ROOT, start: freshShowcase(),
+    });
+    expect(result.steps).toBe(0);
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["Partition from another tool"]).toEqual({ schema: "IFC4", digest: expect.stringMatching(/^sha384:[0-9a-f]{96}$/), movedBy: { dx: -200_000, dy: 250_000, dz: 0, rotationDeg: 0 }, objectsLeft: 1 });
+    expect(report["Partition from another tool: storeys"]).toEqual([{ storey: "showcase-ifc-level-1", level: "Level 1" }]);
+  }, 120_000);
+
   it("ifc-holes lists the holes the imported wall and slab on Showcase G-914 came in with, without edits", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-holes"] ?? "", {
       repoRoot: REPO_ROOT, start: freshShowcase(),
@@ -2267,6 +2433,27 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report["Showcase wh-1"]).toEqual(expect.arrayContaining([expect.objectContaining({ list: "firm:csi_2018", code: "22 30 00", from: "instance" })]));
     expect(report["Showcase rtu-1"]).toEqual(expect.arrayContaining([expect.objectContaining({ list: "firm:csi_2018", code: "23 74 00", from: "instance" })]));
   }, 120_000);
+
+  it("ifc-classification-import reads the codes the two partitions on Showcase G-952 brought from their file, without edits", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-classification-import"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(result.steps).toBe(0);
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["W-CODE-1 codes"]).toEqual([
+      { list: "ifc:uniformat_ii", code: "C1010", title: null, status: "unknown_system" },
+      { list: "ifc:masterformat_2018", code: "04 22 00", title: null, status: "unknown_system" },
+    ]);
+    expect(report["W-CODE-2 codes"]).toEqual([
+      { list: "ifc:uniformat_ii", code: "C1010", title: null, status: "unknown_system" },
+      { list: "ifc:masterformat_2018", code: "04 22 19", title: null, status: "unknown_system" },
+    ]);
+    expect(report["Code lists from the file"]).toEqual(["ifc:masterformat_2018", "ifc:uniformat_ii"]);
+  }, 120_000);
+
+  it("ifc-classification-import reports and stops on a model without the walls", async () => {
+    const result = await run("ifc-classification-import");
+    expect(result.steps).toBe(0);
+    expect((result.report ?? []).map((r) => r.label)).toEqual(["No imported walls"]);
+  });
 
   it("ifc-import-checks compares the five imported objects on Showcase G-934 with what their file says, without edits", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-import-checks"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
@@ -2504,11 +2691,11 @@ export default defineScript({
     expect(result.report?.find((r) => r.label === "L unit on its side")?.value).toEqual({ "OS-1 in the open corner": 0, "OS-2 through the foot": 1 });
   }, 120_000);
 
-  it("campus-ifc reads the two Showcase samples and writes nothing until asked", async () => {
+  it("campus-ifc reads the three Showcase samples and writes nothing until asked", async () => {
     for (const start of ["starter", "showcase"] as const) {
       const result = await runExample(KIT_EXAMPLE_SOURCES["campus-ifc"] ?? "", start === "showcase" ? { repoRoot: REPO_ROOT, start: freshShowcase() } : { repoRoot: REPO_ROOT, start });
       expect(result.steps).toBe(0);
-      expect(result.report).toEqual(["studio", "data-hall"].map((label) => ({ label, value: expect.objectContaining({ ready: start === "showcase" }) })));
+      expect(result.report).toEqual(["studio", "data-hall", "studio-fit-out"].map((label) => ({ label, value: expect.objectContaining({ ready: start === "showcase" }) })));
     }
   }, 120_000);
 
@@ -2546,6 +2733,27 @@ export default defineScript({
         { category: "03 Concrete", sourceLine: "BOQ!F16", status: "material_difference" },
         { category: "05 Metals", sourceLine: "BOQ!F24", status: "material_difference" },
       ],
+    } }]);
+  }, 120_000);
+
+  it("reconcile-check-report carries each report's arithmetic beside the line standings without applying anything", async () => {
+    const result = await run("reconcile-check-report");
+    expect(result.steps).toBe(0);
+    expect(result.model.revision).toBe(0);
+    expect(result.model.elements).toEqual({});
+    expect(result.report).toEqual([{ label: "Reconciled, with each report's arithmetic", value: {
+      overall: "incomplete",
+      lines: [
+        { line: "03 Concrete / credit-rebar", status: "match", findings: [] },
+        { line: "03 Concrete / footings", status: "match", findings: [] },
+        { line: "03 Concrete / formwork", status: "material_difference", findings: ["negative_not_deduction"] },
+        { line: "03 Concrete / slab-on-grade", status: "material_difference", findings: ["amount_mismatch"] },
+        { line: "05 Metals / columns", status: "match", findings: [] },
+        { line: "05 Metals / girders", status: "match", findings: [] },
+        { line: "05 Metals / metals-total", status: "missing_budget", findings: ["possible_subtotal"] },
+      ],
+      arithmetic: { status: "findings", budget: "clean",
+        estimate: { amount_mismatch: 1, unit_missing: 0, negative_not_deduction: 1, possible_subtotal: 1, subtotal_mismatch: 2 } },
     } }]);
   }, 120_000);
 
@@ -2704,6 +2912,22 @@ export default defineScript({
       { label: "Missing inputs", value: [{ input: "pad height", blocks: 6, of: 6 }, { input: "breaker rating", blocks: 2, of: 6 }] },
       { label: "Ranked options", value: "Not ranked: every option is waiting on the same input." },
     ]);
+  }, 120_000);
+
+  it("seismic-base-shear works the ASCE 7-22 base shear, says the S1 floor is not checked without S1, and places the live block", async () => {
+    const result = await run("seismic-base-shear");
+    // Hand check: Ta = 0.028 × 100^0.8 = 1.1147 s; Cs = min(1.0/8 = 0.125, 0.6/(1.1147 × 8) = 0.067283), above 0.044; V = 0.067283 × 6,000 = 403.70 kip.
+    expect(result.report).toEqual([
+      { label: "Seismic base shear (ASCE 7-22 §12.8)", value: { t: "1.1147 s", cs: "0.067283", cs_governs: "Eq. 12.8-3", base_shear: "403.7 kip", s1_floor: "not applicable (S1 < 0.6g)", reference_cases: 3, warnings: [] } },
+      { label: "Without S1", value: [expect.stringMatching(/^Not checked: S1 was not given/)] },
+    ]);
+    const sheet = ofKind(result.model, "sheet").find((s) => field<string>(s, "number") === "S-791");
+    expect(sheet).toBeDefined();
+    const block = Object.values(result.model.elements).find((e) => e.kind === "drawing_item" && field<string>(e, "shape") === "field_block");
+    expect(field<{ calc?: { template: string; options: Record<string, unknown> } }>(block, "block")?.calc).toMatchObject({ template: "struct.asce7_seismic_base_shear", options: { r: 8, r_source: "ASCE 7-22 Table 12.2-1, steel special moment frame (example value)", hn_ft: 100 } });
+    const svg = sceneToSvg(buildSheetSceneFor(result.model, sheet!.id, { projectName: "Example" })).replace(/\u00a0/g, " ");
+    expect(svg).toContain("403.696");
+    expect(svg).toContain("SETS CS");
   }, 120_000);
 
   it("inverse trig part formulas resolve both atan2 quadrants and known values on the model", async () => {
@@ -4170,6 +4394,22 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(r.report?.find((x) => x.label === "Asks first")?.value).toEqual(["Changes 2 of 3 items on this row. 1 is locked and stays as it is."]);
   }, 120_000);
 
+  it("schedule-csv-dry-run on Showcase: checks the CSV against G-467's schedule, then fills only the ready lines (#2320)", async () => {
+    const r = await runExample(KIT_EXAMPLE_SOURCES["schedule-csv-dry-run"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(r.report?.find((x) => x.label === "Ready lines")?.value).toEqual([2, 4]);
+    expect(r.report?.find((x) => x.label === "Dry run")?.value).toEqual([
+      "2 CSV-2: ready",
+      expect.stringMatching(/^3 CSV-1: invalid \(Say which unit/),
+      "4 CSV-4: ready",
+      "5 CSV-8: no_row (No schedule row has MARK CSV-8.)",
+    ]);
+    const values = (id: string) => { const el = r.model.elements[id]; return el?.kind === "part" ? el.values : undefined; };
+    expect(values("csv-2")).toMatchObject({ run_length: 1800, supplier_note: "Measured on second visit" });
+    expect(values("csv-4")).toMatchObject({ run_length: 3100, supplier_note: "Duplicate resolved" });
+    // The line with no unit was reported and never chosen: CSV-1 keeps G-467's values.
+    expect(values("csv-1")).toMatchObject({ run_length: 2500, supplier_note: "Checked on site" });
+  }, 120_000);
+
   it("drawing-index: a live list of the sheets in set order, under discipline headings, its numbers and titles on the left", async () => {
     const r = await run("drawing-index");
     expect(r.report?.find((x) => x.label === "Drawing index")?.value).toEqual([["G-001", "Cover and drawing index"], ["S-901", "Foundation plan"], ["A-901", "First floor plan"], ["A-902", "North and south exterior elevations"]]);
@@ -4273,8 +4513,18 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(out.findings?.length).toBeGreaterThan(0);
     const notes = out.findings?.filter(f => f.severity === "info");
     expect(notes).toEqual([expect.objectContaining({ message: expect.stringContaining("beside its landing"), elements: expect.arrayContaining([door?.id]) })]);
+    const rolling = ofKind(r.model, "opening").find((o) => field<string>(o, "mark") === "DC-2");
+    const panel = ofKind(r.model, "part").find((p) => field<string>(p, "mark") === "DC-P1");
+    expect(rolling).toBeDefined();
+    expect(panel).toBeDefined();
+    const warnings = out.findings?.filter(f => f.severity === "warning");
+    expect(warnings).toEqual([{
+      severity: "warning",
+      elements: [rolling?.id, panel?.id],
+      message: expect.stringMatching(/Door DC-2.*rolling door approach.*coordination check/),
+    }]);
     for (const f of out.findings ?? []) {
-      if (f === notes?.[0]) continue;
+      if (f === notes?.[0] || f === warnings?.[0]) continue;
       expect(f).toMatchObject({ severity: "error" });
       expect(f.elements).toContain(door?.id);
       expect(f.message).toMatch(/Door DC-1 \(exterior\).*landing.*assumed 2021 IBC 1010\.1\.5\/VCC 44 in\.; set code_basis/);
@@ -4469,6 +4719,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     const zStart = (id: string) => field<{ z: number }>(r.model.elements[id], "start")!.z;
     const offset = (id: string) => field<number>(r.model.elements[id], "offsetMm")!;
     // Level 1: the tree at 10'-0" less 250 mm; the riser still starts on 1C-AH's supply, 20" up.
+    expect(offset("bearer-1c")).toBeCloseTo(10 * 304.8 - 250, 3);
     expect(offset("bt-1c")).toBeCloseTo(10 * 304.8 - 250, 3);
     for (const id of ["sr-1c-n", "sr-1c-s", "sr-1c-ne", "sr-1c-se"]) expect(offset(id)).toBeCloseTo(10 * 304.8 - 250, 3);
     expect(zStart("sa-1c-riser-s1")).toBeCloseTo(20 * 25.4, 3);
@@ -4479,7 +4730,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(field<{ start: { elementId: string } }>(r.model.elements["sa-2c-riser-s1"], "links")?.start.elementId).toBe("ah-2c");
     // The source riser was 250 mm longer before it was lowered; the copy's is 70 mm shorter than that.
     expect(z("sa-2c-riser-s1") - zStart("sa-2c-riser-s1")).toBeCloseTo(z("sa-1c-riser-s1") + 250 - zStart("sa-1c-riser-s1") - 70, 3);
-    expect(r.label).toBe("Lowered unit 1C 250 mm (15 pieces, 5 of them parts; sa-1c-riser-s1 stretched) and copied it to Level 2 70 mm lower (sa-2c-riser-s1 stretched)");
+    expect(r.label).toBe("Lowered unit 1C 250 mm (16 pieces, 6 of them parts; sa-1c-riser-s1 stretched) and copied it to Level 2 70 mm lower (sa-2c-riser-s1 stretched)");
   }, 120_000);
 
   it("air-schematic-fit: the supply air schematic fits the width asked, with its title and notes, one station per damper and caps with no airflow", async () => {
@@ -4508,7 +4759,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(flat).toContain("SUPPLY AIR SCHEMATICNOTES:1. BALANCE EVERY VOLUME DAMPER TO THE AIRFLOW SHOWN AT ITS DIFFUSER.2. A CAPPED END CARRIES NO AIR.");
     for (let k = 1; k <= 6; k++) expect(text.split(`\u0001VD-F${k}\u0001`).length - 1).toBe(1);
     expect(text.split("\u0001Y-F\u0001").length - 1).toBe(1);
-    expect(flat).toContain("13-7/8&quot;x10&quot;");
+    expect(flat).toContain("13-7/8&quot;X10&quot;");
     expect(text).not.toMatch(/\u00010 CFM\u0001/);
     expect(flat).not.toContain("?");
     expect(els[sheet.id]).toBeDefined();
@@ -4603,6 +4854,27 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(value.unitExternalStaticInWc).toBeGreaterThan(value.inletStaticInWc);
     expect(value.airflow[0]?.last).toBeGreaterThan(value.airflow[0]?.first ?? Infinity);
     expect(value.assumed).toHaveLength(5);
+  }, 120_000);
+
+  it("round-duct-flat-patterns: exports the developed mid-surface with plain ends and separate marks", async () => {
+    const r = await run("round-duct-flat-patterns");
+    const zip = readZip(await readFile(r.exported?.[0]?.filePath ?? ""));
+    expect([...zip.keys()].sort()).toEqual(["RS-R1.dxf", "RS-R2.dxf", "cut-list.csv", "settings.txt"]);
+    const settings = new TextDecoder().decode(zip.get("settings.txt"));
+    expect(settings).toContain("modeled inside diameter");
+    expect(settings).toContain("1 200 mm maximum blank width");
+    expect(settings).toContain("Plain ends");
+    const rows = new TextDecoder().decode(zip.get("cut-list.csv"));
+    expect(rows).toContain('"RS-R1","2","Round joint"');
+    expect(rows).toContain('"RS-R2","1","Round joint"');
+    for (const [mark, length] of [["RS-R1", 1500], ["RS-R2", 400]] as const) {
+      const { cadUnit, vectors } = parseCadFile(zip.get(mark + ".dxf") ?? new Uint8Array(), { format: "dxf" });
+      expect(cadUnit).toBe("mm");
+      expect(vectors.texts?.map(t => t.text)).toContain("Roll Dn 300.7 mm");
+      expect(vectors.bounds.maxX - vectors.bounds.minX).toBeCloseTo(Math.PI * 300.7 + 26, 3);
+      expect(vectors.bounds.maxY - vectors.bounds.minY).toBeCloseTo(length, 3);
+      expect(vectors.texts?.[0]?.text).toBe(mark);
+    }
   }, 120_000);
 
   it("duct-flat-patterns: a true-size DXF for each mark, the cut list beside them, and the joint with the tap named", async () => {
@@ -4700,7 +4972,7 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(value("LP-1 under an edition asked for")).toEqual({ rules: "NEC 2023 Article 220", note: "NEC 2023 was asked for. This project's electrical code is CSA C22.1:24, not the NEC." });
     expect(label).toBe(`LP-1: 540 VA connected. Connected loads only. ${says}`);
     const sheet = ofKind(m, "sheet").find((s) => field<string>(s, "number") === "E-601");
-    expect(sceneToSvg(buildSheetSceneFor(m, sheet?.id ?? "", { projectName: "Example" })).replace(/<[^>]+>/g, " ").replace(/&apos;|&#39;/g, "'").replace(/\s+/g, " ")).toContain("MutinyBIM has no tables for it.");
+    expect(sceneToSvg(buildSheetSceneFor(m, sheet?.id ?? "", { projectName: "Example" })).replace(/<[^>]+>/g, " ").replace(/&apos;|&#39;/g, "'").replace(/\s+/g, " ")).toContain(drawingCaps("MutinyBIM has no tables for it."));
   }, 120_000);
 
   it("dual-rated-voltage: a 208/230 V air handler is circuited from a 120/208 V panel and loads at 208 V", async () => {
@@ -4780,6 +5052,25 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(vis).toMatch(/<Component IfcGuid="[0-9A-Za-z_$]{22}">.*<AuthoringToolId>d-104<\/AuthoringToolId>/s);
   }, 300_000);
 
+  it("clash-findings-bcf writes the hard clashes on Showcase Level 2 as BCF 3.0 topics: G-984's GUIDs, GlobalIds of the IFC export, a camera on each clash", async () => {
+    const { exported, report } = await runExample(KIT_EXAMPLE_SOURCES["clash-findings-bcf"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    const [file] = exported ?? [];
+    expect([file?.target, file?.mime, file?.fileName]).toEqual(["bcf", "application/x-bcf", "level-2-clashes.bcf"]);
+    const listed = report?.find((r) => r.label === "BCF topics")?.value as { topic: string; type: string; priority: string; elements: string[]; viewpoint: string }[];
+    expect(listed).toHaveLength(5);
+    for (const t of listed) expect(t).toMatchObject({ type: "Clash", viewpoint: "looks at the clash point" });
+    expect(file?.metadata).toMatchObject({ counts: { topics: 5, viewpoints: 5 } });
+    const files = readStoredZip(new Uint8Array(await readFile(file!.filePath!)));
+    const text = (b: Uint8Array | undefined) => new TextDecoder().decode(b);
+    const markups = [...files].filter(([n]) => n.endsWith("/markup.bcf"));
+    expect(markups.map(([, b]) => /<Title>([^<]*)<\/Title>/.exec(text(b))?.[1])).toEqual(listed.map((t) => t.topic.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;")));
+    // Each viewpoint selects the finding's elements by GlobalId, on an orthographic camera.
+    const [firstPath] = markups[0]!;
+    const vis = text(files.get(firstPath.replace("markup.bcf", "viewpoint.bcfv")));
+    expect(vis).toContain("<OrthogonalCamera>");
+    for (const id of listed[0]!.elements) expect(vis).toContain(`<AuthoringToolId>${id}</AuthoringToolId>`);
+  }, 300_000);
+
   it("questions-bcf on a model with no questions says so and writes no file", async () => {
     const { exported, report } = await runExample(KIT_EXAMPLE_SOURCES["questions-bcf"] ?? "", { repoRoot: REPO_ROOT, modelId: "bcf-no-questions", start: "starter" });
     expect(exported).toBeUndefined();
@@ -4837,18 +5128,23 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     expect(String(report?.find((r) => r.label === "Point file")?.value)).toMatch(/no saved survey basis/);
   }, 120_000);
 
-  it("anchor-layout-points writes RS-1's two ceiling anchors and its insertion point into the CSV point file, as E-105 rings them", async () => {
+  const unhostedBearers = [
+    expect.stringContaining("m208-a-bearer#1 of A-S: No slab or deck"),
+    expect.stringContaining("m208-b-bearer#1 of B-S: No slab or deck"),
+  ];
+
+  it("anchor-layout-points writes three support insertions and only the two hosted RS-1 holes", async () => {
     const { exported, report, steps } = await runExample(KIT_EXAMPLE_SOURCES["anchor-layout-points"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
     expect(steps).toBe(0);
     const [file] = exported ?? [];
     expect([file?.target, file?.mime, file?.fileName]).toEqual(["layout-points-csv", "text/csv", "L1-anchors.csv"]);
     const listed = report?.find((r) => r.label === "Drill points")?.value as { name: string; code: string; elevation: number }[];
-    expect(listed.map((p) => `${p.name}:${p.code}`)).toEqual(["RS-1:part", "RS-1-A1:anchor", "RS-1-A2:anchor"]);
-    expect(report?.find((r) => r.label === "Left out")?.value).toBe("none");
-    expect(file?.metadata).toMatchObject({ counts: { points: 3, part: 1, anchor: 2 } });
+    expect(listed.map((p) => `${p.name}:${p.code}`)).toEqual(["RS-1:part", "A-S:part", "B-S:part", "RS-1-A1:anchor", "RS-1-A2:anchor"]);
+    expect(report?.find((r) => r.label === "Left out")?.value).toEqual(unhostedBearers);
+    expect(file?.metadata).toMatchObject({ counts: { points: 5, part: 3, anchor: 2 } });
     const lines = (await readFile(file!.filePath!, "utf8")).trim().split("\r\n");
     expect(lines[0]).toBe("name,northing,easting,elevation,code");
-    expect(lines.slice(1).map((l) => l.split(",")[0])).toEqual(["RS-1", "RS-1-A1", "RS-1-A2"]);
+    expect(lines.slice(1).map((l) => l.split(",")[0])).toEqual(["RS-1", "A-S", "B-S", "RS-1-A1", "RS-1-A2"]);
     // The holes are at the Level 2 slab underside, 3455 mm up, the same elevation routes.anchorPoints gives; the CSV is in US survey feet from the saved 102 ft.
     const usFt = 1_200_000 / 3937;
     const anchorElevation = Number(lines.find((l) => l.startsWith("RS-1-A1,"))?.split(",")[3]);
@@ -4861,12 +5157,19 @@ export default defineScript({ kind: "layout", reads: { levels: true }, parameter
     if (saddle?.kind !== "part") throw new Error("Expected the RS-1 support");
     const start = { ...model, elements: { ...model.elements, [saddle.id]: { ...saddle, position: { x: -1_000_000, y: -1_000_000 } } } };
     const { exported, report } = await runExample(KIT_EXAMPLE_SOURCES["anchor-layout-points"] ?? "", { repoRoot: REPO_ROOT, start });
-    expect(report?.find((r) => r.label === "Drill points")?.value).toMatchObject([{ name: "RS-1", code: "part" }]);
+    expect(report?.find((r) => r.label === "Drill points")?.value).toMatchObject(["RS-1", "A-S", "B-S"].map(name => ({ name, code: "part" })));
     expect(report?.find((r) => r.label === "Left out")?.value).toEqual([
       expect.stringContaining("hp1-saddle#1 of RS-1: No slab or deck"),
       expect.stringContaining("hp1-saddle#2 of RS-1: No slab or deck"),
+      ...unhostedBearers,
     ]);
-    expect(exported?.[0]?.metadata).toMatchObject({ counts: { points: 1, part: 1 } });
+    expect(exported?.[0]?.metadata).toMatchObject({ counts: { points: 3, part: 3 } });
+    const drill = await runExample(KIT_EXAMPLE_SOURCES["anchor-drill-points"] ?? "", { repoRoot: REPO_ROOT, start });
+    expect(drill.steps).toBe(0);
+    expect(drill.report?.find((r) => r.label === "Anchor points")?.value).toMatch(/^No drill points/);
+    expect(drill.report?.find((r) => r.label === "No structure above")?.value).toEqual(
+      ["RS-1", "RS-1", "A-S", "B-S"].map(mark => `${mark}: No slab or deck above this point.`),
+    );
   }, 120_000);
 
   it("refuses mixed wall selectors and writes wall, part and anchor rows from separate selectors", async () => {

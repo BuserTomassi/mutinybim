@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export * from "./annual-charts";
+export * from "./design-day-chart";
 export * from "./internal-loads";
 export * from "./gain-inputs";
 export * from "./gain-schedules";
@@ -62,5 +63,7 @@ export * from "./design-options";
 export * from "./design-option-sheet";
 export * from "./design-value";
 export * from "./design-value-sheet";
+export * from "./velocity-slice";
+export * from "./velocity-playback";
 export * from "./measured-energy";
 export * from "./measured-energy-sheet";

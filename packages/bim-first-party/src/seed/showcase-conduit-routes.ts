@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { DEFAULT_SETTINGS, type Command, type ModelState } from "@permitzip/bim-kernel";
+import { racewayProductDefinition } from "@permitzip/bim-pack-electrical";
 import { showcaseTable } from "./showcase-table";
 
 /**
@@ -46,6 +47,25 @@ export function showcaseConduitRoutes(): readonly Command[] {
   const north = start.y + OFFSET_MM;
   return [
     {
+      type: "route_run", idPrefix: "e207-offset", levelId: "L1", domain: "conduit",
+      size: { shape: "conduit", tradeSizeMm: 19.05, conduitType: "emt" }, system,
+      elevationMm: 200, riseStyle: "vertices",
+      points: ([[0, 200], [0, 650], [63.5, 886.985], [63.5, 1750]] as const).map(([x, elevationMm]) => ({ x: X0 + x, y: Y0 - 2000, elevationMm })),
+    },
+    // A separate product study outside the route search region. See the raceway-product script.
+    {
+      type: "place_part", partId: "e207-ll", typeId: "showcase-e207-ll", levelId: "L1", mark: "LL-1",
+      position: at(2, 0), offsetMm: 1000, partType: racewayProductDefinition({
+        maker: "Synthetic", catalog: "LL-1", source: "Example drawing A, page 1", conduitType: "emt",
+        tradeInches: 0.75, outsideDiameterMm: 23.42, internalAreaMm2: 343,
+        kind: "LL", widthMm: 48, lengthMm: 160, depthMm: 55,
+        hubs: [
+          { face: "top", offsetMm: [0, 0], projectionMm: 20, diameterMm: 30 },
+          { face: "left", offsetMm: [0, 0], projectionMm: 20, diameterMm: 30 },
+        ],
+      }),
+    },
+    {
       type: "create_element", elementId: "e207-footing", kind: "component", category: "footing", classId: "struct.footing_pad", levelId: "L1",
       placement: { kind: "point", position: at(10, 9.5) }, size: { widthMm: 5 * FT, depthMm: 5 * FT }, values: { "struct.footing_thickness_mm": 1.5 * FT },
     },
@@ -75,6 +95,28 @@ export function showcaseConduitRoutesSheet(model: ModelState): readonly Command[
     },
     { type: "create_sheet", sheetId: CONDUIT_ROUTES_SHEET, number: "E-207", name: "CONDUIT ROUTE SUGGESTIONS", discipline: "electrical", group: "Electrical", sortOrder: 509 },
     { type: "place_viewport", viewportId: "vp-e207-plan", sheetId: CONDUIT_ROUTES_SHEET, viewId: PLAN, center: { x: 402, y: 330 } },
+    {
+      type: "create_view", viewId: "view-e207-body", name: "LL conduit body", viewType: "floor_plan",
+      crop: { min: at(1.7, -0.4), max: at(2.3, 0.4) },
+      props: { level: "Level 1", discipline: "electrical", scale: 2, showLineCodes: false, groupDisplay: { [CONDUIT_ROUTES_GROUP]: "show" } },
+    },
+    { type: "place_viewport", viewportId: "vp-e207-body", sheetId: CONDUIT_ROUTES_SHEET, viewId: "view-e207-body", center: { x: 670, y: 107 } },
+    {
+      type: "create_text_note", itemId: "note-e207-body", ownerId: CONDUIT_ROUTES_SHEET, at: { x: 595, y: 203 }, width: 155, textSize: 3.2,
+      paragraphs: [{ runs: [{ text: "LL-1   /   3/4 IN. EMT CONDUIT BODY", bold: true }] },
+        { runs: [{ text: "Separate fitting study from synthetic dimensions. See the raceway-product script." }] }],
+    },
+    {
+      type: "create_3d_view", viewId: "view-e207-offset", name: "Box offset", projection: "orthographic", showCropBox: false,
+      cropBox: { center: { x: X0 + 32, y: Y0 - 2000, z: 965 }, halfSize: { x: 260, y: 200, z: 900 }, rotationDeg: 0 },
+      camera: { eye: { x: X0 + 32, y: Y0 - 5000, z: 965 }, target: { x: X0 + 32, y: Y0 - 2000, z: 965 }, up: { x: 0, y: 0, z: 1 }, fovDeg: 70, orthoHeightMm: 1800 },
+    },
+    { type: "set_view_properties", viewId: "view-e207-offset", props: { scale: 12, discipline: "electrical", detailLevel: "fine", groupDisplay: { [CONDUIT_ROUTES_GROUP]: "show" } } },
+    { type: "place_viewport", viewportId: "vp-e207-offset", sheetId: CONDUIT_ROUTES_SHEET, viewId: "view-e207-offset", center: { x: 88, y: 325 }, scale: 12 },
+    {
+      type: "create_text_note", itemId: "note-e207-offset", ownerId: CONDUIT_ROUTES_SHEET, at: { x: 44, y: 460 }, width: 72, textSize: 3.2,
+      paragraphs: [{ runs: [{ text: "BOX OFFSET", bold: true }] }, { runs: [{ text: "3/4 IN. EMT, 2-1/2 IN. OFFSET, TWO 15 DEG BENDS. OPEN ENDS." }] }],
+    },
     showcaseTable(CONDUIT_ROUTES_SHEET, CONDUIT_ROUTES_TABLE, 5, 45, 45, 520, "1 IN. EMT ROUND A 24 IN. COLUMN, 3 IN. CLEAR", [
       "Route | Result | Length (ft) | Bends | Total bend (deg)",
       ...CONDUIT_ROUTES_ROWS.map((r) => `${r.route} | ${r.result} | ${r.length} | ${r.bends} | ${r.bendDeg}`),

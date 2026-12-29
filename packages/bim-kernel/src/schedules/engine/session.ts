@@ -1,3 +1,4 @@
+import { drawingCaps } from "../../annotation/drawing-caps";
 import { phaseMembership, type SchedulePhase } from "../phase";
 import { unitSystemOf } from "../../display-units";
 import {
@@ -541,7 +542,7 @@ class Planner {
         ...(t.lockedReason === undefined ? {} : { lockedReason: t.lockedReason }),
       });
     }
-    const out: RowSetColumn = { ...base, heading: this.display(col, undefined, col.heading ?? rel.label.toUpperCase()).heading, kind: "expand", valueType: "text", writer: null, lockedReason: `The elements it ${rel.label.toLowerCase()}`, source: { kind: "relationship", label: rel.label, target: rel.id }, childColumns, expandLabel: rel.label };
+    const out: RowSetColumn = { ...base, heading: this.display(col, undefined, col.heading ?? drawingCaps(rel.label)).heading, kind: "expand", valueType: "text", writer: null, lockedReason: `The elements it ${rel.label.toLowerCase()}`, source: { kind: "relationship", label: rel.label, target: rel.id }, childColumns, expandLabel: rel.label };
     return { def: col, out, storage: "text", expand: { relationship: rel, paths: col.columns, columns: childColumns }, highlights: [], totalRule: null };
   }
 }
@@ -1491,7 +1492,11 @@ class Session implements ScheduleSession {
       this.inPhase = phaseMembership(change.model, after);
       for (const key of this.rowsByKey.keys()) recheck.add(key);
     }
-    if (phaseChanged || this.definition.source.kind === "related") for (const el of this.sourceElements()) recheck.add(el.id);
+    // A filter with a kind-wide dependency can admit an excluded candidate on
+    // the first related record. At that point there was no individual id to track.
+    if (phaseChanged || (all && this.filters.length > 0) || this.definition.source.kind === "related") {
+      for (const el of this.sourceElements()) recheck.add(el.id);
+    }
 
     const prevOrderKeys = this.definition.itemize ? null : this.out.map((r) => r.key);
     const itemize = this.definition.itemize;

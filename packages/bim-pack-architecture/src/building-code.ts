@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { elementLevel, elementsOfKind, slabIsSloped, type BimElement, type Slab, type Vec2 } from "@permitzip/bim-kernel";
-import { clip, feet, type LinkedRef, type RuleParamDef, type RuleParamValue } from "@permitzip/bim-lint";
+import { clipPolygonToConvex, elementLevel, signedPolygonArea, elementsOfKind, slabIsSloped, type BimElement, type Slab, type Vec2 } from "@permitzip/bim-kernel";
+import { clip, convexHull2, feet, verticalSpan, type LinkedRef, type RuleParamDef, type RuleParamValue } from "@permitzip/bim-lint";
 import { checkStairArrival } from "./stair-arrival";
 import { insideSlab, resolvedStair, slabEdges, slabTop, spansAt, type CodeScene, type CodeSolid } from "./building-code-geometry";
 import { asStair, stairLandingDepth, STAIR_KIND, type StairFlightLayout, type StairLandingLayout, type StairRecord } from "./kinds";
@@ -341,14 +341,47 @@ const HEADROOM_PARAMS = {
 
 const NOT_OVERHEAD = new Set(["wall", "column", RAILING_KIND]);
 
+const OVERHEAD_GAP_MM = 25; // Ignore material resting at or crossing the walking surface.
+
 /** The lowest thing over a set of points, each with its walking height. */
 function lowestAbove(scene: CodeScene, points: readonly { p: Vec2; z: number }[], searchMm: number, exclude: ReadonlySet<string>, skipKinds: ReadonlySet<string>) {
   let best: { clear: number; id: string; p: Vec2; z: number } | null = null;
   for (const { p, z } of points) {
-    for (const s of spansAt(scene, p.x, p.y, z + 25, z + searchMm, (solid) => !exclude.has(solid.id) && !skipKinds.has(solid.kind))) {
-      if (s.lo <= z + 25) continue; // resting on it or standing through it: not overhead
+    for (const s of spansAt(scene, p.x, p.y, z + OVERHEAD_GAP_MM, z + searchMm, (solid) => !exclude.has(solid.id) && !skipKinds.has(solid.kind))) {
+      if (s.lo <= z + OVERHEAD_GAP_MM) continue; // resting on it or standing through it: not overhead
       const clear = s.lo - z;
       if (!best || clear < best.clear) best = { clear, id: s.solid.id, p, z };
+    }
+  }
+  return best;
+}
+
+/**
+ * A floor or beam can end between nosings. Over a flat underside the least
+ * clearance is at the uphill end of its overlap with the flight. Clip each
+ * convex piece separately so a floor opening stays open.
+ */
+function flightEdgeClearance(scene: CodeScene, f: StairFlightLayout, search: number, best: ReturnType<typeof lowestAbove>) {
+  const strip = [flightPoint(f, 0, -1), flightPoint(f, f.runMm, -1), flightPoint(f, f.runMm, 1), flightPoint(f, 0, 1)];
+  const xs = strip.map(p => p.x), ys = strip.map(p => p.y);
+  const near = scene.near({
+    min: { x: Math.min(...xs), y: Math.min(...ys), z: f.z0 },
+    max: { x: Math.max(...xs), y: Math.max(...ys), z: f.z1 + search },
+  });
+  for (const solid of near) {
+    const kind = scene.model.elements[solid.id]?.kind;
+    if (kind !== "slab" && kind !== "beam") continue;
+    for (const piece of solid.pieces()) {
+      const overlap = clipPolygonToConvex(convexHull2(piece.points), strip);
+      if (Math.abs(signedPolygonArea(overlap)) < 1e-6) continue; // touching the side alone is clear
+      for (const p of overlap) {
+        const d = (p.x - f.start.x) * f.u.x + (p.y - f.start.y) * f.u.y;
+        const z = nosingZ(f, d);
+        const span = verticalSpan(piece, p.x, p.y);
+        if (!span || span.lo <= z + OVERHEAD_GAP_MM || span.lo > z + search) continue;
+        const clear = span.lo - z;
+        if (!best || clear < best.clear) best = { clear, id: solid.id, p, z };
+      }
     }
   }
   return best;
@@ -362,8 +395,9 @@ function headroom(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
   const search = Math.max(need * 1.5, 3000);
   const self = new Set([el.id]);
   const out: CodeCheckItem[] = [];
-  const judge = (subject: string, points: { p: Vec2; z: number }[], fallback: { p: Vec2; z: number }) => {
-    const low = lowestAbove(scene, points, search, self, NOT_OVERHEAD);
+  const judge = (subject: string, points: { p: Vec2; z: number }[], fallback: { p: Vec2; z: number }, flight?: StairFlightLayout) => {
+    const sampled = lowestAbove(scene, points, search, self, NOT_OVERHEAD);
+    const low = flight ? flightEdgeClearance(scene, flight, search, sampled) : sampled;
     const ok = !low || low.clear >= need - EPS;
     const at = low ? marker(c.level, low.p, low.z) : marker(c.level, fallback.p, fallback.z);
     out.push({
@@ -382,7 +416,7 @@ function headroom(scene: CodeScene, el: BimElement, p: CodeParams, once: Once): 
         points.push({ p: flightPoint(f, d, side), z: nosingZ(f, d) });
       }
     }
-    judge(`flight ${i + 1}`, points, { p: flightPoint(f, f.runMm / 2), z: nosingZ(f, f.runMm / 2) });
+    judge(`flight ${i + 1}`, points, { p: flightPoint(f, f.runMm / 2), z: nosingZ(f, f.runMm / 2) }, f);
   });
   c.landings.forEach((l, i) => {
     const cx = l.outline.reduce((s, q) => s + q.x, 0) / l.outline.length;
@@ -411,6 +445,8 @@ export interface EdgeSpec {
   readonly maxGapMm: number;
   /** The walking surface itself: never its own guard. */
   readonly self: ReadonlySet<string>;
+  /** Pieces not built yet at the moment read (a later construction stage): neither a guard nor somewhere to stand or fall to. */
+  readonly notYet?: ReadonlySet<string>;
 }
 
 export interface EdgeScan {
@@ -446,6 +482,8 @@ export interface EdgeStation {
   /** Height of the guard found above the walking surface, mm (0 where the drop is within the limit). */
   readonly guardMm: number;
   readonly guardIds: readonly string[];
+  /** Surfaces limiting the drop to within the threshold, including lower landings. */
+  readonly standIds?: readonly string[];
 }
 
 /**
@@ -478,6 +516,7 @@ export function scanEdgeStations(scene: CodeScene, e: EdgeSpec): EdgeStation[] {
     min: { x: Math.min(e.a.x, e.b.x) - e.bandMm, y: Math.min(e.a.y, e.b.y) - e.bandMm, z: range.minTop - 2 * e.maxGapMm - 25 },
     max: { x: Math.max(e.a.x, e.b.x) + e.bandMm, y: Math.max(e.a.y, e.b.y) + e.bandMm, z: range.maxTop + 3 * e.requiredMm },
   })) {
+    // Keep the same station cuts for every stage. Only credit pieces already built.
     if (e.self.has(solid.id)) continue;
     const path = solid.guardPath ?? [];
     for (const v of path) split(project(v));
@@ -515,25 +554,35 @@ export function scanEdgeStations(scene: CodeScene, e: EdgeSpec): EdgeStation[] {
     // Walk outward. A surface level with the walking one (a floor that carries on, a stair that
     // starts there) is somewhere to stand, not a drop, and nothing past it can be fallen to.
     let floor = w;
+    const standIds = new Set<string>();
     for (const r of reaches) {
       const q = { x: p.x + e.out.x * r, y: p.y + e.out.y * r };
-      const spans = spansAt(scene, q.x, q.y, scene.gradeMm - 1, w + 25, (solid) => SURFACE_KINDS.has(solid.kind));
-      if (spans.some((sp) => sp.lo <= w + 25 && sp.hi >= w - 25)) break;
+      const spans = spansAt(scene, q.x, q.y, scene.gradeMm - 1, w + 25, (solid) => SURFACE_KINDS.has(solid.kind) && !e.notYet?.has(solid.id));
+      const level = spans.filter((sp) => sp.lo <= w + 25 && sp.hi >= w - 25);
+      if (level.length > 0) {
+        for (const sp of level) standIds.add(sp.solid.id);
+        break;
+      }
       let top = scene.gradeMm;
       for (const sp of spans) if (sp.hi < w - 25 && sp.hi > top) top = sp.hi;
+      // A landing below the walking level can still prevent an excessive drop.
+      // Each reach contributes, even if a flush floor ends the walk farther out.
+      if (top > scene.gradeMm && w - top <= e.dropMm + EPS) {
+        for (const sp of spans) if (sp.hi === top) standIds.add(sp.solid.id);
+      }
       floor = Math.min(floor, top);
     }
     const drop = w - floor;
     const station = { s, halfMm: (end - start) / 2, p, z: w, dropMm: drop };
     if (drop <= e.dropMm + EPS) {
-      stations.push({ ...station, state: "clear", guardMm: 0, guardIds: [] });
+      stations.push({ ...station, state: "clear", guardMm: 0, guardIds: [], ...(standIds.size ? { standIds: [...standIds].sort() } : {}) });
       continue;
     }
     let best = 0;
     let bestIds: string[] = [];
     for (let o = -e.bandMm; o <= e.bandMm + 1e-6; o += Math.max(25, Math.min(75, e.bandMm / 4 || 25))) {
       const q = { x: p.x + e.out.x * o, y: p.y + e.out.y * o };
-      const spans = spansAt(scene, q.x, q.y, w - 2 * e.maxGapMm - 25, w + e.requiredMm * 3, (solid) => !e.self.has(solid.id) && !SURFACE_KINDS.has(solid.kind))
+      const spans = spansAt(scene, q.x, q.y, w - 2 * e.maxGapMm - 25, w + e.requiredMm * 3, (solid) => !e.self.has(solid.id) && !e.notYet?.has(solid.id) && !SURFACE_KINDS.has(solid.kind))
         .filter((sp) => sp.hi > w + 25)
         .sort((a, b) => a.lo - b.lo);
       let top = w;
@@ -553,6 +602,7 @@ export function scanEdgeStations(scene: CodeScene, e: EdgeSpec): EdgeStation[] {
     for (const bend of returns) {
       if (bend.start ? s > bend.at : s < bend.at) continue;
       const { solid, corner } = bend;
+      if (e.notYet?.has(solid.id)) continue;
       for (const span of spansAt(scene, corner.x, corner.y, w - e.maxGapMm, w + e.requiredMm * 3, item => item.id === solid.id)) {
         if (span.lo <= w + e.maxGapMm && span.hi - w > best) {
           best = span.hi - w;

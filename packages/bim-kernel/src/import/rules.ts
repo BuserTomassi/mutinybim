@@ -55,10 +55,12 @@ import { boxFromEvidence, matchesPartBox } from "./box-evidence";
 import { DEPTH_FIELD_OPTION, OUTLINE_PROPERTY_OPTION, footingBlock, matchesExtrudedPrisms, statedOutlineBlock } from "./footing-block";
 import { LINKED_CURTAIN_WALL, LINKED_HOST, NO_HOST_IN_FILE, NO_WALL_HOLDS_IT, besideWall, openingMeshSpan, placeInWall } from "./host-from-shape";
 import { beamOutline, columnOutline, matchesCatalogueOutline, withNamedSectionChecked } from "./member-outline";
+import { shortHash } from "./short-hash";
 import { capFace } from "./fitting-kinds";
 import { holedPrism, type HoledPrism, lyingSweep, outlineArea, outlineCentre, rectangleAxis, roundPlan, seatCoordinate, seatPosition, runSweep, shortPiece, straightPieceAxis, straightSweep, verticalPrism, pieceRun, type PieceRun, type PlanAxis, layerStack } from "./shape";
 import { LYING_FRAMING, prismFromEvidence } from "./prism-evidence";
 import { joinedBoxes, solidFromPiece } from "./piece-evidence";
+import { EXACT_SLAB_OPTION, SLAB_DRAWN_OFF_MM, SLAB_FAR_FROM_ORIGIN, slabDrawnOffMm, slabMeshProblem, slabNamesMaterial } from "./slab-shape";
 import { unevenLayers } from "./uneven-layers";
 import { TURNED_APART, namedAsJoined, turnedFromEachOther, uprightWidthAxis } from "./run-lie";
 import { selfIntersects } from "../spaces/space-geometry";
@@ -1563,6 +1565,7 @@ function systemOfNeighbours(ctx: ImportRuleContext, p: ImportProduct, domain: Ru
   if (only) {
     const system = systemFor(ctx, only[1], domain);
     if (typeof system !== "string") {
+      if (system.design?.pipe?.planHeadings === "any") return "its system membership is unstated; arbitrary pipe headings need an explicit file system";
       ctx.note(`Runs the file puts in no system came in in "${system.name}", the one system of what they join; check them`);
       return system;
     }
@@ -1599,7 +1602,10 @@ function systemOfName(ctx: ImportRuleContext, name: string, near: ReadonlyMap<st
   const theirs = ctx.group(id)?.name?.trim();
   if (theirs !== name) return `${unsaid}, and what it joins is in ${theirs ? `"${theirs.slice(0, 120)}"` : "a system with no name"}`;
   const system = systemFor(ctx, product, domain);
-  if (typeof system !== "string") ctx.note(`Runs the file names "${system.name}" as the system of, without its kind, came in in the system of that name they join; check them`);
+  if (typeof system !== "string") {
+    if (system.design?.pipe?.planHeadings === "any") return "its system membership is unstated; arbitrary pipe headings need an explicit file system";
+    ctx.note(`Runs the file names "${system.name}" as the system of, without its kind, came in in the system of that name they join; check them`);
+  }
   return system;
 }
 
@@ -1619,6 +1625,10 @@ function systemFor(ctx: ImportRuleContext, p: ImportProduct, domain: RunDomain, 
     const slopes = domain === "pipe" && best.id === group.stated?.systemKind && isGravity(best.id)
       ? pipeDesignSchema.shape.slopes.safeParse(group.stated.pipeSlopeBands)
       : undefined;
+    const policy = group.stated?.pipePlanHeadings;
+    const planHeadings = domain === "pipe" && best.id === group.stated?.systemKind && !group.madeFrom && (policy === "any" || policy === null)
+      ? policy : undefined;
+    const pipeDesign = { ...(slopes?.success && slopes.data ? { slopes: slopes.data } : {}), ...(planHeadings !== undefined ? { planHeadings } : {}) };
     const record: MepSystem = {
       id: ctx.idFor(groupId),
       kind: "mep_system",
@@ -1631,7 +1641,7 @@ function systemFor(ctx: ImportRuleContext, p: ImportProduct, domain: RunDomain, 
       provenance: { ...ctx.provenance(p), ifcGlobalId: groupId },
       ...(stated ? { classId: stated.classId } : {}),
       ...(stated && Object.keys(stated.values).length > 0 ? { values: stated.values } : {}),
-      ...(slopes?.success && slopes.data ? { design: { pipe: { slopes: slopes.data } } } : {}),
+      ...(Object.keys(pipeDesign).length > 0 ? { design: { pipe: pipeDesign } } : {}),
     };
     return record;
   });
@@ -1840,8 +1850,8 @@ const runSegment: ImportRuleDef = {
       domain,
       systemId: system.id,
       levelId: level.id,
-      start: importedRunPoint(start, z, size),
-      end: importedRunPoint(end, z, size),
+      start: importedRunPoint(start, z),
+      end: importedRunPoint(end, z),
       size,
       links: {},
       branches: [],
@@ -1852,13 +1862,12 @@ const runSegment: ImportRuleDef = {
   },
 };
 
-/** A run end relative to its level. Keep short pipes' slopes when importing or extending them at a fitting. */
-export function importedRunPoint(p: ImportPoint, floor: number, size: RunSize): RunPoint {
-  const coordinate = size.shape === "pipe" ? unitPart : round;
-  return { x: coordinate(p.x), y: coordinate(p.y), z: coordinate(p.z - floor) };
+/** A run end relative to its level. Rounding to tenths of a millimetre can change a short offset's slope. */
+export function importedRunPoint(p: ImportPoint, floor: number): RunPoint {
+  return { x: unitPart(p.x), y: unitPart(p.y), z: unitPart(p.z - floor) };
 }
 
-/** How near two points the file states must be to count as one, mm (records are rounded to 0.1 mm on the way in). */
+/** How near two points the file states must be to count as one, mm. */
 const MEET_MM = 1;
 
 // The fitting shapes by their place in `FITTING_TYPES`, so this file spells none of them out.
@@ -1918,7 +1927,7 @@ function endAt(m: RunMeeting, floorMm: number): JoinedEnd | null {
   if (gap(from) > MEET_MM) return null;
   const inner = m.segment.flex ? (end === "start" ? m.segment.flex.path[0] : m.segment.flex.path.at(-1)) : undefined;
   const away = inner && m.facing ? { x: -m.facing.x, y: -m.facing.y, z: -m.facing.z } : dir3(sub3(inner ?? to, from));
-  return { product: m.product, segment: m.segment, end, at: { x: from.x, y: from.y, z: round(from.z + m.floor - floorMm) }, away };
+  return { product: m.product, segment: m.segment, end, at: importedRunPoint(from, floorMm - m.floor), away };
 }
 
 /** Half the size of a piece's section, corner to corner: how far off its centre line a point on its faces can be. */
@@ -2141,7 +2150,7 @@ function pointFitting(p: ImportProduct, ctx: ImportRuleContext, level: Level, sh
     const out = { x: -a.away.x, y: -a.away.y, z: -a.away.z };
     const joint = { ...a.at, z: a.at.z + level.elevationMm };
     const face = sweep && typeof sweep !== "string" && capFace(p, run.product, joint, out, sweep);
-    if (face) position = importedRunPoint(face, level.elevationMm, runSize);
+    if (face) position = importedRunPoint(face, level.elevationMm);
   }
   const record: RunFitting = {
     ...fittingBase(ctx, p, level, run.segment, system),
@@ -2639,6 +2648,14 @@ function piecesSeat(p: ImportProduct): { readonly seat: PartSeat; readonly size:
   return { seat, size, solids: out };
 }
 
+/** A product that is one right prism pushed along any direction (a plate square to its slope), read as one piece. Null: it isn't one. */
+function slopedSeat(p: ImportProduct): Exclude<ReturnType<typeof piecesSeat>, string> | null {
+  const { extrusions, boxEvidence } = p.geometry;
+  if (!boxEvidence) return null;
+  const found = piecesSeat({ ...p, geometry: { ...p.geometry, pieces: [{ extrusions, boxEvidence, unread: null }] } });
+  return typeof found === "string" || found.size.x < 1 || found.size.y < 1 || found.size.z < 1 ? null : found;
+}
+
 const PIECE_SLANT = "a prism that couldn't be turned into the part's frame";
 
 /** The outline's own axes for a piece pushed along `axis`, as `solidFromPiece` reads them (`PieceSolid`). */
@@ -2978,13 +2995,6 @@ function portNotes(ports: number, read: PortsRead): string[] {
   return out;
 }
 
-/** A short, stable id part from a text (FNV-1a, base 36): the same box gives the same id on every import. */
-function shortHash(text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return (h >>> 0).toString(36);
-}
-
 /** What the file gives a part type to hold: its type parameters with their values, and the instance parameters its parts have values for. */
 interface TypeParameters {
   readonly typeParams: readonly ParamDef[];
@@ -3130,17 +3140,21 @@ const part: ImportRuleDef = {
       if ((unclassed && !seat.own) || !matchesPartBox(p.geometry, centred.origin, centred.rotationDeg, size)) {
         // The file's placement can't seat it (tilted, upside down, the box turned inside it): the box's own turn, read from its shape.
         const own = evidenceSeat(p);
-        if (own === "tilted") return fail(TILTED_BOX);
-        const ownSize = own && sizeOf(own);
-        if (own && ownSize && ownSize.x >= 1 && ownSize.y >= 1 && ownSize.z >= 1 && matchesPartBox(p.geometry, own.origin, own.rotationDeg, ownSize)) {
+        // A slab no slab record holds (`slab-shape.ts`) may be one solid square to a slope: stored as that prism, pushed along its own direction.
+        const slab = ctx.options[EXACT_SLAB_OPTION] === true;
+        if (own === "tilted" && !slab) return fail(TILTED_BOX);
+        const ownSize = own && own !== "tilted" && sizeOf(own);
+        if (own && own !== "tilted" && ownSize && ownSize.x >= 1 && ownSize.y >= 1 && ownSize.z >= 1 && matchesPartBox(p.geometry, own.origin, own.rotationDeg, ownSize)) {
           seat = own;
           size = ownSize;
         } else {
           // Not a box: an upright or level prism or an upright cylinder, every face checked, is stored as itself.
           const prism = prismSeat(p);
-          if (typeof prism === "string" || !prism || prism.size.x < 1 || prism.size.y < 1 || prism.size.z < 1) {
+          const sloped = slab && (typeof prism === "string" || !prism) ? slopedSeat(p) : null;
+          if (sloped) ({ seat, size, solids } = sloped);
+          else if (typeof prism === "string" || !prism || prism.size.x < 1 || prism.size.y < 1 || prism.size.z < 1) {
             // Failing those, a free-form mesh is kept exactly, as a mesh file, before the product stays linked.
-            const meshed = meshSeat(p, ctx);
+            const meshed = (slab ? slabMeshProblem(p, ctx.meshFile !== undefined, ctx.meshChecks) : null) ?? meshSeat(p, ctx);
             if (typeof meshed === "string") return fail(meshed);
             if (!meshed) {
               if (typeof prism === "string") return fail(prism);
@@ -3219,7 +3233,7 @@ const part: ImportRuleDef = {
       rotationDeg: seat.rotationDeg,
       ...(mount ? { mount } : {}),
       mark: importedMark(ctx, p),
-      values: { ...ctx.values(p), ...instanceValues(p, type.definition.instanceParams), ...(unclassed ? materialValue(p) : {}) },
+      values: { ...ctx.values(p), ...instanceValues(p, type.definition.instanceParams), ...(unclassed && (ctx.options[EXACT_SLAB_OPTION] !== true || slabNamesMaterial(p)) ? materialValue(p) : {}) },
     };
     return { ok: true, records: [record] };
   },
@@ -3261,6 +3275,8 @@ function meshSeat(p: ImportProduct, ctx: ImportRuleContext): MeshSeat | string |
     const axis = i % 3 === 0 ? "x" : i % 3 === 1 ? "y" : "z";
     return u * x[axis] + v * y[axis] + w * z[axis];
   });
+  // A slab is kept exactly or stays linked: one whose points the drawing would move stays linked.
+  if (ctx.options[EXACT_SLAB_OPTION] === true && slabDrawnOffMm(positions) > SLAB_DRAWN_OFF_MM) return SLAB_FAR_FROM_ORIGIN;
   const indices = Array.from({ length: positions.length / 3 }, (_, i) => i);
   const checked = checkMesh(positions, indices);
   if (typeof checked === "string") return checked === MESH_SEVERAL_PIECES ? `its shape is ${checked}` : `its shape is a mesh that isn't one closed solid: ${checked}`;

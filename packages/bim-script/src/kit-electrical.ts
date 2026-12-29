@@ -1,19 +1,24 @@
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
-import { partMountState, isReadonlyArray, elementsOfKind, type ModelState, type ParamValue, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
+import { partMountState, isReadonlyArray, elementsOfKind, type ConduitType, type ModelState, type ParamValue, type PartTypeDefinition, type ViewElement, type ViewProps } from "@permitzip/bim-kernel";
+import { refuseExtraUnit } from "./length-option";
 import { measureIn, type Measure } from "@permitzip/bim-units";
 import { DEMAND_FACT_NAME, type RunResult } from "@permitzip/bim-calc";
 import { schoolLightingMinimum2020 } from "@permitzip/bim-library/bim-calc";
-import type { DemandProfileItem } from "@permitzip/bim-library";
+import { officeReceptacleMinimum2020, type DemandProfileItem } from "@permitzip/bim-library";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { editElementValues } from "./output";
 import type { PlacedPart } from "./kit-building";
 import { onWorking, onWorkingWithTouched, sliceOf } from "./working";
+import { reviewEquipmentSupply } from "./kit-equipment-supply";
+export type { EquipmentSupplyReview, EquipmentSupplySpec } from "./kit-equipment-supply";
 import { powerScenario } from "./kit-power-scenario";
 import { comparePowerVariants } from "./kit-power-variants";
+import { loadBasis } from "./kit-load-basis";
 import { documents } from "./kit-documents";
 
 export type { DeclaredPowerTransfer, DeclaredPowerVariant, PowerVariantComparisonSpec, PowerVariantComparison } from "./kit-power-variants";
 export type { PowerScenarioDevice, PowerScenarioConnection, PowerScenarioSpec, PowerScenarioReport } from "./kit-power-scenario";
+export type { LoadBasisSpec, LoadBasisConsumerInput, LoadBasisFacts, LoadBasisReport, LoadBasisRow } from "./kit-load-basis";
 
 /**
  * `electrical`: photometric & emergency egress lighting helpers for scripts.
@@ -45,6 +50,35 @@ export interface ExteriorPhotometricsSpec {
   /** Cast 3D building shadows across exterior grids (default true). */
   readonly includeBuildingShadows?: boolean;
 }
+
+/** One drawing record. All section and hub dimensions use mm, except the nominal inch trade size. */
+export type RacewayProductSpec = {
+  readonly maker: string;
+  readonly catalog: string;
+  readonly source: string;
+  readonly conduitType: Exclude<ConduitType, "ser" | "seu">;
+  readonly tradeInches: number;
+  readonly outsideDiameterMm: number;
+  readonly internalAreaMm2: number;
+} & ({
+  readonly kind: "LB" | "LL" | "LR" | "T" | "C";
+  readonly widthMm: number;
+  readonly lengthMm: number;
+  readonly depthMm: number;
+  readonly hubs: readonly {
+    readonly face: "top" | "bottom" | "left" | "right" | "back";
+    readonly offsetMm: readonly [number, number];
+    readonly projectionMm: number;
+    readonly diameterMm: number;
+  }[];
+  readonly pullPointSource?: string;
+} | {
+  readonly kind: "sweep";
+  readonly angleDeg: number;
+  readonly radiusMm: number;
+  readonly inletStraightMm: number;
+  readonly outletStraightMm: number;
+});
 
 export interface LuminaireSourceEvidenceSpec {
   /** Exact placed native lighting fixture IDs, at most eight. */
@@ -224,6 +258,10 @@ function designatedExitDoors(ctx: ScriptContext): string[] {
 export interface PhotometricOverlaySpec {
   readonly mode: PhotometricOverlayMode;
   readonly showContours?: boolean;
+  /** Show a filled footcandle heatmap and color key on normal lighting plans (default false). */
+  readonly showHeatmap?: boolean;
+  /** Limit normal lighting to these space or room IDs on the view level. */
+  readonly spaceIds?: readonly string[];
   readonly showGridValues?: boolean;
   readonly showFailingHighlights?: boolean;
   readonly gridSpacing?: Measure | number;
@@ -270,15 +308,18 @@ export interface InsertDisconnectResult {
 
 function asFt(value: Measure | number | undefined): number | undefined {
   if (value === undefined) return undefined;
+  refuseExtraUnit(value, "The length");
   return typeof value === "number" ? value : measureIn(value, "ft");
 }
 
 function asIn(value: Measure | number | undefined): number | undefined {
   if (value === undefined) return undefined;
+  refuseExtraUnit(value, "The length");
   return typeof value === "number" ? value : measureIn(value, "in");
 }
 
 function asMm(value: Measure | number): number {
+  refuseExtraUnit(value, "The length");
   return typeof value === "number" ? value : measureIn(value, "mm");
 }
 
@@ -337,6 +378,20 @@ export interface NodeDemandProfileSpec {
   readonly facts?: Readonly<Record<string, number>> | null;
 }
 
+/** Check one rectangular section. Include non-current-carrying conductors in the inventory. */
+export interface WirewayFillSpec {
+  readonly necEdition?: "2020" | "2023";
+  readonly enclosure: "metal_wireway" | "sheet_metal_auxiliary_gutter";
+  readonly clearHeight: Measure;
+  readonly clearDepth: Measure;
+  readonly conductors: readonly { readonly size: string; readonly insulation: "THHN" | "XHHW-2"; readonly count: number }[];
+  readonly currentCarrying: number;
+  /** Occupied area beyond the conductors at this section. Give zero for no splices or taps. */
+  readonly additionalSpliceArea: Measure;
+  /** Optional tighter conductor fill target in percent, at most 20. */
+  readonly targetPct?: number;
+}
+
 /** What is in one outlet, device or junction box, for `electrical.boxFill`. Give 0 or an empty list for a part that isn't there. */
 export interface BoxFillSpec {
   readonly box?: string;
@@ -355,6 +410,11 @@ export interface BoxFillSpec {
   /** Left out, the project's recorded electrical code decides. */
   readonly necEdition?: "2020" | "2023";
 }
+
+const WIREWAY_OPTIONS = knownOptionKeys<WirewayFillSpec>({
+  necEdition: true, enclosure: true, clearHeight: true, clearDepth: true, conductors: true, currentCarrying: true, additionalSpliceArea: true, targetPct: true,
+});
+const WIREWAY_WIRE_KEYS = knownOptionKeys<WirewayFillSpec["conductors"][number]>({ size: true, count: true, insulation: true });
 
 const BOX_FILL_OPTIONS = knownOptionKeys<BoxFillSpec>({
   box: true, boxVolume: true, volumeSource: true, conductors: true, devices: true,
@@ -428,6 +488,40 @@ function scenarioInput(spec: readonly LoadScenarioSpec[]): readonly Record<strin
   });
 }
 
+/** Chapter 9 fill is separate from the current-carrying screen. Neither verifies final ampacity. */
+export type ConduitReview = {
+  readonly segmentId: string;
+  readonly linkIds: readonly string[];
+  readonly edition: string | null;
+} & ({
+  readonly status: "unverified";
+  readonly reason: string;
+  readonly adjustment: { readonly status: "unverified"; readonly reason: string };
+} | {
+  readonly status: "within_limit" | "over_limit";
+  readonly conductors: number;
+  readonly areaIn2: number;
+  readonly allowedIn2: number;
+  readonly usedPct: number;
+  readonly adjustment: {
+    readonly cite: { readonly text: string };
+    readonly assumptions: string;
+    readonly review: string;
+  } & ({
+    readonly status: "screen";
+    readonly currentCarrying: number;
+    readonly factor: number;
+  } | {
+    readonly status: "neutral_review";
+    readonly reason: string;
+    readonly currentCarrying: null;
+    readonly factor: null;
+    readonly unresolvedNeutralLinkIds: readonly string[];
+    readonly minimumCount: { readonly currentCarrying: number; readonly factor: number };
+    readonly maximumCount: { readonly currentCarrying: number; readonly factor: number };
+  });
+});
+
 export interface BranchWireResult {
   readonly edition: string;
   readonly minimum: string;
@@ -435,9 +529,25 @@ export interface BranchWireResult {
   readonly conductors: { readonly sets: number; readonly phaseSize: string; readonly material: "cu" | "al"; readonly neutralSize?: string; readonly groundSize: string };
 }
 
+const RACEWAY_BASE = {
+  maker: true, catalog: true, source: true, conduitType: true, tradeInches: true,
+  outsideDiameterMm: true, internalAreaMm2: true, kind: true,
+} as const satisfies Record<keyof RacewayProductSpec, true>;
+const SWEEP_OPTIONS = knownOptionKeys<Extract<RacewayProductSpec, { kind: "sweep" }>>({
+  ...RACEWAY_BASE, angleDeg: true, radiusMm: true, inletStraightMm: true, outletStraightMm: true,
+});
+const BODY_OPTIONS = knownOptionKeys<Exclude<RacewayProductSpec, { kind: "sweep" }>>({
+  ...RACEWAY_BASE, widthMm: true, lengthMm: true, depthMm: true, hubs: true, pullPointSource: true,
+});
+
 const BRANCH_WIRE_OPTIONS = knownOptionKeys<Parameters<typeof electrical.setBranchWire>[1]>({ linkId: true, phaseSize: true, necEdition: true });
 
 export const electrical = {
+  /** Compile one documented conduit body or sweep. Saving and placing it are separate edits. */
+  racewayProduct(ctx: ScriptContext, spec: RacewayProductSpec): PartTypeDefinition {
+    assertKnownOptions(spec, spec.kind === "sweep" ? SWEEP_OPTIONS : BODY_OPTIONS, "electrical.racewayProduct");
+    return ctx.read<PartTypeDefinition>("electrical.raceway_product", spec);
+  },
   /** Override a single-set branch for voltage drop, keeping its breaker and material. */
   setBranchWire(ctx: ScriptContext, spec: { linkId: string; phaseSize: string; necEdition?: "2020" | "2023" }): BranchWireResult {
     assertKnownOptions(spec, BRANCH_WIRE_OPTIONS, "electrical.setBranchWire");
@@ -445,6 +555,28 @@ export const electrical = {
     const { linkId, ...result } = ctx.read<BranchWireResult & { linkId: string }>("electrical.branch_wire", spec);
     ctx.edit({ type: "edit_service_link", linkId, electrical: { conductors: result.conductors } });
     return result;
+  },
+
+  /** Read the modeled span and its assigned circuit inventory together. */
+  conduitReview(ctx: ScriptContext, segmentId: string): ConduitReview {
+    return ctx.read<ConduitReview>("electrical.conduit_fill", { segmentId });
+  },
+
+  /** Screen one metal wireway or sheet metal auxiliary gutter section from a declared inventory. */
+  wirewayFill(ctx: ScriptContext, spec: WirewayFillSpec): RunResult {
+    assertKnownOptions(spec, WIREWAY_OPTIONS, "electrical.wirewayFill");
+    for (const row of spec.conductors ?? []) assertKnownOptions(row, WIREWAY_WIRE_KEYS, "electrical.wirewayFill.conductors");
+    if (spec.clearHeight?.kind !== "length" || spec.clearDepth?.kind !== "length") throw new ScriptRunError("Give clearHeight and clearDepth as lengths inside the enclosure.");
+    if (spec.additionalSpliceArea?.kind !== "area") throw new ScriptRunError('Give additionalSpliceArea as an area, such as units.of("area", 0, "in2") for no splices or taps.');
+    return ctx.calc({
+      calc: "nec.wireway_fill",
+      ...(spec.necEdition !== undefined ? { necEdition: spec.necEdition } : {}),
+      inputs: {
+        enclosure: spec.enclosure, clear_height_in: measureIn(spec.clearHeight, "in"), clear_depth_in: measureIn(spec.clearDepth, "in"),
+        conductors: spec.conductors, current_carrying: spec.currentCarrying,
+        additional_splice_area_in2: measureIn(spec.additionalSpliceArea, "in2"), target_pct: spec.targetPct,
+      },
+    });
   },
 
   /** Checks one box's volume against what NEC 314.16(B) asks for its contents (`nec.box_fill`). Reads nothing from the model and edits nothing. */
@@ -474,8 +606,11 @@ export const electrical = {
     });
   },
   schoolLightingMinimum2020,
+  officeReceptacleMinimum2020,
   powerScenario,
+  reviewEquipmentSupply,
   comparePowerVariants,
+  loadBasis,
   /** Review the selected saved fixture distributions and aiming, without exporting any IES text. */
   luminaireSourceEvidence<T = unknown>(ctx: ScriptContext, spec: LuminaireSourceEvidenceSpec): T | { readonly refused: string } {
     const slice = sliceOf(ctx);
@@ -840,6 +975,8 @@ export const electrical = {
     const workplaneHeightIn = asIn(spec.workplaneHeight);
     const photometrics: Record<string, unknown> = {
       photometricsMode: spec.mode,
+      ...(spec.showHeatmap !== undefined ? { showHeatmap: spec.showHeatmap } : {}),
+      ...(spec.spaceIds !== undefined ? { spaceIds: [...spec.spaceIds] } : {}),
       ...(spec.showContours !== undefined ? { showContours: spec.showContours } : {}),
       ...(spec.showGridValues !== undefined ? { showGridValues: spec.showGridValues } : {}),
       ...(spec.showFailingHighlights !== undefined ? { showFailingHighlights: spec.showFailingHighlights } : {}),

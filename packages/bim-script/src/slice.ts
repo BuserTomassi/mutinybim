@@ -1,3 +1,4 @@
+import { organizationLocksForWrite, organizationOf } from "@permitzip/bim-kernel";
 import { isUntouchedModelFoundationType } from "@permitzip/bim-pack-structural";
 import { asStair, STAIR_KIND } from "@permitzip/bim-pack-architecture";
 import { scriptAddOnsSchema } from "./script-add-ons";
@@ -25,7 +26,9 @@ import {
   hasKeptSets,
   hostedOpenings,
   sharedKeptSetIds,
+  floorPlanRemoved,
   isLiveElement,
+  modelLevels,
   parseContentDigest,
   LINT_SETTINGS_FIRM_ID,
   LINT_SETTINGS_PROJECT_ID,
@@ -156,6 +159,8 @@ export interface ModelSlice {
   /** The person's selection when the run started (`reads.ids: "selection"`). */
   readonly selection: readonly string[];
   readonly elements: Readonly<Record<string, BimElement>>;
+  /** Lock status of disclosed records only. Never copy a private group or its name. */
+  readonly scheduleLockedIds?: readonly string[];
   /** Connections with both ends in the slice. */
   readonly connections: readonly Connection[];
   readonly settings: ModelSettings;
@@ -194,6 +199,8 @@ export interface ModelSlice {
   readonly calcs?: readonly string[];
   /** Every element and connection of this snapshot was sent. Older slices omit this proof. */
   readonly complete?: true;
+  /** Levels whose floor plan (`documents.floorPlans`, or the import's) someone deleted. Deleted records don't travel, so a whole read names them. */
+  readonly removedFloorPlans?: readonly string[];
   /** The host exporter's project for generated product identities. Absent for a standalone run. */
   readonly exportProjectId?: string;
   /** The runner cannot fit the model's complete solid geometry in its input. */
@@ -564,10 +571,12 @@ export const modelSliceSchema = z.object({
     .optional(),
   calcs: z.array(z.string().min(1).max(120)).max(50).optional(),
   complete: z.literal(true).optional(),
+  removedFloorPlans: z.array(z.string().min(1).max(200)).optional(),
   exportProjectId: z.string().min(1).optional(),
   exportMeshLimit: z.literal(true).optional(),
   exportUnavailableSurfaces: z.array(z.string().refine((digest) => !!parseContentDigest(digest))).optional(),
   areaOnly: z.literal(true).optional(),
+  scheduleLockedIds: z.array(z.string()).optional(),
   arrivalReads: z.object({ missingSlabs: z.array(z.string()), stories: z.boolean() }).optional(),
   includePrivateNotes: z.boolean().optional(),
   audienceWithheld: z.object({
@@ -1132,13 +1141,23 @@ function sliceNow(
     }
   }
   const connections = whole ? [...model.connections] : model.connections.filter((c) => elements[c.a.elementId] !== undefined && elements[c.b.elementId] !== undefined);
+  const removedFloorPlans = whole ? modelLevels(model).filter((level) => floorPlanRemoved(model, level)).map((level) => level.id) : [];
   const partLibrary: Record<string, PartTypeDefinition> = {};
   for (const [typeId, definition] of Object.entries(library)) {
     if (model.elements[typeId] || !reads.partTypes?.some((p) => globMatch(p, typeId))) continue;
     if (Object.keys(partLibrary).length >= MAX_SLICE_LIBRARY_PARTS) break;
     partLibrary[typeId] = definition;
   }
+  // Partial reads may lack the organization records that hold the rows.
+  let scheduleLockedIds: string[] = [];
+  if (!whole && (reads.kinds?.includes("view") || ids.size > 0)) {
+    const org = organizationOf(model);
+    if (org.lockedElementIds.size || org.lockedCategories.size || org.groups.some((g) => g.entry.locked)) {
+      scheduleLockedIds = organizationLocksForWrite(model.elements, Object.values(elements).map((el) => el.id)).map((lock) => lock.elementId);
+    }
+  }
   return {
+    ...(scheduleLockedIds.length ? { scheduleLockedIds } : {}),
     format: SLICE_FORMAT,
     version: 1,
     modelId: model.modelId,
@@ -1157,6 +1176,7 @@ function sliceNow(
     ...(Object.keys(partLibrary).length > 0 ? { partLibrary } : {}),
     ...(calcs.length > 0 ? { calcs: calcs.map((c) => c.id) } : {}),
     ...(Object.keys(elements).length === modelElementCount && connections.length === model.connections.length ? { complete: true } : {}),
+    ...(removedFloorPlans.length > 0 ? { removedFloorPlans } : {}),
     ...(options.areaOnly ? { areaOnly: true as const } : {}),
     ...(includePrivateNotes ? { includePrivateNotes: true } : {}),
     ...(sliceWithheld ? { audienceWithheld: sliceWithheld } : {}),

@@ -1,11 +1,15 @@
 import {
+  IFC_IMPORT_RECORD_LABEL,
   IMPORT_CHUNK_SIZE,
   IMPORT_RETRIES,
   canStoreDiscipline,
+  canonicalJson,
   checkImportFields,
+  classificationWritable,
   importObjectCheckRows,
   isObjectCheckProbe,
   disciplineLabel,
+  ifcImportRecord,
   ambiguousImportSourceIds,
   importChunks,
   importSummary,
@@ -25,7 +29,7 @@ import {
   type IfcImportReport,
   type ImportObjectEvidenceRow,
   type ImportSetAside,
-  type ImportSource,
+  type ReadImportSource,
   type MeshFileStore,
   type ModelState,
   type PlanImportOptions,
@@ -33,7 +37,9 @@ import {
 import { z } from "zod";
 import type { Sequencer } from "../sequencer";
 import { InMemoryBranchHost } from "./in-memory";
+import { StaleLeaseError } from "../store";
 import { thisServerReads } from "../upgrade-policy";
+import { landFloorPlans, withFloorPlans } from "./import-floor-plans";
 
 /**
  * Land a linked model's import on a new branch of Main (round 9 I9). The
@@ -48,30 +54,38 @@ import { thisServerReads } from "../upgrade-policy";
  * model, with the reason in the report, as does what can't land without
  * one, and a join to one of them is taken off the record that stays. What
  * the branch still refuses after the last round is set aside too; Cancel
- * between chunks closes the half-made branch, and Main never changes.
+ * between chunks closes the half-made branch, and Main never changes. One more
+ * revision adds the import's own record (`ifc_import`), and a last one the
+ * floor plans, when they are asked for; failing at either doesn't fail the
+ * import.
  */
 
 export interface ImportLandDeps {
   createBranch(input: { readonly name: string; readonly baseRevision: number; readonly createdBy: string }): Promise<BranchRef>;
   closeBranch(modelId: string): Promise<void>;
-  openBranch(modelId: string): Promise<Pick<Sequencer, "head" | "submit"> & Partial<Pick<Sequencer, "upgradePolicy">>>;
+  openBranch(modelId: string): Promise<Pick<Sequencer, "head" | "submit"> & Partial<Pick<Sequencer, "upgradePolicy" | "durableRevision">>>;
   /**
    * Where this host keeps the model's mesh files (`MeshFileStore`). With one, a product whose shape is a free-form mesh
    * may convert: every file the plan names is stored before any record lands. Without one, it stays linked.
    */
   readonly meshFiles?: Pick<MeshFileStore, "put">;
+  /** Nothing is kept (`previewImport`), so an import without a record isn't worth a line in the log. */
+  readonly preview?: true;
 }
 
 export type ReviewedPipeGroups = Pick<PlanImportOptions, "reviewedPipeSlopeGroups" | "reviewedPipeSizeGroups" | "chosenPipeMaterialGroups">;
 
 export interface ImportLandInput extends ReviewedPipeGroups {
   readonly main: ModelState;
-  readonly source: ImportSource;
+  /** What the reader made of the file, and which file that was (`file`): without it, the import leaves no record. */
+  readonly source: ReadImportSource;
   readonly referenceId: string;
   readonly sourceKey: string;
   readonly branchName: string;
   readonly actor: Actor;
   readonly chunkSize?: number;
+  /** Make a floor plan for each floor something landed on, as the branch's last revision. */
+  readonly floorPlans?: boolean;
   readonly isCancelled?: () => boolean | Promise<boolean>;
   readonly onProgress?: (p: { readonly landed: number; readonly total: number; readonly branch: BranchRef | null }) => void;
 }
@@ -157,9 +171,12 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
   // The new branch has its own peers. Only replan if their storage gate would reject parts,
   // before a chunk can commit a shared type on its own and leave the report claiming success.
   const reads = sequencer.upgradePolicy?.();
+  const blockedPartDisciplines = new Map<string, string>();
   if (reads) {
+    // Classification codes (#2145): a peer that doesn't store them yet would lose them, so the report says why they are left out.
+    const codesBlocked = (plan.report.classification?.stored ?? 0) > 0 && !withUpgradePolicy(reads, classificationWritable, thisServerReads)
+      ? `the server can't store classification codes yet. Try again once it is updated` : undefined;
     const checked = new Set<string>();
-    const blockedPartDisciplines = new Map<string, string>();
     for (const record of plan.records) {
       if (record.kind !== "part") continue;
       const id = record.partition?.discipline;
@@ -169,8 +186,8 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
         blockedPartDisciplines.set(id, `the server cannot save parts under ${disciplineLabel(id)} yet. Try again once the server is updated`);
       }
     }
-    if (blockedPartDisciplines.size) {
-      plan = planIfcImport(input.source, { ...options, blockedPartDisciplines });
+    if (blockedPartDisciplines.size || codesBlocked) {
+      plan = planIfcImport(input.source, { ...options, ...(blockedPartDisciplines.size ? { blockedPartDisciplines } : {}), ...(codesBlocked ? { classificationBlocked: codesBlocked } : {}) });
       if (plan.report.converted === 0 || plan.records.length === 0) {
         await closeQuietly(deps, branch.modelId);
         return { status: "nothing", report: withObjectEvidence(plan, plan.report, [], false) };
@@ -248,6 +265,7 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
     }
     input.onProgress?.({ landed, total: plan.records.length, branch });
   }
+  if (landedRevision !== undefined) landedRevision = await recordImport(sequencer, input, { plan, session, landedRevision, blocked: blockedPartDisciplines.keys(), meshFiles: !!deps.meshFiles, preview: !!deps.preview });
   const report = withDropped(plan, dropped, lostLinks, needing);
   let branchHead: ModelState | undefined;
   if (landed > 0 && (plan.fieldProbes || input.source.duplicateSourceIds)) {
@@ -259,16 +277,80 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
       console.warn("[bim-sync/import-land] couldn't read the finished branch for field checks", { modelId: branch.modelId, error });
     }
   }
+  // Last of all: the import's record and the field check need the branch as its records left it.
+  let told = report;
+  if (!deps.preview && input.floorPlans && landedRevision !== undefined) {
+    const plans = await landFloorPlans(sequencer, { source: input.source, plan, gone: goneIds(dropped, lostLinks, needing), actor: input.actor, session, landedRevision });
+    told = withFloorPlans(report, plans);
+    revisions += plans.revisions;
+    landedRevision = plans.landedRevision;
+  }
   // A stop can arrive while the final submission or the field check is in flight.
   if (await input.isCancelled?.()) {
     await closeQuietly(deps, branch.modelId);
-    return { status: "cancelled", report, landed };
+    return { status: "cancelled", report: told, landed };
   }
   const branchElements = branchHead?.elements;
   const ambiguous = branchElements ? ambiguousImportSourceIds(branchElements, input.source.id, input.source.duplicateSourceIds) : new Set<string>();
   const landing = branchElements && landedRevision !== undefined && input.source.duplicateSourceIds
     ? { modelId: branch.modelId, revision: landedRevision, ambiguous } : undefined;
-  return { status: "done", branch, report: withObjectEvidence(plan, report, [dropped, lostLinks, needing], true, branchHead, landing), revisions, landed };
+  return { status: "done", branch, report: withObjectEvidence(plan, told, [dropped, lostLinks, needing], true, branchHead, landing), revisions, landed };
+}
+
+/**
+ * Adds the import's record as the branch's next revision and answers the branch's revision: that one, or the one
+ * before when it couldn't be written. The import has succeeded by now, so nothing here may fail it.
+ */
+async function recordImport(sequencer: Pick<Sequencer, "head" | "submit"> & Partial<Pick<Sequencer, "durableRevision">>, input: ImportLandInput,
+  done: { readonly plan: IfcImportPlan; readonly session: string; readonly landedRevision: number; readonly blocked: Iterable<string>; readonly meshFiles: boolean; readonly preview: boolean }): Promise<number> {
+  const { landedRevision, session } = done;
+  let sent: BimElement | null = null;
+  try {
+    const landed = await sequencer.head();
+    // Someone is at work on the branch already: what it holds is no longer what the import made.
+    if (landed.revision !== landedRevision) return landedRevision;
+    const record = ifcImportRecord({
+      main: input.main, landed, source: input.source, referenceId: input.referenceId, sourceKey: input.sourceKey, planned: done.plan.records,
+      meshFiles: done.meshFiles, blockedPartDisciplines: done.blocked,
+      ...(input.reviewedPipeSlopeGroups ? { reviewedPipeSlopeGroups: input.reviewedPipeSlopeGroups } : {}),
+      ...(input.reviewedPipeSizeGroups ? { reviewedPipeSizeGroups: input.reviewedPipeSizeGroups } : {}),
+      ...(input.chosenPipeMaterialGroups ? { chosenPipeMaterialGroups: input.chosenPipeMaterialGroups } : {}),
+    });
+    if (!record && input.source.file && !done.preview) console.warn("[bim-sync/import-land] the import leaves no record: it would be too big, or its file can't be told; the import itself is done", { modelId: landed.modelId });
+    // A record the model has already can't show below that this write went in.
+    if (!record || landed.elements[record.id]) return landedRevision;
+    sent = record;
+    const outcome = await sequencer.submit(
+      {
+        idempotencyKey: `${session}-record`, baseRevision: landed.revision, actor: input.actor, clientSessionId: session,
+        command: { type: "import_elements", sourceId: input.source.id.slice(0, 200), label: IFC_IMPORT_RECORD_LABEL, chunk: 1, of: 1 },
+      },
+      { writerReads: thisServerReads, importLanding: { records: [record] } },
+    );
+    if (outcome.status === "committed") return outcome.revision === landedRevision + 1 ? outcome.revision : landedRevision;
+    console.warn("[bim-sync/import-land] the import's record was refused; the import itself is done", { modelId: landed.modelId, error: outcome.error });
+  } catch (error) {
+    // The answer can be lost after the write went in. A sequencer that must stop can't say so: it may still show the
+    // record after saving it failed.
+    if (sent && !(error instanceof StaleLeaseError) && (await wroteRecord(sequencer, sent, landedRevision))) return landedRevision + 1;
+    console.warn("[bim-sync/import-land] couldn't write the import's record; the import itself is done", { error });
+  }
+  return landedRevision;
+}
+
+/** Whether the branch's next revision is saved, and is the one that added `record`, just as it was sent. */
+async function wroteRecord(sequencer: Pick<Sequencer, "head"> & Partial<Pick<Sequencer, "durableRevision">>, record: BimElement, landedRevision: number): Promise<boolean> {
+  try {
+    const head = await sequencer.head();
+    const stored = head.elements[record.id];
+    const said = (el: BimElement) => canonicalJson({ ...el, version: 0, authoredRev: {} });
+    // Edits show before they are saved. A host that can't say what is saved hasn't said this is.
+    const saved = sequencer.durableRevision?.(head.revision) ?? landedRevision;
+    return head.revision === landedRevision + 1 && saved >= head.revision && stored !== undefined && said(stored) === said(record);
+  } catch {
+    // The first error is the one to report.
+    return false;
+  }
 }
 
 export type ImportPreview =
@@ -283,7 +365,7 @@ export type ImportPreview =
  * branch, and there is none. `meshFiles`: whether the host keeps mesh files
  * (`ImportLandDeps.meshFiles`).
  */
-export async function previewImport(input: Omit<ImportLandInput, "branchName" | "onProgress"> & { readonly meshFiles: boolean }): Promise<ImportPreview> {
+export async function previewImport(input: Omit<ImportLandInput, "branchName" | "onProgress" | "floorPlans"> & { readonly meshFiles: boolean }): Promise<ImportPreview> {
   const { meshFiles, ...landing } = input;
   const scratch = await InMemoryBranchHost.start(input.main);
   const result = await landImportOnBranch({
@@ -295,6 +377,7 @@ export async function previewImport(input: Omit<ImportLandInput, "branchName" | 
       return served.sequencer;
     },
     ...(meshFiles ? { meshFiles: { put: async () => undefined } } : {}),
+    preview: true,
   }, { ...landing, branchName: "Preview" });
   if (result.status === "cancelled") return { status: "cancelled" };
   const { objectEvidence: _receipt, ...report } = result.report;

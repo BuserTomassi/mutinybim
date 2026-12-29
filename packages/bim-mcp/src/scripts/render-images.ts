@@ -23,7 +23,7 @@ import {
   type ViewElement,
   type ViewFrame,
 } from "@permitzip/bim-kernel";
-import type { ScriptRenderRequest } from "@permitzip/bim-script";
+import { RENDER_DPI_LIMIT, type ScriptRenderRequest } from "@permitzip/bim-script";
 import type { ScriptRenderedImage } from "../host";
 
 const MM_PER_IN = 25.4;
@@ -327,6 +327,22 @@ export async function loadResvg(): Promise<ResvgModule | null> {
   return resvgLoader;
 }
 
+/** Which setting decided a picture's size. */
+export type RenderSizedBy = NonNullable<ScriptRenderedImage["sizedBy"]>;
+
+/**
+ * The resolution to draw at. `dpi` is a size on paper and `maxPx` a ceiling that only lowers it.
+ * `longEdgePx` works the dpi out from the longest side instead, held to the dpi limit and to `maxPx` when given.
+ */
+export function renderDpi(longestIn: number, req: Pick<ScriptRenderRequest, "dpi" | "maxPx" | "longEdgePx">): { readonly dpi: number; readonly sizedBy: RenderSizedBy } {
+  const target = req.longEdgePx;
+  const asked = target === undefined ? (req.dpi ?? DEFAULT_DPI) : Math.min(RENDER_DPI_LIMIT, target / longestIn);
+  const ceiling = (req.maxPx ?? (target === undefined ? DEFAULT_MAX_PX : target)) / longestIn;
+  if (ceiling < asked) return { dpi: ceiling, sizedBy: "max_px" };
+  if (target === undefined) return { dpi: asked, sizedBy: "dpi" };
+  return { dpi: asked, sizedBy: target / longestIn > RENDER_DPI_LIMIT ? "dpi_limit" : "long_edge_px" };
+}
+
 async function rasterizeScene(
   scene: SheetScene,
   req: ScriptRenderRequest,
@@ -334,7 +350,7 @@ async function rasterizeScene(
   fontFiles: readonly string[],
   fontDirs: readonly string[],
   asked: PaperBox | undefined = req.regionMm,
-): Promise<{ png: Buffer; widthPx: number; heightPx: number; dpi: number; region: PaperBox }> {
+): Promise<{ png: Buffer; widthPx: number; heightPx: number; dpi: number; sizedBy: RenderSizedBy; region: PaperBox }> {
   const resvgMod = await loadResvg();
   if (!resvgMod) {
     throw new Error(
@@ -345,15 +361,15 @@ async function rasterizeScene(
   const region = asked ? clampBox(includeRenderedLabels(scene, req, asked), scene.paper) : full;
   const wMm = Math.max(1, region.max.x - region.min.x);
   const hMm = Math.max(1, region.max.y - region.min.y);
-  const askedDpi = req.dpi ?? DEFAULT_DPI;
-  const maxPx = req.maxPx ?? DEFAULT_MAX_PX;
-  const rawW = (wMm / MM_PER_IN) * askedDpi;
-  const rawH = (hMm / MM_PER_IN) * askedDpi;
-  const scale = Math.min(1, maxPx / Math.max(rawW, rawH));
-  const widthPx = Math.max(1, Math.round(rawW * scale));
+  const { dpi, sizedBy } = renderDpi(Math.max(wMm, hMm) / MM_PER_IN, req);
+  const widthPx = Math.max(1, Math.round((wMm / MM_PER_IN) * dpi));
+  // An integer short side can overshoot the longest-side ceiling by many
+  // pixels. Fit portrait targets and capped pictures by their long axis.
+  const cap = req.maxPx ?? DEFAULT_MAX_PX;
+  const byHeight = hMm > wMm && (req.longEdgePx !== undefined || sizedBy === "max_px" || Math.round(widthPx * hMm / wMm) > cap);
   const svg = cropSvg(sceneToSvg(scene, { monochrome: req.monochromeSheet ?? false }), region, highlights);
   const resvg = new resvgMod.Resvg(svg, {
-    fitTo: { mode: "width", value: widthPx },
+    fitTo: byHeight ? { mode: "height", value: Math.max(1, Math.round((hMm / MM_PER_IN) * dpi)) } : { mode: "width", value: widthPx },
     background: "#ffffff",
     font: {
       ...(fontFiles.length > 0 ? { fontFiles: [...fontFiles] } : {}),
@@ -370,7 +386,8 @@ async function rasterizeScene(
     png: Buffer.from(rendered.asPng()),
     widthPx: rendered.width,
     heightPx: rendered.height,
-    dpi: Math.round(askedDpi * scale),
+    dpi: Math.round(dpi),
+    sizedBy,
     region,
   };
 }
@@ -474,6 +491,7 @@ export async function renderScriptRequests(
         widthPx: rendered.widthPx,
         heightPx: rendered.heightPx,
         dpi: rendered.dpi,
+        sizedBy: rendered.sizedBy,
         regionMm: rendered.region,
         png: rendered.png,
       });
@@ -492,6 +510,7 @@ export async function renderScriptRequests(
         widthPx: rendered.widthPx,
         heightPx: rendered.heightPx,
         dpi: rendered.dpi,
+        sizedBy: rendered.sizedBy,
         regionMm: rendered.region,
         png: rendered.png,
       });

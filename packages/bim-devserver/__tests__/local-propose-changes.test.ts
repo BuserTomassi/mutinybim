@@ -221,6 +221,27 @@ describe('Propose changes in the local demo', () => {
     }
   });
 
+  it('makes the floor plans the person asked for on the branch, and none unless asked', async () => {
+    const s = await serve(dir, inProcessReader);
+    try {
+      const { referenceId } = await link(s);
+      for (const [name, floorPlans] of [['With plans', true], ['Without', undefined], ['Unticked', false]] as const) {
+        const { agreement } = proposeStateSchema.parse((await state(s, referenceId)).body);
+        const { runId } = proposeStartedSchema.parse((await start(s, referenceId, { agreementVersion: agreement.version, name, floorPlans })).body);
+        const done = await finished(s, referenceId, runId);
+        const branch = (await s.host.registry.list(projectId)).find((b) => b.branchId === done.branchId);
+        const head = await (await s.host.open(branch!.modelId))!.store.head();
+        const plans = elementValues(head.elements).flatMap((e) => (e.kind === 'view' ? [e.name] : []));
+        expect(plans.length > 0).toBe(floorPlans === true);
+        expect(done.report?.floorPlans?.slice().sort()).toEqual(floorPlans ? plans.sort() : undefined);
+      }
+      const { agreement } = proposeStateSchema.parse((await state(s, referenceId)).body);
+      expect((await start(s, referenceId, { agreementVersion: agreement.version, name: 'Bad', floorPlans: 'yes' })).status).toBe(400);
+    } finally {
+      await s.close();
+    }
+  });
+
   it('retries only the selected pipe group from this person’s report and unchanged placement', async () => {
     const t = startIfc();
     const pipes = [12.7, 19.05].map((diameter, i) => {
@@ -614,7 +635,14 @@ describe('Propose changes in the local demo', () => {
     await writeFile(ifcPath, IFC);
     const read = { sourceId: 'v1', label: 'Shell', disciplines: ['architecture'], collectObjectEvidence: true };
     const source = await childProcessReader({ ifcPath, expectedSha256: sha256(IFC), read }).result;
-    expect(source).toEqual(readIfcSource(IFC.toString('utf8'), read));
+    // Which file it was, by the digest of the very bytes it read.
+    expect(source).toEqual({ ...readIfcSource(IFC.toString('utf8'), read), file: { digest: `sha384:${createHash('sha384').update(IFC).digest('hex')}`, schema: 'IFC4' } });
+    // A byte that isn't UTF-8 changes the text, not which file it was.
+    const start = 'ISO-10303-21;'.length;
+    const odd = Buffer.concat([IFC.subarray(0, start), Buffer.from('/* \u00e4 */', 'latin1'), IFC.subarray(start)]);
+    await writeFile(path.join(dir, 'latin.ifc'), odd);
+    const other = await childProcessReader({ ifcPath: path.join(dir, 'latin.ifc'), expectedSha256: sha256(odd), read }).result;
+    expect(other).toMatchObject({ file: { digest: `sha384:${createHash('sha384').update(odd).digest('hex')}` } });
     await writeFile(path.join(dir, 'broken.ifc'), 'not an ifc file');
     await expect(childProcessReader({ ifcPath: path.join(dir, 'broken.ifc'), expectedSha256: sha256('not an ifc file'), read }).result).rejects.toThrow(/couldn't be read as an IFC model/);
     await writeFile(path.join(dir, 'empty.ifc'), '');

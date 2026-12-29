@@ -50,7 +50,7 @@
  *
  * Pure: it builds scenes and reads the model, and changes nothing.
  */
-import { withDrawingCapitals } from "../annotation/drawing-caps";
+import { drawingCaps, withDrawingCapitals } from "../annotation/drawing-caps";
 import { organizationOf } from "../organization/model";
 import { drawTag, tagHasLeader } from "../annotation/annotations";
 import { sheetDrawingBounds, sidePast, type SheetSide } from "../layout/sheet-layout";
@@ -59,7 +59,7 @@ import type { Rect } from "../crop";
 import { printedNoteInk, printedSheetItems, type PrintedSheetItem } from "./printed-items";
 import { elementLook, hiddenById } from "../categories/element";
 import { documentIndex } from "../commands/views";
-import { resolveViewElement, type Viewport } from "../documents";
+import { resolveViewElement, type DrawingItem, type Viewport } from "../documents";
 import { fineLengthText, unitSystemOf } from "../display-units";
 import { convexIntersection, signedPolygonArea } from "../placement/area-pieces";
 import { viewModelLevel } from "../levels";
@@ -72,9 +72,11 @@ import { spacesOnLevel } from "../spaces/space-index";
 import type { BimElement, ModelState, Vec2, ViewElement } from "../types";
 import { clipSegmentToPolygon, pointInPolygon } from "./polygon-clip";
 import { OutlineGrid } from "../outline-grid";
-import { modelFills, proofViewports, ProofViewports, viewportTextAt, withoutHiddenLines, type ProofViewport } from "./proof-viewports";
+import { modelFills, proofViewports, ProofViewports, tableCellLinesAt, viewportTextAt, withoutHiddenLines, type ProofViewport } from "./proof-viewports";
 import { sheetPaintOrder, type Primitive, type SheetScene } from "./sheet";
 import { estimatedTextBox } from "./printed-text";
+import { draftingItemShown } from "../view-categories";
+import { calloutHead, HEAD_RADIUS_MM } from "../annotation/callouts";
 export { estimatedTextBox } from "./printed-text";
 import { buildSheetSceneFor, drawView, sheetViewportOverhangs, sheetViewportOverlaps, frameForViewport, modelToPaper, paperToModel, planAutoPartMarks, sheetViewports, spaceLabelAnchorInView, spaceLabelLines, type SheetDrawOptions, type ViewFrame } from "./views";
 
@@ -115,6 +117,22 @@ export interface SheetProofResult {
   /** Distinct labels in at least one collision. */
   readonly crowdedLabels: number;
   readonly views: readonly SheetProofView[];
+  /** With `callouts`: each callout whose head prints that its view is on no sheet, or gone. */
+  readonly callouts?: readonly UnresolvedCallout[];
+}
+
+/** A printed callout whose view is on no sheet ("NOT ON A SHEET") or no longer exists ("VIEW REMOVED"). */
+export interface UnresolvedCallout {
+  readonly calloutId: string;
+  /** The view the callout is drawn in. */
+  readonly viewId: string;
+  /** The view it points at, as stored; gone when `removed`. */
+  readonly targetViewId: string;
+  readonly removed: boolean;
+  /** What prints beside the head; "" when the callout hides its label and only the head's "—" shows it. */
+  readonly printed: string;
+  /** Paper mm on the sheet. */
+  readonly at: Vec2;
 }
 
 export interface SheetProofOptions extends Partial<Pick<SheetDrawOptions, "projectName" | "projectNumber" | "firmName" | "backgrounds">> {
@@ -124,6 +142,8 @@ export interface SheetProofOptions extends Partial<Pick<SheetDrawOptions, "proje
   readonly preparePrint?: boolean;
   /** Only the label checks (collision, tight): skips schedule value checks, hosts and units. */
   readonly labelsOnly?: boolean;
+  /** Also list the callouts that print an unresolved head (`callouts`). Set-mode proof asks; merge checks don't. */
+  readonly callouts?: boolean;
 }
 
 type TextPrim = Extract<Primitive, { kind: "text" }>;
@@ -145,6 +165,7 @@ interface PrintedText {
   readonly viewId: string | null;
   /** Viewport index on the sheet; -1 for sheet-level text. */
   readonly vp: number;
+  readonly cellLines?: readonly string[];
   /** A schedule cell's row: the elements it lists. */
   readonly rowIds?: readonly string[];
 }
@@ -368,6 +389,7 @@ function proofInScope(model: ModelState, sheetId: string, opts: SheetProofOption
   const noteLines: PrintedText[] = [];
   const viewTextKeys = new Set<string>();
   const index = documentIndex(model);
+  const callouts: UnresolvedCallout[] = [];
 
   const collected = new ProofViewports();
   const sceneOptions = { ...drawOpts, includeMarkups: true, [proofViewports]: collected, [withoutHiddenLines]: !opts.preparePrint };
@@ -401,6 +423,7 @@ function proofInScope(model: ModelState, sheetId: string, opts: SheetProofOption
     if (hasSheetNotes && faces) shaded.push({ view, faces });
     markFrames?.set(view.id, frame);
     for (const t of texts) viewTextKeys.add(key(t.text, t.at));
+    if (opts.callouts) unresolvedCallouts(model, [...new Set([rawView.id, view.id])].flatMap((id) => index.itemsByOwner.get(id) ?? []), view, frame, texts, callouts);
     if (facesUnordered && !opts.labelsOnly) {
       findings.push({ kind: "faces_unordered", ids: [rawView.id], viewId: rawView.id, at: round(frame.center), message: `Too many surfaces in view ${rawView.id} pass through each other to put in order, so a far one may print over a near one. Hide the parts that overlap, crop the view tighter, or print it in the hidden line style.` });
     }
@@ -463,7 +486,7 @@ function proofInScope(model: ModelState, sheetId: string, opts: SheetProofOption
       }
     }
     if (viewTextKeys.has(key(p.text, p.at))) continue;
-    allTexts.push(printed(p, null, "view", null, -1));
+    allTexts.push({ ...printed(p, null, "view", null, -1), cellLines: tableCellLinesAt.get(p.at) });
   }
   const viewNotes = new Map<string | null, PrintedText>();
   for (const l of labels) if (l.ownerKind === "note") viewNotes.set(l.owner, l);
@@ -559,7 +582,39 @@ function proofInScope(model: ModelState, sheetId: string, opts: SheetProofOption
 
   const counts: Record<SheetProofKind, number> = { collision: 0, tight: 0, label_off_host: 0, value_mismatch: 0, part_mark_omitted: 0, unit_leak: 0, title_block_overflow: 0, viewport_overhang: 0, viewport_overlap: 0, note_overhang: 0, faces_unordered: 0 };
   for (const f of findings) counts[f.kind] += 1;
-  return { sheetId, sheetNumber: sheet.number, findings, counts, crowdedLabels: crowded.size, views };
+  return { sheetId, sheetNumber: sheet.number, findings, counts, crowdedLabels: crowded.size, views, ...(opts.callouts ? { callouts } : {}) };
+}
+
+/**
+ * The callouts in one placed view whose head prints that the view they point at is on no sheet or gone: the
+ * "(NOT ON A SHEET)" or "VIEW REMOVED" beside the head, or, with the label hidden, the "—" in its lower half. Only
+ * what printed counts: a callout the view hides or leaves off prints no text to find.
+ */
+function unresolvedCallouts(model: ModelState, items: readonly DrawingItem[], view: ViewElement, frame: ViewFrame, texts: readonly TextPrim[], out: UnresolvedCallout[]): void {
+  const near = (want: string, at: Vec2, within: number): TextPrim | undefined => {
+    let best: TextPrim | undefined;
+    let bestD = within;
+    for (const t of texts) {
+      if (t.text !== want) continue;
+      const d = Math.hypot(t.at.x - at.x, t.at.y - at.y);
+      if (d <= bestD) [best, bestD] = [t, d];
+    }
+    return best;
+  };
+  for (const item of items) {
+    const spec = item.callout;
+    const headAt = item.points[2];
+    if (item.shape !== "callout" || !draftingItemShown(view, item) || !spec || !headAt) continue;
+    const live = calloutHead(model, spec);
+    if (live.resolved) continue;
+    const head = modelToPaper(frame, headAt);
+    const name = live.viewName ? `${live.viewName} (NOT ON A SHEET)` : "VIEW REMOVED";
+    // The label prints just right of the head (`drawCallout`); the head's lower half reads "—".
+    const label = spec.showLabel !== false ? near(name, { x: head.x + HEAD_RADIUS_MM + 2, y: head.y }, HEAD_RADIUS_MM) : undefined;
+    const mark = label ?? near(live.bottom, head, HEAD_RADIUS_MM);
+    if (!mark) continue;
+    out.push({ calloutId: item.id, viewId: view.id, targetViewId: spec.viewId, removed: !live.viewName, printed: label ? name : "", at: round(mark.at) });
+  }
 }
 
 const round = (p: Vec2): Vec2 => ({ x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 });
@@ -614,7 +669,7 @@ function attribute(
         if (!elementLook(model, view, space).visible) continue;
         const mid = spaceLabelAnchorInView(model, view, space);
         if (!mid) continue;
-        const lines = spaceLabelLines(model, space, mid, frame.scale, frame.rotationDeg).map((l) => ({ up: l.text.trim().toUpperCase(), at: toPaper(l.at) }));
+        const lines = spaceLabelLines(model, space, mid, frame.scale, frame.rotationDeg).map((l) => ({ up: drawingCaps(l.text.trim()), at: toPaper(l.at) }));
         if (lines.length > 0) spaceAt.push({ id: space.id, lines });
       }
     }
@@ -626,7 +681,7 @@ function attribute(
     const hits = byKey.get(key(t.text, t.at));
     const hit = hits && hits.length > 1 ? hits.shift() : hits?.[0];
     if (hit) return hit;
-    const up = t.text.trim().toUpperCase();
+    const up = drawingCaps(t.text.trim());
     const space = spaceAt.find((s) => s.lines.some((l) => l.up === up && Math.hypot(l.at.x - t.at.x, l.at.y - t.at.y) < 0.05));
     if (space) return { owner: space.id, kind: "space_label" as const };
     const c = centerOf(estimatedTextBox(t));
@@ -839,7 +894,9 @@ function leakSource(t: PrintedText, authored: ReadonlySet<string>): UnitLeakSour
   if (t.ownerKind === "element_tag" && authored.has(`${t.owner}|${t.text}`)) return "typed";
   if (t.ownerKind === "dimension" || t.ownerKind === "part_mark" || t.ownerKind === "tag" || t.ownerKind === "element_tag" || t.ownerKind === "grid") return "generated";
   if (/^\s*SCALE:/i.test(t.text)) return "generated";
-  const rest = t.text.replace(/\d[\d\s'′"″/.,+×x-]*(?:ft²|ft2|sq\.?\s*ft|SF|LF|FT|ft|feet|in\.?|inch(?:es)?)?/gi, " ").replace(/[^A-Za-z]/g, "");
+  // A wrap can put the last measurement in a sentence on its own line.
+  // Classify the whole cell, while still reporting each leak at its printed position.
+  const rest = (t.cellLines?.join(" ") ?? t.text).replace(/\d[\d\s'′"″/.,+×x-]*(?:ft²|ft2|sq\.?\s*ft|SF|LF|FT|ft|feet|in\.?|inch(?:es)?)?/gi, " ").replace(/[^A-Za-z]/g, "");
   return rest.length <= 8 ? "generated" : "typed";
 }
 
@@ -970,17 +1027,17 @@ export function scheduleTextProof(model: ModelState, view: ViewElement, frame: V
     owners[i] = ev.elementIds[r] ?? [];
     const words = printed.get(`${r}:${c}`) ?? new Set<string>();
     printed.set(`${r}:${c}`, words);
-    for (const w of t.text.toUpperCase().split(/\s+/)) if (w) words.add(w);
+    for (const w of t.text.split(/\s+/)) if (w) words.add(drawingCaps(w));
   });
   const at = round({ x: x0, y: y0 });
   ev.rows.forEach((row, r) => {
     // A group row prints as written, in one line across; every other cell prints what the schedule's own formatter makes of it (a link prints its label).
     const group = ev.rowStyles?.[r] === "group";
     row.forEach((cell, c) => {
-      const shown = (group ? cell : formatScheduleCell(cell, { columnKey: ev.columnKeys?.[c], heading: ev.headings[c] }).text).trim().toUpperCase();
+      const shown = (group ? cell : formatScheduleCell(cell, { columnKey: ev.columnKeys?.[c], heading: ev.headings[c] }).text).trim();
       if (!shown) return;
       const words = printed.get(`${r}:${group ? 0 : c}`);
-      const missing = shown.split(/\s+/).filter((w) => w && !words?.has(w));
+      const missing = shown.split(/\s+/).map(drawingCaps).filter((w) => w && !words?.has(w));
       if (missing.length === 0) return;
       const ids = (ev.elementIds[r] ?? []).slice(0, 3);
       const there = words && words.size > 0 ? `prints "${[...words].join(" ")}" there` : "prints nothing there";

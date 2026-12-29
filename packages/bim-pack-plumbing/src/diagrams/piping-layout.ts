@@ -86,8 +86,9 @@ const ROOT_LEAD = 16;
 /** A system leaving a fixture (hot water from the heater) steps clearly right of the cold water drop before rising to its own header. */
 const HEATER_LEAD = 17;
 const HEATER_OFFSET = 5;
-/** How far above its floor a drain fixture's name and load reach. */
+/** How far above its floor a drain fixture's name and load reach; a compact column wraps the name onto a second line. */
 const FIXTURE_TEXT_TOP = 21;
+const COMPACT_FIXTURE_TEXT_TOP = 25;
 const SYMBOL_W = 8;
 const SYMBOL_H = 4.5;
 /** 45° ASPE sanitary wye sweep leg size (paper mm). */
@@ -358,14 +359,14 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
       if (numbers.length + out.length === 0) return;
       const id = `pipe:${owner.id}:label`;
       const vertical = Math.abs(seg.pa.x - seg.pb.x) < 0.01;
-      const w = vertical ? (numbers.length > 0 ? COL : COL - 3) : Math.max(COL - 1, Math.abs(seg.pb.x - seg.pa.x) - 1);
+      const w = vertical ? (numbers.length > 0 ? col : col - 3) : Math.max(col - 1, Math.abs(seg.pb.x - seg.pa.x) - 1);
       const lines: OneLineTextLine[] = [...(numbers.length > 0 ? [{ text: numbers.map(stackText).join(", "), bold: true }] : []), ...out.map((text) => ({ text }))];
       const h = oneLineTextHeight(lines, w);
       if (vertical) {
         const midY = (seg.pa.y + seg.pb.y) / 2;
         // A drain's number stands above the names of the fixtures on the floor below it, so neither covers the other.
         const floor = -Math.ceil(-midY / ROW) * ROW;
-        const clearY = numbers.length > 0 && drain ? Math.min(floor + FIXTURE_TEXT_TOP + h, Math.max(seg.pa.y, seg.pb.y)) : -Infinity;
+        const clearY = numbers.length > 0 && drain ? Math.min(floor + (opts.compact ? COMPACT_FIXTURE_TEXT_TOP : FIXTURE_TEXT_TOP) + h, Math.max(seg.pa.y, seg.pb.y)) : -Infinity;
         items.push({ shape: "text", at: round({ x: seg.pa.x + 1.0, y: Math.max(midY + h / 2, clearY) }), widthMm: w, lines, nodeId: id, role: "device", mask: true });
       } else {
         const left = Math.min(seg.pa.x, seg.pb.x);
@@ -404,8 +405,9 @@ export function layoutPipingRiser(roots: readonly DiagramNode[], levels: readonl
       const cx = X(x);
       items.push({ shape: "polyline", points: [round({ x: cx - SYMBOL_W / 2, y: fy }), round({ x: cx + SYMBOL_W / 2, y: fy }), round({ x: cx + SYMBOL_W / 2, y: fy + SYMBOL_H }), round({ x: cx - SYMBOL_W / 2, y: fy + SYMBOL_H })], closed: true, weight: "medium", nodeId: s.id });
       const lines = s.lines.slice(0, 3);
-      const h = oneLineTextHeight(lines, COL - 1);
-      items.push({ shape: "text", at: round({ x: cx - (COL - 1) / 2, y: drain ? fy + SYMBOL_H + 1.2 + h : fy - 1.2 }), widthMm: COL - 1, lines, nodeId: s.id, role: "equipment", align: "center", mask: true });
+      const widthMm = col - 1;
+      const h = oneLineTextHeight(lines, widthMm);
+      items.push({ shape: "text", at: round({ x: cx - widthMm / 2, y: drain ? fy + SYMBOL_H + 1.2 + h : fy - 1.2 }), widthMm, lines, nodeId: s.id, role: "equipment", align: "center", mask: true });
       nodes.push({ id: s.id, kind: s.kind, name: s.name, center: round({ x: cx, y: fy + SYMBOL_H / 2 }), depth: 0 });
     };
 

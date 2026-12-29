@@ -1,6 +1,7 @@
 import { bodyJoint, coexist } from "./body-pairs";
-import { documentIndex, elementCount, elementValues, evaluateDiagram, lengthText, levelElevationOf, loadPointPosition, recordsOfKinds, timedSteps, timedWork, unitSystemOf, type BimElement, type ModelState } from "@permitzip/bim-kernel";
+import { documentIndex, elementCount, elementValues, evaluateDiagram, lengthText, levelElevationOf, loadPointPosition, recordsOfKinds, timedSteps, timedWork, unitSystemOf, type BimElement, type ModelState, partGeometryEpoch } from "@permitzip/bim-kernel";
 import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
+import { scheduleRowsOf, scheduleV1ToV2 } from "@permitzip/bim-kernel/schedules";
 import { REACH_ZONE_RULES } from "./clearance-reach";
 import { aabbOverlap, growAabb, p3, unionAabb, type Aabb } from "./geometry/convex";
 import { IndexState, pointInPolygon, surfaceHoldsUp, type BodyRecord, type Surface } from "./index-state";
@@ -121,9 +122,28 @@ export function findingOnLevel(f: Finding, model: ModelState, level: string): bo
   }) ?? false;
 }
 
+/** The parts' shapes as `model` reads them: a mesh file can be loaded for one model and not another. */
+const geometryOf = (model: ModelState): string => withDefaultModelStatePacks(model, partGeometryEpoch);
+
 export class LintEngine {
   private state: IndexState | null = null;
+  /** The parts' shapes the index last read (`partGeometryEpoch`). */
+  private heldGeometry: string | null = null;
   private current: ModelState | null = null;
+
+  /**
+   * Where a check starts: read again the parts whose shapes changed since the index last read them (the geometry engine
+   * or a mesh file arrived), as an edit does (`readNewShapes`). This covers a check with no edit in between. A check
+   * already running keeps what it has to its last step; whoever runs it checks again when shapes arrive.
+   */
+  private catchUp(): void {
+    const { state, current } = this;
+    if (!state || !current) return;
+    const epoch = geometryOf(current);
+    if (this.heldGeometry === epoch) return;
+    this.heldGeometry = epoch;
+    withDefaultModelStatePacks(current, () => state.readNewShapes());
+  }
   /** The add-ons in force when it was indexed. */
   private packs: unknown = null;
   private linkedModels: readonly LinkedModelIndex[] = [];
@@ -198,11 +218,14 @@ export class LintEngine {
    * two. Parts it doesn't touch keep the bodies read there. The index and its findings are the same as without it.
    */
   *buildSteps(model: ModelState, linked: readonly LinkedModelIndex[] = [], before?: { readonly engine: LintEngine; readonly changedIds: ReadonlySet<string> }): Steps<void> {
+    const geometry = geometryOf(model);
     const state = new IndexState(model.elements);
     const read = before?.engine.state ? { state: before.engine.state, changedIds: before.changedIds } : undefined;
     yield* timedSteps("index a model for checks", elementCount(model.elements), inPacksOf(model, state.buildSteps(linked, read)));
     this.current = model;
     this.state = state;
+    // Shapes that arrived while it was being built are read when the next check starts.
+    this.heldGeometry = geometry;
     this.packs = packsOf(model);
     this.linkedModels = linked;
   }
@@ -210,7 +233,9 @@ export class LintEngine {
   /** Read again the parts whose shape files loaded since. The model says nothing of it. */
   readNewShapes(): void {
     const { state, current } = this;
-    if (state && current) withDefaultModelStatePacks(current, () => state.readNewShapes());
+    if (!state || !current) return;
+    this.heldGeometry = geometryOf(current);
+    withDefaultModelStatePacks(current, () => state.readNewShapes());
   }
 
   /** Replace the linked models' read-only elements. */
@@ -245,7 +270,10 @@ export class LintEngine {
       return;
     }
     const state = this.state;
+    // Applying an edit reads the parts whose shapes changed too.
+    const geometry = geometryOf(model);
     withDefaultModelStatePacks(model, () => state.apply(model.elements, changedIds));
+    this.heldGeometry = geometry;
     this.current = model;
   }
 
@@ -370,6 +398,7 @@ export class LintEngine {
 
   /** `run` in small steps, for a caller that must let other work in between. Don't move the engine to another model before the last one. */
   *runSteps(scope: LintScope, given: LintRunOptions): Steps<Finding[]> {
+    this.catchUp();
     const state = this.state;
     const model = this.current;
     if (!state || !model) throw new Error("The lint engine has not read a model yet");
@@ -533,7 +562,7 @@ export class LintEngine {
     // Documents the edit touched, and the ones related to them.
     const docRules = rules.filter((r) => r.scope === "document");
     if (docRules.length > 0) {
-      for (const id of this.documentTargets(model, scope)) {
+      for (const id of this.documentTargets(model, scope, opts.previous)) {
         const el = model.elements[id];
         if (!el) continue;
         for (const r of docRules) {
@@ -587,6 +616,7 @@ export class LintEngine {
   *checkSteps(opts: LintRunOptions & { readonly level?: string; readonly ids?: readonly string[] }): Steps<Finding[]> {
     const model = this.current;
     if (!model) throw new Error("The lint engine has not read a model yet");
+    this.catchUp();
     return yield* inPacksOf(model, this.checkModel(model, opts));
   }
 
@@ -704,7 +734,9 @@ export class LintEngine {
     const out: Surface[] = [];
     for (const slot of state.surfaceGrid.query({ min: p3(x, y, z0), max: p3(x, y, z1) })) {
       const s = state.surfaceAt(slot, includeLinked);
-      if (s && pointInPolygon(x, y, s.outline)) out.push(state.surfaceAtPoint(s, x, y));
+      if (!s || !pointInPolygon(x, y, s.outline)) continue;
+      const here = state.surfaceAtPoint(s, x, y);
+      if (here) out.push(here);
     }
     return out;
   }
@@ -722,7 +754,7 @@ export class LintEngine {
     return el.partition?.level ?? "";
   }
 
-  private documentTargets(model: ModelState, scope: LintScope): string[] {
+  private documentTargets(model: ModelState, scope: LintScope, previous?: ModelState | null): string[] {
     const targets = new Set<string>();
     if (scope.all) {
       for (const el of elementValues(model.elements)) if ((el.kind === "view" || el.kind === "sheet") && !el.deleted) targets.add(el.id);
@@ -741,6 +773,30 @@ export class LintEngine {
       if (el.kind === "sheet") {
         index ??= documentIndex(model);
         for (const vp of index.viewportsBySheet.get(el.id) ?? []) targets.add(vp.viewId);
+      }
+    }
+    // A model edit can resize an untouched schedule. Use the row engine's
+    // dependencies and cached paper rows, including the kinds a deletion read.
+    // A check limited to ids has no precomputed edit kinds. Use the same fallback as other readers.
+    const changedKinds = scope.changedKinds ?? kindsChangedIn(scope.changed, model, previous);
+    if (changedKinds === null || changedKinds.size > 0) {
+      index ??= documentIndex(model);
+      for (const [viewId, placements] of index.placementsByView) {
+        const view = model.elements[viewId];
+        if (view?.kind !== "view" || view.deleted || view.viewType !== "schedule") continue;
+        const props = view.props;
+        if (!targets.has(viewId)) {
+          try {
+            const def = props?.scheduleV2 ?? (props?.schedule && scheduleV1ToV2(props.schedule));
+            if (!def || def.presentation.kind !== "list" || def.source.kind === "static") continue;
+            const reads = scheduleRowsOf(model, def, props).reads;
+            if (changedKinds && reads && !reads.whole && !reads.connections && !reads.kinds.some(k => changedKinds.has(k))) continue;
+          } catch (err) {
+            // not skipped: all placements below stay in scope and the sheet rule reports any measurement failure.
+            console.error("[bim-lint] a schedule could not be evaluated for scope", { viewId, err });
+          }
+        }
+        for (const vp of placements) targets.add(vp.sheetId);
       }
     }
     // Diagrams that read a changed element redraw with it.

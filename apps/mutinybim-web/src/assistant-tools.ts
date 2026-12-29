@@ -67,6 +67,7 @@ import { callsIn, SessionWork } from "./session-work";
 import { isBearerExport, laterIssues, modelExportKind } from "./model-files";
 import type { SaveModelExportInput, SavedModelExport } from "./model-file-store";
 import type { HostedScripts } from "./script-sandbox";
+import { pdfUploads, pdfHelp, type PdfHost } from "./pdf-upload-script";
 import { placementScript, placementHelp, type PlacementHost } from "./ifc-placement-script";
 import { digest } from "./secrets";
 import { MergeRefusal, stale } from "./hosted-pull-access";
@@ -111,6 +112,7 @@ export interface AssistantToolsOptions {
   /** The revision of every linked file registered on a model. */
   readonly ifcRevisions?: (modelId: string) => Promise<readonly string[]>;
   readonly ifcPlacement?: PlacementHost;
+  readonly pdfUpload?: PdfHost;
   readonly ifcSurfaces?: ReturnType<typeof import("@permitzip/bim-mcp/linked-ifc").hostedSurfaces>;
   /** How long a tool call waits for an answer on the approvals page before leaving it there (default 50 s). */
   readonly approvalWaitMs?: number;
@@ -159,6 +161,26 @@ function linkedChangeSummary(tool: string, args: Record<string, unknown>): strin
   const label = typeof args.label === "string" ? args.label.slice(0, 120) : "the script's result";
   const steps = typeof args.steps === "number" ? ` (${args.steps} step${args.steps === 1 ? "" : "s"})` : "";
   return `Apply “${label}”${steps}`;
+}
+
+/** Name the destination wherever the person can decide, including the list and the assistant's box. */
+function linkedEditContext(label: string, host: string, modelId: string, args: Record<string, unknown>) {
+  const branch = parseBranchModelId(modelId);
+  const copy = branch ? `working copy ${branch.branchId}` : "Main";
+  const revision = typeof args.base_revision === "number" ? ` · preview revision ${args.base_revision}` : "";
+  const modelName = `${label} · ${host} · ${copy}${revision}`;
+  let scope = "The assistant did not provide change counts.";
+  const counts = args.changes;
+  if (counts && typeof counts === "object" && "creates" in counts && "edits" in counts && "deletes" in counts &&
+      typeof counts.creates === "number" && typeof counts.edits === "number" && typeof counts.deletes === "number") {
+    const proposed = [
+      counts.creates && `${counts.creates} addition${counts.creates === 1 ? "" : "s"}`,
+      counts.edits && `${counts.edits} edit${counts.edits === 1 ? "" : "s"}`,
+      counts.deletes && `${counts.deletes} deletion${counts.deletes === 1 ? "" : "s"}`,
+    ].filter(Boolean);
+    scope = proposed.length ? `Assistant proposal · ${proposed.join(" · ")}` : "The assistant reports no changes.";
+  }
+  return { modelName, scope, instruction: `Approve to apply this change to ${copy}. Decline to leave it unchanged.` };
 }
 
 function linkedChangeDetails(args: Record<string, unknown>): string[] {
@@ -449,6 +471,7 @@ export interface AssistantTools {
 }
 
 export function createAssistantTools(options: AssistantToolsOptions): AssistantTools {
+  const pdf = options.pdfUpload ? pdfUploads(options.pdfUpload) : undefined;
   const { auth, db, approvals } = options;
   const origin = auth.origin;
   const allowedHost = new URL(origin).host;
@@ -459,6 +482,10 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
   const pendingApplies = createApplyLedger({
     ...(options.applyAnswerMs !== undefined ? { answerMs: options.applyAnswerMs } : {}),
     ended: settleApply,
+  });
+  const pendingRenders = createApplyLedger({
+    tool: "bim_run_script",
+    ...(options.applyAnswerMs !== undefined ? { answerMs: options.applyAnswerMs } : {}),
   });
   const pendingProposals = createApplyLedger({
     tool: "bim_run_script",
@@ -1018,7 +1045,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       applyEnded: settleApply,
       callerLeft: () => connectionClosed.getStore(),
       ...(!cli ? { applyResume: {
-        ledger: pendingApplies, scopeId: grant.grantId,
+        ledger: pendingApplies, scopeId: grant.grantId, renders: pendingRenders,
         proposals: {
           ledger: pendingProposals,
           async current(modelId, plan) {
@@ -1142,7 +1169,9 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
               const verifySource = plans?.verify;
               const access = async () => !!await accessTo(modelId) && await db.assistantGrantExists(grant.grantId);
               const allowed = verifySource ?? access;
-              return exportScriptRequests(model, requests, {
+              const previewStill = context?.approvedWrite === false && requests.some(r => r.render?.kind === "still");
+              const files = await exportScriptRequests(model, requests, {
+                previewStill,
                 // In a process of its own, as pictures are: a long sheet set must never hold up everyone else on this server.
                 pdfPrinter: printPdfsApart,
                 ...(context?.signal ? { signal: context.signal } : {}),
@@ -1176,6 +1205,9 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
                   return { downloadUrl: saved.downloadUrl, ...(acceptsBearer ? { downloadAuth: DOWNLOAD_AUTH } : {}) };
                 },
               });
+              // The image, unlike a download link, is immediately readable.
+              if (previewStill) await authorizeDownload();
+              return files;
             },
           }
         : {}),
@@ -1275,7 +1307,13 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         if (LINKED_FORWARDED.has(name)) return name === "bim_run_script" || name === "bim_check_output" ? inTurn(person.id, forward) : forward();
         if (!row.can_edit) return refusedLinked("forbidden", `You can only view “${row.label}” in ${hostName}, so nothing was changed. Ask a project lead there for edit access.`, modelId);
         const landing: ForwardLanding = { grantId: grant.grantId, forward: { alias: row.alias_id, tool: name, args: given } };
-        const asked = await askPerson(server(), extra, person, grant.clientName, { modelId, modelName: row.label, summary: linkedChangeSummary(name, given), details: linkedChangeDetails(given), kind: "edit", key: null, landing });
+        const edit = name === "bim_apply_output" ? linkedEditContext(row.label, hostName, modelId, given) : null;
+        const details = linkedChangeDetails(given);
+        const asked = await askPerson(server(), extra, person, grant.clientName, {
+          modelId, modelName: edit?.modelName ?? row.label, summary: linkedChangeSummary(name, given),
+          details: edit ? [edit.scope, edit.instruction, ...details] : details,
+          elicitationDetails: edit ? [edit.scope, edit.instruction] : [], kind: "edit", key: null, landing,
+        });
         if (asked.answer === "declined") return refusedLinked("not_approved", `${person.display_name} declined it. Nothing changed.`, modelId);
         if (asked.answer === "waiting") {
           return refusedLinked("awaiting_approval", `Waiting for ${person.display_name} to approve it at ${origin}/approvals/${asked.item.id}. Tell them to open that link: it lands the moment they press Approve (within 30 minutes), so don't send it again. Nothing changed yet.`, modelId);
@@ -1299,19 +1337,22 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       return made;
     });
     const { cli } = grant;
-    const placement = !cli && options.ifcPlacement && options.modelHead ? placementScript({
-      ...options.ifcPlacement, projectId: HOSTED_PROJECT_ID, person, grantId: grant.grantId, runId, approvals: host.approvals,
-      async access(model) {
+    const shared = !cli && options.modelHead ? {
+      projectId: HOSTED_PROJECT_ID, grantId: grant.grantId, runId, approvals: host.approvals,
+      async access(model: string) {
         if (isLinkedAlias(model)) return null;
         const found = await accessToCopy(person.id, model);
         return found && await db.assistantGrantExists(grant.grantId) ? found.access : null;
       },
-      revision: async model => (await options.modelHead?.(model))?.revision,
-    }) : undefined;
+      revision: async (model: string) => (await options.modelHead?.(model))?.revision,
+    } : undefined;
+    const placement = shared && options.ifcPlacement ? placementScript({ ...options.ifcPlacement, ...shared, person }) : undefined;
+    const upload = shared && pdf ? pdf({ ...shared, user: person.id }) : undefined;
+    const hostedHelp = [placement && placementHelp, upload && pdfHelp].filter(Boolean).join(" ");
     const instructions = cli ? "Use the authorized model ID. Script edits require approval in the browser." :
       `Hosted MutinyBIM at ${origin}, signed in as ${person.display_name}. ${await modelsLine(person)}${linkedWords ? ` ${linkedWords}` : ""} This app has no projects: leave project_id out where you can, and where a tool needs one pass ${HOSTED_PROJECT_ID}. ` +
       `Scripts run ${options.scripts.where}: preview with bim_run_script, then land the result with bim_apply_output. ` +
-      (placement ? placementHelp + " " : "") +
+      (hostedHelp ? hostedHelp + " " : "") +
       `Every change asks ${person.display_name} first: in your approval box if you have one, otherwise on ${origin}/approvals. Models shared view-only can be read, never changed.`;
     const linkedTool = aroundTool;
     // Not every assistant shows its model the instructions above, so the model list is also one call away.
@@ -1329,7 +1370,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           for (const id of approved) await approvals.settle(person.id, id, why === null, words, undefined, revision);
         };
         try {
-          const result: unknown = await approvedInCall.run(approved, () => placement?.(name, args, extra) ?? (routed as (a: unknown, e: unknown) => unknown)(args, extra));
+          const result: unknown = await approvedInCall.run(approved, () => upload?.(name, args, extra) ?? placement?.(name, args, extra) ?? (routed as (a: unknown, e: unknown) => unknown)(args, extra));
           // Still running (bim_apply_output answered pending): what it approved is settled when it ends.
           if (isPendingAnswer(result) && typeof extra === "object" && extra !== null) {
             const already = endedFirst.get(extra);
@@ -1375,7 +1416,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     }) } : {};
     made = createBimToolServer({
       host,
-      schemas: placement ? { ...HOSTED_SCHEMAS, scripts: { project_id: LOCAL_SCHEMAS.scripts.project_id.describe(placementHelp) } } : HOSTED_SCHEMAS,
+      schemas: hostedHelp ? { ...HOSTED_SCHEMAS, scripts: { project_id: LOCAL_SCHEMAS.scripts.project_id.describe(hostedHelp) } } : HOSTED_SCHEMAS,
       runsWhere: options.scripts.where,
       instructions,
       families: [...new Set([family, ...turnedOn].filter((f) => f.length > 0))],

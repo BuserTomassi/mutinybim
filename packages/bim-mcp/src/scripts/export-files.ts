@@ -8,6 +8,7 @@ import {
   exportTo,
   type ExportScopeKind,
   type ExportTargetInput,
+  type ExportArtifactRow,
   type ExportedArtifact,
   type ExportScope,
 } from "@permitzip/bim-kernel/formats";
@@ -16,6 +17,7 @@ import { storedZip, type ZipEntry } from "@permitzip/bim-kernel/stored-zip";
 import { cadZipIssue, pdfExportIssue, printLimitIssue, type ScriptExportRequest } from "@permitzip/bim-script";
 import type { ScriptExportedFile } from "../host";
 import { preflightRenders, renderPresentation, type PresentationRenderArtifact, type PresentationRenderOptions, type PresentationRenderer } from "../render/job";
+import { readPngHeader } from "../render/encode";
 import { reportLongCallProgress } from "./apply-ledger";
 import { printPdfsHere, requireActivePrint, type PdfPrintJob, type PdfPrinter } from "./print-pdf";
 
@@ -36,7 +38,22 @@ export interface PersistedExportLocation {
   readonly filePath?: string;
 }
 
+// Travels with the file through a pending render, never in its JSON receipt.
+const stillPng = Symbol("inline still");
+type WithStill = ScriptExportedFile & { readonly [stillPng]?: Uint8Array };
+
+/** First small, saved server still. Never dereference a URL or a local file supplied by a host. */
+export function stillPreviewOf(files: readonly WithStill[]): { readonly fileIndex: number; readonly png: Uint8Array } | undefined {
+  for (const [i, file] of files.entries()) {
+    const png = file[stillPng];
+    if (png) return { fileIndex: i + 1, png };
+  }
+  return undefined;
+}
+
 export interface ExportScriptRequestsOptions {
+  /** On read-only runs only, return one small still alongside the saved files. */
+  readonly previewStill?: boolean;
   /** Called for each exported file so the host can save it and return a download URL or file path. */
   readonly persist?: (artifact: ExportArtifactToPersist) => Promise<PersistedExportLocation | void>;
   /**
@@ -269,7 +286,8 @@ export async function exportScriptRequests(
   if (issue) throw new Error(issue + " Nothing was written.");
   preflightRenders(requests);
   const timeStamp = opts.timeStamp ?? new Date().toISOString();
-  const out: ScriptExportedFile[] = [];
+  const out: WithStill[] = [];
+  let wantStill = opts.previewStill;
   // Exported files leave the model's audience: export the outside-reader projection (no private notes).
   const shared = projectShared();
   const jobs: PdfPrintJob[] = [];
@@ -298,6 +316,7 @@ export async function exportScriptRequests(
       ...(req.columns !== undefined ? { columns: req.columns } : {}),
       ...(req.zones !== undefined ? { zones: req.zones } : {}),
       ...(req.questions !== undefined ? { questions: req.questions } : {}),
+      ...(req.findings !== undefined ? { findings: req.findings } : {}),
       ...(req.metrics !== undefined ? { metrics: req.metrics } : {}),
     },
   });
@@ -367,7 +386,15 @@ export async function exportScriptRequests(
     const downloadUrl = persisted && typeof persisted === "object" ? persisted.downloadUrl : undefined;
     const downloadAuth = downloadUrl && persisted && typeof persisted === "object" ? persisted.downloadAuth : undefined;
     const filePath = persisted && typeof persisted === "object" ? persisted.filePath : undefined;
+    // Keep only one bounded buffer in the reconnect ledger. Its source is the
+    // completed render itself, after persistence, never another export or a ZIP.
+    const header = wantStill && (downloadUrl || filePath) && req.target === "still" && req.render?.kind === "still"
+      && mime === "image/png" && bytes.byteLength <= 768 * 1024 ? readPngHeader(bytes) : null;
+    const attach = header && req.render && header.width === req.render.width && header.height === req.render.height
+      && Math.max(header.width, header.height) <= 1280 && header.bitDepth === 8 && header.colorType === 2;
+    if (attach) wantStill = false;
     out.push({
+      ...(attach ? { [stillPng]: Uint8Array.from(bytes) } : {}),
       label: req.label,
       target: req.target,
       fileName,
@@ -390,10 +417,31 @@ export async function exportScriptRequests(
         ...(artifact.row.warnings.length > 0 ? { warnings: artifact.row.warnings } : {}),
         // What the writer left out of the file, by kind, with why (IFC: views, sheets, types, decisions...).
         ...(artifact.row.skipped && artifact.row.skipped.length > 0 ? { skipped: artifact.row.skipped } : {}),
+        ...reportMetadata(artifact.row),
       },
     });
   }
   return out;
+}
+
+/** The most approximated elements an answer lists one by one; past it, the first ones and how many in all. */
+export const EXPORT_METADATA_APPROXIMATED_LIMIT = 100;
+
+/**
+ * The rest of the writer's report, kept small enough for an answer (#2155): the schema, its notes, coverage by class
+ * (one row per class) and the approximated elements, all of them up to the limit, else the first ones and the total.
+ */
+export function reportMetadata(row: ExportArtifactRow): Record<string, unknown> {
+  const approximated = row.approximated ?? [];
+  return {
+    ...(row.schema !== undefined ? { schema: row.schema } : {}),
+    ...(row.notes && row.notes.length > 0 ? { notes: row.notes } : {}),
+    ...(row.coverage && Object.keys(row.coverage).length > 0 ? { coverage: row.coverage } : {}),
+    ...(approximated.length > 0 ? {
+      approximated: approximated.slice(0, EXPORT_METADATA_APPROXIMATED_LIMIT),
+      ...(approximated.length > EXPORT_METADATA_APPROXIMATED_LIMIT ? { approximated_total: approximated.length } : {}),
+    } : {}),
+  };
 }
 
 /** Build all companions before persistence so a failed page cannot leave a broken drawing. */

@@ -54,6 +54,7 @@ const ADDED_CIVIL = [
   "civil.daylight_outside_parcel",
   "civil.water_trapped",
   "civil.road_not_drawn",
+  "civil.pool_part_left_over",
   "civil.road_surface_out_of_date",
   "civil.road_junction_broken",
   "civil.terrain_wall_contact",
@@ -116,6 +117,9 @@ const ADDED_DOOR_CLEARANCE = ["architecture.door_clearance", "architecture.exter
 
 /** The Architecture add-on's check that a hollow metal frame was worked for the wall it stands in, after the door clearance rules. */
 const HOLLOW_METAL_WALL = "architecture.hollow_metal_wall";
+
+/** The Architecture add-on's check for a door or window rated below its wall (#2324), with the wall type thickness rule before the 1300 group. */
+const OPENING_RATING = "architecture.opening_rating_below_wall";
 
 /** IBC 2021 stair, guard and parking garage geometry rules (#1227), Architecture's add-on rules, run together in this order. */
 const ADDED_BUILDING_CODE = [
@@ -201,7 +205,7 @@ describe("c6x-lint-order", () => {
       .filter((r) => !ADDED_AFTER_5C.includes(r.id) && !ADDED_LEADER_REFS.includes(r.id) && !ADDED_ROUND_14.includes(r.id) && !ADDED_DRAWINGS.includes(r.id) && !ADDED_OPPOSED_TAKEOFFS.includes(r.id) && !ADDED_STRUCTURE_1226.includes(r.id) && !ADDED_ANCHOR_ASSEMBLY.includes(r.id) && !ADDED_WALL_FRAMING.includes(r.id) && !ADDED_PLUMBING_WS2.includes(r.id) && !ADDED_PLUMBING_DWV_VENTS.includes(r.id) && !ADDED_PLUMBING_VENT_LAYOUT.includes(r.id) && !ADDED_PHOTOMETRICS.includes(r.id) && r.id !== "electrical.demand_area_review" && r.id !== "electrical.load_evidence" && !ADDED_CIVIL.includes(r.id) && !ADDED_WS6.includes(r.id) && !ADDED_PRINT_PROOF.includes(r.id) && r.id !== OPEN_RUN_END && r.id !== OPEN_PART_CONNECTOR && r.id !== ORPHANED_FITTING && r.id !== PENETRATION && !ADDED_ENVELOPE.includes(r.id) && !ADDED_JUNCTIONS.includes(r.id) && !ADDED_BUILDING_CODE.includes(r.id))
       .filter((r) => r.id !== "client-layout-drift")
       .filter((r) => r.id !== DUPLICATE_FOOTPRINT && r.id !== CLASH_OUTLINE)
-      .filter((r) => !ADDED_DOOR_CLEARANCE.includes(r.id) && r.id !== HOLLOW_METAL_WALL)
+      .filter((r) => !ADDED_DOOR_CLEARANCE.includes(r.id) && r.id !== HOLLOW_METAL_WALL && r.id !== OPENING_RATING)
       .filter((r) => !ADDED_TYPE_SIZES.includes(r.id))
       .filter((r) => !ADDED_BARRIERS.includes(r.id))
       .map((r): Row => [r.id, r.severity, r.pack, r.version, r.reads, r.title]);
@@ -218,6 +222,7 @@ describe("c6x-lint-order", () => {
       ["conduit-bend-radius", "error", "electrical", 1, undefined, "Conduit or SE cable bend radius below minimum or unverifiable"],
       ["conduit-size-unlisted", "warning", "electrical", 1, undefined, "Conduit or SE cable segment uses an unlisted trade size"],
       ["conduit-fill", "warning", "electrical", 1, ["service_link", "service_catalog", "determination"], "Assigned conduit exceeds its fill limit or cannot be verified"],
+      ["conduit-ampacity-adjustment", "warning", "electrical", 1, ["service_link", "service_catalog", "determination"], "Assigned conduit needs conductor adjustment or neutral review"],
     ];
     // Pin terminal demand, closed linked faces and the full dedicated footprint
     // without changing the historical fixture or relaxing the other fields.
@@ -226,14 +231,16 @@ describe("c6x-lint-order", () => {
       // Then parts with cuts, slopes and bends measured as their real shape, and what lies along a slope inside a roof.
       // Circular sections at square ends and parallel barrels use the actual outside radius.
       // Round and oval sections near the clearance are read as a range between what holds them and their sampled corners.
-      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 12, row[4], row[5]];
+      // A slab part read by its body, a solid part through one no clash.
+      if (row[0] === "clash-hard") return [row[0], row[1], row[2], 13, row[4], row[5]];
       if (row[0] === "clash-self") return [row[0], row[1], row[2], 3, row[4], row[5]];
-      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 12, row[4], row[5]];
-      if (row[0] === "clearance-intrusion") return [row[0], row[1], row[2], 3, row[4], "Something inside a part's clearance or an opening's fixed keep-out zone"];
-      if (row[0] === "outside-building") return [row[0], row[1], row[2], 9, ["wall", "room", "space"], row[5]];
+      if (row[0] === "clash-soft") return [row[0], row[1], row[2], 13, row[4], row[5]];
+      if (row[0] === "clearance-intrusion") return [row[0], row[1], row[2], 4, row[4], "Something inside a part's clearance or an opening's fixed keep-out zone"];
+      if (row[0] === "outside-building") return [row[0], row[1], row[2], 10, ["wall", "room", "space"], row[5]];
       if (row[0] === "no-host") return [row[0], row[1], row[2], 4, ["ceiling", "organization"], "A device made for a ceiling, or an air terminal, that is above the ceiling or has no ceiling, slab or roof at its height"];
-      if (row[0] === "floating-equipment") return [row[0], row[1], row[2], 7, ["space"], row[5]];
-      if (row[0] === "buried-equipment" || row[0] === "zero-flow-terminal" || row[0] === "view-shows-nothing") return [row[0], row[1], row[2], 2, row[4], row[5]];
+      if (row[0] === "floating-equipment") return [row[0], row[1], row[2], 8, ["space"], row[5]];
+      if (row[0] === "buried-equipment") return [row[0], row[1], row[2], 3, row[4], row[5]];
+      if (row[0] === "zero-flow-terminal" || row[0] === "view-shows-nothing" || row[0] === "viewport-off-sheet") return [row[0], row[1], row[2], 2, row[4], row[5]];
       if (row[0] === "dedicated-space-intrusion") return [row[0], row[1], row[2], row[3], row[4], "A duct, pipe or other foreign system in the dedicated space for electrical equipment (NEC 110.26(E))"];
       if (row[0] === "empty-schedule-on-sheet") return [row[0], row[1], row[2], row[3], row[4], "A schedule placed on a sheet with no rows, or one that couldn't be checked"];
       if (row[0] === "title-field-not-printing") return [row[0], row[1], row[2], row[3], row[4], "A sheet field is set but the title block doesn't print it, or it prints the model id, or the title block couldn't be checked"];
@@ -257,10 +264,10 @@ describe("c6x-lint-order", () => {
     ];
     const planSymbol: Row = ["lighting-control-plan-symbol", "warning", "placement", 1, undefined, "A lighting control with no plan symbol at any detail level"];
     const slabOpening: Row = [SLAB_OPENING_INVALID, "warning", "placement", 1, undefined, "A slab opening outside the slab, duplicated, overlapping another or crossing itself"];
-    const symbolReview: Row = ["electrical-plan-symbol-review", "warning", "placement", 1, undefined, "A boxed disconnect label or a fixture drawn over a downlight"];
+    const symbolReview: Row = ["electrical-plan-symbol-review", "warning", "placement", 2, undefined, "A wall outlet resembling a floor box, a boxed disconnect label or a fixture drawn over a downlight"];
     const ranked = [...expected.slice(0, firstLoad), planSymbol, symbolReview, ...conduit, ...expected.slice(firstLoad)];
     expect(now).toEqual(ranked.flatMap((row) => row[0] === "makeup-air-tempering-unknown" ? [row, ...controls] : row[0] === "no-host" ? [row, slabOpening] : [row]));
-    expect(activeLintRules().filter((r) => conduit.some(([id]) => r.id === id)).map(lintRuleRank)).toEqual([650, 650, 650]);
+    expect(activeLintRules().filter((r) => conduit.some(([id]) => r.id === id)).map(lintRuleRank)).toEqual([650, 650, 650, 650]);
   });
 
   it("runs the building-code rules together, in their order", () => {
@@ -334,13 +341,21 @@ describe("c6x-lint-order", () => {
     expect(rules.findIndex((r) => r.id === "architecture.exterior_door_landing")).toBeLessThan(at);
   });
 
+  it("runs the opening rating check after the door clearance rules", () => {
+    const rules = activeLintRules();
+    expect(rules.filter((r) => r.id === OPENING_RATING).map((r) => [r.id, r.severity, r.pack, r.version, lintRuleRank(r)])).toEqual([
+      [OPENING_RATING, "warning", "architecture", 1, 1297],
+    ]);
+    expect(rules.findIndex((r) => r.id === "architecture.door_landing_side")).toBeLessThan(rules.findIndex((r) => r.id === OPENING_RATING));
+  });
+
   it("runs the door clearance rules together, ranked after the stair arrival", () => {
     const rules = activeLintRules();
     const door = rules.filter((r) => ADDED_DOOR_CLEARANCE.includes(r.id));
     expect(door.map((r) => [r.id, r.severity, r.pack, r.version, lintRuleRank(r)])).toEqual([
-      ["architecture.door_clearance", "warning", "architecture", 6, 1296],
-      ["architecture.exterior_door_landing", "error", "architecture", 6, 1296],
-      ["architecture.door_landing_side", "info", "architecture", 1, 1296],
+      ["architecture.door_clearance", "warning", "architecture", 8, 1296],
+      ["architecture.exterior_door_landing", "error", "architecture", 7, 1296],
+      ["architecture.door_landing_side", "info", "architecture", 2, 1296],
     ]);
     expect(rules.findIndex((r) => r.id === "architecture.stair_arrival")).toBeLessThan(rules.indexOf(door[0]!));
   });

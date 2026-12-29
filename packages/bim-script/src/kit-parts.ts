@@ -141,15 +141,16 @@ import {
 import { ScriptRunError, type ScriptContext } from "./context";
 import { firstIssue, materialFields, MATERIAL_SPEC_OPTIONS, type MaterialSpec } from "./kit-material-spec";
 import { previewParameterDefinitions } from "./kit-part-parameter-review";
-import { partConnectorAt, partConnectorFit, partHostingRead, partPlacement } from "./kit-part-reads";
+import { partConnectorAt, partConnectorFit, partHostingRead, partPlacement, partSolids } from "./kit-part-reads";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
+import { refuseExtraUnit } from "./length-option";
 import { onWorking, onWorkingIfAny, sliceOf } from "./working";
 import { figureOf } from "./skin-rig";
 import { readSkinFiles, skinFileRead } from "./skin-file-read";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 
 export type { PartParameterReview, PartParameterReviewRow, PartParameterReviewSpec, PartParameterSide } from "./kit-part-parameter-review";
-export type { ConnectorFitInput, ConnectorFitRead, ConnectorOnPart, ConnectorPoseRead, PartConnectorRead, PartHostingRead, PartPlacementRead, PlanPointRead } from "./kit-part-reads";
+export type { ConnectorFitInput, ConnectorFitRead, ConnectorOnPart, ConnectorPoseRead, PartConnectorRead, PartHostingRead, PartPlacementRead, PartSolidOverlapRead, PartSolidRead, PartSolidsRead, PartSolidThicknessTotalRead, PlanPointRead } from "./kit-part-reads";
 
 /**
  * `parts`: the kit's part helpers. A script builds one size of a part and
@@ -254,6 +255,7 @@ function mm(v: Length, what: string): Dim {
   }
   if (isMeasure(v)) {
     if (v.kind !== "length") throw new PartBuildError(`${what} is a length; the value given is a ${v.kind}.`);
+    refuseExtraUnit(v, what);
     return Math.round(measureIn(v, "mm") * 1000) / 1000;
   }
   if (isParamDim(v) || isFormulaDim(v)) return v;
@@ -3385,6 +3387,8 @@ export const parts = {
   connectorFit: partConnectorFit,
   /** Where a placed part stands: insertion point, `base` height above its level, level elevation and rotation. */
   placement: partPlacement,
+  /** Exact local-frame rectangular join solid dimensions, overlap check and thickness-grouped area totals derived from resolved geometry. */
+  solids: partSolids,
   hosting: partHostingRead,
   /** Start one size of a part: `parts.part("Plenum", { type: "24x12", category: "duct_accessory" })`. */
   part: (name: string, start: PartStart): PartBuilder => new PartBuilder(name, start),

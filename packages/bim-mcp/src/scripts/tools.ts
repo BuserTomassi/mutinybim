@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { asRevision, withTypeInstances, DEFAULT_SETTINGS, DISCARD_ON_MAIN, branchApprovalsOf, MAX_EDIT_BATCH_STEPS, assistantSelectionContextSchema, branchAcceptsEdits, commandSchema, parseBranchModelId, modelSetupHostPacks, canonicalJson, checkAssistantSelection, draftElements, elementCount, elementLevel, elementValues, executeCommand, gatedRecordFeatures, HOST_VOID_POINT, hostedIds, inInterest, isDeterminationRecord, orphanedMarkups, markupOwnerWarning, elementsOfKind, partitionOf, recordsOfKinds, renameLevelReferences, slabCutKinds, summarizeMergeConflicts, surfaceBoundPlacement, withUpgradePolicy, type AssistantSelectionContext, type BimElement, type BranchBase, type BranchRef, type Command, type LinkedSurfaceSource, type MergeConflict, type ModelState, type ScanCloud, MAIN_LINE_ID, partWithoutPictures, picturesLeftWords, timedWork } from "@permitzip/bim-kernel";
 import { renderNeedsLinked3d } from "./render-images";
-import { contentHashOf, makeItem, scriptItemSchema, scriptReadsSchema, type ScriptItem, type ScriptReads } from "@permitzip/bim-library";
+import { contentHashOf, makeItem, scriptItemSchema, scriptReadsSchema, type PartTypeItem, type ScriptItem, type ScriptReads } from "@permitzip/bim-library";
 import { installedFirstPartyPacks, activePackSet, PackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
 import {
   CLASH_DETAIL_LEVELS,
@@ -119,6 +119,7 @@ import {
   type BranchProposalPlanResult,
   validateBranchModelArgs,
   rebaseBranchSession,
+  resolveBranchSource,
   resolveBranchTarget,
   resolveCloseTarget,
   BRANCH_REBASED,
@@ -132,7 +133,7 @@ import type { Extra } from "../caller";
 import { libraryPartTypesFor } from "./library-parts";
 import type { LibrarySaveResult, ModelAccess, ModelArgs, ScriptAnalysisResult, ScriptExportedFile, ScriptLibrary, ScriptRenderedImage, ScriptToolHost, ToolResult } from "../host";
 import { confirmedExportModel, exportProjectIdFor, exportSourceArgs, describeScriptExports, exportedFileFields, exportsAfterSave, partLibraryExportModel, scriptExportManifest, writeScriptExports } from "./deferred-export";
-import { exportScopeIssue } from "./export-files";
+import { exportScopeIssue, stillPreviewOf } from "./export-files";
 import { acceptingText } from "./apply-args";
 import { actionReceipt, reviewInput, withActionResult } from "./action-receipt";
 import { replayedResult, type ReplayAllowed } from "./apply-ledger";
@@ -734,6 +735,7 @@ interface ScriptInput {
   readonly branchesAvailable?: boolean;
   /** The model server previews and lands merges (`branches:merge`): a merge proposal has somewhere to go. */
   readonly mergeAvailable?: boolean;
+  readonly mergeIntoAvailable?: boolean;
   /** The host's recheck of access and the linked registration this run read (a working copy reading its first copy's links). */
   readonly verifyLinks?: () => Promise<boolean>;
   /** The revisions that guarded read saw, in the host's order. The preview is bound to them and the apply checks them again. */
@@ -1351,6 +1353,7 @@ async function scriptInputFor(helpers: ScriptToolHelpers, extra: unknown, args: 
       branches: liveBranches,
       branchesAvailable,
       mergeAvailable,
+      mergeIntoAvailable: branchesAvailable && session.mergeIntoAvailable?.() === true,
       ...(verifyLinks ? { verifyLinks } : {}),
       ...(linkedRevisions?.length ? { linkedRevisions } : {}),
       ...(hostLinkedSources !== undefined ? { hostLinkedSources } : {}),
@@ -1555,6 +1558,7 @@ class ScriptToolRefusal extends Error {
 }
 
 interface Checked {
+  readonly createSource?: ReturnType<typeof resolveBranchSource>;
   readonly closeTarget?: ReturnType<typeof resolveCloseTarget>;
   readonly output: ScriptOutput;
   readonly check: OutputCheck;
@@ -1726,6 +1730,14 @@ async function checkRun(
   if (output.kind === "part_types") return { output, check, change: partTypesChange(output), hash: outputHash(output) };
   if (output.kind === "branch_action") {
     const change = branchActionChange(output);
+    if (output.branchAction.action === "create" && output.branchAction.from !== undefined) {
+      const createSource = resolveBranchSource(run.branches ?? [], output.branchAction.from, run.branchRef ?? null, !!run.mergeIntoAvailable);
+      // A closed source's name can be reused between preview and approval.
+      const hash = createSource.ok && createSource.branch
+        ? hashApprovalPreview({ output, createSource: createSource.branch.modelId })
+        : outputHash(output);
+      return { output, check, change, hash, createSource };
+    }
     if (output.branchAction.action !== "close") return { output, check, change, hash: outputHash(output) };
     // A closed branch's name can be reused while the preview is open. Bind the exact
     // model and branch to the preview and keep that identity through the approval prompt.
@@ -1908,7 +1920,7 @@ async function rebaseMarkupWarning(helpers: ScriptToolHelpers, extra: unknown, p
   }
 }
 
-function validateBranchActionLive(action: ScriptBranchAction, run: RunOnModel, closeTarget: Checked["closeTarget"], host: ScriptToolHelpers): string | null {
+function validateBranchActionLive(action: ScriptBranchAction, run: RunOnModel, { closeTarget, createSource }: Checked, host: ScriptToolHelpers): string | null {
   if (host.branchWriteRefusal && action.action !== "checkout") return host.branchWriteRefusal;
   if (action.action === "pull_comment") {
     const pull = run.slice.pullRequests?.find(p => p.id === action.id);
@@ -1927,13 +1939,12 @@ function validateBranchActionLive(action: ScriptBranchAction, run: RunOnModel, c
     if (duplicate) {
       return `A branch named "${duplicate.name}" (${duplicate.branchId}) is already open. Choose another name or check it out with branches.checkout(ctx, { target: "${duplicate.branchId}" }).`;
     }
+    if (createSource) {
+      if (!createSource.ok) return createSource.message;
+      // Only the model server knows another branch's head and available history.
+      if (createSource.branchId !== (run.branchRef?.branchId ?? null)) return null;
+    }
     if (action.fromRevision !== undefined && action.fromRevision > run.slice.revision) {
-      if (action.from !== undefined) {
-        const source = resolveBranchTarget(known, action.from);
-        if (!source.ok) return source.message;
-        // Only the model server knows another branch's head and available history.
-        if (source.branchId !== (run.branchRef?.branchId ?? null)) return null;
-      }
       return `fromRevision (${action.fromRevision}) is newer than the current revision (${run.slice.revision}).`;
     }
     return null;
@@ -2145,6 +2156,46 @@ async function planBranchProposal(helpers: ScriptToolHelpers, extra: unknown, pr
     pinRunFreshness((reader) => helpers.withModel(reader, target, async (session) => session.model().revision === branchHead), "revision");
   }
   return planned;
+}
+
+// A reconnect can read the render receipt. Keep the script's report, images and preview local to the caller.
+const renderReceipt = Symbol("render receipt");
+type RenderReceipt = { files: readonly ScriptExportedFile[]; note?: string };
+
+/** The caller has resolved the script and its target again. Share only matching presentation exports. */
+async function checkedRender(
+  helpers: ScriptToolHelpers, extra: unknown, target: ModelArgs, run: RunOnModel, callerId: string,
+  retry: { args: unknown; requests: readonly ScriptExportRequest[]; startedAt: number } | null,
+  write: () => Promise<readonly ScriptExportedFile[]>,
+): Promise<{ receipt: RenderReceipt; runId?: string } | { answer: ToolResult }> {
+  const resume = helpers.applyResume;
+  if (!retry || !resume?.scopeId || !resume.renders) return { receipt: { files: await write() } };
+  const access = scriptLandingAccess(run, callerId);
+  const key = createHash("sha384").update(canonicalJson({
+    kind: "render", grant: resume.scopeId, access, args: retry.args, requests: retry.requests,
+    revision: run.head.revision, linked: run.linkedRevisions ?? [],
+  })).digest("hex");
+  const answer = await resume.renders.answer({
+    key, callerId, extra, modelId: target.model_id, left: callerLeft(helpers, extra), elapsedMs: Date.now() - retry.startedAt,
+    stillAllowed: async original => !!original && await canReplayLanding(helpers, extra, target, original) === true,
+    work: async () => {
+      pinApplyAccess(access);
+      // The shared ledger has its own call context. Preserve the original question sources even
+      // when a later poll can only read a partial list and asks for the same picture.
+      if (run.slice.branchQuestions) pinApplyLines(quotedLines(run.slice.branchQuestions.questions, run.branch ?? MAIN_LINE_ID));
+      let receipt: RenderReceipt;
+      try {
+        receipt = { files: await write() };
+      } catch (err) {
+        receipt = { files: [], note: `File export failed: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      return { ...json({ status: "reported" }), [renderReceipt]: receipt };
+    },
+  });
+  if (!(renderReceipt in answer)) return { answer };
+  const first = answer.content[0];
+  const runId = first?.type === "text" && answerFields(first.text)?.run_id;
+  return { receipt: answer[renderReceipt] as RenderReceipt, ...(typeof runId === "string" ? { runId } : {}) };
 }
 
 // Only the ledger sees this value. A pending reply sent over the transport carries no comparison.
@@ -3790,6 +3841,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           }
           parsedClashes = parsed.data;
         }
+        // An id and an explicit line allow the same grant to reconnect without carrying a selection or checkout across sessions.
+        const explicit = args.model_id && (effectiveBranch || parseBranchModelId(args.model_id)) && !pin && !args.request && !args.selection && sid &&
+          typeof args.script === "object" && args.script && "id" in args.script && args.script.id === sid && !("replace" in args.script);
         const runSeed = pinnedOutputHash(resolved.script.seed, pin);
         const conv = helpers.scope(extra, args.project_id).conversationId;
         const stopped = STOPPED.get(conv) ?? new Map<string, Extract<ScriptRunResult, { ok: false }>>();
@@ -3854,7 +3908,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             }
           : {};
         const exportTarget = exportRequests.length && args.model_id ? exportSourceArgs(args, run.head.modelId) : undefined;
-        const exportIssue = !readOnly && exportRequests.length ? (helpers.exportDestinationIssue?.(exportTarget ?? args) ?? await exportScopeIssue("after" in got.change ? got.change.after : run.head, exportRequests, exportProjectIdFor(helpers, args, "after" in got.change ? got.change.after : run.head))) : undefined;
+        const exportIssue = got.output.kind === "edits" && !readOnly && exportRequests.length ? (helpers.exportDestinationIssue?.(exportTarget ?? args) ?? await exportScopeIssue("after" in got.change ? got.change.after : run.head, exportRequests, exportProjectIdFor(helpers, args, "after" in got.change ? got.change.after : run.head))) : undefined;
         const plannedExports = !readOnly && exportRequests.length > 0 && got.output.kind !== "branch_action"
           ? scriptExportManifest(exportTarget ?? args, got.output.kind, run.slice.revision, exportRequests) : undefined;
         // What this server does on apply (the gate the apply asks), beside `approval`, the result's risk tier.
@@ -3876,6 +3930,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         let renderNote: string | undefined;
         let exportedFiles: readonly ScriptExportedFile[] = [];
         let exportNote: string | undefined;
+        let renderRunId: string | undefined;
         let analysisResults: readonly ScriptAnalysisResult[] = [];
         let writebackPreviewCount = 0;
         let hasPreviewWriteback = false;
@@ -3954,13 +4009,21 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           try {
             if (!args.model_id) throw new Error("Give model_id to export a saved model.");
             const target = { project_id: args.project_id, model_id: args.model_id };
-            const model = await confirmedExportModel(helpers, extra, target, run.head);
-            exportedFiles = await writeScriptExports(helpers, extra, target, model, exportRequests, false, {
-              ...(pinnedSheet ? { pinnedSheet } : {}),
-              // A presentation render lives beyond one call. Its presence
-              // must not make an unapproved PDF in the batch uncancellable.
-              ...(!exportRequests.some((r) => r.render) || exportRequests.some((r) => r.target === "pdf" || r.zip) ? { signal: extra.signal } : {}),
-            });
+            const rendersOnly = !analysisRequests.length && !renderRequests.length && exportRequests.every((r) => r.render && !r.zip);
+            const result = await checkedRender(helpers, extra, { ...target, ...(effectiveBranch ? { branch: effectiveBranch } : {}) }, run, lib.callerId,
+              explicit && rendersOnly ? { args, requests: exportRequests, startedAt } : null, async () => {
+                const model = await confirmedExportModel(helpers, extra, target, run.head);
+                return writeScriptExports(helpers, extra, target, model, exportRequests, false, {
+                  ...(pinnedSheet ? { pinnedSheet } : {}),
+                  // A presentation render lives beyond one call. Its presence
+                  // must not make an unapproved PDF in the batch uncancellable.
+                  ...(!exportRequests.some((r) => r.render) || exportRequests.some((r) => r.target === "pdf" || r.zip) ? { signal: extra.signal } : {}),
+                });
+              });
+            if ("answer" in result) return result.answer;
+            exportedFiles = result.receipt.files;
+            exportNote = result.receipt.note;
+            renderRunId = result.runId;
           } catch (err) {
             exportNote = `File export failed: ${err instanceof Error ? err.message : String(err)}`;
           }
@@ -4041,7 +4104,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             run.linkedNote ?? got.linkedNote,
             coverage ? "The in-script linked model slice is partial. Linked queries and in-script clash checks may miss obstacles, and building code checks may miss stairs." : undefined,
           ].filter(Boolean).join(" ");
+          const still = stillPreviewOf(exportedFiles);
           const extraMeta: Record<string, unknown> = {
+            ...(still ? { still_preview: { image_index: renderedImages.length + 1, file_index: still.fileIndex } } : {}),
             ...(renderedImages.length > 0
               ? {
                   rendered_images: renderedImages.map((im, i) => ({
@@ -4054,6 +4119,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
                     width_px: im.widthPx,
                     height_px: im.heightPx,
                     dpi: im.dpi,
+                    ...(im.sizedBy ? { sized_by: im.sizedBy } : {}),
                     region_mm: im.regionMm,
                     ...(im.pdfPlaceholderCount ? { pdf_placeholder_count: im.pdfPlaceholderCount } : {}),
                   })),
@@ -4064,6 +4130,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             ...(coverage ? { linked_slice_coverage: coverage } : {}),
             ...(run.linkedRevisions ? { linked_revisions: run.linkedRevisions } : {}),
             ...exportedFileFields(exportedFiles),
+            ...(renderRunId ? { run_id: renderRunId } : {}),
             ...(plannedExports ? {
               export_manifest: { ...plannedExports, status: payload.apply_with ? "pending_approval" : "not_ready" },
               export_note: "No file was created during preview.",
@@ -4082,11 +4149,12 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             ...(analysisNote ? { analysis_note: analysisNote } : {}),
           };
           const full = { ...payload, ...extraMeta, ...warningFields([...(payload.warnings ?? []), ...sheetWarnings]) };
-          if (renderedImages.length === 0) return json(full);
+          if (!still && renderedImages.length === 0) return json(full);
           return {
             content: [
               { type: "text", text: stringifyToolJson(full) },
               ...renderedImages.map((im) => ({ type: "image" as const, data: im.png.toString("base64"), mimeType: "image/png" })),
+              ...(still ? [{ type: "image" as const, data: Buffer.from(still.png).toString("base64"), mimeType: "image/png" }] : []),
             ],
           };
         };
@@ -4188,7 +4256,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         if (got.output.kind === "branch_action") {
           const liveProblem = !effectiveModelId
             ? "Branch actions require model_id."
-            : validateBranchActionLive(got.output.branchAction, run, got.closeTarget, helpers);
+            : validateBranchActionLive(got.output.branchAction, run, got, helpers);
           // #1339: a branch-to-branch merge previews on the model server: what lands, and what conflicts.
           let mergePreview: Extract<AgentBranchResult, { status: "merge_into" }> | null = null;
           let mergeProblem: string | null = null;
@@ -4209,8 +4277,6 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
           let checkRunId: string | undefined;
           if (got.check.ok && liveProblem === null && effectiveModelId && got.output.branchAction.action === "propose_merge") {
             const target = { project_id: args.project_id, model_id: effectiveModelId, ...(effectiveBranch ? { branch: effectiveBranch } : {}) };
-            const explicit = args.model_id && (effectiveBranch || parseBranchModelId(args.model_id)) && !pin && !args.request && !args.selection && sid &&
-              typeof args.script === "object" && args.script && "id" in args.script && args.script.id === sid && !("replace" in args.script);
             const result = await checkedBranchPreview(helpers, extra, target, run, lib.callerId,
               explicit ? { args, hash: boundHash, startedAt } : null);
             if ("answer" in result) return result.answer;
@@ -4238,6 +4304,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             kind: "branch_action" as const,
             label: got.output.label,
             branch_action: got.output.branchAction,
+            ...(got.createSource?.ok && got.createSource.branch ? { create_source: { id: got.createSource.branch.branchId, name: got.createSource.branch.name, model_id: got.createSource.branch.modelId } } : {}),
             ...(got.closeTarget?.ok ? { close_target: { id: got.closeTarget.branch.branchId, name: got.closeTarget.branch.name, model_id: got.closeTarget.branch.modelId } } : {}),
             ...(ownerWarning ? { markup_warning: ownerWarning } : {}),
             ...(mergePreview ? mergeIntoFields(mergePreview.result) : {}),
@@ -4387,12 +4454,14 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
               ? "Show the person the proposed model changes and export manifest. Send apply_with.args unchanged. If approved, the files are exported from the revision that was actually saved."
               : previewRule
               ? "Show the person what it does. This branch allows unattended work. Once authorized, call bim_apply_output with apply_with.args unchanged. It may save without another prompt. One Undo removes it."
+              : body.approval_asks === "every_time" && previewRule === null
+              ? "This preview did not request approval or save changes. Show the person what it does. To request their decision, call bim_apply_output with apply_with.args and add ask_first: true. Keep all other arguments unchanged. Check the response before reporting a request or a save."
               : "Show the person what it does. To land it call bim_apply_output with apply_with.args unchanged. The server checks the approval rules when you apply. One Undo removes it.",
             ...(got.output.label === defaultLabel(got.output.steps) ? { label_hint: `The label is the kit's default "${got.output.label}". To name the change, call ctx.label("...") in the script and preview again; don't edit label in apply_with.args.` } : {}),
           });
         }
         const parts = partLines(got.output, got.check);
-        const partExportIssue = exportIssue ?? partExportScopeError(got.output);
+        const partExportIssue = await partExportScopeIssue(helpers, exportTarget ?? args, run.head, got.output);
         const warningCount = got.check.kind === "part_types" ? got.check.types.reduce((sum, t) => sum + t.warnings.length, 0) : 0;
         const notes = [
           ...parts.notes,
@@ -4548,11 +4617,13 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         });
         const rebasedFrom = !strictRevision && run.slice.revision > args.base_revision ? args.base_revision : undefined;
         if (got.output.kind === "branch_action") {
-          const liveProblem = validateBranchActionLive(got.output.branchAction, run, got.closeTarget, helpers);
+          const liveProblem = validateBranchActionLive(got.output.branchAction, run, got, helpers);
           // Dispatch by composite id even if the caller supplied a name. A host can
           // await a human decision here, during which that name can change hands.
           const branchAction = got.output.branchAction.action === "close" && got.closeTarget?.ok
             ? { ...got.output.branchAction, target: got.closeTarget.branch.modelId }
+            : got.output.branchAction.action === "create" && got.createSource?.ok && got.createSource.branch
+            ? { ...got.output.branchAction, from: got.createSource.branch.modelId }
             : got.output.branchAction;
           if (liveProblem) {
             return json({ status: "refused", kind: "branch_action", action: branchAction.action, message: liveProblem, nothing_changed: true });
@@ -5218,7 +5289,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
         if (!got.check.ok) return json({ status: "refused", message: "The parts don't pass the kit's checks.", checks: checkLines(got.check), nothing_changed: true });
         const requestedExports = got.output.exports ?? [];
         const partTarget = requestedExports.length && args.model_id ? exportSourceArgs(args, run.head.modelId) : args;
-        const partScopeIssue = (requestedExports.length ? helpers.exportDestinationIssue?.(partTarget) ?? await exportScopeIssue(run.head, requestedExports, exportProjectIdFor(helpers, args, run.head)) : undefined) ?? partExportScopeError(got.output);
+        const partScopeIssue = await partExportScopeIssue(helpers, partTarget, run.head, got.output);
         if (partScopeIssue) return json({ status: "refused", message: partScopeIssue, nothing_changed: true });
         if (requestedExports.length > 0 && args.base_revision !== run.slice.revision) {
           return json({ status: "stale_preview", message: "The file destination or model revision differs from the part preview. Preview it again.", next: RERUN_PREVIEW, nothing_changed: true });
@@ -5273,14 +5344,9 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
               });
               await drawingEngine(helpers);
               const basis = args.model_id ? await confirmedExportModel(helpers, extra, { project_id: args.project_id, model_id: args.model_id }, run.head) : undefined;
-              const source = partLibraryExportModel(basis);
-              // This scratch scene only reconstructs already saved library
-              // definitions for the renderer. It has no older server peer.
-              const compiled = withUpgradePolicy(() => true, () =>
-                executeCommand(source, { type: "save_part_types", label: "Export approved library definitions", types: definitions }, { actorId: "script-library-export" }),
-              );
+              const compiled = compileLibraryExport(definitions, basis);
               if (!compiled.ok) throw new Error(compiled.error.message);
-              const exported = await writeScriptExports(helpers, extra, args, { ...compiled.model, revision: source.revision }, requestedExports, true);
+              const exported = await writeScriptExports(helpers, extra, args, compiled.model, requestedExports, true);
               files = {
                 ...exportedFileFields(exported),
                 export_source: {
@@ -5735,13 +5801,31 @@ function hashApprovalPreview(fields: object): string {
   return `sha256:${createHash("sha256").update(canonicalJson(fields)).digest("hex")}`;
 }
 
-function partExportScopeError(output: Extract<ScriptOutput, { kind: "part_types" }>): string | null {
+type PartOutput = Extract<ScriptOutput, { kind: "part_types" }>;
+
+/** A library file contains only the proposed or re-read definitions. The
+ * attached project supplies its destination and revision, never its elements. */
+function compileLibraryExport(types: readonly { typeId: string; definition: PartTypeItem["definition"] }[], basis?: ModelState) {
+  const source = partLibraryExportModel(basis);
+  // This scratch scene has no older server peer.
+  const result = withUpgradePolicy(() => true, () =>
+    executeCommand(source, { type: "save_part_types", label: "Prepare library export", types: [...types] }, { actorId: "script-library-export" }),
+  );
+  if (!result.ok) return result;
+  return { ok: true as const, model: { ...result.model, revision: source.revision } };
+}
+
+async function partExportScopeIssue(helpers: ScriptToolHost, target: { project_id: string; model_id?: string }, head: ModelState, output: PartOutput): Promise<string | null> {
   if (!output.exports?.length) return null;
+  const destinationIssue = helpers.exportDestinationIssue?.(target);
+  if (destinationIssue) return destinationIssue;
   const ids = new Set(output.types.map((row) => row.typeId));
   if (output.exports.some((r) => r.scope.kind !== "elements" || r.scope.ids.some((id) => !ids.has(id)))) {
     return "A library part export can only select the part-type IDs saved by this script. Choose those IDs, or use a saved-model export for a model scope.";
   }
-  return null;
+  const compiled = compileLibraryExport(output.types, target.model_id ? head : undefined);
+  if (!compiled.ok) return compiled.error.message;
+  return exportScopeIssue(compiled.model, output.exports, exportProjectIdFor(helpers, target, compiled.model));
 }
 
 /** What the person is asked before a script result lands in the model. */

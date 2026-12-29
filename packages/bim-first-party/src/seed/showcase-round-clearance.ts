@@ -12,7 +12,10 @@ import type { Command } from "@permitzip/bim-kernel";
  * the measured gap, instead of passing them.
  *
  * The sheet prints each duct's nearest clearance reading as a live field
- * block (`clearance.nearest`), read from the model each time it is drawn.
+ * block (`clearance.nearest`), read from the model each time it is drawn,
+ * and under it why that reading passes or fails (`clearance.evidence`, the
+ * read `checks.clearanceEvidence` gives a script): how each body was
+ * measured, the least and the measured gap, and the clearance.
  * Synthetic, far outside the campus and hidden in every other view.
  */
 const FT = 304.8;
@@ -75,7 +78,7 @@ export function showcaseRoundClearance(): readonly Command[] {
 
 const block = (itemId: string, subjectId: string, title: string, y: number): Command => ({
   type: "add_field_block", itemId, sheetId: ROUND_CLEARANCE_SHEET, at: { x: 175, y }, textSize: 2.5,
-  block: { title, subjectId, template: ["{size} round return air", "{clearance.nearest}"].join("\n"), graphics: { maxWidthMm: 150 } },
+  block: { title, subjectId, template: ["{size} round return air", "{clearance.nearest}", "{clearance.evidence}"].join("\n"), graphics: { maxWidthMm: 150 } },
 });
 
 /** G-465's group, plan, sheet, the two live readings and the note. Run after `showcaseRoundClearance`. */
@@ -83,12 +86,12 @@ export function showcaseRoundClearanceSheet(ids: string[]): readonly Command[] {
   return [
     { type: "assign_elements_to_group", ids, groupId: ROUND_CLEARANCE_GROUP },
     {
-      type: "create_view", viewId: ROUND_CLEARANCE_PLAN, name: "Round return air near a beam and a supply duct", viewType: "floor_plan",
+      type: "create_view", viewId: ROUND_CLEARANCE_PLAN, name: "Round return air clearance", viewType: "floor_plan",
       crop: { min: at(-1, -1000), max: at(21, 4500) },
       props: { level: "Level 1", discipline: "mechanical", scale: 48, showLineCodes: false, groupDisplay: { [ROUND_CLEARANCE_GROUP]: "show" }, showReferenceDisciplines: ["all"] },
     },
     { type: "create_sheet", sheetId: ROUND_CLEARANCE_SHEET, number: "G-465", name: "ROUND DUCT CLEARANCE", discipline: "general", group: "Coordination", sortOrder: 8464, titleBlock: "ansi_b_mutinybim" },
-    { type: "place_viewport", viewportId: "vp-g464-plan", sheetId: ROUND_CLEARANCE_SHEET, viewId: ROUND_CLEARANCE_PLAN, center: { x: 97, y: 140 } },
+    { type: "place_viewport", viewportId: "vp-g464-plan", titleRuleMm: 110, sheetId: ROUND_CLEARANCE_SHEET, viewId: ROUND_CLEARANCE_PLAN, center: { x: 97, y: 140 } },
     block(ROUND_CLEARANCE_BLOCKS.underBeam, ROUND_CLEARANCE_DUCTS.underBeam, "RA-1 UNDER BEAM B-1", 50),
     block(ROUND_CLEARANCE_BLOCKS.besideSupply, ROUND_CLEARANCE_DUCTS.besideSupply, "RA-2 BESIDE THE SUPPLY DUCT", 95),
     {
@@ -98,6 +101,7 @@ export function showcaseRoundClearanceSheet(ids: string[]): readonly Command[] {
         { runs: [{ text: "The clash check measures a round duct or pipe on 12 corners that sit on its curve. Between the corners its flat sides fall short of the curve, so a gap measured on them is the most the real gap can be." }] },
         { runs: [{ text: "Where the corners clear the clearance and the real surface may not, the check says \"may be too close\" and gives the least and the measured gap. It no longer passes the pair. The two readings above are drawn from the model each time: move a duct and they change." }] },
         { runs: [{ text: "Run it: checks.clashes(ctx, { ids: [duct], types: [\"soft\"] }) reports the range. routes.suggestConduit and structural.suggestServiceRoutes hold a route to the least gap too. The round-clearance-range example runs the check." }] },
+        { runs: [{ text: "The last line of each reading says why: how each body was measured (exact, or on 12 corners and how far its curve stands outside them), the least and the measured gap, and the clearance. A script reads the same with checks.clearanceEvidence(ctx, { first, second }); the clearance-evidence example runs it." }] },
       ],
     },
   ];

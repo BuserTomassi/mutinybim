@@ -10,7 +10,7 @@
 import { buildSheetSceneFor, sceneToSvg, sheetProof, type ModelState } from "@permitzip/bim-kernel";
 import { createShowcaseDemoModel } from "../src/seed";
 import {
-  FLOOR_COVERAGE_SHEET, FLOOR_COVERAGE_SLAB, FLOOR_COVERAGE_SPACES, areaText, showcaseFloorCoverageRead,
+  FLOOR_CONTACT_BELOW, FLOOR_COVERAGE_SHEET, FLOOR_COVERAGE_SLAB, FLOOR_COVERAGE_SPACES, areaText, lengthPair, showcaseFloorContactRead, showcaseFloorCoverageRead,
 } from "../src/seed/showcase-floor-coverage";
 
 const FT = 304.8;
@@ -42,18 +42,41 @@ describe("Showcase G-468: room coverage on a slab with openings", () => {
     expect(read.excluded).toEqual([expect.objectContaining({ roomId: "sp-204", code: "outside" })]);
   });
 
+  it("reads the slab in contact mode: the Level 2 spaces stand on its top, the Level 1 space below is apart by its gap", () => {
+    const plan = showcaseFloorCoverageRead(model);
+    const contact = showcaseFloorContactRead(model);
+    if (plan.status !== "checked") throw new Error(plan.reason);
+    if (contact.status !== "checked") throw new Error(contact.reason);
+    expect(contact).toMatchObject({ mode: "horizontal_contact", checkedRoomIds: FLOOR_COVERAGE_SPACES.slice(0, 3) });
+    expect(contact.coveredArea.value).toBeCloseTo(plan.coveredArea.value, 9);
+    const below = contact.excluded.find((e) => e.roomId === FLOOR_CONTACT_BELOW);
+    expect(below).toMatchObject({ code: "vertical_separation" });
+    expect(below?.verticalGap?.value).toBeLessThan(-2);
+    // Plan mode only knew it was on another level.
+    expect(plan.excluded.find((e) => e.roomId === FLOOR_CONTACT_BELOW)).toBeUndefined();
+    const svg = print(model);
+    expect(svg).toContain(`CONTACT MODE, ADDING ${FLOOR_CONTACT_BELOW.toUpperCase()} ON LEVEL 1 BELOW:`);
+    // The sheet escapes the inch mark.
+    const onSheet = (text: string) => text.replaceAll('"', "&quot;");
+    expect(svg).toContain(onSheet(`SLAB TOP: ${lengthPair(contact.contactElevation?.value ?? NaN)} ABOVE PROJECT ZERO.`));
+    expect(svg).toContain(onSheet(`${FLOOR_CONTACT_BELOW.toUpperCase()}: FLOOR ${lengthPair(Math.abs(below?.verticalGap?.value ?? NaN))} BELOW THE SLAB TOP, NOT COUNTED.`));
+    expect(lengthPair(3.658)).toBe(`3.658 m (12'-0")`);
+  });
+
   it("prints the read's own figures", () => {
     const read = showcaseFloorCoverageRead(model);
     if (read.status !== "checked") throw new Error(read.reason);
-    const svg = print(model);
+    const svg = print(model).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     for (const words of [
       "SHOWCASE: ROOM COVERAGE ON A SLAB WITH OPENINGS",
-      `Net floor: ${areaText(read.floorArea.value)}`,
-      `Claimed by sp-201, sp-202, sp-203: ${areaText(read.coveredArea.value)}`,
-      "Outside this slab: sp-204",
+      `NET FLOOR: ${areaText(read.floorArea.value)}`,
+      `CLAIMED BY SP-201, SP-202, SP-203: ${areaText(read.coveredArea.value)}`,
+      "OUTSIDE THIS SLAB: SP-204",
       "80.42 m²",
     ]) expect(svg).toContain(words);
-    expect(svg).not.toContain("Not checked");
+    // The history says "this slab was not checked." Only a current refusal starts with "Not checked:".
+    expect(svg).toContain("THIS SLAB WAS NOT CHECKED.");
+    expect(svg).not.toContain("NOT CHECKED:");
     expect(sheetProof(model, FLOOR_COVERAGE_SHEET as never).findings).toEqual([]);
   });
 });
