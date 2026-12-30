@@ -14356,6 +14356,57 @@ export default defineScript({
 });
 ```
 
+## Show where each fixture unit value comes from
+
+Places three lavatories and a water closet, states a made-up project source for the lavatory's units, and prints a schedule and a report: stated, set on one fixture, and not stated.
+
+Run it: `npm run example -- fixture-unit-sources`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/fixture-unit-sources.ts`](../../packages/bim-script/examples/fixture-unit-sources.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- fixture-unit-sources
+ * Shows where each fixture's water and drainage fixture units come from, in a schedule and a report.
+ *
+ * The lavatory's units and their source are made up. Take yours from the code edition your project has adopted.
+ * The kit holds no code table, so it can't tell you whether a stated source is right.
+ */
+import { building, defineScript, documents, equipment, plumbing, units } from "@permitzip/bim-script";
+
+const { ft, mm } = units;
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: { sheet: { type: "text", label: "Number of the new sheet", default: "P-948", maxLength: 20 } },
+  run(ctx, params) {
+    ctx.note({ publicNote: "Place sample fixtures, say where the lavatory's fixture units come from, and list every fixture's source." });
+    const level = building.level(ctx, { name: "Fixture unit study", elevation: ft(400), buildingStory: false });
+    const lavs = [0, 4, 8].map((x, i) => equipment.place(ctx, { level, type: "builtin:plumbing-lavatory@1", at: { x: ft(x), y: ft(0) }, mark: `L-S${i + 1}` }));
+    const closet = equipment.place(ctx, { level, type: "builtin:plumbing-wc-flush-tank@1", at: { x: ft(12), y: ft(0) }, mark: "WC-S1" });
+
+    const source = { document: "Example fixture list", edition: "Rev A", method: "public use" };
+    plumbing.setFixtureUnits(ctx, {
+      connectionType: "LAV",
+      supply: { cold: 1.5, hot: 1.5, total: 2, source: { ...source, table: "Sheet 1, row LAV" } },
+      drainage: { dfu: 1, source: { ...source, table: "Sheet 2, row LAV" } },
+    });
+    // One lavatory drains more than its type says, for a reason worth keeping.
+    const third = lavs[2];
+    if (third) ctx.edit({ type: "create_load", loads: [{ id: "lp-study-l3", anchor: { kind: "part", partId: third.id }, connectionType: "LAV", values: { dfu: 2 }, source: { kind: "engineer", ref: "Example: serves a hair wash" } }] });
+
+    const answer = plumbing.fixtureUnitSources(ctx, [...lavs, closet]);
+    ctx.report("How many values have a source", answer.counts);
+    ctx.report("Drainage units and their sources", answer.rows.map((r) => ({ mark: r.mark, dfu: r.values.dfu?.value ?? null, status: r.values.dfu?.status ?? null, source: r.values.dfu?.text ?? "" })));
+
+    const sheet = documents.sheet(ctx, { number: params.sheet, name: "FIXTURE UNIT SOURCES" });
+    const schedule = documents.schedule(ctx, { template: "plumbing:schedule_template:fixture_unit_source_schedule", name: "Sample fixture units and their sources", filters: [{ path: "mark", op: "contains", value: "-S" }] });
+    documents.place(ctx, sheet, schedule, { x: mm(200), y: mm(120) });
+    ctx.label("Fixture units listed with their sources");
+  },
+});
+```
+
 ## Check a hot water return and the pipe to each tap
 
 A sample water heater, two lavatories and a hot main. The first review measures the pipe from the heater to each tap. Then a return with a pump and a check valve is added, and the second review measures from the moving water. The result goes on a new sheet as a live block.
@@ -28633,6 +28684,76 @@ export default defineScript({
 });
 ```
 
+## Count the sun a terrace loses to the ground, a tree and a neighbour
+
+A terrace with a bench, a bank of ground, a tree with a stored size and a neighbouring block typed with its source. Winter sun is counted with each on its own and with all three, and a live block on a new sheet names what was counted.
+
+Run it: `npm run example -- sun-hours-context`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/sun-hours-context.ts`](../../packages/bim-script/examples/sun-hours-context.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * What the ground, a tree and a neighbour each take from a terrace's winter sun.
+ *
+ * Sun is counted at a bench on 21 December five times: with nothing round it, then with a bank of ground, a tree
+ * and a neighbouring block, each on its own, then with all three. Sheet A-1182 shows a live block of the count
+ * with the ground and the tree. The block's size is typed with its source, because a block isn't in the model.
+ *
+ * All sizes here are made up. A clear day's geometry: no test against a planning or solar access rule.
+ *
+ * Run: npm run example -- sun-hours-context
+ */
+import { building, civil, defineScript, documents, units, type SunContextSpec } from "@permitzip/bim-script";
+
+const { m, mm } = units;
+// Clear of anything else in the model.
+const X = 700_000, Y = 420_000;
+const at = (x: number, y: number) => ({ x: mm(X + x), y: mm(Y + y) });
+/** Level ground with a bank 14 m high, 28 m to the south. Northing, easting and height in metres. */
+const rows = [[-60, 200], [-40, 200], [-28, 214], [-16, 200], [40, 200]].flatMap(([y = 0, z = 0]) => [-60, 60].map((x) => [Y / 1000 + y, X / 1000 + x, z]));
+const faces = [1, 3, 5, 7].flatMap((a) => [[a, a + 1, a + 2], [a + 1, a + 3, a + 2]]);
+const landXml = `<LandXML version="1.2"><Units><Metric linearUnit="meter"/></Units><Surfaces><Surface name="Sample bank"><Definition surfType="TIN"><Pnts>${rows.map((p, i) => `<P id="${i + 1}">${p.join(" ")}</P>`).join("")}</Pnts><Faces>${faces.map((f) => `<F>${f.join(" ")}</F>`).join("")}</Faces></Definition></Surface></Surfaces></LandXML>`;
+
+export default defineScript({
+  kind: "layout",
+  // Anything in the model can cast a shadow.
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Count the winter sun on a bench with the ground, a tree and a neighbouring block, one at a time and together." });
+    if (!building.siteLocation(ctx).location) building.setSiteLocation(ctx, { location: { latitudeDeg: 37.5407, longitudeDeg: -77.436, timeZoneOffsetHours: -5, label: "Sample site" } });
+    const level = building.level(ctx, { name: "Sun context", elevation: m(200) });
+    building.floor(ctx, { level, points: [at(0, 0), at(10_000, 0), at(10_000, 5000), at(0, 5000)], thickness: mm(150) });
+
+    civil.importLandXml(ctx, { landXml, level });
+    const ground = ctx.read<{ surfaces: { id: string; name: string }[] }>("civil.grading_surfaces").surfaces.find((x) => x.name === "Sample bank")?.id;
+    if (!ground) throw new Error("The sample ground wasn't made.");
+    civil.plant(ctx, { id: "sun-tree", species: "royal_palm", level, at: at(8000, -4000) });
+    ctx.edit({ type: "set_element_class", elementIds: ["sun-tree"], classId: "civil.plant" });
+    // Its stored height and mature spread are what cast shade, not how it is drawn.
+    ctx.edit({ type: "set_element_values", elementIds: ["sun-tree"], values: { "civil.plant_height_ft": 26, "civil.plant_spread_ft": 16 } });
+
+    const neighbors = [{ name: "West block", source: "Sample size for this example", footprint: [at(-20_000, -20_000), at(-10_000, -20_000), at(-10_000, 5000), at(-20_000, 5000)], base: m(200), height: m(12) }];
+    const count = (context?: SunContextSpec) => {
+      const read = building.sunHours(ctx, { date: "2027-12-21", places: [{ name: "Bench", at: at(5000, 1500), level, height: mm(450) }], ...(context ? { context } : {}) });
+      return { hours: Math.round((read.places[0]?.hours ?? 0) * 10) / 10, counted: read.context?.counted.map((c) => `${c.name}: ${c.source}`) ?? [], notCounted: read.context?.notAssessed.length ?? 0 };
+    };
+    ctx.report("Nothing round it", count());
+    ctx.report("With the ground", count({ ground }));
+    ctx.report("With the tree", count({ trees: true }));
+    ctx.report("With the neighbour", count({ neighbors }));
+    ctx.report("With all three", count({ ground, trees: true, neighbors }));
+
+    const plan = documents.planView(ctx, { level, name: "Sun context terrace", scale: 100, discipline: "architecture", crop: { from: at(-3000, -8000), to: at(13_000, 6000) } });
+    const sheet = documents.sheet(ctx, { number: "A-1182", name: "TERRACE SUN WITH ITS SURROUNDINGS", discipline: "architecture" });
+    documents.place(ctx, sheet, plan, { x: mm(105), y: mm(95) });
+    documents.placeCalcBlock(ctx, sheet, "architecture.sun_hours", { x: mm(205), y: mm(20) }, {
+      title: "BENCH, 21 DECEMBER", options: { date: "2027-12-21", points: `Bench = ${X + 5000}, ${Y + 1500}, 450`, levelId: level, trees: true, ground },
+    });
+  },
+});
+```
+
 ## Material quantities by layer
 
 Draws four 6 × 4 m walls with a four-layer cedar assembly and one door, then reports the area and volume of each layer. A fifth wall 60 mm too thick for its layers keeps its areas and loses its volumes, and one with no layers is listed as not measured.
@@ -35865,11 +35986,29 @@ export default defineScript({
     const circuits = ctx.read<{ command: unknown }>("electrical.circuit_template_plan", { template: "Tenant space", units: [{ panel: "LP-1", rooms: ["101", "102"] }] });
     ctx.editSteps(circuits.command);
 
+    // Record the project's electrical code when the model has none, so schedules and reads without an explicit edition follow it.
+    if (ctx.decisions.query({ subjectId: "model", key: "code_of_record.electrical" }).length === 0) {
+      ctx.decisions.record({
+        subject: { kind: "model" },
+        key: "code_of_record.electrical",
+        value: `NEC ${NEC}`,
+        edition: NEC,
+        inputs: [{ key: "instrument", value: "NEC" }],
+        reasoning: "Example: the electrical code this project is designed to",
+        publicNote: `Example electrical code of record: NEC ${NEC}`,
+        decidedBy: "Example engineer",
+      });
+    }
+
     // The same panel, three sets of rules. Nothing is saved by a read.
-    const standard = ctx.read<Loads>("electrical.loads", { panel: "LP-1", nec_edition: NEC });
+    const standard = ctx.read<Loads>("electrical.loads", { panel: "LP-1" });
     const derived = ctx.read<Loads>("electrical.loads", { panel: "LP-1", nec_edition: NEC, profile: LAB_BENCHES });
     const floorAreaM2 = 40 * 20 * 0.092903;
     const byArea = ctx.read<Loads>("electrical.loads", { panel: "LP-1", nec_edition: NEC, profile: BY_AREA, facts: { floor_area: floorAreaM2 } });
+
+    // A schedule with no `rules` follows the model's recorded code; a schedule with `rules` pins that edition and notes any mismatch.
+    documents.formSchedule(ctx, { kind: "panel", element: panel.id, name: "Panel LP-1: follows project code" });
+    documents.formSchedule(ctx, { kind: "panel", element: panel.id, name: "Panel LP-1: pinned to NEC 2020", rules: "nec-2020" });
 
     // Keep the derived profile with the project. The record's name is the profile's id; the edition is the code
     // whose conductor and device tables go with it. Saving it again changes every schedule that names it.
@@ -50091,6 +50230,166 @@ export default defineScript({
 });
 ```
 
+## Geotechnical bearing capacity, consolidation and immediate settlement
+
+Read-only: runs struct.geo_bearing_capacity_general (Vesic/Meyerhof with water table adjustment), struct.geo_consolidation_settlement (1D Terzaghi primary consolidation across layered OC/NC clay) and struct.geo_immediate_settlement (elastic half-space settlement) via ctx.calc on synthetic soil inputs carrying explicit sources, and shows null + 'Not checked' warnings when optional demand/allowable inputs are omitted.
+
+Run it: `npm run example -- geotech-bearing-settlement`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/geotech-bearing-settlement.ts`](../../packages/bim-script/examples/geotech-bearing-settlement.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Geotechnical shallow-foundation calculations via `ctx.calc` (read-only):
+ * 1. `struct.geo_bearing_capacity_general` — Vesic / Meyerhof general bearing capacity with groundwater adjustment
+ * 2. `struct.geo_consolidation_settlement` — 1D Terzaghi primary consolidation across layered OC/NC clay
+ * 3. `struct.geo_immediate_settlement` — elastic half-space immediate settlement (Timoshenko & Goodier / Steinbrenner)
+ *
+ * Every soil parameter, groundwater depth and factor of safety goes in as
+ * `{ value, source }`; none are built in. Omitting an optional demand or limit
+ * returns `null` with a "Not checked" warning, never a silent zero.
+ *
+ * Run it: `npm run example -- geotech-bearing-settlement`
+ */
+import { defineScript } from "@permitzip/bim-script";
+
+const REPORT = "Synthetic geotechnical report for the example (use the project's soil report)";
+const soil = (value: number, note?: string) => ({ value, source: note ? `${REPORT}: ${note}` : REPORT });
+
+export default defineScript({
+  kind: "layout",
+  reads: {},
+  parameters: {},
+  run(ctx) {
+    ctx.label("Geotechnical bearing capacity and settlement checks (read-only)");
+    ctx.note({ publicNote: "Evaluate general bearing capacity, 1D layered clay primary consolidation settlement and elastic immediate settlement on synthetic soil inputs without modifying the model." });
+
+    const valueOf = (values: readonly { key: string; value: number | string | boolean | null; unit: string | null }[], key: string) => {
+      const v = values.find((x) => x.key === key);
+      if (!v) return "missing";
+      if (v.value === null) return "not checked";
+      return `${v.value}${v.unit && v.unit !== "ratio" ? ` ${v.unit}` : ""}`;
+    };
+
+    // 1. General bearing capacity: 6 ft x 10 ft sand footing (phi = 30 deg) with water table at zw = 6 ft.
+    const bearing = ctx.calc({
+      calc: "struct.geo_bearing_capacity_general",
+      inputs: {
+        b_ft: 6,
+        l_ft: 10,
+        df_ft: 3,
+        c_psf: soil(0, "cohesionless sand"),
+        phi_deg: soil(30, "medium-dense sand"),
+        gamma_above_pcf: soil(120, "moist unit weight"),
+        gamma_below_pcf: soil(120, "saturated unit weight"),
+        zw_ft: soil(6, "boring B-1 groundwater"),
+        fs: soil(3.0, "project foundation criteria"),
+        q_applied_psf: 3500,
+        method: "vesic",
+      },
+    });
+    if (!bearing.ok) throw new Error(bearing.reason);
+
+    // 2. Primary consolidation settlement: 8 ft x 12 ft footing over Upper OC clay (crossing pc') + Lower NC clay.
+    const consolidation = ctx.calc({
+      calc: "struct.geo_consolidation_settlement",
+      inputs: {
+        b_ft: 8,
+        l_ft: 12,
+        df_ft: 4,
+        delta_q_psf: 2500,
+        stress_method: "two_to_one",
+        s_allow_in: 4.0,
+        layers: [
+          {
+            name: "Upper OC clay",
+            top_depth_ft: 6,
+            thickness_ft: 8,
+            e0: soil(0.9, "lab oedometer"),
+            cc: soil(0.3, "lab oedometer"),
+            cr: soil(0.06, "lab oedometer"),
+            sigma_v0_psf: soil(1000, "effective stress profile"),
+            pc_psf: soil(1500, "Casagrande construction"),
+          },
+          {
+            name: "Lower NC clay",
+            top_depth_ft: 14,
+            thickness_ft: 10,
+            e0: soil(0.8, "lab oedometer"),
+            cc: soil(0.25, "lab oedometer"),
+            sigma_v0_psf: soil(1600, "effective stress profile"),
+            ocr: soil(1.0, "normally consolidated"),
+          },
+        ],
+      },
+    });
+    if (!consolidation.ok) throw new Error(consolidation.reason);
+
+    // 3. Immediate elastic settlement: 6 ft x 12 ft flexible footing (center) on sand.
+    const immediate = ctx.calc({
+      calc: "struct.geo_immediate_settlement",
+      inputs: {
+        b_ft: 6,
+        l_ft: 12,
+        delta_q_psf: 3000,
+        es_ksf: soil(300, "plate load correlation"),
+        nu: soil(0.3, "drained sand"),
+        footing_rigidity: "flexible_center",
+        s_allow_in: 1.25,
+      },
+    });
+    if (!immediate.ok) throw new Error(immediate.reason);
+
+    // Show "Not checked" behavior when optional applied pressure is omitted.
+    const bearingNoDemand = ctx.calc({
+      calc: "struct.geo_bearing_capacity_general",
+      inputs: {
+        b_ft: 6,
+        l_ft: 10,
+        df_ft: 3,
+        c_psf: soil(0),
+        phi_deg: soil(30),
+        gamma_above_pcf: soil(120),
+        gamma_below_pcf: soil(120),
+        zw_ft: soil(6),
+        fs: soil(3.0),
+      },
+    });
+    if (!bearingNoDemand.ok) throw new Error(bearingNoDemand.reason);
+
+    const refCounts = Object.fromEntries(
+      ["struct.geo_bearing_capacity_general", "struct.geo_consolidation_settlement", "struct.geo_immediate_settlement"].map((id) => [
+        id,
+        ctx.calcs().find((c) => c.id === id)?.references.count ?? 0,
+      ]),
+    );
+
+    ctx.report("General bearing capacity (Vesic)", {
+      gamma_eff: valueOf(bearing.run.values, "gamma_eff"),
+      q_ult: valueOf(bearing.run.values, "q_ult"),
+      q_allow: valueOf(bearing.run.values, "q_allow"),
+      q_net_allow: valueOf(bearing.run.values, "q_net_allow"),
+      utilization: valueOf(bearing.run.values, "utilization"),
+    });
+    ctx.report("Primary consolidation settlement (1D Terzaghi)", {
+      layer_1_settlement: valueOf(consolidation.run.values, "layer_1_settlement"),
+      layer_2_settlement: valueOf(consolidation.run.values, "layer_2_settlement"),
+      total_settlement: valueOf(consolidation.run.values, "total_settlement"),
+      utilization: valueOf(consolidation.run.values, "utilization"),
+    });
+    ctx.report("Immediate elastic settlement", {
+      is_factor: valueOf(immediate.run.values, "is_factor"),
+      immediate_settlement: valueOf(immediate.run.values, "immediate_settlement"),
+      utilization: valueOf(immediate.run.values, "utilization"),
+    });
+    ctx.report("Omitted q_applied_psf", {
+      utilization: valueOf(bearingNoDemand.run.values, "utilization"),
+      warnings: bearingNoDemand.run.issues.filter((i) => i.severity === "warning").map((i) => i.message),
+    });
+    ctx.report("Reference cases", refCounts);
+  },
+});
+```
+
 ## Load calculation report on a sheet
 
 Works the building's heating and cooling loads with mechanical.loadCalculationReport and reports each unit's coil load at its own peak hour or why it can't be worked, whether the saved loads still agree, and every assumed input to confirm. Then puts the same report on a new sheet with mechanical.placeLoadReport: a summary, the rooms and what to confirm, as live tables. Showcase has it on sheet M-310.
@@ -57553,6 +57852,41 @@ export default defineScript({
 });
 ```
 
+## Check two CAD and vector PDF revision pairs
+
+Cross-checks the four saved synthetic A-101 underlays and reports a new CAD partition missing from the reissued PDF.
+
+Run it: `npm run example -- cad-revision-pair-check --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/cad-revision-pair-check.ts`](../../packages/bim-script/examples/cad-revision-pair-check.ts).
+
+```ts
+/** Compare the saved native Showcase linework for two CAD/PDF revision pairs without editing. */
+import { defineScript, documents, units } from "@permitzip/bim-script";
+
+const before = "cad-arch-plan-l1";
+const after = "cad-arch-plan-l1-rev-b";
+const sheets = { before: "cad-arch-plan-l1-pdf", after: "cad-arch-plan-l1-rev-b-pdf" };
+
+export default defineScript({
+  kind: "layout",
+  reads: { levels: true, ids: ["sheet-a101", "cad-arch-plan-l1", "cad-arch-plan-l1-rev-b", "cad-arch-plan-l1-pdf", "cad-arch-plan-l1-rev-b-pdf"] },
+  parameters: {},
+  run(ctx) {
+    const sheet = ctx.model.find("sheet-a101");
+    if (sheet?.kind !== "sheet" || ![before, after, sheets.before, sheets.after].every((id) => ctx.model.find(id)?.kind === "drawing_underlay")) {
+      ctx.report("CAD and PDF revision pair", { note: "Open the saved synthetic Showcase with all four linked vector drawings." });
+      return;
+    }
+    const result = documents.compareUnderlayLinework(ctx, before, after, { grid: units.mm(1), pairTolerance: units.mm(50), limit: 4, sheets });
+    const check = result.sheetCheck;
+    if (!check) throw new Error("Missing cross-check of the two CAD/PDF pairs.");
+    ctx.report("CAD and PDF revision pair", {
+      sheet: sheet.number, revision: check.modelRevision, scope: check.scope, agreed: check.agreedCount,
+      cadOnly: check.cadOnly, cadOnlyCount: check.cadOnlyCount, sheetOnlyCount: check.sheetOnlyCount, summary: check.summary,
+    });
+  },
+});
+```
+
 ## Wall head below a named slab
 
 Lowers a slab until the wall top cannot follow, checks the 120 mm difference from its intended height, then restores the slab with the designed 20 mm clearance.
@@ -61275,6 +61609,61 @@ export default defineScript({
     ctx.report("Printed 3D views", { whole, cut, floor, roof, ceiling, underFloor, underHole });
     ctx.note({ publicNote: "Two printed 3D views of a two-storey building whose floor, roof and ceiling print as solids." });
     ctx.label("Printed 3D floors, roof and ceiling");
+  },
+});
+```
+
+## See whose work each linked object is
+
+Lists every object of the linked IFC files under the disciplines it belongs to, counted by discipline, then the plumbing ones by name with what the file said of them: class, type's class, subtype and systems. An object the file doesn't tell of is listed under every discipline. Showcase G-964 tabulates a small services file read this way. Makes no edits; with no linked IFC it says so.
+
+Run it: `npm run example -- linked-objects-by-trade`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/linked-objects-by-trade.ts`](../../packages/bim-script/examples/linked-objects-by-trade.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Run with npm run example -- linked-objects-by-trade
+ *
+ * Whose work is each object of a linked IFC file?
+ *
+ * A file rarely says so outright. MutinyBIM reads it from the object's IFC
+ * class, its type's class (an older file calls a light only a "flow terminal",
+ * and its type a light fixture), its subtype and the systems it is in. An
+ * object can be several disciplines' work: a floor is the architect's and the
+ * structural engineer's. One the file doesn't tell of is everyone's, so asking
+ * for a discipline never hides an object nobody could place.
+ *
+ * The script counts the linked objects of each discipline, then lists the
+ * plumbing ones with what the file said of them. Showcase sheet G-964 shows a
+ * small services file read this way. With no linked IFC it says so and stops.
+ */
+import { defineScript } from "@permitzip/bim-script";
+
+const DISCIPLINE = "plumbing";
+
+export default defineScript({
+  kind: "layout",
+  reads: { linked: true },
+  parameters: {},
+  run(ctx) {
+    const linked = ctx.model.linkedElements();
+    if (linked.length === 0) {
+      ctx.report("Linked objects by discipline", "No linked IFC is loaded. Link a file and run it again.");
+      return;
+    }
+    // An object of two disciplines is counted under both; "all" is what the file doesn't tell of.
+    const counts: Record<string, number> = {};
+    for (const object of linked) for (const id of object.disciplines) counts[id] = (counts[id] ?? 0) + 1;
+    ctx.report("Linked objects by discipline", counts);
+
+    ctx.report(`Linked objects for ${DISCIPLINE}`, ctx.model.linkedElements({ discipline: DISCIPLINE }).map((object) => ({
+      name: object.name,
+      ifcClass: object.ifcClass,
+      typeClass: object.typeClass ?? null,
+      predefinedType: object.predefinedType ?? null,
+      systems: object.systems ?? [],
+      disciplines: object.disciplines,
+    })));
   },
 });
 ```

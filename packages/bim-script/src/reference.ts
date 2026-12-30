@@ -2333,7 +2333,10 @@ const KIT_OPTIONS = new Map<string, readonly string[]>();
 export function kitOptions(entry: KitEntry): readonly string[] {
   const cached = KIT_OPTIONS.get(entry.name);
   if (cached) return cached;
-  const out = [...new Set(parameterTypes(entry.signature).flatMap((t) => fieldsOfType(t)))];
+  // A field captured from sharedTypes can be a slice of the entire stripped
+  // prelude. Cache just the names so dropping preludeTypes releases that text.
+  const fields = parameterTypes(entry.signature).flatMap((t) => fieldsOfType(t));
+  const out = [...new Set(fields)].map((name) => name.split("").join(""));
   KIT_OPTIONS.set(entry.name, out);
   return out;
 }
@@ -5645,6 +5648,7 @@ export interface ScriptPullRequest {
 export interface BranchProposeMergeSpec { readonly summary?: string }
 /** branches.approveMerge: approval-gated hosted branch merge execution into Main or the branch's parent. branch defaults to the current branch (never "main"). proposalId optionally pins an open proposal or pull request. note is recorded on the approval and merge history. */
 export interface BranchApproveMergeSpec { readonly branch?: string; readonly proposalId?: string; readonly note?: string }
+export interface BranchReverseMergeSpec { readonly revision: number; readonly name?: string; readonly summary?: string }
 export interface MergeCheckCounts { readonly error: number; readonly warning: number; readonly info: number }
 /** ran: false when the check couldn't run (note says why). */
 export interface MergeCheckSummary extends MergeCheckCounts { readonly ran: boolean; readonly note?: string }
@@ -8117,6 +8121,14 @@ export interface LinkedModelElement {
   /** What the linked file states, when the host read it: a room's number, the type's name, IsExternal, ThermalTransmittance in W/(m²·K), solar heat gain 0 to 1, the wall an opening sits in, a room's occupancy. */
   readonly number?: string;
   readonly typeName?: string;
+  /** The disciplines it belongs to, by its class, its type's class, its subtype and its systems; ["all"] when the file doesn't tell. Equipment keeps its class's and gains its systems'. */
+  readonly disciplines: readonly string[];
+  /** Its type's class ("IFCPUMPTYPE"), when it isn't only its own class again. */
+  readonly typeClass?: string;
+  /** Its predefined type, its own or else its type's ("SPRINKLER"). */
+  readonly predefinedType?: string;
+  /** The systems the file puts it in, when each is of a kind this project knows. Left out otherwise: a pipe with systems and two disciplines is in both, one without may be either's, and so may one with only wiring. */
+  readonly systems?: readonly { readonly name?: string; readonly predefinedType?: string; readonly objectType?: string }[];
   readonly isExternal?: boolean;
   readonly uValueWPerM2K?: number;
   readonly shgc?: number;
@@ -8141,7 +8153,7 @@ export interface LinkedWallSnap {
 export interface LinkedWallsFilter { readonly cutZMm?: number; readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly modelId?: string }
 export interface LinkedOpeningsFilter { readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly kind?: LinkedOpeningKind; readonly modelId?: string }
 export interface LinkedSpacesFilter { readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly modelId?: string }
-export interface LinkedElementsFilter { readonly ifcClass?: string; readonly kind?: string; readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly modelId?: string }
+export interface LinkedElementsFilter { readonly ifcClass?: string; readonly discipline?: string; readonly kind?: string; readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly modelId?: string }
 export interface LinkedWallSnapScriptOptions { readonly cutZMm?: number; readonly levelId?: string; readonly elevationMm?: number; readonly toleranceMm?: number; readonly maxDistanceMm?: number; readonly preferRoomSidePoint?: { readonly x: number; readonly y: number }; readonly modelId?: string }
 /** Common authored fields guaranteed by each kernel record kind, in any discipline. */
 type SliceElement<K extends string> =
@@ -8616,8 +8628,8 @@ export interface ViewChanges {
   typeMarkFallback?: boolean;
   /** Drafting categories hidden on this view. tags hides every tag, placed ones included (explicit_tags hides only the placed ones); enlarged-plan callouts stay until callouts is listed. */
   hideDrafting?: readonly ("detail_lines" | "hatching" | "masking" | "components" | "insulation" | "text" | "dimensions" | "tags" | "callouts" | "clouds" | "run_labels" | "run_insulation" | "part_marks" | "space_labels" | "explicit_tags" | "pipe_labels" | "room_labels")[];
-  /** Replaces the view's category override map; pass {} to clear all overrides. */
-  categoryOverrides?: Readonly<Record<string, CategoryOverrideSpec>>;
+  /** Merges into the view's category override map (omitted categories stay; { cat: null } clears one category; {} or null clears all). */
+  categoryOverrides?: Readonly<Record<string, CategoryOverrideSpec | null>> | null;
   cropPolygon?: readonly PlanPoint[] | null;
   diagramHints?: DiagramHints;
   /** Saved 3D views: true freezes the camera, projection and crop box so the view takes notes, tags and dimensions; false unlocks it. */
@@ -12896,6 +12908,28 @@ export interface UnderlayLineworkComparison {
   readonly truncated: boolean;
   readonly scope: "stored_segments_only";
 }
+export interface UnderlayPairCrossCheck {
+  readonly modelId: string;
+  readonly modelRevision: number;
+  /** Each file compared with its own earlier revision, as compareUnderlayLinework reports it. */
+  readonly cad: UnderlayLineworkComparison;
+  readonly sheet: UnderlayLineworkComparison;
+  readonly pairToleranceMm: number;
+  /** Lines that only moved to another layer: not cross-checked. */
+  readonly cadLayerOnly: number;
+  readonly sheetLayerOnly: number;
+  /** Added or removed CAD lines the sheet also shows nearby. */
+  readonly agreedCount: number;
+  readonly cadOnlyCount: number;
+  /** CAD changes the sheet does not show. */
+  readonly cadOnly: readonly (UnderlayLineworkComparison["added"][number] & { readonly change: "added" | "removed" })[];
+  readonly sheetOnlyCount: number;
+  /** Sheet changes the CAD file does not have. */
+  readonly sheetOnly: UnderlayPairCrossCheck["cadOnly"];
+  readonly truncated: boolean;
+  readonly summary: string;
+  readonly scope: "stored_segments_only";
+}
 export interface UnderlayOpeningImpactReport {
   readonly modelId: string;
   readonly modelRevision: number;
@@ -13703,7 +13737,7 @@ export interface OutfallReport {
 }
 /** A row of the person's fixture table: from this occupant load up, this many of each group (wc, lavatory, or their own). */
 export interface FixtureTableRow { readonly fromOccupants: number; readonly required: Readonly<Record<string, number>> }
-/** occupantLoad: a number with occupantLoadSource, or "spaces" to sum stated occupants, counting sub-rooms in place of a split parent. table: rows and their source; the kit ships none. groups: connection types per group (defaults wc WC-FT/WC-FV, lavatory LAV/HS). */
+/** occupantLoad: a number with occupantLoadSource, or "spaces" to sum stated occupants, counting sub-rooms in place of a split parent. table: rows and their source; the kit ships none. groups: connection types per group (defaults wc WC-FT/WC-FT-PRIV/WC-FV, lavatory LAV/HS). */
 export interface RequiredFixturesSpec {
   readonly occupantLoad: number | "spaces"; readonly occupantLoadSource?: string;
   readonly table: { readonly source: string; readonly rows: readonly FixtureTableRow[] };
@@ -13807,6 +13841,41 @@ export interface EaveDrainResult {
     | { readonly kind: "connected"; readonly elementId: string; readonly port: string }
     | { readonly kind: "intentionally_open"; readonly elementId: string; readonly port: "end" };
 }
+
+export interface FixtureUnitsSpec {
+  /** The connection type's designator, as the project's catalog has it ("LAV"). */
+  readonly connectionType: string;
+  /** Water supply fixture units, with the one source they were read from. A value left out keeps what the type has, and this source isn't claimed for it. */
+  readonly supply?: { readonly cold?: number; readonly hot?: number; readonly total?: number; readonly source: FixtureUnitSourceSpec };
+  /** Drainage fixture units and their source. */
+  readonly drainage?: { readonly dfu: number; readonly source: FixtureUnitSourceSpec };
+}
+export interface FixtureUnitSourcesReport {
+  readonly rows: readonly {
+    readonly id: string;
+    readonly mark: string;
+    readonly connectionType: string | null;
+    readonly values: Readonly<Partial<Record<"wsfu_cold" | "wsfu_hot" | "wsfu_total" | "dfu", FixtureUnitReading>>>;
+  }[];
+  readonly counts: Readonly<Record<FixtureUnitStatus, number>>;
+}
+/** Where a value was read: the document, its edition, how it was read or worked out, and the table and row. Up to 80 characters each, with no "|". */
+export interface FixtureUnitSourceSpec {
+  readonly document: string;
+  readonly edition: string;
+  readonly method: string;
+  readonly table: string;
+}
+export interface FixtureUnitReading {
+  readonly status: FixtureUnitStatus;
+  /** As a schedule prints it. */
+  readonly text: string;
+  readonly value: number | null;
+  readonly source: FixtureUnitSourceSpec | null;
+  /** The value the source was given for; differs from \`value\` when stale. */
+  readonly statedFor: number | null;
+}
+export type FixtureUnitStatus = "stated" | "override" | "stale" | "not_stated";
 
 export interface PlumbingSystemDesignSpec {
   readonly name?: string; readonly sizingMode?: "check" | "auto" | null;
@@ -18724,6 +18793,32 @@ export interface FurnitureListResult {
   }[];
 }
 
+/** Shade from round the building. Each part is off unless you ask for it. */
+export interface SunContextSpec {
+  /** A ground surface, by its element id. */
+  readonly ground?: string;
+  /** Site plants with a stored height and mature spread, each taken as solid. */
+  readonly trees?: boolean;
+  /** true: the surrounding buildings kept with the site (rendering.setSiteContext). Or list your own. */
+  readonly neighbors?: boolean | readonly SunNeighborSpec[];
+}
+/** A neighbouring building you know the size of, taken as a solid block. */
+export interface SunNeighborSpec {
+  readonly name: string;
+  /** Where its size comes from, such as a survey and its date. */
+  readonly source: string;
+  readonly footprint: readonly PlanPoint[];
+  /** The elevation it stands on, in the model's own heights. */
+  readonly base: Measure;
+  readonly height: Measure;
+}
+export interface SunContext {
+  readonly counted: readonly SunCounted[];
+  readonly notAssessed: readonly SunNotAssessed[];
+}
+export interface SunCounted { readonly kind: "neighbor" | "tree" | "ground"; readonly id: string; readonly name: string; readonly source: string }
+export interface SunNotAssessed { readonly id: string; readonly why: string }
+
 /** One place to count direct sun at: a point on a level, or a slab, room or outlined zone. */
 export interface SunPlaceOptions {
   readonly name?: string;
@@ -18747,6 +18842,8 @@ export interface SunHoursSpec {
   readonly stepMinutes?: number;
   /** Spacing of the points over an area. Default 1 m. */
   readonly grid?: Measure;
+  /** Leave out to count shade from the building alone. */
+  readonly context?: SunContextSpec;
 }
 
 export interface SunHoursPlace {
@@ -18780,6 +18877,8 @@ export interface SunHoursResult {
   readonly places: readonly SunHoursPlace[];
   /** What casts no shade in this count, in words. */
   readonly notCounted: readonly string[];
+  /** What was counted from round the building with its source, and what couldn't be. Only when context was given. */
+  readonly context?: SunContext;
 }
 /** FF&E values for a furniture type. Every field is optional; give at least one. Sizes are the vendor's, kept apart from the modelled box. */
 export interface FfeValuesSpec {
