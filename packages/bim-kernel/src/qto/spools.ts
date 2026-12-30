@@ -3,12 +3,13 @@ import { trailingNumberSequence } from "../trailing-number";
 import { lengthText, roundedMark, type UnitSystem } from "../display-units";
 import { segmentAxisLengthMm } from "../routing/geometry";
 import { fittingBody } from "../routing/fittings/geometry";
-import { fittingFamily, resolveFitting, type ResolvedFitting } from "../routing/fittings/library";
+import { fittingFamily } from "../routing/fittings/library";
 import { hostedHalfLength } from "../routing/pipe/geometry";
 import { sizeLabel } from "../routing/rules";
-import type { MepSystem, RunFitting, RunSegment, RunSize } from "../routing/types";
+import type { MepSystem, RunFitting, RunSegment } from "../routing/types";
 import { elementsOfKind, isLiveElement } from "../store";
 import type { BimElement } from "../types";
+import { fittingSizeText, resolvedFittingOf } from "./fittings";
 
 /**
  * Prefab pipe spools (#2293, first slice): a spool is the pipe segments that
@@ -239,13 +240,9 @@ function systemOf(elements: Elements, id: string): MepSystem | null {
   return s?.kind === "mep_system" ? s : null;
 }
 
-function resolved(elements: Elements, f: RunFitting): ResolvedFitting | null {
-  return resolveFitting(systemOf(elements, f.systemId), f);
-}
-
 /** A field bend is part of the tube. Neither tangent is a shop cut or a joint. */
 function continuousBend(elements: Elements, f: RunFitting): boolean {
-  return resolved(elements, f)?.family.pipe?.continuousBend === true;
+  return resolvedFittingOf(elements, f)?.family.pipe?.continuousBend === true;
 }
 
 function straightCutRefusal(elements: Elements, seg: RunSegment): SpoolProblem | null {
@@ -266,14 +263,6 @@ function splitsHost(f: RunFitting): boolean {
 
 function nameOf(f: RunFitting): string {
   return f.label.trim() || f.fittingType;
-}
-
-/** Its sizes, largest first: a hosted tee or valve reads its host's size, then its outlet's. */
-function fittingSize(elements: Elements, f: RunFitting, units: UnitSystem | undefined): string {
-  const host = f.host ? liveSegment(elements, f.host.segmentId) : null;
-  const sizes = [...(host ? [host.size] : []), ...f.ports.map((p) => p.size)];
-  const nominal = (s: RunSize) => (s.shape === "pipe" ? s.nominalMm : 0);
-  return [...new Set([...sizes].sort((a, b) => nominal(b) - nominal(a)).map((s) => sizeLabel(s, units)))].join(" x ");
 }
 
 /** The take-off of one spool, read from the model now. A number no segment carries gives an empty take-off with a `not_found` problem. */
@@ -310,7 +299,7 @@ export function spoolTakeoff(elements: Elements, number: string, options: SpoolO
     const other = link ? elements[link.elementId] : undefined;
     if (!link || other?.kind !== "run_fitting" || !isLiveElement(other)) return 0;
     checkFamily(other);
-    const fitting = resolved(elements, other);
+    const fitting = resolvedFittingOf(elements, other);
     if (!fitting) {
       reportMissing(other, "no fitting type resolves for it");
       return 0;
@@ -344,7 +333,7 @@ export function spoolTakeoff(elements: Elements, number: string, options: SpoolO
       const f = elements[id];
       if (f?.kind !== "run_fitting" || !isLiveElement(f) || !splitsHost(f) || f.host?.segmentId !== seg.id) continue;
       checkFamily(f);
-      const rf = resolved(elements, f);
+      const rf = resolvedFittingOf(elements, f);
       let half = 0;
       if (cutRule === "takeout") {
         if (!rf) reportMissing(f, "no fitting type resolves for it");
@@ -435,7 +424,7 @@ export function spoolTakeoff(elements: Elements, number: string, options: SpoolO
     segmentIds: segments.map((s) => s.id),
     fittingIds: fittings.map((f) => f.id),
     pieces: marked,
-    fittings: fittings.map((f) => ({ id: f.id, fittingType: f.fittingType, label: nameOf(f), family: f.family ?? null, size: fittingSize(elements, f, options.units), hostId: f.host?.segmentId ?? null })),
+    fittings: fittings.map((f) => ({ id: f.id, fittingType: f.fittingType, label: nameOf(f), family: f.family ?? null, size: fittingSizeText(elements, f, options.units), hostId: f.host?.segmentId ?? null })),
     joints: { shop: count("shop"), field: count("field"), open: count("open"), list: joints },
     totalCutLengthMm: marked.reduce((sum, p) => sum + Math.max(0, p.cutLengthMm), 0),
     problems,
