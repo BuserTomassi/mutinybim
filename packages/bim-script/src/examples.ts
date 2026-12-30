@@ -3657,9 +3657,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "ceiling-crossings",
-    title: "Cut the ceiling opening a roof ladder needs",
-    builds: "Draws a 24 x 12 ft room with a 9 ft lay-in ceiling and a 14 ft ladder that goes straight through the tiles. The hard clash check reports it (ceiling-no-opening) with the smallest opening that fits, 1'-8\" x 0'-2 1/2\", and leaves a 4 in. post alone because a cover plate hides that joint. Cutting the opening with 2 in. to spare all round clears it.",
-    topics: ["ceiling opening", "through the ceiling", "ladder through ceiling", "roof ladder", "ceiling-no-opening", "ceiling hatch", "part through ceiling", "ceiling penetration", "ceiling cutout", "lay-in ceiling", "hard clash", "clash", "checks.clashReport", "edit_ceiling", "cover_up_to_in"],
+    title: "Cut the ceiling opening a roof ladder needs, and raise a low VAV box",
+    builds: "Draws a 24 x 12 ft room with a 9 ft lay-in ceiling and a 14 ft ladder that goes straight through the tiles. The hard clash check reports it (ceiling-no-opening) with the smallest opening that fits, 1'-8\" x 0'-2 1/2\", and leaves a 4 in. post alone because a cover plate hides that joint. It also reports a VAV box, a type that goes above the ceiling, for hanging 3 in. below the tiles. Cutting the opening with 2 in. to spare all round and raising the box 4 in. clears both.",
+    topics: ["ceiling opening", "through the ceiling", "ladder through ceiling", "roof ladder", "ceiling-no-opening", "ceiling hatch", "part through ceiling", "ceiling penetration", "ceiling cutout", "lay-in ceiling", "hard clash", "clash", "checks.clashReport", "edit_ceiling", "cover_up_to_in", "equipment below the ceiling", "VAV box hangs below ceiling", "above-ceiling equipment", "ceiling_space"],
   },
   {
     name: "shell-crossings",
