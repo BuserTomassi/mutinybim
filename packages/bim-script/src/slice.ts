@@ -16,9 +16,14 @@ import {
   isProjectAssetRecord,
   audienceWithheld as withheldFor,
   DEFAULT_PHASE_ID,
+  documentIndex,
   elementLevel,
   elementsOfKind,
   recordsOfKinds,
+  isRegisteredDiscipline,
+  linkedDisciplinesAndSystems,
+  listDisciplines,
+  mayBeDisciplines,
   extractLinkedOpenings,
   extractLinkedSpaces,
   extractLinkedWalls,
@@ -55,6 +60,7 @@ import {
   type LinkedOpeningKind,
   type LinkedSpace,
   type LinkedSurfaceElement,
+  type LinkedSystem,
   type LinkedSurfaceSource,
   type LinkedWallSegment,
   type LinkedWallSnap,
@@ -68,7 +74,7 @@ import {
   elementCount,
   timedWork,
 } from "@permitzip/bim-kernel";
-import { activePackSet, installedFirstPartyPacks, modelPackSet, modelStatePackSet, withModelStatePacks, withPackSet } from "@permitzip/bim-kernel/packs";
+import { activePackSet, installedFirstPartyPacks, modelPackSet, modelStatePackSet, withModelStatePacks, withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import { scriptReadsSchema, type ScriptReads } from "@permitzip/bim-library";
 import type { ScanCloud } from "@permitzip/bim-kernel";
 import type { MergeProposalChecks } from "@permitzip/bim-lint";
@@ -451,6 +457,9 @@ const linkedPointSampleSchema = z.object({
 });
 export type LinkedPointSample = z.infer<typeof linkedPointSampleSchema>;
 
+/** The systems a linked object is in, as its file calls them. */
+const linkedSystemsSchema = z.array(z.object({ name: z.string().min(1).max(200).optional(), predefinedType: z.string().min(1).max(200).optional(), objectType: z.string().min(1).max(200).optional() })).max(16).optional();
+
 /** Most corners one ring of a linked room's outline carries into a script. A host simplifies to fit. */
 export const MAX_LINKED_FOOTPRINT_POINTS = 64;
 
@@ -479,6 +488,10 @@ const linkedSurfaceElementSchema = z.object({
   // What the linked file states, as the host read it. Absent from indexes built before a host read them.
   number: z.string().max(200).optional(),
   typeName: z.string().max(400).optional(),
+  typeClass: z.string().min(1).max(120).optional(),
+  predefinedType: z.string().min(1).max(120).optional(),
+  systems: linkedSystemsSchema,
+  revitSystems: linkedSystemsSchema,
   isExternal: z.boolean().optional(),
   uValueWPerM2K: z.number().finite().positive().optional(),
   shgc: z.number().min(0).max(1).optional(),
@@ -1020,12 +1033,29 @@ function sliceNow(
     const level = model.elements[el.levelId];
     if (level?.kind === "level") elements[level.id] = level;
   }
-  // Auto-hydrate sheet review markups (`drawing_item` with `shape === "markup"`)
-  // on any sheet present in the slice, so `markups.list` and `markups.sheetsWithMarkups`
-  // work reliably when a script declares `reads.kinds: ["sheet"]` (or reads a sheet by id)
-  // without hydrating unrelated views/viewports that the caller did not declare.
-  // Hydrate live member sheets of any sheet_set present in the slice so reading
-  // or exporting a saved sheet set works even when reads.kinds only lists "sheet_set".
+  // Editing a sheet validates every set that contains it. Discover those
+  // sets before loading their members, using only the original sheets and
+  // explicitly requested sets as roots. Overlapping sets must not recursively
+  // pull the whole drawing register into a single-sheet read.
+  if (!whole && !reads.kinds?.includes("sheet_set")) {
+    const roots = new Set<string>();
+    for (const el of Object.values(elements)) {
+      if (el.kind === "sheet" && !el.deleted) roots.add(el.id);
+      if (el.kind === "sheet_set" && !el.deleted) {
+        for (const id of el.sheetIds) roots.add(id);
+      }
+    }
+    if (roots.size) {
+      // Use the same live membership index as sheet edits and undo. Discover
+      // only one hop, even when a sibling is part of another set.
+      const { sheetSetsBySheet } = documentIndex(model);
+      for (const id of roots) {
+        for (const set of sheetSetsBySheet.get(id) ?? []) elements[set.id] ??= set;
+      }
+    }
+  }
+  // Both requested and containing sets need their live members. Resolve these
+  // before calculating unambiguous sheet references and loading review markups.
   for (const el of Object.values(elements)) {
     if (el.kind !== "sheet_set" || el.deleted) continue;
     for (const memberId of el.sheetIds) {
@@ -1043,26 +1073,30 @@ function sliceNow(
     keys?.add(sheetReferenceKey(el.number));
   }
   let sheetReads: ModelSlice["sheetReads"];
-  if (sheetIds.size > 0) {
-    let omitted = false;
-    for (const el of Object.values(model.elements)) {
-      if (keys && el.kind === "sheet" && !el.deleted && !sheetIds.has(el.id)) {
+  if (!whole && sheetIds.size > 0) {
+    const docs = documentIndex(model);
+    if (keys) {
+      let omitted = false;
+      for (const sheet of docs.sheets) {
+        if (sheetIds.has(sheet.id)) continue;
         omitted = true;
-        keys.delete(sheetReferenceKey(el.id));
-        keys.delete(sheetReferenceKey(el.number));
+        keys.delete(sheetReferenceKey(sheet.id));
+        keys.delete(sheetReferenceKey(sheet.number));
       }
-      if (el.kind === "sheet_set" && !el.deleted && el.sheetIds.some((id) => sheetIds.has(id))) {
-        if (!elements[el.id]) elements[el.id] = el;
-      }
-      if (el.kind === "drawing_item" && !el.deleted && el.shape === "markup" && sheetIds.has(el.ownerId)) {
-        if (!elements[el.id]) elements[el.id] = el;
-      }
-      // A callout between two views here puts a number bubble on the title it points at, so titles measure as they print.
-      if (el.kind === "drawing_item" && !el.deleted && el.shape === "callout" && el.callout?.viewId && elements[el.ownerId]?.kind === "view" && elements[el.callout.viewId]?.kind === "view") {
-        elements[el.id] ??= el;
+      sheetReads = omitted ? [...keys] : "all";
+    }
+    for (const id of sheetIds) {
+      for (const item of docs.markupsBySheet.get(id) ?? []) elements[item.id] ??= item;
+    }
+    // A callout between two views here puts a number bubble on the title it points at, so titles measure as they print.
+    for (const view of Object.values(elements)) {
+      if (view.kind !== "view") continue;
+      for (const item of docs.itemsByOwner.get(view.id) ?? []) {
+        if (item.shape === "callout" && item.callout?.viewId && elements[item.callout.viewId]?.kind === "view") {
+          elements[item.id] ??= item;
+        }
       }
     }
-    if (keys) sheetReads = omitted ? [...keys] : "all";
   }
   // Always hydrate the model's singleton `site` element (true north, shared coordinates,
   // geographic location, climate/design-day conditions) so `building.siteLocation`,
@@ -1293,7 +1327,13 @@ export function sliceAsModel(slice: ModelSlice): ModelState {
 }
 
 /** One raw element from a linked architectural/IFC model, enriched with its linked model id and label. */
-export interface LinkedModelElement extends LinkedSurfaceElement {
+export interface LinkedModelElement extends Omit<LinkedSurfaceElement, "revitSystems"> {
+  /**
+   * The disciplines it belongs to, by its class, its type's class, its subtype and its systems; `["all"]` when the file
+   * doesn't tell. An object may be several disciplines' (a floor is the architect's and the engineer's). With `systems`,
+   * a pipe of two disciplines is in both; without, or with only wiring, the file doesn't say which.
+   */
+  readonly disciplines: readonly string[];
   readonly linkedModelId: string;
   /** Stable placement identifier when it differs from the source model id. */
   readonly linkedPlacementId?: string;
@@ -1327,6 +1367,8 @@ export interface LinkedSpacesFilter {
 
 export interface LinkedElementsFilter {
   readonly ifcClass?: string;
+  /** Only objects that may be this discipline's. One that is part of another (`fire_alarm`) also takes in what the file says only the other of, and the other way round. An object the file doesn't tell of belongs to every one. */
+  readonly discipline?: string;
   readonly kind?: string;
   readonly levelId?: string;
   readonly elevationMm?: number;
@@ -1413,7 +1455,7 @@ function resolveLinkedStoreyUpperMm(
  * script's own edits made: an id that isn't there was never sent, so the
  * error names what to add to `reads`.
  */
-export function sliceReader(slice: ModelSlice, current: () => ModelState): SliceReader {
+export function sliceReader(slice: ModelSlice, current: () => ModelState, packs?: PackSet): SliceReader {
   const reads = slice.reads;
   const sources = (): readonly LinkedSurfaceSource[] => slice.linkedSources ?? [];
   function ofKind<K extends BimElement["kind"]>(kind: K): Extract<BimElement, { kind: K }>[];
@@ -1508,6 +1550,23 @@ export function sliceReader(slice: ModelSlice, current: () => ModelState): Slice
         filter.elevationMm === undefined && elevationMm !== undefined
           ? resolveLinkedStoreyUpperMm(elements, elevationMm)
           : undefined;
+      const wanted = filter.discipline?.trim();
+      // Whose a system is depends on the model's add-ons. Thousands of pipes say the same few things: each is worked out once a read.
+      const worked = new Map<string, { readonly disciplines: readonly string[]; readonly wanted: boolean; readonly systems: readonly LinkedSystem[] | undefined }>();
+      const workOf = (el: LinkedSurfaceElement) => {
+        const said = JSON.stringify([el.ifcClass, el.typeClass, el.predefinedType, el.systems, el.revitSystems]);
+        const held = worked.get(said);
+        if (held) return held;
+        const { disciplines, systems } = linkedDisciplinesAndSystems(el);
+        const work = {
+          disciplines,
+          wanted: wanted === undefined || mayBeDisciplines(wanted, disciplines),
+          systems: systems ?? undefined,
+        };
+        worked.set(said, work);
+        return work;
+      };
+      if (wanted !== undefined && !withPackSet(packs, () => isRegisteredDiscipline(wanted))) throw new ScriptReadError(`linkedElements was asked for the discipline "${wanted}", which this project doesn't have. Use one of: ${withPackSet(packs, () => listDisciplines()).map((d) => d.id).join(", ")}.`);
       const clsFilter = filter.ifcClass?.trim().toUpperCase();
       const kindFilter = filter.kind?.trim().toLowerCase();
       const out: LinkedModelElement[] = [];
@@ -1534,11 +1593,16 @@ export function sliceReader(slice: ModelSlice, current: () => ModelState): Slice
               }
             }
           }
+          const work = withPackSet(packs, () => workOf(el));
+          if (!work.wanted) continue;
+          const { systems: _systems, revitSystems: _revit, ...stated } = el;
           out.push({
             linkedModelId: source.modelId,
             ...(source.linkId && source.linkId !== source.modelId ? { linkedPlacementId: source.linkId } : {}),
             linkedModelLabel: source.label,
-            ...el,
+            ...stated,
+            ...(work.systems ? { systems: work.systems } : {}),
+            disciplines: work.disciplines,
           });
         }
       }

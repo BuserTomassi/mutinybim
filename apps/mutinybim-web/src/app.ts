@@ -11,6 +11,8 @@ import { ReleaseRefusal, showcaseActions } from "./showcase-actions";
 import { showcaseRequestSchema } from "@permitzip/bim-script";
 import { GuestLinks, guestClosing, type Admission } from "./guest-links";
 import { GUEST_CLOSED, GUEST_LINE, personAsked, shapeAsked } from "./walk-contract";
+import { folderChange } from "./upload-folders";
+import { z } from "zod";
 import { byteRange, canReadUpload, mediaType, uploadAudienceChange, uploadInput } from "./uploads";
 import { copyMeshFiles, GUEST_FILE_READS, hasMeshFile, MESH_FILE_READS, meshFilesToCopy, MeshFileReads, namedMeshFile, type ModelMeshFiles } from "./model-mesh-files";
 import { showcaseMeshFile } from "@permitzip/bim-first-party/seed";
@@ -108,7 +110,7 @@ import type { LargeModelFile } from "./model-file-size";
 import { ANSWERED_WINDOW, buildModelAudience } from "./model-audience";
 import { releasesPage, organizationsPage, hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, exportModelPage, filesPage, forgotPage, forkPage, importModelPage, importResultPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, savedVersionPage, savedVersionSharePage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
 import { findSavedVersion, SavedSummaryUnavailable, savedVersionPath, SHARE_MARKER } from "./saved-version-summary";
-import { permissions } from "./organization-permissions";
+import { assignableRole, permissions, rolePolicy } from "./organization-permissions";
 import { libraryRequest } from "./organization-library";
 import type { Audience, OrganizationChange } from "./organizations";
 import { modelsPage, type LinkedModelsView } from "./my-models";
@@ -403,6 +405,16 @@ async function readBody(req: IncomingMessage, limit = BODY_LIMIT): Promise<strin
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function submittedPolicy(value: string | null) {
+  if (value !== null) {
+    try {
+      const result = rolePolicy.nullable().safeParse(JSON.parse(value));
+      if (result.success) return result.data;
+    } catch { /* Invalid form data */ }
+  }
+  throw new Refusal(400, "Reload the organization and review its role settings.");
+}
+
 async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(await readBody(req));
 }
@@ -549,6 +561,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   const linkFileAsks = new Throttle(GUEST_FILE_READS.link.perMinute, 60_000), linkFileReads = new MeshFileReads(GUEST_FILE_READS.link.atOnce);
   const bucketTests = new Throttle(6, 60_000);
   const planCuts = new Throttle(30, 60_000);
+  const folderChanges = new Throttle(60, 60_000);
   const fileUploads = new Throttle(30, 60_000);
   const proposalStarts = new Throttle(20, 60_000);
   const proposalSource = ifc?.proposalSource;
@@ -1365,7 +1378,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const rows = await showcases.catalog(organization, slug);
       return send(res, 200, "application/json", JSON.stringify(rows), { "access-control-allow-origin": "*", "x-content-type-options": "nosniff" });
     }
-    const visit = pathname.match(/^\/(showcase|showcase-preview)\/([a-f0-9-]{36})(?:\/(walk|drawings|shape))?$/);
+    const visit = pathname.match(/^\/(showcase|showcase-preview)\/([a-f0-9-]{36})(?:\/(walk|drawings|shape|poster))?$/);
     if (method === "GET" && visit?.[2]) {
       const preview = visit[1] === "showcase-preview";
       const owner = preview ? await sessionUser(req) : null;
@@ -1375,6 +1388,14 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const item = await showcases.resolve(visit[2], owner?.id);
       if (!item) throw new Refusal(404, "This showcase is unavailable.");
       const headers = { "x-content-type-options": "nosniff", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" };
+      if (visit[3] === "poster") {
+        const image = showcases.poster(item);
+        if (!image) throw new Refusal(404, NO_FILE);
+        return send(res, 200, "image/png", image, { ...headers,
+          ...(preview ? { "cross-origin-resource-policy": "same-origin" }
+            : { "cross-origin-resource-policy": "cross-origin", "access-control-allow-origin": "*" }),
+        });
+      }
       if (visit[3] === "drawings") {
         const file = item.file ? await db.files.byId(item.file) : null;
         if (!file || !drawing(file, item.model, item.revision) || file.sha256 !== item.fileHash || !await mainDrawing(fileStore, file)) throw new Refusal(404, NO_FILE);
@@ -1403,7 +1424,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const ancestors = preview ? "'none'" : "https: 'self'";
       // Match VisualAssetManager's pinned Draco and KTX2 paths without permitting arbitrary remote assets.
       const decoders = "https://www.gstatic.com/draco/versioned/decoders/1.5.7/ https://unpkg.com/three@0.187.0/examples/jsm/libs/basis/";
-      return html(res, 200, editorHtml(item.title, data, "system"), { ...headers,
+      return html(res, 200, editorHtml(item.title, data, "system", undefined, item.hasPoster ? pathname + "/poster" : undefined), { ...headers,
         "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: " + decoders + "; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors " + ancestors,
         "permissions-policy": "camera=(), microphone=(), geolocation=()",
       });
@@ -1555,7 +1576,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     }
 
     const reference = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads\/ifc(?:\/([a-f0-9-]{36}))?$/);
-    const upload = reference ?? pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads(?:\/([a-f0-9-]{36})(?:\/(commit|cancel|content|audience))?)?$/);
+    const organize = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads\/folders$/);
+    const upload = reference ?? organize ?? pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads(?:\/([a-f0-9-]{36})(?:\/(commit|cancel|content|audience))?)?$/);
     const activeUploads = uploads ?? ifc?.ifcUploads;
     if ((uploads || ifc) && upload?.[1]) {
       // Bearer access is limited to this route and the named Main model.
@@ -1577,6 +1599,22 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       };
       const access = await grant();
       if (!access) throw new Refusal(404, NO_FILE);
+      if (organize) {
+        if (!uploads?.folders) throw new Refusal(404, NO_FILE);
+        if (method !== "POST") throw new Refusal(405, "Method not allowed.");
+        if (signed || req.headers.origin !== config.origin || access.access === "view")
+          throw new Refusal(403, "Open Files with edit access to organize uploads.");
+        if (!folderChanges.allow(actor.id)) throw new Refusal(429, "Wait a minute before organizing more files.");
+        const raw = await readBody(req);
+        let body: unknown;
+        try { body = JSON.parse(raw); } catch { throw new Refusal(400, "Invalid folder details."); }
+        const change = folderChange.safeParse(body);
+        if (!change.success) throw new Refusal(400, "Use a folder name up to 100 characters without slashes or control characters.");
+        if (!await canWrite()) throw new Refusal(403, "Edit access is required.");
+        const result = await uploads.folders.change(actor.id, model, change.data);
+        if (!result) throw new Refusal(409, "Check for duplicate names, nonempty folders or changes to access and location. Refresh Files and try again.");
+        return json(res, 200, result);
+      }
       if (reference) {
         if (!ifc) throw new Refusal(404, NO_FILE);
         if (method === "GET" && !id) {
@@ -1599,10 +1637,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           if (!planCuts.allow(actor.id)) throw new Refusal(429, "Wait before requesting another cut.");
           let input: unknown;
           try { input = JSON.parse(await readBody(req)); } catch { throw new Refusal(400, "Invalid view settings."); }
-          const result = await ifc.plans(model, input, async () => !!await grant())
+          const result = await ifc.plans(model, input, async () => !res.destroyed && !!await grant())
             .catch((error: unknown) => error instanceof PlanCutFailure ? error : null);
           if (!result || !await grant()) return json(res, 409, { error: "The linked plan is unavailable. Check access and reload the view." });
-          if (result instanceof PlanCutFailure) return json(res, 409, { error: result.message });
+          if (result instanceof PlanCutFailure) return json(res, 409, {
+            error: result.message, code: result.phase === "busy" ? "plan_busy" : undefined,
+          });
           return json(res, 200, result);
         }
         if (method !== "POST" || id) throw new Refusal(405, "Method not allowed.");
@@ -2250,14 +2290,28 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           if (!model || !team || !id || (grant !== "view" && grant !== "edit" && grant !== "remove") ||
               (previous !== "view" && previous !== "edit")) throw new Refusal(400, "Check the model and access level.");
           change = { action, team, model, id, grant: grant === "remove" ? null : grant, previous };
-        } else if (action === "permissions" || action === "remove" || action === "promote" || action === "demote") {
+        } else if (action === "roles") {
+          const included = form.getAll("includedRole");
+          const policy = rolePolicy.safeParse(Object.fromEntries(assignableRole.options.map(role => [role, form.getAll(role)])));
+          if (!team || !policy.success || included.length !== assignableRole.options.length ||
+              !assignableRole.options.every(role => included.includes(role))) {
+            throw new Refusal(400, "Review permissions for all three roles.");
+          }
+          change = { action, team, previous: submittedPolicy(form.get("previous")), policy: policy.data };
+        } else if (action === "assignRole" || action === "permissions" || action === "remove" || action === "promote" || action === "demote") {
           const person = form.get("person") ?? "";
           const since = form.get("since") ?? "";
           if (!person || !Number.isFinite(Date.parse(since))) throw new Refusal(400, "Reload the organization and try again.");
-          if (action === "permissions") {
+          if (action === "assignRole") {
+            const role = assignableRole.safeParse(form.get("role"));
+            if (!role.success) throw new Refusal(400, "Choose a valid organization role.");
+            change = { action, team, person, since, role: role.data, previous: form.get("previous") ?? "",
+              policy: submittedPolicy(form.get("policy")) };
+          } else if (action === "permissions") {
             const rights = permissions.safeParse(form.getAll("permission"));
             if (!rights.success) throw new Refusal(400, "Choose valid organization permissions.");
-            change = { action, team, person, since, previous: form.get("previous") ?? "", rights: rights.data };
+            change = { action, team, person, since, previous: form.get("previous") ?? "", rights: rights.data,
+              ...(form.has("policy") ? { policy: submittedPolicy(form.get("policy")) } : {}) };
           } else change = { action, team, person, since };
         } else throw new Refusal(400, "Choose an organization action.");
         if (!await db.organizations.change(user.id, change)) {
@@ -3006,20 +3060,29 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       }
       const files = await db.files.of(model.id);
       const page = uploadPage(url);
-      const [details, items, usage, sheetGrants] = await Promise.all([
+      const requested = url.searchParams.get("folder");
+      const folderId = requested === null ? undefined : requested === "unfiled" ? null : requested;
+      if (typeof folderId === "string" && !z.uuid().safeParse(folderId).success) throw new Refusal(404, NO_FILE);
+      const catalog = (role: ModelAccess) => Promise.all([
+        uploads?.list(model.id, role, page, folderId),
+        uploads?.folders?.list(model.id, role),
+      ]);
+      const [details, initial, usage, sheetGrants] = await Promise.all([
         fileStore.describe(files),
-        uploads?.list(model.id, access, page),
+        catalog(access),
         uploads?.usage(user.id),
         user.email_confirmed_at && access !== "view" ? db.issuedSheetShares.ofModel(model.id) : Promise.resolve(undefined),
       ]);
       let current = await liveFileGrant(req, user, db.accessTo(user.id, model.id));
       if (!current) throw new Refusal(404, NO_FILE);
-      let visibleItems = items;
-      if (uploads && items && current.access === "view" && access !== "view") {
-        visibleItems = await uploads.list(model.id, current.access, page);
+      let [visibleItems, folders] = initial;
+      if (current.access === "view" && access !== "view") {
+        [visibleItems, folders] = await catalog(current.access);
         current = await liveFileGrant(req, user, db.accessTo(user.id, model.id));
         if (!current) throw new Refusal(404, NO_FILE);
       }
+      if (folderId !== undefined && (!folders || (folderId !== null && !folders.some(f => f.id === folderId))))
+        throw new Refusal(404, NO_FILE);
       const sheetShares = current.access !== "view" && sheetGrants
         ? {
             grants: sheetGrants,
@@ -3029,7 +3092,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           }
         : undefined;
       const pageHeaders = formOutcome?.createdLink ? { ...TOKEN_PAGE, "cache-control": "private, no-store" } : {};
-      return html(res, formOutcome?.status ?? 200, filesPage(config, user, current.model, current.access, files, details, undefined, visibleItems && usage ? { items: visibleItems, usage, page } : undefined, sheetShares), pageHeaders, uploads?.origin);
+      return html(res, formOutcome?.status ?? 200, filesPage(config, user, current.model, current.access, files, details, undefined, visibleItems && usage ? { items: visibleItems, usage, page, ...(folders ? { folders, folderId } : {}) } : undefined, sheetShares), pageHeaders, uploads?.origin);
     }
 
     const inviteLink = pathname.match(/^\/invitations\/([A-Za-z0-9_-]{20,80})$/);
@@ -3816,7 +3879,14 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 
   function editorHtml(modelName: string, pageData: string, scheme: string, opening?: {
     title: string; project: string; mainRevision: number; copyRevision: number;
-  }): string {
+  }, poster?: string): string {
+    // A single image spans the initial HTML, the walk fetch and the 3D build.
+    // Only explicit loading states cover the page, never errors or a ready canvas.
+    const cover = poster ? `<style>
+#walk-cover{display:none}
+#app:has(#loading,[data-walk-loading]) + #walk-cover{display:grid;position:fixed;inset:0;z-index:50;pointer-events:none;place-items:end center;background:#e8ecec url("${esc(poster)}") center/contain no-repeat}
+#walk-cover span{margin:24px;padding:8px 14px;border-radius:30px;color:white;background:#182326e6;font:500 14px/1.4 system-ui,sans-serif}
+</style>` : "";
     // The server has admitted this review. Keep decisions out of the loading
     // screen until the editor connects and rechecks this exact working copy.
     const loading = opening ? `<main id="loading" style="box-sizing:border-box;min-height:100dvh;display:grid;place-content:center;padding:24px;font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere;color-scheme:${scheme === "dark" ? "dark" : scheme === "light" ? "light" : "light dark"};background:Canvas;color:CanvasText">
@@ -3832,9 +3902,9 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
 <html lang="en" data-mutiny-scheme="${esc(scheme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(modelName)} · MutinyBIM</title>
 <link rel="icon" type="image/svg+xml" href="/assets/bim-ui/mutiny-icon.svg">
-<link rel="stylesheet" href="/dist/styles.css">
+<link rel="stylesheet" href="/dist/styles.css">${cover}
 <script type="application/json" id="mutinybim-page">${pageData}</script>
-</head><body><div id="app">${loading}</div>
+</head><body><div id="app">${loading}</div>${poster ? '<div id="walk-cover" aria-hidden="true"><span>Opening walkthrough…</span></div>' : ""}
 <script type="module" src="/dist/app.js"></script></body></html>`;
   }
 
@@ -4303,6 +4373,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     setFiles: (personId) => fileStore.setFilesFor(personId), saveExport: (input) => fileStore.saveExport(input),
     ...(renderer ? { renderer } : {}),
     ...(ifc ? { ifcPlans: ifc.plans, ifcSurfaces: ifc.surfaces, ifcRegistrationEmpty: ifc.registrationEmpty, ifcRevisions: ifc.revisions } : {}),
+    ...(uploads?.folders ? { uploadFolders: { uploads, allow: (user: string) => folderChanges.allow(user) } } : {}),
     ...(uploads?.savePdf ? { pdfUpload: { save: uploads.savePdf, allow: (user: string) => fileUploads.allow(user) } } : {}),
     ...(ifc ? { ifcPlacement: { references: ifc, allow: (user: string) => fileUploads.allow(user) } } : {}),
     ...(ifc && uploads ? {

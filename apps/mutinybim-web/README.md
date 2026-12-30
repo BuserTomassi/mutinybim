@@ -614,18 +614,34 @@ email you can create an organization and paste up to 30 email addresses at
 once. People join from My models using the invited, confirmed email address.
 They have seven days to accept. With email off, tell them to check My models.
 
-Open **Permissions** next to a member to delegate any combination of these tasks.
+In **Roles and permissions**, everyone can compare the four roles. A confirmed
+owner can change the checkboxes and save for current and future members.
+Each organization has its own settings. The owner always has full access.
 
-- **Invite people** includes viewing pending addresses and cancelling invitations.
-  Losing this permission cancels outstanding invitations sent by that person.
-- **Remove ordinary members** applies only to members without delegated powers.
-  Selecting just this permission and invitations gives the existing manager role.
-- **Manage delegated model shares** applies only to the shares described below.
+| Permission | Admin by default | Manager by default | Member by default |
+| --- | --- | --- | --- |
+| Invite people and cancel invitations | Yes | Yes | No |
+| Remove members | Yes | Yes | No |
+| Manage delegated model shares | Yes | No | No |
+| Publish showcases for the organization | No | Yes | No |
 
-The organization owner can also choose **Make admin**. Admins have all three
-powers and may assign individual permissions or remove non-admin members.
-Only the owner can appoint, demote or remove an admin. Returning an admin to
-ordinary membership clears all permissions. Leaving clears delegated rights.
+Only the owner appoints, demotes or removes admins. Owners and admins manage
+other role assignments and the organization library. With removal enabled,
+admins can remove non-admins. Others with removal can remove ordinary members
+without extra permissions. Losing invitation rights cancels pending invitations
+sent by that person.
+
+Open **Permissions** beside a name to assign a role. Applying a role clears
+individual extras. Members can have extra invitation, removal and delegated
+sharing permissions. Extras survive role policy edits. Giving someone both
+invitation and removal access here never makes them a manager.
+
+The publish checkbox covers models the person owns and shares with this
+organization. It does not publish anything by itself. Turning it off hides
+existing releases, including direct embeds. Re-enabling it can restore them.
+Withdraw a release to retire its link permanently. Until the first policy
+save, an existing manager who also holds admin rights keeps publishing.
+Check the admin publishing box before saving to retain it for admins.
 
 In **New model**, leave **Only me** selected for a personal model, or select
 an organization and its access level. On an existing model, use **Share** to
@@ -636,21 +652,22 @@ Leaving removes only the access you got that way. Models you shared with the
 organization remain shared until you stop sharing them.
 
 To let someone else adjust an existing organization share, the model owner
-chooses **Share → Delegate sharing** for that organization. Its owner, admins
-and sharing delegates can then use **Organizations → Delegated model shares**
+chooses **Share → Delegate sharing** for that organization. Its owner and people with
+permission to manage delegated shares can then use **Organizations → Delegated model shares**
 to allow editing, limit everyone to viewing, or stop the share. These controls
 apply to current and future members. **Revoke delegation** keeps current model
 access in place. Stopping the share, leaving the organization as model owner,
 or transferring the model ends the delegation. Private models stay private.
 
-See the [owner’s permission controls](docs/organization-permissions-light.png)
-and [a delegate’s sharing controls](docs/organization-delegation-dark.png).
+See the [owner’s role settings](docs/organization-roles-light.png),
+[an admin’s view](docs/organization-roles-dark.png) and
+[a delegate’s sharing controls](docs/organization-delegation-dark.png).
 
-Each organization uses one team roster. For Supabase, apply
-`20261229000000_organizations.sql` and then
-`20261229220000_organization_permissions.sql` before updating the web server. SQLite
-upgrades on startup. Run `db/tests/organizations.sql` on a disposable
-PostgreSQL database after the migrations.
+Each organization uses one team roster. Apply Supabase migrations in order
+through `20261231010000_organization_role_settings.sql`. Replace all web
+readers before saving a policy. Older readers ignore custom publishing rules.
+SQLite upgrades on startup. Run `db/tests/organizations.sql` and
+`db/tests/organization-role-settings.sql` on a disposable PostgreSQL database.
 
 Run the access matrix with `npm test -- --runInBand --runTestsByPath apps/mutinybim-web/__tests__/team-access.test.ts`.
 To exercise the same cases on a migrated disposable PostgREST stack, set
@@ -874,6 +891,59 @@ copies and persists through **Update file** on the same link. Check alignment
 again if the replacement has a different origin. To revert, preview the old
 values against the current link revision and request approval again.
 
+#### Organize source documents
+
+On an upload-enabled host, open **My models → Files** on Main. **All files**
+shows the location of each original. **Unfiled** includes older uploads.
+Create a folder such as Architecture, then open it to make subfolders, choose
+several files, or drop PDFs from your computer. Select a folder to rename,
+move or delete it. Delete works only on empty folders. Drag a file or folder
+onto a destination or use **Move** and choose the full path. The limit is
+200 folders per model and eight levels including the top folder.
+
+The owner and editors organize uploads. Each top-level folder is visible
+to all model readers or only to the owner and editors. Subfolders and files
+must match. To widen access to one file, use the separate sharing control and
+confirm. Changing access returns the file to **Unfiled**. Viewers can browse
+and download shared files. Folder access does not hide text or geometry that
+someone has copied into the model.
+
+Folder names and parent IDs live in the database. Renaming or moving an item
+keeps the same upload ID, object key, backend, quota charge and content, even
+after a storage provider change. The original upload finishes before filing.
+If filing fails, check **All files** before retrying. Apply the migration
+`20261231000000_upload_folders.sql` to enable folders. Older databases still
+show the flat list.
+
+To organize uploaded files, call `bim_script_reference({topic:"upload-folders"})`.
+The hosted script lists the same uploads and folders as **Files**. Run it
+on Main, since the result applies to all branches.
+
+```js
+const target = {
+  model_id, branch: "main", script: { key: "host.upload-folders", version: "1" },
+};
+await bim_check_output(target);
+const list = await bim_run_script(target);
+const preview = await bim_run_script({
+  ...target,
+  values: { action: "create", name: "Drawings", parentId: "root", audience: "all" },
+});
+// Show preview.summary and preview.reasons before requesting approval.
+const saved = await bim_apply_output(preview.apply_with.args);
+const contents = await bim_run_script({ ...target, values: { folderId: saved.id } });
+```
+
+Omit `folderId` to list all visible items, set it to `"root"` for the top
+level, or supply a folder ID to list direct children. If `nextPage` is a
+number, repeat with that number in `values.page` and the same filter. Each
+page returns up to 100 folders and 100 files. Only editors can make changes.
+For `rename` and `remove`, supply the folder `id` and current `expectedName`.
+For `move` (folder) or `file` (upload), supply `id`, `expectedParentId` and
+destination `parentId`. Use `"root"` where the listing reports a null parent.
+Moves preserve the audience, which must match the destination folder.
+Only empty folders can be removed. Each change requires approval.
+
 To link an IFC file that is already on the model's **Files** page without
 re-uploading it, use the built-in `host.ifc-link` script on Main. Get examples
 with `bim_script_reference({topic:"ifc-link"})`:
@@ -994,6 +1064,7 @@ applied, from the repository root:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -f apps/mutinybim-web/db/tests/hosted-uploads.sql
+psql -X -v ON_ERROR_STOP=1 -f apps/mutinybim-web/db/tests/upload-folders.sql
 psql -X -v ON_ERROR_STOP=1 -f apps/mutinybim-web/db/tests/model-mesh-files.sql
 ```
 
@@ -1892,6 +1963,20 @@ Use `rendering.showcaseSnapshot(ctx)` with `reads: { all: true }` to inspect the
 
 For the connected assistant workflow, use [showcase-release](../../docs/CONNECT-AN-AGENT.md#publish-a-read-only-walkthrough-from-hosted-main). The owner can inspect status and approve saving, publishing or withdrawing one release at a time through the hosted script API.
 
-An unlisted public link works for anyone who has it. Copy the iframe into an HTTPS page. The Mutiny gallery and the organization portfolio are separate opt-ins. Company credit requires a current owner or manager of a shared organization. A portfolio site can fetch `/api/showcases?organization=<organization UUID>` without credentials and optionally pass a project slug in `slug`. The general gallery uses `/api/showcases`. Both return at most 24 releases, newest first. Build links from the app origin and `/showcase/<id>`. Check authority by organization ID, never by name. Withdrawal retires the URL, including its PDF and shape routes. It cannot recall downloaded copies.
+For a gallery, load one active walkthrough in a lazy iframe. Switch its
+source when a visitor picks another project. When a feed row includes
+`hasPoster: true`, use `/showcase/<id>/poster` for the thumbnail. The viewer
+also shows that image while the 3D model loads. Use the URL directly so the
+server can recheck publication on each request. Avoid image caches and proxies
+that would keep a withdrawn preview online.
+
+New private snapshots can include a 720 × 450 PNG rendered from geometry
+in the saved guest copy. This never reads the latest editor thumbnail.
+The image counts toward snapshot storage and follows the same public link
+and organization checks as the walk. Legacy releases, unsupported scenes
+and snapshots that exceed the rendering budget can omit the image. Their
+walkthroughs still work. There is no need to grant access to the source model.
+
+An unlisted public link works for anyone who has it. Copy the iframe into an HTTPS page. The Mutiny gallery and the organization portfolio are separate opt-ins. Company credit requires a current member with showcase publishing permission and a model share to that organization. A portfolio site can fetch `/api/showcases?organization=<organization UUID>` without credentials and optionally pass a project slug in `slug`. The general gallery uses `/api/showcases`. Both return at most 24 releases, newest first. Build links from the app origin and `/showcase/<id>`. Check authority by organization ID, never by name. Withdrawal retires the URL, including its PDF and shape routes. It cannot recall downloaded copies.
 
 Back up `showcases.sqlite` on the same persistent volume as the single web authority. It holds immutable compressed guest scenes and their shape bytes. The chosen PDF remains in the existing file store, pinned by file ID, revision and content hash. The limits are 32 snapshots and 256 MiB per owner, 64 MiB per walk with shapes, 96 MiB of raw scene JSON and 1 GiB of snapshot payload per installation. Replicated hosts need shared release storage before enabling these routes.
