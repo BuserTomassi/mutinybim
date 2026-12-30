@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useMemo, useState } from 'react'
-import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
+import { ArrowUpDown, Box, ChartColumn, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Compass, FileText, Folder, FolderOpen, Layers, MoreHorizontal, Network, PenLine, Play, Plus, Printer, Scissors, Search, SquareDashed, Stamp, TableProperties, type LucideIcon } from 'lucide-react'
 import { MAY_BE_ON_SEVERAL_SHEETS, canonicalViewLevel, compareSheetNumbers, compareViews, compareViewsByLevel, disciplineLabel, documentIndex, formScheduleSupport, linkedDetailStaleness, listDisciplines, resolveViewProps, sheetsByNumber, type ModelState, type Sheet, type StoredDiagramKind, type ViewElement } from '@permitzip/bim-kernel'
 import { Badge } from '../../ui/badge'
 import { Button } from '../../ui/button'
@@ -61,7 +61,11 @@ export type PanelRequest =
   /** Sheets › Project info: the facts every title block prints, filled in once. */
   | { readonly kind: 'project_info' }
 
+type ViewPlayback = { label: string; railId: string }
+
 interface Props {
+  readonly playbackForView?: (view: ViewElement) => ViewPlayback | null
+  readonly onOpenPlayback?: (railId: string, viewId: string) => void
   readonly model: ModelState | null
   readonly canEdit: boolean
   /** Why editing is off, said the way the person can act on it. */
@@ -224,7 +228,7 @@ const VIEW_CATEGORY_ORDER: Readonly<Record<string, number>> = {
   Diagrams: 60,
 }
 
-export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, onRequest, onRenameView, userId, headerless = false }: Props) {
+export function ViewsSheetsPanel({ playbackForView, onOpenPlayback, model, canEdit, blockedReason, open, onOpen, onRequest, onRenameView, userId, headerless = false }: Props) {
   const host = useOptionalEditorHost()
   // Where the host prints no sets, say so on the buttons before anyone presses them.
   const setsUnavailable = host ? drawingSetsUnavailableReason(host.data, host.capabilities) : null
@@ -255,8 +259,17 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
   const sheetNumberOf = useMemo(() => {
     const map = new Map<string, string>()
     if (!index) return map
-    const numbers = new Map(index.sheets.map((s) => [s.id as string, s.number]))
-    for (const [viewId, placements] of index.placementsByView) map.set(viewId, placements.map((vp) => numbers.get(vp.sheetId) ?? '').join(', '))
+    const numberCounts = new Map<string, number>()
+    for (const s of index.sheets) {
+      const key = s.number.trim().toLowerCase()
+      numberCounts.set(key, (numberCounts.get(key) ?? 0) + 1)
+    }
+    const labels = new Map(index.sheets.map((s) => {
+      const scope = s.props?.numberingScope?.trim()
+      const shared = (numberCounts.get(s.number.trim().toLowerCase()) ?? 0) > 1
+      return [s.id as string, shared && scope ? `${s.number} (${scope})` : s.number]
+    }))
+    for (const [viewId, placements] of index.placementsByView) map.set(viewId, placements.map((vp) => labels.get(vp.sheetId) ?? '').join(', '))
     return map
   }, [index])
   // The sheet a view is first placed on, for listing views in the set's order.
@@ -440,6 +453,8 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
     <ViewRow
       key={view.id}
       view={view}
+      playback={onOpenPlayback && playbackForView?.(view)}
+      onOpenPlayback={onOpenPlayback}
       levelName={viewLevelLabel(model, view)}
       boundElementName={viewBoundElementLabel(model, view)}
       groupedByLevel={!terms && viewGroupBy === 'level'}
@@ -780,6 +795,8 @@ const VIEW_ICONS: Record<ViewElement['viewType'], LucideIcon> = {
 
 function ViewRow({
   view,
+  playback,
+  onOpenPlayback,
   levelName,
   boundElementName,
   groupedByLevel,
@@ -793,6 +810,8 @@ function ViewRow({
   onRenameView,
 }: {
   view: ViewElement
+  playback?: ViewPlayback | null
+  onOpenPlayback?: Props['onOpenPlayback']
   levelName: string | null
   boundElementName?: string | null
   groupedByLevel: boolean
@@ -861,7 +880,7 @@ function ViewRow({
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 min-w-0 flex-1 justify-start gap-1.5 overflow-hidden px-1 text-xs font-normal hover:bg-transparent"
+              className={cn("h-7 min-w-0 flex-1 justify-start gap-1.5 overflow-hidden px-1 text-xs font-normal hover:bg-transparent", playback && "h-auto min-h-7 whitespace-normal py-1")}
               aria-current={active ? 'page' : undefined}
               onClick={onOpen}
               draggable={draggable}
@@ -871,13 +890,13 @@ function ViewRow({
               }}
             >
               <Icon className="size-3.5 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-left">{view.name}</span>
+              <span className={cn('min-w-0 flex-1 text-left', playback ? '[overflow-wrap:anywhere]' : 'truncate')}>{view.name}</span>
               {boundElementSuffix && (
                 <span className="min-w-0 max-w-[35%] shrink truncate text-[11px] text-muted-foreground" data-testid={`view-bound-element-${view.id}`}>
                   {boundElementSuffix}
                 </span>
               )}
-              {levelSuffix && (
+              {!playback && levelSuffix && (
                 <span className="min-w-0 max-w-[35%] shrink truncate text-[11px] text-muted-foreground" data-testid={`view-level-${view.id}`}>
                   {levelSuffix}
                 </span>
@@ -892,6 +911,14 @@ function ViewRow({
                 : `${tooltipHeading} · ${viewTypeLabel}. Click to open it in a tab.`}
           </TooltipContent>
         </Tooltip>
+      )}
+      {!renaming && playback && onOpenPlayback && (
+        <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-1 text-xs"
+          aria-label={`Open ${playback.label} playback for ${view.name}`}
+          title={`Open ${view.name} in 3D, then press Play`}
+          onClick={() => onOpenPlayback(playback.railId, view.id)}>
+          <Play className="size-3" aria-hidden />{playback.label}
+        </Button>
       )}
       {staleReason && (
         <Tooltip>
@@ -947,9 +974,11 @@ function SheetRow({
   onOpen: () => void
   onRequest: (request: PanelRequest) => void
 }) {
-  const fullName = sheet.title ? `${sheet.number} — ${sheet.title}` : sheet.number
+  const scope = sheet.props?.numberingScope?.trim() || null
+  const scopedNum = scope ? `${sheet.number} [${scope}]` : sheet.number
+  const fullName = sheet.title ? `${scopedNum} — ${sheet.title}` : scopedNum
   return (
-    <Item size="xs" className={cn(ROW_CLASS, active && ACTIVE_ROW)} data-testid={`sheet-row-${sheet.number}`}>
+    <Item size="xs" className={cn(ROW_CLASS, active && ACTIVE_ROW)} data-testid={`sheet-row-${sheet.number}`} data-sheet-id={sheet.id} data-numbering-scope={scope ?? undefined}>
       <TooltipHint text={fullName}>
         <Button
           variant="ghost"
@@ -963,6 +992,13 @@ function SheetRow({
           <span className={cn("line-clamp-2 min-w-0 flex-1 text-left text-[11px] leading-[14px] whitespace-normal", !active && 'text-muted-foreground')}>{sheet.title}</span>
         </Button>
       </TooltipHint>
+      {scope && (
+        <TooltipHint text={`Numbering scope: ${scope}`}>
+          <Badge variant="outline" className="max-w-24 shrink-0 truncate px-1 py-0 text-[10px] text-muted-foreground" data-testid={`sheet-scope-${sheet.id}`}>
+            {scope}
+          </Badge>
+        </TooltipHint>
+      )}
       <TooltipHint text={`${viewCount} ${viewCount === 1 ? 'view' : 'views'} placed`}>
         <span className="shrink-0 px-0.5 text-[10px] text-muted-foreground tabular-nums" aria-label={`${viewCount} views placed`}>
           {viewCount}

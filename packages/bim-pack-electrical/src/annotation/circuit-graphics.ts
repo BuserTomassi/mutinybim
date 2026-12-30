@@ -38,7 +38,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { roundWireCorners } from "./wire-corners";
 import { crossesThrough, drawControlLine, wireHalfGap, type WireSegment } from "./wire-strokes";
-import { categoryLook } from "@permitzip/bim-kernel/categories";
+import { categoryLook, hiddenById } from "@permitzip/bim-kernel/categories";
 import { DEFAULT_TYP_LABEL_TEMPLATE, typLabelFrom, typLabelTemplateOf } from "../catalog/drafting-standard";
 import { distributionKindOf, distributionOf, distributionSupplyLink, electricalConnectorOf } from "../connections/systems";
 import { isLightingController, isLowVoltageControl, switchGroups } from "../controls/switch-groups";
@@ -1229,6 +1229,18 @@ function chain(start: Node, rest: readonly Node[]): [Node, ...Node[]] {
   return out;
 }
 
+/** Keep edited pairs eligible before automatic routing. Home-run and label hints don't pin spans. */
+function editedSpans(hint: CircuitGraphicHint | undefined): ReadonlySet<string> | undefined {
+  if (!hint) return undefined;
+  const pairs = new Set([
+    ...Object.keys(hint.bends ?? {}), ...Object.keys(hint.waypoints ?? {}),
+    ...Object.keys(hint.chamferRadiiMm ?? {}),
+  ]);
+  // A stored false is the automatic arc, just as clearing the flip in the editor is.
+  if (hint.flipArc) for (const key of Object.keys(hint.flipArc)) if (hint.flipArc[key]) pairs.add(key);
+  return pairs.size ? pairs : undefined;
+}
+
 /**
  * Prim's tree in drawing order. The home run, or all controllers already
  * joined by travelers, are the initial tree. Keep edited spans ahead of
@@ -1491,7 +1503,7 @@ function linkGraphic(model: ModelState, view: ViewElement, link: ServiceLink, sh
     drawn.add(hrPath);
   }
   if (settings.showCircuits && (settings.style === "arcs" || settings.style === "orthogonal" || settings.style === "chamfered")) {
-    for (const [a, b] of joinPairs(settings.style, root, nodes.filter((n) => n !== root))) {
+    for (const [a, b] of joinPairs(settings.style, root, nodes.filter((n) => n !== root), [], editedSpans(hint))) {
       const k = bendKey(a.id, b.id);
       const path = joinPath(settings.style, a, b, spanWaypoints(hint, a.id, b.id), hint?.flipArc?.[k] === true, drawn, scale, spanRadiusOverride(settings, hint, k) ?? settings.chamferRadiusMm);
       if (settings.style === "orthogonal" || settings.style === "chamfered") drawn.add(path);
@@ -1626,10 +1638,7 @@ function switchLegs(model: ModelState, shown: ReadonlyMap<string, PartInstance>,
     // Start the traveler chain at a physical end. IDs only break spatial ties.
     const spatial = [...ctrlNodes].sort((a, b) => a.point.x - b.point.x || a.point.y - b.point.y);
     let orderedCtrls = chain(geometryAt(spatial, 0), spatial.slice(1));
-    const pinned = hint ? new Set([
-      ...Object.keys(hint.bends ?? {}), ...Object.keys(hint.waypoints ?? {}),
-      ...Object.keys(hint.flipArc ?? {}), ...Object.keys(hint.chamferRadiiMm ?? {}),
-    ]) : undefined;
+    const pinned = editedSpans(hint);
     const firstById = ctrlNodes[0];
     if (ctrlNodes.length > 1 && pinned?.size && firstById) {
       // Older plans began at the first ID. Keep that order if changing it
@@ -1716,6 +1725,8 @@ export function deriveCircuitGraphics(model: ModelState, view: ViewElement, show
   const links = new Map<string, ServiceLink>();
   for (const part of shown.values()) {
     for (const id of Object.values(part.served ?? {})) {
+      // A plan can keep the devices and switch legs but hide their power circuit.
+      if (hiddenById(view.props, id)) continue;
       const link = model.elements[id];
       if (link?.kind !== "service_link") continue;
       if (link.role === "branch" || (link.role === "feeder" && link.trade === "electrical" && settings.hints[id])) links.set(id, link);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  buildSheetSceneFor, canonicalJson, elementsOfKind, modelSetupOf, resolveModelSetup, scheduleV2Paper, sheetViewportOverhangs,
+  ambiguousSheetReferenceMessage, buildSheetSceneFor, canonicalJson, elementsOfKind, modelSetupOf, resolveModelSetup, scheduleV2Paper, sheetReferenceMatches, sheetViewportOverhangs,
   sheetViewports, takeoffWithContributors, type ModelState,
 } from "@permitzip/bim-kernel";
 import { installedFirstPartyPacks, withPackSet } from "@permitzip/bim-kernel/packs";
@@ -75,11 +75,10 @@ function quantityPackageIdentity(model: ModelState, options: QuantityPackageSnap
 
 function prepareQuantityPackage(model: ModelState, options: QuantityPackageSelection, identity: ReturnType<typeof quantityPackageIdentity>,
   native?: ReturnType<typeof takeoffWithContributors>) {
-  const sheets = elementsOfKind(model.elements, "sheet").filter((sheet) => !sheet.deleted);
-  const match = sheets.find((sheet) => sheet.id === options.sheet);
-  const numbered = match ? [match] : sheets.filter((sheet) => sheet.number === options.sheet);
+  const numbered = sheetReferenceMatches(model, options.sheet);
+  if (numbered.length > 1) throw new QuantityPackageError(ambiguousSheetReferenceMessage(options.sheet, numbered));
   const sheet = numbered[0];
-  if (!sheet || numbered.length !== 1) throw new QuantityPackageError("Name exactly one saved sheet by id or unique number.");
+  if (!sheet) throw new QuantityPackageError("Name exactly one saved sheet by id or unique number.");
   const placed = sheetViewports(model, sheet).filter(({ view }) => view.id === options.viewId);
   const selected = placed[0];
   if (!selected || placed.length !== 1 || selected.view.viewType !== "schedule") {
@@ -184,12 +183,13 @@ export async function makeQuantityPackage(model: ModelState, options: QuantityPa
   const packs = quantityPackagePacks(model);
   const identity = quantityPackageIdentity(model, options);
   const { solidEngineFor } = await import("@permitzip/bim-mcp");
-  await solidEngineFor(model);
+  const engineWarning = await solidEngineFor(model);
   const prepared = withPackSet(packs, () => prepareQuantityPackage(model, options, identity));
   const outputs = await renderQuantityPair(prepared);
   const receipt = {
     schema: "mutiny.quantity-package-receipt/1", identity,
     scope: { sheet: prepared.sheet.number, view: prepared.view.id, measuredElements: prepared.scope.measuredElementIds.length },
+    ...(engineWarning ? { warnings: [engineWarning] } : {}),
     outputs: artifactHashes(outputs),
   };
   return { bytes: artifactZip({ ...outputs, "receipt.json": asJson(receipt) }), receipt };
@@ -202,7 +202,7 @@ export async function makeQuantityPackageSet(model: ModelState, options: Quantit
   const identity = quantityPackageIdentity(model, options);
   const packs = quantityPackagePacks(model);
   const { solidEngineFor } = await import("@permitzip/bim-mcp");
-  await solidEngineFor(model);
+  const engineWarning = await solidEngineFor(model);
   const prepared = withPackSet(packs, () => {
     const native = takeoffWithContributors(model.elements);
     return options.selections.map((selection, i) => {
@@ -226,6 +226,7 @@ export async function makeQuantityPackageSet(model: ModelState, options: Quantit
   const receipt = {
     schema: "mutiny.quantity-package-set-receipt/1", identity, scope,
     aggregation: "none; each sheet's workbook preserves only its own printed schedule",
+    ...(engineWarning ? { warnings: [engineWarning] } : {}),
     outputs: artifactHashes(outputs),
   };
   return { bytes: artifactZip({ ...outputs, "receipt.json": asJson(receipt) }), receipt };

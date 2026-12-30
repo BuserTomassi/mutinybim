@@ -79,6 +79,7 @@ export {
   type DisciplineDisplay,
   type DisciplineGroup,
   type DisciplineIfcHint,
+  type ImportedClass,
   disciplineLabel,
   disciplineCovers,
   RESPONSIBILITY_FEATURE,
@@ -193,6 +194,7 @@ export { SECTION_PARAMETER_POINT, type SectionParameterInput, type SectionParame
 export { LINKED_PLAN_DISPLAY_POINT, linkedPlanDisplay, linkedPlanPlacement, type LinkedPlanDisplayRow, type LinkedPlanDisplay, type LinkedPlanRule, type LinkedPlanRange, type LinkedPlanPlacement } from "@permitzip/bim-kernel";
 export { LINKED_REFERENCE_POINT, linkedReferenceRules, type LinkedReferenceRow, type LinkedReferenceRule, type LinkedReferenceRules, type LinkedEnvelopeRole } from "@permitzip/bim-kernel";
 export { CLASS_SOLIDS_POINT, SOLID_LOOKS, type ClassSolidsRow, type ClassSolidPart, type ClassSolidsFace, type SolidLook } from "@permitzip/bim-kernel";
+export { CLASS_CLEARANCES_POINT, classClearancesOf, hasClassClearances, type ClassClearanceZone, type ClassClearancesFace, type ClassClearancesRow } from "@permitzip/bim-kernel";
 export { LOOKUP_TABLE_ITEM_TYPE, lookupTableSchema, type LookupTable, lookupTableProblems, lookupTable } from "@permitzip/bim-kernel/policy";
 // Contract 1.12.0 (round 14 wave 0).
 export { LIBRARY_ROWS_POINT, LIBRARY_ROW_SECTIONS, LIBRARY_ADDON_ROWS_FEATURE, type LibraryRow, type LibraryRowSection, type AddonLibraryRows, libraryRowsOf } from "@permitzip/bim-kernel";
@@ -204,7 +206,7 @@ export { DOCUMENTS_SHEET_SETS_FEATURE, SCHEDULES_EDIT_STEPS_FEATURE, WALLS_TOP_C
 export { WALK_WORD_POINT, type WalkAddedWord, type WalkDo, type WalkHappening, type WalkNow, type WalkWordRow } from "@permitzip/bim-kernel";
 export { STARTER_ELEMENT_TYPE_POINT, type StarterElementTypeRow } from "@permitzip/bim-kernel";
 export { ELEMENT_COMPLETION_POINT, type ElementCompletion, type ElementCompletionContext, type ElementCompletionRow, type ElementTypeCompletion } from "@permitzip/bim-kernel";
-export { SURFACE_FACE_POINT, SURFACE_FACE_ROLES, WALLS_SURFACE_BINDING_FEATURE, surfaceFaceRow, type SurfaceFaceRow, type SurfaceFaceRole, type FacePair } from "@permitzip/bim-kernel";
+export { SURFACE_FACE_POINT, SURFACE_FACE_ROLES, SURFACE_COVERAGE_SLAB_CLASS_POINT, WALLS_SURFACE_BINDING_FEATURE, surfaceFaceRow, type SurfaceFaceRow, type SurfaceFaceRole, type SurfaceCoverageSlabClassRow, type FacePair } from "@permitzip/bim-kernel";
 export { MATERIAL_POINT, MATERIAL_LAYER_SET_POINT, VISUAL_ASSET_POINT, VISUAL_ASSET_CATALOG_KINDS, VISUAL_ASSET_DIMENSION_BASES, PART_VISUAL_POINT, PART_VISUAL_PARAM, type PartVisualDef, type PartVisualSource, MATERIAL_ID_KEY, MATERIAL_EXTERIOR_ID_KEY, MATERIAL_INTERIOR_ID_KEY, MATERIAL_TOP_ID_KEY, MATERIAL_BOTTOM_ID_KEY, MATERIAL_PATTERNS, MATERIAL_CUT_HATCHES, MATERIAL_SURFACE_HATCHES, allMaterials, allMaterialLayerSets, materialLayerSetCatalogue, materialLayerSetOf, materialOf, allVisualAssets, visualAssetOf, listVisualAssets, parseHexColor, materialCutGrey, resolveElementMaterial, resolveElementFaceMaterials, computeSolarPosition, solarPositionForSite, dayOfYearFromMonthDay, type ElementFaceMaterials, type MaterialDef, type MaterialTextureMaps, type MaterialPattern, type MaterialCutHatch, type MaterialSurfaceHatch, type VisualAssetCatalogKind, type VisualAssetBoundsMm, type VisualAssetDef, type VisualAssetFilter, type SolarPositionInput, type SolarPosition, type SiteVisualContext, type SiteImageryDrape, type SiteContextMassing, type SiteScatterGroup, type SiteScatterInstance } from "@permitzip/bim-kernel";
 // Terrain surface queries, 3D mesh solids, station-elevation profile views, multi-port gravity inverts, crossings, cover depth, and service handoffs.
 export {
