@@ -1668,8 +1668,8 @@ export function executeElementCommand(model: ModelState, command: ElementCommand
         const p = toPlacement(command.placement);
         checkPlacement(reader, el, p);
         const tied = withTopOrHeight(reader, placed(base, p), command.heightMm, base);
-        // Unbound now: the body profile its surfaces gave goes with them.
-        const next = tied.kind === "wall" && tied.bodyProfile !== undefined && !surfaceBoundPlacement(tied) ? withoutProfile(tied) : tied;
+        // Unbound now: the body profile its surfaces or level tie gave goes with them.
+        const next = tied.kind === "wall" && tied.bodyProfile !== undefined && !surfaceBoundPlacement(tied) && !topTieOf(tied) ? withoutProfile(tied) : tied;
         write(el, next.kind === "wall" && base.kind === "wall" ? recessesOnPlacement(base, next) : next);
         summary = p.kind === "line" && p.topSurface ? `${coreElementName(el)}'s top now runs to ${surfaceBindingWords(p.topSurface)}` : (p.kind === "line" || p.kind === "point") && p.topLevelId !== undefined ? `${coreElementName(el)} now runs up to ${levelName(reader, p.topLevelId)}` : command.heightMm !== undefined ? `${coreElementName(el)} is now ${next.kind === "component" && next.height !== undefined ? fineLengthText(next.height, unitSystemOf(model)) : lengthText(Math.round(command.heightMm), unitSystemOf(model))} tall${el.kind === "component" ? "" : ", not tied to a level"}` : `Placed ${coreElementName(el)} as ${p.kind === "area" ? "an area" : `a ${p.kind}`}`;
         break;

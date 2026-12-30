@@ -1437,6 +1437,12 @@ describe("createShowcaseDemoModel", () => {
     expect(openingCutOf(control, model.elements)).toEqual({ start: 0, end: 0, below: 0, above: 0 });
     expect(openingCutOf(door, model.elements)).toEqual({ start: 40, end: 75, below: 0, above: 90 });
     expect(control.values?.["architecture.sectional_section_count"]).toBeUndefined();
+    const manual = model.elements["showcase-ohdoor-manual"];
+    if (manual?.kind !== "opening") throw new Error("A-109 needs the OH-3 manual door");
+    const parts = classSolidsOf(manual, { elements: model.elements, floorMm: 0 }, activeClassRegistry());
+    expect(parts?.filter(p => p.openMotion)).toHaveLength(5);
+    expect(parts?.filter(p => p.shape.form === "prism" && p.shape.z1 === 4505)).toHaveLength(2);
+    expect(openingKeepOutZones(model, manual).map(z => z.id)).toEqual(["headroom", "sideroom-left", "sideroom-right"]);
     // The A-109 trial duct is isolated from the building's air systems.
     for (const id of ["view-diag-air", "view-diag-hvac-system"]) {
       const view = model.elements[id];
@@ -1468,9 +1474,9 @@ describe("createShowcaseDemoModel", () => {
       buildViewScene(model, viewId).scene.primitives.filter(p => p.kind === "line"
         && Math.abs(Math.abs(p.a.x - p.b.x) * scale - width) < 0.1
         && Math.abs(Math.abs(p.a.y - p.b.y) * scale - height) < 0.1);
-    expect(edges("view-ohdoor-high-lift", 24, 2860, 0)).toHaveLength(2);
+    expect(edges("view-ohdoor-high-lift", 32, 2860, 0)).toHaveLength(2);
     // Both pairs of plan guides run to the same depth as the 3D tracks, regardless of the hole.
-    expect(edges("view-ohdoor-high-lift", 24, 0, 2819)).toHaveLength(4);
+    expect(edges("view-ohdoor-high-lift", 32, 0, 2819)).toHaveLength(4);
     expect(edges("view-ohdoor-track-section", 12, duct.size.width, duct.size.height)).toHaveLength(2);
   });
 
@@ -2764,7 +2770,7 @@ describe("createShowcaseDemoModel", () => {
         // One small table of every place one decision cites (documents.recordEvidence), plus the note. The two schedule cells disagree.
         expect(scene.primitives.length).toBeGreaterThanOrEqual(40);
         const text = sceneToSvg(scene).replace(/\u00a0/g, " ");
-        for (const words of ["SUPPORTS", "schedule.clearance = 900 mm", "schedule.clearance = 925 mm", "Clearances!B3", "g19-synthetic-clearance-schedule.csv"]) expect(text).toContain(drawingCaps(words));
+        for (const words of ["SUPPORTS", "OPEN PDF", "schedule.clearance = 900 mm", "schedule.clearance = 925 mm", "Clearances!B3", "g19-synthetic-clearance-schedule.csv"]) expect(text).toContain(drawingCaps(words));
         expect(scene.textBlocks?.some((block) => block.itemId === "note-g019-record-evidence")).toBe(true);
         expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "G-112") {

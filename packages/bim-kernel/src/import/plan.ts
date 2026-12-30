@@ -800,6 +800,9 @@ function planInScope(given: ImportSource, opts: PlanImportOptions): IfcImportPla
               const own = fbRes.records[fbRes.records.length - 1];
               if (own && "classId" in own && typeof own.classId === "string" && registry.getClass(own.classId)) {
                 convertedClass = own.classId;
+              } else if (own) {
+                const recognised = elementClass({}, own);
+                if (recognised && registry.getClass(recognised)) convertedClass = recognised;
               }
               result = fbRes;
               break;

@@ -658,6 +658,19 @@ Each stack's DFU once per row and total; floors are stories only.
 
 Uses: `documents.schedule`, `documents.scheduleRows`, `building.isBuildingStory`, `building.setBuildingStory`
 
+## Vent stack, vent header & VTR schedule
+
+Task: schedule values
+
+Schedule or tag stack.vented_dfu and the drainage stacks a vent stack, VPC 904.5 vent header, or VTR serves.
+
+1. documents.schedule(ctx, { classes: ["mep.pipe"], columns: ["pipe.size", { id: "served", kind: "aggregate", fn: "list", relationship: "vents_stacks", path: "stack.number", heading: "SERVES STACKS" }, { id: "vented_dfu", kind: "field", path: "stack.vented_dfu", heading: "VENTED DFU" }], filters: [{ path: "stack.vented_dfu", op: "present" }], itemize: false, showAutoCount: false }).
+2. For VTR terminals, use classes: ["mep.pipe_accessory"] with mark, stack.vented_dfu, and list(vents_stacks, {stack.number}) (or expand: vents_stacks to show child rows for each served drainage stack).
+3. Tags on a vent stack, header or VTR read {stack.vented_dfu} and {vents_stacks.stack.number} / {vents_stacks.stack.tag}.
+4. Why: stack.vented_dfu reads the served drainage stack's base DFU for a stack vent or vent stack, and the deduplicated sum over all connected drainage stacks for a VPC 904.5 vent header or VTR; disconnected vents and non-vent stacks return empty.
+
+Uses: `documents.schedule`, `documents.scheduleFields`, `documents.scheduleRows`, `plumbing.sizeSystem`
+
 ## Read a schedule's numbers
 
 Task: schedule values
@@ -1054,7 +1067,7 @@ Assign PBR materials and multi-layer assemblies, attach GLB visual assets, and c
 6. Add site realism with `rendering.setSiteContext(ctx, { imageryDrape, surroundingMassing, scatterGroups })` and inspect true solar angles via `rendering.solarPosition(ctx, { localTimeHours, month, day })`.
 7. Create saved perspective views with `rendering.realisticView(ctx, { name, eye, target, fovDeg })` (activates physical sky / HDRI/EXR environment lighting, CSM cascaded sun shadows, and GTAO) or eye-level room walkthroughs via `rendering.walkthroughPreset(ctx, { roomName, eyeHeight, lookDirectionDeg })`. Add course for a game with ordered checkpoints and an optional NPC guide.
 
-Uses: `rendering.materials`, `rendering.visualAssets`, `rendering.attachLibraryAsset`, `rendering.layerSets`, `rendering.setLayerSet`, `rendering.defineMaterial`, `rendering.defineLayerSet`, `rendering.setFaceMaterials`, `rendering.attachVisualAsset`, `rendering.solarPosition`, `rendering.setSiteContext`, `rendering.realisticView`, `rendering.walkMap`, `rendering.walkthroughPreset`, `rendering.showcaseSnapshot`, `rendering.showcaseRelease`, `rendering.exportGlbSummary`
+Uses: `rendering.materials`, `rendering.visualAssets`, `rendering.attachLibraryAsset`, `rendering.layerSets`, `rendering.setLayerSet`, `rendering.defineMaterial`, `rendering.defineLayerSet`, `rendering.setFaceMaterials`, `rendering.attachVisualAsset`, `rendering.solarPosition`, `rendering.setSiteContext`, `rendering.realisticView`, `rendering.walkMap`, `rendering.walkStart`, `rendering.walkthroughPreset`, `rendering.showcaseSnapshot`, `rendering.showcaseRelease`, `rendering.exportGlbSummary`
 
 ## Connector end types
 

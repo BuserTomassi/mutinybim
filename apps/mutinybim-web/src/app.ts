@@ -11,6 +11,8 @@ import { ReleaseRefusal, showcaseActions } from "./showcase-actions";
 import { showcaseRequestSchema } from "@permitzip/bim-script";
 import { GuestLinks, guestClosing, type Admission } from "./guest-links";
 import { GUEST_CLOSED, GUEST_LINE, personAsked, shapeAsked } from "./walk-contract";
+import { folderChange } from "./upload-folders";
+import { z } from "zod";
 import { byteRange, canReadUpload, mediaType, uploadAudienceChange, uploadInput } from "./uploads";
 import { copyMeshFiles, GUEST_FILE_READS, hasMeshFile, MESH_FILE_READS, meshFilesToCopy, MeshFileReads, namedMeshFile, type ModelMeshFiles } from "./model-mesh-files";
 import { showcaseMeshFile } from "@permitzip/bim-first-party/seed";
@@ -28,7 +30,30 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import postcss from "postcss";
 import { WebSocketServer, type WebSocket } from "ws";
-import { REVIEW_PICTURE_LIMIT, meshFileNamed, parseAgentSubject, parseBranchModelId, timedWork } from "@permitzip/bim-kernel";
+import {
+  createPortableNativePackage,
+  meshFileNamed,
+  parseAgentSubject,
+  parseBranchModelId,
+  PORTABLE_NATIVE_PACKAGE_FORMAT,
+  PORTABLE_PACKAGE_LIMITS,
+  readPortableNativePackage,
+  REVIEW_PICTURE_LIMIT,
+  serializePortableNativePackage,
+  storedFileInfoOf,
+  timedWork,
+  type PortablePackageMeshInput,
+} from "@permitzip/bim-kernel";
+import {
+  BodyTooLargeError,
+  parseMultipartForm,
+  portablePackageFilename,
+  readBodyBytes,
+  restorePortableAssets,
+  webAvailablePackIds,
+  type PortableExportTargets,
+  type PortableRevisionReadOutcome,
+} from "./portable-package";
 import { CHILD_SHARES, childMemory, createDefaultThermalAnalysisRunner, RenderJobError, renderServiceRenderer, resolveThermalWorkerEnv, scriptMachineRunner, TOOL_FAMILIES, type PresentationRenderer, type RenderServiceClientOptions, type ScriptMachineClientOptions } from "@permitzip/bim-mcp";
 import { installFirstPartyAddOns } from "@permitzip/bim-first-party";
 import {
@@ -50,6 +75,7 @@ import { errorSummary, mergeLogin, MergeRefusal, mergeRequest } from "./hosted-m
 import { approvalPosition, parseHostedApprovalDetail, parseHostedApprovalList, parseHostedApprovalPage, parseHostedApprovalSubmission, type HostedApprovalProvider, type HostedApprovalSubmission } from "./hosted-approvals";
 import { ApprovalBook, approvalPicture, approvalTitle, hasPullPicture, needsReviewAccess } from "./assistant-approvals";
 import { approveAuthorize, checkAuthorize, errorRedirect, verifyAccessToken, type AssistantAuthOptions } from "./assistant-auth";
+import { modelAccessActions } from "./model-access-actions";
 import { createAssistantTools, type AttachModel, type ModelEndpoint } from "./assistant-tools";
 import { accountModelLimit, localScriptHost, meetingRelayAnswer, type OAuthProviderConfig, type WebConfig } from "./config";
 import { DEFAULT_RUNNER_DIR, localScripts, ScriptSandbox, scriptMachineIssue, scriptMachineScripts, scriptsOff, sealedScripts, type HostedScripts } from "./script-sandbox";
@@ -82,9 +108,10 @@ import { approvalPlanMode } from "./approval-plan-view";
 import { approvalPlanEvidence, approvalStanding, outdatedWords, type ApprovalPlanEvidence, type ApprovalStanding } from "./approval-plan";
 import type { LargeModelFile } from "./model-file-size";
 import { ANSWERED_WINDOW, buildModelAudience } from "./model-audience";
-import { releasesPage, organizationsPage, hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, filesPage, forgotPage, forkPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, savedVersionPage, savedVersionSharePage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
+import { releasesPage, organizationsPage, hostedApprovalUnavailablePage, hostedApprovalPage, approvalPage, approvalsPage, assistantConsentPage, confirmEmailPage, connectPage, copyAccessPage, exportModelPage, filesPage, forgotPage, forkPage, importModelPage, importResultPage, invitationPage, landingPage, linkedOfferPage, loginPage, messagePage, savedVersionPage, savedVersionSharePage, notePublicationPage, privacyPage, quotePage, resetPage, settingsPage, sharePage, signupPage, supabaseResetPage, termsPage, type LinkedSwitch, type MeetRow, meetPage } from "./pages";
 import { findSavedVersion, SavedSummaryUnavailable, savedVersionPath, SHARE_MARKER } from "./saved-version-summary";
 import { permissions } from "./organization-permissions";
+import { libraryRequest } from "./organization-library";
 import type { Audience, OrganizationChange } from "./organizations";
 import { modelsPage, type LinkedModelsView } from "./my-models";
 import { openingSheet, openHref } from "./model-opening";
@@ -524,6 +551,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
   const linkFileAsks = new Throttle(GUEST_FILE_READS.link.perMinute, 60_000), linkFileReads = new MeshFileReads(GUEST_FILE_READS.link.atOnce);
   const bucketTests = new Throttle(6, 60_000);
   const planCuts = new Throttle(30, 60_000);
+  const folderChanges = new Throttle(60, 60_000);
   const fileUploads = new Throttle(30, 60_000);
   const proposalStarts = new Throttle(20, 60_000);
   const proposalSource = ifc?.proposalSource;
@@ -968,7 +996,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       });
       if (file) large.set(id, file);
     }
-    return { status, body: modelsPage({ ...config, modelLimit: accountModelLimit(config, user.id) }, user, { models: own, shared, directory, flash: flash ?? notice, linked, pending, inbox, invitations, usage, offer, large, start, templatesAvailable: !!templates }) };
+    return { status, body: modelsPage({ ...config, modelLimit: accountModelLimit(config, user.id) }, user, { models: own, shared, directory, flash: flash ?? notice, linked, pending, inbox, invitations, usage, offer, large, start, templatesAvailable: !!templates, importAvailable: Boolean(creator.importPackage) }) };
   }
 
   /** One of the person's own templates. Null for any other model: a form can name any id. */
@@ -1530,7 +1558,8 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     }
 
     const reference = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads\/ifc(?:\/([a-f0-9-]{36}))?$/);
-    const upload = reference ?? pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads(?:\/([a-f0-9-]{36})(?:\/(commit|cancel|content|audience))?)?$/);
+    const organize = pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads\/folders$/);
+    const upload = reference ?? organize ?? pathname.match(/^\/api\/models\/([a-z0-9-]+)\/uploads(?:\/([a-f0-9-]{36})(?:\/(commit|cancel|content|audience))?)?$/);
     const activeUploads = uploads ?? ifc?.ifcUploads;
     if ((uploads || ifc) && upload?.[1]) {
       // Bearer access is limited to this route and the named Main model.
@@ -1552,6 +1581,22 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       };
       const access = await grant();
       if (!access) throw new Refusal(404, NO_FILE);
+      if (organize) {
+        if (!uploads?.folders) throw new Refusal(404, NO_FILE);
+        if (method !== "POST") throw new Refusal(405, "Method not allowed.");
+        if (signed || req.headers.origin !== config.origin || access.access === "view")
+          throw new Refusal(403, "Open Files with edit access to organize uploads.");
+        if (!folderChanges.allow(actor.id)) throw new Refusal(429, "Wait a minute before organizing more files.");
+        const raw = await readBody(req);
+        let body: unknown;
+        try { body = JSON.parse(raw); } catch { throw new Refusal(400, "Invalid folder details."); }
+        const change = folderChange.safeParse(body);
+        if (!change.success) throw new Refusal(400, "Use a folder name up to 100 characters without slashes or control characters.");
+        if (!await canWrite()) throw new Refusal(403, "Edit access is required.");
+        const result = await uploads.folders.change(actor.id, model, change.data);
+        if (!result) throw new Refusal(409, "Check for duplicate names, nonempty folders or changes to access and location. Refresh Files and try again.");
+        return json(res, 200, result);
+      }
       if (reference) {
         if (!ifc) throw new Refusal(404, NO_FILE);
         if (method === "GET" && !id) {
@@ -1574,10 +1619,12 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           if (!planCuts.allow(actor.id)) throw new Refusal(429, "Wait before requesting another cut.");
           let input: unknown;
           try { input = JSON.parse(await readBody(req)); } catch { throw new Refusal(400, "Invalid view settings."); }
-          const result = await ifc.plans(model, input, async () => !!await grant())
+          const result = await ifc.plans(model, input, async () => !res.destroyed && !!await grant())
             .catch((error: unknown) => error instanceof PlanCutFailure ? error : null);
           if (!result || !await grant()) return json(res, 409, { error: "The linked plan is unavailable. Check access and reload the view." });
-          if (result instanceof PlanCutFailure) return json(res, 409, { error: result.message });
+          if (result instanceof PlanCutFailure) return json(res, 409, {
+            error: result.message, code: result.phase === "busy" ? "plan_busy" : undefined,
+          });
           return json(res, 200, result);
         }
         if (method !== "POST" || id) throw new Refusal(405, "Method not allowed.");
@@ -2177,6 +2224,21 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       }
     }
 
+    if (pathname === "/api/organization-library") {
+      if (!user || req.headers["x-library-user"] !== user.id) return json(res, 403, { error: "Your account changed. Reload the editor." });
+      if (method !== "POST" || !req.headers["content-type"]?.startsWith("application/json")) {
+        return json(res, 400, { error: "Send a JSON library request." });
+      }
+      const text = await readBody(req, 2 * 1024 * 1024);
+      let input: unknown;
+      try { input = JSON.parse(text); }
+      catch { return json(res, 400, { error: "Check the library file." }); }
+      if (input && typeof input === "object" && "bundle" in input && !libraryUploads.allow(user.id)) {
+        return json(res, 429, { error: "Too many library uploads. Try again in a minute." });
+      }
+      const result = await libraryRequest(db, user.id, input);
+      return json(res, result.status, result.body);
+    }
     if (user && pathname === "/organizations") {
       if (method === "GET") {
         const directory = await db.organizations.read(user.id, undefined, true);
@@ -2381,6 +2443,224 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         return html(res, view.status, view.body);
       }
       return redirect(res, "/models");
+    }
+
+    if (user && pathname === "/models/import" && (method === "GET" || method === "POST")) {
+      const wantsJson = (req.headers.accept ?? "").includes("application/json") || (req.headers["content-type"] ?? "").startsWith("application/json");
+      if (!creator.importPackage) {
+        if (wantsJson) return json(res, 503, { error: "Portable native model import is unavailable on this host." });
+        throw new Refusal(503, "Portable native model import is unavailable on this host.");
+      }
+      const [ownModels, pendingCreations] = await Promise.all([db.modelsOf(user.id), db.pendingCreations(user.id)]);
+      const atLimit = ownModels.length + pendingCreations.length >= config.modelLimit;
+      if (method === "GET") {
+        return html(res, 200, importModelPage(config, user, { atLimit, modelLimit: config.modelLimit }));
+      }
+      const refuseImport = (status: number, error: string, code?: string, defaultName?: string) => {
+        if (wantsJson) return json(res, status, { error, ...(code ? { code } : {}) });
+        return html(res, status, importModelPage(config, user, {
+          atLimit: false,
+          modelLimit: config.modelLimit,
+          flash: { kind: "error", text: error },
+          ...(defaultName ? { defaultName } : {}),
+        }));
+      };
+      const contentType = req.headers["content-type"] ?? "";
+      let rawPackageBytes: Buffer;
+      let requestedName = "";
+      let nonce = "";
+      try {
+        // Allow small multipart overhead above the serialized package cap.
+        const bodyLimit = PORTABLE_PACKAGE_LIMITS.maxPackageBytes + 256 * 1024;
+        const body = await readBodyBytes(req, bodyLimit);
+        if (contentType.toLowerCase().startsWith("multipart/form-data")) {
+          const parsedForm = parseMultipartForm(contentType, body);
+          const filePart = parsedForm?.files.get("package");
+          if (!parsedForm || !filePart || filePart.bytes.byteLength === 0) {
+            return refuseImport(400, "Choose a portable native package (.mutinybim.json) to import.", "missing_file");
+          }
+          rawPackageBytes = filePart.bytes;
+          requestedName = (parsedForm.fields.get("name") ?? "").trim();
+          nonce = (parsedForm.fields.get("creation_key") ?? "").trim();
+        } else if (contentType.toLowerCase().startsWith("application/json") || contentType.toLowerCase().startsWith("application/octet-stream")) {
+          rawPackageBytes = body;
+          requestedName = (url.searchParams.get("name") ?? "").trim();
+          nonce = (url.searchParams.get("creation_key") ?? "").trim();
+        } else {
+          return refuseImport(415, "Upload the portable package using the import form or as application/json.", "unsupported_media_type");
+        }
+      } catch (err) {
+        if (err instanceof BodyTooLargeError) return refuseImport(413, err.message, "too_large");
+        throw err;
+      }
+
+      if (!nonce) nonce = randomUUID();
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(nonce)) {
+        return refuseImport(400, "Open the import form again and submit a fresh upload.", "invalid_creation_key", requestedName);
+      }
+
+      const parsedPkg = await readPortableNativePackage(rawPackageBytes, {
+        maxBytes: PORTABLE_PACKAGE_LIMITS.maxPackageBytes,
+        availablePackIds: webAvailablePackIds(),
+        isBuiltinMeshDigest: (digest) => showcaseMeshFile(digest) !== null,
+      });
+      if (!parsedPkg.ok) {
+        return refuseImport(parsedPkg.code === "too_large" ? 413 : 400, parsedPkg.error, parsedPkg.code, requestedName);
+      }
+
+      const fallbackName = parsedPkg.source.scope === "branch" && parsedPkg.source.branchName
+        ? `${parsedPkg.source.label ?? "Imported model"} (${parsedPkg.source.branchName})`
+        : (parsedPkg.source.label ?? "Imported model");
+      const finalName = (requestedName || fallbackName).trim().slice(0, 120) || "Imported model";
+
+      const prior = creator.importReceipt ? await creator.importReceipt(user.id, nonce, parsedPkg.pkg.digest) : null;
+      const result = prior?.state === "ready" && prior.name === finalName
+        ? prior
+        : await creator.importPackage(user.id, nonce, finalName, parsedPkg.model, parsedPkg.pkg.digest, accountModelLimit(config, user.id));
+
+      if (result === "quota") return refuseImport(409, "Your account has no free model slot for this import.", "quota", requestedName);
+      if (result === "conflict") return refuseImport(409, "This form already requested a different import. Open a fresh import form.", "conflict", requestedName);
+      if (result === "busy") return refuseImport(503, "This import is still being created. Reopen My models or submit the form again.", "busy", requestedName);
+      if (result.state === "abandoned") return refuseImport(410, "The imported model could not be saved. Open a fresh import form and try again.", "abandoned", requestedName);
+
+      const restored = await restorePortableAssets(content, user.id, result.model_id, parsedPkg.embeddedAssets, parsedPkg.issues);
+
+      if (wantsJson) {
+        return json(res, 201, {
+          modelId: result.model_id,
+          name: finalName,
+          editUrl: `/m/${result.model_id}?view=plan`,
+          format: PORTABLE_NATIVE_PACKAGE_FORMAT,
+          digest: parsedPkg.pkg.digest,
+          source: parsedPkg.source,
+          restoredAssets: restored.restoredCount,
+          issues: restored.issues,
+          strippedForeignFields: parsedPkg.strippedForeignFields,
+        });
+      }
+      if (restored.issues.length > 0) {
+        return html(res, 200, importResultPage(config, user, {
+          modelId: result.model_id,
+          name: finalName,
+          source: parsedPkg.source,
+          restoredAssets: restored.restoredCount,
+          issues: restored.issues,
+        }));
+      }
+      return redirect(res, `/m/${result.model_id}?view=plan`);
+    }
+
+    const exportRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/export$/);
+    if (user && exportRoute?.[1] && (method === "GET" || method === "POST")) {
+      const source = await ownModel(user, exportRoute[1]);
+      const loadTargets = async (): Promise<PortableExportTargets> => {
+        if (models.exportTargets) return models.exportTargets(source.id, user.id);
+        const [summary, savedVersions] = await Promise.all([
+          summaryOf(source.id),
+          models.savedVersions ? models.savedVersions(source.id) : Promise.resolve([]),
+        ]);
+        return { mainRevision: summary.revision, savedVersions, branches: [] };
+      };
+      if (method === "GET") {
+        const targets = await loadTargets();
+        return html(res, 200, exportModelPage(config, user, source, targets));
+      }
+
+      const contentType = req.headers["content-type"] ?? "";
+      let targetRaw = "main";
+      let branchParam: string | null = null;
+      let revisionRaw = "";
+      if (contentType.toLowerCase().startsWith("application/json")) {
+        const body = await readJsonBody(req);
+        if (typeof body === "object" && body !== null) {
+          const rec = body as Record<string, unknown>;
+          if (typeof rec.target === "string") targetRaw = rec.target.trim();
+          if (typeof rec.branch === "string" && rec.branch.trim()) branchParam = rec.branch.trim();
+          if (typeof rec.revision === "number" && Number.isSafeInteger(rec.revision)) revisionRaw = String(rec.revision);
+          else if (typeof rec.revision === "string") revisionRaw = rec.revision.trim();
+        }
+      } else {
+        const form = await readForm(req);
+        targetRaw = (form.get("target") ?? "main").trim();
+        const explicitBranch = (form.get("branch") ?? "").trim();
+        if (explicitBranch) branchParam = explicitBranch;
+        revisionRaw = (form.get("revision") ?? "").trim();
+      }
+
+      let branchId: string | null = null;
+      let requestedRevision: number | null = null;
+      if (branchParam && branchParam !== "main") {
+        branchId = branchParam;
+      } else if (targetRaw.startsWith("branch:")) {
+        branchId = targetRaw.slice("branch:".length).trim() || null;
+        if (!branchId) throw new Refusal(400, "Choose a valid branch to export.");
+      } else if (targetRaw.startsWith("version:")) {
+        const vRev = targetRaw.slice("version:".length).trim();
+        if (!/^\d+$/.test(vRev)) throw new Refusal(400, "Choose a valid saved version to export.");
+        requestedRevision = Number(vRev);
+      } else if (targetRaw !== "" && targetRaw !== "main") {
+        throw new Refusal(400, "Choose Main, a saved branch, or a saved version to export.");
+      }
+
+      if (revisionRaw !== "") {
+        if (!/^\d+$/.test(revisionRaw) || !Number.isSafeInteger(Number(revisionRaw))) {
+          throw new Refusal(400, "Enter a whole non-negative saved revision number.");
+        }
+        requestedRevision = Number(revisionRaw);
+      }
+
+      const resolved: PortableRevisionReadOutcome = models.readRevision
+        ? await models.readRevision(source.id, branchId, requestedRevision, user.id)
+        : branchId !== null
+          ? "not_found"
+          : await (async (): Promise<PortableRevisionReadOutcome> => {
+            const head = await models.head(source.id);
+            if (requestedRevision !== null && requestedRevision !== head.revision) return "revision_unavailable";
+            return { scope: "main", revision: head.revision, model: head };
+          })();
+
+      if (resolved === "not_found") throw new Refusal(404, "That branch is not available on this model.");
+      if (resolved === "revision_unavailable") throw new Refusal(409, "That saved revision is not available on the selected line.");
+      if (resolved === "history_unavailable") throw new Refusal(409, "The history needed to rebuild that earlier saved revision is no longer kept.");
+
+      // Re-check ownership after reading model state (an ownership transfer can complete mid-read).
+      await ownModel(user, source.id);
+
+      const builtinMeshDigests = new Set<string>();
+      const meshFiles: PortablePackageMeshInput[] = [];
+      for (const el of Object.values(resolved.model.elements)) {
+        const info = storedFileInfoOf(el);
+        if (!info) continue;
+        if (showcaseMeshFile(info.digest) !== null) {
+          builtinMeshDigests.add(info.digest);
+          continue;
+        }
+        if (content) {
+          const bytes = await content.read(source.id, info.digest);
+          if (bytes) meshFiles.push({ digest: info.digest, format: info.format, bytes });
+        }
+      }
+
+      const pkg = createPortableNativePackage({
+        model: resolved.model,
+        source: {
+          label: source.name,
+          scope: resolved.scope,
+          ...(resolved.branchName ? { branchName: resolved.branchName } : {}),
+          revision: resolved.revision,
+        },
+        meshFiles,
+        builtinMeshDigests,
+      });
+      const serialized = serializePortableNativePackage(pkg);
+      const filename = portablePackageFilename(source.name, resolved.scope, resolved.branchName, resolved.revision);
+      return send(res, 200, "application/json; charset=utf-8", serialized, {
+        "content-disposition": uploadAttachment(filename),
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "x-mutinybim-package-format": PORTABLE_NATIVE_PACKAGE_FORMAT,
+        "x-mutinybim-package-digest": pkg.digest,
+      });
     }
 
     const forkRoute = pathname.match(/^\/models\/([a-z0-9-]+)\/fork$/);
@@ -2748,20 +3028,29 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       }
       const files = await db.files.of(model.id);
       const page = uploadPage(url);
-      const [details, items, usage, sheetGrants] = await Promise.all([
+      const requested = url.searchParams.get("folder");
+      const folderId = requested === null ? undefined : requested === "unfiled" ? null : requested;
+      if (typeof folderId === "string" && !z.uuid().safeParse(folderId).success) throw new Refusal(404, NO_FILE);
+      const catalog = (role: ModelAccess) => Promise.all([
+        uploads?.list(model.id, role, page, folderId),
+        uploads?.folders?.list(model.id, role),
+      ]);
+      const [details, initial, usage, sheetGrants] = await Promise.all([
         fileStore.describe(files),
-        uploads?.list(model.id, access, page),
+        catalog(access),
         uploads?.usage(user.id),
         user.email_confirmed_at && access !== "view" ? db.issuedSheetShares.ofModel(model.id) : Promise.resolve(undefined),
       ]);
       let current = await liveFileGrant(req, user, db.accessTo(user.id, model.id));
       if (!current) throw new Refusal(404, NO_FILE);
-      let visibleItems = items;
-      if (uploads && items && current.access === "view" && access !== "view") {
-        visibleItems = await uploads.list(model.id, current.access, page);
+      let [visibleItems, folders] = initial;
+      if (current.access === "view" && access !== "view") {
+        [visibleItems, folders] = await catalog(current.access);
         current = await liveFileGrant(req, user, db.accessTo(user.id, model.id));
         if (!current) throw new Refusal(404, NO_FILE);
       }
+      if (folderId !== undefined && (!folders || (folderId !== null && !folders.some(f => f.id === folderId))))
+        throw new Refusal(404, NO_FILE);
       const sheetShares = current.access !== "view" && sheetGrants
         ? {
             grants: sheetGrants,
@@ -2771,7 +3060,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           }
         : undefined;
       const pageHeaders = formOutcome?.createdLink ? { ...TOKEN_PAGE, "cache-control": "private, no-store" } : {};
-      return html(res, formOutcome?.status ?? 200, filesPage(config, user, current.model, current.access, files, details, undefined, visibleItems && usage ? { items: visibleItems, usage, page } : undefined, sheetShares), pageHeaders, uploads?.origin);
+      return html(res, formOutcome?.status ?? 200, filesPage(config, user, current.model, current.access, files, details, undefined, visibleItems && usage ? { items: visibleItems, usage, page, ...(folders ? { folders, folderId } : {}) } : undefined, sheetShares), pageHeaders, uploads?.origin);
     }
 
     const inviteLink = pathname.match(/^\/invitations\/([A-Za-z0-9_-]{20,80})$/);
@@ -4035,12 +4324,17 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
     keepCopyExportBasis: (modelId, revision) => models.keepExactCopyRevision(baseModelOf(modelId), modelId, revision),
     modelHead: modelId => models.headFor(baseModelOf(modelId), modelId),
     showcase: releaseActions.run,
+    modelAccess: modelAccessActions({
+      db, creator, modelLimit: owner => accountModelLimit(config, owner), origin: config.origin,
+      refresh: id => refreshOrganizationAccess(undefined, id),
+    }),
     canPublishFilesFrom: (modelId) => models.filesCanPublishFrom(modelId),
     bearerExportDownloads: !options.withVerifiedSession,
     describeFiles: fileStore.describe,
     setFiles: (personId) => fileStore.setFilesFor(personId), saveExport: (input) => fileStore.saveExport(input),
     ...(renderer ? { renderer } : {}),
     ...(ifc ? { ifcPlans: ifc.plans, ifcSurfaces: ifc.surfaces, ifcRegistrationEmpty: ifc.registrationEmpty, ifcRevisions: ifc.revisions } : {}),
+    ...(uploads?.folders ? { uploadFolders: { uploads, allow: (user: string) => folderChanges.allow(user) } } : {}),
     ...(uploads?.savePdf ? { pdfUpload: { save: uploads.savePdf, allow: (user: string) => fileUploads.allow(user) } } : {}),
     ...(ifc ? { ifcPlacement: { references: ifc, allow: (user: string) => fileUploads.allow(user) } } : {}),
     ...(ifc && uploads ? {

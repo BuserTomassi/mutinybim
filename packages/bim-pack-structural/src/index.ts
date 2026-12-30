@@ -4,6 +4,7 @@
  * `@permitzip/bim-pack`, `@permitzip/bim-units`, zod and the kernel's
  * published subpaths.
  */
+export { steelJoistProperties } from "./steel-joist";
 export { STRUCTURAL_PACK, STRUCT_PACK_ID, STRUCT_PACK_VERSION, COLUMN_ON_BEAM_RULE, BEAM_SECTION_UNRESOLVED_RULE, FOOTING_UNSUPPORTED_RULE, MEMBER_CLASH_RULE, BEARING_LENGTH_RULE, BEAM_END_UNSUPPORTED_RULE } from "./pack";
 export { ADDON_UI } from "./ui";
 export { STRUCTURAL_GRAPHIC_STYLES, STRUCTURAL_GRAPHICS_PROFILE, STRUCTURAL_GRAPHICS_PROFILE_ID } from "./graphics-profile";

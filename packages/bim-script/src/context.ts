@@ -1343,7 +1343,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         throw error;
       }
     },
-    model: () => working, uneditedInput: () => steps.length || types.length || without !== null ? undefined : initialModel,
+    model: () => working, uneditedInput: () => steps.length || types.length || without !== null ? undefined : initialModel, baselineModel: () => initialModel,
     comparing: () => without !== null,
     withoutElements(ids, words, read) {
       if (without !== null) throw new ScriptRunError("checks.whichChanged can't run inside another whichChanged's result.");

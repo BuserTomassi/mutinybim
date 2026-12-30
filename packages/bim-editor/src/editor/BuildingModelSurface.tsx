@@ -79,7 +79,7 @@ import { reloadPage, STALE_CHUNK_RELOAD_ACTION } from './contributions/chunk-err
 import { useDocumentIndex, useDocumentsModel } from './state/use-canvas-model'
 import { useStableHandlers } from './stable-props'
 import type { QuestionCommand } from '../contracts/bim/questions/kernel'
-import { PdfCutsheetAction } from './questions/PdfCutsheetAction'
+import { PdfCutsheetAction, PdfFileReview } from './questions/PdfCutsheetAction'
 import { selectionLabel as questionSelectionLabel } from './questions/question-rows'
 import { ask as askBranch, branchParent, type BranchChannel } from './branches/useBranches'
 import { placementHint, catalogTarget, isCatalogPlan } from './parts-list/placement-target'
@@ -792,6 +792,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
   const questionMe = useMemo<AuthorRef>(() => ({ provider: 'unsigned', subject: userId, kind: 'person', displayName: userName }), [userId, userName])
   // Round 9 lane Q9: the bell's "Questions for you" opens a thread by `?question=<id>`.
   const pageQuestion = searchParams.get('question')
+  const pdfId = searchParams.getAll('pdf').length === 1 ? searchParams.get('pdf') : null
   const [seenPageQuestion, setSeenPageQuestion] = useState<string | null>(null)
   if (pageQuestion && pageQuestion !== seenPageQuestion && /^[A-Za-z0-9._:-]{1,200}$/.test(pageQuestion)) {
     setSeenPageQuestion(pageQuestion)
@@ -6514,6 +6515,17 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       )}
       {projectInfoOpen && model && (
         <ProjectInfoDialog model={model} host={{ projectName, ...(projectNumber ? { projectNumber } : {}) }} canEdit={canEdit} blockedReason={blockedReason} submit={submitWithUndo} onClose={() => setProjectInfoOpen(false)} />
+      )}
+      {pdfId && host.data.drawingFiles?.lookupPdf && socketLive && !loadError && !problem &&
+        model?.modelId === authorityModelId && (onBranch?.branchId ?? null) === pageBranch && (
+        <PdfFileReview key={JSON.stringify([assistantScope, pdfId])} fileId={pdfId} branchName={onBranch?.name ?? 'Main'}
+          files={host.data.drawingFiles} projectId={projectId} store={modelStore}
+          canEdit={canEdit && !sessionChrome.viewOnly && connection === 'live'} submit={submitWithUndo}
+          close={() => {
+            const rest = new URLSearchParams(searchParams)
+            rest.delete('pdf')
+            router.replace(`${pathname}${rest.size ? `?${rest}` : ''}`)
+          }} />
       )}
       {figureDialog === 'pdf' && openSheet && (
         <SheetPdfDialog sheet={openSheet} projectId={projectId} files={host.data.drawingFiles}

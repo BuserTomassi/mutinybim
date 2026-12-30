@@ -186,6 +186,12 @@ describe("equipment that goes above the ceiling", () => {
   /** An 18 in. tall unit whose underside is `belowIn` under the 9 ft ceiling. */
   const unit = (m: Room, id: string, xFt: number, belowIn: number, more: Partial<PartTypeDefinition>) => m.part(id, xFt, 10, CEILING_FT - belowIn / 12, block("Unit", 48, 18, 18, more));
 
+  it("honors an explicit above-ceiling mount even in a category that usually sits in the ceiling", () => {
+    const m = new Room();
+    unit(m, "controls", 10, 3, { ...above, category: "electrical_device" });
+    expect(m.found().map((f) => f.message)).toEqual([expect.stringContaining("goes above the ceiling")]);
+  });
+
   it("is reported when it hangs 3 in. below, with how far to raise it", () => {
     const m = new Room();
     unit(m, "AH-1", 10, 3, above);

@@ -199,8 +199,9 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`building.ceiling`](#buildingceiling): A ceiling on a level at a height above it (`form`: flat ACT grid, soffit with vertical fascia skirt, cloud, sloped, or open_to_structure for a dashed plan boundary with no board in 3D, sections or IFC) with optional real-scale ACT `grid` (`preset: "2x4" | "2x2"` or custom `spacingX`/`spacingY`, `origin`, `rotationDeg`), `material`, and `holes`; returns its id.
 - [`building.setCeilingThickness`](#buildingsetceilingthickness): Set an existing ceiling's own thickness, up from its underside: its height (the underside a room reads) stays where it is. `null` takes its own thickness away, so it is drawn 20 mm thick as before.
 - [`building.layers`](#buildinglayers): A wall's, slab's or roof's material layers, exterior (or top) layer first: each layer's material, its `color` and `opacity` (an IFC import keeps the file's), thickness, function and whether it is stud space (`studSpace`), the face a wall's first layer is on (`exteriorSide`), and `fits`: the layers add up to its thickness within 10 mm, or 2 % of a thicker element (the check an IFC import makes before keeping a file's layers, and an IFC export before saying where they lie).
-- [`building.lookInside`](#buildinglookinside): What is inside a wall, floor or ceiling at one place, the same answer a person gets holding 3 in a walk: a round window (2 ft across, or `radius`) into what a line meets. `words` says it in the project's units: what is under the middle with its size, whether it is `within` or `behind` what is opened, the layers with their thicknesses, and `notes`. `window.steps` are the layers with how deep each starts, `window.inside` everything standing in the window (framing, pipes, ducts, conduit) and `window.members` the framing among it. `crossed` lists everything a line through the middle goes through, nearest first, with the layers where the line crosses them.
+- [`building.lookInside`](#buildinglookinside): What is inside a wall, floor or ceiling at one place, the same answer a person gets holding 3 in a walk: a round window (1,200 mm across by default, or set `radius`) into what a line meets. `words` says it in the project's units: what is under the middle with its size, whether it is `within` or `behind` what is opened, the layers with their thicknesses, and `notes`. `window.steps` are the layers with how deep each starts, `window.inside` everything standing in the window (framing, pipes, ducts, conduit) and `window.members` the framing among it. `crossed` lists everything a line through the middle goes through, nearest first, with the layers where the line crosses them.
 - [`building.ceilingTileCenter`](#buildingceilingtilecenter): Snaps a plan point to the exact center of the nearest real-scale ACT ceiling tile cell (full cell for 2'×4' LED troffers, or pass `{ deviceWidth: units.in(24), deviceDepth: units.in(24) }` for 2'×2' HVAC diffusers/grilles seated squarely inside half of a 2'×4' bay).
+- [`building.measureDistance`](#buildingmeasuredistance): Measure between two points in model coordinates.
 - [`building.copyToLevels`](#buildingcopytolevels): Copies placed parts, run segments, run fittings (taps hosted on copied trunks included) and ceilings or soffits from one level to one or more others as one edit: typical floors (Revit's Paste Aligned to Selected Levels).
 - [`building.thermalShellFromLink`](#buildingthermalshellfromlink): Turns a linked IFC's walls, doors, windows and rooms on one level into a native analytical thermal shell, for a model whose architecture is only a link: `building.spaceBoundaries`, `thermal.compileEpJson` and `mechanical.designDayLoads` then have closed rooms to read.
 - [`building.siteLocation`](#buildingsitelocation): Reads the model's site geographic location, climate/weather reference, design-day conditions, Plan North vs True North (`trueNorthDeg`, `planNorthLabel`, `isRotatedFromTrueNorth`), and derived ISA barometric pressure.
@@ -3315,13 +3316,13 @@ export default defineScript({
 
 ## building.footing
 
-A concrete pad footing (`struct.footing_pad`) centered at `at` below `level` with `width`, `depth`, `thickness`, and `mark`; `classId: "struct.pile_cap"` makes it a pile cap (IfcFooting PILE_CAP) to stand on `building.pile` piles, and needs a `thickness` (only a pad has a default, 18 in.). The pad, continuous footing and pile cap schedules list types. Set `struct.fnd_mark` in `values` to choose a matching schedule design including its bars. A missing, ambiguous or incompatible mark falls back to matching the stated design without adding reinforcement. For loads on individual supports use the Footing and Pile Cap Schedule (`struct:schedule_template:footing_schedule`). Its loads stay blank until a modeled column bears on the footing. Check bearing before using the reactions. `outline` (instead of width and depth) is a simple polygon footprint, concave allowed (an L, a notch): 3 or more corners relative to `at` in the footing's frame; crossing, repeated or zero-area outlines are refused in words. Area and volume use the exact polygon. Returns its id.
+A concrete pad footing (`struct.footing_pad`) centered at `at` below `level` with `width`, `depth`, `thickness`, and `mark`; `classId: "struct.pile_cap"` makes it a pile cap (IfcFooting PILE_CAP) to stand on `building.pile` piles, and needs a `thickness` (only a pad has a default, 18 in.). For a continuous strip footing, give `classId: "struct.footing"` and a thickness. One plan dimension can reach 1 km, the other 100 m. The pad, continuous footing and pile cap schedules list types. Set `struct.fnd_mark` in `values` to choose a matching schedule design including its bars. A missing, ambiguous or incompatible mark falls back to matching the stated design without adding reinforcement. For loads on individual supports use the Footing and Pile Cap Schedule (`struct:schedule_template:footing_schedule`). Its loads stay blank until a modeled column bears on the footing. Check bearing before using the reactions. `outline` (instead of width and depth) is a simple polygon footprint, concave allowed (an L, a notch): 3 or more corners relative to `at` in the footing's frame; crossing, repeated or zero-area outlines are refused in words. Area and volume use the exact polygon. Returns its id.
 
 ```ts
 footing(ctx: ScriptContext, spec: { readonly level: string; readonly at: PlanPoint; readonly width?: Measure; readonly depth?: Measure; readonly outline?: readonly PlanPoint[]; readonly thickness?: Measure; readonly rotationDeg?: number; readonly baseOffset?: Measure; readonly mark?: string; readonly label?: string; readonly typeId?: string; readonly classId?: string; readonly material?: string; readonly values?: Readonly<Record<string, number | string | boolean>>; readonly id?: string }): string
 ```
 
-Topics: footing, foundation, pad footing, pile cap, footing loads, footing schedule, concrete, structure
+Topics: footing, foundation, pad footing, strip footing, continuous footing, long footing, pile cap, footing loads, footing schedule, concrete, structure
 
 <details><summary>Example script</summary>
 
@@ -6927,13 +6928,15 @@ export default defineScript({
 
 ## building.sectionalDoor
 
-Create a sectional door and return its id. Edit the type to change panels, track, lift or operator on doors without overrides. Older doors may have copies. Clear their matching overrides with null to inherit. Verify the fixed clearance zones against manufacturer data after edits.
+Create a sectional door and return its id. For a manual dock door use liftType: "vertical_lift", operator: "manual" and trackSize: units.in(3). Side selects the inside face. The leaf rises straight up without a horizontal return, trolley or bend. Only standard and high lift require trackRadiusIn. Edit the type to change panels, track, lift or operator on doors without overrides. Older doors may have copies. Clear their matching overrides with null to inherit. Verify the fixed clearance zones against manufacturer data after edits.
 
 ```ts
 sectionalDoor(ctx: ScriptContext, spec: SectionalDoorSpec): string
 ```
 
-Topics: sectional door, overhead door, garage door, high lift, headroom, backroom, sideroom, operator service
+Topics: sectional door, vertical lift, manual, dock door, overhead door, garage door, high lift, headroom, backroom, sideroom, operator service
+
+Search phrases: manual dock door, vertical lift sectional door, manual overhead door, straight vertical tracks
 
 <details><summary>Example script</summary>
 
@@ -7349,7 +7352,7 @@ export default defineScript({
 
 ## building.wallRecess
 
-A recess: a box cut part way into one face of a wall, for a cabinet, a panel or a thinner stretch of wall (`building.wallOpening` is a hole right through). `face` is `"left"` or `"right"` looking from the wall's start to its end, `from` and `to` are along the wall from its start, `bottom` and `top` above its foot and `depth` in from the face. **To run a recess to the end of the wall, leave out `to` (or `from` for its start)**: it follows that end when the wall gets longer or shorter. **Give an `id` when the script may run again**: without one, every run adds another recess. An `id` the wall already has replaces that recess, so give all its numbers again. Plans, sections, elevations, 3D and the wall's `qto.volume` all read it; the wall's face area, line, thickness and rooms don't change. It stays beside the wall's doors when an end is dragged. Refused, with what to do: past the edge of the wall (under a sloped top or over a sloping foot, any part outside the wall there: the answer gives the height it can reach or has to start at), less than 5 mm deep or with less than 5 mm of wall left behind it, across a door's or window's jamb, head or sill, over another recess on the same face, where another wall meets that face, and in a curved or glazed wall. A later edit that stops it fitting is not refused: the answer says so, the recess is kept uncut, and `building.wallRecesses` and the `wall-recess-fit` check report it. The clash checks still take the wall as whole, so a cabinet standing in its recess is reported. The IFC export writes the wall whole and warns. Read `wall`, `opening` and `element_type`. Returns its id. **A recess may take a door or window in whole**, past both jambs, its head and its foot, so a recess can run the full width of a wall with doors in it: they stay hosted where they are, in the wall left behind, and the answer says how thick that is. Their frames don't change by themselves; give a door `frameDepth` and `values: { "opening.fill_offset_mm": … }` to set its frame in that wall. Worked examples `wall-cuts` and `door-in-recess`.
+A recess: a box cut part way into one face of a wall, for a cabinet, a panel or a thinner stretch of wall (`building.wallOpening` is a hole right through). `face` is `"left"` or `"right"` looking from the wall's start to its end, `from` and `to` are along the wall from its start, `bottom` and `top` above its foot and `depth` in from the face. **To run a recess to the end of the wall, leave out `to` (or `from` for its start)**: it follows that end when the wall gets longer or shorter. **Give an `id` when the script may run again**: without one, every run adds another recess. An `id` the wall already has replaces that recess, so give all its numbers again. Plans, sections, elevations, 3D and the wall's `qto.volume` all read it; the wall's face area, line, thickness and rooms don't change. It stays beside the wall's doors when an end is dragged. Refused, with what to do: past the edge of the wall (under a sloped top or over a sloping foot, any part outside the wall there: the answer gives the height it can reach or has to start at), less than 5 mm deep or with less than 5 mm of wall left behind it, across a door's or window's jamb, head or sill, over another recess on the same face, where another wall meets that face, and in a curved or glazed wall. A later edit that stops it fitting is not refused: the answer says so, the recess is kept uncut, and `building.wallRecesses` and the `wall-recess-fit` check report it. The clash checks read the wall with its recesses cut, so a cabinet standing in its recess is clear of the wall. The IFC export writes the wall whole and warns. Read `wall`, `opening` and `element_type`. Returns its id. **A recess may take a door or window in whole**, past both jambs, its head and its foot, so a recess can run the full width of a wall with doors in it: they stay hosted where they are, in the wall left behind, and the answer says how thick that is. Their frames don't change by themselves; give a door `frameDepth` and `values: { "opening.fill_offset_mm": … }` to set its frame in that wall. Worked examples `wall-cuts` and `door-in-recess`.
 
 ```ts
 wallRecess(ctx: ScriptContext, spec: WallRecessSpec): string
@@ -9020,7 +9023,7 @@ export default defineScript({
 
 ## building.lookInside
 
-What is inside a wall, floor or ceiling at one place, the same answer a person gets holding 3 in a walk: a round window (2 ft across, or `radius`) into what a line meets. `words` says it in the project's units: what is under the middle with its size, whether it is `within` or `behind` what is opened, the layers with their thicknesses, and `notes`. `window.steps` are the layers with how deep each starts, `window.inside` everything standing in the window (framing, pipes, ducts, conduit) and `window.members` the framing among it. `crossed` lists everything a line through the middle goes through, nearest first, with the layers where the line crosses them. Give a `wall` with `along`, `height` and `face`, or `from` and `toward` for anything else (straight up at a ceiling, down at a floor). It says only what the model holds: empty `members` means no framing is modeled there, and `layersMissing` says why layers can't be placed (`none` stated, no exterior `side`, they don't add up to the `thickness`, or a `shape` with no rule for them), never a guess. Needs `reads: { all: true }`.
+What is inside a wall, floor or ceiling at one place, the same answer a person gets holding 3 in a walk: a round window (1,200 mm across by default, or set `radius`) into what a line meets. `words` says it in the project's units: what is under the middle with its size, whether it is `within` or `behind` what is opened, the layers with their thicknesses, and `notes`. `window.steps` are the layers with how deep each starts, `window.inside` everything standing in the window (framing, pipes, ducts, conduit) and `window.members` the framing among it. `crossed` lists everything a line through the middle goes through, nearest first, with the layers where the line crosses them. Give a `wall` with `along`, `height` and `face`, or `from` and `toward` for anything else (straight up at a ceiling, down at a floor). It says only what the model holds: empty `members` means no framing is modeled there, and `layersMissing` says why layers can't be placed (`none` stated, no exterior `side`, they don't add up to the `thickness`, or a `shape` with no rule for them), never a guess. Needs `reads: { all: true }`.
 
 ```ts
 lookInside(ctx: ScriptContext, spec: LookInsideSpec): LookInsideResult
@@ -9089,6 +9092,9 @@ export default defineScript({
         notes: [...(words?.notes ?? [])],
       });
     }
+    // Measure the same pipe from end to end. In Walk, aim at each end and press 5.
+    const span = building.measureDistance({ ...beside, z: ft(1) }, { ...beside, z: ft(7) });
+    ctx.report("Pipe height", span.height);
     ctx.label("Look inside a framed wall and a bare one");
   },
 });
@@ -9120,6 +9126,36 @@ export default defineScript({
     const trofferAt = building.ceilingTileCenter(ctx, grid, { x: units.ft(8), y: units.ft(6) });
     const diffuserAt = building.ceilingTileCenter(ctx, grid, { x: units.ft(14), y: units.ft(6) }, { deviceWidth: units.in(24), deviceDepth: units.in(24) });
     ctx.report("Tile centers", `troffer=${trofferAt.x.value}mm diffuser=${diffuserAt.x.value}mm`);
+  },
+});
+```
+
+</details>
+
+## building.measureDistance
+
+Measure between two points in model coordinates. Returns straight distance, horizontal distance and absolute height difference as typed lengths. Use height for floor to ceiling even when the points are offset. In Walk, aim at each surface and press 5 to mark each end. Press 4 to save a local PNG with the measurement, or 5 again to clear it.
+
+```ts
+measureDistance(from: Point3Spec, to: Point3Spec): { length: Measure; horizontal: Measure; height: Measure }
+```
+
+Topics: walk measurement, measure distance, measure length, two points, 3D distance, ruler, tape measure, walk photo
+
+Search phrases: measure between two points, measure length in walk mode, measure floor to ceiling height, measure a distance in 3D, take a photo in walk mode
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, units, routes, parts, building, equipment, documents, markups, drafting, checks, electrical, plumbing, mechanical, civil, rendering, branches } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: {},
+  parameters: {},
+  run(ctx) {
+    const start = { x: units.ft(1), y: units.ft(2), z: units.ft(3) };
+    const end = { ...start, y: units.ft(5), z: units.ft(7) };
+    ctx.report("Distances", building.measureDistance(start, end));
   },
 });
 ```

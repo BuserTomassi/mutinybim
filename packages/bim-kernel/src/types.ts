@@ -429,11 +429,12 @@ export interface Wall extends ModelElementBase, ElementCore {
   readonly endAttachments?: Readonly<Partial<Record<"start" | "end", WallEndAttachment>>>;
   /**
    * Non-level wall base/top along its length, in mm above its level at stations
-   * from its start: either derived from a non-level top/base surface binding (a
-   * sloped roof over it, two slabs of different depth) or preserved from an
-   * imported sloped, stepped, or gable wall body. Absent: flat. `height` is
-   * then the tallest stretch. Editing placement/height on an unbound wall
-   * without a surface binding flattens `bodyProfile` back to `height`.
+   * from its start: either derived from a non-level top/base binding (a
+   * sloped roof over it, two slabs of different depth, or a sloped base under a
+   * level- or surface-bound top) or preserved from an imported sloped, stepped,
+   * or gable wall body. Absent: flat. `height` is then the tallest stretch.
+   * Editing placement/height on an unbound wall flattens `bodyProfile` back to
+   * `height`.
    */
   readonly bodyProfile?: readonly WallBodyPoint[];
   /** Cuts part way through the wall. Absent: none. Read them with `wallCutsOf` (`hosting/wall-cuts.ts`), which never trusts them to fit. */

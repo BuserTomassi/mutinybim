@@ -54,21 +54,17 @@ const CONTACT_MM = 0.1;
 const AREA_EPS_MM2 = 1;
 const CEILING_DEVICES: ReadonlySet<string> = new Set(["air_terminal", "lighting_fixture", "electrical_device"]);
 
-/** Whether this is a part that belongs out of sight above the ceiling. */
-function goesAboveCeiling(ctx: RuleContext, el: BimElement): boolean {
-  const type = el.kind === "part" ? ctx.model.elements[el.typeId] : undefined;
-  return el.kind === "part" && type?.kind === "part_type" && partHosting(type.id, type.definition, el.mount)?.mode === "ceiling_space";
-}
-
-/** Whether this element is one a ceiling has to be opened for. */
-function needsOpening(ctx: RuleContext, el: BimElement, body: BodyRecord): boolean {
-  if (body.kind === "structure" || isAnalyticalStandIn(el)) return false;
-  if (el.kind === "run_segment") return body.plumb;
-  if (el.kind !== "part" || el.supportedRunId !== undefined) return false;
+/** Explicit hosting takes precedence over a category's usual ceiling trim. */
+function crossingKind(ctx: RuleContext, el: BimElement, body: BodyRecord): "above" | "opening" | null {
+  if (body.kind === "structure" || isAnalyticalStandIn(el)) return null;
+  if (el.kind === "run_segment") return body.plumb ? "opening" : null;
+  if (el.kind !== "part" || el.supportedRunId !== undefined) return null;
   const type = ctx.model.elements[el.typeId];
-  if (type?.kind !== "part_type") return false;
+  if (type?.kind !== "part_type") return null;
   const mode = partHosting(type.id, type.definition, el.mount)?.mode;
-  return mode !== "ceiling" && !(CEILING_DEVICES.has(type.definition.category) && mode !== "wall_face" && mode !== "floor");
+  if (mode === "ceiling_space") return "above";
+  if (mode === "ceiling" || (CEILING_DEVICES.has(type.definition.category) && mode !== "wall_face" && mode !== "floor")) return null;
+  return "opening";
 }
 
 /** The diameter of a round outline, or null. A body draws a circle as a polygon inside it, whose flats are closer together than the real thing is wide. */
@@ -118,7 +114,7 @@ function sectionAt(pieces: readonly Convex[], undersideAt: (p: Vec2) => number, 
     }
     return below;
   });
-  if (Math.max(...depths) < leastBelowMm || above <= tolMm) return null;
+  if (!depths.some((depth) => depth >= leastBelowMm) || above <= tolMm) return null;
   const half = thicknessMm / 2;
   return pieces.map((piece, i) => ({ ring: convexHull2(pointsInBand(piece, (p) => p.z - undersideAt(p) - half, half, CONTACT_MM)), belowMm: depths[i] ?? -Infinity }))
     .filter(({ ring }) => ring.length >= 3 && signedPolygonArea(ring) > AREA_EPS_MM2);
@@ -154,11 +150,13 @@ function insideWall(ctx: RuleContext, el: BimElement, outline: readonly Vec2[], 
 
 function crossings(ctx: RuleContext, el: BimElement): void {
   const body = ctx.body(el.id);
-  if (!body || !needsOpening(ctx, el, body)) return;
+  if (!body) return;
+  const kind = crossingKind(ctx, el, body);
+  if (!kind) return;
   const { min, max } = body.box;
   const middle = (min.y + max.y) / 2;
   const tol = ctx.config.tolerance_in * MM_PER_IN;
-  const goesAbove = goesAboveCeiling(ctx, el);
+  const goesAbove = kind === "above";
   const leastBelow = goesAbove ? tol + CONTACT_MM : BELOW_MM;
   if (max.z - min.z < leastBelow) return;
   const cover = typeof ctx.params.cover_up_to_in === "number" ? ctx.params.cover_up_to_in * MM_PER_IN : 0;
@@ -175,7 +173,7 @@ function crossings(ctx: RuleContext, el: BimElement): void {
       const met = section?.filter(({ ring }) => meetsBoard(ceiling, ring, tol)) ?? [];
       if (!section || met.length === 0) continue;
       // A unit may rest on the ceiling and drop a collar through its own opening: only what is in the board and shows below it counts.
-      const belowMm = Math.max(...met.map((s) => s.belowMm));
+      const belowMm = met.reduce((depth, s) => Math.max(depth, s.belowMm), -Infinity);
       if (goesAbove && belowMm < leastBelow) continue;
       const outline = convexHull2(section.flatMap(({ ring }) => ring));
       const [length, width] = smallestRectangle(outline);

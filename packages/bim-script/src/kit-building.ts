@@ -26,7 +26,8 @@ export type {
   DetectedRafterBay, ExcludedRafterNote, RafterBayBoundary, RafterBayBoundarySource, RafterBayPlacementInput,
   RafterBayPlanPoint, RafterBayReviewCode, RafterBayReviewReason, RafterBayStatus, RafterInsulationBaysPreview,
 };
-import { isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarSpaces } from "@permitzip/bim-kernel";
+import type { Point3Spec } from "./kit-documents";
+import { measurePoints, isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarSpaces } from "@permitzip/bim-kernel";
 import { storeyWallFacePartCopy } from "./storey-wall-face-part-copy";
 import { buttFooting as buttFootingImpl, unbuttFooting as unbuttFootingImpl, type ButtFootingResult, type ButtFootingSpec, type UnbuttFootingResult, type UnbuttFootingSpec } from "./kit-footing-butt";
 import { assignFoundationType as assignFoundationTypeImpl, duplicateFoundationType as duplicateFoundationTypeImpl, foundationType as foundationTypeImpl, previewFoundationTypes as previewFoundationTypesImpl, renameFoundationType as renameFoundationTypeImpl, type FoundationTypeSpec } from "./kit-foundation-types";
@@ -1221,13 +1222,15 @@ function mullionValuesOf(spec: MullionSpec, units?: UnitSystem): Record<string, 
 export interface SectionalDoorSpec extends OpeningSpec {
   /** Optional new type record id when `typeId` is not an existing sectional-door type. */
   readonly newTypeId?: string;
-  /** 12 or 15 inch nominal track radius. */
-  readonly trackRadiusIn: 12 | 15;
-  readonly liftType: "standard" | "high_lift";
+  /** Required for standard and high lift. Straight vertical tracks have no bend. */
+  readonly trackRadiusIn?: 12 | 15;
+  /** Nominal channel width on vertical tracks, usually 2 or 3 inches. Defaults to 3 inches. */
+  readonly trackSize?: Measure;
+  readonly liftType: "standard" | "high_lift" | "vertical_lift";
   /** High-lift doors only: how far the vertical track continues above the head before it curves. */
   readonly highLift?: Measure;
   readonly sections?: number;
-  readonly operator?: "trolley" | "jackshaft";
+  readonly operator?: "trolley" | "jackshaft" | "manual";
   readonly operatorSide?: "left" | "right";
 }
 
@@ -1979,7 +1982,7 @@ const DOOR_OPTIONS = knownOptionKeys<DoorSpec>({
   handing: true, fireRating: true, pocket: true, glazedLeaf: true, glazingDividers: true, bottomRail: true, stile: true, glazingMaterial: true,
 });
 const SECTIONAL_DOOR_OPTIONS = knownOptionKeys<SectionalDoorSpec>({
-  ...OPENING_KEYS, newTypeId: true, trackRadiusIn: true, liftType: true, highLift: true,
+  ...OPENING_KEYS, newTypeId: true, trackRadiusIn: true, trackSize: true, liftType: true, highLift: true,
   sections: true, operator: true, operatorSide: true,
 });
 const OVERHEAD_DOOR_OPTIONS = knownOptionKeys<OverheadDoorSpec>({
@@ -4854,6 +4857,14 @@ export const building = {
   lookInside(ctx: ScriptContext, spec: LookInsideSpec): LookInsideResult {
     return lookInsideImpl(ctx, spec);
   },
+  /** Three lengths between model points, using the same calculation as run ends and Walk. */
+  measureDistance(from: Point3Spec, to: Point3Spec): { length: Measure; horizontal: Measure; height: Measure } {
+    const point = (p: Point3Spec) => ({ x: mm(p.x, "X"), y: mm(p.y, "Y"), z: mm(p.z, "Elevation") });
+    const reading = measurePoints(point(from), point(to));
+    if (!reading) throw new Error("Choose two points with finite coordinates.");
+    const length = (value: typeof reading.distance) => measure("length", qtyIn(value, "mm"), "mm");
+    return { length: length(reading.distance), horizontal: length(reading.inPlan), height: length(reading.elevationDifference) };
+  },
   /** Assign a registered material id (`building.materials()`) to one or more elements, or take it off with null. */
   setMaterial(ctx: ScriptContext, elementIds: string | readonly string[], materialId: string | null): void {
     const ids = typeof elementIds === "string" ? [elementIds] : [...elementIds];
@@ -5092,21 +5103,28 @@ export const building = {
   sectionalDoor(ctx: ScriptContext, spec: SectionalDoorSpec): string {
     assertKnownOptions(spec, SECTIONAL_DOOR_OPTIONS, "sectional door");
     if (!spec.width || !spec.height) throw new Error("A sectional door needs an explicit width and height.");
-    if (spec.trackRadiusIn !== 12 && spec.trackRadiusIn !== 15) throw new Error("Track radius must be 12 or 15 inches.");
-    if (spec.liftType !== "standard" && spec.liftType !== "high_lift") throw new Error("Lift type must be standard or high_lift.");
-    if (spec.operator !== undefined && spec.operator !== "trolley" && spec.operator !== "jackshaft") throw new Error("Operator must be trolley or jackshaft.");
+    const vertical = spec.liftType === "vertical_lift";
+    if (!vertical && spec.liftType !== "standard" && spec.liftType !== "high_lift") throw new Error("Lift type must be standard, high_lift or vertical_lift.");
+    if (!vertical && spec.trackRadiusIn !== 12 && spec.trackRadiusIn !== 15) throw new Error("Track radius must be 12 or 15 inches.");
+    if (vertical && spec.trackRadiusIn !== undefined) throw new Error("Omit trackRadiusIn for straight vertical tracks.");
+    if (!vertical && spec.trackSize !== undefined) throw new Error("trackSize applies to vertical lift only.");
+    if (spec.operator !== undefined && spec.operator !== "trolley" && spec.operator !== "jackshaft" && spec.operator !== "manual") throw new Error("Operator must be trolley, jackshaft or manual.");
+    if (vertical && spec.operator === "trolley") throw new Error("Use manual or jackshaft for vertical lift. A trolley needs a horizontal return.");
+    if (spec.operator === "manual" && spec.operatorSide !== undefined) throw new Error("A manual door has no powered operator. Omit operatorSide.");
     if (spec.operatorSide !== undefined && spec.operatorSide !== "left" && spec.operatorSide !== "right") throw new Error("Operator side must be left or right.");
     if (spec.typeId && spec.newTypeId) throw new Error("Choose either typeId for an existing sectional door or newTypeId for a new type.");
     if (spec.liftType === "high_lift" && spec.highLift === undefined) throw new Error("A high-lift sectional door needs its highLift height.");
-    if (spec.liftType === "standard" && spec.highLift !== undefined) throw new Error("highLift applies to high-lift doors only.");
+    if (spec.liftType !== "high_lift" && spec.highLift !== undefined) throw new Error("highLift applies to high-lift doors only.");
     const widthMm = mm(spec.width, "Sectional door width");
     const heightMm = mm(spec.height, "Sectional door height");
     const highLiftMm = spec.highLift === undefined ? 0 : mm(spec.highLift, "High lift");
     if ((spec.liftType === "high_lift" && highLiftMm <= 0) || highLiftMm >= heightMm) throw new Error("High lift must be positive and less than the door height.");
-    const radiusMm = spec.trackRadiusIn * 25.4;
+    const radiusMm = (spec.trackRadiusIn ?? 0) * 25.4;
+    const trackSizeMm = spec.trackSize === undefined ? SECTIONAL_TRACK.verticalWidthMm : mm(spec.trackSize, "Track width");
+    if (!(trackSizeMm > 0)) throw new Error("Track width must be positive.");
     const sectionCount = spec.sections ?? Math.ceil(heightMm / 450);
     if (!Number.isInteger(sectionCount) || sectionCount < 1 || sectionCount > 32) throw new Error("Section count must be a whole number from 1 to 32.");
-    const operator = spec.operator ?? "trolley";
+    const operator = spec.operator ?? (vertical ? "jackshaft" : "trolley");
     const operatorSide = spec.operatorSide ?? "right";
     const typeId = spec.typeId ?? spec.newTypeId ?? ctx.id("sectional-door-type");
     const door = openingCommand(ctx, "door", { ...spec, typeId });
@@ -5115,14 +5133,16 @@ export const building = {
     // headroom = high lift + track radius + 2 in for the operator; backroom = door height less the high lift
     // + 18 in, or + 48 in with a trolley operator at the end of its rail; sideroom = 5 1/2 in per jamb;
     // a jackshaft operator also needs service room beside the jamb on its side, a trolley operator does not.
-    const headroomMm = Math.round(highLiftMm + radiusMm + 2 * 25.4);
+    // A vertical door stores the whole leaf above the opening. Its backroom is a shallow clearance only.
+    const headroomMm = vertical ? SECTIONAL_TRACK.verticalHeadroomMm(heightMm) : Math.round(highLiftMm + radiusMm + 2 * 25.4);
     const operatorDepthMm = Math.round(Math.max(600, heightMm - highLiftMm + (operator === "trolley" ? 48 : 18) * 25.4));
     // New high-lift tracks must also fit the turn and the entire open door.
-    const backroomMm = spec.liftType === "high_lift" ? Math.max(operatorDepthMm, Math.ceil(SECTIONAL_TRACK.minimumReturnMm(heightMm, radiusMm))) : operatorDepthMm;
-    const sideMm = Math.round(5.5 * 25.4);
+    const backroomMm = vertical ? SECTIONAL_TRACK.verticalBackroomMm
+      : spec.liftType === "high_lift" ? Math.max(operatorDepthMm, Math.ceil(SECTIONAL_TRACK.minimumReturnMm(heightMm, radiusMm))) : operatorDepthMm;
+    const sideMm = Math.max(Math.round(5.5 * 25.4), vertical ? trackSizeMm : 0);
     const operatorServiceMm = operator === "jackshaft" ? 450 : null;
     const typeValues = {
-      "architecture.sectional_track_radius_mm": radiusMm,
+      ...(vertical ? { "architecture.sectional_track_size_mm": trackSizeMm } : { "architecture.sectional_track_radius_mm": radiusMm }),
       "architecture.sectional_lift_type": spec.liftType,
       ...(spec.liftType === "high_lift" ? { "architecture.sectional_high_lift_mm": highLiftMm } : {}),
       "architecture.sectional_section_count": sectionCount,
@@ -5142,7 +5162,7 @@ export const building = {
       // Earlier types used the operator allowance alone. Reuse them unchanged.
       // The motion read separately verifies that the actual return is long enough.
       const compatibleValues = Object.entries(typeValues).every(([key, value]) => existing.values?.[key] === value
-        || (key === "architecture.keep_out_backroom_mm" && existing.values?.[key] === operatorDepthMm));
+        || (spec.liftType === "high_lift" && key === "architecture.keep_out_backroom_mm" && existing.values?.[key] === operatorDepthMm));
       if (!compatibleSize || !compatibleValues) {
         throw new Error(`${spec.typeId} does not match the requested sectional door dimensions, sections, track, lift, operator, and fixed clearances; use newTypeId to create a separate type.`);
       }

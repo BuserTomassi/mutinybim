@@ -84,7 +84,9 @@ export function branchActionChange(output: Extract<ScriptOutput, { kind: "branch
   const summary: ScriptChangeSummary = { creates: 0, edits: 0, deletes: 0, crossSystem: false, touchesSignoffs: false, insidePreviewedScope: true };
   const tier: ScriptApprovalTier =
     output.branchAction.action === "pull_comment"
-      ? { tier: "ask_every_time", reasons: ["Publishing a comment to a model pull request requires approval each time."] }
+      ? { tier: "ask_every_time", reasons: [output.branchAction.purpose === "request_review"
+        ? "Requesting a human review requires approval each time."
+        : "Posting a comment requires approval unless the review's own development branch allows unattended work when you apply."] }
       : output.branchAction.action === "propose_merge"
       ? { tier: "ask_every_time", reasons: [BRANCH_PROPOSAL_APPROVAL_REASON] }
       : output.branchAction.action === "approve_merge"

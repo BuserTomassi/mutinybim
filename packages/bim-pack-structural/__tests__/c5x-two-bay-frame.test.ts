@@ -50,7 +50,7 @@ import { activeClassRegistry, buildClassIndex } from "@permitzip/bim-kernel/regi
 import { serviceById } from "@permitzip/bim-kernel/services";
 import { derivedZonePlacements, derivedZoneRule, derivedZonesOfHost, resolveDerivedZone } from "@permitzip/bim-kernel/spaces";
 import { asElementId, type BimElement, type ModelState } from "@permitzip/bim-kernel/types";
-import { FOOTING_UNSUPPORTED_RULE, LIVE_LOAD_RATE_KEY, LOAD_KEYS, STRUCTURAL_CLASSES, STRUCTURAL_PACK, STRUCT_CLASSES, STRUCT_PARAMETER_SET, footingUnsupportedAll, liveLoadRate, structuralLoadPath, type CaseLoads } from "../src";
+import { FOOTING_UNSUPPORTED_RULE, LIVE_LOAD_RATE_KEY, LOAD_KEYS, STRUCTURAL_CLASSES, STRUCTURAL_PACK, STRUCT_CLASSES, STRUCT_PARAMETER_SET, beamEndColumn, footingUnsupportedAll, liveLoadRate, structuralLoadPath, type CaseLoads } from "../src";
 import { FT, twoBayFrame } from "./two-bay-frame";
 
 const SET = PackSet.create([...FIRST_PARTY_PACKS, STRUCTURAL_PACK]);
@@ -181,9 +181,13 @@ describe("c5x the Structural pack goes through the contract", () => {
     // The precast classes write as their parents' IfcBeam / IfcColumn: a hint of their own would claim every imported IfcBeam BEAM.
     // Framing and cast-in parts write as the generic model they are children of (a proxy; an imported plate stays an IfcPlate). Export only: no imported proxy lands as structure by guessing.
     for (const id of ["struct.framing_part", "struct.cast_in_part"]) expect(STRUCT_CLASSES.find((c) => c.id === id)?.ifc).toMatchObject({ exportOnly: true });
+    // These envelopes reclaim only their own stated classes. A bare IFC JOIST could also be cold-formed.
+    for (const id of ["struct.steel_joist", "struct.joist_girder"]) {
+      expect(STRUCT_CLASSES.find(c => c.id === id)?.ifc).toMatchObject({ exportOnly: true, importsStated: true, import: { rule: "kernel.beam" } });
+    }
     const ifc = Object.fromEntries(STRUCT_CLASSES.filter((c) => !c.id.endsWith("_precast")).map((c) => [c.id, c.ifc ? `${c.ifc.entity}/${c.ifc.predefinedType ?? ""}` : null]));
     expect(STRUCT_CLASSES.filter((c) => c.id.endsWith("_precast")).map((c) => c.ifc ?? null)).toEqual([null, null]);
-    expect(ifc).toEqual({ "struct.anchor_assembly": "IfcPlate/BASE_PLATE", "struct.beam_steel": "IfcBeam/BEAM", "struct.cast_in_part": "IfcBuildingElementProxy/", "struct.cfs_beam": "IfcBeam/BEAM", "struct.cfs_brace": "IfcMember/BRACE", "struct.cfs_edge_track": "IfcBeam/EDGEBEAM", "struct.cfs_floor_framing": "IfcElementAssembly/USERDEFINED", "struct.cfs_joist": "IfcBeam/JOIST", "struct.cfs_post": "IfcMember/POST", "struct.cfs_rafter": "IfcMember/RAFTER", "struct.cfs_roof_framing": "IfcElementAssembly/USERDEFINED", "struct.cfs_tie": "IfcMember/MEMBER", "struct.cfs_truss": "IfcElementAssembly/TRUSS", "struct.cfs_wall_framing": "IfcElementAssembly/USERDEFINED", "struct.column_steel": "IfcColumn/COLUMN", "struct.connector_catalog": "IfcElementAssembly/USERDEFINED", "struct.fire_blocking": "IfcElementAssembly/USERDEFINED", "struct.floor_deck": "IfcSlab/FLOOR", "struct.floor_framing": "IfcElementAssembly/USERDEFINED", "struct.footing_pad": "IfcFooting/PAD_FOOTING", "struct.foundation_depth": "IfcElementAssembly/USERDEFINED", "struct.framing_part": "IfcBuildingElementProxy/", "struct.gravity_transfer": "IfcElementAssembly/USERDEFINED", "struct.lateral_system": "IfcElementAssembly/USERDEFINED", "struct.lumber_order": "IfcElementAssembly/USERDEFINED", "struct.masonry_wall": "IfcElementAssembly/USERDEFINED", "struct.metal_deck": "IfcSlab/USERDEFINED", "struct.pile_cap": "IfcFooting/PILE_CAP", "struct.roof_deck": "IfcSlab/ROOF", "struct.roof_framing": "IfcElementAssembly/USERDEFINED", "struct.roof_uplift": "IfcElementAssembly/USERDEFINED", "struct.wall_bracing": "IfcElementAssembly/USERDEFINED", "struct.wall_framing": "IfcElementAssembly/USERDEFINED", "struct.wood_connectors": "IfcElementAssembly/USERDEFINED", "struct.wood_engineering": "IfcElementAssembly/USERDEFINED", "struct.wood_fabrication": "IfcElementAssembly/USERDEFINED", "struct.wood_member_catalog": "IfcElementAssembly/USERDEFINED", "struct.wood_panels": "IfcElementAssembly/USERDEFINED", "struct.wood_purchase": "IfcElementAssembly/USERDEFINED", "struct.wood_truss": "IfcElementAssembly/TRUSS" });
+    expect(ifc).toEqual({ "struct.anchor_assembly": "IfcPlate/BASE_PLATE", "struct.beam_steel": "IfcBeam/BEAM", "struct.cast_in_part": "IfcBuildingElementProxy/", "struct.cfs_beam": "IfcBeam/BEAM", "struct.cfs_brace": "IfcMember/BRACE", "struct.cfs_edge_track": "IfcBeam/EDGEBEAM", "struct.cfs_floor_framing": "IfcElementAssembly/USERDEFINED", "struct.cfs_joist": "IfcBeam/JOIST", "struct.cfs_post": "IfcMember/POST", "struct.cfs_rafter": "IfcMember/RAFTER", "struct.cfs_roof_framing": "IfcElementAssembly/USERDEFINED", "struct.cfs_tie": "IfcMember/MEMBER", "struct.cfs_truss": "IfcElementAssembly/TRUSS", "struct.cfs_wall_framing": "IfcElementAssembly/USERDEFINED", "struct.column_steel": "IfcColumn/COLUMN", "struct.connector_catalog": "IfcElementAssembly/USERDEFINED", "struct.fire_blocking": "IfcElementAssembly/USERDEFINED", "struct.floor_deck": "IfcSlab/FLOOR", "struct.floor_framing": "IfcElementAssembly/USERDEFINED", "struct.footing_pad": "IfcFooting/PAD_FOOTING", "struct.foundation_depth": "IfcElementAssembly/USERDEFINED", "struct.framing_part": "IfcBuildingElementProxy/", "struct.gravity_transfer": "IfcElementAssembly/USERDEFINED", "struct.joist_girder": "IfcBeam/USERDEFINED", "struct.lateral_system": "IfcElementAssembly/USERDEFINED", "struct.lumber_order": "IfcElementAssembly/USERDEFINED", "struct.masonry_wall": "IfcElementAssembly/USERDEFINED", "struct.metal_deck": "IfcSlab/USERDEFINED", "struct.pile_cap": "IfcFooting/PILE_CAP", "struct.roof_deck": "IfcSlab/ROOF", "struct.roof_framing": "IfcElementAssembly/USERDEFINED", "struct.roof_uplift": "IfcElementAssembly/USERDEFINED", "struct.steel_joist": "IfcBeam/JOIST", "struct.wall_bracing": "IfcElementAssembly/USERDEFINED", "struct.wall_framing": "IfcElementAssembly/USERDEFINED", "struct.wood_connectors": "IfcElementAssembly/USERDEFINED", "struct.wood_engineering": "IfcElementAssembly/USERDEFINED", "struct.wood_fabrication": "IfcElementAssembly/USERDEFINED", "struct.wood_member_catalog": "IfcElementAssembly/USERDEFINED", "struct.wood_panels": "IfcElementAssembly/USERDEFINED", "struct.wood_purchase": "IfcElementAssembly/USERDEFINED", "struct.wood_truss": "IfcElementAssembly/TRUSS" });
   });
 });
 
@@ -205,6 +209,17 @@ describe("c5x two-bay frame: the load path reaches the right footings (hand chec
     expect(reactions(detached, "F2A")).toEqual([null, null, null, null]);
     expect(reactions(detached, "F1A")[2]).toBe(0);
     expect(reactions(model, "F2A")[2]).toBeCloseTo((2000 * 2 / 3) * N_PER_LBF, 2);
+  });
+
+  it("keeps coordination envelopes out of both the frame and point support checks", () => {
+    const original = el(model, "B1");
+    if (original.kind !== "beam") throw new Error("missing beam");
+    const overlay = { ...original, id: asElementId("JG"), classId: "struct.joist_girder", values: { mark: "JG" } };
+    const study = { ...model, elements: { ...model.elements, JG: overlay } };
+    expect(inPack(() => beamEndColumn(study, "B1", "start"))?.id).toBe("C1A");
+    expect(inPack(() => beamEndColumn(study, "JG", "start"))).toBeNull();
+    expect(inPack(() => structuralLoadPath(study).beams.map(b => b.id).sort())).toEqual(["B1", "B2", "B3"]);
+    expect(footingLoads(study)).toEqual(footingLoads(model));
   });
 
   it("tributary areas are derived zones the kernel resolves: 375, 750, 375 ft²", () => {

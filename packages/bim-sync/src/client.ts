@@ -774,7 +774,7 @@ export class SyncClient implements SyncAdapter {
         if (this.pending.length > 0) this.resendPending();
         // Edits already seen committed whose answer was lost with the old connection: ask again.
         for (const request of this.submitted.values()) {
-          if (this.receiptOnly.has(request.idempotencyKey) || this.gradeReceipt(request.idempotencyKey)) this.readReceipt(request);
+          if (this.receiptOnly.has(request.idempotencyKey) || this.heldReceipt(request.idempotencyKey)) this.readReceipt(request);
           else if (!this.pending.includes(request)) this.send({ type: "command", request });
         }
         if (rebasedBranch && msg.branch) this.events.onBranchState?.(msg.branch);
@@ -863,9 +863,9 @@ export class SyncClient implements SyncAdapter {
       case "outcome": {
         const req = this.submitted.get(msg.idempotencyKey);
         if (msg.type === "save_receipt") {
-          if (!req || (!this.receiptOnly.has(msg.idempotencyKey) && !this.gradeReceipt(msg.idempotencyKey))) return;
+          if (!req || (!this.receiptOnly.has(msg.idempotencyKey) && !this.heldReceipt(msg.idempotencyKey))) return;
           if (!msg.outcome) {
-            // A withheld grip isn't one: it can still be sent to a server that keeps its grade.
+            // A held edit can still be sent to a compatible server.
             if (this.receiptOnly.has(msg.idempotencyKey)) {
               this.unfound.add(msg.idempotencyKey);
               this.events.onSaveUnfound?.(req);
@@ -1042,7 +1042,7 @@ export class SyncClient implements SyncAdapter {
     if (cached && cached.confirmed === this.confirmed && samePending(cached.pending, this.pending)) return cached.view;
     let model = this.confirmed;
     for (const req of this.pending) {
-      if (this.heldForGrade(req.idempotencyKey)) continue;
+      if (this.heldForGrade(req.idempotencyKey) || this.blockedImport(req)) continue;
       const res = this.predict(model, req.command);
       if (res.ok) model = { ...res.model, revision: model.revision };
     }
@@ -1206,15 +1206,17 @@ export class SyncClient implements SyncAdapter {
     const blockedCopy = (!peerHas(this.serverProtocol, PROTOCOL_FEATURES.exactBatchCopyGeneration) || !this.copyGeneration)
       && [...this.submitted.values()].some(req => req.command.type === "batch_edits" && req.command.exactCopy !== undefined);
     const blockedLettering = this.letteringSaves.size > 0 && !peerHas(this.serverProtocol, PROTOCOL_FEATURES.documentsPrintCapitalsOptOut);
+    const blockedUndo = !this.importUndoAvailable() && [...this.submitted.values()].some(req => this.blockedImport(req));
     const blockedGrade = this.gradeSaves.size > 0 && [...this.gradeSaves.keys()].some(key => this.gradeChanged(key));
-    const pending = explicitReceipts || blockedCopy || blockedLettering || blockedGrade ? Math.max(this.pendingCount(), this.submitted.size) : this.pendingCount();
+    const pending = explicitReceipts || blockedCopy || blockedLettering || blockedUndo || blockedGrade ? Math.max(this.pendingCount(), this.submitted.size) : this.pendingCount();
     const offline = this.status === "offline" && pending > 0 && explicitReceipts;
     const message = offline ? "Connection lost. Your save is unconfirmed. Keep this tab open."
+      : blockedUndo ? "An import undo is unconfirmed. Keep this tab open and reconnect to an updated model server."
       : blockedGrade ? "A pipe edit is unconfirmed. Keep this tab open and reconnect to a server with the same pipe slope support."
       : blockedLettering ? "A drawing lettering save is unconfirmed. Reconnect to an updated model server."
       : blockedCopy ? "An exact-copy save is unconfirmed. Reconnect to a model server that supports it."
       : this.receiptOnly.size > 0 ? "Checking your earlier save. Keep this tab open." : waiting ? this.storageMessage : null;
-    return { pending, retrying: this.retrying.size, message, ...(offline || blockedCopy || blockedLettering || blockedGrade || this.receiptOnly.size ? { unconfirmed: true } : {}) };
+    return { pending, retrying: this.retrying.size, message, ...(offline || blockedCopy || blockedLettering || blockedUndo || blockedGrade || this.receiptOnly.size ? { unconfirmed: true } : {}) };
   }
 
   submit(command: Command, opts: SubmitOptions = {}): { ok: true; request: CommandRequest } | { ok: false; error: CommandError } {
@@ -1303,10 +1305,14 @@ export class SyncClient implements SyncAdapter {
     return true;
   }
 
-  // A writer can ask for a durable answer without replaying the grip. Unlike an access
+  private blockedImport(request: CommandRequest | undefined): boolean {
+    return request?.command.type === "undo" && request.command.wholeImport === true && !this.importUndoAvailable();
+  }
+
+  // A writer can ask for a durable answer without replaying the edit. Unlike an access
   // downgrade, a missing receipt still allows a later retry on a compatible authority.
-  private gradeReceipt(key: string): boolean {
-    return this.gradeChanged(key) && peerHas(this.serverProtocol, PROTOCOL_FEATURES.saveReceipts);
+  private heldReceipt(key: string): boolean {
+    return (this.gradeChanged(key) || this.blockedImport(this.submitted.get(key))) && peerHas(this.serverProtocol, PROTOCOL_FEATURES.saveReceipts);
   }
 
   private readReceipt(request: CommandRequest): void {
@@ -1370,7 +1376,7 @@ export class SyncClient implements SyncAdapter {
       entry.timer = null;
       if (this.helloAt !== null || this.status === "offline") return;
       const request = this.submitted.get(key);
-      if (request && (this.receiptOnly.has(key) || this.gradeReceipt(key))) this.readReceipt(request);
+      if (request && (this.receiptOnly.has(key) || this.heldReceipt(key))) this.readReceipt(request);
       else if (request && this.pending.includes(request)) this.send({ type: "command", request });
     }, delay);
     this.retrying.set(key, entry);
@@ -1451,6 +1457,9 @@ export class SyncClient implements SyncAdapter {
   }
 
   private send(msg: ClientMessage): void {
+    // A retry bypasses submit. Wait for this connection's welcome before sending a whole-import undo.
+    if (msg.type === "command" && msg.request.command.type === "undo" && msg.request.command.wholeImport &&
+        (this.status === "offline" || this.helloAt !== null || !this.importUndoAvailable())) return;
     // Do not reinterpret an unanswered grip after a reconnect, or rewrite an edit under the same key.
     if (msg.type === "command" && this.gradeSaves.size &&
         (this.heldForGrade(msg.request.idempotencyKey) ||
