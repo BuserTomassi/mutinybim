@@ -242,3 +242,102 @@ describe("schematic pro forma: model areas, units and stalls to development cost
     expect(bad({ columns: "floor" })).toThrow(/columns is "phase", "stage", "building" or "none"/);
   });
 });
+
+/**
+ * Two equal 10,000 SF office floors, one of them there before the job: only the
+ * other is construction. Before, both were charged, so $2M of work read $4M.
+ */
+describe("floors, units and stalls that were there before the job", () => {
+  const start = (): ModelState => ({ modelId: "pro-forma-existing", revision: 0 as Revision, elements: {}, connections: [], settings: DEFAULT_SETTINGS });
+  const build = (commands: readonly Record<string, unknown>[], from: ModelState = start()): ModelState =>
+    commands.reduce<ModelState>((m, c) => {
+      const r = withUpgradePolicy(() => true, () => executeCommand(m, c as unknown as Command));
+      if (!r.ok) throw new Error(r.error.message);
+      return r.model;
+    }, from);
+  const floor = (id: string, x: number, use: string, values: Record<string, unknown> = {}) => ({
+    type: "create_element", elementId: id, kind: "slab", levelId: "L1", placement: { kind: "area", outline: rect(x, 0, x + 100, 100) }, size: { thicknessMm: 250 },
+    values: { "struct.occupancy": use, ...values },
+  });
+  const pair = (use: string, values: Record<string, unknown> = {}) => build([
+    { type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 },
+    floor("old", 0, use, values),
+    floor("new", 200, use, values),
+    { type: "set_element_phases", ids: ["old"], phaseCreated: "phase-existing" },
+  ]);
+  const office: ProFormaInput = {
+    currency: "USD", capRate: 0.05, vacancy: 0, opex: { shareOfIncome: 0.3 }, softCostShare: 0.2, targetProfit: { share: 0.1, of: "cost" },
+    uses: { office: { label: "Office", hardCost: { amount: usd(200), per: "ft2" }, rent: { amount: usd(30), per: "ft2", period: "year" } } },
+  };
+  const existingWarning = (r: ProFormaReport) => r.warnings.filter((w) => w.code === "existing");
+  const rowOf = (r: ProFormaReport, label: string) => r.table.rows.find((row) => row[0] === label);
+
+  it("keeps the area and the rent, charges only the new floor, and names the other", () => {
+    const r = schematicProForma(pair("office"), { ...office, columns: "none" });
+    // Hard 10,000 SF × $200; soft 20%. Rent 20,000 SF × $30 = $600,000, less 30% opex.
+    expect([r.total.hardCost, r.total.softCost, r.total.totalDevelopmentCost, r.total.grossPotentialRent, r.total.noi].map(minor)).toEqual([200_000_000, 40_000_000, 240_000_000, 60_000_000, 42_000_000]);
+    expect(r.total.yieldOnCost).toBeCloseTo(420_000 / 2_400_000, 12);
+    expect(r.total.existing.gsf.value).toBeCloseTo(r.total.gsf.value / 2, 6);
+    expect(existingWarning(r)).toEqual([{
+      code: "existing", ids: ["old"],
+      message: '1 floor was there before the job (phase "Existing"), so it counts toward area, units, stalls and rent and adds no hard cost. If the job builds it, move it to a later phase.',
+    }]);
+    expect(rowOf(r, "GSF total (SF)")).toEqual(["GSF total (SF)", "20,000", "20,000"]);
+    expect(rowOf(r, "Existing GSF, no hard cost (SF)")).toEqual(["Existing GSF, no hard cost (SF)", "10,000", "10,000"]);
+  });
+
+  it("gives the same total whichever way the columns split", () => {
+    const model = pair("office");
+    const by = (["phase", "stage", "building", "none"] as const).map((columns) => schematicProForma(model, { ...office, columns }));
+    expect(by.map((r) => minor(r.total.hardCost))).toEqual([200_000_000, 200_000_000, 200_000_000, 200_000_000]);
+    const [phases] = by;
+    expect(phases!.columns.map((c) => [c.label, minor(c.hardCost), minor(c.grossPotentialRent), c.yieldOnCost === null])).toEqual([["Existing", 0, 30_000_000, true], ["New construction", 200_000_000, 30_000_000, false]]);
+  });
+
+  it("follows the Existing phase through a rename, and counts a phase placed before it", () => {
+    const model = build([
+      { type: "update_phase", phaseId: "phase-existing", name: "As found" },
+      { type: "create_phase", phaseId: "ph-1960", name: "1960 wing", after: null },
+      floor("older", 400, "office"),
+      { type: "set_element_phases", ids: ["older"], phaseCreated: "ph-1960" },
+    ], pair("office"));
+    const r = schematicProForma(model, { ...office, columns: "none" });
+    expect(minor(r.total.hardCost)).toBe(200_000_000);
+    expect(minor(r.total.grossPotentialRent)).toBe(90_000_000);
+    expect(existingWarning(r).map((w) => [w.ids, w.message])).toEqual([[["old", "older"], expect.stringContaining('2 floors were there before the job (phase "1960 wing" or "As found")')]]);
+  });
+
+  it("charges stalls on new decks only, and still rents the existing ones", () => {
+    const parking: ProFormaInput = { ...office, columns: "none", uses: { parking_garage: { hardCost: { amount: usd(20_000), per: "stall" }, rent: { amount: usd(100), per: "stall", period: "month" } } } };
+    const r = schematicProForma(pair("parking_garage", { "development.parking_stalls": 30 }), parking);
+    expect([r.total.stalls, r.total.existing.stalls, minor(r.total.hardCost), minor(r.total.grossPotentialRent)]).toEqual([60, 30, 60_000_000, 7_200_000]);
+    // The deck is one thing, though it holds both an area and a count.
+    expect(existingWarning(r)[0]!.message).toMatch(/^1 floor was there/);
+  });
+
+  it("splits a count from the inputs by floor area, the same with one column as with one per phase", () => {
+    const flats = (units: ProFormaInput["uses"][string]["units"], columns: "none" | "phase") =>
+      schematicProForma(pair("residential"), { ...office, columns, uses: { residential: { hardCost: { amount: usd(100_000), per: "unit" }, rent: { amount: usd(2_000), per: "unit", period: "month" }, units } } });
+    for (const r of [flats(21, "none"), flats(21, "phase")]) {
+      expect([r.total.units, r.total.existing.units, minor(r.total.hardCost), minor(r.total.grossPotentialRent)]).toEqual([21, 11, 100_000_000, 50_400_000]);
+    }
+    expect(flats(21, "none").sources.find((s) => s.quantity === "units")?.note).toBe("21 in all, spread by floor area; 11 existing, with no hard cost");
+    // A count given for the Existing phase is existing.
+    const keyed = flats({ "phase-existing": 4, "phase-new": 6 }, "phase");
+    expect(keyed.columns.map((c) => [c.key, c.units, minor(c.hardCost)])).toEqual([["phase-existing", 4, 0], ["phase-new", 6, 60_000_000]]);
+  });
+
+  it("says nothing of existing work when there is none, or when nothing is priced", () => {
+    const model = build([{ type: "set_element_phases", ids: ["old"], phaseCreated: "phase-new" }], pair("office"));
+    const r = schematicProForma(model, { ...office, columns: "none" });
+    expect([minor(r.total.hardCost), r.total.existing.gsf.value, existingWarning(r)]).toEqual([400_000_000, 0, []]);
+    expect(r.table.rows.some((row) => row[0]!.startsWith("Existing"))).toBe(false);
+    expect(existingWarning(schematicProForma(pair("office"), { ...office, uses: { office: { rent: office.uses.office!.rent } } }))).toEqual([]);
+  });
+
+  it("still leaves out an existing floor the job demolishes", () => {
+    const model = build([{ type: "set_element_phases", ids: ["old"], phaseCreated: "phase-existing", phaseDemolished: "phase-new" }], pair("office"));
+    const r = schematicProForma(model, { ...office, columns: "none" });
+    expect([minor(r.total.hardCost), minor(r.total.grossPotentialRent), r.warnings.map((w) => w.code)]).toEqual([200_000_000, 30_000_000, ["demolished"]]);
+  });
+});

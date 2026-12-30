@@ -19844,7 +19844,7 @@ export interface ProFormaSource {
   readonly elementIds?: readonly string[]; readonly elementCount?: number; readonly note?: string;
 }
 export interface ProFormaWarning {
-  readonly code: "missing_occupancy" | "unmapped_occupancy" | "zero_area" | "count_conflict" | "missing_count" | "unassigned_count" | "demolished" | "unknown_column" | "no_target_profit" | "negative_count" | "no_opex" | "no_vacancy" | "no_soft_cost";
+  readonly code: "missing_occupancy" | "unmapped_occupancy" | "zero_area" | "count_conflict" | "missing_count" | "unassigned_count" | "demolished" | "unknown_column" | "no_target_profit" | "negative_count" | "no_opex" | "no_vacancy" | "no_soft_cost" | "existing";
   /** The count left out by an unassigned_count or negative_count warning. */
   readonly quantity?: "units" | "stalls";
   readonly message: string; readonly ids?: readonly string[];
@@ -19853,13 +19853,16 @@ export interface ProFormaAreaRow {
   readonly column: string; readonly building: string; readonly level: { readonly id: string; readonly name: string } | null;
   readonly use: string; readonly area: Measure; readonly floors: number; readonly elementIds: readonly string[];
 }
+/** The part that was there before the job (the Existing phase or an earlier one): it earns rent and adds no hard cost. */
+export interface ProFormaExisting { readonly gsf: Measure; readonly units: number; readonly stalls: number }
 export interface ProFormaUseLine {
   readonly use: string; readonly label: string; readonly gsf: Measure; readonly units: number; readonly stalls: number;
+  readonly existing: ProFormaExisting;
   readonly hardCost: Money; readonly grossPotentialRent: Money; readonly vacancy: Money; readonly effectiveGrossIncome: Money;
   readonly operatingExpenses: Money; readonly noi: Money;
 }
 export interface ProFormaFigures {
-  readonly gsf: Measure; readonly units: number; readonly stalls: number;
+  readonly gsf: Measure; readonly units: number; readonly stalls: number; readonly existing: ProFormaExisting;
   readonly hardCost: Money; readonly softCost: Money; readonly land: Money; readonly totalDevelopmentCost: Money;
   readonly grossPotentialRent: Money; readonly vacancy: Money; readonly effectiveGrossIncome: Money; readonly operatingExpenses: Money;
   readonly noi: Money; readonly yieldOnCost: number | null; readonly stabilizedValue: Money; readonly profit: Money;
