@@ -90,6 +90,7 @@ branches.proposeMerge :: proposeMerge(ctx: ScriptContext, spec?: BranchProposeMe
 branches.questions :: questions(ctx: ScriptContext, filter?: { readonly waiting?: boolean; readonly askOf?: string }): SliceBranchQuestions | null
 branches.rebase :: rebase(ctx: ScriptContext, spec?: BranchRebaseSpec): void
 branches.rebaseFromMain :: rebaseFromMain(ctx: ScriptContext, spec?: BranchRebaseFromMainSpec): void
+branches.reopen :: reopen(ctx: ScriptContext, spec: BranchReopenSpec): void
 branches.setApprovals :: setApprovals(ctx: ScriptContext, spec: BranchApprovalsSpec): void
 branches.undo :: undo(ctx: ScriptContext, spec?: { readonly revision?: number }): number
 building.addSurveyBenchmark :: addSurveyBenchmark(ctx: ScriptContext, point: SurveyControlPoint): string

@@ -8,6 +8,7 @@ import { asElementId, computeAnalysisInputFingerprint } from "@permitzip/bim-ker
 import { ROOM_EXCHANGE_CELL_LIMIT, roomExchangeGrid } from "../../packages/bim-pack-thermal/src/airflow/room-exchange-grid.ts";
 import { roomMesh } from "../../packages/bim-pack-mechanical/src/airflow/room-mesh.ts";
 import { extractRoomShell } from "../../packages/bim-pack-mechanical/src/airflow/room-shell.ts";
+import { faceLedger } from "./face-ledger.mjs";
 import { cavityBenchmark } from "./cavity.mjs";
 import { solveWindow } from "./coupled-window.mjs";
 import { patches } from "./thermal-foam.mjs";
@@ -91,16 +92,17 @@ async function verifyWindow(input,signal) {
       time.some(s => s.heatFraction > protocol.timeFraction || s.temperatureK > protocol.refinementK)) {
     return {mode:"one-way",qualified:false,parent:refined.parent,diagnostics,reason:"Room sensitivity or mean air check failed."};
   }
-  return {...refined,qualified:true,scope:protocol.scope,diagnostics,layers:6,substeps:substeps*2};
+  const ledger = faceLedger(runs,input.originM,input.dimensionsM,protocol);
+  return {...refined,ledger,qualified:true,scope:protocol.scope,diagnostics,layers:6,substeps:substeps*2};
 }
 
 async function run(receipt,signal) {
-  const {epJSON:model,epw,spec,dimensionsM} = receipt;
+  const {epJSON:model,epw,spec,dimensionsM,originM} = receipt;
   const dir = await mkdtemp(join(tmpdir(),"mutiny-weather-"));
   try {
     const weather = epw === null ? undefined : join(dir,"case.epw");
     if (weather) await writeFile(weather,epw,{mode:0o600});
-    return await verifyWindow({model,weather,spec,dimensionsM},signal);
+    return await verifyWindow({model,weather,spec,dimensionsM,originM},signal);
   } finally {
     await rm(dir,{recursive:true,force:true});
   }

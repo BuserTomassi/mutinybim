@@ -8,8 +8,10 @@ import { promisify } from "node:util";
 import { ROOM_EXCHANGE_CELL_LIMIT, roomExchangeGrid } from "../../packages/bim-pack-thermal/src/airflow/room-exchange-grid.ts";
 import { boxMesh } from "../../packages/bim-pack-mechanical/src/airflow/room-mesh.ts";
 
+import { faceAxis, patches } from "./room-faces.mjs";
+export { patches };
+
 const run = promisify(execFile);
-export const patches = Object.freeze(["xMin","xMax","yMin","yMax","zMin","zMax"]);
 const header = (object, kind="dictionary") =>
   `FoamFile { version 2.0; format ascii; class ${kind}; object ${object}; }\n`;
 const temperature = v => Number.isFinite(v) && v >= 260 && v <= 340;
@@ -128,7 +130,7 @@ export async function thermalRoom({ dimensionsM, maxCellM, initialK, symmetry = 
   const { mesh, refused } = boxMesh({ spaceId: "air", maxCellM, maxCells: ROOM_EXCHANGE_CELL_LIMIT },[0,0,0],dims);
   if (!mesh) throw Error(refused);
   const grid = graded(mesh,dims,layers);
-  const areas = Object.freeze(Object.fromEntries(patches.map((p,i) => [p,product(dims)/dims[Math.floor(i/2)]])));
+  const areas = Object.freeze(Object.fromEntries(patches.map((p,i) => [p,product(dims)/dims[faceAxis(i)]])));
   const cwd = await mkdtemp(join(tmpdir(),"mutiny-thermal-"));
   const dispose = () => rm(cwd,{recursive:true,force:true});
   const execute = async tool => (await run(tool,[],{cwd, signal, timeout:120000, maxBuffer:32*1024*1024})).stdout;

@@ -16,6 +16,7 @@ blocksCalc = blocks:calc
 branchesDiscardChanges = branches:discard_changes
 branchesImport = branches:import
 branchesMerge = branches:merge
+branchesReopen = branches:reopen
 branchesSessions = branches:sessions
 branchesStateBroadcast = branches:state_broadcast
 cameraPose = presence:camera_pose
