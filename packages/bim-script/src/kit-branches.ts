@@ -18,7 +18,7 @@ import { ScriptBuildError, onWorkingIfAny, recordBranchAction, workingSlice } fr
  * Main only changes through the reviewed merge (`proposeMerge`). A
  * branch-to-branch merge (`mergeInto`) is refused when its target is Main.
  *
- * Branch lifecycle actions (`create`, `checkout`, `rebase`, `rebaseFromMain`, `mergeInto`, `proposeMerge`, `close`)
+ * Branch lifecycle actions (`create`, `checkout`, `rebase`, `rebaseFromMain`, `mergeInto`, `proposeMerge`, `approveMerge`, `close`)
  * are mutually exclusive with model edits and part-type definitions: run a branch
  * action in its own script first, then run edit scripts on that branch.
  *
@@ -123,6 +123,30 @@ export interface BranchProposeMergeSpec {
 }
 
 const PROPOSE_MERGE_OPTIONS = knownOptionKeys<BranchProposeMergeSpec>({ summary: true });
+
+export interface BranchApproveMergeSpec {
+  /**
+   * Hosted branch to approve and merge into its parent or Main (branch id,
+   * composite `<model>~<branch id>`, or exact name). Absent: the current branch.
+   * Never `"main"`.
+   */
+  readonly branch?: string;
+  /** Optional open merge proposal or pull request id to pin. */
+  readonly proposalId?: string;
+  /** Optional approval note recorded on the review and merge history. */
+  readonly note?: string;
+}
+
+const APPROVE_MERGE_OPTIONS = knownOptionKeys<BranchApproveMergeSpec>({ branch: true, proposalId: true, note: true });
+
+/** Said when `branches.approveMerge` names Main as the branch to merge. */
+export const MAIN_CANNOT_APPROVE_MERGE_SCRIPT_ERROR =
+  "Main can't be merged into Main. Name the branch to merge (its id or exact name), or run this script on that branch.";
+
+/** Use the exact branch id, since display names can be reused. */
+export interface BranchReopenSpec {
+  readonly target: string;
+}
 
 export interface BranchCloseSpec {
   /** Branch id, composite `<model>~<branch id>`, or exact branch name. Never `"main"`. */
@@ -453,6 +477,35 @@ export const branches = {
   },
 
   /**
+   * Requests approving and executing a hosted branch merge into Main (or the branch's
+   * parent branch, #850). Preview (`bim_run_script`) computes the live merge comparison,
+   * checks, conflicts, and project approval/protection policy without mutating Main or
+   * any branch. Execution (`bim_apply_output`) ALWAYS requires explicit human approval
+   * (never bypassed by `branches.setApprovals({ approvals: "none" })` or `--approve auto`)
+   * and goes through the host's authorized merge handler, verifying actor identity,
+   * merge permissions, policy blockers, clean conflict state, and non-stale pinned revisions.
+   */
+  approveMerge(ctx: ScriptContext, spec?: BranchApproveMergeSpec): void {
+    if (spec !== undefined && (typeof spec !== "object" || spec === null || Array.isArray(spec))) {
+      throw new ScriptBuildError("branches.approveMerge takes an optional { branch?, proposalId?, note? } object.");
+    }
+    if (spec) assertKnownOptions(spec, APPROVE_MERGE_OPTIONS, "branches.approveMerge");
+    let branch: string | undefined;
+    if (spec?.branch !== undefined) {
+      branch = validateBranchText(spec.branch, "Merge branch", 200);
+      if (branch.toLowerCase() === "main") throw new ScriptBuildError(MAIN_CANNOT_APPROVE_MERGE_SCRIPT_ERROR);
+    }
+    const proposalId = spec?.proposalId !== undefined ? validateBranchText(spec.proposalId, "Proposal id", 200) : undefined;
+    const note = spec?.note !== undefined ? validateBranchText(spec.note, "Approval note", 400) : undefined;
+    recordBranchAction(ctx, "branches.approveMerge", {
+      action: "approve_merge",
+      ...(branch !== undefined ? { branch } : {}),
+      ...(proposalId !== undefined ? { proposalId } : {}),
+      ...(note !== undefined ? { note } : {}),
+    });
+  },
+
+  /**
    * Requests pulling the parent's latest changes into the current open branch (#1339): its parent branch, or Main
    * for a branch started from Main. Once the parent has merged into Main, the rebase goes onto Main and the branch
    * then starts from Main (re-parent on merge). `onto: "main"` is for a branch started from Main or one whose parent
@@ -552,6 +605,15 @@ export const branches = {
     const current = branches.approvals(ctx);
     if (current === approvals) return;
     ctx.edit({ type: "set_branch_approvals", approvals, expected: current });
+  },
+
+  /** Reopen the original closed branch from Main, preserving its base and history. */
+  reopen(ctx: ScriptContext, spec: BranchReopenSpec): void {
+    const target = validateBranchText(spec?.target, "Closed branch id", 64);
+    if (target.toLowerCase() === "main" || !/^[A-Za-z0-9_-]+$/.test(target)) {
+      throw new ScriptBuildError("Use the exact closed branch id from branches.list(ctx).");
+    }
+    recordBranchAction(ctx, "branches.reopen", { action: "reopen", target });
   },
 
   /**

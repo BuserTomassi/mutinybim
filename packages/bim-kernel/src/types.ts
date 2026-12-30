@@ -1,4 +1,5 @@
 import type { StraightSliderAttachment } from "./straight-slider";
+import type { SavedOperation } from "./saved-operations";
 import type { DrawingItem, SheetProps, ViewProps, ViewTemplateElement, ViewType, Viewport } from "./documents";
 import { readStoredPackPins, storedPackPin } from "./packs/pin";
 
@@ -23,6 +24,7 @@ import type { PlannedPlacement } from "./placement/types";
 import type { GeometricPlacement } from "./placement/geometric";
 import type { PlacementAnchor } from "./placement/anchor";
 import type { DrawingUnderlay, Space, SpaceSeparator, Zone } from "./spaces/types";
+import type { UnderlayVectorsRecord } from "./spaces/underlay-vectors";
 import type { PackPin } from "./packs/set";
 import type { GraphElement } from "./graph/types";
 import type { RequirementsSourcePin } from "./graph/source";
@@ -198,12 +200,32 @@ export interface MaterialLayerSet {
  * them only `classId` and `provenance` apply. Written only to peers
  * advertising `elements:core`.
  */
+/** Snapshot of a linked source element's placement and classification when copied or synced, for revision delta tracking. */
+export interface LinkedCopySnapshot {
+  /** Plan center in model mm. */
+  readonly center: Vec2;
+  /** Source box base elevation (minZ) in model mm. */
+  readonly baseMm: number;
+  /** Source box top elevation (maxZ) in model mm. */
+  readonly topMm: number;
+  /** Plan orientation angle in degrees (-180..180) derived from the source footprint. */
+  readonly rotationDeg: number;
+  /** Source IFC occurrence class, upper case (e.g. "IFCWALL", "IFCBUILDINGELEMENTPROXY"). */
+  readonly ifcClass: string;
+  /** Source IFC type name when stated by the linked file. */
+  readonly typeName?: string;
+  /** Source element name when stated. */
+  readonly name?: string;
+}
+
 /** Where a copy came from: the linked model (stable across its versions), the element's IFC GlobalId, the version copied and a fingerprint of the source's shape then. */
 export interface LinkedCopyStamp {
   readonly linkId: string;
   readonly globalId: string;
   readonly version: string;
   readonly fingerprint: string;
+  /** Source placement and classification snapshot when recorded, for move/rotation/type delta checks. */
+  readonly snapshot?: LinkedCopySnapshot;
 }
 
 /**
@@ -617,6 +639,17 @@ export interface Sheet extends ModelElementBase {
   readonly deleted?: boolean;
 }
 
+/** A saved, named, ordered list of sheets in the model (e.g. a permit set, bid set, or coordination review set). */
+export interface SheetSet extends ModelElementBase {
+  readonly kind: "sheet_set";
+  readonly name: string;
+  /** Stable live sheet element IDs in authored print order; each appears at most once. */
+  readonly sheetIds: readonly ElementId[];
+  /** Optional short description of what the set is for (e.g. "Permit set", "Bid set"). */
+  readonly purpose?: string;
+  readonly deleted?: boolean;
+}
+
 /** An annotation that follows its target: position = target anchor + offset. */
 export interface Tag extends ModelElementBase {
   readonly kind: "tag";
@@ -736,6 +769,8 @@ export interface PartInstance extends ModelElementBase, ClassifiedCore {
   readonly kind: "part";
   /** Optional child-owned named slider relation, separate from its actual parked geometry. */
   readonly straightSlider?: StraightSliderAttachment;
+  /** Optional ordered 3D straight-line move sequences stored on this part. */
+  readonly savedOperations?: readonly SavedOperation[];
   readonly typeId: ElementId;
   readonly levelId: ElementId;
   /** Insertion point in plan. Authored. */
@@ -779,12 +814,19 @@ export interface PartInstance extends ModelElementBase, ClassifiedCore {
    * through `placementOf` / `isPlaced`.
    */
   readonly planned?: PlannedPlacement;
+  /**
+   * Only in a guest's copy (play/): the disciplines whose views draw this part
+   * as their own work besides its stored one (`"all"`: every one). A guest's
+   * type doesn't say which IFC class it came from, so the copy brings the
+   * answer. Not read on any other part (`importedDisciplinesOf`).
+   */
+  readonly drawnFor?: readonly string[];
 }
 
 export type ParamValue = number | string | boolean;
 
 export type BuildingElement = Wall | Slab | Opening | Room | GridLine | Column | Beam | RiserSegment | Component | Ceiling;
-export type DocumentElement = ViewElement | ViewTemplateElement | Sheet | Tag | Dimension | Viewport | DrawingItem;
+export type DocumentElement = ViewElement | ViewTemplateElement | Sheet | SheetSet | Tag | Dimension | Viewport | DrawingItem;
 export type PartElement = Level | PartTypeElement | PartInstance | MountingPlane | ElementTypeElement;
 
 /** A group, phase, phase filter or the active-group/phase settings (organization/model.ts). */
@@ -797,7 +839,7 @@ export type SpatialDesignElement = Space | Zone | DrawingUnderlay | SpaceSeparat
  * Records the kernel keeps through a kind row (`registerKernelKindRows`): never drawn, no shape, no ends. A saved
  * analysis result is one too, but its `values` is a list, not an element's parameter values, so it stays out of the union.
  */
-export type KernelRecordElement = SubmittalElement | DivergenceElement | QuestionAnswerElement | QuestionReplyElement | FindingDispositionElement | GateElement | StagePlanElement | IfcSetRecord | MeshFileRecord;
+export type KernelRecordElement = SubmittalElement | DivergenceElement | QuestionAnswerElement | QuestionReplyElement | FindingDispositionElement | GateElement | StagePlanElement | IfcSetRecord | MeshFileRecord | UnderlayVectorsRecord;
 
 export type BimElement = AddOnElement | BuildingElement | DocumentElement | PartElement | RunElement | OrganizationElement | SiteElement | ServiceLink | ServiceCatalogElement | LoadPointElement | SpatialDesignElement | Question | GraphElement | ConstructionStageElement | ReferencePlane | KernelRecordElement;
 export type ElementKind = BimElement["kind"];

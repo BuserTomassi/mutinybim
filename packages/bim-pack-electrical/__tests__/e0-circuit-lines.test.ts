@@ -10,7 +10,7 @@
  * another instead of on top of it, and keep the home-run tag clear of text.
  */
 import { lightingControlsDiagramGraph } from "../src/diagrams/controls-diagram";
-import { builtinFormTemplate, diagramHintsSchema, evaluateFormSchedule, builtinPartType, drawPartSymbol, type PartLabelBox, withUpgradePolicy, type ModelState, type PartInstance, type Primitive, type Vec2, type ViewElement } from "@permitzip/bim-kernel";
+import { builtinFormTemplate, diagramHintsSchema, evaluateFormSchedule, builtinPartType, drawPartSymbol, type PartLabelBox, visiblePlanParts, withUpgradePolicy, type ModelState, type PartInstance, type Primitive, type Vec2, type ViewElement } from "@permitzip/bim-kernel";
 import { circuitGraphicsSchema, circuitJoinNear, circuitJoinsOnPaper, circuitSwitchLegLabelsOnPaper, layoutCircuitGraphics, deriveCircuitGraphics, drawCircuitGraphics, type CircuitGraphic, type CircuitGraphicsProps } from "../src/annotation/circuit-graphics";
 import { Building, TYPES } from "../../bim-kernel/__tests__/fixtures/electrical-building";
 
@@ -86,6 +86,68 @@ function lRoom(): Building {
   b.ok({ type: "create_service_link", linkId: "c1", sourceId: "p1", positions: [1], members: ["r1", "r2", "r3", "r4", "r5"].map((elementId) => ({ elementId })) });
   return b;
 }
+
+it("hides a branch in just one plan without hiding its devices or another branch", () => withUpgradePolicy(() => true, () => {
+  const b = lRoom();
+  b.place("light", "light", { voltage: 120, load_va: 40 }, "A", { x: -2000, y: 2000 });
+  b.ok({ type: "create_service_link", linkId: "lights", sourceId: "p1", positions: [3], members: [{ elementId: "light" }] });
+  plan(b, { style: "arcs", homeRuns: true });
+  const original = view(b.head);
+  const hide = (ids: string[]) => b.ok({ type: "set_view_properties", viewId: original.id, props: { hiddenElementIds: ids } });
+  hide(["c1"]);
+  const v = view(b.head);
+  const shown = visiblePlanParts(b.head, v);
+  expect(shown.has("r1")).toBe(true);
+  expect(shown.has("light")).toBe(true);
+  const graphics = (planView: ViewElement) => deriveCircuitGraphics(b.head, planView, shown, SCALE);
+  expect(graphics(v)).toMatchObject([{ linkId: "lights", homeRun: { label: "P1-3" } }]);
+  expect(circuitJoinsOnPaper(b.head, v, shown, SCALE, p => p)).toEqual([]);
+  expect(graphics(original).map(g => g.linkId)).toEqual(["c1", "lights"]);
+  hide(["lights"]);
+  expect(graphics(view(b.head))).toMatchObject([{ linkId: "c1", homeRun: { label: "P1-1" } }]);
+  hide([]);
+  expect(graphics(view(b.head))).toEqual(graphics(original));
+}));
+
+describe("manually routed branch spans", () => {
+  it("pins only enabled arc flips and leaves explicit false on the automatic tree", () => {
+    const b = lRoom();
+    plan(b, { style: "arcs", homeRuns: false });
+    const m = b.head;
+    const v = view(m);
+    const shown = shownParts(m);
+    const route = (flip: boolean) => deriveCircuitGraphics(m, {
+      ...v, props: { ...v.props, circuitGraphics: { style: "arcs", homeRuns: false, hints: {
+        c1: { flipArc: { "r4|r5": flip } },
+      } } },
+    }, shown, SCALE);
+    expect(route(false)).toEqual(deriveCircuitGraphics(m, v, shown, SCALE));
+    expect(route(true)[0]!.joins.map(([a, b]) => [a, b].sort().join("|"))).toContain("r4|r5");
+  });
+
+  it.each(["arcs", "chamfered", "orthogonal"] as const)("keeps a longer edited pair in the drawing and the grips (%s)", style => {
+    const b = lRoom();
+    plan(b, { style, homeRuns: false });
+    const m = b.head;
+    const v = view(m);
+    const shown = shownParts(m);
+    const pins = [{ x: 300, y: 7000 }, { x: 8000, y: 7000 }];
+    const edited = { ...v, props: { ...v.props, circuitGraphics: { style, homeRuns: false, hints: {
+      c1: { waypoints: { "r4|r5": pins } },
+    } } } };
+    const baseline = deriveCircuitGraphics(m, v, shown, SCALE)[0]!;
+    const branch = deriveCircuitGraphics(m, edited, shown, SCALE)[0]!;
+    const pair = (g: CircuitGraphic) => g.joins.map(([a, b]) => [a, b].sort().join("|"));
+    expect(pair(baseline)).not.toContain("r4|r5");
+    expect(pair(branch)).toContain("r4|r5");
+    expect(branch.joins).toHaveLength(4);
+    expect(new Set(branch.joins.flat()).size).toBe(5);
+    const grip = circuitJoinsOnPaper(m, edited, shown, SCALE, p => p).find(j => j.waypointsModel.length);
+    expect(grip?.waypointsModel).toEqual(grip?.a === "r4" ? pins : [...pins].reverse());
+    shown.delete("r4");
+    expect(deriveCircuitGraphics(m, edited, shown, SCALE)).toEqual(deriveCircuitGraphics(m, v, shown, SCALE));
+  });
+});
 
 describe("square circuit lines never stack or retrace", () => {
   it("turns between perpendicular wall stubs without doubling back through either receptacle", () => withUpgradePolicy(() => true, () => {
@@ -424,6 +486,12 @@ describe("power and switched lighting on the same plan", () => {
     expect(graphics({ style: "off", homeRuns: true })).toEqual([]);
   });
 
+  it("keeps switch legs when the supply circuit and its numbers are hidden", () => {
+    const m = row(true);
+    const v = { ...view(m), props: { ...view(m).props, hiddenElementIds: ["power"], circuitGraphics: { style: "numbers" as const } } };
+    expect(deriveCircuitGraphics(m, v, shownParts(m), SCALE).map(g => g.kind)).toEqual(["switch_leg", "switch_leg"]);
+  });
+
   it("requires a boolean and compatible peers before writing the switched fixture option", () => {
     const b = lRoom();
     plan(b, {});
@@ -614,6 +682,8 @@ describe("explicit feeder paths", () => {
     expect(join?.waypointsModel).toEqual([...pins].reverse());
     expect(join?.points).toEqual(layoutCircuitGraphics(gs, paper)[0]!.lines[0]);
     expect(join?.points).toEqual(expect.arrayContaining(pins.map(paper)));
+    const hidden = { ...v, props: { ...v.props, hiddenElementIds: ["f"] } };
+    expect(circuitJoinsOnPaper(m, hidden, shown, SCALE, paper)).toEqual([]);
     for (const id of ["mdp", "h1"]) {
       const visible = new Map(shown);
       visible.delete(id);

@@ -10,6 +10,7 @@ import {
   bcfTopicPlans,
   bcfFindingInputsSchema,
   type BcfFindingInput,
+  type SurfaceCoverageConfirmation,
   metricSetProblem,
   acceptGhostsCommand,
   commandIssueMessage,
@@ -78,6 +79,7 @@ import {
   scriptSiteZoneCopy,
   MAX_SCRIPT_BCF_TOPICS,
   pdfExportIssue,
+  exportOptionsSchema,
   MAX_SCRIPT_RENDERS,
   MAX_SCRIPT_REPORT_BYTES,
   MAX_SCRIPT_REPORTS,
@@ -86,7 +88,11 @@ import {
   notOffered,
   stepRefusal,
   type EditStep,
+  pngExportOptionsSchema,
+  type ScriptPngExportOptions,
   type ScriptAnalysisRequest,
+  SHOWCASE_ALONE,
+  type ShowcaseRequest,
   type ScriptBranchAction,
   type ScriptDecisionImpact,
   type ScriptDetailImpact,
@@ -571,6 +577,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const types: { typeId: string; definition: PartTypeDefinition }[] = [];
   const typeIds = new Set<string>();
   let branchAction: ScriptBranchAction | null = null;
+  const coverageConfirmations: SurfaceCoverageConfirmation[] = [];
   const BRANCH_MIXED_ERROR = "Create, switch, merge or close a branch in its own script first, then run your edit script on that branch.";
   let label = "";
   // checks.whichChanged: while a result runs on the model with or without a group, the run only reads.
@@ -585,6 +592,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const refreshCrops: (() => void)[] = [];
   const exportsList: ScriptExportRequest[] = [];
   const analysesList: ScriptAnalysisRequest[] = [];
+  const showcases: ShowcaseRequest[] = [];
   let reviewActions = false;
   let reportBytes = 2;
   let reportsCut = false;
@@ -600,7 +608,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   let trial: { restore(): void; committedAt?: number } | undefined;
   const snapshot = () => {
     const model = working;
-    const queues = [steps, renders, refreshCrops, exportsList, analysesList].map(items => ({ items, length: items.length }));
+    const queues = [steps, renders, refreshCrops, exportsList, analysesList, showcases].map(items => ({ items, length: items.length }));
     // Overflow can replace earlier entries with a notice, so length alone cannot restore reports.
     const savedReports = reports.slice();
     const sets = [touched, modifiedOrDeleted, deletedModelIds, recordedInRun, reportKeys(ctx)].map(set => ({ set, saved: [...set] }));
@@ -978,6 +986,11 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         }
         findings = parsed.data;
       }
+      if (target === "csv") {
+        if (cleanScope.kind !== "view") throw new ScriptRunError('A CSV export is one schedule\'s rows: ctx.export({ target: "csv", scope: { kind: "view", viewId: "<schedule id>" } }).');
+        const v = working.elements[cleanScope.viewId];
+        if (v && (v.kind !== "view" || v.viewType !== "schedule")) throw new ScriptRunError(`A CSV export is written from a schedule view; ${cleanScope.viewId} is not one.`);
+      }
       if (target === "metrics-json" && scope.kind !== "model") throw new ScriptRunError("A metrics package export requires model scope.");
       if (target === "metrics-json" && request.metrics === undefined) {
         throw new ScriptRunError('A metrics package needs its metric set: ctx.export({ target: "metrics-json", scope: { kind: "model" }, metrics: { id, metrics } }).');
@@ -1009,6 +1022,27 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
           throw new ScriptRunError("IFC record evidence needs 1 to 32 exact record IDs, at most 200 characters each.");
         }
       }
+      let options: Readonly<Record<string, unknown>> | undefined;
+      if (request.options !== undefined) {
+        const parsedOptions = exportOptionsSchema.safeParse(request.options);
+        if (!parsedOptions.success) {
+          throw new ScriptRunError(
+            `ctx.export options: ${parsedOptions.error.issues.map((i) => `${i.path.join(".") || "options"}: ${i.message}`).join("; ")}.`,
+          );
+        }
+        options = parsedOptions.data;
+      }
+      let image: ScriptPngExportOptions | undefined;
+      if (request.image !== undefined) {
+        if (target !== "png" || (cleanScope.kind !== "sheet" && cleanScope.kind !== "view")) {
+          throw new ScriptRunError('ctx.export image options are for target "png" with a sheet or view scope only.');
+        }
+        const parsedImage = pngExportOptionsSchema.safeParse(request.image);
+        if (!parsedImage.success) {
+          throw new ScriptRunError(`ctx.export image: ${parsedImage.error.issues.map((i) => `${i.path.join(".") || "image"}: ${i.message}`).join("; ")}.`);
+        }
+        image = parsedImage.data;
+      }
       exportsList.push({
         target,
         scope: cleanScope,
@@ -1031,7 +1065,9 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         ...(request.questions !== undefined ? { questions: request.questions.map((q) => q.trim()) } : {}),
         ...(findings !== undefined ? { findings: structuredClone(findings) } : {}),
         ...(request.metrics !== undefined ? { metrics: structuredClone(request.metrics) } : {}),
+        ...(options !== undefined ? { options: structuredClone(options) } : {}),
         ...(render ? { render } : {}),
+        ...(image ? { image } : {}),
       });
     },
     analyze(request) {
@@ -1192,6 +1228,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       const execCtx = {
         actorId: "script-runner",
         actor: { id: "script-runner", name: "Script", kind: "human" as const },
+        skipCoverageGuard: true,
         ...(authorizedDeterminations.length > 0 ? { overrideDeterminationIds: authorizedDeterminations } : {}),
         ...(step.type === "undo" ? undoContext(input.slice, step.revision, n) : {}),
       };
@@ -1287,6 +1324,16 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   };
   bindWorking(ctx, {
     // Reuse the trial snapshot without consuming a script's open or committed undo.
+    preview(stage) {
+      const before = snapshot();
+      const savedCounter = counter;
+      try {
+        return stage();
+      } finally {
+        counter = savedCounter;
+        before.restore();
+      }
+    },
     withEdits(stage) {
       const before = snapshot();
       try {
@@ -1324,9 +1371,11 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     // Removing a named target can leave a finding on the record that referred to it.
     packs: input.packs, touchedIds: () => [...touched, ...deletedModelIds], features, slice: input.slice,
     queuedRenderCount: () => renders.length,
-    queueAutoCrop(request, crop) {
+    queueAutoCrop(request, crop, savedExport) {
       const index = renders.length;
       ctx.render(request);
+      const exportIndex = savedExport ? exportsList.length : -1;
+      if (savedExport) ctx.export(savedExport);
       const queuedAt = steps.length;
       refreshCrops.push(() => {
         if (steps.length === queuedAt) return;
@@ -1334,7 +1383,14 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         // If the target disappeared, keep the requested extent instead of exposing the full sheet.
         const queued = renders[index];
         if (regionMm && queued) renders[index] = { ...queued, regionMm };
+        const queuedExport = exportIndex >= 0 ? exportsList[exportIndex] : undefined;
+        if (regionMm && queuedExport) exportsList[exportIndex] = { ...queuedExport, image: { ...queuedExport.image, regionMm } };
       });
+    },
+    recordShowcase(request) {
+      readsOnly("rendering.showcaseRelease");
+      if (kind !== "layout" || trial || showcases.length) throw new ScriptBuildError(SHOWCASE_ALONE);
+      showcases.push(request);
     },
     recordBranchAction(action) {
       readsOnly("Branch actions");
@@ -1343,6 +1399,12 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         throw new ScriptBuildError("A script can emit at most one branch action per run. Create, switch, rebase, or merge a branch in separate scripts.");
       }
       branchAction = action;
+    },
+    recordCoverageConfirmation(confirmation) {
+      readsOnly("Coverage confirmations");
+      const existing = coverageConfirmations.findIndex((c) => c.targetId === confirmation.targetId);
+      if (existing >= 0) coverageConfirmations[existing] = confirmation;
+      else coverageConfirmations.push(confirmation);
     },
   });
   try {
@@ -1376,6 +1438,13 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
   const analysesPart = analysesList.length > 0 ? { analyses: analysesList } : {};
   const actionPart = reviewActions ? { reviewActions: true as const } : {};
   const publicNotePart = publicNote ? { publicNote } : {};
+  const showcase = showcases[0];
+  if (showcase) {
+    if (steps.length || branchAction || renders.length || exportsList.length || analysesList.length || reviewActions) {
+      throw withReports(new ScriptBuildError(SHOWCASE_ALONE), reports);
+    }
+    return { kind: "edits", label: `Showcase release · ${showcase.action}`, steps: 0, batches: [], showcase, ...report, ...publicNotePart };
+  }
   const pendingBranch = branchAction as ScriptBranchAction | null;
   if (pendingBranch !== null) {
     if (steps.length > 0 || types.length > 0) throw withReports(new ScriptBuildError(BRANCH_MIXED_ERROR), reports);
@@ -1392,15 +1461,19 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
           ? chosen.target.toLowerCase() === "main"
             ? "Switch to Main"
             : `Switch to branch "${chosen.target}"`
+          : chosen.action === "reopen"
+            ? `Reopen branch "${chosen.target}"`
           : chosen.action === "close"
             ? `Close branch "${chosen.target}"${chosen.reason ? `: ${chosen.reason}` : ""}`
           : chosen.action === "rebase_from_main"
             ? chosen.summary
               ? `Rebase from Main: ${chosen.summary}`
               : "Rebase current branch from Main"
-            : chosen.summary
-              ? `Propose merge: ${chosen.summary}`
-              : "Propose merge for review";
+            : chosen.action === "approve_merge"
+              ? `Approve and merge ${chosen.branch ? `branch "${chosen.branch}"` : "current branch"}${chosen.note ? `: ${chosen.note}` : ""}`
+              : chosen.summary
+                ? `Propose merge: ${chosen.summary}`
+                : "Propose merge for review";
     return {
       kind: "branch_action",
       label: (label || defaultBranchLabel).slice(0, 160),
@@ -1497,7 +1570,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     kind: "edits",
     label: words,
     steps: steps.length,
-    batches: chunkEdits(words, steps),
+    batches: chunkEdits(words, steps, coverageConfirmations),
     ...report,
     ...renderPart,
     ...exportPart,

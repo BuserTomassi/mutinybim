@@ -1,7 +1,7 @@
-import { segmentsKeepingStoredFlow, withUpgradePolicy, type ModelState } from "@permitzip/bim-kernel";
+import { segmentsKeepingStoredFlow, withUpgradePolicy, type ModelState, type SurfaceCoverageConfirmation } from "@permitzip/bim-kernel";
 import { withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import type { ScriptContext } from "./context";
-import type { ScriptBranchAction, ScriptRenderRequest } from "./output";
+import type { ShowcaseRequest, ScriptBranchAction, ScriptExportRequest, ScriptRenderRequest } from "./output";
 import { runFlowReadIssue, ScriptReadError, type ModelSlice } from "./slice";
 
 /**
@@ -13,6 +13,7 @@ import { runFlowReadIssue, ScriptReadError, type ModelSlice } from "./slice";
 
 interface Working {
   readonly model: () => ModelState;
+  readonly preview?: <T>(stage: () => T) => T;
   readonly withEdits?: <T>(stage: () => T) => T;
   readonly comparing?: () => boolean;
   readonly uneditedInput?: () => ModelState | undefined;
@@ -21,8 +22,10 @@ interface Working {
   readonly features?: ReadonlySet<string>;
   readonly slice?: ModelSlice;
   readonly queuedRenderCount?: () => number;
-  readonly queueAutoCrop?: (request: ScriptRenderRequest, crop: () => ScriptRenderRequest["regionMm"]) => void;
+  readonly queueAutoCrop?: (request: ScriptRenderRequest, crop: () => ScriptRenderRequest["regionMm"], savedExport?: ScriptExportRequest) => void;
+  readonly recordShowcase?: (request: ShowcaseRequest) => void;
   readonly recordBranchAction?: (action: ScriptBranchAction) => void;
+  readonly recordCoverageConfirmation?: (confirmation: SurfaceCoverageConfirmation) => void;
   /**
    * Runs `read` on the working model with `ids` deleted (as the kernel deletes
    * them, dependents included), then puts the model back. While it runs, the
@@ -86,10 +89,22 @@ export function queueWorkingRender(
   ctx: ScriptContext,
   request: ScriptRenderRequest,
   crop?: (model: ModelState) => ScriptRenderRequest["regionMm"],
+  savedExport?: ScriptExportRequest,
 ): void {
   const w = WORKING.get(ctx);
-  if (!request.regionMm || !crop || !w?.queueAutoCrop) return ctx.render(request);
-  w.queueAutoCrop(request, () => runInWorkingScope(w, () => crop(w.model())));
+  if (!request.regionMm || !crop || !w?.queueAutoCrop) {
+    ctx.render(request);
+    if (savedExport) ctx.export(savedExport);
+    return;
+  }
+  w.queueAutoCrop(request, () => runInWorkingScope(w, () => crop(w.model())), savedExport);
+}
+
+/** Evaluate a kit planner on a temporary copy without consuming the script's history slot. */
+export function withWorkingPreview<T>(ctx: ScriptContext, helper: string, stage: () => T): T {
+  const w = WORKING.get(ctx);
+  if (!w?.preview) throw new KitContextError(helper);
+  return w.preview(stage);
 }
 
 /** Stage a multi-command kit edit synchronously. A caught refusal must leave none of its commands in the preview. */
@@ -190,11 +205,25 @@ export function workingSlice(ctx: ScriptContext, helper: string): ModelSlice | u
   return w.slice;
 }
 
+/** Keep the request in this run, outside all model edits. */
+export function recordShowcase(ctx: ScriptContext, request: ShowcaseRequest): void {
+  const w = WORKING.get(ctx);
+  if (!w?.recordShowcase) throw new KitContextError("rendering.showcaseRelease");
+  w.recordShowcase(request);
+}
+
 /** Records a hosted branch lifecycle action on the running script context. */
 export function recordBranchAction(ctx: ScriptContext, helper: string, action: ScriptBranchAction): void {
   const w = WORKING.get(ctx);
   if (!w || !w.recordBranchAction) throw new KitContextError(helper);
   w.recordBranchAction(action);
+}
+
+/** Records an explicit floor-finish coverage confirmation to attach to the emitted `batch_edits`. */
+export function recordCoverageConfirmation(ctx: ScriptContext, helper: string, confirmation: SurfaceCoverageConfirmation): void {
+  const w = WORKING.get(ctx);
+  if (!w || !w.recordCoverageConfirmation) throw new KitContextError(helper);
+  w.recordCoverageConfirmation(confirmation);
 }
 
 /** Runs `read` on the script's model without `ids` (checks.whichChanged); see `Working.withoutElements`. */
