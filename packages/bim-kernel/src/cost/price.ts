@@ -661,10 +661,8 @@ interface RatedGroup {
   readonly target: string;
   readonly identity: { readonly system: string; readonly code: string };
   readonly group: LineGroup;
-  /** Keys of the lines a rate applies to. */
-  readonly rated: ReadonlySet<string>;
-  /** The rates meant for the group, to say what the elements lack. */
-  readonly rates: () => readonly CostRate[];
+  /** Only the rates that matched this group's type, stage and other filters can explain a missing measurement. */
+  readonly rated: ReadonlyMap<string, CostRate>;
 }
 
 /**
@@ -697,7 +695,7 @@ function elementsLeftOut(
     for (const id of ids) seen.ids.push(id);
     for (const l of own) seen.keys.add(l.key);
   }
-  return [...found].flatMap(([{ target, identity, group, rates }, { keys, ids }]) => {
+  return [...found].flatMap(([{ target, identity, group, rated }, { keys, ids }]) => {
     const [first, ...rest] = group.filter((l) => keys.has(l.key));
     if (!first) return [];
     const theirs: LineGroup = [first, ...rest];
@@ -706,7 +704,7 @@ function elementsLeftOut(
       takeoffKey: rep.key,
       groupLabel: rep.group.label,
       measure: rep.measure.key,
-      reason: unpricedReasonForGroup(target, theirs, rates(), ids.length),
+      reason: unpricedReasonForGroup(target, theirs, [...rated.values()], ids.length),
       ...identity,
       ...optionalLineMeta(rep),
       stageId: rep.stageId,
@@ -1130,15 +1128,15 @@ function priceWork(model: ModelState, source: CostSourceDef, rates: readonly Cos
 
     const partlyRated: RatedGroup[] = [];
     for (const { group, ...identity } of ratedGroups.values()) {
-      const rated = new Set<string>();
+      const rated = new Map<string, CostRate>();
       const codeRates = () => ratesByCode.get(`${identity.system}\u0000${identity.code}`) ?? [];
       let pricedInGroup = 0;
       let reportedUnitError = false;
       for (const line of group) {
         const candidates = classifiedRatesFor(line);
         if (candidates.length === 0) continue;
-        rated.add(line.key);
         const rate = candidates.reduce((best, r) => (specificity(r) > specificity(best) ? r : best));
+        rated.set(line.key, rate);
         const outcome = applyLineRate(line, rate, identity);
         if (outcome === "priced") {
           pricedInGroup += 1;
@@ -1161,7 +1159,7 @@ function priceWork(model: ModelState, source: CostSourceDef, rates: readonly Cos
           typeId: rep.typeId,
           elementCount,
         });
-      } else partlyRated.push({ target: identity.code, identity, group, rated, rates: codeRates });
+      } else partlyRated.push({ target: identity.code, identity, group, rated });
     }
     const takenOff = across.removedIds.get(system);
     const leftOut = elementsLeftOut(alikeIn(system), partlyRated, (id) => linesFor(id, system), (id) => takenOff?.has(id) === true || namedIds.has(id), only);
@@ -1189,14 +1187,14 @@ function priceWork(model: ModelState, source: CostSourceDef, rates: readonly Cos
 
     const partlyRated: RatedGroup[] = [];
     for (const group of nativeGroups.values()) {
-      const rated = new Set<string>();
+      const rated = new Map<string, CostRate>();
       let pricedInGroup = 0;
       let reportedUnitError = false;
       for (const line of group) {
         const candidates = (selectorByMeasure.get(line.measure.key) ?? []).filter((r) => selectorRateMatches(r, line));
         if (candidates.length === 0) continue;
-        rated.add(line.key);
         const rate = candidates.reduce((best, r) => (specificity(r) > specificity(best) ? r : best));
+        rated.set(line.key, rate);
         const identity = nativeLineIdentity(line);
         const outcome = applyLineRate(line, rate, identity);
         if (outcome === "priced") {
@@ -1243,7 +1241,7 @@ function priceWork(model: ModelState, source: CostSourceDef, rates: readonly Cos
         }
       } else {
         const rep = representative(group);
-        partlyRated.push({ target: rep.group.label, identity: nativeLineIdentity(rep), group, rated, rates: () => selectorRates.filter((r) => selectorTargetsGroup(r, rep)) });
+        partlyRated.push({ target: rep.group.label, identity: nativeLineIdentity(rep), group, rated });
       }
     }
     // An element coded in a system the list rates is priced by its code, whatever group it is in here.

@@ -108,6 +108,32 @@ describe("an element without the measurement its rate uses", () => {
     expect(price(modelOf([wall("w", coded("W1")), wall("x", coded("W1"), 5000)]), [byArea("W1")]).coverage.status).toBe("complete");
   });
 
+  it.each(["code", "class"] as const)("uses the %s rate for the wall's own type to explain the gap", (kind) => {
+    const common = { classId: "arch.wall", ...(kind === "code" ? coded("W1") : {}) };
+    const a = { ...common, typeId: asElementId("ta") };
+    const m = modelOf([
+      typeRecord("ta", "Type A"),
+      typeRecord("tb", "Type B"),
+      wall("w", a),
+      flat("f", a),
+      wall("b", { ...common, typeId: asElementId("tb") }, 9000),
+    ]);
+    const rates: CostRate[] = kind === "code"
+      ? [byArea("W1", { typeId: "ta" }), byLength("W1", { typeId: "tb" })]
+      : [
+        { ...base, classId: "arch.wall", typeId: "ta", measure: "qto.area_net", per: "m2" },
+        { ...base, classId: "arch.wall", typeId: "tb", measure: "qto.length", per: "m" },
+      ];
+    for (const ordered of [rates, [...rates].reverse()]) {
+      const p = price(m, ordered);
+      // 30 m² of type A and 10 m of type B, each at $100 per unit.
+      expect(p.total).toEqual(usd(400_000));
+      expect(p.coverage).toEqual({ status: "partial", pricedCount: 2, unpricedCount: 1 });
+      expect(p.unpriced.map((line) => line.elementIds)).toEqual([["f"]]);
+      expect(p.unpriced[0]?.reason).toContain("rate is by area net; this element has no area net");
+    }
+  });
+
   it("is named once, by class, when it has no code", () => {
     const p = price(modelOf([wall("w"), flat("f"), wall("c", coded("W1"), 9000)]), [byArea("W1"), { ...base, classId: "arch.wall", measure: "qto.area_net", per: "m2" }]);
     expect(p.total).toEqual(usd(600_000));
