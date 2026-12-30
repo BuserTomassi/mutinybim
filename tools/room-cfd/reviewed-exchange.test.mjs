@@ -104,6 +104,12 @@ test("reference cavity, occupied room and post-run revocation", {skip:process.en
   assert.equal(result.mode,"two-way",result.reason);
   assert.equal(result.qualified,true);
   assert.equal(result.steps.length,spec.intervals);
+  assert.equal(result.ledger.intervals.length,spec.intervals);
+  for (const [i,row] of result.ledger.intervals.entries()) {
+    assert.equal(row.gainsJ,result.steps[i].appliedGainsJ);
+    assert.equal(new Set(row.faces.map(f => f.id)).size,6);
+    assert.ok(Math.abs(row.unexplainedJ+result.steps[i].air.residualJ)<=1e-5);
+  }
   data.model.revision++;
   assert.deepEqual(job.read(),{status:"stale"});
   assert.deepEqual(await job.done,{status:"stale"});

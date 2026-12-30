@@ -6995,6 +6995,13 @@ export default defineScript({
     topics: ["stage dates", "baseline", "schedule", "approval", "dependencies"],
   },
   {
+    name: "documents.reviewPdfGantt",
+    summary: "Read a programme from a linked PDF Gantt chart by dates a person confirmed on the page. `source.underlayId` is the linked PDF. Each row is one band: an id, a label, a start and an exclusive end. Each endpoint is `{ state: \"confirmed\", locator, date }` or `{ state: \"pending\", locator }`; `locator` is `{ kind: \"pdf_page\", page, region: { left, top, right, bottom } }` in fractions of the page from its top left, on the page the underlay links. Each row comes back `confirmed` (both dates, end after start), `pending` (names the endpoints still waiting) or `invalid` with the reason: a repeated id, a date that is not a real day, an empty region, a region on another page, or an end not after its start. Repeated labels stay separate bands. Read only: it reads no pixels, opens no file and guesses no dates. Turn confirmed bands into construction stages yourself, with a preview and approval.",
+    signature: "reviewPdfGantt(ctx: ScriptContext, layout: { readonly source: { readonly underlayId: string }; readonly rows: readonly unknown[] }): PdfGanttReview",
+    example: kitExampleSource("pdf-gantt-anchors"),
+    topics: ["pdf", "gantt", "programme", "construction schedule", "planned dates", "pdf schedule", "bar chart", "confirm dates"],
+  },
+  {
     name: "documents.reviewStyledGantt",
     summary: "Read weekly or monthly planned bands from retained workbook cells, using the explicit layout and RGB legend. Pass the JSON from `mutiny schedule gantt --evidence` and its layout. Reports exact cells, dates and unknowns. An exact-source header confirmation is distinct from a date read from the workbook. It opens no workbook, edits no model, and does not infer progress.",
     signature: "reviewStyledGantt(cells: unknown, layout: unknown): StyledGanttReview",

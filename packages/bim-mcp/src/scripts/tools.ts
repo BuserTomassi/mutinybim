@@ -5059,7 +5059,7 @@ export function registerBimScriptTools(server: McpServer, rawHelpers: ScriptTool
             tool: SCRIPT_APPLY_TOOL,
             projectId: normArgs.project_id,
             modelId: onLine(normArgs, run.head.modelId).model_id,
-            summary: branchActionApprovalSummary(onLine(normArgs, run.head.modelId).model_id, branchAction, run, got.closeTarget?.branch ?? got.reopenTarget?.branch ?? got.approveMergeTarget?.branch, approvalExtra),
+            summary: branchActionApprovalSummary(onLine(normArgs, run.head.modelId).model_id, branchAction, run, got.closeTarget?.branch ?? (got.reopenTarget?.ok ? got.reopenTarget.branch : undefined) ?? got.approveMergeTarget?.branch, approvalExtra),
             ...(branchAction.action === "pull_comment" ? { pullComment: true as const } : {}),
             ...(branchAction.action === "pull_comment" && branchAction.image ? { pullPicture: branchAction.image } : {}),
             ...(branchAction.action === "approve_merge" ? { approvesBranchMerge: true as const } : {}),

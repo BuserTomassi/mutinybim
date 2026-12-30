@@ -201,6 +201,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`documents.drawDesignOptionPair`](#documentsdrawdesignoptionpair): Preview a same-scale comparison drawing from a typed brief and two supplied native plan-outline reports.
 - [`documents.reviewNativeStageDateRebase`](#documentsreviewnativestagedaterebase): Review planned-date candidates for explicitly mapped implementation activities.
 - [`documents.applyNativeStageDateRebase`](#documentsapplynativestagedaterebase): Queue an exact previously reviewed native date mapping for normal human approval.
+- [`documents.reviewPdfGantt`](#documentsreviewpdfgantt): Read a programme from a linked PDF Gantt chart by dates a person confirmed on the page. `source.underlayId` is the linked PDF.
 - [`documents.reviewStyledGantt`](#documentsreviewstyledgantt): Read weekly or monthly planned bands from retained workbook cells, using the explicit layout and RGB legend.
 - [`documents.addQuestion`](#documentsaddquestion): Record an RFI, assumption, or field-verify question anchored to model elements or a plan point. `documentRefs` names the drawings it is about (`{ kind: "sheet" | "view" | "detail", id, detail? }`: "see detail 4 on S-501"); each must be an existing sheet or view, and a detail needs its mark.
 - [`documents.replyQuestion`](#documentsreplyquestion): Reply to a question, here or on another branch.
@@ -9099,6 +9100,69 @@ export default defineScript({
   parameters: {},
   run(ctx) {
     ctx.report("Apply dates", "Pass the same mapping and the separately retained review digest to documents.applyNativeStageDateRebase, then approve the resulting native planned-date preview.");
+  },
+});
+```
+
+</details>
+
+## documents.reviewPdfGantt
+
+Read a programme from a linked PDF Gantt chart by dates a person confirmed on the page. `source.underlayId` is the linked PDF. Each row is one band: an id, a label, a start and an exclusive end. Each endpoint is `{ state: "confirmed", locator, date }` or `{ state: "pending", locator }`; `locator` is `{ kind: "pdf_page", page, region: { left, top, right, bottom } }` in fractions of the page from its top left, on the page the underlay links. Each row comes back `confirmed` (both dates, end after start), `pending` (names the endpoints still waiting) or `invalid` with the reason: a repeated id, a date that is not a real day, an empty region, a region on another page, or an end not after its start. Repeated labels stay separate bands. Read only: it reads no pixels, opens no file and guesses no dates. Turn confirmed bands into construction stages yourself, with a preview and approval.
+
+```ts
+reviewPdfGantt(ctx: ScriptContext, layout: { readonly source: { readonly underlayId: string }; readonly rows: readonly unknown[] }): PdfGanttReview
+```
+
+Topics: pdf, gantt, programme, construction schedule, planned dates, pdf schedule, bar chart, confirm dates
+
+<details><summary>Example script</summary>
+
+```ts
+/**
+ * Read a programme from a linked PDF Gantt chart by dates a person confirmed on the page. On the Showcase, sheet
+ * G-949 links a synthetic programme page. For your own PDF, link it with documents.linkCad (format "pdf"), read the page, and
+ * write one row per band: where each end sits on the page (fractions from the top left) and the date printed
+ * there, or pending when the page does not say. Read only: nothing reads the bars, and nothing is edited.
+ */
+import { defineScript, documents } from "@permitzip/bim-script";
+
+const programme = "underlay-g949-programme";
+// Keep the stored digest of the file whose dates you confirmed. Update both together after a reissue.
+const confirmedFile = `sha256:${"6d0a".repeat(16)}`;
+/** A small box around one bar end on page 1, as fractions of the page from its top left. */
+const at = (left: number, top: number) => ({ kind: "pdf_page", page: 1, region: { left, top, right: left + 0.026, bottom: top + 0.1 } });
+
+export default defineScript({
+  kind: "layout",
+  reads: { ids: ["underlay-g949-programme"] },
+  parameters: {},
+  run(ctx) {
+    if (ctx.model.find(programme)?.kind !== "drawing_underlay") {
+      ctx.report("Programme from a PDF Gantt", { note: "Open the saved synthetic Showcase: sheet G-949 links the programme page." });
+      return;
+    }
+    const review = documents.reviewPdfGantt(ctx, {
+      source: { underlayId: programme },
+      rows: [
+        { id: "survey", label: "Survey", start: { state: "confirmed", locator: at(0.237, 0.356), date: "2026-02-02" },
+          endExclusive: { state: "confirmed", locator: at(0.404, 0.356), date: "2026-02-09" } },
+        { id: "slab-pour", label: "Slab pour", start: { state: "confirmed", locator: at(0.404, 0.512), date: "2026-02-09" },
+          endExclusive: { state: "confirmed", locator: at(0.738, 0.512), date: "2026-02-23" } },
+        // The bar runs past the last printed week: its end stays pending until someone confirms it.
+        { id: "equipment-delivery", label: "Equipment delivery", start: { state: "confirmed", locator: at(0.571, 0.669), date: "2026-02-16" },
+          endExclusive: { state: "pending", locator: at(0.925, 0.669) } },
+      ],
+    });
+    if (review.source.sourceDigest !== confirmedFile) {
+      ctx.report("Programme from a PDF Gantt", { note: "The linked file changed or has no stored digest. Confirm the dates on the current programme page." });
+      return;
+    }
+    ctx.report("Programme from a PDF Gantt", {
+      source: review.source, confirmed: review.confirmedCount, pending: review.pendingCount, invalid: review.invalidCount,
+      rows: review.rows.map((row) => ({ id: row.id, label: row.label, status: row.status, start: row.start, endExclusive: row.endExclusive, pending: row.pending, reason: row.reason })),
+      summary: review.summary, scope: review.scope,
+    });
   },
 });
 ```

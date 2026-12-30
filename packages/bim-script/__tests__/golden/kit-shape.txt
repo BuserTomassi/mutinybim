@@ -90,6 +90,7 @@ branches.proposeMerge :: proposeMerge(ctx: ScriptContext, spec?: BranchProposeMe
 branches.questions :: questions(ctx: ScriptContext, filter?: { readonly waiting?: boolean; readonly askOf?: string }): SliceBranchQuestions | null
 branches.rebase :: rebase(ctx: ScriptContext, spec?: BranchRebaseSpec): void
 branches.rebaseFromMain :: rebaseFromMain(ctx: ScriptContext, spec?: BranchRebaseFromMainSpec): void
+branches.reopen :: reopen(ctx: ScriptContext, spec: BranchReopenSpec): void
 branches.setApprovals :: setApprovals(ctx: ScriptContext, spec: BranchApprovalsSpec): void
 branches.undo :: undo(ctx: ScriptContext, spec?: { readonly revision?: number }): number
 building.addSurveyBenchmark :: addSurveyBenchmark(ctx: ScriptContext, point: SurveyControlPoint): string
@@ -729,6 +730,7 @@ documents.reviewClarificationEvidence :: reviewClarificationEvidence(ctx: Script
 documents.reviewComponentRatings :: reviewComponentRatings(catalog: PinnedComponentCatalog, request: ComponentRatingQuery): ComponentRatingReview
 documents.reviewExternalPlot :: reviewExternalPlot(expected: ExternalPlotExpectation, evidence: ExternalPlotEvidence): ExternalPlotAssessment
 documents.reviewNativeStageDateRebase :: reviewNativeStageDateRebase(ctx: ScriptContext, input: unknown): NativeStageDateRebaseReview
+documents.reviewPdfGantt :: reviewPdfGantt(ctx: ScriptContext, layout: { readonly source: { readonly underlayId: string }; readonly rows: readonly unknown[] }): PdfGanttReview
 documents.reviewReferenceMeasurement :: reviewReferenceMeasurement(ctx: ScriptContext, input: { underlayId: string; measurementId: string; review: "accepted" | "omitted" | "pending"; observedDigest?: string; note: string }): void
 documents.reviewSourceIntake :: reviewSourceIntake(input: SourceIntakeInput): SourceIntakeReview
 documents.reviewStyledGantt :: reviewStyledGantt(cells: unknown, layout: unknown): StyledGanttReview

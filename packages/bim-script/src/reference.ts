@@ -7667,6 +7667,16 @@ export interface StyledGanttReview {
   readonly layout: StyledGanttLayout;
   readonly rows: readonly { readonly row: number; readonly label: string | null; readonly labelCell: string; readonly stageId?: string; readonly periods: readonly GanttCellReview[]; readonly bands: readonly { readonly label: string; readonly rgb: string; readonly confidence: "explicit_fill_and_period" | "explicit_fill_and_confirmed_period"; readonly start: string; readonly endExclusive: string; readonly sourceCells: readonly string[] }[] }[];
 }
+export interface PdfGanttPageRegion { readonly kind: "pdf_page"; readonly page: number; readonly region: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number } }
+export type PdfGanttEndpoint = { readonly state: "confirmed"; readonly locator: PdfGanttPageRegion; readonly date: string } | { readonly state: "pending"; readonly locator: PdfGanttPageRegion };
+export interface PdfGanttReview {
+  readonly source: { readonly underlayId: string; readonly name: string; readonly page: number; readonly sourceDigest: string | null };
+  readonly confirmedCount: number; readonly pendingCount: number; readonly invalidCount: number;
+  /** One per layout row, in order. A confirmed row has both dates; a pending row names the endpoints still waiting; an invalid row says why. */
+  readonly rows: readonly { readonly index: number; readonly id: string | null; readonly label: string | null; readonly status: "confirmed" | "pending" | "invalid"; readonly start?: string; readonly endExclusive?: string; readonly pending?: readonly ("start" | "endExclusive")[]; readonly reason?: string; readonly startAt?: PdfGanttPageRegion; readonly endExclusiveAt?: PdfGanttPageRegion }[];
+  readonly summary: string;
+  readonly scope: "person_confirmed_dates_only";
+}
 export type ActivityArtifactPin = SourceDocumentPin;
 export type ActivitySourceLocator = { readonly kind: "cells"; readonly sheet: string; readonly range: string } | { readonly kind: "page"; readonly page: number; readonly section: string } | { readonly kind: "record"; readonly key: string };
 export interface ActivityQuantityRef { readonly key: string; readonly group: string; readonly groupLabel: string; readonly measure: string; readonly amount: { readonly value: number; readonly kind: string; readonly unit: string }; readonly elementCount: number; readonly measuredFrom: string }

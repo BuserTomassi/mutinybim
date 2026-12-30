@@ -239,6 +239,7 @@ import { appendShowcaseStepSymbol } from "./showcase-step-symbol";
 import { FOOTING_STEP_GROUP, appendShowcaseFootingStep } from "./showcase-footing-step";
 import { showcaseAssetBasisPlate } from "./showcase-asset-basis";
 import { showcaseFireEvidencePlate } from "./showcase-fire-evidence";
+import { showcasePdfGanttPlate } from "./showcase-pdf-gantt";
 import { showcaseReferenceAreaPlate } from "./showcase-reference-area";
 import { showcaseReferenceRegionsPlate } from "./showcase-reference-regions";
 import { showcaseLoadBasisTable } from "./showcase-load-basis";
@@ -9207,6 +9208,8 @@ function buildShowcase(modelId: string): ModelState {
 
   m = showcaseAssetBasisPlate(m, runCmds);
   m = showcaseFireEvidencePlate(m, runCmds);
+  // G-949: a programme read from a linked PDF Gantt by dates a person confirmed on the page.
+  m = showcasePdfGanttPlate(m, runCmds);
   // G-929: an area recorded on a linked PDF page as two outlines less a shaft (#2344).
   m = showcaseReferenceAreaPlate(m, runCmds);
   // G-956: one PDF page with a plan and a detail at its own scale, each measured at its scale (#2344).

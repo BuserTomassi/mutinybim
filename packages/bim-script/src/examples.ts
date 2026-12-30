@@ -1223,6 +1223,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["schedule", "baseline", "weekly", "monthly", "nested", "rebase", "implementation", "anchor"],
   },
   {
+    name: "pdf-gantt-anchors",
+    title: "Programme from a PDF Gantt by confirmed dates",
+    fixture: "showcase",
+    builds: "Reads three bands from the synthetic programme page linked on G-949: two with both dates confirmed and one whose end is still pending. Reads no pixels and edits nothing.",
+    topics: ["pdf", "gantt", "programme", "schedule", "construction schedule", "confirm dates", "Showcase"],
+  },
+  {
     name: "styled-gantt-review",
     title: "Review styled Excel schedule evidence",
     builds: "Two planned bands from a synthetic XLSX, separated by an unknown month, with exact cell citations. Previews a synthetic notes sheet by default. Set preview_sample_sheet to false for a read-only report. Neither mode edits a model schedule.",

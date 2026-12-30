@@ -138,6 +138,7 @@ export interface BranchApproveMergeSpec {
 }
 
 const APPROVE_MERGE_OPTIONS = knownOptionKeys<BranchApproveMergeSpec>({ branch: true, proposalId: true, note: true });
+const REOPEN_OPTIONS = knownOptionKeys<BranchReopenSpec>({ target: true });
 
 /** Said when `branches.approveMerge` names Main as the branch to merge. */
 export const MAIN_CANNOT_APPROVE_MERGE_SCRIPT_ERROR =
@@ -609,6 +610,7 @@ export const branches = {
 
   /** Reopen the original closed branch from Main, preserving its base and history. */
   reopen(ctx: ScriptContext, spec: BranchReopenSpec): void {
+    if (spec && typeof spec === "object") assertKnownOptions(spec, REOPEN_OPTIONS, "branches.reopen");
     const target = validateBranchText(spec?.target, "Closed branch id", 64);
     if (target.toLowerCase() === "main" || !/^[A-Za-z0-9_-]+$/.test(target)) {
       throw new ScriptBuildError("Use the exact closed branch id from branches.list(ctx).");
