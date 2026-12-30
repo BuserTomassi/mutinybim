@@ -106,6 +106,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`building.daylight`](#buildingdaylight): A daylight study of rooms, typed: per room the mean and minimum daylight factor (meanDf, minDf as fractions, 0.02 = 2 %) under a CIE overcast sky, the illuminance on a workplane grid (mean, minimum, maximum and every point as measures), and shareAboveThreshold: the share of grid points at or above a threshold you supply (threshold: { daylightFactor } or { illuminance }; no rating-scheme threshold is built in). sky: "overcast" (default) or { kind: "sunny", at: "2027-03-21T12:00" }, the sun placed from the site's location at that local standard time (sky.sun gives altitude and azimuth).
 - [`building.egressRoutes`](#buildingegressroutes): Walks ways out that you name stop by stop, such as a room, its door, a stair and the last door, and measures each.
 - [`building.checkLayout`](#buildingchecklayout): Checks whether furniture and casework fit in a room, before or after you place them.
+- [`building.proposeLayout`](#buildingproposelayout): Finds places for furniture and casework in one room.
 - [`building.countertop`](#buildingcountertop): Draws a countertop or vanity top with its cutouts and returns its id.
 - [`building.countertopReport`](#buildingcountertopreport): Reads each countertop (building.countertop) as it stands now: net and gross area in m2, volume, outer and cutout edge lengths, the casework whose top meets its underside, how much of it has no casework under it and how far its furthest spot reaches, each cutout's size, its narrowest strip and the elements standing in it, and what stands on top. problems names a top with nothing under it, an empty cutout, something running into the top where there is no cutout, a missing material, and, if you give maxReach or minStrip, a longer reach or a thinner strip.
 - [`building.spaceAdjacency`](#buildingspaceadjacency): Read only.
@@ -4218,15 +4219,15 @@ export default defineScript({
 
 ## building.pathOfTravel
 
-Routes a person can take across one level, for a body `width` wide (36 in. for a wheelchair's route), from each `from` (a plan point, or a space by id or number, started from its most open spot) to the nearest `to` it can reach (a door by id or mark, reached in its doorway, or a plan point). Goes through door gaps (the body may narrow to `doorWidth` in a doorway) and round everything with a body between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor: walls cut at their doors, columns, furniture, casework, equipment, an add-on's bodies. Each is read as its own plan shape in that band, inside corners and holes included: a wall base, curb or rail round a room blocks the strip it stands on, not the floor inside it. `keepOut` zones are kept clear too: occupied seats, a queue, a parked cart. Each route is checked exactly: every straight piece keeps half the width clear of every body. Per start: reached (length, plan points, doors passed through, least clearance, and the narrowest width outside doorways with what bounds it either side), no_route (the start is inside a body, named), not_found (none found at the grid step: not a proof that none exists) or not_checked (the start is outside the area, or inside an outline larger than its body). `approximate` names what was read larger than it is (a sloped or open body as its hull, a body with no height of its own, a `keepOut` zone with an inside corner): a route past those is clear, but a shorter one can exist. With `limit`, withinLimit compares only this route’s length. Check clear, startMoved and targetMoved too. Both displacements are measured from the requested points to the route endpoints; a reached vicinity is not proof of reaching the exact requested point. A named door is fixed; native findPathsOfTravel also accepts per-point snapMm: 0 to require an exact endpoint. See path-of-travel-endpoints. `unread` lists elements that should have a body the read could not take; while any is listed no route is called clear. `obstructedDoors` names anything standing in a doorway, the opening and half the width past each face (a cabinet, a unit mounted in front of the door). Use `area` to bound the route centreline, including endpoints. The grid may coarsen to fit the cell budget. A layout check, not a code determination. Reads the whole model: declare reads: { all: true }. Read-only.
+Routes a person can take across one level, for a body `width` wide (36 in. for a wheelchair's route), from each `from` (a plan point, or a space by id or number, started from its most open spot) to the nearest `to` it can reach (a door by id or mark, reached in its doorway, or a plan point). Goes through door gaps (the body may narrow to `doorWidth` in a doorway) and round everything with a body between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor: walls cut at their doors, columns, furniture, casework, equipment, an add-on's bodies. Pass `doorLeaves`: `"closed"` (default), `"open"` (every swinging door's leaf at 90 degrees open), or a list of door ids/marks to hold open; an open leaf narrows corridors and is named `<mark> (open leaf)` in `narrowest.between`, without blocking passage through its own doorway, and any requested door whose swing cannot be read is listed in `unread` (never guessed). Each body is read as its own plan shape in that band, inside corners and holes included: a wall base, curb or rail round a room blocks the strip it stands on, not the floor inside it. `keepOut` zones are kept clear too: occupied seats, a queue, a parked cart. Each route is checked exactly: every straight piece keeps half the width clear of every body. Per start: reached (length, plan points, doors passed through, least clearance, and the narrowest width outside doorways with what bounds it either side), no_route (the start is inside a body, named), not_found (none found at the grid step: not a proof that none exists) or not_checked (the start is outside the area, or inside an outline larger than its body). `approximate` names what was read larger than it is (a sloped or open body as its hull, a body with no height of its own, a `keepOut` zone with an inside corner): a route past those is clear, but a shorter one can exist. With `limit`, withinLimit compares only this route’s length. Check clear, startMoved and targetMoved too. Both displacements are measured from the requested points to the route endpoints; a reached vicinity is not proof of reaching the exact requested point. A named door is fixed; native findPathsOfTravel also accepts per-point snapMm: 0 to require an exact endpoint. See path-of-travel-endpoints. `unread` lists elements that should have a body the read could not take; while any is listed no route is called clear. `obstructedDoors` names anything standing in a doorway, the opening and half the width past each face (a cabinet, a unit mounted in front of the door). Use `area` to bound the route centreline, including endpoints. The grid may coarsen to fit the cell budget. A layout check, not a code determination. Reads the whole model: declare reads: { all: true }. Read-only.
 
 ```ts
 pathOfTravel(ctx: ScriptContext, spec: PathOfTravelSpec): PathOfTravelResult
 ```
 
-Topics: path of travel, egress, exit access, travel distance, common path, accessible route, wheelchair, aisle, aisle accessway, clear width, circulation, pedestrian flow, occupied seating, restaurant, dining room, furniture layout, door clear width, pinch point, exit, route, life safety
+Topics: path of travel, egress, exit access, travel distance, common path, accessible route, wheelchair, aisle, aisle accessway, clear width, circulation, pedestrian flow, occupied seating, restaurant, dining room, furniture layout, door clear width, doorLeaves, open door leaf, door swing, pinch point, exit, route, life safety
 
-Search phrases: route from every seat to the exit, can everyone get out when the room is full, egress path past the furniture, travel distance to the exit door, is there a 36 inch route to each table, server path through the dining room, accessible route width between tables, narrowest point on the way out
+Search phrases: route from every seat to the exit, can everyone get out when the room is full, egress path past the furniture, travel distance to the exit door, is there a 36 inch route to each table, server path through the dining room, accessible route width between tables, narrowest point on the way out, open door leaf narrows corridor, swung door leaf path of travel
 
 <details><summary>Example script</summary>
 
@@ -4287,7 +4288,7 @@ export default defineScript({
     ctx.label("Path of travel from every seat of a full dining room");
     ctx.note({ publicNote: "Lay out a 32-seat dining room and route every seat to the nearest exit, empty and full." });
 
-    const level = building.level(ctx, { name: "Level 1", elevation: mm(0) });
+    const level = ctx.model.levels().find((l) => l.name === "Level 1")?.id ?? building.level(ctx, { name: "Level 1", elevation: mm(0) });
     // Walls in order from the south-west corner: the south wall first, then the east.
     const walls = building.walls(ctx, { level, points: rect(0, 0, 12000, 8000), closed: true, thickness: mm(150), height: mm(3000) });
     building.door(ctx, { wall: walls.element(1), along: mm(6400), width: units.in(36), height: units.in(84), mark: "X-1" });
@@ -4317,16 +4318,18 @@ export default defineScript({
       }
     }
 
-    const check = (keepOut: readonly PathOfTravelKeepOut[]) => building.pathOfTravel(ctx, {
+    const check = (keepOut: readonly PathOfTravelKeepOut[], doorLeaves: "closed" | "open" = "closed") => building.pathOfTravel(ctx, {
       level,
       from: seats.map((s) => ({ at: at(s.stand.x, s.stand.y), label: s.label })),
       to: ["X-1", "X-2"],
       width: units.in(36),
       doorWidth: units.in(32),
+      doorLeaves,
       keepOut,
       limit: units.ft(75),
     });
     const empty = check([]);
+    const emptyOpenDoors = check([], "open");
     const full = check(seats.map((s) => ({ label: `Seated ${s.label}`, outline: rect(...s.zone) })));
     // Empty, every seat gets out. Full, the side seats facing an aisle between tables are shut in, and so are the
     // back row's north seats: the aisles and the strips along the side walls are all narrower than 36 in. then.
@@ -4353,7 +4356,7 @@ export default defineScript({
     documents.place(ctx, sheet, plan, { x: mm(220), y: mm(150) });
 
     const text = (m: { value: number } | null | undefined) => (m ? `${m.value.toFixed(2)} m` : "-");
-    ctx.report("Empty and full", { empty: empty.summary, full: full.summary, unread: full.unread, approximate: full.approximate, grid: full.grid });
+    ctx.report("Empty and full", { empty: empty.summary, emptyOpenDoors: emptyOpenDoors.summary, full: full.summary, unread: full.unread, approximate: full.approximate, grid: full.grid });
     ctx.report("Seats with no route when full", full.routes.filter((r) => r.status !== "reached").map((r) => ({ seat: r.from, status: r.status, why: r.message })));
     ctx.report("Routes when full", full.routes.filter((r) => r.status === "reached").map((r) => ({
       seat: r.from, exit: r.to, length: text(r.length), within75ft: r.withinLimit,
@@ -4367,15 +4370,15 @@ export default defineScript({
 
 ## building.measurePathOfTravel
 
-Measures a route you already have across one level (the marked egress path on a plan, a cart's route to a dock): straight legs between `points`, in order, used as given and never moved or searched. Each leg is held to the same exact check building.pathOfTravel gives the routes it finds: every point keeps half the body `width` clear of everything with a body between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor, and of `keepOut` zones; half `doorWidth` inside a doorway. Reports status clear (exact, and nothing on the level unread), blocked (a leg comes too close to something read as its own shape) or not_checked (something unread, or only bodies read larger than they are in the way); `blockedBy`, every leg (counted from 1) that comes too close to something, with what (mark, label or id) and its distance from the centreline (0: the route passes through it); the length, withinLimit with `limit`, the doors passed through, the least clearance and the narrowest width outside doorways with what bounds it either side. Door leaves are not read: a door counts as its open gap. A layout check, not a code determination. Reads the whole model: declare reads: { all: true }. Read-only.
+Measures a route you already have across one level (the marked egress path on a plan, a cart's route to a dock): straight legs between `points`, in order, used as given and never moved or searched. Each leg is held to the same exact check building.pathOfTravel gives the routes it finds: every point keeps half the body `width` clear of everything with a body between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor, and of `keepOut` zones; half `doorWidth` inside a doorway. Pass `doorLeaves`: `"closed"` (default), `"open"` (every swinging door's leaf at 90 degrees open), or a list of door ids/marks to hold open; an open leaf narrows corridors and is named `<mark> (open leaf)` in `narrowest.between` and `blockedBy`, without blocking passage through its own doorway, and any requested door whose swing cannot be read is listed in `unread`. Reports status clear (exact, and nothing on the level unread), blocked (a leg comes too close to something read as its own shape) or not_checked (something unread, or only bodies read larger than they are in the way); `blockedBy`, every leg (counted from 1) that comes too close to something, with what (mark, label or id) and its distance from the centreline (0: the route passes through it); the length, withinLimit with `limit`, the doors passed through, the least clearance and the narrowest width outside doorways with what bounds it either side. A layout check, not a code determination. Reads the whole model: declare reads: { all: true }. Read-only.
 
 ```ts
 measurePathOfTravel(ctx: ScriptContext, spec: MeasurePathOfTravelSpec): MeasurePathOfTravelResult
 ```
 
-Topics: path of travel, measure a route, given route, marked route, egress, travel distance, clear width, pinch point, accessible route, corridor, circulation, obstruction
+Topics: path of travel, measure a route, given route, marked route, egress, travel distance, clear width, pinch point, accessible route, corridor, circulation, obstruction, doorLeaves, open door leaf
 
-Search phrases: measure the marked egress path, how long is this route, what does this route hit, check a route I drew, narrowest point along a given path, does a cart fit along this path
+Search phrases: measure the marked egress path, how long is this route, what does this route hit, check a route I drew, narrowest point along a given path, does a cart fit along this path, measure corridor past open door leaf
 
 <details><summary>Example script</summary>
 
@@ -4708,6 +4711,76 @@ export default defineScript({
     const sheet = documents.sheet(ctx, { number: "A-1155", name: "ROOM LAYOUT", discipline: "architecture" });
     documents.place(ctx, sheet, plan, { x: mm(90), y: mm(110) });
     documents.placeCalcBlock(ctx, sheet, "architecture.room_layout", { x: mm(182), y: mm(20) }, { title: "ROOM LAYOUT", options: { spaceId: placed.space } });
+  },
+});
+```
+
+</details>
+
+## building.proposeLayout
+
+Finds places for furniture and casework in one room. Give each item a key, count, width, depth, height and whether it stands on a wall or in the open, with the clear floor it needs in front and at its sides. It tries places at `step`, keeps the ones building.checkLayout calls clear, and returns one arrangement in which nothing stands in another piece's clear floor. Clear floors may overlap each other and a door's path. It is the first arrangement found, not the best. `status` is found, none_found (no arrangement among the places tried, which doesn't prove none exists), stopped (the search reached its limit) or kept_piece_problem. `items` says how many places were tried for each, how many fit alone and what stopped the rest. It edits nothing: look at the preview, then pass `place` of each piece whose state is `new` to building.furniture. Ids come from `name` and `key`, so a second run keeps pieces already placed where they stand, even after a person moved one, and proposes only the missing ones. If one no longer fits it is listed in `problems` and nothing new is proposed. Sizes and clear distances are yours, and it applies no code. Set reads: { all: true }.
+
+```ts
+proposeLayout(ctx: ScriptContext, spec: LayoutProposalSpec): LayoutProposalResult
+```
+
+Topics: furniture layout, furniture preview, arrange furniture, furnishing, room layout, clear floor, casework, A-1177
+
+Search phrases: arrange furniture in a room, find a place for the desks, lay out this room, will four desks fit
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Find places for furniture in a room.
+ *
+ * Builds a 5 m by 4 m office with a door that opens in and a column, then asks
+ * for two desks, a cabinet and a table. Each gets a place where nothing stands
+ * in the floor it needs. Asking for twelve desks finds none and says what the
+ * places tried ran into. A second look, with the pieces placed, keeps them.
+ *
+ * Run: npm run example -- propose-room-layout
+ */
+import { building, defineScript, documents, units, type LayoutItemSpec, type LayoutProposalResult } from "@permitzip/bim-script";
+
+const { mm } = units;
+// Clear of anything else in the model.
+const X = 720_000, Y = 300_000;
+const at = (x: number, y: number) => ({ x: mm(X + x), y: mm(Y + y) });
+const rect = (x0: number, y0: number, x1: number, y1: number) => [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+const brief = (r: LayoutProposalResult) => ({ status: r.status, pieces: r.pieces.map((p) => `${p.place.id}: ${p.state}`), items: r.items, problems: r.problems });
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Find places for two desks, a cabinet and a table in an office, and place them." });
+    const level = building.level(ctx, { name: "Proposed layout sample", elevation: mm(0) });
+    const walls = building.walls(ctx, { level, points: rect(0, 0, 5200, 4200), closed: true, thickness: mm(200), height: mm(2700) });
+    building.door(ctx, { wall: walls.element(1), along: mm(1000), width: mm(900), height: mm(2100), mark: "D-1", swing: "inward" });
+    building.column(ctx, { level, at: at(3600, 2100), width: mm(300), depth: mm(300), height: mm(2700), mark: "C-1" });
+    building.space(ctx, { level, number: "PRO-1", name: "Office", outline: rect(100, 100, 5100, 4100), use: "office_space" });
+
+    // The sizes and clear distances are made up for this sample.
+    const desk: LayoutItemSpec = { key: "desk", label: "Desk", count: 2, width: mm(1400), depth: mm(700), height: mm(740), place: "wall", clearFront: mm(900) };
+    const items: LayoutItemSpec[] = [
+      desk,
+      { key: "cabinet", label: "Cabinet", count: 1, width: mm(900), depth: mm(450), height: mm(1200), place: "wall", clearFront: mm(600), category: "casework" },
+      { key: "table", label: "Table", count: 1, width: mm(700), depth: mm(700), height: mm(740), place: "open", clearSides: mm(300), clearFront: mm(300) },
+    ];
+    ctx.report("Twelve desks", brief(building.proposeLayout(ctx, { space: "PRO-1", name: "too-many", items: [{ ...desk, count: 12 }], step: mm(200) })));
+
+    const proposal = building.proposeLayout(ctx, { space: "PRO-1", name: "office-a", items });
+    ctx.report("Proposal", brief(proposal));
+    for (const piece of proposal.pieces) if (piece.state === "new") building.furniture(ctx, piece.place);
+
+    ctx.report("Run again", brief(building.proposeLayout(ctx, { space: "PRO-1", name: "office-a", items })));
+    const plan = documents.planView(ctx, { level, name: "Proposed layout sample plan", scale: 50, discipline: "architecture", crop: { from: at(-300, -300), to: at(5500, 4500) } });
+    const sheet = documents.sheet(ctx, { number: "A-1178", name: "PROPOSED LAYOUT", discipline: "architecture" });
+    documents.place(ctx, sheet, plan, { x: mm(120), y: mm(140) });
   },
 });
 ```
@@ -5759,15 +5832,15 @@ export default defineScript({
 
 ## building.roomConstraints
 
-One read of what a layout in a room has to work round, as typed geometry, for an assistant writing a layout script: the room's outline (`outline`, the largest ring, and every ring), its doors (leaf swings as the plan draws them, each with the quarter disc it sweeps and whether it swings into the room; a `clearPath` the door's width, `approach` deep into the room from the wall face, default 48 in.), its windows (sill and head above the floor), every body standing on its floor between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor (walls, columns, furniture, casework, parts, runs) with the piece outlines that overlap the room, and `keepOut` zones (door swings into the room, door clear paths, placed parts' service and working clearances), each with the ids `standing` in it now. A keepOut zone is shaped like a building.pathOfTravel keepOut. Read it before placing anything, and again after, to show the person nothing new stands in a keep-clear zone. `unread` lists elements on the level whose body could not be read; `complete` is false while any is, or while a body is read as a hull larger than it is. Knows no code and judges nothing. Reads the whole model: declare reads: { all: true }. Read-only.
+One read of what a layout in a room has to work round, as typed geometry, for an assistant writing a layout script: the room's outline (`outline`, the largest ring, and every ring), its doors (leaf swings as the plan draws them, each with the quarter disc it sweeps and whether it swings into the room; a `clearPath` the door's width, `approach` deep into the room from the wall face, default 48 in.), its windows (sill and head above the floor), every body standing on its floor between `floorClearance` (default 50 mm) and `height` (default 2000 mm) above the floor (walls, columns, furniture, casework, parts, runs) with the piece outlines that overlap the room, and `keepOut` zones (door swings into the room, door clear paths, placed parts' service and working clearances), each with the ids `standing` in it now. A keepOut zone is shaped like a building.pathOfTravel keepOut. Post-layout verification checklist: after placing furniture, fixtures or equipment, run (1) `building.roomConstraints` again to confirm no new element stands in a door keep-out zone and nothing stands in any placed part's `part_clearance` zone, (2) `building.pathOfTravel` for a clear route from every seat, fixture or equipment front to `room.doors`, (3) `checks.doorClearance` on the level, (4) `checks.clashes` on the level for hard, clearance and placement findings, and (5) `documents.technicalRoomFit` in plant/mechanical rooms to verify inlets, service clearances and equipment removal through the door. `unread` lists elements on the level whose body could not be read; `complete` is false while any is, or while a body is read as a hull larger than it is. Knows no code and judges nothing. Reads the whole model: declare reads: { all: true }. Read-only.
 
 ```ts
 roomConstraints(ctx: ScriptContext, spec: RoomConstraintsSpec): RoomConstraintsResult
 ```
 
-Topics: room constraints, layout suggestion, assistant layout, space planning, furniture layout, desk layout, open office, door swing, clear path, keep clear, keep out, obstruction, column, window, clearance, usable floor
+Topics: room constraints, layout suggestion, assistant layout, space planning, furniture layout, desk layout, open office, door swing, clear path, keep clear, keep out, obstruction, column, window, clearance, usable floor, post-layout checks, layout verification
 
-Search phrases: lay out this office for desks, put furniture in this room, what is in the way in this room, door swing and clear floor of a room, usable floor of a room, where can I place furniture, keep out zones in a room, room constraints for a layout
+Search phrases: lay out this office for desks, put furniture in this room, what is in the way in this room, door swing and clear floor of a room, usable floor of a room, where can I place furniture, keep out zones in a room, room constraints for a layout, checks to run after layout, what checks should I run after a layout, verify a room layout
 
 <details><summary>Example script</summary>
 

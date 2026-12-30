@@ -97,7 +97,7 @@ Water, drainage, vent and fuel gas networks; fixture units; plumbing and gas siz
 | Network adapters | 1 |
 | Network couplings | 1 |
 | Pack reads | 10 |
-| Parameter sets | 1 |
+| Parameter sets | 2 |
 | Pipe products | 16 |
 | Pipe run checks | 2 |
 | Proposers | 1 |
@@ -217,6 +217,7 @@ Grids, walls, doors, windows, openings, floors, ceilings, roofs, columns and sta
 | Material layer sets | 9 |
 | Materials | 43 |
 | Measure rules | 2 |
+| Open-state obstacles for hosted openings | 1 |
 | Pack reads | 1 |
 | Parameter sets | 3 |
 | Plan graphics by class | 4 |
@@ -241,8 +242,8 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | Bodies by class | 26 |
 | Built-in graphic styles | 7 |
 | Built-in part types | 83 |
-| Calculation sheets | 38 |
-| Calculations | 56 |
+| Calculation sheets | 42 |
+| Calculations | 60 |
 | Catalog record types | 1 |
 | Commands | 6 |
 | Derived-zone rules | 1 |
@@ -290,7 +291,7 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | Built-in part types | 17 |
 | Calculation sheets | 12 |
 | Calculations | 17 |
-| Commands | 14 |
+| Commands | 15 |
 | Element classes | 56 |
 | Element kinds | 10 |
 | Existing conditions | 2 |
@@ -301,7 +302,7 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | Materials | 38 |
 | Measure rules | 7 |
 | Network adapters | 1 |
-| Pack reads | 33 |
+| Pack reads | 36 |
 | Parameter sets | 11 |
 | Pipe materials | 7 |
 | Plan graphics by class | 3 |

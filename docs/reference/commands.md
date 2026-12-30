@@ -28,6 +28,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 | [`calibrate_reference_region`](#calibrate_reference_region) | kernel |
 | [`calibrate_underlay`](#calibrate_underlay) | kernel |
 | [`change_elevation`](#change_elevation) | kernel |
+| [`civil.add_cad_survey_pipe`](#civiladd_cad_survey_pipe) | add-on |
 | [`civil.bucket_cut`](#civilbucket_cut) | add-on |
 | [`civil.build_grading_surface`](#civilbuild_grading_surface) | add-on |
 | [`civil.create_alignment`](#civilcreate_alignment) | add-on |
@@ -474,11 +475,13 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - a: { x: number; y: number }
 - b: { x: number; y: number }
 - distanceMm: number
+- calibrationY?: { a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number }
+- diagonal?: { a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number; toleranceMm?: number }
 
 ## calibrate_underlay
 
 - underlayId: string
-- calibration: { method: "two_points"; a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number } | { method: "stated_scale"; scale: string; pixelsPerInch?: number } | { method: "cad_units"; unit: "mm"|"cm"|"m"|"in"|"ft" }
+- calibration: { method: "two_points"; a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number; calibrationY?: { a: {…}; b: {…}; distanceMm: number }; diagonal?: { a: {…}; b: {…}; distanceMm: number; toleranceMm?: number } } | { method: "stated_scale"; scale: string; pixelsPerInch?: number } | { method: "cad_units"; unit: "mm"|"cm"|"m"|"in"|"ft" }
 - expectedDigest?: string
 - modelAt?: { x: number; y: number }
 - rotationDeg?: number
@@ -491,6 +494,16 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - toMm?: number
 - elevationMm: number
 - style: "45"|"90"
+
+## civil.add_cad_survey_pipe
+
+- segmentId: string
+- underlayId: string
+- unit: "mm"|"cm"|"m"|"in"|"ft"
+- layer: string
+- z: "invert"|"centerline"|"crown"
+- templateSegmentId: string
+- offset?: { xMm?: number; yMm?: number; zMm?: number }
 
 ## civil.bucket_cut
 
@@ -1570,7 +1583,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - colorMode?: "preserve"|"halftone"|"monochrome"
 - hiddenLayers?: string[]
 - vectors?: { layers: { name: string; color?: string; visible?: boolean }[]; segments: unknown[][]; segments3d?: unknown[][]; texts?: { x: number; y: number; z?: number; text: string; height: number; rotationDeg?: number; layerIndex: number }[]; bounds: { minX: number; minY: number; maxX: number; maxY: number; minZ?: number; maxZ?: number }; cadUnit?: "mm"|"cm"|"m"|"in"|"ft"; sourceVersion?: string; externalDrawingCount?: number; droppedSegments?: number; droppedTexts?: number }
-- calibration?: { method: "two_points"; a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number } | { method: "stated_scale"; scale: string; pixelsPerInch?: number } | { method: "cad_units"; unit: "mm"|"cm"|"m"|"in"|"ft" }
+- calibration?: { method: "two_points"; a: { x: number; y: number }; b: { x: number; y: number }; distanceMm: number; calibrationY?: { a: {…}; b: {…}; distanceMm: number }; diagonal?: { a: {…}; b: {…}; distanceMm: number; toleranceMm?: number } } | { method: "stated_scale"; scale: string; pixelsPerInch?: number } | { method: "cad_units"; unit: "mm"|"cm"|"m"|"in"|"ft" }
 - modelAt?: { x: number; y: number }
 - rotationDeg?: number
 - locked?: boolean
@@ -1656,6 +1669,7 @@ Every single edit a script may send with `ctx.edit`, read from the kernel's own 
 - label: string
 - expectedDigest: string
 - expectedMmPerUnit: number
+- expectedMmPerUnitY?: number
 - kind: "count"|"length"|"area"
 - pageSize: { x: number; y: number }
 - points?: { x: number; y: number }[]
