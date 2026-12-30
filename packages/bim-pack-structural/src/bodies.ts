@@ -51,6 +51,20 @@ export function footingThicknessMm(elements: Elements, el: BimElement): number {
   return statedFootingThicknessMm(elements, el) ?? 18 * 25.4;
 }
 
+/**
+ * What a footing's volume assumes, in words, or null when every thickness it uses is stated: its own, for a pad footing
+ * without a stepped bottom, else that of a pad it butts to.
+ */
+export function assumedFootingVolume(elements: Elements, el: BimElement): string | null {
+  if (el.kind !== "component") return null;
+  if (el.classId === PAD_CLASS && statedFootingThicknessMm(elements, el) === null && readFootingSteps(el.values).kind === "none") return "no thickness stated, so 18 in. (457 mm) is assumed";
+  const onAssumedPad = footingButt(elements, el)?.active.some((id) => {
+    const pad = elements[id];
+    return pad !== undefined && statedFootingThicknessMm(elements, pad) === null;
+  });
+  return onAssumedPad ? "it stops at a pad with no thickness stated, so 18 in. (457 mm) is assumed for the pad" : null;
+}
+
 function rotPoint(c: Vec2, dx: number, dy: number, cos: number, sin: number): Vec2 {
   return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos };
 }
