@@ -1739,7 +1739,8 @@ const IMPORT_COMMANDS: ReadonlySet<string> = new Set(["import_elements", "batch_
 /** Every save of the import whose first save is `first`, oldest first: one landing sends them all in one session of its own. Empty when `first` isn't an import's save. */
 function importSaves(history: readonly Changeset[], first: number): Changeset[] {
   const start = history.find((cs) => cs.revision === first);
-  if (start?.command.type !== "import_elements" || start.clientSessionId === undefined) return [];
+  // History can begin at the requested revision. A later chunk must never look like the start of this import.
+  if (start?.command.type !== "import_elements" || !start.command.startsImport || start.clientSessionId === undefined) return [];
   return history
     .filter((cs) => cs.revision >= first && cs.clientSessionId === start.clientSessionId && cs.actor.id === start.actor.id && IMPORT_COMMANDS.has(cs.command.type))
     .sort((a, b) => a.revision - b.revision);

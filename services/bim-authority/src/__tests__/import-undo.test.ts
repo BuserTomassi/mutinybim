@@ -72,6 +72,19 @@ it("one undo takes back every save, leaving the branch as it started, and undoin
   expect(holds(await p.head())).toBe(holds(p.main));
 });
 
+it("a later chunk or the import record cannot stand in for the first save and undo only the tail", async () => {
+  const p = await land();
+  const before = await p.head();
+  const saves = await p.store.changesSince(p.result.branch.baseRevision);
+  const later = saves.filter((cs) => cs.command.type === "import_elements" && cs.revision !== p.first.revision);
+  expect(later.length).toBeGreaterThan(1);
+  for (const { revision } of later) {
+    expect(await p.send({ type: "undo", revision, wholeImport: true })).toMatchObject({ status: "rejected" });
+    expect((await p.head()).revision).toBe(before.revision);
+  }
+  expect(holds(await p.head())).toBe(holds(before));
+});
+
 it("without it, undoing the first save alone is refused", async () => {
   const p = await land();
   expect(await p.send({ type: "undo", revision: p.first.revision })).toMatchObject({ status: "rejected" });

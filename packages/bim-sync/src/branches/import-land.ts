@@ -237,7 +237,11 @@ export async function landImportOnBranch(deps: ImportLandDeps, input: ImportLand
           baseRevision: head.revision,
           actor: input.actor,
           clientSessionId: session,
-          command: { type: "import_elements", sourceId: input.source.id.slice(0, 200), label: `Import ${input.source.label}`.slice(0, 160), chunk: i + 1, of: chunks.length },
+          command: {
+            type: "import_elements", sourceId: input.source.id.slice(0, 200), label: `Import ${input.source.label}`.slice(0, 160), chunk: i + 1, of: chunks.length,
+            // An earlier planned chunk may have been set aside in full.
+            ...(firstRevision === undefined ? { startsImport: true as const } : {}),
+          },
         },
         { writerReads: thisServerReads, importLanding: { records: pending } },
       );
