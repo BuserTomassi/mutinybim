@@ -1201,9 +1201,15 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "install-status-filter",
-    title: "Installed-status view filter: the classes the editor colours by",
-    builds: "Draws four walls, puts three in a construction stage due done by 2027-01-29, records one installed and inspected and the fourth (in no stage) installed, then reads schedule.installStatusFilter on 2027-01-31: one inspected, one installed, two late. The editor's Colour by installed status colours the same classes. Places the key on a new sheet as a live block.",
-    topics: ["installed", "install status", "view filter", "colour by status", "color by status", "late", "4d", "site", "legend"],
+    title: "Installed-status view filter: saved view filter, monochrome printed hatches, and live key",
+    builds: "Draws four walls, puts three in a construction stage due done by 2027-01-29, records one installed and inspected and the fourth (in no stage) installed, reads schedule.installStatusFilter on 2027-01-31, saves an installStatusFilter on a plan view for monochrome status hatches, and places both the hatched plan and live key block on a new sheet.",
+    topics: ["installed", "install status", "view filter", "colour by status", "color by status", "printed hatch", "monochrome hatch", "late", "4d", "site", "legend"],
+  },
+  {
+    name: "earned-value",
+    title: "Earned value (PV, EV, SV, SPI) from priced installed quantity",
+    builds: "Draws walls and a column across two dated construction stages, records installs with schedule.setInstallStatus, imports a synthetic private rate book in memory with cost.sourceFromTable, and computes BAC, planned value (PV), earned value (EV), schedule variance (SV), and schedule performance index (SPI) with cost.earnedValue while reporting unpriced items transparently.",
+    topics: ["earned value", "pv", "ev", "sv", "spi", "planned value", "schedule variance", "schedule performance index", "installed", "progress", "cost", "4d", "5d", "rate table"],
   },
   {
     name: "install-sheet",
@@ -1234,6 +1240,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Long-lead timeline against the 4D stages",
     builds: "Places three switchboards and a generic fan, adds an early power stage and a later fit-out stage with planned starts, puts one switchboard in each, stores the switchboard's lead time with its source, then reads when it must be ordered against the stage that first needs it (checked against a status date) and creates a live long-lead timeline schedule.",
     topics: ["long lead", "lead time", "order by", "need by", "4D", "construction stage", "procurement", "timeline", "schedule"],
+  },
+  {
+    name: "long-lead-timeline-runs",
+    title: "Long-lead timeline with staged runs, per-size products and allowance items",
+    builds: "Places an allowance switchboard and routes one busway system with two nominal sizes carrying distinct products (8\"x5\" selected, 10\"x5\" marked as an explicit allowance), assigns them to a 4D construction stage, then reads schedule.longLeadTimeline with runs and creates a live longLeadTimelineSchedule showing order-by dates, summed lengths and allowance states without fabricating vendor names.",
+    topics: ["long lead", "lead time", "order by", "need by", "4D", "construction stage", "procurement", "timeline", "schedule", "busway", "cable tray", "runs", "per size", "allowance", "selection state"],
   },
   {
     name: "spool-sheets",
@@ -1533,6 +1545,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["pro forma", "development pro forma", "yield on cost", "residual land value", "noi", "cap rate", "rent", "units", "parking stalls", "gsf", "mixed-use", "phasing", "developer", "feasibility"],
   },
   {
+    name: "development-cash-flow",
+    title: "Monthly development cash flow and unlevered IRR",
+    builds: "Draws a 24,000 SF residential building in a dated construction stage and compares a 12-month build against a 24-month build with cost.cashFlow: identical $7.0M total development cost ($1.0M land in month 0, $6.0M build spread evenly), $600k/yr stabilized NOI, 6-month linear lease-up and sale 18 months after build ends at a 6% cap rate ($10.0M value), showing ~24.1% vs ~18.1% annual unlevered IRR, peak cash needed, equity multiple and exact cent reconciliation. Placeholder assumptions stay in the script; nothing financial is stored in the model.",
+    topics: ["cash flow", "monthly cash flow", "irr", "unlevered irr", "equity multiple", "peak cash needed", "lease up", "pro forma", "development", "construction stage", "planned dates", "feasibility"],
+  },
+  {
     name: "utility-demand-letter",
     title: "Water and sewer demand for a utility service-availability letter",
     builds: "Draws eight dwelling units as spaces (Unit 1BR, Unit 2BR, Unit 3BR) with a pool and a clubhouse, saves each unit type's load template, then plumbing.serviceDemand reads the unit mix from the spaces and works total WSFU, peak gpm (ASHRAE Curve C), average-day gpd, the meter and service size, and the sewer flow by bedroom and use with its Harmon peak factor, every rate cited, and prints a preliminary utility demand summary on a sheet.",
@@ -1567,6 +1585,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Bids leveled within one bid package",
     builds: "Levels two made-up HVAC bids with cost.compareBids, against the whole phase and then within the HVAC bid package alone (scope: a package cost.bidPackages returned; the Showcase's Building B by default). Within the package only its elements are priced and checked, so other trades' codes are no longer gaps and the line one bid priced only in part shows. The bids are held by the script; nothing is stored.",
     topics: ["bid leveling", "bid package", "bids per package", "trade", "scope", "scope gaps", "subcontractor", "hvac", "cost.compareBids", "cost.bidPackages"],
+  },
+  {
+    name: "bid-package-scope",
+    title: "Bid package scope cover sheet and furnish-and-install split",
+    builds: "Marks a deliberate furnish-and-install split across two packages with splitRole so shared elements land in deliberateSplits rather than doubleAssigned, reads one package's matching drawing sheets, unshown elements and open questions with cost.bidPackageScope, and places a live cover-sheet block on G-992 with cost.bidPackageScopeBlock and documents.placeCalcBlock. Quantities, drawings and open questions only; no amounts are stored or printed.",
+    topics: ["bid package", "bid package scope", "scope sheet", "cover sheet", "furnish and install", "deliberate split", "splitRole", "drawings index", "open questions", "unshown elements", "live block", "cost.bidPackageScope", "cost.bidPackageScopeBlock", "cost.bidPackages"],
   },
   {
     name: "version-delta",
@@ -4176,6 +4200,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["stair", "arrival", "slab", "opening", "junctions", "coordination"],
   },
   {
+    name: "stair-landing-continuity",
+    title: "Verify stair entry and exit landing continuity and verification coverage",
+    builds: "Binds both lower entry and upper exit slabs on a stair, measures continuous usable contact width and a 50 mm upper gap with 5 mm tolerance, restores the slab, exempts the lower entry as not_applicable, and reports structured verification coverage.",
+    topics: ["stair", "stair continuity", "landing continuity", "verification coverage", "entry slab", "arrival slab", "exempt", "not_applicable", "unknown", "junctions", "coordination"],
+  },
+  {
     name: "stair-given-sizes",
     title: "An existing stair at its measured sizes",
     builds: "Draws an unequal U-stair, 9 + 15 risers with 10 in. treads, 4'-0\" flights and landing and 8'-4\" between walls, exactly as measured. Reports the treads and landing that fall short of today's code instead of stretching them.",
@@ -4276,9 +4306,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "daylight-study",
-    title: "Daylight study of three rooms, overcast and sunny",
-    builds: "A 16 m by 5 m block in three rooms: an office with a south window, a store with no glazing and a court with no roof. Under a CIE overcast sky (building.daylight) the office gets its mean and minimum daylight factor and the share of its workplane at or above a 2 % threshold the script supplies; the store and the court are listed as not checked, with why. Then a sunny sky places the sun from the site at noon on 21 March 2027 (a blank model gets a sample site first). A study, not a certification. Sheet A-1125 shows the same study live for Showcase Level 1.",
-    topics: ["daylight", "daylight factor", "daylight study", "overcast sky", "sunny sky", "sun position", "illuminance", "workplane", "window", "no glazing", "open to sky", "threshold", "building.daylight", "A-1125"],
+    title: "Daylight study per room: windows, sloped skylight and borrowed light",
+    builds: "Five rooms in a row: an office with a south window, a windowless alcove borrowing daylight from the office through an open doorway, a studio lit by a skylight with explicit visible transmittance in a sloped shed roof, a closed store with no glazing, and a court with no roof. Under a CIE overcast sky (building.daylight) the office, alcove and studio get mean and minimum daylight factor, source breakdown and share above a 2 % threshold; the store and court are listed as not checked with why. Then a sunny sky places the sun from the site at noon on 21 March 2027. A study, not a certification. Sheet A-1125 shows the live study and DF hatch bands on Showcase Level 1.",
+    topics: ["daylight", "daylight factor", "daylight study", "overcast sky", "sunny sky", "sun position", "illuminance", "workplane", "window", "skylight", "sloped roof", "roof glazing", "borrowed light", "open doorway", "cased opening", "no glazing", "open to sky", "threshold", "building.daylight", "A-1125"],
   },
   {
     name: "staged-unit-run",

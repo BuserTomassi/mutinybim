@@ -6,7 +6,7 @@ Duct, pipe and conduit runs: sizes, systems, slopes, where a run starts and ends
 
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
-- [`routes.setSystemProduct`](#routessetsystemproduct): Store the product a system's runs are bought as (busway, cable tray, duct, pipe): manufacturer, model, cutSheet and leadTime { weeks, source (required: a lead time with no source is refused), basis }.
+- [`routes.setSystemProduct`](#routessetsystemproduct): Store the product a system's runs are bought as (busway, cable tray, duct, pipe): manufacturer, model, cutSheet, selectionState ("allowance" or "generic"), and leadTime { weeks, source (required: a lead time with no source is refused), basis }.
 - [`routes.rect`](#routesrect): A rectangular duct size.
 - [`routes.round`](#routesround): A round duct size.
 - [`routes.oval`](#routesoval): A flat-oval duct size.
@@ -72,13 +72,13 @@ Every example below is a complete script that passes the kit's checks; the kit's
 
 ## routes.setSystemProduct
 
-Store the product a system's runs are bought as (busway, cable tray, duct, pipe): manufacturer, model, cutSheet and leadTime { weeks, source (required: a lead time with no source is refused), basis }. Stored as values on the system; a field left out keeps what is stored, null clears it. The bill of materials by length reads it.
+Store the product a system's runs are bought as (busway, cable tray, duct, pipe): manufacturer, model, cutSheet, selectionState ("allowance" or "generic"), and leadTime { weeks, source (required: a lead time with no source is refused), basis }. Give size (for example '8"x5"') to store a different product for one nominal size within the system. Stored as values on the system; a field left out keeps what is stored, null clears it. Refuses "allowance" alongside a manufacturer or model. Read by schedule.billOfMaterials, schedule.longLeadTimeline and their live schedules.
 
 ```ts
 setSystemProduct(ctx: ScriptContext, systemId: string, input: RunProductInput): { readonly systemId: string }
 ```
 
-Topics: busway, cable tray, run product, system, manufacturer, cut sheet, lead time, long lead, bill of materials, procurement, by length
+Topics: busway, cable tray, run product, system, per size, size product, allowance, selection state, manufacturer, cut sheet, lead time, long lead, bill of materials, procurement, by length
 
 <details><summary>Example script</summary>
 
@@ -2965,7 +2965,7 @@ export default defineScript({
 
 ## routes.moveRiser
 
-Moves a whole riser in plan (`to` a point or `by` a distance) with one `move_elements`: its plumb pieces on every level, takeoffs and open stubs go together. A branch from its foot to a sloped trunk keeps its slope: the takeoff slides along the trunk and follows its fall, and the plumb piece at the foot takes up the change in height. The kernel refuses with the reason when a connected branch cannot follow.
+Moves a whole riser in plan (`to` a point or `by` a distance) with one `move_elements`: its plumb pieces on every level, takeoffs and open stubs go together. A branch from its foot to a sloped trunk keeps its slope: the takeoff slides along the trunk and follows its fall, and the plumb piece at the foot takes up the change in height. A sloped branch anchored to a fixed part (single-leg along the move, or multi-leg L-shaped) stretches its legs on their slope and slides its takeoff on the riser. Pass `also` to move a connected fixture or terminal with the riser in the same edit when a single-leg branch runs square to the move. The kernel refuses with the reason when a connected branch cannot follow.
 
 ```ts
 moveRiser(ctx: ScriptContext, spec: MoveRiserSpec): MovedRiser
