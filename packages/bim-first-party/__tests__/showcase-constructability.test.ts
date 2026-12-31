@@ -30,7 +30,7 @@ describe("Showcase G-955: constructability review", () => {
     expect(sheet).toMatchObject({ kind: "sheet", number: "G-955" });
     const block = model.elements[CONSTRUCTABILITY_BLOCK];
     if (block?.kind !== "drawing_item" || block.shape !== "field_block") throw new Error("G-955 has no live block");
-    expect(block.block?.calc).toEqual({ template: CONSTRUCTABILITY_SHEET_ID, options: { rows: 8 } });
+    expect(block.block?.calc).toEqual({ template: CONSTRUCTABILITY_SHEET_ID, options: { rows: 5 } });
     expect(block.block?.subjectId).toBeUndefined();
     // Nothing on the sheet repeats a count: the only numbers come from the block when it is drawn.
     const notes = elementsOfKind(model.elements, "drawing_item").filter((d) => d.ownerId === CONSTRUCTABILITY_SHEET && d.shape === "text");
@@ -40,14 +40,21 @@ describe("Showcase G-955: constructability review", () => {
 
   it("prints what the review finds, by level and category, with the rules that did not run", () => {
     const model = freshShowcase("showcase-g955-print");
-    const review = constructabilityReview(model, { maxFindings: 8 });
+    const review = constructabilityReview(model, { maxFindings: 5 });
     expect(review.byCategory["gap at structure"]).toBeGreaterThanOrEqual(3);
     expect(review.findings.map((f) => f.elementIds).flat()).toEqual(expect.arrayContaining(["a202-p1", "a202-p3"]));
     const text = textOf(print(model));
     expect(text).toContain(`FINDINGS (FIRST ${review.shown} OF ${review.total})`);
     expect(text).toContain(drawingCaps("a202-p1, a202-slab"));
     expect(text).toContain("COULD NOT JUDGE");
+    expect(text).toContain(drawingCaps(`AREA (${review.areaRisk.areaUnit})`));
+    expect(text).toContain(drawingCaps(`PER ${review.areaRisk.densityPer}`));
     expect(text).not.toMatch(/NaN|undefined/);
+
+    // Opt-in roomRows renders the per-room area-weighted density table too.
+    const withRooms = constructabilitySheetSpec(model, { options: { rows: 4, roomRows: 5 } });
+    if ("refused" in withRooms) throw new Error(withRooms.refused);
+    expect(withRooms.sections?.some((s) => s.title.startsWith("By room"))).toBe(true);
   });
 
   it("filters the Elsewhere section by both category and severity", () => {

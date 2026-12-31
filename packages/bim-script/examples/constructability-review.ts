@@ -2,10 +2,10 @@
 /**
  * The details that often turn into RFIs, counted by category and level. A
  * sample bay on a level of its own: a partition that stops 2 ft under the slab
- * over it, and a supply duct left open at one end. checks.constructability
- * runs the constructability rule set, counts each finding once, says which
- * rules ran and what it could not judge, and the script raises a question on
- * the first finding with documents.addQuestion.
+ * over it, and an 18 ft supply duct left open at one end with no declared
+ * support. checks.constructability runs the constructability rule set, counts
+ * each finding once, says which rules ran and what it could not judge, and the
+ * script raises a question on the first finding with documents.addQuestion.
  *
  * With `showcase` on, it builds nothing and reviews Level 1 of the Showcase
  * (sheet G-955 draws the same review live).
@@ -44,6 +44,12 @@ export default defineScript({
 
     const review = checks.constructability(ctx, { levels: [level], maxFindings: 20 });
     ctx.report("Constructability: counts", { total: review.total, byCategory: review.byCategory, byLevel: review.byLevel.map((r) => [r.level, r.total]), outside: review.outside });
+    ctx.report("Constructability: area-weighted density", {
+      unitBasis: review.areaRisk.unitBasis,
+      byLevel: review.areaRisk.byLevel.map((b) => ({ level: b.levelName, total: b.total, area: b.area, density: b.density })),
+      byRoom: review.areaRisk.byRoom.slice(0, 10).map((b) => ({ key: b.key, room: b.roomName ?? null, total: b.total, area: b.area, density: b.density })),
+      unlocated: review.areaRisk.unlocated.total,
+    });
     ctx.report("Constructability: findings", review.findings.map((f) => `${f.category} | ${f.rule} | ${f.elementIds.join(", ")} | ${f.message}`));
     // A zero is only as good as what ran: rules with nothing to check, and elements no rule could judge.
     ctx.report("Constructability: what it could not judge", {

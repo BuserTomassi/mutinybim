@@ -153,6 +153,8 @@ export function authoredFieldValue(el: BimElement, field: string): AuthoredValue
   switch (field) {
     case "installStatus":
       return "installStatus" in el && el.installStatus !== undefined ? canonicalJson(el.installStatus) : "";
+    case "commissioningResults":
+      return el.kind === "part" && el.commissioningResults !== undefined ? canonicalJson(el.commissioningResults) : "";
     case "s":
       return el.kind === "run_fitting" ? el.host?.s : placedAlong(el, "s");
     case "family":
@@ -200,8 +202,10 @@ export function authoredFieldValue(el: BimElement, field: string): AuthoredValue
       return el.kind === "part" ? el.rotationDeg : undefined;
     case "mark":
       return el.kind === "part" ? el.mark : asAuthored(authoredShapeField(el, "mark"));
+    case "number":
+      return el.kind === "room" ? el.number : undefined;
     case "name":
-      return el.kind === "level" || el.kind === "mounting_plane" ? el.name : undefined;
+      return el.kind === "level" || el.kind === "mounting_plane" || el.kind === "room" ? el.name : undefined;
     case "heightMm":
       return el.kind === "mounting_plane" ? el.heightMm : undefined;
     case "mount":

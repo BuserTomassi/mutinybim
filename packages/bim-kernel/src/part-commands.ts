@@ -1,6 +1,7 @@
 import { organizationOf, phasesCoexist } from "./organization/model";
 import { z } from "zod";
 import { withInstallRecord } from "./construction/install-status";
+import { withCommissioningResults } from "./commissioning/results";
 import { PARTS_SAVED_SLIDER_FEATURE, savedSliderStatus, sliderPlacementAt, straightSliderAttachmentSchema } from "./straight-slider";
 import { MAX_SAVED_OPERATIONS_PER_PART, PARTS_SAVED_OPERATIONS_FEATURE, savedOperationReferencedIds, savedOperationSchema } from "./saved-operations";
 import { discardBranchChanges, type BranchBase } from "./discard-branch-changes";
@@ -80,7 +81,7 @@ import { serviceLinkName, translateThroughNetworks } from "./connections/model";
 import { catalogEntryName } from "./catalog/model";
 import { adoptPartStarterConnectionType } from "./load-points/adopt-starter";
 import { isKernelElementKind } from "./registry/element-kinds";
-import { isPartMount, mountCarrier, MAX_CURB_MM, PARTS_WALL_FACE_HOST_FEATURE, partHostSchema, partOnPartFrame, partsFollowingBeams, partsHostedOn, resolveMovedWallFacePart, linkedWallFrame, wallFaceFrame } from "./spatial";
+import { isPartMount, mountCarrier, MAX_CURB_MM, PARTS_WALL_END_HOST_FEATURE, PARTS_WALL_FACE_HOST_FEATURE, partHostSchema, partOnPartFrame, partsFollowingBeams, partsHostedOn, resolveMovedWallFacePart, linkedWallFrame, wallFaceFrame } from "./spatial";
 import { VALUES_BASIS_FEATURE } from "./basis/types";
 import { peersReadStoredFeature } from "./schema-version/registry";
 import { elementCoreWritable, peerReads } from "./elements/feature";
@@ -564,7 +565,7 @@ function placePart(model: ModelState, command: Extract<PartCommand, { type: "pla
   } else if (command.host?.kind === "wall_face") {
     const wall = reader.find(asElementId(command.host.elementId));
     if (wall?.kind !== "wall") refuse("element_not_found", `There is no wall ${command.host.elementId} to mount ${command.mark || "the part"} on`, [partId]);
-    const frame = wallFaceFrame(wall, command.host.stationMm, command.host.side, command.host.faceOffsetMm ?? 0);
+    const frame = wallFaceFrame(wall, command.host.stationMm, command.host.side, command.host.faceOffsetMm ?? 0, model.elements);
     position = frame.position;
     rotationDeg = frame.rotationDeg;
   }
@@ -688,6 +689,7 @@ function moveElements(model: ModelState, command: Extract<PartCommand, { type: "
   }
   const workingModel: ModelState = { ...model, elements: p.working };
   const wallFaceAllowed = peerReads(PARTS_WALL_FACE_HOST_FEATURE);
+  const wallEndAllowed = peerReads(PARTS_WALL_END_HOST_FEATURE);
   // A part and opening can slide together. Test the destination against
   // the moved hole regardless of the order in which they were selected.
   const openings = ids.filter(id => model.elements[id]?.kind === "opening");
@@ -706,6 +708,7 @@ function moveElements(model: ModelState, command: Extract<PartCommand, { type: "
           ? { position: rawPos, rotationDeg: el.rotationDeg, host: el.host, changed: false, refusal: undefined }
           : resolveMovedWallFacePart(workingModel, el, rawPos, {
               wallFaceAllowed,
+              wallEndAllowed,
               heightMm: offsetMm,
               baseElements: model.elements,
               overlayWallIds: movingWallIds,
@@ -970,8 +973,8 @@ function copyElements(model: ModelState, command: Extract<PartCommand, { type: "
   const working = draftElements(model.elements);
   const idMap = new Map<string, ElementId>(ids.map((id, i) => [id, newIds[i] as ElementId]));
   ids.forEach((id, i) => {
-    // Installation and inspection belong to the original physical instance.
-    const src = withInstallRecord(reader.get(id), null);
+    // Installation, inspection and commissioning results belong to the original physical instance.
+    const src = withCommissioningResults(withInstallRecord(reader.get(id), null), null);
     const newId = newIds[i] ?? refuse("invalid_value", "Missing new id");
     if (reader.find(newId) || idMap.has(newId)) refuse("already_exists", `${newId} already exists; choose a new id for the copy`, [newId]);
     if (src.kind === "beam" || src.kind === "column" || src.kind === "component") {
@@ -1641,7 +1644,7 @@ function placePlannedPart(model: ModelState, command: Extract<PartCommand, { typ
   } else if (command.host?.kind === "wall_face") {
     const wall = reader.find(asElementId(command.host.elementId));
     if (wall?.kind !== "wall") refuse("element_not_found", `There is no wall ${command.host.elementId} to mount ${part.mark || "the part"} on`, [part.id]);
-    const frame = wallFaceFrame(wall, command.host.stationMm, command.host.side, command.host.faceOffsetMm ?? 0);
+    const frame = wallFaceFrame(wall, command.host.stationMm, command.host.side, command.host.faceOffsetMm ?? 0, model.elements);
     position = frame.position;
     rotationDeg = frame.rotationDeg;
   }
