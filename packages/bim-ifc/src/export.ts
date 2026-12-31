@@ -22,6 +22,7 @@ import {
   storedClassification,
   elementValues,
   isLiveElement,
+  isPumpedSegment,
   tradeSizeEnvelope,
   fieldProviderRegistry,
   hostLineOf,
@@ -166,12 +167,13 @@ import {
 import { facilityLevelWriter, inferFacility, writeFacilityRoot, type IfcFacilityExportSpec } from "./facility-tree";
 import { sortGridAxes } from "./grid-axes";
 import { derivedIfcGuid, ifcGuidToUuid, importedIfcGlobalId, isUuid, projectNamespace, relationshipIfcGuid, uuidToIfcGuid, uuidV5 } from "./guid";
-import { PROXY, primaryClass, resolveIfcClass, type ResolvedIfcClass } from "./mapping";
+import { PROXY, primaryClass, refinedComponentCategory, resolveIfcClass, type ResolvedIfcClass } from "./mapping";
 import { putFittingMake } from "./fitting-params";
 import { putParameterKey } from "./parameter-keys";
 import { baseQuantities } from "./base-quantities";
 import { CONNECTOR_KIND, CONNECTOR_SET, ParameterHomes, PropertyBag, RATED_VOLTAGES, UNMAPPED_PARAMETER_SET, baselinePartParameter, baselineParameterHomes, isHomedPartParameter, keptSetWithoutSizes, keptValuesLeftOut, registryParameterHomes, writeSets, type ParameterHome, type PropertyInput } from "./properties";
 import { ENVELOPE_THERMAL_PSET, GLAZING_AUXILIARY, GLAZING_PSET, LEGACY_GLAZING_PSET, OPENING_GLAZING_AREA, OPENING_GLAZING_AREA_HOME, OPTICAL_PROPERTIES, SEASONAL_U_PROPERTIES, SHGC_PROPERTY, THERMAL_TRANSMITTANCE, glassLabel, glassLayerCount, glazingEntity, openingThermalPset, opticalFraction, positiveGlassLength, shgcFraction } from "./glazing-pset";
+import { handoverPartParameter, handoverPropertyFor, writeInstanceHandoverPsets, writeTypeHandoverPsets } from "./warranty-pset";
 import { ifcEntityName, isElementEntity, isFeatureElementEntity, ownAttributes, predefinedTypes, statedEnumMembers, turnedOperation, type StatedEnumAttribute } from "./schema-ifc4x3";
 import { str255 } from "./labels";
 import { isIfc4Terrain, IFC4_ARCHITECTURE_SCHEMA, Ifc4ArchitectureRefusal, assertIfc4ArchitectureGraph, assertIfc4ArchitectureSource } from "./schema-ifc4-architecture";
@@ -1800,6 +1802,18 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
     for (const p of [...params].sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const v = values[p.name];
       if (v === undefined) continue;
+      const handover = handoverPropertyFor(p.name, v, scope);
+      if (handover) {
+        if (handover.kind === "omit") continue;
+        if (handover.kind === "mapped" && !bag.psets.get(handover.set)?.has(handover.input.name)) {
+          bag.set(handover.set, handover.input);
+          const at = { set: handover.set, name: handover.input.name };
+          if (!isHomedPartParameter(handoverPartParameter(at.set, at.name), p)) {
+            putParameterKey(bag, at, { name: p.name, kind: p.kind, ...(p.unit !== undefined ? { unit: p.unit } : {}), label: p.label });
+          }
+          continue;
+        }
+      }
       const q = parameterOfParamDef(p, scope);
       const home = homes.find([q.key, `param.${p.name}`]);
       const input: PropertyInput =
@@ -1974,6 +1988,9 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
                 if (lying?.kind === "lying_extrusion") body = geo.lyingPrism(lying.section.map((q) => ({ x: q.y, y: q.z })), lying.x, lying.length);
               }
               else if (!type.definition.model && !el.mount && solids.length === 1 && only?.kind === "cylinder" && only.axis === "z") body = geo.cylinder({ x: only.center[0], y: only.center[1], z: only.center[2] - only.height / 2 }, only.radius, only.height);
+              else if (schema === IFC4_ARCHITECTURE_SCHEMA && !type.definition.model && solids.length === 1 && (only?.kind === "extrusion" || only?.kind === "cylinder")) {
+                body = geo.solids(mountedGeometry(solids, el.mount));
+              }
               else if (!type.definition.model) {
                 // Straight up, parts.pieceAlong returns an ordinary extrusion. A set of posts still has gaps.
                 const source = type.definition.source.kind;
@@ -2004,11 +2021,13 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
         const t = writeType(`${type.id}|${cls.entity}`, cls.typeEntity ?? "IfcBuildingElementProxyType", cls.typePredefinedType ?? cls.predefinedType, type.definition.typeName, type.definition.familyName, (() => {
           const tb = new PropertyBag();
           partValues(tb, type.definition, type.definition.typeValues, "type");
+          writeTypeHandoverPsets(tb, type.definition);
           return tb;
         })(), {}, cls.objectType);
         t.members.push(product.ref);
         typeObjectSources.set(t.ref.ref, type.id);
         partValues(bag, type.definition, el.values, "instance");
+        writeInstanceHandoverPsets(bag, type.definition, el.values);
       } else if (planned) warn(`${el.id}: its part type ${el.typeId} is not in the model`);
     } else if (el.kind === "wall") {
       const dx = el.end.x - el.start.x;
@@ -2195,6 +2214,7 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
         bag.set("MutinyBIM_Run", { kind: "text", name: "material", value: s.material });
         if (s.materialId !== undefined) bag.set("MutinyBIM_Run", { kind: "text", name: "materialId", value: s.materialId });
         if (s.spec !== undefined) bag.set("MutinyBIM_Run", { kind: "text", name: "spec", value: s.spec });
+        if (isPumpedSegment(el)) bag.set("MutinyBIM_Run", { kind: "bool", name: "pumped", value: true });
       }
       // What a pipe carries, in the unit its stored flow counts in. A flow rate goes on its ports below, as a duct's does.
       if (el.domain === "pipe" && el.flow > 0) {
@@ -2570,6 +2590,9 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
         const height = componentHeightMm(el);
         const bottom = componentBaseMm(el) - offsetZ;
         if (height !== null) body = geo.box({ x: -el.size.x / 2, y: -el.size.y / 2, z: bottom }, { x: el.size.x / 2, y: el.size.y / 2, z: bottom + height });
+      } else if (el.kind === "component" && el.category === "mullion" && el.size.x > 0 && el.size.y > 0 && typeof el.height === "number" && Number.isFinite(el.height) && el.height > 0 && el.height <= 100_000) {
+        // A mullion component with an explicit height writes its exact box in its placement frame for lossless round-trip.
+        body = geo.box({ x: -el.size.x / 2, y: -el.size.y / 2, z: 0 }, { x: el.size.x / 2, y: el.size.y / 2, z: el.height });
       } else if (el.kind === "component" && p) {
         // A body that follows another element (framing under its floor or roof) is measured from the building's zero, so the storey's own height is given and taken off.
         const parts = classSolidsOf(el, { elements: els, floorMm }, registry, "check");
@@ -2692,7 +2715,10 @@ function writeIfc<Schema extends typeof IFC_SCHEMA | typeof IFC4_ARCHITECTURE_SC
     // (a steel column and a plain column are both IfcColumn COLUMN in other tools' files). A class it names that this
     // model doesn't have is named too, as the proxy it is written as can't say.
     const ownClass = "classId" in el && typeof el.classId === "string" && el.classId !== "" ? el.classId : cls.classId;
-    if (ownClass && (registry.getClass(ownClass)?.parent !== undefined || !registry.getClass(ownClass))) bag.set("MutinyBIM_Element", { kind: "text", name: "Class", value: ownClass });
+    const refinedComponent = el.kind === "component" && refinedComponentCategory(cls.entity, cls.predefinedType) !== null;
+    if (ownClass && (registry.getClass(ownClass)?.parent !== undefined || !registry.getClass(ownClass) || refinedComponent)) {
+      bag.set("MutinyBIM_Element", { kind: "text", name: "Class", value: ownClass });
+    }
     let materialName: string | undefined;
     if (el.kind === "run_segment" && el.size.shape === "pipe" && cls.entity === "IfcPipeSegment") {
       const material = pipeMaterialOf(el.size);

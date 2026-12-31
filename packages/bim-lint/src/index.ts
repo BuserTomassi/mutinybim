@@ -9,9 +9,10 @@ export * from "./block";
 export * from "./constructability";
 export * from "./grouped";
 export { NOT_READ_BY_CLASH_CHECKS, sameForClashChecks } from "./clash-inputs";
-export { effectiveLintConfig, planRuleSettings, ruleSettingsEntryProblem, ruleSettingSources, rulesTurnedOff, severitySetBy, storedRuleOverrides, type RuleTurnedOff, type RuleSettingPatch, type RuleSettingsChange, type RuleSettingsPlan } from "./settings";
+export { effectiveLintConfig, evaluateRuleParamBasis, planRuleSettings, ruleSettingsEntryProblem, ruleSettingSources, rulesTurnedOff, severitySetBy, storedRuleOverrides, type LintRuleBasisReport, type RuleParamBasisEntry, type RuleTurnedOff, type RuleSettingPatch, type RuleSettingStagePatch, type RuleSettingsChange, type RuleSettingsPlan } from "./settings";
 export { ALL_RULES, LINT_RULE_POINT, activeLintRules, lintRuleRank, withLintRank } from "./rules";
 export { LOAD_RULE_FIX, loadRuleAt } from "./rules/packs/requirements";
+export { SUBMITTAL_MISSING_RULE } from "./rules/packs/submittals";
 export {
   RULESET_PACKS,
   effectiveRuleParams,
@@ -29,6 +30,7 @@ export {
   resolveRuleConfig,
   resolveRuleParams,
   citesCodeClause,
+  raiseSeverity,
   ruleOverrideProblems,
   severityLowered,
   ruleParamDefaults,
@@ -77,6 +79,16 @@ export { compareSharedSiteClashes } from "./shared-site-clashes";
 export { MERGE_CHECKS_VERSION, MERGE_CHECK_KINDS, ProposalCheckReuse, SHEET_PROOF_SEVERITY, changedSheets, keptProposalChecks, mergeProposalChecks, mergeProposalChecksAsync, mergeProposalChecksSchema, proposalChecksNeverRan, unfinishedProposalChecks, mergeCheckScopeWords, mergeCheckRemovalWords, onlyMergeRemovals, type MergeCheckScope, type MergeCheckCounts, type MergeCheckFinding, type MergeCheckKind, type MergeCheckSummary, type MergeProposalCheckOptions, type MergeProposalChecks, type ProposalCheckInput, type ProposalCheckRunner } from "./proposal-checks";
 export { RULESETS, type Ruleset } from "./rulesets";
 export { DUPLICATE_PIPE_RULE, NEARBY_FAMILY_RULE } from "./rules/packs/duplicate-proximity";
+export {
+  evaluateWallSlabContact,
+  type EvaluateWallSlabContactOptions,
+  type WallSlabContactItem,
+  type WallSlabContactReport,
+  type WallSlabContactRequirement,
+  type WallSlabContactSummary,
+  type WallSlabContactUnsupportedSpan,
+  type WallSlabContactWitness,
+} from "./rules/packs/wall-floor-junctions";
 export { UNSUPPORTED_RUN_RULE, DEFAULT_MAX_UNSUPPORTED_SPAN_MM } from "./rules/packs/unsupported-run";
 export { CEILING_NO_STRUCTURE_ABOVE_RULE, DEFAULT_MAX_STRUCTURE_REACH_MM } from "./rules/packs/ceiling-structure-above";
 export {
@@ -120,3 +132,38 @@ export {
   type CrossTradeFeasibilityReport,
   type FeasibilityImpact,
 } from "./feasibility";
+export {
+  RISK_BUCKETS,
+  RISK_SOURCES,
+  evaluateRiskReport,
+  openQuestionsOf,
+  riskSpatialSnapshotOf,
+  type RiskBucket,
+  type RiskBucketKind,
+  type RiskChangeInput,
+  type RiskChanges,
+  type RiskFindingInput,
+  type RiskLocatedBy,
+  type RiskReport,
+  type RiskReportOptions,
+  type RiskSource,
+  type RiskSpatialSnapshot,
+} from "./risk-report";
+export {
+  MAX_RISK_TREND_VERSIONS,
+  RISK_TREND_BUCKET_STATUSES,
+  RISK_TREND_DIRECTIONS,
+  evaluateRiskTrend,
+  trendDirectionOf,
+  type RiskTrendBucket,
+  type RiskTrendBucketStatus,
+  type RiskTrendDirection,
+  type RiskTrendLevel,
+  type RiskTrendMilestone,
+  type RiskTrendMilestoneInput,
+  type RiskTrendOptions,
+  type RiskTrendPoint,
+  type RiskTrendReport,
+  type RiskTrendUnlocated,
+  type RiskTrendUnlocatedPoint,
+} from "./risk-trend";

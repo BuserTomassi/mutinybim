@@ -144,6 +144,7 @@ const NON_PHYSICAL_KINDS = new Set<string>([
   "ifc_set",
   "mesh_file",
   "underlay_vectors",
+  "review_assignment",
   "part_type",
   "element_type",
   "level",
@@ -528,6 +529,23 @@ function collectReasonsIndex(
     );
   }
   return out;
+}
+
+/**
+ * Collects all linked recorded reasons (questions / field-verify records,
+ * divergences, active finding ledger decisions, and non-superseded
+ * determinations) referencing any ID in `elementIds`, stripping private notes
+ * fail-closed (#2261).
+ */
+export function recordedReasonsForElements(
+  model: (Pick<ModelState, "elements"> & { readonly settings?: ModelState["settings"] }) | ElementsMap,
+  elementIds: ReadonlySet<string> | readonly string[],
+): ReadonlyMap<string, readonly AsBuiltReason[]> {
+  const hasModel = "elements" in model && typeof model.elements === "object" && model.elements !== null && !("kind" in model);
+  const elements: ElementsMap = hasModel ? (model as Pick<ModelState, "elements">).elements : (model as ElementsMap);
+  const idSet = elementIds instanceof Set ? elementIds : new Set(elementIds);
+  if (idSet.size === 0) return new Map();
+  return collectReasonsIndex({}, elements, idSet);
 }
 
 /**

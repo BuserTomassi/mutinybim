@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CONTENT_DIGEST_RE, isRegistryIdShape, readAuthorRef, type AuthorRef } from "@permitzip/bim-kernel";
+import { CONTENT_DIGEST_RE, MAX_METRICS, MAX_METRICS_SERIES_MILESTONES, isRegistryIdShape, readAuthorRef, type AuthorRef } from "@permitzip/bim-kernel";
 import { KIND_IDS, UNIT_CODES, unitAllowed } from "@permitzip/bim-units";
 import { itemBase, semver, spdxExpression, text } from "../item-base";
 
@@ -69,6 +69,14 @@ const compareToBase = z.object({
   options: z.array(z.object({ id: variantId, saved: variantPin }).strict()).min(1).max(6),
   elementIds: z.array(text(200)).min(1).max(500),
   interfaces: z.array(z.object({ id: variantId, label: text(120), elementIds: z.array(text(200)).min(1).max(500) }).strict()).max(12).optional(),
+  /** Also read sanitized full-model snapshots for comparable options so `branches.compareToBaseMetrics` can evaluate energy, quantities, cost and embodied carbon (#2353 / #2262). */
+  metrics: z.boolean().optional(),
+}).strict();
+const savedVersionGuard = z.object({
+  /** Target saved version on this option branch: version id, exact unique name, or revision number. */
+  version: z.union([text(200), z.number().int().min(0).safe()]),
+  /** Optional earlier saved version on this branch to bound the intervening-editor check; defaults to the immediately preceding saved version or branch base. */
+  previousVersion: z.union([text(200), z.number().int().min(0).safe()]).optional(),
 }).strict();
 
 /**
@@ -127,6 +135,12 @@ export const scriptReadsSchema = z
      * each branch as the caller; the authenticated host supplies the model family.
      */
     compareToBase: compareToBase.optional(),
+    /**
+     * Intervening-editor guard for saved option review sheets (`branches.savedVersionGuard`, #2353 / #3485):
+     * verifies the option branch is at the declared saved version and that no other actor committed edits
+     * between the previous saved version (or branch fork base) and this save. Fail-closed on incomplete history.
+     */
+    savedVersionGuard: savedVersionGuard.optional(),
     /** Vertical mesh samples at explicit world XY points in mm. The host samples before the script runs. */
     linkedPoints: z.array(z.object({ xMm: z.number().finite(), yMm: z.number().finite() }).strict()).min(1).max(32).optional(),
     /**
@@ -175,6 +189,53 @@ export const scriptReadsSchema = z
     stageAt: z.object({
       ids: z.array(text(200)).min(1).max(1000),
       at: z.array(z.union([text(100), z.number().int().min(0)])).min(1).max(10),
+    }).strict().optional(),
+    /**
+     * A performance metrics milestone series across saved versions of this model (`documents.metricsSeries`, #2298):
+     * the agreed metric set and an ordered list of milestones (each a saved version id or exact name from the
+     * Versions panel, a revision number, or `{ label, at }`). The host resolves each saved version from the
+     * model's history (`version_list`, `changed_between`, `state_at`) and evaluates the series before the
+     * script runs. Never restores a version.
+     */
+    metricsSeries: z.object({
+      set: z.object({
+        id: z.string().min(1).max(64),
+        label: z.string().max(120).optional(),
+        metrics: z.array(z.object({
+          id: z.string().min(1).max(64),
+          read: z.enum(["quantity.total", "elements.count", "questions.count", "analysis.value"]),
+          label: z.string().max(120).optional(),
+          kinds: z.array(z.string().min(1).max(80)).min(1).max(20).readonly().optional(),
+          measure: z.string().min(1).max(80).optional(),
+          statuses: z.array(z.enum(["open", "answered", "assumed", "withdrawn", "declined", "not_in_scope"])).min(1).max(6).readonly().optional(),
+          subject: z.string().min(1).max(200).optional(),
+          analysis: z.string().min(1).max(120).optional(),
+          quantity: z.string().min(1).max(60).optional(),
+          key: z.string().min(1).max(80).optional(),
+          mode: z.string().min(1).max(40).optional(),
+        }).strict()).min(1).max(MAX_METRICS).readonly(),
+      }).strict(),
+      milestones: z.array(z.union([
+        text(100),
+        z.number().int().min(0),
+        z.object({ label: text(120), at: z.union([text(100), z.number().int().min(0)]) }).strict(),
+      ])).min(1).max(MAX_METRICS_SERIES_MILESTONES).readonly(),
+    }).strict().optional(),
+    /**
+     * Risk report trend across saved versions of this model (`checks.riskTrend`, #2282):
+     * ordered list of saved version ids or exact names from the Versions panel (2 to 10, earlier first),
+     * plus optional `sources`, `bucket`, `levels`, `rooms`, `units` and `maxBuckets`. The host evaluates
+     * each saved snapshot with the same `evaluateRiskReport` engine before the script runs; it never
+     * restores a version or edits the model.
+     */
+    riskTrend: z.object({
+      versions: z.array(text(100)).min(2).max(10),
+      sources: z.array(z.enum(["clashes", "questions:open", "ruleset:default", "ruleset:coordination", "ruleset:documents", "ruleset:issue", "ruleset:constructability"])).min(1).max(7).optional(),
+      bucket: z.enum(["room", "level"]).optional(),
+      levels: z.array(text(120)).min(1).max(50).optional(),
+      rooms: z.array(text(200)).min(1).max(200).optional(),
+      units: z.enum(["imperial", "metric"]).optional(),
+      maxBuckets: z.number().int().min(1).max(200).optional(),
     }).strict().optional(),
     /**
      * Draft from the shared view only: the host leaves every private note out

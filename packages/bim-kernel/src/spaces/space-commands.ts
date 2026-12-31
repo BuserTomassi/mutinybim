@@ -36,7 +36,7 @@ import { tableOccupants } from "./space-density";
 import { ALLOCATION_POLICY_LABELS } from "../requirements/policy";
 import { DEDICATED_SPACE_RULE, derivedZoneRule, resolveDerivedZone } from "./derived-zones";
 import { activePackSet } from "../packs/scope";
-import { ZONE_PURPOSE_POINT, type DrawingUnderlay, type OccupantsBasis, type ReferenceMeasurement, type Space, type SpaceBounds, type SpaceSeparator, type SpaceOrigin, type UnderlayCalibration, type UnderlayPlacement, type UnderlayVectorData, type Zone, type ZoneBounds, type ZonePurpose } from "./types";
+import { ZONE_PURPOSE_POINT, type DrawingUnderlay, type OccupantsBasis, type ReferenceDuplicateDecision, type ReferenceMeasurement, type ReferenceMeasurementRef, type Space, type SpaceBounds, type SpaceSeparator, type SpaceOrigin, type UnderlayCalibration, type UnderlayPlacement, type UnderlayVectorData, type Zone, type ZoneBounds, type ZonePurpose } from "./types";
 import "./boundaries/follow";
 import "./boundaries/open-findings";
 import { roomAt } from "./boundaries/room-at";
@@ -54,7 +54,16 @@ import { plannedForSpaces, plannedRoomGone, withPlannedSpace } from "../placemen
 import { isSpacesZone, KNOWN_ZONE_PURPOSES, withZoneSpaceIds, zoneBoundsOf, zoneBoundsWritable, zonePurposeWords, zoneSpaceIds, ZONE_BOUNDS_NOT_YET } from "./zone-bounds";
 import { calibrateReferenceRegionAxes, referenceRegionFor, referenceRegionScaleText, REFERENCE_REGION_MAX, REFERENCE_REGIONS_FEATURE, REFERENCE_STRETCHED_SCALE_FEATURE } from "./reference-measurement";
 import { measureReferenceArea, measureReferencePoints, referenceMeasurementStatus, REFERENCE_AREA_MAX_RINGS, REFERENCE_MEASUREMENT_MAX_POINTS, REFERENCE_MEASUREMENT_MAX_ROWS, REFERENCE_MEASUREMENTS_FEATURE, REFERENCE_AREA_DEDUCTIONS_FEATURE, REFERENCE_SOURCE_DIGEST } from "./reference-measurement";
+import {
+  canonicalReferencePair,
+  compareReferenceRefs,
+  detectReferenceMeasurementDuplicates,
+  REFERENCE_DUPLICATES_FEATURE,
+  REFERENCE_DUPLICATE_MAX_DECISIONS,
+  sameReferenceMeasurementRef,
+} from "./reference-duplicates";
 import { UNDERLAY_MAX_LAYERS, UNDERLAY_MAX_SEGMENTS, UNDERLAY_MAX_TEXTS, UNDERLAYS_CAD_3D_FEATURE } from "./underlay-plane";
+import { drawingKeySupersedesConflict, isValidIsoDate, supersedesLinkProblem, UNDERLAYS_REVISION_METADATA_FEATURE } from "./underlay-revisions";
 import { resolveUnderlayVectors, underlayHasVectorSource, underlayVectorsRecord, underlayVectorsRecordData, UNDERLAYS_VECTOR_RECORDS_FEATURE } from "./underlay-vectors";
 import { ELEMENT_ID_MAX_LENGTH } from "../ids";
 
@@ -73,6 +82,7 @@ const text = (max: number) => z.string().trim().max(max);
 const mm = z.number().finite().min(0).max(1_000_000);
 const signedMm = z.number().finite().min(-1_000_000).max(1_000_000);
 const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const isoDate = z.string().trim().refine(isValidIsoDate, "Use a valid ISO calendar date (YYYY-MM-DD)");
 
 const underlayPlacementSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("level"), levelId: id, elevationOffsetMm: signedMm.optional() }).strict(),
@@ -309,6 +319,10 @@ export const spaceCommandSchemas = [
           name: text(200).min(1),
           sourceDigest: sourceDigest.optional(),
           sourceFileDigest: sourceDigest.optional(),
+          drawingKey: text(80).min(1).optional(),
+          revision: text(40).min(1).optional(),
+          revisionDate: isoDate.optional(),
+          supersedes: id.optional(),
         })
         .strict(),
       opacityPct: z.number().finite().min(0).max(100).optional(),
@@ -348,6 +362,10 @@ export const spaceCommandSchemas = [
         name: text(200).min(1),
         sourceFileDigest: sourceDigest,
         page: z.number().int().min(1).max(10_000).optional(),
+        drawingKey: text(80).min(1).optional(),
+        revision: text(40).min(1).optional(),
+        revisionDate: isoDate.optional(),
+        supersedes: id.optional(),
       }).strict().optional(),
       underlayId: id,
       opacityPct: z.number().finite().min(0).max(100).optional(),
@@ -363,6 +381,14 @@ export const spaceCommandSchemas = [
       colorMode: z.enum(["preserve", "halftone", "monochrome"]).optional(),
       hiddenLayers: z.array(text(120).min(1)).max(UNDERLAY_MAX_LAYERS).optional(),
       vectors: underlayVectorDataSchema.optional(),
+      /** Drawing series key, or `null` to clear. */
+      drawingKey: text(80).min(1).nullable().optional(),
+      /** Revision label, or `null` to clear. */
+      revision: text(40).min(1).nullable().optional(),
+      /** ISO calendar date (`YYYY-MM-DD`), or `null` to clear. */
+      revisionDate: isoDate.nullable().optional(),
+      /** Prior underlay id superseded by this drawing, or `null` to clear. */
+      supersedes: id.nullable().optional(),
     })
     .strict(),
   z.object({ type: z.literal("delete_underlays"), underlayIds: z.array(id).min(1).max(100) }).strict(),
@@ -401,6 +427,19 @@ export const spaceCommandSchemas = [
     type: z.literal("review_reference_measurement"), underlayId: id, measurementId: id,
     review: z.enum(["accepted", "omitted", "pending"]),
     observedDigest: sourceDigest.optional(), note: text(400).min(1),
+  }).strict(),
+  z.object({
+    /** Record or reopen a human decision for two overlapping reference measurements across different registered sheets. */
+    type: z.literal("decide_reference_duplicate"),
+    first: z.object({ underlayId: id, measurementId: id }).strict(),
+    second: z.object({ underlayId: id, measurementId: id }).strict(),
+    decision: z.enum(["count_primary", "exclude_duplicate", "keep_both", "reopen"]),
+    primary: z.object({ underlayId: id, measurementId: id }).strict().optional(),
+    excluded: z.object({ underlayId: id, measurementId: id }).strict().optional(),
+    reason: text(400).min(1),
+    decidedBy: text(120).min(1).optional(),
+    citation: text(200).min(1).optional(),
+    expectedBasisDigest: sourceDigest.optional(),
   }).strict(),
   z
     .object({
@@ -1224,6 +1263,12 @@ function requireCad3dPlacement(): void {
   }
 }
 
+function requireRevisionMetadata(): void {
+  if (!peerReadsServiceFeature(UNDERLAYS_REVISION_METADATA_FEATURE)) {
+    refuse("invalid_value", "This model server does not store linked drawing revision metadata yet. Update the server and reload.");
+  }
+}
+
 const VECTOR_RECORDS_UNREAD =
   "This linked drawing stores its linework in a separate vector record. Update the model server and all open pages before editing it.";
 
@@ -1312,9 +1357,36 @@ function placeUnderlay(model: ModelState, command: Extract<SpaceDesignCommand, {
   const uid = asElementId(command.underlayId);
   if (e.reader.find(uid)) refuse("already_exists", `${command.underlayId} already exists; choose a new id for the underlay`, [uid]);
   const levelId = requireLevel(e, command.levelId);
-  const { page, ...source } = command.source;
+  const { page, drawingKey: rawDrawingKey, revision, revisionDate, supersedes: rawSupersedes, ...source } = command.source;
   if (source.format === "pdf" && page === undefined) refuse("invalid_value", "Say which page of the PDF to place");
   if (source.sourceDigest !== undefined) requireReferenceMeasurements();
+  const hasRevisionMetadata =
+    rawDrawingKey !== undefined ||
+    revision !== undefined ||
+    revisionDate !== undefined ||
+    rawSupersedes !== undefined;
+  if (hasRevisionMetadata) requireRevisionMetadata();
+  if (revisionDate !== undefined && !isValidIsoDate(revisionDate)) {
+    refuse("invalid_value", `Invalid revisionDate "${revisionDate}". Use a valid ISO calendar date (YYYY-MM-DD).`, [uid]);
+  }
+  let drawingKey = rawDrawingKey?.trim() || undefined;
+  if (rawDrawingKey !== undefined && !drawingKey) {
+    refuse("invalid_value", "drawingKey cannot be empty.", [uid]);
+  }
+  const cleanRevision = revision?.trim() || undefined;
+  if (revision !== undefined && !cleanRevision) {
+    refuse("invalid_value", "revision cannot be empty.", [uid]);
+  }
+  let supersedes: ElementId | undefined;
+  if (rawSupersedes !== undefined) {
+    supersedes = asElementId(rawSupersedes);
+    const prior = e.reader.find(supersedes);
+    const problem = supersedesLinkProblem(e.working, uid, supersedes, drawingKey);
+    if (problem) refuse(problem.code, problem.message, [uid, supersedes]);
+    if (drawingKey === undefined && prior?.kind === "drawing_underlay" && prior.source.drawingKey !== undefined) {
+      drawingKey = prior.source.drawingKey;
+    }
+  }
   const usesCad3d =
     command.placement !== undefined ||
     command.viewOnlyId !== undefined ||
@@ -1337,7 +1409,14 @@ function placeUnderlay(model: ModelState, command: Extract<SpaceDesignCommand, {
     authoredRev: {},
     partition: GLOBAL_PARTITION,
     levelId,
-    source: { ...source, ...(page !== undefined ? { page } : {}) },
+    source: {
+      ...source,
+      ...(page !== undefined ? { page } : {}),
+      ...(drawingKey !== undefined ? { drawingKey } : {}),
+      ...(cleanRevision !== undefined ? { revision: cleanRevision } : {}),
+      ...(revisionDate !== undefined ? { revisionDate } : {}),
+      ...(supersedes !== undefined ? { supersedes } : {}),
+    },
     ...(command.opacityPct !== undefined ? { opacityPct: command.opacityPct } : {}),
     ...(placement !== undefined ? { placement } : {}),
     ...(viewOnlyId !== undefined ? { viewOnlyId } : {}),
@@ -1451,6 +1530,51 @@ function editUnderlay(model: ModelState, command: Extract<SpaceDesignCommand, { 
     command.vectors !== undefined;
   if (usesCad3d) requireCad3dPlacement();
   const replacement = command.replacement;
+  const touchesRevisionMetadata =
+    command.drawingKey !== undefined ||
+    command.revision !== undefined ||
+    command.revisionDate !== undefined ||
+    command.supersedes !== undefined ||
+    replacement?.drawingKey !== undefined ||
+    replacement?.revision !== undefined ||
+    replacement?.revisionDate !== undefined ||
+    replacement?.supersedes !== undefined;
+  if (touchesRevisionMetadata) requireRevisionMetadata();
+  const rawNextDrawingKey = command.drawingKey === null ? undefined : (command.drawingKey ?? replacement?.drawingKey ?? u.source.drawingKey);
+  if ((command.drawingKey !== undefined && command.drawingKey !== null && !command.drawingKey.trim()) || (replacement?.drawingKey !== undefined && !replacement.drawingKey.trim())) {
+    refuse("invalid_value", "drawingKey cannot be empty.", [u.id]);
+  }
+  let nextDrawingKey = rawNextDrawingKey?.trim() || undefined;
+  if ((command.revision !== undefined && command.revision !== null && !command.revision.trim()) || (replacement?.revision !== undefined && !replacement.revision.trim())) {
+    refuse("invalid_value", "revision cannot be empty.", [u.id]);
+  }
+  const nextRevision = (command.revision === null ? undefined : (command.revision ?? replacement?.revision ?? u.source.revision))?.trim() || undefined;
+  const nextRevisionDate = command.revisionDate === null ? undefined : (command.revisionDate ?? replacement?.revisionDate ?? u.source.revisionDate);
+  if (nextRevisionDate !== undefined && (command.revisionDate !== undefined || replacement?.revisionDate !== undefined) && !isValidIsoDate(nextRevisionDate)) {
+    refuse("invalid_value", `Invalid revisionDate "${nextRevisionDate}". Use a valid ISO calendar date (YYYY-MM-DD).`, [u.id]);
+  }
+  const nextSupersedes =
+    command.supersedes === null
+      ? undefined
+      : command.supersedes !== undefined
+        ? asElementId(command.supersedes)
+        : replacement?.supersedes !== undefined
+          ? asElementId(replacement.supersedes)
+          : u.source.supersedes;
+  const supersedesChanged = command.supersedes !== undefined || replacement?.supersedes !== undefined;
+  const drawingKeyChanged = command.drawingKey !== undefined || replacement?.drawingKey !== undefined;
+  if (nextSupersedes !== undefined && (supersedesChanged || drawingKeyChanged)) {
+    const prior = e.reader.find(nextSupersedes);
+    const problem = supersedesLinkProblem(e.working, u.id, nextSupersedes, nextDrawingKey);
+    if (problem) refuse(problem.code, problem.message, [u.id, nextSupersedes]);
+    if (supersedesChanged && nextDrawingKey === undefined && command.drawingKey !== null && prior?.kind === "drawing_underlay" && prior.source.drawingKey !== undefined) {
+      nextDrawingKey = prior.source.drawingKey;
+    }
+  }
+  if (nextDrawingKey !== undefined && drawingKeyChanged) {
+    const conflict = drawingKeySupersedesConflict(e.working, u.id, nextDrawingKey, nextSupersedes);
+    if (conflict) refuse("invalid_value", conflict, [u.id]);
+  }
   const prevResolved = command.vectors ? resolveUnderlayVectors(e.working, u) : undefined;
   if (replacement) {
     const previous = u.source;
@@ -1485,12 +1609,32 @@ function editUnderlay(model: ModelState, command: Extract<SpaceDesignCommand, { 
         : prevInlineVectors !== undefined
           ? { vectors: prevInlineVectors }
           : {};
+  const { drawingKey: _dk, revision: _rev, revisionDate: _rd, supersedes: _sup, ...baseSource } = u.source;
+  const nextSource = replacement
+    ? {
+        name: replacement.name,
+        provider: replacement.provider,
+        ref: replacement.ref,
+        format: replacement.format,
+        sourceFileDigest: replacement.sourceFileDigest,
+        ...(replacement.page ? { page: replacement.page } : {}),
+        ...(nextDrawingKey !== undefined ? { drawingKey: nextDrawingKey } : {}),
+        ...(nextRevision !== undefined ? { revision: nextRevision } : {}),
+        ...(nextRevisionDate !== undefined ? { revisionDate: nextRevisionDate } : {}),
+        ...(nextSupersedes !== undefined ? { supersedes: nextSupersedes } : {}),
+      }
+    : touchesRevisionMetadata
+      ? {
+          ...baseSource,
+          ...(nextDrawingKey !== undefined ? { drawingKey: nextDrawingKey } : {}),
+          ...(nextRevision !== undefined ? { revision: nextRevision } : {}),
+          ...(nextRevisionDate !== undefined ? { revisionDate: nextRevisionDate } : {}),
+          ...(nextSupersedes !== undefined ? { supersedes: nextSupersedes } : {}),
+        }
+      : undefined;
   const candidate: DrawingUnderlay = {
     ...rest,
-    ...(replacement ? { source: {
-      name: replacement.name, provider: replacement.provider, ref: replacement.ref, format: replacement.format,
-      sourceFileDigest: replacement.sourceFileDigest, ...(replacement.page ? { page: replacement.page } : {}),
-    } } : {}),
+    ...(nextSource ? { source: nextSource } : {}),
     ...(command.opacityPct !== undefined ? { opacityPct: command.opacityPct } : {}),
     ...(command.locked !== undefined ? { locked: command.locked } : {}),
     ...(command.hidden !== undefined ? { hidden: command.hidden } : {}),
@@ -1523,6 +1667,7 @@ function editUnderlay(model: ModelState, command: Extract<SpaceDesignCommand, { 
     command.viewOnlyId !== undefined ? (command.viewOnlyId === null ? "shown in all views" : "bound to view") : null,
     replacement ? `reloaded from ${replacement.name}` : command.vectors !== undefined ? "geometry updated" : null,
     command.modelAt !== undefined || command.rotationDeg !== undefined ? "moved" : null,
+    touchesRevisionMetadata ? "revision metadata updated" : null,
   ].filter((w): w is string => w !== null);
   e.summary.push(`${u.source.name}: ${what.join(", ")}`);
   return done(e);
@@ -1690,6 +1835,142 @@ function reviewReferenceMeasurement(model: ModelState, c: Extract<SpaceDesignCom
   return done(e);
 }
 
+function decideReferenceDuplicate(model: ModelState, c: Extract<SpaceDesignCommand, { type: "decide_reference_duplicate" }>): ExecuteResult {
+  requireReferenceMeasurements();
+  if (!peerReadsServiceFeature(REFERENCE_DUPLICATES_FEATURE)) {
+    refuse("invalid_value", "This model server does not store cross-sheet duplicate decisions yet.");
+  }
+  const e = begin(model);
+  const rawFirst: ReferenceMeasurementRef = { underlayId: asElementId(c.first.underlayId), measurementId: c.first.measurementId };
+  const rawSecond: ReferenceMeasurementRef = { underlayId: asElementId(c.second.underlayId), measurementId: c.second.measurementId };
+  if (rawFirst.underlayId === rawSecond.underlayId) {
+    refuse("invalid_value", "Choose two measurements from different registered sheets.", [rawFirst.underlayId]);
+  }
+  const [a, b] = canonicalReferencePair(rawFirst, rawSecond);
+  const uA = current(e, a.underlayId, "drawing_underlay", "underlay");
+  const uB = current(e, b.underlayId, "drawing_underlay", "underlay");
+  requireVectorRecordsReadable(uA);
+  requireVectorRecordsReadable(uB);
+  const existingList = uA.referenceDuplicateDecisions ?? [];
+  const matchesPair = (d: ReferenceDuplicateDecision) =>
+    (sameReferenceMeasurementRef(d.a, a) && sameReferenceMeasurementRef(d.b, b)) ||
+    (sameReferenceMeasurementRef(d.a, b) && sameReferenceMeasurementRef(d.b, a));
+
+  if (c.decision === "reopen") {
+    if (c.primary !== undefined || c.excluded !== undefined) {
+      refuse("invalid_value", "Do not pass primary or excluded when reopening a duplicate decision.", [uA.id, uB.id]);
+    }
+    if (!existingList.some(matchesPair)) {
+      refuse("element_not_found", "There is no saved duplicate decision for this pair to reopen.", [uA.id, uB.id]);
+    }
+    const remaining = existingList.filter((d) => !matchesPair(d));
+    const { referenceDuplicateDecisions: _dropped, ...baseA } = uA;
+    put(e, remaining.length > 0 ? { ...baseA, referenceDuplicateDecisions: remaining } : baseA);
+    e.summary.push(`Reopened duplicate review for ${a.measurementId} and ${b.measurementId}. Model quantities didn't change`);
+    return done(e);
+  }
+
+  const rowA = uA.referenceMeasurements?.find((r) => r.id === a.measurementId);
+  if (!rowA) refuse("element_not_found", `Reference measurement "${a.measurementId}" is not on underlay "${uA.id}".`, [uA.id]);
+  const rowB = uB.referenceMeasurements?.find((r) => r.id === b.measurementId);
+  if (!rowB) refuse("element_not_found", `Reference measurement "${b.measurementId}" is not on underlay "${uB.id}".`, [uB.id]);
+
+  const toCanonicalSide = (ref: { readonly underlayId: string; readonly measurementId: string }): ReferenceMeasurementRef | null => {
+    const typed: ReferenceMeasurementRef = { underlayId: asElementId(ref.underlayId), measurementId: ref.measurementId };
+    if (sameReferenceMeasurementRef(typed, a)) return a;
+    if (sameReferenceMeasurementRef(typed, b)) return b;
+    return null;
+  };
+
+  let primary: ReferenceMeasurementRef | undefined;
+  let excluded: ReferenceMeasurementRef | undefined;
+  if (c.decision === "count_primary") {
+    if (!c.primary) refuse("invalid_value", 'Specify "primary" when decision is "count_primary".', [uA.id, uB.id]);
+    const p = toCanonicalSide(c.primary);
+    if (!p) refuse("invalid_value", '"primary" must be one of the two measurements in the pair.', [uA.id, uB.id]);
+    const other = sameReferenceMeasurementRef(p, a) ? b : a;
+    if (c.excluded) {
+      const ex = toCanonicalSide(c.excluded);
+      if (!ex || !sameReferenceMeasurementRef(ex, other)) {
+        refuse("invalid_value", '"excluded" must be the other measurement in the pair.', [uA.id, uB.id]);
+      }
+    }
+    primary = p;
+    excluded = other;
+  } else if (c.decision === "exclude_duplicate") {
+    if (!c.excluded) refuse("invalid_value", 'Specify "excluded" when decision is "exclude_duplicate".', [uA.id, uB.id]);
+    const ex = toCanonicalSide(c.excluded);
+    if (!ex) refuse("invalid_value", '"excluded" must be one of the two measurements in the pair.', [uA.id, uB.id]);
+    const other = sameReferenceMeasurementRef(ex, a) ? b : a;
+    if (c.primary) {
+      const p = toCanonicalSide(c.primary);
+      if (!p || !sameReferenceMeasurementRef(p, other)) {
+        refuse("invalid_value", '"primary" must be the other measurement in the pair.', [uA.id, uB.id]);
+      }
+    }
+    excluded = ex;
+    primary = other;
+  } else {
+    if (c.primary !== undefined || c.excluded !== undefined) {
+      refuse("invalid_value", 'Do not pass "primary" or "excluded" when decision is "keep_both".', [uA.id, uB.id]);
+    }
+  }
+
+  const report = detectReferenceMeasurementDuplicates(model.elements);
+  const pair = report.pairs.find(
+    (p) =>
+      p.first.underlayId === a.underlayId &&
+      p.first.measurementId === a.measurementId &&
+      p.second.underlayId === b.underlayId &&
+      p.second.measurementId === b.measurementId,
+  );
+  if (!pair) {
+    refuse(
+      "invalid_value",
+      "These two measurements do not currently overlap on registered coplanar sheets. Check that both sheets are calibrated on the same plane and neither measurement is stale, omitted, or inside an inset scale region.",
+      [uA.id, uB.id],
+    );
+  }
+  if (c.expectedBasisDigest !== undefined && c.expectedBasisDigest !== pair.basisDigest) {
+    refuse(
+      "invalid_value",
+      "The sheets' registration or measurement geometry changed since this overlap was reviewed. Refresh and decide on the current overlap.",
+      [uA.id, uB.id],
+    );
+  }
+
+  const nextDecision: ReferenceDuplicateDecision = {
+    a,
+    b,
+    decision: c.decision,
+    ...(primary ? { primary } : {}),
+    ...(excluded ? { excluded } : {}),
+    reason: c.reason,
+    ...(c.decidedBy ? { decidedBy: c.decidedBy } : {}),
+    ...(c.citation ? { citation: c.citation } : {}),
+    basisDigest: pair.basisDigest,
+  };
+  const prior = existingList.find(matchesPair);
+  if (prior && canonicalJson(prior) === canonicalJson(nextDecision)) {
+    refuse("invalid_value", "The duplicate decision hasn't changed", [uA.id, uB.id]);
+  }
+  if (!prior && existingList.length >= REFERENCE_DUPLICATE_MAX_DECISIONS) {
+    refuse("invalid_value", `This sheet already has the maximum of ${REFERENCE_DUPLICATE_MAX_DECISIONS} duplicate decisions.`, [uA.id]);
+  }
+  const updatedList = [...existingList.filter((d) => !matchesPair(d)), nextDecision].sort(
+    (x, y) => compareReferenceRefs(x.a, y.a) || compareReferenceRefs(x.b, y.b),
+  );
+  put(e, { ...uA, referenceDuplicateDecisions: updatedList });
+  if (c.decision === "keep_both") {
+    e.summary.push(`Kept both "${rowA.label}" and "${rowB.label}" as distinct measurements. Model quantities didn't change`);
+  } else {
+    const primaryLabel = sameReferenceMeasurementRef(primary, a) ? rowA.label : rowB.label;
+    const excludedLabel = sameReferenceMeasurementRef(excluded, a) ? rowA.label : rowB.label;
+    e.summary.push(`Kept "${primaryLabel}" and excluded duplicate "${excludedLabel}". Model quantities didn't change`);
+  }
+  return done(e);
+}
+
 // ---------------------------------------------------------------- ceilings from a stated height
 
 /** The id a ceiling made from a space's stated height gets (the space's nth outline after the first adds `:n`). */
@@ -1778,6 +2059,8 @@ export function executeSpaceDesignCommand(model: ModelState, command: SpaceDesig
         return recordReferenceMeasurement(model, command);
       case "review_reference_measurement":
         return reviewReferenceMeasurement(model, command);
+      case "decide_reference_duplicate":
+        return decideReferenceDuplicate(model, command);
       case "calibrate_reference_region":
         return calibrateReferenceRegion(model, command);
       case "make_ceiling_from_space_height":

@@ -46,6 +46,7 @@ import { catalogCommandSchemas, executeCatalogCommand, isCatalogCommand } from "
 import { executeServiceBatchCommand, isServiceBatchCommand, serviceBatchCommandSchemas } from "./connections/batch";
 import { executeProposeCommand, isProposeCommand, proposeCommandSchemas } from "./propose/commands";
 import { architectureCommandSchemas, executeArchitectureCommand, isArchitectureCommand } from "./commands/architecture";
+import { executeRoomCommand, isRoomCommand, roomCommandSchemas } from "./commands/rooms";
 import { elementCommandSchemas, executeElementCommand, isElementCommand } from "./elements/commands";
 import { executeSystemGraphicsCommand } from "./routing/set-system-graphics";
 import { isSystemGraphicsCommand, systemGraphicsCommandSchemas } from "./routing/system-graphics";
@@ -73,6 +74,7 @@ import { executeMountingPlaneCommand, isMountingPlaneCommand, mountingPlaneComma
 import { executeFlexCommand, flexCommandSchemas, isFlexCommand } from "./routing/flex";
 import { connectIntoCommandSchemas, executeConnectIntoCommand, isConnectIntoCommand, registerConnectIntoExecutor } from "./routing/connect-into";
 import { executeSheetSetCommand, isSheetSetCommand, sheetSetCommandSchemas } from "./commands/sheet-sets";
+import { executeReviewAssignmentCommand, isReviewAssignmentCommand, reviewAssignmentCommandSchemas } from "./drawing/review-assignment-records";
 import { documentStepCommandSchemas, executeDocumentStepCommand, isDocumentStepCommand } from "./commands/document-steps";
 import { landMergePart } from "./branches/merge";
 import { IMPORT_SERVER_ONLY_REFUSAL, landImportChunk } from "./import/apply";
@@ -145,6 +147,7 @@ const editStepOptions = strictCommands([
   ...catalogCommandSchemas,
   ...proposeCommandSchemas,
   ...architectureCommandSchemas,
+  ...roomCommandSchemas,
   ...elementCommandSchemas,
   ...systemGraphicsCommandSchemas,
   ...loadPointCommandSchemas,
@@ -166,6 +169,7 @@ const editStepOptions = strictCommands([
   ...flexCommandSchemas,
   ...connectIntoCommandSchemas,
   ...sheetSetCommandSchemas,
+  ...reviewAssignmentCommandSchemas,
   ...documentStepCommandSchemas,
 ]);
 
@@ -587,7 +591,7 @@ function executeEditBatch(model: ModelState, command: EditBatchCommand, context:
 }
 
 function isPartCommand(command: Command): command is PartCommand {
-  if (isEditBatchCommand(command) || isBatchCommand(command) || isViewCommand(command) || isRoutingCommand(command) || isConnectCommand(command) || isTrimAlignCommand(command) || isPipeSizeCommand(command) || isFittingCommand(command) || isStretchCommand(command) || isOrganizationCommand(command) || isSiteCommand(command) || isPartModelCommand(command) || isLevelCommand(command) || isServiceLinkCommand(command) || isCatalogCommand(command) || isServiceBatchCommand(command) || isMountingPlaneCommand(command) || isFlexCommand(command) || isConnectIntoCommand(command) || isSheetSetCommand(command) || isDocumentStepCommand(command) || isSpatialCommand(command) || isSpaceCommand(command) || isBlockCommand(command) || isQuestionCommand(command) || isSubmittalCommand(command) || isGraphCommand(command) || isLifecycleCommand(command) || command.type === "record_finding_disposition" || command.type === "save_analysis_result" || isCeilingCommand(command) || isCopyToLevelsCommand(command) || isClassificationCommand(command) || isConstructionCommand(command) || isLoadPointCommand(command) || isSystemGraphicsCommand(command) || isProposeCommand(command) || !KERNEL_TYPES.has(command.type) || isArchitectureCommand(command) || isElementCommand(command)) return false;
+  if (isEditBatchCommand(command) || isBatchCommand(command) || isViewCommand(command) || isRoutingCommand(command) || isConnectCommand(command) || isTrimAlignCommand(command) || isPipeSizeCommand(command) || isFittingCommand(command) || isStretchCommand(command) || isOrganizationCommand(command) || isSiteCommand(command) || isPartModelCommand(command) || isLevelCommand(command) || isServiceLinkCommand(command) || isCatalogCommand(command) || isServiceBatchCommand(command) || isMountingPlaneCommand(command) || isFlexCommand(command) || isConnectIntoCommand(command) || isSheetSetCommand(command) || isReviewAssignmentCommand(command) || isDocumentStepCommand(command) || isSpatialCommand(command) || isSpaceCommand(command) || isBlockCommand(command) || isQuestionCommand(command) || isSubmittalCommand(command) || isGraphCommand(command) || isLifecycleCommand(command) || command.type === "record_finding_disposition" || command.type === "save_analysis_result" || isCeilingCommand(command) || isCopyToLevelsCommand(command) || isClassificationCommand(command) || isConstructionCommand(command) || isLoadPointCommand(command) || isSystemGraphicsCommand(command) || isProposeCommand(command) || !KERNEL_TYPES.has(command.type) || isArchitectureCommand(command) || isRoomCommand(command) || isElementCommand(command)) return false;
   switch (command.type) {
     case "slide_branch":
     case "resize_run":
@@ -802,6 +806,7 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
   if (isServiceBatchCommand(command)) return executeServiceBatchCommand(model, command);
   if (isProposeCommand(command)) return executeProposeCommand(model, command);
   if (isArchitectureCommand(command)) return executeArchitectureCommand(model, command);
+  if (isRoomCommand(command)) return executeRoomCommand(model, command);
   if (isElementCommand(command)) return executeElementCommand(model, command, { actorId: context.actorId });
   if (isSystemGraphicsCommand(command)) return guard(() => executeSystemGraphicsCommand(model, command));
   if (isLoadPointCommand(command)) return executeLoadPointCommand(model, command);
@@ -823,6 +828,7 @@ function executeCommandInScope(model: ModelState, command: KernelCommand, contex
   if (isFlexCommand(command)) return guard(() => executeFlexCommand(model, command));
   if (isConnectIntoCommand(command)) return guard(() => executeConnectIntoCommand(model, command, executeCommand));
   if (isSheetSetCommand(command)) return executeSheetSetCommand(model, command);
+  if (isReviewAssignmentCommand(command)) return executeReviewAssignmentCommand(model, command);
   if (isDocumentStepCommand(command)) return executeDocumentStepCommand(model, command);
   if (isPartCommand(command)) return guard(() => executePartCommand(model, command, context));
   // A legacy command's case for an add-on's kind runs in the add-on that claims it.

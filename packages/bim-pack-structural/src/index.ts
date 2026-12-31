@@ -122,6 +122,58 @@ export { SHEAR_WALL_INPUTS_NOTE, SHEAR_WALL_SCOPE_NOTE, SHEAR_WALL_UNIT_SHEAR_CA
 export { SHEAR_WALL_UNIT_SHEAR_REFERENCES } from "./shear-wall-unit-shear-references";
 export { SHEAR_WALL_SOURCED_KEYS, SHEAR_WALL_UNIT_SHEAR_SHEET, SHEAR_WALL_UNIT_SHEAR_SHEET_ID, shearWallUnitShearInputsFromOptions, shearWallUnitShearSheetSpec } from "./shear-wall-unit-shear-sheet";
 export {
+  ASCE7_22_VERTICAL_EQ,
+  SEISMIC_VERTICAL_DISTRIBUTION_CALC,
+  SEISMIC_VERTICAL_DISTRIBUTION_CALC_ID,
+  SEISMIC_VERTICAL_DISTRIBUTION_CALC_VERSION,
+  SEISMIC_VERTICAL_DISTRIBUTION_EXAMPLE,
+  SEISMIC_VERTICAL_INPUTS_NOTE,
+  runSeismicVerticalDistribution,
+  seismicStoryLevelSchema,
+  seismicVerticalDistribution,
+  seismicVerticalDistributionInputSchema,
+  verticalDistributionExponent,
+  type DiaphragmForceGoverns,
+  type SeismicStoryResult,
+  type SeismicVerticalDistributionInput,
+  type SeismicVerticalDistributionResult,
+} from "./seismic-vertical";
+export { SEISMIC_VERTICAL_DISTRIBUTION_REFERENCES } from "./seismic-vertical-references";
+export {
+  SEISMIC_VERTICAL_DISTRIBUTION_SHEET,
+  SEISMIC_VERTICAL_DISTRIBUTION_SHEET_ID,
+  SEISMIC_VERTICAL_SOURCED_KEYS,
+  seismicVerticalDistributionInputsFromOptions,
+  seismicVerticalDistributionSheetOptions,
+  seismicVerticalDistributionSheetSpec,
+} from "./seismic-vertical-sheet";
+export {
+  ASCE7_22_DRIFT_EQ,
+  SEISMIC_DRIFT_CALC,
+  SEISMIC_DRIFT_CALC_ID,
+  SEISMIC_DRIFT_CALC_VERSION,
+  SEISMIC_DRIFT_EXAMPLE,
+  SEISMIC_DRIFT_INPUTS_NOTE,
+  runSeismicDrift,
+  seismicDrift,
+  seismicDriftInputSchema,
+  seismicDriftStorySchema,
+  type PDeltaStatus,
+  type SeismicDriftInput,
+  type SeismicDriftResult,
+  type SeismicDriftStoryInput,
+  type SeismicDriftStoryResult,
+} from "./seismic-drift";
+export { SEISMIC_DRIFT_REFERENCES } from "./seismic-drift-references";
+export {
+  SEISMIC_DRIFT_SHEET,
+  SEISMIC_DRIFT_SHEET_ID,
+  SEISMIC_DRIFT_SOURCED_KEYS,
+  seismicDriftInputsFromOptions,
+  seismicDriftSheetOptions,
+  seismicDriftSheetSpec,
+} from "./seismic-drift-sheet";
+export {
   GEO_BEARING_CAPACITY_CALC,
   GEO_BEARING_CAPACITY_CALC_ID,
   GEO_BEARING_CAPACITY_CALC_VERSION,
@@ -249,6 +301,35 @@ export { PAD_METHODS, ROD_TABLE, ROD_GRADES, rodStressArea, nutBearingArea, type
 export { wallFooting, runWallFooting, wallFootingInputSchema, WALL_FOOTING_CALC, WALL_FOOTING_CALC_ID, WALL_FOOTING_EXAMPLE, type WallFootingInput, type WallFootingResult } from "./wall-footing";
 export { SPREAD_FOOTING_SHEET, SPREAD_FOOTING_SHEET_ID, FOOTING_BLOCK_DEPENDENCY, spreadFootingSheetSpec } from "./footing-sheet";
 export { rcColumn, runRcColumn, rcColumnInputSchema, RC_COLUMN_CALC, RC_COLUMN_CALC_ID, RC_COLUMN_EXAMPLE, type RcColumnInput, type RcColumnResult, type InteractionPoint } from "./rc-column";
+export {
+  RC_BEAM_CALC,
+  RC_BEAM_CALC_ID,
+  RC_BEAM_CALC_VERSION,
+  RC_BEAM_EXAMPLE,
+  RC_BEAM_INPUTS_NOTE,
+  RC_BEAM_SCOPE_NOTE,
+  rcBeam,
+  rcBeamInputSchema,
+  runRcBeam,
+  type RcBeamAsMinStatus,
+  type RcBeamDuctilityClass,
+  type RcBeamInput,
+  type RcBeamOutputItem,
+  type RcBeamParsed,
+  type RcBeamResult,
+  type RcBeamSectionBehavior,
+  type RcBeamStatus,
+} from "./rc-beam";
+export { RC_BEAM_REFERENCES } from "./rc-beam-references";
+export {
+  RC_BEAM_NUMBER_KEYS,
+  RC_BEAM_SHEET,
+  RC_BEAM_SHEET_ID,
+  RC_BEAM_SOURCED_KEYS,
+  rcBeamInputsFromOptions,
+  rcBeamSheetOptions,
+  rcBeamSheetSpec,
+} from "./rc-beam-sheet";
 export {
   prestressedMember,
   prestressedMemberInputSchema,

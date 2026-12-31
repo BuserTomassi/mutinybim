@@ -2,11 +2,18 @@
 import { readRunInsulation, type RunInsulationSpec, type RunInsulationTakeoff } from "./kit-run-insulation";
 import {
   auditPricingIntegrity,
+  constructionCostSummary,
+  constructionAllowances,
+  bidPackageLedger,
+  bidPackageLedgerProblems,
   bidPackageProblems,
   bidPackageScope,
   bidPackageScopeProblems,
   bidPackageSplit,
+  type BidPackageAwardInput,
   type BidPackageDef,
+  type BidPackageLedger,
+  type BidPackageLedgerOptions,
   type BidPackageOptions,
   type BidPackageResult,
   type BidPackageScope,
@@ -134,6 +141,7 @@ import {
   developmentCashFlow,
   schematicProForma,
   type CashFlowInput,
+  type CashFlowLoanInput,
   type CashFlowReport,
   type CashFlowStageDateOverride,
   type CashFlowTimingInput,
@@ -150,15 +158,35 @@ import { finishAssembly as finishAssemblyRead, type FinishAssemblySpec } from ".
 
 export type { RoofEdge, RoofEdgeKind, RoofEdgeSet, RoofEdgeTakeoff, RoofEdgeUnclassifiedReason, RoofNotMeasuredReason } from "@permitzip/bim-pack-architecture";
 export type {
+  BidPackageAwardInput,
+  BidPackageAwardStatus,
+  BidPackageBaselineLine,
+  BidPackageChangeOrderInput,
+  BidPackageChangeOrderPricing,
+  BidPackageChangeOrderRecord,
+  BidPackageChangeOrderReferences,
+  BidPackageChangeOrderStatus,
+  BidPackageContractPricing,
   BidPackageDef,
   BidPackageDeliberateSplit,
+  BidPackageDeltaLineInput,
   BidPackageDoubleAssignment,
   BidPackageDrawingRef,
+  BidPackageDriftLine,
+  BidPackageLedger,
+  BidPackageLedgerEntry,
+  BidPackageLedgerOptions,
+  BidPackageLedgerPricing,
+  BidPackageLedgerPricingSpec,
+  BidPackageLedgerRollupPricing,
+  BidPackageLedgerSummary,
   BidPackageLine,
   BidPackageNamedProblem,
   BidPackageOpenQuestion,
   BidPackageOptions,
+  BidPackagePricedSection,
   BidPackagePricingSummary,
+  BidPackageQuantityLine,
   BidPackageQuestionMatch,
   BidPackageResult,
   BidPackageScope,
@@ -166,6 +194,7 @@ export type {
   BidPackageScopePriceSpec,
   BidPackageSplit,
   BidPackageSplitAssignment,
+  BidPackageUnpricedLine,
   BidPackageWork,
   CaseworkGap,
   CaseworkJoint,
@@ -213,11 +242,17 @@ export type {
   CostLineComparison,
   CostRate,
   CostRateBreakdown,
+  CheckedCostReconciliation,
   CheckedCostSubtotal,
+  CostReconcileOptions,
+  CostReconcileReportCheck,
   CostReconciliation,
   CostReport,
   CostReportCheck,
   CostReportCheckOptions,
+  CostReportClassificationCheckOptions,
+  CostReportClassificationMismatch,
+  CostReportClassificationTable,
   CostReportFinding,
   CostReportFindingKind,
   CostReportLine,
@@ -329,6 +364,10 @@ export type {
 } from "@permitzip/bim-kernel";
 export type {
   CashFlowInput,
+  CashFlowLoanAssumptions,
+  CashFlowLoanInput,
+  CashFlowLoanSummary,
+  CashFlowMonthLoan,
   CashFlowMonthRow,
   CashFlowReport,
   CashFlowStageDateOverride,
@@ -553,13 +592,16 @@ const AREA_ALLOWANCE_OPTIONS = knownOptionKeys<Parameters<typeof cost.areaAllowa
 const CASH_FLOW_INPUT_OPTIONS = knownOptionKeys<CashFlowInput>({
   currency: true, uses: true, capRate: true, vacancy: true, opex: true, softCostShare: true,
   land: true, targetProfit: true, ignore: true, groups: true, areaUnit: true,
-  occupancyKey: true, unitTypeKey: true, stallCountKeys: true, timing: true,
+  occupancyKey: true, unitTypeKey: true, stallCountKeys: true, timing: true, loan: true,
 });
 const CASH_FLOW_TIMING_OPTIONS = knownOptionKeys<CashFlowTimingInput>({
   landMonth: true, softCostSpread: true, leaseUpMonths: true, holdMonthsAfterBuild: true,
   saleMonth: true, sellingCostShare: true, exitCapRate: true, stageDates: true,
 });
 const CASH_FLOW_STAGE_DATE_OPTIONS = knownOptionKeys<CashFlowStageDateOverride>({ start: true, finish: true });
+const CASH_FLOW_LOAN_OPTIONS = knownOptionKeys<CashFlowLoanInput>({
+  maxLtc: true, annualInterestRate: true, originationFeeShare: true, originationFee: true,
+});
 
 const CASEWORK_RUN_OPTIONS = knownOptionKeys<CaseworkRunsSpec>({ elementIds: true, gapsUpTo: true });
 /** The list given, or an empty one for anything else: the takeoff itself refuses what isn't a list. */
@@ -647,6 +689,9 @@ function checkElementIds(ids: readonly string[] | undefined, helper: string): vo
 }
 
 export const cost = {
+  /** Read-only construction discussion, grouped from the caller's priced takeoff. */
+  constructionSummary: constructionCostSummary,
+  constructionAllowances,
   /** Apply a declared repeating pattern to one face, separately from model totals. */
   repeatingAssembly(ctx: ScriptContext, faceId: string, pattern: AssemblyPattern): AssemblyTakeoff {
     return onWorking(ctx, "cost.repeatingAssembly", (model) => repeatingAssemblyTakeoff(model.elements, faceId, pattern));
@@ -1278,6 +1323,32 @@ export const cost = {
     return { template: BID_PACKAGE_SCOPE_SHEET_ID, options: flat };
   },
   /**
+   * Track bid package awards and change orders (#2284, step 3): computes per-package award baseline quantities (from
+   * a frozen baseline gate, explicit baseline snapshot, or live `cost.bidPackages`), approved change-order deltas,
+   * revised contract quantities (`baseline + approved COs`), pending (proposed) change-order deltas, rejected and void
+   * change orders kept strictly separate, and live-model scope drift (`unaccountedModelDelta`: quantities in the live
+   * model differing from `baseline + approved COs`, flagging whether a pending CO covers each delta). Change orders
+   * can be gate-backed (`fromGate`/`toGate`, reusing `cost.compareGates`) or explicit quantity delta lines. Optional
+   * private pricing (`options.pricing`: rate source via `sourceId`/`reader`/`sources` or `extra`, and/or private
+   * lump-sum contract amounts) is evaluated strictly in memory in the reader's process — never stored in the model,
+   * and unpriced lines are reported honestly rather than counted as $0. Needs `reads: { all: true }`.
+   */
+  bidPackageLedger(ctx: ScriptContext, awards: readonly BidPackageAwardInput[], options: BidPackageLedgerOptions = {}): BidPackageLedger {
+    const helper = "cost.bidPackageLedger";
+    if (awards === undefined) {
+      throw new ScriptRunError(`${helper}(ctx, awards, options?) takes a list of package awards: [{ package, status, awardedTo?, awardDate?, baselineGateId?, baselineLines?, changeOrders? }].`);
+    }
+    const problems = bidPackageLedgerProblems(awards, options);
+    if (problems.length > 0) throw new ScriptRunError(`${helper}: ${problems.join("; ")}.`);
+    return onCompleteWorking(ctx, helper, (model) => {
+      try {
+        return bidPackageLedger(model, awards, options);
+      } catch (err) {
+        throw new ScriptRunError(`${helper}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
+  },
+  /**
    * Hot-swap and level 2+ contractor bids or engineer estimates directly against the working model. With
    * `scope: <bid package>` (#2284) the bids are leveled within that package alone: a package as `cost.bidPackages`
    * takes it, or one it returned. The package is split again on this revision, only its elements are priced and
@@ -1328,18 +1399,22 @@ export const cost = {
     );
   },
   /**
-   * Unlevered monthly development cash flow and IRR of the working model: takes the same pro forma assumptions
-   * as `cost.proForma` plus `timing` (land month, soft-cost spread, lease-up months, hold period or sale month,
-   * selling cost share, optional exit cap rate and stage date overrides). Spreads each construction stage's hard
-   * cost evenly in whole cents across its planned calendar months so monthly totals reconcile exactly to the pro
-   * forma. Stages with cost but no planned dates are named in `unscheduledStages` instead of guessed; an IRR that
-   * does not exist or has multiple roots returns `null` with `summary.irrReason`. Nothing about money is stored in
-   * the model. Needs `reads: { all: true }`.
+   * Monthly development cash flow, optional construction loan, and unlevered / levered IRR of the working model:
+   * takes the same pro forma assumptions as `cost.proForma` plus `timing` (land month, soft-cost spread, lease-up
+   * months, hold period or sale month, selling cost share, optional exit cap rate and stage date overrides) and an
+   * optional `loan` (`maxLtc`, `annualInterestRate`, optional `originationFeeShare` or flat `originationFee`).
+   * Spreads each construction stage's hard cost evenly in whole cents across its planned calendar months so monthly
+   * totals reconcile exactly to the pro forma. When `loan` is supplied, equity funds project costs first up to
+   * `totalCost - loanCommitment`, then the loan draws up to `maxLtc * totalCost`, monthly interest at
+   * `annualInterestRate / 12` on the beginning-of-month balance is capitalized into the loan balance, and operating
+   * income and net sale proceeds repay the loan before equity distributions. Stages with cost but no planned dates
+   * are named in `unscheduledStages` instead of guessed; an IRR that does not exist or has multiple roots returns
+   * `null` with its plain-language reason. Nothing about money is stored in the model. Needs `reads: { all: true }`.
    */
   cashFlow(ctx: ScriptContext, input: CashFlowInput): CashFlowReport {
     const helper = "cost.cashFlow";
     if (Array.isArray(ctx) || !input || typeof input !== "object" || Array.isArray(input)) {
-      throw new ScriptRunError(`${helper}(ctx, input) takes your script's ctx, then pro forma assumptions plus timing: { currency, uses, capRate, timing: { leaseUpMonths, holdMonthsAfterBuild | saleMonth, … } }.`);
+      throw new ScriptRunError(`${helper}(ctx, input) takes your script's ctx, then pro forma assumptions plus timing: { currency, uses, capRate, timing: { leaseUpMonths, holdMonthsAfterBuild | saleMonth, … }, loan? }.`);
     }
     assertKnownOptions(input, CASH_FLOW_INPUT_OPTIONS, helper);
     if (input.timing && typeof input.timing === "object" && !Array.isArray(input.timing)) {
@@ -1351,6 +1426,9 @@ export const cost = {
           }
         }
       }
+    }
+    if (input.loan && typeof input.loan === "object" && !Array.isArray(input.loan)) {
+      assertKnownOptions(input.loan, CASH_FLOW_LOAN_OPTIONS, `${helper} loan`);
     }
     return onCompleteWorking(
       ctx,
@@ -1402,21 +1480,23 @@ export const cost = {
   fromPricedTakeoff: pricedTakeoffToCostReport,
   /**
    * Turn the change order lines `cost.priceDelta` priced into a digest-pinned report for `cost.checkReport` and
-   * `cost.reconcile`, each row with its quantity, unit and unit rate. Credits are marked as deductions. Lines with no
-   * amount are left out of the report and named in `notPriced`, never priced at zero.
+   * `cost.reconcile`, each row with its quantity, unit, unit rate and classification code when present. Credits are
+   * marked as deductions. Lines with no amount are left out of the report and named in `notPriced`, never priced at zero.
    */
   fromPricedDelta: pricedDeltaToCostReport,
   /** Canonical SHA-256 digest for pinning a structured `CostReport`. */
   reportDigest: costReportDigest,
   /**
    * Reconcile an approved budget against a detailed estimate with exact line/category rollups. With `checkReport`,
-   * also check each report's own arithmetic (as `cost.checkReport` does, with the same tolerance) and carry the
-   * findings in `reportChecks` beside the standings. The standings are the same either way.
+   * also check each report's own arithmetic and classification codes (as `cost.checkReport` does, with the same
+   * tolerance) and surface matched-line `classificationMismatches` in `reportChecks` beside the standings. The
+   * standings are the same either way.
    */
   reconcile: reconcileCheckedCostReports,
   /**
-   * Check a supplied report's own arithmetic before it is pinned: quantity × unit rate against the amount,
-   * units, unmarked negative rows, rows that look like subtotals, and the sheet's printed subtotals. Reports only.
+   * Check a supplied report's own arithmetic and classification codes before it is pinned: quantity × unit rate
+   * against the amount, units, unmarked negative rows, rows that look like subtotals, the sheet's printed subtotals,
+   * and line classification well-formedness, presence, single-system consistency and table membership. Reports only.
    */
   checkReport(report: CostReport, options: CostReportCheckOptions): CostReportCheck {
     try {

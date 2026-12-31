@@ -121,12 +121,12 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "attach_record_evidence": "property", "clear_classification": "property", "clear_group_typical": "property",
   "decline_question": "property", "detach_part_from_load_point": "property", "edit_ceiling": "property",
   "edit_construction_stage": "property", "edit_field_block": "property", "edit_load_point": "property",
-  "edit_local_rule": "property", "edit_question": "property", "edit_schedule": "property",
+  "edit_local_rule": "property", "edit_question": "property", "edit_room": "property", "edit_schedule": "property",
   "edit_service_link": "property", "edit_space": "property", "edit_stack": "property", "edit_text_note": "property",
   "edit_underlay": "property", "edit_zone": "property", "forward_question": "property", "link_records": "property",
   "mechanical.configure_rtu": "property", "name_stacks": "property", "pin_firm_discipline": "property", "remove_link_members": "property",
   "rename_view": "property", "save_analysis_result": "property", "reorder_construction_stages": "property", "replace_reference_pdf": "property",
-  "reply_question": "property", "review_reference_measurement": "property", "calibrate_reference_region": "property", "set_3d_crop_box": "property",
+  "reply_question": "property", "review_reference_measurement": "property", "decide_reference_duplicate": "property", "calibrate_reference_region": "property", "set_3d_crop_box": "property",
   "set_3d_view_camera": "property", "set_active_group": "property", "set_active_phase": "property",
   "set_classification": "property", "set_construction_stage": "property", "set_install_status": "property", "set_element_class": "property", "set_element_basis": "property",
   "set_element_linked_copy": "property", "set_element_phases": "property", "set_element_supports": "property",
@@ -162,6 +162,8 @@ export const OPERATION_FAMILIES: Readonly<Record<string, OperationFamily>> = {
   "merge_branch_part": "property", "publish_private_note": "property", "import_elements": "create",
   // Sheet sets (not a single script step; reached through the document kit's batches)
   "create_sheet_set": "create", "update_sheet_set": "property", "delete_sheet_set": "delete",
+  // Model-stored deliverable review assignments
+  "set_review_assignment": "property", "remove_review_assignment": "delete",
 };
 
 /** The family of one operation, or null when none is mapped. A pack's namespaced type is looked up whole. */

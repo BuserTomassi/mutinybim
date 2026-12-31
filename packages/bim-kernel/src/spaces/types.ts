@@ -224,10 +224,50 @@ export interface UnderlaySource {
   readonly sourceDigest?: string;
   /** SHA-256 of exact original file bytes at intake, not a rendered PDF page or extracted vectors. */
   readonly sourceFileDigest?: string;
+  /** Drawing series identifier shared across revisions of the same drawing (`underlays:revision_metadata`). */
+  readonly drawingKey?: string;
+  /** Revision label on this issued drawing (e.g. `"A"`, `"B"`, `"1"`, `"2"`, `"Rev 2"`, `"2026-03-15"`). */
+  readonly revision?: string;
+  /** ISO calendar date (`YYYY-MM-DD`) when this revision was issued. */
+  readonly revisionDate?: string;
+  /** Prior `drawing_underlay` element id directly superseded by this revision. */
+  readonly supersedes?: ElementId;
 }
 
 export type ReferenceMeasurementKind = "count" | "length" | "area";
 export type ReferenceMeasurementReview = "pending" | "accepted" | "omitted";
+
+/** Identifies one reference measurement on one linked drawing underlay. */
+export interface ReferenceMeasurementRef {
+  readonly underlayId: ElementId;
+  readonly measurementId: string;
+}
+
+/** Explicit human choice for two overlapping reference measurements across different registered sheets. */
+export type ReferenceDuplicateChoice = "count_primary" | "exclude_duplicate" | "keep_both";
+
+/**
+ * Recorded human decision for an overlapping cross-sheet pair (`spaces:reference-duplicates`).
+ * Stored on the canonically first underlay (`a.underlayId`). Becomes stale when either sheet's
+ * source, registration, host plane, or measurement geometry changes from `basisDigest`.
+ */
+export interface ReferenceDuplicateDecision {
+  /** Canonical pair endpoints, sorted by `(underlayId, measurementId)`. */
+  readonly a: ReferenceMeasurementRef;
+  readonly b: ReferenceMeasurementRef;
+  readonly decision: ReferenceDuplicateChoice;
+  /** Measurement kept active when `decision` is `"count_primary"` or `"exclude_duplicate"`. */
+  readonly primary?: ReferenceMeasurementRef;
+  /** Measurement excluded from active handoff totals when `decision` is `"count_primary"` or `"exclude_duplicate"`. */
+  readonly excluded?: ReferenceMeasurementRef;
+  readonly reason: string;
+  /** Caller-supplied reviewer label (not a host-verified signature). */
+  readonly decidedBy?: string;
+  /** Optional reference or citation note. */
+  readonly citation?: string;
+  /** Deterministic sha256 fingerprint of both sheets' registration/frames/sources and both measurements' geometry. */
+  readonly basisDigest: string;
+}
 
 /** Separate evidence, not native model quantities. Page coordinates are points with y up. */
 export interface ReferenceMeasurement {
@@ -405,6 +445,8 @@ export interface DrawingUnderlay extends SpatialElementBase {
   readonly referenceMeasurements?: readonly ReferenceMeasurement[];
   /** Named parts of the page drawn at their own scale (`spaces:reference-regions`). They never overlap or touch. */
   readonly referenceRegions?: readonly ReferenceRegion[];
+  /** Reviewed cross-sheet duplicate decisions whose canonically first underlay is this underlay (`spaces:reference-duplicates`). */
+  readonly referenceDuplicateDecisions?: readonly ReferenceDuplicateDecision[];
   /**
    * 3D plane host (`underlays:cad_3d_placement`): horizontal level, vertical reference
    * plane, section/elevation view plane, or explicit 3D plane. Absent: horizontal on `levelId`.

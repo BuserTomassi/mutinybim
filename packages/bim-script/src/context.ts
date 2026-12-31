@@ -14,6 +14,7 @@ import {
   type SurfaceCoverageConfirmation,
   metricSectionsProblem,
   metricSetProblem,
+  metricsPackageSeriesIntact,
   acceptGhostsCommand,
   commandIssueMessage,
   commandSchema,
@@ -56,6 +57,7 @@ import {
   type ProposerAnswer,
   type ProposerRequest,
   type RankedAnswer,
+  type ReviewDelegationLookup,
   type StorybookEntry,
   type StorybookIndex,
   type StorybookIndexOptions,
@@ -401,9 +403,13 @@ export interface RunScriptInput {
    * words stand.
    */
   readonly carriedAddOns?: readonly ScriptAddOn[];
+  /**
+   * Trusted-host callback for confirming delegated deliverable review responses against
+   * host-owned approval records. Never serialized or exposed to script code; omitted by default
+   * so scripts cannot verify delegations on their own.
+   */
+  readonly reviewDelegationLookup?: ReviewDelegationLookup;
 }
-
-/** Words for the first-party trades a slice's add-ons leave out ("" when it names them all, or names none). */
 function missingTradesWords(slice: ModelSlice): string {
   if (!slice.addOns) return "";
   const missing = FIRST_PARTY_PACK_IDS.filter((id) => !slice.addOns?.some((a) => a.id === id)).map((id) => firstPartyPackName(id) ?? id);
@@ -1012,6 +1018,17 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         const problem = withPackSet(input.packs, () => metricSetProblem(request.metrics));
         if (problem) throw new ScriptRunError(`ctx.export metrics: ${problem}.`);
       }
+      if (target === "metrics-series-json" && scope.kind !== "model") throw new ScriptRunError("A metrics milestone series export requires model scope.");
+      if (target === "metrics-series-json" && request.metricsSeries === undefined) {
+        throw new ScriptRunError('A metrics milestone series export needs its series: ctx.export({ target: "metrics-series-json", scope: { kind: "model" }, metricsSeries }).');
+      }
+      if (request.metricsSeries !== undefined) {
+        if (target !== "metrics-series-json") throw new ScriptRunError('ctx.export metricsSeries is for target "metrics-series-json" only.');
+        if (!metricsPackageSeriesIntact(request.metricsSeries)) throw new ScriptRunError("ctx.export metricsSeries: the metrics milestone series failed integrity checks.");
+        if (request.metricsSeries.modelId !== working.modelId) {
+          throw new ScriptRunError(`ctx.export metricsSeries: the series belongs to model "${request.metricsSeries.modelId}", not "${working.modelId}".`);
+        }
+      }
       if (request.metricSections !== undefined) {
         if (target !== "metrics-json") throw new ScriptRunError('ctx.export metricSections is for target "metrics-json" only.');
         const problem = withPackSet(input.packs, () => metricSectionsProblem(request.metricSections));
@@ -1024,7 +1041,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
       const cleanLabel = (request.label ?? "").trim().slice(0, 160) || `Export ${target.toUpperCase()}`;
       if (request.schema !== undefined) {
         if (target !== "ifc" || (request.schema !== "IFC4" && request.schema !== "IFC4X3_ADD2")) throw new ScriptRunError("Use schema IFC4 or IFC4X3_ADD2 with an IFC export.");
-        if (request.schema === "IFC4" && cleanScope.kind !== "model") throw new ScriptRunError("IFC4 requires the whole model.");
+        if (request.schema === "IFC4" && cleanScope.kind !== "model" && cleanScope.kind !== "level") throw new ScriptRunError("IFC4 requires the whole model or one level.");
       }
       if (request.include4d !== undefined) {
         if (typeof request.include4d !== "boolean") throw new ScriptRunError("ctx.export include4d is true or false.");
@@ -1088,6 +1105,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
         ...(request.questions !== undefined ? { questions: request.questions.map((q) => q.trim()) } : {}),
         ...(findings !== undefined ? { findings: structuredClone(findings) } : {}),
         ...(request.metrics !== undefined ? { metrics: structuredClone(request.metrics) } : {}),
+        ...(request.metricsSeries !== undefined ? { metricsSeries: structuredClone(request.metricsSeries) } : {}),
         ...(request.metricSections !== undefined ? { metricSections: structuredClone(request.metricSections) } : {}),
         ...(options !== undefined ? { options: structuredClone(options) } : {}),
         ...(render ? { render } : {}),
@@ -1407,6 +1425,7 @@ export async function runScript(definition: ScriptDefinition, input: RunScriptIn
     },
     // Removing a named target can leave a finding on the record that referred to it.
     packs: input.packs, touchedIds: () => [...touched, ...deletedModelIds], features, slice: input.slice,
+    reviewDelegationLookup: input.reviewDelegationLookup,
     queuedRenderCount: () => renders.length,
     queueAutoCrop(request, crop, savedExport) {
       const index = renders.length;

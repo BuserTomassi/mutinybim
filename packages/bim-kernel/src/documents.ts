@@ -10,7 +10,7 @@ import type { ChartDefinition } from "./charts/definition";
 import type { DiagramDefinition } from "./diagrams/definition";
 import type { FieldBlockSpec } from "./blocks/types";
 import type { Discipline, ElementId, ModelElementBase, Partition, Vec2, ViewElement, BimElement } from "./types";
-import type { CropBox3d, View3dCamera, WalkCourse } from "./view3d";
+import type { CropBox3d, View3dCamera, WalkCourse, WalkPhoto } from "./view3d";
 import type { WalkProfile } from "./walk/body";
 import type { WalkGame } from "./walk/game";
 import type { ViewAtmosphere } from "./view-atmosphere";
@@ -308,6 +308,12 @@ export const VIEW_RANGE_AND_BROWSER_FEATURE = "views:range_and_browser";
 /** Peers that store and render reflected ceiling plan floor underlays (`ViewProps.showFloorUnderlay`). */
 export const VIEW_FLOOR_UNDERLAY_FEATURE = "views:floor_underlay";
 
+/** Peers that store and draw a floor plan's own equipment below its bottom (`ViewProps.equipmentBelowBottom`). */
+export const VIEW_EQUIPMENT_BELOW_FEATURE = "views:equipment_below_bottom";
+
+/** Peers that store and draw which other disciplines' members keep their automatic labels (`ViewProps.referenceLabels`). */
+export const VIEW_REFERENCE_LABELS_FEATURE = "views:reference_labels";
+
 /** Peers that store and draw a plan's site aerial/ortho imagery underlay (`ViewProps.siteImagery`). */
 export const VIEW_SITE_IMAGERY_FEATURE = "views:site_imagery";
 
@@ -376,11 +382,11 @@ export interface PartMarkFilter {
 
 /**
  * Property groups a `view_template` can control and lock across all bound views.
- * - `view_range`: `cutHeightMm`, `viewTopMm`, `viewTopRef`, `viewBottomMm`, `viewDepthMm`, `showFloorUnderlay`
+ * - `view_range`: `cutHeightMm`, `viewTopMm`, `viewTopRef`, `viewBottomMm`, `viewDepthMm`, `showFloorUnderlay`, `equipmentBelowBottom`
  * - `category_overrides`: `categoryOverrides`, `hiddenCategories`, `hiddenDraftingCategories`, `lineWeights`
  * - `detail_level`: `detailLevel`, `scale`, `symbolScale`, `showLineCodes`, `offsetStackedRuns`, `stackedRunSpacingMm`, `stackedRunCallout`, `cutPattern`, `cutFill`, `embeddedBeyond`, `graphicStyleSetId`, `graphicsProfile`
  * - `visual_style`: `visualStyle`, `surfaceColors`, `showHiddenLines`, `hiddenLineCategories`, `atmosphere`, `siteImagery`
- * - `discipline`: `discipline`, `browserGroup`, `showReferenceDisciplines`
+ * - `discipline`: `discipline`, `browserGroup`, `showReferenceDisciplines`, `referenceLabels`
  * - `annotations`: `hideDeviceMarks`, `partMarkFilter`, `typeMarkFallback`, `hideUnplacedMarks`, `showClearanceOutlines`, `showClearanceLabels`
  * - `pack_props`: any add-on `ViewGraphicsHints` records stored on the template
  */
@@ -397,11 +403,11 @@ export type ViewTemplateLockKey = (typeof VIEW_TEMPLATE_LOCK_KEYS)[number];
 
 /** Canonical mapping from every `ViewTemplateLockKey` to the kernel `ViewProps` keys it owns (add-on `pack_props` own all keys outside `KNOWN_VIEW_TEMPLATE_KERNEL_KEYS`). */
 export const VIEW_TEMPLATE_LOCK_GROUP_KEYS: Readonly<Record<ViewTemplateLockKey, readonly (keyof ViewProps)[]>> = {
-  view_range: ["cutHeightMm", "viewTopMm", "viewTopRef", "viewBottomMm", "viewDepthMm", "showFloorUnderlay"],
+  view_range: ["cutHeightMm", "viewTopMm", "viewTopRef", "viewBottomMm", "viewDepthMm", "showFloorUnderlay", "equipmentBelowBottom"],
   category_overrides: ["categoryOverrides", "hiddenCategories", "hiddenDraftingCategories", "lineWeights"],
   detail_level: ["detailLevel", "scale", "symbolScale", "showLineCodes", "offsetStackedRuns", "stackedRunSpacingMm", "stackedRunCallout", "cutPattern", "cutFill", "embeddedBeyond", "graphicStyleSetId", "graphicsProfile"],
   visual_style: ["visualStyle", "surfaceColors", "showHiddenLines", "hiddenLineCategories", "atmosphere", "siteImagery"],
-  discipline: ["discipline", "browserGroup", "showReferenceDisciplines"],
+  discipline: ["discipline", "browserGroup", "showReferenceDisciplines", "referenceLabels"],
   annotations: ["hideDeviceMarks", "partMarkFilter", "typeMarkFallback", "hideUnplacedMarks", "showClearanceOutlines", "showClearanceLabels", "gridHeads", "gridHeadOffsetsMm"],
   pack_props: [],
 };
@@ -409,7 +415,7 @@ export const VIEW_TEMPLATE_LOCK_GROUP_KEYS: Readonly<Record<ViewTemplateLockKey,
 /** Reusable view settings stored on a `view_template` (including any pack-registered `ViewGraphicsHints`). */
 export type ViewTemplateProps = Omit<
   ViewProps,
-  "level" | "markerLevelId" | "levelElevationMm" | "section" | "profile" | "chart" | "cropView" | "cropPolygon" | "showCropBox" | "camera3d" | "cropBox3d" | "walkProfile" | "walkCourse" | "walkGame" | "flythrough" | "workingFor" | "locked" | "schedule" | "formSchedule" | "scheduleV2" | "diagram" | "viewTemplateId" | "linkedElementIds" | "linkedSystemIds" | "lastReviewedRevision" | "detailSource"
+  "level" | "markerLevelId" | "levelElevationMm" | "section" | "profile" | "chart" | "cropView" | "cropPolygon" | "showCropBox" | "camera3d" | "cropBox3d" | "walkProfile" | "walkCourse" | "walkPhoto" | "walkGame" | "flythrough" | "workingFor" | "locked" | "schedule" | "formSchedule" | "scheduleV2" | "diagram" | "viewTemplateId" | "linkedElementIds" | "linkedSystemIds" | "lastReviewedRevision" | "detailSource"
 >;
 
 /** A saved, reusable view template bound live to any number of views via `ViewProps.viewTemplateId`. */
@@ -459,6 +465,7 @@ const KERNEL_VIEW_KEYS = [
   "viewTopMm",
   "viewTopRef",
   "showFloorUnderlay",
+  "equipmentBelowBottom",
   "siteImagery",
   "surfaceColors",
   "browserGroup",
@@ -489,6 +496,7 @@ const KERNEL_VIEW_KEYS = [
   "stackedRunSpacingMm",
   "stackedRunCallout",
   "showReferenceDisciplines",
+  "referenceLabels",
   "gridHeadOffsetsMm",
   "runLabelMoves",
   "symbolScale",
@@ -527,6 +535,7 @@ const KERNEL_VIEW_KEYS = [
   "cropBox3d",
   "walkProfile",
   "walkCourse",
+  "walkPhoto",
   "walkGame",
   "atmosphere",
   "flythrough",
@@ -691,6 +700,9 @@ export function bakeResolvedTemplateProps(
   if (view.viewType !== "ceiling_plan") {
     delete out.showFloorUnderlay;
   }
+  if (view.viewType !== "floor_plan") {
+    delete out.equipmentBelowBottom;
+  }
   if (!isPlan) {
     delete out.cutHeightMm;
     delete out.viewTopMm;
@@ -746,6 +758,11 @@ export interface ViewProps extends ViewGraphicsHints {
   readonly viewTopRef?: ViewTopRef;
   /** Ceiling plans: draw floor-level doors, swings, devices, and casework below the cut plane as a screened coordination underlay. Absent: off. */
   readonly showFloorUnderlay?: boolean;
+  /**
+   * Floor plans: equipment filed on this plan's own level draws even where it stands wholly below `viewBottomMm` and its
+   * depth (a sump under the slab). Other levels' work and everything else still stop at the bottom. Absent: off.
+   */
+  readonly equipmentBelowBottom?: boolean;
   /** Floor plans: draw the site's aerial/ortho imagery (`site.visualContext.imageryDrape`) under the linework, and print it. Absent: off. */
   readonly siteImagery?: ViewSiteImagery;
   /** Optional Project Browser folder/group label for organizing views alongside sheets. */
@@ -805,11 +822,16 @@ export interface ViewProps extends ViewGraphicsHints {
   /**
    * Plans: limit which section/elevation view disciplines show reference marks on this plan, a parent covering its children
    * (absent or `"all"`: all allowed by each vertical view; empty: none).
-   * In a plan drawn for one discipline, also the other disciplines whose members (beams, columns, walls, slabs, footings) print their
-   * automatic labels here (`"all"`: every one); absent, another discipline's members print as reference without their labels.
+   * In a plan drawn for one discipline, a discipline named here also prints its members' automatic labels (beams, columns, walls,
+   * slabs, footings) unless `referenceLabels` says otherwise; `"all"` brings in the reference and no labels.
    * A floor plan also shows a listed discipline's framing above its cut, which it otherwise leaves out (`planCutLeavesOut`).
    */
   readonly showReferenceDisciplines?: readonly string[];
+  /**
+   * Plans drawn for one discipline: the other disciplines whose members print their automatic labels, a parent covering its children
+   * (`"all"`: every one; empty: none). It changes labels only, never what shows. Absent: those named in `showReferenceDisciplines`.
+   */
+  readonly referenceLabels?: readonly string[];
   /** Plans: hide section and elevation reference marks whose views are not placed on any sheet. Absent: false (show all eligible marks). */
   readonly hideUnplacedMarks?: boolean;
   /** Per-plan paper offsets keyed by grid ID. Positive is right looking from start to end. */
@@ -901,6 +923,8 @@ export interface ViewProps extends ViewGraphicsHints {
   readonly walkProfile?: WalkProfile;
   /** 3D views only. Checkpoint locations and optional guide for a first-person walk. */
   readonly walkCourse?: WalkCourse;
+  /** Project picture with the original walk position, outside personal camera memory. */
+  readonly walkPhoto?: WalkPhoto;
   /** 3D views only: a game to play while walking (`walk/game.ts`). Stored only when peers advertise `views:walk-game_2`. */
   readonly walkGame?: WalkGame;
   /** 3D views only: the 3D crop box; it crops while `cropView` is on and shows while `showCropBox` is on. */

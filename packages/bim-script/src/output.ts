@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { jsonBytes } from "./json-bytes";
 import { scriptPullCommentSchema, type ScriptPullComment } from "./pull-requests";
-import { COORDINATION_ASSIGNMENT_ROLES, COORDINATION_ASSIGNMENT_STATUSES, coordinationScopeSchema, coordinationSourceCitationSchema, MAX_COORDINATION_SOURCES, type CoordinationAssignmentRole, type CoordinationAssignmentStatus, type CoordinationScope, type CoordinationSourceCitation, type SiteZoneFeature, SITE_ZONE_KINDS, MAX_SITE_ZONE_FEATURES, MAX_SITE_ZONE_VERTICES, MAX_BCF_TOPICS, bcfFindingInputsSchema, type BcfFindingInput, MAX_METRICS, MAX_METRIC_SECTIONS, type MetricSet, type MetricsSectionRequest, MAX_EDIT_BATCH_STEPS, mergeResolutionInputSchema, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema, MAX_ELEMENT_IDS_PER_EDIT, INSERT_LIBRARY_VIEW_NOT_BUILT, type BranchBase, type Changeset, type Command, type CommandContext, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, localRuleElementId, partTypeDefinitionSchema, surfaceCoverageConfirmationSchema, type EditBatchCommand, type ParamValue, type PartTypeDefinition, type SurfaceCoverageConfirmation } from "@permitzip/bim-kernel";
+import { COORDINATION_ASSIGNMENT_ROLES, COORDINATION_ASSIGNMENT_STATUSES, coordinationScopeSchema, coordinationSourceCitationSchema, MAX_COORDINATION_SOURCES, type CoordinationAssignmentRole, type CoordinationAssignmentStatus, type CoordinationScope, type CoordinationSourceCitation, type SiteZoneFeature, SITE_ZONE_KINDS, MAX_SITE_ZONE_FEATURES, MAX_SITE_ZONE_VERTICES, MAX_BCF_TOPICS, bcfFindingInputsSchema, type BcfFindingInput, MAX_METRICS, MAX_METRIC_SECTIONS, type MetricSet, type MetricsSectionRequest, MAX_EDIT_BATCH_STEPS, mergeResolutionInputSchema, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema, MAX_ELEMENT_IDS_PER_EDIT, INSERT_LIBRARY_VIEW_NOT_BUILT, type BranchBase, type Changeset, type Command, type CommandContext, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, localRuleElementId, partTypeDefinitionSchema, surfaceCoverageConfirmationSchema, type EditBatchCommand, type ParamValue, type PartTypeDefinition, type SurfaceCoverageConfirmation, metricsPackageSeriesIntact, type MetricsPackageSeries } from "@permitzip/bim-kernel";
 import { withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import { presentationRenderSchema, renderExportIssue, type PresentationRenderJob } from "./render-job";
 import { MAX_EXPORT_RECORD_EVIDENCE_IDS } from "@permitzip/bim-kernel/formats";
@@ -83,7 +83,7 @@ export const MAX_SCRIPT_BCF_TOPICS = MAX_BCF_TOPICS;
 /** At most this many points in one layout point file. */
 export const MAX_SCRIPT_LAYOUT_POINTS = 5000;
 
-/** One site safety zone of a `site-zones-geojson` file (`civil.safetyZones`): outlines in model millimetres, floor range as project elevations in mm. */
+/** One site safety zone of a `site-zones-geojson` file (`civil.safetyZones`): closed outlines (`polygons`) or open polylines (`lines`) in model millimetres, floor range as project elevations in mm. */
 export type ScriptSiteZone = SiteZoneFeature;
 
 /** At most this many zones in one site zone file. */
@@ -94,6 +94,7 @@ export function scriptSiteZoneCopy(z: ScriptSiteZone): ScriptSiteZone {
   return {
     id: z.id, name: z.name, kind: z.kind, levelId: z.levelId, levelName: z.levelName,
     polygons: z.polygons.map((ring) => ring.map((p) => ({ x: p.x, y: p.y }))),
+    ...(z.lines !== undefined ? { lines: z.lines.map((line) => line.map((p) => ({ x: p.x, y: p.y }))) } : {}),
     bottomMm: z.bottomMm, topMm: z.topMm,
     ...(z.window ? { window: { ...(z.window.from !== undefined ? { from: z.window.from } : {}), ...(z.window.to !== undefined ? { to: z.window.to } : {}) } } : {}),
     ...(z.stage ? { stage: { id: z.stage.id, name: z.stage.name } } : {}),
@@ -125,7 +126,7 @@ export interface ScriptExportRequest {
   readonly fileName?: string;
   /** For full saved IFC exports, ask for exact native-record emission by ID. */
   readonly recordEvidenceIds?: readonly string[];
-  /** IFC only. IFC4 requires the whole model and a supported coordination profile. Defaults to IFC4X3_ADD2. */
+  /** IFC only. IFC4 requires the whole model or one level (`scope: { level }`) and a supported coordination profile. Defaults to IFC4X3_ADD2. */
   readonly schema?: "IFC4" | "IFC4X3_ADD2";
   /** IFC only, the whole model in IFC4X3_ADD2: also write the construction stages as a work schedule (tasks, dates, links and assigned elements). `metadata.counts` gains `tasks`, `milestones`, `taskSequences` and `taskAssignments`. */
   readonly include4d?: boolean;
@@ -145,7 +146,7 @@ export interface ScriptExportRequest {
   readonly zip?: boolean;
   /** Fraction used for ideal-loads dehumidification in an epJSON export. */
   readonly indoorRelativeHumidity?: number;
-  /** The points of a `layout-points-csv`, `layout-points-dxf`, or `layout-points-landxml` file, model millimetres (`documents.layoutPoints`). */
+  /** The points of a `layout-points-csv`, `layout-points-dxf`, `layout-points-landxml`, `layout-points-geojson`, or `layout-points-gsi` file, model millimetres (`documents.layoutPoints`). */
   readonly points?: readonly ScriptLayoutPoint[];
   /** Coordinate column order of a `layout-points-csv` file (default `"northing_easting"`). */
   readonly columns?: "northing_easting" | "easting_northing";
@@ -157,6 +158,8 @@ export interface ScriptExportRequest {
   readonly findings?: readonly BcfFindingInput[];
   /** The metric set a `metrics-json` file computes on the saved revision (`documents.exportModel` format `"metrics-json"`, `documents.metricsPackage`). */
   readonly metrics?: MetricSet;
+  /** The intact milestone series a `metrics-series-json` file writes (`documents.exportModel` format `"metrics-series-json"`, `documents.metricsSeries`). */
+  readonly metricsSeries?: MetricsPackageSeries;
   /** Optional registered `METRICS_SECTION_POINT` sections (such as the design value ledger) attached to a `metrics-json` file. */
   readonly metricSections?: readonly MetricsSectionRequest[];
   /** Optional format-specific settings passed to `EXPORT_TARGET_POINT` writers (for example LandXML unit/surface flags or Radiance sky/grid settings). */
@@ -309,6 +312,13 @@ export type ScriptBranchAction =
 
 /** A request to the authenticated host. No scene data or authority comes from the script. */
 export const showcaseRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    presentation: z.strictObject({ model: z.enum(["none", "wireframe", "tour"]), album: z.uuid().optional() }).optional(),
+    action: z.literal("meetingLink"), requestId: z.uuid(), organization: z.uuid().optional(),
+    title: z.string().trim().min(1).max(90).regex(/^[^\p{Cc}]+$/u), preview: z.boolean(),
+    duration: z.number().int().min(5).max(240).optional(),
+  }),
+  z.strictObject({ action: z.literal("revokeMeetingLink"), id: z.uuid() }),
   z.strictObject({ action: z.literal("status") }),
   z.strictObject({
     action: z.literal("save"),
@@ -541,25 +551,29 @@ const exportRequestSchema = z
       kind: z.enum(SITE_ZONE_KINDS),
       levelId: z.string().min(1).max(200),
       levelName: z.string().max(200),
-      polygons: z.array(z.array(z.object({ x: z.number().finite(), y: z.number().finite() }).strict()).min(3).max(MAX_SITE_ZONE_VERTICES)).min(1).max(500),
+      polygons: z.array(z.array(z.object({ x: z.number().finite(), y: z.number().finite() }).strict()).min(3).max(MAX_SITE_ZONE_VERTICES)).max(500),
+      lines: z.array(z.array(z.object({ x: z.number().finite(), y: z.number().finite() }).strict()).min(2).max(MAX_SITE_ZONE_VERTICES)).max(500).optional(),
       bottomMm: z.number().finite(),
       topMm: z.number().finite().nullable(),
       window: z.object({ from: z.string().max(40).optional(), to: z.string().max(40).optional() }).strict().optional(),
       stage: z.object({ id: z.string().min(1).max(200), name: z.string().max(200) }).strict().optional(),
       sourceIds: z.array(z.string().min(1).max(200)).min(1).max(500),
-    }).strict()).min(1).max(MAX_SCRIPT_SITE_ZONES).optional(),
+    }).strict().refine((z) => (z.polygons.length > 0) !== ((z.lines?.length ?? 0) > 0), {
+      message: "Each zone must carry either polygons or lines, not both and not neither.",
+    })).min(1).max(MAX_SCRIPT_SITE_ZONES).optional(),
     questions: z.array(z.string().trim().min(1).max(200)).min(1).max(MAX_SCRIPT_BCF_TOPICS).optional(),
     findings: bcfFindingInputsSchema.optional(),
     // Checked in full by metricSetProblem where the add-ons are in force; here only its outer shape and size.
     metrics: z.custom<MetricSet>((v) => metricSetShape.safeParse(v).success, "Give the metric set as { id, metrics: [{ id, read, ... }] }").optional(),
+    metricsSeries: z.custom<MetricsPackageSeries>((v) => typeof v === "object" && v !== null && metricsPackageSeriesIntact(v as MetricsPackageSeries), "Give an intact MetricsPackageSeries from documents.metricsSeries").optional(),
     metricSections: z.custom<readonly MetricsSectionRequest[]>((v) => Array.isArray(v) && v.length >= 1 && v.length <= MAX_METRIC_SECTIONS && v.every((s) => metricSectionShape.safeParse(s).success), "Give metricSections as a list of { kind, options }").optional(),
     options: exportOptionsSchema.optional(),
     render: presentationRenderSchema.optional(),
     image: pngExportOptionsSchema.optional(),
   })
   .strict()
-  .refine((r) => r.schema === undefined || (r.target === "ifc" && (r.schema !== "IFC4" || r.scope.kind === "model")), {
-    message: "schema is for IFC exports only. IFC4 requires the whole model.", path: ["schema"],
+  .refine((r) => r.schema === undefined || (r.target === "ifc" && (r.schema !== "IFC4" || r.scope.kind === "model" || r.scope.kind === "level")), {
+    message: "schema is for IFC exports only. IFC4 requires the whole model or one level.", path: ["schema"],
   })
   .refine((r) => r.recordEvidenceIds === undefined || acceptsRecordEvidence(r.target, r.scope.kind), {
     message: RECORD_EVIDENCE_SCOPE_ERROR, path: ["recordEvidenceIds"],

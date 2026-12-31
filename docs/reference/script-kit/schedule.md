@@ -7,7 +7,8 @@
 Every example below is a complete script that passes the kit's checks; the kit's tests run each one.
 
 - [`schedule.assetRegister`](#scheduleassetregister): Asset register for handover: one row per placed part the filter takes (categories, families, spaces; omitted takes all, an empty list none) with its stable id, type, level, the space found by location, its systems (joined runs' systems, and for a panel, transformer, switchboard or device the power feeder chain read up its served-from circuit and feeders: 'Power: MDP-2,4,6 > T-1'), manufacturer, model, warranty end, expected life and maintenance tasks.
-- [`schedule.assetHandover`](#scheduleassethandover): The asset register laid out as a handover workbook's sheets, for an owner's facilities team: Contents (rows per sheet and the register summary), then COBie-shaped Type (product, warranty length, expected life), Component (one row per placed asset: space, level, systems, warranty start and end, where each value came from), System (each run system and power supply chain with its assets), Job (maintenance tasks, frequency in months) and Gaps (each value the model doesn't hold, each part it can't read, each part not placed yet).
+- [`schedule.assetHandover`](#scheduleassethandover): The asset register laid out as a handover workbook's sheets, for an owner's facilities team: Contents (rows per sheet and the register summary), then COBie-shaped Type (product, warranty length, expected life), Component (one row per placed asset: space, level, systems, warranty start and end, where each value came from), System (each run system and power supply chain with its assets), Job (maintenance tasks, frequency in months) and Gaps (each value the model doesn't hold, each part it can't read, each part not placed yet), plus an optional Procurement sheet when includeProcurement is enabled.
+- [`schedule.compareAssetRegisters`](#schedulecompareassetregisters): Compare an operations copy's asset register with an as-built baseline register (or any two schedule.assetRegister reads): pass { baseline, current } or omit current / pass current: "model" (with optional filter) to read the live model's register.
 - [`schedule.setInstallStatus`](#schedulesetinstallstatus): Record elements installed or inspected on a day (status, on YYYY-MM-DD, by: who recorded it), through the normal edit spine: synced, merged, in history, one undo step per 500 elements.
 - [`schedule.installStatus`](#scheduleinstallstatus): Each element's recorded installed status (not_started, installed, inspected) with each step's day and recorder, as of on (YYYY-MM-DD) when given: a step recorded after that day doesn't count.
 - [`schedule.progress`](#scheduleprogress): Progress against the 4D plan on a day (on, YYYY-MM-DD; never the clock): per construction stage the plan's state and share of its span, elements installed and inspected by then, % by count and by the stage's measured quantity (the takeoff's measure rules; null with mixed measures, see quantities), the stage's hand-entered percent beside it with disagreement when more than disagreeOver points apart (default 10; exactly that agrees), late elements (due done, not installed) and those recorded after the day. stages omitted reads all, empty none; unknown ids are refused.
@@ -26,18 +27,20 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`schedule.analyzeGantt`](#scheduleanalyzegantt): Run the kernel Critical Path Method (CPM) engine on the working model: computes critical path, total/free float, WBS parent Design Phase summary rollups, baseline slippage, unscheduled stages, dependency violations, and cycle checks. `dataDate` is the option, else 35% through the planned span, else null with `dataDateSource: "none"`; the kit never reads the clock.
 - [`schedule.previewCascadeShift`](#schedulepreviewcascadeshift): Read-only preview of how shifting one stage by deltaDays cascades across downstream FS/SS/FF/SF dependents.
 - [`schedule.stageAt`](#schedulestageat): Which construction stage some elements were in at one saved revision of this model, without restoring it.
+- [`schedule.stageChanges`](#schedulestagechanges): Compare which construction stage elements were in between two saved revisions (from -> to), without restoring either version.
 - [`schedule.stageNow`](#schedulestagenow): The same rows as schedule.stageAt for the model as it stands: the stage each named element stores now, with the stage's name, order and planned dates from its record.
 - [`schedule.stageBlock`](#schedulestageblock): A live construction stage table for a sheet: pass template and options to documents.placeCalcBlock.
+- [`schedule.applyPdfGanttStages`](#scheduleapplypdfganttstages): Turn confirmed bands from documents.reviewPdfGantt into native 4D construction stages in one reviewable, single-undo batch using schedule.addStage and schedule.editStage.
 
 ## schedule.assetRegister
 
-Asset register for handover: one row per placed part the filter takes (categories, families, spaces; omitted takes all, an empty list none) with its stable id, type, level, the space found by location, its systems (joined runs' systems, and for a panel, transformer, switchboard or device the power feeder chain read up its served-from circuit and feeders: 'Power: MDP-2,4,6 > T-1'), manufacturer, model, warranty end, expected life and maintenance tasks. Each value has a basis: type, instance, inferred or missing. missing counts each field; summary says what share of rows lacks it; problems lists stored values it can't read, served-from links it can't read (gone, or not listing the part back) or chains that stop early, and parts whose type is gone. Nothing is guessed. Reads part, part_type, level, space, room, run_segment, run_fitting, mep_system and service_link.
+Asset register for handover: one row per placed part the filter takes (categories, families, spaces; omitted takes all, an empty list none) with its stable id, type, level, the space found by location, its systems (joined runs' systems, and for a panel, transformer, switchboard or device the power feeder chain read up its served-from circuit and feeders: 'Power: MDP-2,4,6 > T-1'), manufacturer, model, warranty end, expected life and maintenance tasks. Each value has a basis: type, instance, inferred or missing. missing counts each field; summary says what share of rows lacks it; problems lists stored values it can't read, served-from links it can't read (gone, or not listing the part back) or chains that stop early, and parts whose type is gone. Opt-in includeProcurement (true or { longLeadOverWeeks, statusDate, atRiskWindowDays }) feeds each row and register summary from the bill of materials and long-lead timeline (selectionState, leadTimeWeeks, leadTimeSource, longLead, cutSheet, submittalCount, earliestNeedStage, needDate, orderByDate, floatDays, urgency). Nothing is guessed. Reads part, part_type, level, space, room, run_segment, run_fitting, mep_system and service_link (plus submittal and construction_stage when includeProcurement is enabled).
 
 ```ts
 assetRegister(ctx: ScriptContext, options?: AssetRegisterReadOptions): AssetRegister
 ```
 
-Topics: asset register, handover, closeout, cobie, warranty, maintenance, expected life, equipment list, o&m, basis, missing, fed from, feeder chain, electrical system
+Topics: asset register, handover, closeout, cobie, warranty, maintenance, expected life, equipment list, o&m, basis, missing, fed from, feeder chain, electrical system, procurement, long lead, lead time
 
 <details><summary>Example script</summary>
 
@@ -153,13 +156,13 @@ export default defineScript({
 
 ## schedule.assetHandover
 
-The asset register laid out as a handover workbook's sheets, for an owner's facilities team: Contents (rows per sheet and the register summary), then COBie-shaped Type (product, warranty length, expected life), Component (one row per placed asset: space, level, systems, warranty start and end, where each value came from), System (each run system and power supply chain with its assets), Job (maintenance tasks, frequency in months) and Gaps (each value the model doesn't hold, each part it can't read, each part not placed yet). A value the model doesn't hold is MISSING, never blank; a type value its units differ on is VARIES BY UNIT. Two types or two assets that share a name get their id after it, as in P-1 (p-2), so TypeName and ComponentNames point to one row; a system with more assets than a cell holds continues on the next System row. Column names follow COBie 2.4 where they mean the same; it is a subset, not a validated COBie file. Same options and reads as schedule.assetRegister. Cells only: mutiny export asset-register <file> --out <new.xlsx> writes the same sheets as a workbook.
+The asset register laid out as a handover workbook's sheets, for an owner's facilities team: Contents (rows per sheet and the register summary), then COBie-shaped Type (product, warranty length, expected life), Component (one row per placed asset: space, level, systems, warranty start and end, where each value came from), System (each run system and power supply chain with its assets), Job (maintenance tasks, frequency in months) and Gaps (each value the model doesn't hold, each part it can't read, each part not placed yet), plus an optional Procurement sheet when includeProcurement is enabled. A value the model doesn't hold is MISSING, never blank; a type value its units differ on is VARIES BY UNIT. Two types or two assets that share a name get their id after it, as in P-1 (p-2), so TypeName and ComponentNames point to one row; a system with more assets than a cell holds continues on the next System row. Column names follow COBie 2.4 where they mean the same; it is a subset, not a validated COBie file. Same options and reads as schedule.assetRegister. Cells only: mutiny export asset-register <file> --out <new.xlsx> writes the same sheets as a workbook.
 
 ```ts
 assetHandover(ctx: ScriptContext, options?: AssetRegisterReadOptions): AssetHandoverWorkbook
 ```
 
-Topics: asset register, handover, closeout, cobie, spreadsheet, workbook, xlsx, export, warranty, maintenance, o&m, facilities, gaps
+Topics: asset register, handover, closeout, cobie, spreadsheet, workbook, xlsx, export, warranty, maintenance, o&m, facilities, gaps, procurement
 
 <details><summary>Example script</summary>
 
@@ -267,6 +270,43 @@ export default defineScript({
     ctx.report("Handover workbook rows per sheet", handover.counts);
     const gaps = handover.sheets.find((s) => s.name === "Gaps");
     ctx.report("Handover gaps", gaps?.rows.map((row) => row.join(" | ")) ?? []);
+  },
+});
+```
+
+</details>
+
+## schedule.compareAssetRegisters
+
+Compare an operations copy's asset register with an as-built baseline register (or any two schedule.assetRegister reads): pass { baseline, current } or omit current / pass current: "model" (with optional filter) to read the live model's register. Classifies assets by stable elementId into added, removed, changed (field-by-field diff with before, after, beforeSource, afterSource across mark, type, level, space, system, manufacturer, model, warrantyStart, warrantyYears, warrantyEnd, expectedLifeYears, maintenance), rekeyed (unmatched removed+added pair sharing a unique non-empty mark, reported honestly when an element was replaced; ambiguous marks stay removed/added with a warning), and unchangedCount. Reports missing-field gap deltas (gaps.baselineMissing, gaps.currentMissing, gaps.delta, gaps.byField) so handover gap improvements or regressions show immediately, carries copy-role and revision provenance (as_built, operations, or unset) with expectRoles warnings and identical-snapshot warnings, and bounds lists with limit while keeping full counts. Strictly read-only.
+
+```ts
+compareAssetRegisters(ctx: ScriptContext, spec: CompareAssetRegistersSpec): AssetRegisterComparison
+```
+
+Topics: asset register, compare asset register, operations copy, operations, as built, as-built, handover, facilities, diff, asset changes, rekeyed, gaps, o&m, closeout
+
+Search phrases: compare asset registers, operations copy vs as-built, as-built vs operations asset register, asset register diff, compare operations and as-built asset register
+
+<details><summary>Example script</summary>
+
+```ts
+import { defineScript, schedule } from "@permitzip/bim-script";
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    const baseline = schedule.assetRegister(ctx);
+    const current = schedule.assetRegister(ctx);
+    const diff = schedule.compareAssetRegisters(ctx, {
+      baseline,
+      current,
+      baselineRole: "as_built",
+      currentRole: "operations",
+      expectRoles: { baseline: "as_built", current: "operations" },
+    });
+    ctx.report("Operations vs As-Built", { counts: diff.counts, gaps: diff.gaps.totalDelta, warnings: diff.warnings });
   },
 });
 ```
@@ -1232,27 +1272,29 @@ export default defineScript({
 
 ## schedule.stageAt
 
-Which construction stage some elements were in at one saved revision of this model, without restoring it. Declare reads: { stageAt: { ids, at } } with the element ids and each revision as a saved version's id or exact name from the Versions panel, or a revision number (at most 10); the host reads only those elements, and the stages they store, from the model's history before the script runs. Pass at (one declared revision) and optionally ids (some declared ids). Each row is assigned (stageId, and stage: its name, order and planned start and finish as saved then, or null when that stage record can't be read), unassigned, absent (the element didn't exist then) or unread. The first 40 ids are read; the rest come back in notAssessed. Refuses an undeclared revision or id, an unknown or ambiguous version name, another model's version and a revision not saved yet, in words. Compare two calls to list elements that changed stage.
+Which construction stage some elements were in at one saved revision of this model, without restoring it. Declare reads: { stageAt: { ids, at } } with the element ids and each revision as a saved version's id or exact name from the Versions panel, or a revision number (at most 10); the host reads only those elements, and the stages they store, from the model's history before the script runs. Pass at (one declared revision) and optionally ids (some declared ids). Each row is assigned (stageId, and stage: its name, order and planned start and finish as saved then, or null when that stage record can't be read), unassigned, absent (the element didn't exist then) or unread. The first 40 ids are read; the rest come back in notAssessed. Refuses an undeclared revision or id, an unknown or ambiguous version name, another model's version and a revision not saved yet, in words. Use schedule.stageChanges to compare two revisions and filter elements whose stage changed.
 
 ```ts
 stageAt(ctx: ScriptContext, spec: StageAtSpec): StageAtResult
 ```
 
-Topics: schedule, 4d, construction stage, saved version, versions, revision, stage history, stage changed, playback, what changed, as saved
+Topics: schedule, 4d, construction stage, saved version, versions, revision, stage history, playback, as saved
 
 <details><summary>Example script</summary>
 
 ```ts
 /**
- * Which construction stage some elements were in at two saved versions (#2350).
+ * Which construction stage some elements were in at two saved versions, and
+ * which elements changed stage between them (#2350).
  *
  * Save a version named "Stage plan A" in the Versions panel, move an element
  * to another stage, then save "Stage plan B". This script reads the stage of
- * the Showcase's four E&SC elements at both versions with schedule.stageAt:
+ * the Showcase's four E&SC elements at both versions with schedule.stageAt and
+ * compares them with schedule.stageChanges({ from, to, onlyChanged: true }):
  * the host reads only those elements, and the stages they store, from the
  * model's history before the script runs. Each row says assigned (with the
  * stage as it was saved then), unassigned, absent (not in the model then) or
- * unread. It lists the elements whose stage differs between the two.
+ * unread, and unreadable rows are never silently counted as unchanged.
  *
  * It also reads the same rows for the model as it stands (schedule.stageNow)
  * and puts them on a new sheet G-996 as a live block (schedule.stageBlock with
@@ -1277,24 +1319,107 @@ export default defineScript({
     kinds: ["sheet", "construction_stage"],
     stageAt: { ids: ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"], at: ["Stage plan A", "Stage plan B"] },
   },
-  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, and place a live stage table." },
+  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, filter stage changes, and place a live stage table." },
   parameters: {},
   run(ctx) {
     const stageWords = (row: { state: string; stageId?: string; stage?: { name: string } | null }) =>
       row.state === "assigned" ? (row.stage?.name ?? `${row.stageId} (stage record unreadable)`) : row.state;
     try {
-      const [a, b] = VERSIONS.map((at) => schedule.stageAt(ctx, { at }));
-      const before = new Map(a!.rows.map((r) => [r.id, r] as const));
-      const changed = b!.rows.filter((r) => {
-        const was = before.get(r.id);
-        return !was || was.state !== r.state || (was.state === "assigned" && r.state === "assigned" && was.stageId !== r.stageId);
-      });
+      const first = schedule.stageAt(ctx, { at: VERSIONS[0]! });
+      const comparison = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]! });
+      const changedOnly = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]!, onlyChanged: true });
       ctx.report("Saved stages", {
         read: true,
-        versions: [a!, b!].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
-        rows: b!.rows.map((r) => ({ element: r.id, [VERSIONS[0]!]: stageWords(before.get(r.id) ?? { state: "unread" }), [VERSIONS[1]!]: stageWords(r) })),
-        changedStage: changed.map((r) => r.id),
-        notAssessed: b!.notAssessed,
+        firstRevision: first.revision,
+        versions: [comparison.from, comparison.to].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
+        counts: comparison.counts,
+        rows: comparison.rows.map((r) => ({ element: r.id, status: r.status, [VERSIONS[0]!]: stageWords(r.from), [VERSIONS[1]!]: stageWords(r.to) })),
+        changedStage: changedOnly.rows.map((r) => ({ element: r.id, from: stageWords(r.from), to: stageWords(r.to) })),
+        notAssessed: comparison.notAssessed,
+      });
+    } catch (err) {
+      ctx.report("Saved stages", { read: false, reason: err instanceof Error ? err.message : String(err) });
+    }
+    const now = schedule.stageNow(ctx, ELEMENTS);
+    ctx.report("Stages now", now.rows.map((r) => ({ element: r.id, stage: stageWords(r) })));
+    const block = schedule.stageBlock(ELEMENTS);
+    const sheet = documents.sheet(ctx, { number: "G-996", name: "CONSTRUCTION STAGE (LIVE)" });
+    documents.placeCalcBlock(ctx, sheet, block.template, { x: units.mm(19), y: units.mm(40) }, { title: "CONSTRUCTION STAGE OF FOUR SITE ELEMENTS", options: block.options, textSize: units.mm(2.6) });
+    ctx.label("Read saved construction stages and placed a live stage table on G-996");
+  },
+});
+```
+
+</details>
+
+## schedule.stageChanges
+
+Compare which construction stage elements were in between two saved revisions (from -> to), without restoring either version. Declare both revisions in reads: { stageAt: { ids, at: [from, to] } }. Classifies each assessed element as changed (different stage id, assigned <-> unassigned, or absent <-> present), unchanged, or unread (history unreadable at either revision; never silently counted as unchanged), keeping full from and to stage records (id, name, order, planned dates). Pass onlyChanged: true to filter rows to elements whose stage changed while keeping counts across all assessed elements. Caps at 40 elements with the rest in notAssessed.
+
+```ts
+stageChanges(ctx: ScriptContext, spec: StageChangesSpec): StageChangesResult
+```
+
+Topics: schedule, 4d, construction stage, stage changed, stage changes, stage diff, compare stages, compare versions, saved version, versions, revision, stage history, onlyChanged, before after, playback, what changed
+
+Search phrases: stage changed, stage changes, compare construction stages, which elements changed stage, stage diff between revisions, stage changes between saved versions, filter stage changed
+
+<details><summary>Example script</summary>
+
+```ts
+/**
+ * Which construction stage some elements were in at two saved versions, and
+ * which elements changed stage between them (#2350).
+ *
+ * Save a version named "Stage plan A" in the Versions panel, move an element
+ * to another stage, then save "Stage plan B". This script reads the stage of
+ * the Showcase's four E&SC elements at both versions with schedule.stageAt and
+ * compares them with schedule.stageChanges({ from, to, onlyChanged: true }):
+ * the host reads only those elements, and the stages they store, from the
+ * model's history before the script runs. Each row says assigned (with the
+ * stage as it was saved then), unassigned, absent (not in the model then) or
+ * unread, and unreadable rows are never silently counted as unchanged.
+ *
+ * It also reads the same rows for the model as it stands (schedule.stageNow)
+ * and puts them on a new sheet G-996 as a live block (schedule.stageBlock with
+ * documents.placeCalcBlock), which reads the stages again each time the sheet
+ * draws. It never restores a version.
+ *
+ * On a model server without saved versions (or before both are saved) the
+ * script says why, in words, and still places the live block.
+ *
+ * Run it: npm run example -- stage-at --showcase
+ */
+import { defineScript, documents, schedule, units } from "@permitzip/bim-script";
+
+const ELEMENTS = ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"];
+const VERSIONS = ["Stage plan A", "Stage plan B"];
+
+export default defineScript({
+  kind: "layout",
+  // Reads are plain values (the host reads them before the script runs): the same ids and versions as above.
+  reads: {
+    ids: ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"],
+    kinds: ["sheet", "construction_stage"],
+    stageAt: { ids: ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"], at: ["Stage plan A", "Stage plan B"] },
+  },
+  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, filter stage changes, and place a live stage table." },
+  parameters: {},
+  run(ctx) {
+    const stageWords = (row: { state: string; stageId?: string; stage?: { name: string } | null }) =>
+      row.state === "assigned" ? (row.stage?.name ?? `${row.stageId} (stage record unreadable)`) : row.state;
+    try {
+      const first = schedule.stageAt(ctx, { at: VERSIONS[0]! });
+      const comparison = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]! });
+      const changedOnly = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]!, onlyChanged: true });
+      ctx.report("Saved stages", {
+        read: true,
+        firstRevision: first.revision,
+        versions: [comparison.from, comparison.to].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
+        counts: comparison.counts,
+        rows: comparison.rows.map((r) => ({ element: r.id, status: r.status, [VERSIONS[0]!]: stageWords(r.from), [VERSIONS[1]!]: stageWords(r.to) })),
+        changedStage: changedOnly.rows.map((r) => ({ element: r.id, from: stageWords(r.from), to: stageWords(r.to) })),
+        notAssessed: comparison.notAssessed,
       });
     } catch (err) {
       ctx.report("Saved stages", { read: false, reason: err instanceof Error ? err.message : String(err) });
@@ -1325,15 +1450,17 @@ Topics: schedule, 4d, construction stage, stage of element, which stage, stage m
 
 ```ts
 /**
- * Which construction stage some elements were in at two saved versions (#2350).
+ * Which construction stage some elements were in at two saved versions, and
+ * which elements changed stage between them (#2350).
  *
  * Save a version named "Stage plan A" in the Versions panel, move an element
  * to another stage, then save "Stage plan B". This script reads the stage of
- * the Showcase's four E&SC elements at both versions with schedule.stageAt:
+ * the Showcase's four E&SC elements at both versions with schedule.stageAt and
+ * compares them with schedule.stageChanges({ from, to, onlyChanged: true }):
  * the host reads only those elements, and the stages they store, from the
  * model's history before the script runs. Each row says assigned (with the
  * stage as it was saved then), unassigned, absent (not in the model then) or
- * unread. It lists the elements whose stage differs between the two.
+ * unread, and unreadable rows are never silently counted as unchanged.
  *
  * It also reads the same rows for the model as it stands (schedule.stageNow)
  * and puts them on a new sheet G-996 as a live block (schedule.stageBlock with
@@ -1358,24 +1485,23 @@ export default defineScript({
     kinds: ["sheet", "construction_stage"],
     stageAt: { ids: ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"], at: ["Stage plan A", "Stage plan B"] },
   },
-  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, and place a live stage table." },
+  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, filter stage changes, and place a live stage table." },
   parameters: {},
   run(ctx) {
     const stageWords = (row: { state: string; stageId?: string; stage?: { name: string } | null }) =>
       row.state === "assigned" ? (row.stage?.name ?? `${row.stageId} (stage record unreadable)`) : row.state;
     try {
-      const [a, b] = VERSIONS.map((at) => schedule.stageAt(ctx, { at }));
-      const before = new Map(a!.rows.map((r) => [r.id, r] as const));
-      const changed = b!.rows.filter((r) => {
-        const was = before.get(r.id);
-        return !was || was.state !== r.state || (was.state === "assigned" && r.state === "assigned" && was.stageId !== r.stageId);
-      });
+      const first = schedule.stageAt(ctx, { at: VERSIONS[0]! });
+      const comparison = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]! });
+      const changedOnly = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]!, onlyChanged: true });
       ctx.report("Saved stages", {
         read: true,
-        versions: [a!, b!].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
-        rows: b!.rows.map((r) => ({ element: r.id, [VERSIONS[0]!]: stageWords(before.get(r.id) ?? { state: "unread" }), [VERSIONS[1]!]: stageWords(r) })),
-        changedStage: changed.map((r) => r.id),
-        notAssessed: b!.notAssessed,
+        firstRevision: first.revision,
+        versions: [comparison.from, comparison.to].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
+        counts: comparison.counts,
+        rows: comparison.rows.map((r) => ({ element: r.id, status: r.status, [VERSIONS[0]!]: stageWords(r.from), [VERSIONS[1]!]: stageWords(r.to) })),
+        changedStage: changedOnly.rows.map((r) => ({ element: r.id, from: stageWords(r.from), to: stageWords(r.to) })),
+        notAssessed: comparison.notAssessed,
       });
     } catch (err) {
       ctx.report("Saved stages", { read: false, reason: err instanceof Error ? err.message : String(err) });
@@ -1406,15 +1532,17 @@ Topics: schedule, 4d, construction stage, live block, calc block, sheet, stage t
 
 ```ts
 /**
- * Which construction stage some elements were in at two saved versions (#2350).
+ * Which construction stage some elements were in at two saved versions, and
+ * which elements changed stage between them (#2350).
  *
  * Save a version named "Stage plan A" in the Versions panel, move an element
  * to another stage, then save "Stage plan B". This script reads the stage of
- * the Showcase's four E&SC elements at both versions with schedule.stageAt:
+ * the Showcase's four E&SC elements at both versions with schedule.stageAt and
+ * compares them with schedule.stageChanges({ from, to, onlyChanged: true }):
  * the host reads only those elements, and the stages they store, from the
  * model's history before the script runs. Each row says assigned (with the
  * stage as it was saved then), unassigned, absent (not in the model then) or
- * unread. It lists the elements whose stage differs between the two.
+ * unread, and unreadable rows are never silently counted as unchanged.
  *
  * It also reads the same rows for the model as it stands (schedule.stageNow)
  * and puts them on a new sheet G-996 as a live block (schedule.stageBlock with
@@ -1439,24 +1567,23 @@ export default defineScript({
     kinds: ["sheet", "construction_stage"],
     stageAt: { ids: ["esc-lod-1", "esc-ce-1", "esc-ps-1", "fl-esc-sf-south"], at: ["Stage plan A", "Stage plan B"] },
   },
-  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, and place a live stage table." },
+  notes: { publicNote: "Read which construction stage four elements were in at two saved versions, filter stage changes, and place a live stage table." },
   parameters: {},
   run(ctx) {
     const stageWords = (row: { state: string; stageId?: string; stage?: { name: string } | null }) =>
       row.state === "assigned" ? (row.stage?.name ?? `${row.stageId} (stage record unreadable)`) : row.state;
     try {
-      const [a, b] = VERSIONS.map((at) => schedule.stageAt(ctx, { at }));
-      const before = new Map(a!.rows.map((r) => [r.id, r] as const));
-      const changed = b!.rows.filter((r) => {
-        const was = before.get(r.id);
-        return !was || was.state !== r.state || (was.state === "assigned" && r.state === "assigned" && was.stageId !== r.stageId);
-      });
+      const first = schedule.stageAt(ctx, { at: VERSIONS[0]! });
+      const comparison = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]! });
+      const changedOnly = schedule.stageChanges(ctx, { from: VERSIONS[0]!, to: VERSIONS[1]!, onlyChanged: true });
       ctx.report("Saved stages", {
         read: true,
-        versions: [a!, b!].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
-        rows: b!.rows.map((r) => ({ element: r.id, [VERSIONS[0]!]: stageWords(before.get(r.id) ?? { state: "unread" }), [VERSIONS[1]!]: stageWords(r) })),
-        changedStage: changed.map((r) => r.id),
-        notAssessed: b!.notAssessed,
+        firstRevision: first.revision,
+        versions: [comparison.from, comparison.to].map((v) => `${v.name ?? v.at} (revision ${v.revision})`),
+        counts: comparison.counts,
+        rows: comparison.rows.map((r) => ({ element: r.id, status: r.status, [VERSIONS[0]!]: stageWords(r.from), [VERSIONS[1]!]: stageWords(r.to) })),
+        changedStage: changedOnly.rows.map((r) => ({ element: r.id, from: stageWords(r.from), to: stageWords(r.to) })),
+        notAssessed: comparison.notAssessed,
       });
     } catch (err) {
       ctx.report("Saved stages", { read: false, reason: err instanceof Error ? err.message : String(err) });
@@ -1467,6 +1594,103 @@ export default defineScript({
     const sheet = documents.sheet(ctx, { number: "G-996", name: "CONSTRUCTION STAGE (LIVE)" });
     documents.placeCalcBlock(ctx, sheet, block.template, { x: units.mm(19), y: units.mm(40) }, { title: "CONSTRUCTION STAGE OF FOUR SITE ELEMENTS", options: block.options, textSize: units.mm(2.6) });
     ctx.label("Read saved construction stages and placed a live stage table on G-996");
+  },
+});
+```
+
+</details>
+
+## schedule.applyPdfGanttStages
+
+Turn confirmed bands from documents.reviewPdfGantt into native 4D construction stages in one reviewable, single-undo batch using schedule.addStage and schedule.editStage. Maps each confirmed band's half-open [start, endExclusive) dates to plannedStart and plannedFinish, matching the schedule's [plannedStart, plannedFinish) convention. Refuses pending or invalid bands by default (onUnconfirmed: "refuse") unless you explicitly pass onUnconfirmed: "skip". Supports stagePrefix, updateExisting, linkSequential (Finish-to-Start), phaseId and startOrder, and returns source PDF citations (file name, page and confirmed regions) for every staged band.
+
+```ts
+applyPdfGanttStages(ctx: ScriptContext, review: PdfGanttReview, options?: ApplyPdfGanttStagesOptions): ApplyPdfGanttStagesResult
+```
+
+Topics: pdf gantt stages, gantt to stages, pdf programme stages, construction stage, confirmed bands, 4d schedule
+
+Search phrases: turn pdf gantt into stages, create construction stages from pdf gantt, apply pdf gantt stages
+
+<details><summary>Example script</summary>
+
+```ts
+/**
+ * Suggest vector Gantt bars on a linked PDF page, apply dates a person confirmed on the page,
+ * review them, and turn the confirmed bands into 4D construction stages in one reviewable,
+ * single-undo batch (#2357).
+ *
+ * On Showcase, sheet G-949 links a synthetic vector programme page (`underlay-g949-programme`).
+ * Step 1: `documents.suggestPdfGanttBands` reads the vector bars — every endpoint stays `pending`.
+ * Step 2: A person confirms the dates on the page (Equipment delivery runs past the last printed
+ * week, so its end stays `pending`).
+ * Step 3: `documents.reviewPdfGantt` validates the person-confirmed dates against the linked page.
+ * Step 4: `schedule.applyPdfGanttStages` stages ONLY the confirmed bands as native construction
+ * stages (`g949-survey`, `g949-slab-pour`) via `schedule.addStage`/`schedule.editStage` with
+ * explicit `onUnconfirmed: "skip"` so the pending band is never silently staged.
+ */
+import { defineScript, documents, schedule } from "@permitzip/bim-script";
+
+const programme = "underlay-g949-programme";
+// Keep the stored digest of the PDF whose dates a person confirmed. Update both together after a reissue.
+const confirmedFile = `sha256:${"6d0a".repeat(16)}`;
+
+// Dates a person read on page 1 of the programme PDF; omitted endpoints remain pending.
+const confirmedDates: Readonly<Record<string, { readonly start?: string; readonly endExclusive?: string }>> = {
+  survey: { start: "2026-02-02", endExclusive: "2026-02-09" },
+  "slab-pour": { start: "2026-02-09", endExclusive: "2026-02-23" },
+  "equipment-delivery": { start: "2026-02-16" },
+};
+
+export default defineScript({
+  kind: "layout",
+  reads: { ids: ["underlay-g949-programme"], kinds: ["construction_stage"] },
+  parameters: {},
+  run(ctx) {
+    const suggested = documents.suggestPdfGanttBands(ctx, programme);
+    if (suggested.status !== "ready") {
+      ctx.report("PDF Gantt to stages", { status: suggested.status, note: suggested.reason });
+      return;
+    }
+    if (suggested.source.sourceDigest !== confirmedFile) {
+      ctx.report("PDF Gantt to stages", { note: "The linked PDF changed or has no stored digest. Confirm the dates on the current page before staging." });
+      return;
+    }
+
+    // Every suggested bar comes back with pending endpoints; attach only the dates the person confirmed.
+    const rows = suggested.bands.map((band) => {
+      const dates = confirmedDates[band.id];
+      return {
+        id: band.id,
+        label: band.label ?? band.id,
+        start: dates?.start ? { state: "confirmed" as const, locator: band.start.locator, date: dates.start } : band.start,
+        endExclusive: dates?.endExclusive ? { state: "confirmed" as const, locator: band.endExclusive.locator, date: dates.endExclusive } : band.endExclusive,
+      };
+    });
+
+    const review = documents.reviewPdfGantt(ctx, { source: { underlayId: programme }, rows });
+
+    // Stage only confirmed bands in one reviewable, single-undo batch (pending bands are skipped explicitly).
+    ctx.note({ publicNote: "Stage confirmed PDF Gantt bands from G-949 as 4D construction stages" });
+    const staged = schedule.applyPdfGanttStages(ctx, review, {
+      stagePrefix: "g949-",
+      onUnconfirmed: "skip",
+      linkSequential: true,
+      updateExisting: true,
+    });
+
+    ctx.report("Suggested vector bars", {
+      count: suggested.bands.length,
+      scope: suggested.scope,
+      bands: suggested.bands.map((b) => ({ id: b.id, label: b.label, rowBand: b.rowBand, geometry: b.geometry, bar: b.bar.region, startState: b.start.state, endState: b.endExclusive.state })),
+    });
+    ctx.report("Confirmed review", {
+      confirmed: review.confirmedCount,
+      pending: review.pendingCount,
+      invalid: review.invalidCount,
+      summary: review.summary,
+    });
+    ctx.report("Staged construction stages", staged);
   },
 });
 ```

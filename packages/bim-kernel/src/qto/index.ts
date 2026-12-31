@@ -1,5 +1,6 @@
 /** Lane Q (round 7): quantities, classification, construction stages and the reserved cost engine. Shapes are in `./types` (exported by the kernel index). */
 export * from "./measure";
+export { fittingMeasureRule } from "./fittings";
 export * from "./repeating-assembly";
 export * from "./layer-takeoff";
 export * from "./layer-packages";
@@ -49,6 +50,7 @@ export * from "../cost/delta-report";
 export * from "../cost/integrity";
 export * from "../cost/bid-packages";
 export * from "../cost/bid-package-scope";
+export * from "../cost/bid-package-changes";
 export { prepareCurrencyEvidence, reopenCurrencyEvidence, type CurrencyEvidenceReceipt } from "../cost/currency-evidence";
 export * from "../schedules/templates/takeoff";
 export * from "./bill-of-materials";
@@ -57,6 +59,7 @@ export * from "./long-lead-timeline";
 export * from "../schedules/templates/long-lead-timeline";
 export * from "../schedules/templates/run-bill-of-materials";
 export * from "./asset-register";
+export * from "./asset-register-diff";
 export * from "./asset-handover";
 export * from "./embodied-carbon";
 export * from "./maintenance-cost";
@@ -67,3 +70,4 @@ export * from "../schedules/templates/asset-register";
 export { fundingMapDigest, reviewFundingScope, type FundingMap, type FundingReview, type PinnedFundingMap } from "../cost/funding";
 export { procurementPlanDigest, reviewProcurementLedger, reviewProcurementScopeSet, type PinnedProcurementPlan, type ProcurementLedger, type ProcurementPlan, type ProcurementScopeSet } from "../cost/procurement";
 export { MILESTONE_TRIGGERS, reviewContractMilestones, type MilestoneObservedDocument, type MilestonePlan, type MilestoneRegister, type MilestoneReview, type MilestoneRow, type MilestoneSlotRow, type MilestoneSlotStatus, type MilestoneStatus, type MilestoneTrigger } from "../cost/milestones";
+export * from "../cost/discussion";
