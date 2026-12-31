@@ -10,6 +10,7 @@ What the add-ons let a script read with `ctx.read("<id>", input)`. A read never 
 | `bim_plumbing_catalog` | Pipe types, pipe systems' looks and sizing |
 | `bim_propose_links_from_text` | Circuits proposed from typed circuit numbers |
 | `bim_read_panel` | A panel's slots |
+| `civil.area_ground` | How a flat area such as ground cover sits on a terrain surface: ground under it, area on the slope, and height above or below |
 | `civil.cad_survey_join` | Plan joining a surveyed site pipe end to one named open end of an existing site pipe when both ends are open, compatible, meet within tolerance, and face each other |
 | `civil.cad_survey_new_pipe` | Plan adding one new straight site pipe from a 3D line in a linked CAD survey, copying an existing pipe's size, material, service and OD, left unconnected |
 | `civil.cad_survey_regrade` | How one saved straight site pipe would be re-graded to its surveyed line in a linked CAD drawing: which end is held and the new fall |
@@ -21,6 +22,7 @@ What the add-ons let a script read with `ctx.read("<id>", input)`. A read never 
 | `civil.feature_line_exchange` | Which grading feature lines an IFC file carries as 3D curves, with their points, and why any does not |
 | `civil.grading_diagnostics` | Civil feature lines, live grading spot/slope annotations, and ADA/drainage/ponding findings |
 | `civil.grading_surfaces` | Civil LandXML grading TIN surfaces (metadata, bounds, plan area, and what bucket cuts hauled) |
+| `civil.irrigation_plan` | Which heads and drip lines each irrigation valve feeds, what each zone asks for, where the stated throw lands and when the controller runs it |
 | `civil.junction_report` | Read a road junction's corners, paving, quantities and what is wrong with it |
 | `civil.massing_compare` | Compare massing options (groups of slabs) on one parcel: gross area, storeys, height, lot coverage and envelope fit with the worst breach |
 | `civil.massing_fit` | Check one massing option (a group of slabs) against a parcel's zoning envelope: setbacks, height, coverage and FAR |
