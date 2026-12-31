@@ -26889,6 +26889,8 @@ export interface DesignValueCarbon {
   readonly unfactoredShare: number;
   readonly unfactored: readonly EmbodiedCarbonUnfactored[];
   readonly factorsUsed: readonly EmbodiedCarbonFactorRef[];
+  /** Changed elements that were there before the job, so add no carbon. Absent when there are none. */
+  readonly existingElementCount?: number;
 }
 export interface DesignValueMaintenanceCost {
   readonly currency: string;
