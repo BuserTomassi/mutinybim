@@ -27,7 +27,7 @@ export type {
   RafterBayPlanPoint, RafterBayReviewCode, RafterBayReviewReason, RafterBayStatus, RafterInsulationBaysPreview,
 };
 import type { Point3Spec } from "./kit-documents";
-import { measurePoints, isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarSpaces } from "@permitzip/bim-kernel";
+import { measurePoints, isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarDetails, type SimilarSpaces } from "@permitzip/bim-kernel";
 import { storeyWallFacePartCopy } from "./storey-wall-face-part-copy";
 import { buttFooting as buttFootingImpl, unbuttFooting as unbuttFootingImpl, type ButtFootingResult, type ButtFootingSpec, type UnbuttFootingResult, type UnbuttFootingSpec } from "./kit-footing-butt";
 import { assignFoundationType as assignFoundationTypeImpl, duplicateFoundationType as duplicateFoundationTypeImpl, foundationType as foundationTypeImpl, previewFoundationTypes as previewFoundationTypesImpl, renameFoundationType as renameFoundationTypeImpl, type FoundationTypeSpec } from "./kit-foundation-types";
@@ -181,10 +181,12 @@ import {
   starterTypeRecord,
   surfacesAt,
   unitSystemOf,
+  isWallEndSide,
   linkedWallFrame,
   wallFaceFrame,
   wallFaceSideToward,
   wallStationOf,
+  type WallFaceSide,
   ZERO_TOTALS,
   type AnalyticalSurface,
   type AssemblyThermalSummary,
@@ -248,11 +250,13 @@ import { resolveSurfaceThermalAssembly, type AssemblySurface } from "@permitzip/
 import { emergencyModeOnEnable } from "@permitzip/bim-pack-electrical";
 import { spaceUseCatalog, spaceUseRateTargets } from "@permitzip/bim-library";
 import { convert, isKind, measure, measureIn, qty, to as qtyIn, unitAllowed, type Measure, type UnitCode, type UnitFor } from "@permitzip/bim-units";
-import { placeAssetMembers, regenerateAssetMembers, type AssetEnvelopeReferenceOnly } from "./asset-basis-placement";
+import { placeAssetMembers, regenerateAssetMembers, type AssetEnvelopeReferenceOnly, type AssetEnvelopeWallReferenceOnly } from "./asset-basis-placement";
 import { ScriptRunError, type ScriptContext } from "./context";
 import { setValueBasis, valueBasisResult } from "./kit-value-basis";
 import { similarSpaces, type SimilarSpacesSpec } from "./kit-similar-spaces";
 export type { SimilarSpacesSpec } from "./kit-similar-spaces";
+import { similarDetails, type SimilarDetailsSpec } from "./kit-similar-details";
+export type { SimilarDetailsSpec } from "./kit-similar-details";
 import { chunkElementIds, editElementValues } from "./output";
 import { glazingMaterialValue } from "./kit-material-spec";
 import { reviewSpaceRegionEditCarry, spaceRegionEditBasis, type SpaceRegionEditBasis, type SpaceRegionEditCarry } from "./kit-space-edit-carry";
@@ -269,6 +273,8 @@ import { passageBottleneckEvidence } from "./passage-evidence";
 import { foundationAnchors } from "./kit-foundation-anchors";
 import { massing } from "./kit-massing";
 import { materialFlow } from "./kit-material-flow";
+import { roofInterface } from "./kit-roof-interface";
+import { foundationHandoff } from "./kit-foundation-handoff";
 import { measurePathOfTravel, pathOfTravel, pathOfTravelInPhases } from "./kit-path-of-travel";
 import { daylight } from "./kit-daylight";
 import { roomConstraints } from "./kit-room-constraints";
@@ -276,7 +282,7 @@ import { checkLayout } from "./kit-room-layout";
 import { proposeLayout } from "./kit-propose-layout";
 import { furnitureList } from "./kit-furniture-list";
 import { sunHours } from "./kit-sun-hours";
-import { ffeSchedule, ffeValues } from "./kit-ffe";
+import { ffeFinishLegend, ffeSchedule, ffeValues } from "./kit-ffe";
 import { roomProgramComparison, spaceAdjacency } from "./kit-room-program";
 import { turningSpace } from "./kit-turning-space";
 import { addSurveyBenchmark, reviewSurveyControl } from "./kit-survey-control";
@@ -1917,9 +1923,23 @@ const REFERENCE_PLANE_OPTIONS = knownOptionKeys<ReferencePlaneSpec>({ level: tru
 const GRID_OPTIONS = knownOptionKeys<Parameters<typeof building.grid>[1]>({ level: true, from: true, to: true, label: true, id: true, arc: true });
 const GRID_ARC_OPTIONS = knownOptionKeys<GridArcSpec>({ center: true, radius: true, startDeg: true, sweepDeg: true });
 const STAIR_OPTIONS = knownOptionKeys<Parameters<typeof building.stair>[1]>({
-  level: true, from: true, to: true, width: true, topLevel: true, arrivalSlabId: true, risers: true,
+  level: true, from: true, to: true, width: true, topLevel: true, entrySlabId: true, arrivalSlabId: true,
+  entryExempt: true, arrivalExempt: true, risers: true,
   flightRisers: true, flight1Risers: true, form: true, turn: true,
   tread: true, landingDepth: true, wellGap: true, material: true, id: true,
+});
+export interface StairLandingSpec {
+  /** Native floor/landing slab expected at the first flight's lower entry, or `null` to clear. */
+  readonly entrySlabId?: string | null;
+  /** Native floor/landing slab expected at the last flight's upper exit, or `null` to clear. */
+  readonly arrivalSlabId?: string | null;
+  /** Explicitly exempt the lower entry from landing continuity checks (`true` or a reason string), or `false`/`null` to clear. */
+  readonly entryExempt?: boolean | string | null;
+  /** Explicitly exempt the upper exit from landing continuity checks (`true` or a reason string), or `false`/`null` to clear. */
+  readonly arrivalExempt?: boolean | string | null;
+}
+const STAIR_LANDING_OPTIONS = knownOptionKeys<StairLandingSpec>({
+  entrySlabId: true, arrivalSlabId: true, entryExempt: true, arrivalExempt: true,
 });
 const WALL_TYPE_OPTIONS = knownOptionKeys<WallTypeSpec>({ id: true, name: true, thickness: true, values: true });
 const ROOF_TYPE_OPTIONS = knownOptionKeys<RoofTypeSpec>({ id: true, name: true, thickness: true, values: true });
@@ -2061,12 +2081,29 @@ export interface ChangedLevel {
 
 const CHANGE_LEVEL_OPTIONS = knownOptionKeys<ChangeLevelSpec>({ parts: true, level: true, keep: true, onSlab: true });
 
-function arrivalSlabValue<T extends string | null>(ctx: ScriptContext, slabId: T) {
+function stairSlabValue<K extends "architecture.entry_slab" | "architecture.arrival_slab", T extends string | null>(ctx: ScriptContext, key: K, slabId: T) {
   const slice = sliceOf(ctx);
+  const label = key === "architecture.entry_slab" ? "entry" : "arrival";
   if (slabId !== null && slice && !sliceHoldsAll(slice, "slab") && !ctx.model.find(slabId)) {
-    throw new ScriptReadError(`The arrival slab ${slabId} is outside this read or missing. Add its id to reads.ids or "slab" to reads.kinds.`);
+    throw new ScriptReadError(`The ${label} slab ${slabId} is outside this read or missing. Add its id to reads.ids or "slab" to reads.kinds.`);
   }
-  return { "architecture.arrival_slab": slabId };
+  return { [key]: slabId } as Record<K, T>;
+}
+
+function stairExemptValue(key: "architecture.entry_slab_exempt" | "architecture.arrival_slab_exempt", value: boolean | string | null) {
+  if (value === null || value === false) return { [key]: null };
+  if (value === true) return { [key]: true };
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(`${key} must be true, false, or a non-empty exemption reason.`);
+    if (trimmed.length > 200) throw new Error(`${key} exemption reason must be at most 200 characters.`);
+    return { [key]: trimmed };
+  }
+  throw new Error(`${key} must be true, false, or a non-empty exemption reason.`);
+}
+
+function arrivalSlabValue<T extends string | null>(ctx: ScriptContext, slabId: T) {
+  return stairSlabValue(ctx, "architecture.arrival_slab", slabId);
 }
 
 export interface RafterInsulationBaysSpec {
@@ -2406,6 +2443,10 @@ export const building = {
   readCampusDisciplineHandoff,
   /** Review named handling routes and equipment against saved plan footprints. */
   materialFlow,
+  /** Rooftop equipment & roof interface handoff on a saved revision: net roof plan area minus openings, reservations, equipment footprints, curb/penetration status, and pinned mass or weight. Read-only. */
+  roofInterface,
+  /** Pad, anchor & foundation interface handoff on a saved revision: modeled pads, anchor assemblies & offsets, site coordinates only when CRS + vertical datum are defined, signed reactions, and basis gaps. Read-only. */
+  foundationHandoff,
   /** Routes a person can take across one level past what stands there, each checked exactly: length, narrowest width and what bounds it. Read-only. */
   pathOfTravel,
   pathOfTravelInPhases,
@@ -2418,10 +2459,12 @@ export const building = {
   proposeLayout,
   furnitureList,
   sunHours,
-  /** Checks FF&E values (tag, vendor, item code, finish, fabric, the vendor's size) and keys them by parameter, to store on a furniture element type. */
+  /** Checks FF&E values (tag, vendor, item code, finish, fabric, the vendor's size, lead time and source) and keys them by parameter, to store on a furniture element type or placed library part. */
   ffeValues,
-  /** The FF&E schedule of the furniture placed: one row per item with its quantity, the rooms it stands in (inferred) and its values, blanks counted. Read-only. */
+  /** The FF&E schedule of furniture and placed FF&E library parts: one row per item with sourceKind, quantity, inferred rooms, values, lead time and long-lead status, blanks counted. Read-only. */
   ffeSchedule,
+  /** Unique stated finishes aggregated across scheduled FF&E items (furniture and placed library parts), with vendors, tags, item codes, rooms, quantities and missing-finish warnings. Read-only. */
+  ffeFinishLegend,
   /** For named pairs of spaces, what lies between them on plan and whether a door or open opening crosses it, checked as required, preferred or prohibited. Read-only. */
   spaceAdjacency,
   /** Counts and measures the supplied spaces per space use against a brief's counts and areas. Read-only. */
@@ -2433,8 +2476,11 @@ export const building = {
   /**
    * Checked dimensions, axis slopes, rectangular 3D members and section intersections. No model edit.
    * Optional `envelopes` outline floors and flat, shed or multi-plane covers by grid-station corners; each section
-   * then lists where it crosses them (`envelopeCuts`, one run per plane of a multi-plane cover). A concave cover,
-   * a notched plane, planes that meet at a step, or a provisional entry stays reference only.
+   * then lists where it crosses them (`envelopeCuts`, one run per plane of a multi-plane cover). Optional
+   * `envelopeWalls` declare perimeter or selected edge walls along declared envelope outlines (standing on a floor
+   * top or explicit base, and rising to a height, elevation, or declared cover underside); each section then lists
+   * where it crosses or runs along them (`envelopeWallCuts`). A concave cover, a notched plane, planes that meet at
+   * a step, or a provisional entry stays reference only.
    */
   previewAssetBasis(basis: AssetDesignBasis) {
     return generateAssetBasis(basis);
@@ -2444,12 +2490,14 @@ export const building = {
     return compareAssetBases(previous, revised);
   },
   /**
-   * Author fresh native datum lines, specified 3D member candidates, and a native slab or flat or shed roof
-   * for each placeable envelope, one roof per plane of a multi-plane cover such as a gable or hip
-   * (heights from model zero, stored as offsets from `level`); no approval of engineering.
-   * Roofs need the Architecture pack. Reference-only envelopes come back in `envelopeReferenceOnly` with the reason.
-   * With `previous` (the basis placed earlier), regenerate only the changed members in place under their
-   * stable IDs. `locked` IDs, such as a frame or annex, must come through unchanged or nothing is staged.
+   * Author fresh native datum lines, specified 3D member candidates, a native slab or flat or shed roof
+   * for each placeable envelope (one roof per plane of a multi-plane cover such as a gable or hip), and native walls
+   * along declared envelope edges (bound to a cover's underside when `top: { cover }` is used, so shed slopes and
+   * gable peaks follow the roof; heights from model zero, stored as offsets from `level`); no approval of engineering.
+   * Roofs need the Architecture pack. Reference-only envelopes and walls come back in `envelopeReferenceOnly` and
+   * `wallReferenceOnly` with the reason. With `previous` (the basis placed earlier), regenerate only the changed
+   * members in place under their stable IDs. `locked` IDs, such as a frame or annex, must come through unchanged or
+   * nothing is staged.
    */
   placeAssetBasis(ctx: ScriptContext, basis: AssetDesignBasis, spec: {
     readonly level: string; readonly reviewedSha256: string; readonly previous?: AssetDesignBasis; readonly locked?: readonly string[];
@@ -2459,7 +2507,7 @@ export const building = {
     if (proof.sha256 !== spec.reviewedSha256) throw new ScriptRunError("The design basis changed since review. Preview the new revision before placing datum lines.");
     if (spec.previous) {
       const members = regenerateAssetMembers(ctx, generateAssetBasis(spec.previous), proof, levelOf(ctx, spec.level), spec.locked);
-      return { gridIds: [] as string[], placed: [] as string[], envelopes: [] as string[], envelopeReferenceOnly: [] as AssetEnvelopeReferenceOnly[], ...members, proof };
+      return { gridIds: [] as string[], placed: [] as string[], envelopes: [] as string[], envelopeReferenceOnly: [] as AssetEnvelopeReferenceOnly[], walls: [] as string[], wallReferenceOnly: [] as AssetEnvelopeWallReferenceOnly[], ...members, proof };
     }
     const levelId = levelOf(ctx, spec.level);
     const grids = assetDatumCommands(proof, levelId);
@@ -3303,8 +3351,14 @@ export const building = {
       readonly to: PlanPoint;
       readonly width?: Measure;
       readonly topLevel?: string;
-      /** Expect the last flight to meet the top of this native slab. Does not adjust the stair or the slab. */
+      /** Expect the first flight's entry to meet the top of this native slab. Does not adjust the stair or the slab. */
+      readonly entrySlabId?: string;
+      /** Expect the last flight's exit to meet the top of this native slab. Does not adjust the stair or the slab. */
       readonly arrivalSlabId?: string;
+      /** Explicitly exempt the lower entry from landing continuity checks (`true` or a reason string). */
+      readonly entryExempt?: boolean | string;
+      /** Explicitly exempt the upper exit from landing continuity checks (`true` or a reason string). */
+      readonly arrivalExempt?: boolean | string;
       readonly risers?: number;
       /** Explicit two-flight riser split `[flight1, flight2]` (e.g. `[14, 9]`); sets total risers and Flight 1 risers together. */
       readonly flightRisers?: readonly [number, number];
@@ -3352,7 +3406,10 @@ export const building = {
       // A script gives sizes, so its stair is drawn at them: the tread named, or the one the run leaves.
       ...(treadMm !== undefined ? { [STAIR_TREAD_KEY]: treadMm } : { [STAIR_TREAD_FROM_RUN_KEY]: true }),
       ...(spec.topLevel ? { "architecture.top_level": levelOf(ctx, spec.topLevel) } : {}),
+      ...(spec.entrySlabId !== undefined ? stairSlabValue(ctx, "architecture.entry_slab", spec.entrySlabId) : {}),
       ...(spec.arrivalSlabId !== undefined ? arrivalSlabValue(ctx, spec.arrivalSlabId) : {}),
+      ...(spec.entryExempt !== undefined && spec.entryExempt !== false ? stairExemptValue("architecture.entry_slab_exempt", spec.entryExempt) : {}),
+      ...(spec.arrivalExempt !== undefined && spec.arrivalExempt !== false ? stairExemptValue("architecture.arrival_slab_exempt", spec.arrivalExempt) : {}),
       ...(totalRisers !== undefined ? { "architecture.risers": totalRisers } : {}),
       ...(flight1Risers !== undefined ? { "architecture.flight1_risers": flight1Risers } : {}),
       ...(spec.form ? { "architecture.stair_form": spec.form.toLowerCase() } : {}),
@@ -3378,6 +3435,21 @@ export const building = {
     const kind: string = ctx.model.get(stairId).kind;
     if (kind !== "architecture.stair") throw new Error(`${stairId} is not a native stair.`);
     ctx.edit({ type: "set_element_values", elementIds: [stairId], values: arrivalSlabValue(ctx, slabId) });
+  },
+  /** Set, change, or clear the lower entry and/or upper exit walking surface bindings and explicit exemptions on a native stair. */
+  setStairLanding(ctx: ScriptContext, stairId: string, spec: StairLandingSpec): void {
+    assertKnownOptions(spec, STAIR_LANDING_OPTIONS, "building.setStairLanding");
+    const kind: string = ctx.model.get(stairId).kind;
+    if (kind !== "architecture.stair") throw new Error(`${stairId} is not a native stair.`);
+    const values: Record<string, string | boolean | null> = {};
+    if (spec.entrySlabId !== undefined) Object.assign(values, stairSlabValue(ctx, "architecture.entry_slab", spec.entrySlabId));
+    if (spec.arrivalSlabId !== undefined) Object.assign(values, stairSlabValue(ctx, "architecture.arrival_slab", spec.arrivalSlabId));
+    if (spec.entryExempt !== undefined) Object.assign(values, stairExemptValue("architecture.entry_slab_exempt", spec.entryExempt));
+    if (spec.arrivalExempt !== undefined) Object.assign(values, stairExemptValue("architecture.arrival_slab_exempt", spec.arrivalExempt));
+    if (Object.keys(values).length === 0) {
+      throw new Error("building.setStairLanding needs at least one of entrySlabId, arrivalSlabId, entryExempt, or arrivalExempt.");
+    }
+    ctx.edit({ type: "set_element_values", elementIds: [stairId], values });
   },
   /**
    * A guardrail or handrail (`architecture.railing` → `IfcRailing`) along a straight segment (`from` → `to`) or
@@ -5444,13 +5516,24 @@ export const building = {
     return opening(ctx, "window", spec, extra);
   },
   /**
-   * The model's other rooms ranked by how like one room they are, on the properties and weights you state:
-   * each match lists every property beside the query's with its closeness (0 to 1), names a property either room
-   * can't give as missing with the reason (it counts as no match), and lists the wall types, part types and open
-   * questions it has that the query hasn't. Needs reads: { all: true }. Saves nothing.
+   * The model's other rooms (and optionally linked IFC rooms with `includeLinked: true` or `linkedModelIds`) ranked
+   * by how like one room they are, on the properties and weights you state: each match lists every property beside
+   * the query's with its closeness (0 to 1), names a property either room can't give as missing with the reason
+   * (it counts as no match), compares walls, floor, slab/roof above and drawn ceilings under `assemblies`, and
+   * lists the wall types, part types and open questions it has that the query hasn't. Needs reads: { all: true }
+   * (plus linked: true when includeLinked is set). Saves nothing.
    */
   similarSpaces(ctx: ScriptContext, spec: SimilarSpacesSpec): SimilarSpaces {
     return similarSpaces(ctx, spec);
+  },
+  /**
+   * The model's other drafting detail views or drafting detail groups ranked by how like one detail they are, on
+   * the properties and weights you state (`components`, `categories`, `shapes`, `keynotes`, `tags`, `linkedTypes`,
+   * `discipline`, `scale`): every match explains each property's closeness (0 to 1) or `not_compared` status and
+   * missing reason. Needs reads: { all: true }. Saves nothing.
+   */
+  similarDetails(ctx: ScriptContext, spec: SimilarDetailsSpec): SimilarDetails {
+    return similarDetails(ctx, spec);
   },
   /**
    * Joins schedule rows (a finish or door schedule read from a specification)
@@ -6492,10 +6575,15 @@ const BEAM_MOUNT_OPTIONS = knownOptionKeys<BeamMountSpec>({ beam: true, station:
 export interface WallMountSpec {
   /** Wall element id to mount on. */
   readonly wall: string;
-  /** Distance along the wall from its start point toward its end. Omit when `at` or `toward` projects onto the wall. */
+  /**
+   * Distance along the wall from its start point toward its end (for long faces `1` / `-1`,
+   * extending past `0` or the wall's length along a joined outer corner), or lateral offset
+   * across the end face (for `"start"` / `"end"`, default `0` = centred). Omit when `at` or
+   * `toward` projects onto the wall, or when mounting centred on `"start"` / `"end"`.
+   */
   readonly along?: Measure;
-  /** Which finish face: `1` (left of wall start→end) or `-1` (right). Omit when `toward` or `at` chooses the room side. */
-  readonly side?: 1 | -1;
+  /** Which finish face: `1` (left of wall start→end), `-1` (right), `"start"` (start end face), or `"end"` (end face). Omit when `toward` or `at` chooses the room side. */
+  readonly side?: WallFaceSide;
   /** Any point inside the room the device should face (picks `side` automatically, and `along` if omitted and `at` is absent). */
   readonly toward?: PlanPoint;
   /** Extra standoff past the finish face into the room (default 0: flush on the finish face). */
@@ -6665,20 +6753,24 @@ function resolveWallMount(
     const raw = model.elements[onWall.wall];
     if (raw?.kind !== "wall") throw new ScriptRunError(`Wall "${onWall.wall}" wasn't found in the model (add walls to \`reads.kinds\` or create the wall first).`);
     const wall: Wall = raw;
+    if (onWall.side !== undefined && onWall.side !== 1 && onWall.side !== -1 && onWall.side !== "start" && onWall.side !== "end") {
+      throw new ScriptRunError(`onWall.side must be 1, -1, "start", or "end"; got ${JSON.stringify(onWall.side)}.`);
+    }
     const towardMm = onWall.toward ? planMm(onWall.toward, "Wall mount toward") : undefined;
     const stationRef = fallbackAt ?? towardMm;
     const sideRef = towardMm ?? fallbackAt;
-    const stationMm =
-      onWall.along !== undefined
+    const side: WallFaceSide = onWall.side ?? (sideRef ? wallFaceSideToward(wall, sideRef) : 1);
+    const stationMm = isWallEndSide(side)
+      ? (onWall.along !== undefined ? mm(onWall.along, "Offset across wall end") : 0)
+      : onWall.along !== undefined
         ? mm(onWall.along, "Distance along wall")
         : stationRef
-          ? wallStationOf(wall, stationRef).stationMm
+          ? wallStationOf(wall, stationRef, model.elements).stationMm
           : (() => {
               throw new ScriptRunError(`onWall for wall "${onWall.wall}" needs \`along\`, \`at\`, or \`toward\` to know where along the wall to mount.`);
             })();
-    const side: 1 | -1 = onWall.side ?? (sideRef ? wallFaceSideToward(wall, sideRef) : 1);
     const faceOffsetMm = onWall.offset !== undefined ? mm(onWall.offset, "Wall face offset") : 0;
-    const frame = wallFaceFrame(wall, stationMm, side, faceOffsetMm);
+    const frame = wallFaceFrame(wall, stationMm, side, faceOffsetMm, model.elements);
     const host: Extract<PartHost, { kind: "wall_face" }> = {
       kind: "wall_face",
       elementId: wall.id,
@@ -7022,12 +7114,12 @@ export const equipment = {
     partIds: string | readonly string[],
     onWall: WallMountSpec | "nearest" = "nearest",
     opts: { readonly maxDistance?: Measure } = {},
-  ): readonly { readonly partId: string; readonly wallId: string; readonly side: 1 | -1; readonly stationMm: number }[] {
+  ): readonly { readonly partId: string; readonly wallId: string; readonly side: WallFaceSide; readonly stationMm: number }[] {
     assertKnownOptions(opts, HOST_ON_WALL_OPTIONS, "equipment.hostOnWall");
     checkWallMount(onWall);
     const ids = typeof partIds === "string" ? [partIds] : [...partIds];
     const maxDistMm = opts.maxDistance ? mm(opts.maxDistance, "Max snap distance") : 1500;
-    const mounted: { readonly partId: string; readonly wallId: string; readonly side: 1 | -1; readonly stationMm: number }[] = [];
+    const mounted: { readonly partId: string; readonly wallId: string; readonly side: WallFaceSide; readonly stationMm: number }[] = [];
     for (const partId of ids) {
       const part = onWorking(ctx, "equipment.hostOnWall", (model) => {
         const el = model.elements[partId];

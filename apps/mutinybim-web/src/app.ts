@@ -3373,9 +3373,14 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       };
     };
     if (user && pathname === "/approvals" && method === "GET") {
+      const started = performance.now();
       const { pending, waiting } = await approvals.forPage(user.id);
+      const queueTiming = `assistant;dur=${Math.round(performance.now() - started)}`;
       setWaitingApprovals(user.id, waiting);
-      if (!options.approvalProvider) return html(res, 200, approvalsPage(config, user, pending));
+      if (!options.approvalProvider) {
+        res.setHeader("Server-Timing", queueTiming);
+        return html(res, 200, approvalsPage(config, user, pending));
+      }
       try {
         const login = await checkpointSession();
         const provider = options.approvalProvider;
@@ -3385,19 +3390,34 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
         }
         const after = provider.listPage && position.data?.[0];
         let hosted: ReturnType<typeof parseHostedApprovalPage>;
+        const reading = performance.now();
+        // Only expose durations and fixed labels, never provider text or account data.
+        let failure = "read failed";
+        const timings = () => `${queueTiming}, checkpoints;dur=${Math.round(performance.now() - reading)}`;
         try {
-          hosted = provider.listPage
-            ? parseHostedApprovalPage(await provider.listPage(login.target, after), after)
-            : { items: parseHostedApprovalList(await provider.list(login.target)) };
+          if (provider.listPage) {
+            const page = await provider.listPage(login.target, after);
+            failure = "invalid response";
+            hosted = parseHostedApprovalPage(page, after);
+          } else {
+            const list = await provider.list(login.target);
+            failure = "invalid response";
+            hosted = { items: parseHostedApprovalList(list) };
+          }
         } catch {
+          const timing = timings();
           await login.recheck();
+          res.setHeader("Server-Timing", `${timing};desc="${failure}"`);
           return html(res, 503, approvalsPage(config, user, pending, [], true), { "cache-control": "no-store" });
         }
+        const timing = timings();
         await login.recheck();
-        const cards = hosted.items.filter(item => !pending.some(existing => existing.id === item.id));
+        res.setHeader("Server-Timing", timing);
+        const pendingIds = new Set(pending.map(item => item.id));
+        const cards = hosted.items.filter(item => !pendingIds.has(item.id));
         return html(res, 200, approvalsPage(config, user, after ? [] : pending, cards, false, { back: !!after, next: hosted.next }), { "cache-control": "no-store" });
       } catch {
-        return html(res, 503, messagePage(config, user, "Approvals unavailable", "Your project checkpoints could not be read. Reload this page to try again.", { href: "/approvals", label: "Reload approvals" }), { "cache-control": "no-store" });
+        return html(res, 503, messagePage(config, null, "Approvals unavailable", "Your project checkpoints could not be read. Reload this page to try again.", { href: "/approvals", label: "Reload approvals" }), { "cache-control": "no-store" });
       }
     }
     if (user && approvalRoute?.[1]) {
@@ -3760,32 +3780,58 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
       const { model } = await reachableModel(user, summaryRoute[1]);
       return json(res, 200, await summaryOf(model.id));
     }
-    const reviewMarkerRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/main-review-marker$/);
-    if (reviewMarkerRoute?.[1] && (method === "GET" || method === "POST")) {
+    const reviewMarkerRoute = pathname.match(/^\/api\/hosted\/models\/([a-z0-9-]+)\/(main-review-marker|review-marker)$/);
+    if (reviewMarkerRoute?.[1] && reviewMarkerRoute[2] && (method === "GET" || method === "POST")) {
       if (!user) return json(res, 401, { error: "Sign in to see your personal review marker." });
       // Another tab can change the session cookie while the editor is open.
       // The page identity is a precondition only, never an authorization source.
       if (req.headers["x-expected-user-id"] !== user.id) return json(res, 409, { error: "Your sign-in changed. Reload the editor." });
-      const { model } = await reachableModel(user, reviewMarkerRoute[1]);
-      if (!models.savedVersions || !db.mainReviewMarker || !db.setMainReviewMarker) {
+      const legacyMainRoute = reviewMarkerRoute[2] === "main-review-marker";
+      const branch = legacyMainRoute ? null : modelLinkBranch(url);
+      if (url.searchParams.size !== (branch === null ? 0 : 1)) {
+        return json(res, 400, { error: "Invalid review marker request." });
+      }
+      const { model, access } = await reachableModel(user, reviewMarkerRoute[1]);
+      const targetModelId = branch === null ? model.id : `${model.id}~${branch}`;
+      if (branch !== null && (!parseBranchModelId(targetModelId) ||
+          !await models.copyAdmission(model.id, targetModelId, user.id, access !== "view"))) {
+        return json(res, 404, { error: "No such branch on this model." });
+      }
+      const mainRead = db.mainReviewMarker;
+      const mainWrite = db.setMainReviewMarker;
+      const branchRead = db.branchReviewMarker;
+      const branchWrite = db.setBranchReviewMarker;
+      const markerStore = branch === null
+        ? (mainRead && mainWrite ? {
+          read: () => mainRead(user.id, model.id),
+          write: (next: { readonly versionId: string; readonly revision: number }) => mainWrite(user.id, model.id, next),
+        } : null)
+        : (branchRead && branchWrite ? {
+          read: () => branchRead(user.id, model.id, branch),
+          write: (next: { readonly versionId: string; readonly revision: number }) => branchWrite(user.id, model.id, branch, next),
+        } : null);
+      if (!models.savedVersions || !markerStore) {
         if (method === "POST") return json(res, 409, { error: "This host can't keep a private review marker." });
         return json(res, 200, { marker: null });
       }
-      const marker: unknown = method === "GET" ? await db.mainReviewMarker(user.id, model.id) : await readJsonBody(req);
+      const marker: unknown = method === "GET" ? await markerStore.read() : await readJsonBody(req);
       if (!isMainReviewMarker(marker)) {
-        if (method === "POST") return json(res, 400, { error: "Choose an exact saved version of Main." });
+        if (method === "POST") return json(res, 400, { error: branch === null ? "Choose an exact saved version of Main." : "Choose an exact saved version of this copy." });
         return json(res, 200, { marker: null });
       }
       const checkpoint = marker;
-      const versions = await models.savedVersions(model.id);
+      const versions = await models.savedVersions(targetModelId);
       // Opening a cold model may take long enough for sign-out or share revocation.
       if ((await sessionUser(req))?.id !== user.id) return json(res, 401, { error: "Sign in again and reload the editor." });
-      await reachableModel(user, model.id);
-      if (!versions.some((version) => version.modelId === model.id && version.versionId === checkpoint.versionId && version.revision === checkpoint.revision)) {
+      const latestAccess = await reachableModel(user, model.id);
+      if (branch !== null && !await models.copyAdmission(model.id, targetModelId, user.id, latestAccess.access !== "view")) {
+        return json(res, 404, { error: "No such branch on this model." });
+      }
+      if (!versions.some((version) => version.modelId === targetModelId && version.versionId === checkpoint.versionId && version.revision === checkpoint.revision)) {
         if (method === "POST") return json(res, 409, { error: "The exact saved version is no longer available." });
         return json(res, 200, { marker: null, missing: true });
       }
-      if (method === "POST") await db.setMainReviewMarker(user.id, model.id, checkpoint);
+      if (method === "POST") await markerStore.write(checkpoint);
       return json(res, 200, { marker: { versionId: checkpoint.versionId, revision: checkpoint.revision } });
     }
     const buildingModel = pathname.match(/^\/api\/projects\/([^/]+)\/building-model$/);
@@ -3912,7 +3958,7 @@ function buildApp(config: WebConfig, options: AppOptions<WebModels>, db: Db, sto
           branchReview = { version, id: detail.id, review, model: target, actions: detail.actions };
         } catch { return unavailable(); }
       }
-      const pageData = JSON.stringify({ ...(branchReview && { branchReview }), canShareSavedVersions: pageAccess === "owner" && !!models.savedVersionSummary, accountReviewMarkers: !!(models.savedVersions && db.mainReviewMarker && db.setMainReviewMarker), modelId: model.id, modelName: model.name, userId: user.id, displayName: user.display_name, uploads: !!uploads, ifc: !!ifc, ifcImport: Boolean(proposals), quoteLabel: config.quote?.label ?? null, access: pageAccess, mergeReviews: access !== "view", owner, colorScheme: user.color_scheme, ...(reviews && { reviewsEnabled: true }) }).replace(/</g, "\\u003c");
+      const pageData = JSON.stringify({ ...(branchReview && { branchReview }), canShareSavedVersions: pageAccess === "owner" && !!models.savedVersionSummary, accountReviewMarkers: !!(models.savedVersions && db.mainReviewMarker && db.setMainReviewMarker), accountBranchReviewMarkers: !!(models.savedVersions && db.branchReviewMarker && db.setBranchReviewMarker), modelId: model.id, modelName: model.name, userId: user.id, displayName: user.display_name, uploads: !!uploads, ifc: !!ifc, ifcImport: Boolean(proposals), quoteLabel: config.quote?.label ?? null, access: pageAccess, mergeReviews: access !== "view", owner, colorScheme: user.color_scheme, ...(reviews && { reviewsEnabled: true }) }).replace(/</g, "\\u003c");
       const opening = branchReview && {
         title: branchReview.review.title, project: branchReview.review.project,
         mainRevision: branchReview.review.mainRevision, copyRevision: branchReview.model.revision,

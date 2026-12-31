@@ -114,6 +114,11 @@ export const scriptReadsSchema = z
      * newest open branches, or the branches to read by id or name ("main" for Main).
      */
     branchQuestions: z.union([z.literal(true), z.array(text(80)).min(1).max(20)]).optional(),
+    /**
+     * Cross-branch coordination state (`branches.coordination`, #2793): active work assignments,
+     * recorded dependencies/assumptions, unread change notices, and question resolution proposals/decisions.
+     */
+    coordination: z.boolean().optional(),
     /** Only saved pins. The authenticated host supplies the model family. */
     orderedVariants: orderedVariants.optional(),
     /**
@@ -148,6 +153,18 @@ export const scriptReadsSchema = z
       all: z.boolean().optional(),
       /** Group by this classification system's codes. */
       system: text(100).optional(),
+    }).strict().optional(),
+    /**
+     * As-built element differences with recorded reasons between two saved versions (or frozen gate
+     * revisions) of this model (`documents.asBuiltDifferences`, #2261). Omit `to` to compare against
+     * the current head. The host resolves snapshots and strips private notes fail-closed before the script runs.
+     */
+    asBuiltDifferences: z.object({
+      from: text(100),
+      to: text(100).optional(),
+      elementIds: z.array(text(200)).min(1).max(2000).optional(),
+      kinds: z.array(text(120)).min(1).max(100).optional(),
+      levelIds: z.array(text(200)).min(1).max(100).optional(),
     }).strict().optional(),
     /**
      * Which construction stage some elements were in at saved revisions of this model (`schedule.stageAt`, #2350):

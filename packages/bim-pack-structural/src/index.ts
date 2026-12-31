@@ -5,7 +5,7 @@
  * published subpaths.
  */
 export { steelJoistProperties } from "./steel-joist";
-export { STRUCTURAL_PACK, STRUCT_PACK_ID, STRUCT_PACK_VERSION, COLUMN_ON_BEAM_RULE, BEAM_SECTION_UNRESOLVED_RULE, FOOTING_UNSUPPORTED_RULE, MEMBER_CLASH_RULE, BEARING_LENGTH_RULE, BEAM_END_UNSUPPORTED_RULE } from "./pack";
+export { STRUCTURAL_PACK, STRUCT_PACK_ID, STRUCT_PACK_VERSION, COLUMN_ON_BEAM_RULE, BEAM_SECTION_UNRESOLVED_RULE, BEAM_SERVICEABILITY_RULE, FOOTING_UNSUPPORTED_RULE, MEMBER_CLASH_RULE, BEARING_LENGTH_RULE, BEAM_END_UNSUPPORTED_RULE } from "./pack";
 export { ADDON_UI } from "./ui";
 export { STRUCTURAL_GRAPHIC_STYLES, STRUCTURAL_GRAPHICS_PROFILE, STRUCTURAL_GRAPHICS_PROFILE_ID } from "./graphics-profile";
 export { MEMBER_CLASH_RULE_ID, BEARING_LENGTH_RULE_ID, BEAM_END_UNSUPPORTED_RULE_ID } from "./member-checks";
@@ -59,6 +59,26 @@ export {
 } from "./load-criteria";
 export { STRUCTURAL_LOAD_CRITERIA_READ } from "./load-criteria-read";
 export type { StructuralLoadCriterionKey, StructuralLoadCriteriaReadResult, StructuralLoadCriteriaLevelRead, StructuralLoadCriterionValueRead } from "./load-criteria-read";
+export {
+  BEAM_SERVICEABILITY_RULE_ID,
+  BEAM_SERVICEABILITY_RULE_VERSION,
+  SERVICEABILITY_LOAD_CASES,
+  STRUCTURAL_CODE_OF_RECORD_KEY,
+  STRUCTURAL_DEFLECTION_LIMITS_SLOT,
+  STRUCTURAL_SERVICEABILITY_POLICY_DEPS,
+  STRUCTURAL_SERVICEABILITY_READ,
+  STRUCTURAL_SERVICEABILITY_READ_ID,
+  STRUCTURAL_SERVICEABILITY_READ_KINDS,
+  beamServiceabilityRule,
+  evaluateBeamServiceability,
+  validateStructuralDeflectionTable,
+  type BeamServiceabilityEvaluation,
+  type DeflectionLimitTableRow,
+  type ServiceabilityCriterionEvaluation,
+  type ServiceabilityLoadCase,
+  type ServiceabilityMissingDataState,
+  type StructuralServiceabilityReadResult,
+} from "./serviceability";
 export { STRUCTURAL_LOADING_STANDARD_DOMAIN, STRUCTURAL_LOADING_STANDARD_KEY, structuralLoadingStandardOfRecord } from "./governing-loading-standard";
 export type { StructuralLoadingStandardRead } from "./governing-loading-standard";
 export { STRUCTURAL_CATALOG_ENTRY_ROWS } from "./catalog/entry-rows";
@@ -171,6 +191,32 @@ export {
   geoImmediateSettlementInputsFromOptions,
   geoImmediateSettlementSheetSpec,
 } from "./geo-calcs-sheet";
+export {
+  MODELED_SHEAR_WALL_CALC,
+  MODELED_SHEAR_WALL_CALC_ID,
+  MODELED_SHEAR_WALL_CALC_VERSION,
+  MODELED_SHEAR_WALL_EXAMPLE,
+  MODELED_SHEAR_WALL_INPUTS_NOTE,
+  modeledShearWallInputSchema,
+  runModeledShearWall,
+  type ExtractedOpening,
+  type ExtractedWall,
+  type ModeledShearWallInput,
+  type ModeledShearWallParsed,
+  type ModeledShearWallResult,
+  type ShearWallSegmentResult as ModeledShearWallSegmentResult,
+  type ShearWallSummary,
+} from "./modeled-shear-wall";
+export { MODELED_SHEAR_WALL_REFERENCES } from "./modeled-shear-wall-references";
+export {
+  MODELED_SHEAR_WALL_PLAIN_KEYS,
+  MODELED_SHEAR_WALL_SHEET,
+  MODELED_SHEAR_WALL_SHEET_ID,
+  MODELED_SHEAR_WALL_SOURCED_KEYS,
+  modeledShearWallInputsFromOptions,
+  modeledShearWallSheetOptions,
+  modeledShearWallSheetSpec,
+} from "./modeled-shear-wall-sheet";
 export { W_BEAM_STRENGTH_CALC, W_BEAM_STRENGTH_CALC_ID, W_BEAM_STRENGTH_CALC_VERSION, W_BEAM_STRENGTH_MODEL_CALC, W_BEAM_STRENGTH_MODEL_CALC_ID, W_BEAM_STRENGTH_MODEL_CALC_VERSION, runWBeamStrength, runWBeamStrengthOnModel, wBeamStrengthInputSchema, wBeamStrengthModelInputSchema, type WBeamStrengthInput, type WBeamStrengthModelInput, type WBeamStrengthResult, type WBeamStrengthStatus, type WBeamStrengthOutcome, type WBeamFlexureState } from "./w-beam-strength";
 export { W_BEAM_DESIGN_CALC, W_BEAM_DESIGN_CALC_ID, W_BEAM_DESIGN_CALC_VERSION, runWBeamDesign, wBeamDesignInputSchema, type WBeamDesignInput, type WBeamDesignResult, type WBeamCandidateResult, type WBeamCandidateStatus, type WBeamCandidateEvaluation } from "./w-beam-design";
 export { SET_W_BEAM_SECTION_COMMAND, SET_W_BEAM_SECTION_COMMAND_DEF, setWBeamSectionCommandSchema, W_BEAM_SIZING_STATE_KEY, W_BEAM_SIZING_SECTION_KEY, W_BEAM_SIZING_RUN_KEY, W_BEAM_SIZING_CATALOGUE_KEY, W_BEAM_SIZING_REASON_KEY } from "./w-beam-sizing";
@@ -328,3 +374,27 @@ export {
 export { comparedOn, type CatalogSource, type CatalogVerification } from "./catalog-source";
 export { planStructuralSheetSet, STRUCTURAL_SHEET_LIMITS, STRUCTURAL_SHEET_MATERIALS, type StructuralSheetKind, type StructuralSheetMaterial, type StructuralSheetPlanEntry, type StructuralSheetSetInput } from "./sheet-set-order";
 export { structureOnlyCategoryOverrides, structurePlanCategoryOverrides, structuralElementIds, type StructurePlanBackground } from "./structure-only-view";
+export {
+  foundationHandoffInputProblem,
+  foundationHandoffReport,
+  FOUNDATION_HANDOFF_MAX_ANCHORS,
+  FOUNDATION_HANDOFF_MAX_BASIS,
+  FOUNDATION_HANDOFF_MAX_OFFSETS,
+  FOUNDATION_HANDOFF_MAX_PADS,
+  FOUNDATION_HANDOFF_MAX_REACTIONS,
+  type FoundationAnchorRefInput,
+  type FoundationAnchorRefReceipt,
+  type FoundationBasisInput,
+  type FoundationBasisKind,
+  type FoundationBasisReceipt,
+  type FoundationHandoffInput,
+  type FoundationHandoffReport,
+  type FoundationHandoffSummary,
+  type FoundationModeledAnchorAssemblyReceipt,
+  type FoundationOffsetPoint,
+  type FoundationPadReceipt,
+  type FoundationReactionInput,
+  type FoundationReactionReceipt,
+  type FoundationSiteReceipt,
+  type FoundationSupportedMemberReceipt,
+} from "./foundation-handoff";

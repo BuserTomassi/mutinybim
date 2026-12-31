@@ -1,11 +1,13 @@
 import { bodyJoint, coexist } from "./body-pairs";
 import { documentIndex, elementCount, elementValues, evaluateDiagram, lengthText, levelElevationOf, loadPointPosition, recordsOfKinds, studSpaceChanges, timedSteps, timedWork, unitSystemOf, wallsOfMaterials, type BimElement, type ModelState, partGeometryEpoch } from "@permitzip/bim-kernel";
 import { withDefaultModelStatePacks } from "@permitzip/bim-kernel/packs";
+import { modelPolicyFor, policyForModel, type PolicyContext } from "@permitzip/bim-kernel/policy";
 import { scheduleRowsOf, scheduleV1ToV2 } from "@permitzip/bim-kernel/schedules";
 import { REACH_ZONE_RULES } from "./clearance-reach";
 import { aabbOverlap, growAabb, p3, unionAabb, type Aabb } from "./geometry/convex";
 import { IndexState, pointInPolygon, surfaceHoldsUp, type BodyRecord, type Surface } from "./index-state";
-import { clashComparisonKey, findingAccepted, findingId, groupFindingKeys, ruleNotChecked, rulesFor, type RuleContext, type RuleDef, type RuleNotChecked } from "./rules/registry";
+import { clashComparisonKey, effectiveRuleParams, findingAccepted, findingId, groupFindingKeys, ruleInRuleset, ruleNotChecked, rulesFor, type RuleContext, type RuleDef, type RuleNotChecked } from "./rules/registry";
+import { summarizeVerificationCoverage, type LintCoverageOptions, type VerificationCoverageItem, type VerificationCoverageReport } from "./coverage";
 import { effectiveLintConfig, ruleSettingSources, severitySetBy } from "./settings";
 import { activeLintRules } from "./rules";
 import { elementName, elementShape, openingVoidBox } from "./shapes";
@@ -45,12 +47,14 @@ export interface LintRunOptions {
   readonly linkedGap?: LinkedGap;
   /** Names of linked models the host couldn't read, where it knows them. */
   readonly linkedUnread?: readonly string[];
-  /** A scoped caller can flag dependencies it could not load for a subject. */
-  readonly readIssue?: (element: BimElement) => string | undefined;
+  /** A scoped caller can flag dependencies it could not load for a subject (optionally per end). */
+  readonly readIssue?: (element: BimElement, end?: string) => string | undefined;
   /** The model before the edit, for edit-scope rules (crop jumps, a person's view changed). */
   readonly previous?: ModelState | null;
   readonly editedByAgent?: boolean;
   readonly projectName?: string | null;
+  /** Optional read-only firm/project policy snapshot for policy-aware rules. */
+  readonly policy?: PolicyContext;
   /** performance.now() past which the run stops with LintDeadline. */
   readonly deadline?: number;
   /** Finding ids a person accepted; left out unless `includeAccepted`. */
@@ -576,7 +580,7 @@ export class LintEngine {
     // Documents the edit touched, and the ones related to them.
     const docRules = rules.filter((r) => r.scope === "document");
     if (docRules.length > 0) {
-      for (const id of this.documentTargets(model, scope, opts.previous)) {
+      for (const id of this.documentTargets(model, scope, opts.previous, ctx.policy)) {
         const el = model.elements[id];
         if (!el) continue;
         for (const r of docRules) {
@@ -659,6 +663,70 @@ export class LintEngine {
         const skipped = model && reason === null ? ruleNotChecked(r, model) : null;
         return { rule: r.id, pack: r.pack, title: r.title, available: reason === null, reason, ...(skipped ? { notChecked: skipped } : {}) };
       });
+    });
+  }
+
+  /**
+   * Enumerate per-target/per-connection verification coverage before any finding
+   * or severity filtering, so zero findings never silently certifies an unmeasured,
+   * unbound, disabled, or unsupported connection.
+   */
+  coverage(opts: LintCoverageOptions): VerificationCoverageReport {
+    const model = this.current;
+    if (!model) throw new Error("The lint engine has not read a model yet");
+    this.catchUp();
+    return this.inModelPacks(() => {
+      const config = effectiveLintConfig(model, opts.config);
+      const only = opts.onlyRules ? new Set(opts.onlyRules) : null;
+      if (only) {
+        const known = new Set(this.rules.map((r) => r.id));
+        const unknown = [...only].filter((id) => !known.has(id)).sort();
+        if (unknown.length > 0) throw new Error(`No lint rule is named ${unknown.map((id) => `"${id}"`).join(", ")}. Check the rule id.`);
+      }
+      const disabledSet = new Set(config.disabled_rules);
+      const avail = { model, partial: opts.partial, linked: this.linkedFor(config), hasNativeCeilings: this.state?.hasNativeCeilings() ?? false };
+      const idSet = opts.ids && opts.ids.length > 0 ? new Set(opts.ids) : null;
+      const levelKey = opts.level ? opts.level.trim().toLowerCase() : null;
+      const matchesLevel = (el: BimElement, depIds?: readonly string[]): boolean => {
+        if (levelKey === null) return true;
+        if (this.levelNameOf(model, el).toLowerCase() === levelKey) return true;
+        if ("levelId" in el && typeof el.levelId === "string" && el.levelId.toLowerCase() === levelKey) return true;
+        return depIds?.some((id) => {
+          const dep = model.elements[id];
+          return dep?.kind === "level" && (id.toLowerCase() === levelKey || dep.name.toLowerCase() === levelKey);
+        }) ?? false;
+      };
+      const items: VerificationCoverageItem[] = [];
+      const disabledRules: string[] = [];
+      for (const rule of this.rules) {
+        if (!rule.coverage) continue;
+        if (only ? !only.has(rule.id) : !ruleInRuleset(rule, config.ruleset)) continue;
+        const override = config.rule_overrides?.[rule.id];
+        const disabled = override?.enabled === false || (override?.enabled !== true && disabledSet.has(rule.id));
+        if (disabled) disabledRules.push(rule.id);
+        const availReason = !disabled && rule.available ? rule.available(avail) : null;
+        const params = Object.freeze(effectiveRuleParams(rule, override?.params));
+        const candidates = rule.kinds ? recordsOfKinds(model.elements, rule.kinds) : elementValues(model.elements);
+        for (const el of candidates) {
+          if (idSet) {
+            const deps = rule.dependencyIds?.(model, el) ?? [];
+            const prevDeps = opts.previous && rule.dependencyIds ? rule.dependencyIds(opts.previous, opts.previous.elements[el.id] ?? el) : [];
+            if (!idSet.has(el.id) && !deps.some((id) => idSet.has(id)) && !prevDeps.some((id) => idSet.has(id))) continue;
+          }
+          const rows = rule.coverage({ model, config, params, readIssue: opts.readIssue, partial: opts.partial }, el);
+          for (const row of rows) {
+            if (!matchesLevel(el, row.dependencyIds)) continue;
+            if (disabled && row.status !== "not_applicable") {
+              items.push({ ...row, status: "unknown", reason: `Rule ${rule.id} is disabled.` });
+            } else if (availReason !== null && row.status !== "not_applicable") {
+              items.push({ ...row, status: "unknown", reason: availReason });
+            } else {
+              items.push(row);
+            }
+          }
+        }
+      }
+      return summarizeVerificationCoverage(items, disabledRules, !!opts.partial);
     });
   }
 
@@ -768,7 +836,7 @@ export class LintEngine {
     return el.partition?.level ?? "";
   }
 
-  private documentTargets(model: ModelState, scope: LintScope, previous?: ModelState | null): string[] {
+  private documentTargets(model: ModelState, scope: LintScope, previous?: ModelState | null, policy?: PolicyContext): string[] {
     const targets = new Set<string>();
     if (scope.all) {
       for (const el of elementValues(model.elements)) if ((el.kind === "view" || el.kind === "sheet") && !el.deleted) targets.add(el.id);
@@ -814,7 +882,7 @@ export class LintEngine {
           try {
             const def = props?.scheduleV2 ?? (props?.schedule && scheduleV1ToV2(props.schedule));
             if (!def || def.presentation.kind !== "list" || def.source.kind === "static") continue;
-            const reads = scheduleRowsOf(model, def, props).reads;
+            const reads = scheduleRowsOf(model, def, props, policy).reads;
             if (changedKinds && reads && !reads.whole && !reads.connections && !reads.kinds.some(k => changedKinds.has(k))) continue;
           } catch (err) {
             // not skipped: all placements below stay in scope and the sheet rule reports any measurement failure.
@@ -870,6 +938,7 @@ export class LintEngine {
     // Resolve the emitted rule, including add-on rules, once per run. Version 1
     // keeps its legacy representation. An explicit finding version still wins.
     let versions: Map<string, string> | undefined;
+    const resolvedPolicy = policyForModel(opts.policy ?? modelPolicyFor(model.modelId), model.modelId);
     const ctx: RuleContext = {
       model,
       config: opts.config,
@@ -885,6 +954,7 @@ export class LintEngine {
       pairsFrom,
       editedByAgent: opts.editedByAgent ?? false,
       projectName: opts.projectName ?? null,
+      ...(resolvedPolicy !== undefined ? { policy: resolvedPolicy } : {}),
       params: NO_PARAMS,
       body: (id) => {
         const slot = state.slotOfKey(id);
