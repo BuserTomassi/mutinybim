@@ -65,7 +65,32 @@ export type { PipeGradeChainEnd, PipeGradeFrame, PipeGradePiece, PipeGradePrevie
 import { placeRoofScupper as placeRoofScupperImpl, type PlacedRoofScupper, type PlaceRoofScupperSpec } from "./kit-roof-scupper";
 export type { PlacedRoofScupper, PlaceRoofScupperSpec } from "./kit-roof-scupper";
 import { serviceDemand, type ServiceDemandReport, type ServiceDemandSpec } from "./kit-service-demand";
-import { readFixtureSymbols, type FixtureSymbolRead, type ReadFixtureSymbolsSpec } from "./underlay-reads";
+import {
+  fireHydraulics,
+  fireHydraulicsBlock,
+  type FireHydraulicsBlockResult,
+  type FireHydraulicsBlockSpec,
+  type FireHydraulicsResult,
+  type FireHydraulicsSpec,
+} from "./kit-fire-hydraulics";
+export type {
+  FireBranchHeadSpec,
+  FireFittingKind,
+  FireFittingSpec,
+  FireHazardClass,
+  FireHydraulicsBlockResult,
+  FireHydraulicsBlockSpec,
+  FireHydraulicsHeadOutput,
+  FireHydraulicsResult,
+  FireHydraulicsSegmentOutput,
+  FireHydraulicsSpec,
+  FireHydraulicsSupplyOutput,
+  FireMainSegmentSpec,
+  FirePipeSchedule,
+  FireSystemType,
+  FireWaterSupplySpec,
+} from "./kit-fire-hydraulics";
+import { READ_FIXTURE_SYMBOLS_OPTIONS, readFixtureSymbols, type FixtureSymbolRead, type ReadFixtureSymbolsSpec } from "./underlay-reads";
 export type { FixtureSymbol, FixtureSymbolRead, ReadFixtureSymbolsSpec } from "./underlay-reads";
 
 /**
@@ -855,6 +880,8 @@ export interface RoofDrainageSpec {
   readonly addedArea?: Measure;
   /** Instead of the storm system's design rainfall. */
   readonly rainfallInPerHr?: number;
+  /** The top of the parapet above the roof's lowest point. Water stands no deeper than this, and to it when there is no overflow. */
+  readonly parapetHeight?: Measure;
 }
 export interface RoofDrainageReview {
   readonly roof: string;
@@ -870,9 +897,20 @@ export interface RoofDrainageReview {
   }[];
   /** Depth of water when this overflow starts to run: at the lowest primary drain (zero or less: it runs first), and at the roof's lowest point. */
   readonly overflows: readonly { readonly id: string; readonly mark: string; readonly kind: "drain" | "scupper"; readonly standsAtDrain: Measure | null; readonly deepest: Measure | null }[];
+  /**
+   * The water with every drain blocked and only the named scuppers running. A null depth is unknown, and `unknown` says why.
+   * `depth` is at the roof's lowest point and `load` is its weight. `rainfallInPerHr` is the rate used, the highest where drains differ.
+   */
+  readonly standingWater: {
+    readonly flow: Measure | null; readonly rainfallInPerHr: number | null; readonly depth: Measure | null; readonly load: Measure | null;
+    readonly heldBy: "scuppers" | "parapet" | null;
+    /** `aboveSill` is the water over that sill. A weir runs part full, an orifice is covered, and dry means the water is below it. */
+    readonly scuppers: readonly { readonly id: string; readonly sizedBy: string; readonly aboveSill: Measure; readonly runs: "weir" | "orifice" | "dry" }[];
+    readonly unknown: string | null;
+  };
   readonly problems: readonly {
     readonly problem: "no_drain" | "no_overflow" | "not_on_roof" | "area_missing" | "area_from_type" | "area_short" | "area_over" | "overflow_area_short"
-      | "role_not_stated" | "not_piped" | "shared_system" | "inlet_unknown" | "overflow_too_low" | "above_low_point" | "no_rainfall";
+      | "role_not_stated" | "not_piped" | "shared_system" | "inlet_unknown" | "overflow_too_low" | "above_low_point" | "no_rainfall" | "over_parapet";
     readonly elementIds: readonly string[]; readonly message: string;
   }[];
   readonly notChecked: readonly string[];
@@ -928,10 +966,11 @@ export interface MoveStackSpec {
   readonly to?: { readonly x: Measure; readonly y: Measure };
   /** How far to move it, in plan. Give this or `to`. */
   readonly by?: { readonly x: Measure; readonly y: Measure };
+  /** Extra elements (such as a fixture whose drain runs square to the move) to move with the stack in the same edit. */
+  readonly also?: readonly (string | { readonly id: string })[];
 }
 
-const MOVE_STACK_OPTIONS = knownOptionKeys<MoveStackSpec>({ stack: true, to: true, by: true });
-const READ_FIXTURE_SYMBOLS_OPTIONS = knownOptionKeys<ReadFixtureSymbolsSpec>({ layers: true });
+const MOVE_STACK_OPTIONS = knownOptionKeys<MoveStackSpec>({ stack: true, to: true, by: true, also: true });
 const EXPANSION_TANK_OPTIONS = knownOptionKeys<ExpansionTankSpec>({ tank: true, maxPressurePsi: true, fillPressurePsi: true, prechargePsi: true, coldF: true, hotF: true, addedGal: true });
 const APPLIANCE_VENT_OPTIONS = knownOptionKeys<ApplianceVentSpec>({ appliance: true, rule: true, airRule: true, exhaustConnector: true, airConnector: true, minSeparation: true });
 const APPLIANCE_VENT_RULE_OPTIONS = knownOptionKeys<ApplianceVentRule>({ source: true, maxLength: true, diameter: true, elbows: true, minRise: true });
@@ -942,7 +981,7 @@ const AIR_LOOP_OPTIONS = knownOptionKeys<CompressedAirLoopSpec>({
 });
 const HOT_WATER_LOOP_OPTIONS = knownOptionKeys<HotWaterLoopSpec>({ heater: true, maxLength: true, maxVolume: true, source: true });
 const TRAP_ARM_OPTIONS = knownOptionKeys<TrapArmSpec>({ fixtures: true });
-const ROOF_DRAINAGE_OPTIONS = knownOptionKeys<RoofDrainageSpec>({ roof: true, drains: true, scuppers: true, excludeOpenings: true, addedArea: true, rainfallInPerHr: true });
+const ROOF_DRAINAGE_OPTIONS = knownOptionKeys<RoofDrainageSpec>({ roof: true, drains: true, scuppers: true, excludeOpenings: true, addedArea: true, rainfallInPerHr: true, parapetHeight: true });
 
 export type ManageStackSpec =
   | { readonly action: "name" | "create"; readonly stacks: readonly StackEntrySpec[] }
@@ -3498,6 +3537,27 @@ export const plumbing = {
    */
   serviceDemand(ctx: ScriptContext, spec: ServiceDemandSpec): ServiceDemandReport {
     return serviceDemand(ctx, spec);
+  },
+
+  /**
+   * NFPA 13 (2022) Hazen-Williams fire sprinkler remote branch-line and feed-main
+   * hydraulic demand calculation (`plumbing.fire_hydraulics`): balances K-factor
+   * discharge from remote end head #1 (with the 7.0 psi floor per §28.2.4.11)
+   * through Table 28.2.3.1.1 / 28.2.3.2.1 fittings, mains, risers, elevation head,
+   * and explicit backflow/device losses, and compares total demand against a
+   * hydrant flow test supply curve. Tree/remote-branch scope only (no looped grids).
+   */
+  fireHydraulics(ctx: ScriptContext, spec: FireHydraulicsSpec): FireHydraulicsResult {
+    return fireHydraulics(ctx, spec);
+  },
+
+  /**
+   * Validates and places a live NFPA 13 (2022) fire sprinkler hydraulic demand
+   * calculation block (`plumbing.fire_hydraulics`) on a sheet: design basis,
+   * branch and main segment schedule, and water supply margin summary.
+   */
+  fireHydraulicsBlock(ctx: ScriptContext, spec: FireHydraulicsBlockSpec): FireHydraulicsBlockResult {
+    return fireHydraulicsBlock(ctx, spec);
   },
 
   /**

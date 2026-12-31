@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from "zod";
 import { withInstallRecord } from "../construction/install-status";
+import { withCommissioningResults } from "../commissioning/results";
 import { finish, guard, refuse, type ExecuteResult, type IntentPredicate } from "../command-core";
 import { CEILINGS_NOT_YET, ceilingsWritable } from "../ceilings/feature";
 import type { Ceiling } from "../ceilings/types";
@@ -28,6 +29,7 @@ import { hostedIds } from "../qto/hosted";
 import type { Opening, Wall } from "../types";
 import { documentIndex } from "./views";
 import { lineJoinsOf, lineMeetingsOf } from "../joins/solve";
+import type { WallFaceSide } from "../spatial";
 import type { EndCleanup } from "../joins/contract";
 
 /**
@@ -177,8 +179,8 @@ export interface CopiedMountedPart {
   /** `wall_face`: flush on one finish face. `element`: standing on the wall's line. */
   readonly mount: "wall_face" | "element";
   readonly stationMm: number;
-  /** The face it is on, for a `wall_face` mount: 1 the left face, -1 the right. */
-  readonly side?: 1 | -1;
+  /** The face it is on, for a `wall_face` mount: 1 the left face, -1 the right, or `"start"` / `"end"`. */
+  readonly side?: WallFaceSide;
   /** Its height above its own level, mm. */
   readonly offsetMm: number;
 }
@@ -512,7 +514,7 @@ export function planCopyToLevels(model: ModelState, command: CopyToLevels, reade
     const levelStart = records.length;
     for (const original of sources) {
       // A typical floor repeats its design, never the evidence of work on another floor.
-      const src = withInstallRecord(original, null);
+      const src = withCommissioningResults(withInstallRecord(original, null), null);
       const newId = asElementId(map.get(src.id) as string);
       const fresh = { id: newId, version: 0, authoredRev: {}, levelId: level.id, ...partition(src) };
       switch (src.kind) {

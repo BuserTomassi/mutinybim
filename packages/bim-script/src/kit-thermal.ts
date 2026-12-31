@@ -135,8 +135,8 @@ import { building, type PlanPoint } from "./kit-building";
 import { documents } from "./kit-documents";
 import type { ScriptAnalysisRequest, ScriptExportRequest } from "./output";
 import { onCompleteWorking, onWorking, onWorkingIfAny, sliceOf } from "./working";
-import { compareMeasured, type CompareMeasuredSpec } from "./kit-measured-energy";
-import type { MeasuredEnergyComparison } from "@permitzip/bim-pack-thermal";
+import { compareMeasured, listMeasuredSeries, saveMeasuredSeries, type CompareMeasuredSpec, type SaveMeasuredSeriesSpec, type SavedMeasuredSeriesResult } from "./kit-measured-energy";
+import type { MeasuredEnergyComparison, MeasuredEnergyRecord } from "@permitzip/bim-pack-thermal";
 
 export type {
   VelocityPlaybackInput,
@@ -260,6 +260,7 @@ const MAX_REPORTED_DESIGN_OUTDOOR_AIR = 100;
 export type CompileEpJsonHvacMode = "ideal_loads" | "auto" | "detailed";
 
 export interface RoomExchangeSpec {
+  readonly withTerminals?: boolean;
   readonly spaceId: string;
   readonly caseId: string;
   readonly maxCellM: number;
@@ -279,6 +280,7 @@ export type RoomExchangePlan = { readonly refused: string } | {
 };
 
 const roomExchangeOptions = knownOptionKeys<RoomExchangeSpec>({
+  withTerminals: true,
   spaceId: true, caseId: true, maxCellM: true, start: true, intervals: true, substeps: true,
 });
 
@@ -1012,10 +1014,13 @@ export const thermal = {
     });
   },
 
-  /** Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Check the native box mesh and proposed interval budget. The trusted host must verify the thermal case and get approval before computing. No solver runs here. */
+  /** Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Set withTerminals to request balanced supply, return or exhaust in the host case. The host verifies the mesh and needs human approval to run either solver. */
   planRoomExchange(ctx: ScriptContext, spec: RoomExchangeSpec): RoomExchangePlan {
     assertKnownOptions(spec, roomExchangeOptions, "thermal.planRoomExchange");
-    const { spaceId, caseId, maxCellM, start, intervals, substeps } = spec;
+    const { spaceId, caseId, maxCellM, start, intervals, substeps, withTerminals } = spec;
+    if (withTerminals !== undefined && typeof withTerminals !== "boolean") {
+      return { refused: "Choose a sealed room or a host case with balanced terminals." };
+    }
     if (![spaceId, caseId].every(id => typeof id === "string" && id.length > 0 && id.length <= 256 && id === id.trim()) ||
         !Number.isFinite(maxCellM) || maxCellM <= 0 || !Number.isInteger(start) || start < 0 || start >= 1440 ||
         !Number.isInteger(intervals) || intervals < 1 || intervals > 48 ||
@@ -1032,11 +1037,13 @@ export const thermal = {
     const grid = roomExchangeGrid(dimensionsM, mesh.counts, 6);
     if ("refused" in grid) return grid;
     const { counts, cells } = grid;
-    return { status: "review", spec: { spaceId, caseId, maxCellM, start, intervals, substeps },
+    return { status: "review", spec: { spaceId, caseId, maxCellM, start, intervals, substeps, ...(withTerminals && { withTerminals }) },
       revision: ctx.model.revision, originM, dimensionsM, counts, cells,
       review: ["Counts include six layers per wall. Compare four layers, six layers and twice the air steps.",
         "Match all six opaque faces and the zone clock to the selected thermal case.",
-        "Confirm a closed, passive room and uniform sensible gains. Exclude openings, HVAC and moisture.",
+        withTerminals
+          ? "Verify terminal IDs, locations, supply temperatures, balanced return and exhaust flows in the trusted case."
+          : "Confirm a closed, passive room and uniform sensible gains. Exclude openings, HVAC and moisture.",
         "Review the host limits and case fingerprint before starting. Keep failed trials out of design results."],
     };
   },
@@ -1748,18 +1755,31 @@ export const thermal = {
   },
 
   /**
-   * Measured energy against predicted, month by month and per fuel (#2297). `predicted` is a named run's monthly
-   * results per fuel (its weather file and year stated), or `"model_estimate"` for the model's analytical annual
-   * estimate (reads the whole model). Each `measured` series is a meter (a label, or `{ element }` for a meter in the
-   * model), a fuel, a unit (kWh, MWh, MJ, GJ, therm, kBtu, MMBtu) and `"YYYY-MM"` readings of one calendar year, each
-   * with a source (a bill page, or an export file and its sha384 digest). Gives each month's predicted, measured,
-   * difference and percent in kWh, the totals of the months compared, `skippedMonths` with the reason for each (a
-   * missing month is never zero), `withheld` fuels (no prediction, or a meter that measures something other than the
-   * prediction covers) and `weatherMismatch` when a typical-year or other-year run is compared with the measured year.
-   * Nothing is adjusted for weather and nothing is written.
+   * Measured energy against predicted, month by month and per fuel (#2297). Accepts inline `measured` series and/or
+   * stored versioned `mechanical.measured_energy` model records (`recordIds` or `includeStored: true`), optional
+   * opt-in degree-day weather normalization (`weatherNormalization` with caller-supplied HDD/CDD), and reports
+   * per-meter and per-`mep_system` breakdowns (`byMeter`, `bySystem`, `sharedMeters`, `unlinkedMeters`).
+   * Missing months are skipped and named, never counted as zero. Nothing is written.
    */
   compareMeasured(ctx: ScriptContext, spec: CompareMeasuredSpec): MeasuredEnergyComparison {
     return compareMeasured(ctx, spec);
+  },
+
+  /**
+   * Saves or updates a versioned `mechanical.measured_energy` record in the model (#2297).
+   * Increments `recordVersion`, appends a digest entry to `revisionHistory`, preserves every reading's source pointer
+   * and explicit `null` missing months (never converting missing months to zero), and supports `expectedVersion`
+   * optimistic concurrency checks.
+   */
+  saveMeasuredSeries(ctx: ScriptContext, spec: SaveMeasuredSeriesSpec): SavedMeasuredSeriesResult {
+    return saveMeasuredSeries(ctx, spec);
+  },
+
+  /**
+   * Lists all live versioned `mechanical.measured_energy` records stored in the model, in deterministic ID order.
+   */
+  listMeasuredSeries(ctx: ScriptContext): readonly MeasuredEnergyRecord[] {
+    return listMeasuredSeries(ctx);
   },
 
   /**

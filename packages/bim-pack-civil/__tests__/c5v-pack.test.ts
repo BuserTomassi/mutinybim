@@ -103,6 +103,8 @@ describe("civil pack contract", () => {
       "civil.esc_quantities",
       "civil.landscape_compliance",
       "civil.swept_path",
+      "civil.sheet_pile_wall",
+      "civil.bioretention_basin",
     ]);
     expect(inside.fieldProviders).toEqual(["civil.site"]);
     expect(inside.schedules).toEqual([
@@ -127,14 +129,18 @@ describe("civil pack contract", () => {
       "civil.utility_ground_profile",
       "civil.cad_utility_revision",
       "civil.cad_survey_regrade",
+      "civil.cad_survey_new_pipe",
+      "civil.cad_survey_join",
       "civil.site_constraints",
       "civil.site_evidence_pins",
       "civil.plant_list",
       "civil.slope_tie_in",
       "civil.site_yield_study",
+      "civil.site_yield_massing_plan",
       "civil.massing_fit",
       "civil.massing_compare",
       "civil.zoning_envelope",
+      "civil.check_zoning",
       "civil.feature_line_exchange",
       "civil.road_report",
       "civil.road_points",
