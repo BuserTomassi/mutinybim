@@ -2,19 +2,15 @@
 import {
   canonicalJson,
   drawingCaps,
-  existingPhaseReader,
-  layerTakeoff,
   layoutNote,
   materialIn,
+  newWorkLayerTakeoff,
   NOTE_LIMITS,
   noteContentFingerprint,
   noteContentProblem,
-  organizationOf,
-  phaseDemolishedOf,
   sheetDrawingArea,
   type Command,
   type DrawingItem,
-  type LayerTakeoff,
   type ModelState,
 } from "@permitzip/bim-kernel";
 import { formatMoney } from "@permitzip/bim-units";
@@ -332,23 +328,6 @@ function carbonSourceLabel(read: Pick<SiteSummaryCarbonRead, "source" | "version
   return ver ? `${base} (${ver})` : base;
 }
 
-/** The layer takeoff of what the job builds and keeps, and how many layered elements were there before it. */
-function newLayerTakeoff(elements: ModelState["elements"]): { readonly takeoff: LayerTakeoff; readonly existingElementCount: number } {
-  const all = layerTakeoff(elements);
-  const org = organizationOf({ elements, connections: [] });
-  const isExisting = existingPhaseReader(elements);
-  const ids = new Set([...all.lines.flatMap((l) => l.elementIds), ...all.notMeasured.map((n) => n.elementId)]);
-  const built: string[] = [];
-  let existingElementCount = 0;
-  for (const id of ids) {
-    const el = elements[id];
-    if (!el || phaseDemolishedOf(org, el) !== null) continue;
-    if (isExisting(el.phaseCreated)) existingElementCount += 1;
-    else built.push(id);
-  }
-  return { takeoff: built.length === ids.size ? all : layerTakeoff(elements, { elementIds: built }), existingElementCount };
-}
-
 /**
  * Evaluate A1–A3 embodied carbon from the kernel's `layerTakeoff` and a caller's
  * private material factors. Unfactored, framed/cavity, thickness-mismatched or
@@ -361,7 +340,7 @@ export function evaluateSiteSummaryCarbon(
   model: Pick<ModelState, "elements">,
   input: SiteSummaryCarbonFactorSource,
 ): SiteSummaryCarbonRead {
-  const { takeoff, existingElementCount } = newLayerTakeoff(model.elements);
+  const { takeoff, existingElementCount } = newWorkLayerTakeoff(model.elements);
   let totalKgCO2e = 0;
   let factoredLineCount = 0;
   let factoredAreaM2 = 0;
