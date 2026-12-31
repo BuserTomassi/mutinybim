@@ -470,8 +470,10 @@ const systemProduct = (el: BimElement) => (el.kind === "mep_system" ? productVal
 // The filter, quantity and size columns share the same measurement. Keep
 // only scalar values here so a schedule does not retain a second list of ids.
 type RunFields = { length: number; sizes: string } | null;
+type RunScope = "all" | "new";
 const runFieldsByModel = new WeakMap<Elements, { set: PackSet; values: Map<string, RunFields> }>();
-function runFields(elements: Elements, id: string): RunFields {
+function runFields(elements: Elements, id: string, scope: RunScope = "all"): RunFields {
+  const key = `${scope}|${id}`;
   let index;
   if (isFrozenElements(elements) && !packSetReadsRecorded()) {
     const set = activePackSet();
@@ -480,12 +482,12 @@ function runFields(elements: Elements, id: string): RunFields {
       index = { set, values: new Map<string, RunFields>() };
       runFieldsByModel.set(elements, index);
     }
-    const cached = index.values.get(id);
+    const cached = index.values.get(key);
     if (cached !== undefined) return cached;
   }
-  const runs = systemRunLength(elements, id);
+  const runs = systemRunLength(elements, id, { newOnly: scope === "new" });
   const result = runs ? { length: runs.quantity, sizes: runs.sizes.map((s) => s.size).join(", ") } : null;
-  index?.values.set(id, result);
+  index?.values.set(key, result);
   return result;
 }
 
@@ -537,6 +539,18 @@ const SYSTEM_PRODUCT_FIELDS: ProviderField[] = [
     ...systemRunsField, path: "system_run_sizes", label: "Run sizes", valueType: "text",
     description: "The sizes of the system's runs, longest first.",
     read: (el, ctx) => (el.kind === "mep_system" ? textOrNull(runFields(ctx.elements, el.id)?.sizes ?? null) : null),
+  },
+  {
+    ...systemRunsField, path: "system_new_run_length", label: "New run length", valueType: "quantity", kind: "length", unit: "m", aggregation: "sum",
+    deps: { elementKinds: ["run_segment", "organization"] },
+    description: "Centreline length of the runs the job builds in the system, slope included. Empty when they were all there before the job.",
+    read: (el, ctx) => (el.kind === "mep_system" ? runFields(ctx.elements, el.id, "new")?.length ?? null : null),
+  },
+  {
+    ...systemRunsField, path: "system_new_run_sizes", label: "New run sizes", valueType: "text",
+    deps: { elementKinds: ["run_segment", "organization"] },
+    description: "The sizes of the runs the job builds in the system, longest first.",
+    read: (el, ctx) => (el.kind === "mep_system" ? textOrNull(runFields(ctx.elements, el.id, "new")?.sizes ?? null) : null),
   },
 ];
 

@@ -22323,8 +22323,8 @@ export interface BillOfMaterialsRunRow {
   readonly cutSheet: string | null; readonly basis: BillBasis | null; readonly leadTime: BillLeadTime | null; readonly longLead: boolean;
   readonly submittals: readonly BillRunSubmittal[];
 }
-/** notSelected: type ids with no manufacturer. allowances: type ids explicitly marked as an allowance. runs: empty unless runs was asked for. problems: stored values not used (a lead time with no source). */
-export interface BillOfMaterials { readonly rows: readonly BillOfMaterialsRow[]; readonly runs: readonly BillOfMaterialsRunRow[]; readonly notSelected: readonly string[]; readonly allowances: readonly string[]; readonly longLeadOverWeeks: number | null; readonly problems: readonly BillOfMaterialsProblem[] }
+/** notSelected: type ids with no manufacturer. allowances: type ids explicitly marked as an allowance. runs: empty unless runs was asked for. existing: placed parts and run segments the options cover that were there before the job (the Existing phase, or an earlier one), so in no row. problems: stored values not used (a lead time with no source). */
+export interface BillOfMaterials { readonly rows: readonly BillOfMaterialsRow[]; readonly runs: readonly BillOfMaterialsRunRow[]; readonly notSelected: readonly string[]; readonly allowances: readonly string[]; readonly existing: { readonly partIds: readonly string[]; readonly segmentIds: readonly string[] }; readonly longLeadOverWeeks: number | null; readonly problems: readonly BillOfMaterialsProblem[] }
 /** schedule.longLeadTimeline options. longLeadOver is required (no default threshold). runs: also include long-lead runs by length ({} for every run; systemKinds: only those kinds). on: a status date YYYY-MM-DD for daysToOrder and late; absent, neither is worked out. */
 export interface LongLeadTimelineReadOptions { readonly longLeadOver: { readonly weeks: number }; readonly families?: readonly string[]; readonly runs?: { readonly systemKinds?: readonly string[] }; readonly on?: string }
 /** Why a long-lead item has no dates: no_stage (no element is in a 4D stage), stage_undated (its stages have no planned start). */

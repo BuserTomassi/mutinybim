@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { organizationMembersOf } from "../organization/members";
-import { isOrganized, organizationOf, phaseCreatedOf, phaseCreatedOfIds, phaseDemolishedOf, type Organization } from "../organization/model";
+import { DEFAULT_PHASE_ID, isOrganized, organizationOf, phaseCreatedOf, phaseCreatedOfIds, phaseDemolishedOf, type Organization } from "../organization/model";
 import { elementValues } from "../store";
 import type { BimElement, ModelState } from "../types";
 
@@ -110,6 +110,25 @@ export function changeWorkReader(elements: ModelState["elements"]): (el: BimElem
   const org = organizationOf({ elements, connections: [] });
   const standing = standingIn(org, org.phaseIndex.get(EXISTING_PHASE_ID) ?? -1);
   return (el) => CHANGE_WORK[standing(el)];
+}
+
+/**
+ * Whether the job builds an element, as a price counts it: false for what was
+ * there before the job, whether it stays or is demolished.
+ *
+ * The organization is read only when the answer needs it, so a live schedule
+ * of a model with no phases of its own doesn't pay for them on each edit.
+ */
+export function newWorkReader(elements: ModelState["elements"]): (el: BimElement) => boolean {
+  const builtInOrder = !elements[EXISTING_PHASE_ID] && !elements[DEFAULT_PHASE_ID];
+  let work: ReturnType<typeof changeWorkReader> | null = null;
+  return (el) => {
+    if (!isOrganized(el)) return true;
+    const created = el.phaseCreated ?? DEFAULT_PHASE_ID;
+    if (builtInOrder && el.phaseDemolished === undefined && (created === DEFAULT_PHASE_ID || created === EXISTING_PHASE_ID)) return created === DEFAULT_PHASE_ID;
+    work ??= changeWorkReader(elements);
+    return work(el).includes("new");
+  };
 }
 
 /**
