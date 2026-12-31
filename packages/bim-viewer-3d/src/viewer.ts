@@ -13,7 +13,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import type { HighlightLook } from "./adaptive-ink";
 import CameraControls from "camera-controls";
 import { FragmentsModels, type FragmentsModel } from "@thatopen/fragments";
-import { asElementId, cameraPoseHeightMm, carryRevision, type BimElement, DEFAULT_SITE, draftElements, elementEntries, elementsOfKind, isIdentityMaterialUvTransform, isUnseen, MATERIAL_ID_KEY, recordsOfKinds, partBaseMm, partClearances, partFloorMm, partSweep, placeClearance, resolveElementMaterialUvTransform, resolveElementPlanarReflection, resolveSavedOperationSteps, siteOf, type Aabb3, type CameraPath, type CropBox3d, type CropFace, type Flythrough, type DisplayContext, type ElementId, type ModelState, type ParamValue, type PartInstance, type PartTypeDefinition, type PartTypeElement, type PlacedClearance, type Point3, type RouteJoin, type SampledCameraPose, type StillRenderSpec, type View3dCamera, type ViewAtmosphere, type Wall, findLevelByName, walkStart, normalizeLevelName, samePoint, unitSystemOf } from "@permitzip/bim-kernel";
+import { asElementId, cameraPoseHeightMm, carryRevision, type BimElement, DEFAULT_SITE, draftElements, elementEntries, elementsOfKind, isIdentityMaterialUvTransform, isUnseen, MATERIAL_ID_KEY, terrainRecords, partBaseMm, partClearances, partFloorMm, partSweep, placeClearance, resolveElementMaterialUvTransform, resolveElementPlanarReflection, resolveSavedOperationSteps, siteOf, type Aabb3, type CameraPath, type CropBox3d, type CropFace, type Flythrough, type DisplayContext, type ElementId, type ModelState, type ParamValue, type PartInstance, type PartTypeDefinition, type PartTypeElement, type PlacedClearance, type Point3, type RouteJoin, type SampledCameraPose, type StillRenderSpec, type View3dCamera, type ViewAtmosphere, type Wall, findLevelByName, walkStart, normalizeLevelName, samePoint, unitSystemOf } from "@permitzip/bim-kernel";
 import { atmosphereStateFromView, atmosphereWithLook, viewAtmosphereFromState } from "./view-atmosphere-sync";
 import { reflectSkyLight } from "./ambient-reflection";
 import { RoomLight } from "./room-light";
@@ -668,6 +668,7 @@ export class ModelViewer3D {
   private releaseGameWalkMode: (() => void) | null = null;
   private readonly gameFlightListeners = new Set<(active: boolean) => void>();
   private readonly gameWalkListeners = new Set<(active: boolean) => void>();
+  private readonly walkNavigationPausedListeners = new Set<(paused: boolean) => void>();
   private driveGuard: DriveGuard | null = null;
   private joints: ((model: ModelState) => JointCheck) | null = null;
   private jointCache?: { model: ModelState; check: JointCheck };
@@ -2112,6 +2113,7 @@ export class ModelViewer3D {
       }
     }
     this.visualFallbackMeshes?.clear();
+    const standing = liveStandingOf(view, this.worn?.context ?? this.displayContext);
     if (this.siteContextRenderer) {
       if (this.visualAssetManager) {
         this.siteContextRenderer.setAssetManager(this.visualAssetManager);
@@ -2123,12 +2125,12 @@ export class ModelViewer3D {
           // Fallback instanced scatter remains visible if visual asset module fails to load.
         });
       }
-      this.siteContextRenderer.sync(view);
+      this.siteContextRenderer.sync(view, { standing });
     }
     this.surfaceDecalRenderer?.sync(siteOf(view).visualContext?.decals);
     this.renderDirty = true;
 
-    const bodies = modelSolids(view, this.elevations, levels ?? undefined, liveStandingOf(view, this.worn?.context ?? this.displayContext));
+    const bodies = modelSolids(view, this.elevations, levels ?? undefined, standing);
     // Where a plant's leaves are drawn, they lie on its body as it was made. Everywhere else its crown is what shows.
     const leaves = this.visualStyle === "realistic" && getDeviceBudgets().realPictures;
     const solids = settled(leaves ? bodies : withCrowns(bodies, view.elements), this.solidsById);
@@ -4832,12 +4834,12 @@ export class ModelViewer3D {
     return this.walkInside.onChange(listener);
   }
 
-  /** Toggle 3D visibility of graded terrain (`civil.grading_surface`) meshes via indexed kind lookup. */
+  /** Toggle 3D visibility of registered terrain meshes via indexed kind lookup. */
   private applyTerrainVisibility(): void {
     const view = this.lastAuthored?.view;
     if (!view) return;
     const showTerrain = this.atmosphere ? this.viewLight().siteContext.terrain : true;
-    for (const surf of recordsOfKinds(view.elements, ["civil.grading_surface"])) {
+    for (const surf of terrainRecords(view.elements)) {
       // What comes later is in sight.
       if (!showTerrain) this.waiting?.need(surf.id);
       for (const entry of this.nativeEntriesByElement.get(surf.id) ?? []) this.setWalkColliderVisible(entry.object, showTerrain);
@@ -5358,6 +5360,7 @@ export class ModelViewer3D {
       wrist: this.wristHost,
     }, actorId);
     this.walkUse = use;
+    use.setPaused(this.gameWalk.isNavigationPaused());
     if (this.gameRun) use.disableOrdered();
     if (!walkPlay.play.orderingAvailable() || this.together?.ordersHistory() === false) use.fallbackOrdered();
     use.hands.wear(this.avatars.hands());
@@ -5901,6 +5904,7 @@ export class ModelViewer3D {
 
   private finishGameWalk(): void {
     if (!this.gameWalkOn) return;
+    const wasNavPaused = this.gameWalk.isNavigationPaused();
     this.gameWalkOn = this.drawsWalk = false;
     this.restoreWalkBuffer();
     this.wallPull?.dispose();
@@ -5944,6 +5948,10 @@ export class ModelViewer3D {
     this.controls.update(0);
     if (this.styleBeforeWalk) this.setVisualStyle(this.styleBeforeWalk);
     this.drawForWalk();
+    if (wasNavPaused) {
+      this.setHighlight(null);
+      for (const listener of this.walkNavigationPausedListeners) listener(false);
+    }
     for (const listener of this.gameWalkListeners) listener(false);
   }
 
@@ -6127,6 +6135,57 @@ export class ModelViewer3D {
 
   gameWalking(): boolean {
     return this.gameWalkOn;
+  }
+
+  /**
+   * Pause or resume Walk navigation (releasing pointer lock and keeping camera
+   * position & orientation fixed) so the user can intentionally select native
+   * elements in place without triggering ordinary Walk movement or door/light use.
+   */
+  setWalkNavigationPaused(paused: boolean): void {
+    const next = Boolean(paused) && this.gameWalkOn;
+    if (next === this.gameWalk.isNavigationPaused()) return;
+    this.gameWalk.setNavigationPaused(next);
+    this.walkUse?.setPaused(next);
+    if (!next) this.setHighlight(null);
+    this.renderDirty = true;
+    for (const listener of this.walkNavigationPausedListeners) listener(next);
+  }
+
+  walkNavigationPaused(): boolean {
+    return this.gameWalkOn && this.gameWalk.isNavigationPaused();
+  }
+
+  onWalkNavigationPausedChange(listener: (paused: boolean) => void): () => void {
+    this.walkNavigationPausedListeners.add(listener);
+    return () => this.walkNavigationPausedListeners.delete(listener);
+  }
+
+  /** Pick the frontmost visible native element under viewport coordinates during Walk. */
+  pickNativeInWalk(clientX: number, clientY: number): ElementId | null {
+    if (!this.gameWalkOn || this.disposed) return null;
+    const hit = this.pickNative(clientX, clientY);
+    return hit ? hit.elementId : null;
+  }
+
+  /** The 3D canvas element backing this viewer, for Walk selection click listeners. */
+  walkCanvasElement(): HTMLCanvasElement | null {
+    return this.disposed ? null : this.renderer.domElement;
+  }
+
+  /** Highlight a single native element intentionally selected during Walk Live Edit. */
+  setWalkSelectedElement(elementId: string | null): void {
+    if (!this.gameWalkOn) {
+      this.setHighlight(null);
+      return;
+    }
+    this.setHighlight(elementId ? new Set([elementId]) : null);
+    this.renderDirty = true;
+  }
+
+  /** Current first-person camera pose in Walk, or null outside Walk. */
+  walkCameraPose(): { readonly x: number; readonly y: number; readonly z: number; readonly yaw: number; readonly pitch: number; readonly eyeHeight: number } | null {
+    return this.gameWalkOn ? this.gameWalk.pose() : null;
   }
 
   /** See the walk from behind the walker, themselves in the picture, or from their own eyes. */
@@ -7713,7 +7772,7 @@ export const READS: ReadonlySet<string> = new Set([
   "batchedNear", "modelNear", "drawnNow", "looksOf", "canDraw", "wholeDrawing", "layerMaterial", "buildPicture", "aimInside", "hitElementId", "inModel", "markOf", "usablesNow", "rideOn", "batchOf", "planSymbolCount", "cadUnderlaySegmentCount", "getMode", "getProjection", "getFovDeg", "getOrthoHeightMm",
   "getRenderQuality", "getLightingPreset", "getAtmosphere", "getDepthProfile", "syncDepthProfile", "litBy", "walkLight", "onWalkLightChange", "onWalkInside", "getCameraEnclosure", "levelElevationMm", "canvasPointOf", "workRectMm",
   "onAtmosphereChange", "onCameraChange", "onCameraSettled", "onCameraModeChange", "onWalkChange", "onWalkSpeedChange", "onGameWalkChange",
-  "onGameFlightChange", "touchedWall", "onWallTouch", "avatarChoices", "avatarNow", "avatarPlainHere", "onAvatarsChange", "filesOf", "onPassThroughChange", "onSurfaceHit", "cameraMode", "walking", "walkSpeed", "gameWalking", "walkBehind", "onWalkBehindChange", "walkShowHands", "onWalkShowHandsChange", "onWalkAim", "onWalkFrame", "onWalkMap", "isCameraAerial", "floorBelow",
+  "onGameFlightChange", "touchedWall", "onWallTouch", "avatarChoices", "avatarNow", "avatarPlainHere", "onAvatarsChange", "filesOf", "onPassThroughChange", "onSurfaceHit", "cameraMode", "walking", "walkSpeed", "gameWalking", "walkNavigationPaused", "onWalkNavigationPausedChange", "pickNativeInWalk", "walkCanvasElement", "walkCameraPose", "walkBehind", "onWalkBehindChange", "walkShowHands", "onWalkShowHandsChange", "onWalkAim", "onWalkFrame", "onWalkMap", "isCameraAerial", "floorBelow",
   "cropGrips", "sceneExtentMm", "camera3dState", "planCameraState", "sceneBox", "referencesBox", "orbitsAboutModel", "hasOrbitPoint",
   "orbitPointScreen", "orbiting", "nativeAlong", "linkedAlong", "castLinked", "authoredBox", "workBox", "planFitHolds", "orientation",
   "sceneRectMm", "usesDepthAwareOriginAxes", "originGizmoScreen", "originHandleAt", "screenPointOf", "clientPointOf", "orbitPoint",

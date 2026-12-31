@@ -9,6 +9,7 @@ import { clientOnly as dynamic, ClientOnlyScope, usePendingClientOnly } from '@p
 import { useEditorNavigation } from '@permitzip/bim-editor/host'
 import { toast } from 'sonner'
 import type { SampledCameraPose } from '@permitzip/bim-kernel'
+import type { PolicyContext } from '@permitzip/bim-kernel/policy'
 import Check from 'lucide-react/icons/check'
 import ChevronDown from 'lucide-react/icons/chevron-down'
 import Compass from 'lucide-react/icons/compass'
@@ -87,6 +88,9 @@ import type { PullRequestDraftPrefill } from './pull-requests/PullRequestDesk'
 import { placementHint, catalogTarget, isCatalogPlan } from './parts-list/placement-target'
 import { useFirmPartLibrary } from './part-editor/use-firm-part-library'
 import { BranchHeader, CANT_START_BRANCHES } from './branches/BranchHeader'
+import { useCoordination } from './branches/useCoordination'
+import Users from 'lucide-react/icons/users'
+const CoordinationDrawer = dynamic(() => import('./branches/CoordinationDrawer').then((m) => m.CoordinationDrawer), { ssr: false })
 import { useFollowThreadBranchFrom } from '@permitzip/bim-editor/editor/branches/useFollowThreadBranch'
 import { useVersions } from './versions/useVersions'
 import { branchIdFromHref, withBranch } from '../contracts/building-model/branch-href'
@@ -927,23 +931,41 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
     }
   }, [openConfig, addOnsReady, actor, statsFeed, autoSize, loadsLayer, modelStore, viewStore, measureStore, sessionChromeStore, getAccessToken, referencesPort, readPicture, hostCapabilities, dracoDecoderPath, ktx2TranscoderPath, projectId, userId])
 
-  // Route checks read the firm's and the project's design limits (clearances); until they load, the add-ons' defaults.
+  // Shared firm/project policy context: feeds route checks, Inspector computed fields, paper schedules, and Coordination.
+  const [policyContext, setPolicyContext] = useState<PolicyContext | undefined>(undefined)
+  const boundModelId = openConfig?.authority?.modelId ?? null
   useEffect(() => {
     if (!live) return
     let gone = false
-    import('@permitzip/bim-editor/editor/design-limits/design-limits-client')
-      .then((m) => m.loadDesignLimitSourcesFrom(firmLibraryPort, projectId))
-      .then((limits) => {
-        if (!gone) live.setDesignLimits(limits)
+    let boundId: string | null = null
+    let unbind: ((id: string) => void) | null = null
+    Promise.all([
+      import('./policy/policy-client'),
+      import('@permitzip/bim-kernel/policy'),
+    ])
+      .then(async ([client, kernelPolicy]) => {
+        const snapshot = await client.loadPolicyContextFrom(firmLibraryPort, projectId, boundModelId)
+        if (gone) return
+        setPolicyContext(snapshot)
+        live.setDesignLimits(snapshot.designLimits)
+        if (boundModelId) {
+          kernelPolicy.bindModelPolicy(boundModelId, snapshot)
+          boundId = boundModelId
+          unbind = kernelPolicy.unbindModelPolicy
+        }
+        if (snapshot.availability === 'unavailable' && firmLibraryPort) {
+          toast.error("The firm's engineering policy library couldn't be loaded, so policy-driven checks report unavailable. Reload the page to try again.")
+        }
       })
       .catch((err: unknown) => {
-        console.error('[BuildingModelSurface] design limits failed to load for route checks', err)
-        if (!gone) toast.error("The firm's design limits couldn't be loaded, so route checks use the add-ons' defaults. Reload the page to try again.")
+        console.error('[BuildingModelSurface] policy context failed to load', err)
+        if (!gone) toast.error("The firm's engineering policy library couldn't be loaded. Reload the page to try again.")
       })
     return () => {
       gone = true
+      if (boundId && unbind) unbind(boundId)
     }
-  }, [live, projectId, firmLibraryPort])
+  }, [live, projectId, boundModelId, firmLibraryPort])
 
   /** A linked model became ready, switched version, moved or was unlinked: update the 3D view in place. */
   const refreshRequest = useRef(0)
@@ -1107,7 +1129,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
   /** A 3D camera (the free model, a 3D view or a section's live model) fills the canvas. */
   const live3dOpen = open.kind !== 'hub' && !showDrawing && !planOpen && !(open.kind === 'model' && open.mode === 'plan')
   const authorityModelId = config?.authority?.modelId ?? null
-  const [reviewDrawer, setReviewDrawer] = useState<'none' | 'branch_diff' | 'approval' | 'proposals'>('none')
+  const [reviewDrawer, setReviewDrawer] = useState<'none' | 'branch_diff' | 'approval' | 'proposals' | 'coordination'>('none')
   const [reviewRailExpandNonce, setReviewRailExpandNonce] = useState(0)
   const [sheetDiffHost, setSheetDiffHost] = useState<HTMLDivElement | null>(null)
   const [knownBranches, setKnownBranches] = useState<readonly BranchRef[]>([])
@@ -1135,7 +1157,8 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
     }
     lastAnnouncedApprovalCountRef.current = pendingMergeApprovals.count
   }, [pendingMergeApprovals.count])
-  const reviewRailActive = !!publishedReview || !redlineReview && ((reviewDrawer === 'approval' && !!branchReview) || reviewDrawer === 'branch_diff' || (reviewDrawer === 'proposals' && proposalQueue.available))
+  const branchCoordination = useCoordination(sessionChrome.channel, connection === 'live' || connection === 'degraded')
+  const reviewRailActive = !!publishedReview || !redlineReview && ((reviewDrawer === 'approval' && !!branchReview) || reviewDrawer === 'branch_diff' || (reviewDrawer === 'proposals' && proposalQueue.available) || (reviewDrawer === 'coordination' && branchCoordination.available))
   const canShowRunMeasure = live3dOpen && !scheduleGridOpen
   const gameWalking = useWalking(viewer)
   const propertiesOpen = !gameWalking && (reviewRailActive || selection !== null || (!showDrawing && openView !== null) || (canShowRunMeasure && runEndPins !== null))
@@ -1651,6 +1674,23 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
       if (!confirmed) return "The model changed or edits are still saving. Try again."
       return wallPullRefusal(command, confirmed.revision, session.syncChannel())
         ?? session.editPausedReason() ?? session.submitCommand(command, label, settled)
+    },
+    live: {
+      model: () => modelForWallPull(switchModelId, sessionRef.current, currentModel()) ?? currentModel(),
+      partCatalog: () => sessionRef.current?.partCatalog() ?? [],
+      preview: (command: Parameters<SubmitCommand>[0]) => {
+        const session = sessionRef.current
+        if (!session) return { ok: false as const, message: "Live editing isn't connected, so changes can't be previewed." }
+        return session.previewLiveEdit(command)
+      },
+      clearPreview: () => { sessionRef.current?.clearLiveEditPreview() },
+      submit: (command: Parameters<SubmitCommand>[0], label: string, settled: Settled) => {
+        const session = sessionRef.current
+        if (!session) return "Live editing isn't connected, so changes can't be saved."
+        return session.editPausedReason() ?? session.submitCommand(command, label, settled)
+      },
+      undo: () => (sessionRef.current ? sessionRef.current.undo() : "Live editing isn't connected, so nothing can be undone."),
+      canUndo: () => Boolean(sessionRef.current?.undoState().undo),
     },
   } : null, [mayEditInWalk, switchModelId, currentModel, modelStore])
   // Read once a light that shows lamps is on, or a game, which can bring its own light.
@@ -4665,7 +4705,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
               onApprovalsOnMain={setApprovalsOnMain}
               revision={shown?.revision ?? null}
               {...(live && main && main.modelId === authorityModelId && shown?.modelId === main.modelId ? {
-                approvals: { main, pending: save.pending > 0, submit: rule => live.setBranchApprovals(main, rule) },
+                approvals: { main, pending: save.pending > 0, submit: rule => live.setBranchApprovals(main, rule), submitCoordinationPolicy: policy => live.setCoordinationPolicy(main, policy) },
               } : {})}
               versions={versionEntries}
               versionError={versions.state.status === 'error' ? versions.state.message : undefined}
@@ -4707,6 +4747,34 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     <GitCompare className="size-4" aria-hidden />
                     <span className="hidden 2xl:inline">Compare</span>
                   </Button>
+                  {branchCoordination.available ? (
+                    <Button
+                      size="sm"
+                      variant={reviewDrawer === 'coordination' ? 'secondary' : 'ghost'}
+                      onClick={() => {
+                        setReviewDrawer((cur) => {
+                          const next = cur === 'coordination' ? 'none' : 'coordination'
+                          if (next !== 'none') {
+                            branchCoordination.reload()
+                            setReviewRailExpandNonce((n) => n + 1)
+                          }
+                          return next
+                        })
+                      }}
+                      aria-label={branchCoordination.unreadCount > 0 ? `Coordination ${branchCoordination.unreadCount} waiting` : 'Coordination'}
+                      title="Cross-branch coordination"
+                      className="gap-1.5 px-1.5 text-xs"
+                      data-testid="branch-coordination-toggle"
+                    >
+                      <Users className="size-4" aria-hidden />
+                      <span className="hidden 2xl:inline">Coordination</span>
+                      {branchCoordination.unreadCount > 0 ? (
+                        <Badge className="ml-1 px-1.5 py-0 text-[10px]" variant="default">
+                          {branchCoordination.unreadCount}
+                        </Badge>
+                      ) : null}
+                    </Button>
+                  ) : null}
                   {pendingMergeApprovals.count > 0 ? (
                     <Button
                       size="sm"
@@ -5947,7 +6015,9 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                   ? activeReview ? 'Review changes' : 'Compare branches'
                   : !redlineReview && reviewDrawer === 'proposals' && proposalQueue.available
                     ? 'Agent review queue'
-                    : 'Properties'
+                    : !redlineReview && reviewDrawer === 'coordination' && branchCoordination.available
+                      ? 'Coordination'
+                      : 'Properties'
               }
               defaultWidthPx={PROPERTIES_DEFAULT_WIDTH_PX}
               shortcut={sidebarShortcuts?.right}
@@ -6028,6 +6098,16 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     </>
                   )}
                 </ModelFromStore>
+              ) : !redlineReview && reviewDrawer === 'coordination' && branchCoordination.available ? (
+                <CoordinationDrawer
+                  state={branchCoordination.state}
+                  canEdit={canEdit}
+                  busyId={branchCoordination.busyId}
+                  onRefresh={branchCoordination.reload}
+                  onAcknowledge={branchCoordination.acknowledge}
+                  onDecideProposal={branchCoordination.decideProposal}
+                  onClose={() => setReviewDrawer('none')}
+                />
               ) : !redlineReview && reviewDrawer === 'proposals' && proposalQueue.available ? (
                 <ModelFromStore store={modelStore}>
                   {(shown) => (
@@ -6154,6 +6234,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     onDrawOn={setPaintOn}
                     onRouteLike={routeLike}
                     onOpenView={(id) => openItem({ kind: 'view', id })}
+                    {...(policyContext !== undefined ? { policy: policyContext } : {})}
                     hiddenServices={hiddenServicesCallbacks}
                   />
                   )}
@@ -6245,6 +6326,7 @@ function EditorSurfaceContent({ projectId, projectName, projectNumber, userName,
                     branchChannel={syncChannel}
                     modelId={mainModelId(config?.authority?.modelId ?? shown.modelId)}
                     model={shown}
+                    {...(policyContext !== undefined ? { policy: policyContext } : {})}
                     canEdit={canEdit}
                     blockedReason={blockedReason ?? "Changing the checklist needs edit access to this project's model; ask a project lead."}
                     manageBlocked={sessionChrome.manageBlocked}

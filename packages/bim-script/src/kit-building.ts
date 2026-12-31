@@ -27,7 +27,7 @@ export type {
   RafterBayPlanPoint, RafterBayReviewCode, RafterBayReviewReason, RafterBayStatus, RafterInsulationBaysPreview,
 };
 import type { Point3Spec } from "./kit-documents";
-import { measurePoints, isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarSpaces } from "@permitzip/bim-kernel";
+import { measurePoints, isReadonlyArray, componentBaseMm, outlineCcw, readSlabEdgeThickenings, PARAM_TEXT_DEFAULT_MAX, SWEEP_PATH_MAX_POINTS, SWEEP_SECTION_MAX_CORNERS, signedPolygonArea, memberSectionOutline, elementPlacementOf, isBuildingStoryLevel, measuredPlanRings, polygonAreaAndCentroid, roundBore, storedComponentHeightMm, toBinding, withLineBase, withLineTop, type LineBase, type LinePlacement, type LineTop, withMovedLineEnd, distanceToOutline, pointInOutline, segmentSpansInOutline, type SimilarDetails, type SimilarSpaces } from "@permitzip/bim-kernel";
 import { storeyWallFacePartCopy } from "./storey-wall-face-part-copy";
 import { buttFooting as buttFootingImpl, unbuttFooting as unbuttFootingImpl, type ButtFootingResult, type ButtFootingSpec, type UnbuttFootingResult, type UnbuttFootingSpec } from "./kit-footing-butt";
 import { assignFoundationType as assignFoundationTypeImpl, duplicateFoundationType as duplicateFoundationTypeImpl, foundationType as foundationTypeImpl, previewFoundationTypes as previewFoundationTypesImpl, renameFoundationType as renameFoundationTypeImpl, type FoundationTypeSpec } from "./kit-foundation-types";
@@ -253,6 +253,8 @@ import { ScriptRunError, type ScriptContext } from "./context";
 import { setValueBasis, valueBasisResult } from "./kit-value-basis";
 import { similarSpaces, type SimilarSpacesSpec } from "./kit-similar-spaces";
 export type { SimilarSpacesSpec } from "./kit-similar-spaces";
+import { similarDetails, type SimilarDetailsSpec } from "./kit-similar-details";
+export type { SimilarDetailsSpec } from "./kit-similar-details";
 import { chunkElementIds, editElementValues } from "./output";
 import { glazingMaterialValue } from "./kit-material-spec";
 import { reviewSpaceRegionEditCarry, spaceRegionEditBasis, type SpaceRegionEditBasis, type SpaceRegionEditCarry } from "./kit-space-edit-carry";
@@ -269,6 +271,8 @@ import { passageBottleneckEvidence } from "./passage-evidence";
 import { foundationAnchors } from "./kit-foundation-anchors";
 import { massing } from "./kit-massing";
 import { materialFlow } from "./kit-material-flow";
+import { roofInterface } from "./kit-roof-interface";
+import { foundationHandoff } from "./kit-foundation-handoff";
 import { measurePathOfTravel, pathOfTravel, pathOfTravelInPhases } from "./kit-path-of-travel";
 import { daylight } from "./kit-daylight";
 import { roomConstraints } from "./kit-room-constraints";
@@ -276,7 +280,7 @@ import { checkLayout } from "./kit-room-layout";
 import { proposeLayout } from "./kit-propose-layout";
 import { furnitureList } from "./kit-furniture-list";
 import { sunHours } from "./kit-sun-hours";
-import { ffeSchedule, ffeValues } from "./kit-ffe";
+import { ffeFinishLegend, ffeSchedule, ffeValues } from "./kit-ffe";
 import { roomProgramComparison, spaceAdjacency } from "./kit-room-program";
 import { turningSpace } from "./kit-turning-space";
 import { addSurveyBenchmark, reviewSurveyControl } from "./kit-survey-control";
@@ -2437,6 +2441,10 @@ export const building = {
   readCampusDisciplineHandoff,
   /** Review named handling routes and equipment against saved plan footprints. */
   materialFlow,
+  /** Rooftop equipment & roof interface handoff on a saved revision: net roof plan area minus openings, reservations, equipment footprints, curb/penetration status, and pinned mass or weight. Read-only. */
+  roofInterface,
+  /** Pad, anchor & foundation interface handoff on a saved revision: modeled pads, anchor assemblies & offsets, site coordinates only when CRS + vertical datum are defined, signed reactions, and basis gaps. Read-only. */
+  foundationHandoff,
   /** Routes a person can take across one level past what stands there, each checked exactly: length, narrowest width and what bounds it. Read-only. */
   pathOfTravel,
   pathOfTravelInPhases,
@@ -2449,10 +2457,12 @@ export const building = {
   proposeLayout,
   furnitureList,
   sunHours,
-  /** Checks FF&E values (tag, vendor, item code, finish, fabric, the vendor's size) and keys them by parameter, to store on a furniture element type. */
+  /** Checks FF&E values (tag, vendor, item code, finish, fabric, the vendor's size, lead time and source) and keys them by parameter, to store on a furniture element type or placed library part. */
   ffeValues,
-  /** The FF&E schedule of the furniture placed: one row per item with its quantity, the rooms it stands in (inferred) and its values, blanks counted. Read-only. */
+  /** The FF&E schedule of furniture and placed FF&E library parts: one row per item with sourceKind, quantity, inferred rooms, values, lead time and long-lead status, blanks counted. Read-only. */
   ffeSchedule,
+  /** Unique stated finishes aggregated across scheduled FF&E items (furniture and placed library parts), with vendors, tags, item codes, rooms, quantities and missing-finish warnings. Read-only. */
+  ffeFinishLegend,
   /** For named pairs of spaces, what lies between them on plan and whether a door or open opening crosses it, checked as required, preferred or prohibited. Read-only. */
   spaceAdjacency,
   /** Counts and measures the supplied spaces per space use against a brief's counts and areas. Read-only. */
@@ -5499,13 +5509,24 @@ export const building = {
     return opening(ctx, "window", spec, extra);
   },
   /**
-   * The model's other rooms ranked by how like one room they are, on the properties and weights you state:
-   * each match lists every property beside the query's with its closeness (0 to 1), names a property either room
-   * can't give as missing with the reason (it counts as no match), and lists the wall types, part types and open
-   * questions it has that the query hasn't. Needs reads: { all: true }. Saves nothing.
+   * The model's other rooms (and optionally linked IFC rooms with `includeLinked: true` or `linkedModelIds`) ranked
+   * by how like one room they are, on the properties and weights you state: each match lists every property beside
+   * the query's with its closeness (0 to 1), names a property either room can't give as missing with the reason
+   * (it counts as no match), compares walls, floor, slab/roof above and drawn ceilings under `assemblies`, and
+   * lists the wall types, part types and open questions it has that the query hasn't. Needs reads: { all: true }
+   * (plus linked: true when includeLinked is set). Saves nothing.
    */
   similarSpaces(ctx: ScriptContext, spec: SimilarSpacesSpec): SimilarSpaces {
     return similarSpaces(ctx, spec);
+  },
+  /**
+   * The model's other drafting detail views or drafting detail groups ranked by how like one detail they are, on
+   * the properties and weights you state (`components`, `categories`, `shapes`, `keynotes`, `tags`, `linkedTypes`,
+   * `discipline`, `scale`): every match explains each property's closeness (0 to 1) or `not_compared` status and
+   * missing reason. Needs reads: { all: true }. Saves nothing.
+   */
+  similarDetails(ctx: ScriptContext, spec: SimilarDetailsSpec): SimilarDetails {
+    return similarDetails(ctx, spec);
   },
   /**
    * Joins schedule rows (a finish or door schedule read from a specification)

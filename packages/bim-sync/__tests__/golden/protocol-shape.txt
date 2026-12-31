@@ -14,6 +14,7 @@ asks = presence:asks
 beamsDepthSquare = beams:depth_square
 beamsEndCuts = beams:end_cuts
 blocksCalc = blocks:calc
+branchesCoordination = branches:coordination
 branchesDiscardChanges = branches:discard_changes
 branchesImport = branches:import
 branchesMerge = branches:merge
@@ -93,6 +94,7 @@ meetings = presence:meetings
 modelPerformanceData = organization:performance_data_1
 modelWriteAccess = model:write_access
 noteAboutElements = annotation:note_about_elements
+noteAlignGroup = annotation:note_align_group
 noteLeaderRefs = annotation:leader_refs
 organizationElementLocks = organization:element_locks
 organizationSetup = organization:setup
@@ -257,6 +259,7 @@ annotation:leader_refs
 annotation:leader_routing
 annotation:linked_anchors
 annotation:note_about_elements
+annotation:note_align_group
 annotation:tag_mask_leader
 annotation:tag_slab_styles
 annotation:tag_slope_arrow
@@ -481,6 +484,7 @@ annotation:leader_refs
 annotation:leader_routing
 annotation:linked_anchors
 annotation:note_about_elements
+annotation:note_align_group
 annotation:tag_mask_leader
 annotation:tag_slab_styles
 annotation:tag_slope_arrow
