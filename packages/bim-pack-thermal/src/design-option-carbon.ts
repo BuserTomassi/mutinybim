@@ -334,12 +334,12 @@ interface NewWork {
   /** What the job builds; undefined when that is everything. */
   readonly only?: ReadonlySet<string>;
   /** Elements left out, though the source has a factor for them, because they were there before the job. */
-  readonly leftOut: number;
+  readonly leftOut: ReadonlySet<string>;
 }
 
 function newWorkOf(model: ModelState, layerFactors: readonly DesignOptionCarbonFactor[], takeoffFactors: readonly DesignOptionCarbonFactor[]): NewWork {
   const only = phaseWorkScope(model)?.built;
-  if (!only) return { leftOut: 0 };
+  if (!only) return { leftOut: new Set() };
   const elementIds = elementValues(model.elements).filter((el) => !only.has(el.id)).map((el) => el.id);
   const materials = new Set(layerFactors.map((f) => f.materialId));
   const leftOut = new Set(materials.size > 0 ? layerTakeoff(model.elements, { elementIds }).lines.filter((l) => l.space !== "cavity" && materials.has(l.materialId)).flatMap((l) => l.elementIds) : []);
@@ -349,7 +349,7 @@ function newWorkOf(model: ModelState, layerFactors: readonly DesignOptionCarbonF
       if (takeoffElementLines(model.elements, id, system ? { system } : {}).some((l) => bestTakeoffFactor(factors, { ...l, elementCount: 1 }))) leftOut.add(id);
     }
   }
-  return { only, leftOut: leftOut.size };
+  return { only, leftOut };
 }
 
 /** Elements on both sides that the job builds on one and finds already there on the other. */
@@ -648,15 +648,21 @@ export function compareCarbonOptions(
     // A change to the list of phases can move an element whose own record is the same.
     const phaseMoved = movedByPhase(model, baseWork.only, a.after, work.only);
     for (const id of phaseMoved) touched.add(id);
-    return { a, work, phaseMoved };
+    return { a, only: work.only, existingCount: work.leftOut.size, phaseMoved };
   });
 
   const evaluate = (side: ModelState, only: NewWork["only"]) => evaluateCarbonSide(side, input.source, layerFactors, takeoffFactors, touched, only);
   const base = evaluate(model, baseWork.only);
-  if (base.coverage.status === "unfactored" || base.lines.length === 0) {
+  // Keeping all the rated work is a known zero when an alternative builds
+  // some of it. A missing factor or an unreadable quantity is never a zero.
+  const keepsAll = (side: CarbonSide) =>
+    side.lines.length === 0 && side.unfactored.size === 0 && side.geometryProblems.size === 0;
+  const rebuilds = keepsAll(base) && options.some(({ phaseMoved }) =>
+    [...phaseMoved].some((id) => baseWork.leftOut.has(id)));
+  if (base.lines.length === 0 && !rebuilds) {
     const geom = [...base.geometryProblems.values()];
     const detail = geom.length > 0 ? ` Unreadable geometry: ${geom.sort().join("; ")}.` : "";
-    skipAll(baseWork.leftOut > 0
+    skipAll(baseWork.leftOut.size > 0
       ? `Everything the carbon source "${input.source.id}" has a factor for was there before the job, so it adds no carbon to compare.${detail}`
       : `The carbon source "${input.source.id}" has no factor matching anything this model measures.${detail}`);
     return out;
@@ -673,7 +679,7 @@ export function compareCarbonOptions(
       deltaKgCo2e,
       deltaTCo2e: round3(deltaKgCo2e / 1000),
       // An option that keeps everything the source factors builds none of it: a known zero, not a gap.
-      coverage: side.lines.length === 0 && side.unfactored.size === 0 ? { ...side.coverage, status: "complete" } : side.coverage,
+      coverage: keepsAll(side) ? { ...side.coverage, status: "complete" } : side.coverage,
       missingCount: side.coverage.unfactoredCount,
       unfactored: [...side.unfactored.values()].sort(),
       ...(existingElementCount > 0 ? { existingElementCount } : {}),
@@ -685,10 +691,10 @@ export function compareCarbonOptions(
     warnings.push(`Embodied carbon: ${base.doubleCountedIds.length} element(s) matched both a material-layer factor and a takeoff factor; check for overlap.`);
   }
 
-  out.set(BASELINE_ID, toRow(base, baseWork.leftOut));
+  out.set(BASELINE_ID, toRow(base, baseWork.leftOut.size));
 
-  for (const { a, work, phaseMoved } of options) {
-    const side = evaluate(a.after, work.only);
+  for (const { a, only, existingCount, phaseMoved } of options) {
+    const side = evaluate(a.after, only);
 
     // 1. Unreadable layer geometry introduced or changed by this option.
     const newGeom = [...side.geometryProblems.entries()]
@@ -716,7 +722,7 @@ export function compareCarbonOptions(
       continue;
     }
     const baseLike = phaseMoved.size > 0 ? evaluate(model, withoutMoved(model, baseWork.only, phaseMoved)) : base;
-    const sideLike = phaseMoved.size > 0 ? evaluate(a.after, withoutMoved(a.after, work.only, phaseMoved)) : side;
+    const sideLike = phaseMoved.size > 0 ? evaluate(a.after, withoutMoved(a.after, only, phaseMoved)) : side;
 
     // 3. Elements moved in or out of factored scope.
     const moved = countsDiffer(baseLike.factoredCounts, sideLike.factoredCounts);
@@ -736,7 +742,7 @@ export function compareCarbonOptions(
       warnings.push(`Option "${a.scenario.id}" embodied carbon: ${side.doubleCountedIds.length} element(s) matched both a material-layer factor and a takeoff factor.`);
     }
 
-    out.set(a.scenario.id, toRow(side, work.leftOut));
+    out.set(a.scenario.id, toRow(side, existingCount));
   }
 
   const leftOut = [...out.values()].map((row) => row.existingElementCount ?? 0);

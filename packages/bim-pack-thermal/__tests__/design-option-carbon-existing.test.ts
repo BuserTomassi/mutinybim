@@ -93,6 +93,28 @@ describe("design options: embodied carbon and what was there before the job", ()
     expect(asOption(base, existing(base, ...SLABS), SLABS).rows[0]?.carbon).toMatchObject({ totalKgCo2e: 0, deltaKgCo2e: -21_600, coverage: { status: "complete" } });
   });
 
+  it("compares rebuilding against keeping everything, in both directions", () => {
+    const all = threeSlabs();
+    const keep = existing(all, ...SLABS);
+    const rebuild = asOption(keep, all, SLABS);
+    expect(rebuild.baseline.carbon).toMatchObject({ totalKgCo2e: 0, existingElementCount: 3, coverage: { status: "complete" } });
+    expect(rebuild.rows[0]?.carbon).toMatchObject({ totalKgCo2e: 21_600, deltaKgCo2e: 21_600 });
+    expect(rebuild.rankedBy.carbon).toEqual(["baseline", "opt"]);
+
+    const one = existing(all, "stays", "goes");
+    const byArea = asOption(keep, one, ["new"], { metrics: ["carbon"], carbon: { source: { id: "areas", factors: countFactors } } });
+    expect(byArea.baseline.carbon?.totalKgCo2e).toBe(0);
+    expect(byArea.rows[0]?.carbon).toMatchObject({ totalKgCo2e: 1_000, deltaKgCo2e: 1_000 });
+  });
+
+  it("doesn't call unfactored work a zero baseline when the option rebuilds another slab", () => {
+    const all = withSet(threeSlabs(), "new", "project.unrated_set");
+    const keep = existing(all, "stays", "goes");
+    const out = asOption(keep, all, ["stays", "goes"]);
+    expect(out.baseline.carbon).toBeUndefined();
+    expect(out.rows[0]?.carbon).toBeUndefined();
+  });
+
   it("still catches a swap to unfactored work beside a kept slab", () => {
     const base = threeSlabs();
     const both = withSet(existing(base, "stays"), "goes", "project.unrated_set");
