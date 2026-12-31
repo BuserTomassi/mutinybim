@@ -748,6 +748,11 @@ describe("income from what was there before the job", () => {
     // Paid for after the build: nothing was assumed about the build, so there is nothing to say.
     const after = developmentCashFlow(halfExisting(), input({ landMonth: "2029-02" }, { land: usd(1_000_000) }));
     expect([income(after).slice(0, 24), warned(after)]).toEqual([Array(24).fill(0), []]);
+    // January is after construction, but the existing floor is acquired in February.
+    expect(income(after)[24]).toBeCloseTo(25_000 / 12, 2);
+    expect(income(after)[25]).toBeCloseTo(25_000 + 2 * 25_000 / 12, 2);
+    const instant = developmentCashFlow(halfExisting(), input({ landMonth: "2029-02", leaseUpMonths: 0, existingIncomeShare: 0.4 }));
+    expect(income(instant).slice(24, 26)).toEqual([25_000, 50_000]);
   });
 
   it("earns from the purchase to the sale when nothing is built", () => {

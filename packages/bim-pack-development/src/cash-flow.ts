@@ -965,7 +965,8 @@ export function developmentCashFlow(model: ModelState, input: CashFlowInput): Ca
   const buildEndIdx = buildEndMonth !== null ? calendarMonthIndex(buildEndMonth) : null;
   const monthlyNoiExact = proForma.total.noi.minor / 12;
   // What the existing floors keep earning until the build ends. The rest of the income leases up after it.
-  const monthlyKeptExact = (proForma.total.existing.noi.minor / 12) * existingIncomeShare;
+  const monthlyExistingExact = proForma.total.existing.noi.minor / 12;
+  const monthlyKeptExact = monthlyExistingExact * existingIncomeShare;
   const existingFromMonth = timing.landMonth ?? firstMonth;
   const existingFromIdx = calendarMonthIndex(existingFromMonth);
   if (timing.existingIncomeShare === undefined && proForma.total.existing.noi.minor !== 0 && existingFromIdx <= (buildEndIdx ?? calendarMonthIndex(resolvedSaleMonth))) {
@@ -1015,7 +1016,11 @@ export function developmentCashFlow(model: ModelState, input: CashFlowInput): Ca
     let opIncMinor = 0;
     if (k >= 1) {
       const occ = timing.leaseUpMonths > 0 && k <= timing.leaseUpMonths ? k / timing.leaseUpMonths : 1;
-      opIncMinor = roundMinor(monthlyKeptExact + (monthlyNoiExact - monthlyKeptExact) * occ);
+      // The build and purchase have separate dates. New space leases up on
+      // schedule, but none of the existing floor's NOI accrues before purchase.
+      opIncMinor = roundMinor(monthIdx < existingFromIdx
+        ? (monthlyNoiExact - monthlyExistingExact) * occ
+        : monthlyKeptExact + (monthlyNoiExact - monthlyKeptExact) * occ);
     } else if (monthIdx >= existingFromIdx) {
       opIncMinor = roundMinor(monthlyKeptExact);
     }
