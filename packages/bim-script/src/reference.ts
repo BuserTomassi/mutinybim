@@ -26204,6 +26204,8 @@ export interface DesignOptionCarbon {
   readonly coverage: DesignOptionCarbonCoverage;
   readonly missingCount: number;
   readonly unfactored: readonly string[];
+  /** Elements the source has a factor for that were there before the job: they add no carbon, and are in no other figure here. Absent when there are none. */
+  readonly existingElementCount?: number;
   readonly lines: readonly DesignOptionCarbonLine[];
 }
 export interface DesignOptionMaintenanceRate {
