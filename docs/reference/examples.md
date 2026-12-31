@@ -1779,6 +1779,35 @@ export default defineScript({
 });
 ```
 
+## Review a multi-zone CFD loop
+
+Plan multi-zone CFD for two to four separated rooms. Each return feeds the next supply in a closed loop. The host checks weather, flow and export identity before one human review of the full route.
+
+Run it: `npm run example -- interzone-exchange --showcase`, or paste it to an assistant connected to the tool server on the Showcase model. Source: [`packages/bim-script/examples/interzone-exchange.ts`](../../packages/bim-script/examples/interzone-exchange.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+import { defineScript, thermal } from "@permitzip/bim-script";
+
+// Illustrative loop only. Confirm both paths and the protected zone exports before review.
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {
+    firstSpace: { type: "text", label: "First space", default: "sp-214" },
+    firstCase: { type: "text", label: "First thermal case", default: "example-a" },
+    nextSpace: { type: "text", label: "Next space", default: "sp-217" },
+    nextCase: { type: "text", label: "Next thermal case", default: "example-b" },
+  },
+  run(ctx, { firstSpace, firstCase, nextSpace, nextCase }) {
+    ctx.report("Review the entire closed supply loop", thermal.planInterzoneExchange(ctx, {
+      rooms: [{ spaceId: firstSpace, caseId: firstCase }, { spaceId: nextSpace, caseId: nextCase }],
+      maxCellM: 0.75, start: 0, intervals: 1, substeps: 900,
+    }));
+  },
+});
+```
+
 ## Review a coupled room study before running the solvers
 
 Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Set withTerminals to request balanced supply, return or exhaust in the host case. Review occupied-zone air temperature and velocity sample locations with the operator before approving the mesh and solver run. Set withRadiation for reviewed mean radiant and operative temperatures. Use withLiveJets with terminals for variable-flow diffuser studies.
@@ -16636,6 +16665,13 @@ export default defineScript({
     const source = "survey-example";
     const destination = "design-example";
     ctx.report("Compare hosted Main revisions", branches.reconcileModel(ctx, destination, { source }));
+    ctx.report("List tracked sources", branches.reconciliationUpdates(ctx, destination));
+    ctx.report("Preview a private review marker", branches.reconcileModel(ctx, destination, {
+      source, revision: 7, destination: 12, markReviewed: true,
+    }));
+    ctx.report("Review conflicts first", branches.reconcileModel(ctx, destination, {
+      source, revision: 7, destination: 12, focus: "conflicts", offset: 0, limit: 10,
+    }));
     ctx.report("Example review branch request", branches.reconcileModel(ctx, destination, {
       source, revision: 7, destination: 12, name: "Survey review",
       choices: [
@@ -26378,6 +26414,55 @@ export default defineScript({
 
     ctx.report("Water service", { rpz: rpz.partTypeId, valve: valve.family, returnPieces: own.elementIds.length, plan });
     ctx.label("4 in. water service and hot water return");
+  },
+});
+```
+
+## Give one overflow nozzle a 5 in. connection without editing its type
+
+Two overflow nozzles of one generic type through a parapet. One takes the type's 4 in. connection; the other states its own 5 in. connection and 8 in. projection, and a 5 in. leader joins it. As sheet P-167 shows.
+
+Run it: `npm run example -- overflow-nozzle-size`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/overflow-nozzle-size.ts`](../../packages/bim-script/examples/overflow-nozzle-size.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Give one overflow nozzle a 5 in. connection without editing its type.
+ *
+ * Two nozzles of the same generic type go through a parapet. The first takes
+ * the type's 4 in. connection. The second states its own connection and
+ * projection, so a 5 in. leader joins it. Nothing about the type or the first
+ * nozzle changes. Overflow height, flow and flashing aren't checked.
+ *
+ * To change a nozzle already placed, set `own_connection_size` (mm) on it with
+ * `set_parameters`, scope "instance"; null goes back to the type's.
+ *
+ * Run it: paste it to an assistant connected to the MutinyBIM tool server
+ * ("run this script"), or `npm run example -- overflow-nozzle-size`.
+ */
+import { building, defineScript, plumbing, routes, units } from "@permitzip/bim-script";
+
+const { ft } = units;
+const inch = units.in;
+
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {},
+  run(ctx) {
+    ctx.note({ publicNote: "Two overflow nozzles of one type, 4 in. and 5 in., each with a leader its own size." });
+    const level = building.level(ctx, { name: "Roof overflow study", elevation: ft(440), buildingStory: false });
+    const wall = building.wall(ctx, { level, from: { x: ft(0), y: ft(0) }, to: { x: ft(20), y: ft(0) }, thickness: inch(10), height: inch(42) });
+    const overflow = { id: "nozzle-overflow", kind: "storm", name: "Overflow storm (study)" } as const;
+    const nozzle = (along: number, mark: string, size: number, own: { connection?: ReturnType<typeof inch>; projection?: ReturnType<typeof inch> }) => {
+      const placed = plumbing.placeRoofScupper(ctx, { level, wall, along: ft(along), outside: { x: ft(along), y: ft(-10) }, kind: "nozzle", height: inch(20), mark, ...own });
+      routes.along(ctx, { level, domain: "pipe", size: routes.pipe(inch(size), "cast_iron"), system: overflow, to: placed.leader, points: [{ x: ft(along), y: ft(8) }, { x: ft(along), y: ft(5 / 12) }] });
+      return placed.id;
+    };
+    const asType = nozzle(5, "DN-1", 4, {});
+    const own = nozzle(14, "DN-2", 5, { connection: inch(5), projection: inch(8) });
+    ctx.report("Nozzles", { asType, own });
+    ctx.label("Overflow nozzles, 4 in. and 5 in., of one type");
   },
 });
 ```
@@ -37909,6 +37994,8 @@ Run it: `npm run example -- model-access`, or paste it to an assistant connected
 // and use bim_apply_output with its apply_with.args only after approval.
 // Keep the same requestId and values for a creation or fork retry. Use forkStatus
 // on the source Main first. A recipient must supply the permission for that revision.
+// Run forkStatus again on your copy to read modelAccess.upstream. Compare the
+// original revision and latest Main head. Neither model changes in this check.
 // Owners use outgoing on Main. Recipients use inbox with modelId "new".
 // Choose an invitationId from that account's response. Never paste an invitation link.
 import { branches, defineScript } from "@permitzip/bim-script";
@@ -37929,7 +38016,7 @@ export default defineScript({
         { value: "cancelInvite", label: "Cancel a pending invitation" },
         { value: "inbox", label: "List invitations to my account" },
         { value: "answerInvite", label: "Accept or decline an invitation" },
-        { value: "forkStatus", label: "Check permission to fork this Main" },
+        { value: "forkStatus", label: "Check fork permission or upstream changes" },
         { value: "allowFork", label: "Allow a person to keep an independent copy" },
         { value: "stopFork", label: "Stop future forks for this person" },
         { value: "fork", label: "Make a private copy in My models" },
@@ -38778,6 +38865,39 @@ export default defineScript({
     ctx.report("Option sheet", { sheet: number, branch: label, revision, ...(tie.tied ? { savedVersion: tie.versionId, savedName: tie.name } : { notTied: tie.why }) });
     ctx.report("Areas", documents.scheduleRows(ctx, areas).rows.map(({ display }) => display));
     ctx.label(tie.tied ? `Option ${label} on draft review sheet ${number}, tied to its saved version` : `Draft review sheet ${number}, not tied to a saved option`);
+  },
+});
+```
+
+## Check which branches are ahead or behind
+
+Reports current branch and parent revisions, divergence and ended parents. No edits.
+
+Run it: `npm run example -- branch-status`, or paste it to an assistant connected to the tool server. Source: [`packages/bim-script/examples/branch-status.ts`](../../packages/bim-script/examples/branch-status.ts).
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+/** Check branch revisions before deciding whether to rebase. On Showcase, see G-712.
+ * To check another page, set reads.branchStatus to up to 16 branch ids from branches.list.
+ * Read-only: npm run example -- branch-status
+ */
+import { branches, defineScript } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "layout",
+  reads: { branchStatus: true },
+  notes: { publicNote: "Compare each branch to its own parent using current revisions." },
+  run(ctx) {
+    const all = branches.list(ctx);
+    const rows = branches.status(ctx);
+    if (!rows) {
+      ctx.report("Branch revisions", "Status unavailable on this host.");
+      return;
+    }
+    ctx.report("Branch revisions", {
+      rows: rows.map(row => ({ name: all.find(b => b.id === row.branchId)?.name, ...row })),
+      remaining: all.filter(b => !rows.some(row => row.branchId === b.id)).map(b => b.id),
+    });
   },
 });
 ```

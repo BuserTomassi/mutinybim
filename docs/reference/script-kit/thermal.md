@@ -16,6 +16,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`thermal.listMeasuredSeries`](#thermallistmeasuredseries): Lists all live versioned `mechanical.measured_energy` records stored in the model in deterministic ID order, returning each record's `id`, `version`, `recordVersion`, content `digest`, `year`, reconstructed `series` (preserving `null` missing months and per-reading sources), and `revisionHistory`.
 - [`thermal.compareMeasured`](#thermalcomparemeasured): Measured energy against predicted, month by month and per fuel, read-only. `predicted` is a named run's monthly results per fuel with its weather file and year (`"typical"` for a typical-year file), or `"model_estimate"` for the model's analytical annual estimate (reads the whole model).
 - [`thermal.compileEpJson`](#thermalcompileepjson): For a direct DX heat-pump DOAS use hvacMode auto and hvacOptions.doasControls keyed by part id.
+- [`thermal.planInterzoneExchange`](#thermalplaninterzoneexchange): Plan multi-zone CFD for two to four separated rooms.
 - [`thermal.planRoomExchange`](#thermalplanroomexchange): Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request.
 - [`thermal.roomMesh`](#thermalroommesh): Build a bounded OpenFOAM blockMeshDict for a closed axis-aligned rectangular space from its analytical shell.
 - [`thermal.returnPlenum`](#thermalreturnplenum): Draws an unconditioned ceiling space above rooms on one level.
@@ -1188,6 +1189,45 @@ export default defineScript({
   run(ctx) {
     const compiled = thermal.compileEpJson(ctx, { hvacMode: "auto", annual: { weatherRef: "4A" }, includeEpJson: false });
     ctx.report("epJSON summary", { digest: compiled.summary.digest, valid: compiled.summary.valid, hvacTopology: compiled.summary.hvacTopology, annualRunPeriod: compiled.summary.annualRunPeriod, openingFits: compiled.summary.openingFits, zones: compiled.summary.counts.zones, splitRooms: compiled.summary.splitRooms });
+  },
+});
+```
+
+</details>
+
+## thermal.planInterzoneExchange
+
+Plan multi-zone CFD for two to four separated rooms. Each return feeds the next supply in a closed loop. The host checks weather, flow and export identity before one human review of the full route.
+
+```ts
+planInterzoneExchange(ctx: ScriptContext, spec: InterzoneSpec): InterzonePlan
+```
+
+Topics: multi-zone CFD, multizone coupling, interzone airflow, coupled rooms, room to room airflow, duct recirculation, interzone heat transfer, multi room OpenFOAM
+
+Search phrases: multi-zone CFD, multizone coupling, interzone airflow, coupled rooms, room to room airflow, duct recirculation, interzone heat transfer, multi room OpenFOAM
+
+<details><summary>Example script</summary>
+
+```ts
+// SPDX-License-Identifier: Apache-2.0
+import { defineScript, thermal } from "@permitzip/bim-script";
+
+// Illustrative loop only. Confirm both paths and the protected zone exports before review.
+export default defineScript({
+  kind: "layout",
+  reads: { all: true },
+  parameters: {
+    firstSpace: { type: "text", label: "First space", default: "sp-214" },
+    firstCase: { type: "text", label: "First thermal case", default: "example-a" },
+    nextSpace: { type: "text", label: "Next space", default: "sp-217" },
+    nextCase: { type: "text", label: "Next thermal case", default: "example-b" },
+  },
+  run(ctx, { firstSpace, firstCase, nextSpace, nextCase }) {
+    ctx.report("Review the entire closed supply loop", thermal.planInterzoneExchange(ctx, {
+      rooms: [{ spaceId: firstSpace, caseId: firstCase }, { spaceId: nextSpace, caseId: nextCase }],
+      maxCellM: 0.75, start: 0, intervals: 1, substeps: 900,
+    }));
   },
 });
 ```

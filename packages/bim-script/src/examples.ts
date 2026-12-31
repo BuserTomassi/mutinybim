@@ -81,6 +81,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "envelope-compiler-notes", title: "Where the EnergyPlus input uses defaults", fixture: "showcase",
     builds: "Reads the Showcase envelope schedule and lists the EnergyPlus compiler's notes: surfaces on a category default construction, and doors and windows on the default U-factor or SHGC or left off adiabatic surfaces, each with a count and at most five element ids. The number of notes is on sheet M-303. Runs no solver and changes nothing.",
     topics: ["envelope", "energyplus", "compiler notes", "compilerWarnings", "default construction", "default U-factor", "default SHGC", "door", "window", "M-303"] },
+  { name: "interzone-exchange", title: "Review a multi-zone CFD loop", fixture: "showcase",
+    builds: "Plan multi-zone CFD for two to four separated rooms. Each return feeds the next supply in a closed loop. The host checks weather, flow and export identity before one human review of the full route.",
+    topics: ["multi-zone CFD", "multizone coupling", "interzone airflow", "coupled rooms", "room to room airflow", "duct recirculation", "interzone heat transfer", "multi room OpenFOAM"] },
   { name: "room-exchange", title: "Review a coupled room study before running the solvers", fixture: "showcase",
     builds: "Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Set withTerminals to request balanced supply, return or exhaust in the host case. Review occupied-zone air temperature and velocity sample locations with the operator before approving the mesh and solver run. Set withRadiation for reviewed mean radiant and operative temperatures. Use withLiveJets with terminals for variable-flow diffuser studies.",
     topics: ["two-way coupling", "EnergyPlus OpenFOAM", "surface heat exchange", "coupled room simulation", "wall heat flux", "CFD heat transfer", "convection replacement", "transient room CFD", "room coupling", "supply return exhaust", "active air terminals", "ventilated room CFD", "occupied zone samples", "seat temperature and velocity", "live HVAC coupling", "turbulent diffuser jets", "mean radiant temperature", "operative temperature", "radiant exposure", "longwave room radiation", "variable flow diffuser", "live turbulent jets", "dynamic HVAC jets", "diffuser operating points"] },
@@ -989,6 +992,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "A 4 in. water service with an RPZ, and a hot water return on its own system",
     builds: "A 4 in. copper cold water service with a 4 in. reduced pressure backflow preventer, a hot water main, and a return that is drawn on the supply's system and then moved to its own, with a balancing valve. A booster made as mechanical equipment is made plumbing so it prints in full. The plan carries a note and prints CW, HW and HWR, with one CW code moved along its pipe.",
     topics: ["rpz", "backflow preventer", "4 inch", "water service", "balancing valve", "circuit setter", "hot water return", "hwr", "recirculation", "branch system", "discipline", "booster pump", "halftone", "move pipe label", "pipe label overlap", "line code", "plan note"],
+  },
+  {
+    name: "overflow-nozzle-size",
+    title: "Give one overflow nozzle a 5 in. connection without editing its type",
+    builds: "Two overflow nozzles of one generic type through a parapet. One takes the type's 4 in. connection; the other states its own 5 in. connection and 8 in. projection, and a 5 in. leader joins it. As sheet P-167 shows.",
+    topics: ["overflow nozzle", "downspout nozzle", "nozzle size", "5 in. leader", "instance size", "connection size", "nozzle projection", "roof drainage", "storm"],
   },
   {
     name: "roof-drain-and-scupper",
@@ -1959,6 +1968,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Draw one saved design option on a draft review sheet",
     builds: "Draws a live Level 1 plan, south elevation, 3D view and reviewed-room schedule on a draft sheet. Set reads.stageAt.at to the saved version name or id. The note records the source at creation and names the save only when the branch still matches it. All sheets follow later edits. After saving again, update the version and choose a new sheet number. Issues, approves and merges nothing.",
     topics: ["design options", "option review sheet", "option branches", "saved version", "draft note", "review sheet", "branches.current", "schedule.stageAt", "G-979"],
+  },
+  {
+    name: "branch-status",
+    title: "Check which branches are ahead or behind",
+    builds: "Reports current branch and parent revisions, divergence and ended parents. No edits.",
+    topics: ["branch", "branches", "ahead", "behind", "diverged", "sync", "rebase", "branch status"],
   },
   {
     name: "branch-messages",
