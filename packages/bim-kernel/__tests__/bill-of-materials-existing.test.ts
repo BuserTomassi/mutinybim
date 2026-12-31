@@ -25,6 +25,8 @@ import {
   type Revision,
   type ScheduleDefinitionV2,
 } from "../src";
+import { systemRunFields } from "../src/fields/providers/system-run-fields";
+import { freezeElements } from "../src/store";
 import { buildBomWorkbook } from "../src/export/bom-workbook";
 import { openScheduleWithFallback } from "../src/schedules/engine";
 
@@ -76,6 +78,15 @@ const column = (model: ModelState, def: ScheduleDefinitionV2, id: string) => {
 };
 
 describe("a bill of materials over existing work", () => {
+  it("shares one measurement across rows without mixing new-work and whole-system totals", () => {
+    const elements = freezeElements(renovation().elements);
+    const order = systemRunFields(elements, "sys", "new");
+    expect(order).toEqual({ length: 10, sizes: '12"x12"' });
+    expect(systemRunFields(elements, "sys")?.length).toBe(30);
+    expect(systemRunFields(elements, "sys", "new")).toBe(order);
+    expect(systemRunFields(freezeElements(allNew().elements), "sys", "new")?.length).toBe(30);
+  });
+
   it("counts only what the job builds, and names what was already there", () => {
     const bill = billOfMaterials(renovation().elements, { runs: {}, longLeadOverWeeks: 12 });
     expect(bill.rows.map((r) => [r.label, r.quantity, r.partIds, r.longLead])).toEqual([["Air handler: 10 ton", 1, ["new"], true]]);

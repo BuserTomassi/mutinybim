@@ -13,7 +13,7 @@
  *   model contact and again by the model server: someone else's model is
  *   out of reach, and a model shared view-only can be read but never
  *   changed.
- * - Approval: every change asks the person first (assistant-approvals.ts).
+ * - Approval: ask unless the connection has a matching permission (assistant-approvals.ts).
  * - Scripts: run in the sealed script box (script-sandbox.ts), one at a
  *   time per person; their output lands only through bim_apply_output,
  *   approved like any other change.
@@ -41,7 +41,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ElicitResultSchema, isInitializeRequest, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { canonicalJson, parseBranchModelId, type Command, type ReviewPicture, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
+import { branchApprovalsOf, branchModelId, canonicalJson, baseModelOf, parseBranchModelId, type Command, type ReviewPicture, type ViewBackgrounds, type ViewElement } from "@permitzip/bim-kernel";
 import { approvalIoFromRequest, proposalLines, branchReviewRuleApplies, branchRuleApplies, createActiveBranchStore, createApplyLedger, createBimToolServer, exportScriptRequests, familySlug, listSessionBranches, LOCAL_SCHEMAS, MERGE_REVIEWS_UNAVAILABLE_MESSAGE, PACK_CONTROL_TOOL, parseKeptScript, printPdfsApart, readKeptScript, renderViewsApart, sessionBranchActions, type ApprovalDecision, type BranchActions, type BranchProposalInfo, type ApprovalGate, type ApprovalIo, type CoreSchemas, type BimToolHost, type PinnedSheetAccess, type ResolveBimCaller, type ScriptAnalysisRunner, type ScriptPreviewStore, type ScriptRunnerHost, type ToolCallWrapper, type PresentationRenderer } from "@permitzip/bim-mcp";
 import { localCaller, localModelAccess, MemoryScriptLibrary, type LocalModelServer } from "@permitzip/bim-mcp/local";
 import { localToolPacks } from "@permitzip/bim-mcp-packs";
@@ -72,12 +72,17 @@ import { callsIn, SessionWork } from "./session-work";
 import { isBearerExport, laterIssues, modelExportKind } from "./model-files";
 import type { SaveModelExportInput, SavedModelExport } from "./model-file-store";
 import type { HostedScripts } from "./script-sandbox";
+import { reconciliationScript, type ReconciliationHost } from "./reconciliation-script";
 import { uploadFolderScript, uploadFolderHelp, type UploadFolderHost } from "./upload-folder-script";
 import { coverUploadScript, coverHelp } from "./cover-upload-script";
+import { privateEstimateHelp, privateEstimateScript } from "./private-estimate-script";
 import { pdfUploads, pdfHelp, type PdfHost } from "./pdf-upload-script";
 import { placementScript, placementHelp, type PlacementHost } from "./ifc-placement-script";
 import { ifcLinks, ifcLinkHelp, type IfcLinkHost } from "./ifc-link-script";
 import { ModelAccessRefusal, type modelAccessActions } from "./model-access-actions";
+import { z } from "zod";
+import type { PermissionProposals } from "./permission-proposals";
+import { permissionReference, requiredPermissions, type StandingPermission } from "./assistant-permissions";
 import { modelAccessHelp, modelAccessPreviews, modelAccessScript } from "./model-access-script";
 import { ReleaseRefusal, type showcaseActions } from "./showcase-actions";
 import { assistantTokenDigest, digest, digestSha512 } from "./secrets";
@@ -121,6 +126,8 @@ export interface AssistantToolsOptions {
   /** Where scripts run (the sealed box on the hosted server). */
   readonly scripts: HostedScripts;
   readonly modelAccess?: ReturnType<typeof modelAccessActions>;
+  readonly standingPermission?: StandingPermission;
+  readonly permissionProposals?: Pick<PermissionProposals, "preview">;
   readonly stageCover?: ReturnType<typeof showcaseActions>["stageCover"];
   readonly showcase?: ReturnType<typeof showcaseActions>["run"];
   readonly ifcPlans?: HostedPlans;
@@ -131,6 +138,7 @@ export interface AssistantToolsOptions {
   readonly ifcLink?: IfcLinkHost;
   readonly pdfUpload?: PdfHost;
   readonly uploadFolders?: UploadFolderHost;
+  readonly reconciliation?: ReconciliationHost;
   readonly ifcSurfaces?: ReturnType<typeof import("@permitzip/bim-mcp/linked-ifc").hostedSurfaces>;
   /** How long a tool call waits for an answer on the approvals page before leaving it there (default 50 s). */
   readonly approvalWaitMs?: number;
@@ -255,10 +263,6 @@ const viewOnlyWords = (name: string) => `You can only view “${name}”: its ow
 /** Checks the editor's store saved with a proposal, in the shape scripts read on `branch.proposal.checks`. */
 function isMergeChecks(checks: unknown): checks is MergeProposalChecks {
   return typeof checks === "object" && checks !== null && "version" in checks && "checks" in checks && "words" in checks;
-}
-
-function baseModelOf(modelId: string): string {
-  return parseBranchModelId(modelId)?.baseModelId ?? modelId;
 }
 
 const CORS: Record<string, string> = {
@@ -870,18 +874,30 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         if (parseBranchModelId(modelId) || isLinkedAlias(modelId)) throw denied;
         const initial = await accessTo(modelId);
         if (!initial) throw denied;
+        // Authority comes from the signed-in person's Connect page only.
+        // Never infer it from an assistant name, a script flag or a branch rule.
         const delegated = initial.access !== "owner";
         if (delegated && request.action !== "status" && !publicCover) throw denied;
-        const recheck = async () => {
+        const checkAccess = async () => {
           const current = await accessTo(modelId);
           if (!current || (current.access !== "owner") !== delegated) throw denied;
           if (!await db.assistantGrantExists(grant.grantId)) throw new ReleaseRefusal(403, DISCONNECTED);
         };
-        await recheck();
-        const preview = await release(person, modelId, revision, request, false, recheck, grant.grantId);
+        await checkAccess();
+        const preview = await release(person, modelId, revision, request, false, checkAccess, grant.grantId);
         if (delegated && (preview.delegated !== true || (publicCover &&
             (preview.action !== "cover" || preview.id !== request.id || preview.link !== request.link)))) throw denied;
-        if (!apply || request.action === "status") return preview;
+        const required = requiredPermissions(request, preview);
+        const standing = () => options.standingPermission?.(person.id, grant.grantId, required);
+        const version = standing();
+        const checkPermission = () => {
+          if (version && standing() !== version) throw new ReleaseRefusal(409, "Assistant permissions changed. Preview again.");
+        };
+        const recheck = async () => {
+          await checkAccess();
+          checkPermission();
+        };
+        if (!apply || request.action === "status") return version ? { ...preview, standingApproval: true } : preview;
         // A matching save or publication already exists. Reading it again
         // after a lost response needs no second approval and cannot mutate.
         if ((request.action === "save" && preview.id) || (request.action === "publish" && preview.link)) return preview;
@@ -925,7 +941,8 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         // Only this verified preview gets a separate gate. No script-supplied
         // proposal can opt into the exception for a view-only model.
         const upload = request.action === "cover" && request.source === "upload" ? request.file : undefined;
-        const gate = delegated || upload ? makeApprovalsGate(delegated ? binding : undefined, upload) : approvalsGate;
+        const gate = delegated || upload || version
+          ? makeApprovalsGate(delegated ? binding : undefined, upload, version ? binding : undefined) : approvalsGate;
         const decision = await gate.decide(extra, {
           tool: "bim_apply_output", projectId: HOSTED_PROJECT_ID, modelId, summary, reasons,
           tier: "ask_every_time", previewBinding: binding,
@@ -935,14 +952,15 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         await recheck();
         const current = await release(person, modelId, revision, request, false, recheck, grant.grantId);
         if (canonicalJson(current) !== canonicalJson(preview)) throw new ReleaseRefusal(409, "The release changed. Review a new preview.");
-        return await release(person, modelId, revision, request, true, recheck, grant.grantId);
+        const result = await release(person, modelId, revision, request, true, recheck, grant.grantId, checkPermission);
+        return version ? { ...result, standingApproval: true } : result;
       } catch (err) {
         if (err instanceof ReleaseRefusal) throw err;
         console.error("[mutinybim-web] showcase action failed", err);
         throw new Error("Could not confirm the release. Check showcase status before retrying.");
       }
     };
-    const makeApprovalsGate = (companyCoverBinding?: string, coverFile?: string): ApprovalGate => ({
+    const makeApprovalsGate = (companyCoverBinding?: string, coverFile?: string, standingBinding?: string): ApprovalGate => ({
       mode: "elicitation",
       pinBaseRevision: true,
       // #1401: a waiting approval survives disjoint work by others on the same model or branch; overlaps stay stale.
@@ -983,6 +1001,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         }
         const prior = await reviewReturned();
         if (prior) return prior;
+        if (standingBinding && proposal.previewBinding === standingBinding) return { approved: true, by: "connection" };
         // Enabling unattended work does not overturn an explicit return for changes.
         if (!companyCover && found && branchRuleApplies(proposal)) return { approved: true, by: "branch_rule" };
         if (!companyCover && found && branchReviewRuleApplies(proposal)) return { approved: true, by: "branch_review_rule" };
@@ -1620,7 +1639,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     } : undefined;
     const modelAccess = !cli && options.modelAccess ? modelAccessScript({
       projectId: HOSTED_PROJECT_ID, grantId: grant.grantId, person, approvals: host.approvals,
-      run: options.modelAccess, previews: accessPreviews,
+      run: options.modelAccess, previews: accessPreviews, standingPermission: options.standingPermission,
       async recheck() {
         if (!await db.assistantGrantExists(grant.grantId)) throw new ModelAccessRefusal(403, DISCONNECTED);
       },
@@ -1629,15 +1648,31 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     const linkIfc = shared && ifcLink ? ifcLink({ ...shared, person }) : undefined;
     const coverUpload = !cli && options.stageCover ? coverUploadScript(options.stageCover, person, grant.grantId, HOSTED_PROJECT_ID) : undefined;
     const upload = shared && pdf ? pdf({ ...shared, user: person.id }) : undefined;
+    const reconciliation = shared && options.reconciliation ? reconciliationScript(options.reconciliation, {
+      ...shared, user: person.id, agent: grant.clientName, previews: accessPreviews,
+    }) : undefined;
     const folders = shared && options.uploadFolders ? uploadFolderScript(options.uploadFolders, {
       ...shared, user: person.id, previews: accessPreviews,
     }) : undefined;
-    const hostedHelp = [folders && uploadFolderHelp, modelAccess && modelAccessHelp, placement && placementHelp, linkIfc && ifcLinkHelp, upload && pdfHelp, coverUpload && coverHelp].filter(Boolean).join(" ");
+    const estimate = shared && options.canEditCopy ? privateEstimateScript(db.privateEstimates, {
+      head: async model => await options.modelHead?.(model) ?? null,
+      ...shared, user: person.id, previews: accessPreviews,
+      async unattended(model, branch) {
+        // A model manager cannot waive approvals on somebody else's private book.
+        const root = await db.accessTo(person.id, model);
+        if (root?.access !== "owner" || root.model.owner_id !== person.id) return false;
+        const copy = await options.canEditCopy?.(person.id, branchModelId(model, branch), root.access);
+        if (!copy?.openProposalLine || !copy.canWrite) return false;
+        const main = await options.modelHead?.(model);
+        return main?.modelId === model && branchApprovalsOf(main.settings) === "none" && await db.assistantGrantExists(grant.grantId);
+      },
+    }) : undefined;
+    const hostedHelp = [estimate && privateEstimateHelp, folders && uploadFolderHelp, modelAccess && modelAccessHelp, placement && placementHelp, linkIfc && ifcLinkHelp, upload && pdfHelp, coverUpload && coverHelp].filter(Boolean).join(" ");
     const instructions = cli ? "Use the authorized model ID. Script edits require approval in the browser." :
       `Hosted MutinyBIM at ${origin}, signed in as ${person.display_name}. ${await modelsLine(person)}${linkedWords ? ` ${linkedWords}` : ""} This app has no projects: leave project_id out where you can, and where a tool needs one pass ${HOSTED_PROJECT_ID}. ` +
       `Scripts run ${options.scripts.where}: preview with bim_run_script, then land the result with bim_apply_output. ` +
       (hostedHelp ? hostedHelp + " " : "") +
-      `Every change asks ${person.display_name} first: in your approval box if you have one, otherwise on ${origin}/approvals. Models shared view-only can be read, never changed.`;
+      `When a preview reports standingApproval, apply the requested change without asking again. Other changes may need approval in your approval box or on ${origin}/approvals. Use bim_script_reference({search:"assistant permissions"}) to read standing permissions and get the settings link for this connection. To propose a template or action list use host.assistant-permissions. Only the person can approve the returned review link. Models shared view-only can be read, never changed.`;
     const linkedTool = aroundTool;
     // Not every assistant shows its model the instructions above, so the model list is also one call away.
     const withModelList: ToolCallWrapper = (name, next) => {
@@ -1657,7 +1692,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           for (const id of approved) await approvals.settle(person.id, id, why === null, words, undefined, revision);
         };
         try {
-          const result: unknown = await approvedInCall.run(approved, () => modelAccess?.(name, args, extra) ?? folders?.(name, args, extra) ?? upload?.(name, args, extra) ?? placement?.(name, args, extra) ?? linkIfc?.(name, args, extra) ?? (routed as (a: unknown, e: unknown) => unknown)(args, extra));
+          const result: unknown = await approvedInCall.run(approved, () => estimate?.(name, args, extra) ?? reconciliation?.(name, args, extra) ?? modelAccess?.(name, args, extra) ?? folders?.(name, args, extra) ?? upload?.(name, args, extra) ?? placement?.(name, args, extra) ?? linkIfc?.(name, args, extra) ?? (routed as (a: unknown, e: unknown) => unknown)(args, extra));
           await sessionProvenance.observe(name, args, result);
           // Still running (bim_apply_output answered pending): what it approved is settled when it ends.
           if (isPendingAnswer(result) && typeof extra === "object" && extra !== null) {
@@ -1685,6 +1720,15 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
             return { isError: true, content: [{ type: "text", text: "Outside the access granted to this CLI." }] };
           }
           return inner(args, extra);
+        }
+        if (options.permissionProposals && ["bim_check_output", "bim_run_script", "bim_apply_output"].includes(name) &&
+            z.object({ key: z.literal("host.assistant-permissions") }).safeParse(given?.script).success) {
+          return options.permissionProposals.preview(name, args, origin, HOSTED_PROJECT_ID, person.id, grant.grantId,
+            () => db.assistantGrantsOf(person.id));
+        }
+        if (name === "bim_script_reference" && options.standingPermission) {
+          const info = permissionReference(args, origin, person.id, grant.grantId, options.standingPermission);
+          if (info) return info;
         }
         const asked = given && typeof given.model_id === "string" ? given.model_id.trim().toLowerCase() : null;
         if (asked !== LIST_MODELS_WORD) {

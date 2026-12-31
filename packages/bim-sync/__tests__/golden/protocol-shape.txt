@@ -159,6 +159,7 @@ routingConnectInto = routing:connect_into
 routingConnectIntoPoints = routing:connect_into_points
 routingDragGrade = routing:drag_grade
 routingFittingFinish = routing:fitting_finish
+routingImportSlope = routing:import_slope
 routingInsertPart = routing:insert_part
 routingPipePlanHeadings = routing:pipe_plan_headings
 routingPlusEveryRun = routing:plus_every_run
@@ -242,6 +243,7 @@ viewsMarkerLevel = views:marker_level
 viewsPartMarkFilter = views:part_mark_filter
 viewsRangeAndBrowser = views:range_and_browser
 viewsReferenceLabels = views:reference_labels
+viewsRoomLabelFormat = views:room_label_format
 viewsRunLabelMoves = views:run_label_moves
 viewsSiteImagery = views:site_imagery
 viewsSurfaceColors = views:surface_colors
@@ -418,6 +420,7 @@ routing:connect_into
 routing:connect_into_points
 routing:drag_grade
 routing:fitting_finish
+routing:import_slope
 routing:insert_part
 routing:pipe_plan_headings
 routing:plus_every_run
@@ -487,6 +490,7 @@ views:profile
 views:profile-band-elevation
 views:range_and_browser
 views:reference_labels
+views:room_label_format
 views:run_label_moves
 views:site_imagery
 views:surface_colors
@@ -663,6 +667,7 @@ routing:connect_into
 routing:connect_into_points
 routing:drag_grade
 routing:fitting_finish
+routing:import_slope
 routing:insert_part
 routing:pipe_plan_headings
 routing:plus_every_run
@@ -731,6 +736,7 @@ views:profile
 views:profile-band-elevation
 views:range_and_browser
 views:reference_labels
+views:room_label_format
 views:run_label_moves
 views:site_imagery
 views:surface_colors

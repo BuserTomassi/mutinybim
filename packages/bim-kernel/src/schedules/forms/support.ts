@@ -1,3 +1,4 @@
+import { isReadonlyArray } from "../../is-readonly-array";
 import { drawingCaps, withDrawingCapitals } from "../../annotation/drawing-caps";
 import { paperTextWidth } from "../../annotation/text-layout";
 import { formatScheduleCell, isCutSheetColumn } from "../cell-links";
@@ -104,6 +105,19 @@ export function empty(def: FormScheduleDefinition, title: string, problem: strin
   return { title, header: [], headerColumns: def.template.header.columns, grid: EMPTY_GRID, summary: null, totals: [], notes: [], footer: "", problem };
 }
 
+
+/** Fields that distinguish rows before aggregation. Parse each column once,
+ * including fields in optional groups, and keep the form's identity fields
+ * even if the user hides those columns. Totals are calculated after grouping. */
+export function listGroupingFields(columns: readonly FormColumn[], required: readonly string[], aggregates: readonly string[]): readonly string[] {
+  const fields = new Set(required);
+  for (const column of columns) {
+    const parsed = parseFieldTemplate(column.value);
+    if (parsed.ok) for (const path of parsed.fields) fields.add(path);
+  }
+  for (const path of aggregates) fields.delete(path);
+  return [...fields];
+}
 
 export function listGrid(cols: readonly FormColumn[], rows: Array<{ ids: readonly string[]; value: (path: string) => string }>): FormGrid {
   return {
@@ -223,4 +237,13 @@ export function fitSingleLineList(form: EvaluatedForm, def: FormScheduleDefiniti
   if (limit !== undefined && total > limit)
     return fail("Allow " + Math.ceil(total) + " mm or reduce text size");
   return { ...form,grid:{ ...g,widths } };
+}
+
+/** A native snapshot includes all connections. A projection cannot certify absence of an incoming link. */
+export function completeModel(model: Pick<ModelState, "elements"> & Partial<ModelState>): model is ModelState {
+  return typeof model.modelId === "string" && model.modelId.length > 0
+    && Number.isSafeInteger(model.revision) && !!model.settings && isReadonlyArray(model.connections)
+    && model.storedFlows === undefined && model.partialRead === undefined
+    && !("areaOnly" in model && model.areaOnly)
+    && (!("reads" in model) && !("complete" in model) || "complete" in model && model.complete === true);
 }

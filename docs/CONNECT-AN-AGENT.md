@@ -110,8 +110,72 @@ sets and saved pictures are written under `--files <dir>` (default
 `./mutinybim-files`); schedules, firm parts, lint settings and route defaults
 are kept in memory; and the few tools that need a hosted MutinyBIM (Autodesk
 Docs linking, branches, reading a picture with AI, a project's adopted code
-editions) answer in plain words that they aren't available here. Every edit any
-pack makes asks you first, like the core's.
+editions) answer in plain words that they aren't available here. By default the host asks before a change.
+
+### Choose when a hosted assistant asks
+
+Call `bim_script_reference({ search: "assistant permissions" })` to check
+the current connection's choices. Its `settingsUrl` takes the signed-in
+person directly to that assistant, even if several have the same name.
+Only share the link when the person wants to change their settings.
+
+On **Connect** under **Assistants signed in**, find the connection by name
+and the six-character code at the end of the link. Check the actions under
+**Allow without asking**. **Save all changes** saves edits across cards in
+one transaction. A stale version rejects the entire save. If this happens,
+reload to see the current choices. Use **Apply a template** to review one
+set of permissions across several connections.
+For example, choose **Change covers** alone to let the assistant upload,
+replace or restore pictures without interrupting you. On a public showcase
+the new image is immediately visible. You can still review each publication.
+
+Each checkbox starts off. Choices apply across models available to that
+connection, survive ordinary token refresh and can be reversed by unchecking
+and saving. A new sign-in starts fresh. Only the signed-in person can edit
+these rules at `/connect#assistant-permissions`. They do not grant model or
+company rights. Branch rules are separate.
+
+A single request needs every relevant choice. Publishing a walkthrough
+with a PDF on both galleries requires publishing, drawings, homepage and
+portfolio. Creating a shared model requires both creation and the requested
+company access level. Live meeting previews require the meeting link and
+guest view choices. Anything missing sends the whole request for review.
+
+Previews remain read-only. Look for `showcase.standingApproval: true` on a
+showcase or booking preview, or `standingApproval: true` on a model access
+preview. Apply a requested change with the exact returned `apply_with.args`
+without asking again. Leave its `approval` field unchanged. The server checks
+the current rule and access again at apply time. A rule cannot be set by
+a script, and changing it does not approve a request already waiting.
+
+#### Propose permissions from a connected assistant
+
+An agent can prepare a review with no model open. Read the exact action keys
+and example from `bim_script_reference({ search: "assistant permissions" })`.
+Check the script with `bim_check_output`, then send the following example to
+`bim_run_script`.
+
+```json
+{
+  "model_id": "account",
+  "script": { "key": "host.assistant-permissions", "version": "1" },
+  "values": { "actions": "cover", "scope": "choose", "mode": "add" }
+}
+```
+
+Give the person the returned `reviewUrl`. They can narrow the selection
+and approve once or decline. Only a signed-in review can change permissions.
+The link expires after 30 minutes, on restart or when a targeted connection
+or its choices change. Reread the reference to verify this connection.
+
+- Use comma-separated `actions` such as `cover,withdraw,unshare`, or use
+  `template` instead. The presets are `covers` (cover), `showcase` (save and
+  cover), and `cleanup` (withdraw and remove company view access).
+- `mode` defaults to `add`. Use `remove` to restore prompts. Both preserve
+  unrelated settings. Removing a permission does not withdraw a release.
+- `scope` defaults to `current` for this connection only. Use `choose` to
+  show eligible connections with this one selected, or `all` to preselect
+  every connection shown. New connections never inherit the rule.
 
 ### Create a hosted model and manage company access
 
@@ -144,8 +208,8 @@ status. The model owner can remove a grant even after leaving the company.
 Other access paths remain in place.
 
 Status only reads. For changes, show the owner the model, company and access
-in the preview. Send `apply_with.args` unchanged to `bim_apply_output`. Each
-change requires personal approval. If waiting for browser approval, give the
+in the preview. Send `apply_with.args` unchanged to `bim_apply_output`. The host
+asks unless your standing permissions cover the change. If waiting for browser approval, give the
 person the returned link and retry the same call once approved. On timeout
 or reconnect, repeat the create request with the **same UUID and values** to
 recover `modelAccess.modelId`. For a share, read status before retrying.
@@ -229,13 +293,13 @@ a new preview.
 
 #### Approve and verify a change
 
-The cover changes on approval without a new public link or a new walk.
+The cover changes on apply without a new public link or a new walk.
 Choosing `auto` removes the custom image even if the pinned walk cannot
 generate a preview. Changing a private cover rotates its private release ID.
 Read status again before publishing or making another change.
 
 Status only reads. For each change, review the preview and send the returned
-`apply_with.args` unchanged to `bim_apply_output` for personal approval. Check the
+`apply_with.args` unchanged to `bim_apply_output`. The host checks standing permissions first. Check the
 private walk at `showcase.previewUrl` before publishing. Anyone can open or
 embed a public release, including its PDF. Choose `listed` for the Mutiny BIM
 homepage and `portfolio` for the company's feed independently. The result

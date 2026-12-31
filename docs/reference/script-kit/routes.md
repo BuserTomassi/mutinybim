@@ -54,6 +54,7 @@ Every example below is a complete script that passes the kit's checks; the kit's
 - [`routes.riser`](#routesriser): Collects everything that belongs to a riser from any one piece of it: the plumb pieces on every level, fittings in line between them, the takeoffs hosted on them and the open stubs that hang on it alone.
 - [`routes.moveRiser`](#routesmoveriser): Moves a whole riser in plan (`to` a point or `by` a distance) with one `move_elements`: its plumb pieces on every level, takeoffs and open stubs go together.
 - [`routes.changeHeight`](#routeschangeheight): Raises or lowers a connected duct or pipe network together with its fittings, taps and terminal parts in one undo step (#1377).
+- [`routes.reconnectBranch`](#routesreconnectbranch): Joins a branch to a stack at a new height, or to another stack or a level collector, and keeps the branch.
 - [`routes.changeLevel`](#routeschangelevel): Puts existing duct, pipe or conduit runs on another level in one undo step (`set_run_level`).
 - [`routes.removeBranch`](#routesremovebranch): Cleanly removes a routed branch — its segments, elbows/transitions/caps, and its hosted trunk takeoff (`tap`, `tee`, or `wye`) — while leaving the trunk intact and freeing connected part connectors. `keepTakeoff: true` keeps the tee, wye or tap on the trunk instead. `openPorts` lists only ports this call leaves open, excluding caps.
 - [`routes.deleteRun`](#routesdeleterun): Cleanly removes an entire routed run by id `prefix`, `handle`, connected `segment`, or explicit `ids`, deleting every segment, elbow, transition, cap, and hosted takeoff together without leaving orphaned fittings. `prefix` is a run's id, the part before -s1 and -f1: for cd-1a-dis-s1 and cd-1a-dis-f1 pass `{ prefix: "cd-1a-dis" }` (a trailing hyphen is fine); when nothing matches, the refusal names the runs whose pieces start that way.
@@ -3375,6 +3376,58 @@ export default defineScript({
     ctx.report("lowered", { by: lowered.by, moved: lowered.elementIds.length, parts: lowered.partIds, stretched: lowered.stretchIds });
     ctx.report("copied", { to: copy.copies.map((c) => c.levelName), dzMm: copy.copies.map((c) => c.dzMm), stretched: copy.copies.map((c) => c.stretched), openEnds: copy.openEnds });
     ctx.label(`Lowered unit 1C ${-lowered.by} mm (${lowered.elementIds.length} pieces, ${lowered.partIds.length} of them parts; ${lowered.stretchIds.join(", ")} stretched) and copied it to Level 2 ${-(copy.copies[0]?.dzMm ?? 0)} mm lower (${copy.copies[0]?.stretched.join(", ")} stretched)`);
+  },
+});
+```
+
+</details>
+
+## routes.reconnectBranch
+
+Joins a branch to a stack at a new height, or to another stack or a level collector, and keeps the branch. It moves up or down as one, so its slope, fittings and own branches stay, and it keeps a single takeoff on the same stack. A shared fitting stays with the opposite arm. Check the freed port in opens. `branch`: the piece next to the stack. `into`: the stack or collector. `height`: how high the branch's centre meets a stack, above the branch's level; leave it out to join where its line is now, or for a level collector, which sets its own. `end`: which end, when both could be joined. The end is trimmed or extended along its own line, so the branch has to point at the stack. Returns `by` (mm moved), `movedIds`, `stretchedIds` (upright pieces that took up the move), `removedIds`, `addedIds`, `takeoffId` and `opens` (ends left open that weren't). Refused with nothing changed: different systems, a fixture on the far end, a drain that would fall away from the stack, no room, or a height off the stack. Needs `reads: { all: true }`.
+
+```ts
+reconnectBranch(ctx: ScriptContext, spec: { branch: string; into: string; height?: Measure; end?: "start" | "end"; id?: string }): ReconnectedBranch
+```
+
+Topics: reconnect branch, stack height, move branch up a stack, lower branch, raise branch, relocate branch, another stack, trim to stack, extend to stack, already connected, retain branch, takeoff height
+
+<details><summary>Example script</summary>
+
+```ts
+/** Move a branch to a new height on its stack, or over to another stack, without redrawing it. See Showcase P-171. */
+import { building, defineScript, routes, units } from "@permitzip/bim-script";
+
+export default defineScript({
+  kind: "route",
+  reads: { all: true },
+  parameters: {
+    height: { type: "quantity", kind: "length", unit: "ft", default: units.ft(9), min: units.ft(6), max: units.ft(10), label: "Where the branch meets the stack, above the floor" },
+    stack: {
+      type: "choice", label: "Which stack it joins", default: "other",
+      choices: [{ value: "same", label: "The stack it is on" }, { value: "other", label: "The stack beside it" }],
+    },
+  },
+  run(ctx, { height, stack }) {
+    const level = ctx.model.levels()[0]?.id ?? building.level(ctx, { name: "Level 1", elevation: units.mm(0) });
+    const pipe = { level, domain: "pipe", system: { id: ctx.id("san"), kind: "sanitary" } } as const;
+    const at = (x: number, y: number) => ({ x: units.ft(x - 460), y: units.ft(y - 240) });
+    const upright = (name: string, y: number, top: number) => routes.along(ctx, { ...pipe, id: ctx.id(name), size: routes.pipe(units.in(4), "pvc"), height: units.ft(1), points: [{ ...at(0, y), height: units.ft(1) }, { ...at(0, y), height: units.ft(top) }] });
+    // The branch passes over the stack it leaves, so that one stops lower.
+    const near = upright("near", 0, stack === "same" ? 11 : 5);
+    const other = upright("other", -4, 11);
+    const small = { ...pipe, size: routes.pipe(units.in(2), "pvc"), height: units.ft(3) };
+    const branch = routes.branch(ctx, { ...small, id: ctx.id("branch"), trunk: near.segment(1), points: [at(0, 0), at(0, 12)] });
+    routes.branch(ctx, { ...small, id: ctx.id("arm"), trunk: branch.segment(1), points: [at(0, 6), at(5, 6)] });
+
+    const into = stack === "same" ? near : other;
+    const done = routes.reconnectBranch(ctx, { branch: branch.segment(1), into: into.segment(1), height });
+    ctx.report("Moved up, mm", Math.round(done.by));
+    ctx.report("Kept", done.movedIds);
+    ctx.report("Taken out", done.removedIds);
+    ctx.report("New", done.addedIds);
+    ctx.report("Ends it opened", done.opens.map((end) => end.label));
+    ctx.note({ publicNote: "Move a branch to a new height on its stack, or to another stack, keeping its pieces." });
   },
 });
 ```

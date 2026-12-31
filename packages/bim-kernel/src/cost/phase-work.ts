@@ -26,6 +26,26 @@ export function phasesWithWork(model: Pick<ModelState, "elements">): readonly { 
   return org.phases.slice(baseline + 1).map((p) => ({ id: p.id, name: p.entry.name }));
 }
 
+/**
+ * Whether what was built in a stored `phaseCreated` was there before the job:
+ * the Existing phase, or one placed before it. Absent or a removed phase reads
+ * as the default phase, as everywhere else.
+ *
+ * The organization is read only when the answer needs it, so a live read of a
+ * large model with no phases doesn't pay for them on each edit: while neither
+ * built-in phase has a record of its own, New construction comes after Existing.
+ */
+export function existingPhaseReader(elements: ModelState["elements"]): (phaseCreated: string | null | undefined) => boolean {
+  const builtInOrder = !elements[EXISTING_PHASE_ID] && !elements[DEFAULT_PHASE_ID];
+  let org: Organization | null = null;
+  return (phaseCreated) => {
+    const id = phaseCreated ?? DEFAULT_PHASE_ID;
+    if (builtInOrder && (id === DEFAULT_PHASE_ID || id === EXISTING_PHASE_ID)) return id === EXISTING_PHASE_ID;
+    org ??= organizationOf({ elements, connections: [] });
+    return (org.phaseIndex.get(phaseCreatedOfIds(org, id)) ?? 0) <= (org.phaseIndex.get(EXISTING_PHASE_ID) ?? -1);
+  };
+}
+
 export interface PhaseWorkScope {
   /** Built by the job, temporary work included. */
   readonly built: ReadonlySet<string>;

@@ -166,7 +166,7 @@ Air and hydronic networks served by equipment; ventilation and pressurization.
 | Route constraints | 3 |
 | Schematic role glyphs | 33 |
 | Service inline codes | 8 |
-| Services | 18 |
+| Services | 21 |
 | Sheet chart kinds | 2 |
 | Space-use rate values | 26 |
 | Space-use rates | 2 |
@@ -188,7 +188,7 @@ Fire protection and its two disciplines, fire alarm and fire suppression, each w
 | --- | --- |
 | Built-in part types | 3 |
 | Disciplines | 3 |
-| Form schedules | 1 |
+| Form schedules | 3 |
 | Linked model categories in plans | 1 |
 | Pack reads | 4 |
 | Service inline codes | 2 |
@@ -241,11 +241,11 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | What it contributes | Items |
 | --- | --- |
 | Add-on library rows | 21 |
-| Block dependencies | 28 |
+| Block dependencies | 29 |
 | Bodies by class | 26 |
 | Built-in graphic styles | 7 |
 | Built-in part types | 83 |
-| Calculation sheets | 47 |
+| Calculation sheets | 48 |
 | Calculations | 65 |
 | Catalog record types | 1 |
 | Commands | 6 |
@@ -292,10 +292,10 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | Add-on library rows | 11 |
 | Block dependencies | 1 |
 | Built-in part types | 17 |
-| Calculation sheets | 14 |
-| Calculations | 19 |
+| Calculation sheets | 23 |
+| Calculations | 28 |
 | Commands | 15 |
-| Element classes | 56 |
+| Element classes | 57 |
 | Element kinds | 10 |
 | Existing conditions | 2 |
 | Export formats | 1 |
@@ -305,14 +305,14 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | Materials | 38 |
 | Measure rules | 7 |
 | Network adapters | 1 |
-| Pack reads | 39 |
+| Pack reads | 40 |
 | Parameter sets | 11 |
 | Pipe materials | 7 |
 | Plan graphics by class | 3 |
 | Services | 7 |
 | Sheet chart kinds | 1 |
 | View graphics | 1 |
-| Zone purposes | 11 |
+| Zone purposes | 12 |
 
 ## Other add-ons
 

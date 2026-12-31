@@ -1158,6 +1158,14 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]);
   }, 120_000);
 
+  it("terrain-benchmarks finds one benchmark 4.2 m under the terrain and compares nothing across two datums", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["terrain-benchmarks"] ?? "", { repoRoot: REPO_ROOT });
+    expect(result.report).toMatchObject([{ label: "Terrain against benchmarks", value: {
+      rows: [{ id: "BM-1", status: "differs", differenceMm: 4200 }, { id: "BM-2", status: "agrees", differenceMm: 200 }, { id: "BM-3", status: "not_comparable", differenceMm: null }],
+      inAnotherDatum: { agrees: 0, differs: 0, not_comparable: 3 },
+    } }]);
+  }, 120_000);
+
   it("reference-stretched-scale calibrates independent X/Y scales with diagonal check and measures a stretched slab and detail", async () => {
     const result = await runExample(KIT_EXAMPLE_SOURCES["reference-stretched-scale"] ?? "", { repoRoot: REPO_ROOT });
     expect(result.report).toMatchObject([
@@ -2812,6 +2820,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report["Transmission loss (a table)"]).toMatchObject({ kind: "table", defining: [125, 500, 2000], defined: [36, 48, 56] });
     expect(report["Net side area"]).toEqual({ kind: "quantity", quantity: "area", value: 11.148, unit: "m2" });
     expect(report["Quantities still describe the wall"]).toBe(true);
+    expect(report["Quantities still describe the duct"]).toBe(true);
   }, 120_000);
 
   it("ifc-mesh reads the mesh files of the objects imported as triangles on Showcase G-921, without edits", async () => {
@@ -2909,6 +2918,14 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]);
     // 600 east-west and 300 north-south, as the file draws it.
     expect(report["Upright duct"]).toEqual({ size: { shape: "rect", width: 300, height: 600 }, plumb: true, widthAxis: { x: 0, y: 1, z: 0 } });
+  }, 120_000);
+
+  it("ifc-flat-drain reads the slope the file drew a flat drain at on Showcase G-937, without edits", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-flat-drain"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(result.steps).toBe(0);
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["At the least slope"]).toMatchObject({ importedRatio: null });
+    expect(report["Flatter, as the file draws it"]).toMatchObject({ modelledRatio: expect.closeTo(1 / 192, 6), importedRatio: expect.closeTo(1 / 192, 8) });
   }, 120_000);
 
   it("ifc-pitched-reducer reads the native reducer the imported drain on Showcase G-938 came in with, pitched along its fall, without edits", async () => {
