@@ -13,11 +13,12 @@ const LENGTH_SETS: ReadonlyMap<string, string> = new Map([
  * with the ends its body and ports are written at; a flex run's follows its curve. The import reads this length back
  * to tell which way a box-shaped piece runs, so it has to be the body's own.
  *
- * `kept` is the sets the piece's own file gave it that still describe it: when this set is among them it stays whole.
+ * `kept` is the sets the piece's own file gave it that still describe it: keep an explicit source length.
+ * Other quantities such as area can share that set. The property bag merges them by name.
  */
 export function runLengthQuantity(bag: PropertyBag, drawn: RunSegment, entity: string, kept: readonly IfcKeptSet[]): void {
   const set = LENGTH_SETS.get(entity);
-  if (!set || kept.some((s) => s.name === set)) return;
+  if (!set || kept.some((s) => s.kind === "quantities" && s.name === set && s.properties.some((p) => p.name === "Length"))) return;
   const value = segmentAxisLengthMm(drawn);
   if (Number.isFinite(value) && value > 0) bag.quantity(set, { kind: "number", name: "Length", value, unit: "mm" });
 }

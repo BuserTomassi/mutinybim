@@ -104,6 +104,17 @@ describe("IFC run lengths", () => {
     });
   });
 
+  it("adds a missing length to an imported area-only quantity set without losing its area", () => {
+    const t = start();
+    const { id } = segment(t, "IFCDUCTSEGMENT", "Duct 1", [0, 0, 3000], [3000, 0, 3000], { r: 150 });
+    t.pset("Mechanical", [id], { "System Classification": "Supply Air", "System Name": "Supply 1" });
+    const area = t.add("IFCQUANTITYAREA", "'OuterSurfaceArea',$,$,2.9,$");
+    t.add("IFCRELDEFINESBYPROPERTIES", `${t.guid()},$,$,$,(#${id}),#${t.add("IFCELEMENTQUANTITY", `${t.guid()},$,'${DUCT}',$,$,(#${area})`)}`);
+    const { model } = importInto(hostModel(), t.text());
+    const [duct] = runsOf(model);
+    expect(runSets(write(model))(duct!.id)).toEqual({ [DUCT]: { Length: 3000, OuterSurfaceArea: 2.9 } });
+  });
+
   it("keeps an imported duct's own set whole until the duct is edited, then writes its new length", () => {
     const t = start();
     const { id } = segment(t, "IFCDUCTSEGMENT", "Duct 1", [0, 0, 3000], [3000, 0, 3000], { r: 150 });
