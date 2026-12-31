@@ -30,7 +30,7 @@ import { OWN_SECTION_IDS } from "../src/seed/showcase-own-sections";
 import { SHELL_CROSSINGS_IDS } from "../src/seed/showcase-shell-crossings";
 import { STUD_SPACE_IDS } from "../src/seed/showcase-stud-space";
 import { HUNG_PANELS_IDS } from "../src/seed/showcase-hung-panels";
-import { fittingBody, drawingCaps, activeClassRegistry, crossCheckUnderlayPair, openingReviewSchedule, resolveLatestUnderlay, spaceRoleOf, openingBottomOffsetMm, classSolidsOf, asElementId, buildSheetSceneFor, builtinFormTemplate, evaluateFormSchedule, hostedPipeLayout, hostedSlidePlan, straightPiece, openEndsOf, projectIssueVariant, sheetProof, setProof, buildViewScene, planReferenceViews, calloutHead, ceilingGridCellCenter, checkDetailView, clipSegment, columnVerticalSpan, documentIndex, elementsAabb, insideBox, executeCommand, withUpgradePolicy, viewPlacement, elementValues, frameForViewport, openingCutOf, openingKeepOutZones, hostVoidsOf, evaluateDiagram, orphanedFittingReason, paperTextWidth, planAutoPartMarks, pointInPolygon, resolveElementMaterial, resolveGeometry, resolveSymbol, planSymbolResize, resolveViewProps, sceneToSvg, scheduleV2Paper, sheetPaper, sheetViewports, sliceModel, tagLines, TILE_2FT_MM, TILE_4FT_MM, unitSystemOf, validateModel, visiblePlanParts, visibleViewLevelElements } from "@permitzip/bim-kernel";
+import { fittingBody, drawingCaps, activeClassRegistry, crossCheckUnderlayPair, openingReviewSchedule, resolveLatestUnderlay, spaceRoleOf, openingBottomOffsetMm, classSolidsOf, asElementId, buildSheetSceneFor, builtinFormTemplate, evaluateFormSchedule, hostedPipeLayout, hostedSlidePlan, straightPiece, openEndsOf, projectIssueVariant, sheetIndexCheck, sheetProof, setProof, buildViewScene, planReferenceViews, calloutHead, ceilingGridCellCenter, checkDetailView, clipSegment, columnVerticalSpan, documentIndex, elementsAabb, insideBox, executeCommand, withUpgradePolicy, viewPlacement, elementValues, frameForViewport, openingCutOf, openingKeepOutZones, hostVoidsOf, evaluateDiagram, orphanedFittingReason, paperTextWidth, planAutoPartMarks, pointInPolygon, resolveElementMaterial, resolveGeometry, resolveSymbol, planSymbolResize, resolveViewProps, sceneToSvg, scheduleV2Paper, sheetPaper, sheetViewports, sliceModel, tagLines, TILE_2FT_MM, TILE_4FT_MM, unitSystemOf, validateModel, visiblePlanParts, visibleViewLevelElements } from "@permitzip/bim-kernel";
 import { asRailing, asStair, railingCompliance, railingSpec, stairGeometry, stairLayout } from "@permitzip/bim-pack-architecture";
 import { activeLintRules, DEFAULT_LINT_CONFIG, LintEngine } from "@permitzip/bim-lint";
 import { decodeFeatureLineRecord, discoverBuildingGeometry, readSurfacePonding } from "@permitzip/bim-pack-civil";
@@ -39,7 +39,7 @@ import { createDemoModel } from "@permitzip/bim-pack-mechanical/seed";
 import { pipeSystemReport, plumbingDiagramGraph } from "@permitzip/bim-pack-plumbing";
 import { BEAM_SCHEDULE, COLUMN_SCHEDULE, beamStrips, footingUnsupportedAll, frameOf, structuralLoadPath } from "@permitzip/bim-pack-structural";
 import { SHOWCASE_LOAD_PATH_WARNINGS } from "./showcase-precast-weights";
-import { createShowcaseDemoModel, showcaseInUnits } from "../src/seed";
+import { createShowcaseDemoModel, G025_DRAWING_INDEX, showcaseInUnits } from "../src/seed";
 import { showcaseIssueVariantSelections } from "../src/seed/showcase-issue-variants";
 import { showcaseDataHall } from "../src/seed/showcase-data-hall";
 import { SHOWCASE_PRECAST_BAY_IDS } from "../src/seed/showcase-precast-bearing";
@@ -227,6 +227,32 @@ describe("createShowcaseDemoModel", () => {
     expect(svg).toContain("STUDIO 300 mm LEFT");
     expect(svg).toContain("RETAINED ROOM 300 mm RIGHT");
     expect(svg).toContain("LOCK CHANGED");
+  });
+
+  it("prints a live sheet list schedule on G-025 within ANSI B in both unit systems, checked cleanly by sheetIndexCheck", () => {
+    const view = model.elements[G025_DRAWING_INDEX.viewId];
+    expect(view).toMatchObject({ kind: "view", viewType: "schedule", name: G025_DRAWING_INDEX.name, props: { discipline: "general" } });
+    const indexedSheetIds = Object.values(model.elements)
+      .filter((e) => e.kind === "sheet" && !e.deleted && (G025_DRAWING_INDEX.sheets as readonly string[]).includes(e.number))
+      .map((e) => e.id);
+    expect(indexedSheetIds).toHaveLength(G025_DRAWING_INDEX.sheets.length);
+
+    for (const sheet of [model, showcaseInUnits(model, "metric")]) {
+      const options = { projectName: "Showcase" };
+      const svg = sceneToSvg(buildSheetSceneFor(sheet, G025_DRAWING_INDEX.sheetId, options));
+      for (const text of ["DRAWING INDEX", "G-025", "G-035", "G-036", "A-101", "M-101", "E-101", "P-101"]) expect(svg).toContain(text);
+      const proof = sheetProof(sheet, G025_DRAWING_INDEX.sheetId, options);
+      expect(proof.findings.filter((f) => !(f.kind === "unit_leak" && f.source === "typed"))).toEqual([]);
+      if (unitSystemOf(sheet) === "imperial") expect(proof.findings).toEqual([]);
+      const checked = sheetIndexCheck(sheet, { scheduleIds: [G025_DRAWING_INDEX.viewId], sheetIds: indexedSheetIds });
+      expect(checked.source).toBe("schedule");
+      expect(checked.schedules).toEqual([{ scheduleId: G025_DRAWING_INDEX.viewId, name: G025_DRAWING_INDEX.name, placedOn: ["G-025"] }]);
+      expect(checked.entries).toBe(G025_DRAWING_INDEX.sheets.length);
+      expect(checked.findings).toEqual([]);
+      expect(checked.counts).toEqual({ not_in_set: 0, not_in_index: 0, title_differs: 0, revision_differs: 0, number_format: 0 });
+    }
+    const defaultIndex = sheetIndexCheck(model);
+    expect(defaultIndex.schedules).toContainEqual({ scheduleId: G025_DRAWING_INDEX.viewId, name: G025_DRAWING_INDEX.name, placedOn: ["G-025"] });
   });
 
   it("prints the G-035 plan, schedule and audit within ANSI B in both unit systems", () => {
@@ -1913,6 +1939,7 @@ describe("createShowcaseDemoModel", () => {
       "FP-604",
       "FP-607",
       "FP-609",
+      "FP-611",
       "G-011",
       "G-012",
       "G-019",
@@ -2139,6 +2166,7 @@ describe("createShowcaseDemoModel", () => {
       "M-622",
       "M-701",
       "M-710",
+      "M-713",
       "M-715",
       "M-720",
       "M-730",
@@ -2351,6 +2379,10 @@ describe("createShowcaseDemoModel", () => {
         const plan = sceneToSvg(scene).replace(/\u00a0/g, " ");
         for (const label of ["FP609-A", "FP609-B", "35.632 gpm at 14.761 psi", "37.381 psi available", "22.620 psi margin", "No extrapolation"])
           expect(plan).toContain(drawingCaps(label));
+        expect(sheetProof(model, sh.id, { projectName: "Showcase" }).findings).toHaveLength(0);
+      } else if (sh.number === "FP-611") {
+        const labels = scene.primitives.flatMap(p => p.kind === "text" ? [p.text] : []);
+        for (const mark of ["SP-1", "SP-2", "SP-3", "SP-4"]) expect(labels).toContain(mark);
         expect(sheetProof(model, sh.id, { projectName: "Showcase" }).findings).toHaveLength(0);
       } else if (sh.number === "FP-604") {
         const plan = sceneToSvg(scene).replace(/\u00a0/g, " ");
@@ -2973,7 +3005,7 @@ describe("createShowcaseDemoModel", () => {
       } else if (sh.number === "M-720") {
         // A plan and an elevation of the imported duct and its flex, plus the note.
         expect(scene.primitives.length).toBeGreaterThan(30);
-        expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("A FLEX DUCT BACK FROM IFC AS AN EDITABLE FLEX RUN (mm)");
+        expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("FLEX DUCTS BACK FROM IFC AS EDITABLE FLEX RUNS (mm)");
       } else if (sh.number === "G-914") {
         // One small wall elevation and a plan of the wall and a slab, plus the note.
         expect(scene.primitives.length).toBeGreaterThan(50);
@@ -3611,7 +3643,7 @@ describe("createShowcaseDemoModel", () => {
         expect(printed).toEqual(["15 GPM", "15 GPM", "15 GPM", "30 GPM", "30 GPM", "30 GPM", "5 GPM", "5 GPM", "5 GPM", "50 GPM"]);
         expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "G-934") {
-        // A table of the import receipt's object checks and a small plan of five objects (showcase-ifc-import-checks-g934.test.ts).
+        // A table of the import receipt's object checks and a small plan of six objects (showcase-ifc-import-checks-g934.test.ts).
         expect(scene.primitives.length).toBeGreaterThan(100);
         const printed = sceneToSvg(scene).replace(/\u00a0/g, " ");
         for (const text of ["Preserved", "Changed", "Unread", "Not carried"]) expect(printed).toContain(drawingCaps(text));
@@ -3717,6 +3749,10 @@ describe("createShowcaseDemoModel", () => {
       } else if (sh.number === "P-148") {
         // One live block of fixture units and their sources, no views (showcase-fixture-unit-sources.test.ts).
         expect(scene.primitives.length).toBeGreaterThan(100);
+      } else if (sh.number === "M-713") {
+        // One live commissioning summary block by system, no views (showcase-commissioning.test.ts).
+        expect(scene.primitives.length).toBeGreaterThan(100);
+        expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "G-944") {
         // This sheet is a text report. Check the three IDS outcomes and their evidence on paper.
         const printed = sceneToSvg(scene).replace(/\u00a0/g, " ");
@@ -4138,6 +4174,7 @@ describe("createShowcaseDemoModel", () => {
       if (sh.number === "C-105") {
         const plainSvg = joined(svg);
         expect(plainSvg).toContain("EXTERIOR SITE LUMINAIRE SCHEDULE");
+        expect(plainSvg).toContain("WP-4");
         expect(plainSvg).toContain("EXTERIOR SITE PHOTOMETRICS &amp; DARK-SKY SUMMARY");
         expect(plainSvg).toContain("LP-1");
         expect(plainSvg).not.toContain("TRESPASS");

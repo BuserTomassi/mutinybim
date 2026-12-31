@@ -45,6 +45,8 @@ export interface LintRunOptions {
   readonly partial?: boolean;
   /** A limited check can confirm deletion of a target it read or edited. */
   readonly readOrEdited?: (id: string) => boolean;
+  /** On a partial script read, whether every element of `kind` is loaded in scope. */
+  readonly holdsAllKinds?: (kind: string) => boolean;
   readonly config: LintConfig;
   /** What the host knows of linked models it didn't give `build`: it couldn't read them whole, or the caller left them out. */
   readonly linkedGap?: LinkedGap;
@@ -474,7 +476,7 @@ export class LintEngine {
       const unknown = [...only].filter((id) => !known.has(id)).sort();
       if (unknown.length > 0) throw new Error(`No lint rule is named ${unknown.map((id) => `"${id}"`).join(", ")}. Check the rule id.`);
     }
-    const on = rulesFor(this.rules, opts.config);
+    const on = rulesFor(this.rules, opts.config, only ?? undefined);
     const softened = new Set(on.map((r) => r.id).filter((id) => !only || only.has(id)));
     const selected = on.filter((r) => (r.softens ? softened.has(r.softens) || only?.has(r.id) : !only || only.has(r.id)));
     const rules: RuleDef[] = [];
@@ -763,7 +765,7 @@ export class LintEngine {
         if (!rule.coverage) continue;
         if (only ? !only.has(rule.id) : !ruleInRuleset(rule, config.ruleset)) continue;
         const override = config.rule_overrides?.[rule.id];
-        const disabled = override?.enabled === false || (override?.enabled !== true && disabledSet.has(rule.id));
+        const disabled = override?.enabled === false || (override?.enabled !== true && (disabledSet.has(rule.id) || (Boolean(rule.offByDefault) && !only?.has(rule.id))));
         if (disabled) disabledRules.push(rule.id);
         const availReason = !disabled && rule.available ? rule.available(avail) : null;
         const params = Object.freeze(effectiveRuleParams(rule, override?.params));
@@ -1005,6 +1007,7 @@ export class LintEngine {
       config: opts.config,
       readIssue: opts.readIssue,
       mayBeUnread: opts.partial ? (id) => !opts.readOrEdited?.(id) : undefined,
+      ...(opts.holdsAllKinds ? { holdsAllKinds: opts.holdsAllKinds } : {}),
       partial: opts.partial,
       unreadBodies: state.unread,
       linked: this.linkedFor(opts.config),

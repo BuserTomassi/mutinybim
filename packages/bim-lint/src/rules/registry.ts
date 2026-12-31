@@ -36,6 +36,8 @@ export interface RuleContext {
   readonly readIssue?: (element: BimElement, end?: string) => string | undefined;
   /** An absent record can be outside a partial read rather than deleted. */
   readonly mayBeUnread?: (id: string) => boolean;
+  /** On a partial script read, whether every element of `kind` is loaded in scope. */
+  readonly holdsAllKinds?: (kind: string) => boolean;
   /** True when the run is over an incomplete/partial model slice. */
   readonly partial?: boolean;
   /** Elements whose solid bodies could not be read when indexing this model. */
@@ -250,6 +252,17 @@ export interface RuleDef {
     /** Plain words: how many it skipped, why, and what to set. */
     words(count: number): string;
   };
+  /**
+   * Elements the rule reads no solid for, whatever the model says about them, so it can't find anything against them.
+   * Listed by a clash report (`ruleNoSolid`), apart from `notChecked`: nobody can clear these by filling in a value,
+   * so they leave the rule's availability alone, and a policy or a finding ledger that reads it.
+   */
+  readonly noSolid?: {
+    /** The kinds to look through. They need not be kinds the rule runs on. */
+    readonly kinds: readonly LintElementKind[];
+    /** What to call an element that has no solid ("stair"), or null for one that has a solid or isn't meant to have one. */
+    noun(model: ModelState, el: BimElement): string | null;
+  };
   /** Null when it can run on this model; else why it can't yet (shown as "not available"). */
   available?(ctx: AvailabilityContext): string | null;
   /** The slow reads `run` makes, in small steps that keep their answers for it. A run in turns pauses between them. */
@@ -295,6 +308,31 @@ export function ruleNotChecked(rule: RuleDef, model: ModelState, within: (el: Bi
   const ids: string[] = [];
   for (const el of recordsOfKinds(model.elements, rule.kinds ?? [])) if (within(el) && notChecked.skips(model, el)) ids.push(el.id);
   return ids.length === 0 ? null : { rule: rule.id, count: ids.length, message: notChecked.words(ids.length), elementIds: ids.slice(0, 20) };
+}
+
+/** The elements `rule` has no solid for (of those `within` accepts), counted by what they are, or null when there are none. */
+export function ruleNoSolid(rule: RuleDef, model: ModelState, within: (el: BimElement) => boolean = () => true): RuleNotChecked | null {
+  const { noSolid } = rule;
+  if (!noSolid) return null;
+  const byNoun = new Map<string, string[]>();
+  for (const kind of noSolid.kinds) {
+    for (const el of recordsOfKinds(model.elements, [kind])) {
+      // The kind can include thousands of unrelated components. Only query the
+      // subject grid for actual obstacles without a solid.
+      const noun = noSolid.noun(model, el);
+      if (noun === null || !within(el)) continue;
+      const ids = byNoun.get(noun);
+      if (ids) ids.push(el.id);
+      else byNoun.set(noun, [el.id]);
+    }
+  }
+  const ids = [...byNoun.values()].flat();
+  if (ids.length === 0) return null;
+  const counts = [...byNoun].map(([noun, of]) => `${of.length} ${noun}${of.length === 1 ? "" : "s"}`).join(", ");
+  return {
+    rule: rule.id, count: ids.length, elementIds: ids.slice(0, 20),
+    message: `not checked: ${counts}. ${ids.length === 1 ? "It has" : "They have"} no clash solid, so nothing that runs through ${ids.length === 1 ? "it" : "them"} is found. Look at ${ids.length === 1 ? "it" : "them"} in 3D or a section.`,
+  };
 }
 
 /** Which packs each ruleset runs. `constructability` runs no whole pack: only the rules that name a category (`RuleDef.constructability`). */
@@ -561,7 +599,7 @@ export function resolveRuleConfig(
   const inRuleset = !rule.offByDefault && includedInRuleset(rule, membershipOf(config.ruleset));
   const override = config.rule_overrides?.[rule.id];
   const enabled =
-    override?.enabled !== undefined ? override.enabled : inRuleset && !off.has(rule.id);
+    override?.enabled !== undefined ? override.enabled : !rule.offByDefault && inRuleset && !off.has(rule.id);
   const stageFloor = config.stage ? override?.stages?.[config.stage] : undefined;
   const severity = raiseSeverity(override?.severity ?? rule.severity, stageFloor);
   const params = effectiveRuleParams(rule, override?.params);
@@ -610,15 +648,16 @@ export function inspectLintRules(
   return rules.map((r) => resolveRuleConfig(r, config, builtinIds, setBy?.[r.id]));
 }
 
-export function rulesFor(rules: readonly RuleDef[], config: ExtensibleRuleConfig): RuleDef[] {
+export function rulesFor(rules: readonly RuleDef[], config: ExtensibleRuleConfig, onlyRules?: ReadonlySet<string>): RuleDef[] {
   const membership = membershipOf(config.ruleset);
   const off = new Set(config.disabled_rules);
   const overrides = config.rule_overrides;
   const out: RuleDef[] = [];
   for (const r of rules) {
     const override = overrides?.[r.id];
-    const inRuleset = !r.offByDefault && includedInRuleset(r, membership);
-    const enabled = override?.enabled !== undefined ? override.enabled : inRuleset && !off.has(r.id);
+    const inRuleset = includedInRuleset(r, membership);
+    const optedIn = !r.offByDefault || Boolean(onlyRules?.has(r.id));
+    const enabled = override?.enabled !== undefined ? override.enabled : optedIn && inRuleset && !off.has(r.id);
     if (!enabled) continue;
     // A rule can escalate a finding above its declared severity. An explicit setting covers those findings;
     // a stage floor only raises severity (never lowers a natural or configured severity).

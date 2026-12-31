@@ -42,6 +42,7 @@ From an add-on.
 | `architecture.door_landing_side` | info | 2 | `default`, `coordination`, `issue` | [`code_basis`](#architecturedoor_landing_side), [`landing_depth_in`](#architecturedoor_landing_side), [`width_allowance_in`](#architecturedoor_landing_side); limits: Coordination only. Check adopted code, occupancy and exceptions separately. The 2021 VCC permits 36 in. in Groups R-3 and U and within individual Group R-2 units. These rectangles do not check ADA maneuvering clearances. A landing is as wide as the door and starts at the wall's face; what stands only within width_allowance_in beside it is a note (architecture.door_landing_side). A solid in a native door's doorway, inside the wall's thickness, counts too, except frame solids at the jambs and head and a part mounted on the wall at the door. At a native rolling door, a warning checks both approaches at the selected depth, within the opening width only. This is a coordination screen, independent of pedestrian landing requirements. The landing screen starts 25 mm above the floor and stops at the lower of the head and 80 in. Native swings extend to the head. A part declared opening_accessory and mounted at a native door is its hardware: solids over 4 in. proud of the wall, or in the clear width below 34 in., still count, but not a leaf's sweep or kick plate up to 1/2 in. thick. Linked doors use approximate footprint frames and inferred exterior status, without a swing. Native door checks measure neighboring walls in each shared construction phase. A path wall with openings or a varying height may require manual verification. Parameters code_basis, landing_depth_in and width_allowance_in are the same on every rule here (checks.doorClearance sets them all; checks.clashes takes ruleParams by rule id). | Beam, pipe, duct, part or floor-standing component close beside a door's landing, clear of the door's width |
 | `architecture.hollow_metal_wall` | warning | 1 | `default`, `issue` | none | Hollow metal frame worked for another wall thickness than the wall it stands in |
 | `architecture.opening_rating_below_wall` | warning | 1 | `default`, `issue` | none | Door or window rated below the wall it sits in |
+| `starter-assumed-values` | warning | 1 | only when a session turns it on | none | Starter rule-of-thumb or assumed value not confirmed before issue |
 | `architecture.stair_riser_tread` | error | 2 | `default`, `issue` | [`riser_min_in`](#architecturestair_riser_tread), [`riser_max_in`](#architecturestair_riser_tread), [`tread_min_in`](#architecturestair_riser_tread), [`uniformity_in`](#architecturestair_riser_tread); limits: Parameters default to IBC 2021 1011.5.2, 1011.5.4; a project sets its own with checks.configureRules. | Stair riser height, tread depth and their uniformity in a flight, the floor slabs included (IBC 2021 1011.5.2, 1011.5.4) |
 | `architecture.stair_width` | error | 2 | `default`, `issue` | [`min_width_in`](#architecturestair_width), [`reduced_min_width_in`](#architecturestair_width), [`reduced_below_occupants`](#architecturestair_width), [`occupant_load`](#architecturestair_width); limits: Parameters default to IBC 2021 1011.2; a project sets its own with checks.configureRules. | Stair narrower than the minimum width (IBC 2021 1011.2) |
 | `architecture.stair_landing` | error | 2 | `default`, `issue` | [`straight_run_cap_in`](#architecturestair_landing); limits: Parameters default to IBC 2021 1011.6; a project sets its own with checks.configureRules. | Stair landing shallower than the stair width in the direction of travel (IBC 2021 1011.6) |
@@ -114,6 +115,7 @@ Built in.
 | --- | --- | --- | --- | --- | --- |
 | `unsupported-run` | warning | 1 | `constructability` | [`max_unsupported_span_mm`](#unsupported-run) | A horizontal run longer than its support spacing with no declared support |
 | `ceiling-no-structure-above` | warning | 1 | `constructability` | [`max_reach_mm`](#ceiling-no-structure-above) | A ceiling-mounted or suspended part with no slab, roof or structural member within reach above it |
+| `floor-opening-no-edge-framing` | warning | 1 | `constructability` | [`min_opening_span_mm`](#floor-opening-no-edge-framing), [`edge_tolerance_mm`](#floor-opening-no-edge-framing), [`vertical_reach_mm`](#floor-opening-no-edge-framing) | An elevated floor or roof opening larger than the span limit with no structural edge framing |
 
 ## coordination
 
@@ -583,6 +585,16 @@ A ceiling-mounted or suspended part with no slab, roof or structural member with
 | Parameter | Type | Default | Unit | Range | What it changes |
 | --- | --- | --- | --- | --- | --- |
 | `max_reach_mm` | number | `3658` | mm | 300 to 30480 | Maximum vertical distance above a ceiling-mounted or suspended part to look for a slab, roof or structural member to hang from (default 3658 mm / 12 ft). |
+
+### floor-opening-no-edge-framing
+
+An elevated floor or roof opening larger than the span limit with no structural edge framing. Pack `constructability`, warning.
+
+| Parameter | Type | Default | Unit | Range | What it changes |
+| --- | --- | --- | --- | --- | --- |
+| `min_opening_span_mm` | number | `300` | mm | 50 to 30480 | Minimum opening edge length checked for structural edge framing (default 300 mm / ~12 in.). Smaller core or sleeve penetrations are skipped. |
+| `edge_tolerance_mm` | number | `250` | mm | 25 to 3000 | Maximum horizontal distance from an opening edge to a beam, framing member or wall that supports it (default 250 mm / ~10 in.). |
+| `vertical_reach_mm` | number | `600` | mm | 50 to 3000 | Maximum vertical distance below the slab or roof underside within which framing members or walls support an opening edge (default 600 mm / ~24 in.). |
 
 ### wall-top-structure-gap
 

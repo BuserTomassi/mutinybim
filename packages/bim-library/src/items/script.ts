@@ -136,6 +136,14 @@ export const scriptReadsSchema = z
      */
     compareToBase: compareToBase.optional(),
     /**
+     * Design options stored as `option` lineage copies (`role: "option"` in `lineages/roles.ts`) forked from the
+     * current model's lineage at its current revision (`checks.compareOptions`, #2262): `true` to auto-discover
+     * open/frozen child `option` copies (up to 4), or 1 to 4 explicit copy lineage ids or exact names. The
+     * authenticated host reads each copy as the caller, enforces `role === "option"` and matching base revision
+     * fail-closed, and strips private notes.
+     */
+    optionCopies: z.union([z.literal(true), z.array(text(120)).min(1).max(4)]).optional(),
+    /**
      * Intervening-editor guard for saved option review sheets (`branches.savedVersionGuard`, #2353 / #3485):
      * verifies the option branch is at the declared saved version and that no other actor committed edits
      * between the previous saved version (or branch fork base) and this save. Fail-closed on incomplete history.

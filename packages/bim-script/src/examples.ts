@@ -24,6 +24,12 @@ export interface KitExample {
 export const KIT_EXAMPLES_PATH = "packages/bim-script/examples";
 
 const ABOUT: readonly Omit<KitExample, "source">[] = [
+  { name: "plate-heat-exchanger-sizing", title: "Plate-and-frame liquid-to-liquid heat exchanger sizing (AHRI 400 / ASHRAE Ch. 44)",
+    builds: "Sizes a 500-ton waterside economizer (HX-1, 2.0 degF close approach) and a 1,200 MBH 30% propylene glycol snowmelt isolation heat exchanger (HX-2) using `mechanical.plateHeatExchanger`, records the thermal sizing basis in the Provenance Storybook, and places both live calculation blocks side-by-side onto sheet M-505 via `mechanical.plateHeatExchangerBlock` and `documents.placeCalcBlock`.",
+    topics: ["plate heat exchanger", "heat exchanger", "waterside economizer", "AHRI 400", "ASHRAE 44", "LMTD", "NTU", "glycol isolation", "propylene glycol", "fouling factor", "approach temperature", "plate count", "head loss", "mechanical.plateHeatExchanger", "mechanical.plateHeatExchangerBlock", "mech.plate_heat_exchanger"] },
+  { name: "sheet-pile-wall-design", title: "Cantilever and anchored sheet pile wall design (USACE EM 1110-2-2504)",
+    builds: "Designs a 12 ft cantilever retaining wall (SPW-1) in dry sand and an 18 ft anchored free-earth waterfront bulkhead (SPW-2) with 6 ft unbalanced water head using `civil.sheetPileWall`, records the geotechnical design basis in the Provenance Storybook, and places both live calculation blocks side-by-side onto sheet C-509 via `civil.sheetPileWallBlock` and `documents.placeCalcBlock`.",
+    topics: ["sheet pile wall", "sheet piling", "USACE EM 1110-2-2504", "cantilever sheet pile", "anchored bulkhead", "free earth support", "embedment depth", "tieback anchor force", "PZ22", "PZ27", "PZC13", "PZC26", "PZ35", "civil.sheetPileWall", "civil.sheetPileWallBlock", "civil.sheet_pile_wall", "hydraulic piping", "earth retention"] },
   { name: "cited-pdf-schedule-legend", title: "Propose and stage cited schedule headings and legend from a vector PDF",
     builds: "Links a synthetic vector PDF schedule and legend page, reads a deterministic proposal of schedule column headings and legend entries with exact PDF page citations via `documents.proposeCitedPdfHeadings`, and stages both native static tables onto sheet G-234 as one atomic reviewable edit via `documents.applyCitedPdfHeadings`.",
     topics: ["cited schedule headings", "cited pdf", "pdf schedule headings", "pdf legend", "propose schedule headings", "proposeCitedPdfHeadings", "applyCitedPdfHeadings", "documents.proposeCitedPdfHeadings", "documents.applyCitedPdfHeadings", "vector PDF schedule", "symbol legend from PDF", "atomic edit", "staticTable"] },
@@ -61,8 +67,8 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     builds: "Reads the Showcase envelope schedule and lists the EnergyPlus compiler's notes: surfaces on a category default construction, and doors and windows on the default U-factor or SHGC or left off adiabatic surfaces, each with a count and at most five element ids. The number of notes is on sheet M-303. Runs no solver and changes nothing.",
     topics: ["envelope", "energyplus", "compiler notes", "compilerWarnings", "default construction", "default U-factor", "default SHGC", "door", "window", "M-303"] },
   { name: "room-exchange", title: "Review a coupled room study before running the solvers", fixture: "showcase",
-    builds: "Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Check the native box mesh and proposed interval budget. The trusted host must verify the thermal case and get approval before computing. No solver runs here.",
-    topics: ["two-way coupling", "EnergyPlus OpenFOAM", "surface heat exchange", "coupled room simulation", "wall heat flux", "CFD heat transfer", "convection replacement", "transient room CFD", "room coupling"] },
+    builds: "Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Set withTerminals to request balanced supply, return or exhaust in the host case. The host verifies the mesh and needs human approval to run either solver.",
+    topics: ["two-way coupling", "EnergyPlus OpenFOAM", "surface heat exchange", "coupled room simulation", "wall heat flux", "CFD heat transfer", "convection replacement", "transient room CFD", "room coupling", "supply return exhaust", "active air terminals", "ventilated room CFD"] },
   { name: "room-mesh", title: "Generate a structured mesh for a rectangular room", fixture: "showcase",
     builds: "Build a bounded OpenFOAM blockMeshDict for a closed axis-aligned rectangular space from its analytical shell. Use whole-face patches for a benchmark only. Refuse unsupported geometry and excessive cell counts.",
     topics: ["room mesh", "blockMesh", "CFD domain"] },
@@ -418,6 +424,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "warehouse-bay-starter", title: "Warehouse starter with a rule trace",
     builds: "Builds a single-storey warehouse of repeated bays (grid, per-bay dock and back walls, a dock door in each bay, end walls, interior columns, and an office traced from its walls with the office space use) from a rule table whose every rule says its source: the firm's standard, a code with its citation, or a rule of thumb. A value the person gives (bays, bay width, nominal wall and column height) wins over the rule. Reports each rule's use and a rule trace (element, field, value, from: given or the rule id, basis), and stamps each element so starters.read and the live rule trace schedule read it back. Stable ids: the same values build the same model.",
     topics: ["starter", "building type", "warehouse", "warehouse bay", "dock door", "office", "rule table", "rule trace", "firm standard", "rule of thumb", "code citation", "given value", "defaults", "value basis", "repeated building"] },
+  { name: "housing-unit-starter", title: "Housing unit starter with a rule trace",
+    builds: "Builds a repeatable 1-bedroom housing unit (entry foyer, living/kitchen, bedroom, and bath) with perimeter and partition walls, doors, exterior windows, floor slab, ceiling, and rooms traced from walls using building.spaceUses citations and a sourced rule table (firm, code, rule_of_thumb, or person-given overrides). Auto-clears existing geometry when run on a populated model. Stamps every traced field under architecture.starter_trace so starters.read, starters.unconfirmedValues, and the opt-in starter-assumed-values lint rule audit defaults before issue.",
+    topics: ["starter", "building type", "housing unit", "apartment", "one bedroom", "residential starter", "rule table", "rule trace", "unconfirmed values", "rule of thumb", "given value", "repeated building"] },
+  { name: "classroom-starter", title: "Classroom starter with a rule trace",
+    builds: "Builds a repeatable instruction classroom bay with an optional coat/storage alcove, corridor wall with entry door, exterior daylight wall with windows, floor slab, 2x4 ACT ceiling, and rooms using building.spaceUses education and storage citations (classroom_9_plus or classroom_5_8 and storage) from a sourced rule table (firm, code, rule_of_thumb, or person-given overrides). Auto-clears existing geometry on a populated model. Stamps every traced field under architecture.starter_trace so starters.read, starters.unconfirmedValues, and starter-assumed-values audit defaults before issue.",
+    topics: ["starter", "building type", "classroom starter", "classroom bay", "school starter", "alcove", "rule table", "rule trace", "building.spaceUses", "unconfirmed values", "rule of thumb", "given value", "repeated building"] },
   { name: "precast-parking-bay", title: "Precast parking bay",
     builds: "Draws one bay of a precast parking structure from the precast catalogue: PC24X24 columns on pad footings, an L42/24 exterior beam and an IT42/24 interior girder, three 12DT30 double tees spanning 60 ft on their ledges, and SP72/8 spandrels. Reports concrete cubic yards and tons by member class from the true sections and prices them with a synthetic private estimator's book.",
     topics: ["precast", "prestressed", "double tee", "12DT30", "inverted tee", "L-beam", "spandrel", "parking garage", "parking structure", "precast column", "concrete volume", "cubic yards", "takeoff", "pricing", "cost"] },
@@ -649,6 +661,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "unit-drop-to-fitting", title: "Rectangular drop straight out of a unit",
     builds: "Places two synthetic rooftop units, each with a 24\" x 12\" supply opening on its underside, over a plenum box with the same opening on top (the second pair turned 30°), and joins each pair connector to connector with routes.along and points: []. The plumb piece takes its width from the openings it joins, so its section covers both. routes.section reads which way the piece lies as drawn and parts.connectorAt reads the opening's width direction as placed; the script stops if they differ.",
     topics: ["rooftop unit", "rtu", "drop", "riser", "vertical duct", "plumb duct", "rectangular duct", "connector to connector", "unit to fitting", "plenum box", "duct orientation", "section orientation", "width axis", "widthAxis", "quarter turn", "rotated 90 degrees", "turned unit", "routes.section", "parts.connectorAt", "points: []"] },
+  { name: "free-leader-end", title: "Set a free leader end on a live tag",
+    builds: "Moves the tip of a pipe tag independently, restores its attached position, then sets a free end with a square bend. The tag reads the same pipe throughout.",
+    topics: ["free end leader", "free end leaders", "free leader end", "freeEnd", "leader endpoint", "leader tip", "move leader dot", "reattach leader", "documents.updateTag"] },
   { name: "stacked-run-tags", title: "Tag pipes that share a plan axis",
     builds: "Separates two stacked pipes by 3 mm on paper and attaches each size leader to its own displayed line. Both pipes keep their original coordinates.",
     topics: ["stacked pipes", "pipe size tag", "tag leader", "anchorT", "offsetStackedRuns", "stackedRunSpacingMm"] },
@@ -1222,9 +1237,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "commissioning-checklist",
-    title: "Commissioning checklists for a fan and a pump",
-    builds: "Places two exhaust fans and a pump with design values on their types, reads a checklist from two supplied templates (steps that drop out by what each unit has, each listed with the reason, and design targets read from the model, MISSING where the model holds none), then places the fan checklist on a new sheet as a live block.",
-    topics: ["commissioning", "commissioning checklist", "functional test", "start-up", "fan", "pump", "design target", "airflow at design", "equipment checklist", "live block", "handover"],
+    title: "Commissioning checklists, test results, system summary and asset register handover",
+    builds: "Places two exhaust fans and a pump with design values on their types, records field test results against design targets and tolerances (pass within tolerance and fail out of tolerance), reads the checklist with live deviation and tolerance checks, reads the commissioning summary by system (with Unassigned for unlinked units) and checks commissioning status in the asset register, then places live checklist and summary blocks on sheets.",
+    topics: ["commissioning", "commissioning checklist", "commissioning result", "commissioning summary", "functional test", "start-up", "fan", "pump", "design target", "tolerance", "deviation", "by system", "asset register", "airflow at design", "equipment checklist", "live block", "handover"],
   },
   {
     name: "record-set",
@@ -1863,6 +1878,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["branch", "branches", "approval", "approvals", "protected branch", "branch protection", "no approval on branch", "owner", "settings"],
   },
   {
+    name: "branch-review-rules",
+    title: "Automatic branch review submissions and updates",
+    builds: "Reports Main's independent branch review rule (step \"inspect\"), or for a model manager on Main configures source branch names or glob patterns (step \"set\") allowed to submit and update merge reviews automatically without a separate confirmation while keeping the same discussion, expiring outdated decisions, refreshing checks, and requiring a separate decision to approve or land a merge.",
+    topics: ["branch", "branches", "review rules", "auto submit review", "auto update review", "pull request", "merge proposal", "pattern", "owner", "settings"],
+  },
+  {
     name: "branch-proposals",
     title: "Which branches have a pending merge",
     builds: "Lists visible branches, pending proposals and partial merges. An approved proposal can still be open. Check Merges in the editor for decisions. Changes nothing.",
@@ -2192,9 +2213,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   {
     name: "feeder-schedule",
     title: "Feeder schedule",
-    builds: "Lists the two feeders using F225 and updates their shared description on Showcase E-101. Add a remarks column in Edit template to see the change.",
+    builds: "Lists the two feeders using F225 on Showcase E-101, reports the recorded ground role and updates their shared description. Add a remarks column in Edit template to see the change.",
     fixture: "showcase",
-    topics: ["edit feeder type", "feeder schedule", "save_catalog_entry", "electrical catalog", "remarks"],
+    topics: ["edit feeder type", "feeder schedule", "save_catalog_entry", "electrical catalog", "remarks", "ground role", "SSBJ", "EGC"],
   },
   {
     name: "electrical-room",
@@ -2681,6 +2702,13 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     builds: "Works Parcel B-1's yield from setbacks derived off the parcel outline, with an upper-storey step-back inset and a 3-type residential unit mix (Studio, 1BR, 2BR) with per-type parking ratios, reporting per-storey gross/net areas and reconciled unit counts. Reads only.",
     topics: ["civil.yieldStudy", "site yield", "unit mix", "step-backs", "upper-storey footprint", "derived setbacks", "zoning envelope", "parking ratio", "residual area"],
   },
+  {
+    name: "yield-to-massing",
+    title: "Block massing from Parcel B-1's site yield study",
+    fixture: "showcase",
+    builds: "Turns Parcel B-1's site yield study (with an upper-storey step-back) into a reviewable block massing of ordinary levels, mixed-use floor slabs and a roof slab in a named group, verified inside setbacks, height, coverage and FAR via civil.massingFit.",
+    topics: ["civil.yieldMassing", "civil.yieldStudy", "civil.massingFit", "yield massing", "block massing", "site yield", "step-backs", "zoning envelope"],
+  },
   { name: "pool", title: "Lay out a pool", builds: "A freeform pool with a sloping floor, entry steps, a bench, tiled finish, a stone coping and a deck, and a sheet with its plan, a section and live quantities. Layout only: no shell, water systems or pool code.", topics: ["civil.pool", "civil.poolReport", "pool", "swimming pool", "coping", "deck", "pool steps", "depth", "live block", "C-133"] },
   {
     name: "zoning-envelope",
@@ -3065,9 +3093,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   },
   {
     name: "civil-site",
-    title: "Civil site grading, CRS & storm profile",
-    builds: "Sets projected NAD83/NAVD88 CRS (US survey feet), imports existing and proposed LandXML 1.2 TIN surfaces onto a Site level, samples terrain elevation, computes prismoidal cut/fill earthwork, and lays out a Site Grading Plan (C-101, 1\" = 20') and 10x vertically exaggerated Storm Sewer Profile (C-301, 1\" = 50' H, 1\" = 5' V).",
-    topics: ["civil", "grading", "landxml", "tin", "cut and fill", "earthwork", "site plan", "contours", "crs", "ftus", "profile view", "storm profile", "hgl"],
+    title: "Commercial site plan showcase (11-sheet Arch D permit set)",
+    builds: "Builds the synthetic 1.500-acre Sample Commerce Park commercial pad-site across 11 Arch D sheets (C-001..C-401): NAD83/NAVD88 CRS, LandXML EG/FG grading TINs & earthwork balance, parcel/zoning/parking/ADA/easements/open-space, water/fire/sanitary/storm utilities & crossings, phased E&SC (Phase 1 & 2), 1\"=50' H / 1\"=5' V utility & storm profiles with HEC-22 HGL, 19-col pipe capacity & 17-col HGL schedules, inlet curve chart, TR-55 detention, landscaping, exterior photometrics, fire-truck swept path, and parametric civil standard details & narratives.",
+    topics: ["civil", "grading", "landxml", "tin", "cut and fill", "earthwork", "site plan", "contours", "crs", "ftus", "profile view", "storm profile", "hgl", "esc", "landscaping", "photometrics", "swept path", "standard details", "narratives", "demo:civil"],
   },
   {
     name: "civil-ponding",
@@ -3087,6 +3115,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Civil site-plan colour and graphics controls",
     builds: "Two civil site plans of one parcel on sheet C-110: the standard overlay, and coloured parcel and setback lines with contours, fills, hatching and zone labels hidden (civil.setSitePlanGraphics switches and zoneStyles, category overrides for colour and line weight, and a coloured drafting line).",
     topics: ["civil", "site plan", "colour", "color", "line weight", "parcel colour", "contours", "fills", "hatching", "civil graphics", "coloured lines", "drafting colour", "civilSite", "categoryOverrides", "setSitePlanGraphics"],
+  },
+  {
+    name: "sprinkler-head-inlets",
+    title: "Sprinkler heads joined to a wet branch",
+    builds: "Places generic pendent, upright and sidewall heads from the library on a wet main, joins a branch to each inlet, then gives an older head with no port its inlet and joins that too. Generic shapes, no ratings. See Showcase FP-611.",
+    topics: ["sprinkler head", "generic sprinkler", "pendent", "upright", "sidewall", "missing connector", "sprinkler inlet", "FP-611"],
   },
   {
     name: "fp-minimum-demand",
@@ -3209,6 +3243,18 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Seismic story drift and P-Delta stability (ASCE 7-22 §12.8.6 & §12.8.7)",
     builds: "Runs struct.asce7_seismic_drift via structural.seismicDriftCheck on a synthetic 3-story frame: amplified deflection δ_x = C_d·δ_xe/I_e (Eq. 12.8-15), story drift Δ_x and drift ratio Δ_x/h_sx against Table 12.12-1 allowable drift, and §12.8.7 P-Delta stability coefficient θ (Eq. 12.8-16), θ_max = min(0.5/(β·C_d), 0.25) (Eq. 12.8-17), regime classification (not_required / amplify / potentially_unstable), and a_d = 1/(1-θ) amplification. Shows null + 'Not checked' warnings when allowable_drift_ratio or P_x/V_x are omitted, then places the live calculation block via structural.seismicDriftBlock + documents.placeCalcBlock.",
     topics: ["structural calc", "seismic", "story drift", "seismic drift", "p-delta", "pdelta", "stability coefficient", "theta", "theta_max", "amplification factor", "Cd", "Ie", "Table 12.12-1", "12.8.6", "12.8.7", "Eq. 12.8-15", "Eq. 12.8-16", "Eq. 12.8-17", "asce 7", "asce 7-22", "structural.seismicDriftCheck", "structural.seismicDriftBlock", "struct.asce7_seismic_drift", "calc block"],
+  },
+  {
+    name: "nds-timber-column",
+    title: "NDS-2024 timber column buckling (CP) and combined bending (Eq. 3.9-3)",
+    builds: "Runs struct.nds_timber_column via structural.ndsTimberColumnCheck across sawn lumber (6x6 DF-Larch No. 1 ASD snow), glulam (6.75x12 24F-V4 DF beam-column wind), LRFD wet-service biaxial bending failure, and excessive slenderness (le/d > 50, §3.7.1.4), then places a live calculation sheet block on a new sheet via structural.ndsTimberColumnBlock + documents.placeCalcBlock.",
+    topics: ["structural calc", "timber column", "wood column", "glulam column", "sawn lumber", "column buckling", "column stability", "CP", "NDS-2024", "Eq. 3.7-1", "Eq. 3.9-3", "combined axial and bending", "biaxial bending", "slenderness", "ASD", "LRFD", "structural.ndsTimberColumnCheck", "structural.ndsTimberColumnBlock", "struct.nds_timber_column", "calc block"],
+  },
+  {
+    name: "rc-beam-torsion",
+    title: "ACI 318-19 RC beam combined torsion and shear (§22.7)",
+    builds: "Runs struct.rc_beam_torsion via structural.rcBeamTorsion for equilibrium canopy spandrel torsion, compatibility torsion redistributed to phi*Tcr (§22.7.3.2), undersized concrete crushing failure (§22.7.7.1), and negligible low torsion below phi*Tth (§22.7.4), then places side-by-side SP-1 and SP-2 live calculation blocks on sheet S-797 via structural.rcBeamTorsionBlock + documents.placeCalcBlock.",
+    topics: ["structural calc", "concrete beam torsion", "rc beam torsion", "spandrel beam", "torsion", "combined torsion and shear", "ACI 318", "ACI 318-19", "22.7", "threshold torsion", "cracking torsion", "compatibility torsion", "equilibrium torsion", "closed stirrups", "thin-walled tube", "longitudinal torsional steel", "structural.rcBeamTorsion", "structural.rcBeamTorsionBlock", "struct.rc_beam_torsion", "calc block"],
   },
   {
     name: "lateral-wind-diaphragm-shearwall",
@@ -3379,6 +3425,20 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     topics: ["flythrough", "presentation", "video", "animation", "walkthrough", "camera path", "storyboard", "captions", "title card", "soundtrack", "music", "render", "export video", "webm", "fly-through", "county", "planning"],
   },
   {
+    name: "presentation-template",
+    title: "Themed architectural presentation templates",
+    fixture: "showcase",
+    builds: "Generates two editable presentation storyboards from Showcase's actual native model bounds, entrance and rooms without modifying any building elements: an Arrival storyboard with the editorial_dark theme and a Plan-to-Room storyboard into Reception with the blueprint_minimal theme, then reads both back alongside the existing classic Showcase flythrough.",
+    topics: ["presentation template", "architectural presentation", "storytelling", "arrival", "plan to room", "plan_to_room", "presentationTheme", "editorial_light", "editorial_dark", "blueprint_minimal", "storyboard", "flythrough", "safe margin", "reduced motion", "rendering.presentationTemplate"],
+  },
+  {
+    name: "presentation-reveal-alternatives",
+    title: "Drawing-to-building reveal and design-alternatives storyboards",
+    fixture: "showcase",
+    builds: "Generates two editable presentation storyboards without modifying any native building elements: a Drawing-to-Building plan-cut reveal (hidden_line plan cut -> shaded_edges 3D expansion -> realistic finishes) and a Design-Alternatives before/after comparison on matched viewpoints with explicit revision/branch state badges.",
+    topics: ["drawing to building", "drawing_to_building", "design alternatives", "design_alternatives", "before after", "before and after", "section cut reveal", "material reveal", "finish reveal", "matched viewpoints", "compare revisions", "stateBadge", "presentation template", "storyboard", "rendering.presentationTemplate"],
+  },
+  {
     name: "presentation-render",
     title: "Rendered still and flythrough files",
     builds: "A synthetic pavilion on a site pad with dusk lights at its entry (uplights, string lights, a fire pit) and a saved entry view, then two server renders of the saved model: a path-traced PNG still from the view at dusk, lit by the lights' glowing emissive materials, and a 2-second approach in late-afternoon sun as a ZIP of PNG frames. Each arrives as an export row with a download link or file path.",
@@ -3527,6 +3587,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Read what an IFC export would write",
     builds: "Runs the IFC writer without writing a file and reports its schema, counts, what it leaves out, and coverage by IFC class: which classes carry property and quantity sets of their own. Showcase G-932 shows it. Makes no edits.",
     topics: ["ifc", "export ifc", "export report", "ifc coverage", "quantity set", "property set", "base quantities", "before exporting", "G-932"],
+  },
+  {
+    name: "ifc-qto-coverage-check",
+    title: "Fail when walls, slabs, beams or columns lack IFC quantity sets",
+    builds: "Runs ifc.exportReport without writing a file and checks that every modeled IfcWall, IfcSlab, IfcBeam and IfcColumn carries a base quantity set of its own, reporting missing classes and counts in plain words (or throwing when strict is true). Showcase G-932 shows this check beside the coverage table. Makes no edits.",
+    topics: ["ifc", "export ifc", "export report", "quantity set", "base quantities", "qto", "ifc coverage", "IfcWall", "IfcSlab", "IfcBeam", "IfcColumn", "qto check", "missing quantity set", "before exporting", "G-932"],
   },
   {
     name: "review-vector-mark-transforms",
@@ -4119,7 +4185,7 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   {
     name: "ifc-import-checks",
     title: "Check that objects brought in from an IFC file kept their class, storey and system",
-    builds: "Compares the five imported objects on Showcase G-934 with what their file says: a wall keeps IfcWall (Preserved), an IfcWallStandardCase lands as IfcWall (Changed) and states no storey (Unread), the walls' storey isn't carried by a level matched by name, both slabs keep their bottom and thickness, and the duct keeps its system. Makes no edits.",
+    builds: "Compares the six imported objects on Showcase G-934 with what their file says: a wall keeps IfcWall (Preserved), an IfcWallStandardCase lands as IfcWall (Changed) and states no storey (Unread), the walls' storey isn't carried by a level matched by name, both slabs keep their bottom and thickness, and the duct and the pipe keep their systems. It also says what kind the pipe's system came in as. Makes no edits.",
     fixture: "showcase",
     topics: ["ifc", "import", "imported", "import report", "receipt", "fidelity", "class", "storey", "system", "slab", "IfcWall", "round trip"],
   },
@@ -4460,6 +4526,9 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
   { name: "tracer-slice", title: "Compare local tracer concentrations on a floor plan",
     builds: "Play synthetic masked tracer snapshots as percentages of one reference concentration. Identify the source and time after release. Refresh the plan on M-793.",
     topics: ["tracer", "concentration map", "CFD", "thermal.setTracerSlice", "passive tracer", "purge"] },
+  { name: "joint-placement", title: "Optimize diffuser and thermostat placement together", fixture: "showcase",
+    builds: "Optimize diffuser and thermostat placement together across surveyed sites. Start with empty runs to request missing cases. Review the lowest worst fraction of air speed, operative temperature and sensor bias limits. No model edits.",
+    topics: ["joint placement", "optimize diffuser placement", "diffuser thermostat optimization", "supply and sensor locations", "thermostat and diffuser layout", "diffuser spacing", "optimize thermostat placement", "joint HVAC layout"] },
   { name: "thermostat-sites", title: "Rank thermostat locations over operating cases", fixture: "showcase",
     builds: "Choose among surveyed mounting points using worst-case absolute bias against occupied temperatures, then weighted RMS bias. Keep rejected sites and per-case evidence. No sensor moves.",
     topics: ["thermostat placement", "thermostat bias", "representative temperature", "rank thermostats"] },
@@ -4603,6 +4672,12 @@ const ABOUT: readonly Omit<KitExample, "source">[] = [
     title: "Rename and renumber rooms in place",
     builds: "Draws two rooms with room tags on a floor plan, then swaps their numbers and renames one in place using building.editRoom so both keep their original IDs, outlines, and tags while tags and schedules update immediately.",
     topics: ["edit room", "rename room", "renumber room", "room number", "room name", "swap room numbers", "edit_room", "room tag"],
+  },
+  {
+    name: "bioretention-basin-sizing",
+    title: "Stormwater bioretention, rain garden & infiltration basin sizing (WQv & Darcy)",
+    builds: "Evaluates CWP Simple Method Water Quality Volume (WQv), multi-layer ponding/media/stone storage, Modified Darcy filter area, native subsoil draindown, perforated underdrain Manning capacity, sharp-crested emergency overflow weir, and seasonal groundwater separation via civil.bioretentionBasin, then places side-by-side live BIO-1 (full infiltration) and BIO-2 (underdrained urban planter) calculation blocks on sheet C-501.",
+    topics: ["civil calc", "bioretention", "rain garden", "infiltration basin", "water quality volume", "wqv", "darcy filter", "exfiltration", "draindown", "underdrain", "overflow weir", "groundwater separation", "stormwater bmp", "civil.bioretentionBasin", "civil.bioretentionBasinBlock", "civil.bioretention_basin"],
   },
 ];
 
