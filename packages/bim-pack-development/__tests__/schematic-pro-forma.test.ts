@@ -327,6 +327,57 @@ describe("floors, units and stalls that were there before the job", () => {
     expect(keyed.columns.map((c) => [c.key, c.units, minor(c.hardCost)])).toEqual([["phase-existing", 4, 0], ["phase-new", 6, 60_000_000]]);
   });
 
+  /** Two buildings, each with an existing and a new residential floor of the given widths (ft, 100 ft deep). */
+  const twoBuildings = (widths: readonly [number, number, number, number], lastPhase = "phase-new") => {
+    const ids = ["a-old", "a-new", "b-old", "b-new"];
+    return build([
+      { type: "create_level", levelId: "L1", name: "Level 1", elevationMm: 0 },
+      { type: "create_phase", phaseId: "ph-later", name: "Later", after: "phase-new" },
+      ...ids.map((id, i) => ({
+        ...floor(id, 0, "residential", { "development.building": id.startsWith("a") ? "A" : "B" }),
+        placement: { kind: "area", outline: rect(i * 300, 0, i * 300 + widths[i]!, 100) },
+      })),
+      { type: "set_element_phases", ids: ["a-old", "b-old"], phaseCreated: "phase-existing" },
+      { type: "set_element_phases", ids: ["b-new"], phaseCreated: lastPhase },
+    ]);
+  };
+  const perUnit = (model: ModelState, units: ProFormaInput["uses"][string]["units"], columns: ProFormaInput["columns"]) =>
+    schematicProForma(model, { ...office, columns, uses: { residential: { hardCost: { amount: usd(100_000), per: "unit" }, rent: { amount: usd(2_000), per: "unit", period: "month" }, units } } });
+
+  it("costs an assumed count the same by building as for the whole project, where every building rounds the same way", () => {
+    const model = twoBuildings([100, 100, 100, 100]);
+    // Half of each count is new: $100,000 each. Rent is on them all: 24,000 a year each.
+    for (const count of [2, 4, 6, 8, 10]) {
+      for (const columns of ["none", "phase", "building", "stage"] as const) {
+        const { total } = perUnit(model, count, columns);
+        expect([columns, total.units, total.existing.units, minor(total.hardCost), minor(total.grossPotentialRent)]).toEqual([columns, count, count / 2, (count / 2) * 10_000_000, count * 2_400_000]);
+      }
+    }
+    // One in each building, one of them existing: neither building gives up its unit.
+    expect(perUnit(model, 2, "building").columns.map((c) => [c.key, c.units, c.existing.units])).toEqual([["A", 1, 1], ["B", 1, 0]]);
+    // The same when the count is given by building.
+    expect(minor(perUnit(model, { A: 1, B: 1 }, "building").total.hardCost)).toBe(10_000_000);
+  });
+
+  it("holds for uneven floors and three phases, and never puts a unit where there is no such floor", () => {
+    for (const widths of [[40, 30, 0.5, 30], [100, 20, 10, 70], [33, 67, 81, 19], [10, 90, 90, 10], [70, 1, 1, 70]] as const) {
+      const model = twoBuildings(widths, "ph-later");
+      for (let count = 1; count <= 13; count++) {
+        const whole = perUnit(model, count, "none").total;
+        for (const columns of ["phase", "building", "stage"] as const) {
+          const r = perUnit(model, count, columns);
+          expect([widths, count, columns, r.total.units, r.total.existing.units, minor(r.total.hardCost)]).toEqual([widths, count, columns, count, whole.existing.units, minor(whole.hardCost)]);
+          for (const c of r.columns) {
+            expect(c.units).toBeGreaterThanOrEqual(c.existing.units);
+            if (columns === "phase") expect(c.existing.units).toBe(c.key === "phase-existing" ? c.units : 0);
+            // Within one of the column's share of the floor area.
+            expect(Math.abs(c.units - (count * c.gsf.value) / r.total.gsf.value)).toBeLessThan(1 + 1e-6);
+          }
+        }
+      }
+    }
+  });
+
   it("says nothing of existing work when there is none, or when nothing is priced", () => {
     const model = build([{ type: "set_element_phases", ids: ["old"], phaseCreated: "phase-new" }], pair("office"));
     const r = schematicProForma(model, { ...office, columns: "none" });

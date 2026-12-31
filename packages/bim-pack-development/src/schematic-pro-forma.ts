@@ -51,7 +51,8 @@ import { DEVELOPMENT_VALUE } from "./ids";
  * What was there before the job (the Existing phase or an earlier one) and
  * stays is not work: its area, units and stalls count and earn rent, and it
  * adds no hard cost. That is the rule `cost.price` follows. A count from the
- * assumptions is split between existing and new by the use's floor area.
+ * assumptions is split between existing and new by the use's floor area, once
+ * for the whole count, so the choice of columns never changes the cost.
  *
  * Money is integer minor units (`MoneyAmount`), rounded once per line half
  * away from zero. Deterministic: no clock, no locale-dependent sort.
@@ -601,11 +602,60 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
   }
 
   // Units and stalls: the model's count, else the input's, and say which.
-  // A count from the inputs says nothing of phases: it is existing in an existing phase's column, else in the share its floor area is.
-  const existingOfInput = (count: number, col: string, use: string): number => {
-    if (columnBy === "phase" && isExistingPhase(col)) return count;
-    const areas: Readonly<Record<string, number>> = { new: newGsfOf(col, use), existing: existingGsfOf(col, use) };
-    return areas.existing ? apportion(count, ["existing", "new"], (k) => areas[k] ?? 0).get("existing") ?? 0 : 0;
+  /**
+   * A count from the inputs says nothing of phases: the use's floor area says how much of it is existing. That is
+   * worked once for the whole count and then shared among the columns, so how the report is split never changes what
+   * the job builds. Columns keep their counts, except where a spread total put more on columns that are all existing
+   * (or all new) than there is: `counts` is corrected in place.
+   */
+  const splitExisting = (counts: Map<string, number>, use: string, spread: boolean): Map<string, number> => {
+    const cols = [...counts.keys()];
+    const countOfCol = (c: string) => counts.get(c) ?? 0;
+    const sum = (list: readonly string[], of: (c: string) => number) => list.reduce((a, c) => a + of(c), 0);
+    const areaOf = new Map(cols.map((c) => [c, gsfOf(c, use)]));
+    const area = sum(cols, (c) => areaOf.get(c) ?? 0);
+    const existingShare = (c: string): number => {
+      if (columnBy === "phase" && isExistingPhase(c)) return 1;
+      const was = existingGsfOf(c, use);
+      return was === 0 ? 0 : newGsfOf(c, use) === 0 ? 1 : was / gsfOf(c, use);
+    };
+    const total = sum(cols, countOfCol);
+    // A spread total follows the floor area itself, not the rounded count each column got of it.
+    const weight = (c: string) => (spread && area > 0 ? areaOf.get(c) ?? 0 : countOfCol(c));
+    // To a millionth, so adding the same floors in another order can't tip a tie.
+    const part = (of: (c: string) => number) => Math.round(sum(cols, (c) => weight(c) * of(c)) * 1e6);
+    const parts: Readonly<Record<string, number>> = { existing: part(existingShare), new: part((c) => 1 - existingShare(c)) };
+    const target = parts.existing ? apportion(total, ["existing", "new"], (k) => parts[k] ?? 0).get("existing") ?? 0 : 0;
+
+    const most = (list: readonly string[], of: (c: string) => number): string | undefined => list.reduce<string | undefined>((best, c) => (best === undefined || of(c) > of(best) + 1e-9 ? c : best), undefined);
+    const due = (c: string) => (area > 0 ? (total * (areaOf.get(c) ?? 0)) / area : countOfCol(c)) - countOfCol(c);
+    const move = (from: readonly string[], to: readonly string[], n: number) => {
+      for (let i = 0; i < n; i++) {
+        const a = most(from.filter((c) => countOfCol(c) > 0), (c) => -due(c));
+        const b = most(to, due);
+        if (a === undefined || b === undefined) return;
+        counts.set(a, countOfCol(a) - 1);
+        counts.set(b, countOfCol(b) + 1);
+      }
+    };
+    if (spread) {
+      const allExisting = cols.filter((c) => existingShare(c) === 1);
+      const allNew = cols.filter((c) => existingShare(c) === 0);
+      move(allExisting, cols.filter((c) => existingShare(c) < 1), sum(allExisting, countOfCol) - target);
+      move(allNew, cols.filter((c) => existingShare(c) > 0), target - (total - sum(allNew, countOfCol)));
+    }
+
+    const out = new Map(cols.map((c) => [c, Math.floor(countOfCol(c) * existingShare(c) + 1e-9)]));
+    const got = (c: string) => out.get(c) ?? 0;
+    const short = (c: string) => countOfCol(c) * existingShare(c) - got(c);
+    for (let left = target - sum(cols, got); left !== 0; left -= Math.sign(left)) {
+      const c = left > 0
+        ? most(cols.filter((k) => existingShare(k) > 0 && got(k) < countOfCol(k)), short)
+        : most(cols.filter((k) => existingShare(k) < 1 && got(k) > 0), (k) => -short(k));
+      if (c === undefined) break;
+      out.set(c, got(c) + Math.sign(left));
+    }
+    return out;
   };
   const resolveCount = (quantity: "units" | "stalls", counted: Map<string, Counted>, inputOf: (u: ProFormaUseInput) => ProFormaCountInput | undefined, perWord: string) => {
     const out = new Map<string, { count: number; existing: number }>();
@@ -615,11 +665,19 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
       if (typeof given === "number" && columnKeys.length > 1 && columnKeys.every((k) => gsfOf(k, use) === 0)) {
         warnings.push({ code: "missing_count", message: `uses["${use}"].${quantity} is a total, but the model has no "${use}" floor area to spread it by, so it is split evenly over the columns.` });
       }
+      // The columns whose count comes from the inputs, and how much of each is existing. A modelled count wins.
+      const inputCounts = new Map<string, number>();
+      for (const col of columnKeys) {
+        if ((counted.get(`${col}\u0000${use}`)?.count ?? 0) > 0) continue;
+        const n = allocated ? allocated.get(col) : given !== undefined && typeof given === "object" ? given[col] : undefined;
+        if (n !== undefined) inputCounts.set(col, Math.round(n));
+      }
+      const existingInputs = splitExisting(inputCounts, use, allocated !== null);
       const earns = [useOf(use).rent?.per, (useOf(use).opex as ProFormaRate | undefined)?.per].includes(perWord);
       for (const col of columnKeys) {
         const priced = earns || (useOf(use).hardCost?.per === perWord && newGsfOf(col, use) > 0);
         const model = counted.get(`${col}\u0000${use}`);
-        const fromInput = allocated ? allocated.get(col) : given !== undefined && typeof given === "object" ? given[col] : undefined;
+        const fromInput = inputCounts.get(col) ?? (allocated ? allocated.get(col) : given !== undefined && typeof given === "object" ? given[col] : undefined);
         const key = `${col}\u0000${use}`;
         if (model && model.count > 0) {
           out.set(key, { count: model.count, existing: model.existing });
@@ -629,7 +687,7 @@ export function schematicProForma(model: ModelState, input: ProFormaInput): ProF
           }
         } else if (fromInput !== undefined && fromInput > 0) {
           const count = Math.round(fromInput);
-          const was = existingOfInput(count, col, use);
+          const was = existingInputs.get(col) ?? 0;
           out.set(key, { count, existing: was });
           const notes = [...(allocated ? [`${Math.round(given as number)} in all, spread by floor area`] : []), ...(was > 0 ? [`${was} existing, with no hard cost`] : [])];
           sources.push({ quantity, column: col, use, source: allocated ? "input_allocated" : "input", count, ...(notes.length ? { note: notes.join("; ") } : {}) });
