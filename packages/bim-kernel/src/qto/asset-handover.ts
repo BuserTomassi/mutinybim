@@ -236,7 +236,8 @@ export function assetHandoverWorkbook(register: AssetRegister): AssetHandoverWor
           "Urgency",
           "ExtIdentifier",
         ],
-        rows: rows.map((r) => {
+        // What was there before the job isn't ordered: blank cells for it would read as gaps.
+        rows: rows.filter((r) => r.procurement !== undefined).map((r) => {
           const p = r.procurement;
           return [
             nameOf(r),
@@ -269,7 +270,7 @@ export function assetHandoverWorkbook(register: AssetRegister): AssetHandoverWor
       ["System", system.rows.length, "Each connected run system and power supply chain, with its assets; one with more assets than a cell holds continues on the next row."],
       ["Job", job.rows.length, "Each part type's maintenance tasks and how often, in months."],
       ["Gaps", gaps.rows.length, `Each value the model doesn't hold (written ${ASSET_HANDOVER_MISSING}), each part that couldn't be read, and each part not placed yet.`],
-      ...(procurementSheet ? [["Procurement", procurementSheet.rows.length, "Procurement status from the bill of materials and long-lead timeline: selection state, lead time, cut sheet, submittals, need stage, order-by date and urgency."]] : []),
+      ...(procurementSheet ? [["Procurement", procurementSheet.rows.length, `Procurement status from the bill of materials and long-lead timeline: selection state, lead time, cut sheet, submittals, need stage, order-by date and urgency.${register.procurement?.existingCount ? ` ${register.procurement.existingCount} existing asset${register.procurement.existingCount === 1 ? " isn't" : "s aren't"} listed: nothing to order.` : ""}`]] : []),
       ["Note", "", "ComponentNames uses commas and System uses semicolons. The prefix json-list: indicates a JSON array of names that need escaping."],
       ...register.summary.map((line) => ["Summary", "", line]),
       ["Note", "", "Sheet and column names follow COBie 2.4 where they mean the same. This is a subset, not a validated COBie file."],

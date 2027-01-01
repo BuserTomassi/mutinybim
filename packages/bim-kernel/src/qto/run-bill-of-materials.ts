@@ -263,8 +263,6 @@ export interface RunBillOptions {
   readonly longLeadOverWeeks?: number;
   /** Only systems of these kinds, case-insensitive. Absent: every system with runs. */
   readonly systemKinds?: readonly string[];
-  /** Measure what was there before the job as well. */
-  readonly includeExisting?: boolean;
 }
 
 const text = (v: ParamValue | undefined): string | null => (typeof v === "string" && v.trim().length > 0 ? v.trim() : null);
@@ -409,7 +407,7 @@ export function runBillRows(
 ): { readonly rows: readonly BillOfMaterialsRunRow[]; readonly problems: readonly { readonly typeId: string; readonly message: string }[]; readonly existing: readonly string[] } {
   const over = options.longLeadOverWeeks;
   const kinds = options.systemKinds ? new Set(options.systemKinds.map((k) => k.trim().toLowerCase()).filter(Boolean)) : null;
-  const isNew = options.includeExisting ? () => true : newWorkReader(elements);
+  const isNew = newWorkReader(elements);
   const existing: string[] = [];
   const bySystem: { system: MepSystem; runs: SystemRuns }[] = [];
   for (const [id, segments] of segmentsOfSystems(elements)) {

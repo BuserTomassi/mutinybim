@@ -130,8 +130,6 @@ export interface LongLeadTimelineOptions {
   readonly families?: readonly string[];
   /** Also include long-lead runs bought by length (`{}` for every run system, or `{ systemKinds }` for only those kinds). Absent: parts only. */
   readonly runs?: { readonly systemKinds?: readonly string[] };
-  /** List what was there before the job as well. */
-  readonly includeExisting?: boolean;
   /** Work out `daysToOrder` and `late` against this date (YYYY-MM-DD). Absent: neither is reported. */
   readonly statusDate?: string;
 }
@@ -167,7 +165,6 @@ export function longLeadTimeline(elements: Elements, options: LongLeadTimelineOp
     longLeadOverWeeks: over,
     ...(options.families ? { families: options.families } : {}),
     ...(options.runs ? { runs: options.runs } : {}),
-    ...(options.includeExisting ? { includeExisting: true } : {}),
   });
   const rows: LongLeadTimelineRow[] = [];
   for (const row of bill.rows) {

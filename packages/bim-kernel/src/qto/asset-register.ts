@@ -9,6 +9,7 @@ import {
   type AssetCommissioningStatus,
   type AssetCommissioningSummary,
 } from "../commissioning/results";
+import { newWorkReader } from "../cost/phase-work";
 import { isPlannedDate } from "../construction/stage-dates";
 import { PART_CATEGORIES, livePartType, type ParamDef, type PartCategory, type PartTypeDefinition } from "../parts";
 import { elementsOfKind } from "../store";
@@ -97,7 +98,7 @@ export interface AssetRegisterRowProcurement {
   readonly urgency: AssetProcurementUrgency;
 }
 
-/** Register-level procurement rollup over the filtered rows. */
+/** Register-level procurement rollup over the filtered rows the job builds. */
 export interface AssetRegisterProcurementSummary {
   readonly bySelectionState: {
     readonly selected: number;
@@ -116,6 +117,8 @@ export interface AssetRegisterProcurementSummary {
     readonly noNeedDate: number;
     readonly noLeadTime: number;
   };
+  /** Rows that were there before the job (the Existing phase, or an earlier one): nothing to order, so in no other figure here. Absent when there are none. */
+  readonly existingCount?: number;
   /** Long-lead threshold in weeks when supplied, or null when omitted. */
   readonly thresholdWeeks: number | null;
   /** Window in days ahead of `orderByDate` counted as `"at_risk"` when `statusDate` is supplied. */
@@ -150,7 +153,7 @@ export interface AssetRegisterRow extends Omit<AssetValues, "problems"> {
   readonly commissioningStatus: AssetCommissioningStatus;
   /** The fields with no value, in register order. */
   readonly missing: readonly AssetRegisterField[];
-  /** Present only when `includeProcurement` is enabled. */
+  /** Present only when `includeProcurement` is enabled and the job builds the asset: one that was there before it isn't ordered. */
   readonly procurement?: AssetRegisterRowProcurement;
 }
 
@@ -293,10 +296,14 @@ function summarizeProcurement(
   let scheduled = 0;
   let noNeedDate = 0;
   let noLeadTime = 0;
+  let existing = 0;
 
   for (const row of rows) {
     const p = row.procurement;
-    if (!p) continue;
+    if (!p) {
+      existing++;
+      continue;
+    }
     if (p.selectionState === "selected") selected++;
     else if (p.selectionState === "allowance") allowance++;
     else generic++;
@@ -320,6 +327,7 @@ function summarizeProcurement(
     withCutSheetCount,
     missingLeadTimeCount,
     byUrgency: { late, orderNow, atRisk, ok, scheduled, noNeedDate, noLeadTime },
+    ...(existing > 0 ? { existingCount: existing } : {}),
     thresholdWeeks: config.thresholdWeeks,
     atRiskWindowDays: config.atRiskWindowDays,
     ...(config.statusDate !== undefined ? { statusDate: config.statusDate } : {}),
@@ -339,17 +347,17 @@ export function assetRegister(elements: Readonly<Record<string, BimElement>>, op
   const procConfig = normalizeProcurementOptions(options.includeProcurement);
 
   // When procurement enrichment is requested, compute BOM and timeline once and index by typeId (O(N)).
-  // The register lists existing assets too, so both read everything placed.
+  // Both hold only what the job builds. An asset that was there before it keeps its row and has nothing to order.
+  const isNew = newWorkReader(elements);
   let bomByType: Map<string, BillOfMaterialsRow> | null = null;
   let timelineByType: Map<string, LongLeadTimelineRow> | null = null;
   let bomProblems: readonly { readonly typeId: string; readonly message: string }[] = [];
   if (procConfig !== null) {
-    const bom = billOfMaterials(elements, { includeExisting: true, ...(procConfig.thresholdWeeks !== null ? { longLeadOverWeeks: procConfig.thresholdWeeks } : {}) });
+    const bom = billOfMaterials(elements, procConfig.thresholdWeeks !== null ? { longLeadOverWeeks: procConfig.thresholdWeeks } : {});
     bomByType = new Map(bom.rows.map((r) => [r.typeId, r]));
     bomProblems = bom.problems;
     const timeline = longLeadTimeline(elements, {
       longLeadOverWeeks: 0,
-      includeExisting: true,
       ...(procConfig.statusDate !== undefined ? { statusDate: procConfig.statusDate } : {}),
     });
     timelineByType = new Map(timeline.rows.filter((r) => r.kind === "part").map((r) => [r.typeId, r]));
@@ -402,7 +410,7 @@ export function assetRegister(elements: Readonly<Record<string, BimElement>>, op
       mark: part.mark.trim() || null,
       type: { id: type.id, family: def.familyName, typeName: def.typeName, label: `${def.familyName}: ${def.typeName}`, category: def.category },
       missing: missingAssetFields(values),
-      ...(procConfig !== null
+      ...(procConfig !== null && isNew(part)
         ? { procurement: rowProcurement(bomByType?.get(type.id), timelineByType?.get(type.id), procConfig.atRiskWindowDays) }
         : {}),
     });

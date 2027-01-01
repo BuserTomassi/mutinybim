@@ -99,8 +99,6 @@ export interface BillOfMaterialsOptions {
   readonly families?: readonly string[];
   /** Also list runs by length, their product read from their system. `systemKinds`: only those kinds. Absent: no runs. */
   readonly runs?: { readonly systemKinds?: readonly string[] };
-  /** Count what was there before the job as well, for a list of everything placed rather than what to buy. */
-  readonly includeExisting?: boolean;
 }
 
 const text = (v: ParamValue | undefined): string | null => (typeof v === "string" && v.trim().length > 0 ? v.trim() : null);
@@ -173,7 +171,7 @@ export function billOfMaterials(elements: Readonly<Record<string, BimElement>>, 
   const families = options.families ? new Set(options.families.map((f) => f.trim().toLowerCase()).filter(Boolean)) : null;
   const byType = new Map<string, { type: PartTypeElement; partIds: string[]; quantity: number; measure: BillOfMaterialsRow["measure"] | null }>();
   const submittals = submittalsIn(elements);
-  const isNew = options.includeExisting ? () => true : newWorkReader(elements);
+  const isNew = newWorkReader(elements);
   const existing: string[] = [];
   for (const el of elementsOfKind(elements, "part")) {
     if (el.planned !== undefined) continue;
@@ -238,7 +236,7 @@ export function billOfMaterials(elements: Readonly<Record<string, BimElement>>, 
   });
   rows.sort((a, b) => a.family.localeCompare(b.family) || a.typeName.localeCompare(b.typeName) || a.typeId.localeCompare(b.typeId));
   const runs = options.runs
-    ? runBillRows(elements, submittals, { ...(options.includeExisting ? { includeExisting: true } : {}), ...(over !== undefined ? { longLeadOverWeeks: over } : {}), ...(options.runs.systemKinds ? { systemKinds: options.runs.systemKinds } : {}) })
+    ? runBillRows(elements, submittals, { ...(over !== undefined ? { longLeadOverWeeks: over } : {}), ...(options.runs.systemKinds ? { systemKinds: options.runs.systemKinds } : {}) })
     : { rows: [], problems: [], existing: [] };
   return {
     rows,

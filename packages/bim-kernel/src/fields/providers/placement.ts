@@ -353,5 +353,14 @@ export const PLACEMENT_FIELD_PROVIDER: FieldProvider = {
       description: "New: the job builds it. Existing: it was there before the job, whether it stays or is demolished.",
       read: (el, ctx) => (el.kind === "part" || el.kind === "run_segment" ? (newWorkReader(ctx.elements)(el) ? WORK_NEW : WORK_EXISTING) : null),
     },
+    {
+      ...productField, path: "order_lead_weeks", label: "Lead time to order (weeks)", valueType: "quantity", ...PARAM_UNIT_BINDINGS.none,
+      deps: { trackedKinds: ["part_type"], elementKinds: ["organization"] },
+      description: "The sourced lead time of a part the job builds. Empty for one that was there before the job: it isn't ordered.",
+      read: (el, ctx) => {
+        const t = el.kind === "part" && newWorkReader(ctx.elements)(el) && livePartType(ctx.elements, el);
+        return t ? productValues(t.definition.typeValues).weeks : null;
+      },
+    },
   ],
 };

@@ -22896,14 +22896,14 @@ export interface AssetRegisterRowProcurement {
   readonly cutSheet: string | null; readonly submittalCount: number; readonly earliestNeedStage: string | null; readonly needDate: string | null;
   readonly orderByDate: string | null; readonly floatDays: number | null; readonly urgency: AssetProcurementUrgency;
 }
-/** Register-level procurement rollup across the filtered asset rows. statusDate is omitted unless supplied. */
+/** Register-level procurement rollup across the filtered asset rows the job builds. existingCount: rows that were there before the job, in no other figure; absent when there are none. statusDate is omitted unless supplied. */
 export interface AssetRegisterProcurementSummary {
   readonly bySelectionState: { readonly selected: number; readonly allowance: number; readonly generic: number };
   readonly longLeadCount: number; readonly withCutSheetCount: number; readonly missingLeadTimeCount: number;
   readonly byUrgency: { readonly late: number; readonly orderNow: number; readonly atRisk: number; readonly ok: number; readonly scheduled: number; readonly noNeedDate: number; readonly noLeadTime: number };
-  readonly thresholdWeeks: number | null; readonly atRiskWindowDays: number; readonly statusDate?: string;
+  readonly existingCount?: number; readonly thresholdWeeks: number | null; readonly atRiskWindowDays: number; readonly statusDate?: string;
 }
-/** One asset. assetId: the part's element id (stable). missing: the fields with no value, in register order. procurement: present when includeProcurement is enabled. */
+/** One asset. assetId: the part's element id (stable). missing: the fields with no value, in register order. procurement: present when includeProcurement is enabled and the job builds the asset. */
 export interface AssetRegisterRow {
   readonly assetId: string; readonly elementId: string; readonly mark: string | null;
   readonly type: { readonly id: string; readonly family: string; readonly typeName: string; readonly label: string; readonly category: string };

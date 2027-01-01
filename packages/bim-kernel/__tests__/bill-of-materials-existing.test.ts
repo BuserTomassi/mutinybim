@@ -8,7 +8,6 @@
  */
 import {
   DEFAULT_SETTINGS,
-  assetRegister,
   billOfMaterials,
   billOfMaterialsScheduleDefinition,
   executeCommand,
@@ -175,9 +174,5 @@ describe("a bill of materials over existing work", () => {
     const notes = (m: ModelState) => JSON.stringify(buildBomWorkbook(m, { includeRuns: true }).sheets);
     expect(notes(renovation())).toContain("There before the job, not listed: 2 parts and 2 run segments");
     expect(notes(allNew())).not.toContain("There before the job");
-  });
-
-  it("keeps every placed asset in the asset register, as before", () => {
-    expect(assetRegister(renovation().elements, { includeProcurement: true }).rows.map((r) => [r.assetId, r.procurement?.leadTimeWeeks])).toEqual([["goes", 30], ["new", 30], ["stays", 30]]);
   });
 });
