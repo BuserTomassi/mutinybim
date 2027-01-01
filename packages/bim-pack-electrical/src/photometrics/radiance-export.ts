@@ -19,9 +19,8 @@ import {
   type Wall,
   materialStatesSurface,
 } from "@permitzip/bim-kernel";
-import { collectLuminaires, collectModelSpaces, emitsNormalLight } from "./calc";
+import { collectModelSpaces, emitsNormalLight, luminairesByPhase } from "./calc";
 import { isGlazingMaterial, materialReflectance, materialTransmittance } from "./materials";
-import { DEFAULT_BATTERY_90MIN_DERATE } from "./parameters";
 import { extractStairs3D } from "./stairs";
 import type { DaylightSkyModel } from "./daylight";
 
@@ -71,6 +70,8 @@ export interface RadianceSceneExport {
     readonly openingCount: number;
     readonly slabCount: number;
     readonly luminaireCount: number;
+    /** Demolished luminaires left out of the scene. */
+    readonly demolishedLuminaireCount: number;
     readonly iesFileCount: number;
     readonly sensorCount: number;
   };
@@ -394,9 +395,11 @@ export function exportRadianceScene(
   const iesFiles: Record<string, string> = {};
   let luminairesRad = "# MutinyBIM electric luminaires (run ies2rad on exported ies/*.ies files)\n\n";
   let luminaireCount = 0;
+  let demolishedLuminaireCount = 0;
   if (options.includeLuminaires !== false) {
-    const lums = collectLuminaires(model, DEFAULT_BATTERY_90MIN_DERATE);
-    for (const lum of lums) {
+    const { lit, demolished } = luminairesByPhase(model);
+    demolishedLuminaireCount = demolished.filter(emitsNormalLight).length;
+    for (const lum of lit) {
       if (!emitsNormalLight(lum)) continue;
       luminaireCount++;
       const profileKey = sanitizeId(lum.photo.profileId || lum.id);
@@ -490,6 +493,7 @@ export function exportRadianceScene(
       openingCount,
       slabCount,
       luminaireCount,
+      demolishedLuminaireCount,
       iesFileCount: Object.keys(iesFiles).length,
       sensorCount: sensorLines.length,
     },

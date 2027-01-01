@@ -1192,7 +1192,7 @@ export default defineScript({
 
 ## electrical.runPhotometrics
 
-Runs point-by-point IES LM-63 normal illuminance, 4-bounce spatially-resolved diffuse patch radiosity, optional CIE daylighting, and ASHRAE 90.1 LPD across active spaces/rooms on the script's live working model. Supports calculationMode: "simplified" (empty shell plane + cavity bounce), "detailed" (default — Materials Library LRV/T_vis, 4-bounce patch radiosity, glazing transmittance, furniture & stair occlusion), and "surfaces" (also evaluates actual kitchen countertops, islands, worktables, vanities & rising 3D stair treads). Inferred fixture distributions leave room status NOT CHECKED. Inspect detail.spaces[].inferredFixtureIds and inferredWattFixtureIds. Grid values remain previews. Aggregate watts and LPD are null when inferred from an automatic profile. Confirm the distribution and power with electrical.luminaireSourceEvidence.
+Runs point-by-point IES LM-63 normal illuminance, 4-bounce spatially-resolved diffuse patch radiosity, optional CIE daylighting, and ASHRAE 90.1 LPD across active spaces/rooms on the script's live working model. Supports calculationMode: "simplified" (empty shell plane + cavity bounce), "detailed" (default — Materials Library LRV/T_vis, 4-bounce patch radiosity, glazing transmittance, furniture & stair occlusion), and "surfaces" (also evaluates actual kitchen countertops, islands, worktables, vanities & rising 3D stair treads). Inferred fixture distributions leave room status NOT CHECKED. Inspect detail.spaces[].inferredFixtureIds and inferredWattFixtureIds. Grid values remain previews. Aggregate watts and LPD are null when inferred from an automatic profile. Confirm the distribution and power with electrical.luminaireSourceEvidence. Demolished lights count for nothing and are listed in detail.demolishedFixtureIds.
 
 ```ts
 runPhotometrics<T = unknown>(ctx: ScriptContext, spec?: PhotometricsRunSpec): T
@@ -1984,7 +1984,7 @@ export default defineScript({
 
 ## electrical.runEgressLightingCheck
 
-Check modeled egress routes against the configured lighting limits at the start and after 90 minutes. For exit discharge, pass door IDs in exitDoors or use "designated" with opening reads to select doors marked Yes. An empty selection leaves the aggregate unchecked. Omit exitDoors for standard exterior ground-floor doors. For a projecting exit missed by both 600 mm probes, designate it and mark the door and wall external. A room must back it at 900 and 1200 mm on one side with the opposite pad clear of rooms and slabs. At a designated external door and wall, a slab wholly below the underside of the level floor backing the room does not block the pad. This check does not certify compliance.
+Check modeled egress routes against the configured lighting limits at the start and after 90 minutes. For exit discharge, pass door IDs in exitDoors or use "designated" with opening reads to select doors marked Yes. An empty selection leaves the aggregate unchecked. Omit exitDoors for standard exterior ground-floor doors. For a projecting exit missed by both 600 mm probes, designate it and mark the door and wall external. A room must back it at 900 and 1200 mm on one side with the opposite pad clear of rooms and slabs. At a designated external door and wall, a slab wholly below the underside of the level floor backing the room does not block the pad. Demolished lights count for nothing and are listed in detail.demolishedFixtureIds. This check does not certify compliance.
 
 ```ts
 runEgressLightingCheck<T = unknown>(ctx: ScriptContext, spec?: EgressLightingCheckSpec): T
@@ -2016,7 +2016,7 @@ export default defineScript({
 
 ## electrical.runExteriorPhotometrics
 
-Exterior site lighting grid, property-line spill and luminaire schedule (`electrical.photometrics_site`). PASS needs a sampled property line and at least one zone with samples in every zone. See site-photometrics for NOT CHECKED results.
+Exterior site lighting grid, property-line spill and luminaire schedule (`electrical.photometrics_site`). PASS needs a sampled property line and at least one zone with samples in every zone. See site-photometrics for NOT CHECKED results. Demolished lights are left out.
 
 ```ts
 runExteriorPhotometrics(ctx: ScriptContext, spec?: ExteriorPhotometricsSpec): RunResult

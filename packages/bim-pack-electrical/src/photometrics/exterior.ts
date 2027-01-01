@@ -16,7 +16,7 @@ import {
   type Vec2,
   type Zone,
 } from "@permitzip/bim-kernel";
-import { collectPlacedLuminaires, emitsNormalLight, type PhotometricGridPoint, type PlacedLuminaire } from "./calc";
+import { emitsNormalLight, luminairesByPhase, type PhotometricGridPoint, type PlacedLuminaire } from "./calc";
 import { siteLens } from "./site-lens";
 import { sampleCandelaDirection, type IesPhotometricWeb } from "./ies-parser";
 import { occlusionIndexOf, type OcclusionIndex } from "./occlusion";
@@ -147,6 +147,8 @@ export interface ExteriorSitePhotometricsResult {
   readonly assumedPhotometryMarks: readonly string[];
   readonly luminaires: readonly ExteriorLuminaireScheduleRow[];
   readonly totalExteriorLuminaires: number;
+  /** Demolished exterior lights, left out of every figure here. Absent when there are none. */
+  readonly demolishedFixtureIds?: readonly string[];
   readonly totalExteriorWatts: number;
   readonly totalAreaSqFt: number;
   readonly overallAvgFc: number;
@@ -423,11 +425,10 @@ export function evaluateExteriorSitePhotometrics(
     }
   }
 
-  const exteriorEntries = [];
-  for (const lum of collectPlacedLuminaires(model)) {
-    const entry = exteriorEntry(model, lum, buildingOutlines);
-    if (entry) exteriorEntries.push(entry);
-  }
+  const exteriorOf = (lums: readonly PlacedLuminaire[]) => lums.flatMap((lum) => exteriorEntry(model, lum, buildingOutlines) ?? []);
+  const byPhase = luminairesByPhase(model);
+  const exteriorEntries = exteriorOf(byPhase.lit);
+  const demolishedFixtureIds = exteriorOf(byPhase.demolished).map((e) => e.lum.id).sort();
   const exteriorLums = exteriorEntries.map((e) => e.lum).filter(emitsNormalLight);
 
   // Build Exterior Luminaire Schedule rows
@@ -713,6 +714,7 @@ export function evaluateExteriorSitePhotometrics(
     assumedPhotometryMarks: exteriorLums.filter((l) => l.photo.inferredProfile).map((l) => l.mark),
     luminaires,
     totalExteriorLuminaires: exteriorEntries.length,
+    ...(demolishedFixtureIds.length ? { demolishedFixtureIds } : {}),
     totalExteriorWatts: roundNum(totalExteriorWatts, 1),
     totalAreaSqFt: roundNum(totalAreaSqFt, 1),
     overallAvgFc,

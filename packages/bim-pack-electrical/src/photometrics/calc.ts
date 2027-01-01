@@ -33,6 +33,7 @@ import {
   type ExtractedTaskSurface,
   type TaskSurfaceKind,
 } from "./materials";
+import { isDemolished } from "../connections/loads";
 import { occlusionIndexOf, type OcclusionIndex, type RayQueryOptions } from "./occlusion";
 import {
   buildSkyDome,
@@ -312,6 +313,8 @@ export interface PhotometricsNormalResult {
   };
   readonly reflectances: RoomReflectances;
   readonly totalFixtures: number;
+  /** Demolished lights on the levels asked for, left out of every figure here. Absent when there are none. */
+  readonly demolishedFixtureIds?: readonly string[];
   readonly totalWatts: number;
   readonly totalAreaSqFt: number;
   readonly overallAvgFc: number;
@@ -405,6 +408,8 @@ export interface PhotometricsEgressResult {
   };
   readonly thresholds: typeof NFPA101_IBC_EGRESS_THRESHOLDS;
   readonly emergencyFixtureCount: number;
+  /** Demolished emergency lights on the levels asked for, left out of every figure here. Absent when there are none. */
+  readonly demolishedFixtureIds?: readonly string[];
   readonly totalAreaSqFt: number;
   readonly overallAvgFc: number;
   readonly overallMinFc: number;
@@ -574,7 +579,7 @@ function matchesLevelFilter(level: Level | undefined, filter: string | undefined
   return level.id === filter || normalizeLevelName(level.name) === normalizeLevelName(filter);
 }
 
-/** Collect all placed luminaires (`category === "lighting_fixture"`) with resolved IES webs & 3D coordinates. */
+/** The placed luminaires (`category === "lighting_fixture"`) that stay or are new, with resolved IES webs & 3D coordinates. Demolished ones are left out. */
 export function collectPlacedLuminaires(model: ModelState, battery90MinDerate = DEFAULT_BATTERY_90MIN_DERATE): PlacedLuminaire[] {
   return collectLuminaires(model, battery90MinDerate);
 }
@@ -585,15 +590,39 @@ export function emitsNormalLight(lum: PlacedLuminaire): boolean {
 }
 
 export function collectLuminaires(model: ModelState, battery90MinDerate: number): PlacedLuminaire[] {
+  return luminairesByPhase(model, battery90MinDerate).lit;
+}
+
+/**
+ * Every placed luminaire, split by what the renovation does with it. A
+ * demolished one is gone once the work is done, so it lights nothing and draws
+ * no power (as panel loads read it). An existing one that stays is in `lit`.
+ */
+export function luminairesByPhase(
+  model: ModelState,
+  battery90MinDerate = DEFAULT_BATTERY_90MIN_DERATE,
+): { readonly lit: PlacedLuminaire[]; readonly demolished: PlacedLuminaire[] } {
   const catalog = indexPhotometricCatalog(model);
   const emParts = findEmergencyCircuitParts(model);
-  const out: PlacedLuminaire[] = [];
+  const lit: PlacedLuminaire[] = [];
+  const demolished: PlacedLuminaire[] = [];
   for (const part of elementsOfKind(model.elements, "part")) {
     const pt = model.elements[part.typeId];
     if (pt?.kind !== "part_type" || pt.definition.category !== "lighting_fixture") continue;
-    out.push(placedLuminaire(model.elements, part, pt.definition, catalog, emParts, battery90MinDerate));
+    const lum = placedLuminaire(model.elements, part, pt.definition, catalog, emParts, battery90MinDerate);
+    (isDemolished(model.elements, part) ? demolished : lit).push(lum);
   }
-  return out;
+  return { lit, demolished };
+}
+
+/** `demolishedFixtureIds` for a result: the demolished lights on the levels asked for, or nothing. */
+function demolishedOnLevels(
+  demolished: readonly PlacedLuminaire[],
+  levels: ReturnType<typeof resolveLevels>,
+  levelFilter: string | undefined,
+): { readonly demolishedFixtureIds?: readonly string[] } {
+  const ids = demolished.filter((lum) => matchesLevelFilter(levels.byId.get(lum.levelId), levelFilter)).map((lum) => lum.id).sort();
+  return ids.length ? { demolishedFixtureIds: ids } : {};
 }
 
 /** One placed fixture, from its own record, its type and its level. */
@@ -1396,9 +1425,8 @@ export function evaluateNormalPhotometrics(
   }
 
   // Normal-mode illumination excludes pure exit signage and emergency-only flood units (which stay OFF during normal operation)
-  const allLuminaires = includeElectric
-    ? collectLuminaires(model, DEFAULT_BATTERY_90MIN_DERATE).filter(emitsNormalLight)
-    : [];
+  const byPhase = includeElectric ? luminairesByPhase(model) : { lit: [], demolished: [] };
+  const allLuminaires = byPhase.lit.filter(emitsNormalLight);
   const occlusion = occlusionIndexOf(model);
   const spacingMm = gridSpacingFt * MM_PER_FT;
 
@@ -2036,6 +2064,7 @@ export function evaluateNormalPhotometrics(
       : {}),
     reflectances: baseReflectances,
     totalFixtures,
+    ...demolishedOnLevels(byPhase.demolished.filter(emitsNormalLight), levels, options.level),
     totalWatts: round2(totalWatts),
     totalAreaSqFt: round2(totalAreaSqFt),
     overallAvgFc: totalAreaSqFt > 0 ? round2(sumWeightedAvg / totalAreaSqFt) : 0,
@@ -2240,7 +2269,9 @@ export function evaluateEgressPhotometrics(
   }
 
   // Strictly filter to emergency luminaires only
-  const emergencyLuminaires = collectLuminaires(model, battery90MinDerate).filter((l) => l.photo.isEmergency && l.photo.emergencyScale > 0);
+  const emitsEmergencyLight = (l: PlacedLuminaire) => l.photo.isEmergency && l.photo.emergencyScale > 0;
+  const byPhase = luminairesByPhase(model, battery90MinDerate);
+  const emergencyLuminaires = byPhase.lit.filter(emitsEmergencyLight);
   const occlusion = occlusionIndexOf(model);
   const spacingMm = gridSpacingFt * MM_PER_FT;
   const T = NFPA101_IBC_EGRESS_THRESHOLDS;
@@ -2591,6 +2622,7 @@ export function evaluateEgressPhotometrics(
     },
     thresholds: T,
     emergencyFixtureCount: emergencyLuminaires.length,
+    ...demolishedOnLevels(byPhase.demolished.filter(emitsEmergencyLight), levels, options.level),
     totalAreaSqFt: round2(totalAreaSqFt),
     overallAvgFc: totalAreaSqFt > 0 ? round2(sumWeightedInit / totalAreaSqFt) : 0,
     overallMinFc: round2(overallMinInitFinal),

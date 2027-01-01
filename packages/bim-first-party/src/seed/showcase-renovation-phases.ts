@@ -92,6 +92,7 @@ export function showcaseRenovationPhases(): readonly Command[] {
         { runs: [{ text: "Existing: no gaps, open corners or door holes where new work will go." }] },
         { runs: [{ text: "Demolition: the partition and door D-RENO-B coming out are dashed. The walls that stay run whole past them." }] },
         { runs: [{ text: "New construction: the new partition and addition join the existing walls, and D-RENO-C cuts the south wall." }] },
+        { runs: [{ text: "Emergency light EM-RENO comes out too. The lighting schedules on E-203 leave it out and say so." }] },
         { runs: [{ text: "Run the phasing example to set up a renovation like this one." }] },
       ],
     },
@@ -102,6 +103,26 @@ export function showcaseRenovationPhases(): readonly Command[] {
     { type: "place_viewport", viewportId: "vp-a1103-new-south", sheetId, viewId: "view-a1103-new-south", center: { x: 234, y: 216 }, scale: 125 },
     { type: "place_viewport", viewportId: "vp-a1103-doors-before", sheetId, viewId: "view-a1103-doors-before", center: { x: 55, y: 244 }, title: "none" },
     { type: "place_viewport", viewportId: "vp-a1103-doors-after", sheetId, viewId: "view-a1103-doors-after", center: { x: 125, y: 244 }, title: "none" },
+  ];
+}
+
+/**
+ * An old battery emergency light beside the partition coming out. It lights nothing once the work is done, so E-203 counts
+ * neither its light nor its watts, and both schedules there note it. Placed after the price: lights are not in that estimate.
+ */
+export function showcaseRenovationLight(typeId: string): readonly Command[] {
+  const partId = "a1103-old-light";
+  return [
+    { type: "place_part", partId, typeId, levelId: "L1", position: { x: 254_500, y: 287_500 }, offsetMm: 2700, mark: "EM-RENO" },
+    {
+      type: "set_element_values", elementIds: [partId],
+      values: {
+        "electrical.photometric_profile": "downlight_6_led", "electrical.emergency_mode": "battery_pack", "electrical.emergency_lumens": 1400,
+        "electrical.emergency_runtime_min": 90, "electrical.emergency_end_factor": 0.6, "electrical.egress_fixture": true,
+      },
+    },
+    { type: "set_element_phases", ids: [partId], phaseCreated: "phase-existing", phaseDemolished: "phase-new" },
+    { type: "assign_elements_to_group", groupId: GROUP, ids: [partId] },
   ];
 }
 

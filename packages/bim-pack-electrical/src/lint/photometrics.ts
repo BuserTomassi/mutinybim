@@ -35,6 +35,8 @@ const NORMAL_READS: readonly (ElementKind | `${string}.${string}`)[] = [
   "space",
   "room",
   "architecture.stair",
+  // Which phases are live, so a demolished light is left out.
+  "organization",
 ];
 
 const EGRESS_READS: readonly (ElementKind | `${string}.${string}`)[] = [
@@ -42,6 +44,7 @@ const EGRESS_READS: readonly (ElementKind | `${string}.${string}`)[] = [
   "service_link",
 ];
 
+/** Demolished lights count here: a level that loses its lights still has rooms to check. */
 function levelsWithLightingFixtures(model: ModelState): ReadonlySet<string> {
   let hit = LEVEL_HAS_LIGHTS.get(model.elements);
   if (hit) return hit;
@@ -230,7 +233,7 @@ export const PHOTOMETRIC_LINT_RULES: readonly RuleDef[] = [
     title: "Exterior site lighting exceeds property-line spill light limit (IES/IDA MLO)",
     scope: "element",
     kinds: ["zone"],
-    reads: ["part", "part_type", "service_catalog", "level", "wall", "slab", "zone", "civil.grading_surface"],
+    reads: ["part", "part_type", "service_catalog", "level", "wall", "slab", "zone", "civil.grading_surface", "organization"],
     rank: 928,
     run(ctx: RuleContext, el: BimElement) {
       if (el.kind !== "zone") return;

@@ -145,13 +145,20 @@ const CITE_IBC_1008: Citation = {
   text: "IBC (2021) §1008.3.5, illumination level under emergency power",
 };
 
+/** Says which demolished lights a calculation left out, so a drop in light or watts has a reason. */
+function demolishedIssues(ids: readonly string[] | undefined, lights: string): CalcIssue[] {
+  if (!ids?.length) return [];
+  const more = ids.length > 5 ? ` and ${ids.length - 5} more` : "";
+  return [{ severity: "info", message: `${ids.length} demolished ${lights}${ids.length === 1 ? "" : "s"} left out: ${ids.slice(0, 5).join(", ")}${more}.`, cite: [] }];
+}
+
 export const photometricsNormalCalc = defineCalc({
   id: "electrical.photometrics_normal",
-  version: "1.1.0",
+  version: "1.2.0",
   domain: "electrical",
   title: "Normal room illuminance & LPD photometrics (IES LM-63 / ASHRAE 90.1)",
   summary:
-    "Point-by-point IES LM-63 photometric illuminance calculation across active spaces/rooms (or custom zones) on a configurable grid with luminaire rotation/aim, 3D wall/slab/column occlusion ray-casting, optional 80/50/20 zonal-cavity diffuse inter-reflectance, uniformity checks, and ASHRAE 90.1 Space-by-Space LPD verification.",
+    "Point-by-point IES LM-63 photometric illuminance calculation across active spaces/rooms (or custom zones) on a configurable grid with luminaire rotation/aim, 3D wall/slab/column occlusion ray-casting, optional 80/50/20 zonal-cavity diffuse inter-reflectance, uniformity checks, and ASHRAE 90.1 Space-by-Space LPD verification. Demolished luminaires are left out.",
   codeFamily: null,
   needsModel: true,
   input: photometricsNormalInput,
@@ -191,6 +198,7 @@ export const photometricsNormalCalc = defineCalc({
         cite: [CITE_IES_HB],
       });
     }
+    issues.push(...demolishedIssues(detail.demolishedFixtureIds, "light"));
     const inferredWatts = detail.spaces.some((sp) => sp.inferredWattFixtureIds.length > 0);
     for (const sp of detail.spaces) {
       if (sp.status === "not_checked") {
@@ -252,11 +260,11 @@ export const photometricsNormalCalc = defineCalc({
 
 export const photometricsEgressCalc = defineCalc({
   id: "electrical.photometrics_egress",
-  version: "1.3.0",
+  version: "1.4.0",
   domain: "electrical",
   title: "Modeled egress lighting against configured criteria (NFPA 101 / IBC basis)",
   summary:
-    'Evaluates emergency/egress floor-plane (Z = 0" AFF) illuminance using strictly emergency-backed luminaires (battery pack, generator circuit, inverter, or emergency circuit) along corridors, stairs, exit discharge pads, and explicit egress paths against NFPA 101 §7.9.2.1 & IBC §1008.3.5 initial (≥1.0 fc avg, ≥0.1 fc min, ≤40:1) and 90-minute end-of-discharge (≥0.6 fc avg, ≥0.06 fc min, ≤40:1) criteria.',
+    'Evaluates emergency/egress floor-plane (Z = 0" AFF) illuminance using strictly emergency-backed luminaires (battery pack, generator circuit, inverter, or emergency circuit) along corridors, stairs, exit discharge pads, and explicit egress paths against NFPA 101 §7.9.2.1 & IBC §1008.3.5 initial (≥1.0 fc avg, ≥0.1 fc min, ≤40:1) and 90-minute end-of-discharge (≥0.6 fc avg, ≥0.06 fc min, ≤40:1) criteria. Demolished luminaires are left out.',
   codeFamily: null,
   needsModel: true,
   input: photometricsEgressInput,
@@ -294,10 +302,13 @@ export const photometricsEgressCalc = defineCalc({
     if (detail.emergencyFixtureCount === 0 && detail.paths.length > 0) {
       issues.push({
         severity: "error",
-        message: "Zero luminaires have emergency power (electrical.emergency_mode !== 'none' or emergency circuit).",
+        message: detail.demolishedFixtureIds
+          ? "Every emergency light here is demolished. Add emergency lights, or keep enough of the existing ones."
+          : "Zero luminaires have emergency power (electrical.emergency_mode !== 'none' or emergency circuit).",
         cite: [CITE_NFPA_101],
       });
     }
+    issues.push(...demolishedIssues(detail.demolishedFixtureIds, "emergency light"));
     for (const route of detail.coverage.uncheckedRoutes) {
       issues.push({ severity: "warning", message: `Requested route ${route.pathId} was not checked (${route.reason.replaceAll("_", " ")}).`, cite: [] });
     }
@@ -389,11 +400,11 @@ export const photometricsSiteInput = z
 
 export const photometricsSiteCalc = defineCalc({
   id: "electrical.photometrics_site",
-  version: "1.1.1",
+  version: "1.2.0",
   domain: "electrical",
   title: "Exterior site lighting photometrics, uniformity & property-line spill light (IES LM-63 / RP-8)",
   summary:
-    "Evaluates point-by-point IES LM-63 exterior footcandle grids draped over parking/drive/sidewalk zones (with 3D building shadow occlusion and optional TIN grade), computes IES RP-8/RP-20 uniformity (min/max/avg, max:min, avg:min), checks property-line spill light (≤ 0.5 fc default), and compiles the Exterior Luminaire Schedule. PASS requires a sampled property line and grid points in every calculation zone, with at least one zone.",
+    "Evaluates point-by-point IES LM-63 exterior footcandle grids draped over parking/drive/sidewalk zones (with 3D building shadow occlusion and optional TIN grade), computes IES RP-8/RP-20 uniformity (min/max/avg, max:min, avg:min), checks property-line spill light (≤ 0.5 fc default), and compiles the Exterior Luminaire Schedule. PASS requires a sampled property line and grid points in every calculation zone, with at least one zone. Demolished luminaires are left out.",
   codeFamily: null,
   needsModel: true,
   input: photometricsSiteInput,
@@ -447,6 +458,7 @@ export const photometricsSiteCalc = defineCalc({
         cite: [CITE_IES_RP8_RP20],
       });
     }
+    issues.push(...demolishedIssues(detail.demolishedFixtureIds, "exterior light"));
     issues.push({
       severity: "info",
       message: "Preliminary: check parking illuminance, BUG ratings and light-trespass limits against the local ordinance.",

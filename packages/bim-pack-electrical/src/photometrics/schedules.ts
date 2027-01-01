@@ -72,6 +72,13 @@ export const EGRESS_LIGHTING_COMPLIANCE_TEMPLATE: FormTemplate = {
   ],
 };
 
+/** One more numbered note when demolished lights were left out of the figures above it. */
+function withDemolishedNote(form: EvaluatedForm, ids: readonly string[] | undefined): EvaluatedForm {
+  if (!ids?.length) return form;
+  const text = `${ids.length} demolished light${ids.length === 1 ? "" : "s"} not counted.`;
+  return { ...form, notes: [...form.notes, `[${form.notes.length + 1}] ${text}`] };
+}
+
 export function evaluatePhotometricSummarySchedule(
   model: ModelState,
   def: FormScheduleDefinition,
@@ -97,7 +104,7 @@ export function evaluatePhotometricSummarySchedule(
       value: (path: string) => map[path] ?? "",
     };
   });
-  return listForm(model, def, rows);
+  return withDemolishedNote(listForm(model, def, rows), result.demolishedFixtureIds);
 }
 
 export function evaluateEgressComplianceSchedule(
@@ -124,7 +131,7 @@ export function evaluateEgressComplianceSchedule(
       value: (path: string) => map[path] ?? "",
     };
   });
-  return listForm(model, def, rows);
+  return withDemolishedNote(listForm(model, def, rows), result.demolishedFixtureIds);
 }
 
 export const EXTERIOR_LUMINAIRE_SCHEDULE_TEMPLATE: FormTemplate = {
@@ -222,7 +229,7 @@ export function evaluateExteriorLuminaireSchedule(
     };
   });
   const listed = listForm(model, def, rows);
-  const form = {
+  const form = withDemolishedNote({
     ...listed,
     notes: def.template.notes.map((n) => {
       const text = (FIXED_EXTERIOR_NOTES.get(n.text) ?? n.text)
@@ -230,7 +237,7 @@ export function evaluateExteriorLuminaireSchedule(
         .replace("{spill_light}", () => spillLightNote(result));
       return `[${n.mark}] ${text}`;
     }),
-  };
+  }, result.demolishedFixtureIds);
   if (!height) return form;
   const symbol = drawingCaps(UNITS[height.unit].symbol);
   const headings = def.template.body.columns.map((col) =>
@@ -317,7 +324,7 @@ export function evaluateExteriorPhotometricsSummarySchedule(
       return totMap[path] ?? "";
     },
   });
-  return listForm(model, def, rows);
+  return withDemolishedNote(listForm(model, def, rows), result.demolishedFixtureIds);
 }
 
 const PHOTOMETRICS_SOURCE: ScheduleSource = {

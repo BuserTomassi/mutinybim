@@ -129,7 +129,7 @@ function writeRadiance(input: ExportTargetInput): ExportTargetOutput {
   return {
     bytes,
     fileName,
-    summary: `${s.wallCount} wall(s), ${s.openingCount} opening(s), ${s.luminaireCount} luminaire(s), ${s.sensorCount} sensor(s), ${s.iesFileCount} IES file(s)`,
+    summary: `${s.wallCount} wall(s), ${s.openingCount} opening(s), ${s.luminaireCount} luminaire(s), ${s.demolishedLuminaireCount ? `${s.demolishedLuminaireCount} demolished left out, ` : ""}${s.sensorCount} sensor(s), ${s.iesFileCount} IES file(s)`,
     warnings: [],
     notes: exported.commands,
     counts: {
