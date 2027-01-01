@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ASSET_INTAKE } from "./showcase-asset-intake";
+import { NOZZLE_SIZE_GROUP } from "./showcase-nozzle-size";
 import { RUN_PARTS_GROUP } from "./showcase-run-parts";
 import { STRUCTURAL_PART_CLASH_GROUP } from "./showcase-structural-part-clashes";
 import { EMERGENCY_SOURCE_PORTS } from "./showcase-emergency-source-ports";
@@ -44,6 +45,7 @@ import { FOUNDATION_DEPTH_GROUP } from "./showcase-foundation-depth";
 import { FOUNDATION_LAYOUT_GROUP } from "./showcase-foundation-layout";
 import { MASONRY_GROUP } from "./showcase-masonry";
 import { STEEL_FRAMING_GROUP } from "./showcase-steel-framing";
+import { SLAB_ON_DECK_GROUP } from "./showcase-slab-on-deck";
 import { STEEL_DECKS_GROUP } from "./showcase-steel-decks";
 import { FEEDBACK_LOG_GROUP } from "./showcase-finding-trace";
 import { WALL_RECESS_GROUP } from "./showcase-wall-recesses";
@@ -105,6 +107,7 @@ import { DOOR_CLEARANCE_GROUP } from "./showcase-door-clearance";
 import { EXCLUDE_TAG_AUDIT } from "./showcase-tag-audit";
 import { GATE_COMPARE_GROUP } from "./showcase-gate-compare";
 import { TIMED_VEHICLE_PAIR_GROUP } from "./showcase-timed-vehicle-pair";
+import { OPENING_MARKS } from "./showcase-opening-marks";
 
 export const SEAM_REVIEW_GROUP = "group-a103-seam";
 export const WALL_DEVICE_TRIAL_GROUP = "group-g058-trial";
@@ -144,6 +147,7 @@ export const EXCLUDE_FRAMING_STUDIES = {
     WOOD_PRODUCTS_GROUP,
     STEEL_FRAMING_GROUP,
     STEEL_DECKS_GROUP,
+    SLAB_ON_DECK_GROUP,
     FEEDBACK_LOG_GROUP,
     MASONRY_GROUP,
     FOUNDATION_LAYOUT_GROUP,
@@ -182,6 +186,7 @@ export const SHOWCASE_STUDY_GROUPS = [
   CEILING_CROSSINGS_GROUP,
   WALL_RECESS_GROUP,
   WET_AREAS.groupId,
+  OPENING_MARKS.groupId,
   EQUIPMENT_AIR_GROUP,
   EMERGENCY_SOURCE_PORTS.groupId,
   HUNG_PANELS_GROUP,
@@ -231,6 +236,7 @@ export const SHOWCASE_STUDY_GROUPS = [
   GATE_COMPARE_GROUP,
   RUN_PARTS_GROUP,
   "group-g057-hall",
+  NOZZLE_SIZE_GROUP,
 ] as const;
 export const EXCLUDE_SHOWCASE_STUDIES = scheduleExclusions("group_id", SHOWCASE_STUDY_GROUPS);
 const studyGroups = new Set<string>(SHOWCASE_STUDY_GROUPS);

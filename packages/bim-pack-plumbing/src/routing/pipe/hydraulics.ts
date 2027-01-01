@@ -1,5 +1,5 @@
 import { pipeRootElevationMm, pipeStationMm } from "./pressure-path";
-import { fittingFamily, slopeMeets, connectionTypeOf, connectorRoleOf, livePartType, paramValue, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isHydronicReturnKind, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
+import { isDoubleBranch, fittingFamily, slopeMeets, connectionTypeOf, connectorRoleOf, livePartType, paramValue, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isHydronicReturnKind, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
 import type { BimElement, ElementId, ModelState, PartInstance, MepSystem, RunFitting, RunSegment, RunSize } from "@permitzip/bim-kernel";
 import { ipcTables } from "@permitzip/bim-calc";
 import { fixtureLoad } from "../../load-points/fixture-load";
@@ -316,6 +316,8 @@ export interface WaterReport extends ReportBase {
   readonly pass: boolean | null;
   /** Why this report can't pass the system, in words. A failure still stands: each of these could only make it worse. */
   readonly unverified?: readonly string[];
+  /** Why the velocities, or the pipe and fitting friction, may be higher than shown, in words: neither can pass a limit then. */
+  readonly tooLow?: { readonly velocity: readonly string[]; readonly friction: readonly string[] };
   /** The system's other unconnected runs that serve something, when it was asked for as a whole; the report itself is the governing run. */
   readonly otherRuns?: readonly WaterRunSummary[];
   readonly totalFixtureUnits: number;
@@ -521,7 +523,10 @@ function wholeWaterReport(elements: Elements, system: MepSystem, options: PipeHy
   if (serving.length === 1) return governing;
   const unsolved = serving.flatMap(({ report }) => (report.kind === "not_calculated" ? [report.reason] : []));
   const reasons = [...new Set(water.flatMap((w) => w.unverified ?? []).concat(unsolved))];
-  if (serving.some((run) => run.report.kind === "water" && !run.sourced)) reasons.push(`${system.name} is drawn in ${serving.length} unconnected runs, and not every one starts at a water source; connect them, or give each its meter or heater`);
+  // A run nothing drawn feeds may be fed through another, which would then carry its flow too.
+  const unfed = serving.some((run) => run.report.kind === "water" && !run.sourced) ? [`${system.name} is drawn in ${serving.length} unconnected runs, and not every one starts at a water source; connect them, or give each its meter or heater`] : [];
+  reasons.push(...unfed);
+  const tooLow = tooLowOf(water.flatMap((w) => w.tooLow?.velocity ?? []).concat(unsolved, unfed), water.flatMap((w) => w.tooLow?.friction ?? []));
   const warned = new Set<string>();
   const warnings = [...water.flatMap((w) => w.warnings), ...reasons.map((message): PipeWarning => ({ elementId: null, message }))].filter((w) => {
     const key = `${w.elementId}|${w.message}`;
@@ -532,11 +537,19 @@ function wholeWaterReport(elements: Elements, system: MepSystem, options: PipeHy
     warnings,
     pass: governing.pass === true && reasons.length > 0 ? null : governing.pass,
     ...(reasons.length > 0 ? { unverified: reasons } : {}),
+    ...(tooLow ? { tooLow } : {}),
     otherRuns: others.map((w): WaterRunSummary => {
       const top = [...w.segments].sort((a, c) => c.velocityFps - a.velocityFps)[0];
       return { rootLabel: w.rootLabel, memberIds: w.memberIds, critical: w.critical, pass: w.pass, fastest: top ? { elementId: top.elementId, label: top.label, gpm: top.gpm, velocityFps: top.velocityFps } : null };
     }),
   };
+}
+
+/** `WaterReport.tooLow`: a flow that is too low makes the friction too low as well. Undefined when nothing is. */
+function tooLowOf(flow: readonly string[], friction: readonly string[]): WaterReport["tooLow"] {
+  const velocity = [...new Set(flow)];
+  const all = [...new Set([...friction, ...velocity])];
+  return all.length > 0 ? { velocity, friction: all } : undefined;
 }
 
 /** Read a component's report and its per-node quantities without a second fixture lookup. */
@@ -1311,6 +1324,8 @@ function pressureWalk(
   const gasSegs: Array<Omit<GasSegmentResult, "designDropInWc" | "ok">> = [];
   const fits: FittingLossResult[] = [];
   const missingLoss: string[] = [];
+  /** Those of `missingLoss` that belong in the pipe and fitting friction, not in a meter's or backflow preventer's drop. */
+  const missingFriction: string[] = [];
   const deviceLosses: DeviceLossResult[] = [];
   const endDeviceLoss = new Map<string, number>();
   const ends: FixtureEnd[] = [];
@@ -1474,6 +1489,7 @@ function pressureWalk(
             } else if (rf.family.loss === "coefficient_required") {
               const message = rf.family.name + " loss is omitted. Supply a verified coefficient for the selected setting before relying on the pressure check.";
               if (!missingLoss.includes(message)) missingLoss.push(message);
+              missingFriction.push(message);
               warnings.push({ elementId: hosted.id, message });
             }
             remaining = Math.max(0, remaining - e.q);
@@ -1538,13 +1554,21 @@ function pressureWalk(
       const flow = flowOf(effectiveLoad(n), ceilingOf(n));
       const paths: Array<FittingLossResult["paths"][number]> = [];
       if (f.host) {
-        const port = f.ports[0];
-        const v = port ? coefficient(ctx, system, rf, f, "branch", port.size) : null;
-        if (v && port) {
-          const fl = fittingLoss(ctx, v.c, port.size, flow, zoneIn0);
+        const double = isDoubleBranch(f);
+        for (const port of double ? f.ports : f.ports.slice(0, 1)) {
+          const v = coefficient(ctx, system, rf, f, "branch", port.size);
+          if (!v) continue;
+          // Each side of a double fitting carries only its own branch, through its own opening.
+          const side = double ? kids.find((k) => idOf(k) === port.link?.elementId) : undefined;
+          if (double && !side) continue;
+          const fl = fittingLoss(ctx, v.c, port.size, side ? flowOf(exitLoad(side, n), ceilingOf(side)) : flow, zoneIn0);
           paths.push({ role: "branch", k: r(v.c, 4), equivalentLengthFt: r(fl.equivalentLengthFt, 2), loss: r(fl.loss, 5), source: v.sourceLabel, verify: v.verify });
-          p -= fl.loss;
-          len += fl.equivalentLengthFt;
+          if (side) {
+            childStart.set(side, start - fl.loss);
+            childLength.set(side, len0 + fl.equivalentLengthFt);
+          }
+          p = Math.min(p, start - fl.loss);
+          len = Math.max(len, len0 + fl.equivalentLengthFt);
         }
         const main = mainPaths.get(f.id);
         if (main) paths.push({ role: "main", k: r(main.k, 4), equivalentLengthFt: r(main.le, 2), loss: r(main.loss, 5), source: main.source, verify: main.verify });
@@ -1566,6 +1590,7 @@ function pressureWalk(
           } else if (rf.family.loss === "coefficient_required") {
             const message = rf.family.name + " loss is omitted. Supply a verified bend coefficient before relying on the pressure check.";
             if (!missingLoss.includes(message)) missingLoss.push(message);
+            missingFriction.push(message);
             warnings.push({ elementId: f.id, message });
           }
         }
@@ -1672,13 +1697,17 @@ function pressureWalk(
 
   // Missing fixture loads affect supply pressure. Return loops have their own flow and pump checks.
   const unverified = isDhwr ? missingLoss : [...missingLoss, ...new Set(unknownLoads)];
+  // Loads that are missing or past the curve leave the flow itself too low, and with it every velocity and friction loss.
+  const flowTooLow = isDhwr ? [] : [...unknownLoads];
   // The root carries the most, so it is past the curve's end when any pipe is. Fixtures that can't draw the held flow even all at once cap it: that flow is known.
   const peakUnits = effectiveLoad(walk.root);
   if (capFlows && maxUnits !== null && peakUnits > maxUnits + 1e-9 && peak >= ctx.toFlow(peakUnits) - 1e-9) {
     const message = `${system.name} carries ${r(peakUnits, 2)} WSFU, past the last point (${r(maxUnits, 2)} WSFU) of ${usedCurveId === "firm" ? "its own demand table" : effectiveCurveLabel}. The flow is held at ${r(peak, 1)} gpm there, so the real flow, pressure loss and velocity can be higher. Use a demand curve or table that covers the load`;
     warnings.push({ elementId: null, message });
     unverified.push(message);
+    flowTooLow.push(message);
   }
+  const tooLow = tooLowOf(flowTooLow, missingFriction);
   let dhwrSummary: DhwrLoopSummary | undefined;
   if (isDhwr && dhwrDesign) {
     const segFrictionPsi = segs.reduce((sum, s) => sum + s.frictionPsi, 0);
@@ -1766,6 +1795,7 @@ function pressureWalk(
     minFixturePsi: minPsi,
     pass: unverified.length > 0 && pressurePass ? null : pressurePass,
     ...(unverified.length > 0 ? { unverified } : {}),
+    ...(tooLow ? { tooLow } : {}),
     totalFixtureUnits: r(effectiveLoad(walk.root), 2),
     peakGpm: r(peak, 3),
     ...(flowTestResult ? { flowTest: flowTestResult } : {}),

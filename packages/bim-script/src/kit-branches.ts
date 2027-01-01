@@ -1,10 +1,12 @@
+import { reconciliationModelId, reconciliationScriptRef, reconciliationCall, type ReconciliationCall, type ReconciliationRequest } from "./reconciliation";
 import type { ScriptContext } from "./context";
 import { z } from "zod";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import type { ScriptBranchMergeIntoResolution, ScriptBranchRebaseResolution } from "./output";
 import {
-  isReadonlyArray,
+  isReadonlyArray, asElementId, reconciliationCandidates, type BimElement,
   branchApprovalsOf,
+  isBranchApprovals,
   COORDINATION_ASSIGNMENT_ROLES,
   COORDINATION_ASSIGNMENT_STATUSES,
   COORDINATION_PERMISSION_MODES,
@@ -16,6 +18,7 @@ import {
   isScopeEmpty,
   MAX_COORDINATION_SOURCES,
   normalizeCoordinationScope,
+  type BranchRevisionStatus,
   type CompareToBaseOption,
   type CoordinationAssignmentRole,
   type CoordinationAssignmentStatus,
@@ -72,9 +75,35 @@ export { ScriptBuildError };
 const accessGrant = z.enum(["none", "view", "edit"]);
 export const modelAccessScriptRef = { key: "host.model-access", version: "1" } as const;
 export const modelAccessIdSchema = z.string().regex(/^[a-z0-9-]{1,120}$/);
+const forkRevision = z.int().nonnegative();
+const forkRecipient = {
+  recipientId: modelAccessIdSchema,
+  grantId: modelAccessIdSchema,
+  revision: forkRevision,
+};
 /** Values for host.model-access. Ownership and current membership are checked by the host. */
 export const modelAccessRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("status") }),
+  z.strictObject({ action: z.literal("inbox") }),
+  z.strictObject({ action: z.literal("outgoing") }),
+  z.strictObject({
+    action: z.literal("invite"),
+    email: z.string().trim().toLowerCase().max(254).pipe(z.email()),
+    role: z.enum(["view", "edit"]),
+  }),
+  z.strictObject({ action: z.literal("cancelInvite"), invitationId: z.uuid() }),
+  z.strictObject({ action: z.literal("answerInvite"), invitationId: z.uuid(), answer: z.enum(["accept", "decline"]) }),
+  z.strictObject({ action: z.literal("forkStatus") }),
+  z.strictObject({ action: z.literal("allowFork"), ...forkRecipient }),
+  z.strictObject({ action: z.literal("stopFork"), ...forkRecipient, permissionId: z.uuid() }),
+  z.strictObject({
+    action: z.literal("fork"),
+    name: z.string().trim().min(1).max(120),
+    requestId: z.uuid(),
+    revision: forkRevision,
+    // The host requires the exact permission for a recipient. Only the owner can omit it.
+    permissionId: z.uuid().optional(),
+  }),
   z.strictObject({
     action: z.literal("create"),
     requestId: z.uuid(),
@@ -125,7 +154,9 @@ export interface BranchApprovalsSpec {
    * `"each_step"` (default) asks a person to approve branch work. An owner
    * choosing `"none"` allows authorized editors' agents to work unattended
    * on all verified development branches, including deletes, merges into
-   * the active development branch and rebases. Closure always asks.
+   * the active development branch and rebases. "none_including_merges" also
+   * permits authorized proposals and approvals into Main from the active
+   * development branch, subject to all merge protections. Closure always asks.
    */
   readonly approvals: BranchApprovals;
 }
@@ -527,7 +558,30 @@ function validateMergeIntoResolutions(raw: BranchMergeIntoSpec["resolutions"]) {
 }
 
 export const branches = {
-  /** Prepare the arguments for a separate hosted bim_run_script call. No account data enters the sandbox. */
+  /** List accessible sources with personal review markers or accepted matches on destination Main. */
+  reconciliationUpdates(_ctx: ScriptContext, modelId: string): ReconciliationCall {
+    if (!reconciliationModelId.safeParse(modelId).success) throw new ScriptBuildError("Choose a native destination model.");
+    return { model_id: modelId, script: { ...reconciliationScriptRef }, values: { updates: true } };
+  },
+  /** Prepare a hosted comparison, personal review marker or branch preview. Filters affect report rows only. The sandbox never opens another model. */
+  reconcileModel(_ctx: ScriptContext, modelId: string, request: ReconciliationRequest): ReconciliationCall {
+    return reconciliationCall(modelId, request);
+  },
+
+  /** Read-only correspondence on already disclosed objects. No second-model grants in the runner. */
+  reconcile(ctx: ScriptContext, incoming: readonly { readonly id: string; readonly kind: string }[]) {
+    const slice = workingSlice(ctx, "branches.reconcile");
+    if (!slice || !Array.isArray(incoming) || incoming.length > 2000)
+      throw new ScriptBuildError("Compare at most 2000 source objects with a declared destination slice.");
+    const checked = z.array(z.looseObject({ id: z.string().min(1), kind: z.string().min(1) })).safeParse(incoming);
+    if (!checked.success) throw new ScriptBuildError("Give each source object an id and kind.");
+    return reconciliationCandidates(Object.values(slice.elements), checked.data.map(el => ({
+      ...el, id: asElementId(el.id), version: 0, authoredRev: {},
+    } as BimElement)));
+  },
+
+  /** Prepare the arguments for a separate hosted bim_run_script call. No account data enters the sandbox.
+   * Use forkStatus on your copy to read upstream revisions through the host. */
   modelAccess(_ctx: ScriptContext, request: ModelAccessRequest, modelId = "new"): ModelAccessCall {
     const result = modelAccessRequestSchema.safeParse(request);
     if (!result.success) {
@@ -538,7 +592,11 @@ export const branches = {
     if (values.action === "create" && modelId !== "new") {
       throw new ScriptBuildError('Use model id "new" to create a model.');
     }
-    if (!modelAccessIdSchema.safeParse(modelId).success || (values.action === "share" && modelId === "new")) {
+    const inbox = values.action === "inbox" || values.action === "answerInvite";
+    if (inbox && modelId !== "new") {
+      throw new ScriptBuildError('Use model id "new" for your invitation inbox and replies.');
+    }
+    if (!modelAccessIdSchema.safeParse(modelId).success || (modelId === "new" && !inbox && values.action !== "status" && values.action !== "create")) {
       throw new ScriptBuildError('Supply the Main model id from bim_model_summary({ model_id: "list" }).');
     }
     return { model_id: modelId, script: { ...modelAccessScriptRef }, values };
@@ -562,6 +620,13 @@ export const branches = {
   list(ctx: ScriptContext): readonly SliceBranchInfo[] {
     const known = workingSlice(ctx, "branches.list")?.branches;
     return known ? [...known] : [];
+  },
+
+  /** Distances from each branch's own fork pin. Null on a host without this read. */
+  status(ctx: ScriptContext): readonly BranchRevisionStatus[] | null {
+    const slice = workingSlice(ctx, "branches.status");
+    if (!slice?.reads.branchStatus) throw new ScriptBuildError("branches.status: declare reads.branchStatus as true or up to 16 branch ids.");
+    return slice.branchStatus ?? null;
   },
 
   /** Check the declared selection only. Never open another model from the sandbox. */
@@ -895,7 +960,8 @@ export const branches = {
    * Requests a merge proposal into the parent branch or Main. Once the parent branch has merged into its own parent
    * (Main), the proposal goes there, compared from where this branch started: the parent's work is already there.
    * The author or owner can refresh a stale open pull request.
-   * The person approves each apply; it never applies the merge.
+   * A proposal alone never applies the merge. Main's review rules or the
+   * "none_including_merges" option can permit unattended submission.
    * Read hosted preview findings in `proposal.check_results`. The checks saved on
    * `branches.current(ctx)?.proposal` may cover an older source revision.
    */
@@ -924,9 +990,9 @@ export const branches = {
    * Requests approving and executing a hosted branch merge into Main (or the branch's
    * parent branch, #850). Preview (`bim_run_script`) computes the live merge comparison,
    * checks, conflicts, and project approval/protection policy without mutating Main or
-   * any branch. Execution (`bim_apply_output`) ALWAYS requires explicit human approval
-   * (never bypassed by `branches.setApprovals({ approvals: "none" })` or `--approve auto`)
-   * and goes through the host's authorized merge handler, verifying actor identity,
+   * any branch. With "none_including_merges", hosted agents can request an
+   * unattended merge from the current verified open development branch into
+   * Main. Otherwise a person confirms execution. The host verifies actor identity,
    * merge permissions, policy blockers, clean conflict state, and non-stale pinned revisions.
    */
   approveMerge(ctx: ScriptContext, spec?: BranchApproveMergeSpec): void {
@@ -1047,28 +1113,25 @@ export const branches = {
   },
 
   /**
-   * The branch approval rule in force (#1402), read on Main: `"none"` lets
-   * agent edits on branches land without a per-step approval, `"each_step"` (default)
-   * asks a person for each. Main always asks. On a branch this reads the
-   * value Main had when the branch started; previews say the rule in force.
+   * Read Main to see the current branch approval rule. A branch holds an
+   * older snapshot. Check hosted previews for the rule in force.
    */
   approvals(ctx: ScriptContext): BranchApprovals {
     return onWorkingIfAny(ctx, (model) => branchApprovalsOf(model.settings)) ?? branchApprovalsOf(undefined);
   },
 
   /**
-   * Main's owner only (a model manager): turn per-step approval on branches
-   * on (default `"each_step"`) or off (`"none"`) for all eligible development branches. Run it
-   * on Main; a person approves it, it lands as one revision in Main's
-   * history, and anyone else is refused by the model server. No-op when the
-   * rule is already `approvals`. Sign-offs and locks, library writes, file
-   * exports, proposing a merge and closing a branch ask every time
-   * whatever the rule.
+   * The model owner sets this rule on Main with human confirmation. The
+   * default "each_step" asks every time. "none" permits unattended branch
+   * work. "none_including_merges" additionally allows explicit proposals
+   * and approvals into Main from verified open development branches.
+   * Merge permissions, required reviews and revision checks still apply.
+   * No change when the rule is already `approvals`.
    */
   setApprovals(ctx: ScriptContext, spec: BranchApprovalsSpec): void {
     const approvals = spec?.approvals;
-    if (approvals !== "each_step" && approvals !== "none") {
-      throw new ScriptBuildError('branches.setApprovals: approvals must be "each_step" (ask at each step) or "none" (no per-step approval on branches).');
+    if (!isBranchApprovals(approvals)) {
+      throw new ScriptBuildError('branches.setApprovals: approvals must be "each_step", "none" or "none_including_merges".');
     }
     if (workingSlice(ctx, "branches.setApprovals")?.branch) {
       throw new ScriptBuildError('branches.setApprovals: the rule is set on Main. Run this script with branch: "main".');

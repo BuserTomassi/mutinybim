@@ -240,9 +240,11 @@ viewsHideUnplacedMarks = views:hide_unplaced_marks
 viewsInstallStatusFilter = views:install_status_filter
 viewsLinkedHiddenElements = views:linked_hidden_elements
 viewsMarkerLevel = views:marker_level
+viewsOpeningMarks = views:opening_marks
 viewsPartMarkFilter = views:part_mark_filter
 viewsRangeAndBrowser = views:range_and_browser
 viewsReferenceLabels = views:reference_labels
+viewsRoomLabelFormat = views:room_label_format
 viewsRunLabelMoves = views:run_label_moves
 viewsSiteImagery = views:site_imagery
 viewsSurfaceColors = views:surface_colors
@@ -483,12 +485,14 @@ views:hide_unplaced_marks
 views:install_status_filter
 views:linked_hidden_elements
 views:marker_level
+views:opening_marks
 views:part_mark_filter
 views:placements
 views:profile
 views:profile-band-elevation
 views:range_and_browser
 views:reference_labels
+views:room_label_format
 views:run_label_moves
 views:site_imagery
 views:surface_colors
@@ -728,12 +732,14 @@ views:hide_unplaced_marks
 views:install_status_filter
 views:linked_hidden_elements
 views:marker_level
+views:opening_marks
 views:part_mark_filter
 views:placements
 views:profile
 views:profile-band-elevation
 views:range_and_browser
 views:reference_labels
+views:room_label_format
 views:run_label_moves
 views:site_imagery
 views:surface_colors

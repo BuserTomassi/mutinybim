@@ -70,7 +70,7 @@ Water, drainage, vent and fuel gas networks; fixture units; plumbing and gas siz
 | Add-on library rows | 5 |
 | Agent tools | 3 |
 | Block tables | 1 |
-| Built-in part types | 137 |
+| Built-in part types | 138 |
 | Calculation sheets | 12 |
 | Calculations | 18 |
 | Catalog record types | 2 |
@@ -86,11 +86,11 @@ Water, drainage, vent and fuel gas networks; fixture units; plumbing and gas siz
 | Drawn-source checks | 1 |
 | Field providers | 2 |
 | Field resolvers | 4 |
-| Fitting families | 67 |
+| Fitting families | 69 |
 | Form schedules | 3 |
 | Gravity outfalls | 2 |
 | Linked model categories in plans | 2 |
-| Lint rules | 45 |
+| Lint rules | 46 |
 | Load sections | 3 |
 | Materials | 18 |
 | Measure rules | 2 |
@@ -188,7 +188,7 @@ Fire protection and its two disciplines, fire alarm and fire suppression, each w
 | --- | --- |
 | Built-in part types | 3 |
 | Disciplines | 3 |
-| Form schedules | 1 |
+| Form schedules | 3 |
 | Linked model categories in plans | 1 |
 | Pack reads | 4 |
 | Service inline codes | 2 |
@@ -216,7 +216,7 @@ Grids, walls, doors, windows, openings, floors, ceilings, roofs, columns and sta
 | IFC import rules | 3 |
 | IFC relationships | 3 |
 | Linked model categories in plans | 5 |
-| Lint rules | 30 |
+| Lint rules | 31 |
 | Material layer sets | 9 |
 | Materials | 43 |
 | Measure rules | 2 |
@@ -241,11 +241,11 @@ Steel and precast concrete beams, columns and pad footings, wide-flange and prec
 | What it contributes | Items |
 | --- | --- |
 | Add-on library rows | 21 |
-| Block dependencies | 28 |
+| Block dependencies | 29 |
 | Bodies by class | 26 |
 | Built-in graphic styles | 7 |
 | Built-in part types | 83 |
-| Calculation sheets | 47 |
+| Calculation sheets | 48 |
 | Calculations | 65 |
 | Catalog record types | 1 |
 | Commands | 6 |
@@ -292,8 +292,8 @@ Storm catchments, inlets, manholes, outfalls and alignments; rational-method run
 | Add-on library rows | 11 |
 | Block dependencies | 1 |
 | Built-in part types | 17 |
-| Calculation sheets | 14 |
-| Calculations | 19 |
+| Calculation sheets | 23 |
+| Calculations | 28 |
 | Commands | 15 |
 | Element classes | 57 |
 | Element kinds | 10 |

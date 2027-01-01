@@ -61,9 +61,12 @@ import {
   VIEW_EQUIPMENT_BELOW_FEATURE,
   VIEW_REFERENCE_LABELS_FEATURE,
   VIEW_PART_MARK_FILTER_FEATURE,
+  ROOM_LABEL_FORMATS,
+  VIEW_ROOM_LABEL_FORMAT_FEATURE,
   VIEW_TYPE_MARK_FALLBACK_FEATURE,
   VIEW_HIDE_UNPLACED_MARKS_FEATURE,
   VIEW_RUN_LABEL_MOVES_FEATURE,
+  VIEW_OPENING_MARKS_FEATURE,
   VIEW_GRID_HEADS_FEATURE,
   VIEW_MARKER_LEVEL_FEATURE,
   VIEW_HIDDEN_ELEMENTS_FEATURE,
@@ -506,6 +509,7 @@ const viewPropsPatchObject = z
     /** null: mark every part again. */
     partMarkFilter: partMarkFilterSchema.nullable(),
     typeMarkFallback: z.boolean(),
+    roomLabelFormat: z.enum(ROOM_LABEL_FORMATS),
     hideUnplacedMarks: z.boolean(),
     /** Grid head jogging and hand-placed heads; `null` returns to automatic jogging. Offsets are paper mm from the grid line. */
     gridHeads: gridHeadsSchema.nullable(),
@@ -527,6 +531,10 @@ const viewPropsPatchObject = z
     runLabelMoves: z
       .record(id, z.object({ code: z.record(z.string().regex(/^(all|0|[1-9]\d{0,3})$/, 'a code\'s place from the run\'s start ("0"), or "all"'), z.number().finite().min(-500).max(500)).optional(), size: z.object({ x: z.number().finite().min(-500).max(500), y: z.number().finite().min(-500).max(500) }).strict().optional() }).strict())
       .refine((o) => Object.keys(o).length <= 512, "Move the labels of at most 512 runs in a view."),
+    /** Plans: doors' and windows' own marks moved (paper mm) or hidden in this view, by opening id. Replaces the whole setting; {} puts them all back. */
+    openingMarks: z
+      .record(id, z.object({ hidden: z.literal(true).optional(), move: z.object({ x: z.number().finite().min(-500).max(500), y: z.number().finite().min(-500).max(500) }).strict().optional() }).strict())
+      .refine((o) => Object.keys(o).length <= 2000, "Move or hide the marks of at most 2,000 doors and windows in a view."),
     showReferenceDisciplines: z.array(z.string().min(1).max(64)).max(20),
     /** null: back to the disciplines named in `showReferenceDisciplines`. */
     referenceLabels: referenceLabelsSchema.nullable(),
@@ -630,11 +638,13 @@ function checkGridHeadsPatch(gridHeads: unknown, viewId: string): void {
 const CUT_FILL_UNREAD = "Cut fills by material can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
 const PART_MARK_FILTER_UNREAD = "A part mark filter can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
+const ROOM_LABEL_FORMAT_UNREAD = "A room label format can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const TYPE_MARK_FALLBACK_UNREAD = "Turning off the type mark fallback can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const HIDE_UNPLACED_MARKS_UNREAD = "Hiding unplaced section and elevation marks can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const RUN_LABEL_MOVES_UNREAD = "A moved run label can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const EQUIPMENT_BELOW_UNREAD = "Showing equipment below the bottom of a plan can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const REFERENCE_LABELS_UNREAD = "Which disciplines' labels a plan prints can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
+const OPENING_MARKS_UNREAD = "A door or window mark moved or hidden in one view can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 const EMBEDDED_BEYOND_UNREAD = "Embedded parts past the cut can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
 const SURFACE_COLORS_UNREAD = "Color or gray surfaces can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
@@ -765,10 +775,12 @@ export function documentRestoreRefusal(restored: BimElement, current: BimElement
   if (restored.props?.cutFill !== undefined && restored.props.cutFill !== existing?.cutFill && !peersReadStoredFeature(VIEW_CUT_FILL_FEATURE)) return CUT_FILL_UNREAD;
   if (restored.props?.partMarkFilter !== undefined && canonicalJson(restored.props.partMarkFilter) !== canonicalJson(existing?.partMarkFilter ?? null) && !peersReadStoredFeature(VIEW_PART_MARK_FILTER_FEATURE)) return PART_MARK_FILTER_UNREAD;
   if (restored.props?.typeMarkFallback !== undefined && restored.props.typeMarkFallback !== existing?.typeMarkFallback && !peersReadStoredFeature(VIEW_TYPE_MARK_FALLBACK_FEATURE)) return TYPE_MARK_FALLBACK_UNREAD;
+  if (restored.props?.roomLabelFormat !== undefined && restored.props.roomLabelFormat !== existing?.roomLabelFormat && !peersReadStoredFeature(VIEW_ROOM_LABEL_FORMAT_FEATURE)) return ROOM_LABEL_FORMAT_UNREAD;
   if (restored.props?.hideUnplacedMarks !== undefined && restored.props.hideUnplacedMarks !== existing?.hideUnplacedMarks && !peersReadStoredFeature(VIEW_HIDE_UNPLACED_MARKS_FEATURE)) return HIDE_UNPLACED_MARKS_UNREAD;
   if (restored.props?.runLabelMoves !== undefined && !peersReadStoredFeature(VIEW_RUN_LABEL_MOVES_FEATURE) && canonicalJson(existing?.runLabelMoves ?? null) !== canonicalJson(restored.props.runLabelMoves)) return RUN_LABEL_MOVES_UNREAD;
   if (restored.props?.equipmentBelowBottom !== undefined && restored.props.equipmentBelowBottom !== existing?.equipmentBelowBottom && !peersReadStoredFeature(VIEW_EQUIPMENT_BELOW_FEATURE)) return EQUIPMENT_BELOW_UNREAD;
   if (restored.props?.referenceLabels !== undefined && canonicalJson(restored.props.referenceLabels) !== canonicalJson(existing?.referenceLabels ?? null) && !peersReadStoredFeature(VIEW_REFERENCE_LABELS_FEATURE)) return REFERENCE_LABELS_UNREAD;
+  if (restored.props?.openingMarks !== undefined && !peersReadStoredFeature(VIEW_OPENING_MARKS_FEATURE) && canonicalJson(existing?.openingMarks ?? null) !== canonicalJson(restored.props.openingMarks)) return OPENING_MARKS_UNREAD;
   if (restored.props?.embeddedBeyond !== undefined && restored.props.embeddedBeyond !== existing?.embeddedBeyond && !peersReadStoredFeature(VIEW_EMBEDDED_BEYOND_FEATURE)) return EMBEDDED_BEYOND_UNREAD;
   if (restored.props?.surfaceColors !== undefined && restored.props.surfaceColors !== existing?.surfaceColors && !peersReadStoredFeature(VIEW_SURFACE_COLORS_FEATURE)) return SURFACE_COLORS_UNREAD;
   if (restored.props?.graphicsProfile !== undefined && !peersReadStoredFeature(DRAFTING_GRAPHICS_PROFILE_FEATURE) && existing?.graphicsProfile !== restored.props.graphicsProfile) return GRAPHICS_PROFILE_UNREAD;
@@ -805,10 +817,12 @@ function checkViewGraphicsPatch(viewType: ViewElement["viewType"], patch: Readon
   if (patch?.cutFill !== undefined && !peerReads(VIEW_CUT_FILL_FEATURE)) fail(CUT_FILL_UNREAD, [viewId]);
   if (patch?.partMarkFilter != null && !peerReads(VIEW_PART_MARK_FILTER_FEATURE)) fail(PART_MARK_FILTER_UNREAD, [viewId]);
   if (patch?.typeMarkFallback !== undefined && !peerReads(VIEW_TYPE_MARK_FALLBACK_FEATURE)) fail(TYPE_MARK_FALLBACK_UNREAD, [viewId]);
+  if (patch?.roomLabelFormat !== undefined && !peerReads(VIEW_ROOM_LABEL_FORMAT_FEATURE)) fail(ROOM_LABEL_FORMAT_UNREAD, [viewId]);
   if (patch?.hideUnplacedMarks !== undefined && !peerReads(VIEW_HIDE_UNPLACED_MARKS_FEATURE)) fail(HIDE_UNPLACED_MARKS_UNREAD, [viewId]);
   if (patch?.runLabelMoves !== undefined && !peerReads(VIEW_RUN_LABEL_MOVES_FEATURE)) fail(RUN_LABEL_MOVES_UNREAD, [viewId]);
   if (patch?.equipmentBelowBottom !== undefined && !peerReads(VIEW_EQUIPMENT_BELOW_FEATURE)) fail(EQUIPMENT_BELOW_UNREAD, [viewId]);
   if (patch?.referenceLabels != null && !peerReads(VIEW_REFERENCE_LABELS_FEATURE)) fail(REFERENCE_LABELS_UNREAD, [viewId]);
+  if (patch?.openingMarks !== undefined && !peerReads(VIEW_OPENING_MARKS_FEATURE)) fail(OPENING_MARKS_UNREAD, [viewId]);
   if (patch?.embeddedBeyond !== undefined && !peerReads(VIEW_EMBEDDED_BEYOND_FEATURE)) fail(EMBEDDED_BEYOND_UNREAD, [viewId]);
   if (patch?.surfaceColors !== undefined && !peerReads(VIEW_SURFACE_COLORS_FEATURE)) fail(SURFACE_COLORS_UNREAD, [viewId]);
   for (const [key, value] of Object.entries(patch ?? {})) {
@@ -1618,7 +1632,7 @@ function replacedScheduleKinds(current: ViewProps | undefined, patch: z.infer<ty
 
 /** Patch fields replace; `discipline: null` clears the discipline (everything prints in ink). `diagramHints` merges into `diagram.hints`. */
 function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPropsPatch>): ViewProps {
-  const { level, markerLevelId, gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, graphicStyleSetId, graphicsProfile, categoryOverrides, cropPolygon, runLabelMoves, hiddenElementIds, halftoneElementIds, hatchedElementIds, installStatusFilter, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, partMarkFilter, referenceLabels, ...rest } = patch;
+  const { level, markerLevelId, gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, graphicStyleSetId, graphicsProfile, categoryOverrides, cropPolygon, runLabelMoves, openingMarks, hiddenElementIds, halftoneElementIds, hatchedElementIds, installStatusFilter, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, partMarkFilter, referenceLabels, ...rest } = patch;
   let merged: ViewProps = { ...current, ...rest };
   if (level !== undefined) {
     const { level: _old, ...without } = merged;
@@ -1710,6 +1724,10 @@ function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPr
   if (runLabelMoves !== undefined) {
     const { runLabelMoves: _oldMoves, ...withoutMoves } = merged;
     merged = Object.keys(runLabelMoves).length === 0 ? withoutMoves : { ...withoutMoves, runLabelMoves };
+  }
+  if (openingMarks !== undefined) {
+    const { openingMarks: _oldMarks, ...withoutMarks } = merged;
+    merged = Object.keys(openingMarks).length === 0 ? withoutMarks : { ...withoutMarks, openingMarks };
   }
   if (hiddenElementIds !== undefined) {
     const { hiddenElementIds: _oldHidden, ...withoutHidden } = merged;
@@ -2008,6 +2026,20 @@ function refuseRunLabelMoves(model: Pick<ModelState, "elements">, viewType: View
     if (!el) fail(`${id} isn't in this model, so it has no label to move.`, [viewId], "element_not_found");
     if (el.kind !== "run_segment") fail(`${id} isn't a straight run, so it prints no label of its own to move.`, [id], "wrong_kind");
     if (!move.size && Object.keys(move.code ?? {}).length === 0) fail(`Say how far to move ${id}'s label, or leave it out to put it back.`, [id]);
+  }
+}
+
+/** A mark moves or hides with the door or window it names, on a view that prints it. */
+function refuseOpeningMarks(model: Pick<ModelState, "elements">, viewType: ViewElement["viewType"], marks: ViewProps["openingMarks"], stored: ViewProps["openingMarks"], viewId: string): void {
+  if (!marks || Object.keys(marks).length === 0) return;
+  if (viewType !== "floor_plan" && viewType !== "ceiling_plan") fail("Only a floor or ceiling plan prints doors' and windows' own marks, so there is none to move or hide here.", [viewId], "wrong_kind");
+  for (const [id, mark] of Object.entries(marks)) {
+    const el = model.elements[id];
+    // One kept from a door deleted since does nothing, and must not stop the next mark from moving.
+    if (!el && stored?.[id]) continue;
+    if (!el) fail(`${id} isn't in this model, so it has no mark to move or hide.`, [viewId], "element_not_found");
+    if (el.kind !== "opening") fail(`${id} isn't a door, window or opening in a wall, so it prints no such mark. Hide or move its tag instead.`, [id], "wrong_kind");
+    if (!mark.hidden && !mark.move) fail(`Say how far to move ${id}'s mark, or hide it. Leave it out to put it back.`, [id]);
   }
 }
 
@@ -2909,6 +2941,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         checkGraphicStyleSetChange(model, undefined, props.graphicStyleSetId, command.viewId);
         refuseArcGridHeads(model, command.props);
         refuseRunLabelMoves(model, command.viewType, command.props?.runLabelMoves, undefined, command.viewId);
+        refuseOpeningMarks(model, command.viewType, command.props?.openingMarks, undefined, command.viewId);
         checkGraphicsProfileChange(undefined, props.graphicsProfile, command.viewType, command.viewId);
         if (props.viewTemplateId) checkProps(command.viewType, bakeResolvedTemplateProps(model.elements, { viewType: command.viewType, props }), command.viewId, unitSystemOf(model));
         uniqueViewName(docs(), command.name, null);
@@ -3015,6 +3048,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         checkGraphicStyleSetChange(model, view.props?.graphicStyleSetId, props.graphicStyleSetId, view.id);
         refuseArcGridHeads(model, command.props);
         refuseRunLabelMoves(model, view.viewType, command.props.runLabelMoves, view.props?.runLabelMoves, view.id);
+        refuseOpeningMarks(model, view.viewType, command.props.openingMarks, view.props?.openingMarks, view.id);
         checkGraphicsProfileChange(view.props?.graphicsProfile, props.graphicsProfile, view.viewType, view.id);
         if (props.viewTemplateId) checkProps(view.viewType, bakeResolvedTemplateProps(model.elements, { viewType: view.viewType, props }), view.id, unitSystemOf(model));
         // A view that stays locked keeps its picture. Its scale is free: its annotation is paper-sized at any scale.

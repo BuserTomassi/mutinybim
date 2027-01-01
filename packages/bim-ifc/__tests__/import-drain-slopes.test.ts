@@ -12,6 +12,7 @@ import {
   landImport, planIfcImport, slopeInPerFt, validateModel,
   type BimElement, type ImportSource, type ModelState, type RunFitting, type RunSegment,
 } from "@permitzip/bim-kernel";
+import * as renewedMarks from "../../bim-kernel/src/import/renewed-marks";
 import * as drainSlopes from "../../bim-kernel/src/import/drain-slopes";
 import * as flatDrains from "../../bim-kernel/src/import/flat-drains";
 import { bytesOfText, textOfBytes } from "../src/step-patch";
@@ -21,11 +22,12 @@ import { all, importInto } from "./record-fixtures";
 import { join, material, port, segment, start, type P3, type Piece } from "./revit-mep-fixtures";
 
 /** Outside radii, mm, by nominal size. */
-const R = { 1.5: 24.13, 2: 30.1625, 3: 44.45, 4: 57.15 } as const;
+const R = { 1.5: 24.13, 2: 30.1625, 3: 44.45, 4: 57.15, 6: 84.1375, 8: 109.5375 } as const;
 type Inch = keyof typeof R;
 /** Falls, mm per mm of plan. */
 const QUARTER = 1 / 48;
 const EIGHTH = 1 / 96;
+const SIXTEENTH = 1 / 192;
 /** Half a step of the grid a drawn run is stored on, and a little for arithmetic. */
 const HALF_STEP = 0.0005 + 1e-9;
 
@@ -298,6 +300,12 @@ describe("which least slope", () => {
     expect(forty(0.3 / 12, 2)).toMatchObject({ came: 40, marked: 0, asRead: true });
   });
 
+  it("is 1/16 from 8 in. up, and not under it", () => {
+    expect(forty(SIXTEENTH, 8)).toMatchObject({ came: 40, marked: 0 });
+    expect(forty(0.0624 / 12, 8)).toMatchObject({ came: 40, marked: 40, asRead: true });
+    expect(forty(SIXTEENTH, 6)).toMatchObject({ came: 40, marked: 40, asRead: true });
+  });
+
   it("is the project's own when it has one: 3 in. at 1/4", () => {
     const host = strictDrainSlopeHost(hostModel());
     expect(forty(QUARTER, 3, undefined, host)).toMatchObject({ came: 40, marked: 0 });
@@ -395,10 +403,14 @@ describe("writing it out again", () => {
   // file again clears it. The drains themselves are still what the file gives.
   it("stops on a bend imported before this without its drain, and names it", () => {
     const text = pairs();
+    // Landing left such a bend the mark it was planned with, too.
+    const unrenewed = jest.spyOn(renewedMarks, "withMarkRenewed").mockImplementation((_planned, next) => next);
     const earlier = jest.spyOn(drainSlopes, "settleDrainSlopes").mockReturnValue(0);
     const flat = jest.spyOn(flatDrains, "keepFlatDrains").mockReturnValue(null);
     const { model } = importInto(hostModel(), text);
     expect(runsOf(model).length).toBeLessThan(12);
+    unrenewed.mockRestore();
+    const renewed = importInto(hostModel(), text).model;
     expect(onto(model, text)).toBe(text);
     earlier.mockRestore();
     flat.mockRestore();
@@ -407,5 +419,16 @@ describe("writing it out again", () => {
     expect(why).toMatch(/IfcPipeFitting "Bend \d".*ports/);
     expect(why).not.toContain("IfcPipeSegment");
     expect(refusal(model, text, true)).toMatch(/IfcPipeFitting "Bend \d".*ports/);
+
+    // With its mark renewed, the bend shows that nobody edited it: the export still stops, and can keep the file's own.
+    expect(Object.keys(renewed.elements).sort()).toEqual(Object.keys(model.elements).sort());
+    const now = refusal(renewed, text);
+    expect(now).toContain("add --keep-original");
+    expect(now).toMatch(/IfcPipeFitting "Bend \d".*ports/);
+    expect(now).not.toContain("IfcPipeSegment");
+    const { bytes, report } = exportIfcOntoBase({ model: renewed, base: bytesOfText(text), keepOriginal: true });
+    expect(textOfBytes(bytes)).toBe(text);
+    expect(report.keptOriginal.length).toBeGreaterThan(0);
+    for (const kept of report.keptOriginal) expect(kept).toMatch(/^IfcPipeFitting "Bend \d" .*untouched here, but differs from the file in: ports/);
   });
 });

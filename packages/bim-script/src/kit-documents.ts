@@ -6,7 +6,8 @@ export type { ExportApproximation, ExportClassCoverage, ExportScope, ExportSkipp
 import { buildFallHazardSheet, type FallHazardSheetSpec, type FallHazardSheetsResult } from "./kit-fall-hazards";
 import { projectIntake } from "./kit-project-intake";
 import { projectTemplates } from "./kit-project-template";
-import { runClashCheck } from "./kit-checks";
+import { riskUnitsMeta, RISK_SOURCES } from "@permitzip/bim-lint";
+import { checks, runClashCheck, type RiskReport, type RiskReportSpec } from "./kit-checks";
 import { readDecisionReach, traceFindings, type CoordinationTraceOptions, type DecisionReachSpec } from "./finding-trace";
 import { asBuiltDifferencesRead, feedbackLogScheduleRead, type AsBuiltDifferencesResult, type AsBuiltDifferencesSpec, type FeedbackLogScheduleResult, type FeedbackLogScheduleSpec } from "./kit-as-built";
 import type { DecisionReach } from "@permitzip/bim-kernel/findings";
@@ -585,6 +586,7 @@ import {
   type SiteSummaryCarbonRead,
   type SiteSummaryControl,
   type SiteSummaryOptionsRead,
+  type SiteSummaryRiskRead,
   type SiteSummarySource,
   type SiteSummaryUnits,
   type SiteSummaryZoningRead,
@@ -598,6 +600,8 @@ export type {
   SiteSummaryControl,
   SiteSummaryOptionRow,
   SiteSummaryOptionsRead,
+  SiteSummaryRiskBucket,
+  SiteSummaryRiskRead,
   SiteSummarySource,
   SiteSummaryUnits,
 } from "@permitzip/bim-pack-development";
@@ -690,6 +694,7 @@ import {
 } from "./underlay-reads";
 import { billOfMaterialsSchedule, longLeadTimelineSchedule, runBillOfMaterialsSchedule } from "./kit-bill-of-materials";
 import { ffeScheduleView } from "./kit-ffe";
+import { placeOpeningMark as placeOpeningMarkImpl, resetOpeningTags as resetOpeningTagsImpl, type PlaceOpeningMarkSpec, type ResetOpeningTagsSpec } from "./kit-opening-marks";
 import { moveRunLabel as moveRunLabelImpl, resetRunLabel as resetRunLabelImpl, type MoveRunLabelSpec, type ResetRunLabelSpec } from "./kit-run-labels";
 import { spoolInstallSequenceRead, spoolSheets } from "./kit-spools";
 import { assetRegisterSchedule } from "./kit-asset-register";
@@ -2344,6 +2349,36 @@ export type SiteSummaryCarbonSpec =
 /** Side-by-side options input for `documents.siteSummarySheet`: either a `checks.compareOptions` report or its inputs (1 to 3 options beside baseline). */
 export type SiteSummaryOptionsSpec = DesignOptionComparison | CompareOptionsSpec;
 
+/** Optional design risk input for `documents.siteSummarySheet`: `true` (default `checks.riskReport`), `checks.riskReport` options, or a pre-computed `RiskReport`. Omitted or `false`: risk block is not included. */
+export type SiteSummaryRiskSpec = boolean | RiskReportSpec | RiskReport;
+
+/** A script can supply saved JSON, so verify the fields used to rank and label locations before any model read. */
+function isSummaryRiskRead(value: unknown): value is SiteSummaryRiskRead {
+  const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  const nonnegative = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const count = (v: unknown) => nonnegative(v) && Number.isSafeInteger(v);
+  if (!record(value) || (value.units !== "imperial" && value.units !== "metric")) return false;
+  const meta = riskUnitsMeta(value.units);
+  const { sources, unlocated, changes } = value;
+  const isRiskSource = (source: unknown): source is (typeof RISK_SOURCES)[number] =>
+    RISK_SOURCES.some(known => known === source);
+  if (!Array.isArray(sources)) return false;
+  const validSources = sources.filter(isRiskSource);
+  if (validSources.length !== sources.length || new Set(validSources).size !== validSources.length) return false;
+  const counts = (v: unknown) => record(v) && validSources.every(source => count(v[source]));
+  return value.areaUnit === meta.areaUnit && value.densityPer === meta.densityPer &&
+    (value.bucket === "room" || value.bucket === "level") &&
+    (value.orderBy === undefined || value.orderBy === "density" || value.orderBy === "count") &&
+    counts(value.totals) && record(unlocated) && count(unlocated.total) && counts(unlocated.counts) &&
+    [value.omittedBuckets, value.outside, value.repeated, value.notChecked].every(count) &&
+    (changes === undefined || (record(changes) && typeof changes.label === "string" && count(changes.located) && count(changes.unlocated))) &&
+    Array.isArray(value.buckets) && value.buckets.every((row: unknown) => record(row) &&
+      typeof row.key === "string" && typeof row.levelId === "string" && typeof row.levelName === "string" &&
+      [row.roomId, row.roomName, row.roomNumber].every(field => field === undefined || typeof field === "string") &&
+      count(row.total) && counts(row.counts) && (row.area === null || nonnegative(row.area)) &&
+      (row.density === null || (record(row.density) && nonnegative(row.density.total) && row.area !== null)));
+}
+
 /** `documents.siteSummarySheet`'s input. The pro forma and carbon assumptions are the script's own and are never stored. */
 export interface SiteSummarySheetSpec {
   /** The sheet's number, like "G-011". */
@@ -2363,6 +2398,8 @@ export interface SiteSummarySheetSpec {
   readonly carbon?: SiteSummaryCarbonSpec;
   /** Optional side-by-side design option comparison (1 to 3 options beside baseline). */
   readonly options?: SiteSummaryOptionsSpec;
+  /** Optional design risk block from `checks.riskReport` (`true`, `checks.riskReport` options, or a pre-computed `RiskReport`). Counts and densities side by side; no composite score. */
+  readonly risk?: SiteSummaryRiskSpec;
   /** Display unit system (`"imperial"` default, or `"metric"`). */
   readonly units?: SiteSummaryUnits;
   /** When true, refresh an existing sheet with this id or number in place without duplicating the sheet or leaving orphaned notes. Default false. */
@@ -2517,6 +2554,8 @@ export interface PlanViewSpec {
   readonly partMarkFilter?: ViewProps["partMarkFilter"];
   /** Plans: false leaves a part with a blank mark unmarked, instead of printing its type mark. Marks of its own and placed tags still print. Default true. */
   readonly typeMarkFallback?: boolean;
+  /** Plans: how rooms and spaces print their own name and number: "two_lines" (the default), "one_line" (`OFFICE 101`), "name_only" or "number_only". A blank one is left out. Placed tags keep their own format. */
+  readonly roomLabelFormat?: ViewProps["roomLabelFormat"];
   /**
    * Drafting categories to hide on this view only (tags, callouts, and the rest).
    * tags hides every tag: placed tags (documents.tag, documents.autoTag) and automatic labels and marks; to hide only the placed ones use explicit_tags. Enlarged-plan callouts stay until callouts is listed.
@@ -2656,6 +2695,8 @@ export interface ViewChanges {
   readonly partMarkFilter?: ViewProps["partMarkFilter"] | null;
   /** Plans: false leaves a part with a blank mark unmarked, instead of printing its type mark. Marks of its own and placed tags still print. Default true. */
   readonly typeMarkFallback?: boolean;
+  /** Plans: how rooms and spaces print their own name and number: "two_lines" (the default), "one_line" (`OFFICE 101`), "name_only" or "number_only". A blank one is left out. Placed tags keep their own format. */
+  readonly roomLabelFormat?: ViewProps["roomLabelFormat"];
   /**
    * Drafting categories to hide on this view only (tags, callouts, and the rest).
    * tags hides every tag: placed tags (documents.tag, documents.autoTag) and automatic labels and marks; to hide only the placed ones use explicit_tags. Enlarged-plan callouts stay until callouts is listed.
@@ -2698,7 +2739,7 @@ const VIEW_CHANGE_OPTIONS = knownOptionKeys<ViewChanges>({
   viewTemplate: true, discipline: true, scale: true, cutHeight: true, viewTop: true, viewTopRef: true, browserGroup: true, sortOrder: true,
   viewBottom: true, viewDepth: true, showFloorUnderlay: true, equipmentBelowBottom: true, cutFill: true, embeddedBeyond: true, siteImagery: true, detailLevel: true, visualStyle: true, surfaceColors: true, showLineCodes: true,
   offsetStackedRuns: true, stackedRunSpacingMm: true, stackedRunCallout: true, showReferenceDisciplines: true, referenceLabels: true, hideUnplacedMarks: true, showInDisciplines: true, symbolScale: true, hide: true,
-  hideElements: true, halftoneElements: true, hatchedElements: true, installStatusFilter: true, showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, hideDrafting: true, categoryOverrides: true, cropPolygon: true,
+  hideElements: true, halftoneElements: true, hatchedElements: true, installStatusFilter: true, showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, roomLabelFormat: true, hideDrafting: true, categoryOverrides: true, cropPolygon: true,
   diagramHints: true, locked: true, references: true,
 });
 
@@ -3100,6 +3141,8 @@ export interface ViewTemplateSpec {
   readonly partMarkFilter?: ViewProps["partMarkFilter"] | null;
   /** Plans: false leaves a part with a blank mark unmarked, instead of printing its type mark. Marks of its own and placed tags still print. Default true. */
   readonly typeMarkFallback?: boolean;
+  /** Plans: how rooms and spaces print their own name and number: "two_lines" (the default), "one_line" (`OFFICE 101`), "name_only" or "number_only". A blank one is left out. Placed tags keep their own format. */
+  readonly roomLabelFormat?: ViewProps["roomLabelFormat"];
   /** Drafting categories this template hides. tags hides every tag, placed ones included (explicit_tags hides only the placed ones); callouts stay until callouts is listed. Granular toggles (`run_labels`, `run_insulation`, `part_marks`, `space_labels`, `explicit_tags`) apply too. Applied when category_overrides is locked. */
   readonly hideDrafting?: readonly HideDrafting[];
   readonly categoryOverrides?: Readonly<Record<string, CategoryOverrideSpec>>;
@@ -3231,6 +3274,7 @@ function toTemplateProps(spec: Omit<ViewTemplateSpec, "id" | "name" | "descripti
     ...(spec.hideDeviceMarks !== undefined ? { hideDeviceMarks: spec.hideDeviceMarks } : {}),
     ...(spec.partMarkFilter !== undefined ? { partMarkFilter: spec.partMarkFilter } : {}),
     ...(spec.typeMarkFallback !== undefined ? { typeMarkFallback: spec.typeMarkFallback } : {}),
+    ...(spec.roomLabelFormat !== undefined ? { roomLabelFormat: spec.roomLabelFormat } : {}),
     ...(spec.hideDrafting !== undefined ? { hideDrafting: [...spec.hideDrafting] } : {}),
     ...(spec.categoryOverrides !== undefined ? { categoryOverrides: toCategoryOverrides(spec.categoryOverrides) } : {}),
   };
@@ -3249,7 +3293,7 @@ const PLAN_VIEW_KEYS = {
   level: true, name: true, discipline: true, scale: true, cutHeight: true, viewTop: true, viewTopRef: true, browserGroup: true, sortOrder: true,
   viewBottom: true, viewDepth: true, equipmentBelowBottom: true, detailLevel: true, visualStyle: true, surfaceColors: true, showLineCodes: true, offsetStackedRuns: true,
   stackedRunSpacingMm: true, stackedRunCallout: true, showReferenceDisciplines: true, referenceLabels: true, hideUnplacedMarks: true, symbolScale: true, hide: true, hideElements: true,
-  showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, hideDrafting: true, categoryOverrides: true, crop: true, cropPolygon: true, viewTemplate: true,
+  showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, roomLabelFormat: true, hideDrafting: true, categoryOverrides: true, crop: true, cropPolygon: true, viewTemplate: true,
   id: true,
 } as const;
 const PLAN_VIEW_OPTIONS = knownOptionKeys<PlanViewSpec>(PLAN_VIEW_KEYS);
@@ -3285,7 +3329,7 @@ const VIEW_TEMPLATE_OPTIONS = knownOptionKeys<ViewTemplateSpec>({
   viewTop: true, viewTopRef: true, viewBottom: true, viewDepth: true, showFloorUnderlay: true, equipmentBelowBottom: true, detailLevel: true, visualStyle: true,
   surfaceColors: true, showHiddenLines: true, hiddenLineCategories: true, cutPattern: true, cutFill: true, embeddedBeyond: true, lineWeights: true,
   showLineCodes: true, offsetStackedRuns: true, stackedRunSpacingMm: true, stackedRunCallout: true, showReferenceDisciplines: true, referenceLabels: true, hideUnplacedMarks: true,
-  symbolScale: true, hide: true, showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, hideDrafting: true, categoryOverrides: true, packProps: true,
+  symbolScale: true, hide: true, showClearanceOutlines: true, showClearanceLabels: true, hideDeviceMarks: true, partMarkFilter: true, typeMarkFallback: true, roomLabelFormat: true, hideDrafting: true, categoryOverrides: true, packProps: true,
   sourceLibraryId: true,
 });
 const SHEET_OPTIONS = knownOptionKeys<SheetSpec>({
@@ -3356,6 +3400,7 @@ function view(ctx: ScriptContext, viewType: CreateView["viewType"], spec: Ceilin
     ...(spec.hideDeviceMarks !== undefined ? { hideDeviceMarks: spec.hideDeviceMarks } : {}),
     ...(spec.partMarkFilter !== undefined ? { partMarkFilter: spec.partMarkFilter } : {}),
     ...(spec.typeMarkFallback !== undefined ? { typeMarkFallback: spec.typeMarkFallback } : {}),
+    ...(spec.roomLabelFormat !== undefined ? { roomLabelFormat: spec.roomLabelFormat } : {}),
     ...(spec.categoryOverrides ? { categoryOverrides: toCategoryOverrides(spec.categoryOverrides) } : {}),
     ...(cropPolygon ? { cropPolygon } : {}),
   };
@@ -3798,8 +3843,20 @@ const SITE_SUMMARY_SHEET_OPTIONS = knownOptionKeys<SiteSummarySheetSpec>({
   showAmounts: true,
   carbon: true,
   options: true,
+  risk: true,
   units: true,
   refresh: true,
+});
+const SITE_SUMMARY_RISK_OPTIONS = knownOptionKeys<RiskReportSpec>({
+  sources: true,
+  clashes: true,
+  bucket: true,
+  levels: true,
+  rooms: true,
+  units: true,
+  orderBy: true,
+  maxBuckets: true,
+  changes: true,
 });
 const CHANGE_SUMMARY_SHEET_OPTIONS = knownOptionKeys<ChangeSummarySheetSpec>({
   number: true,
@@ -5226,16 +5283,18 @@ export const documents = {
   },
 
   /**
-   * Print a one-page site summary: zoning fit, yield, cost, embodied carbon (A1 to A3) and optional side-by-side
-   * design options, each figure with its source and state. Zoning and yield come from the civil site statistics of the
-   * parcel; cost from `cost.proForma` when the script gives its own assumptions, with amounts withheld unless
-   * `showAmounts` is true; carbon from caller-supplied A1–A3 factors (never stored in the model) or `"Not estimated"`
-   * (never zero); options from `checks.compareOptions` (1 to 3 options beside baseline, no verdict or score). Set
+   * Print a one-page site summary: zoning fit, yield, cost, embodied carbon (A1 to A3), optional side-by-side
+   * design options and an optional design risk block, each figure with its source and state. Zoning and yield come
+   * from the civil site statistics of the parcel; cost from `cost.proForma` when the script gives its own assumptions,
+   * with amounts withheld unless `showAmounts` is true; carbon from caller-supplied A1–A3 factors (never stored in the
+   * model) or `"Not estimated"` (never zero); options from `checks.compareOptions` (1 to 3 options beside baseline,
+   * no verdict or score); risk from `checks.riskReport` (`true`, options, or a pre-computed `RiskReport`, showing
+   * counts by source, unlocated count, and highest-density rooms/levels side by side with no composite score). Set
    * `units: "metric"` for metric display and `refresh: true` to update an existing sheet in place. Needs `reads: { all: true }`.
    */
   siteSummarySheet(ctx: ScriptContext, spec: SiteSummarySheetSpec): SiteSummarySheet {
     if (Array.isArray(ctx) || !spec || typeof spec !== "object") {
-      throw new ScriptRunError('documents.siteSummarySheet(ctx, spec) takes your script\'s ctx, then { number, parcelId?, sources?, proForma?, showAmounts?, carbon?, options?, units?, refresh? }.');
+      throw new ScriptRunError('documents.siteSummarySheet(ctx, spec) takes your script\'s ctx, then { number, parcelId?, sources?, proForma?, showAmounts?, carbon?, options?, risk?, units?, refresh? }.');
     }
     assertKnownOptions(spec, SITE_SUMMARY_SHEET_OPTIONS, "documents.siteSummarySheet");
     const number = typeof spec.number === "string" ? spec.number.trim() : "";
@@ -5339,6 +5398,27 @@ export const documents = {
       }
     }
 
+    // Validate optional design risk spec up front before running reads.
+    let precomputedRisk: SiteSummaryRiskRead | null = null;
+    let riskEvalSpec: RiskReportSpec | null = null;
+    if (spec.risk !== undefined && spec.risk !== false) {
+      const rawRisk: unknown = spec.risk;
+      if (rawRisk === true) {
+        riskEvalSpec = { units: summaryUnits };
+      } else if (!rawRisk || typeof rawRisk !== "object" || Array.isArray(rawRisk)) {
+        throw new ScriptRunError("documents.siteSummarySheet: risk must be true, false, checks.riskReport options, or a checks.riskReport result.");
+      } else if ("buckets" in rawRisk || "totals" in rawRisk || "unlocated" in rawRisk) {
+        if (!isSummaryRiskRead(rawRisk)) {
+          throw new ScriptRunError("documents.siteSummarySheet: risk must be true, false, checks.riskReport options, or a checks.riskReport result.");
+        }
+        precomputedRisk = rawRisk;
+      } else {
+        assertKnownOptions(rawRisk, SITE_SUMMARY_RISK_OPTIONS, "documents.siteSummarySheet risk");
+        const opts = rawRisk as RiskReportSpec;
+        riskEvalSpec = { ...opts, units: opts.units ?? summaryUnits };
+      }
+    }
+
     const working = onCompleteWorking(
       ctx,
       "documents.siteSummarySheet",
@@ -5433,6 +5513,8 @@ export const documents = {
       }
     }
 
+    const riskRead: SiteSummaryRiskRead | null = riskEvalSpec ? checks.riskReport(ctx, { ...riskEvalSpec, orderBy: riskEvalSpec.orderBy ?? "density" }) : precomputedRisk;
+
     let summary: SiteSummary;
     try {
       summary = siteSummary({
@@ -5442,6 +5524,7 @@ export const documents = {
         proForma,
         carbon: working.carbonRead,
         options: optionsRead,
+        risk: riskRead,
         units: summaryUnits,
         ...(spec.showAmounts !== undefined ? { showAmounts: spec.showAmounts } : {}),
       });
@@ -6656,6 +6739,17 @@ export const documents = {
   resetRunLabel(ctx: ScriptContext, spec: ResetRunLabelSpec): readonly string[] {
     return resetRunLabelImpl(ctx, spec);
   },
+  /**
+   * Moves the mark a plan prints on a door or window by itself, staggers several, or leaves them off, in that view only.
+   * Distances are on paper. The door, its stored mark and other views don't change. Call it again to replace the move.
+   */
+  placeOpeningMark(ctx: ScriptContext, spec: PlaceOpeningMarkSpec): void {
+    placeOpeningMarkImpl(ctx, spec);
+  },
+  /** Prints moved or hidden door and window marks as the plan does by itself: those named, or every one in the view. Returns the openings. */
+  resetOpeningTags(ctx: ScriptContext, spec: ResetOpeningTagsSpec): readonly string[] {
+    return resetOpeningTagsImpl(ctx, spec);
+  },
   /** Sets a view's crop box, fits it to what the view draws (`fit: true`), or sets a custom polygonal crop region (and optionally crop on/off, far clip depth, level datum extensions, or section head/tail/split). */
   setCrop(ctx: ScriptContext, viewRef: string, spec: CropBoxSpec): void {
     assertKnownOptions(spec, CROP_OPTIONS, "documents.setCrop");
@@ -6778,6 +6872,7 @@ export const documents = {
         ...(changes.hideDeviceMarks !== undefined ? { hideDeviceMarks: changes.hideDeviceMarks } : {}),
         ...(changes.partMarkFilter !== undefined ? { partMarkFilter: changes.partMarkFilter } : {}),
         ...(changes.typeMarkFallback !== undefined ? { typeMarkFallback: changes.typeMarkFallback } : {}),
+        ...(changes.roomLabelFormat !== undefined ? { roomLabelFormat: changes.roomLabelFormat } : {}),
         ...(changes.hideDrafting !== undefined ? { hideDrafting: [...changes.hideDrafting] } : {}),
         ...(categoryPatch !== undefined ? { categoryOverrides: categoryPatch.categoryOverrides } : {}),
         ...(cropPolygon !== undefined ? { cropPolygon } : {}),

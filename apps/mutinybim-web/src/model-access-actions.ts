@@ -2,20 +2,30 @@
 import { parseBranchModelId } from "@permitzip/bim-kernel";
 import type { ModelAccessRequest } from "@permitzip/bim-script";
 import type { ShareRole, UserRow, WebStore } from "./db";
+import { normalizeInviteEmail } from "./model-invitations";
+import { EMAIL_SHAPE } from "./mailer";
 import { isLinkedAlias } from "./linked-alias";
 import type { ModelCreator } from "./model-creation";
 import { roleOf } from "./organization-permissions";
-import type { Organization } from "./organizations";
+import { reservationLimit } from "./config";
+import type { Directory, Organization } from "./organizations";
 import { canRepresent } from "./showcases";
 
 export class ModelAccessRefusal extends Error {
   constructor(readonly status: number, readonly words: string) { super(words); }
 }
 
+type ForkRequest = Extract<ModelAccessRequest, { action: "fork" | "allowFork" | "stopFork" | "forkStatus" }>;
+export type ForkAction = (user: UserRow, model: string, request: ForkRequest,
+  apply: boolean, recheck: () => Promise<void>, previousPermission?: string | null) => Promise<Record<string, unknown>>;
+
 interface Host {
+  fork?: ForkAction;
+  invite?: (sender: UserRow, modelId: string, name: string, email: string, role: ShareRole) => Promise<string>;
+  refreshMember?: (modelId: string, person: string) => Promise<unknown>;
   db: WebStore;
   creator: Pick<ModelCreator, "create">;
-  modelLimit: (owner: string) => number;
+  modelLimit: (owner: string, directory?: Directory) => number | null | Promise<number | null>;
   refresh: (model: string) => Promise<void>;
   origin: string;
 }
@@ -31,14 +41,15 @@ function audience(group: Organization | undefined, grant: ShareRole | "none") {
 
 /** Use the same creation receipt and organization share transaction as My models.
  * "new" denotes account scope. It never stands for an arbitrary existing model. */
-export function modelAccessActions({ db, creator, modelLimit, refresh, origin }: Host) {
+export function modelAccessActions({ db, creator, modelLimit, refresh, origin, fork, invite, refreshMember }: Host) {
   return async (user: UserRow, modelId: string, request: ModelAccessRequest,
-    apply: boolean, recheck: () => Promise<void>): Promise<Record<string, unknown>> => {
+    apply: boolean, recheck: () => Promise<void>, previousPermission?: string | null): Promise<Record<string, unknown>> => {
     const { action } = request;
     const unavailable = new ModelAccessRefusal(403, "Choose a Main model you own.");
     const membership = new ModelAccessRefusal(403, "Check your organization membership before granting access.");
     const stale = new ModelAccessRefusal(409, "Organization access changed. Check status and preview again.");
-    if (!(await db.userById(user.id))?.email_confirmed_at) throw new ModelAccessRefusal(403, "Confirm your email first.");
+    const account = await db.userById(user.id);
+    if (!account?.email_confirmed_at) throw new ModelAccessRefusal(403, "Confirm your email first.");
 
     async function owned(id: string) {
       if (id === "new" || parseBranchModelId(id) || isLinkedAlias(id)) throw unavailable;
@@ -47,11 +58,74 @@ export function modelAccessActions({ db, creator, modelLimit, refresh, origin }:
       return access.model;
     }
 
+    if (action === "inbox" || action === "answerInvite") {
+      if (modelId !== "new") throw new ModelAccessRefusal(400, 'Use model_id "new" for the invitation inbox.');
+      const cards = await db.invitations.inbox(account.email);
+      const describe = (card: typeof cards[number]) => ({
+        invitationId: card.id, modelId: card.model_id, name: card.model_name, inviter: card.inviter_name,
+        expiresAt: card.expires_at, role: card.role,
+      });
+      await recheck();
+      const current = await db.userById(user.id);
+      if (!current?.email_confirmed_at || current.email !== account.email) throw unavailable;
+      if (action === "inbox") return { action, invitations: cards.map(describe) };
+      const card = cards.find(item => item.id === request.invitationId);
+      const ended = new ModelAccessRefusal(410, "That invitation is unavailable. Check your inbox again.");
+      if (!card || !refreshMember) throw ended;
+      if (apply) {
+        await recheck();
+        const result = await db.invitations.respond(card.id, user.id, request.answer);
+        if (result === "unavailable") throw ended;
+        if (result === "accepted") await refreshMember(card.model_id, user.id);
+      }
+      return { ...request, ...describe(card) };
+    }
+
+    if (action === "invite") {
+      if (!invite || modelId === "new" || parseBranchModelId(modelId) || isLinkedAlias(modelId)) throw unavailable;
+      const found = await db.accessTo(user.id, modelId);
+      if (!found || found.model.id !== modelId || found.model.is_template ||
+        (found.access === "view" && request.role !== "view")) throw new ModelAccessRefusal(403, "Check your access and the requested role.");
+      const email = normalizeInviteEmail(request.email);
+      if (email === normalizeInviteEmail(account.email) || email.length > 254 || !EMAIL_SHAPE.test(email)) {
+        throw new ModelAccessRefusal(400, "Enter one other person's email address.");
+      }
+      const details = { ...request, modelId, name: found.model.name, ownerId: found.model.owner_id, email, access: found.access };
+      if (!apply) return details;
+      await recheck();
+      const invitationId = await invite(account, modelId, details.name, email, request.role);
+      return { ...details, invitationId };
+    }
+
+    if (action === "outgoing" || action === "cancelInvite") {
+      const model = await owned(modelId);
+      const invitations = (await db.invitations.outgoing(modelId, user.id)).map(row => ({
+        invitationId: row.id, email: row.email, role: row.role, expiresAt: row.expires_at,
+      }));
+      await owned(modelId);
+      await recheck();
+      if (action === "outgoing") return { action, modelId, name: model.name, invitations };
+      const invitation = invitations.find(item => item.invitationId === request.invitationId);
+      if (!invitation || (apply && !await db.invitations.cancel(invitation.invitationId, modelId, user.id))) {
+        throw new ModelAccessRefusal(409, "This invitation is no longer pending. Check outgoing invitations.");
+      }
+      return { action, modelId, name: model.name, ...invitation };
+    }
+
+    if (action === "forkStatus" || action === "fork" || action === "allowFork" || action === "stopFork") {
+      if (!fork || modelId === "new" || parseBranchModelId(modelId) || isLinkedAlias(modelId)) {
+        throw new ModelAccessRefusal(403, "Choose a native Main model with fork support.");
+      }
+      return fork(user, modelId, request, apply, recheck, previousPermission);
+    }
+
     if (action === "status") {
       const model = modelId === "new" ? null : await owned(modelId);
-      const { groups } = await db.organizations.read(user.id, model?.id);
+      const directory = await db.organizations.read(user.id, model?.id);
+      const { groups } = directory;
+      const slots = model ? {} : { modelLimit: await modelLimit(user.id, directory) };
       await recheck();
-      return { action, modelId, name: model?.name ?? null, moreOrganizations: groups.length > 100,
+      return { action, modelId, ...slots, name: model?.name ?? null, moreOrganizations: groups.length > 100,
         organizations: groups.slice(0, 100).map(group => ({
           id: group.id, name: group.name, role: roleOf(group), grant: group.grant ?? "none", canRepresent: canRepresent(group),
         })) };
@@ -79,11 +153,13 @@ export function modelAccessActions({ db, creator, modelLimit, refresh, origin }:
       }
       if (prior?.state === "ready") return ready(prior.model_id);
 
-      const group = organization ? (await db.organizations.read(user.id)).groups.find(g => g.id === organization) : undefined;
+      const directory = organization ? await db.organizations.read(user.id) : undefined;
+      const group = directory?.groups.find(g => g.id === organization);
       if (organization && !group?.role) throw membership;
+      const limit = apply ? reservationLimit(await modelLimit(user.id, directory)) : null;
       await recheck();
-      if (!apply) return { ...details, modelId, name, ready: false, ...audience(group, grant ?? "none") };
-      const result = await creator.create(user.id, requestId, name, start, modelLimit(user.id),
+      if (limit === null) return { ...details, modelId, name, ready: false, ...audience(group, grant ?? "none") };
+      const result = await creator.create(user.id, requestId, name, start, limit,
         organization && grant ? { organization_id: organization, organization_role: grant } : undefined);
       if (result === "quota") throw new ModelAccessRefusal(409, "Free a model slot before creating another model.");
       if (result === "conflict") throw conflict;

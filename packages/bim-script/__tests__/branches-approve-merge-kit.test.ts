@@ -90,6 +90,12 @@ describe("branches.approveMerge kit (#850)", () => {
     })).toThrow(/Main can't be merged into Main/);
   });
 
+  it("shows both merge destinations when the user searches for branches.merge", () => {
+    const names = searchReference("branches.merge", 5).map((hit) => hit.name);
+    expect(names).toEqual(expect.arrayContaining(["branches.mergeInto", "branches.proposeMerge", "branches.approveMerge"]));
+    expect(searchReference("branches.mergeInto", 1)[0]?.name).toBe("branches.mergeInto");
+  });
+
   it("is documented in kitDeclarations and discoverable in searchReference", () => {
     const decls = kitDeclarations();
     expect(decls).toContain("export interface BranchApproveMergeSpec");

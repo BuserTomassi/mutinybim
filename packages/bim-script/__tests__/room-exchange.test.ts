@@ -54,3 +54,45 @@ it("prompts for sampling review and leaves seat selection to the host", () => {
   const extra = { ...spec, occupied: { seats: [] } };
   expect(() => thermal.planRoomExchange(ctx, extra)).toThrow(/occupied/);
 });
+
+it("requires explicit radiant intent without accepting protected clothing inputs", () => {
+  const requested = { ...spec, withRadiation: true, withTerminals: true };
+  expect(thermal.planRoomExchange(ctx, requested)).toMatchObject({
+    spec: requested, review: expect.arrayContaining([expect.stringContaining("clothing")]),
+  });
+  expect(thermal.planRoomExchange(ctx, { ...spec, withRadiation: "yes" as unknown as boolean })).toHaveProperty("refused");
+  const extra = { ...requested, radiation: { clothingSurfaceK: 306 } };
+  expect(() => thermal.planRoomExchange(ctx, extra)).toThrow(/radiation/);
+});
+
+it("requests variable-flow jet review only with terminals", () => {
+  const requested = { ...spec, withLiveJets: true, withTerminals: true };
+  expect(thermal.planRoomExchange(ctx, requested)).toMatchObject({
+    spec: requested, review: expect.arrayContaining([expect.stringContaining("operating points")]),
+  });
+  expect(thermal.planRoomExchange(ctx, { ...spec, withLiveJets: true })).toHaveProperty("refused");
+  const extra = { ...requested, operatingPoints: [] };
+  expect(() => thermal.planRoomExchange(ctx, extra)).toThrow(/operatingPoints/);
+});
+
+it("plans an ordered closed loop on one clock without disclosing host data", () => {
+  const rooms = [{ spaceId: "A", caseId: "first" }, { spaceId: "B", caseId: "second" }] as const;
+  const group = { rooms, maxCellM: 1, intervals: 1, start: 0, substeps: 900 };
+  read.mockReturnValueOnce({ mesh }).mockReturnValueOnce({ mesh: { ...mesh, originM: [9,2,3] } });
+  expect(thermal.planInterzoneExchange(ctx, group)).toMatchObject({
+    status: "review", plans: rooms.map(room => ({ spec: { ...room, withTerminals: true, substeps: 900 } })),
+  });
+  expect(thermal.planInterzoneExchange(ctx, group)).toHaveProperty("refused");
+  expect(thermal.planInterzoneExchange(ctx, { ...group, rooms: [rooms[0],rooms[0]] })).toHaveProperty("refused");
+  const unsafe = { ...group, rooms: [{ ...rooms[0], approved: true }, rooms[1]] };
+  expect(() => thermal.planInterzoneExchange(ctx, unsafe)).toThrow(/approved/);
+});
+
+it("plans outdoor air with terminals and leaves the node binding to the operator", () => {
+  const request = { ...spec, withTerminals: true, withOutdoorAir: true };
+  expect(thermal.planRoomExchange(ctx, request)).toMatchObject({
+    spec: request, review: expect.arrayContaining([expect.stringContaining("relief path")]),
+  });
+  expect(thermal.planRoomExchange(ctx, { ...spec, withOutdoorAir: true })).toHaveProperty("refused");
+  expect(() => thermal.planRoomExchange(ctx, { ...request, ...{ outdoorNode: "script" } })).toThrow(/outdoorNode/);
+});

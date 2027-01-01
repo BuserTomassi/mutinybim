@@ -12,11 +12,12 @@ import { toolFamily } from "@permitzip/bim-mcp";
 import type { ObjectStore } from "@permitzip/bim-object-store";
 import { memoryObjectStore } from "@permitzip/bim-object-store/memory";
 import { ok, valueOrThrow } from "@permitzip/bim-object-store/result";
-import { AgentSession } from "@permitzip/bim-sync";
-import WebSocket from "ws";
+import { LocalScriptRunner } from "@permitzip/bim-script-runner/local";
 import { shareByInvitation } from "../__fixtures__/invitation";
 import {
   answerOf,
+  createDrawing,
+  openOwner,
   base,
   connectAssistant,
   dataDir,
@@ -31,10 +32,17 @@ import {
   userId,
 } from "../__fixtures__/model-files";
 import { HOSTED_PROJECT_ID } from "../src/assistant-tools";
-import { prepareStarterTemplates } from "../src/models";
+import { localScripts } from "../src/script-sandbox";
 
 useModelFilesHost();
-beforeAll(() => { prepareStarterTemplates(); });
+
+// As in the assistant script suite, bundle the real worker once, before
+// either store's first MCP call. Keep the request and render deadlines.
+const runner = new LocalScriptRunner({ repoRoot: path.resolve(__dirname, "../../..") });
+beforeAll(async () => {
+  expect(await runner.availability()).toEqual({ ok: true });
+}, 120_000);
+afterAll(() => runner.dispose());
 
 const VIEWS_FAMILY = toolFamily("bim_print_sheet_pdf") ?? "";
 const RENDER_FAMILY = toolFamily("bim_print_view_pdf") ?? "";
@@ -88,21 +96,7 @@ function createMockS3Bucket() {
 }
 
 async function createPrivateBranch(modelId: string, cookie: string, email: string): Promise<string> {
-  const session = await AgentSession.open({
-    url: `${base.replace(/^http/, "ws")}/sync`,
-    token: "local",
-    modelId,
-    actor: { id: userId(email), kind: "human", name: "Owner" },
-    timeoutMs: 5_000,
-    socketFactory: (url, handles) => {
-      const ws = new WebSocket(url, { headers: { cookie } });
-      ws.on("open", handles.onOpen);
-      ws.on("message", (data) => handles.onMessage(data.toString()));
-      ws.on("close", (_code, reason) => handles.onClose(reason.toString()));
-      ws.on("error", (error) => handles.onClose(error.message));
-      return ws;
-    },
-  });
+  const session = await openOwner(modelId, cookie, email);
   try {
     const made = await session.lineageRequest({ type: "lineage_create", name: "Private review", role: "private_option" });
     if (made.type !== "lineage_saved") throw new Error(JSON.stringify(made));
@@ -128,28 +122,30 @@ export default defineScript({ kind: "layout", reads: { kinds: ["sheet", "view", 
 
 async function verifyLifecycle(mode: "disk" | "s3") {
   const mockS3 = mode === "s3" ? createMockS3Bucket() : null;
-  await start(mockS3?.store, undefined, true);
+  await start(mockS3?.store, undefined, localScripts(runner));
 
   const owner = await signUp("owner@example.com", "Olive Owner");
   const viewer = await signUp("viewer@example.com", "Vic Viewer");
   const stranger = await signUp("stranger@example.com", "Sid Stranger");
-  const modelId = await makeModel(owner, "Creative Studio", "sample");
+  const modelId = await makeModel(owner, "Creative Studio", "blank");
+  await createDrawing(modelId, owner);
   await shareByInvitation(base, dataDir, { owner, recipient: viewer, modelId, email: "viewer@example.com", role: "view" });
 
-  // Verify the sample model has a sheet and a view to target.
+  // Verify the saved model has a sheet and a view to target.
   const core = await connectAssistant(owner, "");
   try {
     const discovered = await runCoreScript(
       core,
       modelId,
       `const sheets = ctx.model.ofKind("sheet");
-       const sheet = sheets.find((s) => s.number === "M-501") ?? sheets[0];
+       const sheet = sheets[0];
        const view = ctx.model.ofKind("view").find((v) => v.viewType === "floor_plan");
        ctx.report("targets", { sheet: sheet?.number, view: view?.id });`,
     );
     expect(discovered).toMatchObject({ status: "reported" });
     const entry = (discovered.report as { label: string; value: { sheet: string; view: string } }[]).find((r) => r.label === "targets");
     if (!entry) throw new Error(`Missing targets report: ${JSON.stringify(discovered.report)}`);
+    expect(entry.value).toEqual({ sheet: "A-101", view: "v-plan" });
     const sheetRef = entry.value.sheet;
     const viewRef = entry.value.view;
 
@@ -161,7 +157,8 @@ async function verifyLifecycle(mode: "disk" | "s3") {
        documents.renderView(ctx, ${JSON.stringify(viewRef)}, { maxPx: 400 });`,
     );
     expect(preview.status).toBe("reported");
-    expect((preview.rendered_images as unknown[]).length).toBe(2);
+    expect(preview.render_note).toBeUndefined();
+    expect(preview.rendered_images).toHaveLength(2);
     expect(preview.exported_files).toBeUndefined();
     expect(rows("SELECT id FROM model_files WHERE model_id = ?", modelId)).toEqual([]);
 

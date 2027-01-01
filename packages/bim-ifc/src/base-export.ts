@@ -353,6 +353,16 @@ const unmarked = (el: BimElement): boolean => UNMARKED.has(el.kind);
 const saysMore = (now: unknown, was: unknown): boolean =>
   now === undefined || (isRecord(now) && isRecord(was) ? Object.keys(now).every((k) => saysMore(now[k], was[k])) : equal(now, was));
 
+/** Whether a run in the file has every branch the model's has, and maybe more: a fitting on its side can be read now that wasn't at the import. */
+function moreBranches(field: string, now: unknown, was: unknown): boolean {
+  if (field !== "branches" || !Array.isArray(now) || !Array.isArray(was)) return false;
+  const given = [...(was as readonly unknown[])];
+  return now.every((id) => {
+    const at = given.indexOf(id);
+    return at >= 0 && given.splice(at, 1).length === 1;
+  });
+}
+
 /** The mark an object with openings in it got before marks held the margins cut around those. */
 const olderMark = (el: BimElement, elements: ModelState["elements"]): string | undefined => {
   const cuts = hostedCuts(elements, el.id);
@@ -367,6 +377,21 @@ function withMarkOf(now: Fields, made: BimElement, again: ModelState): Fields {
   const [mark, plain] = [provenance(now).ifcSetsOf, withoutGroupPhasesAndStage(made)];
   if (mark === undefined || !keptSetsCurrent(plain, again.elements) || mark !== olderMark(plain, again.elements)) return now;
   return { ...now, provenance: { ...provenance(now), ifcSetsOf: provenance(fields(made)).ifcSetsOf } };
+}
+
+/**
+ * What landing gives, with the older mark where the model has that. Landing takes a joint to a refused record off what
+ * it was joined to, and renews the mark of that. Before it did, the object kept the mark it was planned with, though
+ * nobody edited it. Everything else of the two is compared as ever.
+ */
+function withMarksAsHeld(landed: ModelState, planned: readonly BimElement[], held: ModelState["elements"]): ModelState {
+  const older = planned.flatMap((was) => {
+    const made = landed.elements[was.id];
+    const mark = provenance(fields(was)).ifcSetsOf;
+    if (!made || typeof mark !== "string" || provenance(fields(made)).ifcSetsOf === mark || provenance(fields(held[was.id])).ifcSetsOf !== mark) return [];
+    return [[was.id, { ...made, provenance: { ...provenance(fields(made)), ifcSetsOf: mark } } as BimElement] as const];
+  });
+  return older.length === 0 ? landed : { ...landed, elements: { ...landed.elements, ...Object.fromEntries(older) } };
 }
 
 /**
@@ -560,7 +585,7 @@ function ontoBase(input: IfcBaseExportInput, drawnAs: string, then?: ImportThen,
     const importBeside = (materials: readonly BimElement[]) => {
       const beside: ModelState = { ...neutral, elements: Object.fromEntries([...levelsBeside, ...standIns, ...materials].map((el) => [el.id, el])) };
       const plan = planIfcImport(read, { model: beside, referenceId: typeof referenceId === "string" ? referenceId : levelReference ?? "", sourceKey: key, ...(then ? then.options() : meshFiles ? { meshFiles: true } : {}) });
-      const landed = landImport(beside, plan.records).model;
+      const landed = withMarksAsHeld(landImport(beside, plan.records).model, plan.records, model.elements);
       const again: ModelState = standIns.length === 0 ? landed : { ...landed, elements: Object.fromEntries(Object.entries(landed.elements).filter(([id]) => !standIns.some((el) => el.id === id))) };
       return { files: plan.meshFiles, again, beside };
     };
@@ -874,7 +899,7 @@ function ontoBase(input: IfcBaseExportInput, drawnAs: string, then?: ImportThen,
     if (untouched) {
       const above = aboveLevel(now, was, changed);
       if (above) placedOff.push({ object: words(was), why: `the file has it ${tidy(Math.abs(above))} mm ${above > 0 ? "above" : "below"} its level, and it stood on it when it was imported` });
-      else if (above === 0 && facts.length > 0 && facts.every((k) => saysMore(now[k], was[k]))) readsMore.push(...globalIdsOf(was).slice(0, 1));
+      else if (above === 0 && facts.length > 0 && facts.every((k) => saysMore(now[k], was[k]) || moreBranches(k, now[k], was[k]))) readsMore.push(...globalIdsOf(was).slice(0, 1));
       else if (facts.length > 0) {
         unsure.push({ object: words(was), why: `untouched here, but differs from the file in: ${whatChanged(now, was, facts)}` });
         for (const id of globalIdsOf(was)) unsureIds.add(id);

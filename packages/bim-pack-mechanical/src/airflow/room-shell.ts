@@ -6,7 +6,7 @@ import {
   asRevision,
   ceilingHeightAtPoint,
   ceilingPlanPieces,
-  ceilingRoleId,
+  ceilingCoverageKind,
   ceilingsAlong,
   clipConvexHalfPlane,
   clipPolygonToConvex,
@@ -15,7 +15,6 @@ import {
   extractSpaceAnalyticalBoundaries,
   isBuildingStoryLevel,
   isLiveElement,
-  isOpenToStructure,
   isUnfilledOpening,
   outlineAreaMm2,
   resolveSpaceVerticalBounds,
@@ -159,6 +158,8 @@ export interface RoomShellVerticalBounds {
   readonly hasRoofAbove: boolean;
   readonly roofElementId?: ElementId;
   readonly ceilingElementId?: ElementId;
+  /** Local ceilings setting heights across multiple outlines, in first outline order. A soffit can set a height without sealing the shell. */
+  readonly governingCeilingIds?: readonly ElementId[];
   /** Solid ceilings overlapping the room, including panels under an explicit height override. */
   readonly solidCeilingIds?: readonly ElementId[];
   readonly isAmbiguousDefault: boolean;
@@ -302,14 +303,6 @@ function boxOfPoints(pts: readonly PlanPoint[]): Box2 | null {
 
 function boxesOverlap(a: Box2, b: Box2): boolean {
   return a.minX <= b.maxX && b.minX <= a.maxX && a.minY <= b.maxY && b.minY <= a.maxY;
-}
-
-function effectiveCeilingKind(ceiling: Ceiling): "open_to_structure" | "cloud" | "soffit" | "solid" {
-  if (isOpenToStructure(ceiling)) return "open_to_structure";
-  const role = ceilingRoleId(ceiling);
-  if (role === "cloud") return "cloud";
-  if (role === "soffit") return "soffit";
-  return "solid";
 }
 
 function uncoveredAreaMm2(
@@ -772,7 +765,7 @@ function checkCeilingAgainstBounds(
   issues: RoomShellIssue[],
 ): boolean {
   const ids = uniqueElementIds([spaceId, ceiling.id]);
-  const kind = effectiveCeilingKind(ceiling);
+  const kind = ceilingCoverageKind(ceiling);
   if (kind === "open_to_structure") {
     if (governsHeight) {
       issues.push({
@@ -861,6 +854,19 @@ function checkCeilingAgainstBounds(
       elementIds: ids,
     });
   }
+  // A soffit may set the height at the probe without sealing the room.
+  if (kind === "soffit") {
+    const floorMm2 = floorPieces.reduce((sum, piece) => sum + Math.abs(signedPolygonArea(piece)), 0);
+    if (holeMm2 <= MIN_CEILING_HOLE_WARN_MM2 && solidCoveredMm2 < floorMm2 * MIN_CEILING_COVERAGE_RATIO) {
+      issues.push({
+        code: "partial_ceiling_coverage",
+        severity: "warning",
+        message: `Soffit ${ceiling.id} sets the height but covers only ${fmt2(100 * solidCoveredMm2 / floorMm2)}% of space ${spaceId}. Check the room height beyond the soffit.`,
+        elementIds: ids,
+      });
+    }
+    return false;
+  }
   return true;
 }
 
@@ -871,6 +877,7 @@ function checkMultiOutlineHeightAmbiguity(
   source: VerticalBoundsSource,
   solidCeilings: readonly Ceiling[],
   issues: RoomShellIssue[],
+  outlineBounds: SpaceAnalyticalBoundaries["outlineBounds"],
   opts?: AnalyticalBoundaryOptions,
 ): void {
   if (floorLoops.length <= 1 || source === "ceiling_height" || source === "slab_to_slab") return;
@@ -880,7 +887,7 @@ function checkMultiOutlineHeightAmbiguity(
   // A small hole can move the kernel probe to a different bound even if the
   // planes, their extrema and their coverage ratios otherwise match.
   const model: ModelState = { elements, modelId: "", revision: asRevision(0), settings: DEFAULT_SETTINGS, connections: [] };
-  const bounds = spaceOutlines(elements, space)
+  const bounds = outlineBounds ?? spaceOutlines(elements, space)
     .filter((outline) => outline.length >= 3)
     .map((outline) => resolveSpaceVerticalBounds(model, { ...space, bounds: { kind: "outline", outline } }, opts));
   const differentBounds = bounds.some((b) => b.source !== source) ||
@@ -1116,6 +1123,7 @@ function checkVerticalBounds(
   },
   levelId: ElementId | undefined,
   issues: RoomShellIssue[],
+  outlineBounds: SpaceAnalyticalBoundaries["outlineBounds"],
   opts?: AnalyticalBoundaryOptions,
 ): readonly ElementId[] {
   if (spaceRole === "plenum") {
@@ -1145,16 +1153,19 @@ function checkVerticalBounds(
 
   const issueCountBeforeCeiling = issues.length;
   const solidCeilings: Ceiling[] = [];
+  const governing = new Map((outlineBounds ?? [vb]).filter(b => b.source === "ceiling_surface" && b.ceilingElementId !== undefined)
+    .map(b => [b.ceilingElementId, b] as const));
   for (const ceilingEl of candidateCeilings) {
+    const bound = governing.get(ceilingEl.id);
     const isSolid = checkCeilingAgainstBounds(
       ceilingEl,
       spaceId,
       floorPieces,
       topSurfaces,
       vb.baseElevationMm,
-      vb.topElevationMm,
-      vb.source,
-      vb.source === "ceiling_surface" && ceilingEl.id === vb.ceilingElementId,
+      bound?.topElevationMm ?? vb.topElevationMm,
+      bound?.source ?? vb.source,
+      bound !== undefined,
       issues,
     );
     if (isSolid) solidCeilings.push(ceilingEl);
@@ -1174,7 +1185,7 @@ function checkVerticalBounds(
     }
   }
 
-  checkMultiOutlineHeightAmbiguity(elements, spaceId, floorLoops, vb.source, solidCeilings, issues, opts);
+  checkMultiOutlineHeightAmbiguity(elements, spaceId, floorLoops, vb.source, solidCeilings, issues, outlineBounds, opts);
   const hasCeilingError = issues.slice(issueCountBeforeCeiling).some((i) => i.severity === "error");
 
   checkPlenumAbove(elements, spaceId, vb.baseElevationMm, surfaces, topSurfaces, topBox, solidCeilings, issues);
@@ -1210,7 +1221,7 @@ function checkOpenings(
   }
 
   for (const s of surfaces) {
-    if (s.category !== "exterior_wall" && s.category !== "roof") {
+    if (s.category !== "exterior_wall" && s.category !== "roof" && !(s.category === "ceiling" && s.adjacency.kind === "outside")) {
       for (const sub of s.subSurfaces) {
         if (!isUnfilledOpening(sub)) continue;
         issues.push({
@@ -1272,9 +1283,14 @@ function openBoundedSpaceResult(elements: Elements, spaceId: ElementId): RoomShe
  */
 export function compileRoomShellFromBoundaries(
   elements: Elements,
-  boundaries: SpaceAnalyticalBoundaries,
+  input: SpaceAnalyticalBoundaries,
   opts?: AnalyticalBoundaryOptions,
 ): RoomShellResult {
+  // Keep the cached thermal projection intact for other readers.
+  const boundaries = input.surfaces.some(s => s.behindPartialCeilings) ? {
+    ...input,
+    surfaces: input.surfaces.map(s => s.behindPartialCeilings ? { ...s, ...s.behindPartialCeilings } : s),
+  } : input;
   const spaceId = boundaries.spaceId;
   const openResult = openBoundedSpaceResult(elements, spaceId);
   if (openResult) return openResult;
@@ -1428,7 +1444,10 @@ export function compileRoomShellFromBoundaries(
   }
 
   const vb = boundaries.verticalBounds;
-  const solidCeilingIds = checkVerticalBounds(elements, spaceId, boundaries.spaceRole, boundaries.surfaces, vb, boundaries.levelId, issues, opts);
+  const governingCeilingIds = uniqueElementIds((boundaries.outlineBounds ?? []).map(bound =>
+    bound.source === "ceiling_surface" ? bound.ceilingElementId : undefined,
+  ));
+  const solidCeilingIds = checkVerticalBounds(elements, spaceId, boundaries.spaceRole, boundaries.surfaces, vb, boundaries.levelId, issues, boundaries.outlineBounds, opts);
   checkOpenings(spaceId, boundaries.surfaces, issues);
 
   const shell: RoomShell = {
@@ -1447,6 +1466,7 @@ export function compileRoomShellFromBoundaries(
       hasRoofAbove: vb.hasRoofAbove,
       ...(vb.roofElementId !== undefined ? { roofElementId: vb.roofElementId } : {}),
       ...(vb.ceilingElementId !== undefined ? { ceilingElementId: vb.ceilingElementId } : {}),
+      ...(governingCeilingIds.length ? { governingCeilingIds } : {}),
       ...(solidCeilingIds.length ? { solidCeilingIds } : {}),
       isAmbiguousDefault: vb.isAmbiguousDefault,
     },
