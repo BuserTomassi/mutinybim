@@ -1,5 +1,5 @@
 import { pipeRootElevationMm, pipeStationMm } from "./pressure-path";
-import { fittingFamily, slopeMeets, connectionTypeOf, connectorRoleOf, livePartType, paramValue, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isHydronicReturnKind, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
+import { isDoubleBranch, fittingFamily, slopeMeets, connectionTypeOf, connectorRoleOf, livePartType, paramValue, resolveCoefficient, tableSource, type CoefficientQuery, type CoefficientSource, type CoefficientValue, resolveFitting, type ResolvedFitting, len3, segmentAxis, sub3, isSourceNode, isHydronicReturnKind, isCouplingOutlet, runHeightMm, runNeighbours, type RunGraphNode, gravityOutfallNode, loadPointLoads, loadPointLabel, loadPointQuantities, primaryQuantity, QUANTITIES, frictionFactor, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, serviceOf, type PipeDesign, isVerticalLeg, nominalInOf, slopeInPerFt, pipeDims, pipeSizeIssue, specOfSize, accumulateBelow, sumMonoid, typicalEdgeFactor, elementsOfKind, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree, type PipeWalk as Walk } from "@permitzip/bim-kernel";
 import type { BimElement, ElementId, ModelState, PartInstance, MepSystem, RunFitting, RunSegment, RunSize } from "@permitzip/bim-kernel";
 import { ipcTables } from "@permitzip/bim-calc";
 import { fixtureLoad } from "../../load-points/fixture-load";
@@ -1169,7 +1169,10 @@ export function waterDemandBasis(elements: Elements, system: MepSystem, design =
     if (ownTable) return interpolateTable(table, units) ?? 0;
     return curveTable ? interpolateTable(curveTable, units) ?? 0 : hunterStyleGpm(units);
   };
-  return { demandMethod, table, selectedCurveId, usedCurveId, curveTable, effectiveCurveLabel, toFlow };
+  // Past its last point a curve or table is read as flat, so the flow there is only the least it can be. Null when nothing ends (gpm loads, the fit).
+  const points = ownTable ? table : curveTable;
+  const maxUnits = points && points.length > 0 ? Math.max(...points.map((p) => p.x)) : null;
+  return { demandMethod, table, selectedCurveId, usedCurveId, curveTable, effectiveCurveLabel, toFlow, maxUnits };
 }
 
 function pressureWalk(
@@ -1189,7 +1192,7 @@ function pressureWalk(
   const isDhwr = system.systemKind === "domestic_hot_water_return";
   const hot = system.systemKind === "domestic_hot_water" || isDhwr;
   const tempF = design.waterTempF ?? (hot ? PIPE_DESIGN_DEFAULTS.hotWaterTempF : PIPE_DESIGN_DEFAULTS.waterTempF);
-  const { demandMethod, table, selectedCurveId, usedCurveId, curveTable, effectiveCurveLabel, toFlow } = waterDemandBasis(elements, system, design);
+  const { demandMethod, table, selectedCurveId, usedCurveId, curveTable, effectiveCurveLabel, toFlow, maxUnits } = waterDemandBasis(elements, system, design);
   if (demandMethod === "table" && table.length === 0 && !curveTable) warnings.push({ elementId: null, message: `${system.name} is set to use the demand table, but it is empty; the Hunter-curve-style fit is used instead (${VERIFY})` });
   if (service === "water" && !isDhwr && demandMethod !== "flow_is_gpm") {
     if (table.length > 0 && usedCurveId === "firm" && design.demandCurve && design.demandCurve !== "firm") warnings.push({ elementId: null, message: `${demandCurveLabelOf(design.demandCurve)} is stored but not used: ${system.name} is set to use its own demand table. Clear one of them` });
@@ -1535,13 +1538,21 @@ function pressureWalk(
       const flow = flowOf(effectiveLoad(n), ceilingOf(n));
       const paths: Array<FittingLossResult["paths"][number]> = [];
       if (f.host) {
-        const port = f.ports[0];
-        const v = port ? coefficient(ctx, system, rf, f, "branch", port.size) : null;
-        if (v && port) {
-          const fl = fittingLoss(ctx, v.c, port.size, flow, zoneIn0);
+        const double = isDoubleBranch(f);
+        for (const port of double ? f.ports : f.ports.slice(0, 1)) {
+          const v = coefficient(ctx, system, rf, f, "branch", port.size);
+          if (!v) continue;
+          // Each side of a double fitting carries only its own branch, through its own opening.
+          const side = double ? kids.find((k) => idOf(k) === port.link?.elementId) : undefined;
+          if (double && !side) continue;
+          const fl = fittingLoss(ctx, v.c, port.size, side ? flowOf(exitLoad(side, n), ceilingOf(side)) : flow, zoneIn0);
           paths.push({ role: "branch", k: r(v.c, 4), equivalentLengthFt: r(fl.equivalentLengthFt, 2), loss: r(fl.loss, 5), source: v.sourceLabel, verify: v.verify });
-          p -= fl.loss;
-          len += fl.equivalentLengthFt;
+          if (side) {
+            childStart.set(side, start - fl.loss);
+            childLength.set(side, len0 + fl.equivalentLengthFt);
+          }
+          p = Math.min(p, start - fl.loss);
+          len = Math.max(len, len0 + fl.equivalentLengthFt);
         }
         const main = mainPaths.get(f.id);
         if (main) paths.push({ role: "main", k: r(main.k, 4), equivalentLengthFt: r(main.le, 2), loss: r(main.loss, 5), source: main.source, verify: main.verify });
@@ -1669,6 +1680,13 @@ function pressureWalk(
 
   // Missing fixture loads affect supply pressure. Return loops have their own flow and pump checks.
   const unverified = isDhwr ? missingLoss : [...missingLoss, ...new Set(unknownLoads)];
+  // The root carries the most, so it is past the curve's end when any pipe is. Fixtures that can't draw the held flow even all at once cap it: that flow is known.
+  const peakUnits = effectiveLoad(walk.root);
+  if (capFlows && maxUnits !== null && peakUnits > maxUnits + 1e-9 && peak >= ctx.toFlow(peakUnits) - 1e-9) {
+    const message = `${system.name} carries ${r(peakUnits, 2)} WSFU, past the last point (${r(maxUnits, 2)} WSFU) of ${usedCurveId === "firm" ? "its own demand table" : effectiveCurveLabel}. The flow is held at ${r(peak, 1)} gpm there, so the real flow, pressure loss and velocity can be higher. Use a demand curve or table that covers the load`;
+    warnings.push({ elementId: null, message });
+    unverified.push(message);
+  }
   let dhwrSummary: DhwrLoopSummary | undefined;
   if (isDhwr && dhwrDesign) {
     const segFrictionPsi = segs.reduce((sum, s) => sum + s.frictionPsi, 0);

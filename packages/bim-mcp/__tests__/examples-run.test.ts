@@ -50,6 +50,13 @@ const field = <T>(e: BimElement | undefined, key: string): T | undefined => (e &
 const run = (name: string): Promise<ExampleRun> => runExample(KIT_EXAMPLE_SOURCES[name] ?? "", { repoRoot: REPO_ROOT, modelId: name });
 
 describe("examples: every showcase script runs through the core tools", () => {
+  // Each selected part runs its own first example. Bundle the suite's one
+  // runner here so that example's time limit covers its own script work.
+  // Each script still starts a fresh child with the production limits.
+  beforeAll(async () => {
+    await expect(runner.availability()).resolves.toEqual({ ok: true });
+  }, 120_000);
+
   it("sloped-duct: rises 1/4 in. per foot along both legs of a square turn", async () => {
     const { model, report } = await run("sloped-duct");
     const legs = ["s1", "s2"].flatMap((s) => {
@@ -147,8 +154,6 @@ describe("examples: every showcase script runs through the core tools", () => {
         equipment.place(ctx, { level: "Level 1", type: "builtin:supply-diffuser-24@1", at: { x: units.mm(-47000), y: units.mm(-39000) }, height: units.mm(2700), mark: "DIFF-3" });
         ctx.note({ publicNote: "Test a later placement at the same spot." });
       } });`;
-    const next = await runScriptThroughCoreTools(model, source, { repoRoot: REPO_ROOT, apply: false });
-    expect(next.preview?.duplicates).toMatchObject({ scope: "touched", total: 2, by_rule: { "duplicate-footprint": 2 } });
 
     // Changing just the shared type reaches both diffusers but no slab or pipe.
     const editType = `import { defineScript } from "@permitzip/bim-script";
@@ -158,7 +163,13 @@ describe("examples: every showcase script runs through the core tools", () => {
         ctx.edit({ type: "save_part_types", types: [{ typeId: type.id, definition: { ...type.definition, description: "Updated sample diffuser" } }] });
         ctx.note({ publicNote: "Update the shared diffuser type." });
       } });`;
-    const edit = await runScriptThroughCoreTools(model, editType, { repoRoot: REPO_ROOT, apply: false });
+    // Both preview the same saved revision, each in an isolated model server.
+    // Neither should see the other preview's placement or type change.
+    const [next, edit] = await Promise.all([
+      runScriptThroughCoreTools(model, source, { repoRoot: REPO_ROOT, apply: false }),
+      runScriptThroughCoreTools(model, editType, { repoRoot: REPO_ROOT, apply: false }),
+    ]);
+    expect(next.preview?.duplicates).toMatchObject({ scope: "touched", total: 2, by_rule: { "duplicate-footprint": 2 } });
     expect(edit.preview?.duplicates).toMatchObject({ scope: "touched", total: 1, by_rule: { "duplicate-footprint": 1 } });
   });
 
@@ -1156,6 +1167,14 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(page?.referenceMeasurements?.map((r) => [r.label, r.region?.name ?? null, r.review])).toEqual([
       ["Room 101 floor, on the plan", null, "accepted"], ["Shaft S1 opening, in Detail 3", "Detail 3", "accepted"], ["Shaft S1 width, in Detail 3 (script)", "Detail 3", "pending"],
     ]);
+  }, 120_000);
+
+  it("terrain-benchmarks finds one benchmark 4.2 m under the terrain and compares nothing across two datums", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["terrain-benchmarks"] ?? "", { repoRoot: REPO_ROOT });
+    expect(result.report).toMatchObject([{ label: "Terrain against benchmarks", value: {
+      rows: [{ id: "BM-1", status: "differs", differenceMm: 4200 }, { id: "BM-2", status: "agrees", differenceMm: 200 }, { id: "BM-3", status: "not_comparable", differenceMm: null }],
+      inAnotherDatum: { agrees: 0, differs: 0, not_comparable: 3 },
+    } }]);
   }, 120_000);
 
   it("reference-stretched-scale calibrates independent X/Y scales with diagonal check and measures a stretched slab and detail", async () => {
@@ -2812,6 +2831,7 @@ describe("examples: every showcase script runs through the core tools", () => {
     expect(report["Transmission loss (a table)"]).toMatchObject({ kind: "table", defining: [125, 500, 2000], defined: [36, 48, 56] });
     expect(report["Net side area"]).toEqual({ kind: "quantity", quantity: "area", value: 11.148, unit: "m2" });
     expect(report["Quantities still describe the wall"]).toBe(true);
+    expect(report["Quantities still describe the duct"]).toBe(true);
   }, 120_000);
 
   it("ifc-mesh reads the mesh files of the objects imported as triangles on Showcase G-921, without edits", async () => {
@@ -2909,6 +2929,14 @@ describe("examples: every showcase script runs through the core tools", () => {
     ]);
     // 600 east-west and 300 north-south, as the file draws it.
     expect(report["Upright duct"]).toEqual({ size: { shape: "rect", width: 300, height: 600 }, plumb: true, widthAxis: { x: 0, y: 1, z: 0 } });
+  }, 120_000);
+
+  it("ifc-flat-drain reads the slope the file drew a flat drain at on Showcase G-937, without edits", async () => {
+    const result = await runExample(KIT_EXAMPLE_SOURCES["ifc-flat-drain"] ?? "", { repoRoot: REPO_ROOT, start: freshShowcase() });
+    expect(result.steps).toBe(0);
+    const report = Object.fromEntries((result.report ?? []).map((r) => [r.label, r.value]));
+    expect(report["At the least slope"]).toMatchObject({ importedRatio: null });
+    expect(report["Flatter, as the file draws it"]).toMatchObject({ modelledRatio: expect.closeTo(1 / 192, 6), importedRatio: expect.closeTo(1 / 192, 8) });
   }, 120_000);
 
   it("ifc-pitched-reducer reads the native reducer the imported drain on Showcase G-938 came in with, pitched along its fall, without edits", async () => {

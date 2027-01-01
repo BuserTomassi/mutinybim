@@ -17,6 +17,7 @@ import {
   notDeletedWords,
   asElementId,
   branchAcceptsEdits,
+  branchRevisionStatus,
   branchApprovalsOf,
   branchReviewRulesOf,
   branchClosedMessage,
@@ -37,6 +38,7 @@ import {
   type BranchBase,
   type BranchRef,
   type BranchReviewRules,
+  type CoordinationDependency,
   type CoordinationPolicy,
   type HistoryCommitSummary,
   type MergeResolution,
@@ -44,6 +46,7 @@ import {
 } from "@permitzip/bim-kernel";
 import { commonAncestor, LineageError, lineageChain, lineageLookup, lineageModelId, mergeTarget, ROOT_LINEAGE_ID } from "@permitzip/bim-kernel/lineages";
 import { answerCoverage, COVERAGE_WORDS, CoverageRefusal } from "./coverage";
+import { verifyDependencies, type ReadCoordinationElements } from "./verify-dependencies";
 import type { CoordinationStore } from "./coordination-store";
 import { BRANCH_EDIT_REQUIRED, type BranchClientMessage, type BranchServerMessage } from "./protocol";
 import { answerUndoHistory } from "./undo-history";
@@ -113,6 +116,8 @@ export interface BranchServiceOptions {
   readonly rebaseReparents?: boolean;
   /** #2793: model-level shared coordination record (assignments, dependencies, notices, proposals). */
   readonly coordination?: CoordinationStore;
+  /** Hosts with cold copies can project just the watched elements from storage. */
+  readonly coordinationElements?: ReadCoordinationElements;
 }
 
 /** Round 8b words, no longer said by this service (a branch session makes a copy of itself, round 11); kept for callers that still read it. */
@@ -472,9 +477,11 @@ export class BranchService {
         const sources = permitted && new Set(permitted.map(b => b.branchId));
         const mainCommits = rawMain.slice(-limit).map((cs) => summarizeChangeset(cs, HISTORY_MAIN_LINEAGE_ID, sources));
         const branchCommits: Record<string, readonly HistoryCommitSummary[]> = {};
+        const heads = new Map<string, number>();
         if (includeBranches) {
           const readBranchOwn = async (branch: BranchRef, history: HistoryReader): Promise<readonly HistoryCommitSummary[]> => {
             const head = await history.headRevision();
+            heads.set(branch.branchId, head);
             const to = Math.min(head, (lanes?.get(branch.branchId) ?? head + 1) - 1);
             if (to <= branch.baseRevision) return [];
             const from = Math.max(branch.baseRevision, to - limit);
@@ -508,7 +515,14 @@ export class BranchService {
             }
           }
         }
-        return { type: "history_log_result", requestId, mainHead, mainCommits, branchCommits, hasOlder };
+        const branchStatus = includeBranches && msg.includeStatus && lanes
+          ? await this.laneStatuses(lanes, heads, mainHead, permitted, who)
+          : undefined;
+        return {
+          type: "history_log_result", requestId, mainHead, mainCommits, branchCommits, hasOlder,
+          ...(branchStatus && { branchStatus }),
+          ...(branchStatus && this.opts.rebaseReparents && this.opts.rebase && { rebaseReparents: true as const }),
+        };
       }
       case "coverage_check": {
         const head = this.opts.head;
@@ -526,6 +540,46 @@ export class BranchService {
       case "coordination_confirm_resolution":
         return this.answerCoordination(msg, who);
     }
+  }
+
+  /** The history window may omit the parent entirely. Read its head once per
+   * request, under the same access checks, without loading another commit log. */
+  private async laneStatuses(
+    lanes: ReadonlyMap<string, unknown>, heads: Map<string, number>, sessionParentHead: number,
+    permitted: readonly BranchRef[] | undefined, who: BranchCaller,
+  ) {
+    const registry = this.opts.registry;
+    const visible = await this.withParents(permitted ?? await registry.list(this.baseModelId));
+    const byId = new Map(visible.map(b => [b.branchId, b]));
+    const requested = visible.filter(b => lanes.has(b.branchId));
+    // On a nested branch the history's "main" lane is its direct parent.
+    // A root-level sibling must compare with the real Main.
+    let rootHead: number | undefined = sessionParentHead;
+    if (this.branch) {
+      const current = byId.get(this.branch.branchId);
+      if (!current || current.parentBranchId) {
+        rootHead = undefined;
+        if (current?.parentBranchId && byId.has(current.parentBranchId)) heads.set(current.parentBranchId, sessionParentHead);
+        if (this.opts.mainHead && requested.some(b => !b.parentBranchId)) {
+          try {
+            if (who.lineage && isLineageStore(registry)) this.requireReadOn(await registry.rows(this.baseModelId), who.lineage, ROOT_LINEAGE_ID);
+            rootHead = Number((await this.opts.mainHead()).revision);
+          } catch { /* The caller may have access only to a subtree. */ }
+        }
+      }
+    }
+    const missing = new Set(requested.map(b => b.parentBranchId));
+    for (const id of missing) {
+      if (!id || !byId.has(id) || heads.has(id) || lanes.has(id)) continue;
+      try {
+        const history = id === this.branch?.branchId ? this.opts.history : (await this.branchHistoryOf(id, who)).history;
+        heads.set(id, await history.headRevision());
+      } catch { /* A failed or revoked read is unknown, never zero. */ }
+    }
+    return requested.map(b => branchRevisionStatus(
+      b, heads.get(b.branchId), b.parentBranchId ? byId.get(b.parentBranchId) : undefined,
+      b.parentBranchId ? heads.get(b.parentBranchId) : rootHead,
+    ));
   }
 
   /** Each branch with the branch it was forked from (#1339); a branch forked from Main (or on a registry without copy rows) has none. */
@@ -937,6 +991,21 @@ export class BranchService {
     return ids;
   }
 
+  private async checkDependencies(dependencies: readonly CoordinationDependency[], readable: ReadonlySet<string>) {
+    if (!dependencies.some(d => d.status !== "resolved")) return dependencies;
+    const read: ReadCoordinationElements = this.opts.coordinationElements ?? (async (id, ids) => {
+      if (id === MAIN_LINE_ID || id === this.branch?.branchId) {
+        const head = await (id === MAIN_LINE_ID && this.branch ? this.opts.mainHead : this.opts.head)?.();
+        if (!head) throw new Error("Cannot read this model.");
+        return Object.fromEntries(ids.map(key => [key, head.elements[key] ?? null]));
+      }
+      const copy = await this.opts.historyOfBranch?.(id);
+      if (!copy) throw new Error("Cannot read this branch.");
+      return copy.history.elementsAt(await copy.history.headRevision(), ids);
+    });
+    return verifyDependencies(dependencies, readable, await this.opts.registry.list(this.baseModelId), read);
+  }
+
   private requireCoordinationEdit(who: BranchCaller): void {
     if (!who.canWrite) throw new BranchRefusal(BRANCH_EDIT_REQUIRED);
   }
@@ -989,7 +1058,8 @@ export class BranchService {
           ...(msg.unreadOnly !== undefined ? { unreadOnly: msg.unreadOnly } : {}),
           ...(msg.includeClosed !== undefined ? { includeClosed: msg.includeClosed } : {}),
         });
-        return { type: "coordination_state", requestId, policy, ...filtered };
+        const dependencies = await this.checkDependencies(filtered.dependencies, readableBranchIds);
+        return { type: "coordination_state", requestId, policy, ...filtered, dependencies };
       }
       case "coordination_upsert_assignment": {
         await this.requireBranchCoordinationEdit(who, currentBranchId);
@@ -1047,7 +1117,9 @@ export class BranchService {
           assumption: msg.assumption,
           ...(baseline ? { baseline } : {}),
         });
-        return { type: "coordination_dependency_saved", requestId, dependency };
+        // It is saved by now, so a failed check must not read as a refusal: a retry would record it twice.
+        const [checked] = await this.checkDependencies([dependency], readableBranchIds).catch(() => []);
+        return { type: "coordination_dependency_saved", requestId, dependency: checked ?? { ...dependency, unchecked: true } };
       }
       case "coordination_remove_dependency": {
         await this.requireBranchCoordinationEdit(who, currentBranchId);

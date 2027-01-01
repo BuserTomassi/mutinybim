@@ -22,3 +22,11 @@ The review also lists [occupied-zone samples](reviewed-exchange.md#occupied-zone
 Use the default grid or set `occupied` in the protected current.json to
 select a grid or explicit seat coordinates. Check those locations before
 entering the fingerprint.
+
+For [mean radiant and operative estimates](reviewed-exchange.md#mean-radiant-and-operative-temperatures),
+pair the plan's `withRadiation` request with a protected `radiation` record.
+Review the method, the clothing surface temperature in K and the assumption
+that grilles radiate at the surrounding face temperature before approval.
+
+For an ordered return-to-supply loop across two to four rooms, follow the
+[interzone review](interzone.md). The operator approves the complete route once.

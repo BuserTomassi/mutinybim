@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { checkHVAC, checkLiveCase, hvacBalance, hvacReport } from "./live-hvac.mjs";
+import { JetRangeError, jetAtFlow } from "./jet-profile.mjs";
 import { examineExchange } from "./surface-exchange.mjs";
 import { patches, thermalRoom } from "./thermal-foam.mjs";
 
@@ -23,7 +24,7 @@ const report = z.looseObject({
 });
 
 const adapter = fileURLToPath(new URL("./energyplus_exchange.py",import.meta.url));
-function replay(model,start,loads,weather,signal,terminalLoads,liveHVAC) {
+export function replay(model,start,loads,weather,signal,terminalLoads,liveHVAC) {
   return new Promise((resolve,reject) => {
     const child = execFile("python3",["-B",adapter,...(weather ? [weather] : [])],
       {signal,timeout:60000,maxBuffer:1024*1024}, (error,stdout) => {
@@ -50,7 +51,7 @@ function replay(model,start,loads,weather,signal,terminalLoads,liveHVAC) {
   });
 }
 
-function checkPrefix(parent,trial,accepted) {
+export function checkPrefix(parent,trial,accepted) {
   if (trial.zone !== parent.zone || trial.dimensionsM.some((v,i) => v !== parent.dimensionsM[i]) ||
       accepted.some((step,i) => JSON.stringify(step) !== JSON.stringify(trial.steps[i]))) {
     throw Error("The accepted EnergyPlus history changed.");
@@ -62,6 +63,17 @@ function checkPrefix(parent,trial,accepted) {
     throw Error("EnergyPlus surface or interval changed.");
   }
   return step;
+}
+
+export function checkAir(air,gains,durationS,acceptedCount) {
+  const scaleJ = Math.abs(gains)*durationS+Math.abs(air.ventilation?.netJ ?? 0)+Object.values(air.energyJ).reduce((s,q) => s+Math.abs(q),0);
+  if (air.start !== acceptedCount*durationS || air.end-air.start !== durationS) {
+    throw Error("OpenFOAM and EnergyPlus intervals differ.");
+  }
+  if (air.maxCo > 0.5) throw Error("Courant number "+air.maxCo+" exceeds 0.5. Refine the timestep.");
+  if (Math.abs(air.residualJ) > Math.max(0.05*durationS,0.01*scaleJ)) {
+    throw Error("Sensible storage imbalance of "+air.residualJ+" J. Review mesh and timestep.");
+  }
 }
 
 // Each trial starts from the same committed air fields and identical EnergyPlus
@@ -108,18 +120,12 @@ export async function solveWindow({model,weather,dimensionsM,spec,originM,occupi
             appliedHVAC = (envelope ?? predictor).hvac;
             inFlight = room.trial({temperatureK,internalW:gains,durationS,steps:substeps,hvac:appliedHVAC});
             air = await inFlight;
-          } catch {
+          } catch (error) {
+            if (error instanceof JetRangeError) throw error;
             throw Error("OpenFOAM trial failed. Check the engine, restart and heat samples.");
           }
           deadline.throwIfAborted();
-          const scaleJ = Math.abs(gains)*durationS+Math.abs(air.ventilation?.netJ ?? 0)+Object.values(air.energyJ).reduce((s,q) => s+Math.abs(q),0);
-          if (air.start !== accepted.length*durationS || air.end-air.start !== durationS) {
-            throw Error("OpenFOAM and EnergyPlus intervals differ.");
-          }
-          if (air.maxCo > 0.5) throw Error("Courant number "+air.maxCo+" exceeds 0.5. Refine the timestep.");
-          if (Math.abs(air.residualJ) > Math.max(0.05*durationS,0.01*scaleJ)) {
-            throw Error("Sensible storage imbalance of "+air.residualJ+" J. Review mesh and timestep.");
-          }
+          checkAir(air,gains,durationS,accepted.length);
           previousW = terminalW;
           terminalW = (air.ventilation?.netJ ?? 0)/durationS;
           return {stepId,advanced:false,surfaces:patches.map((p,i) => ({
@@ -133,6 +139,8 @@ export async function solveWindow({model,weather,dimensionsM,spec,originM,occupi
           const run = await replay(model,start,[...loads,rates],weather,AbortSignal.any([deadline,signal]),
             terminalLoads && [...terminalLoads,terminalW],liveHVAC);
           envelope = checkPrefix(parent,run,accepted);
+          // Even a converged replay can lie just beyond the measured bracket.
+          if (liveHVAC && jets && envelope.hvac.massFlowKgS>0) jetAtFlow(jets,envelope.hvac.massFlowKgS/1.2);
           if (terminalLoads && !(Math.abs(envelope.terminalW-terminalW)<=1e-6)) throw Error("Terminal heat was not applied.");
           if (Math.abs(envelope.internalW-gains) > 1e-5) throw Error("Internal gains depend on the candidate. Use a fixed sensible split.");
           return {stepId,advanced:false,surfaces:patches.map(p => {

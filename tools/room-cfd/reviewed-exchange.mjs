@@ -9,20 +9,23 @@ import { ROOM_EXCHANGE_CELL_LIMIT, roomExchangeGrid } from "../../packages/bim-p
 import { roomMesh } from "../../packages/bim-pack-mechanical/src/airflow/room-mesh.ts";
 import { extractRoomShell } from "../../packages/bim-pack-mechanical/src/airflow/room-shell.ts";
 import { checkLiveCase } from "./live-hvac.mjs";
+import { occupiedRadiation, reviewRadiation } from "./occupied-radiation.mjs";
 import { occupiedPoints } from "./occupied-sampling.mjs";
 import { faceLedger } from "./face-ledger.mjs";
 import { cavityBenchmark } from "./cavity.mjs";
 import { solveWindow } from "./coupled-window.mjs";
+import { liveJetChecks } from "./live-jet.mjs";
 import { jetTolerance } from "./jet-profile.mjs";
 import { roundJetBenchmark } from "./round-jet.mjs";
 import { checkTerminals, patches } from "./thermal-foam.mjs";
 
 const id = z.string().min(1).max(256).refine(s => s === s.trim());
 const triple = z.array(z.number().finite()).length(3);
-const request = z.strictObject({
+export const roomRequest = z.strictObject({
   status:z.literal("review"), revision:z.int().nonnegative(), originM:triple, dimensionsM:triple,
   counts:triple, cells:z.int().positive().max(ROOM_EXCHANGE_CELL_LIMIT), review:z.array(z.string().max(512)).max(12),
-  spec:z.strictObject({withTerminals:z.boolean().optional(),spaceId:id,caseId:id,maxCellM:z.number().positive().finite(),start:z.int().min(0).max(1439),
+  spec:z.strictObject({withTerminals:z.boolean().optional(),withRadiation:z.boolean().optional(),withLiveJets:z.boolean().optional(),
+    spaceId:id,caseId:id,maxCellM:z.number().positive().finite(),start:z.int().min(0).max(1439),
     intervals:z.int().min(1).max(48),substeps:z.int().min(1).max(1000)}),
 });
 const protocol = {
@@ -33,8 +36,10 @@ const protocol = {
   meshFraction:0.15, timeFraction:0.05, refinementK:0.1, airDifferenceK:0.2,
 };
 
-function snapshot(plan,current) {
-  const {model,spaceId,caseId,epJSON,terminals,liveHVAC,jets,occupied:selection,epw = null} = current();
+export {protocol as roomProtocol};
+
+export function roomSnapshot(plan,current) {
+  const {model,spaceId,caseId,epJSON,terminals,liveHVAC,jets,occupied:selection,radiation:assumptions,epw = null} = current();
   const {spec} = plan;
   if (spaceId !== spec.spaceId || caseId !== spec.caseId || model.revision !== plan.revision ||
       !model.elements[spaceId] || !epJSON || Buffer.byteLength(JSON.stringify(epJSON)) > 2_000_000 ||
@@ -52,19 +57,22 @@ function snapshot(plan,current) {
   if (cells !== plan.cells || counts.some((n,i) => n !== plan.counts[i] ||
       dimensionsM[i] !== plan.dimensionsM[i] || originM[i] !== plan.originM[i])) throw Error("Rebuild the room plan.");
   const occupied = occupiedPoints(selection,dimensionsM);
+  const radiation = reviewRadiation(spec.withRadiation ?? false,assumptions);
   if ((spec.withTerminals ?? false) !== (terminals !== undefined)) throw Error("Terminal mode differs from the plan.");
-  checkTerminals(terminals,mesh,jets,model);
+  if ((spec.withLiveJets ?? false) !== Boolean(liveHVAC && jets)) throw Error("Live jet mode differs from the plan.");
   checkLiveCase(liveHVAC,terminals,jets);
+  checkTerminals(terminals,mesh,jets,model);
   const active = liveHVAC ? {terminals,liveHVAC,protocol:{...protocol,version:3,
     scope:"One sensible ideal loads system. Live nodes replace both nominal flows and supply temperature. Research only.",
     hvac:"Check 0.005 K, 0.00001 kg/s and 0.05 W convergence. Compare CFD and native heat within 5% or 0.1 W."
   }} : terminals === undefined ? {} : {terminals,protocol:{...protocol,version:2,
     scope:"Dry opaque room with balanced prescribed terminals, laminar air. Passive parent excludes terminal heat. Research only."}};
   const receipt = {modelId:model.modelId,revision:model.revision,spec,originM,dimensionsM,counts,cells,
-    protocol,epJSON,epw,occupied,...active,
-    ...(jets && {jets,protocol:{...protocol,version:4,jetTolerance,
+    protocol,epJSON,epw,occupied,...active,...(radiation && {radiation}),
+    ...(jets && {jets,protocol:{...active.protocol,version:liveHVAC ? 5 : 4,jetTolerance,
       budget:"Also run the 5,400-cell round jet for 1,400 iterations. "+protocol.budget,
-      scope:"Prescribed dry-air jets, realizable k-epsilon. Check measured axial decay at the final endpoint on all three runs. Research only."}})};
+      scope:liveHVAC ? "Live ideal loads and realizable k-epsilon. Check the measured flow range and axial decay each active interval on all three runs. Research only." :
+        "Prescribed dry-air jets, realizable k-epsilon. Check measured axial decay at the final endpoint on all three runs. Research only."}})};
   const fingerprint = computeAnalysisInputFingerprint(model,[asElementId(spaceId)],receipt);
   return structuredClone({...receipt,fingerprint});
 }
@@ -111,33 +119,49 @@ async function verifyWindow(input,signal) {
     if (runs.length && JSON.stringify(runs[0].parent) !== JSON.stringify(run.parent)) throw Error("Parent changed during refinement.");
     runs.push(run);
   }
-  const [coarse,fine,refined] = runs;
-  const mesh = sensitivity(coarse,fine), time = sensitivity(fine,refined);
-  const airDifferenceK = Math.max(...runs.flatMap(r => r.steps.map(s => Math.abs(s.air.meanK-s.envelope.airK))));
-  const diagnostics = {reference,mesh,time,airDifferenceK};
+  const refined = runs[2];
+  const diagnostics = {reference,...roomDiagnostics(runs)};
   if (input.jets) {
     diagnostics.jetReference = jetReference;
-    diagnostics.jets = runs.map(r => r.steps.at(-1)?.air.jetValidation);
+    diagnostics.jets = input.liveHVAC ? liveJetChecks(runs) : runs.map(r => r.steps.at(-1)?.air.jetValidation);
     if (diagnostics.jets.some(report => !report?.passed)) {
       return {mode:"one-way",qualified:false,parent:refined.parent,diagnostics,reason:"Diffuser axial decay did not match the observations."};
     }
   }
-  if (airDifferenceK > protocol.airDifferenceK ||
-      mesh.some(s => Math.max(s.heatFraction,s.terminalFraction ?? 0,s.hvacFraction ?? 0) > protocol.meshFraction || s.temperatureK > protocol.refinementK) ||
-      time.some(s => Math.max(s.heatFraction,s.terminalFraction ?? 0,s.hvacFraction ?? 0) > protocol.timeFraction || s.temperatureK > protocol.refinementK)) {
+  if (!roomConverged(diagnostics)) {
     return {mode:"one-way",qualified:false,parent:refined.parent,diagnostics,reason:"Room sensitivity or mean air check failed."};
   }
   const ledger = faceLedger(runs,input.originM,input.dimensionsM,protocol);
-  return {...refined,ledger,qualified:true,scope:input.protocol.scope,diagnostics,layers:6,substeps:substeps*2};
+  const radiation = input.radiation && occupiedRadiation(refined,input);
+  return {...refined,ledger,...(radiation && {radiation}),qualified:true,scope:input.protocol.scope,diagnostics,layers:6,substeps:substeps*2};
+}
+
+export function roomDiagnostics(runs) {
+  const [coarse,fine,refined] = runs;
+  const mesh = sensitivity(coarse,fine), time = sensitivity(fine,refined);
+  const airDifferenceK = Math.max(...runs.flatMap(r => r.steps.map(s => Math.abs(s.air.meanK-s.envelope.airK))));
+  return {mesh,time,airDifferenceK};
+}
+
+export function roomConverged({mesh,time,airDifferenceK}) {
+  const within = (s,limit) => Math.max(s.heatFraction,s.terminalFraction ?? 0,s.hvacFraction ?? 0)<=limit &&
+    s.temperatureK<=protocol.refinementK;
+  return airDifferenceK<=protocol.airDifferenceK && mesh.every(s=>within(s,protocol.meshFraction)) &&
+    time.every(s=>within(s,protocol.timeFraction));
 }
 
 async function run(receipt,signal) {
-  const {epJSON:model,epw,spec,dimensionsM,originM,occupied,terminals,liveHVAC,jets} = receipt;
+  const {epJSON:model,epw,spec,dimensionsM,originM,occupied,terminals,liveHVAC,jets,radiation} = receipt;
+  return withWeather(epw,weather =>
+    verifyWindow({model,weather,spec,dimensionsM,originM,occupied,terminals,liveHVAC,jets,radiation,protocol:receipt.protocol},signal));
+}
+
+export async function withWeather(epw,work) {
   const dir = await mkdtemp(join(tmpdir(),"mutiny-weather-"));
   try {
     const weather = epw === null ? undefined : join(dir,"case.epw");
     if (weather) await writeFile(weather,epw,{mode:0o600});
-    return await verifyWindow({model,weather,spec,dimensionsM,originM,occupied,terminals,liveHVAC,jets,protocol:receipt.protocol},signal);
+    return await work(weather);
   } finally {
     await rm(dir,{recursive:true,force:true});
   }
@@ -146,15 +170,20 @@ async function run(receipt,signal) {
 /** One job per isolated host. current() must reauthorize on every call.
  * Review the actual snapshot on a trusted channel. Ignore script-authored review text. */
 export function reviewedExchange(plan,{current,review},signal = new AbortController().signal) {
-  const requestCopy = request.parse(plan);
-  const receipt = snapshot(requestCopy,current);
+  const requestCopy = roomRequest.parse(plan);
+  return reviewedJob(() => roomSnapshot(requestCopy,current),review,run,signal);
+}
+
+// Revalidate the whole trusted receipt on approval, release and each read.
+export function reviewedJob(snapshot,review,run,signal) {
+  const receipt = snapshot();
   const {fingerprint} = receipt;
   let state = {status:"review",fingerprint};
   const cancel = new AbortController();
   const read = () => {
     if (state.status !== "stale") {
       let fresh = false;
-      try { fresh = snapshot(requestCopy,current).fingerprint === fingerprint; }
+      try { fresh = snapshot().fingerprint === fingerprint; }
       catch { /* Revoked or invalid. */ }
       if (!fresh) {
         state = {status:"stale"};
