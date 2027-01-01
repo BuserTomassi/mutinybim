@@ -101,6 +101,7 @@ branches.rebase :: rebase(ctx: ScriptContext, spec?: BranchRebaseSpec): void
 branches.rebaseFromMain :: rebaseFromMain(ctx: ScriptContext, spec?: BranchRebaseFromMainSpec): void
 branches.reconcile :: reconcile(ctx: ScriptContext, incoming: readonly BimElement[]): readonly ReconciliationCandidate[]
 branches.reconcileModel :: reconcileModel(ctx: ScriptContext, modelId: string, request: ReconciliationRequest): ReconciliationCall
+branches.reconciliationUpdates :: reconciliationUpdates(ctx: ScriptContext, modelId: string): ReconciliationCall
 branches.releaseWork :: releaseWork(ctx: ScriptContext, spec: BranchReleaseWorkSpec): void
 branches.removeDependency :: removeDependency(ctx: ScriptContext, spec: BranchRemoveDependencySpec): void
 branches.reopen :: reopen(ctx: ScriptContext, spec: BranchReopenSpec): void
@@ -110,6 +111,7 @@ branches.savedVersionGuard :: savedVersionGuard(ctx: ScriptContext, spec?: Saved
 branches.setApprovals :: setApprovals(ctx: ScriptContext, spec: BranchApprovalsSpec): void
 branches.setCoordinationPolicy :: setCoordinationPolicy(ctx: ScriptContext, spec: BranchCoordinationPolicySpec): void
 branches.setReviewRules :: setReviewRules(ctx: ScriptContext, spec: BranchReviewRulesSpec): void
+branches.status :: status(ctx: ScriptContext): readonly BranchRevisionStatus[] | null
 branches.undo :: undo(ctx: ScriptContext, spec?: { readonly revision?: number }): number
 building.addSurveyBenchmark :: addSurveyBenchmark(ctx: ScriptContext, point: SurveyControlPoint): string
 building.alignWall :: alignWall(ctx: ScriptContext, spec: AlignWallSpec): SupportStatus
@@ -1215,7 +1217,7 @@ plumbing.markWetTee :: markWetTee(ctx: ScriptContext, spec: WetTeeStudy): string
 plumbing.moveStack :: moveStack(ctx: ScriptContext, spec: MoveStackSpec): MovedRiser
 plumbing.outfallReport :: outfallReport(ctx: ScriptContext, outfallOrOpts?: string | OutfallReportOptions, opts?: OutfallReportOptions): OutfallReport
 plumbing.placeAccessory :: placeAccessory(ctx: ScriptContext, spec: PlacePlumbingAccessorySpec): PlacePlumbingAccessoryResult
-plumbing.placeRoofScupper :: placeRoofScupper(ctx: ScriptContext, spec: { level: string; wall: string; along: Measure; outside: PlanPoint; kind?: "scupper" | "nozzle"; height: Measure; type?: string; cutWall?: boolean; mark?: string; id?: string }): PlacedPart & { readonly leader: ReturnType<PlacedPart["connector"]>; readonly opening: string | null }
+plumbing.placeRoofScupper :: placeRoofScupper(ctx: ScriptContext, spec: { level: string; wall: string; along: Measure; outside: PlanPoint; kind?: "scupper" | "nozzle"; height: Measure; type?: string; cutWall?: boolean; connection?: Measure; projection?: Measure; mark?: string; id?: string }): PlacedPart & { readonly leader: ReturnType<PlacedPart["connector"]>; readonly opening: string | null }
 plumbing.previewPipeGrade :: previewPipeGrade(ctx: ScriptContext, opts: SlopeRunOptions): PipeGradePreview
 plumbing.proposeCleanouts :: proposeCleanouts(ctx: ScriptContext, spec?: ProposeCleanoutsSpec): ProposeCleanoutsResult
 plumbing.readFixtureSymbols :: readFixtureSymbols(ctx: ScriptContext, drawingRef: string, spec?: ReadFixtureSymbolsSpec): FixtureSymbolRead
@@ -1604,6 +1606,7 @@ thermal.optimizePlacement :: optimizePlacement(spec: OptimizePlacementSpec): Opt
 thermal.optimizePvBattery :: optimizePvBattery(ctx: ScriptContext, options?: OptimizePvBatteryOptions): PvBatteryOptimizationResult
 thermal.placeStagedRunChart :: placeStagedRunChart(ctx: ScriptContext, sheet: string, box: { x: Measure; y: Measure; width: Measure; height: Measure }, spec: StagedRunChartSpec): string
 thermal.placeVentilationChart :: placeVentilationChart(ctx: ScriptContext, sheet: string, box: { x: Measure; y: Measure; width: Measure; height: Measure }, spec: VentilationChartSpec): string
+thermal.planInterzoneExchange :: planInterzoneExchange(ctx: ScriptContext, spec: InterzoneSpec): InterzonePlan
 thermal.planRoomExchange :: planRoomExchange(ctx: ScriptContext, spec: RoomExchangeSpec): RoomExchangePlan
 thermal.planSensorCoverage :: planSensorCoverage(spec: PlanSensorCoverageSpec): PlanSensorCoverageResult
 thermal.pvBatteryHeatPump :: pvBatteryHeatPump(ctx: ScriptContext, options?: PvBatteryHeatPumpOptions): PvBatteryHeatPumpResult

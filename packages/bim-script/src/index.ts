@@ -596,8 +596,10 @@ export type { CrossedElement, CrossedLayer, InsideElement, InsideStep, InsideWin
 export * from "./kit-charts";
 export * from "./kit-effects";
 export { pullRequests } from "./kit-pull-requests";
+export type { BranchRevisionStatus } from "@permitzip/bim-kernel";
 export { type BranchLine, type SliceBranchQuestions } from "./branch-questions";
 export * from "./kit-ifc";
+export { reconciliationReport } from "./reconciliation-report";
 export { reconciliationModelId, reconciliationSelection, reconciliationScriptRef, reconciliationValuesSchema, type ReconciliationRequest, type ReconciliationCall } from "./reconciliation";
 export { modelAccessScriptRef, modelAccessIdSchema, modelAccessRequestSchema, type ModelAccessRequest, type ModelAccessCall } from "./kit-branches";
 export type { ClassificationCodeRead, ClassificationRead } from "./kit-classification";

@@ -1410,6 +1410,15 @@ async function waitingProposals(helpers: ScriptToolHelpers, extra: unknown, proj
   }
 }
 
+/** Zero cursors ask for current heads without transferring commit summaries. */
+async function readBranchStatus(session: AgentSession, visible: readonly BranchRef[], selection: NonNullable<ScriptReads["branchStatus"]>) {
+  const lanes = visible.filter(b => selection === true || selection.includes(b.branchId))
+    .slice(0, 16).map(b => ({ branchId: b.branchId, before: 0 }));
+  const result = await session.request({ type: "history_log", mainBefore: 0, limit: 1, lanes, includeStatus: true });
+  if (result.type === "request_refused") throw new ScriptToolRefusal(result.reason);
+  return result.type === "history_log_result" ? result.branchStatus : undefined;
+}
+
 /** Use the caller's existing session. A missing or truncated history cannot establish disjoint work. */
 async function changesSince(session: AgentSession, from: number | undefined, to: number): Promise<readonly string[] | undefined> {
   if (from === undefined || to <= from || typeof session.request !== "function") return undefined;
@@ -1577,6 +1586,9 @@ async function scriptInputFor(helpers: ScriptToolHelpers, extra: unknown, args: 
         ? await readOptionCopiesForScript(helpers, extra, args.project_id, head.modelId, Number(head.revision), script.reads.optionCopies)
         : { available: false as const, reason: "This host does not support lineage copies." })
       : undefined;
+    const branchStatus = script.reads.branchStatus && branchesAvailable
+      ? await readBranchStatus(session, liveBranches, script.reads.branchStatus)
+      : undefined;
     const asked = script.reads.branchQuestions !== undefined && branchesAvailable
       ? await readBranchQuestions(helpers, extra, args, session, liveBranches, script.reads.branchQuestions, SCRIPT_BRANCH_QUESTION_LIMITS)
       : undefined;
@@ -1625,6 +1637,7 @@ async function scriptInputFor(helpers: ScriptToolHelpers, extra: unknown, args: 
         ...(compareToBase ? { compareToBase } : {}),
         ...(compareToBaseSnapshots ? { compareToBaseSnapshots } : {}),
         ...(optionCopies ? { optionCopies } : {}),
+        ...(branchStatus && { branchStatus }),
         ...(asked ? { branchQuestions: asked.read } : {}),
         ...(script.reads.coordination === true && coordinationState ? { coordination: coordinationState } : {}),
         ...(branchesAvailable ? sliceBranchContext(branchRef, liveBranches, proposals, session.actorId?.()) : {}),
@@ -1842,14 +1855,28 @@ async function runScriptInput(helpers: ScriptToolHelpers, extra: unknown, args: 
   if (!allowed.ok) throw new ScriptToolRefusal(`The script wasn't run: ${allowed.reason}`);
   const result = await stage("wait for a script turn", () => helpers.runner(extra).run({ source: script.source, scriptHash: script.seed, values, slice: input.slice }, helpers.scope(extra, args.project_id)));
   noteScriptMs(result.ms);
-  if (script.reads.orderedVariants) {
+  if (script.reads.branchStatus || script.reads.orderedVariants) {
     if (result.ok) {
       const output = withModelStatePacks(input.head, () => parseScriptOutput(result.output));
       if (output.kind !== "edits" || output.steps || output.batches.length || output.showcase || output.reviewActions ||
           output.renders?.length || output.exports?.length || output.analyses?.length) {
-        throw new ScriptToolRefusal("Saved variant review supports reports only. Run other work separately.");
+        throw new ScriptToolRefusal(script.reads.branchStatus
+          ? "Branch status supports reports only. Run other work separately."
+          : "Saved variant review supports reports only. Run other work separately.");
       }
     }
+  }
+  const statusSelection = script.reads.branchStatus;
+  if (statusSelection && input.slice.branchStatus) {
+    const target = { project_id: args.project_id, model_id: input.head.modelId, level: NO_AREA, ...(!input.branchRef ? { branch: "main" } : {}) };
+    const unchanged = await helpers.withModel(extra, target, async session => {
+      if (session.model().modelId !== input.head.modelId) return false;
+      const now = await readBranchStatus(session, await listSessionBranches(session), statusSelection);
+      return !!now && canonicalJson(now) === canonicalJson(input.slice.branchStatus);
+    });
+    if (unchanged !== true) throw new ScriptToolRefusal("Branch revisions or your access changed. Run the status read again.");
+  }
+  if (script.reads.orderedVariants) {
     // A changed head or revoked permission must not leave a successful receipt in the result.
     if (input.slice.orderedVariants) {
       const current = await readOrderedVariants(helpers, extra, args.project_id, input.head.modelId, script.reads.orderedVariants);

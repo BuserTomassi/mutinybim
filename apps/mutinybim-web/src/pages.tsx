@@ -597,12 +597,13 @@ export function meetPage(config: WebConfig, user: UserRow, rows: readonly MeetRo
   );
 }
 
-export function forkPage(config: WebConfig, user: UserRow, model: ModelRow, revision: number): string {
+export function forkPage(config: WebConfig, user: UserRow, model: ModelRow, revision: number, permission?: string): string {
   return page(
     <Card>
       <CardHeader>
         <CardTitle>Fork “{model.name}”</CardTitle>
         <CardDescription>
+          {permission && <>You’ll own this editable copy in My models, even if sharing ends. It won’t sync with the original. </>}
           Create a separate model from saved revision {revision}. The design is copied without internal notes, sharing grants,
           history, or issued files. Edits to the new model do not affect the original.
         </CardDescription>
@@ -611,6 +612,7 @@ export function forkPage(config: WebConfig, user: UserRow, model: ModelRow, revi
         <form method="post" action={`/models/${model.id}/fork`} className="flex flex-col gap-4">
           <input type="hidden" name="creation_key" value={randomUUID()} />
           <input type="hidden" name="source_revision" value={revision} />
+          {permission && <input type="hidden" name="fork_permission" value={permission} />}
           <Field>
             <Label htmlFor="fork-model-name">New model name</Label>
             <Input id="fork-model-name" name="name" required maxLength={120} defaultValue={`${model.name} copy`.slice(0, 120)} />
@@ -1146,6 +1148,8 @@ export function organizationsPage(config: WebConfig, user: UserRow, directory: D
 }
 
 export interface ShareOptions {
+  readonly mayFork?: boolean;
+  readonly forkOptions?: { previous: ReadonlyMap<string, string> | null; revision: number | null; permissions: readonly import("./fork-permissions").ForkPin[] };
   readonly access?: ModelAccess;
   readonly groups?: Directory["groups"];
   readonly email?: string;
@@ -1161,6 +1165,32 @@ export interface ShareOptions {
   readonly audience?: ModelAudience;
 }
 
+function ForkPermission({ model, share, options }: { model: ModelRow; share: ShareRow; options: NonNullable<ShareOptions["forkOptions"]> }) {
+  const pin = options.permissions.find(p => p.grantId === share.grant_id && p.recipientId === share.user_id);
+  const revision = pin?.revision ?? options.revision;
+  if (revision === null || (!pin && !options.previous)) return <span className="text-sm">Reload Share to check which revision can be forked.</span>;
+  const stale = options.revision !== null && revision !== options.revision;
+  return (
+    <ConfirmForm action={`/models/${model.id}/fork-permission`} className="flex w-full flex-wrap items-center gap-2 border-t border-(--mutiny-border) pt-2"
+      question={pin ? `Stop allowing forks for ${share.display_name}? They keep any copies already made.`
+        : `Let ${share.display_name} (${share.email}) keep an independent copy of “${model.name}” at revision ${revision}, even if sharing ends?`}>
+      <input type="hidden" name="recipient" value={share.user_id} />
+      <input type="hidden" name="grant_id" value={share.grant_id} />
+      <input type="hidden" name="source_revision" value={revision} />
+      <input type="hidden" name="action" value={pin ? "revoke" : "allow"} />
+      {!pin && options.previous?.has(share.grant_id) &&
+        <input type="hidden" name="previous_permission" value={options.previous.get(share.grant_id)} />}
+      {pin && <input type="hidden" name="fork_permission" value={pin.id} />}
+      <span className="min-w-48 flex-1 text-sm">
+        {stale ? `Main is now revision ${options.revision}. Stop the old permission before allowing a new fork.`
+          : pin ? `Fork allowed for revision ${revision}. Stopping it leaves existing copies intact.`
+          : `They can keep and edit a copy of revision ${revision} even after sharing ends. You keep the original.`}
+      </span>
+      <Button type="submit" size="sm" variant="outline">{pin ? "Stop allowing forks" : "Allow fork"}</Button>
+    </ConfirmForm>
+  );
+}
+
 export function sharePage(config: WebConfig, user: UserRow, model: ModelRow, shares: readonly ShareRow[], options: ShareOptions = {}): string {
   const owner = user.id === model.owner_id;
   const canInviteEditors = owner || options.access === "edit";
@@ -1170,6 +1200,14 @@ export function sharePage(config: WebConfig, user: UserRow, model: ModelRow, sha
   return page(
     <>
       <PageTitle lede={`${intro} Recipients accept on My models after confirming their email. Anyone with access can invite others up to their own access level. ${options.mail ? "This server emails each invitation." : "This server sends no email, so you send each invitation's link yourself."}`}>Share “{model.name}”</PageTitle>
+      {!owner && options.mayFork !== undefined && <Card>
+        <CardHeader><CardTitle>Independent copy</CardTitle>
+          <CardDescription>{options.mayFork
+            ? "You can keep an editable copy in My models. Changes to your copy won’t affect this model."
+            : "To keep an independent copy, ask the owner to choose Allow fork next to your name on Share. This requires a direct share."}</CardDescription>
+        </CardHeader>
+        {options.mayFork && <CardContent><Button asChild><a href={`/models/${model.id}/fork`}>Fork to My models</a></Button></CardContent>}
+      </Card>}
       {!owner && options.companyCovers && <Card>
         <CardHeader><CardTitle>Company showcase covers</CardTitle>
           <CardDescription>Your organization role lets you update the picture on public listings. The model owner controls publication.</CardDescription>
@@ -1235,6 +1273,7 @@ export function sharePage(config: WebConfig, user: UserRow, model: ModelRow, sha
                     Remove
                   </Button>
                 </ConfirmForm>
+                {owner && options.forkOptions && <ForkPermission model={model} share={s} options={options.forkOptions} />}
               </li>
             ))}
           </ul>

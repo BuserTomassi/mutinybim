@@ -74,3 +74,16 @@ it("requests variable-flow jet review only with terminals", () => {
   const extra = { ...requested, operatingPoints: [] };
   expect(() => thermal.planRoomExchange(ctx, extra)).toThrow(/operatingPoints/);
 });
+
+it("plans an ordered closed loop on one clock without disclosing host data", () => {
+  const rooms = [{ spaceId: "A", caseId: "first" }, { spaceId: "B", caseId: "second" }] as const;
+  const group = { rooms, maxCellM: 1, intervals: 1, start: 0, substeps: 900 };
+  read.mockReturnValueOnce({ mesh }).mockReturnValueOnce({ mesh: { ...mesh, originM: [9,2,3] } });
+  expect(thermal.planInterzoneExchange(ctx, group)).toMatchObject({
+    status: "review", plans: rooms.map(room => ({ spec: { ...room, withTerminals: true, substeps: 900 } })),
+  });
+  expect(thermal.planInterzoneExchange(ctx, group)).toHaveProperty("refused");
+  expect(thermal.planInterzoneExchange(ctx, { ...group, rooms: [rooms[0],rooms[0]] })).toHaveProperty("refused");
+  const unsafe = { ...group, rooms: [{ ...rooms[0], approved: true }, rooms[1]] };
+  expect(() => thermal.planInterzoneExchange(ctx, unsafe)).toThrow(/approved/);
+});

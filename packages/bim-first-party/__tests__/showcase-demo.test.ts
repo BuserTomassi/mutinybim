@@ -588,6 +588,12 @@ describe("createShowcaseDemoModel", () => {
     expect(branch.s + branch.half).toBeCloseTo(layout.hi, 1);
     expect(hostedSlidePlan(layout)).toEqual({ ok: true, slides: [] });
 
+    // The 8" drain falls 1/16" per ft (4.427 mm over 850 mm), which is accepted.
+    const large = model.elements["p001-dwv-large-s1"];
+    if (large?.kind !== "run_segment") throw new Error("Missing the P-001 8 in. drain");
+    expect(large.start.z - large.end.z).toBeCloseTo(4.427, 2);
+    expect(validateModel(model).filter((i) => i.elementIds.includes(large.id))).toEqual([]);
+
     const viewport = model.elements["vp-p001-dwv-rules"];
     expect(viewport?.kind === "viewport" && viewport.sheetId).toBe("sheet-p001");
     const proof = sheetProof(model, "sheet-p001", { projectName: "MutinyBIM Showcase" });
@@ -1948,6 +1954,7 @@ describe("createShowcaseDemoModel", () => {
       "FP-607",
       "FP-609",
       "FP-611",
+      "FP-612",
       "G-011",
       "G-012",
       "G-019",
@@ -2221,6 +2228,7 @@ describe("createShowcaseDemoModel", () => {
       "P-162",
       "P-163",
       "P-164",
+      "P-167",
       "P-171",
       "P-501",
       "Q-001",
@@ -2400,6 +2408,8 @@ describe("createShowcaseDemoModel", () => {
       } else if (sh.number === "FP-611") {
         const labels = scene.primitives.flatMap(p => p.kind === "text" ? [p.text] : []);
         for (const mark of ["SP-1", "SP-2", "SP-3", "SP-4"]) expect(labels).toContain(mark);
+        expect(sheetProof(model, sh.id, { projectName: "Showcase" }).findings).toHaveLength(0);
+      } else if (sh.number === "FP-612") {
         expect(sheetProof(model, sh.id, { projectName: "Showcase" }).findings).toHaveLength(0);
       } else if (sh.number === "FP-604") {
         const plan = sceneToSvg(scene).replace(/\u00a0/g, " ");
@@ -3284,6 +3294,10 @@ describe("createShowcaseDemoModel", () => {
       } else if (sh.number === "P-150") {
         // Two collectors in section and their note: a sparse sheet on purpose.
         expect(scene.textBlocks?.some((block) => block.itemId === "note-p150-keep-stacks")).toBe(true);
+        expect(sheetProof(model, sh.id).findings).toEqual([]);
+      } else if (sh.number === "P-167") {
+        // One short wall, two leaders and the table that reads their ports.
+        expect(sceneToSvg(scene).replace(/\u00a0/g, " ")).toContain("DN-3");
         expect(sheetProof(model, sh.id).findings).toEqual([]);
       } else if (sh.number === "P-155") {
         // Two short plans and their note: a sparse sheet on purpose.

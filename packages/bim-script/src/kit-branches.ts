@@ -1,4 +1,4 @@
-import { reconciliationCall, type ReconciliationCall, type ReconciliationRequest } from "./reconciliation";
+import { reconciliationModelId, reconciliationScriptRef, reconciliationCall, type ReconciliationCall, type ReconciliationRequest } from "./reconciliation";
 import type { ScriptContext } from "./context";
 import { z } from "zod";
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
@@ -17,6 +17,7 @@ import {
   isScopeEmpty,
   MAX_COORDINATION_SOURCES,
   normalizeCoordinationScope,
+  type BranchRevisionStatus,
   type CompareToBaseOption,
   type CoordinationAssignmentRole,
   type CoordinationAssignmentStatus,
@@ -73,9 +74,35 @@ export { ScriptBuildError };
 const accessGrant = z.enum(["none", "view", "edit"]);
 export const modelAccessScriptRef = { key: "host.model-access", version: "1" } as const;
 export const modelAccessIdSchema = z.string().regex(/^[a-z0-9-]{1,120}$/);
+const forkRevision = z.int().nonnegative();
+const forkRecipient = {
+  recipientId: modelAccessIdSchema,
+  grantId: modelAccessIdSchema,
+  revision: forkRevision,
+};
 /** Values for host.model-access. Ownership and current membership are checked by the host. */
 export const modelAccessRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("status") }),
+  z.strictObject({ action: z.literal("inbox") }),
+  z.strictObject({ action: z.literal("outgoing") }),
+  z.strictObject({
+    action: z.literal("invite"),
+    email: z.string().trim().toLowerCase().max(254).pipe(z.email()),
+    role: z.enum(["view", "edit"]),
+  }),
+  z.strictObject({ action: z.literal("cancelInvite"), invitationId: z.uuid() }),
+  z.strictObject({ action: z.literal("answerInvite"), invitationId: z.uuid(), answer: z.enum(["accept", "decline"]) }),
+  z.strictObject({ action: z.literal("forkStatus") }),
+  z.strictObject({ action: z.literal("allowFork"), ...forkRecipient }),
+  z.strictObject({ action: z.literal("stopFork"), ...forkRecipient, permissionId: z.uuid() }),
+  z.strictObject({
+    action: z.literal("fork"),
+    name: z.string().trim().min(1).max(120),
+    requestId: z.uuid(),
+    revision: forkRevision,
+    // The host requires the exact permission for a recipient. Only the owner can omit it.
+    permissionId: z.uuid().optional(),
+  }),
   z.strictObject({
     action: z.literal("create"),
     requestId: z.uuid(),
@@ -528,7 +555,12 @@ function validateMergeIntoResolutions(raw: BranchMergeIntoSpec["resolutions"]) {
 }
 
 export const branches = {
-  /** Prepare an authorized hosted comparison or branch preview. The script sandbox never opens another model. */
+  /** List accessible sources with personal review markers or accepted matches on destination Main. */
+  reconciliationUpdates(_ctx: ScriptContext, modelId: string): ReconciliationCall {
+    if (!reconciliationModelId.safeParse(modelId).success) throw new ScriptBuildError("Choose a native destination model.");
+    return { model_id: modelId, script: { ...reconciliationScriptRef }, values: { updates: true } };
+  },
+  /** Prepare a hosted comparison, personal review marker or branch preview. Filters affect report rows only. The sandbox never opens another model. */
   reconcileModel(_ctx: ScriptContext, modelId: string, request: ReconciliationRequest): ReconciliationCall {
     return reconciliationCall(modelId, request);
   },
@@ -545,7 +577,8 @@ export const branches = {
     } as BimElement)));
   },
 
-  /** Prepare the arguments for a separate hosted bim_run_script call. No account data enters the sandbox. */
+  /** Prepare the arguments for a separate hosted bim_run_script call. No account data enters the sandbox.
+   * Use forkStatus on your copy to read upstream revisions through the host. */
   modelAccess(_ctx: ScriptContext, request: ModelAccessRequest, modelId = "new"): ModelAccessCall {
     const result = modelAccessRequestSchema.safeParse(request);
     if (!result.success) {
@@ -556,7 +589,11 @@ export const branches = {
     if (values.action === "create" && modelId !== "new") {
       throw new ScriptBuildError('Use model id "new" to create a model.');
     }
-    if (!modelAccessIdSchema.safeParse(modelId).success || (values.action === "share" && modelId === "new")) {
+    const inbox = values.action === "inbox" || values.action === "answerInvite";
+    if (inbox && modelId !== "new") {
+      throw new ScriptBuildError('Use model id "new" for your invitation inbox and replies.');
+    }
+    if (!modelAccessIdSchema.safeParse(modelId).success || (modelId === "new" && !inbox && values.action !== "status" && values.action !== "create")) {
       throw new ScriptBuildError('Supply the Main model id from bim_model_summary({ model_id: "list" }).');
     }
     return { model_id: modelId, script: { ...modelAccessScriptRef }, values };
@@ -580,6 +617,13 @@ export const branches = {
   list(ctx: ScriptContext): readonly SliceBranchInfo[] {
     const known = workingSlice(ctx, "branches.list")?.branches;
     return known ? [...known] : [];
+  },
+
+  /** Distances from each branch's own fork pin. Null on a host without this read. */
+  status(ctx: ScriptContext): readonly BranchRevisionStatus[] | null {
+    const slice = workingSlice(ctx, "branches.status");
+    if (!slice?.reads.branchStatus) throw new ScriptBuildError("branches.status: declare reads.branchStatus as true or up to 16 branch ids.");
+    return slice.branchStatus ?? null;
   },
 
   /** Check the declared selection only. Never open another model from the sandbox. */

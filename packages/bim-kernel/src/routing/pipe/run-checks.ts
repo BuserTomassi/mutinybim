@@ -3,7 +3,7 @@ import { defineExtensionPoint } from "../../packs/contract";
 import { activePackSet } from "../../packs/scope";
 import type { BimElement, ElementId, ModelSettings } from "../../types";
 import { straightPiece } from "../fittings/geometry";
-import { fittingFamily, resolveFitting } from "../fittings/library";
+import { familyMismatch, fittingFamily, resolveFitting, type FittingFamily } from "../fittings/library";
 import { segmentAxis } from "../geometry";
 import { runLabel } from "../run-label";
 import type { MepSystem, RunFitting, RunSegment } from "../types";
@@ -63,7 +63,8 @@ export function leastSlopeFor(elements: Elements, system: SlopedSystem, nominalI
 /**
  * The fall (in/ft) a gravity run is drawn at when none is given: 1/4 in. per ft up to 3 in. and 1/8 above, or the
  * least allowed when that is steeper. A 3 in. drain may lie at 1/8, but it is drawn at 1/4 unless asked, so it
- * still meets the smaller arms opposite it on a double fitting. A system with its own `slopes` is drawn at those.
+ * still meets the smaller arms opposite it on a double fitting. An 8 in. drain may lie at 1/16, but
+ * only when asked. A system with its own `slopes` is drawn at those.
  */
 export function usualSlopeFor(elements: Elements, system: SlopedSystem, nominalIn: number): number {
   return pipeSlopeRule(id => elements[id], system, nominalIn).usual;
@@ -282,7 +283,8 @@ function doubleHint(elements: Elements, seg: RunSegment, aId: string, bId: strin
   if (!opposite) return "";
   const system = systemOf(elements, a);
   const single = resolveFitting(system, a)?.family;
-  const double = single ? doubleFamiliesOf(single.id)[0] : undefined;
+  const fits = (f: FittingFamily) => !familyMismatch(f, { fittingType: a.fittingType, domain: "pipe", sizes: [...a.ports, ...b.ports].map((p) => p.size), ...(system ? { systemKind: system.systemKind } : {}), ...(a.angleDeg !== undefined ? { angleDeg: a.angleDeg } : {}), main: seg.size });
+  const double = single ? doubleFamiliesOf(single.id).find(fits) : undefined;
   if (!double) return "";
   return `, or bring both branches into it at the same ${riser ? "height" : "point"} (they are ${lengthText(Math.abs(a.host.s - b.host.s), units)} apart) and one ${double.name.toLowerCase()} takes both`;
 }

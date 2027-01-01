@@ -24,7 +24,7 @@ import {
 } from "@permitzip/bim-kernel";
 import {
   BUILT_IN_WEATHER_STATIONS,
-  ROOM_EXCHANGE_CELL_LIMIT, roomExchangeGrid,
+  ROOM_EXCHANGE_CELL_LIMIT, roomExchangeGrid, roomBoxesSeparated,
   mapRoomBoundaries, type MapRoomBoundariesSpec, type MapRoomBoundariesResult,
   EPJSON_VERSION,
   motorHeatBalance, type MotorHeatBalanceSpec, type MotorHeatBalanceResult,
@@ -260,6 +260,23 @@ const MAX_REPORTED_SPLIT_ROOMS = 50;
 const MAX_REPORTED_DESIGN_OUTDOOR_AIR = 100;
 
 export type CompileEpJsonHvacMode = "ideal_loads" | "auto" | "detailed";
+
+export interface InterzoneSpec {
+  readonly rooms: readonly { readonly spaceId: string; readonly caseId: string }[];
+  readonly maxCellM: number;
+  readonly start: number;
+  readonly intervals: number;
+  readonly substeps: number;
+}
+export type InterzonePlan = { readonly refused: string } | {
+  readonly status: "review";
+  readonly plans: readonly Exclude<RoomExchangePlan, { readonly refused: string }>[];
+};
+
+const interzoneOptions = knownOptionKeys<InterzoneSpec>({
+  rooms: true, maxCellM: true, start: true, intervals: true, substeps: true,
+});
+const interzoneRoom = knownOptionKeys<InterzoneSpec["rooms"][number]>({ spaceId: true, caseId: true });
 
 export interface RoomExchangeSpec {
   readonly withTerminals?: boolean;
@@ -1027,6 +1044,30 @@ export const thermal = {
       const report = compareScenarios(model, options.scenario ? [options.scenario] : []);
       return energyPerformance(report, report.scenarios[0], options.meterCsv);
     });
+  },
+
+  /** Plan multi-zone CFD for two to four separated rooms. Each return feeds the next supply in a closed loop. The host checks weather, flow and export identity before one human review of the full route. */
+  planInterzoneExchange(ctx: ScriptContext, spec: InterzoneSpec): InterzonePlan {
+    assertKnownOptions(spec, interzoneOptions, "thermal.planInterzoneExchange");
+    const { rooms, start, intervals, substeps, maxCellM } = spec;
+    if (!Array.isArray(rooms) || rooms.length < 2 || rooms.length > 4) {
+      return { refused: "Select two to four distinct rooms in return-to-supply order." };
+    }
+    const plans: Exclude<RoomExchangePlan, { readonly refused: string }>[] = [];
+    for (const room of spec.rooms) {
+      if (!room || plans.some(p => p.spec.spaceId === room.spaceId)) return { refused: "Select distinct rooms." };
+      assertKnownOptions(room, interzoneRoom, "thermal.planInterzoneExchange.rooms");
+      const next = thermal.planRoomExchange(ctx, { spaceId: room.spaceId, caseId: room.caseId,
+        start, intervals, substeps, maxCellM, withTerminals: true });
+      if ("refused" in next) return next;
+      for (const previous of plans) {
+        if (!roomBoxesSeparated(previous, next)) {
+          return { refused: "Separate the rooms without shared partitions." };
+        }
+      }
+      plans.push({ ...next, review: [...next.review, "Confirm the directed loop. Each return feeds the next supply and the last feeds the first."] });
+    }
+    return { status: "review", plans };
   },
 
   /** Prepare a read-only EnergyPlus and OpenFOAM two-way coupling request. Set withTerminals to request balanced supply, return or exhaust in the host case. Review occupied-zone air temperature and velocity sample locations with the operator before approving the mesh and solver run. Set withRadiation for reviewed mean radiant and operative temperatures. Use withLiveJets with terminals for variable-flow diffuser studies. */

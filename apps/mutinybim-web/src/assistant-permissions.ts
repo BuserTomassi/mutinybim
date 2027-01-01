@@ -36,7 +36,18 @@ export const labels: Record<Permission, string> = {
 // release. A combined action needs all of them on the same connection.
 export function requiredPermissions(request: ShowcaseRequest | ModelAccessRequest, release?: Record<string, unknown>): Permission[] {
   switch (request.action) {
-    case "status": return [];
+    // Company and creation rules never authorize a personal invitation or
+    // a permanent copy. An empty list grants no standing approval.
+    case "status":
+    case "inbox":
+    case "outgoing":
+    case "forkStatus":
+    case "invite":
+    case "cancelInvite":
+    case "answerInvite":
+    case "allowFork":
+    case "stopFork":
+    case "fork": return [];
     case "publish": {
       const required: Permission[] = ["publish"];
       if (release?.file !== "" || release.fileName) required.push("drawings");

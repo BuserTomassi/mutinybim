@@ -221,6 +221,114 @@ can read or change account data. Sharing does not publish a walkthrough.
 For company credit, check `canRepresent` on the saved model. Withdraw any
 public release separately before removing the share.
 
+### Invite a person with the scripting API
+
+The owner can invite one person to an existing Main. The person reviews the
+model and requested role before deciding whether to join. Start with
+`bim_script_reference({ search: "model-access" })`. Send the following
+request to `bim_run_script` using the owner's connection.
+
+```json
+{
+  "model_id": "<owned Main ID>",
+  "script": { "key": "host.model-access", "version": "1" },
+  "values": { "action": "invite", "email": "engineer@example.test", "role": "view" }
+}
+```
+
+Use `view` for read access or `edit` to allow changes. Check the normalized
+email, model and role in the preview. For every change, send the exact
+`apply_with.args` to `bim_apply_output` for the acting person's approval.
+Standing permissions for model creation and company access do not cover
+personal invitations, replies, fork permissions or making a copy.
+The kit example `model-access` prepares the same requests. It sends nothing.
+
+Keep the same script key and version for the following calls.
+
+| Acting person | model_id | values |
+| --- | --- | --- |
+| Owner checks pending invitations | Owned Main ID | `{ "action": "outgoing" }` |
+| Owner cancels a pending invitation | Owned Main ID | `{ "action": "cancelInvite", "invitationId": "<UUID from outgoing>" }` |
+| Recipient checks their own inbox | `new` | `{ "action": "inbox" }` |
+| Recipient accepts | `new` | `{ "action": "answerInvite", "invitationId": "<UUID from inbox>", "answer": "accept" }` |
+| Recipient declines | `new` | `{ "action": "answerInvite", "invitationId": "<UUID from inbox>", "answer": "decline" }` |
+
+Both lists are read-only. Each entry in `modelAccess.invitations` includes
+`invitationId`, `role` and `expiresAt`. The owner also sees `email`. The
+recipient signs in with the confirmed invited account and checks `inviter`,
+`name` and `modelId` in their inbox. Here `new` selects the account and
+creates nothing. Use only the invitation ID from the corresponding list.
+Never paste an invitation link or token.
+
+If a reply is interrupted, check the list again before retrying. Acceptance
+grants direct access. The owner can separately allow a fork of one revision.
+
+### Fork a hosted model with the scripting API
+
+Use `bim_run_script` on the hosted connection. Choose the source **Main**
+ID from `bim_model_summary({ model_id: "list" })`. Start with a read-only
+request. The kit helper `branches.modelAccess(ctx, { action: "forkStatus" }, modelId)`
+prepares the same arguments.
+
+```json
+{
+  "model_id": "<source Main ID>",
+  "script": { "key": "host.model-access", "version": "1" },
+  "values": { "action": "forkStatus" }
+}
+```
+
+Check the returned `modelAccess.name`, `access` and `revision`. A fork creates
+a private model with its own Main in the recipient's My models. The recipient
+keeps that copy even if sharing ends. To propose changes within the original
+model, use a branch there under the original model's permissions.
+
+Keep the source Main ID and script above. Replace `values` with one request
+below, substituting the actual IDs and revision. Here the owner allows a copy
+of revision 42.
+
+| Person and action | values |
+| --- | --- |
+| Owner allows an existing direct recipient to fork | `{ "action": "allowFork", "recipientId": "<recipient ID>", "grantId": "<direct share ID>", "revision": 42 }` |
+| Recipient makes a private copy | `{ "action": "fork", "name": "Studio design", "requestId": "<fresh UUID>", "revision": 42, "permissionId": "<permission UUID>" }` |
+| Owner stops future copies under that permission | `{ "action": "stopFork", "recipientId": "<recipient ID>", "grantId": "<direct share ID>", "revision": 42, "permissionId": "<permission UUID>" }` |
+
+1. The owner checks the email in `modelAccess.shares` and uses the
+   `recipientId` and `grantId` from that same row. Company access alone is
+   insufficient. Allow the current Main revision only.
+2. The recipient runs `forkStatus` on their own connection. Use the
+   `permissionId` and `revision` from `modelAccess.permission`. If permission
+   is missing or Main has moved, ask the owner to review the current revision.
+   An owner making their own copy omits `permissionId`.
+3. To stop future forks, the owner reads the direct share again. Use the
+   ID and revision in that row's `permission` even if Main has advanced.
+   Existing copies and the direct share remain in place.
+
+For each change, show the person the source, revision and who will keep a
+copy. Send the preview's unchanged `apply_with.args` to `bim_apply_output`
+for personal approval. After a fork, open `modelAccess.url` or target the
+new `modelAccess.modelId`. On retry, reuse the same request UUID and values.
+
+### Check for changes to the source of a shared fork
+
+Run the same read-only `forkStatus` request with `model_id` set to **your copy**.
+The copy owner can see the same source link on **My models**. For example,
+if you forked a shared model at revision 42 and Main reached 45, the
+`modelAccess.upstream` field contains
+
+```json
+{ "modelId": "<source Main ID>", "name": "Studio", "revision": 42, "head": 45, "revisionsSinceFork": 3 }
+```
+
+These three revisions include changes you may already have reconciled.
+Your edits advance the copy independently. Neither model updates automatically.
+If the latest revision is unavailable, `head` and `revisionsSinceFork` are null.
+
+The link requires the original accepted personal share and unchanged ownership
+of both models. Stopping future forks leaves the link in place. Removing the
+share hides the link while you keep the copy. A null `upstream` means no
+visible link. Other people you share your copy with cannot see this field.
+
 ### Publish a read-only walkthrough from hosted Main
 
 Use the model owner's hosted connection. A company cover manager can use

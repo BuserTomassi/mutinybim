@@ -3,7 +3,7 @@ import { valveLoss, transitionLoss, checkBodyLinks } from "./fp-fittings";
 import { evaluateFpSupply, fpSupplyCommand, supplyMarginCoverage, supplySchema } from "./fp-supply";
 import { z } from "zod";
 import { auditWet } from "./fp-evidence";
-import { formScheduleSupport, contentDigestOfSync, parseContentDigest, utf8Bytes, copyPlainData, rederiveHosted, canonicalJson, commandSchema, isLiveElement, elementsOfKind, runEndOf, pipeDesignSchema, pipeDims, segmentLength3, portInfoIn, resolveConnectors, connectorRunFit, fittingFamily, familyMismatch, paramIssue, jointIssue, branchFitMessage, systemRules, type ModelState } from "@permitzip/bim-kernel";
+import { formScheduleSupport, isDoubleBranch, contentDigestOfSync, parseContentDigest, utf8Bytes, copyPlainData, rederiveHosted, canonicalJson, commandSchema, isLiveElement, elementsOfKind, runEndOf, pipeDesignSchema, pipeDims, segmentLength3, portInfoIn, resolveConnectors, connectorRunFit, fittingFamily, familyMismatch, paramIssue, jointIssue, branchFitMessage, systemRules, type ModelState } from "@permitzip/bim-kernel";
 import type { PackReadDef } from "@permitzip/bim-kernel/packs";
 import { readFpDevices } from "./fp-devices";
 import { solveWet, type Edge, type Pipe } from "./fp-tree";
@@ -112,6 +112,7 @@ export function readTree(model: ModelState, systemId: string) {
           v.position.z - r.start.z - t*(r.end.z-r.start.z)) <= 0.01))
           throw Error("Tee position does not match host station");
         const port = ports[0];
+        if (isDoubleBranch(v)) throw Error("This study doesn't read a cross yet: " + id);
         if (v.systemId !== sys.id || v.domain !== "pipe" || v.coefficientOverride ||
             ports.length !== 1 || !port || port.link?.port !== "start")
           throw Error("Expected one connected hosted tee port");
