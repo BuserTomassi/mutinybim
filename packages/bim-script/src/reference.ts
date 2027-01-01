@@ -3004,6 +3004,14 @@ function tiedHitOrder(a: ReferenceHit, b: ReferenceHit): number {
 /** Most functions a bare namespace word ("branch") lists in full by default; bigger families keep the short default. */
 const SMALL_NAMESPACE_FAMILY = 12;
 
+/** Put the common workflow first for a bare namespace. Descriptions and
+ * option names change as the kit grows, so word counts alone cannot keep
+ * these actions reachable in the short list. Exact and trade queries still
+ * use the usual ranking. */
+const NAMESPACE_OVERVIEWS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["branches.", ["branches.current", "branches.list", "branches.status", "branches.create", "branches.checkout", "branches.rebase", "branches.proposeMerge", "branches.approvals"]],
+]);
+
 /** What the reference has on a topic ("how do I make a rooftop unit"), best first: recipes, kit functions and commands. */
 export function searchReference(query: string, requestedLimit?: number): readonly ReferenceHit[] {
   const limit = requestedLimit ?? 8;
@@ -3014,7 +3022,7 @@ export function searchReference(query: string, requestedLimit?: number): readonl
   // like "branches.*" may expand the caller's result limit.
   const nsPrefix = explicitPrefix ?? KIT_NAMESPACE_SEARCH_PREFIXES.get(phrase) ?? null;
   if (q.length === 0 && !nsPrefix) return [];
-  const hits: { hit: ReferenceHit; score: number }[] = [];
+  const hits: { hit: ReferenceHit; score: number; priority?: number }[] = [];
   const recipes = allKitRecipes();
   // When the query names a recipe, prefer the helpers that recipe uses
   // over equally tagged functions that only mention the same subject.
@@ -3043,6 +3051,7 @@ export function searchReference(query: string, requestedLimit?: number): readonl
       : score(q, phrase, [{ text: x.topics.join(" "), weight: 2 }, { text: x.title, weight: 2 }]);
     if (s > 0) hits.push({ hit: { kind: "example", name: x.name, title: x.title, builds: x.builds, read: `bim_script_reference({ example: "${x.name}" })` }, score: s });
   }
+  const overview = nsPrefix && !explicitPrefix ? NAMESPACE_OVERVIEWS.get(nsPrefix) : undefined;
   let nsMatches = 0;
   for (const e of KIT_ENTRIES) {
     const inNs = nsPrefix !== null && e.name.toLowerCase().startsWith(nsPrefix);
@@ -3053,7 +3062,8 @@ export function searchReference(query: string, requestedLimit?: number): readonl
       : baseScore + (inNs ? 25 : 0) + (directTopic ? 4 : 0);
     if (inNs) nsMatches += 1;
     const matched = matchedOptions(q, options);
-    if (s > 0) hits.push({ hit: { kind: "function", name: e.name, summary: e.summary, signature: e.signature, example: e.example, ...(matched.length > 0 ? { options: matched } : {}) }, score: s });
+    const position = inNs && overview ? overview.indexOf(e.name) : -1;
+    if (s > 0) hits.push({ hit: { kind: "function", name: e.name, summary: e.summary, signature: e.signature, example: e.example, ...(matched.length > 0 ? { options: matched } : {}) }, score: s, priority: position < 0 ? Number.MAX_SAFE_INTEGER : position });
   }
   for (const read of scriptAddOnReads()) {
     const inNs = nsPrefix !== null && read.name.toLowerCase().startsWith(nsPrefix);
@@ -3081,7 +3091,7 @@ export function searchReference(query: string, requestedLimit?: number): readonl
   // An explicit "branches.*" lists the whole family; a bare namespace word with no limit asked does too while the family is small.
   const effectiveLimit = nsPrefix && nsMatches > limit && (explicitPrefix || (requestedLimit === undefined && nsMatches <= SMALL_NAMESPACE_FAMILY)) ? nsMatches : limit;
   return hits
-    .sort((a, b) => b.score - a.score || tiedHitOrder(a.hit, b.hit))
+    .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER) || b.score - a.score || tiedHitOrder(a.hit, b.hit))
     .slice(0, effectiveLimit)
     .map((h) => h.hit);
 }
@@ -27493,6 +27503,8 @@ export interface DesignOptionCarbon {
   readonly coverage: DesignOptionCarbonCoverage;
   readonly missingCount: number;
   readonly unfactored: readonly string[];
+  /** Elements the source has a factor for that were there before the job: they add no carbon, and are in no other figure here. Absent when there are none. */
+  readonly existingElementCount?: number;
   readonly lines: readonly DesignOptionCarbonLine[];
 }
 export interface DesignOptionMaintenanceRate {

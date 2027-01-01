@@ -118,7 +118,7 @@ export interface AssistantToolsOptions {
   /** Retain work that may outlive the HTTP response until app shutdown drains it. */
   readonly track?: (work: Promise<unknown>) => void;
   /** Does the verified person hold edit rights on this exact copy? Null when they cannot read it. */
-  readonly canEditCopy?: (personId: string, modelId: string, base: ModelAccess) => Promise<{ readonly canWrite: boolean; readonly role: string; readonly name: string; readonly openProposalLine?: boolean } | null>;
+  readonly canEditCopy?: (personId: string, modelId: string, base: ModelAccess) => Promise<{ readonly canWrite: boolean; readonly role: string; readonly name: string; readonly openProposalLine?: boolean; readonly openProposalWithMergedAncestor?: boolean } | null>;
   readonly keepCopyExportBasis?: (modelId: string, revision: number) => Promise<boolean>;
   readonly modelHead?: (modelId: string) => Promise<import("@permitzip/bim-kernel").ModelState | null>;
   /** Can this copy use the shared file destination? */
@@ -1662,7 +1662,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         const root = await db.accessTo(person.id, model);
         if (root?.access !== "owner" || root.model.owner_id !== person.id) return false;
         const copy = await options.canEditCopy?.(person.id, branchModelId(model, branch), root.access);
-        if (!copy?.openProposalLine || !copy.canWrite) return false;
+        if (!copy?.canWrite || !(copy.openProposalLine || copy.openProposalWithMergedAncestor)) return false;
         const main = await options.modelHead?.(model);
         return main?.modelId === model && branchApprovalsOf(main.settings) === "none" && await db.assistantGrantExists(grant.grantId);
       },

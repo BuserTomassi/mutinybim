@@ -16,6 +16,7 @@
  *    hyperlinks in SVG and PDF exports).
  */
 
+import { IFC_PIPE_CHOICES_HOT_WATER_SYSTEM } from "../src/seed/showcase-ifc-pipe-choices";
 import { DRAIN_DIRECTION_SYSTEM } from "../src/seed/showcase-drain-direction";
 import { RECONNECT_BRANCH_SYSTEM } from "../src/seed/showcase-reconnect-branch";
 import { CROSS_LEVEL_SYSTEM } from "../src/seed/showcase-cross-level-branch";
@@ -340,7 +341,7 @@ describe("WS-8 Flagship Showcase Plumbing Set & Cross-Stream Integration", () =>
           "sys-p001-valve-ordinary", "sys-p001-valve-open", "sys-p001-valve-closed",
           IRRIGATION.systemId,
           "sys-s627-water", "sys-s649-water", "sys-s649-water-b", "sys-s650-flange", "sys-s650-small",
-          "sys-s650-large", ...RUN_PARTS_WATER_SYSTEMS, WALL_HEAD_SYSTEM, "sys-p157-cw", "imp.showcase-ifc-checks.0cHeCkHoTrEtUrNdQX3x82", "sys-s649-drain", "sys-s649-drain-b", "imp.showcase-ifc-fittings.showcase-ifc-fittings-sanitary",
+          "sys-s650-large", ...RUN_PARTS_WATER_SYSTEMS, WALL_HEAD_SYSTEM, "sys-p157-cw", "imp.showcase-ifc-checks.0cHeCkHoTrEtUrNdQX3x82", IFC_PIPE_CHOICES_HOT_WATER_SYSTEM, "sys-s649-drain", "sys-s649-drain-b", "imp.showcase-ifc-fittings.showcase-ifc-fittings-sanitary",
           "imp.showcase-ifc-pitched-reducer.showcase-ifc-pitched-reducer-sanitary", "sys-p117-sanitary", "sys-p156-condensate", "sys-p151-angles", "sys-p153-unequal", CROSS_LEVEL_SYSTEM,
           ROUTE_PROPOSALS.systemId, DRAIN_DIRECTION_SYSTEM, RECONNECT_BRANCH_SYSTEM, VENT_OPEN_ENDS_SYSTEM, VENT_OPEN_ENDS_DRAIN_SYSTEM, "sys-p112-cutback",
           DOUBLE_FITTINGS_SYSTEM, DOUBLE_FITTINGS_VENT_SYSTEM, RUN_PARTS_STORM_SYSTEM], excludeCategories: [...RUN_PARTS_FAMILIES, ...Object.values(IRRIGATION_FAMILIES), "Drain outfall", "Bathtub, vent at the foot"],
