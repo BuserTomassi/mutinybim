@@ -349,7 +349,8 @@ export interface DrainSegmentResult {
   readonly utilisation: number;
   readonly velocityFps: number;
   readonly tableMaxDfu: number | null;
-  readonly ok: boolean;
+  /** Null when the load is past the end of the flow table: `designGpm` is then only the least it can be, which is enough to fail the pipe but not to pass it. */
+  readonly ok: boolean | null;
 }
 
 export interface DrainageReport extends ReportBase {
@@ -358,7 +359,10 @@ export interface DrainageReport extends ReportBase {
   readonly totalFixtureUnits: number;
   readonly stacks: ReadonlyArray<{ readonly elementId: ElementId; readonly label: string; readonly fixtureUnits: number }>;
   readonly fillRatio: number;
-  readonly pass: boolean;
+  /** False when any pipe fails; null when none does, but `unverified` says why a pass can't be given. */
+  readonly pass: boolean | null;
+  /** Why this report can't pass the system, in words. A failure still stands. */
+  readonly unverified?: readonly string[];
 }
 
 export interface GasSegmentResult {
@@ -985,7 +989,11 @@ function drainage(elements: Elements, system: MepSystem, walk: Walk, load: Reado
   const fill = design.fillRatio ?? PIPE_DESIGN_DEFAULTS.fillRatio;
   const storm = system.systemKind === "storm";
   const flowTable = design.drainFlowTable?.map((p) => ({ x: p.dfu, y: p.gpm })) ?? [];
-  const toGpm = (dfu: number) => (storm ? dfu : (flowTable.length > 0 ? interpolateTable(flowTable, dfu) : null) ?? hunterStyleGpm(dfu));
+  // The table starts at its first row's flow: a pipe that drains nothing carries nothing, as on the fit.
+  const toGpm = (dfu: number) => (storm ? dfu : dfu <= 1e-9 ? 0 : (flowTable.length > 0 ? interpolateTable(flowTable, dfu) : null) ?? hunterStyleGpm(dfu));
+  // Past its last row the table is read as flat, so the flow there is only the least it can be. Null when nothing ends (storm loads, the fit).
+  const tableEnd = !storm && flowTable.length > 0 ? Math.max(...flowTable.map((p) => p.x)) : null;
+  const pastTable = (dfu: number) => tableEnd !== null && dfu > tableEnd + 1e-9;
   const basis = [
     storm ? "Storm loads are read as gpm from each drain" : flowTable.length > 0 ? "Design flow from the firm/project DFU-to-gpm table" : `Design flow from drainage fixture units by a Hunter-curve-style fit (Q = 1.47 DFU^0.735 gpm), ${VERIFY}`,
     `Horizontal capacity by Manning's equation, circular pipe flowing ${Math.round(fill * 100)}% full at its slope; n by material, ${VERIFY}`,
@@ -1023,13 +1031,20 @@ function drainage(elements: Elements, system: MepSystem, walk: Walk, load: Reado
     const rows = table.filter((t) => Math.abs(t.nominalIn - nominal) < 1e-3 && (vertical ? t.inPerFt === undefined : t.inPerFt !== undefined && slope !== null && slopeMeets(el, t.inPerFt)));
     const tableMax = rows.length > 0 ? Math.max(...rows.map((t) => t.maxDfu)) : null;
     const utilisation = capacity > 0 ? q / capacity : q > 0 ? Number.POSITIVE_INFINITY : 0;
-    const ok = (capacity > 0 || q === 0) && utilisation <= 1 + 1e-9 && (tableMax === null || dfu <= tableMax);
+    const fits = (capacity > 0 || q === 0) && utilisation <= 1 + 1e-9 && (tableMax === null || dfu <= tableMax);
+    const ok = fits && pastTable(dfu) ? null : fits;
     segments.push({ elementId: el.id, label, role: vertical ? "stack" : "horizontal", fixtureUnits: r(dfu, 2), designGpm: r(q, 2), nominalIn: nominal, slopeInPerFt: slope === null ? null : r(slope, 4), capacityGpm: r(capacity, 2), utilisation: r(utilisation, 3), velocityFps: r(velocity, 2), tableMaxDfu: tableMax, ok });
   }
   const report = b(basis);
   const warnings = report.warnings as PipeWarning[];
+  const unverified: string[] = [];
+  if (tableEnd !== null && pastTable(total)) {
+    const message = `${system.name} carries ${r(total, 2)} DFU, past the last row (${r(tableEnd, 2)} DFU) of the firm/project DFU-to-gpm table. The flow is held at ${r(toGpm(total), 1)} gpm there, so the real flow can be higher, and no pipe past that row can pass. Use a table that covers the load`;
+    warnings.push({ elementId: null, message });
+    unverified.push(message);
+  }
   for (const s of segments) {
-    if (!s.ok) {
+    if (s.ok === false) {
       warnings.push({
         elementId: s.elementId,
         message:
@@ -1039,11 +1054,11 @@ function drainage(elements: Elements, system: MepSystem, walk: Walk, load: Reado
               ? `The ${s.label} is level, so it has no gravity capacity`
               : `The ${s.label} needs ${s.designGpm} gpm and carries ${s.capacityGpm} gpm ${s.role === "stack" ? "as a stack" : `at ${Math.round(100 * (design.fillRatio ?? PIPE_DESIGN_DEFAULTS.fillRatio))}% full`}; go up a size${s.role === "horizontal" ? " or steepen it" : ""}`,
       });
-    } else if (s.role === "horizontal" && s.designGpm > 0 && s.velocityFps < 2) {
+    } else if (s.ok === true && s.role === "horizontal" && s.designGpm > 0 && s.velocityFps < 2) {
       warnings.push({ elementId: s.elementId, message: `The ${s.label} runs ${s.velocityFps} ft/s at its design flow, under the 2 ft/s usually wanted to scour solids (${VERIFY})` });
     }
   }
-  return { kind: "drainage", ...report, segments, totalFixtureUnits: r(total, 2), stacks, fillRatio: fill, pass: segments.every((s) => s.ok) };
+  return { kind: "drainage", ...report, segments, totalFixtureUnits: r(total, 2), stacks, fillRatio: fill, pass: segments.some((s) => s.ok === false) ? false : unverified.length > 0 ? null : true, ...(unverified.length > 0 ? { unverified } : {}) };
 }
 
 // ------------------------------------------------------------------ water and gas (a pressure walk from the source)
