@@ -3,6 +3,7 @@ import { isDeclaredVentThroughRoof } from "../checks/venting";
 import { drainOutfallOf, outfallDestinationText } from "../drainage/read";
 import { gasNetwork, pressureLabel, type GasRegulator, type RegulatorRole } from "../routing/pipe/gas-zones";
 import { GAS_FUEL_LABEL, type GasFuel } from "../routing/pipe/gas-fuel";
+import { isDemolishedLoad } from "../load-points/demolished";
 import { directWaterFlow, pipeSystemAnalysisOf, type PipeSystemReport } from "../routing/pipe/hydraulics";
 import type { UnitSystem, MepSystem, PartInstance, PartTypeDefinition, RunFitting, RunPoint, RunSegment, BimElement, ElementId, DiagramEdge, DiagramNode, DiagramPipe, DiagramPipeRole } from "@permitzip/bim-kernel";
 
@@ -747,7 +748,7 @@ function plumbingTree(elements: Elements, system: MepSystem, hidden: ReadonlySet
       // Use the report's actual supply load, including hot demand carried by a heater inlet.
       const load = water || (report.kind === "water" && kind !== "domestic_hot_water_return")
         ? (analysis.own?.get(n) ?? 0)
-        : loadOf(elements, part, connectorId);
+        : isDemolishedLoad(elements, part) ? 0 : loadOf(elements, part, connectorId);
       own = Math.round(load * 100) / 100;
     }
     const appliance = gas?.appliances.find((a) => a.elementId === partId);

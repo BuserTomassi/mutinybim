@@ -3,6 +3,7 @@ import { isDoubleBranch, fittingFamily, slopeMeets, connectionTypeOf, connectorR
 import type { BimElement, ElementId, ModelState, PartInstance, MepSystem, RunFitting, RunSegment, RunSize } from "@permitzip/bim-kernel";
 import { ipcTables } from "@permitzip/bim-calc";
 import { fixtureLoad } from "../../load-points/fixture-load";
+import { isDemolishedLoadNode } from "../../load-points/demolished";
 import { isHeaterInlet } from "../../load-points/water-heater";
 import { projectPlumbingSettings } from "./plumbing-catalog";
 import { DEFAULT_PLUMBING_CODE_RULES, resolvePlumbingCodeRulesFromEntry } from "./plumbing-settings";
@@ -601,14 +602,16 @@ function computePipeReport(elements: Elements, system: MepSystem, anchor: Elemen
       if (issue) warnings.push({ elementId: el.id, message: `${issue}; nominal size used for its bore` });
     }
   }
-  const b = (basis: string[]) => base(system, rootId, rootLabel, memberIds, warnings, basis);
+  const leftOut = lw.leftOut.size;
+  const b = (basis: string[]) => base(system, rootId, rootLabel, memberIds, warnings, leftOut > 0 ? [...basis, `${leftOut} demolished ${leftOut === 1 ? "fixture or load point isn't" : "fixtures or load points aren't"} counted`] : basis);
+  const alsoRead = [...points.alsoRead, ...lw.fixtureReads] as ElementId[];
   // Study valves carry an authored position. The generic pressure walk has no
   // valve-position topology semantics, so it cannot certify pressure through them.
   if (hasStudyValve) {
-    return { report: { kind: "not_calculated", reason: "This connected component contains a study valve. Generic water pressure reports do not model study valve position. Review the component in a separate hydraulic study.", ...b([]) }, own: lw.own, load, alsoRead: points.alsoRead as ElementId[], groupIds: lw.groupIds };
+    return { report: { kind: "not_calculated", reason: "This connected component contains a study valve. Generic water pressure reports do not model study valve position. Review the component in a separate hydraulic study.", ...b([]) }, own: lw.own, load, alsoRead, groupIds: lw.groupIds };
   }
-  const report = service === "drainage" ? drainage(elements, system, walk, load, design, b) : pressureWalk(elements, system, walk, load, design, service, options, warnings, b, service === "water" ? fixtureFlowCeilings(elements, lw) : null, lw.unknownLoads);
-  return { report, own: lw.own, alsoRead: points.alsoRead as ElementId[], groupIds: lw.groupIds, sourced: lw.sourced };
+  const report = service === "drainage" ? drainage(elements, system, walk, load, design, b) : pressureWalk(elements, system, walk, load, design, service, options, warnings, b, service === "water" ? fixtureFlowCeilings(elements, lw) : null, lw.unknownLoads, lw.leftOut);
+  return { report, own: lw.own, alsoRead, groupIds: lw.groupIds, sourced: lw.sourced };
 }
 
 /** One pipe system walked for loads: its tree from the source (else the outfall or entry), and what every node carries. */
@@ -623,6 +626,10 @@ export interface PipeLoadWalk {
   readonly own: ReadonlyMap<RunGraphNode, number>;
   /** What is drawn with no load value, in words: it counts as zero here, so nothing that rests on its flow is known. */
   readonly unknownLoads: readonly string[];
+  /** Demolished fixtures and load points: they count nothing (`isDemolishedLoad`). */
+  readonly leftOut: ReadonlySet<string>;
+  /** Fixtures off this walk that its load points stand for: demolishing one leaves its point out. */
+  readonly fixtureReads: readonly string[];
   /** What each node carries: its own plus everything below it. */
   readonly load: ReadonlyMap<RunGraphNode, number>;
   readonly points: ReturnType<typeof loadPointLoads>;
@@ -920,8 +927,16 @@ export function pipeLoadWalk(elements: Elements, system: MepSystem, anchor: Elem
   }
   const walk = tree(elements, nodes, root);
   // Loads below every node: load points first (their attached fixtures don't count twice), then fixtures.
-  const points = loadPointLoads(elements, walk, system.systemKind, (n) => runNeighbours(elements, n));
+  // Demolished ones are left out here and of what a water heater finds on its hot side.
+  const gone = new Set<RunGraphNode>();
+  const stays = (n: RunGraphNode) => {
+    if (!isDemolishedLoadNode(elements, n)) return true;
+    gone.add(n);
+    return false;
+  };
+  const points = loadPointLoads(elements, { order: walk.order.filter((n) => n === root || stays(n)), parent: walk.parent }, system.systemKind, (n) => runNeighbours(elements, n).filter(stays));
   const own = new Map<RunGraphNode, number>(points.own);
+  for (const n of gone) if (walk.parent.has(n)) own.set(n, 0);
   const unknownLoads: string[] = [];
   const warnUnknown = (elementId: ElementId, message: string) => {
     warnings.push({ elementId, message });
@@ -943,7 +958,7 @@ export function pipeLoadWalk(elements: Elements, system: MepSystem, anchor: Elem
     if (quantity && loadPointQuantities(elements, lp)[quantity] === undefined) warnUnknown(lp.id, `${loadPointLabel(elements, lp)} has no ${quantity ? QUANTITIES[quantity].label.toLowerCase() : "load"}; set it on the point or its connection type`);
   }
   for (const n of walk.order) {
-    if (!n.includes("#") || n === root) continue;
+    if (!n.includes("#") || n === root || gone.has(n)) continue;
     const p = elements[idOf(n)];
     // Attached to a load point (the point counts), or a water heater's inlet (it carries its hot side).
     if (p?.kind !== "part" || points.attachedParts.has(p.id) || points.own.has(n)) continue;
@@ -975,8 +990,17 @@ export function pipeLoadWalk(elements: Elements, system: MepSystem, anchor: Elem
     if (g) groups.add(g);
   }
   const groupIds = [...groups].sort();
-  const withGroups = groups.size === 0 ? points : { ...points, alsoRead: [...points.alsoRead, ...groupIds.filter((g) => !points.alsoRead.includes(g))] };
-  return { nodes, memberIds, root, sourced, walk, own, unknownLoads, load, points: withGroups, groupIds };
+  const members = new Set<string>(memberIds);
+  const leftOut = new Set<string>([...gone].map(idOf));
+  const fixtureReads = new Set<string>();
+  for (const n of walk.order) {
+    const el = elements[n];
+    if (el?.kind === "load_point" && el.attachedPartId && !members.has(el.attachedPartId)) fixtureReads.add(el.attachedPartId);
+  }
+  // What was left out on a heater's hot side is another system's: read too, so bringing it back is seen.
+  const moreReads = [...groupIds, ...[...leftOut].filter((id) => !members.has(id)).sort()].filter((id) => !points.alsoRead.includes(id));
+  const withReads = moreReads.length === 0 ? points : { ...points, alsoRead: [...points.alsoRead, ...moreReads] };
+  return { nodes, memberIds, root, sourced, walk, own, unknownLoads, leftOut, fixtureReads: [...fixtureReads], load, points: withReads, groupIds };
 }
 
 // ------------------------------------------------------------------ drainage
@@ -1201,6 +1225,7 @@ function pressureWalk(
   /** What each node's fixtures can draw at once (`fixtureFlowCeilings`); null for gas. */
   ceilings: ReadonlyMap<RunGraphNode, number> | null,
   unknownLoads: readonly string[],
+  leftOut: ReadonlySet<string>,
 ): WaterReport | GasReport {
   const isDhwr = system.systemKind === "domestic_hot_water_return";
   const hot = system.systemKind === "domestic_hot_water" || isDhwr;
@@ -1346,6 +1371,7 @@ function pressureWalk(
     const kids = walk.children.get(n) ?? [];
     if (!el) continue;
     if (el.kind === "load_point") {
+      if (leftOut.has(el.id)) continue;
       at.set(n, start);
       lengthTo.set(n, len0);
       zAt.set(n, z0);
@@ -1385,7 +1411,7 @@ function pressureWalk(
       zAt.set(n, z0);
       zoneInletAt.set(n, zoneIn0);
       deviceLossTo.set(n, devLoss);
-      if (n !== walk.root && kids.length === 0) {
+      if (n !== walk.root && kids.length === 0 && !leftOut.has(el.id)) {
         ends.push({ elementId: el.id, label: partLabelOf(elements, el), isFixture: !isNonConsumingPlumbingAccessory(elements, el), pressure: p, elevationFt: z0 / MM_PER_FT });
         endDeviceLoss.set(el.id, devLoss);
       }

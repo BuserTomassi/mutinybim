@@ -289,6 +289,7 @@ export function enteredRoofArea(elements: ModelState["elements"], el: LoadPointE
 
 /** A drain's roof area: what the point or part says, else its flow back to area at the design rate. */
 function ownRoofArea(model: ModelState, lw: PipeLoadWalk, n: Node, rate: number): number {
+  if (lw.leftOut.has(pipeNodeId(n))) return 0;
   const el = model.elements[n.includes("#") ? pipeNodeId(n) : n];
   if (el?.kind === "load_point" || (el?.kind === "part" && n.includes("#"))) {
     const entered = enteredRoofArea(model.elements, el);

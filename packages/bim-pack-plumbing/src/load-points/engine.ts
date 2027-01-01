@@ -1,4 +1,5 @@
-import { IncrementalTotals, type NetworkAdapter, formatQuantity, type QuantityKey, mergePipeDesign, serviceOf, type PipeDesign, elementsOfKind, loadPointLoad, primaryQuantity, runEndOf, typicalEdgeFactor } from "@permitzip/bim-kernel";
+import { IncrementalTotals, type NetworkAdapter, formatQuantity, type QuantityKey, mergePipeDesign, serviceOf, type PipeDesign, elementsOfKind, loadPointLoad, loadPointsOfPart, primaryQuantity, runEndOf, typicalEdgeFactor } from "@permitzip/bim-kernel";
+import { isDemolishedLoad } from "./demolished";
 import { isHotWaterCoupler } from "./water-heater";
 import { elementHydraulics, PipeHydraulicsEngine, pipeLoadWalk, type PipeWarning } from "../routing/pipe/hydraulics";
 import type { MepSystem, BimElement, ElementId, ModelState } from "@permitzip/bim-kernel";
@@ -112,6 +113,14 @@ export class PlumbingNetworkEngine {
       // The shared index also lists runs in systems not yet walked.
       const removed = !now ? this.elementsSeen?.[id] : undefined;
       if (removed?.kind === "run_segment" || removed?.kind === "run_fitting") rebuild.add(removed.systemId);
+      // Demolishing a fixture, or bringing it back, changes every system it is on, by its own connectors or its load points.
+      if (now?.kind === "part" && now.phaseDemolished !== this.elementsSeen?.[id]?.phaseDemolished) {
+        const on = [...Object.values(now.links ?? {}).map((l) => l.elementId), ...loadPointsOfPart(elements, id).map((lp) => runEndOf(lp)?.elementId)];
+        for (const runId of on) {
+          const run = runId ? elements[runId] : undefined;
+          if (run?.kind === "run_segment" || run?.kind === "run_fitting") rebuild.add(run.systemId);
+        }
+      }
       const nowEnd = now?.kind === "load_point" ? runEndOf(now) : null;
       const sysId = this.systemOfMember.get(id) ?? (nowEnd ? this.systemOfMember.get(nowEnd.elementId) : undefined);
       if (now?.kind === "service_catalog") {
@@ -126,7 +135,7 @@ export class PlumbingNetworkEngine {
         if (before?.kind === "load_point" && beforeEnd && nowEnd && beforeEnd.elementId === nowEnd.elementId && beforeEnd.port === nowEnd.port && before.attachedPartId === now.attachedPartId && before.groupId === now.groupId) {
           this.stats.deltas += 1;
           cached.members.set(id, now);
-          for (const n of totals.setOwn(id, loadPointLoad(elements, now))) if (elements[n]?.kind !== "load_point") changed.add(n);
+          for (const n of totals.setOwn(id, isDemolishedLoad(elements, now) ? 0 : loadPointLoad(elements, now))) if (elements[n]?.kind !== "load_point") changed.add(n);
           continue;
         }
       }
@@ -226,7 +235,8 @@ export class PlumbingNetworkEngine {
 
 /** Same place in the tree: only derived fields (flow) or the version moved. A group change can change a typical's edge factor. */
 function sameShape(a: BimElement, b: BimElement): boolean {
-  if (a.groupId !== b.groupId) return false;
+  // A load point goes with the demolished pipe it is drawn on.
+  if (a.groupId !== b.groupId || a.phaseDemolished !== b.phaseDemolished) return false;
   if (a.kind === "run_segment" && b.kind === "run_segment") return a.systemId === b.systemId && a.links === b.links && a.branches === b.branches && a.start === b.start && a.end === b.end && a.size === b.size;
   if (a.kind === "run_fitting" && b.kind === "run_fitting") return a.systemId === b.systemId && a.ports === b.ports && a.host === b.host;
   return false;

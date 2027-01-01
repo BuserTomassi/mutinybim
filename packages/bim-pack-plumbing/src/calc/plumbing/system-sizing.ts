@@ -874,7 +874,8 @@ function sizeDrainage(model: ModelState, system: MepSystem, ipc: IpcEdition, mod
       const n = order[i];
       if (n === undefined) continue;
       const seg = segOf(model, n);
-      const drains = drainConnectionOf(model, system, n);
+      // A demolished water closet no longer holds the drain below it to 3 in.
+      const drains: ReturnType<typeof drainConnectionOf> = lw.leftOut.has(pipeNodeId(n)) ? { names: [], wasteIn: 0 } : drainConnectionOf(model, system, n);
       // The DFU threshold applies only to missing closet information.
       // An explicit minimum that cannot be read blocks sizing independently.
       const ownDfu = lw.own.get(n) ?? 0;

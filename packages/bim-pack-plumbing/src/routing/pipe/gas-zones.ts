@@ -1,5 +1,6 @@
 import { convert, QUANTITY_BINDINGS } from "@permitzip/bim-units";
 import { livePartType, paramValue, partConnectionTypeLoad, resolveConnectors, connectionTypeOfLoadPoint, loadPointLabel, loadPointQuantities, runEndOf, resolveFitting, len3, sub3, isSourceNode, type RunGraphNode, partLabelOf, runLabel, PIPE_DESIGN_DEFAULTS, gasProperties, mergePipeDesign, type GasKind, type PipeDesign, pipeComponent as component, pipeNodeId as idOf, pipePositionOn as positionOn, pipeWalkTree as tree } from "@permitzip/bim-kernel";
+import { isDemolishedLoad } from "../../load-points/demolished";
 import { REGULATOR_PARAMS } from "./families";
 import type { LoadPointElement, BimElement, ElementId, ModelState, PartInstance, MepSystem, PipeMaterial, RunFitting, RunSegment } from "@permitzip/bim-kernel";
 
@@ -350,7 +351,7 @@ export function gasNetwork(model: Pick<ModelState, "elements">, systemId: string
   const attachedParts = new Set<string>();
   for (const n of nodes) {
     const lp = elements[n];
-    if (lp?.kind === "load_point" && lp.attachedPartId) attachedParts.add(lp.attachedPartId);
+    if (lp?.kind === "load_point" && lp.attachedPartId && !isDemolishedLoad(elements, lp)) attachedParts.add(lp.attachedPartId);
   }
 
   for (const n of walk.order) {
@@ -360,7 +361,7 @@ export function gasNetwork(model: Pick<ModelState, "elements">, systemId: string
     const kids = walk.children.get(n) ?? [];
     if (!el) continue;
     if (el.kind === "load_point") {
-      gasLoadPoint(elements, el, here, outlet, issues);
+      if (!isDemolishedLoad(elements, el)) gasLoadPoint(elements, el, here, outlet, issues);
       continue;
     }
     if (el.kind === "part") {
@@ -376,7 +377,7 @@ export function gasNetwork(model: Pick<ModelState, "elements">, systemId: string
         continue;
       }
       for (const k of kids) attach.set(k, here);
-      if (kids.length > 0 || attachedParts.has(el.id)) continue;
+      if (kids.length > 0 || attachedParts.has(el.id) || isDemolishedLoad(elements, el)) continue;
       const input = gasInputOf(elements, el, n.slice(n.indexOf("#") + 1), design);
       const type = livePartType(elements, el);
       const description = type ? [type.definition.familyName, type.definition.typeName].filter(Boolean).join(", ") : "";
